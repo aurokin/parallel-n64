@@ -186,6 +186,25 @@ int main(void)
          CP0_CAUSE_IP7 | CP0_CAUSE_IP2 | CP0_CAUSE_EXCCODE_TLBS);
    expect_eq("nested store refill: vector", jumped_to, UINT32_C(0x80000180));
 
+   /* An exception taken in a delay slot under an interpreter (pure, cached,
+    * or the recompiler's interpreted fallback) asks for an interrupt check
+    * at once, so gen_interrupt can finish the jump through skip_jump. Every
+    * check takes the next event when (int)(Count - next_interrupt) >= 0, so
+    * the request must read as due with Count at or above 0x80000000 too, as
+    * in Conker's lab states (Count 0xdb8b4275). */
+   reset_cpu(UINT32_C(0x0000ff01), 0, UINT32_C(0x80001004));
+   g_cp0_regs[CP0_COUNT_REG] = UINT32_C(0xdb8b4275);
+   add_interrupt_event_count(PI_INT, UINT32_C(0xdb8b4375));
+   g_dev.r4300.delay_slot = 1;
+   exception_general();
+   expect_eq("delay-slot exception: skip_jump", skip_jump, UINT32_C(0x80000180));
+   expect_eq("delay-slot exception: check due now",
+         (int32_t)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0, 1);
+   gen_interrupt();
+   expect_eq("skip_jump taken: target", jumped_to, UINT32_C(0x80000180));
+   expect_eq("skip_jump taken: cleared", skip_jump, 0);
+   expect_eq("skip_jump taken: next event", next_interrupt, UINT32_C(0xdb8b4375));
+
 #ifdef NEW_DYNAREC
    /* new_dynarec checks for interrupts before its ERET translates the return
     * address, so IP7 is pending at a refill only while interrupts are

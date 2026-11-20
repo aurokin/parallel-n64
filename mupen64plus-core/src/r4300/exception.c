@@ -125,7 +125,10 @@ void TLB_refill_exception(uint32_t address, int w)
       if (g_dev.r4300.delay_slot)
       {
          skip_jump = PC->addr;
-         next_interrupt = 0;
+         /* Due now: interrupt checks take an event once
+          * (int)(Count - next_interrupt) >= 0, so 0 is not "now" while
+          * Count is at or above 0x80000000. */
+         next_interrupt = g_cp0_regs[CP0_COUNT_REG];
       }
    }
 }
@@ -166,7 +169,10 @@ void exception_general(void)
       if (g_dev.r4300.delay_slot)
       {
          skip_jump = PC->addr;
-         next_interrupt = 0;
+         /* Due now: interrupt checks take an event once
+          * (int)(Count - next_interrupt) >= 0, so 0 is not "now" while
+          * Count is at or above 0x80000000. */
+         next_interrupt = g_cp0_regs[CP0_COUNT_REG];
       }
    }
 }

@@ -923,6 +923,162 @@ static void ld_register_alloc(int *pGpr1, int *pGpr2, int *pBase1, int *pBase2)
 #endif
 
 
+/* Patches the rel8 displacement of the short jump that ends at
+ * `after_jump` so it lands at the current emission point. */
+static void patch_jump8(unsigned int after_jump)
+{
+   unsigned int distance = code_length - after_jump;
+   if (distance > 127)
+      DebugMessage(M64MSG_ERROR, "8-bit relative jump too long at %x", after_jump);
+   (*inst_pointer)[after_jump - 1] = (unsigned char)distance;
+}
+
+/* Page index of the last store that hit decoded code, for code_store_hit. */
+static uint32_t code_store_page;
+
+static void dynarec_code_store_hit(void)
+{
+   code_store_hit(code_store_page);
+}
+
+/* Emitted after every inline store, with the store's address in EAX (the
+ * virtual address on the RDRAM fast path, the translated one after a handler).
+ * When the stored word has been decoded, its page becomes invalid and
+ * code_store_hit runs with PC at the next instruction; it leaves the running
+ * block when the word belongs to it. Registers are already flushed. */
+static void gencheck_code_store(void)
+{
+   unsigned int not_code_page, not_compiled;
+#ifdef __x86_64__
+   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
+   mov_reg32_reg32(EBX, EAX);
+   shr_reg32_imm8(EBX, 12);
+   cmp_preg64preg64_imm8(RBX, RSI, 0);
+   jne_rj(0);
+   not_code_page = code_length;
+
+   mov_reg64_imm64(RDI, (uint64_t) blocks);
+   mov_reg32_reg32(ECX, EBX);
+   mov_reg64_preg64x8preg64(RBX, RBX, RDI);
+   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block));
+   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED);
+   and_eax_imm32(0xFFF);
+   shr_reg32_imm8(EAX, 2);
+   mov_reg32_imm32(EDX, sizeof(struct precomp_instr));
+   mul_reg32(EDX);
+   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops));
+   cmp_reg64_reg64(RAX, RDI);
+   je_rj(0);
+   not_compiled = code_length;
+
+   mov_preg64preg64_imm8(RCX, RSI, 1);
+   mov_m32rel_xreg32(&code_store_page, ECX);
+   mov_reg64_imm64(RAX, (uint64_t) (dst+1));
+   mov_m64rel_xreg64((uint64_t *)(&PC), RAX);
+   mov_reg64_imm64(RAX, (uint64_t) dynarec_code_store_hit);
+   call_reg64(RAX);
+#else
+   mov_reg32_reg32(EBX, EAX);
+   shr_reg32_imm8(EBX, 12);
+   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
+   jne_rj(0);
+   not_code_page = code_length;
+
+   mov_reg32_reg32(ECX, EBX);
+   shl_reg32_imm8(EBX, 2);
+   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks);
+   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual);
+   and_eax_imm32(0xFFF);
+   shr_reg32_imm8(EAX, 2);
+   mov_reg32_imm32(EDX, sizeof(struct precomp_instr));
+   mul_reg32(EDX);
+   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst);
+   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED);
+   je_rj(0);
+   not_compiled = code_length;
+
+   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1);
+   mov_m32_reg32(&code_store_page, ECX);
+   mov_m32_imm32((unsigned int*)(&PC), (unsigned int)(dst+1));
+   mov_reg32_imm32(EAX, (unsigned int)dynarec_code_store_hit);
+   call_reg32(EAX);
+#endif
+   patch_jump8(not_compiled);
+   patch_jump8(not_code_page);
+}
+
+static int is_store(const struct precomp_instr *instr)
+{
+   return instr->ops == current_instruction_table.SB
+       || instr->ops == current_instruction_table.SH
+       || instr->ops == current_instruction_table.SW
+       || instr->ops == current_instruction_table.SD
+       || instr->ops == current_instruction_table.SWL
+       || instr->ops == current_instruction_table.SWR
+       || instr->ops == current_instruction_table.SDL
+       || instr->ops == current_instruction_table.SDR
+       || instr->ops == current_instruction_table.SC
+       || instr->ops == current_instruction_table.SCD
+       || instr->ops == current_instruction_table.SWC1
+       || instr->ops == current_instruction_table.SDC1;
+}
+
+/* Finishes the branch at PC after its delay slot stored into the running
+ * block (code_store_hit marked it invalid): the branch's native code would
+ * continue in stale code, so take it through jump_to like the cached
+ * interpreter's _OUT forms. Count is already updated to the end of the slot. */
+static void dynarec_branch_after_code_store(void)
+{
+   const struct precomp_instr *branch = PC;
+   uint32_t target;
+
+   if (branch->ops == current_instruction_table.J
+         || branch->ops == current_instruction_table.J_OUT
+         || branch->ops == current_instruction_table.J_IDLE
+         || branch->ops == current_instruction_table.JAL
+         || branch->ops == current_instruction_table.JAL_OUT
+         || branch->ops == current_instruction_table.JAL_IDLE)
+      target = (branch->f.j.inst_index << 2) | ((branch->addr + 4) & 0xF0000000);
+   else if (branch->ops == current_instruction_table.JR
+         || branch->ops == current_instruction_table.JALR)
+      target = (uint32_t)local_rs;
+   else
+      target = branch_taken
+         ? branch->addr + 4 + ((uint32_t)(int32_t)branch->f.i.immediate << 2)
+         : branch->addr + 8;
+
+   jump_to(target);
+   last_addr = PC->addr;
+   if ((int32_t)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+      gen_interrupt();
+}
+
+/* After a delay-slot store: leave through dynarec_branch_after_code_store
+ * when the running block has become invalid. */
+static void gencheck_code_store_in_delay_slot(void)
+{
+   unsigned int valid;
+#ifdef __x86_64__
+   movsx_xreg32_m8rel(EAX, (unsigned char *)&invalid_code[dst_block->start >> 12]);
+   cmp_reg32_imm8(EAX, 0);
+   je_rj(0);
+   valid = code_length;
+   mov_reg64_imm64(RAX, (uint64_t) (dst-1));
+   mov_m64rel_xreg64((uint64_t *)(&PC), RAX);
+   mov_reg64_imm64(RAX, (uint64_t) dynarec_branch_after_code_store);
+   call_reg64(RAX);
+#else
+   movsx_reg32_m8(EAX, (unsigned char *)&invalid_code[dst_block->start >> 12]);
+   cmp_reg32_imm8(EAX, 0);
+   je_rj(0);
+   valid = code_length;
+   mov_m32_imm32((unsigned int*)(&PC), (unsigned int)(dst-1));
+   mov_reg32_imm32(EAX, (unsigned int)dynarec_branch_after_code_store);
+   call_reg32(EAX);
+#endif
+   patch_jump8(valid);
+}
+
 /* global functions */
 
 void gennotcompiled(void)
@@ -1005,6 +1161,8 @@ void gendelayslot(void)
 
    mov_m32_imm32(&g_dev.r4300.delay_slot, 0);
 #endif
+   if (is_store(dst))
+      gencheck_code_store_in_delay_slot();
 }
 
 void genni(void)
@@ -2738,25 +2896,7 @@ void gensb(void)
    xor_reg8_imm8(BL, 3); // 4
    mov_preg64preg64_reg8(RBX, RSI, CL); // 3
 
-   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg64preg64_imm8(RBX, RSI, 0);
-   jne_rj(65);
-
-   mov_reg64_imm64(RDI, (uint64_t) blocks); // 10
-   mov_reg32_reg32(ECX, EBX); // 2
-   mov_reg64_preg64x8preg64(RBX, RBX, RDI);  // 4
-   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block)); // 7
-   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED); // 10
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops)); // 8
-   cmp_reg64_reg64(RAX, RDI); // 3
-   je_rj(4); // 2
-   mov_preg64preg64_imm8(RCX, RSI, 1); // 4
+   gencheck_code_store();
 #else
    free_all_registers();
    simplify_access();
@@ -2791,22 +2931,7 @@ void gensb(void)
    xor_reg8_imm8(BL, 3); // 3
    mov_preg32pimm32_reg8(EBX, (unsigned int)g_dev.ri.rdram.dram, CL); // 6
 
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
-   jne_rj(54);
-   mov_reg32_reg32(ECX, EBX); // 2
-   shl_reg32_imm8(EBX, 2); // 3
-   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks); // 6
-   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual); // 6
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst); // 7
-   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED); // 6
-   je_rj(7); // 2
-   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1); // 7
+   gencheck_code_store();
 #endif
 #endif
 }
@@ -2854,25 +2979,7 @@ void gensh(void)
    xor_reg8_imm8(BL, 2); // 4
    mov_preg64preg64_reg16(RBX, RSI, CX); // 4
 
-   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg64preg64_imm8(RBX, RSI, 0);
-   jne_rj(65);
-
-   mov_reg64_imm64(RDI, (uint64_t) blocks); // 10
-   mov_reg32_reg32(ECX, EBX); // 2
-   mov_reg64_preg64x8preg64(RBX, RBX, RDI);  // 4
-   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block)); // 7
-   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED); // 10
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops)); // 8
-   cmp_reg64_reg64(RAX, RDI); // 3
-   je_rj(4); // 2
-   mov_preg64preg64_imm8(RCX, RSI, 1); // 4
+   gencheck_code_store();
 #else
    free_all_registers();
    simplify_access();
@@ -2907,22 +3014,7 @@ void gensh(void)
    xor_reg8_imm8(BL, 2); // 3
    mov_preg32pimm32_reg16(EBX, (unsigned int)g_dev.ri.rdram.dram, CX); // 7
 
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
-   jne_rj(54);
-   mov_reg32_reg32(ECX, EBX); // 2
-   shl_reg32_imm8(EBX, 2); // 3
-   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks); // 6
-   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual); // 6
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst); // 7
-   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED); // 6
-   je_rj(7); // 2
-   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1); // 7
+   gencheck_code_store();
 #endif
 #endif
 }
@@ -2974,25 +3066,7 @@ void gensw(void)
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
    mov_preg64preg64_reg32(RBX, RSI, ECX); // 3
 
-   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg64preg64_imm8(RBX, RSI, 0);
-   jne_rj(65);
-
-   mov_reg64_imm64(RDI, (uint64_t) blocks); // 10
-   mov_reg32_reg32(ECX, EBX); // 2
-   mov_reg64_preg64x8preg64(RBX, RBX, RDI);  // 4
-   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block)); // 7
-   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED); // 10
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops)); // 8
-   cmp_reg64_reg64(RAX, RDI); // 3
-   je_rj(4); // 2
-   mov_preg64preg64_imm8(RCX, RSI, 1); // 4
+   gencheck_code_store();
 #else
    free_all_registers();
    simplify_access();
@@ -3026,22 +3100,7 @@ void gensw(void)
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
    mov_preg32pimm32_reg32(EBX, (unsigned int)g_dev.ri.rdram.dram, ECX); // 6
 
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
-   jne_rj(54);
-   mov_reg32_reg32(ECX, EBX); // 2
-   shl_reg32_imm8(EBX, 2); // 3
-   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks); // 6
-   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual); // 6
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst); // 7
-   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED); // 6
-   je_rj(7); // 2
-   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1); // 7
+   gencheck_code_store();
 #endif
 #endif
 }
@@ -3306,25 +3365,7 @@ void genswc1(void)
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
    mov_preg64preg64_reg32(RBX, RSI, ECX); // 3
 
-   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg64preg64_imm8(RBX, RSI, 0);
-   jne_rj(65);
-
-   mov_reg64_imm64(RDI, (uint64_t) blocks); // 10
-   mov_reg32_reg32(ECX, EBX); // 2
-   mov_reg64_preg64x8preg64(RBX, RBX, RDI);  // 4
-   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block)); // 7
-   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED); // 10
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops)); // 8
-   cmp_reg64_reg64(RAX, RDI); // 3
-   je_rj(4); // 2
-   mov_preg64preg64_imm8(RCX, RSI, 1); // 4
+   gencheck_code_store();
 #else
    mov_reg32_m32(EDX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft]));
    mov_reg32_preg32(ECX, EDX);
@@ -3357,22 +3398,7 @@ void genswc1(void)
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
    mov_preg32pimm32_reg32(EBX, (unsigned int)g_dev.ri.rdram.dram, ECX); // 6
 
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
-   jne_rj(54);
-   mov_reg32_reg32(ECX, EBX); // 2
-   shl_reg32_imm8(EBX, 2); // 3
-   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks); // 6
-   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual); // 6
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst); // 7
-   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED); // 6
-   je_rj(7); // 2
-   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1); // 7
+   gencheck_code_store();
 #endif
 #endif
 }
@@ -3423,25 +3449,7 @@ void gensdc1(void)
    mov_preg64preg64pimm32_reg32(RBX, RSI, 4, ECX); // 7
    mov_preg64preg64_reg32(RBX, RSI, EDX); // 3
 
-   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg64preg64_imm8(RBX, RSI, 0);
-   jne_rj(65);
-
-   mov_reg64_imm64(RDI, (uint64_t) blocks); // 10
-   mov_reg32_reg32(ECX, EBX); // 2
-   mov_reg64_preg64x8preg64(RBX, RBX, RDI);  // 4
-   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block)); // 7
-   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED); // 10
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops)); // 8
-   cmp_reg64_reg64(RAX, RDI); // 3
-   je_rj(4); // 2
-   mov_preg64preg64_imm8(RCX, RSI, 1); // 4
+   gencheck_code_store();
 #else
    mov_reg32_m32(ESI, (unsigned int*)(&reg_cop1_double[dst->f.lf.ft]));
    mov_reg32_preg32(ECX, ESI);
@@ -3477,22 +3485,7 @@ void gensdc1(void)
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+4, ECX); // 6
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+0, EDX); // 6
 
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
-   jne_rj(54);
-   mov_reg32_reg32(ECX, EBX); // 2
-   shl_reg32_imm8(EBX, 2); // 3
-   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks); // 6
-   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual); // 6
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst); // 7
-   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED); // 6
-   je_rj(7); // 2
-   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1); // 7
+   gencheck_code_store();
 #endif
 #endif
 }
@@ -3543,25 +3536,7 @@ void gensd(void)
    mov_preg64preg64pimm32_reg32(RBX, RSI, 4, ECX); // 7
    mov_preg64preg64_reg32(RBX, RSI, EDX); // 3
 
-   mov_reg64_imm64(RSI, (uint64_t) invalid_code);
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg64preg64_imm8(RBX, RSI, 0);
-   jne_rj(65);
-
-   mov_reg64_imm64(RDI, (uint64_t) blocks); // 10
-   mov_reg32_reg32(ECX, EBX); // 2
-   mov_reg64_preg64x8preg64(RBX, RBX, RDI);  // 4
-   mov_reg64_preg64pimm32(RBX, RBX, (int) offsetof(struct precomp_block, block)); // 7
-   mov_reg64_imm64(RDI, (uint64_t) cached_interpreter_table.NOTCOMPILED); // 10
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg64_preg64preg64pimm32(RAX, RAX, RBX, (int) offsetof(struct precomp_instr, ops)); // 8
-   cmp_reg64_reg64(RAX, RDI); // 3
-   je_rj(4); // 2
-   mov_preg64preg64_imm8(RCX, RSI, 1); // 4
+   gencheck_code_store();
 #else
    free_all_registers();
    simplify_access();
@@ -3599,22 +3574,7 @@ void gensd(void)
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+4, ECX); // 6
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+0, EDX); // 6
 
-   mov_reg32_reg32(EBX, EAX);
-   shr_reg32_imm8(EBX, 12);
-   cmp_preg32pimm32_imm8(EBX, (unsigned int)invalid_code, 0);
-   jne_rj(54);
-   mov_reg32_reg32(ECX, EBX); // 2
-   shl_reg32_imm8(EBX, 2); // 3
-   mov_reg32_preg32pimm32(EBX, EBX, (unsigned int)blocks); // 6
-   mov_reg32_preg32pimm32(EBX, EBX, (int)&actual->block - (int)actual); // 6
-   and_eax_imm32(0xFFF); // 5
-   shr_reg32_imm8(EAX, 2); // 3
-   mov_reg32_imm32(EDX, sizeof(struct precomp_instr)); // 5
-   mul_reg32(EDX); // 2
-   mov_reg32_preg32preg32pimm32(EAX, EAX, EBX, (int)&dst->ops - (int)dst); // 7
-   cmp_reg32_imm32(EAX, (unsigned int)cached_interpreter_table.NOTCOMPILED); // 6
-   je_rj(7); // 2
-   mov_preg32pimm32_imm8(ECX, (unsigned int)invalid_code, 1); // 7
+   gencheck_code_store();
 #endif
 #endif
 }

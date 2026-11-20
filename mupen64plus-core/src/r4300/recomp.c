@@ -2374,6 +2374,23 @@ void free_block(struct precomp_block *block)
    if (block->riprel_table) { free(block->riprel_table); block->riprel_table = NULL; }
 }
 
+/* Marks the word at kseg address `address` as code in its block when that
+ * block is valid and has not decoded the word itself, so that a store through
+ * this alias is seen by the store checks (they test "ops != NOTCOMPILED").
+ * Code compiled through kseg0 is thereby protected against stores through
+ * kseg1 and the reverse, and TLB-mapped code against both. */
+static void mark_code_alias(uint32_t address)
+{
+   struct precomp_block *alias = blocks[address >> 12];
+   struct precomp_instr *slot;
+
+   if (alias == NULL || alias->block == NULL || invalid_code[address >> 12])
+      return;
+   slot = &alias->block[(address & UINT32_C(0xFFF)) / 4];
+   if (slot->ops == current_instruction_table.NOTCOMPILED)
+      slot->ops = current_instruction_table.NOTCOMPILED2;
+}
+
 /**********************************************************************
  ********************* recompile a block of code **********************
  **********************************************************************/
@@ -2404,9 +2421,11 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       {
          uint32_t address2 =
             virtual_to_physical_address(&g_dev.r4300, block->start + i*4, 0);
-         if(blocks[address2>>12]->block[(address2&UINT32_C(0xFFF))/4].ops == current_instruction_table.NOTCOMPILED)
-            blocks[address2>>12]->block[(address2&UINT32_C(0xFFF))/4].ops = current_instruction_table.NOTCOMPILED2;
+         mark_code_alias(address2);
+         mark_code_alias(address2 ^ UINT32_C(0x20000000));
       }
+      else
+         mark_code_alias((block->start + i*4) ^ UINT32_C(0x20000000));
 
       SRC = source + i;
       src = source[i];

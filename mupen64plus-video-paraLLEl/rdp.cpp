@@ -381,6 +381,9 @@ bool init()
 			break;
 
 		default:
+			/* Logged too, so a 1x run is visible in the log (the regression
+			 * runner checks the scale a session actually used). */
+			log_cb(RETRO_LOG_INFO, "Using 1x upscaling!\n");
 			break;
 	}
 

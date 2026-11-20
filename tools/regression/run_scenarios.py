@@ -67,6 +67,13 @@ RESIDENCY_RE = re.compile(r"Hi-res residency summary[^:]*:\s*(.*)$", re.MULTILIN
 RULES_RE = re.compile(r"Hi-res rule counters[^:]*:\s*(.*)$", re.MULTILINE)
 FILTERED_RE = re.compile(r"Hi-res keying filtered: reason=(\S+)")
 CACHE_FAILED = "Hi-res replacement cache load failed"
+# The scale paraLLEl-RDP was created with. Cores before the explicit 1x line
+# log nothing at 1x, so the renderer's init line with no scale line means 1x.
+UPSCALING_ENV = "PARALLEL_RDP_UPSCALING_OVERRIDE"
+UPSCALING_VALUES = ("1x", "2x", "4x", "8x")
+UPSCALING_RE = re.compile(r"Using (\d+)x upscaling!")
+RDP_INIT_LINE = "sync frames for parallel-RDP."
+RUNTIME_CLASS_SCALE_RE = re.compile(r"-(\d+x)$")
 STATE_LOAD_FAILED = "[State] Failed to load state"
 
 
@@ -404,6 +411,14 @@ def reap_survivors(bundle: Path, adapter: Path, grace: float) -> tuple[list[str]
 # Log evidence
 
 
+def parse_upscaling(log_text: str) -> str | None:
+    """The scale the core's renderer used, or None when the log never shows it start."""
+    scales = UPSCALING_RE.findall(log_text)
+    if scales:
+        return f"{scales[-1]}x"
+    return "1x" if RDP_INIT_LINE in log_text else None
+
+
 def parse_hires(log_text: str) -> dict[str, Any]:
     """Summarize hi-res evidence; the last keying summary line wins.
 
@@ -719,6 +734,11 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     else:
         for key in ("PARALLEL_RDP_HIRES_CACHE_PATH", "PARALLEL_RDP_HIRES_CACHE_SHA256"):
             env.pop(key, None)
+    # Callers that build their own namespace (conformance, sweep) set the
+    # scale through their core options; only the core's report is recorded.
+    requested_scale = getattr(args, "upscaling", None)
+    if requested_scale:
+        env[UPSCALING_ENV] = requested_scale
     env.update(getattr(args, "env", {}))
     session = Session(ctx.adapter, bundle, env)
 
@@ -733,6 +753,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         "exit_class": "clean", "error": None, "load": None, "frames_run": 0,
         "wall_seconds": None, "fps": None, "checkpoints": [], "end_state_sha256": None, "end_savefile_sha256": None,
         "hires": None, "orphans": [], "gates": [], "log_flags": [],
+        "upscaling": {"requested": requested_scale, "core": None},
     }
     flags: set[str] = set()
     started = time.monotonic()
@@ -781,6 +802,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     log_path = bundle / "logs" / "retroarch.log"
     log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     if launched:
+        record["upscaling"]["core"] = parse_upscaling(log_text)
         record["hires"] = parse_hires(log_text)
         if record["hires"]["cache_load_failed"]:
             flags.add("hires-cache-load-failed")
@@ -865,6 +887,14 @@ def evaluate(scenario: Scenario, record: dict[str, Any], expected: dict[str, Any
         load = record["load"]
         gates.append(gate("load", {"ok": "pass", "failed": "fail"}.get(load, "skip"),
                           {"ok": "", "failed": record["error"] or ""}.get(load, "not reached")))
+    scale = record.get("upscaling")
+    if scale and scale["requested"]:
+        if scale["core"] is None:
+            gates.append(gate("upscaling", "fail" if record["exit_class"] == "clean" else "skip",
+                              f"core did not report its scale; requested {scale['requested']}"))
+        else:
+            gates.append(gate("upscaling", "pass" if scale["core"] == scale["requested"] else "fail",
+                              f"requested {scale['requested']}, core {scale['core']}"))
     observed_by_frame = {cp["after_frames"]: cp for cp in record["checkpoints"]}
     expected_cps = expected.get("checkpoints") or {}
     gates.append(liveness(record, expected))
@@ -1077,6 +1107,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                        help="JSON object mapping ROM sha256 to that game's .phrb package (--mode on); "
                             "scenarios of unmapped games are not run")
     parser.add_argument("--runtime-class", required=True, help="caller-declared runtime class label")
+    parser.add_argument("--upscaling", choices=UPSCALING_VALUES,
+                        help="paraLLEl-RDP scale for every session (default: the runtime class's "
+                             "-Nx suffix, else 4x); must agree with that suffix")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--select", action="append", default=[],
                         help="id glob or tag=value[,value]; repeated filters must all match")
@@ -1103,6 +1136,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             parser.error("--env requires NAME=VALUE")
         overrides[name] = value
     args.env = overrides
+    label = RUNTIME_CLASS_SCALE_RE.search(args.runtime_class)
+    label_scale = label.group(1) if label else None
+    requested = {name: value for name, value in (("--upscaling", args.upscaling),
+                                                 (f"--env {UPSCALING_ENV}", overrides.get(UPSCALING_ENV)),
+                                                 ("--runtime-class", label_scale)) if value}
+    if len(set(requested.values())) > 1:
+        parser.error("conflicting scales: " + ", ".join(f"{name} {value}" for name, value in requested.items()))
+    args.upscaling = next(iter(requested.values()), "4x")
+    if args.upscaling not in UPSCALING_VALUES:
+        parser.error(f"unsupported scale {args.upscaling} (one of {', '.join(UPSCALING_VALUES)})")
+    # Inherited PARALLEL_RDP_* variables are stripped from sessions; an
+    # inherited scale that disagrees would otherwise be dropped silently.
+    inherited = os.environ.get(UPSCALING_ENV)
+    if inherited and inherited != args.upscaling:
+        parser.error(f"inherited {UPSCALING_ENV}={inherited} disagrees with the requested scale "
+                     f"{args.upscaling}; pass --upscaling or a matching --runtime-class")
     if args.step_chunk < 1:
         parser.error("--step-chunk must be positive")
     if args.hires_budget_mb < 1:

@@ -2,8 +2,11 @@
  * when the signed result does not fit, leave the destination unchanged, trap
  * even when the destination is r0, and in a delay slot set BD with EPC = the
  * branch (n64-systemtest overflow_exception/mod.rs; ares). Results that fit
- * are written as before. The handler counts entries in s7, records EPC in s1
- * and Cause in s2, and returns past the faulting instruction. */
+ * are written as before, and not at all into r0. Registers the code modified
+ * just before the instruction (a 32-bit and a 64-bit value the recompiler
+ * still holds in host registers) survive the trap and the return. The
+ * handler counts entries in s7, records EPC in s1 and Cause in s2, and
+ * returns past the faulting instruction. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -48,6 +51,8 @@ static int run_case(enum cpu_engine e, const struct overflow_case *c, int delay_
 
    p.count = 0;
    emit(&p, mips_nop());
+   emit(&p, mips_addiu(T4, R0, 0x1234));          /* dirty 32-bit value */
+   emit(&p, mips_r(A0, A0, T5, 0, 0x2D));         /* daddu t5, a0, a0: dirty 64-bit value */
    if (delay_slot == 0) {
       at = emit(&p, c->insn);
       want_epc = se32(BASE + 4 * (uint32_t)at);
@@ -81,6 +86,9 @@ static int run_case(enum cpu_engine e, const struct overflow_case *c, int delay_
                    (unsigned long long)cpu_harness_gpr(V0), (unsigned long long)c->v0);
    else if (cpu_harness_gpr(R0) != 0)
       bad = printf("FAIL %-18s %s: r0 written\n", cpu_engine_names[e], c->name);
+   else if (cpu_harness_gpr(T4) != 0x1234 || cpu_harness_gpr(T5) != c->a0 + c->a0)
+      bad = printf("FAIL %-18s %s: t4=0x%llx t5=0x%llx lost across the instruction\n", cpu_engine_names[e],
+                   c->name, (unsigned long long)cpu_harness_gpr(T4), (unsigned long long)cpu_harness_gpr(T5));
    return bad != 0;
 }
 
@@ -91,6 +99,8 @@ int main(void)
       { "ADD overflow, negative", mips_add(V0, A0, A1), se32(0x80000000u), se32(0xFFFFFFFFu), 1, UNCHANGED },
       { "ADD overflow into r0", mips_add(R0, A0, A1), 0x7FFFFFFF, 1, 1, UNCHANGED },
       { "ADD in range", mips_add(V0, A0, A1), 0x7FFFFFFE, 1, 0, 0x7FFFFFFF },
+      { "ADD in range into r0", mips_add(R0, A0, A1), 0x7FFFFFFE, 1, 0, UNCHANGED },
+      { "ADD overflow, v0 not sign-extended", mips_add(V0, A0, A1), 0x40000000, 0x40000000, 1, UNCHANGED },
       { "SUB overflow", mips_sub(V0, A0, A1), se32(0x80000000u), 1, 1, UNCHANGED },
       { "SUB overflow into r0", mips_sub(R0, A0, A1), se32(0x80000000u), 1, 1, UNCHANGED },
       { "SUB in range", mips_sub(V0, A0, A1), 5, 7, 0, se32(0xFFFFFFFEu) },
@@ -101,8 +111,11 @@ int main(void)
       { "ADDI overflow", mips_addi(V0, A0, 1), 0x7FFFFFFF, 0, 1, UNCHANGED },
       { "ADDI overflow into r0", mips_addi(R0, A0, -1), se32(0x80000000u), 0, 1, UNCHANGED },
       { "ADDI in range", mips_addi(V0, A0, -1), 0, 0, 0, ~0ull },
+      { "ADDI in range into r0", mips_addi(R0, A0, 5), 1, 0, 0, UNCHANGED },
       { "DADDI overflow", mips_daddi(V0, A0, 1), 0x7FFFFFFFFFFFFFFFull, 0, 1, UNCHANGED },
       { "DADDI in range", mips_daddi(V0, A0, 1), 0x7FFFFFFF, 0, 0, 0x80000000ull },
+      { "DADDI in range into r0", mips_daddi(R0, A0, 1), 0x7FFFFFFF, 0, 0, UNCHANGED },
+      { "DSUB in range into r0", mips_dsub(R0, A0, A1), 9, 1, 0, UNCHANGED },
    };
    enum cpu_engine e;
    size_t i;

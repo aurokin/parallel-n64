@@ -35,6 +35,8 @@ int allocate_register_32_w(uint32_t *addr);
 int allocate_register_64_w(uint64_t *addr);
 void allocate_register_32_manually(int reg, uint32_t *addr);
 void allocate_register_32_manually_w(int reg, uint32_t *addr);
+int free_scratch_register(int keep1, int keep2);
+void spill_dirty_registers_for_exit(void);
 
 #else
 int lru_register_exc1(int exc1);

@@ -1722,12 +1722,96 @@ void genbgtz_idle(void)
 #endif
 }
 
-/* ADD, ADDI, SUB, DADD, DADDI and DSUB raise Integer Overflow, which the
- * interpreter's versions check; compilers emit the non-trapping forms, so
- * these are rare enough to run through the interpreter. */
+/* ADD, ADDI, SUB, DADD, DADDI and DSUB raise Integer Overflow and then leave
+ * their destination unchanged (the interpreter's versions describe it). On
+ * x86-64 the result is computed into a scratch register, a JNO skips an
+ * out-of-line path that stores the dirty cached registers and raises the
+ * exception at this instruction, and only then is the destination written
+ * (never r0), so a sum that fits costs a scratch move and a not-taken jump
+ * over the non-trapping form. The 32-bit x86 recompiler calls the
+ * interpreter. */
+#if defined(__x86_64__)
+static void raise_integer_overflow(void)
+{
+   set_exception_cause(CP0_CAUSE_EXCCODE_OV);
+   exception_general();
+}
+
+/* Emits JNO rel32 and returns the offset after it, for genoverflow_exit. */
+static unsigned int genjno_overflow(void)
+{
+   put8(0x0F);
+   put8(0x81);
+   put32(0);
+   return code_length;
+}
+
+/* Emits the overflow path at the current position and points the JNO that
+ * ends at `after_jno` past it. */
+static void genoverflow_exit(unsigned int after_jno)
+{
+   unsigned int distance;
+   spill_dirty_registers_for_exit();
+   mov_reg64_imm64(RAX, (uint64_t) dst);
+   mov_m64rel_xreg64((uint64_t *)(&PC), RAX);
+   mov_reg64_imm64(RAX, (uint64_t) raise_integer_overflow);
+   call_reg64(RAX);
+   distance = code_length - after_jno;
+   (*inst_pointer)[after_jno - 4] = (unsigned char) distance;
+   (*inst_pointer)[after_jno - 3] = (unsigned char) (distance >> 8);
+   (*inst_pointer)[after_jno - 2] = (unsigned char) (distance >> 16);
+   (*inst_pointer)[after_jno - 1] = (unsigned char) (distance >> 24);
+}
+
+/* 32-bit forms: rs op (rt or the immediate) into a scratch, then rd/rt. */
+static void gentrapping_op32(int is_sub, unsigned int *rs_addr, unsigned int *rt_addr,
+      int immediate, unsigned int *dest)
+{
+   int rs = allocate_register_32(rs_addr);
+   int rt = rt_addr ? allocate_register_32(rt_addr) : -1;
+   int temp = free_scratch_register(rs, rt);
+   mov_reg32_reg32(temp, rs);
+   if (rt_addr && is_sub)
+      sub_reg32_reg32(temp, rt);
+   else if (rt_addr)
+      add_reg32_reg32(temp, rt);
+   else
+      add_reg32_imm32(temp, (unsigned int) immediate);
+   genoverflow_exit(genjno_overflow());
+   /* The destination is cached as a 64-bit value: after an overflow the
+    * handler's ERET re-enters at the next instruction, whose entry reloads it
+    * from memory, where it must keep all 64 bits. */
+   if (dest != (unsigned int *) reg)
+      movsxd_reg64_reg32(allocate_register_64_w((uint64_t *) dest), temp);
+}
+
+static void gentrapping_op64(int is_sub, uint64_t *rs_addr, uint64_t *rt_addr,
+      int immediate, uint64_t *dest)
+{
+   int rs = allocate_register_64(rs_addr);
+   int rt = rt_addr ? allocate_register_64(rt_addr) : -1;
+   int temp = free_scratch_register(rs, rt);
+   mov_reg64_reg64(temp, rs);
+   if (rt_addr && is_sub)
+      sub_reg64_reg64(temp, rt);
+   else if (rt_addr)
+      add_reg64_reg64(temp, rt);
+   else
+      add_reg64_imm32(temp, (unsigned int) immediate);
+   genoverflow_exit(genjno_overflow());
+   if (dest != (uint64_t *) reg)
+      mov_reg64_reg64(allocate_register_64_w(dest), temp);
+}
+#endif
+
 void genaddi(void)
 {
+#if defined(__x86_64__)
+   gentrapping_op32(0, (unsigned int *)dst->f.i.rs, NULL, dst->f.i.immediate,
+         (unsigned int *)dst->f.i.rt);
+#else
    gencallinterp((native_type)cached_interpreter_table.ADDI, 0);
+#endif
 }
 
 void genaddiu(void)
@@ -2194,7 +2278,12 @@ void genbgtzl_idle(void)
 
 void gendaddi(void)
 {
+#if defined(__x86_64__)
+   gentrapping_op64(0, (uint64_t *)dst->f.i.rs, NULL, dst->f.i.immediate,
+         (uint64_t *)dst->f.i.rt);
+#else
    gencallinterp((native_type)cached_interpreter_table.DADDI, 0);
+#endif
 }
 
 void gendaddiu(void)
@@ -4380,7 +4469,12 @@ void genddivu(void)
 
 void genadd(void)
 {
+#if defined(__x86_64__)
+   gentrapping_op32(0, (unsigned int *)dst->f.r.rs, (unsigned int *)dst->f.r.rt, 0,
+         (unsigned int *)dst->f.r.rd);
+#else
    gencallinterp((native_type)cached_interpreter_table.ADD, 0);
+#endif
 }
 
 void genaddu(void)
@@ -4426,7 +4520,12 @@ void genaddu(void)
 
 void gensub(void)
 {
+#if defined(__x86_64__)
+   gentrapping_op32(1, (unsigned int *)dst->f.r.rs, (unsigned int *)dst->f.r.rt, 0,
+         (unsigned int *)dst->f.r.rd);
+#else
    gencallinterp((native_type)cached_interpreter_table.SUB, 0);
+#endif
 }
 
 void gensubu(void)
@@ -4746,7 +4845,12 @@ void gensltu(void)
 
 void gendadd(void)
 {
+#if defined(__x86_64__)
+   gentrapping_op64(0, (uint64_t *)dst->f.r.rs, (uint64_t *)dst->f.r.rt, 0,
+         (uint64_t *)dst->f.r.rd);
+#else
    gencallinterp((native_type)cached_interpreter_table.DADD, 0);
+#endif
 }
 
 void gendaddu(void)
@@ -4800,7 +4904,12 @@ void gendaddu(void)
 
 void gendsub(void)
 {
+#if defined(__x86_64__)
+   gentrapping_op64(1, (uint64_t *)dst->f.r.rs, (uint64_t *)dst->f.r.rt, 0,
+         (uint64_t *)dst->f.r.rd);
+#else
    gencallinterp((native_type)cached_interpreter_table.DSUB, 0);
+#endif
 }
 
 void gendsubu(void)

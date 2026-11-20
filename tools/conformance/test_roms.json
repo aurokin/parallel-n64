@@ -45,6 +45,23 @@
       "frames": 10800,
       "step_chunk": 60,
       "ttl_seconds": 2400
+    },
+    "systemtest_timing": {
+      "title": "n64-systemtest timing, cycle and cop0hazard builds (not gating)",
+      "source": "https://github.com/thelemmy/nemu64-test",
+      "version": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c (package n64-systemtest 3.0.0)",
+      "license": "MIT (LICENSE); boot code is libdragon's open-source IPL3 bundled by nust64 0.4.1",
+      "redistribution": "redistributable, but kept out of the tree like every ROM; built reproducibly from the pinned source",
+      "fetch": {
+        "kind": "build",
+        "script": "tools/conformance/build_n64_systemtest.sh"
+      },
+      "decoder": "systemtest",
+      "env": {"PARALLEL_N64_ISVIEWER": "1"},
+      "frames": 10800,
+      "step_chunk": 60,
+      "ttl_seconds": 2400,
+      "gating": false
     }
   },
   "tests": [
@@ -219,7 +236,10 @@
     {"id": "dillon.subu", "suite": "dillon", "path": "subu.z64", "sha256": "f1fa67aef8100a40a3edad291ad57059ebc238ec01272855aff8807ed9913c0c"},
     {"id": "dillon.xor", "suite": "dillon", "path": "xor.z64", "sha256": "c64da26c2bff6590361fe35882dfa4dfa6c4c5ca74171bfb50ac80e3347e2429"},
     {"id": "dillon.xori", "suite": "dillon", "path": "xori.z64", "sha256": "0b3b71a5e11db446937e005a5b5cbe422b2abab5425cd5b8af3a0936c43e7b0f"},
-    {"id": "systemtest.base", "suite": "systemtest", "path": "n64-systemtest.z64", "sha256": "d2336eb976c366f67f1369c42275483e854e719289fd1f38f063b6d43707ba60"}
+    {"id": "systemtest.base", "suite": "systemtest", "path": "n64-systemtest.z64", "sha256": "d2336eb976c366f67f1369c42275483e854e719289fd1f38f063b6d43707ba60"},
+    {"id": "systemtest.timing", "suite": "systemtest_timing", "path": "n64-systemtest-timing.z64", "sha256": "6f11ba681afa8b1ea384d03e29f9fceaa5fdf848f70c8ca974219c63942770ae", "build_features": ["timing"]},
+    {"id": "systemtest.cycle", "suite": "systemtest_timing", "path": "n64-systemtest-cycle.z64", "sha256": "17a3836c1307ec0ad50bd2782292f8c48474456e3ef453546df2f67666222c8f", "build_features": ["cycle"]},
+    {"id": "systemtest.cop0hazard", "suite": "systemtest_timing", "path": "n64-systemtest-cop0hazard.z64", "sha256": "2720397ac587eb210a09064c359e1cf4a0bb81871ba28da1a2c985d2b89c66ac", "build_features": ["cop0hazard"]}
   ],
   "known_failures": [
     {"test": "krom.COP0Cause", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Expects Cause CE=3 at program start, probably the EverDrive64 boot state like the krom Status references; this core leaves CE=0. Cause writes themselves no longer halt."},

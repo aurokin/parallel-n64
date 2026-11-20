@@ -18,6 +18,7 @@ run it serially on a host with no other RetroArch process.
 | `krom` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e` | Unlicense; each ROM embeds Nintendo's CIC-6102 IPL3 | fetched by sha256, not committed |
 | `dillon` | [Dillonb/n64-tests](https://github.com/Dillonb/n64-tests) release `latest` (2024-10-13) | none declared; ROMs embed Nintendo's IPL3 | fetched by sha256, not committed |
 | `systemtest` | [thelemmy/nemu64-test](https://github.com/thelemmy/nemu64-test) `9a8b9f7d` (n64-systemtest 3.0.0, base features) | MIT; libdragon's open-source IPL3 | built reproducibly from source, not committed |
+| `systemtest_timing` | the same source, built once per feature set: `timing`, `cycle`, `cop0hazard` | as `systemtest` | built reproducibly from source, not committed; not gating |
 
 [`test_roms.json`](test_roms.json) pins every ROM by sha256 and records each
 suite's source, license and redistribution decision. ROMs stay local inputs,
@@ -38,7 +39,9 @@ How each suite reports, and what the decoder reads
 - `systemtest` prints `Running <test>...` before every test, a
   `Test '<test>' ... failed` message per failure and a final
   `Finished in ...s. Base: Failed F of N tests` through its debug output
-  channel. The suite's manifest entry sets `PARALLEL_N64_ISVIEWER=1`, which
+  channel; a feature build names its own levels instead of `Base`
+  (`Timing:`, `Cycle:`, `CP0-hazards:`, one line each). The suite's
+  manifest entry sets `PARALLEL_N64_ISVIEWER=1`, which
   maps the IS-Viewer debug device (`mupen64plus-core/src/pi/is_viewer.h`) and
   logs each printed line as `isviewer: <line>`. The decoder reads the session
   log into a per-test pass/fail list; a run without the summary is incomplete
@@ -55,13 +58,25 @@ two NTSC timing ROMs, which have no reference screenshot.
 ```sh
 tools/conformance/fetch_test_roms.py                 # krom and dillon, about 190 MB
 tools/conformance/build_n64_systemtest.sh            # needs rustup; add --install-toolchain
+tools/conformance/build_n64_systemtest.sh --variant systemtest.timing \
+  --variant systemtest.cycle --variant systemtest.cop0hazard
 ```
 
 Both write to `assets/conformance-roms/<suite>/` (ignored by git); pass
 `--dest DIR` to stage elsewhere. A download or build whose sha256 differs from
 the manifest is an error. The systemtest build pins its nightly toolchain and
 nust64 version and remaps embedded source paths, so the ROM is identical on
-any host.
+any host. `--variant` builds another manifest entry, whose `build_features`
+replace the default feature set.
+
+`systemtest_timing` holds the tests n64-systemtest leaves out of its default
+build because they need hardware-exact time: instruction and exception cycle
+counts, cache-miss latencies, Count and Random stepping, RSP/RDP clocks
+(`timing`), mid-instruction effects (`cycle`) and COP0 hazards
+(`cop0hazard`). The core does not model these, so the suite is marked
+`"gating": false`: its runs are measurements and never fail the gate. It is
+not part of `--profile emu-conformance-roms`; run it with
+`run_test_roms.py --select suite=systemtest_timing`.
 
 ## Running
 
@@ -98,6 +113,7 @@ tools/conformance/run_test_roms.py --roms assets/conformance-roms \
 | `fail` | failing evidence, an unfinished test, a crash or hang, or the wrong engine | yes |
 | `known-fail` | a failure `known_failures` lists for this engine | no |
 | `fixed` | a listed known failure now passes; remove its entry | no |
+| `reported` | any failure in a suite marked `"gating": false` | no |
 | skipped | the ROM is not staged | no, and never counted as a pass |
 
 A `known_failures` entry names the test, the engines (`"*"` for all) and a

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Build the pinned n64-systemtest ROM (thelemmy/nemu64-test, base features) and
-# stage it as <dest>/systemtest/n64-systemtest.z64 for run_test_roms.py.
+# Build the pinned n64-systemtest ROM (thelemmy/nemu64-test) and stage it as
+# <dest>/<suite>/<path> for run_test_roms.py. By default this is the base build,
+# test_roms.json's systemtest.base; --variant selects other manifest entries,
+# whose `build_features` replace the default feature set (for example the
+# timing, cycle and cop0hazard test levels, which the base build leaves out).
 #
 # The upstream project publishes no release binaries, so the ROM is built from
 # the pinned commit with the pinned toolchain. Source paths embedded in panic
@@ -20,11 +23,14 @@ NUST64_VERSION="0.4.1"
 DEST="$REPO_ROOT/assets/conformance-roms"
 WORK=""
 INSTALL_TOOLCHAIN=0
+VARIANTS=()
 
 usage() {
   cat <<EOF
-Usage: $(basename "$0") [--dest DIR] [--work DIR] [--install-toolchain]
+Usage: $(basename "$0") [--variant ID]... [--dest DIR] [--work DIR] [--install-toolchain]
 
+  --variant ID          test_roms.json entry to build (default: systemtest.base);
+                        repeat for several
   --dest DIR            staging directory (default: assets/conformance-roms)
   --work DIR            build directory to keep (default: a temporary directory, removed afterwards)
   --install-toolchain   install Rust $TOOLCHAIN (minimal profile + rust-src, about 700 MB)
@@ -34,6 +40,7 @@ EOF
 
 while (($#)); do
   case "$1" in
+    --variant) VARIANTS+=("$2"); shift 2 ;;
     --dest) DEST="$2"; shift 2 ;;
     --work) WORK="$2"; shift 2 ;;
     --install-toolchain) INSTALL_TOOLCHAIN=1; shift ;;
@@ -46,7 +53,21 @@ for tool in git rustup cargo python3 sha256sum; do
   command -v "$tool" >/dev/null || { echo "build_n64_systemtest: $tool is required." >&2; exit 1; }
 done
 
-EXPECTED="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(next(t["sha256"] for t in m["tests"] if t["suite"]=="systemtest"))' "$MANIFEST")"
+((${#VARIANTS[@]})) || VARIANTS=(systemtest.base)
+
+# One line per variant: id, staged path relative to --dest, sha256, and the
+# comma-separated cargo features ("-" for the crate's default features).
+PLAN="$(python3 - "$MANIFEST" "${VARIANTS[@]}" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1]))
+tests = {t["id"]: t for t in manifest["tests"]}
+for variant in sys.argv[2:]:
+    test = tests.get(variant)
+    if test is None or manifest["suites"][test["suite"]]["fetch"].get("kind") != "build":
+        sys.exit(f"build_n64_systemtest: {variant} is not a built systemtest entry in {sys.argv[1]}")
+    print(variant, f"{test['suite']}/{test['path']}", test["sha256"], ",".join(test.get("build_features", [])) or "-")
+PY
+)"
 
 # The ROM builds with the pinned nightly; nust64 (which bundles the IPL3) needs
 # a stable toolchain, as in the upstream CI.
@@ -86,20 +107,27 @@ git -C "$SOURCE" checkout -q --detach "$COMMIT"
 
 SYSROOT="$(rustup run "$TOOLCHAIN" rustc --print sysroot)"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
-(
-  cd "$SOURCE"
-  PATH="$WORK/nust64/bin:$PATH" \
-  CARGO_TARGET_DIR="$WORK/target" \
-  RUSTFLAGS="-Clinker-plugin-lto -D warnings --remap-path-prefix=$SYSROOT=/rust-sysroot --remap-path-prefix=$CARGO_HOME_DIR=/cargo-home --remap-path-prefix=$SOURCE=/nemu64-test" \
-    cargo "+$TOOLCHAIN" run --release
-)
-
 ROM="$WORK/target/mips-nintendo64-none/release/n64-systemtest.z64"
-ACTUAL="$(sha256sum "$ROM" | cut -d' ' -f1)"
-if [[ "$ACTUAL" != "$EXPECTED" ]]; then
-  echo "build_n64_systemtest: built ROM sha256 $ACTUAL does not match the pinned $EXPECTED." >&2
-  exit 1
-fi
-mkdir -p "$DEST/systemtest"
-cp "$ROM" "$DEST/systemtest/n64-systemtest.z64"
-echo "build_n64_systemtest: staged $DEST/systemtest/n64-systemtest.z64 ($ACTUAL)"
+status=0
+while read -r variant staged expected features; do
+  feature_args=()
+  [[ "$features" == "-" ]] || feature_args=(--no-default-features --features "$features")
+  rm -f "$ROM"
+  (
+    cd "$SOURCE"
+    PATH="$WORK/nust64/bin:$PATH" \
+    CARGO_TARGET_DIR="$WORK/target" \
+    RUSTFLAGS="-Clinker-plugin-lto -D warnings --remap-path-prefix=$SYSROOT=/rust-sysroot --remap-path-prefix=$CARGO_HOME_DIR=/cargo-home --remap-path-prefix=$SOURCE=/nemu64-test" \
+      cargo "+$TOOLCHAIN" run --release "${feature_args[@]}"
+  )
+  ACTUAL="$(sha256sum "$ROM" | cut -d' ' -f1)"
+  if [[ "$ACTUAL" != "$expected" ]]; then
+    echo "build_n64_systemtest: $variant built with sha256 $ACTUAL; the manifest pins $expected." >&2
+    status=1
+    continue
+  fi
+  mkdir -p "$(dirname "$DEST/$staged")"
+  cp "$ROM" "$DEST/$staged"
+  echo "build_n64_systemtest: staged $DEST/$staged ($ACTUAL)"
+done <<< "$PLAN"
+exit "$status"

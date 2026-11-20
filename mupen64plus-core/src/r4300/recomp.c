@@ -327,8 +327,7 @@ static void RADD(void)
 {
    dst->ops = current_instruction_table.ADD;
    recomp_func = genadd;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RADDU(void)
@@ -343,8 +342,7 @@ static void RSUB(void)
 {
    dst->ops = current_instruction_table.SUB;
    recomp_func = gensub;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RSUBU(void)
@@ -407,8 +405,7 @@ static void RDADD(void)
 {
    dst->ops = current_instruction_table.DADD;
    recomp_func = gendadd;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RDADDU(void)
@@ -423,8 +420,7 @@ static void RDSUB(void)
 {
    dst->ops = current_instruction_table.DSUB;
    recomp_func = gendsub;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RDSUBU(void)
@@ -1776,8 +1772,7 @@ static void RADDI(void)
 {
    dst->ops = current_instruction_table.ADDI;
    recomp_func = genaddi;
-   recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   recompile_standard_i_type();   /* traps on overflow even into r0 */
 }
 
 static void RADDIU(void)
@@ -1938,8 +1933,7 @@ static void RDADDI(void)
 {
    dst->ops = current_instruction_table.DADDI;
    recomp_func = gendaddi;
-   recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   recompile_standard_i_type();   /* traps on overflow even into r0 */
 }
 
 static void RDADDIU(void)

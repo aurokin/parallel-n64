@@ -108,9 +108,32 @@ DECLARE_JUMP(BNE,     PCADDR + (iimmediate+1)*4, irs != irt, &reg[0], 0, 0)
 DECLARE_JUMP(BLEZ,    PCADDR + (iimmediate+1)*4, irs <= 0,   &reg[0], 0, 0)
 DECLARE_JUMP(BGTZ,    PCADDR + (iimmediate+1)*4, irs > 0,    &reg[0], 0, 0)
 
+/* ADD, ADDI, SUB and their doubleword forms raise Integer Overflow when the
+ * signed result does not fit (32 bits for the word forms, which use the low
+ * words of their operands) and then leave the destination unchanged, even
+ * when it is r0 (n64-systemtest overflow_exception; ares
+ * cpu/interpreter-ipu.cpp). Compilers emit the non-trapping forms for C. */
+#define RAISE_OVERFLOW() \
+   do { \
+      set_exception_cause(CP0_CAUSE_EXCCODE_OV); \
+      exception_general(); \
+   } while (0)
+#define ADD32_OVERFLOWS(a, b, sum) (((~((a) ^ (b))) & ((a) ^ (sum))) >> 31)
+#define SUB32_OVERFLOWS(a, b, diff) ((((a) ^ (b)) & ((a) ^ (diff))) >> 31)
+#define ADD64_OVERFLOWS(a, b, sum) (((~((a) ^ (b))) & ((a) ^ (sum))) >> 63)
+#define SUB64_OVERFLOWS(a, b, diff) ((((a) ^ (b)) & ((a) ^ (diff))) >> 63)
+
 DECLARE_INSTRUCTION(ADDI)
 {
-   irt = SE32((uint32_t)irs32 + (uint32_t)iimmediate);
+   const uint32_t a = (uint32_t)irs32, b = (uint32_t)(int32_t)iimmediate;
+   const uint32_t sum = a + b;
+   if (ADD32_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&irt != &reg[0])
+      irt = SE32(sum);
    ADD_TO_PC(1);
 }
 
@@ -166,7 +189,15 @@ DECLARE_JUMP(BGTZL,   PCADDR + (iimmediate+1)*4, irs > 0,    &reg[0], 1, 0)
 
 DECLARE_INSTRUCTION(DADDI)
 {
-   irt = irs + iimmediate;
+   const uint64_t a = (uint64_t)irs, b = (uint64_t)(int64_t)iimmediate;
+   const uint64_t sum = a + b;
+   if (ADD64_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&irt != &reg[0])
+      irt = (int64_t)sum;
    ADD_TO_PC(1);
 }
 
@@ -1851,7 +1882,15 @@ DECLARE_INSTRUCTION(DDIVU)
 
 DECLARE_INSTRUCTION(ADD)
 {
-   rrd = SE32((uint32_t) rrs32 + (uint32_t) rrt32);
+   const uint32_t a = (uint32_t)rrs32, b = (uint32_t)rrt32;
+   const uint32_t sum = a + b;
+   if (ADD32_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = SE32(sum);
    ADD_TO_PC(1);
 }
 
@@ -1863,7 +1902,15 @@ DECLARE_INSTRUCTION(ADDU)
 
 DECLARE_INSTRUCTION(SUB)
 {
-   rrd = SE32((uint32_t) rrs32 - (uint32_t) rrt32);
+   const uint32_t a = (uint32_t)rrs32, b = (uint32_t)rrt32;
+   const uint32_t diff = a - b;
+   if (SUB32_OVERFLOWS(a, b, diff))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = SE32(diff);
    ADD_TO_PC(1);
 }
 
@@ -1914,7 +1961,15 @@ DECLARE_INSTRUCTION(SLTU)
 
 DECLARE_INSTRUCTION(DADD)
 {
-   rrd = (uint64_t) rrs + (uint64_t) rrt;
+   const uint64_t a = (uint64_t)rrs, b = (uint64_t)rrt;
+   const uint64_t sum = a + b;
+   if (ADD64_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = (int64_t)sum;
    ADD_TO_PC(1);
 }
 
@@ -1926,7 +1981,15 @@ DECLARE_INSTRUCTION(DADDU)
 
 DECLARE_INSTRUCTION(DSUB)
 {
-   rrd = rrs - rrt;
+   const uint64_t a = (uint64_t)rrs, b = (uint64_t)rrt;
+   const uint64_t diff = a - b;
+   if (SUB64_OVERFLOWS(a, b, diff))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = (int64_t)diff;
    ADD_TO_PC(1);
 }
 

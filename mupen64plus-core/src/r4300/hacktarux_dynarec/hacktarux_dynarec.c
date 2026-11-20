@@ -1760,22 +1760,12 @@ void genbgtz_idle(void)
 #endif
 }
 
+/* ADD, ADDI, SUB, DADD, DADDI and DSUB raise Integer Overflow, which the
+ * interpreter's versions check; compilers emit the non-trapping forms, so
+ * these are rare enough to run through the interpreter. */
 void genaddi(void)
 {
-#ifdef INTERPRET_ADDI
    gencallinterp((native_type)cached_interpreter_table.ADDI, 0);
-#else
-#ifdef __x86_64__
-   int rs = allocate_register_32((unsigned int *)dst->f.i.rs);
-   int rt = allocate_register_32_w((unsigned int *)dst->f.i.rt);
-#else
-   int rs = allocate_register((unsigned int *)dst->f.i.rs);
-   int rt = allocate_register_w((unsigned int *)dst->f.i.rt);
-#endif
-
-   mov_reg32_reg32(rt, rs);
-   add_reg32_imm32(rt,(int)dst->f.i.immediate);
-#endif
 }
 
 void genaddiu(void)
@@ -2242,27 +2232,7 @@ void genbgtzl_idle(void)
 
 void gendaddi(void)
 {
-#ifdef INTERPRET_DADDI
    gencallinterp((native_type)cached_interpreter_table.DADDI, 0);
-#else
-#ifdef __x86_64__
-   int rs = allocate_register_64((uint64_t *)dst->f.i.rs);
-   int rt = allocate_register_64_w((uint64_t *)dst->f.i.rt);
-
-   mov_reg64_reg64(rt, rs);
-   add_reg64_imm32(rt, (int) dst->f.i.immediate);
-#else
-   int rs1 = allocate_64_register1((unsigned int *)dst->f.i.rs);
-   int rs2 = allocate_64_register2((unsigned int *)dst->f.i.rs);
-   int rt1 = allocate_64_register1_w((unsigned int *)dst->f.i.rt);
-   int rt2 = allocate_64_register2_w((unsigned int *)dst->f.i.rt);
-
-   mov_reg32_reg32(rt1, rs1);
-   mov_reg32_reg32(rt2, rs2);
-   add_reg32_imm32(rt1, dst->f.i.immediate);
-   adc_reg32_imm32(rt2, (int)dst->f.i.immediate>>31);
-#endif
-#endif
 }
 
 void gendaddiu(void)
@@ -4448,43 +4418,7 @@ void genddivu(void)
 
 void genadd(void)
 {
-#ifdef INTERPRET_ADD
    gencallinterp((native_type)cached_interpreter_table.ADD, 0);
-#else
-#ifdef __x86_64__
-   int rs = allocate_register_32((unsigned int *)dst->f.r.rs);
-   int rt = allocate_register_32((unsigned int *)dst->f.r.rt);
-   int rd = allocate_register_32_w((unsigned int *)dst->f.r.rd);
-
-   if (rs == rd)
-      add_reg32_reg32(rd, rt);
-   else if (rt == rd)
-      add_reg32_reg32(rd, rs);
-   else
-   {
-      mov_reg32_reg32(rd, rs);
-      add_reg32_reg32(rd, rt);
-   }
-#else
-   int rs = allocate_register((unsigned int *)dst->f.r.rs);
-   int rt = allocate_register((unsigned int *)dst->f.r.rt);
-   int rd = allocate_register_w((unsigned int *)dst->f.r.rd);
-
-   if (rt != rd && rs != rd)
-   {
-      mov_reg32_reg32(rd, rs);
-      add_reg32_reg32(rd, rt);
-   }
-   else
-   {
-      int temp = lru_register();
-      free_register(temp);
-      mov_reg32_reg32(temp, rs);
-      add_reg32_reg32(temp, rt);
-      mov_reg32_reg32(rd, temp);
-   }
-#endif
-#endif
 }
 
 void genaddu(void)
@@ -4530,46 +4464,7 @@ void genaddu(void)
 
 void gensub(void)
 {
-#ifdef INTERPRET_SUB
    gencallinterp((native_type)cached_interpreter_table.SUB, 0);
-#else
-#ifdef __x86_64__
-   int rs = allocate_register_32((unsigned int *)dst->f.r.rs);
-   int rt = allocate_register_32((unsigned int *)dst->f.r.rt);
-   int rd = allocate_register_32_w((unsigned int *)dst->f.r.rd);
-
-   if (rs == rd)
-      sub_reg32_reg32(rd, rt);
-   else if (rt == rd)
-   {
-      neg_reg32(rd);
-      add_reg32_reg32(rd, rs);
-   }
-   else
-   {
-      mov_reg32_reg32(rd, rs);
-      sub_reg32_reg32(rd, rt);
-   }
-#else
-   int rs = allocate_register((unsigned int *)dst->f.r.rs);
-   int rt = allocate_register((unsigned int *)dst->f.r.rt);
-   int rd = allocate_register_w((unsigned int *)dst->f.r.rd);
-
-   if (rt != rd && rs != rd)
-   {
-      mov_reg32_reg32(rd, rs);
-      sub_reg32_reg32(rd, rt);
-   }
-   else
-   {
-      int temp = lru_register();
-      free_register(temp);
-      mov_reg32_reg32(temp, rs);
-      sub_reg32_reg32(temp, rt);
-      mov_reg32_reg32(rd, temp);
-   }
-#endif
-#endif
 }
 
 void gensubu(void)
@@ -4889,51 +4784,7 @@ void gensltu(void)
 
 void gendadd(void)
 {
-#ifdef INTERPRET_DADD
    gencallinterp((native_type)cached_interpreter_table.DADD, 0);
-#else
-#ifdef __x86_64__
-   int rs = allocate_register_64((uint64_t *)dst->f.r.rs);
-   int rt = allocate_register_64((uint64_t *)dst->f.r.rt);
-   int rd = allocate_register_64_w((uint64_t *)dst->f.r.rd);
-
-   if (rs == rd)
-      add_reg64_reg64(rd, rt);
-   else if (rt == rd)
-      add_reg64_reg64(rd, rs);
-   else
-   {
-      mov_reg64_reg64(rd, rs);
-      add_reg64_reg64(rd, rt);
-   }
-#else
-   int rs1 = allocate_64_register1((unsigned int *)dst->f.r.rs);
-   int rs2 = allocate_64_register2((unsigned int *)dst->f.r.rs);
-   int rt1 = allocate_64_register1((unsigned int *)dst->f.r.rt);
-   int rt2 = allocate_64_register2((unsigned int *)dst->f.r.rt);
-   int rd1 = allocate_64_register1_w((unsigned int *)dst->f.r.rd);
-   int rd2 = allocate_64_register2_w((unsigned int *)dst->f.r.rd);
-
-   if (rt1 != rd1 && rs1 != rd1)
-   {
-      mov_reg32_reg32(rd1, rs1);
-      mov_reg32_reg32(rd2, rs2);
-      add_reg32_reg32(rd1, rt1);
-      adc_reg32_reg32(rd2, rt2);
-   }
-   else
-   {
-      int temp = lru_register();
-      free_register(temp);
-      mov_reg32_reg32(temp, rs1);
-      add_reg32_reg32(temp, rt1);
-      mov_reg32_reg32(rd1, temp);
-      mov_reg32_reg32(temp, rs2);
-      adc_reg32_reg32(temp, rt2);
-      mov_reg32_reg32(rd2, temp);
-   }
-#endif
-#endif
 }
 
 void gendaddu(void)
@@ -4987,54 +4838,7 @@ void gendaddu(void)
 
 void gendsub(void)
 {
-#ifdef INTERPRET_DSUB
    gencallinterp((native_type)cached_interpreter_table.DSUB, 0);
-#else
-#ifdef __x86_64__
-   int rs = allocate_register_64((uint64_t *)dst->f.r.rs);
-   int rt = allocate_register_64((uint64_t *)dst->f.r.rt);
-   int rd = allocate_register_64_w((uint64_t *)dst->f.r.rd);
-
-   if (rs == rd)
-      sub_reg64_reg64(rd, rt);
-   else if (rt == rd)
-   {
-      neg_reg64(rd);
-      add_reg64_reg64(rd, rs);
-   }
-   else
-   {
-      mov_reg64_reg64(rd, rs);
-      sub_reg64_reg64(rd, rt);
-   }
-#else
-   int rs1 = allocate_64_register1((unsigned int *)dst->f.r.rs);
-   int rs2 = allocate_64_register2((unsigned int *)dst->f.r.rs);
-   int rt1 = allocate_64_register1((unsigned int *)dst->f.r.rt);
-   int rt2 = allocate_64_register2((unsigned int *)dst->f.r.rt);
-   int rd1 = allocate_64_register1_w((unsigned int *)dst->f.r.rd);
-   int rd2 = allocate_64_register2_w((unsigned int *)dst->f.r.rd);
-
-   if (rt1 != rd1 && rs1 != rd1)
-   {
-      mov_reg32_reg32(rd1, rs1);
-      mov_reg32_reg32(rd2, rs2);
-      sub_reg32_reg32(rd1, rt1);
-      sbb_reg32_reg32(rd2, rt2);
-   }
-   else
-   {
-      int temp = lru_register();
-      free_register(temp);
-      mov_reg32_reg32(temp, rs1);
-      sub_reg32_reg32(temp, rt1);
-      mov_reg32_reg32(rd1, temp);
-      mov_reg32_reg32(temp, rs2);
-      sbb_reg32_reg32(temp, rt2);
-      mov_reg32_reg32(rd2, temp);
-   }
-#endif
-#endif
 }
 
 void gendsubu(void)

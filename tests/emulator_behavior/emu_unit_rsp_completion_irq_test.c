@@ -2,9 +2,12 @@
  * must wait for SP_INT, while software-raised and older IRQs stay pending. */
 #undef NDEBUG
 #include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <boolean.h>
 #include <stdint.h>
 #include <string.h>
+#include "api/m64p_types.h"
 #include "main/device.h"
 #include "main/rom.h"
 #include "plugin/plugin.h"
@@ -29,7 +32,18 @@ static struct precomp_instr current;
 static unsigned exceptions, runs;
 static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE } task;
 
-void DebugMessage(int level, const char *message, ...) { (void)level; (void)message; }
+static unsigned warnings;
+static char last_warning[256];
+void DebugMessage(int level, const char *message, ...)
+{
+    va_list args;
+    if (level != M64MSG_WARNING)
+        return;
+    ++warnings;
+    va_start(args, message);
+    vsnprintf(last_warning, sizeof last_warning, message, args);
+    va_end(args);
+}
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
 uint32_t *r4300_pc(void) { return &current.addr; }
@@ -203,6 +217,25 @@ int main(void)
         assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
         assert(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_IP2);
     }
+
+    /* A self-halt is reported once per run, with the task type and RSP PC. */
+    reset();
+    warnings = 0;
+    task = HALT_ONLY;
+    g_dev.sp.regs2[SP_PC_REG] = 0x04001ab8;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 1);
+    assert(strstr(last_warning, "halted itself without BREAK") != NULL);
+    assert(strstr(last_warning, "task type 2") != NULL && strstr(last_warning, "RSP PC 0xab8") != NULL);
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 1);
+    task = COMPLETE; /* BREAK exits are not reported */
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 1);
+    reset(); /* power-on starts a new run */
+    task = HALT_ONLY;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 2);
 
     reset();
     task = INCOMPLETE;

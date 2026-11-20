@@ -21,6 +21,9 @@
 
 #include "rsp_core.h"
 
+#include "api/callbacks.h"
+#include "api/m64p_types.h"
+
 #include "main/main.h"
 #include "main/profile.h"
 #include "main/rom.h"
@@ -33,6 +36,12 @@
 
 #include <stdio.h>
 #include <string.h>
+
+/* Whether a microcode that halts itself without BREAK has been reported in
+ * this run. Under the old yield handling such a task was resumed silently;
+ * the warning lets game and boot-sweep logs show whether any shipped
+ * microcode does it. Not emulation state. */
+static int self_halt_reported;
 
 /* An SP DMA stays inside the 4 KiB bank (DMEM or IMEM) that bit 12 of the
  * memory address picks, wrapping there; the skip falls between rows, not
@@ -190,6 +199,7 @@ void poweron_rsp(struct rsp_core* sp)
 
     sp->rsp_task_locked     = 0;
     sp->regs[SP_STATUS_REG] = 1;
+    self_halt_reported      = 0;
 }
 
 
@@ -316,6 +326,16 @@ static int rsp_halted_itself(const struct rsp_core* sp)
     return (sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)) == SP_STATUS_HALT;
 }
 
+static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
+{
+    if (self_halt_reported)
+        return;
+    self_halt_reported = 1;
+    DebugMessage(M64MSG_WARNING,
+          "RSP task halted itself without BREAK (task type %u, RSP PC 0x%03x); reported once per run",
+          (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
+}
+
 /* forward declaration */
 unsigned int hleDoRspCycles(unsigned int value);
 extern uint32_t send_allist_to_hle_rsp;
@@ -376,6 +396,9 @@ void do_SP_Task(struct rsp_core* sp)
         rsp.doRspCycles(0xffffffff);
         sp->regs2[SP_PC_REG] |= save_pc;
     }
+
+    if (rsp_halted_itself(sp))
+        report_self_halt(sp, task_type);
 
     sp->rsp_task_locked = 0;
     /* A plugin that returns with HALT clear has yielded: the task is still

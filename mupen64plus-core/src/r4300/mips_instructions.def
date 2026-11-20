@@ -953,6 +953,9 @@ DECLARE_INSTRUCTION(MTC0)
       stop=1;
   }
   ADD_TO_PC(1);
+  /* A VI taken by the Count, Status or Cause check above ends the frame
+   * only now that the write is complete and PC is the next instruction. */
+  take_deferred_frame_end();
 }
 
 /* COP1 */

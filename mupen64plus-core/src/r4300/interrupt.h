@@ -30,6 +30,18 @@ void init_interrupt(void);
 // (e.g. in the middle of an instruction)
 extern int interrupt_unsafe_state;
 
+/* The frontend gets control at a frame end (the VI) and may save or load a
+ * state there, so the core never yields to it inside an instruction. A VI
+ * taken by an interrupt check inside an instruction (interrupt_unsafe_state)
+ * or inside a branch delay slot leaves the switch pending. An instruction that
+ * may take such a check (MTC0, a store to MI_INTR_MASK) calls this when it has
+ * finished: outside a delay slot the switch happens there; in a delay slot it
+ * happens at the branch's own interrupt check, which ends the branch. */
+void take_deferred_frame_end(void);
+
+/* Drops a pending frame end left by an earlier run (power-on). */
+void clear_deferred_frame_end(void);
+
 void raise_maskable_interrupt(uint32_t cause);
 
 void gen_interrupt(void);

@@ -106,6 +106,7 @@ void r4300_init(void)
     last_addr = UINT32_C(0xa4000040);
     skip_jump = 0;
     dyna_interp = 0;
+    clear_deferred_frame_end();
 
     if (r4300emu == CORE_PURE_INTERPRETER)
     {

@@ -103,6 +103,9 @@ int write_mi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
         check_interrupt();
         cp0_update_count();
         if ((int)(cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
+        /* The store has been made and PC is past it; in a delay slot the
+         * frame end waits for the branch. */
+        take_deferred_frame_end();
         break;
     }
 

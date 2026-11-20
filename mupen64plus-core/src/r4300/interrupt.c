@@ -56,6 +56,64 @@ extern int retro_return(bool just_flipping);
 
 int interrupt_unsafe_state = 0;
 
+/* Frame-end switch to the frontend (see take_deferred_frame_end). Pending: a
+ * VI was taken where the core cannot yield. Forced: the pending switch waits
+ * for the interrupt check that ends the branch whose delay slot took the VI,
+ * so next_interrupt holds Count until that check runs and puts the real value
+ * back. That check then calls gen_interrupt even when no event is due; it
+ * handles exactly the events it would have handled anyway, so the emulated
+ * instruction stream is unchanged. Nothing between the delay slot and that
+ * check reads or writes next_interrupt (an idle-loop skip needs a NOP slot). */
+static int frame_end_pending;
+static int frame_end_forced;
+static uint32_t frame_end_next_interrupt;
+
+/* Whole-instruction point: not inside an instruction's own interrupt check
+ * and not inside a branch delay slot (whose branch has yet to finish).
+ * new_dynarec does not keep the delay_slot flag (and keeps its cycle counter
+ * relative to next_interrupt, which force_interrupt_check would disturb), so
+ * there only the instruction's own check defers the switch. */
+static int frame_end_can_switch(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return !interrupt_unsafe_state;
+#endif
+   return !interrupt_unsafe_state && !g_dev.r4300.delay_slot;
+}
+
+static void switch_to_frontend_if_pending(void)
+{
+   if (frame_end_pending && frame_end_can_switch())
+   {
+      frame_end_pending = 0;
+      retro_return(false);
+   }
+}
+
+static void force_interrupt_check(void)
+{
+   frame_end_next_interrupt = next_interrupt;
+   next_interrupt = g_cp0_regs[CP0_COUNT_REG];
+   frame_end_forced = 1;
+}
+
+void take_deferred_frame_end(void)
+{
+   if (!frame_end_pending || frame_end_forced)
+      return;
+   if (frame_end_can_switch())
+      switch_to_frontend_if_pending();
+   else
+      force_interrupt_check();
+}
+
+void clear_deferred_frame_end(void)
+{
+   frame_end_pending = 0;
+   frame_end_forced = 0;
+}
+
 struct interrupt_event
 {
    int type;
@@ -352,6 +410,9 @@ void load_eventqueue_infos(char *buf)
 void init_interrupt(void)
 {
    SPECIAL_done = 1;
+   /* Every caller sets next_interrupt afresh; a pending frame end survives
+    * (it is taken at the next whole-instruction point). */
+   frame_end_forced = 0;
 
 
    clear_queue(&q);
@@ -526,12 +587,28 @@ void gen_interrupt(void)
       dyna_stop();
    }
 
+   if (frame_end_forced)
+   {
+      frame_end_forced = 0;
+      next_interrupt = frame_end_next_interrupt;
+      /* Called only for the pending frame end: nothing else is due. */
+      if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) < 0)
+      {
+         if (frame_end_can_switch())
+            switch_to_frontend_if_pending();
+         else
+            force_interrupt_check();
+         return;
+      }
+   }
+
    if (!interrupt_unsafe_state)
    {
       if (reset_hard_job)
       {
          reset_hard();
          reset_hard_job = 0;
+         switch_to_frontend_if_pending();
          return;
       }
    }
@@ -549,6 +626,7 @@ void gen_interrupt(void)
 
       last_addr = dest;
       generic_jump_to(dest);
+      switch_to_frontend_if_pending();
       return;
    } 
 
@@ -561,7 +639,9 @@ void gen_interrupt(void)
       case VI_INT:
          remove_interrupt_event();
          vi_vertical_interrupt_event(&g_dev.vi);
-         retro_return(false);
+         /* The frame ends here; the frontend gets control below, or once the
+          * instruction (or branch) running this check has finished. */
+         frame_end_pending = 1;
          break;
 
       case COMPARE_INT:
@@ -628,5 +708,6 @@ void gen_interrupt(void)
          wrapped_exception_general();
          break;
    }
-}
 
+   switch_to_frontend_if_pending();
+}

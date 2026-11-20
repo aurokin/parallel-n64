@@ -509,7 +509,10 @@ wait_for_log_pattern_after() {
   deadline=$(( $(date +%s) + $(timeout_ceiling_seconds "$timeout_seconds") ))
 
   while (( $(date +%s) < deadline )); do
-    if [[ -f "$RA_LOG" ]] && tail -c +"$((start_bytes + 1))" "$RA_LOG" 2>/dev/null | rg -F -q -- "$pattern"; then
+    # rg -q exits at the first match; through a pipe under pipefail, a tail
+    # with more than a pipe buffer still to write dies of SIGPIPE and turns
+    # the match into a miss, so feed rg from a process substitution.
+    if [[ -f "$RA_LOG" ]] && rg -F -q -- "$pattern" < <(tail -c +"$((start_bytes + 1))" "$RA_LOG" 2>/dev/null); then
       return 0
     fi
     sleep 0.2

@@ -274,15 +274,24 @@ PY
   fi
 }
 
+# Whether the log holds a literal pattern past start_bytes. rg -q exits at the
+# first match; fed through a pipe under pipefail, the tail still writing
+# behind it (more than a pipe buffer of later output, e.g. a chatty core)
+# dies of SIGPIPE and turns the match into a miss, so tail feeds rg through a
+# process substitution, whose status pipefail does not see.
+log_after_contains() {
+  local start_bytes="$1" pattern="$2"
+  [[ -f "$RA_LOG" ]] && rg -F -q -- "$pattern" < <(tail -c +"$((start_bytes + 1))" "$RA_LOG" 2>/dev/null)
+}
+
 wait_for_log_pattern_after() {
   local start_bytes="$1" pattern="$2" timeout_seconds="$3" failure_pattern="${4:-}"
   local deadline=$(( $(date +%s) + timeout_seconds ))
   while (( $(date +%s) < deadline )); do
-    if [[ -n "$failure_pattern" && -f "$RA_LOG" ]] &&
-        tail -c +"$((start_bytes + 1))" "$RA_LOG" 2>/dev/null | rg -F -q -- "$failure_pattern"; then
+    if [[ -n "$failure_pattern" ]] && log_after_contains "$start_bytes" "$failure_pattern"; then
       return 2
     fi
-    if [[ -f "$RA_LOG" ]] && tail -c +"$((start_bytes + 1))" "$RA_LOG" 2>/dev/null | rg -F -q -- "$pattern"; then
+    if log_after_contains "$start_bytes" "$pattern"; then
       return 0
     fi
     sleep 0.2

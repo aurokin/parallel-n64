@@ -171,6 +171,27 @@ class DecoderContract(unittest.TestCase):
         state = self.systemtest_body("Finished in 1.00s. Base: Failed 0 of 3 tests (100% success rate)\n")
         self.assertEqual(decoders.decode("systemtest", state, {}, "no viewer output\n").status, "pass")
 
+    def test_systemtest_feature_build_summaries(self):
+        # Feature builds report their own categories, the first on the
+        # "Finished in" line and the rest on the lines after it.
+        log = ("[x] isviewer: Running Timing: Just NOPs...\n"
+               "[x] isviewer: Test 'Timing: Just NOPs' with '3' failed: Measured cycles: 23 expected 3\n"
+               "[x] isviewer: Running Count (overflow)...\n"
+               "[x] isviewer: n64-systemtest 3.0.0 (base=0 timing=1 cycle=1 cp0-hazards=0)\n"
+               "[x] isviewer: Finished in 0.50s. Timing: Failed 1 of 2 tests (50% success rate)\n"
+               "[x] isviewer: Cycle: Failed 0 of 6 tests (100% success rate)\n"
+               "[x] isviewer: \n")
+        verdict = decoders.decode("systemtest", Body().bytes(), {}, log)
+        self.assertEqual(verdict.status, "fail", verdict.detail)
+        self.assertEqual(verdict.observed["categories"], {"Timing": [1, 2], "Cycle": [0, 6]})
+        self.assertEqual((verdict.observed["failed"], verdict.observed["total"]), (1, 8))
+        self.assertEqual(verdict.observed["failed_tests"], ["Timing: Just NOPs"])
+        empty = decoders.decode("systemtest", Body().bytes(), {}, "[x] isviewer: Done, but no tests were executed\n")
+        self.assertEqual(empty.status, "fail")
+        state = self.systemtest_body("Finished in 0.50s. CP0-hazards: Failed 2 of 5 tests (60% success rate)\n")
+        verdict = decoders.decode_systemtest(state)
+        self.assertEqual((verdict.status, verdict.observed["categories"]), ("fail", {"CP0-hazards": [2, 5]}))
+
     def test_isviewer_pieces_are_joined(self):
         log = ("x isviewer+ Test 'a' fai\n"
                "unrelated line\n"
@@ -194,6 +215,8 @@ class ManifestContract(unittest.TestCase):
             self.assertRegex(test["sha256"], r"^[0-9a-f]{64}$")
             self.assertIn(test["suite"], suites)
             self.assertFalse(Path(test["path"]).is_absolute() or ".." in Path(test["path"]).parts)
+            if "build_features" in test:
+                self.assertEqual(suites[test["suite"]]["fetch"]["kind"], "build", test["id"])
             if suites[test["suite"]]["decoder"] == "krom":
                 cells = test["reference_cells"]
                 self.assertTrue(cells, test["id"])
@@ -203,6 +226,7 @@ class ManifestContract(unittest.TestCase):
             self.assertIn(suite["fetch"]["kind"], ("github-raw", "zip", "build"), name)
             for key in ("source", "version", "license", "redistribution"):
                 self.assertTrue(suite.get(key), f"{name}.{key}")
+            self.assertIsInstance(suite.get("gating", True), bool, name)
         engines = {"dynamic_recompiler", "cached_interpreter", "pure_interpreter", "*"}
         for entry in manifest["known_failures"]:
             self.assertIn(entry["test"], ids)
@@ -356,6 +380,25 @@ class RunnerContract(unittest.TestCase):
         record = records["systemtest.base"]
         self.assertEqual((record["verdict"], record["outcome"]), ("fail", "fail"), record["detail"])
         self.assertEqual(record["observed"]["failed_tests"], ["B"])
+
+    def test_failures_of_a_non_gating_suite_are_reported(self):
+        manifest = json.loads(self.manifest.read_text())
+        rom = b"timing" * 8
+        (self.roms / "timing").mkdir()
+        (self.roms / "timing" / "t.z64").write_bytes(rom)
+        manifest["suites"]["timing"] = {"title": "timing", "decoder": "systemtest", "frames": 30, "gating": False,
+                                        "fetch": {"kind": "build"}, "env": {"PARALLEL_N64_ISVIEWER": "1"}}
+        manifest["tests"].append({"id": "systemtest.timing", "suite": "timing", "path": "t.z64",
+                                  "sha256": hashlib.sha256(rom).hexdigest()})
+        self.manifest.write_text(json.dumps(manifest))
+        self.plan["bodies"]["t"] = self.plan["bodies"]["good"]
+        self.plan["isviewer"] = {"t": ["Running A...", "Test 'A' failed: slow",
+                                       "Finished in 1.00s. Timing: Failed 1 of 1 tests (0% success rate)"]}
+        result, records = self.run_runner("timing", "suite=timing")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = records["systemtest.timing"]
+        self.assertEqual((record["verdict"], record["outcome"]), ("fail", "reported"), record["detail"])
+        self.assertTrue((self.root / "timing" / record["bundle"]).is_dir())
 
     def test_nothing_staged_skips(self):
         result, records = self.run_runner("unstaged", "dillon.unstaged")

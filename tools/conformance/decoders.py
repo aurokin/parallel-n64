@@ -10,8 +10,10 @@ decoder reads the evidence the suite does leave in machine state:
   1-based number of the failing case; r30 stays 0 while the test runs.
 * `systemtest`: n64-systemtest (nemu64-test) prints "Running <test>..."
   before every test, a "Test '<test>' ... failed" message per failure and a
-  "Finished in ... Base: Failed F of N tests" summary through its debug
-  output. With PARALLEL_N64_ISVIEWER set the core logs that output
+  "Finished in ... <Category>: Failed F of N tests" summary through its debug
+  output, one category line per test level the build ran (Base for the
+  default build; Timing, Cycle or CP0-hazards for the feature builds). With
+  PARALLEL_N64_ISVIEWER set the core logs that output
   ("isviewer: <line>"), and the decoder reads a per-test list from the log.
   Without the log it falls back to scanning RDRAM for the summary and the
   failure messages the ROM formatted into heap memory.
@@ -52,7 +54,9 @@ GREEN = 0x008000FF
 RED = 0xFF0000FF
 KROM_HEIGHT = 480                # tallest krom screen; shorter screens just end in black
 
-SUMMARY_RE = re.compile(rb"Finished in [0-9.]+s\. Base: Failed (\d+) of (\d+) tests")
+# n64-systemtest's summary categories (src/tests/mod.rs), in print order.
+CATEGORIES = r"(Base|Timing|Cycle|CP0-hazards|Poorly-understood-quirk)"
+SUMMARY_RE = re.compile(rb"Finished in [0-9.]+s\. " + CATEGORIES.encode() + rb": Failed (\d+) of (\d+) tests")
 FAILED_TEST_RE = re.compile(rb"Test '([^'\x00\n]{1,120})'([^\x00\n]{0,200}?) failed")
 
 
@@ -164,7 +168,7 @@ def decode_dillon(body: bytes) -> Verdict:
 
 def decode_systemtest(body: bytes) -> Verdict:
     memory = rdram(body)
-    summaries = {(int(f), int(n)) for f, n in SUMMARY_RE.findall(memory)}
+    summaries = {(category.decode(), int(f), int(n)) for category, f, n in SUMMARY_RE.findall(memory)}
     names = sorted({(name + rest).decode("ascii", "replace").strip()
                     for name, rest in FAILED_TEST_RE.findall(memory)})
     observed = {"failed_tests": names}
@@ -172,15 +176,17 @@ def decode_systemtest(body: bytes) -> Verdict:
         return Verdict("incomplete", "no 'Finished in' summary in RDRAM", observed)
     if len(summaries) > 1:
         return Verdict("fail", f"conflicting summaries in RDRAM: {sorted(summaries)}", observed)
-    failed, total = summaries.pop()
-    observed.update({"failed": failed, "total": total})
+    category, failed, total = summaries.pop()
+    observed.update({"failed": failed, "total": total, "categories": {category: [failed, total]}})
     if failed == 0:
         return Verdict("pass", f"0 of {total} tests failed", observed)
     return Verdict("fail", f"{failed} of {total} tests failed", observed)
 
 
 ISVIEWER_LINE = re.compile(r"isviewer([:+]) (.*)$")
-SUMMARY_LINE = re.compile(r"Finished in [0-9.]+s\. Base: Failed (\d+) of (\d+) tests")
+SUMMARY_LINE = re.compile(r"Finished in [0-9.]+s\. (.*)$")
+CATEGORY_LINE = re.compile(CATEGORIES + r": Failed (\d+) of (\d+) tests")
+NO_TESTS_LINE = "Done, but no tests were executed"
 RUNNING_LINE = re.compile(r"Running (.+)\.\.\.$")
 
 
@@ -210,18 +216,26 @@ def decode_systemtest_log(lines: list[str]) -> Verdict:
     Every test announces itself with "Running <name>..." and passes unless a
     "Test '<name>'[ with '<value>'] failed..." message follows before the next
     announcement (one message per failing value). The summary line ends the
-    run; without it the last announced test is where the ROM stopped.
+    run: one "<Category>: Failed F of N tests" line per test level the build
+    ran, the first on the "Finished in" line itself. Without the summary the
+    last announced test is where the ROM stopped.
     """
     tests: list[dict] = []
-    summary = None
-    for line in lines:
+    categories: dict[str, list[int]] = {}
+    finished = False
+    for index, line in enumerate(lines):
         running = RUNNING_LINE.fullmatch(line)
         if running:
             tests.append({"name": running.group(1), "status": "pass", "failures": []})
             continue
         found = SUMMARY_LINE.search(line)
-        if found:
-            summary = (int(found.group(1)), int(found.group(2)))
+        if found or line == NO_TESTS_LINE:
+            finished = True
+            for text in ([found.group(1)] if found else []) + lines[index + 1:]:
+                category = CATEGORY_LINE.match(text)
+                if not category:
+                    break
+                categories[category.group(1)] = [int(category.group(2)), int(category.group(3))]
             break
         if line.startswith("n64-systemtest "):
             continue  # the version line that precedes the summary
@@ -234,7 +248,7 @@ def decode_systemtest_log(lines: list[str]) -> Verdict:
     failed = [t["name"] for t in tests if t["status"] == "fail"]
     observed = {"tests": tests, "failed_tests": failed,
                 "passed_tests": sum(t["status"] == "pass" for t in tests)}
-    if summary is None:
+    if not finished:
         if not tests:
             return Verdict("incomplete", "no IS-Viewer output from the ROM", observed)
         tests[-1]["status"] = "unfinished"
@@ -242,8 +256,11 @@ def decode_systemtest_log(lines: list[str]) -> Verdict:
         observed["stopped_in"] = tests[-1]["name"]
         return Verdict("incomplete", f"stopped in '{tests[-1]['name']}' after {len(tests) - 1} tests, "
                                      f"{len(observed['failed_tests'])} failed", observed)
-    failures, total = summary
-    observed.update({"failed": failures, "total": total})
+    failures = sum(f for f, _ in categories.values())
+    total = sum(n for _, n in categories.values())
+    observed.update({"failed": failures, "total": total, "categories": categories})
+    if total == 0:
+        return Verdict("fail", "the ROM finished without running a test", observed)
     if failures == 0:
         return Verdict("pass", f"0 of {total} tests failed", observed)
     return Verdict("fail", f"{failures} of {total} tests failed: " + ", ".join(failed[:12])

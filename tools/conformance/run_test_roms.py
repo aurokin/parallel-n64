@@ -13,6 +13,8 @@ Outcomes per test and CPU engine:
   known-fail  a decoded failure the manifest lists for this engine (reported,
               not gating); a session on the wrong engine still fails
   fixed       a listed known failure that now passes (reported; update the manifest)
+  reported    a failure in a suite marked "gating": false, which measures behaviour
+              the core does not claim to model (reported, not gating)
   missing     the ROM is not staged (skip, never a pass)
 
 Exit status: 0 when nothing gating failed, 1 when a test failed or a suite is
@@ -147,6 +149,8 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     # Session errors and wrong engines never qualify for a waiver.
     result["outcome"] = ("fail" if result["verdict"] in ("wrong-engine", "error")
                          else classify(result["verdict"], known, result["observed"]))
+    if result["outcome"] == "fail" and not suite.get("gating", True):
+        result["outcome"] = "reported"
     if known:
         result["known_failure"] = known["reason"]
     if result["outcome"] in ("pass", "known-fail", "fixed") and not args.keep_bundles:

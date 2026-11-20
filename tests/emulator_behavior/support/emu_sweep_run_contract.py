@@ -103,13 +103,13 @@ class SweepRun(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def sweep(self, *extra, plan=None, check_options=False):
+    def sweep(self, *extra, plan=None, check_options=False, env=None):
         argv = ["--roms", str(self.library), "--core", str(self.root / "core.so"), "--profile", "paralleish",
                 "--retroarch-bin", str(self.root / "retroarch"), "--out", str(self.out),
                 "--runtime-class", "fake-1x", "--input", str(self.pattern), "--adapter", str(self.adapter),
                 *([] if check_options else ["--no-option-check"]), *extra]
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.dict(os.environ, {"FAKE_SWEEP_PLAN": json.dumps(plan or {})}), \
+        with mock.patch.dict(os.environ, {"FAKE_SWEEP_PLAN": json.dumps(plan or {}), **(env or {})}), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             status = run.main(argv)
         return status, stdout.getvalue() + stderr.getvalue()
@@ -177,6 +177,24 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(keys["Beta (Europe).zip"], {before["Beta (Europe).zip"]})
         self.assertEqual(len(keys["Alpha (USA).z64"]), 2)
         self.assertEqual(self.starts(), 3)
+
+    def test_adapter_override_variables_select_options_and_separate_runs(self):
+        # The sweep's options file replaces the adapter's, so the variables must reach it through the sweep.
+        self.sweep("--limit", "1", env={"PARALLEL_N64_RSPPLUGIN_OVERRIDE": "cxd4"})
+        status, output = self.sweep("--limit", "1", env={"PARALLEL_N64_RSPPLUGIN_OVERRIDE": "parallel"})
+        self.assertEqual((status, self.starts()), (0, 2), output)
+        runs = sorted((json.loads(p.read_text()) for p in self.out.glob("runs/*/record.json")),
+                      key=lambda r: r["options"]["requested"]["parallel-n64-rspplugin"])
+        self.assertEqual([r["options"]["requested"]["parallel-n64-rspplugin"] for r in runs], ["cxd4", "parallel"])
+        self.assertNotEqual(runs[0]["config_hash"], runs[1]["config_hash"])
+        self.assertIn('parallel-n64-rspplugin = "parallel"',
+                      (self.out / "runs" / runs[1]["key"] / "core-options.opt").read_text())
+        # --option still has the last word.
+        self.out = self.root / "explicit"
+        self.sweep("--limit", "1", "--option", "parallel-n64-rspplugin=cxd4",
+                   env={"PARALLEL_N64_RSPPLUGIN_OVERRIDE": "parallel"})
+        explicit = next(iter(self.records().values()))
+        self.assertEqual(explicit["options"]["requested"]["parallel-n64-rspplugin"], "cxd4")
 
     def test_failures_are_classified(self):
         self.sweep("--limit", "1", plan={"step_fail_at": 20})

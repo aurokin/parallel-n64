@@ -35,6 +35,11 @@ zip member. Other `run.py` options:
 
 - `--option KEY=VALUE` sets a core option on top of the profile, for example
   `--option parallel-n64-cpucore=pure_interpreter`.
+- The adapter's option variables (`PARALLEL_N64_CPUCORE_OVERRIDE`,
+  `PARALLEL_N64_RSPPLUGIN_OVERRIDE`, `PARALLEL_RDP_UPSCALING_OVERRIDE`,
+  `PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE`) become requested options, between the
+  profile and `--option`, because the sweep's own options file replaces the
+  adapter's. Like `--option`, they are checked and part of the config hash.
 - `--input`, `--input-overrides DIR` (see [Input](#input)).
 - `--retry VERDICT` reruns complete runs that have that verdict.
 - `--limit N` runs at most N ROMs, for smoke tests.

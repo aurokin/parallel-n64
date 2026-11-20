@@ -46,6 +46,16 @@ ROM_SUFFIXES = (".z64", ".v64", ".n64")
 # Caller environment that changes what the frontend presents, so it belongs to the condition.
 CONDITION_ENV_PREFIXES = ("RETROARCH_VIDEO_", "MVK_")
 BASE_CONFIG = 'config_save_on_exit = "false"\n'
+# Adapter variables that select a core option. The adapter applies them only to
+# its own options file, which the sweep's frontend.cfg replaces, so the sweep
+# turns them into requested options; they then reach the core, the option check
+# and the config hash like --option.
+ADAPTER_OPTION_ENV = {
+    "PARALLEL_N64_CPUCORE_OVERRIDE": "parallel-n64-cpucore",
+    "PARALLEL_N64_RSPPLUGIN_OVERRIDE": "parallel-n64-rspplugin",
+    "PARALLEL_RDP_UPSCALING_OVERRIDE": "parallel-n64-parallel-rdp-upscaling",
+    "PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE": "parallel-n64-parallel-rdp-native-tex-rect",
+}
 STEP_CHUNK = 120
 
 
@@ -78,6 +88,11 @@ def requested_options(profile: dict[str, Any], overrides: dict[str, str]) -> dic
     """Profile options, then the port-1 accessory, then caller overrides."""
     accessory = profile["port1_accessory"]
     return {**profile.get("options", {}), accessory["option"]: accessory["value"], **overrides}
+
+
+def env_options(env: dict[str, str]) -> dict[str, str]:
+    """Core options selected by the adapter's override variables that are set and non-empty."""
+    return {option: env[name] for name, option in ADAPTER_OPTION_ENV.items() if env.get(name)}
 
 
 def option_problems(requested: dict[str, str], declared: dict[str, dict[str, Any]]) -> list[str]:
@@ -368,7 +383,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.profile not in profiles["cores"]:
             raise SetupError(f"unknown profile {args.profile!r}; known: {', '.join(profiles['cores'])}")
         profile = profiles["cores"][args.profile]
-        requested = requested_options(profile, args.option)
+        from_env = env_options(dict(os.environ))
+        if from_env:
+            print(f"[sweep] options from the environment: {from_env}")
+        requested = requested_options(profile, {**from_env, **args.option})
         default_pattern = input_pattern.load(args.input)
         declared, library = None, {"library_name": None, "library_version": None}
         if not args.no_option_check:

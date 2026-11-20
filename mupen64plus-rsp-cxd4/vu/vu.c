@@ -64,30 +64,14 @@ VECTOR_OPERATION res_V(v16 vs, v16 vt)
     return;
 #endif
 }
-VECTOR_OPERATION res_M(v16 vs, v16 vt)
-{ /* Ultra64 OS did have these, so one could implement this ext. */
-    message("VMUL IQ");
-#ifdef ARCH_MIN_SSE2
-    vt = vs; /* unused */
-    vs = _mm_setzero_si128();
-    return (vt = vs);
-#else
-    vector_wipe(V_result);
-    if (vt == vs)
-        return; /* -Wunused-but-set-parameter */
-    return;
-#endif
-}
-
 /*
  * Op-code-accurate matrix of all the known RSP vector operations.
- * To do:  Either remove VMACQ, or add VRNDP, VRNDN, and VMULQ.
  *
  * Note that these are not our literal function names, just macro names.
  */
 VECTOR_OPERATION (*COP2_C2[8 * 8])(v16, v16) = {
-    VMULF  ,VMULU  ,res_M  ,res_M  ,VMUDL  ,VMUDM  ,VMUDN  ,VMUDH  , /* 000 */
-    VMACF  ,VMACU  ,res_M  ,res_M  ,VMADL  ,VMADM  ,VMADN  ,VMADH  , /* 001 */
+    VMULF  ,VMULU  ,VRNDP  ,VMULQ  ,VMUDL  ,VMUDM  ,VMUDN  ,VMUDH  , /* 000 */
+    VMACF  ,VMACU  ,VRNDN  ,VMACQ  ,VMADL  ,VMADM  ,VMADN  ,VMADH  , /* 001 */
     VADD   ,VSUB   ,res_V  ,VABS   ,VADDC  ,VSUBC  ,res_V  ,res_V  , /* 010 */
     res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,VSAW   ,res_V  ,res_V  , /* 011 */
     VLT    ,VEQ    ,VNE    ,VGE    ,VCL    ,VCH    ,VCR    ,VMRG   , /* 100 */

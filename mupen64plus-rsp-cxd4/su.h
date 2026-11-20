@@ -339,8 +339,9 @@ extern void SRV(unsigned vt, unsigned element, signed offset, unsigned base);
 
 /*
  * Group V vector loads and stores
- * TV and SWV (As of RCP implementation, LTWV opcode was undesired.)
+ * TV, SWV and LWV (LWV has no effect on hardware)
  */
+extern void LWV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void LTV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void SWV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void STV(unsigned vt, unsigned element, signed offset, unsigned base);

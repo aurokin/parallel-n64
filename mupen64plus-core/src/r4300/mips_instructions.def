@@ -559,6 +559,8 @@ DECLARE_INSTRUCTION(LL)
      {
     *lsrtp = SE32(*lsrtp);
     llbit = 1;
+    /* LLAddr holds bits 35:4 of the load's physical address. */
+    g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
      }
 }
 
@@ -572,7 +574,10 @@ DECLARE_INSTRUCTION(LLD)
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
    if (address)
+   {
       llbit = 1;
+      g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
+   }
 }
 
 DECLARE_INSTRUCTION(LWC1)

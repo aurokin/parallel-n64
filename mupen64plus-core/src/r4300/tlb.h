@@ -62,4 +62,9 @@ void tlb_unmap(tlb *entry);
 void tlb_map(tlb *entry);
 uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w);
 
+/* The physical address a load from `vaddr` read: kseg0/kseg1 directly,
+ * mapped segments through the TLB lookup table. Only meaningful once the
+ * load succeeded, so a mapped address has a valid entry. */
+uint32_t physical_address_of_load(uint32_t vaddr);
+
 #endif /* M64P_R4300_TLB_H */

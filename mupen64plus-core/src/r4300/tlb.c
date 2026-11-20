@@ -94,6 +94,13 @@ void tlb_map(tlb *entry)
     }
 }
 
+uint32_t physical_address_of_load(uint32_t vaddr)
+{
+    if ((vaddr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+        return vaddr & UINT32_C(0x1FFFFFFF);
+    return (tlb_LUT_r[vaddr >> 12] & UINT32_C(0x1FFFF000)) | (vaddr & UINT32_C(0xFFF));
+}
+
 uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w)
 {
     if (addresse >= UINT32_C(0x7f000000) && addresse < UINT32_C(0x80000000) && r4300->special_rom == GOLDEN_EYE)

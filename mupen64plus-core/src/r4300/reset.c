@@ -41,6 +41,11 @@ void reset_hard(void)
 
    pifbootrom_hle_execute(&g_dev);
    last_addr = UINT32_C(0xa4000040);
+   /* gen_interrupt runs a pending reset before it consumes skip_jump; a jump
+    * left by an exception in a delay slot must not survive the reset (the
+    * NMI path clears dyna_interp the same way). */
+   skip_jump = 0;
+   dyna_interp = 0;
    next_interrupt = 624999;
    init_interrupt();
 

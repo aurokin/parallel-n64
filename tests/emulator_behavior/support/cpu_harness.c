@@ -115,8 +115,25 @@ void cpu_harness_set_cp0(unsigned index, uint32_t value) { seeded_cp0[index] = v
 uint32_t cpu_harness_read_word(uint32_t physical_address) { return harness_rdram[(physical_address & 0x7FFFFF) / 4]; }
 void cpu_harness_write_word(uint32_t physical_address, uint32_t value) { harness_rdram[(physical_address & 0x7FFFFF) / 4] = value; }
 
-int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
-                    uint32_t load_address)
+void cpu_harness_install_handlers(void)
+{
+   writemem[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writemem[CPU_HARNESS_HOOK >> 16] = hook_handler;
+   writememb[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writememh[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writememd[CPU_HARNESS_STOP >> 16] = stop_handler;
+}
+
+void cpu_harness_stop(void)
+{
+   stop_handler();
+}
+
+/* With boot_words, the program is the ROM's boot code (copied to DMEM 0x40 at
+ * power-on here, and by pifbootrom_hle_execute at every reset); otherwise a
+ * stub at DMEM 0x40 jumps to the RDRAM program. */
+static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t count,
+                       uint32_t load_address, const uint32_t *boot_words, size_t boot_count)
 {
    size_t i;
    uint32_t entry = UINT32_C(0x80000000) | load_address;
@@ -124,6 +141,8 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
    memset(harness_rdram, 0, sizeof(harness_rdram));
    memset(harness_rom, 0, sizeof(harness_rom));
    harness_rom[0] = 0x80; harness_rom[1] = 0x37; harness_rom[2] = 0x12; harness_rom[3] = 0x40;
+   for (i = 0; i < boot_count && 0x40 + 4 * i < 0x1000; ++i)
+      ((uint32_t *)harness_rom)[0x40 / 4 + i] = boot_words[i];
 
    stub_plugin_table(&gfx, sizeof(gfx));
    stub_plugin_table(&rsp, sizeof(rsp));
@@ -138,22 +157,23 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
          vi_clock_from_tv_standard(SYSTEM_NTSC), 60,
          NULL, 0, NULL, 0);
    poweron_device(&g_dev);
-   writemem[CPU_HARNESS_STOP >> 16] = stop_handler;
-   writemem[CPU_HARNESS_HOOK >> 16] = hook_handler;
-   writememb[CPU_HARNESS_STOP >> 16] = stop_handler;
-   writememh[CPU_HARNESS_STOP >> 16] = stop_handler;
-   writememd[CPU_HARNESS_STOP >> 16] = stop_handler;
+   cpu_harness_install_handlers();
 
    for (i = 0; i < queued_count; ++i)
       harness_rdram[(queued[i].address & 0x7FFFFF) / 4] = queued[i].word;
    queued_count = 0;
    for (i = 0; i < count; ++i)
       harness_rdram[(load_address & 0x7FFFFF) / 4 + i] = words[i];
-   /* Boot stub at 0xA4000040: lui k0, entry>>16; ori k0, entry; jr k0; nop. */
-   g_dev.sp.mem[0x40 / 4] = mips_lui(K0, (uint16_t)(entry >> 16));
-   g_dev.sp.mem[0x44 / 4] = mips_ori(K0, K0, (uint16_t)entry);
-   g_dev.sp.mem[0x48 / 4] = mips_jr(K0);
-   g_dev.sp.mem[0x4C / 4] = mips_nop();
+   if (boot_words)
+      memcpy((uint8_t *)g_dev.sp.mem + 0x40, harness_rom + 0x40, 0xfc0);
+   else
+   {
+      /* Boot stub at 0xA4000040: lui k0, entry>>16; ori k0, entry; jr k0; nop. */
+      g_dev.sp.mem[0x40 / 4] = mips_lui(K0, (uint16_t)(entry >> 16));
+      g_dev.sp.mem[0x44 / 4] = mips_ori(K0, K0, (uint16_t)entry);
+      g_dev.sp.mem[0x48 / 4] = mips_jr(K0);
+      g_dev.sp.mem[0x4C / 4] = mips_nop();
+   }
 
    for (i = 0; i < 32; ++i)
       reg[i] = seeded_gpr[i];
@@ -175,4 +195,15 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
       free_blocks();
    alarm(0);
    return stopped;
+}
+
+int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
+                    uint32_t load_address)
+{
+   return run_machine(engine, words, count, load_address, NULL, 0);
+}
+
+int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t count)
+{
+   return run_machine(engine, NULL, 0, 0, words, count);
 }

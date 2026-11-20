@@ -26,6 +26,18 @@ extern const char *const cpu_engine_names[3];
 int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
                     uint32_t load_address);
 
+/* Runs `words` as the cartridge's boot code: it executes from DMEM 0x40
+ * (kseg1 0xA4000040) and is copied there again by every reset
+ * (pifbootrom_hle_execute), which also clears RDRAM. */
+int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t count);
+
+/* Installs the stop and hook write handlers; a hard reset rebuilds the
+ * memory map (poweron_device), so a hook that resets must call it again. */
+void cpu_harness_install_handlers(void);
+
+/* Ends the run from a hook, as a store to CPU_HARNESS_STOP does. */
+void cpu_harness_stop(void);
+
 /* Queues `count` words for physical `address`, copied into RDRAM by the next
  * cpu_harness_run after it clears memory (exception handlers, mapped pages). */
 void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count);

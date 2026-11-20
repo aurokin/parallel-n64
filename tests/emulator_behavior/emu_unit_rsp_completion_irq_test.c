@@ -2,12 +2,17 @@
  * must wait for SP_INT, while software-raised and older IRQs stay pending. */
 #undef NDEBUG
 #include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <boolean.h>
 #include <stdint.h>
 #include <string.h>
+#include "api/m64p_types.h"
 #include "main/device.h"
 #include "main/rom.h"
 #include "plugin/plugin.h"
+#include "rdp/rdp_core.h"
+#include "rsp/rsp_state.h"
 #include "r4300/cp0_private.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
@@ -17,6 +22,8 @@
 struct device g_dev;
 rom_params ROM_PARAMS;
 rsp_plugin_functions rsp;
+gfx_plugin_functions gfx;
+void poweron_fb(struct fb *fb) { (void)fb; }
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
 struct precomp_instr *PC;
 uint32_t skip_jump, next_interrupt, last_addr;
@@ -26,9 +33,20 @@ tlb tlb_e[32];
 
 static struct precomp_instr current;
 static unsigned exceptions, runs;
-static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, INCOMPLETE } task;
+static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE } task;
 
-void DebugMessage(int level, const char *message, ...) { (void)level; (void)message; }
+static unsigned warnings;
+static char last_warning[256];
+void DebugMessage(int level, const char *message, ...)
+{
+    va_list args;
+    if (level != M64MSG_WARNING)
+        return;
+    ++warnings;
+    va_start(args, message);
+    vsnprintf(last_warning, sizeof last_warning, message, args);
+    va_end(args);
+}
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
 uint32_t *r4300_pc(void) { return &current.addr; }
@@ -45,7 +63,6 @@ void vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
-void rdp_interrupt_event(struct rdp_core *dp) { (void)dp; }
 void protect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void unprotect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void new_frame(void) {}
@@ -57,14 +74,21 @@ static unsigned int CALL run_task(unsigned int cycles)
     ++runs;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
-    if (task == HALT_ONLY)
+    if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
     else if (task != INCOMPLETE)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_TASKDONE;
-    if (task == SOFTWARE_IRQ || (task == COMPLETE && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
+    if (task == SOFTWARE_IRQ || task == SELF_HALT_IRQ ||
+        (task == COMPLETE && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
         g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_SP;
     return 0;
 }
+
+/* The plugin's register file, as the savestate and power-on hooks see it. */
+static struct rsp_arch_state plugin_state;
+static unsigned plugin_resets;
+static int get_plugin_state(struct rsp_arch_state *state) { *state = plugin_state; return 1; }
+static void set_plugin_state(const struct rsp_arch_state *state) { plugin_state = *state; ++plugin_resets; }
 
 static void reset(void)
 {
@@ -78,6 +102,8 @@ static void reset(void)
     stop = reset_hard_job = skip_jump = 0;
     init_interrupt();
     remove_event(SPECIAL_INT);
+    rsp.getState = get_plugin_state;
+    rsp.setState = set_plugin_state;
     init_rsp(&g_dev.sp, &g_dev.r4300, &g_dev.dp, &g_dev.ri, 0);
     poweron_rsp(&g_dev.sp);
     g_dev.sp.mem[0xfc0 / 4] = 2;
@@ -183,6 +209,100 @@ int main(void)
     g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
     write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
     assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+
+    /* MTC0 SET_INTR then SET_HALT, no BREAK: the interrupt reaches Cause at
+     * the task's completion time, as a BREAK with INTR_BREAK does, whether
+     * or not INTR_BREAK is set. */
+    for (unsigned status_write = 0x25; status_write <= 0x125; status_write += 0x100)
+    {
+        reset();
+        task = SELF_HALT_IRQ;
+        write_rsp_regs(&g_dev.sp, 0x10, status_write, UINT32_MAX);
+        assert(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT);
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == 0);
+        assert((g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_IP2) == 0);
+        assert(get_event(SP_INT) == 4100);
+        fire_completion();
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
+        assert(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_IP2);
+    }
+
+    /* A self-halt is reported once per run, with the task type and RSP PC. */
+    reset();
+    warnings = 0;
+    task = HALT_ONLY;
+    g_dev.sp.regs2[SP_PC_REG] = 0x04001ab8;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 1);
+    assert(strstr(last_warning, "halted itself without BREAK") != NULL);
+    assert(strstr(last_warning, "task type 2") != NULL && strstr(last_warning, "RSP PC 0xab8") != NULL);
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 1);
+    task = COMPLETE; /* BREAK exits are not reported */
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 1);
+    reset(); /* power-on starts a new run */
+    task = HALT_ONLY;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 2);
+
+    /* A graphics task started while the DP is frozen waits for the
+     * unfreeze, which runs it even with an old BROKE still set. */
+    reset();
+    init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+    g_dev.sp.mem[0xfc0 / 4] = 1;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+    g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
+    assert(runs == 0 && !(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
+    write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+    assert(runs == 1);
+
+    /* A state saved while a task is yielded keeps the lock through the PRSP
+     * trailer, so the CPU's next SP_STATUS write after SP_INT resumes the
+     * task as in the saving run; without the trailer it never resumes. */
+    {
+        unsigned char trailer[RSP_TRAILER_SIZE];
+        for (int with_trailer = 0; with_trailer <= 1; ++with_trailer)
+        {
+            reset();
+            task = INCOMPLETE;
+            write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+            assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+            assert(rsp_trailer_write(&g_dev.sp, trailer));
+            g_dev.sp.rsp_task_locked = 0; /* what a load used to leave */
+            if (with_trailer)
+                assert(rsp_trailer_apply(&g_dev.sp, trailer, sizeof trailer));
+            fire_completion();
+            write_rsp_regs(&g_dev.sp, 0x10, 0x8, UINT32_MAX); /* the handler clears the interrupt */
+            assert(runs == (with_trailer ? 2u : 1u));
+        }
+
+        /* Banjo-Kazooie/Tooie save with a graphics task waiting on a frozen
+         * DP: HALT is clear but nothing is locked, and the unfreeze still
+         * starts the task after a load. */
+        reset();
+        init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+        g_dev.sp.mem[0xfc0 / 4] = 1;
+        g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(runs == 0 && g_dev.sp.rsp_task_locked == 0);
+        assert(rsp_trailer_write(&g_dev.sp, trailer));
+        g_dev.sp.rsp_task_locked = 1;
+        assert(rsp_trailer_apply(&g_dev.sp, trailer, sizeof trailer));
+        assert(g_dev.sp.rsp_task_locked == 0);
+        write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+        assert(runs == 1);
+    }
+
+    /* Power-on returns the plugin's register file and SP_STATUS timeout to
+     * a fresh process's values, so a reset or a second game starts alike. */
+    memset(&plugin_state, 0xa5, sizeof plugin_state);
+    plugin_resets = 0;
+    poweron_rsp(&g_dev.sp);
+    assert(plugin_resets == 1 && plugin_state.status_timeout == RSP_STATE_STATUS_TIMEOUT);
+    assert(plugin_state.sr[31] == 0 && plugin_state.vr[31][7] == 0 && plugin_state.acc[2][7] == 0);
+    assert(plugin_state.vco == 0 && plugin_state.dp == 0 && plugin_state.div_out == 0);
 
     reset();
     task = INCOMPLETE;

@@ -184,6 +184,75 @@ target_compile_features(emu_unit_cxd4_dma_test PRIVATE c_std_99)
 add_test(NAME emu.unit.cxd4_dma COMMAND emu_unit_cxd4_dma_test)
 set_tests_properties(emu.unit.cxd4_dma PROPERTIES TIMEOUT 10)
 
+# paraLLEl-RSP's JIT (GNU Lightning) is built for x86_64 only.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set(parallel_rsp_dir "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-paraLLEl")
+  file(GLOB parallel_rsp_core_sources "${parallel_rsp_dir}/rsp/*.cpp")
+  add_executable(emu_unit_parallel_rsp_halt_gate_test
+    emu_unit_parallel_rsp_halt_gate_test.cpp
+    "${parallel_rsp_dir}/parallel.cpp"
+    "${parallel_rsp_dir}/rsp_disasm.cpp"
+    "${parallel_rsp_dir}/rsp_jit.cpp"
+    "${parallel_rsp_dir}/jit_allocator.cpp"
+    "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
+    ${parallel_rsp_core_sources}
+    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
+    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+  target_include_directories(emu_unit_parallel_rsp_halt_gate_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${parallel_rsp_dir}/arch/x86_64/rsp"
+    "${parallel_rsp_dir}/lightning/include"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include")
+  target_compile_definitions(emu_unit_parallel_rsp_halt_gate_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2)
+  target_compile_options(emu_unit_parallel_rsp_halt_gate_test PRIVATE -msse2 -fcommon)
+  target_link_libraries(emu_unit_parallel_rsp_halt_gate_test PRIVATE pthread)
+  add_test(NAME emu.unit.parallel_rsp_halt_gate COMMAND emu_unit_parallel_rsp_halt_gate_test)
+  set_tests_properties(emu.unit.parallel_rsp_halt_gate PROPERTIES TIMEOUT 10)
+
+  # Both LLE RSPs in one binary, to move a yielded task between them.
+  add_executable(emu_unit_rsp_state_roundtrip_test
+    emu_unit_rsp_state_roundtrip_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    "${parallel_rsp_dir}/parallel.cpp"
+    "${parallel_rsp_dir}/rsp_disasm.cpp"
+    "${parallel_rsp_dir}/rsp_jit.cpp"
+    "${parallel_rsp_dir}/jit_allocator.cpp"
+    "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
+    ${parallel_rsp_core_sources}
+    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
+    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+  target_include_directories(emu_unit_rsp_state_roundtrip_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${parallel_rsp_dir}/arch/x86_64/rsp"
+    "${parallel_rsp_dir}/lightning/include"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_state_roundtrip_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_state_roundtrip_test PRIVATE -msse2 -fcommon)
+  target_link_libraries(emu_unit_rsp_state_roundtrip_test PRIVATE pthread)
+  add_test(NAME emu.unit.rsp_state_roundtrip COMMAND emu_unit_rsp_state_roundtrip_test)
+  set_tests_properties(emu.unit.rsp_state_roundtrip PROPERTIES TIMEOUT 10)
+endif()
+
 add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)
 target_include_directories(emu_unit_cxd4_halt_gate_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4"
@@ -577,6 +646,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
   target_compile_options(emu_unit_ll_lladdr_test PRIVATE -ffunction-sections -fdata-sections)
   target_link_options(emu_unit_ll_lladdr_test PRIVATE -Wl,--gc-sections)
   add_test(NAME emu.unit.ll_lladdr COMMAND emu_unit_ll_lladdr_test)
+
+  add_executable(emu_unit_ll_lladdr_pure_test
+    emu_unit_ll_lladdr_pure_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  )
+  target_include_directories(emu_unit_ll_lladdr_pure_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  )
+  target_compile_definitions(emu_unit_ll_lladdr_pure_test PRIVATE M64P_CORE_PROTOTYPES)
+  target_compile_features(emu_unit_ll_lladdr_pure_test PRIVATE c_std_99)
+  target_compile_options(emu_unit_ll_lladdr_pure_test PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(emu_unit_ll_lladdr_pure_test PRIVATE -Wl,--gc-sections)
+  add_test(NAME emu.unit.ll_lladdr_pure COMMAND emu_unit_ll_lladdr_pure_test)
 endif()
 
 add_executable(emu_unit_snap_cheat_gating_test
@@ -635,6 +721,7 @@ add_test(NAME emu.unit.expansion_pak_option COMMAND emu_unit_expansion_pak_optio
 add_executable(emu_unit_savestate_rsp_lock_test
   emu_unit_savestate_rsp_lock_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_rsp_lock_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -647,6 +734,8 @@ add_test(NAME emu.unit.savestate_rsp_lock COMMAND emu_unit_savestate_rsp_lock_te
 add_executable(emu_unit_rsp_completion_irq_test
   emu_unit_rsp_completion_irq_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
 target_include_directories(emu_unit_rsp_completion_irq_test PRIVATE

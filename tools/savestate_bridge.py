@@ -63,6 +63,7 @@ SPECIAL_INT = 0x020              # count wrap: 0 here; next re-derives a half-wr
 CART_INT = 0x800                 # ours; next uses 0x800 for RSP_DMA_EVT
 OURS_EVENTS = frozenset(1 << bit for bit in range(12))
 EVENT_END = 0xFFFFFFFF
+PRSP_PAYLOAD = 712                  # rsp/rsp_state.h RSP_TRAILER_PAYLOAD
 
 # mupen64plus-next flashram modes and their closest equivalents here. This core
 # keeps a 64-bit status whose high word is the chip status register.
@@ -274,20 +275,53 @@ def inspect(data: bytes) -> str:
         f"rsp halted  {bool(u32(raw, SP_STATUS) & SP_STATUS_HALT)}  cp0 status {status:08x} "
         f"(FR={int(bool(status & CP0_STATUS_FR))})",
         "events      " + " ".join(f"{kind:#x}@{count:08x}" for kind, count in events),
-        *([f"rdp noise   base primitive index {rdp_noise}"] if (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
+        *([f"rdp noise   base primitive index {rdp_noise}"] if ours and (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
+        *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
     ])
+
+
+def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, int, bytes]]]:
+    """Trailers after the event queue: the PRDP noise seed, then self-describing chunks.
+
+    PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
+    4-byte tag, a version and a payload length (little-endian), then the
+    payload; currently only "PRSP" (docs/SAVESTATE_FORMAT.md).
+    """
+    offset = queue_at
+    while offset + 4 <= len(body):
+        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
+            break
+        offset += 8
+    else:
+        return None, []
+    offset += 4
+    noise = None
+    if body[offset:offset + 4] == b"PRDP" and offset + 12 <= len(body):
+        if struct.unpack_from("<I", body, offset + 4)[0] == 1:
+            noise = struct.unpack_from("<I", body, offset + 8)[0]
+        offset += 12
+    chunks = []
+    while offset + 12 <= len(body):
+        tag = body[offset:offset + 4]
+        version, size = struct.unpack_from("<2I", body, offset + 4)
+        if offset + 12 + size > len(body):
+            break  # not a chunk (other layouts pad the queue); stop, as the core does
+        chunks.append((tag, version, body[offset + 12:offset + 12 + size]))
+        offset += 12 + size
+    return noise, chunks
 
 
 def rdp_trailer(body: bytes, queue_at: int) -> int | None:
     """The ParaLLEl-RDP noise-seed counter from a "PRDP" trailer after the event queue, if present."""
-    offset = queue_at
-    while offset + 4 <= len(body):
-        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
-            tail = body[offset + 4:]
-            if len(tail) == 12 and tail[:4] == b"PRDP" and struct.unpack_from("<I", tail, 4)[0] == 1:
-                return struct.unpack_from("<I", tail, 8)[0]
-            return None
-        offset += 8
+    return trailers(body, queue_at)[0]
+
+
+def rsp_trailer(body: bytes, queue_at: int) -> dict | None:
+    """Summary of a version-1 "PRSP" RSP trailer, if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRSP" and version == 1 and len(payload) == PRSP_PAYLOAD:
+            core_flags, timeout = struct.unpack_from("<2I", payload, 0)
+            return {"task_locked": bool(core_flags & 1), "status_timeout": timeout}
     return None
 
 

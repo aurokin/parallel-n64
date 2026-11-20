@@ -207,6 +207,18 @@ With both, nine probe states across Ocarina of Time, Majora's Mask, GoldenEye an
 Paper Mario reproduce, and a seven-chunk Ocarina of Time recording with inputs
 replays chunk for chunk from fresh processes (six chunks start from saves).
 
+A third cause, found by code reading in November 2026 and fixed without a
+runtime reproduction: a state saved while an RSP task is yielded (SP_STATUS.HALT
+clear, `rsp_task_locked` set) lost the lock on load, and with it the CPU's way
+to resume the task, while the RSP's registers and the plugins' SP_STATUS timeout
+were not saved at all. States now carry a `PRSP` trailer with the lock and an
+RSP-neutral register file ([savestate trailers](SAVESTATE_FORMAT.md)). None of
+the 288 scenario-corpus start states was saved while a task was yielded; the
+five with HALT clear are Banjo-Kazooie/Tooie graphics tasks waiting on a frozen
+DP, which resume through the unfreeze and need no lock. Games whose microcode
+polls SP_STATUS or the semaphore (Gauntlet Legends, World Driver Championship,
+Stunt Racer 64, Factor 5 titles) are the ones that yield.
+
 Original report (October 16):
 
 Replaying 90 recorded Paper Mario segments with the recording core and

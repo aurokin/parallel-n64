@@ -20,6 +20,10 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include "rsp_core.h"
+#include "rsp_state.h"
+
+#include "api/callbacks.h"
+#include "api/m64p_types.h"
 
 #include "main/main.h"
 #include "main/profile.h"
@@ -33,6 +37,12 @@
 
 #include <stdio.h>
 #include <string.h>
+
+/* Whether a microcode that halts itself without BREAK has been reported in
+ * this run. Under the old yield handling such a task was resumed silently;
+ * the warning lets game and boot-sweep logs show whether any shipped
+ * microcode does it. Not emulation state. */
+static int self_halt_reported;
 
 /* An SP DMA stays inside the 4 KiB bank (DMEM or IMEM) that bit 12 of the
  * memory address picks, wrapping there; the skip falls between rows, not
@@ -184,12 +194,21 @@ void init_rsp(struct rsp_core* sp,
 
 void poweron_rsp(struct rsp_core* sp)
 {
+    struct rsp_arch_state plugin_state;
+
     memset(sp->mem, 0, SP_MEM_SIZE);
     memset(sp->regs, 0, SP_REGS_COUNT*sizeof(uint32_t));
     memset(sp->regs2, 0, SP_REGS2_COUNT*sizeof(uint32_t));
 
     sp->rsp_task_locked     = 0;
     sp->regs[SP_STATUS_REG] = 1;
+    self_halt_reported      = 0;
+
+    /* The plugin's register file and SP_STATUS timeout otherwise outlive a
+     * reset or a second game in the same process; start them as a fresh
+     * process does. */
+    rsp_state_power_on(&plugin_state);
+    rsp.setState(&plugin_state);
 }
 
 
@@ -309,6 +328,23 @@ int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mas
     return 0;
 }
 
+/* A task stopped by setting HALT itself: the other way a plugin returns
+ * with HALT set, BREAK, also sets BROKE. */
+static int rsp_halted_itself(const struct rsp_core* sp)
+{
+    return (sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)) == SP_STATUS_HALT;
+}
+
+static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
+{
+    if (self_halt_reported)
+        return;
+    self_halt_reported = 1;
+    DebugMessage(M64MSG_WARNING,
+          "RSP task halted itself without BREAK (task type %u, RSP PC 0x%03x); reported once per run",
+          (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
+}
+
 void do_SP_Task(struct rsp_core* sp)
 {
     uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
@@ -363,6 +399,9 @@ void do_SP_Task(struct rsp_core* sp)
         sp->regs2[SP_PC_REG] |= save_pc;
     }
 
+    if (rsp_halted_itself(sp))
+        report_self_halt(sp, task_type);
+
     sp->rsp_task_locked = 0;
     /* A plugin that returns with HALT clear has yielded: the task is still
      * running, whatever BROKE says from before it started. */
@@ -373,13 +412,18 @@ void do_SP_Task(struct rsp_core* sp)
 	sp->rsp_task_locked = 1;
 	add_interrupt_event(SP_INT, 1000);
     }
-    else if ((sp->regs[SP_STATUS_REG] & (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE)) ==
-             (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE) &&
+    else if (((sp->regs[SP_STATUS_REG] & (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE)) ==
+              (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE) ||
+              (!sp_intr_pending && rsp_halted_itself(sp))) &&
              (sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SP))
     {
         /* The plugin ran synchronously inside the CPU's SP_STATUS store.
          * Deliver its break after the caller can leave the task-start path,
          * preserving any older interrupt the CPU has not acknowledged.
+         * A task that raised SP_INTR itself (MTC0 SET_INTR) and then halted
+         * without BREAK is delivered the same way; on hardware both lines
+         * rise when the RSP executes the instruction (ares rsp/io.cpp,
+         * interpreter-ipu.cpp BREAK).
          * The plugin interrupt callback is inert; if it starts updating
          * Cause or CHECK_INT, those must also be deferred by this path.
          * Match the upstream audio delay: a 1000-count audio completion
@@ -394,6 +438,9 @@ void do_SP_Task(struct rsp_core* sp)
 
 void rsp_interrupt_event(struct rsp_core* sp)
 {
-   if ((sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK) != 0)
+   /* SP_INT completes a BREAK with INTR_BREAK, a yielded task, or a task that
+    * halted itself after raising SP_INTR. The last one is recognised from
+    * SP_STATUS (halted, not broke), so a loaded state decides the same way. */
+   if ((sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK) != 0 || rsp_halted_itself(sp))
       raise_rcp_interrupt(sp->r4300, MI_INTR_SP);
 }

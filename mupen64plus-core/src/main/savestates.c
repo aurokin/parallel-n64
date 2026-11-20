@@ -47,6 +47,7 @@
 #include "../rdp/rdp_core.h"
 #include "../ri/ri_controller.h"
 #include "../rsp/rsp_core.h"
+#include "../rsp/rsp_state.h"
 #include "../si/si_controller.h"
 #include "../vi/vi_controller.h"
 #include "osal/preproc.h"
@@ -136,28 +137,30 @@ static void write_le32(unsigned char *p, uint32_t v)
    p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
 }
 
-/* Applies a trailer that follows the event queue starting at `queue`. */
-static void load_rdp_trailer(const unsigned char *queue, size_t remaining)
+/* Trailers follow the event queue's terminator: first the fixed-size "PRDP"
+ * noise seed (when the renderer provides one), then self-describing chunks
+ * (tag, version, payload length, payload), currently only "PRSP". Returns the
+ * offset of the first chunk after the queue that starts at `queue`. */
+static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
    uint32_t version, value;
-   if (!savestate_rdp_noise_set)
-      return;
    while (offset + 4 <= remaining && memcmp(queue + offset, "\xff\xff\xff\xff", 4) != 0)
       offset += 8; /* event entries are (type, count) pairs */
    offset += 4;
    if (offset + RDP_TRAILER_SIZE > remaining || memcmp(queue + offset, rdp_trailer_magic, 4) != 0)
-      return;
+      return offset;
    version = read_le32(queue + offset + 4);
    value = read_le32(queue + offset + 8);
-   if (version == RDP_TRAILER_VERSION)
+   if (version == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
       savestate_rdp_noise_set(value);
+   return offset + RDP_TRAILER_SIZE;
 }
 
 int savestates_load_m64p(const unsigned char *data, size_t size)
 {
    char queue[1024];
-   size_t remaining;
+   size_t remaining, chunks;
    int version;
    int i;
    uint32_t FCR31;
@@ -175,7 +178,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       char scratch[1024];
       size_t full = savestates_get_m64p_size();
-      size_t qlen = (size_t)save_eventqueue_infos(scratch) + rdp_trailer_size();
+      size_t qlen = (size_t)save_eventqueue_infos(scratch) + rdp_trailer_size() + RSP_TRAILER_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -392,11 +395,14 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    memcpy(queue, curr, remaining < sizeof(queue) ? remaining : sizeof(queue));
    to_little_endian_buffer(queue, 4, 256);
    load_eventqueue_infos(queue);
-   load_rdp_trailer(curr, remaining);
+   chunks = load_rdp_trailer(curr, remaining);
 
    *r4300_last_addr() = *r4300_pc();
-   /* This transient task lock is not stored in the fork's state format. */
-   g_dev.sp.rsp_task_locked = 0;
+   /* A state with a PRSP trailer restores the RSP task lock and register file.
+    * One without it (saved before the trailer existed) loads as it always
+    * has: the lock is dropped and the live RSP registers are kept. */
+   if (chunks > remaining || !rsp_trailer_apply(&g_dev.sp, curr + chunks, remaining - chunks))
+      g_dev.sp.rsp_task_locked = 0;
 
    /* deliver callback to indicate 
     * completion of state loading operation */
@@ -636,6 +642,15 @@ static int savestates_write_m64p(savestate_writer *writer)
       write_le32(trailer + 4, RDP_TRAILER_VERSION);
       write_le32(trailer + 8, savestate_rdp_noise_get());
       WRITEARRAY(writer, trailer, unsigned char, RDP_TRAILER_SIZE);
+   }
+
+   {
+      /* Always present, so identical moments give identical files; the
+       * plugin refuses if its state is not architectural at this point. */
+      unsigned char trailer[RSP_TRAILER_SIZE];
+      if (!rsp_trailer_write(&g_dev.sp, trailer))
+         return 0;
+      WRITEARRAY(writer, trailer, unsigned char, RSP_TRAILER_SIZE);
    }
 
    return 1;

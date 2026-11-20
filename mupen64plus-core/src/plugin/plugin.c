@@ -203,18 +203,22 @@ static m64p_error plugin_start_input(void)
    return M64ERR_SUCCESS;
 }
 
-/* RSP */
+/* RSP. Each plugin also exposes its register file for savestates. */
 #define DEFINE_RSP(X) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
     EXPORT void CALL X##RomClosed(void); \
+    EXPORT int CALL X##GetState(struct rsp_arch_state *state); \
+    EXPORT void CALL X##SetState(const struct rsp_arch_state *state); \
     \
     static const rsp_plugin_functions rsp_##X = { \
         X##PluginGetVersion, \
         X##DoRspCycles, \
         X##InitiateRSP, \
-        X##RomClosed \
+        X##RomClosed, \
+        X##GetState, \
+        X##SetState \
     }
 
 DEFINE_RSP(cxd4);

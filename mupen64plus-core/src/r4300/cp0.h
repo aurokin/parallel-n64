@@ -153,16 +153,18 @@ static inline uint32_t cp0_random_index(const uint32_t* regs)
 }
 
 /* Random as MFC0 reads it. With Wired below 32 it is the TLBWR index above.
- * With Wired 32-63 hardware reads span 0..63 (n64-systemtest tlb "Wired
- * OOB/Random"; ares returns a random 6-bit value there). A hash of the
- * instruction count keeps the value deterministic; a plain countdown can lock
- * in phase with a periodic reader and miss part of the range. The TLBWR index
- * stays clamped to the 32 entries. */
+ * With Wired 32-63 the 6-bit register counts down from 31 through 0, wraps to
+ * 63 and reloads 31 when it reaches Wired, so reads span 0..63 (n64-systemtest
+ * tlb "Wired OOB/Random"); the TLBWR index stays clamped to the 32 entries.
+ * It is a strict countdown, as on hardware, so a reader whose loop length
+ * depends on the value read can lock in phase with it; with this core's
+ * instruction timing the systemtest reader can then miss part of the range. */
 static inline uint32_t cp0_random_value(const uint32_t* regs)
 {
-    if ((regs[CP0_WIRED_REG] & 63) < 32)
+    uint32_t wired = regs[CP0_WIRED_REG] & 63;
+    if (wired < 32)
         return cp0_random_index(regs);
-    return ((regs[CP0_COUNT_REG] / 2) * UINT32_C(0x9E3779B1)) >> 26;
+    return (31 - (regs[CP0_COUNT_REG] / 2) % (96 - wired)) & 63;
 }
 
 #endif /* M64P_R4300_CP0_H */

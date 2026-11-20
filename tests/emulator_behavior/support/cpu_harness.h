@@ -24,6 +24,10 @@ extern const char *const cpu_engine_names[3];
 int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
                     uint32_t load_address);
 
+/* Queues `count` words for physical `address`, copied into RDRAM by the next
+ * cpu_harness_run after it clears memory (exception handlers, mapped pages). */
+void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count);
+
 /* Registers seeded before the run (cleared by every cpu_harness_run). */
 void cpu_harness_set_gpr(unsigned index, uint64_t value);
 uint64_t cpu_harness_gpr(unsigned index);

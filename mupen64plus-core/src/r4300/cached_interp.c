@@ -235,14 +235,16 @@ static void FIN_BLOCK(void)
 #endif
       /* Used by dynarec only, check should be unnecessary */
 #endif
+      /* When fetching the delay slot raised an exception (a TLB miss on the
+       * next page), PC is already the vector and skip_jump makes the branch
+       * finish the exception entry; nothing executes here, or the vector's
+       * first instruction would run twice. */
       if (!skip_jump)
       {
          PC->ops();
          actual = blk;
          PC = inst+1;
       }
-      else
-         PC->ops();
 
       if (r4300emu == CORE_DYNAREC) dyna_jump();
    }
@@ -267,9 +269,20 @@ static void NOTCOMPILED(void)
    /* The preceeding update_debugger SHOULD be unnecessary since it should have been
       called before NOTCOMPILED would have been executed */
 #endif
-   PC->ops();
+   /* The recompiler runs the first instruction of a fresh block here, in the
+    * interpreter, so mark it as an interpreted instruction (as gencallinterp
+    * with a jump does): a branch's delay slot that raises an exception must
+    * suppress the branch through skip_jump rather than be treated as native
+    * code that the exception has already left. */
    if (r4300emu == CORE_DYNAREC)
+   {
+      dyna_interp = 1;
+      PC->ops();
+      dyna_interp = 0;
       dyna_jump();
+   }
+   else
+      PC->ops();
 }
 
 static void NOTCOMPILED2(void)

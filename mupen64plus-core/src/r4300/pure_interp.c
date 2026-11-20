@@ -180,7 +180,15 @@ static void InterpretOpcode(void);
 
 void InterpretOpcode(void)
 {
-	uint32_t op = *fast_mem_access(PC->addr);
+	const uint32_t fetch_address = PC->addr;
+	const uint32_t *word = fast_mem_access(fetch_address);
+	uint32_t op;
+	/* A fetch that raised an exception (TLB miss or invalid page) has moved
+	 * PC to the vector; execute nothing, or the word at physical address 0
+	 * would run as this instruction (or as a branch's delay slot). */
+	if (PC->addr != fetch_address)
+		return;
+	op = *word;
 	switch ((op >> 26) & 0x3F) {
 	case 0: /* SPECIAL prefix */
 		switch (op & 0x3F) {

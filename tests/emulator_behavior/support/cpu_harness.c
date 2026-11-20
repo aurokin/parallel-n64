@@ -71,6 +71,17 @@ static int64_t seeded_gpr[32];
 static uint32_t seeded_cp0[32];
 static uint32_t seeded_cp0_mask;
 static int stopped;
+static struct { uint32_t address; uint32_t word; } queued[8192];
+static size_t queued_count;
+
+void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count && queued_count < sizeof(queued) / sizeof(queued[0]); ++i) {
+      queued[queued_count].address = address + 4 * (uint32_t)i;
+      queued[queued_count++].word = words[i];
+   }
+}
 
 static void stop_handler(void)
 {
@@ -123,6 +134,9 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
    writememh[CPU_HARNESS_STOP >> 16] = stop_handler;
    writememd[CPU_HARNESS_STOP >> 16] = stop_handler;
 
+   for (i = 0; i < queued_count; ++i)
+      harness_rdram[(queued[i].address & 0x7FFFFF) / 4] = queued[i].word;
+   queued_count = 0;
    for (i = 0; i < count; ++i)
       harness_rdram[(load_address & 0x7FFFFF) / 4 + i] = words[i];
    /* Boot stub at 0xA4000040: lui k0, entry>>16; ori k0, entry; jr k0; nop. */

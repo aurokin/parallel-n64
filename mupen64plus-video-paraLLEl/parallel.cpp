@@ -155,11 +155,6 @@ void parallel_begin_frame()
 		RDP::begin_frame();
 }
 
-void parallel_set_synchronous_rdp(bool enable)
-{
-	RDP::synchronous = enable;
-}
-
 void parallel_set_divot_filter(bool enable)
 {
 	RDP::divot_filter = enable;

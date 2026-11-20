@@ -18,7 +18,6 @@ struct CommandIngestState
 struct CommandIngestHooks
 {
 	bool frontend_available = false;
-	bool synchronous = false;
 	void *userdata = nullptr;
 
 	void (*enqueue_command)(void *userdata, unsigned num_words, const uint32_t *words) = nullptr;
@@ -109,11 +108,13 @@ inline void process_command_ingest(CommandIngestState &state,
 		if (command >= 8 && hooks.frontend_available && hooks.enqueue_command)
 			hooks.enqueue_command(hooks.userdata, cmd_length * 2, &state.cmd_data[2 * state.cmd_cur]);
 
-		// SyncFull (opcode 0x29).
+		// SyncFull (opcode 0x29). The renderer finishes the submitted work
+		// before the DP interrupt, so RDRAM holds its output when the CPU
+		// sees the interrupt.
 		if (command == 0x29)
 		{
 			dpc_status_reg &= ~(DP_STATUS_PIPE_BUSY | DP_STATUS_CMD_BUSY | DP_STATUS_START_GCLK);
-			if (hooks.synchronous && hooks.frontend_available && hooks.signal_timeline && hooks.wait_for_timeline)
+			if (hooks.frontend_available && hooks.signal_timeline && hooks.wait_for_timeline)
 				hooks.wait_for_timeline(hooks.userdata, hooks.signal_timeline(hooks.userdata));
 			if (hooks.raise_dp_interrupt)
 				hooks.raise_dp_interrupt(hooks.userdata);

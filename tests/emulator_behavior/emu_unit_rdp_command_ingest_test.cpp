@@ -73,11 +73,10 @@ static void cb_interrupt(void *userdata)
 	h->order.push_back(3);
 }
 
-static CommandIngestHooks make_hooks(CallbackHarness &h, bool frontend, bool synchronous)
+static CommandIngestHooks make_hooks(CallbackHarness &h, bool frontend)
 {
 	CommandIngestHooks hooks = {};
 	hooks.frontend_available = frontend;
-	hooks.synchronous = synchronous;
 	hooks.userdata = &h;
 	hooks.enqueue_command = &cb_enqueue;
 	hooks.signal_timeline = &cb_signal;
@@ -111,7 +110,7 @@ static void test_dram_path_alignment_and_enqueue()
 	uint32_t dpc_current = 0x5u;
 	uint32_t dpc_status = DP_STATUS_FREEZE;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -147,13 +146,13 @@ static void test_xbus_path_alignment_and_syncfull_interrupt()
 	uint32_t dpc_current = 0x9u;
 	uint32_t dpc_status = DP_STATUS_FREEZE | DP_STATUS_XBUS_DMA;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, false);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 	check(h.enqueue_calls == 0, "frontend disabled should skip enqueue");
 	check(h.interrupt_calls == 1, "SyncFull should raise one interrupt");
-	check(h.signal_calls == 0 && h.wait_calls == 0, "async mode should not signal/wait");
+	check(h.signal_calls == 0 && h.wait_calls == 0, "frontend-disabled SyncFull should not signal/wait");
 	check(dpc_current == dpc_end, "DPC current should move to end");
 }
 
@@ -179,7 +178,7 @@ static void test_list_leaves_dpc_start()
 	uint32_t dpc_end = 0x1010u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, false);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -214,7 +213,7 @@ static void test_xbus_long_command_length_decode()
 	uint32_t dpc_end = 0xb9u; // masked to 0xb8 => 22 qwords.
 	uint32_t dpc_status = DP_STATUS_XBUS_DMA;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -247,7 +246,7 @@ static void test_command_buffer_overflow_guard()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = DP_STATUS_FREEZE;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -278,7 +277,7 @@ static void test_incomplete_command_tail_behavior()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -320,7 +319,7 @@ static void test_incomplete_tail_with_complete_prefix()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -356,7 +355,7 @@ static void test_incomplete_command_resume_across_calls()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	// First call: incomplete command chunk.
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
@@ -395,7 +394,7 @@ static void test_syncfull_synchronous_ordering()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -430,7 +429,7 @@ static void test_repeated_syncfull_synchronous_ordering()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -463,7 +462,7 @@ static void test_syncfull_without_frontend_still_interrupts()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, true);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -492,7 +491,7 @@ static void test_syncfull_with_missing_timeline_callbacks_still_interrupts()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 	hooks.signal_timeline = nullptr;
 	hooks.wait_for_timeline = nullptr;
 
@@ -524,7 +523,7 @@ static void test_commands_below_8_do_not_enqueue()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -553,7 +552,7 @@ static void test_opcode_boundary_low_and_high()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -583,7 +582,7 @@ static void test_high_address_bits_are_masked_before_dram_guard()
 	uint32_t dpc_current = 0x81000000u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, false);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -624,7 +623,7 @@ static void test_deterministic_fuzz_stream_bounds()
 		dpc_status |= DP_STATUS_FREEZE;
 
 		CallbackHarness h = {};
-		CommandIngestHooks hooks = make_hooks(h, false, false);
+		CommandIngestHooks hooks = make_hooks(h, false);
 		process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 		check((dpc_status & DP_STATUS_FREEZE) != 0, "fuzz: freeze bit must never be cleared");
@@ -658,7 +657,7 @@ static void test_status_flags_follow_syncfull()
 	uint32_t dpc_end = 0x1000u;
 	uint32_t dpc_status = DP_STATUS_START_GCLK;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, false);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 	check(dpc_status == running, "an empty list still starts the engine");
@@ -715,7 +714,7 @@ static void test_full_opcode_length_lut_matrix()
 		uint32_t dpc_status = 0;
 
 		CallbackHarness h = {};
-		CommandIngestHooks hooks = make_hooks(h, true, false);
+		CommandIngestHooks hooks = make_hooks(h, true);
 		process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 		const bool should_enqueue = opcode >= 8;
@@ -729,7 +728,8 @@ static void test_full_opcode_length_lut_matrix()
 
 		const unsigned expected_interrupts = (opcode == 0x29u) ? 1u : 0u;
 		check(h.interrupt_calls == expected_interrupts, "opcode LUT matrix interrupt mismatch");
-		check(h.signal_calls == 0u && h.wait_calls == 0u, "opcode LUT matrix should stay async");
+		check(h.signal_calls == expected_interrupts && h.wait_calls == expected_interrupts,
+		      "opcode LUT matrix should wait only on SyncFull");
 		check(state.cmd_cur == 0 && state.cmd_ptr == 0, "opcode LUT matrix parser state should reset");
 		check(dpc_current == dpc_end, "opcode LUT matrix DPC reset mismatch");
 	}

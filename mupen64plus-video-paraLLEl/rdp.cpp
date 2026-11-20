@@ -43,7 +43,7 @@ unsigned upscaling = 1;
 unsigned downscaling_steps = 0;
 bool native_texture_lod = false;
 bool native_tex_rect = true;
-bool synchronous = true, divot_filter = true, gamma_dither = true;
+bool divot_filter = true, gamma_dither = true;
 bool vi_aa = true, vi_scale = true, dither_filter = true;
 bool interlacing = true;
 bool hires_textures = false;
@@ -231,7 +231,6 @@ void process_commands()
 
 	detail::CommandIngestHooks hooks = {};
 	hooks.frontend_available = bool(frontend);
-	hooks.synchronous = synchronous;
 
 	struct CallbackState
 	{

@@ -257,8 +257,6 @@ static void setup_variables(void)
       { "parallel-n64-disable_expmem",
          "Enable Expansion Pak RAM; enabled|disabled" },
 #ifdef HAVE_PARALLEL
-      { "parallel-n64-parallel-rdp-synchronous",
-         "ParaLLEl Synchronous RDP; enabled|disabled" },
       { "parallel-n64-parallel-rdp-overscan",
          "(ParaLLEl-RDP) Crop pixel border pixels; 0|2|4|6|8|10|12|14|16|18|20|22|24|26|28|30|32|34|36|38|40|42|44|46|48|50|52|54|56|58|60|62|64" },
       { "parallel-n64-parallel-rdp-divot-filter",
@@ -811,13 +809,6 @@ void update_variables(bool startup)
    struct retro_variable var;
 
 #if defined(HAVE_PARALLEL)
-   var.key = "parallel-n64-parallel-rdp-synchronous";
-   var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-      parallel_set_synchronous_rdp(!strcmp(var.value, "enabled"));
-   else
-      parallel_set_synchronous_rdp(true);
-
    var.key = "parallel-n64-parallel-rdp-overscan";
    var.value = NULL;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)

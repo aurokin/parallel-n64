@@ -6,7 +6,7 @@
 namespace RSP
 {
 extern RSP_INFO rsp;
-extern short MFC0_count[32];
+extern int MFC0_count[32];
 extern int SP_STATUS_TIMEOUT;
 extern bool halted_by_mtc0;
 } // namespace RSP
@@ -44,19 +44,30 @@ extern "C"
 		}
 		else if (rd == CP0_REGISTER_SP_SEMAPHORE)
 		{
-			/* Test-and-set on read, as the hardware does. The core's
-			 * read_rsp_regs() applies the set-on-read side effect only to
-			 * CPU-bus reads of SP_SEMAPHORE; the RSP's own MFC0 shares the
-			 * register word (cr[0x7] aliases SP_SEMAPHORE_REG) but bypasses
-			 * the core, so without this the RSP and the CPU can both
-			 * "acquire" the lock.
+			/* Test-and-set on read, as the hardware does (ares
+			 * rsp/io.cpp; rcp.h "set on read"). The core applies the
+			 * set-on-read side effect only to CPU-bus reads, and the RSP's
+			 * MFC0 bypasses it, so it is done here; res already holds
+			 * the value read.
 			 *
-			 * Then halt so the RSP yields to the CPU at the acquire point;
-			 * the run loop's "semaphore != 0" branch in parallel.cpp keeps
-			 * the SP_STATUS timeout slow while the lock is held. */
+			 * A read of 0 acquired the lock and the task goes on, as on
+			 * hardware. Only a read of 1 means the RSP is spinning on a
+			 * lock the CPU holds: the RSP runs synchronously, so the CPU
+			 * can release it only after the RSP yields. Count those reads
+			 * toward the SP_STATUS poll timeout (faster) and yield through
+			 * the same HALT exit. Yielding on every acquire instead cut
+			 * every audio task into one slice per DMA, each resumed only
+			 * through a spurious SP interrupt. */
 			*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 1;
-			*RSP::rsp.SP_STATUS_REG |= SP_STATUS_HALT;
-			return MODE_CHECK_FLAGS;
+			if (res != 0)
+			{
+				RSP::MFC0_count[rt] += 8;
+				if (RSP::MFC0_count[rt] >= RSP::SP_STATUS_TIMEOUT)
+				{
+					*RSP::rsp.SP_STATUS_REG |= SP_STATUS_HALT;
+					return MODE_CHECK_FLAGS;
+				}
+			}
 		}
 #endif
 

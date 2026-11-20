@@ -20,7 +20,7 @@ RSP::CPU cpu;
 #else
 RSP::JIT::CPU cpu;
 #endif
-short MFC0_count[32];
+int MFC0_count[32];
 int SP_STATUS_TIMEOUT;
 // Set by an RSP write of SET_HALT to its own SP_STATUS (rsp/cp0.cpp).
 bool halted_by_mtc0;

@@ -2,7 +2,10 @@
  * still set; only a BREAK in this task is a BREAK exit; a task that sets HALT
  * through its own SP_STATUS stays halted; a yield clears its transient HALT.
  * The same cases as emu_unit_cxd4_halt_gate_test, through the real JIT
- * (n64-systemtest rsp/op_break.rs and rsp/registers.rs; ares rsp.cpp). */
+ * (n64-systemtest rsp/op_break.rs and rsp/registers.rs; ares rsp.cpp).
+ * MFC0 of SP_SEMAPHORE is a test-and-set; a free lock is acquired without
+ * stopping the task, and only a lock held elsewhere makes the task yield
+ * (ares rsp/io.cpp SP_SEMAPHORE). */
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -140,5 +143,51 @@ int main()
 	parallelRSPDoRspCycles(100);
 	expect("delay-slot BREAK PC", regs[8] & 0xffc, 0x1c);
 	expect("delay-slot BREAK status", regs[4], BROKE | HALT);
+
+	/* Acquiring a free semaphore returns 0, sets it, and the task runs on
+	 * to its BREAK in the same call (audio microcodes take it around every
+	 * DMA). */
+	reset(0);
+	instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
+	instruction(4, 0x40023800);  /* MFC0 v0, SP_SEMAPHORE */
+	instruction(8, 0xac010000);  /* SW at, 0(zero) */
+	instruction(12, 0xac020004); /* SW v0, 4(zero) */
+	instruction(16, 0x0000000d); /* BREAK */
+	parallelRSPDoRspCycles(100);
+	expect("free semaphore reads 0", sp_memory[0], 0);
+	expect("the read set it", sp_memory[1], 1);
+	expect("semaphore left set", regs[7], 1);
+	expect("acquire does not stop the task", regs[4], BROKE | HALT);
+	expect("acquire PC", regs[8] & 0xffc, 0x14);
+
+	/* The task releases it with MTC0. */
+	reset(0);
+	instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
+	instruction(4, 0x40803800);  /* MTC0 zero, SP_SEMAPHORE */
+	instruction(8, 0x0000000d);
+	parallelRSPDoRspCycles(100);
+	expect("released", regs[7], 0);
+	expect("release status", regs[4], BROKE | HALT);
+
+	/* A semaphore the CPU holds: the spinning task yields (HALT cleared,
+	 * not a BREAK exit) with the PC in its spin loop, and acquires the lock
+	 * once the CPU has released it. */
+	reset(0);
+	regs[7] = 1;
+	instruction(0, 0x40013800);  /* loop: MFC0 at, SP_SEMAPHORE */
+	instruction(4, 0x1420fffe);  /* BNE at, zero, loop */
+	instruction(8, 0x00000000);  /* NOP */
+	instruction(12, 0x34020001); /* ORI v0, zero, 1 */
+	instruction(16, 0xac020000); /* SW v0, 0(zero) */
+	instruction(20, 0x0000000d);
+	parallelRSPDoRspCycles(100);
+	expect("held semaphore yields", regs[4], 0);
+	expect("yield before the critical section", sp_memory[0], 0);
+	expect("yield PC in the spin loop", (regs[8] & 0xffc) < 0xc, 1);
+	regs[7] = 0; /* the CPU releases the lock */
+	parallelRSPDoRspCycles(100);
+	expect("acquired after release", sp_memory[0], 1);
+	expect("lock held by the task", regs[7], 1);
+	expect("finished", regs[4], BROKE | HALT);
 	return 0;
 }

@@ -205,8 +205,7 @@ class SweepRun(unittest.TestCase):
                          ("error", "capture-failed", "capture-failed"))
 
     def test_profile_options_the_core_does_not_declare_stop_the_sweep(self):
-        declared = {"parallel-n64-gfxplugin": {"default": "auto", "values": ["auto", "parallel"]},
-                    "parallel-n64-parallel-rdp-upscaling": {"default": "1x", "values": ["1x", "2x"]},
+        declared = {"parallel-n64-parallel-rdp-upscaling": {"default": "1x", "values": ["1x", "2x"]},
                     "parallel-n64-pak1": {"default": "none", "values": ["none", "rumble"]}}
         fake = {"library": {"name": "Fake", "version": "1"}, "options": declared}
         with mock.patch.object(run, "query_core", return_value=fake):

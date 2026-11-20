@@ -691,7 +691,6 @@ EOF
   else
     local HIRES_VALUE="disabled"
     [[ "$MODE" == "on" ]] && HIRES_VALUE="enabled"
-    local GFXPLUGIN_VALUE="${PARALLEL_N64_GFX_PLUGIN_OVERRIDE:-${PARALLEL_N64_GFXPLUGIN_OVERRIDE:-parallel}}"
     local UPSCALING_VALUE="${PARALLEL_RDP_UPSCALING_OVERRIDE:-4x}"
     local NATIVE_TEXRECT_VALUE="${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-enabled}"
     local CPUCORE_VALUE="${PARALLEL_N64_CPUCORE_OVERRIDE:-}"
@@ -702,7 +701,6 @@ EOF
       : > "$CORE_OPTIONS_FILE"
     fi
     cat >> "$CORE_OPTIONS_FILE" <<EOF
-parallel-n64-gfxplugin = "$GFXPLUGIN_VALUE"
 parallel-n64-parallel-rdp-upscaling = "$UPSCALING_VALUE"
 parallel-n64-parallel-rdp-hirestex = "$HIRES_VALUE"
 parallel-n64-parallel-rdp-native-tex-rect = "$NATIVE_TEXRECT_VALUE"

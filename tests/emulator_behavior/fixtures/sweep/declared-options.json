@@ -1,12 +1,5 @@
 {
  "paralleish": {
-  "parallel-n64-gfxplugin": {
-   "default": "auto",
-   "values": [
-    "auto",
-    "parallel"
-   ]
-  },
   "parallel-n64-pak1": {
    "default": "none",
    "values": [

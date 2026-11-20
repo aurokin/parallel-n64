@@ -26,7 +26,6 @@
 /* Cxd4 RSP */
 #include "../mupen64plus-rsp-cxd4/config.h"
 #include "plugin/audio_libretro/audio_plugin.h"
-#include "../Graphics/plugin.h"
 
 #ifndef PRESCALE_WIDTH
 #define PRESCALE_WIDTH  640
@@ -167,74 +166,12 @@ static void n64DebugCallback(void* aContext, int aLevel, const char* aMessage)
 
 extern m64p_rom_header ROM_HEADER;
 
-static void core_settings_autoselect_gfx_plugin(void)
-{
-   struct retro_variable gfx_var = { "parallel-n64-gfxplugin", 0 };
-
-   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &gfx_var);
-
-   if (gfx_var.value && strcmp(gfx_var.value, "auto") != 0)
-      return;
-
-#if defined(HAVE_PARALLEL)
-   if (vulkan_inited)
-   {
-      gfx_plugin = GFX_PARALLEL;
-      return;
-   }
-#endif
-
-}
-
-unsigned libretro_get_gfx_plugin(void)
-{
-   return gfx_plugin;
-}
-
-static bool core_settings_get_env_gfx_plugin_override(enum gfx_plugin_type *override_plugin)
-{
-   const char *env = getenv("PARALLEL_N64_GFX_PLUGIN_OVERRIDE");
-
-   if (!env || !*env || !override_plugin)
-      return false;
-
-#ifdef HAVE_PARALLEL
-   if (!strcmp(env, "parallel"))
-   {
-      *override_plugin = GFX_PARALLEL;
-      return true;
-   }
-#endif
-
-   return false;
-}
-
 static void core_settings_autoselect_rsp_plugin(void);
 
 static void core_settings_set_defaults(void)
 {
-   /* Load GFX plugin core option */
-   struct retro_variable gfx_var = { "parallel-n64-gfxplugin", 0 };
    struct retro_variable rsp_var = { "parallel-n64-rspplugin", 0 };
-   enum gfx_plugin_type env_gfx_plugin = gfx_plugin;
-   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &gfx_var);
    environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &rsp_var);
-
-   if (core_settings_get_env_gfx_plugin_override(&env_gfx_plugin))
-   {
-      gfx_plugin = env_gfx_plugin;
-      if (log_cb)
-         log_cb(RETRO_LOG_INFO, "parallel-n64: overriding GFX plugin via PARALLEL_N64_GFX_PLUGIN_OVERRIDE=%s.\n", getenv("PARALLEL_N64_GFX_PLUGIN_OVERRIDE"));
-   }
-   else if (gfx_var.value)
-   {
-      if (gfx_var.value && !strcmp(gfx_var.value, "auto"))
-         core_settings_autoselect_gfx_plugin();
-#ifdef HAVE_PARALLEL
-	  if(gfx_var.value && !strcmp(gfx_var.value, "parallel") && vulkan_inited)
-         gfx_plugin = GFX_PARALLEL;
-#endif
-   }
 
    /* Load RSP plugin core option */
 
@@ -356,12 +293,6 @@ static void setup_variables(void)
 #endif
       { "parallel-n64-send_allist_to_hle_rsp",
          "Send audio lists to HLE RSP; disabled|enabled" },
-      { "parallel-n64-gfxplugin",
-         "GFX Plugin; auto"
-#ifdef HAVE_PARALLEL
-            "|parallel"
-#endif
-      },
       { "parallel-n64-rspplugin",
          "RSP Plugin; auto"
 		 "|hle"
@@ -577,23 +508,12 @@ bool emu_step_render(void)
 {
    if (flip_only)
    {
-      switch (gfx_plugin)
-      {
-
-         case GFX_PARALLEL:
 #if defined(HAVE_PARALLEL)
-            parallel_profile_video_refresh_begin();
-            video_cb(parallel_frame_is_valid() ? RETRO_HW_FRAME_BUFFER_VALID : NULL,
-                    parallel_frame_width(), parallel_frame_height(), 0);
-            parallel_profile_video_refresh_end();
+      parallel_profile_video_refresh_begin();
+      video_cb(parallel_frame_is_valid() ? RETRO_HW_FRAME_BUFFER_VALID : NULL,
+              parallel_frame_width(), parallel_frame_height(), 0);
+      parallel_profile_video_refresh_end();
 #endif
-            break;
-
-         default:
-            video_cb(NULL, screen_width, screen_height, screen_pitch);
-            break;
-      }
-
       return true;
    }
 
@@ -608,10 +528,9 @@ static void emu_step_initialize(void)
    emu_initialized = true;
 
    core_settings_set_defaults();
-   core_settings_autoselect_gfx_plugin();
    core_settings_autoselect_rsp_plugin();
 
-   plugin_connect_all(gfx_plugin, rsp_plugin);
+   plugin_connect_all(rsp_plugin);
 
    if (log_cb)
       log_cb(RETRO_LOG_INFO, "EmuThread: M64CMD_EXECUTE.\n");
@@ -629,49 +548,37 @@ void reinit_gfx_plugin(void)
 #endif
     }
 
-    switch (gfx_plugin)
-    {
-       case GFX_PARALLEL:
 #ifdef HAVE_PARALLEL
-          if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, &vulkan) || !vulkan)
-          {
-             if (log_cb)
-                log_cb(RETRO_LOG_ERROR, "Failed to obtain Vulkan interface.\n");
-          }
-          else
-          {
-             if (parallel_init(vulkan))
-             {
-                savestate_rdp_noise_get = parallel_get_noise_state;
-                savestate_rdp_noise_set = parallel_set_noise_state;
-             }
-             else
-             {
-                savestate_rdp_noise_get = NULL;
-                savestate_rdp_noise_set = NULL;
-                if (log_cb)
-                   log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
-             }
-          }
-#endif
-          break;
+    if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, &vulkan) || !vulkan)
+    {
+       if (log_cb)
+          log_cb(RETRO_LOG_ERROR, "Failed to obtain Vulkan interface.\n");
     }
+    else
+    {
+       if (parallel_init(vulkan))
+       {
+          savestate_rdp_noise_get = parallel_get_noise_state;
+          savestate_rdp_noise_set = parallel_set_noise_state;
+       }
+       else
+       {
+          savestate_rdp_noise_get = NULL;
+          savestate_rdp_noise_set = NULL;
+          if (log_cb)
+             log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
+       }
+    }
+#endif
 }
 
 void deinit_gfx_plugin(void)
 {
-    switch (gfx_plugin)
-    {
-       case GFX_PARALLEL:
 #if defined(HAVE_PARALLEL)
-          savestate_rdp_noise_get = NULL;
-          savestate_rdp_noise_set = NULL;
-          parallel_deinit();
+    savestate_rdp_noise_get = NULL;
+    savestate_rdp_noise_set = NULL;
+    parallel_deinit();
 #endif
-          break;
-       default:
-          break;
-    }
 }
 
 #ifdef NO_LIBCO
@@ -1082,40 +989,12 @@ void update_variables(bool startup)
 
       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
          audio_buffer_size = atoi(var.value);
-
-      var.key = "parallel-n64-gfxplugin";
-      var.value = NULL;
-
-      environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
-
-      {
-         enum gfx_plugin_type env_gfx_plugin = gfx_plugin;
-         if (core_settings_get_env_gfx_plugin_override(&env_gfx_plugin))
-         {
-            gfx_plugin = env_gfx_plugin;
-            if (log_cb)
-               log_cb(RETRO_LOG_INFO, "parallel-n64: overriding GFX plugin via PARALLEL_N64_GFX_PLUGIN_OVERRIDE=%s.\n", getenv("PARALLEL_N64_GFX_PLUGIN_OVERRIDE"));
-         }
-         else if (var.value)
-         {
-#ifdef HAVE_PARALLEL
-            if (!strcmp(var.value, "auto") || !strcmp(var.value, "parallel"))
-               gfx_plugin = GFX_PARALLEL;
-#endif
-         }
-         else
-            core_settings_autoselect_gfx_plugin();
-      }
    }
 
-   
-   CFG_HLE_GFX = 1;
-
-#ifdef HAVE_PARALLEL
-   if (gfx_plugin == GFX_PARALLEL)
-      CFG_HLE_GFX = 0;
-#endif
-   CFG_HLE_AUD = 0; /* There is no HLE audio code in libretro audio plugin. */
+   /* paraLLEl-RDP takes RDP command lists, so the LLE RSPs run graphics
+    * tasks themselves; there is no HLE audio code in the audio plugin. */
+   CFG_HLE_GFX = 0;
+   CFG_HLE_AUD = 0;
 
    var.key = "parallel-n64-astick-deadzone";
    var.value = NULL;
@@ -1388,16 +1267,6 @@ void retro_run (void)
          if (aspect_val != last_aspect)
          {
             screen_aspectmodehint = aspectmode;
-
-            switch (gfx_plugin)
-            {
-               case GFX_PARALLEL:
-#ifdef HAVE_PARALLEL
-                  /* Stub */
-#endif
-                  break;
-            }
-
             last_aspect = aspect_val;
             reinit_screen = true;
          }
@@ -1426,14 +1295,9 @@ void retro_run (void)
 
    do
    {
-      switch (gfx_plugin)
-      {
-         case GFX_PARALLEL:
 #if defined(HAVE_PARALLEL)
-            parallel_begin_frame();
+      parallel_begin_frame();
 #endif
-            break;
-      }
 
       if (first_time)
       {

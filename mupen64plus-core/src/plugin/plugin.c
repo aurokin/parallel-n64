@@ -102,13 +102,6 @@ DEFINE_GFX(parallel);
 gfx_plugin_functions gfx;
 GFX_INFO gfx_info;
 
-static void plugin_select_default_gfx(void)
-{
-#ifdef HAVE_PARALLEL
-   gfx = gfx_parallel;
-#endif
-}
-
 static m64p_error plugin_start_gfx(void)
 {
    /* fill in the GFX_INFO data structure */
@@ -274,22 +267,11 @@ static m64p_error plugin_start_rsp(void)
 }
 
 /* global functions */
-void plugin_connect_all(enum gfx_plugin_type gfx_plugin, enum rsp_plugin_type rsp_plugin)
+void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
 {
-   switch (gfx_plugin)
-   {
-      case GFX_PARALLEL:
 #ifdef HAVE_PARALLEL
-         gfx = gfx_parallel;
+   gfx = gfx_parallel;
 #endif
-         break;
-      default:
-         plugin_select_default_gfx();
-         break;
-   }
-
-   if (gfx.initiateGFX == NULL)
-      plugin_select_default_gfx();
 
    switch (rsp_plugin)
    {

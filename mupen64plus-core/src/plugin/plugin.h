@@ -26,9 +26,15 @@
 #include "api/m64p_common.h"
 #include "api/m64p_plugin.h"
 
-#include "../../../Graphics/plugin.h"
+enum rsp_plugin_type
+{
+   RSP_HLE = 0,
+   RSP_CXD4,
+   RSP_PARALLEL
+};
 
-extern void plugin_connect_all(enum gfx_plugin_type gfx_plugin, enum rsp_plugin_type);
+/* Connects paraLLEl-RDP and the given RSP, then starts them. */
+extern void plugin_connect_all(enum rsp_plugin_type rsp_plugin);
 
 extern GFX_INFO gfx_info;
 

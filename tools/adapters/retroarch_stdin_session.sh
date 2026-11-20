@@ -399,7 +399,6 @@ if [[ -n "$CORE_OPTIONS_TEMPLATE" ]]; then
 else
   # Experiment overrides: default to the canonical runtime config (4x, native
   # texrect on); scaling/sampler experiments sweep these per-session.
-  GFXPLUGIN_VALUE="${PARALLEL_N64_GFX_PLUGIN_OVERRIDE:-${PARALLEL_N64_GFXPLUGIN_OVERRIDE:-parallel}}"
   UPSCALING_VALUE="${PARALLEL_RDP_UPSCALING_OVERRIDE:-4x}"
   NATIVE_TEXRECT_VALUE="${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-enabled}"
   HIRES_FILTER_VALUE="${PARALLEL_RDP_HIRES_FILTER_OVERRIDE:-trilinear}"
@@ -412,7 +411,6 @@ else
   fi
 
   cat >> "$CORE_OPTIONS_FILE" <<EOF
-parallel-n64-gfxplugin = "$GFXPLUGIN_VALUE"
 parallel-n64-parallel-rdp-upscaling = "$UPSCALING_VALUE"
 parallel-n64-parallel-rdp-hirestex = "$HIRES_VALUE"
 parallel-n64-parallel-rdp-hirestex-filter = "$HIRES_FILTER_VALUE"

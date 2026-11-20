@@ -241,8 +241,6 @@ ifeq ($(HAVE_NEON),1)
 endif
 
 
-SOURCES_C += $(ROOT_DIR)/Graphics/plugins.c
-
 ifeq ($(HAVE_PARALLEL),1)
 	PARALLEL_RDP_IMPLEMENTATION = $(VIDEODIR_PARALLEL)/parallel-rdp
 	include $(PARALLEL_RDP_IMPLEMENTATION)/config.mk

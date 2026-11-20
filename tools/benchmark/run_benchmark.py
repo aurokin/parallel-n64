@@ -216,7 +216,7 @@ def prepare_scene(scene, args, root):
 
 
 def options(engine, scale, pack):
-    return {"parallel-n64-cpucore": engine, "parallel-n64-gfxplugin": "parallel",
+    return {"parallel-n64-cpucore": engine,
             "parallel-n64-rspplugin": "cxd4", "parallel-n64-parallel-rdp-synchronous": "enabled",
             "parallel-n64-parallel-rdp-upscaling": scale,
             "parallel-n64-parallel-rdp-hirestex": "enabled" if pack else "disabled",

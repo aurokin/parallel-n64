@@ -25,7 +25,6 @@
       "description": "This repository's core (ParaLLEish).",
       "port1_accessory": {"option": "parallel-n64-pak1", "value": "memory"},
       "options": {
-        "parallel-n64-gfxplugin": "parallel",
         "parallel-n64-parallel-rdp-upscaling": "1x"
       }
     },

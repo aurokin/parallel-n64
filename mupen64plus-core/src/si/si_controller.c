@@ -91,6 +91,9 @@ static void dma_si_read(struct si_controller* si)
       const uint32_t value = *(uint32_t*)(&si->pif.ram[i]);
       rdram_safe_write_word(si->ri->rdram.dram, dram_i, sl(value));
    }
+   /* Drop code decoded from the RDRAM just written, as PI DMA does. */
+   invalidate_r4300_cached_code(0x80000000 + (si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0x00FFFFFC)), PIF_RAM_SIZE);
+   invalidate_r4300_cached_code(0xa0000000 + (si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0x00FFFFFC)), PIF_RAM_SIZE);
    cp0_update_count();
 
    if (g_delay_si)

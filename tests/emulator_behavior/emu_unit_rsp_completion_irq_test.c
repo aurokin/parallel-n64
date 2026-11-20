@@ -54,6 +54,7 @@ void exception_general(void) { ++exceptions; g_cp0_regs[CP0_STATUS_REG] |= CP0_S
 void generic_jump_to(uint32_t address) { current.addr = address; }
 void dyna_jump(void) {}
 void dyna_stop(void) {}
+void invalidate_r4300_cached_code(uint32_t address, size_t size) { (void)address; (void)size; }
 void init_blocks(void) {}
 void free_blocks(void) {}
 void reset_hard(void) {}

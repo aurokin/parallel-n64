@@ -108,7 +108,6 @@ static unsigned audio_buffer_size   = 2048;
 static bool     reinit_screen       = false;
 static bool     first_context_reset = false;
 
-uint32_t gfx_plugin_accuracy        = 2;
 static enum rsp_plugin_type
                  rsp_plugin;
 uint32_t screen_width               = 640;
@@ -117,7 +116,6 @@ uint32_t screen_pitch               = 0;
 uint32_t screen_aspectmodehint;
 uint32_t send_allist_to_hle_rsp     = 0;
 
-unsigned int BUFFERSWAP             = 0;
 unsigned int FAKE_SDL_TICKS         = 0;
 
 bool alternate_mapping;
@@ -238,21 +236,6 @@ static void core_settings_set_defaults(void)
 #endif
    }
 
-   gfx_var.key = "parallel-n64-gfxplugin-accuracy";
-   gfx_var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &gfx_var) && gfx_var.value)
-   {
-       if (gfx_var.value && !strcmp(gfx_var.value, "veryhigh"))
-          gfx_plugin_accuracy = 3;
-       else if (gfx_var.value && !strcmp(gfx_var.value, "high"))
-          gfx_plugin_accuracy = 2;
-       else if (gfx_var.value && !strcmp(gfx_var.value, "medium"))
-          gfx_plugin_accuracy = 1;
-       else if (gfx_var.value && !strcmp(gfx_var.value, "low"))
-          gfx_plugin_accuracy = 0;
-   }
-
    /* Load RSP plugin core option */
 
    if (rsp_var.value)
@@ -341,12 +324,6 @@ static void setup_variables(void)
         "Player 4 Pak; none|memory|rumble"},
       { "parallel-n64-disable_expmem",
          "Enable Expansion Pak RAM; enabled|disabled" },
-      { "parallel-n64-gfxplugin-accuracy",
-#if defined(IOS) || defined(ANDROID)
-         "GFX Accuracy (restart); medium|high|veryhigh|low" },
-#else
-         "GFX Accuracy (restart); veryhigh|high|medium|low" },
-#endif
 #ifdef HAVE_PARALLEL
       { "parallel-n64-parallel-rdp-synchronous",
          "ParaLLEl Synchronous RDP; enabled|disabled" },
@@ -406,9 +383,6 @@ static void setup_variables(void)
 #endif
       { "parallel-n64-virefresh",
          "VI Refresh (Overclock); auto|1500|2200" },
-      { "parallel-n64-bufferswap",
-         "Buffer Swap; disabled|enabled"
-      },
 
       { "parallel-n64-alt-map",
         "Independent C-button Controls; disabled|enabled" },
@@ -1182,21 +1156,6 @@ void update_variables(bool startup)
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
       astick_sensitivity = atoi(var.value);
 
-   var.key = "parallel-n64-gfxplugin-accuracy";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-       if (var.value && !strcmp(var.value, "veryhigh"))
-          gfx_plugin_accuracy = 3;
-       else if (var.value && !strcmp(var.value, "high"))
-          gfx_plugin_accuracy = 2;
-       else if (var.value && !strcmp(var.value, "medium"))
-          gfx_plugin_accuracy = 1;
-       else if (var.value && !strcmp(var.value, "low"))
-          gfx_plugin_accuracy = 0;
-   }
-
    var.key = "parallel-n64-virefresh";
    var.value = NULL;
 
@@ -1207,17 +1166,6 @@ void update_variables(bool startup)
          g_vi_refresh_rate = 1500;
       else if (!strcmp(var.value, "2200"))
          g_vi_refresh_rate = 2200;
-   }
-
-   var.key = "parallel-n64-bufferswap";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if (!strcmp(var.value, "enabled"))
-         BUFFERSWAP = true;
-      else if (!strcmp(var.value, "disabled"))
-         BUFFERSWAP = false;
    }
 
    var.key = "parallel-n64-alt-map";

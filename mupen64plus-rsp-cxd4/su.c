@@ -54,15 +54,23 @@ int MF_SP_STATUS_TIMEOUT;
 
 void SP_CP0_MF(unsigned int rt, unsigned int rd)
 {
-    SR[rt] = *(CR[rd %= NUMBER_OF_CP0_REGISTERS]);
+    const u32 value = *(CR[rd %= NUMBER_OF_CP0_REGISTERS]);
+
+    SR[rt] = value;
     SR[zero] = 0x00000000;
     if (rd == 0x7) {
-        if (CFG_MEND_SEMAPHORE_LOCK == 0)
-            return;
-        if (CFG_HLE_GFX | CFG_HLE_AUD)
-            return;
+        /* SP_SEMAPHORE is a test-and-set on read (ares rsp/io.cpp; rcp.h
+         * "set on read"). A read of 0 took the lock and the task runs on.
+         * A read of 1 is a spin on a lock the CPU holds; the CPU can only
+         * release it once this synchronous RSP yields, so such reads count
+         * toward the SP_STATUS poll timeout, eight at a time. */
         GET_RCP_REG(SP_SEMAPHORE_REG) = 0x00000001;
-        GET_RCP_REG(SP_STATUS_REG) |= SP_STATUS_HALT; /* temporary hack */
+#ifdef WAIT_FOR_CPU_HOST
+        if (value != 0) {
+            MFC0_count[rt] += 8;
+            GET_RCP_REG(SP_STATUS_REG) |= (MFC0_count[rt] >= MF_SP_STATUS_TIMEOUT);
+        }
+#endif
         return;
     }
 #ifdef WAIT_FOR_CPU_HOST
@@ -1649,7 +1657,7 @@ void STV(unsigned vt, unsigned element, signed offset, unsigned base)
 
 int temp_PC;
 #ifdef WAIT_FOR_CPU_HOST
-short MFC0_count[32];
+int MFC0_count[32];
 #endif
 
 mwc2_func LWC2[2 * 8*2] = {

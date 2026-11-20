@@ -20,6 +20,7 @@
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
 #include "rsp_core.h"
+#include "rsp_state.h"
 
 #include "api/callbacks.h"
 #include "api/m64p_types.h"
@@ -200,6 +201,16 @@ void poweron_rsp(struct rsp_core* sp)
     sp->rsp_task_locked     = 0;
     sp->regs[SP_STATUS_REG] = 1;
     self_halt_reported      = 0;
+
+    /* The plugin's register file and SP_STATUS timeout otherwise outlive a
+     * reset or a second game in the same process; start them as a fresh
+     * process does. */
+    if (rsp.setState)
+    {
+        struct rsp_arch_state state;
+        rsp_state_power_on(&state);
+        rsp.setState(&state);
+    }
 }
 
 

@@ -12,6 +12,7 @@
 #include "main/rom.h"
 #include "plugin/plugin.h"
 #include "rdp/rdp_core.h"
+#include "rsp/rsp_state.h"
 #include "r4300/cp0_private.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
@@ -104,6 +105,10 @@ static void reset(void)
     rsp.doRspCycles = run_task;
     task = COMPLETE;
 }
+
+static struct rsp_arch_state plugin_state;
+static unsigned plugin_resets;
+static void set_plugin_state(const struct rsp_arch_state *state) { plugin_state = *state; ++plugin_resets; }
 
 static void fire_completion(void)
 {
@@ -250,6 +255,16 @@ int main(void)
     assert(runs == 0 && !(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
     write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
     assert(runs == 1);
+
+    /* Power-on returns the plugin's register file and SP_STATUS timeout to
+     * a fresh process's values, so a reset or a second game starts alike. */
+    memset(&plugin_state, 0xa5, sizeof plugin_state);
+    rsp.setState = set_plugin_state;
+    poweron_rsp(&g_dev.sp);
+    rsp.setState = NULL;
+    assert(plugin_resets == 1 && plugin_state.status_timeout == RSP_STATE_STATUS_TIMEOUT);
+    assert(plugin_state.sr[31] == 0 && plugin_state.vr[31][7] == 0 && plugin_state.acc[2][7] == 0);
+    assert(plugin_state.vco == 0 && plugin_state.dp == 0 && plugin_state.div_out == 0);
 
     reset();
     task = INCOMPLETE;

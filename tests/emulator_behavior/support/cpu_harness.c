@@ -3,6 +3,7 @@
 #include "cpu_harness.h"
 
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 #include "r4300/r4300.h"
 #include "r4300/recomp.h"
 #include "rsp/rsp_core.h"
+#include "rsp/rsp_state.h"
 #include "vi/vi_controller.h"
 #include "libretro_memory.h"
 #include "plugin/plugin.h"
@@ -35,7 +37,6 @@ int astick_snap_max_angle, astick_snap_min_displacement_percent;
 struct { int dummy[64]; } rsp_conf;
 save_memory_data saved_memory;
 int retro_stop_stepping(void) { return 0; }
-void retro_return(void) {}
 const char *retro_get_system_directory(void) { return "."; }
 void set_audio_format_via_libretro(void *u, unsigned int f, unsigned int b) { (void)u; (void)f; (void)b; }
 void push_audio_samples_via_libretro(void *u, const void *b, size_t s) { (void)u; (void)b; (void)s; }
@@ -63,6 +64,12 @@ static void stub_plugin_table(void *table, size_t size)
       ((int (**)(void))table)[i] = plugin_noop;
 }
 
+/* An idle RSP with power-on registers, so savestates (whose RSP trailer asks
+ * the plugin for its registers) can be written and loaded. */
+static struct rsp_arch_state harness_rsp_registers;
+static int harness_rsp_get_state(struct rsp_arch_state *state) { *state = harness_rsp_registers; return 1; }
+static void harness_rsp_set_state(const struct rsp_arch_state *state) { harness_rsp_registers = *state; }
+
 /* ---- machine ----------------------------------------------------------- */
 static uint32_t harness_rdram[CPU_HARNESS_RDRAM_SIZE / 4];
 static uint8_t harness_rom[0x2000];
@@ -72,6 +79,24 @@ static uint32_t seeded_cp0[32];
 static uint32_t seeded_cp0_mask;
 static int stopped;
 static void (*harness_hook)(void);
+static void (*frame_hook)(void);
+
+void cpu_harness_set_frame_hook(void (*hook)(void)) { frame_hook = hook; }
+
+/* The libretro glue's retro_return: the core yields to the frontend here.
+ * just_flipping is the renderer's mid-frame present, which stays inside
+ * retro_run; otherwise this is the frame end (the VI), where the frontend
+ * gets control between retro_run calls and may save or load a state. The
+ * frame hook runs here, with the CPU's frames below it on the stack, as the
+ * frontend runs while the emulation coroutine is parked. */
+int retro_return(bool just_flipping)
+{
+   if (stop)
+      return 0;
+   if (!just_flipping && frame_hook)
+      frame_hook();
+   return 0;
+}
 
 void cpu_harness_set_hook(void (*hook)(void)) { harness_hook = hook; }
 
@@ -147,6 +172,9 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    stub_plugin_table(&gfx, sizeof(gfx));
    stub_plugin_table(&rsp, sizeof(rsp));
    stub_plugin_table(&input, sizeof(input));
+   rsp_state_power_on(&harness_rsp_registers);
+   rsp.getState = harness_rsp_get_state;
+   rsp.setState = harness_rsp_set_state;
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
          harness_rom, sizeof(harness_rom),

@@ -47,6 +47,12 @@ void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count);
  * savestate calls run inside the CPU. */
 void cpu_harness_set_hook(void (*hook)(void));
 
+/* Function run at every frame end, where the core hands control to the
+ * frontend (retro_return from the VI interrupt), as RetroArch's savestate
+ * calls run while the emulation coroutine is parked there (kept across runs;
+ * NULL disables it). */
+void cpu_harness_set_frame_hook(void (*hook)(void));
+
 /* Registers seeded before the run (cleared by every cpu_harness_run). */
 void cpu_harness_set_gpr(unsigned index, uint64_t value);
 uint64_t cpu_harness_gpr(unsigned index);

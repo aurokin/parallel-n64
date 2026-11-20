@@ -221,81 +221,42 @@ INLINE static void do_cl(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
+/* VCH (n64-systemtest "RSP VCH"; ares VCH). With opposite signs vs is
+ * compared with -vt, otherwise with vt; t is that operand and s = vs - t,
+ * which fits in 16 bits in both cases (so the wrapped -(-32768) is harmless).
+ * Lane-wise 16-bit loops so that compilers vectorize them. */
 INLINE static void do_ch(pi16 VD, pi16 VS, pi16 VT)
 {
-    ALIGNED i16 VC[N];
-    ALIGNED i16 eq[N], ge[N], le[N];
-    ALIGNED i16 sn[N];
-#ifndef _DEBUG
-    i16 diff[N];
-#endif
-    i16 cch[N]; /* corner case hack:  -(-32768) with undefined sign */
+    ALIGNED i16 sn[N], t[N], s[N], le[N], ge[N], neg[N];
     register int i;
 
     for (i = 0; i < N; i++)
-        cch[i] = (VT[i] == -32768) ? ~0 : 0; /* -(-32768) might not be >= 0. */
-    vector_copy(VC, VT);
+        sn[i] = (VS[i] ^ VT[i]) < 0 ? ~0 : 0;
     for (i = 0; i < N; i++)
-        sn[i] = VS[i] ^ VT[i];
+        t[i] = (i16)((VT[i] ^ sn[i]) - sn[i]);
     for (i = 0; i < N; i++)
-        sn[i] = (sn[i] < 0) ? ~0 :  0; /* signed SRA (sn), 15 */
+        s[i] = (i16)(VS[i] - t[i]);
     for (i = 0; i < N; i++)
-        VC[i] ^= sn[i]; /* if (sn == ~0) {VT = ~VT;} else {VT =  VT;} */
+        le[i] = (s[i] <= 0);
     for (i = 0; i < N; i++)
-        cf_vce[i]  = (VS[i] == VC[i]); /* 2's complement:  VC = -VT - 1 = ~VT */
+        ge[i] = (s[i] >= 0);
     for (i = 0; i < N; i++)
-        cf_vce[i] &= sn[i];
-
-/*
- * if (sign flag), then converts ~(VT) into -(VT) a.k.a. ~(VT) - (-1)
- * Note that if (VT == INT16_MIN) a.k.a. cch[i], -(-32768) is undefined.
- */
-    for (i = 0; i < N; i++)
-        VC[i] -= sn[i] & ~cch[i]; /* converts ~(VT) into -(VT) if (sign) */
+        neg[i] = (VT[i] < 0);
 
     for (i = 0; i < N; i++)
-        eq[i]  = (VS[i] == VC[i]) & ~cch[i]; /* VS = -(-32768) never happens. */
+        cf_comp[i] = sn[i] ? le[i] : neg[i];
     for (i = 0; i < N; i++)
-        eq[i] |= cf_vce[i];
-
-#ifdef _DEBUG
+        cf_clip[i] = sn[i] ? neg[i] : ge[i];
     for (i = 0; i < N; i++)
-        le[i] = sn[i] ? (VS[i] <= VC[i]) : (VC[i] < 0);
+        cf_vce[i] = sn[i] & (s[i] == -1);
     for (i = 0; i < N; i++)
-        ge[i] = sn[i] ? (VC[i] > 0x0000) : (VS[i] >= VC[i]);
-#elif (0)
+        cf_ne[i] = (s[i] != 0) & (VS[i] != (i16)~VT[i]);
     for (i = 0; i < N; i++)
-        le[i] = sn[i] ? (VT[i] <= -VS[i]) : (VT[i] <= ~0x0000);
+        cf_co[i] = sn[i] & 1;
     for (i = 0; i < N; i++)
-        ge[i] = sn[i] ? (~0x0000 >= VT[i]) : (VS[i] >= VT[i]);
-#else
-    for (i = 0; i < N; i++)
-        diff[i] = sn[i] | VS[i];
-    for (i = 0; i < N; i++)
-        ge[i] = (diff[i] >= VT[i]);
-
-    for (i = 0; i < N; i++)
-        sn[i] = (u16)(sn[i]) >> 15; /* ~0 to 1, 0 to 0 */
-
-    for (i = 0; i < N; i++)
-        diff[i] = VC[i] - VS[i];
-    for (i = 0; i < N; i++)
-        diff[i] = (diff[i] >= 0);
-    for (i = 0; i < N; i++)
-        le[i] = (VT[i] < 0);
-    merge(le, sn, diff, le);
-#endif
-
-    merge(cf_comp, sn, le, ge);
-    merge(VACC_L, cf_comp, VC, VS);
+        le[i] = (sn[i] & le[i]) | (~sn[i] & ge[i]); /* take t instead of vs */
+    merge(VACC_L, le, t, VS);
     vector_copy(VD, VACC_L);
-
-    vector_copy(cf_clip, ge);
-    vector_copy(cf_comp, le);
-    for (i = 0; i < N; i++)
-        cf_ne[i] = eq[i] ^ 1;
-    vector_copy(cf_co, sn);
-    return;
 }
 
 INLINE static void do_cr(pi16 VD, pi16 VS, pi16 VT)
@@ -343,10 +304,13 @@ INLINE static void do_cr(pi16 VD, pi16 VS, pi16 VT)
     return;
 }
 
+/* VMRG selects by VCC low and clears VCO (n64-systemtest "RSP VMRG"). */
 INLINE static void do_mrg(pi16 VD, pi16 VS, pi16 VT)
 {
     merge(VACC_L, cf_comp, VS, VT);
     vector_copy(VD, VACC_L);
+    vector_wipe(cf_ne);
+    vector_wipe(cf_co);
     return;
 }
 

@@ -278,6 +278,139 @@ static unsigned check_transfers(void)
     return bad;
 }
 
+/* Lane of vt that element selector e feeds to lane i (COP2 vt[e] forms). */
+static unsigned shuffled_lane(unsigned e, unsigned i)
+{
+    if (e < 2) return i;
+    if (e < 4) return (i & ~1u) | (e & 1);
+    if (e < 8) return (i & ~3u) | (e & 3);
+    return e & 7;
+}
+
+static u32 vector_op(unsigned e, unsigned vt, unsigned vs, unsigned vd, unsigned funct)
+{
+    return 0x4a000000u | (e << 21) | (vt << 16) | (vs << 11) | (vd << 6) | funct;
+}
+
+static void run_one(u32 word)
+{
+    pc = cp0[4] = 0;
+    instruction(0, word);
+    instruction(4, 0x0000000d);
+    run_task();
+}
+
+static void load_lanes(unsigned r, const u16 lanes[8])
+{
+    unsigned i;
+    for (i = 0; i < 8; i++)
+        VR[r][i] = (i16)lanes[i];
+}
+
+/* VABS, VCH, VMRG and VMOV per lane, against n64-systemtest's models
+ * (op_vector_arithmetic.rs "RSP VABS", "RSP VCH", "RSP VMRG";
+ * op_vmov_vrcp.rs "RSP VMOV"), for vector, quarter, half and scalar
+ * element selectors. */
+static void check_select_ops(void)
+{
+    static const u16 vs_lanes[8] = { 0x0000, 0x8000, 0x7ffe, 0x7fff, 0x0000, 0xfffe, 0xffff, 0x0001 };
+    static const u16 vt_lanes[8] = { 0x8000, 0x0000, 0xffff, 0x8000, 0x8000, 0x0001, 0x7ffe, 0xfffe };
+    static const unsigned selectors[5] = { 0, 3, 5, 8, 12 };
+    unsigned s, i;
+
+    for (s = 0; s < 5; s++) {
+        const unsigned e = selectors[s];
+        char what[64];
+
+        /* VABS v3, v1, v2[e] */
+        reset();
+        load_lanes(1, vs_lanes);
+        load_lanes(2, vt_lanes);
+        run_one(vector_op(e, 2, 1, 3, 0x13));
+        for (i = 0; i < 8; i++) {
+            const i16 vs = (i16)vs_lanes[i], vt = (i16)vt_lanes[shuffled_lane(e, i)];
+            const u16 acc = vs < 0 ? (u16)(0 - (u16)vt) : vs > 0 ? (u16)vt : 0;
+            const u16 vd = (vs < 0 && vt == -32768) ? 0x7fff : acc;
+            snprintf(what, sizeof what, "VABS e=%u lane %u vd", e, i);
+            expect(what, (u16)VR[3][i], vd);
+            snprintf(what, sizeof what, "VABS e=%u lane %u ACC low", e, i);
+            expect(what, (u16)VACC_L[i], acc);
+        }
+
+        /* VCH v3, v1, v2[e] */
+        reset();
+        load_lanes(1, vs_lanes);
+        load_lanes(2, vt_lanes);
+        run_one(vector_op(e, 2, 1, 3, 0x25));
+        {
+            u32 vco = 0, vcc = 0, vce = 0;
+            for (i = 0; i < 8; i++) {
+                const int vs = (i16)vs_lanes[i], vt = (i16)vt_lanes[shuffled_lane(e, i)];
+                unsigned co, ne, comp, clip, ce;
+                u16 result;
+                if ((vs ^ vt) < 0) {
+                    const int sum = vs + vt;
+                    co = 1; clip = vt < 0; comp = sum <= 0; ce = sum == -1;
+                    ne = sum != 0 && (i16)vs != (i16)~vt;
+                    result = comp ? (u16)(0 - (u16)vt) : (u16)vs;
+                } else {
+                    const int diff = vs - vt;
+                    co = 0; comp = vt < 0; clip = diff >= 0; ce = 0; ne = diff != 0;
+                    result = clip ? (u16)vt : (u16)vs;
+                }
+                vco |= co << i | ne << (i + 8);
+                vcc |= comp << i | clip << (i + 8);
+                vce |= ce << i;
+                snprintf(what, sizeof what, "VCH e=%u lane %u vd", e, i);
+                expect(what, (u16)VR[3][i], result);
+                snprintf(what, sizeof what, "VCH e=%u lane %u ACC low", e, i);
+                expect(what, (u16)VACC_L[i], result);
+            }
+            snprintf(what, sizeof what, "VCH e=%u VCO", e);
+            expect(what, get_VCO(), vco);
+            snprintf(what, sizeof what, "VCH e=%u VCC", e);
+            expect(what, get_VCC(), vcc);
+            snprintf(what, sizeof what, "VCH e=%u VCE", e);
+            expect(what, get_VCE(), vce);
+        }
+
+        /* VMRG v3, v1, v2[e] selects by VCC low and clears VCO. */
+        reset();
+        load_lanes(1, vs_lanes);
+        load_lanes(2, vt_lanes);
+        set_VCC(0xff5a);
+        set_VCO(0xffff);
+        run_one(vector_op(e, 2, 1, 3, 0x27));
+        for (i = 0; i < 8; i++) {
+            const u16 result = ((0x5a >> i) & 1) ? vs_lanes[i] : vt_lanes[shuffled_lane(e, i)];
+            snprintf(what, sizeof what, "VMRG e=%u lane %u vd", e, i);
+            expect(what, (u16)VR[3][i], result);
+            snprintf(what, sizeof what, "VMRG e=%u lane %u ACC low", e, i);
+            expect(what, (u16)VACC_L[i], result);
+        }
+        snprintf(what, sizeof what, "VMRG e=%u clears VCO", e);
+        expect(what, get_VCO(), 0);
+        snprintf(what, sizeof what, "VMRG e=%u keeps VCC", e);
+        expect(what, get_VCC(), 0xff5a);
+
+        /* VMOV v3[de], v2[e] moves lane de of the shuffled vt. */
+        for (i = 0; i < 8; i += 3) {
+            unsigned lane;
+            reset();
+            load_lanes(2, vt_lanes);
+            load_lanes(3, vs_lanes);
+            run_one(vector_op(e, 2, i, 3, 0x33));
+            for (lane = 0; lane < 8; lane++) {
+                snprintf(what, sizeof what, "VMOV e=%u de=%u lane %u vd", e, i, lane);
+                expect(what, (u16)VR[3][lane],
+                       lane == i ? vt_lanes[shuffled_lane(e, i)] : vs_lanes[lane]);
+                snprintf(what, sizeof what, "VMOV e=%u de=%u lane %u ACC low", e, i, lane);
+                expect(what, (u16)VACC_L[lane], vt_lanes[shuffled_lane(e, lane)]);
+            }
+        }
+    }
+}
+
 int main(void)
 {
     unsigned i;
@@ -449,6 +582,7 @@ int main(void)
     expect("BGEZAL ra link", SR[31], 8);
 
     expect("vector transfers that differ from the model", check_transfers(), 0);
+    check_select_ops();
 
     reset();
     instruction(0, 0xfc000000); /* Reserved primary opcode. */

@@ -148,23 +148,32 @@ static void MT_SP_RESERVED(unsigned int rt)
     GET_RCP_REG(SP_SEMAPHORE_REG) = source;
     return;
 }
+/*
+ * The command addresses keep bits 23:3. A START write is held (START_VALID,
+ * DPC_STATUS bit 10) and ignored while one is already held; the next END
+ * write makes it the read position. END is consumed at once, so END_VALID
+ * never shows.
+ */
+#define DPC_ADDRESS_MASK        0x00FFFFF8ul
+#define DPC_STATUS_START_VALID  0x00000400ul
 static void MT_CMD_START(unsigned int rt)
 {
-    const u32 source = SR[rt] & 0xFFFFFFF8ul; /* Funnelcube demo by marshallh */
-
     if (GET_RCP_REG(DPC_BUFBUSY_REG)) /* lock hazards not implemented */
         message("MTC0\nCMD_START");
-    GET_RCP_REG(DPC_END_REG)
-  = GET_RCP_REG(DPC_CURRENT_REG)
-  = GET_RCP_REG(DPC_START_REG)
-  = source;
+    if (!(GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_START_VALID))
+        GET_RCP_REG(DPC_START_REG) = SR[rt] & DPC_ADDRESS_MASK;
+    GET_RCP_REG(DPC_STATUS_REG) |= DPC_STATUS_START_VALID;
     return;
 }
 static void MT_CMD_END(unsigned int rt)
 {
     if (GET_RCP_REG(DPC_BUFBUSY_REG))
         message("MTC0\nCMD_END"); /* This is just CA-related. */
-    GET_RCP_REG(DPC_END_REG) = SR[rt] & 0xFFFFFFF8ul;
+    GET_RCP_REG(DPC_END_REG) = SR[rt] & DPC_ADDRESS_MASK;
+    if (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_START_VALID) {
+        GET_RCP_REG(DPC_CURRENT_REG) = GET_RCP_REG(DPC_START_REG);
+        GET_RCP_REG(DPC_STATUS_REG) &= ~DPC_STATUS_START_VALID;
+    }
     if (GET_RSP_INFO(ProcessRdpList) == NULL) /* zilmar GFX #1.2 */
         return;
     GET_RSP_INFO(ProcessRdpList)();

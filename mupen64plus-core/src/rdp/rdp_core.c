@@ -28,6 +28,9 @@
 
 #include <string.h>
 
+/* DPC_START, DPC_END and DPC_CURRENT hold a 24-bit, 8-byte-aligned address. */
+#define DPC_ADDRESS_MASK 0x00fffff8u
+
 static int update_dpc_status(struct rdp_core* dp, uint32_t w)
 {
    /* see do_SP_Task for more info */
@@ -110,19 +113,32 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
          return 0;
    }
 
-   if (reg < DPC_REGS_COUNT)
-       dp->dpc_regs[reg] = MASKED_WRITE(&dp->dpc_regs[reg], value, mask);
-
    switch(reg)
    {
       case DPC_START_REG:
-         dp->dpc_regs[DPC_CURRENT_REG] = dp->dpc_regs[DPC_START_REG];
-         break;
+         /* A START written while an earlier one is still pending is
+          * dropped; only the END write consumes it. */
+         if (!(dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_START_VALID))
+            dp->dpc_regs[DPC_START_REG] = MASKED_WRITE(&dp->dpc_regs[DPC_START_REG], value, mask) & DPC_ADDRESS_MASK;
+         dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_START_VALID;
+         return 0;
       case DPC_END_REG:
+         dp->dpc_regs[DPC_END_REG] = MASKED_WRITE(&dp->dpc_regs[DPC_END_REG], value, mask) & DPC_ADDRESS_MASK;
+         /* A pending START becomes the read position; without one the list
+          * continues from CURRENT. END itself is consumed at once, so
+          * END_VALID never shows. */
+         if (dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_START_VALID)
+         {
+            dp->dpc_regs[DPC_CURRENT_REG] = dp->dpc_regs[DPC_START_REG];
+            dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_START_VALID;
+         }
          gfx.processRDPList();
          signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
-         break;
+         return 0;
    }
+
+   if (reg < DPC_REGS_COUNT)
+       dp->dpc_regs[reg] = MASKED_WRITE(&dp->dpc_regs[reg], value, mask);
 
    return 0;
 }

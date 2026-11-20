@@ -14,6 +14,9 @@ extern bool halted_by_mtc0;
 
 using namespace RSP;
 
+static const uint32_t DPC_ADDRESS_MASK = 0x00fffff8u;
+static const uint32_t DPC_STATUS_START_VALID = 0x400u;
+
 extern "C"
 {
 
@@ -244,19 +247,29 @@ extern "C"
 			*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 0;
 			break;
 
+		// The command addresses keep bits 23:3. A START write is held
+		// (START_VALID) and ignored while one is already held; the next END
+		// write makes it the read position. END is consumed at once, so
+		// END_VALID never shows.
 		case CP0_REGISTER_CMD_START:
 #ifdef INTENSE_DEBUG
-			fprintf(stderr, "CMD_START 0x%x\n", val & 0xfffffff8u);
+			fprintf(stderr, "CMD_START 0x%x\n", val & DPC_ADDRESS_MASK);
 #endif
-			*rsp->cp0.cr[CP0_REGISTER_CMD_START] = *rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] =
-			    *rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & 0xfffffff8u;
+			if (!(*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_START_VALID))
+				*rsp->cp0.cr[CP0_REGISTER_CMD_START] = val & DPC_ADDRESS_MASK;
+			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= DPC_STATUS_START_VALID;
 			break;
 
 		case CP0_REGISTER_CMD_END:
 #ifdef INTENSE_DEBUG
-			fprintf(stderr, "CMD_END 0x%x\n", val & 0xfffffff8u);
+			fprintf(stderr, "CMD_END 0x%x\n", val & DPC_ADDRESS_MASK);
 #endif
-			*rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & 0xfffffff8u;
+			*rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & DPC_ADDRESS_MASK;
+			if (*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_START_VALID)
+			{
+				*rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] = *rsp->cp0.cr[CP0_REGISTER_CMD_START];
+				*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~DPC_STATUS_START_VALID;
+			}
 
 #ifdef PARALLEL_INTEGRATION
 			RSP::rsp.ProcessRdpList();

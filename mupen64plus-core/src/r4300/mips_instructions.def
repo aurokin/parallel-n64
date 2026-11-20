@@ -1680,15 +1680,16 @@ DECLARE_INSTRUCTION(DSRAV)
 
 DECLARE_INSTRUCTION(MULT)
 {
-   int64_t temp;
-   /* R4300 MULT multiplies the low 32 bits of each operand (as signed
-    * 32-bit values) into a 64-bit product. Use rrs32/rrt32 rather than the
-    * full 64-bit registers so the result is correct even when a register's
-    * upper 32 bits are not a clean sign-extension of its lower half (matches
-    * mupen64plus-next and this file's own MULTU). */
-   temp = (int64_t)rrs32 * (int64_t)rrt32;
-   hi = temp >> 32;
-   lo = SE32(temp);
+   /* The VR4300 multiplies the whole 64-bit rs by rt sign-extended from bit
+    * 34, and LO/HI are the sign-extended low and high words of the 64-bit
+    * product. For sign-extended 32-bit operands, the only ones the
+    * architecture defines, that is the plain 32 x 32 product; otherwise it
+    * is what hardware returns (n64-systemtest arithmetic/mul.rs "MULT" and
+    * "MULT (randomized)"; ares cpu/interpreter-ipu.cpp MULT). */
+   const uint64_t rt35 = (uint64_t)((int64_t)((uint64_t)rrt << 29) >> 29);
+   const uint64_t product = (uint64_t)rrs * rt35;
+   hi = SE32(product >> 32);
+   lo = SE32(product);
    ADD_TO_PC(1);
 }
 

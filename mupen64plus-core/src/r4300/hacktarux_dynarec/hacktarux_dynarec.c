@@ -4328,23 +4328,23 @@ void gendsrav(void)
 
 void genmult(void)
 {
-#ifdef INTERPRET_MULT
+#if defined(INTERPRET_MULT) || !defined(__x86_64__)
    gencallinterp((native_type)cached_interpreter_table.MULT, 0);
 #else
+   /* rs (64 bits) times rt sign-extended from bit 34, as the interpreter's
+    * MULT; lo and hi take the low and high words of the 64-bit product and
+    * are sign-extended when written back. */
    int rs, rt;
-#ifdef __x86_64__
    allocate_register_32_manually_w(EAX, (unsigned int *)&lo); /* these must be done first so they are not assigned by allocate_register() */
    allocate_register_32_manually_w(EDX, (unsigned int *)&hi);
-   rs = allocate_register_32((unsigned int*)dst->f.r.rs);
-   rt = allocate_register_32((unsigned int*)dst->f.r.rt);
-#else
-   allocate_register_manually_w(EAX, (unsigned int *)&lo, 0);
-   allocate_register_manually_w(EDX, (unsigned int *)&hi, 0);
-   rs = allocate_register((unsigned int*)dst->f.r.rs);
-   rt = allocate_register((unsigned int*)dst->f.r.rt);
-#endif
-   mov_reg32_reg32(EAX, rs);
-   imul_reg32(rt);
+   rs = allocate_register_64((uint64_t *)dst->f.r.rs);
+   rt = allocate_register_64((uint64_t *)dst->f.r.rt);
+   mov_reg64_reg64(RAX, rt);
+   shl_reg64_imm8(RAX, 29);
+   sar_reg64_imm8(RAX, 29);
+   imul_reg64_reg64(RAX, rs);
+   mov_reg64_reg64(RDX, RAX);
+   shr_reg64_imm8(RDX, 32);
 #endif
 }
 

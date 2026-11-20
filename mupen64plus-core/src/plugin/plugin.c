@@ -217,7 +217,6 @@ static m64p_error plugin_start_input(void)
         X##RomClosed \
     }
 
-DEFINE_RSP(hle);
 DEFINE_RSP(cxd4);
 #ifdef HAVE_PARALLEL_RSP
 DEFINE_RSP(parallelRSP);
@@ -259,10 +258,6 @@ static m64p_error plugin_start_rsp(void)
    /* call the RSP plugin  */
    rsp.initiateRSP(rsp_info, NULL);
 
-   /* Audio routing can be enabled at runtime, so prepare HLE alongside LLE. */
-   if (rsp.initiateRSP != hleInitiateRSP)
-      hleInitiateRSP(rsp_info, NULL);
-
    return M64ERR_SUCCESS;
 }
 
@@ -275,16 +270,13 @@ void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
 
    switch (rsp_plugin)
    {
-      case RSP_CXD4:
-         rsp = rsp_cxd4;
-         break;
 #ifdef HAVE_PARALLEL_RSP
       case RSP_PARALLEL:
          rsp = rsp_parallelRSP;
          break;
 #endif
       default:
-         rsp = rsp_hle;
+         rsp = rsp_cxd4;
          break;
    }
 

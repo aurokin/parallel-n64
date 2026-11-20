@@ -107,13 +107,17 @@ static unsigned audio_buffer_size   = 2048;
 static bool     reinit_screen       = false;
 static bool     first_context_reset = false;
 
-static enum rsp_plugin_type
-                 rsp_plugin;
+/* The RSP that "auto" selects: paraLLEl-RSP when it is built in, else CXD4. */
+#if defined(HAVE_PARALLEL_RSP)
+#define RSP_PLUGIN_AUTO RSP_PARALLEL
+#else
+#define RSP_PLUGIN_AUTO RSP_CXD4
+#endif
+static enum rsp_plugin_type rsp_plugin = RSP_PLUGIN_AUTO;
 uint32_t screen_width               = 640;
 uint32_t screen_height              = 480;
 uint32_t screen_pitch               = 0;
 uint32_t screen_aspectmodehint;
-uint32_t send_allist_to_hle_rsp     = 0;
 
 unsigned int FAKE_SDL_TICKS         = 0;
 
@@ -179,8 +183,6 @@ static void core_settings_set_defaults(void)
    {
       if (rsp_var.value && !strcmp(rsp_var.value, "auto"))
          core_settings_autoselect_rsp_plugin();
-      if (rsp_var.value && !strcmp(rsp_var.value, "hle") && !vulkan_inited)
-         rsp_plugin = RSP_HLE;
       if (rsp_var.value && !strcmp(rsp_var.value, "cxd4"))
          rsp_plugin = RSP_CXD4;
       if (rsp_var.value && !strcmp(rsp_var.value, "parallel"))
@@ -199,7 +201,7 @@ static void core_settings_autoselect_rsp_plugin(void)
    if (rsp_var.value && strcmp(rsp_var.value, "auto") != 0)
       return;
 
-   rsp_plugin = RSP_HLE;
+   rsp_plugin = RSP_PLUGIN_AUTO;
 
    if (
           (!strcmp((const char*)ROM_HEADER.Name, "GAUNTLET LEGENDS"))
@@ -208,17 +210,12 @@ static void core_settings_autoselect_rsp_plugin(void)
       rsp_plugin = RSP_CXD4;
    }
 
-   if (!strcmp((const char*)ROM_HEADER.Name, "CONKER BFD"))
-      rsp_plugin = RSP_HLE;
-
+   /* This only runs from emu_step_initialize(), after retro_load_game() has
+    * set vulkan_inited, so it always overrides the Gauntlet Legends case:
+    * that game runs on RSP_PLUGIN_AUTO like every other. The case is kept
+    * until Gauntlet Legends has been checked on paraLLEl-RSP. */
    if (vulkan_inited)
-   {
-#if defined(HAVE_PARALLEL_RSP)
-      rsp_plugin = RSP_PARALLEL;
-#else
-      rsp_plugin = RSP_CXD4;
-#endif
-   }
+      rsp_plugin = RSP_PLUGIN_AUTO;
 
 }
 
@@ -291,11 +288,8 @@ static void setup_variables(void)
       { "parallel-n64-parallel-rdp-hirestex-memory",
          "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
 #endif
-      { "parallel-n64-send_allist_to_hle_rsp",
-         "Send audio lists to HLE RSP; disabled|enabled" },
       { "parallel-n64-rspplugin",
          "RSP Plugin; auto"
-		 "|hle"
 		 "|cxd4"
 #ifdef HAVE_PARALLEL_RSP
          "|parallel"
@@ -951,19 +945,6 @@ void update_variables(bool startup)
    }
 #endif
 
-   var.key   = "parallel-n64-send_allist_to_hle_rsp";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if(!strcmp(var.value, "enabled"))
-         send_allist_to_hle_rsp = true;
-      else
-         send_allist_to_hle_rsp = false;
-   }
-   else
-      send_allist_to_hle_rsp = false;
-
    var.key   = "parallel-n64-screensize";
    var.value = NULL;
 
@@ -1158,19 +1139,6 @@ bool retro_load_game(const struct retro_game_info *game)
    if (!retro_init_vulkan())
       return false;
    vulkan_inited = true;
-
-   switch (rsp_plugin)
-   {
-      case RSP_HLE:
-#if defined(HAVE_PARALLEL_RSP)
-         rsp_plugin = RSP_PARALLEL;
-#else
-         rsp_plugin = RSP_CXD4;
-#endif
-         break;
-      default:
-         break;
-   }
 
    if (is_cartridge_rom(game->data))
    {

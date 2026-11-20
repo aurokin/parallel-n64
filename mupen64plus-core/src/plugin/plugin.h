@@ -28,12 +28,12 @@
 
 enum rsp_plugin_type
 {
-   RSP_HLE = 0,
    RSP_CXD4,
    RSP_PARALLEL
 };
 
-/* Connects paraLLEl-RDP and the given RSP, then starts them. */
+/* Connects paraLLEl-RDP and the given RSP, then starts them. RSP_PARALLEL
+ * falls back to CXD4 in a build without paraLLEl-RSP. */
 extern void plugin_connect_all(enum rsp_plugin_type rsp_plugin);
 
 extern GFX_INFO gfx_info;

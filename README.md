@@ -9,8 +9,8 @@ paths and launch parameters, but this repository remains buildable and testable
 without a fleet controller or private workspace.
 
 The shipped core uses Mupen64Plus with Vulkan paraLLEl-RDP. Angrylion, Rice,
-Glide64/Glitch64 and gln64 renderers are not included. CXD4, HLE and optional
-paraLLEl-RSP remain available; Vulkan graphics uses an LLE RSP.
+Glide64/Glitch64 and gln64 renderers are not included. The RSP is CXD4 or, in
+a build with `HAVE_PARALLEL_RSP=1`, paraLLEl-RSP; both are low-level.
 
 ## Current Capabilities
 

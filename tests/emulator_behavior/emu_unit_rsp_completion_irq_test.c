@@ -17,7 +17,6 @@
 struct device g_dev;
 rom_params ROM_PARAMS;
 rsp_plugin_functions rsp;
-uint32_t send_allist_to_hle_rsp;
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
 struct precomp_instr *PC;
 uint32_t skip_jump, next_interrupt, last_addr;
@@ -50,7 +49,6 @@ void rdp_interrupt_event(struct rdp_core *dp) { (void)dp; }
 void protect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void unprotect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void new_frame(void) {}
-unsigned int hleDoRspCycles(unsigned int cycles) { (void)cycles; assert(0); return 0; }
 
 static unsigned int CALL run_task(unsigned int cycles)
 {

@@ -49,6 +49,16 @@
 #include "../main/device.h"
 #include "fpu.h"
 
+/* Doubleword stores write two words, possibly two decoded instructions;
+ * check both (both lie in the same page for an aligned doubleword). */
+#define CHECK_MEMORY_DWORD() \
+   do { \
+      CHECK_MEMORY(); \
+      address += 4; \
+      CHECK_MEMORY(); \
+      address -= 4; \
+   } while (0)
+
 DECLARE_INSTRUCTION(NI)
 {
    DebugMessage(M64MSG_ERROR, "NI() @ 0x%" PRIX32, PCADDR);
@@ -491,7 +501,7 @@ DECLARE_INSTRUCTION(SDL)
      address = lsaddr;
      cpu_dword = *lsrtp;
      write_dword_in_memory();
-     CHECK_MEMORY();
+     CHECK_MEMORY_DWORD();
    }
    else
    {
@@ -508,7 +518,7 @@ DECLARE_INSTRUCTION(SDL)
        int new_shift = (lsaddr & 7) * 8;
        cpu_dword = (old_word & old_mask) | ((uint64_t) *lsrtp >> new_shift);
        write_dword_in_memory();
-       CHECK_MEMORY();
+       CHECK_MEMORY_DWORD();
      }
    }
 }
@@ -524,7 +534,7 @@ DECLARE_INSTRUCTION(SDR)
    {
      cpu_dword = *lsrtp;
      write_dword_in_memory();
-     CHECK_MEMORY();
+     CHECK_MEMORY_DWORD();
    }
    else
    {
@@ -540,7 +550,7 @@ DECLARE_INSTRUCTION(SDR)
        int new_shift = (7 - (lsaddr & 7)) * 8;
        cpu_dword = (old_word & old_mask) | (*lsrtp << new_shift);
        write_dword_in_memory();
-       CHECK_MEMORY();
+       CHECK_MEMORY_DWORD();
      }
    }
 }
@@ -686,7 +696,7 @@ DECLARE_INSTRUCTION(SCD)
       address = lsaddr;
       cpu_dword = *lsrtp;
       write_dword_in_memory();
-      CHECK_MEMORY();
+      CHECK_MEMORY_DWORD();
       /* A faulting store (address cleared by the TLB miss) raised an
        * exception; the instruction did not complete, so rt is unchanged. */
       if (address)
@@ -722,7 +732,7 @@ DECLARE_INSTRUCTION(SDC1)
    address = lslfaddr;
    cpu_dword = *((uint64_t*) reg_cop1_double[lslfft]);
    write_dword_in_memory();
-   CHECK_MEMORY();
+   CHECK_MEMORY_DWORD();
 }
 
 DECLARE_INSTRUCTION(SD)
@@ -733,7 +743,7 @@ DECLARE_INSTRUCTION(SD)
    address = lsaddr;
    cpu_dword = *lsrtp;
    write_dword_in_memory();
-   CHECK_MEMORY();
+   CHECK_MEMORY_DWORD();
 }
 
 /* COP0 */

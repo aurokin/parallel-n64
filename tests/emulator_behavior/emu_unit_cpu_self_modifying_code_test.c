@@ -7,7 +7,9 @@
  * or the cached kseg0 one, and expects the new instruction whenever its I-cache
  * line was not loaded yet. The recompiler emits each store kind separately and
  * runs SWL through the interpreter, so every kind is exercised; so are a store
- * in a delay slot (branch taken and not taken) and TLB-mapped code. */
+ * in a delay slot (branch taken and not taken) and TLB-mapped code. SD and
+ * SDC1 also patch a routine whose entry is the second word they write (the
+ * first is not code, so only a check of both words sees it). */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -35,8 +37,9 @@ static void expect_t1(enum cpu_engine e, const char *name, const struct mips_pro
       printf("ok   %-18s %s\n", cpu_engine_names[e], name);
 }
 
-enum store_kind { ST_SW, ST_SD, ST_SB, ST_SH, ST_SWL, ST_SWC1, ST_SDC1 };
-static const char *const store_names[] = { "SW", "SD", "SB", "SH", "SWL", "SWC1", "SDC1" };
+enum store_kind { ST_SW, ST_SD, ST_SB, ST_SH, ST_SWL, ST_SWC1, ST_SDC1, ST_SD_HI, ST_SDC1_HI };
+static const char *const store_names[] = { "SW", "SD", "SB", "SH", "SWL", "SWC1", "SDC1",
+   "SD (second word)", "SDC1 (second word)" };
 
 /* Stores the new instruction with `kind` through base v1 into the word at v1.
  * SB/SH write the low byte/halfword (OLD_INSN and NEW_INSN differ there);
@@ -61,6 +64,18 @@ static void emit_store(struct mips_program *p, enum store_kind kind)
       else {
          emit(p, (0x11u << 26) | (5u << 21) | (A1 << 16));         /* dmtc1 a1, f0 */
          emit(p, mips_i(0x3D, V1, 0, 0));                          /* sdc1 f0, 0(v1) */
+      }
+      break;
+   case ST_SD_HI:
+   case ST_SDC1_HI:
+      /* doubleword at v1 - 4: a NOP then NEW_INSN, so the target is its
+       * second word */
+      emit_li(p, A1, NEW_INSN);
+      if (kind == ST_SD_HI)
+         emit(p, mips_sd(A1, -4, V1));
+      else {
+         emit(p, (0x11u << 26) | (5u << 21) | (A1 << 16));         /* dmtc1 a1, f0 */
+         emit(p, mips_i(0x3D, V1, 0, (uint16_t)-4));               /* sdc1 f0, -4(v1) */
       }
       break;
    case ST_SWC1:
@@ -89,6 +104,8 @@ static void straight_line(struct mips_program *p, uint32_t segment, enum store_k
    emit_store(p, kind);
    target = p->count + gap;
    if ((kind == ST_SD || kind == ST_SDC1) && (target & 1))
+      target++;
+   if ((kind == ST_SD_HI || kind == ST_SDC1_HI) && !(target & 1))
       target++;
    while (p->count < target)
       emit(p, mips_nop());
@@ -124,28 +141,40 @@ static void store_in_delay_slot(struct mips_program *p, uint32_t segment, int ta
 
 /* A routine one page up runs once (old instruction), is patched through
  * `segment`, then runs again. With `cache_op` the patch is followed by a
- * CACHE instruction on the routine's kseg0 address, as osInvalICache does. */
-static void patch_called_routine(struct mips_program *p, uint32_t segment, int cache_op)
+ * CACHE instruction on the routine's kseg0 address, as osInvalICache does.
+ * `kind` ST_SD_HI/ST_SDC1_HI patch with a doubleword store whose second word
+ * is the routine's entry (the routine starts at an odd word; the word before
+ * it is never decoded). */
+static void patch_called_routine_with(struct mips_program *p, uint32_t segment, int cache_op,
+                                      enum store_kind kind)
 {
-   const uint32_t routine = CODE + 0x1000;
+   const uint32_t routine = CODE + 0x1000 + 4;
    p->count = 0;
    emit(p, mips_nop());
    emit_li(p, S0, 0x80000000u | routine);
    emit(p, mips_jalr(RA, S0));
    emit(p, mips_nop());
-   emit_li(p, A1, NEW_INSN);
    emit_li(p, V1, segment | routine);
-   emit(p, mips_sw(A1, 0, V1));
+   if (kind == ST_SW) {
+      emit_li(p, A1, NEW_INSN);
+      emit(p, mips_sw(A1, 0, V1));
+   } else
+      emit_store(p, kind);
    if (cache_op >= 0)
       emit(p, mips_cache((unsigned)cache_op, 0, S0));
    emit(p, mips_jalr(RA, S0));
    emit(p, mips_nop());
    emit_stop(p);
-   while (p->count < 0x400)
+   while (p->count < 0x401)
       emit(p, mips_nop());
    emit(p, OLD_INSN);
    emit(p, mips_jr(RA));
    emit(p, mips_nop());
+}
+
+static void patch_called_routine(struct mips_program *p, uint32_t segment, int cache_op)
+{
+   patch_called_routine_with(p, segment, cache_op, ST_SW);
 }
 
 /* TLB entry 0 maps virtual 0x00400000 (even page) to the program's frame;
@@ -213,6 +242,10 @@ int main(void)
       expect_t1(e, "uncached patch + CACHE fill", &p, 0x2222);
       tlb_mapped_code(&p);
       expect_t1(e, "kseg0 store ahead in TLB-mapped code", &p, 0x2222);
+      patch_called_routine_with(&p, 0x80000000u, -1, ST_SD_HI);
+      expect_t1(e, "SD patch of a routine entry through its second word", &p, 0x2222);
+      patch_called_routine_with(&p, 0xA0000000u, -1, ST_SDC1_HI);
+      expect_t1(e, "uncached SDC1 patch of a routine entry through its second word", &p, 0x2222);
    }
    return failures ? 1 : 0;
 }

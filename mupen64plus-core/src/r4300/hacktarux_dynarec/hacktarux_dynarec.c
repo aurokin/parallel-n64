@@ -1007,6 +1007,25 @@ static void gencheck_code_store(void)
    patch_jump8(not_code_page);
 }
 
+/* SD and SDC1 write two words: check the second as well. The first check
+ * clobbers EAX, so the address goes through code_store_address. */
+static uint32_t code_store_address;
+
+static void gencheck_code_store_dword(void)
+{
+#ifdef __x86_64__
+   mov_m32rel_xreg32(&code_store_address, EAX);
+   gencheck_code_store();
+   mov_xreg32_m32rel(EAX, &code_store_address);
+#else
+   mov_m32_reg32(&code_store_address, EAX);
+   gencheck_code_store();
+   mov_eax_memoffs32(&code_store_address);
+#endif
+   add_eax_imm32(4);
+   gencheck_code_store();
+}
+
 /* Called by code_store_hit when a store in the delay slot of a native branch
  * changed the running block. PC is the instruction after the slot. The
  * branch's native code would go on into stale code, so do here what it does
@@ -3470,7 +3489,7 @@ void gensdc1(void)
    mov_preg64preg64pimm32_reg32(RBX, RSI, 4, ECX); // 7
    mov_preg64preg64_reg32(RBX, RSI, EDX); // 3
 
-   gencheck_code_store();
+   gencheck_code_store_dword();
 #else
    mov_reg32_m32(ESI, (unsigned int*)(&reg_cop1_double[dst->f.lf.ft]));
    mov_reg32_preg32(ECX, ESI);
@@ -3506,7 +3525,7 @@ void gensdc1(void)
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+4, ECX); // 6
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+0, EDX); // 6
 
-   gencheck_code_store();
+   gencheck_code_store_dword();
 #endif
 #endif
 }
@@ -3557,7 +3576,7 @@ void gensd(void)
    mov_preg64preg64pimm32_reg32(RBX, RSI, 4, ECX); // 7
    mov_preg64preg64_reg32(RBX, RSI, EDX); // 3
 
-   gencheck_code_store();
+   gencheck_code_store_dword();
 #else
    free_all_registers();
    simplify_access();
@@ -3595,7 +3614,7 @@ void gensd(void)
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+4, ECX); // 6
    mov_preg32pimm32_reg32(EBX, ((unsigned int)g_dev.ri.rdram.dram)+0, EDX); // 6
 
-   gencheck_code_store();
+   gencheck_code_store_dword();
 #endif
 #endif
 }

@@ -100,45 +100,55 @@ static void MT_DMA_WRITE_LENGTH(unsigned int rt)
  * SP_STATUS, so run_task() can tell that halt from an emulator yield. */
 static int halted_by_mtc0;
 
+/*
+ * Each SP_STATUS field has a CLEAR and a SET bit in the written word; a word
+ * with both leaves the field as it is, as on hardware (ares rsp/io.cpp, and
+ * the CPU-side write in the core's rsp_core.c).
+ */
+#define SP_WRITE_CLEARS(w, clr, set)    (((w) & ((clr) | (set))) == (clr))
+#define SP_WRITE_SETS(w, clr, set)      (((w) & ((clr) | (set))) == (set))
+
 static void MT_SP_STATUS(unsigned int rt)
 {
     pu32 MI_INTR_REG;
     pu32 SP_STATUS_REG;
+    const u32 w = SR[rt];
+    unsigned int i;
 
-    if ((SR[rt] & 0x00000003) == 0x00000002)
+    if (SP_WRITE_SETS(w, 0x00000001, 0x00000002))
         halted_by_mtc0 = 1;
 
-    if (SR[rt] & 0xFE000040)
+    if (w & 0xFE000040)
         message("MTC0\nSP_STATUS");
     MI_INTR_REG = GET_RSP_INFO(MI_INTR_REG);
     SP_STATUS_REG = GET_RSP_INFO(SP_STATUS_REG);
 
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000001) <<  0);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000002) <<  0);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000004) <<  1);
-    *MI_INTR_REG &= ~((SR[rt] & 0x00000008) >> 3); /* SP_CLR_INTR */
-    *MI_INTR_REG |=  ((SR[rt] & 0x00000010) >> 4); /* SP_SET_INTR */
-    *SP_STATUS_REG |= (SR[rt] & 0x00000010) >> 4; /* int set halt */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000020) <<  5);
- /* *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000040) <<  5); */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000080) <<  6);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000100) <<  6);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000200) <<  7);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000400) <<  7); /* yield request? */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000800) <<  8);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00001000) <<  8); /* yielded? */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00002000) <<  9);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00004000) <<  9); /* task done? */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00008000) << 10);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00010000) << 10);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00020000) << 11);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00040000) << 11);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00080000) << 12);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00100000) << 12);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00200000) << 13);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00400000) << 13);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00800000) << 14);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x01000000) << 14);
+    if (SP_WRITE_CLEARS(w, 0x00000001, 0x00000002))
+        *SP_STATUS_REG &= ~0x00000001; /* halt */
+    if (SP_WRITE_SETS(w, 0x00000001, 0x00000002))
+        *SP_STATUS_REG |=  0x00000001;
+    if (w & 0x00000004)
+        *SP_STATUS_REG &= ~0x00000002; /* broke */
+    if (SP_WRITE_CLEARS(w, 0x00000008, 0x00000010))
+        *MI_INTR_REG &= ~0x00000001;   /* SP interrupt */
+    if (SP_WRITE_SETS(w, 0x00000008, 0x00000010)) {
+        *MI_INTR_REG |=  0x00000001;
+        *SP_STATUS_REG |= 0x00000001;  /* int set halt */
+    }
+    if (SP_WRITE_CLEARS(w, 0x00000020, 0x00000040))
+        *SP_STATUS_REG &= ~0x00000020; /* single step; setting it is not emulated */
+    if (SP_WRITE_CLEARS(w, 0x00000080, 0x00000100))
+        *SP_STATUS_REG &= ~0x00000040; /* interrupt on break */
+    if (SP_WRITE_SETS(w, 0x00000080, 0x00000100))
+        *SP_STATUS_REG |=  0x00000040;
+    for (i = 0; i < 8; i++) { /* signals 0-7: SIG0 yield request, SIG1 yielded, SIG2 task done */
+        const u32 clr = 0x00000200ul << (2 * i), set = clr << 1, bit = 0x00000080ul << i;
+
+        if (SP_WRITE_CLEARS(w, clr, set))
+            *SP_STATUS_REG &= ~bit;
+        if (SP_WRITE_SETS(w, clr, set))
+            *SP_STATUS_REG |=  bit;
+    }
     return;
 }
 static void MT_SP_RESERVED(unsigned int rt)

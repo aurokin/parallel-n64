@@ -97,5 +97,19 @@ int main(void)
     cxd4DoRspCycles(100);
     expect("delay-slot BREAK PC", pc & 0xffc, 0x1c);
     expect("delay-slot BREAK status", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
+
+    /* SET and CLEAR of the same field in one write change nothing (ares
+     * rsp/io.cpp; the core's CPU-side write since 7ce31f30). Every pair at
+     * once: HALT, INTR, SSTEP, INTR_BREAK and SIG0-7. */
+    reset(SP_STATUS_SIG0 | SP_STATUS_SIG3 | SP_STATUS_INTR_BREAK);
+    SR[1] = 0x01fffffbu; /* all CLEAR/SET pairs, not CLR_BROKE */
+    MT_SP_STATUS(1);
+    expect("set+clear status", cp0[4], SP_STATUS_SIG0 | SP_STATUS_SIG3 | SP_STATUS_INTR_BREAK);
+    expect("set+clear SP interrupt", mi, 0);
+    reset(0);
+    mi = 1;
+    MT_SP_STATUS(1);
+    expect("set+clear keeps a raised SP interrupt", mi, 1);
+    expect("set+clear does not halt", cp0[4], 0);
     return 0;
 }

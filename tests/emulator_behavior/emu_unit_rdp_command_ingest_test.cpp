@@ -123,7 +123,7 @@ static void test_dram_path_alignment_and_enqueue()
 	check(h.last_words[1] == 0x11111111u, "unexpected payload word 1");
 	check(h.interrupt_calls == 0, "unexpected interrupt call");
 	check(state.cmd_cur == 0 && state.cmd_ptr == 0, "state should reset after complete parse");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset to end");
+	check(dpc_current == dpc_end, "DPC current should move to end");
 }
 
 static void test_xbus_path_alignment_and_syncfull_interrupt()
@@ -154,7 +154,38 @@ static void test_xbus_path_alignment_and_syncfull_interrupt()
 	check(h.enqueue_calls == 0, "frontend disabled should skip enqueue");
 	check(h.interrupt_calls == 1, "SyncFull should raise one interrupt");
 	check(h.signal_calls == 0 && h.wait_calls == 0, "async mode should not signal/wait");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset to end");
+	check(dpc_current == dpc_end, "DPC current should move to end");
+}
+
+// Hardware leaves DPC_START at the last latched START when a list ends; only
+// CURRENT follows END (n64-systemtest rdp "RDP STATUS: Flags during a run";
+// krom RDPTest CPU/RSP expect START = list start, CURRENT = END).
+static void test_list_leaves_dpc_start()
+{
+	std::vector<uint32_t> dram_words(0x2000 / 4, 0);
+	std::vector<uint32_t> dmem_words(0x1000 / 4, 0);
+	uint8_t *dram = reinterpret_cast<uint8_t *>(dram_words.data());
+	uint8_t *dmem = reinterpret_cast<uint8_t *>(dmem_words.data());
+
+	write_u32(dram, 0x1000, 0x27000000u); // SyncPipe
+	write_u32(dram, 0x1008, 0x29000000u); // SyncFull
+
+	std::array<uint32_t, 64> cmd_data = {};
+	CommandIngestState state = {};
+	state.cmd_data = cmd_data.data();
+
+	uint32_t dpc_start = 0x1000u;
+	uint32_t dpc_current = 0x1000u;
+	uint32_t dpc_end = 0x1010u;
+	uint32_t dpc_status = 0;
+	CallbackHarness h = {};
+	CommandIngestHooks hooks = make_hooks(h, false, false);
+
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+
+	check(h.interrupt_calls == 1, "list should reach SyncFull");
+	check(dpc_current == 0x1010u, "DPC current should move to end");
+	check(dpc_start == 0x1000u, "a list must leave DPC start alone");
 }
 
 static void test_xbus_long_command_length_decode()
@@ -193,7 +224,7 @@ static void test_xbus_long_command_length_decode()
 	check(h.last_words[0] == 0x0f000000u, "xbus long command payload head mismatch");
 	check(h.interrupt_calls == 0, "xbus long non-SyncFull command should not interrupt");
 	check(state.cmd_cur == 0 && state.cmd_ptr == 0, "xbus long command parser state should reset");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "xbus long command DPC reset mismatch");
+	check(dpc_current == dpc_end, "xbus long command DPC reset mismatch");
 }
 
 static void test_command_buffer_overflow_guard()
@@ -254,7 +285,7 @@ static void test_incomplete_command_tail_behavior()
 	check(h.enqueue_calls == 0, "incomplete tail should not enqueue");
 	check(h.interrupt_calls == 0, "incomplete tail should not interrupt");
 	check(state.cmd_ptr == 1 && state.cmd_cur == 0, "incomplete tail should keep parser state pending");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "incomplete tail should set DPC start/current to end");
+	check(dpc_current == dpc_end, "incomplete tail should move DPC current to end");
 }
 
 static void test_incomplete_tail_with_complete_prefix()
@@ -297,7 +328,7 @@ static void test_incomplete_tail_with_complete_prefix()
 	check(h.last_num_words == 8, "unexpected command length for complete prefix command");
 	check(state.cmd_cur == 4 && state.cmd_ptr == 6,
 	      "parser should retain pending qwords for incomplete tail command");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "incomplete tail should still clamp DPC regs to end");
+	check(dpc_current == dpc_end, "incomplete tail should still move DPC current to end");
 }
 
 static void test_incomplete_command_resume_across_calls()
@@ -333,8 +364,6 @@ static void test_incomplete_command_resume_across_calls()
 	check(state.cmd_cur == 0 && state.cmd_ptr == 1, "first call should preserve one pending qword");
 
 	// Second call: provide remaining qwords.
-	dpc_start = dpc_end;
-	dpc_current = dpc_end;
 	dpc_end = 0x20u;
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -344,7 +373,7 @@ static void test_incomplete_command_resume_across_calls()
 	check(h.last_words[0] == 0x08000000u && h.last_words[1] == 0x11111111u,
 	      "resumed command payload mismatch at head");
 	check(state.cmd_cur == 0 && state.cmd_ptr == 0, "state should reset after resumed command is consumed");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset after resumed parse");
+	check(dpc_current == dpc_end, "DPC current should move to end after resumed parse");
 }
 
 static void test_syncfull_synchronous_ordering()
@@ -559,7 +588,7 @@ static void test_high_address_bits_are_masked_before_dram_guard()
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 	check(h.interrupt_calls == 1, "high address bits should be masked, allowing command decode");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset to end");
+	check(dpc_current == dpc_end, "DPC current should move to end");
 }
 
 static void test_deterministic_fuzz_stream_bounds()
@@ -659,7 +688,7 @@ static void test_full_opcode_length_lut_matrix()
 		check(h.interrupt_calls == expected_interrupts, "opcode LUT matrix interrupt mismatch");
 		check(h.signal_calls == 0u && h.wait_calls == 0u, "opcode LUT matrix should stay async");
 		check(state.cmd_cur == 0 && state.cmd_ptr == 0, "opcode LUT matrix parser state should reset");
-		check(dpc_start == dpc_end && dpc_current == dpc_end, "opcode LUT matrix DPC reset mismatch");
+		check(dpc_current == dpc_end, "opcode LUT matrix DPC reset mismatch");
 	}
 }
 }
@@ -667,6 +696,7 @@ static void test_full_opcode_length_lut_matrix()
 int main()
 {
 	test_dram_path_alignment_and_enqueue();
+	test_list_leaves_dpc_start();
 	test_xbus_path_alignment_and_syncfull_interrupt();
 	test_xbus_long_command_length_decode();
 	test_command_buffer_overflow_guard();

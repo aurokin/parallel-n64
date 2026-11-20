@@ -27,10 +27,13 @@ struct CommandIngestHooks
 	void (*raise_dp_interrupt)(void *userdata) = nullptr;
 };
 
+// Consumes the commands between DPC_CURRENT and DPC_END. A list moves only
+// CURRENT (to END); DPC_START keeps the address last latched by a START write,
+// so it is taken read-only.
 inline void process_command_ingest(CommandIngestState &state,
                                    const uint8_t *dram,
                                    const uint8_t *sp_dmem,
-                                   uint32_t &dpc_start_reg,
+                                   const uint32_t & /* dpc_start_reg */,
                                    uint32_t &dpc_end_reg,
                                    uint32_t &dpc_current_reg,
                                    uint32_t &dpc_status_reg,
@@ -93,7 +96,7 @@ inline void process_command_ingest(CommandIngestState &state,
 
 		if (state.cmd_ptr - state.cmd_cur - cmd_length < 0)
 		{
-			dpc_start_reg = dpc_current_reg = dpc_end_reg;
+			dpc_current_reg = dpc_end_reg;
 			return;
 		}
 
@@ -114,7 +117,7 @@ inline void process_command_ingest(CommandIngestState &state,
 
 	state.cmd_ptr = 0;
 	state.cmd_cur = 0;
-	dpc_start_reg = dpc_current_reg = dpc_end_reg;
+	dpc_current_reg = dpc_end_reg;
 }
 }
 }

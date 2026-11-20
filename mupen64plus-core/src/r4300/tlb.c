@@ -22,8 +22,13 @@
 #include "tlb.h"
 
 #include "api/m64p_types.h"
+#include "cp0_private.h"
 #include "exception.h"
 #include "main/rom.h"
+#include "memory/memory.h"
+#include "r4300.h"
+#include "r4300_core.h"
+#include "recomp.h"
 
 tlb tlb_e[32];
 
@@ -101,6 +106,44 @@ uint32_t physical_address_of_load(uint32_t vaddr)
     return (tlb_LUT_r[vaddr >> 12] & UINT32_C(0x1FFFF000)) | (vaddr & UINT32_C(0xFFF));
 }
 
+/* Load and store opcodes (all I-type: base in bits 25:21, offset 15:0). */
+static int is_load_store(uint32_t op)
+{
+    return op == 0x1a || op == 0x1b || (op >= 0x20 && op <= 0x2e) || op == 0x30 || op == 0x31
+        || op == 0x34 || op == 0x35 || op == 0x37 || op == 0x38 || op == 0x39 || op == 0x3c
+        || op == 0x3d || op == 0x3f;
+}
+
+/* In 64-bit kernel mode (Status.KX) an address whose bits 63:62 are 10 is in
+ * xkphys: unmapped, bits 61:59 the cache attribute (2 = uncached), bits 31:0
+ * the physical address when bits 58:32 are zero. This core forms data
+ * addresses from the low 32 bits of the base register, so such an access
+ * arrives here as a kuseg address the TLB does not map. Every engine has
+ * already stepped PC past the access (exceptions take EPC from PC - 4), and
+ * the recompiler writes its cached registers back before this slow path, so
+ * the full address can be rebuilt from that instruction. A sign-extended
+ * 32-bit base, which is what all 32-bit code uses, never has bits 63:62 = 10.
+ * Returns the matching kseg1/kseg0 alias, or 0 when the access is not an
+ * xkphys one this core can serve (physical addresses from 0x20000000 up). */
+static uint32_t xkphys_alias(uint32_t addresse)
+{
+    uint32_t word, op, high;
+    uint64_t ea;
+
+    if (!(g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_KX) || addresse >= UINT32_C(0x20000000) || PC == NULL)
+        return 0;
+    word = *fast_mem_access(PC->addr - 4);
+    op = word >> 26;
+    if (!is_load_store(op))
+        return 0;
+    ea = (uint64_t)r4300_regs()[(word >> 21) & 31] + (uint64_t)(int64_t)(int16_t)(word & 0xffff);
+    high = (uint32_t)(ea >> 32);
+    if ((high >> 30) != 2 || (high & UINT32_C(0x07ffffff)) != 0
+            || (((uint32_t)ea ^ addresse) & ~UINT32_C(0xfff)) != 0)
+        return 0;
+    return (((high >> 27) & 7) == 2 ? UINT32_C(0xa0000000) : UINT32_C(0x80000000)) | addresse;
+}
+
 uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w)
 {
     if (addresse >= UINT32_C(0x7f000000) && addresse < UINT32_C(0x80000000) && r4300->special_rom == GOLDEN_EYE)
@@ -136,6 +179,13 @@ uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse
     {
         if (tlb_LUT_r[addresse>>12])
             return (tlb_LUT_r[addresse>>12] & UINT32_C(0xFFFFF000)) | (addresse & UINT32_C(0xFFF));
+    }
+
+    if (w != 2)
+    {
+        uint32_t alias = xkphys_alias(addresse);
+        if (alias)
+            return alias;
     }
 
     //printf("tlb exception !!! @ %x, %x, add:%x\n", addresse, w, PC->addr);

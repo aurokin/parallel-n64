@@ -438,6 +438,19 @@ void do_SP_Task(struct rsp_core* sp)
 
 void rsp_interrupt_event(struct rsp_core* sp)
 {
+   /* A yielded task with INTR_BREAK clear gets no interrupt below, so no CPU
+    * handler will write SP_STATUS, the only other thing that resumes it. On
+    * hardware the RSP keeps running beside a CPU that only polls (as
+    * n64-systemtest's run_and_wait does), so give the task its next slice
+    * here; a further yield schedules the next SP_INT. With INTR_BREAK set
+    * (every libultra task) the task still waits for the CPU's write. */
+   if (sp->rsp_task_locked && !(sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK))
+   {
+      if (!(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
+         do_SP_Task(sp);
+      return;
+   }
+
    /* SP_INT completes a BREAK with INTR_BREAK, a yielded task, or a task that
     * halted itself after raising SP_INTR. The last one is recognised from
     * SP_STATUS (halted, not broke), so a loaded state decides the same way. */

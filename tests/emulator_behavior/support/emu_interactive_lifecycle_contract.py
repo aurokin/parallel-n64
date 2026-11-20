@@ -92,6 +92,11 @@ for line in sys.stdin:
             remaining = int(command.split()[1])
             paused = False
             reply(command)
+            # A chatty core (n64-systemtest through the IS-Viewer) can log
+            # more than a pipe buffer right behind the acknowledgement.
+            burst = int(os.environ.get("FAKE_STEP_OUTPUT_BYTES", "0"))
+            if burst:
+                reply(("isviewer: " + "x" * 69 + "\n") * (burst // 80))
         elif command.startswith(("SET_INPUT_PORT", "CLEAR_INPUT_PORT")):
             reply(command)
         elif command in ("STATE_SLOT_PLUS", "STATE_SLOT_MINUS"):
@@ -334,6 +339,13 @@ class InteractiveLifecycleContract(unittest.TestCase):
         self.assertEqual([entry for entry in self.received() if entry[0].startswith("SET_INPUT")],
                          [["SET_INPUT_PORT 0 0x1", "frame=40", "paused=1"]])
         self.assertFalse((self.bundle / "session.step-target").exists())
+
+    def test_step_ack_found_behind_a_large_burst_of_output(self):
+        # The acknowledgement is followed at once by far more than a pipe
+        # buffer of core output; the ack wait must still find it.
+        self.start(600, FAKE_STEP_OUTPUT_BYTES="400000")
+        result = self.adapter("send", "--bundle-dir", str(self.bundle), "--command", "STEP_FRAME 2")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_concurrent_input_waits_for_running_step(self):
         self.start(600, FAKE_FRAME_SECONDS="0.1")

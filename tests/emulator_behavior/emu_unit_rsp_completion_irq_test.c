@@ -33,7 +33,7 @@ tlb tlb_e[32];
 
 static struct precomp_instr current;
 static unsigned exceptions, runs;
-static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE } task;
+static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE, YIELD_ONCE } task;
 
 static unsigned warnings;
 static char last_warning[256];
@@ -76,7 +76,7 @@ static unsigned int CALL run_task(unsigned int cycles)
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
     if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
-    else if (task != INCOMPLETE)
+    else if (task != INCOMPLETE && !(task == YIELD_ONCE && runs == 1))
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_TASKDONE;
     if (task == SOFTWARE_IRQ || task == SELF_HALT_IRQ ||
         (task == COMPLETE && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
@@ -209,6 +209,29 @@ int main(void)
     g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
     write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
     assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+
+    /* A yielded task with INTR_BREAK clear raises no interrupt, so no CPU
+     * handler writes SP_STATUS to resume it (n64-systemtest's run_and_wait
+     * only polls for HALT). The SP_INT event runs it again until it ends. */
+    reset();
+    task = YIELD_ONCE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x5, UINT32_MAX); /* clear HALT and BROKE only */
+    assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+    fire_completion();
+    assert(runs == 2 && g_dev.sp.rsp_task_locked == 0);
+    assert(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT);
+    assert(g_dev.r4300.mi.regs[MI_INTR_REG] == 0);
+
+    /* With INTR_BREAK set the yield still raises the interrupt and waits for
+     * the CPU's SP_STATUS write, as before. */
+    reset();
+    task = YIELD_ONCE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x105, UINT32_MAX);
+    assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+    fire_completion();
+    assert(runs == 1 && g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
+    write_rsp_regs(&g_dev.sp, 0x10, 0x8, UINT32_MAX);
+    assert(runs == 2 && g_dev.sp.rsp_task_locked == 0);
 
     /* MTC0 SET_INTR then SET_HALT, no BREAK: the interrupt reaches Cause at
      * the task's completion time, as a BREAK with INTR_BREAK does, whether

@@ -11,6 +11,7 @@
 #include "main/device.h"
 #include "main/rom.h"
 #include "plugin/plugin.h"
+#include "rdp/rdp_core.h"
 #include "r4300/cp0_private.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
@@ -20,6 +21,8 @@
 struct device g_dev;
 rom_params ROM_PARAMS;
 rsp_plugin_functions rsp;
+gfx_plugin_functions gfx;
+void poweron_fb(struct fb *fb) { (void)fb; }
 uint32_t send_allist_to_hle_rsp;
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
 struct precomp_instr *PC;
@@ -60,7 +63,6 @@ void vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
-void rdp_interrupt_event(struct rdp_core *dp) { (void)dp; }
 void protect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void unprotect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void new_frame(void) {}
@@ -236,6 +238,18 @@ int main(void)
     task = HALT_ONLY;
     write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
     assert(warnings == 2);
+
+    /* A graphics task started while the DP is frozen waits for the
+     * unfreeze, which runs it even with an old BROKE still set. */
+    reset();
+    init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+    g_dev.sp.mem[0xfc0 / 4] = 1;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+    g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
+    assert(runs == 0 && !(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
+    write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+    assert(runs == 1);
 
     reset();
     task = INCOMPLETE;

@@ -631,6 +631,7 @@ add_test(NAME emu.unit.savestate_rsp_lock COMMAND emu_unit_savestate_rsp_lock_te
 add_executable(emu_unit_rsp_completion_irq_test
   emu_unit_rsp_completion_irq_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
 target_include_directories(emu_unit_rsp_completion_irq_test PRIVATE

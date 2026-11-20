@@ -42,7 +42,9 @@ static int update_dpc_status(struct rdp_core* dp, uint32_t w)
    {
       dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_FREEZE;
 
-      if (!(dp->sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)))
+      /* A task deferred by the freeze runs if the RSP is not halted; BROKE
+       * does not stop it (see update_sp_status). */
+      if (!(dp->sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
          do_sp_task_on_unfreeze = 1;
    }
 

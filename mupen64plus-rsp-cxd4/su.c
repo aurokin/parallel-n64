@@ -214,79 +214,60 @@ MT_CMD_START       ,MT_CMD_END         ,MT_READ_ONLY       ,MT_CMD_STATUS,
 MT_CMD_CLOCK       ,MT_READ_ONLY       ,MT_READ_ONLY       ,MT_READ_ONLY
 };
 
-void SP_DMA_READ(void)
+/* An SP DMA stays inside the 4 KiB bank (DMEM or IMEM) that bit 12 of the
+ * memory address picks, wrapping there; the skip falls between rows, not
+ * after the last one. Afterwards the memory address keeps its bank, the DRAM
+ * address is 8-byte aligned and both length registers read back the skip with
+ * a zero count and a 0xFF8 length, as the core's CPU-side DMA and paraLLEl
+ * leave them. */
+static void SP_DMA_finish(u32 length_reg, u32 bank, u32 mem, u32 dram)
 {
-    unsigned int offC, offD; /* SP cache and dynamic DMA pointers */
-    register unsigned int length;
-    register unsigned int count;
-    register unsigned int skip;
-
-    length = (GET_RCP_REG(SP_RD_LEN_REG) & 0x00000FFFul) >>  0;
-    count  = (GET_RCP_REG(SP_RD_LEN_REG) & 0x000FF000ul) >> 12;
-    skip   = (GET_RCP_REG(SP_RD_LEN_REG) & 0xFFF00000ul) >> 20;
-#ifdef _DEBUG
-    length |= 07; /* already corrected by mtc0 */
-#endif
-    ++length;
-    ++count;
-    skip += length;
-    do {
-        register unsigned int i;
-
-        i = 0;
-        --count;
-        do {
-            offC = (count*length + *CR[0x0] + i) & 0x00001FF8ul;
-            offD = (count*skip + *CR[0x1] + i) & 0x00FFFFF8ul;
-            *(pi64)(DMEM + offC) =
-                *(pi64)(DRAM + offD)
-              & (offD & ~MAX_DRAM_DMA_ADDR ? 0 : ~0) /* 0 if (addr > limit) */
-            ;
-            i += 0x008;
-        } while (i < length);
-    } while (count);
-
-    if ((*CR[0x0] & 0x1000) ^ (offC & 0x1000))
-        message("DMA over the DMEM-to-IMEM gap.");
+    *CR[0x0] = bank | (mem & 0x00000FF8ul);
+    *CR[0x1] = dram & 0x00FFFFF8ul;
+    *CR[0x2] = (length_reg & 0xFF800000ul) | 0x00000FF8ul;
+    *CR[0x3] = (length_reg & 0xFF800000ul) | 0x00000FF8ul;
     GET_RCP_REG(SP_DMA_BUSY_REG)  =  0x00000000;
     GET_RCP_REG(SP_STATUS_REG)   &= ~SP_STATUS_DMA_BUSY;
-    return;
+}
+
+static void SP_DMA(u32 length_reg, int to_dram)
+{
+    const unsigned int length = ((length_reg & 0x00000FFFul) | 07) + 1;
+    const unsigned int count  = ((length_reg & 0x000FF000ul) >> 12) + 1;
+    const unsigned int skip   = (length_reg >> 20) & 0x00000FF8ul;
+    const u32 bank = *CR[0x0] & 0x00001000ul;
+    u32 mem  = *CR[0x0] & 0x00000FF8ul;
+    u32 dram = *CR[0x1] & 0x00FFFFF8ul;
+    unsigned int row, i;
+
+    for (row = 0; row < count; row++) {
+        if (row != 0)
+            dram += skip;
+        for (i = 0; i < length; i += 8) {
+            const u32 offC = bank | (mem & 0x00000FF8ul);
+            const u32 offD = dram & 0x00FFFFF8ul;
+            if (to_dram) {
+                if (!(offD & ~MAX_DRAM_DMA_ADDR))
+                    *(pi64)(DRAM + offD) = *(pi64)(DMEM + offC);
+            } else {
+                *(pi64)(DMEM + offC) = (offD & ~MAX_DRAM_DMA_ADDR)
+                    ? 0 /* nothing is mapped past the end of RDRAM */
+                    : *(pi64)(DRAM + offD);
+            }
+            mem  += 8;
+            dram += 8;
+        }
+    }
+    SP_DMA_finish(length_reg, bank, mem, dram);
+}
+
+void SP_DMA_READ(void)
+{
+    SP_DMA(GET_RCP_REG(SP_RD_LEN_REG), 0);
 }
 void SP_DMA_WRITE(void)
 {
-    unsigned int offC, offD; /* SP cache and dynamic DMA pointers */
-    register unsigned int length;
-    register unsigned int count;
-    register unsigned int skip;
-
-    length = (GET_RCP_REG(SP_WR_LEN_REG) & 0x00000FFFul) >>  0;
-    count  = (GET_RCP_REG(SP_WR_LEN_REG) & 0x000FF000ul) >> 12;
-    skip   = (GET_RCP_REG(SP_WR_LEN_REG) & 0xFFF00000ul) >> 20;
-
-#ifdef _DEBUG
-    length |= 07; /* already corrected by mtc0 */
-#endif
-    ++length;
-    ++count;
-    skip += length;
-    do {
-        register unsigned int i;
-
-        i = 0;
-        --count;
-        do {
-            offC = (count*length + *CR[0x0] + i) & 0x00001FF8ul;
-            offD = (count*skip + *CR[0x1] + i) & 0x00FFFFF8ul;
-            *(pi64)(DRAM + offD) = *(pi64)(DMEM + offC);
-            i += 0x000008;
-        } while (i < length);
-    } while (count);
-
-    if ((*CR[0x0] & 0x1000) ^ (offC & 0x1000))
-        message("DMA over the DMEM-to-IMEM gap.");
-    GET_RCP_REG(SP_DMA_BUSY_REG)  =  0x00000000;
-    GET_RCP_REG(SP_STATUS_REG)   &= ~SP_STATUS_DMA_BUSY;
-    return;
+    SP_DMA(GET_RCP_REG(SP_WR_LEN_REG), 1);
 }
 
 /*** scalar, R4000 control flow manipulation ***/

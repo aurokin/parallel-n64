@@ -178,6 +178,12 @@ foreach(dispatch IN LISTS cxd4_dispatch_variants)
   set_tests_properties(emu.unit.cxd4_dispatch_${dispatch} PROPERTIES TIMEOUT 10)
 endforeach()
 
+add_executable(emu_unit_cxd4_dma_test emu_unit_cxd4_dma_test.c)
+target_include_directories(emu_unit_cxd4_dma_test PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4")
+target_compile_features(emu_unit_cxd4_dma_test PRIVATE c_std_99)
+add_test(NAME emu.unit.cxd4_dma COMMAND emu_unit_cxd4_dma_test)
+set_tests_properties(emu.unit.cxd4_dma PROPERTIES TIMEOUT 10)
+
 add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)
 target_include_directories(emu_unit_cxd4_halt_gate_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4"

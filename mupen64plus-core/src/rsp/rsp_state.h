@@ -20,7 +20,8 @@ extern "C" {
 /* RSP state the fixed savestate layout lacks, in a form both LLE plugins
  * (CXD4 and paraLLEl-RSP) can produce and consume, so a state saved under
  * one loads under the other. SP_PC, SP_STATUS, DMEM and IMEM are already in
- * the fixed layout. */
+ * the fixed layout. The savestate carries it in a "PRSP" trailer
+ * (docs/SAVESTATE_FORMAT.md). */
 struct rsp_arch_state
 {
    uint32_t sr[32];         /* scalar registers; sr[0] is 0 */
@@ -48,9 +49,22 @@ typedef void (*ptr_RspSetState)(const struct rsp_arch_state* state);
 /* The state a powered-on RSP starts from. */
 void rsp_state_power_on(struct rsp_arch_state* state);
 
-/* Encoding of the state, little-endian, for savestates. */
-#define RSP_TRAILER_PAYLOAD 716u
+struct rsp_core;
 
+/* The trailer: "PRSP", version, payload length, payload. */
+#define RSP_TRAILER_VERSION 1u
+#define RSP_TRAILER_PAYLOAD 716u
+#define RSP_TRAILER_SIZE (12u + RSP_TRAILER_PAYLOAD)
+
+/* Writes the trailer for the current core and plugin state. Returns 0 if the
+ * plugin cannot describe its state exactly at this point. */
+int rsp_trailer_write(const struct rsp_core* sp, unsigned char out[RSP_TRAILER_SIZE]);
+
+/* Looks for a PRSP chunk among the self-describing chunks in `chunks` and
+ * applies it. Returns 1 if it was applied, 0 if absent or not understood. */
+int rsp_trailer_apply(struct rsp_core* sp, const unsigned char* chunks, size_t length);
+
+/* Encoding helpers, exposed for tests and tools. */
 void rsp_state_encode(const struct rsp_arch_state* state, uint32_t task_locked, int has_registers,
       unsigned char payload[RSP_TRAILER_PAYLOAD]);
 void rsp_state_decode(const unsigned char payload[RSP_TRAILER_PAYLOAD], struct rsp_arch_state* state,

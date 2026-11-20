@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "m64p_plugin.h"
+#include "plugin/plugin.h"
 #include "rsp/rsp_state.h"
 
 extern "C"
@@ -29,6 +30,9 @@ void parallelRSPSetState(const struct rsp_arch_state *state);
 m64p_rom_header ROM_HEADER;
 void DebugMessage(int, const char *, ...) {}
 }
+
+/* rsp_state.c's trailer functions read the active plugin table. */
+rsp_plugin_functions rsp;
 
 struct Plugin
 {

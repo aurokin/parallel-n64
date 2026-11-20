@@ -62,6 +62,13 @@ run"), so recordings made by such cores reproduce from their saves. Decision 5
 still applies: recordings made before the fix keep their qualification
 outcome on their recording core.
 
+Amendment (2026-11-20): states also end with a `PRSP` trailer carrying the RSP
+task lock and an RSP-neutral register file ([savestate trailers](../SAVESTATE_FORMAT.md)),
+so a state saved while an RSP task is yielded continues as the saving run did,
+under either LLE RSP. It is written in every state, so every end-state hash
+recorded before it changes by the appended bytes; goldens are replaced with a
+justification naming this amendment. Older states load as before.
+
 ## Consequences
 
 - Recorded agent play becomes a durable regression corpus; future play follows the

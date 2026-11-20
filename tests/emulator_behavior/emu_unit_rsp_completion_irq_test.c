@@ -256,6 +256,43 @@ int main(void)
     write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
     assert(runs == 1);
 
+    /* A state saved while a task is yielded keeps the lock through the PRSP
+     * trailer, so the CPU's next SP_STATUS write after SP_INT resumes the
+     * task as in the saving run; without the trailer it never resumes. */
+    {
+        unsigned char trailer[RSP_TRAILER_SIZE];
+        for (int with_trailer = 0; with_trailer <= 1; ++with_trailer)
+        {
+            reset();
+            task = INCOMPLETE;
+            write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+            assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+            assert(rsp_trailer_write(&g_dev.sp, trailer));
+            g_dev.sp.rsp_task_locked = 0; /* what a load used to leave */
+            if (with_trailer)
+                assert(rsp_trailer_apply(&g_dev.sp, trailer, sizeof trailer));
+            fire_completion();
+            write_rsp_regs(&g_dev.sp, 0x10, 0x8, UINT32_MAX); /* the handler clears the interrupt */
+            assert(runs == (with_trailer ? 2u : 1u));
+        }
+
+        /* Banjo-Kazooie/Tooie save with a graphics task waiting on a frozen
+         * DP: HALT is clear but nothing is locked, and the unfreeze still
+         * starts the task after a load. */
+        reset();
+        init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+        g_dev.sp.mem[0xfc0 / 4] = 1;
+        g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(runs == 0 && g_dev.sp.rsp_task_locked == 0);
+        assert(rsp_trailer_write(&g_dev.sp, trailer));
+        g_dev.sp.rsp_task_locked = 1;
+        assert(rsp_trailer_apply(&g_dev.sp, trailer, sizeof trailer));
+        assert(g_dev.sp.rsp_task_locked == 0);
+        write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+        assert(runs == 1);
+    }
+
     /* Power-on returns the plugin's register file and SP_STATUS timeout to
      * a fresh process's values, so a reset or a second game starts alike. */
     memset(&plugin_state, 0xa5, sizeof plugin_state);

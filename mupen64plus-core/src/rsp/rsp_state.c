@@ -11,6 +11,10 @@
 
 #include <string.h>
 
+#include "rsp_core.h"
+#include "plugin/plugin.h"
+
+static const unsigned char rsp_trailer_magic[4] = { 'P', 'R', 'S', 'P' };
 
 /* Payload offsets; every field is little-endian. */
 enum
@@ -99,4 +103,60 @@ void rsp_state_decode(const unsigned char payload[RSP_TRAILER_PAYLOAD], struct r
    for (r = 0; r < 3; r++)
       for (i = 0; i < 8; i++)
          state->acc[r][i] = get16(payload + OFF_ACC + 16 * r + 2 * i);
+}
+
+int rsp_trailer_write(const struct rsp_core* sp, unsigned char out[RSP_TRAILER_SIZE])
+{
+   struct rsp_arch_state state;
+   int has_registers = 0;
+
+   memset(&state, 0, sizeof(state));
+   /* HLE has no register file; its states carry only the core bookkeeping. */
+   if (rsp.getState)
+   {
+      if (!rsp.getState(&state))
+         return 0;
+      has_registers = 1;
+   }
+   memcpy(out, rsp_trailer_magic, 4);
+   put32(out + 4, RSP_TRAILER_VERSION);
+   put32(out + 8, RSP_TRAILER_PAYLOAD);
+   rsp_state_encode(&state, sp->rsp_task_locked, has_registers, out + 12);
+   return 1;
+}
+
+int rsp_trailer_apply(struct rsp_core* sp, const unsigned char* chunks, size_t length)
+{
+   size_t offset = 0;
+
+   /* Chunks are tag, version, payload length, payload; unknown ones are skipped. */
+   while (offset + 12 <= length)
+   {
+      uint32_t version = get32(chunks + offset + 4);
+      uint32_t size = get32(chunks + offset + 8);
+      const unsigned char* payload = chunks + offset + 12;
+
+      if (size > length - offset - 12)
+         return 0;
+      if (memcmp(chunks + offset, rsp_trailer_magic, 4) == 0 &&
+            version == RSP_TRAILER_VERSION && size == RSP_TRAILER_PAYLOAD)
+      {
+         struct rsp_arch_state state;
+         uint32_t task_locked;
+         int has_registers;
+
+         memset(&state, 0, sizeof(state));
+         rsp_state_decode(payload, &state, &task_locked, &has_registers);
+         /* Writers never store a pending branch (both plugins resolve it into
+          * SP_PC before returning); a chunk that has one is not understood. */
+         if (has_registers && state.pending_branch)
+            return 0;
+         sp->rsp_task_locked = task_locked;
+         if (has_registers && rsp.setState)
+            rsp.setState(&state);
+         return 1;
+      }
+      offset += 12 + size;
+   }
+   return 0;
 }

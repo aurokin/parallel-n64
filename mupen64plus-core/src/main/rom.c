@@ -63,7 +63,6 @@ unsigned alternate_vi_timing = 0;
 unsigned g_vi_clock_timing = 0;
 int           g_vi_refresh_rate = DEFAULT_COUNT_PER_SCANLINE;
 
-extern bool frame_dupe;
 
 m64p_rom_header   ROM_HEADER;
 rom_params        ROM_PARAMS;
@@ -579,9 +578,6 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
    }
    else if (patch_applied)
       strcpy(ROM_SETTINGS.goodname, ROM_PARAMS.headername);
-
-   if (frame_dupe)
-      count_per_op = 1;
 
    DebugMessage(M64MSG_INFO, "CountPerOp set to %u.", count_per_op);
    DebugMessage(M64MSG_INFO, "Save type: %u; DisableExtraMem: %u; ROM catalog: %s.",

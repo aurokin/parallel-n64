@@ -61,7 +61,6 @@ typedef struct cheat
 
 /* Local variables */
 static LIST_HEAD(active_cheats);
-extern unsigned int frame_dupe;
 
 /* Private functions */
 static uint16_t read_address_16bit(unsigned int address)

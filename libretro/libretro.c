@@ -103,14 +103,10 @@ static uint8_t* disk_data           = NULL;
 static uint32_t disk_size           = 0;
 
 static bool     emu_initialized     = false;
-static unsigned initial_boot        = true;
 static unsigned audio_buffer_size   = 2048;
 
 static bool     reinit_screen       = false;
 static bool     first_context_reset = false;
-static bool     pushed_frame        = false;
-
-bool frame_dupe                     = false;
 
 uint32_t gfx_plugin_accuracy        = 2;
 static enum rsp_plugin_type
@@ -413,8 +409,6 @@ static void setup_variables(void)
       { "parallel-n64-bufferswap",
          "Buffer Swap; disabled|enabled"
       },
-      { "parallel-n64-framerate",
-         "Framerate (restart); original|fullspeed" },
 
       { "parallel-n64-alt-map",
         "Independent C-button Controls; disabled|enabled" },
@@ -626,12 +620,8 @@ bool emu_step_render(void)
             break;
       }
 
-      pushed_frame = true;
       return true;
    }
-
-   if (!pushed_frame && frame_dupe) /* Dupe. Not duping violates libretro API, consider it a speedhack. */
-      video_cb(NULL, screen_width, screen_height, screen_pitch);
 
    return false;
 }
@@ -1230,17 +1220,6 @@ void update_variables(bool startup)
          BUFFERSWAP = false;
    }
 
-   var.key = "parallel-n64-framerate";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && initial_boot)
-   {
-      if (!strcmp(var.value, "original"))
-         frame_dupe = false;
-      else if (!strcmp(var.value, "fullspeed"))
-         frame_dupe = true;
-   }
-
    var.key = "parallel-n64-alt-map";
    var.value = NULL;
 
@@ -1346,7 +1325,6 @@ bool retro_load_game(const struct retro_game_info *game)
    format_saved_memory();
 
    update_variables(true);
-   initial_boot = false;
 
    init_audio_libretro(audio_buffer_size);
 
@@ -1479,7 +1457,6 @@ void retro_run (void)
    }
 
    FAKE_SDL_TICKS += 16;
-   pushed_frame = false;
 
    if (reinit_screen)
    {

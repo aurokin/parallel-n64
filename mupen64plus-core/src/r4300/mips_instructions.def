@@ -868,8 +868,7 @@ DECLARE_INSTRUCTION(MTC0)
       interrupt_unsafe_state = 1;
       if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
       interrupt_unsafe_state = 0;
-      translate_event_queue(rrt32);
-      g_cp0_regs[CP0_COUNT_REG] = rrt32;
+      translate_event_queue(rrt32);   /* also writes Count */
       break;
     case CP0_ENTRYHI_REG:
       g_cp0_regs[CP0_ENTRYHI_REG] = rrt32 & UINT32_C(0xFFFFE0FF);

@@ -286,20 +286,28 @@ void add_interrupt_event_count(int type, unsigned int count)
    }
 }
 
-static void remove_interrupt_event(void)
+/* next_interrupt for the current queue head: its Count, or 0 when the head
+ * is more than half the Count range behind (the wrap marker's case). */
+static void set_next_interrupt_from_queue(void)
 {
-   struct node* e = q.first;
    uint32_t count = g_cp0_regs[CP0_COUNT_REG];
-
-   q.first = e->next;
-
-   free_node(&q.pool, e);
 
    next_interrupt = (q.first != NULL
          && (q.first->data.count >count 
             || (count - q.first->data.count) < UINT32_C(0x80000000)))
       ? q.first->data.count
       : 0;
+}
+
+static void remove_interrupt_event(void)
+{
+   struct node* e = q.first;
+
+   q.first = e->next;
+
+   free_node(&q.pool, e);
+
+   set_next_interrupt_from_queue();
 }
 
 unsigned int get_event(int type)
@@ -361,6 +369,49 @@ void remove_event(int type)
    }
 }
 
+/* Queues the wrap marker (SPECIAL_INT at Count 0) where Count 0 falls for
+ * the current Count. add_interrupt_event_count always appends it, which is
+ * right only while the wrap is more than half the Count range away: below
+ * 0x80000000 the marker goes last and counts as passed (SPECIAL_done), above
+ * it every event due after the wrap must come after the marker. */
+static void queue_wrap_marker(void)
+{
+   uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   struct node **link = &q.first;
+   struct node *marker = alloc_node(&q.pool);
+
+   if (marker == NULL)
+   {
+      DebugMessage(M64MSG_ERROR, "Failed to allocate node for new interrupt event");
+      return;
+   }
+   marker->data.type = SPECIAL_INT;
+   marker->data.count = 0;
+   SPECIAL_done = count <= UINT32_C(0x80000000);
+
+   if (count > UINT32_C(0x80000000))
+      for (; *link != NULL; link = &(*link)->next)
+      {
+         uint32_t distance = (*link)->data.count - count;
+         if (distance < UINT32_C(0x80000000) && distance >= 0u - count)
+            break;
+      }
+   else
+      while (*link != NULL)
+         link = &(*link)->next;
+
+   marker->next = *link;
+   *link = marker;
+}
+
+/* A write of base to Count. Count is the only thing it changes: every event
+ * keeps its distance in Count from now (VI, AI, PI, SI, SP and DP run on
+ * their own clocks), Compare fires when the new Count reaches it, and the
+ * wrap marker goes back to Count 0. The VI's own next_vi moves with the
+ * queue. The new Count is in place before those
+ * two are queued, since the queue order is taken relative to Count; the wrap
+ * marker goes in first so that a Compare already passed waits behind it for
+ * the next match; and next_interrupt follows the new head. */
 void translate_event_queue(unsigned int base)
 {
    struct node* e;
@@ -372,8 +423,13 @@ void translate_event_queue(unsigned int base)
    {
       e->data.count = (e->data.count - g_cp0_regs[CP0_COUNT_REG]) + base;
    }
+   /* The VI keeps the Count of its next interrupt to schedule the one after
+    * and to compute VI_CURRENT; it moves with the queue. */
+   g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
+   g_cp0_regs[CP0_COUNT_REG] = base;
+   queue_wrap_marker();
    add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
-   add_interrupt_event_count(SPECIAL_INT, 0);
+   set_next_interrupt_from_queue();
 }
 
 int save_eventqueue_infos(char *buf)

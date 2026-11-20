@@ -8,9 +8,13 @@ decoder reads the evidence the suite does leave in machine state:
   finds those cells in RDRAM, pixel-exact, and returns their positions.
 * `dillon`: Dillonb's n64-tests leave r30 = -1 when every case passed, or the
   1-based number of the failing case; r30 stays 0 while the test runs.
-* `systemtest`: n64-systemtest (nemu64-test) formats a summary string
-  ("Finished in ... Base: Failed F of N tests") and one line per failing test
-  into heap memory, which the decoder scans for.
+* `systemtest`: n64-systemtest (nemu64-test) prints "Running <test>..."
+  before every test, a "Test '<test>' ... failed" message per failure and a
+  "Finished in ... Base: Failed F of N tests" summary through its debug
+  output. With PARALLEL_N64_ISVIEWER set the core logs that output
+  ("isviewer: <line>"), and the decoder reads a per-test list from the log.
+  Without the log it falls back to scanning RDRAM for the summary and the
+  failure messages the ROM formatted into heap memory.
 
 Decoders work on the unwrapped body (`savestate_bridge.unwrap`), so they need
 no running emulator and are unit-tested with synthetic bodies.
@@ -175,11 +179,84 @@ def decode_systemtest(body: bytes) -> Verdict:
     return Verdict("fail", f"{failed} of {total} tests failed", observed)
 
 
-def decode(kind: str, body: bytes, test: dict) -> Verdict:
+ISVIEWER_LINE = re.compile(r"isviewer([:+]) (.*)$")
+SUMMARY_LINE = re.compile(r"Finished in [0-9.]+s\. Base: Failed (\d+) of (\d+) tests")
+RUNNING_LINE = re.compile(r"Running (.+)\.\.\.$")
+
+
+def isviewer_lines(log_text: str) -> list[str]:
+    """The lines the ROM printed through the IS-Viewer, in order.
+
+    The core logs each line as "isviewer: <text>"; a line too long for one log
+    message arrives as "isviewer+ <piece>" pieces before its final part.
+    """
+    lines, pending = [], ""
+    for raw in log_text.splitlines():
+        match = ISVIEWER_LINE.search(raw)
+        if not match:
+            continue
+        pending += match.group(2)
+        if match.group(1) == ":":
+            lines.append(pending)
+            pending = ""
+    if pending:
+        lines.append(pending)
+    return lines
+
+
+def decode_systemtest_log(lines: list[str]) -> Verdict:
+    """Per-test verdicts from n64-systemtest's printed output.
+
+    Every test announces itself with "Running <name>..." and passes unless a
+    "Test '<name>'[ with '<value>'] failed..." message follows before the next
+    announcement (one message per failing value). The summary line ends the
+    run; without it the last announced test is where the ROM stopped.
+    """
+    tests: list[dict] = []
+    summary = None
+    for line in lines:
+        running = RUNNING_LINE.fullmatch(line)
+        if running:
+            tests.append({"name": running.group(1), "status": "pass", "failures": []})
+            continue
+        found = SUMMARY_LINE.search(line)
+        if found:
+            summary = (int(found.group(1)), int(found.group(2)))
+            break
+        if line.startswith("n64-systemtest "):
+            continue  # the version line that precedes the summary
+        if tests and line.startswith(f"Test '{tests[-1]['name']}'"):
+            tests[-1]["status"] = "fail"
+            tests[-1]["failures"].append(line[len(f"Test '{tests[-1]['name']}'"):].strip())
+        elif tests and tests[-1]["failures"] and line:
+            # Messages can span lines (soft asserts print arrays).
+            tests[-1]["failures"][-1] += "\n" + line
+    failed = [t["name"] for t in tests if t["status"] == "fail"]
+    observed = {"tests": tests, "failed_tests": failed,
+                "passed_tests": sum(t["status"] == "pass" for t in tests)}
+    if summary is None:
+        if not tests:
+            return Verdict("incomplete", "no IS-Viewer output from the ROM", observed)
+        tests[-1]["status"] = "unfinished"
+        observed["failed_tests"] = [t["name"] for t in tests if t["status"] == "fail"]
+        observed["stopped_in"] = tests[-1]["name"]
+        return Verdict("incomplete", f"stopped in '{tests[-1]['name']}' after {len(tests) - 1} tests, "
+                                     f"{len(observed['failed_tests'])} failed", observed)
+    failures, total = summary
+    observed.update({"failed": failures, "total": total})
+    if failures == 0:
+        return Verdict("pass", f"0 of {total} tests failed", observed)
+    return Verdict("fail", f"{failures} of {total} tests failed: " + ", ".join(failed[:12])
+                   + (" ..." if len(failed) > 12 else ""), observed)
+
+
+def decode(kind: str, body: bytes, test: dict, log_text: str | None = None) -> Verdict:
+    """`log_text` is the session log; suites that print through the IS-Viewer read it."""
     if kind == "krom":
         return decode_krom(body, test["reference_cells"])
     if kind == "dillon":
         return decode_dillon(body)
     if kind == "systemtest":
-        return decode_systemtest(body)
+        lines = isviewer_lines(log_text or "")
+        return decode_systemtest_log(lines) if lines else decode_systemtest(body)
     raise DecodeError(f"unknown decoder {kind!r}")

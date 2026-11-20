@@ -137,6 +137,46 @@ class DecoderContract(unittest.TestCase):
 
         self.assertEqual(decoders.decode_systemtest(Body().bytes()).status, "incomplete")
 
+    SYSTEMTEST_LOG = (
+        "[libretro INFO] mupen64plus: isviewer: Running StartupTest...\n"
+        "[libretro INFO] mupen64plus: isviewer: Running RSP BREAK (within delay slot of a branch that wasn't taken)...\n"
+        "[libretro INFO] mupen64plus: isviewer: Running MULT...\n"
+        "[libretro INFO] mupen64plus: isviewer: Test 'MULT' with '(1, 2)' failed: a == b expected, but a=[\n"
+        "[libretro INFO] mupen64plus: isviewer:     0x1,\n"
+        "[libretro INFO] mupen64plus: isviewer: ]. Result\n"
+        "[libretro INFO] mupen64plus: isviewer: \n"
+        "[libretro INFO] mupen64plus: isviewer: Test 'MULT' with '(3, 4)' failed with exception: Overflow\n")
+
+    def test_systemtest_log_lists_every_test(self):
+        log = self.SYSTEMTEST_LOG + (
+            "[libretro INFO] mupen64plus: isviewer: n64-systemtest 3.0.0 (base=1 timing=0 cycle=0 cp0-hazards=0)\n"
+            "[libretro INFO] mupen64plus: isviewer: Finished in 9.10s. Base: Failed 2 of 4 tests (50% success rate)\n")
+        verdict = decoders.decode("systemtest", Body().bytes(), {}, log)
+        self.assertEqual(verdict.status, "fail", verdict.detail)
+        self.assertEqual((verdict.observed["failed"], verdict.observed["total"]), (2, 4))
+        statuses = {t["name"]: t["status"] for t in verdict.observed["tests"]}
+        self.assertEqual(statuses, {"StartupTest": "pass", "MULT": "fail",
+                                    "RSP BREAK (within delay slot of a branch that wasn't taken)": "pass"})
+        mult = verdict.observed["tests"][2]["failures"]
+        self.assertEqual(len(mult), 2)
+        self.assertTrue(mult[0].startswith("with '(1, 2)' failed: a == b expected") and mult[0].endswith("]. Result"))
+        self.assertEqual(mult[1], "with '(3, 4)' failed with exception: Overflow")
+
+    def test_systemtest_log_names_where_the_rom_stopped(self):
+        verdict = decoders.decode("systemtest", Body().bytes(), {}, self.SYSTEMTEST_LOG)
+        self.assertEqual(verdict.status, "incomplete")
+        self.assertEqual(verdict.observed["stopped_in"], "MULT")
+        self.assertEqual(verdict.observed["tests"][2]["status"], "unfinished")
+        # Without IS-Viewer lines the RDRAM scan still applies.
+        state = self.systemtest_body("Finished in 1.00s. Base: Failed 0 of 3 tests (100% success rate)\n")
+        self.assertEqual(decoders.decode("systemtest", state, {}, "no viewer output\n").status, "pass")
+
+    def test_isviewer_pieces_are_joined(self):
+        log = ("x isviewer+ Test 'a' fai\n"
+               "unrelated line\n"
+               "x isviewer: led: why\n")
+        self.assertEqual(decoders.isviewer_lines(log), ["Test 'a' failed: why"])
+
     def test_rejects_foreign_body(self):
         with self.assertRaises(decoders.DecodeError):
             decoders.decode_dillon(b"RASTATE\x01" + bytes(64))
@@ -192,7 +232,10 @@ if sub == "start":
                "pure_interpreter": "Pure Interpreter"}
     engine = plan.get("engine", {}).get(stem, engines[os.environ["PARALLEL_N64_CPUCORE_OVERRIDE"]])
     (bundle / "logs").mkdir(parents=True, exist_ok=True)
-    (bundle / "logs/retroarch.log").write_text(f"[libretro INFO] mupen64plus: Starting R4300 emulator: {engine}\n")
+    log = f"[libretro INFO] mupen64plus: Starting R4300 emulator: {engine}\n"
+    if os.environ.get("PARALLEL_N64_ISVIEWER") == "1":
+        log += "".join(f"[libretro INFO] mupen64plus: isviewer: {line}\n" for line in plan.get("isviewer", {}).get(stem, []))
+    (bundle / "logs/retroarch.log").write_text(log)
     state.write_text(json.dumps({"stem": stem, "frame": 0}))
     raise SystemExit(0)
 st = json.loads(state.read_text())
@@ -295,6 +338,24 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(records["dillon.good"]["outcome"], "pass")
         self.assertIn("partially staged suite(s): dillon", result.stderr)
+
+    def test_suite_env_reaches_the_session_and_its_log_is_decoded(self):
+        manifest = json.loads(self.manifest.read_text())
+        rom = b"systemtest" * 8
+        (self.roms / "systemtest").mkdir()
+        (self.roms / "systemtest" / "st.z64").write_bytes(rom)
+        manifest["suites"]["systemtest"] = {"title": "systemtest", "decoder": "systemtest", "frames": 30,
+                                            "fetch": {"kind": "build"}, "env": {"PARALLEL_N64_ISVIEWER": "1"}}
+        manifest["tests"].append({"id": "systemtest.base", "suite": "systemtest", "path": "st.z64",
+                                  "sha256": hashlib.sha256(rom).hexdigest()})
+        self.manifest.write_text(json.dumps(manifest))
+        self.plan["bodies"]["st"] = self.plan["bodies"]["good"]
+        self.plan["isviewer"] = {"st": ["Running A...", "Running B...", "Test 'B' failed: no",
+                                        "Finished in 1.00s. Base: Failed 1 of 2 tests (50% success rate)"]}
+        result, records = self.run_runner("st", "suite=systemtest")
+        record = records["systemtest.base"]
+        self.assertEqual((record["verdict"], record["outcome"]), ("fail", "fail"), record["detail"])
+        self.assertEqual(record["observed"]["failed_tests"], ["B"])
 
     def test_nothing_staged_skips(self):
         result, records = self.run_runner("unstaged", "dillon.unstaged")

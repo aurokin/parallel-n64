@@ -367,6 +367,7 @@ void poweron_pi(struct pi_controller* pi)
     poweron_cart_rom(&pi->cart_rom);
     poweron_dd_rom(&pi->dd_rom);
     poweron_flashram(&pi->flashram);
+    poweron_is_viewer(&pi->is_viewer);
 
 }
 

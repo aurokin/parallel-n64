@@ -113,10 +113,13 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     ctx.args.rom = rom
     ctx.args.step_chunk = int(suite.get("step_chunk", 600))
     ctx.args.ttl = suite.get("ttl_seconds")
+    # A suite may need core debug features, e.g. the IS-Viewer for its output.
+    ctx.args.env = {"PARALLEL_N64_CPUCORE_OVERRIDE": args.cpucore, **suite.get("env", {})}
     record = rs.run_scenario(scenario, ctx)
     bundle = ctx.out / record["bundle"]
     log_path = bundle / "logs" / "retroarch.log"
-    engine = engine_started(log_path.read_text(errors="replace")) if log_path.is_file() else None
+    log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
+    engine = engine_started(log_text) if log_text else None
     result: dict[str, Any] = {
         "test": test["id"], "suite": test["suite"], "cpucore": args.cpucore, "engine_logged": engine,
         "rom_sha256": test["sha256"], "frames": frames, "core_sha256": record["core_sha256"],
@@ -137,7 +140,7 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     else:
         saved = sorted((bundle / "states").rglob(f"*.state{rs.END_SLOT}"), key=lambda p: p.stat().st_mtime_ns)
         try:
-            verdict = decode(suite["decoder"], unwrap(saved[-1].read_bytes()), test)
+            verdict = decode(suite["decoder"], unwrap(saved[-1].read_bytes()), test, log_text)
             result.update(verdict=verdict.status, detail=verdict.detail, observed=verdict.observed)
         except (IndexError, DecodeError, ValueError) as error:
             result.update(verdict="error", detail=f"end state unreadable: {error}")

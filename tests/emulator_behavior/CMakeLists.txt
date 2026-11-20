@@ -561,6 +561,7 @@ add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 add_executable(emu_unit_pi_dma_bounds_test
   emu_unit_pi_dma_bounds_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")
 target_include_directories(emu_unit_pi_dma_bounds_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -624,6 +625,7 @@ add_executable(emu_unit_pi_cart_io_test
   emu_unit_pi_cart_io_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/cart_rom.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")
 target_include_directories(emu_unit_pi_cart_io_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -632,6 +634,18 @@ target_include_directories(emu_unit_pi_cart_io_test PRIVATE
   "${CMAKE_SOURCE_DIR}/libretro")
 target_compile_features(emu_unit_pi_cart_io_test PRIVATE c_std_99)
 add_test(NAME emu.unit.pi_cart_io COMMAND emu_unit_pi_cart_io_test)
+
+add_executable(emu_unit_is_viewer_test
+  emu_unit_is_viewer_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c")
+target_include_directories(emu_unit_is_viewer_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_is_viewer_test PRIVATE c_std_99)
+target_compile_definitions(emu_unit_is_viewer_test PRIVATE _POSIX_C_SOURCE=200112L)
+add_test(NAME emu.unit.is_viewer COMMAND emu_unit_is_viewer_test)
 
 # This target executes real emitted x86-64 code through a SysV ABI wrapper.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux"

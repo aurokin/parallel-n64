@@ -904,6 +904,31 @@ static void write_rom(void)
     writew(write_cart_rom, &g_dev.pi, address, cpu_word);
 }
 
+static void read_is_viewer_word(void)
+{
+    readw(read_is_viewer, &g_dev.pi, address, rdword);
+}
+
+static void read_is_viewerb(void)
+{
+    readb(read_is_viewer, &g_dev.pi, address, rdword);
+}
+
+static void read_is_viewerh(void)
+{
+    readh(read_is_viewer, &g_dev.pi, address, rdword);
+}
+
+static void read_is_viewerd(void)
+{
+    readd(read_is_viewer, &g_dev.pi, address, rdword);
+}
+
+static void write_is_viewer_word(void)
+{
+    writew(write_is_viewer, &g_dev.pi, address, cpu_word);
+}
+
 
 static void read_pif(void)
 {
@@ -1346,6 +1371,19 @@ void poweron_memory(void)
    {
       map_region(0x9000+i, M64P_MEM_NOTHING, RW(nothing));
       map_region(0xb000+i, M64P_MEM_NOTHING, RW(nothing));
+   }
+
+   /* IS-Viewer debug output, only when asked for (see pi/is_viewer.h). */
+   if (is_viewer_requested(g_dev.pi.cart_rom.rom_size))
+   {
+      const uint16_t region = (uint16_t)(IS_VIEWER_ADDR >> 16);
+      map_region(0x9000 + (region & 0xfff), M64P_MEM_NOTHING,
+            read_is_viewerb, read_is_viewerh, read_is_viewer_word, read_is_viewerd,
+            write_nothingb, write_nothingh, write_is_viewer_word, write_nothingd);
+      map_region(0xb000 + (region & 0xfff), M64P_MEM_NOTHING,
+            read_is_viewerb, read_is_viewerh, read_is_viewer_word, read_is_viewerd,
+            write_nothingb, write_nothingh, write_is_viewer_word, write_nothingd);
+      DebugMessage(M64MSG_INFO, "IS-Viewer debug output enabled at 0x%08x", IS_VIEWER_ADDR);
    }
 
    /* map PIF RAM */

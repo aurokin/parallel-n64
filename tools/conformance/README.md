@@ -35,9 +35,16 @@ How each suite reports, and what the decoder reads
   cells than the reference is an unfinished test, which fails.
 - `dillon` leaves `r30 = -1` when every case passed and the 1-based failing
   case number otherwise; the decoder reads the saved GPR.
-- `systemtest` formats `Finished in ...s. Base: Failed F of N tests` and a
-  `Test '<name>' failed` line per failure into heap memory; the decoder scans
-  RDRAM for them.
+- `systemtest` prints `Running <test>...` before every test, a
+  `Test '<test>' ... failed` message per failure and a final
+  `Finished in ...s. Base: Failed F of N tests` through its debug output
+  channel. The suite's manifest entry sets `PARALLEL_N64_ISVIEWER=1`, which
+  maps the IS-Viewer debug device (`mupen64plus-core/src/pi/is_viewer.h`) and
+  logs each printed line as `isviewer: <line>`. The decoder reads the session
+  log into a per-test pass/fail list; a run without the summary is incomplete
+  and names the test it stopped in. Without IS-Viewer lines it falls back to
+  scanning RDRAM for the summary and the failure messages left in heap memory
+  (the on-screen console keeps only its first 10,000 characters).
 
 Not included: krom ROMs without PASS/FAIL cells (`FPUCompare`, `COP1FullMode`,
 `LL_LLD_SC_SCD`, the `DMAAlignment` ROMs, `RDRAMTest`, `RSPXBUSRDP`) and the

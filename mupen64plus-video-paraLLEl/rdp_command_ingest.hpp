@@ -46,6 +46,12 @@ inline void process_command_ingest(CommandIngestState &state,
 		1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,  1,  1,  1,  1,  1,
 	};
 
+	// Every END write starts the command engine, even with nothing to read:
+	// the pipe reads busy and the clock runs until a SyncFull, and the buffer
+	// reports ready once the commands are taken (as is always the case here,
+	// since they are consumed inside the write).
+	dpc_status_reg |= DP_STATUS_PIPE_BUSY | DP_STATUS_START_GCLK | DP_STATUS_CBUF_READY;
+
 	const uint32_t DP_CURRENT = dpc_current_reg & 0x00FFFFF8;
 	const uint32_t DP_END = dpc_end_reg & 0x00FFFFF8;
 
@@ -106,6 +112,7 @@ inline void process_command_ingest(CommandIngestState &state,
 		// SyncFull (opcode 0x29).
 		if (command == 0x29)
 		{
+			dpc_status_reg &= ~(DP_STATUS_PIPE_BUSY | DP_STATUS_CMD_BUSY | DP_STATUS_START_GCLK);
 			if (hooks.synchronous && hooks.frontend_available && hooks.signal_timeline && hooks.wait_for_timeline)
 				hooks.wait_for_timeline(hooks.userdata, hooks.signal_timeline(hooks.userdata));
 			if (hooks.raise_dp_interrupt)

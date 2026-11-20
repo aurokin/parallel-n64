@@ -634,6 +634,49 @@ static void test_deterministic_fuzz_stream_bounds()
 	}
 }
 
+// Each END write sets PIPE_BUSY and START_GCLK, which only SyncFull clears,
+// and leaves CBUF_READY set (n64-systemtest rdp "RDP STATUS: Flags during a
+// run" waits for exactly these values; krom RDPTestCPU expects 0x80 after a
+// list ending in SyncFull).
+static void test_status_flags_follow_syncfull()
+{
+	std::vector<uint32_t> dram_words(0x2000 / 4, 0);
+	std::vector<uint32_t> dmem_words(0x1000 / 4, 0);
+	uint8_t *dram = reinterpret_cast<uint8_t *>(dram_words.data());
+	uint8_t *dmem = reinterpret_cast<uint8_t *>(dmem_words.data());
+
+	write_u32(dram, 0x1000, 0x27000000u); // SyncPipe
+	write_u32(dram, 0x1008, 0x29000000u); // SyncFull
+
+	std::array<uint32_t, 64> cmd_data = {};
+	CommandIngestState state = {};
+	state.cmd_data = cmd_data.data();
+
+	const uint32_t running = DP_STATUS_CBUF_READY | DP_STATUS_PIPE_BUSY | DP_STATUS_START_GCLK;
+	uint32_t dpc_start = 0x1000u;
+	uint32_t dpc_current = 0x1000u;
+	uint32_t dpc_end = 0x1000u;
+	uint32_t dpc_status = DP_STATUS_START_GCLK;
+	CallbackHarness h = {};
+	CommandIngestHooks hooks = make_hooks(h, false, false);
+
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check(dpc_status == running, "an empty list still starts the engine");
+
+	dpc_end = 0x1008u;
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check(dpc_status == running, "commands before SyncFull keep the pipe busy");
+
+	dpc_end = 0x1010u;
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check(dpc_status == DP_STATUS_CBUF_READY, "SyncFull idles the pipe and stops the clock");
+
+	dpc_status |= DP_STATUS_XBUS_DMA | DP_STATUS_FREEZE;
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check((dpc_status & (DP_STATUS_XBUS_DMA | DP_STATUS_FREEZE)) == (DP_STATUS_XBUS_DMA | DP_STATUS_FREEZE),
+	      "the engine bits leave the core-owned bits alone");
+}
+
 static void test_full_opcode_length_lut_matrix()
 {
 	static const unsigned expected_lengths[64] = {
@@ -712,6 +755,7 @@ int main()
 	test_high_address_bits_are_masked_before_dram_guard();
 	test_deterministic_fuzz_stream_bounds();
 	test_full_opcode_length_lut_matrix();
+	test_status_flags_follow_syncfull();
 	std::cout << "emu_unit_rdp_command_ingest_test: PASS" << std::endl;
 	return 0;
 }

@@ -1,6 +1,8 @@
 /* CXD4 runs a task whenever SP_STATUS.HALT is clear, even with BROKE still
- * set, and only a BREAK in this task makes it a BREAK exit (n64-systemtest
- * "RSP BREAK" tests; ares rsp.cpp runs on `status.halted` alone). */
+ * set; only a BREAK in this task makes it a BREAK exit, and a task that sets
+ * HALT through its own SP_STATUS stays halted (n64-systemtest "RSP BREAK" and
+ * "SP halt itself through Status.halt"; ares rsp.cpp runs on `status.halted`
+ * alone). */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -76,6 +78,17 @@ int main(void)
     instruction(8, 0x34020001);
     cxd4DoRspCycles(100);
     expect("yield is not a BREAK exit", cp0[4], SP_STATUS_BROKE);
+
+    /* A task that halts itself without BREAK stays halted, unlike a yield. */
+    reset(0);
+    instruction(0, 0x34010002); /* ORI at, zero, SET_HALT */
+    instruction(4, 0x40812000); /* MTC0 at, SP_STATUS */
+    instruction(8, 0x34020001); /* not executed */
+    instruction(12, 0x0000000d);
+    cxd4DoRspCycles(100);
+    expect("self-halt status", cp0[4], SP_STATUS_HALT);
+    expect("self-halt stops", SR[2], 0);
+    expect("self-halt PC", pc & 0xffc, 0x8);
 
     /* BREAK in the delay slot of a taken branch stops at the target. */
     reset(0);

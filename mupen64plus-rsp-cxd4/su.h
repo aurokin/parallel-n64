@@ -345,7 +345,16 @@ extern void LTV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void SWV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void STV(unsigned vt, unsigned element, signed offset, unsigned base);
 
-/* Runs until the RSP halts; returns nonzero when a BREAK halted it. */
-NOINLINE extern int run_task(void);
+/* Why run_task() returned. Only RSP_EXIT_YIELD is an emulator artifact: the
+ * RSP stopped to let the CPU run (SP_STATUS polling, the semaphore or a
+ * raised interrupt) and its HALT bit is a transient. */
+enum rsp_exit
+{
+    RSP_EXIT_YIELD = 0,
+    RSP_EXIT_BREAK,
+    RSP_EXIT_HALT /* the RSP set SP_STATUS.HALT itself through MTC0 */
+};
+
+NOINLINE extern enum rsp_exit run_task(void);
 
 #endif

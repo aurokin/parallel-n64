@@ -21,6 +21,8 @@ RSP::JIT::CPU cpu;
 #endif
 short MFC0_count[32];
 int SP_STATUS_TIMEOUT;
+// Set by an RSP write of SET_HALT to its own SP_STATUS (rsp/cp0.cpp).
+bool halted_by_mtc0;
 } // namespace RSP
 
 extern "C"
@@ -71,6 +73,7 @@ extern "C"
 			count = 0;
 
 		bool broke = false;
+		RSP::halted_by_mtc0 = false;
 		while (!(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
 		{
 			auto mode = RSP::cpu.run();
@@ -86,6 +89,13 @@ extern "C"
 		// this one a BREAK exit.
 		if (broke)
 			return cycles;
+		// The task halted itself through SP_STATUS; it stays halted.
+		if (RSP::halted_by_mtc0 && (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+		{
+			if (*RSP::cpu.get_state().cp0.irq & 1)
+				RSP::rsp.CheckInterrupts();
+			return cycles;
+		}
 		else if (*RSP::cpu.get_state().cp0.irq & 1)
 			RSP::rsp.CheckInterrupts();
 		/* Do NOT early-return here on SP_STATUS_HALT.  A task that stops

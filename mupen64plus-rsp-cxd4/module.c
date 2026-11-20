@@ -80,7 +80,7 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
 {
     OSTask_type task_type;
     register unsigned int i;
-    int broke;
+    enum rsp_exit exit_reason;
 
     /* Only HALT keeps the RSP from running; BROKE is a status flag. */
     if (GET_RCP_REG(SP_STATUS_REG) & SP_STATUS_HALT)
@@ -154,7 +154,7 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
     for (i = 0; i < 32; i++)
         MFC0_count[i] = 0;
 #endif
-    broke = run_task();
+    exit_reason = run_task();
 
 #if 0
 /*
@@ -168,8 +168,13 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
 #endif
 #endif
 
-    if (broke) /* normal exit, from executing BREAK */
+    if (exit_reason == RSP_EXIT_BREAK) /* normal exit, from executing BREAK */
         return (cycles);
+    if (exit_reason == RSP_EXIT_HALT) { /* halted itself; it stays halted */
+        if (GET_RCP_REG(MI_INTR_REG) & 1)
+            GET_RSP_INFO(CheckInterrupts)();
+        return (cycles);
+    }
     else if (GET_RCP_REG(MI_INTR_REG) & 1) /* interrupt set by MTC0 to break */
         GET_RSP_INFO(CheckInterrupts)();
     else if (*CR[0x7] != 0x00000000) /* semaphore lock fixes */

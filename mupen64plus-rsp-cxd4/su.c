@@ -96,10 +96,17 @@ static void MT_DMA_WRITE_LENGTH(unsigned int rt)
     SP_DMA_WRITE();
     return;
 }
+/* Set when the running task writes SET_HALT (without CLEAR_HALT) to its own
+ * SP_STATUS, so run_task() can tell that halt from an emulator yield. */
+static int halted_by_mtc0;
+
 static void MT_SP_STATUS(unsigned int rt)
 {
     pu32 MI_INTR_REG;
     pu32 SP_STATUS_REG;
+
+    if ((SR[rt] & 0x00000003) == 0x00000002)
+        halted_by_mtc0 = 1;
 
     if (SR[rt] & 0xFE000040)
         message("MTC0\nSP_STATUS");
@@ -1993,10 +2000,10 @@ struct rsp_decoded {
 };
 #endif
 
-NOINLINE int run_task(void)
+NOINLINE enum rsp_exit run_task(void)
 {
     register u32 PC;
-    int broke = 0;
+    enum rsp_exit exit_reason = RSP_EXIT_YIELD;
 #ifdef CXD4_PREDECODE
     unsigned int fetched_pc;
 #endif
@@ -2024,6 +2031,7 @@ NOINLINE int run_task(void)
     };
 #endif
 
+    halted_by_mtc0 = 0;
     PC = FIT_IMEM(GET_RCP_REG(SP_PC_REG));
     for (;;) {
 #ifdef CXD4_PREDECODE
@@ -2064,7 +2072,7 @@ EX:
         RSP_CASE(000) /* SPECIAL */
             switch (SPECIAL(inst_word, PC)) {
             case -1: /* BREAK */
-                broke = 1;
+                exit_reason = RSP_EXIT_BREAK;
                 goto RSP_halted_CPU_exit_point;
             case +1: /* JR and JALR */
                 JUMP;
@@ -2121,7 +2129,11 @@ EX:
         RSP_CASE(020)
             COP0(inst_word);
             if (GET_RCP_REG(SP_STATUS_REG) & SP_STATUS_HALT)
+            {
+                if (halted_by_mtc0)
+                    exit_reason = RSP_EXIT_HALT;
                 goto RSP_halted_CPU_exit_point;
+            }
             RSP_NEXT();
         RSP_CASE(022)
             COP2(inst_word);
@@ -2210,7 +2222,7 @@ set_branch_delay:
     }
 RSP_halted_CPU_exit_point:
     GET_RCP_REG(SP_PC_REG) = 0x04001000 | FIT_IMEM(PC);
-    return broke;
+    return exit_reason;
 }
 
 #undef RSP_CASE

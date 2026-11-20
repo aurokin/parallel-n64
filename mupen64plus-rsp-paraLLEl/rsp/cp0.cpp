@@ -8,6 +8,7 @@ namespace RSP
 extern RSP_INFO rsp;
 extern short MFC0_count[32];
 extern int SP_STATUS_TIMEOUT;
+extern bool halted_by_mtc0;
 } // namespace RSP
 #endif
 
@@ -76,6 +77,11 @@ extern "C"
 
 		uint32_t status = *rsp->cp0.cr[CP0_REGISTER_SP_STATUS];
 
+#ifdef PARALLEL_INTEGRATION
+		// A halt the task requests itself is real, unlike the yields above.
+		if ((rt & (SP_SET_HALT | SP_CLR_HALT)) == SP_SET_HALT)
+			RSP::halted_by_mtc0 = true;
+#endif
 		RSP_HANDLE_STATUS_WRITE(HALT)
 		RSP_HANDLE_STATUS_WRITE(SSTEP)
 		RSP_HANDLE_STATUS_WRITE(INTR_BREAK)

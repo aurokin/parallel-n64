@@ -395,7 +395,11 @@ DECLARE_INSTRUCTION(LWR)
        uint32_t old_mask = BITS_ABOVE_MASK32(((lsaddr & 3) + 1) * 8);
        /* How many bits down do we want to add the new value in? */
        int new_shift = (3 - (lsaddr & 3)) * 8;
-       *lsrtp = SE32(((uint32_t) *lsrtp & old_mask) | ((uint32_t) word >> new_shift));
+       /* A partial LWR merges into the low word and keeps bits 63:32; only
+        * the full-word case above sign-extends (n64-systemtest rdram "LWR";
+        * ares cpu/interpreter-ipu.cpp LWR). */
+       *lsrtp = (int64_t)(((uint64_t) *lsrtp & UINT64_C(0xFFFFFFFF00000000))
+             | (((uint32_t) *lsrtp & old_mask) | ((uint32_t) word >> new_shift)));
      }
    }
 }

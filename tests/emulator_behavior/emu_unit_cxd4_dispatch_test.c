@@ -59,6 +59,8 @@ static void instruction(unsigned address, u32 word)
 
 int main(void)
 {
+    unsigned i;
+
     reset();
     instruction(0, 0x34010007);  /* ORI r1, zero, 7 */
     instruction(4, 0x24220003);  /* ADDIU r2, r1, 3 */
@@ -151,6 +153,27 @@ int main(void)
     expect("COP0 timeout yield", cp0[4], SP_STATUS_HALT);
     expect("yield PC", pc, 0x04001008);
     expect("no instruction after yield", SR[2], 0);
+
+    /* A reserved vector slot (VSAC) puts vs + vt into the accumulator's low
+     * lane and zeroes vd; VNULL (0x3f) changes nothing (n64-systemtest
+     * run_vzero and run_noop; ares VZERO and VNOP). */
+    reset();
+    for (i = 0; i < 8; ++i) {
+        VR[1][i] = (i16)(0x7fff - i);
+        VR[2][i] = (i16)(0x0010 * (i + 1));
+        VR[3][i] = 0x5555;
+        VR[4][i] = 0x1234;
+    }
+    instruction(0, 0x4a000000 | (2u << 16) | (1u << 11) | (3u << 6) | 0x1b); /* VSAC v3, v1, v2 */
+    instruction(4, 0x4a000000 | (2u << 16) | (1u << 11) | (4u << 6) | 0x3f); /* VNULL v4, v1, v2 */
+    instruction(8, 0x0000000d);
+    run_task();
+    for (i = 0; i < 8; ++i) {
+        expect("reserved slot zeroes vd", (u16)VR[3][i], 0);
+        expect("reserved slot sums into ACC low", (u16)VACC_L[i],
+               (u16)((0x7fff - i) + 0x0010 * (i + 1)));
+        expect("VNULL leaves vd", (u16)VR[4][i], 0x1234);
+    }
 
     reset();
     instruction(0, 0xfc000000); /* Reserved primary opcode. */

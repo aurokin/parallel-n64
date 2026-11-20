@@ -41,17 +41,26 @@ ALIGNED i16 cf_clip[N]; /* $vcc:  high (clip tests:  VCL, VCH, VCR) */
 ALIGNED i16 cf_comp[N]; /* $vcc:  low (VEQ, VNE, VLT, VGE, VCL, VCH, VCR) */
 ALIGNED i16 cf_vce[N]; /* $vce:  vector compare extension register */
 
+/* The reserved vector slots behave alike on hardware: the lane-wise sum of
+ * vs and vt[e] goes to the accumulator's low lane and vd is written with
+ * zeros (n64-systemtest tests/rsp/op_vector_arithmetic.rs run_vzero; ares
+ * names it VZERO). */
 VECTOR_OPERATION res_V(v16 vs, v16 vt)
 {
-    vt = vs; /* unused */
-    message("C2\nRESERVED"); /* uncertain how to handle reserved, untested */
+    register int i;
 #ifdef ARCH_MIN_SSE2
+    ALIGNED i16 VS[N], VT[N];
+
+    *(v16 *)VS = vs;
+    *(v16 *)VT = vt;
+    for (i = 0; i < N; i++)
+        VACC_L[i] = VS[i] + VT[i];
     vs = _mm_setzero_si128();
-    return (vt = vs); /* -Wunused-but-set-parameter */
+    return (vs);
 #else
+    for (i = 0; i < N; i++)
+        VACC_L[i] = vs[i] + vt[i];
     vector_wipe(V_result);
-    if (vt == vs)
-        return; /* -Wunused-but-set-parameter */
     return;
 #endif
 }
@@ -59,10 +68,13 @@ VECTOR_OPERATION res_M(v16 vs, v16 vt)
 { /* Ultra64 OS did have these, so one could implement this ext. */
     message("VMUL IQ");
 #ifdef ARCH_MIN_SSE2
-    vs = res_V(vs, vt);
-    return (vs);
+    vt = vs; /* unused */
+    vs = _mm_setzero_si128();
+    return (vt = vs);
 #else
-    res_V(vs, vt);
+    vector_wipe(V_result);
+    if (vt == vs)
+        return; /* -Wunused-but-set-parameter */
     return;
 #endif
 }
@@ -81,7 +93,7 @@ VECTOR_OPERATION (*COP2_C2[8 * 8])(v16, v16) = {
     VLT    ,VEQ    ,VNE    ,VGE    ,VCL    ,VCH    ,VCR    ,VMRG   , /* 100 */
     VAND   ,VNAND  ,VOR    ,VNOR   ,VXOR   ,VNXOR  ,res_V  ,res_V  , /* 101 */
     VRCP   ,VRCPL  ,VRCPH  ,VMOV   ,VRSQ   ,VRSQL  ,VRSQH  ,VNOP   , /* 110 */
-    res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  , /* 111 */
+    res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,res_V  ,VNOP   , /* 111 */
 }; /* 000     001     010     011     100     101     110     111 */
 
 #ifndef ARCH_MIN_SSE2

@@ -57,6 +57,227 @@ static void instruction(unsigned address, u32 word)
     sp_memory[(0x1000 + address) / 4] = word;
 }
 
+/* Vector loads and stores against a byte model written from
+ * n64-systemtest's hardware-verified expectations (op_vector_loads.rs,
+ * op_vector_stores.rs): every element, every misalignment, both a low
+ * address and the end of DMEM, and positive, zero and negative offsets. */
+enum { XFER_LOAD, XFER_STORE };
+struct transfer {
+    const char *name;
+    unsigned kind, opcode, scale;
+};
+static const struct transfer transfers[] = {
+    { "LBV", XFER_LOAD, 0x0, 1 },  { "LSV", XFER_LOAD, 0x1, 2 },
+    { "LLV", XFER_LOAD, 0x2, 4 },  { "LDV", XFER_LOAD, 0x3, 8 },
+    { "LQV", XFER_LOAD, 0x4, 16 }, { "LRV", XFER_LOAD, 0x5, 16 },
+    { "LPV", XFER_LOAD, 0x6, 8 },  { "LUV", XFER_LOAD, 0x7, 8 },
+    { "LHV", XFER_LOAD, 0x8, 16 }, { "LFV", XFER_LOAD, 0x9, 16 },
+    { "LWV", XFER_LOAD, 0xA, 16 }, { "LTV", XFER_LOAD, 0xB, 16 },
+    { "SBV", XFER_STORE, 0x0, 1 },  { "SSV", XFER_STORE, 0x1, 2 },
+    { "SLV", XFER_STORE, 0x2, 4 },  { "SDV", XFER_STORE, 0x3, 8 },
+    { "SQV", XFER_STORE, 0x4, 16 }, { "SRV", XFER_STORE, 0x5, 16 },
+    { "SPV", XFER_STORE, 0x6, 8 },  { "SUV", XFER_STORE, 0x7, 8 },
+    { "SHV", XFER_STORE, 0x8, 16 }, { "SFV", XFER_STORE, 0x9, 16 },
+    { "SWV", XFER_STORE, 0xA, 16 }, { "STV", XFER_STORE, 0xB, 16 },
+};
+
+static unsigned char model_dmem[0x1000];
+static unsigned char model_vr[32][16];
+
+/* Big-endian views of the plugin's state, independent of its macros. */
+static unsigned dmem_get(unsigned a)
+{
+    a &= 0xfff;
+    return (sp_memory[a / 4] >> (24 - 8 * (a & 3))) & 0xff;
+}
+static void dmem_set(unsigned a, unsigned v)
+{
+    const unsigned shift = 24 - 8 * (a & 3);
+    a &= 0xfff;
+    sp_memory[a / 4] = (sp_memory[a / 4] & ~(0xffu << shift)) | (v << shift);
+}
+static unsigned vr_get(unsigned r, unsigned b)
+{
+    const u16 lane = (u16)VR[r][(b & 15) / 2];
+    return (b & 1) ? (lane & 0xff) : (lane >> 8);
+}
+static void vr_set(unsigned r, unsigned b, unsigned v)
+{
+    u16 lane = (u16)VR[r][(b & 15) / 2];
+    lane = (b & 1) ? (u16)((lane & 0xff00) | v) : (u16)((lane & 0x00ff) | v << 8);
+    VR[r][(b & 15) / 2] = (i16)lane;
+}
+static unsigned model_lane(unsigned r, unsigned lane)
+{
+    return (unsigned)model_vr[r][2 * lane] << 8 | model_vr[r][2 * lane + 1];
+}
+static void model_set_lane(unsigned r, unsigned lane, unsigned v)
+{
+    model_vr[r][2 * lane] = (unsigned char)(v >> 8);
+    model_vr[r][2 * lane + 1] = (unsigned char)v;
+}
+
+static void model_transfer(const struct transfer *t, unsigned vt, unsigned e, unsigned addr)
+{
+    static const signed char sfv_lanes[16][4] = {
+        { 0, 1, 2, 3 }, { 6, 7, 4, 5 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 },
+        { 1, 2, 3, 0 }, { 7, 4, 5, 6 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 },
+        { 4, 5, 6, 7 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 }, { 3, 0, 1, 2 },
+        { 5, 6, 7, 4 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 }, { 0, 1, 2, 3 },
+    };
+    const unsigned m16 = addr & 15, m8 = addr & 7;
+    const unsigned line = addr & ~15u, base8 = addr & ~7u;
+    const unsigned group = vt & ~7u;
+    unsigned i, count;
+#define MODEL_DMEM(a) model_dmem[(a) & 0xfff]
+
+    if (t->kind == XFER_LOAD) {
+        switch (t->opcode) {
+        case 0x0: case 0x1: case 0x2: case 0x3: case 0x4:
+            count = (t->opcode == 0x4) ? 16 - m16 : t->scale;
+            for (i = 0; i < count && e + i < 16; i++)
+                model_vr[vt][e + i] = MODEL_DMEM(addr + i);
+            break;
+        case 0x5: /* LRV */
+            for (i = 16 - m16; i < 16 && e + i < 16; i++)
+                model_vr[vt][e + i] = MODEL_DMEM(line + i - (16 - m16));
+            break;
+        case 0x6: case 0x7: case 0x8: { /* LPV, LUV, LHV */
+            const unsigned shift = (t->opcode == 0x6) ? 8 : 7;
+            const unsigned factor = (t->opcode == 0x8) ? 2 : 1;
+            for (i = 0; i < 8; i++)
+                model_set_lane(vt, i, (MODEL_DMEM(base8 + ((16 - e + i * factor + m8) & 15)) << shift) & 0xffff);
+            break;
+        }
+        case 0x9: { /* LFV */
+            static const unsigned step[8] = { 0, 4, 8, 12, 8, 12, 0, 4 };
+            unsigned char temp[16];
+            for (i = 0; i < 8; i++) {
+                const unsigned v = MODEL_DMEM(base8 + ((m8 + step[i] - e) & 15)) << 7;
+                temp[2 * i] = (unsigned char)(v >> 8);
+                temp[2 * i + 1] = (unsigned char)v;
+            }
+            for (i = e; i < e + 8 && i < 16; i++)
+                model_vr[vt][i] = temp[i];
+            break;
+        }
+        case 0xA: /* LWV: no effect */
+            break;
+        case 0xB: /* LTV */
+            for (i = 0; i < 8; i++) {
+                const unsigned r = group + (((e >> 1) + i) & 7);
+                model_vr[r][2 * i] = MODEL_DMEM(base8 + (((addr & 8) + e + 2 * i) & 15));
+                model_vr[r][2 * i + 1] = MODEL_DMEM(base8 + (((addr & 8) + e + 2 * i + 1) & 15));
+            }
+            break;
+        }
+        return;
+    }
+    switch (t->opcode) {
+    case 0x0: case 0x1: case 0x2: case 0x3: case 0x4:
+        count = (t->opcode == 0x4) ? 16 - m16 : t->scale;
+        for (i = 0; i < count; i++)
+            MODEL_DMEM(addr + i) = model_vr[vt][(e + i) & 15];
+        break;
+    case 0x5: /* SRV */
+        for (i = 0; i < m16; i++)
+            MODEL_DMEM(line + i) = model_vr[vt][(e + 16 - m16 + i) & 15];
+        break;
+    case 0x6: case 0x7: /* SPV, SUV */
+        for (i = 0; i < 8; i++) {
+            const unsigned o = e + i;
+            const int high = ((o & 15) < 8) == (t->opcode == 0x6);
+            MODEL_DMEM(addr + i) = (unsigned char)(model_lane(vt, o & 7) >> (high ? 8 : 7));
+        }
+        break;
+    case 0x8: /* SHV */
+        for (i = 0; i < 8; i++) {
+            const unsigned b = e + 2 * i;
+            MODEL_DMEM(base8 + ((m8 + 2 * i) & 15)) = (unsigned char)(
+                model_vr[vt][b & 15] << 1 | model_vr[vt][(b + 1) & 15] >> 7);
+        }
+        break;
+    case 0x9: /* SFV */
+        for (i = 0; i < 4; i++) {
+            const int lane = sfv_lanes[e][i];
+            MODEL_DMEM(base8 + ((m8 + 4 * i) & 15)) =
+                (lane < 0) ? 0 : (unsigned char)(model_lane(vt, (unsigned)lane) >> 7);
+        }
+        break;
+    case 0xA: /* SWV */
+        for (i = 0; i < 16; i++)
+            MODEL_DMEM(base8 + ((m8 + i) & 15)) = model_vr[vt][(e + i) & 15];
+        break;
+    case 0xB: /* STV */
+        for (i = 0; i < 16; i++) {
+            const unsigned r = group + (((i >> 1) - ((addr & 8) >> 1) + (e >> 1)) & 7);
+            MODEL_DMEM(base8 + ((m16 + i) & 15)) = model_vr[r][(i + (addr & 8)) & 15];
+        }
+        break;
+    }
+#undef MODEL_DMEM
+}
+
+static unsigned check_transfers(void)
+{
+    static const int offsets[3] = { 0, 1, -2 };
+    static const unsigned regions[2] = { 0x020, 0xff0 };
+    static const unsigned vts[3] = { 13, 0, 31 };
+    unsigned t, region, mis, e, o, v, i, r, bad = 0, seed = 12345;
+
+    for (t = 0; t < sizeof transfers / sizeof transfers[0]; t++) {
+        unsigned failures_here = 0;
+        for (region = 0; region < 2; region++)
+        for (mis = 0; mis < 16; mis++)
+        for (e = 0; e < 16; e++)
+        for (o = 0; o < 3; o++)
+        for (v = 0; v < 3; v++) {
+            const struct transfer *x = &transfers[t];
+            /* Only the transposes address more than one register. */
+            if (v > 0 && x->opcode != 0xB)
+                continue;
+            const unsigned vt = vts[v], addr = regions[region] + mis;
+            const int offset = offsets[o];
+            reset();
+            for (i = 0; i < 0x1000; i++) {
+                seed = seed * 1103515245u + 12345u;
+                dmem_set(i, model_dmem[i] = (unsigned char)(seed >> 16));
+            }
+            for (r = 0; r < 32; r++)
+                for (i = 0; i < 16; i++) {
+                    seed = seed * 1103515245u + 12345u;
+                    vr_set(r, i, model_vr[r][i] = (unsigned char)(seed >> 16));
+                }
+            SR[1] = addr - (u32)(offset * (int)x->scale);
+            instruction(0, (x->kind == XFER_LOAD ? 0xc8000000u : 0xe8000000u) |
+                           (1u << 21) | (vt << 16) | (x->opcode << 11) |
+                           (e << 7) | ((u32)offset & 0x7f));
+            instruction(4, 0x0000000d);
+            model_transfer(x, vt, e, addr);
+            run_task();
+            for (i = 0; i < 0x1000 && failures_here < 3; i++)
+                if (dmem_get(i) != model_dmem[i]) {
+                    fprintf(stderr, "%s e=%u addr=%03x offset=%d vt=%u: DMEM[%03x] got %02x, expected %02x\n",
+                            x->name, e, addr, offset, vt, i, dmem_get(i), model_dmem[i]);
+                    ++failures_here;
+                }
+            for (r = 0; r < 32; r++)
+                for (i = 0; i < 16 && failures_here < 3; i++)
+                    if (vr_get(r, i) != model_vr[r][i]) {
+                        fprintf(stderr, "%s e=%u addr=%03x offset=%d vt=%u: v%u byte %u got %02x, expected %02x\n",
+                                x->name, e, addr, offset, vt, r, i, vr_get(r, i), model_vr[r][i]);
+                        ++failures_here;
+                    }
+            if (messages != 0 && failures_here < 3) {
+                fprintf(stderr, "%s e=%u addr=%03x: reported as unsupported\n", x->name, e, addr);
+                ++failures_here;
+            }
+        }
+        bad += failures_here != 0;
+    }
+    return bad;
+}
+
 int main(void)
 {
     unsigned i;
@@ -226,6 +447,8 @@ int main(void)
     run_task();
     expect("BGEZAL ra not taken", SR[3], 1);
     expect("BGEZAL ra link", SR[31], 8);
+
+    expect("vector transfers that differ from the model", check_transfers(), 0);
 
     reset();
     instruction(0, 0xfc000000); /* Reserved primary opcode. */

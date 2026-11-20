@@ -7,6 +7,7 @@
 
 #include "m64p_plugin.h"
 #include "rsp_1.1.h"
+#include "rsp/rsp_state.h"
 
 #define RSP_PARALLEL_VERSION 0x0101
 #define RSP_PLUGIN_API_VERSION 0x020000
@@ -141,6 +142,66 @@ extern "C"
 	EXPORT void CALL parallelRSPRomClosed(void)
 	{
 		*RSP::rsp.SP_PC_REG = 0x00000000;
+	}
+
+	// Savestate access to the register file (rsp/rsp_state.h). Between calls
+	// the JIT has taken any branch into SP_PC: every exit path resolves a
+	// latent delay slot (rsp_jit.cpp jit_exit_dynamic). If one were still
+	// pending the state would not be architectural, so report failure and let
+	// the save be retried rather than store something inexact.
+	EXPORT int CALL parallelRSPGetState(struct rsp_arch_state *out)
+	{
+		const RSP::CPUState &state = RSP::cpu.get_state();
+		if (state.has_delay_slot)
+			return 0;
+		for (unsigned r = 0; r < 32; r++)
+			out->sr[r] = state.sr[r];
+		out->sr[0] = 0;
+		for (unsigned r = 0; r < 32; r++)
+			for (unsigned i = 0; i < 8; i++)
+				out->vr[r][i] = state.cp2.regs[r].e[i];
+		for (unsigned i = 0; i < 8; i++)
+		{
+			out->acc[0][i] = state.cp2.acc.e[RSP::RSP_ACC_HI + i];
+			out->acc[1][i] = state.cp2.acc.e[RSP::RSP_ACC_MD + i];
+			out->acc[2][i] = state.cp2.acc.e[RSP::RSP_ACC_LO + i];
+		}
+		out->vco = uint16_t(rsp_get_flags(state.cp2.flags[RSP::RSP_VCO].e));
+		out->vcc = uint16_t(rsp_get_flags(state.cp2.flags[RSP::RSP_VCC].e));
+		out->vce = uint16_t(rsp_get_flags(state.cp2.flags[RSP::RSP_VCE].e));
+		out->div_in = uint16_t(state.cp2.div_in);
+		out->div_out = uint16_t(state.cp2.div_out);
+		out->dp = uint8_t(state.cp2.dp_flag & 1);
+		out->pending_branch = 0;
+		out->branch_target = 0;
+		out->status_timeout = uint32_t(RSP::SP_STATUS_TIMEOUT);
+		return 1;
+	}
+
+	EXPORT void CALL parallelRSPSetState(const struct rsp_arch_state *in)
+	{
+		RSP::CPUState &state = RSP::cpu.get_state();
+		for (unsigned r = 0; r < 32; r++)
+			state.sr[r] = in->sr[r];
+		state.sr[0] = 0;
+		for (unsigned r = 0; r < 32; r++)
+			for (unsigned i = 0; i < 8; i++)
+				state.cp2.regs[r].e[i] = in->vr[r][i];
+		for (unsigned i = 0; i < 8; i++)
+		{
+			state.cp2.acc.e[RSP::RSP_ACC_HI + i] = in->acc[0][i];
+			state.cp2.acc.e[RSP::RSP_ACC_MD + i] = in->acc[1][i];
+			state.cp2.acc.e[RSP::RSP_ACC_LO + i] = in->acc[2][i];
+		}
+		rsp_set_flags(state.cp2.flags[RSP::RSP_VCO].e, in->vco);
+		rsp_set_flags(state.cp2.flags[RSP::RSP_VCC].e, in->vcc);
+		rsp_set_flags(state.cp2.flags[RSP::RSP_VCE].e, in->vce);
+		state.cp2.div_in = int16_t(in->div_in);
+		state.cp2.div_out = int16_t(in->div_out);
+		state.cp2.dp_flag = int8_t(in->dp ? 1 : 0);
+		state.has_delay_slot = 0;
+		state.branch_target = 0;
+		RSP::SP_STATUS_TIMEOUT = int(in->status_timeout);
 	}
 
 	EXPORT void CALL parallelRSPInitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount)

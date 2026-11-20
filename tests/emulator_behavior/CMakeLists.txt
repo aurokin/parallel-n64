@@ -217,6 +217,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   target_link_libraries(emu_unit_parallel_rsp_halt_gate_test PRIVATE pthread)
   add_test(NAME emu.unit.parallel_rsp_halt_gate COMMAND emu_unit_parallel_rsp_halt_gate_test)
   set_tests_properties(emu.unit.parallel_rsp_halt_gate PROPERTIES TIMEOUT 10)
+
+  # Both LLE RSPs in one binary, to move a yielded task between them.
+  add_executable(emu_unit_rsp_state_roundtrip_test
+    emu_unit_rsp_state_roundtrip_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    "${parallel_rsp_dir}/parallel.cpp"
+    "${parallel_rsp_dir}/rsp_disasm.cpp"
+    "${parallel_rsp_dir}/rsp_jit.cpp"
+    "${parallel_rsp_dir}/jit_allocator.cpp"
+    "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
+    ${parallel_rsp_core_sources}
+    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
+    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+  target_include_directories(emu_unit_rsp_state_roundtrip_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${parallel_rsp_dir}/arch/x86_64/rsp"
+    "${parallel_rsp_dir}/lightning/include"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_state_roundtrip_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_state_roundtrip_test PRIVATE -msse2 -fcommon)
+  target_link_libraries(emu_unit_rsp_state_roundtrip_test PRIVATE pthread)
+  add_test(NAME emu.unit.rsp_state_roundtrip COMMAND emu_unit_rsp_state_roundtrip_test)
+  set_tests_properties(emu.unit.rsp_state_roundtrip PROPERTIES TIMEOUT 10)
 endif()
 
 add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)

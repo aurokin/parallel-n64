@@ -25,6 +25,7 @@
 
 #include "api/m64p_common.h"
 #include "api/m64p_plugin.h"
+#include "rsp/rsp_state.h"
 
 #include "../../../Graphics/plugin.h"
 
@@ -86,6 +87,9 @@ typedef struct _rsp_plugin_functions
 	ptr_DoRspCycles         doRspCycles;
 	ptr_InitiateRSP         initiateRSP;
 	ptr_RomClosed           romClosed;
+	/* Register-file access for savestates; NULL for HLE (rsp/rsp_state.h). */
+	ptr_RspGetState         getState;
+	ptr_RspSetState         setState;
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;

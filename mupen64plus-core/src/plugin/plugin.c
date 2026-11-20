@@ -211,20 +211,31 @@ static m64p_error plugin_start_input(void)
 }
 
 /* RSP */
-#define DEFINE_RSP(X) \
+#define DECLARE_RSP(X) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
-    EXPORT void CALL X##RomClosed(void); \
+    EXPORT void CALL X##RomClosed(void)
+
+/* An LLE plugin also exposes its register file for savestates. */
+#define DEFINE_RSP(X) \
+    DECLARE_RSP(X); \
+    EXPORT int CALL X##GetState(struct rsp_arch_state *state); \
+    EXPORT void CALL X##SetState(const struct rsp_arch_state *state); \
     \
     static const rsp_plugin_functions rsp_##X = { \
         X##PluginGetVersion, \
         X##DoRspCycles, \
         X##InitiateRSP, \
-        X##RomClosed \
+        X##RomClosed, \
+        X##GetState, \
+        X##SetState \
     }
 
-DEFINE_RSP(hle);
+DECLARE_RSP(hle);
+static const rsp_plugin_functions rsp_hle = {
+    hlePluginGetVersion, hleDoRspCycles, hleInitiateRSP, hleRomClosed, NULL, NULL
+};
 DEFINE_RSP(cxd4);
 #ifdef HAVE_PARALLEL_RSP
 DEFINE_RSP(parallelRSP);

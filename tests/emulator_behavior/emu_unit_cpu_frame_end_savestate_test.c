@@ -18,7 +18,9 @@
  * its first frame end (content start) or its second (during play) and
  * records its state two frames later. Required: both processes finish, the
  * two records are the same bytes, no frame end is inside an instruction or a
- * delay slot, and the word a delay-slot branch jumps over never runs. */
+ * delay slot, and the word a delay-slot branch jumps over never runs. The
+ * MTC0 Count loop also saves while next_interrupt is the untranslated value
+ * an MTC0 Count leaves behind, which a load does not restore. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -41,11 +43,11 @@
 #define STATUS_IE_MI 0x34000401u   /* power-on Status with IE and IM2 (MI) */
 
 enum body {
-   BODY_STATUS, BODY_STATUS_IE, BODY_MI_MASK,
+   BODY_STATUS, BODY_STATUS_IE, BODY_COUNT, BODY_MI_MASK,
    BODY_COUNT_IN_SLOT, BODY_MI_MASK_IN_SLOT, BODIES
 };
 static const char *const body_names[BODIES] = {
-   "MTC0 Status", "MTC0 Status, VI taken", "SW MI_INTR_MASK",
+   "MTC0 Status", "MTC0 Status, VI taken", "MTC0 Count", "SW MI_INTR_MASK",
    "MTC0 Count in a delay slot", "SW MI_INTR_MASK in a delay slot" };
 
 enum role { SAVER, LOADER };
@@ -140,6 +142,10 @@ static void build(struct mips_program *p, enum body b)
       case BODY_STATUS_IE:
          emit(p, mips_mtc0(T5, 12));             /* a pending VI is taken here */
          emit(p, mips_mtc0(T1, 12));
+         break;
+      case BODY_COUNT:
+         emit(p, mips_mfc0(T3, 9));
+         emit(p, mips_mtc0(T3, 9));
          break;
       case BODY_MI_MASK:
          emit(p, mips_sw(R0, 0xC, T4));          /* no mask bit changes */

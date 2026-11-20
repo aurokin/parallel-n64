@@ -688,6 +688,17 @@ int savestates_save_m64p(unsigned char *data, size_t size)
    savestates_load_set_pc(*r4300_pc());
    *r4300_last_addr() = *r4300_pc();
 
+   /* The load rebuilds the event queue from the saved list, and with it
+    * next_interrupt (the saved next_interrupt is overwritten). Rebuild it the
+    * same way here: after an MTC0 Count the live next_interrupt is the
+    * untranslated value until the queue head changes, and a saving run that
+    * kept it would take its next event at a different Count than the load. */
+   {
+      char queue[1024];
+      save_eventqueue_infos(queue);
+      load_eventqueue_infos(queue);
+   }
+
    /* Deliver callback to indicate completion
     * of state saving operation */
    StateChanged(M64CORE_STATE_SAVECOMPLETE, 1);

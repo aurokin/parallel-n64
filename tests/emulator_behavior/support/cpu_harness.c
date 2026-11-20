@@ -71,6 +71,15 @@ static int64_t seeded_gpr[32];
 static uint32_t seeded_cp0[32];
 static uint32_t seeded_cp0_mask;
 static int stopped;
+static void (*harness_hook)(void);
+
+void cpu_harness_set_hook(void (*hook)(void)) { harness_hook = hook; }
+
+static void hook_handler(void)
+{
+   if (harness_hook)
+      harness_hook();
+}
 static struct { uint32_t address; uint32_t word; } queued[8192];
 static size_t queued_count;
 
@@ -130,6 +139,7 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
          NULL, 0, NULL, 0);
    poweron_device(&g_dev);
    writemem[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writemem[CPU_HARNESS_HOOK >> 16] = hook_handler;
    writememb[CPU_HARNESS_STOP >> 16] = stop_handler;
    writememh[CPU_HARNESS_STOP >> 16] = stop_handler;
    writememd[CPU_HARNESS_STOP >> 16] = stop_handler;

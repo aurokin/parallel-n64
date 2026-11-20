@@ -14,6 +14,8 @@
 enum cpu_engine { ENGINE_PURE = 0, ENGINE_CACHED = 1, ENGINE_DYNAREC = 2 };
 
 #define CPU_HARNESS_STOP UINT32_C(0xBFF00000)
+/* A store to this kseg1 address calls the hook set by cpu_harness_set_hook. */
+#define CPU_HARNESS_HOOK UINT32_C(0xBFE00000)
 #define CPU_HARNESS_RDRAM_SIZE 0x800000
 
 extern const char *const cpu_engine_names[3];
@@ -27,6 +29,11 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
 /* Queues `count` words for physical `address`, copied into RDRAM by the next
  * cpu_harness_run after it clears memory (exception handlers, mapped pages). */
 void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count);
+
+/* Function run by a word store to CPU_HARNESS_HOOK (kept across runs; NULL
+ * makes the store a no-op). It runs inside the store, as the frontend's
+ * savestate calls run inside the CPU. */
+void cpu_harness_set_hook(void (*hook)(void));
 
 /* Registers seeded before the run (cleared by every cpu_harness_run). */
 void cpu_harness_set_gpr(unsigned index, uint64_t value);

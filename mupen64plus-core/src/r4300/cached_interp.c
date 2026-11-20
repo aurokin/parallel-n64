@@ -177,15 +177,23 @@ static uint32_t code_frame(uint32_t page)
  * its I-cache line is not loaded yet, which is the case the pure interpreter
  * (no decoded copy) always models; n64-systemtest's icache group checks it.
  * A store in a delay slot cannot leave yet: the branch does, after the slot
- * (DECLARE_JUMP here, gendelayslot in the recompiler). The recompiler calls
- * this for its inline stores with PC set to the next instruction. */
+ * (DECLARE_JUMP here and for the recompiler's interpreted branches,
+ * dynarec_finish_branch_after_code_store for its native ones). The
+ * recompiler calls this for its inline stores with PC set to the next
+ * instruction. */
 void code_store_hit(uint32_t page)
 {
    if (actual == NULL || code_frame(page) != code_frame(actual->start >> 12))
       return;
    invalid_code[actual->start >> 12] = 1;
    if (!g_dev.r4300.delay_slot)
+   {
       jump_to(PC->addr);
+   }
+#ifdef HAVE_DYNAREC_HACKTARUX
+   else if (r4300emu == CORE_DYNAREC && !dyna_interp)
+      dynarec_finish_branch_after_code_store();
+#endif
 }
 
 #define CHECK_MEMORY() \

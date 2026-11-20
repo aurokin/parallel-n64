@@ -1007,30 +1007,20 @@ static void gencheck_code_store(void)
    patch_jump8(not_code_page);
 }
 
-static int is_store(const struct precomp_instr *instr)
+/* Called by code_store_hit when a store in the delay slot of a native branch
+ * changed the running block. PC is the instruction after the slot. The
+ * branch's native code would go on into stale code, so do here what it does
+ * after its slot (Count to the end of the slot, delay_slot cleared) and take
+ * it through jump_to like the cached interpreter's _OUT forms. The stored
+ * call frame is the store's, so the redirect replaces the rest of the slot
+ * and the branch; nothing is emitted on the normal path. */
+void dynarec_finish_branch_after_code_store(void)
 {
-   return instr->ops == current_instruction_table.SB
-       || instr->ops == current_instruction_table.SH
-       || instr->ops == current_instruction_table.SW
-       || instr->ops == current_instruction_table.SD
-       || instr->ops == current_instruction_table.SWL
-       || instr->ops == current_instruction_table.SWR
-       || instr->ops == current_instruction_table.SDL
-       || instr->ops == current_instruction_table.SDR
-       || instr->ops == current_instruction_table.SC
-       || instr->ops == current_instruction_table.SCD
-       || instr->ops == current_instruction_table.SWC1
-       || instr->ops == current_instruction_table.SDC1;
-}
-
-/* Finishes the branch at PC after its delay slot stored into the running
- * block (code_store_hit marked it invalid): the branch's native code would
- * continue in stale code, so take it through jump_to like the cached
- * interpreter's _OUT forms. Count is already updated to the end of the slot. */
-static void dynarec_branch_after_code_store(void)
-{
-   const struct precomp_instr *branch = PC;
+   const struct precomp_instr *branch = PC - 2;
    uint32_t target;
+
+   g_cp0_regs[CP0_COUNT_REG] += ((branch->addr + 8 - last_addr) >> 2) * count_per_op;
+   g_dev.r4300.delay_slot = 0;
 
    if (branch->ops == current_instruction_table.J
          || branch->ops == current_instruction_table.J_OUT
@@ -1051,32 +1041,6 @@ static void dynarec_branch_after_code_store(void)
    last_addr = PC->addr;
    if ((int32_t)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
       gen_interrupt();
-}
-
-/* After a delay-slot store: leave through dynarec_branch_after_code_store
- * when the running block has become invalid. */
-static void gencheck_code_store_in_delay_slot(void)
-{
-   unsigned int valid;
-#ifdef __x86_64__
-   movsx_xreg32_m8rel(EAX, (unsigned char *)&invalid_code[dst_block->start >> 12]);
-   cmp_reg32_imm8(EAX, 0);
-   je_rj(0);
-   valid = code_length;
-   mov_reg64_imm64(RAX, (uint64_t) (dst-1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX);
-   mov_reg64_imm64(RAX, (uint64_t) dynarec_branch_after_code_store);
-   call_reg64(RAX);
-#else
-   movsx_reg32_m8(EAX, (unsigned char *)&invalid_code[dst_block->start >> 12]);
-   cmp_reg32_imm8(EAX, 0);
-   je_rj(0);
-   valid = code_length;
-   mov_m32_imm32((unsigned int*)(&PC), (unsigned int)(dst-1));
-   mov_reg32_imm32(EAX, (unsigned int)dynarec_branch_after_code_store);
-   call_reg32(EAX);
-#endif
-   patch_jump8(valid);
 }
 
 /* global functions */
@@ -1161,8 +1125,6 @@ void gendelayslot(void)
 
    mov_m32_imm32(&g_dev.r4300.delay_slot, 0);
 #endif
-   if (is_store(dst))
-      gencheck_code_store_in_delay_slot();
 }
 
 void genni(void)

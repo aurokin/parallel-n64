@@ -137,7 +137,7 @@ int stage;
 
 extern int temp_PC;
 #ifdef WAIT_FOR_CPU_HOST
-extern short MFC0_count[32];
+extern int MFC0_count[32];
 /* Keep one C0 MF status read count for each scalar register. */
 #endif
 

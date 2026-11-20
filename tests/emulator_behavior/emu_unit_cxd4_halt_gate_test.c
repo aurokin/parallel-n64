@@ -2,7 +2,9 @@
  * set; only a BREAK in this task makes it a BREAK exit, and a task that sets
  * HALT through its own SP_STATUS stays halted (n64-systemtest "RSP BREAK" and
  * "SP halt itself through Status.halt"; ares rsp.cpp runs on `status.halted`
- * alone). */
+ * alone). MFC0 of SP_SEMAPHORE is a test-and-set; a free lock is acquired
+ * without stopping the task, and only a lock held elsewhere makes the task
+ * yield (ares rsp/io.cpp SP_SEMAPHORE). */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -113,5 +115,42 @@ int main(void)
     MT_SP_STATUS(1);
     expect("set+clear keeps a raised SP interrupt", mi, 1);
     expect("set+clear does not halt", cp0[4], 0);
+
+    /* Acquiring a free semaphore returns 0, sets it, and the task runs on
+     * to its BREAK; the task's MTC0 releases it. */
+    reset(0);
+    instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
+    instruction(4, 0x40023800);  /* MFC0 v0, SP_SEMAPHORE */
+    instruction(8, 0x0000000d);  /* BREAK */
+    cxd4DoRspCycles(100);
+    expect("free semaphore reads 0", SR[1], 0);
+    expect("the read set it", SR[2], 1);
+    expect("semaphore left set", cp0[7], 1);
+    expect("acquire does not stop the task", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
+    reset(0);
+    instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
+    instruction(4, 0x40803800);  /* MTC0 zero, SP_SEMAPHORE */
+    instruction(8, 0x0000000d);
+    cxd4DoRspCycles(100);
+    expect("released", cp0[7], 0);
+
+    /* A semaphore the CPU holds: the spinning task yields with its PC in
+     * the spin loop, then acquires the lock once the CPU releases it. */
+    reset(0);
+    cp0[7] = 1;
+    instruction(0, 0x40013800);  /* loop: MFC0 at, SP_SEMAPHORE */
+    instruction(4, 0x1420fffe);  /* BNE at, zero, loop */
+    instruction(8, 0x00000000);  /* NOP */
+    instruction(12, 0x34020001); /* ORI v0, zero, 1 */
+    instruction(16, 0x0000000d);
+    cxd4DoRspCycles(100);
+    expect("held semaphore yields", cp0[4], 0);
+    expect("yield before the critical section", SR[2], 0);
+    expect("yield PC in the spin loop", (pc & 0xffc) < 0xc, 1);
+    cp0[7] = 0; /* the CPU releases the lock */
+    cxd4DoRspCycles(100);
+    expect("acquired after release", SR[2], 1);
+    expect("lock held by the task", cp0[7], 1);
+    expect("finished", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
     return 0;
 }

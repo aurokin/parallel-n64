@@ -309,6 +309,13 @@ int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mas
     return 0;
 }
 
+/* A task stopped by setting HALT itself: every other way a plugin returns
+ * with HALT set (BREAK, and HLE completion) also sets BROKE. */
+static int rsp_halted_itself(const struct rsp_core* sp)
+{
+    return (sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)) == SP_STATUS_HALT;
+}
+
 /* forward declaration */
 unsigned int hleDoRspCycles(unsigned int value);
 extern uint32_t send_allist_to_hle_rsp;
@@ -380,13 +387,18 @@ void do_SP_Task(struct rsp_core* sp)
 	sp->rsp_task_locked = 1;
 	add_interrupt_event(SP_INT, 1000);
     }
-    else if ((sp->regs[SP_STATUS_REG] & (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE)) ==
-             (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE) &&
+    else if (((sp->regs[SP_STATUS_REG] & (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE)) ==
+              (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE) ||
+              (!sp_intr_pending && rsp_halted_itself(sp))) &&
              (sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SP))
     {
         /* The plugin ran synchronously inside the CPU's SP_STATUS store.
          * Deliver its break after the caller can leave the task-start path,
          * preserving any older interrupt the CPU has not acknowledged.
+         * A task that raised SP_INTR itself (MTC0 SET_INTR) and then halted
+         * without BREAK is delivered the same way; on hardware both lines
+         * rise when the RSP executes the instruction (ares rsp/io.cpp,
+         * interpreter-ipu.cpp BREAK).
          * The plugin interrupt callback is inert; if it starts updating
          * Cause or CHECK_INT, those must also be deferred by this path.
          * Match the upstream audio delay: a 1000-count audio completion
@@ -401,6 +413,9 @@ void do_SP_Task(struct rsp_core* sp)
 
 void rsp_interrupt_event(struct rsp_core* sp)
 {
-   if ((sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK) != 0)
+   /* SP_INT completes a BREAK with INTR_BREAK, a yielded task, or a task that
+    * halted itself after raising SP_INTR. The last one is recognised from
+    * SP_STATUS (halted, not broke), so a loaded state decides the same way. */
+   if ((sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK) != 0 || rsp_halted_itself(sp))
       raise_rcp_interrupt(sp->r4300, MI_INTR_SP);
 }

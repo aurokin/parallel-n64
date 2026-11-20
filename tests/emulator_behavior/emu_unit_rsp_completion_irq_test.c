@@ -27,7 +27,7 @@ tlb tlb_e[32];
 
 static struct precomp_instr current;
 static unsigned exceptions, runs;
-static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, INCOMPLETE } task;
+static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE } task;
 
 void DebugMessage(int level, const char *message, ...) { (void)level; (void)message; }
 void cp0_update_count(void) {}
@@ -59,11 +59,12 @@ static unsigned int CALL run_task(unsigned int cycles)
     ++runs;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
-    if (task == HALT_ONLY)
+    if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
     else if (task != INCOMPLETE)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_TASKDONE;
-    if (task == SOFTWARE_IRQ || (task == COMPLETE && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
+    if (task == SOFTWARE_IRQ || task == SELF_HALT_IRQ ||
+        (task == COMPLETE && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
         g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_SP;
     return 0;
 }
@@ -185,6 +186,23 @@ int main(void)
     g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
     write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
     assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
+
+    /* MTC0 SET_INTR then SET_HALT, no BREAK: the interrupt reaches Cause at
+     * the task's completion time, as a BREAK with INTR_BREAK does, whether
+     * or not INTR_BREAK is set. */
+    for (unsigned status_write = 0x25; status_write <= 0x125; status_write += 0x100)
+    {
+        reset();
+        task = SELF_HALT_IRQ;
+        write_rsp_regs(&g_dev.sp, 0x10, status_write, UINT32_MAX);
+        assert(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT);
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == 0);
+        assert((g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_IP2) == 0);
+        assert(get_event(SP_INT) == 4100);
+        fire_completion();
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
+        assert(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_IP2);
+    }
 
     reset();
     task = INCOMPLETE;

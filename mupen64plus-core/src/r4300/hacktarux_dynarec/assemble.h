@@ -1127,6 +1127,15 @@ static INLINE void imul_reg32(unsigned int reg32)
    put8(0xE8+reg32);
 }
 
+/* reg1 = low 64 bits of reg1 * reg2 (signed); registers 0-7. */
+static INLINE void imul_reg64_reg64(unsigned int reg1, unsigned int reg2)
+{
+   put8(0x48);
+   put8(0x0F);
+   put8(0xAF);
+   put8(0xC0 | (reg1 << 3) | reg2);
+}
+
 static INLINE void mul_reg64(unsigned int reg64)
 {
    put8(0x48);

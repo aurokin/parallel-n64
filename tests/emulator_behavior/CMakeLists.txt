@@ -864,3 +864,72 @@ else()
   set_tests_properties(emu.unit.hacktarux_interrupt_check PROPERTIES
     SKIP_REGULAR_EXPRESSION "^SKIP:")
 endif()
+
+# Three-engine CPU harness (support/cpu_harness.h): the core's r4300, memory
+# and device sources run short MIPS programs on the pure interpreter, the
+# cached interpreter and the Hacktarux recompiler, with frontend and plugins
+# stubbed. The recompiler's entry glue is GNU inline assembly for x86-64.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set(CPU_HARNESS_CORE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+  set(CPU_HARNESS_SOURCES
+    ${CPU_HARNESS_CORE}/api/callbacks.c ${CPU_HARNESS_CORE}/api/common.c
+    ${CPU_HARNESS_CORE}/api/config.c ${CPU_HARNESS_CORE}/api/frontend.c
+    ${CPU_HARNESS_CORE}/main/cheat.c ${CPU_HARNESS_CORE}/main/eventloop.c
+    ${CPU_HARNESS_CORE}/main/main.c ${CPU_HARNESS_CORE}/main/device.c
+    ${CPU_HARNESS_CORE}/main/profile.c ${CPU_HARNESS_CORE}/main/md5.c
+    ${CPU_HARNESS_CORE}/main/rom.c ${CPU_HARNESS_CORE}/main/savestates.c
+    ${CPU_HARNESS_CORE}/main/util.c ${CPU_HARNESS_CORE}/memory/m64p_memory.c
+    ${CPU_HARNESS_CORE}/gb/gb_cart.c ${CPU_HARNESS_CORE}/si/n64_cic_nus_6105.c
+    ${CPU_HARNESS_CORE}/si/pif.c ${CPU_HARNESS_CORE}/si/af_rtc.c
+    ${CPU_HARNESS_CORE}/si/cic.c ${CPU_HARNESS_CORE}/si/eeprom.c
+    ${CPU_HARNESS_CORE}/si/game_controller.c ${CPU_HARNESS_CORE}/si/mempak.c
+    ${CPU_HARNESS_CORE}/si/rumblepak.c ${CPU_HARNESS_CORE}/si/transferpak.c
+    ${CPU_HARNESS_CORE}/si/si_controller.c
+    ${CPU_HARNESS_CORE}/plugin/plugin.c
+    ${CPU_HARNESS_CORE}/plugin/get_time_using_C_localtime.c
+    ${CPU_HARNESS_CORE}/plugin/rumble_via_input_plugin.c
+    ${CPU_HARNESS_CORE}/pifbootrom/pifbootrom.c
+    ${CPU_HARNESS_CORE}/r4300/r4300.c ${CPU_HARNESS_CORE}/r4300/cached_interp.c
+    ${CPU_HARNESS_CORE}/r4300/cp0.c ${CPU_HARNESS_CORE}/r4300/cp1.c
+    ${CPU_HARNESS_CORE}/r4300/exception.c ${CPU_HARNESS_CORE}/r4300/instr_counters.c
+    ${CPU_HARNESS_CORE}/r4300/interrupt.c ${CPU_HARNESS_CORE}/r4300/mi_controller.c
+    ${CPU_HARNESS_CORE}/r4300/pure_interp.c ${CPU_HARNESS_CORE}/r4300/r4300_core.c
+    ${CPU_HARNESS_CORE}/r4300/recomp.c ${CPU_HARNESS_CORE}/r4300/reset.c
+    ${CPU_HARNESS_CORE}/r4300/tlb.c ${CPU_HARNESS_CORE}/r4300/empty_dynarec.c
+    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
+    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
+    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c
+    ${CPU_HARNESS_CORE}/dd/dd_controller.c ${CPU_HARNESS_CORE}/dd/dd_rom.c
+    ${CPU_HARNESS_CORE}/dd/dd_disk.c
+    ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
+    ${CPU_HARNESS_CORE}/ri/rdram_detection_hack.c
+    ${CPU_HARNESS_CORE}/vi/vi_controller.c
+    ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/fb.c
+    ${CPU_HARNESS_CORE}/rsp/rsp_core.c ${CPU_HARNESS_CORE}/rsp/rsp_state.c
+    ${CPU_HARNESS_CORE}/ai/ai_controller.c
+    ${CPU_HARNESS_CORE}/pi/pi_controller.c ${CPU_HARNESS_CORE}/pi/sram.c
+    ${CPU_HARNESS_CORE}/pi/flashram.c ${CPU_HARNESS_CORE}/pi/is_viewer.c
+    ${CPU_HARNESS_CORE}/pi/cart_rom.c
+    support/cpu_harness.c
+  )
+  add_library(emu_cpu_harness STATIC ${CPU_HARNESS_SOURCES})
+  target_include_directories(emu_cpu_harness PUBLIC
+    "${CPU_HARNESS_CORE}" "${CPU_HARNESS_CORE}/api"
+    "${CMAKE_SOURCE_DIR}/libretro" "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(emu_cpu_harness PUBLIC
+    M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__ INLINE=inline
+    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION
+    DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
+  target_compile_options(emu_cpu_harness PUBLIC -fcommon -msse2 -w)
+  target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
+
+  foreach(cpu_test link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state)
+    add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
+    target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
+    add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
+  endforeach()
+endif()

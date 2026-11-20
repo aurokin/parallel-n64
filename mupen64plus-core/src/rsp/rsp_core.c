@@ -97,6 +97,10 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
     {
         if (j != 0)
             dramaddr += skip;
+        /* RDRAM written behind the CPU's back: drop code decoded from it, in
+         * both segments, as PI DMA does. */
+        invalidate_r4300_cached_code(0x80000000 + dramaddr, length);
+        invalidate_r4300_cached_code(0xa0000000 + dramaddr, length);
         for(i = 0; i < length; i++)
         {
             rdram_safe_write_byte(dram, dramaddr^S8, spmem[(memaddr^S8) & 0xfffu]);

@@ -1,0 +1,209 @@
+/* See cpu_harness.h. Links the core's CPU, memory and device sources; the
+ * libretro frontend, plugins and input glue are replaced by inert stubs. */
+#include "cpu_harness.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "api/m64p_types.h"
+#include "main/device.h"
+#include "main/main.h"
+#include "memory/memory.h"
+#include "r4300/cached_interp.h"
+#include "r4300/cp0_private.h"
+#include "r4300/r4300.h"
+#include "r4300/recomp.h"
+#include "rsp/rsp_core.h"
+#include "vi/vi_controller.h"
+#include "libretro_memory.h"
+#include "plugin/plugin.h"
+
+const char *const cpu_engine_names[3] = { "pure_interpreter", "cached_interpreter", "dynamic_recompiler" };
+
+/* ---- frontend and plugin stubs ---------------------------------------- */
+/* The core's option lookups go through the frontend's environment callback;
+ * "no such option" selects every default. */
+static int no_environment(unsigned cmd, void *data) { (void)cmd; (void)data; return 0; }
+int (*environ_cb)(unsigned, void *) = no_environment;
+void *input_cb, *poll_cb;
+int alternate_mapping, pad_present[4], pad_pak_types[4], rumble;
+int astick_deadzone, astick_sensitivity, astick_snap_active;
+int astick_snap_max_angle, astick_snap_min_displacement_percent;
+struct { int dummy[64]; } rsp_conf;
+save_memory_data saved_memory;
+int retro_stop_stepping(void) { return 0; }
+void retro_return(void) {}
+const char *retro_get_system_directory(void) { return "."; }
+void set_audio_format_via_libretro(void *u, unsigned int f, unsigned int b) { (void)u; (void)f; (void)b; }
+void push_audio_samples_via_libretro(void *u, const void *b, size_t s) { (void)u; (void)b; (void)s; }
+#define STUB(name) int name(void) { return 0; }
+STUB(parallelInitiateGFX) STUB(parallelViWidthChanged) STUB(parallelViStatusChanged)
+STUB(parallelUpdateScreen) STUB(parallelShowCFB) STUB(parallelSetRenderingCallback)
+STUB(parallelRomOpen) STUB(parallelRomClosed) STUB(parallelReadScreen2)
+STUB(parallelRSPSetState) STUB(parallelRSPRomClosed) STUB(parallelRSPPluginGetVersion)
+STUB(parallelRSPInitiateRSP) STUB(parallelRSPGetState) STUB(parallelRSPDoRspCycles)
+STUB(parallelProcessRDPList) STUB(parallelProcessDList) STUB(parallelPluginGetVersion)
+STUB(parallelMoveScreen) STUB(parallelFBWrite) STUB(parallelFBRead)
+STUB(parallelFBGetFrameBufferInfo) STUB(parallelChangeWindow)
+STUB(cxd4SetState) STUB(cxd4RomClosed) STUB(cxd4PluginGetVersion)
+STUB(cxd4InitiateRSP) STUB(cxd4GetState) STUB(cxd4DoRspCycles)
+STUB(egcvip_get_input) STUB(egcvip_is_connected) STUB(inputPluginGetVersion)
+STUB(inputControllerCommand) STUB(inputInitiateControllers) STUB(inputReadController)
+STUB(inputRomClosed) STUB(inputRomOpen)
+
+/* Every plugin entry point becomes a no-op returning 0. */
+static int plugin_noop(void) { return 0; }
+static void stub_plugin_table(void *table, size_t size)
+{
+   size_t i;
+   for (i = 0; i < size / sizeof(void (*)(void)); ++i)
+      ((int (**)(void))table)[i] = plugin_noop;
+}
+
+/* ---- machine ----------------------------------------------------------- */
+static uint32_t harness_rdram[CPU_HARNESS_RDRAM_SIZE / 4];
+static uint8_t harness_rom[0x2000];
+static uint8_t harness_eeprom[0x200], harness_sram[0x8000], harness_flash[0x20000];
+static int64_t seeded_gpr[32];
+static uint32_t seeded_cp0[32];
+static uint32_t seeded_cp0_mask;
+static int stopped;
+static void (*harness_hook)(void);
+
+void cpu_harness_set_hook(void (*hook)(void)) { harness_hook = hook; }
+
+static void hook_handler(void)
+{
+   if (harness_hook)
+      harness_hook();
+}
+static struct { uint32_t address; uint32_t word; } queued[8192];
+static size_t queued_count;
+
+void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count && queued_count < sizeof(queued) / sizeof(queued[0]); ++i) {
+      queued[queued_count].address = address + 4 * (uint32_t)i;
+      queued[queued_count++].word = words[i];
+   }
+}
+
+static void stop_handler(void)
+{
+   stopped = 1;
+   stop = 1;
+   if (r4300emu == CORE_DYNAREC)
+      dyna_stop();
+}
+
+static void hang_handler(int sig)
+{
+   (void)sig;
+   static const char msg[] = "cpu_harness: program did not stop (hang)\n";
+   if (write(2, msg, sizeof(msg) - 1)) {}
+   _exit(3);
+}
+
+void cpu_harness_set_gpr(unsigned index, uint64_t value) { seeded_gpr[index] = (int64_t)value; }
+uint64_t cpu_harness_gpr(unsigned index) { return (uint64_t)reg[index]; }
+uint32_t cpu_harness_cp0(unsigned index) { return g_cp0_regs[index]; }
+void cpu_harness_set_cp0(unsigned index, uint32_t value) { seeded_cp0[index] = value; seeded_cp0_mask |= 1u << index; }
+uint32_t cpu_harness_read_word(uint32_t physical_address) { return harness_rdram[(physical_address & 0x7FFFFF) / 4]; }
+void cpu_harness_write_word(uint32_t physical_address, uint32_t value) { harness_rdram[(physical_address & 0x7FFFFF) / 4] = value; }
+
+void cpu_harness_install_handlers(void)
+{
+   writemem[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writemem[CPU_HARNESS_HOOK >> 16] = hook_handler;
+   writememb[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writememh[CPU_HARNESS_STOP >> 16] = stop_handler;
+   writememd[CPU_HARNESS_STOP >> 16] = stop_handler;
+}
+
+void cpu_harness_stop(void)
+{
+   stop_handler();
+}
+
+/* With boot_words, the program is the ROM's boot code (copied to DMEM 0x40 at
+ * power-on here, and by pifbootrom_hle_execute at every reset); otherwise a
+ * stub at DMEM 0x40 jumps to the RDRAM program. */
+static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t count,
+                       uint32_t load_address, const uint32_t *boot_words, size_t boot_count)
+{
+   size_t i;
+   uint32_t entry = UINT32_C(0x80000000) | load_address;
+
+   memset(harness_rdram, 0, sizeof(harness_rdram));
+   memset(harness_rom, 0, sizeof(harness_rom));
+   harness_rom[0] = 0x80; harness_rom[1] = 0x37; harness_rom[2] = 0x12; harness_rom[3] = 0x40;
+   for (i = 0; i < boot_count && 0x40 + 4 * i < 0x1000; ++i)
+      ((uint32_t *)harness_rom)[0x40 / 4 + i] = boot_words[i];
+
+   stub_plugin_table(&gfx, sizeof(gfx));
+   stub_plugin_table(&rsp, sizeof(rsp));
+   stub_plugin_table(&input, sizeof(input));
+   init_device(&g_dev, engine, 2, 0,
+         NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
+         harness_rom, sizeof(harness_rom),
+         NULL, NULL, harness_flash, NULL, NULL, harness_sram,
+         harness_rdram, CPU_HARNESS_RDRAM_SIZE,
+         NULL, NULL, harness_eeprom, sizeof(harness_eeprom), 0x8000,
+         NULL, NULL, 0,
+         vi_clock_from_tv_standard(SYSTEM_NTSC), 60,
+         NULL, 0, NULL, 0);
+   poweron_device(&g_dev);
+   cpu_harness_install_handlers();
+
+   for (i = 0; i < queued_count; ++i)
+      harness_rdram[(queued[i].address & 0x7FFFFF) / 4] = queued[i].word;
+   queued_count = 0;
+   for (i = 0; i < count; ++i)
+      harness_rdram[(load_address & 0x7FFFFF) / 4 + i] = words[i];
+   if (boot_words)
+      memcpy((uint8_t *)g_dev.sp.mem + 0x40, harness_rom + 0x40, 0xfc0);
+   else
+   {
+      /* Boot stub at 0xA4000040: lui k0, entry>>16; ori k0, entry; jr k0; nop. */
+      g_dev.sp.mem[0x40 / 4] = mips_lui(K0, (uint16_t)(entry >> 16));
+      g_dev.sp.mem[0x44 / 4] = mips_ori(K0, K0, (uint16_t)entry);
+      g_dev.sp.mem[0x48 / 4] = mips_jr(K0);
+      g_dev.sp.mem[0x4C / 4] = mips_nop();
+   }
+
+   for (i = 0; i < 32; ++i)
+      reg[i] = seeded_gpr[i];
+   for (i = 0; i < 32; ++i)
+      if (seeded_cp0_mask & (1u << i))
+         g_cp0_regs[i] = seeded_cp0[i];
+   memset(seeded_gpr, 0, sizeof(seeded_gpr));
+   seeded_cp0_mask = 0;
+
+   stopped = 0;
+   signal(SIGALRM, hang_handler);
+   alarm(5);
+   r4300_init();
+   if (engine != ENGINE_DYNAREC)
+      r4300_execute();
+   else
+      free_blocks();
+   if (engine == ENGINE_CACHED && !stop)
+      free_blocks();
+   alarm(0);
+   return stopped;
+}
+
+int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
+                    uint32_t load_address)
+{
+   return run_machine(engine, words, count, load_address, NULL, 0);
+}
+
+int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t count)
+{
+   return run_machine(engine, NULL, 0, 0, words, count);
+}

@@ -327,8 +327,7 @@ static void RADD(void)
 {
    dst->ops = current_instruction_table.ADD;
    recomp_func = genadd;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RADDU(void)
@@ -343,8 +342,7 @@ static void RSUB(void)
 {
    dst->ops = current_instruction_table.SUB;
    recomp_func = gensub;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RSUBU(void)
@@ -407,8 +405,7 @@ static void RDADD(void)
 {
    dst->ops = current_instruction_table.DADD;
    recomp_func = gendadd;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RDADDU(void)
@@ -423,8 +420,7 @@ static void RDSUB(void)
 {
    dst->ops = current_instruction_table.DSUB;
    recomp_func = gendsub;
-   recompile_standard_r_type();
-   if (dst->f.r.rd == reg) RNOP();
+   recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RDSUBU(void)
@@ -1776,8 +1772,7 @@ static void RADDI(void)
 {
    dst->ops = current_instruction_table.ADDI;
    recomp_func = genaddi;
-   recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   recompile_standard_i_type();   /* traps on overflow even into r0 */
 }
 
 static void RADDIU(void)
@@ -1938,8 +1933,7 @@ static void RDADDI(void)
 {
    dst->ops = current_instruction_table.DADDI;
    recomp_func = gendaddi;
-   recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   recompile_standard_i_type();   /* traps on overflow even into r0 */
 }
 
 static void RDADDIU(void)
@@ -2374,6 +2368,23 @@ void free_block(struct precomp_block *block)
    if (block->riprel_table) { free(block->riprel_table); block->riprel_table = NULL; }
 }
 
+/* Marks the word at kseg address `address` as code in its block when that
+ * block is valid and has not decoded the word itself, so that a store through
+ * this alias is seen by the store checks (they test "ops != NOTCOMPILED").
+ * Code compiled through kseg0 is thereby protected against stores through
+ * kseg1 and the reverse, and TLB-mapped code against both. */
+static void mark_code_alias(uint32_t address)
+{
+   struct precomp_block *alias = blocks[address >> 12];
+   struct precomp_instr *slot;
+
+   if (alias == NULL || alias->block == NULL || invalid_code[address >> 12])
+      return;
+   slot = &alias->block[(address & UINT32_C(0xFFF)) / 4];
+   if (slot->ops == current_instruction_table.NOTCOMPILED)
+      slot->ops = current_instruction_table.NOTCOMPILED2;
+}
+
 /**********************************************************************
  ********************* recompile a block of code **********************
  **********************************************************************/
@@ -2404,9 +2415,11 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       {
          uint32_t address2 =
             virtual_to_physical_address(&g_dev.r4300, block->start + i*4, 0);
-         if(blocks[address2>>12]->block[(address2&UINT32_C(0xFFF))/4].ops == current_instruction_table.NOTCOMPILED)
-            blocks[address2>>12]->block[(address2&UINT32_C(0xFFF))/4].ops = current_instruction_table.NOTCOMPILED2;
+         mark_code_alias(address2);
+         mark_code_alias(address2 ^ UINT32_C(0x20000000));
       }
+      else
+         mark_code_alias((block->start + i*4) ^ UINT32_C(0x20000000));
 
       SRC = source + i;
       src = source[i];
@@ -2435,17 +2448,17 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
          free_all_registers();
       }
 
-      if (i >= length-2+(length>>2)) finished = 2;
-      if (i >= (length-1) && (block->start == UINT32_C(0xa4000000) ||
-               block->start >= UINT32_C(0xc0000000) ||
-               block->end   <  UINT32_C(0x80000000))) finished = 2;
+      /* A block ends at its page boundary in every segment: decoded words
+       * always belong to the page whose invalidation drops them. (kseg0 and
+       * kseg1 blocks used to decode up to length/4 words into the next page,
+       * where a store or DMA invalidated that page but not the copy.) The
+       * last word's branch takes its delay slot through FIN_BLOCK. */
+      if (i >= (length-1)) finished = 2;
       if (dst->ops == current_instruction_table.ERET || finished == 1) finished = 2;
-      if (/*i >= length &&*/ 
-            (dst->ops == current_instruction_table.J ||
+      if ((dst->ops == current_instruction_table.J ||
              dst->ops == current_instruction_table.J_OUT ||
              dst->ops == current_instruction_table.JR) &&
-            !(i >= (length-1) && (block->start >= UINT32_C(0xc0000000) ||
-                  block->end   <  UINT32_C(0x80000000))))
+            i < (length-1))
          finished = 1;
    }
 

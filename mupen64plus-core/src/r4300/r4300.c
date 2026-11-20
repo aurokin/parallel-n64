@@ -99,6 +99,13 @@ void r4300_init(void)
     current_instruction_table = cached_interpreter_table;
 
     stop = 0;
+    /* Every engine starts from the same state: execution begins at the boot
+     * address with nothing pending from an earlier run in this process. The
+     * interpreters set last_addr below; the recompiler did not, so its first
+     * Count update added (PC - 0) / 4 * count_per_op, about 0x52000000. */
+    last_addr = UINT32_C(0xa4000040);
+    skip_jump = 0;
+    dyna_interp = 0;
 
     if (r4300emu == CORE_PURE_INTERPRETER)
     {

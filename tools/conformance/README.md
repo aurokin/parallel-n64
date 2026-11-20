@@ -76,7 +76,10 @@ counts, cache-miss latencies, Count and Random stepping, RSP/RDP clocks
 (`cop0hazard`). The core does not model these, so the suite is marked
 `"gating": false`: its runs are measurements and never fail the gate. It is
 not part of `--profile emu-conformance-roms`; run it with
-`run_test_roms.py --select suite=systemtest_timing`.
+`run_test_roms.py --select suite=systemtest_timing`. The `timing` build gets
+45,000 frames (about 10 minutes headless): on this core "Compare (signalling
+2)" sets Compare behind Count for its small offsets and waits a full Count
+wrap, about 5,400 frames, for each.
 
 ## Running
 

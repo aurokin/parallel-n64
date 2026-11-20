@@ -1,6 +1,8 @@
-/* A branch at the decode cutoff needs both FIN_BLOCK entries: its not-taken
- * path skips the delay slot and lands on the second one. Exercise the real
- * shared decoder with the same extended page layout used by both backends. */
+/* A block ends at its page boundary in kseg0 too: words of the next page are
+ * never decoded into it, so invalidating that page cannot leave a stale copy
+ * behind. A branch in the last word takes its delay slot through the first
+ * FIN_BLOCK entry and its not-taken path lands on the second. Exercises the
+ * real shared decoder with the extended page layout both backends allocate. */
 #undef NDEBUG
 #include <assert.h>
 #include <stdarg.h>
@@ -32,31 +34,36 @@ uint32_t virtual_to_physical_address(struct r4300_core *cpu, uint32_t address, i
 
 int main(void)
 {
-    enum { LENGTH = 1024, CAPACITY = 1281, CUTOFF = 1278 };
+    enum { LENGTH = 1024, CAPACITY = 1281 };
     uint32_t source[CAPACITY + 1] = {0};
     struct precomp_block block = {0};
     struct precomp_instr *decoded = calloc(CAPACITY + 1, sizeof(*decoded));
+    unsigned i;
     assert(decoded != NULL);
     block.start = 0x80090000;
     block.end = 0x80091000;
     block.block = decoded;
-    /* An impossible opcode pointer in the guard entry detects an overrun. */
-    decoded[CAPACITY].ops = uncompiled;
+    /* An impossible opcode pointer marks entries that must stay undecoded. */
+    for (i = LENGTH + 2; i <= CAPACITY; ++i)
+        decoded[i].ops = uncompiled;
     current_instruction_table.NOP = nop;
     current_instruction_table.BNE = branch;
     current_instruction_table.BNE_OUT = branch;
     current_instruction_table.BNE_IDLE = branch;
     current_instruction_table.FIN_BLOCK = finish;
     current_instruction_table.NOTCOMPILED = uncompiled;
-    source[CUTOFF] = 0x1400ffff; /* BNE zero, zero, self: not taken. */
+    current_instruction_table.NOTCOMPILED2 = uncompiled;
+    source[LENGTH - 1] = 0x1400ffff; /* BNE zero, zero, self in the last word: not taken. */
+    source[LENGTH + 5] = 0x1400ffff; /* a branch in the next page must not be decoded */
 
-    recompile_block(source, &block, block.start);
-    assert(decoded[CUTOFF].ops == branch);
-    assert(decoded[CUTOFF + 1].ops == finish);
-    assert(decoded[CUTOFF + 1].addr == 0x800913fc);
-    assert(decoded[CUTOFF + 2].ops == finish);
-    assert(decoded[CUTOFF + 2].addr == 0x80091400);
-    assert(decoded[CAPACITY].ops == uncompiled);
+    recompile_block(source, &block, block.start + 4 * (LENGTH - 8));
+    assert(decoded[LENGTH - 1].ops == branch);
+    assert(decoded[LENGTH].ops == finish);
+    assert(decoded[LENGTH].addr == 0x80091000);
+    assert(decoded[LENGTH + 1].ops == finish);
+    assert(decoded[LENGTH + 1].addr == 0x80091004);
+    for (i = LENGTH + 2; i <= CAPACITY; ++i)
+        assert(decoded[i].ops == uncompiled);
     free(decoded);
     return 0;
 }

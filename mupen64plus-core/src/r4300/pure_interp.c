@@ -180,7 +180,15 @@ static void InterpretOpcode(void);
 
 void InterpretOpcode(void)
 {
-	uint32_t op = *fast_mem_access(PC->addr);
+	const uint32_t fetch_address = PC->addr;
+	const uint32_t *word = fast_mem_access(fetch_address);
+	uint32_t op;
+	/* A fetch that raised an exception (TLB miss or invalid page) has moved
+	 * PC to the vector; execute nothing, or the word at physical address 0
+	 * would run as this instruction (or as a branch's delay slot). */
+	if (PC->addr != fetch_address)
+		return;
+	op = *word;
 	switch ((op >> 26) & 0x3F) {
 	case 0: /* SPECIAL prefix */
 		switch (op & 0x3F) {
@@ -251,16 +259,14 @@ void InterpretOpcode(void)
 		case 30: DDIV(op); break;
 		case 31: DDIVU(op); break;
 		case 32: /* SPECIAL opcode 32: ADD */
-			if (RD_OF(op) != 0) ADD(op);
-			else                NOP(0);
+			ADD(op); /* traps on overflow even into r0 */
 			break;
 		case 33: /* SPECIAL opcode 33: ADDU */
 			if (RD_OF(op) != 0) ADDU(op);
 			else                NOP(0);
 			break;
 		case 34: /* SPECIAL opcode 34: SUB */
-			if (RD_OF(op) != 0) SUB(op);
-			else                NOP(0);
+			SUB(op); /* traps on overflow even into r0 */
 			break;
 		case 35: /* SPECIAL opcode 35: SUBU */
 			if (RD_OF(op) != 0) SUBU(op);
@@ -291,16 +297,14 @@ void InterpretOpcode(void)
 			else                NOP(0);
 			break;
 		case 44: /* SPECIAL opcode 44: DADD */
-			if (RD_OF(op) != 0) DADD(op);
-			else                NOP(0);
+			DADD(op); /* traps on overflow even into r0 */
 			break;
 		case 45: /* SPECIAL opcode 45: DADDU */
 			if (RD_OF(op) != 0) DADDU(op);
 			else                NOP(0);
 			break;
 		case 46: /* SPECIAL opcode 46: DSUB */
-			if (RD_OF(op) != 0) DSUB(op);
-			else                NOP(0);
+			DSUB(op); /* traps on overflow even into r0 */
 			break;
 		case 47: /* SPECIAL opcode 47: DSUBU */
 			if (RD_OF(op) != 0) DSUBU(op);
@@ -413,8 +417,7 @@ void InterpretOpcode(void)
 		else                                     BGTZ(op);
 		break;
 	case 8: /* Major opcode 8: ADDI */
-		if (RT_OF(op) != 0) ADDI(op);
-		else                NOP(0);
+		ADDI(op); /* traps on overflow even into r0 */
 		break;
 	case 9: /* Major opcode 9: ADDIU */
 		if (RT_OF(op) != 0) ADDIU(op);
@@ -643,8 +646,7 @@ void InterpretOpcode(void)
 		else                                     BGTZL(op);
 		break;
 	case 24: /* Major opcode 24: DADDI */
-		if (RT_OF(op) != 0) DADDI(op);
-		else                NOP(0);
+		DADDI(op); /* traps on overflow even into r0 */
 		break;
 	case 25: /* Major opcode 25: DADDIU */
 		if (RT_OF(op) != 0) DADDIU(op);

@@ -78,6 +78,24 @@ decoder correction. `emu.support.conformance_roms_contract` passes without
 a display. The boot failure still prevents verification of individual
 systemtest cases.
 
+## Gauntlet Legends RSP special case never applies
+
+Status: open, November 20, 2026; needs an emulator check.
+
+With `parallel-n64-rspplugin` at `auto`,
+`core_settings_autoselect_rsp_plugin()` in `libretro/libretro.c` picks CXD4
+for `GAUNTLET LEGENDS`, then overrides that whenever `vulkan_inited` is set.
+It runs only from `emu_step_initialize()`, after `retro_load_game()` has set
+`vulkan_inited`, so the override always wins. Gauntlet Legends runs on the
+same RSP as every other game: paraLLEl-RSP in a `HAVE_PARALLEL_RSP=1` build
+(the release scripts), CXD4 otherwise. The case may have hidden a
+paraLLEl-RSP problem with this game. Run Gauntlet Legends on paraLLEl-RSP
+before the case is removed or made effective. The CXD4 module also carries a
+name list, Gauntlet Legends included, that sets `CFG_HLE_GFX = 0`
+(`mupen64plus-rsp-cxd4/module.c` `update_conf`). That function zeroes the
+configuration first, so the list sets a value that is already 0 for every
+game.
+
 ## Exceptions dropped pending interrupts (Conker deadlock)
 
 Status: resolved, October 20, 2026.

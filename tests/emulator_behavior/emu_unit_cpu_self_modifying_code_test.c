@@ -9,7 +9,10 @@
  * runs SWL through the interpreter, so every kind is exercised; so are a store
  * in a delay slot (branch taken and not taken) and TLB-mapped code. SD and
  * SDC1 also patch a routine whose entry is the second word they write (the
- * first is not code, so only a check of both words sees it). */
+ * first is not code, so only a check of both words sees it), and code running
+ * across a kseg0 page end (falling through, or a branch in the last word
+ * whose delay slot is in the next page) is patched in the next page from
+ * another page between two calls. */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -207,6 +210,35 @@ static void tlb_mapped_code(struct mips_program *p)
    emit_stop(p);
 }
 
+/* A routine at the last words of the page before ROUTINE_PAGE runs into that
+ * page: falling through (branch_in_last_word = 0) or through a taken BGEZ in
+ * the last word whose delay slot is ROUTINE_PAGE's first word. The driver
+ * calls it, patches that first word through kseg0, and calls it again. */
+#define ROUTINE_PAGE 0x00003000u
+static void page_crossing(struct mips_program *p, int branch_in_last_word)
+{
+   const uint32_t routine = 0x80000000u | (ROUTINE_PAGE - 16);
+   static uint32_t words[8];
+   p->count = 0;
+   emit(p, mips_nop());
+   emit_li(p, S0, routine);
+   emit(p, mips_jalr(RA, S0));
+   emit(p, mips_nop());
+   emit_li(p, A1, NEW_INSN);
+   emit_li(p, V1, 0x80000000u | ROUTINE_PAGE);
+   emit(p, mips_sw(A1, 0, V1));
+   emit(p, mips_jalr(RA, S0));
+   emit(p, mips_nop());
+   emit_stop(p);
+   words[0] = mips_nop(); words[1] = mips_nop(); words[2] = mips_nop();
+   words[3] = branch_in_last_word ? mips_i(0x01, R0, 0x01, 2) : mips_nop(); /* bgez zero, +2 */
+   words[4] = OLD_INSN;                                   /* first word of ROUTINE_PAGE */
+   words[5] = branch_in_last_word ? mips_ori(T1, R0, 0x9999) : mips_jr(RA);
+   words[6] = branch_in_last_word ? mips_jr(RA) : mips_nop();
+   words[7] = mips_nop();
+   cpu_harness_load(ROUTINE_PAGE - 16, words, 8);
+}
+
 int main(void)
 {
    struct mips_program p;
@@ -246,6 +278,10 @@ int main(void)
       expect_t1(e, "SD patch of a routine entry through its second word", &p, 0x2222);
       patch_called_routine_with(&p, 0xA0000000u, -1, ST_SDC1_HI);
       expect_t1(e, "uncached SDC1 patch of a routine entry through its second word", &p, 0x2222);
+      page_crossing(&p, 0);
+      expect_t1(e, "patch in the next page of code that falls through a page end", &p, 0x2222);
+      page_crossing(&p, 1);
+      expect_t1(e, "patch of the next-page delay slot of a last-word branch", &p, 0x2222);
    }
    return failures ? 1 : 0;
 }

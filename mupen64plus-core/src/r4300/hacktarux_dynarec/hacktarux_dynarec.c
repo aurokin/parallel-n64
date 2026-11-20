@@ -1203,8 +1203,7 @@ void genj(void)
 #else
    unsigned int naddr;
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.J, 1);
       return;
@@ -1230,8 +1229,7 @@ void genj_out(void)
 #else
    unsigned int naddr;
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.J_OUT, 1);
       return;
@@ -1264,8 +1262,7 @@ void genj_idle(void)
 #ifdef INTERPRET_J_IDLE
    gencallinterp((native_type)cached_interpreter_table.J_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.J_IDLE, 1);
       return;
@@ -1317,8 +1314,7 @@ void genjal(void)
 #else
    unsigned int naddr;
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.JAL, 1);
       return;
@@ -1348,8 +1344,7 @@ void genjal_out(void)
 #else
    unsigned int naddr;
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.JAL_OUT, 1);
       return;
@@ -1386,8 +1381,7 @@ void genjal_idle(void)
 #ifdef INTERPRET_JAL_IDLE
    gencallinterp((native_type)cached_interpreter_table.JAL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.JAL_IDLE, 1);
       return;
@@ -1452,8 +1446,7 @@ void genbeq(void)
 #ifdef INTERPRET_BEQ
    gencallinterp((native_type)cached_interpreter_table.BEQ, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BEQ, 1);
       return;
@@ -1508,8 +1501,7 @@ void genbeq_out(void)
 #ifdef INTERPRET_BEQ_OUT
    gencallinterp((native_type)cached_interpreter_table.BEQ_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BEQ_OUT, 1);
       return;
@@ -1566,8 +1558,7 @@ void genbeq_idle(void)
 #ifdef INTERPRET_BEQ_IDLE
    gencallinterp((native_type)cached_interpreter_table.BEQ_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BEQ_IDLE, 1);
       return;
@@ -1584,8 +1575,7 @@ void genbne(void)
 #ifdef INTERPRET_BNE
    gencallinterp((native_type)cached_interpreter_table.BNE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BNE, 1);
       return;
@@ -1602,8 +1592,7 @@ void genbne_out(void)
 #ifdef INTERPRET_BNE_OUT
    gencallinterp((native_type)cached_interpreter_table.BNE_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BNE_OUT, 1);
       return;
@@ -1620,8 +1609,7 @@ void genbne_idle(void)
 #ifdef INTERPRET_BNE_IDLE
    gencallinterp((native_type)cached_interpreter_table.BNE_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BNE_IDLE, 1);
       return;
@@ -1638,8 +1626,7 @@ void genblez(void)
 #ifdef INTERPRET_BLEZ
    gencallinterp((native_type)cached_interpreter_table.BLEZ, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLEZ, 1);
       return;
@@ -1656,8 +1643,7 @@ void genblez_out(void)
 #ifdef INTERPRET_BLEZ_OUT
    gencallinterp((native_type)cached_interpreter_table.BLEZ_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLEZ_OUT, 1);
       return;
@@ -1674,8 +1660,7 @@ void genblez_idle(void)
 #ifdef INTERPRET_BLEZ_IDLE
    gencallinterp((native_type)cached_interpreter_table.BLEZ_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLEZ_IDLE, 1);
       return;
@@ -1692,8 +1677,7 @@ void genbgtz(void)
 #ifdef INTERPRET_BGTZ
    gencallinterp((native_type)cached_interpreter_table.BGTZ, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGTZ, 1);
       return;
@@ -1710,8 +1694,7 @@ void genbgtz_out(void)
 #ifdef INTERPRET_BGTZ_OUT
    gencallinterp((native_type)cached_interpreter_table.BGTZ_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGTZ_OUT, 1);
       return;
@@ -1728,8 +1711,7 @@ void genbgtz_idle(void)
 #ifdef INTERPRET_BGTZ_IDLE
    gencallinterp((native_type)cached_interpreter_table.BGTZ_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGTZ_IDLE, 1);
       return;
@@ -2040,8 +2022,7 @@ void genbeql(void)
 #ifdef INTERPRET_BEQL
    gencallinterp((native_type)cached_interpreter_table.BEQL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BEQL, 1);
       return;
@@ -2102,8 +2083,7 @@ void genbeql_out(void)
 #ifdef INTERPRET_BEQL_OUT
    gencallinterp((native_type)cached_interpreter_table.BEQL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BEQL_OUT, 1);
       return;
@@ -2120,8 +2100,7 @@ void genbeql_idle(void)
 #ifdef INTERPRET_BEQL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BEQL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BEQL_IDLE, 1);
       return;
@@ -2138,8 +2117,7 @@ void genbnel(void)
 #ifdef INTERPRET_BNEL
    gencallinterp((native_type)cached_interpreter_table.BNEL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BNEL, 1);
       return;
@@ -2156,8 +2134,7 @@ void genbnel_out(void)
 #ifdef INTERPRET_BNEL_OUT
    gencallinterp((native_type)cached_interpreter_table.BNEL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BNEL_OUT, 1);
       return;
@@ -2174,8 +2151,7 @@ void genbnel_idle(void)
 #ifdef INTERPRET_BNEL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BNEL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BNEL_IDLE, 1);
       return;
@@ -2192,8 +2168,7 @@ void genblezl(void)
 #ifdef INTERPRET_BLEZL
    gencallinterp((native_type)cached_interpreter_table.BLEZL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLEZL, 1);
       return;
@@ -2210,8 +2185,7 @@ void genblezl_out(void)
 #ifdef INTERPRET_BLEZL_OUT
    gencallinterp((native_type)cached_interpreter_table.BLEZL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLEZL_OUT, 1);
       return;
@@ -2228,8 +2202,7 @@ void genblezl_idle(void)
 #ifdef INTERPRET_BLEZL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BLEZL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLEZL_IDLE, 1);
       return;
@@ -2246,8 +2219,7 @@ void genbgtzl(void)
 #ifdef INTERPRET_BGTZL
    gencallinterp((native_type)cached_interpreter_table.BGTZL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGTZL, 1);
       return;
@@ -2264,8 +2236,7 @@ void genbgtzl_out(void)
 #ifdef INTERPRET_BGTZL_OUT
    gencallinterp((native_type)cached_interpreter_table.BGTZL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGTZL_OUT, 1);
       return;
@@ -2282,8 +2253,7 @@ void genbgtzl_idle(void)
 #ifdef INTERPRET_BGTZL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BGTZL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGTZL_IDLE, 1);
       return;
@@ -3794,8 +3764,7 @@ void genjr(void)
    unsigned int diff_need = (unsigned int) offsetof(struct precomp_instr, reg_cache_infos.need_map);
    unsigned int diff_wrap = (unsigned int) offsetof(struct precomp_instr, reg_cache_infos.jump_wrapper);
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.JR, 1);
       return;
@@ -3855,8 +3824,7 @@ void genjr(void)
    unsigned int diff_wrap =
       (unsigned int)(&dst->reg_cache_infos.jump_wrapper) - (unsigned int)(dst);
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((unsigned int)cached_interpreter_table.JR, 1);
       return;
@@ -3919,8 +3887,7 @@ void genjalr(void)
    unsigned int diff_need = (unsigned int) offsetof(struct precomp_instr, reg_cache_infos.need_map);
    unsigned int diff_wrap = (unsigned int) offsetof(struct precomp_instr, reg_cache_infos.jump_wrapper);
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.JALR, 1);
       return;
@@ -3988,8 +3955,7 @@ void genjalr(void)
    unsigned int diff_wrap =
       (unsigned int)(&dst->reg_cache_infos.jump_wrapper) - (unsigned int)(dst);
 
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((unsigned int)cached_interpreter_table.JALR, 1);
       return;
@@ -5235,8 +5201,7 @@ void genbc1f(void)
 #ifdef INTERPRET_BC1F
    gencallinterp((native_type)cached_interpreter_table.BC1F, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-       (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1F, 1);
       return;
@@ -5254,8 +5219,7 @@ void genbc1f_out(void)
 #ifdef INTERPRET_BC1F_OUT
    gencallinterp((native_type)cached_interpreter_table.BC1F_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1F_OUT, 1);
       return;
@@ -5273,8 +5237,7 @@ void genbc1f_idle(void)
 #ifdef INTERPRET_BC1F_IDLE
    gencallinterp((native_type)cached_interpreter_table.BC1F_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1F_IDLE, 1);
       return;
@@ -5292,8 +5255,7 @@ void genbc1t(void)
 #ifdef INTERPRET_BC1T
    gencallinterp((native_type)cached_interpreter_table.BC1T, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1T, 1);
       return;
@@ -5311,8 +5273,7 @@ void genbc1t_out(void)
 #ifdef INTERPRET_BC1T_OUT
    gencallinterp((native_type)cached_interpreter_table.BC1T_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1T_OUT, 1);
       return;
@@ -5330,8 +5291,7 @@ void genbc1t_idle(void)
 #ifdef INTERPRET_BC1T_IDLE
    gencallinterp((native_type)cached_interpreter_table.BC1T_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1T_IDLE, 1);
       return;
@@ -5349,8 +5309,7 @@ void genbc1fl(void)
 #ifdef INTERPRET_BC1FL
    gencallinterp((native_type)cached_interpreter_table.BC1FL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1FL, 1);
       return;
@@ -5368,8 +5327,7 @@ void genbc1fl_out(void)
 #ifdef INTERPRET_BC1FL_OUT
    gencallinterp((native_type)cached_interpreter_table.BC1FL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1FL_OUT, 1);
       return;
@@ -5387,8 +5345,7 @@ void genbc1fl_idle(void)
 #ifdef INTERPRET_BC1FL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BC1FL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1FL_IDLE, 1);
       return;
@@ -5406,8 +5363,7 @@ void genbc1tl(void)
 #ifdef INTERPRET_BC1TL
    gencallinterp((native_type)cached_interpreter_table.BC1TL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1TL, 1);
       return;
@@ -5425,8 +5381,7 @@ void genbc1tl_out(void)
 #ifdef INTERPRET_BC1TL_OUT
    gencallinterp((native_type)cached_interpreter_table.BC1TL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1TL_OUT, 1);
       return;
@@ -5444,8 +5399,7 @@ void genbc1tl_idle(void)
 #ifdef INTERPRET_BC1TL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BC1TL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC &&
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BC1TL_IDLE, 1);
       return;
@@ -5517,8 +5471,7 @@ void genbltz(void)
 #ifdef INTERPRET_BLTZ
    gencallinterp((native_type)cached_interpreter_table.BLTZ, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZ, 1);
       return;
@@ -5535,8 +5488,7 @@ void genbltz_out(void)
 #ifdef INTERPRET_BLTZ_OUT
    gencallinterp((native_type)cached_interpreter_table.BLTZ_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZ_OUT, 1);
       return;
@@ -5553,8 +5505,7 @@ void genbltz_idle(void)
 #ifdef INTERPRET_BLTZ_IDLE
    gencallinterp((native_type)cached_interpreter_table.BLTZ_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZ_IDLE, 1);
       return;
@@ -5621,8 +5572,7 @@ void genbgez(void)
 #ifdef INTERPRET_BGEZ
    gencallinterp((native_type)cached_interpreter_table.BGEZ, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZ, 1);
       return;
@@ -5639,8 +5589,7 @@ void genbgez_out(void)
 #ifdef INTERPRET_BGEZ_OUT
    gencallinterp((native_type)cached_interpreter_table.BGEZ_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZ_OUT, 1);
       return;
@@ -5657,8 +5606,7 @@ void genbgez_idle(void)
 #ifdef INTERPRET_BGEZ_IDLE
    gencallinterp((native_type)cached_interpreter_table.BGEZ_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZ_IDLE, 1);
       return;
@@ -5675,8 +5623,7 @@ void genbltzl(void)
 #ifdef INTERPRET_BLTZL
    gencallinterp((native_type)cached_interpreter_table.BLTZL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZL, 1);
       return;
@@ -5693,8 +5640,7 @@ void genbltzl_out(void)
 #ifdef INTERPRET_BLTZL_OUT
    gencallinterp((native_type)cached_interpreter_table.BLTZL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZL_OUT, 1);
       return;
@@ -5711,8 +5657,7 @@ void genbltzl_idle(void)
 #ifdef INTERPRET_BLTZL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BLTZL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZL_IDLE, 1);
       return;
@@ -5729,8 +5674,7 @@ void genbgezl(void)
 #ifdef INTERPRET_BGEZL
    gencallinterp((native_type)cached_interpreter_table.BGEZL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZL, 1);
       return;
@@ -5747,8 +5691,7 @@ void genbgezl_out(void)
 #ifdef INTERPRET_BGEZL_OUT
    gencallinterp((native_type)cached_interpreter_table.BGEZL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZL_OUT, 1);
       return;
@@ -5765,8 +5708,7 @@ void genbgezl_idle(void)
 #ifdef INTERPRET_BGEZL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BGEZL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZL_IDLE, 1);
       return;
@@ -5835,8 +5777,7 @@ void genbltzal(void)
 #ifdef INTERPRET_BLTZAL
    gencallinterp((native_type)cached_interpreter_table.BLTZAL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZAL, 1);
       return;
@@ -5854,8 +5795,7 @@ void genbltzal_out(void)
 #ifdef INTERPRET_BLTZAL_OUT
    gencallinterp((native_type)cached_interpreter_table.BLTZAL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZAL_OUT, 1);
       return;
@@ -5873,8 +5813,7 @@ void genbltzal_idle(void)
 #ifdef INTERPRET_BLTZAL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BLTZAL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZAL_IDLE, 1);
       return;
@@ -5892,8 +5831,7 @@ void genbgezal(void)
 #ifdef INTERPRET_BGEZAL
    gencallinterp((native_type)cached_interpreter_table.BGEZAL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZAL, 1);
       return;
@@ -5911,8 +5849,7 @@ void genbgezal_out(void)
 #ifdef INTERPRET_BGEZAL_OUT
    gencallinterp((native_type)cached_interpreter_table.BGEZAL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZAL_OUT, 1);
       return;
@@ -5930,8 +5867,7 @@ void genbgezal_idle(void)
 #ifdef INTERPRET_BGEZAL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BGEZAL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZAL_IDLE, 1);
       return;
@@ -5949,8 +5885,7 @@ void genbltzall(void)
 #ifdef INTERPRET_BLTZALL
    gencallinterp((native_type)cached_interpreter_table.BLTZALL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZALL, 1);
       return;
@@ -5968,8 +5903,7 @@ void genbltzall_out(void)
 #ifdef INTERPRET_BLTZALL_OUT
    gencallinterp((native_type)cached_interpreter_table.BLTZALL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZALL_OUT, 1);
       return;
@@ -5987,8 +5921,7 @@ void genbltzall_idle(void)
 #ifdef INTERPRET_BLTZALL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BLTZALL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BLTZALL_IDLE, 1);
       return;
@@ -6006,8 +5939,7 @@ void genbgezall(void)
 #ifdef INTERPRET_BGEZALL
    gencallinterp((native_type)cached_interpreter_table.BGEZALL, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZALL, 1);
       return;
@@ -6025,8 +5957,7 @@ void genbgezall_out(void)
 #ifdef INTERPRET_BGEZALL_OUT
    gencallinterp((native_type)cached_interpreter_table.BGEZALL_OUT, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZALL_OUT, 1);
       return;
@@ -6044,8 +5975,7 @@ void genbgezall_idle(void)
 #ifdef INTERPRET_BGEZALL_IDLE
    gencallinterp((native_type)cached_interpreter_table.BGEZALL_IDLE, 1);
 #else
-   if (((dst->addr & 0xFFF) == 0xFFC && 
-            (dst->addr < 0x80000000 || dst->addr >= 0xC0000000))||no_compiled_jump)
+   if ((dst->addr & 0xFFF) == 0xFFC||no_compiled_jump)
    {
       gencallinterp((native_type)cached_interpreter_table.BGEZALL_IDLE, 1);
       return;

@@ -2448,17 +2448,17 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
          free_all_registers();
       }
 
-      if (i >= length-2+(length>>2)) finished = 2;
-      if (i >= (length-1) && (block->start == UINT32_C(0xa4000000) ||
-               block->start >= UINT32_C(0xc0000000) ||
-               block->end   <  UINT32_C(0x80000000))) finished = 2;
+      /* A block ends at its page boundary in every segment: decoded words
+       * always belong to the page whose invalidation drops them. (kseg0 and
+       * kseg1 blocks used to decode up to length/4 words into the next page,
+       * where a store or DMA invalidated that page but not the copy.) The
+       * last word's branch takes its delay slot through FIN_BLOCK. */
+      if (i >= (length-1)) finished = 2;
       if (dst->ops == current_instruction_table.ERET || finished == 1) finished = 2;
-      if (/*i >= length &&*/ 
-            (dst->ops == current_instruction_table.J ||
+      if ((dst->ops == current_instruction_table.J ||
              dst->ops == current_instruction_table.J_OUT ||
              dst->ops == current_instruction_table.JR) &&
-            !(i >= (length-1) && (block->start >= UINT32_C(0xc0000000) ||
-                  block->end   <  UINT32_C(0x80000000))))
+            i < (length-1))
          finished = 1;
    }
 

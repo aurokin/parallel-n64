@@ -665,6 +665,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
   add_test(NAME emu.unit.ll_lladdr_pure COMMAND emu_unit_ll_lladdr_pure_test)
 endif()
 
+add_executable(emu_unit_xkphys_alias_test
+  emu_unit_xkphys_alias_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+)
+target_include_directories(emu_unit_xkphys_alias_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+)
+target_compile_definitions(emu_unit_xkphys_alias_test PRIVATE M64P_CORE_PROTOTYPES)
+target_compile_features(emu_unit_xkphys_alias_test PRIVATE c_std_99)
+target_compile_options(emu_unit_xkphys_alias_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(emu_unit_xkphys_alias_test PRIVATE -Wl,--gc-sections)
+add_test(NAME emu.unit.xkphys_alias COMMAND emu_unit_xkphys_alias_test)
+
 add_executable(emu_unit_snap_cheat_gating_test
   emu_unit_snap_cheat_gating_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/cheat.c"

@@ -164,7 +164,9 @@ static void update_sp_status(struct rsp_core* sp, uint32_t w)
     if (!((w & 0x3) == 1) && !(w & 0x4) && !sp->rsp_task_locked)
         return;
 
-    if (!(sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)))
+    /* Only HALT stops the RSP. BROKE merely records that a BREAK ran; software
+     * that clears HALT but not BROKE still starts the RSP. */
+    if (!(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
         do_SP_Task(sp);
 }
 
@@ -369,8 +371,10 @@ void do_SP_Task(struct rsp_core* sp)
     }
 
     sp->rsp_task_locked = 0;
-     if ((sp->regs[SP_STATUS_REG] & (SP_STATUS_HALT | SP_STATUS_BROKE)) == 0)
-     {
+    /* A plugin that returns with HALT clear has yielded: the task is still
+     * running, whatever BROKE says from before it started. */
+    if (!(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
+    {
         cp0_update_count();
 
 	sp->rsp_task_locked = 1;

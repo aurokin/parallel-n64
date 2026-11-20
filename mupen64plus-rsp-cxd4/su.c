@@ -1993,9 +1993,10 @@ struct rsp_decoded {
 };
 #endif
 
-NOINLINE void run_task(void)
+NOINLINE int run_task(void)
 {
     register u32 PC;
+    int broke = 0;
 #ifdef CXD4_PREDECODE
     unsigned int fetched_pc;
 #endif
@@ -2063,6 +2064,7 @@ EX:
         RSP_CASE(000) /* SPECIAL */
             switch (SPECIAL(inst_word, PC)) {
             case -1: /* BREAK */
+                broke = 1;
                 goto RSP_halted_CPU_exit_point;
             case +1: /* JR and JALR */
                 JUMP;
@@ -2208,7 +2210,7 @@ set_branch_delay:
     }
 RSP_halted_CPU_exit_point:
     GET_RCP_REG(SP_PC_REG) = 0x04001000 | FIT_IMEM(PC);
-    return;
+    return broke;
 }
 
 #undef RSP_CASE

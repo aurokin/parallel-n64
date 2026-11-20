@@ -178,6 +178,17 @@ foreach(dispatch IN LISTS cxd4_dispatch_variants)
   set_tests_properties(emu.unit.cxd4_dispatch_${dispatch} PROPERTIES TIMEOUT 10)
 endforeach()
 
+add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)
+target_include_directories(emu_unit_cxd4_halt_gate_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_definitions(emu_unit_cxd4_halt_gate_test PRIVATE __LIBRETRO__ M64P_PLUGIN_API)
+add_test(NAME emu.unit.cxd4_halt_gate COMMAND emu_unit_cxd4_halt_gate_test)
+set_tests_properties(emu.unit.cxd4_halt_gate PROPERTIES TIMEOUT 10)
+
 add_executable(emu_unit_cp0_exception_cause_test
   emu_unit_cp0_exception_cause_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/exception.c"

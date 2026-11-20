@@ -345,6 +345,7 @@ extern void LTV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void SWV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void STV(unsigned vt, unsigned element, signed offset, unsigned base);
 
-NOINLINE extern void run_task(void);
+/* Runs until the RSP halts; returns nonzero when a BREAK halted it. */
+NOINLINE extern int run_task(void);
 
 #endif

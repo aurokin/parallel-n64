@@ -26,7 +26,7 @@ int stop, reset_hard_job, g_gs_vi_counter;
 tlb tlb_e[32];
 
 static struct precomp_instr current;
-static unsigned exceptions;
+static unsigned exceptions, runs;
 static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, INCOMPLETE } task;
 
 void DebugMessage(int level, const char *message, ...) { (void)level; (void)message; }
@@ -56,6 +56,7 @@ static unsigned int CALL run_task(unsigned int cycles)
 {
     struct rsp_core *sp = &g_dev.sp;
     (void)cycles;
+    ++runs;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
     if (task == HALT_ONLY)
@@ -75,7 +76,7 @@ static void reset(void)
     g_cp0_regs[CP0_STATUS_REG] = UINT32_C(0x0400); /* IM2 set, interrupts disabled. */
     current.addr = 0x80001000;
     PC = &current;
-    exceptions = 0;
+    exceptions = runs = 0;
     stop = reset_hard_job = skip_jump = 0;
     init_interrupt();
     remove_event(SPECIAL_INT);
@@ -168,6 +169,22 @@ int main(void)
     assert(get_event(SP_INT) == 0);
     write_rsp_regs(&g_dev.sp, 0x10, 0x8, UINT32_MAX);
     assert(g_dev.r4300.mi.regs[MI_INTR_REG] == 0);
+
+    /* Only HALT stops the RSP: clearing HALT without clearing a BROKE left by
+     * an earlier task still starts it (n64-systemtest "RSP BREAK"). */
+    reset();
+    g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
+    assert(runs == 1);
+    write_rsp_regs(&g_dev.sp, 0x10, 0x4, UINT32_MAX); /* clear BROKE while halted */
+    assert(runs == 1);
+
+    /* A yielded task is still running even with that old BROKE set. */
+    reset();
+    task = INCOMPLETE;
+    g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
+    assert(runs == 1 && g_dev.sp.rsp_task_locked == 1);
 
     reset();
     task = INCOMPLETE;

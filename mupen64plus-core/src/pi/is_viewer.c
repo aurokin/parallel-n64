@@ -57,7 +57,8 @@ static void emit(struct is_viewer* viewer, uint32_t length)
          flush_line(viewer, "isviewer:");
          continue;
       }
-      if ((unsigned char)c < 0x20 && c != '\t')
+      /* Only printable ASCII and tabs reach the log. */
+      if (((unsigned char)c < 0x20 || (unsigned char)c > 0x7e) && c != '\t')
          c = '?';
       viewer->line[viewer->line_length++] = c;
       if (viewer->line_length == IS_VIEWER_LINE_MAX)

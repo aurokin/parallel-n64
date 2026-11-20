@@ -101,6 +101,12 @@ int main(void)
     read_is_viewer(&pi, IS_VIEWER_ADDR + IS_VIEWER_LENGTH_REG, &word);
     assert(word == 0);
 
+    /* Bytes outside printable ASCII, other than tab, are replaced. */
+    log_count = 0;
+    print("a\tb\x01" "c\x7f\x80\xff" "z\n");
+    assert(log_count == 1);
+    assert(strcmp(logged[0], "isviewer: a\tb?c???z") == 0);
+
     /* A long line is logged in pieces the decoder joins. */
     memset(longline, 'a', IS_VIEWER_LINE_MAX + 5);
     strcpy(longline + IS_VIEWER_LINE_MAX + 5, "bcde\n");

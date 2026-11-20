@@ -42,7 +42,7 @@
       },
       "decoder": "systemtest",
       "env": {"PARALLEL_N64_ISVIEWER": "1"},
-      "frames": 3600,
+      "frames": 10800,
       "step_chunk": 60,
       "ttl_seconds": 2400
     }

@@ -830,6 +830,12 @@ static INLINE void ja_rj(unsigned char saut)
    put8(saut);
 }
 
+static INLINE void js_rj(unsigned char saut)
+{
+   put8(0x78);
+   put8(saut);
+}
+
 static INLINE void jae_rj(unsigned char saut)
 {
    put8(0x73);

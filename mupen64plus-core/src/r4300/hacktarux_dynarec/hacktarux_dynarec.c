@@ -324,12 +324,16 @@ static void genupdate_count(unsigned int addr)
 #endif
 }
 
+/* The block-end and jump checks take the next event once
+ * (int)(Count - next_interrupt) >= 0, the signed delta the interpreters and the
+ * event queue use, so an event scheduled just after Count wraps is not taken
+ * early (and an overdue one just before the wrap is not taken late). */
 static void gencheck_interrupt(uint64_t instr_structure)
 {
 #ifdef __x86_64__
-   mov_xreg32_m32rel(EAX, (void*)(&next_interrupt));
-   cmp_xreg32_m32rel(EAX, (void*)&g_cp0_regs[CP0_COUNT_REG]);
-   ja_rj(0);
+   mov_xreg32_m32rel(EAX, (void*)&g_cp0_regs[CP0_COUNT_REG]);
+   sub_xreg32_m32rel(EAX, (void*)(&next_interrupt));
+   js_rj(0);
    jump_start_rel8();
 
    mov_reg64_imm64(RAX, (uint64_t) instr_structure);
@@ -339,9 +343,9 @@ static void gencheck_interrupt(uint64_t instr_structure)
 
    jump_end_rel8();
 #else
-   mov_eax_memoffs32(&next_interrupt);
-   cmp_reg32_m32(EAX, &g_cp0_regs[CP0_COUNT_REG]);
-   ja_rj(17);
+   mov_eax_memoffs32(&g_cp0_regs[CP0_COUNT_REG]);
+   sub_reg32_m32(EAX, &next_interrupt);
+   js_rj(17);
    mov_m32_imm32((unsigned int*)(&PC), instr_structure); // 10
    mov_reg32_imm32(EAX, (unsigned int)gen_interrupt); // 5
    call_reg32(EAX); // 2
@@ -351,9 +355,9 @@ static void gencheck_interrupt(uint64_t instr_structure)
 static void gencheck_interrupt_out(unsigned int addr)
 {
 #ifdef __x86_64__
-   mov_xreg32_m32rel(EAX, (void*)(&next_interrupt));
-   cmp_xreg32_m32rel(EAX, (void*)&g_cp0_regs[CP0_COUNT_REG]);
-   ja_rj(0);
+   mov_xreg32_m32rel(EAX, (void*)&g_cp0_regs[CP0_COUNT_REG]);
+   sub_xreg32_m32rel(EAX, (void*)(&next_interrupt));
+   js_rj(0);
    jump_start_rel8();
 
    mov_m32rel_imm32((unsigned int*)(&fake_instr.addr), addr);
@@ -364,9 +368,9 @@ static void gencheck_interrupt_out(unsigned int addr)
 
    jump_end_rel8();
 #else
-   mov_eax_memoffs32(&next_interrupt);
-   cmp_reg32_m32(EAX, &g_cp0_regs[CP0_COUNT_REG]);
-   ja_rj(27);
+   mov_eax_memoffs32(&g_cp0_regs[CP0_COUNT_REG]);
+   sub_reg32_m32(EAX, &next_interrupt);
+   js_rj(27);
    mov_m32_imm32((unsigned int*)(&fake_instr.addr), addr);
    mov_m32_imm32((unsigned int*)(&PC), (unsigned int)(&fake_instr));
    mov_reg32_imm32(EAX, (unsigned int)gen_interrupt);
@@ -1030,9 +1034,9 @@ void genfin_block(void)
 void gencheck_interrupt_reg(void) // addr is in EAX
 {
 #ifdef __x86_64__
-   mov_xreg32_m32rel(EBX, (void*)&next_interrupt);
-   cmp_xreg32_m32rel(EBX, (void*)&g_cp0_regs[CP0_COUNT_REG]);
-   ja_rj(0);
+   mov_xreg32_m32rel(EBX, (void*)&g_cp0_regs[CP0_COUNT_REG]);
+   sub_xreg32_m32rel(EBX, (void*)&next_interrupt);
+   js_rj(0);
    jump_start_rel8();
 
    mov_m32rel_xreg32((unsigned int*)(&fake_instr.addr), EAX);
@@ -1043,9 +1047,9 @@ void gencheck_interrupt_reg(void) // addr is in EAX
 
    jump_end_rel8();
 #else
-   mov_reg32_m32(EBX, &next_interrupt);
-   cmp_reg32_m32(EBX, &g_cp0_regs[CP0_COUNT_REG]);
-   ja_rj(22);
+   mov_reg32_m32(EBX, &g_cp0_regs[CP0_COUNT_REG]);
+   sub_reg32_m32(EBX, &next_interrupt);
+   js_rj(22);
    mov_memoffs32_eax((unsigned int*)(&fake_instr.addr)); // 5
    mov_m32_imm32((unsigned int*)(&PC), (unsigned int)(&fake_instr)); // 10
    mov_reg32_imm32(EAX, (unsigned int)gen_interrupt); // 5

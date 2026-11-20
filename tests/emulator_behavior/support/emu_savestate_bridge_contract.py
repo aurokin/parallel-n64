@@ -195,6 +195,15 @@ def check_rdp_trailer(source):
     with_trailer = source + b"PRDP" + struct.pack("<2I", 1, 27087)
     assert bridge.to_gliden64(with_trailer) == bridge.to_gliden64(source), "the trailer is ours only"
     assert "rdp noise   base primitive index 27087" in bridge.inspect(with_trailer)
+    # A PRSP chunk after it is skipped by conversion and summarised by inspect.
+    payload = struct.pack("<3I", 1, 1, 16) + bytes(716 - 12)
+    with_rsp = with_trailer + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload
+    assert bridge.to_gliden64(with_rsp) == bridge.to_gliden64(source), "the RSP trailer is ours only"
+    report = bridge.inspect(with_rsp)
+    assert "rdp noise   base primitive index 27087" in report
+    assert "rsp state   task locked True  registers True  status timeout 16" in report
+    # Without the PRDP noise trailer the chunk is still found.
+    assert "status timeout 16" in bridge.inspect(source + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload)
     assert "rdp noise" not in bridge.inspect(source)
 
 

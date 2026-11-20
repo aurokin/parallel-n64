@@ -411,6 +411,147 @@ static void check_select_ops(void)
     }
 }
 
+static void expect_lanes(const char *what, const i16 *actual, const u16 expected[8])
+{
+    char label[96];
+    unsigned i;
+    for (i = 0; i < 8; i++) {
+        snprintf(label, sizeof label, "%s lane %u", what, i);
+        expect(label, (u16)actual[i], expected[i]);
+    }
+}
+
+/* n64-systemtest op_vmacq.rs simulate(), translated: the expected
+ * vd/ACC for one lane of VMACQ from the 48-bit accumulator. */
+static void vmacq_model(u16 top, u16 mid, u16 low, u16 out[4])
+{
+    const s64 in = (s64)((u64)top << 48 | (u64)mid << 32 | (u64)low << 16) >> 16;
+    s64 acc = in;
+    u16 clamped;
+    if ((in & 0x200000) == 0) {
+        if ((in >> 22) < 0) acc = in + 0x200000;
+        else if ((in >> 22) > 0) acc = in - 0x200000;
+    }
+    if (acc < 0)
+        clamped = ((~acc) >> 32) != 0 ? 0x8000 : (u16)(acc >> 17);
+    else
+        clamped = (acc >> 32) != 0 ? 0x7fff : (u16)(acc >> 17);
+    out[0] = clamped & 0xfff0;
+    out[1] = (u16)(acc >> 32);
+    out[2] = (u16)(acc >> 16);
+    out[3] = (u16)acc;
+}
+
+/* VMULQ, VMACQ, VRNDP and VRNDN against n64-systemtest's hardware tables
+ * (op_vmulq.rs, op_vrndp.rs, op_vrndn.rs) and its VMACQ model. */
+static void check_mpeg_ops(void)
+{
+    static const u16 mulq_a[8] = { 0x0000, 0x0001, 0x7fff, 0x7fff, 0x8000, 0x8000, 0xfffe, 0xffff };
+    static const u16 mulq_b[8] = { 0x0000, 0x0001, 0x7fff, 0xffff, 0x7fff, 0x7fff, 0x0001, 0x0001 };
+    static const struct { unsigned e; u16 vd[8], top[8], mid[8]; } mulq[2] = {
+        { 0, { 0, 0, 0x7ff0, 0xc010, 0x8000, 0x8000, 0, 0 },
+             { 0, 0, 0x3fff, 0xffff, 0xc000, 0xc000, 0, 0 },
+             { 0, 1, 1, 0x8020, 0x801f, 0x801f, 0x1d, 0x1e } },
+        { 5, { 0, 0, 0x3ff0, 0, 0x8000, 0x8000, 0xc000, 0xc000 },
+             { 0, 0, 0, 0, 0xc000, 0xc000, 0xffff, 0xffff },
+             { 0, 1, 0x7fff, 0x1e, 0x801f, 0x801f, 0x801f, 0x801f } },
+    };
+    static const u16 zero[8] = { 0 };
+    static const u16 rnd_a[8] = { 0x0000, 0x0001, 0x0001, 0x7fff, 0xffff, 0x7fff, 0x3fff, 0x8000 };
+    static const u16 rnd_b[8] = { 0x0000, 0x0001, 0xffff, 0xffff, 0xffff, 0x7fff, 0x7fff, 0x7fff };
+    static const u16 rnd_in[8] = { 0x0000, 0x0001, 0x0002, 0x7fff, 0xffff, 0x8000, 0x8001, 0x8002 };
+    static const u16 garbage[8] = { 0x1357, 0x9bdf, 0x2468, 0xace0, 0x0f0f, 0xf0f0, 0x5a5a, 0xa5a5 };
+    static const struct { const char *name; unsigned funct, vs, vt; u16 vd[8], top[8], mid[8], low[8]; } rnd[6] = {
+        { "VRNDP even vs", 0x02, 4, 0,
+          { 0, 1, 0xffff, 0x8001, 1, 0x7fff, 0x7fff, 0x8000 }, { 0, 0, 0xffff, 0xffff, 0, 0x3fff, 0x1fff, 0xc000 },
+          { 0, 1, 0xffff, 0x8001, 1, 0, 0x4000, 0x8000 }, { 0, 1, 0, 0x7ffe, 0xfffd, 0xbfff, 0xa000, 0x3fff } },
+        { "VRNDP even vs = v0, vt = v1", 0x02, 0, 1,
+          { 0, 1, 0xffff, 0x8001, 1, 0x7fff, 0x7fff, 0x8000 }, { 0, 0, 0xffff, 0xffff, 0, 0x3fff, 0x1fff, 0xc000 },
+          { 0, 1, 0xffff, 0x8001, 1, 0, 0x4000, 0x8000 }, { 0, 1, 0, 0x7ffe, 0xfffd, 0xbfff, 0xa000, 0x3fff } },
+        { "VRNDP odd vs", 0x02, 5, 0,
+          { 0, 2, 0xffff, 0x8001, 0, 0x7fff, 0x7fff, 0x8000 }, { 0, 0, 0xffff, 0xffff, 0, 0x3ffe, 0x1ffe, 0xc000 },
+          { 0, 2, 0xffff, 0x8001, 0, 0x8001, 0xc002, 0x8000 }, { 0, 0, 0, 0x7ffe, 0xfffe, 0x3fff, 0x1fff, 0x3fff } },
+        { "VRNDN even vs", 0x0a, 4, 0,
+          { 0, 1, 0xffff, 0x8001, 1, 0x7fff, 0x7fff, 0x8000 }, { 0, 0, 0xffff, 0xffff, 0, 0x3fff, 0x1fff, 0xc000 },
+          { 0, 1, 0xffff, 0x8001, 1, 1, 0x4001, 0x7fff }, { 0, 0, 2, 0xfffd, 0xfffe, 0x3fff, 0x1fff, 0xc001 } },
+        { "VRNDN even vs = v0, vt = v1", 0x0a, 0, 1,
+          { 0, 1, 0xffff, 0x8001, 1, 0x7fff, 0x7fff, 0x8000 }, { 0, 0, 0xffff, 0xffff, 0, 0x3fff, 0x1fff, 0xc000 },
+          { 0, 1, 0xffff, 0x8001, 1, 1, 0x4001, 0x7fff }, { 0, 0, 2, 0xfffd, 0xfffe, 0x3fff, 0x1fff, 0xc001 } },
+        { "VRNDN odd vs", 0x0a, 5, 0,
+          { 0, 1, 1, 0, 1, 0x7fff, 0x7fff, 0x8000 }, { 0, 0, 0, 0, 0, 0x3fff, 0x1fff, 0xc000 },
+          { 0, 1, 1, 0, 1, 1, 0x4001, 2 }, { 0, 0, 0, 0x7ffe, 0xfffe, 0x3fff, 0x1fff, 0x3fff } },
+    };
+    static const u16 macq_acc[16][3] = {
+        { 0x0000, 0x0020, 0x0000 }, { 0x0000, 0x0000, 0x0000 }, { 0xffff, 0xffff, 0xffff },
+        { 0x7fff, 0xffff, 0xffff }, { 0x8000, 0x0000, 0x0000 }, { 0x0000, 0x001f, 0x1234 },
+        { 0x0000, 0x0040, 0x5678 }, { 0xffff, 0xffc0, 0x0001 }, { 0xffff, 0xffe0, 0x0000 },
+        { 0x0001, 0x0000, 0x0000 }, { 0xffff, 0xffdf, 0xffff }, { 0x0000, 0x7fff, 0x8000 },
+        { 0xfffe, 0x0000, 0x0000 }, { 0x0000, 0xffff, 0x00ff }, { 0xffff, 0x0001, 0x0000 },
+        { 0x0000, 0x0021, 0x0001 },
+    };
+    unsigned c, i;
+
+    for (c = 0; c < 2; c++) {
+        char what[64];
+        reset();
+        load_lanes(0, mulq_a);
+        load_lanes(1, mulq_b);
+        run_one(vector_op(mulq[c].e, 0, 1, 2, 0x03)); /* VMULQ v2, v1, v0[e] */
+        snprintf(what, sizeof what, "VMULQ e=%u vd", mulq[c].e);
+        expect_lanes(what, VR[2], mulq[c].vd);
+        snprintf(what, sizeof what, "VMULQ e=%u ACC high", mulq[c].e);
+        expect_lanes(what, VACC_H, mulq[c].top);
+        snprintf(what, sizeof what, "VMULQ e=%u ACC mid", mulq[c].e);
+        expect_lanes(what, VACC_M, mulq[c].mid);
+        snprintf(what, sizeof what, "VMULQ e=%u ACC low", mulq[c].e);
+        expect_lanes(what, VACC_L, zero);
+        load_lanes(6, mulq_a);
+        run_one(vector_op(mulq[c].e, 6, 1, 6, 0x03)); /* VMULQ v6, v1, v6[e] */
+        snprintf(what, sizeof what, "VMULQ e=%u vd overwrites vt", mulq[c].e);
+        expect_lanes(what, VR[6], mulq[c].vd);
+    }
+
+    for (c = 0; c < 16; c += 8) {
+        u16 expected[4][8];
+        reset();
+        for (i = 0; i < 8; i++) {
+            u16 out[4];
+            unsigned k;
+            VACC_H[i] = (i16)macq_acc[c + i][0];
+            VACC_M[i] = (i16)macq_acc[c + i][1];
+            VACC_L[i] = (i16)macq_acc[c + i][2];
+            vmacq_model(macq_acc[c + i][0], macq_acc[c + i][1], macq_acc[c + i][2], out);
+            for (k = 0; k < 4; k++)
+                expected[k][i] = out[k];
+        }
+        run_one(vector_op(0, 0, 0, 3, 0x0b)); /* VMACQ v3 */
+        expect_lanes("VMACQ vd", VR[3], expected[0]);
+        expect_lanes("VMACQ ACC high", VACC_H, expected[1]);
+        expect_lanes("VMACQ ACC mid", VACC_M, expected[2]);
+        expect_lanes("VMACQ ACC low", VACC_L, expected[3]);
+    }
+
+    for (c = 0; c < 6; c++) {
+        char what[64];
+        reset();
+        load_lanes(0, rnd_a);
+        load_lanes(1, rnd_b);
+        run_one(vector_op(0, 0, 1, 2, 0x07)); /* VMUDH v2, v1, v0 */
+        run_one(vector_op(0, 0, 1, 2, 0x0c)); /* VMADL v2, v1, v0 */
+        load_lanes(rnd[c].vt, rnd_in);
+        load_lanes(rnd[c].vs, garbage);
+        run_one(vector_op(0, rnd[c].vt, rnd[c].vs, 2, rnd[c].funct));
+        snprintf(what, sizeof what, "%s vd", rnd[c].name);
+        expect_lanes(what, VR[2], rnd[c].vd);
+        snprintf(what, sizeof what, "%s ACC high", rnd[c].name);
+        expect_lanes(what, VACC_H, rnd[c].top);
+        snprintf(what, sizeof what, "%s ACC mid", rnd[c].name);
+        expect_lanes(what, VACC_M, rnd[c].mid);
+        snprintf(what, sizeof what, "%s ACC low", rnd[c].name);
+        expect_lanes(what, VACC_L, rnd[c].low);
+    }
+}
+
 int main(void)
 {
     unsigned i;
@@ -583,6 +724,7 @@ int main(void)
 
     expect("vector transfers that differ from the model", check_transfers(), 0);
     check_select_ops();
+    check_mpeg_ops();
 
     reset();
     instruction(0, 0xfc000000); /* Reserved primary opcode. */

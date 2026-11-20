@@ -1154,6 +1154,23 @@ void genj_idle(void)
 #endif
 }
 
+/* JAL writes RA before its delay slot runs, so the slot reads the new value
+ * (n64-systemtest "JAL: Read RA within delay slot"). Registers are flushed
+ * first so a host copy of RA cannot survive the store to memory. */
+static void genjal_link(void)
+{
+#ifdef __x86_64__
+   free_registers_move_start();
+   mov_m32rel_imm32((unsigned int *)(reg + 31), dst->addr + 8);
+   mov_m32rel_imm32((unsigned int *)(&reg[31])+1, ((dst->addr + 8) & 0x80000000) ? 0xFFFFFFFF : 0);
+#else
+   free_all_registers();
+   simplify_access();
+   mov_m32_imm32((unsigned int *)(reg + 31), dst->addr + 8);
+   mov_m32_imm32((unsigned int *)(&reg[31])+1, ((dst->addr + 8) & 0x80000000) ? 0xFFFFFFFF : 0);
+#endif
+}
+
 void genjal(void)
 {
 #ifdef INTERPRET_JAL
@@ -1168,25 +1185,14 @@ void genjal(void)
       return;
    }
 
+   genjal_link();
    gendelayslot();
 
 #ifdef __x86_64__
-   mov_m32rel_imm32((unsigned int *)(reg + 31), dst->addr + 4);
-   if (((dst->addr + 4) & 0x80000000))
-      mov_m32rel_imm32((unsigned int *)(&reg[31])+1, 0xFFFFFFFF);
-   else
-      mov_m32rel_imm32((unsigned int *)(&reg[31])+1, 0);
-
    naddr = ((dst-1)->f.j.inst_index<<2) | (dst->addr & 0xF0000000);
 
    mov_m32rel_imm32((void*)(&last_addr), naddr);
 #else
-   mov_m32_imm32((unsigned int *)(reg + 31), dst->addr + 4);
-   if (((dst->addr + 4) & 0x80000000))
-      mov_m32_imm32((unsigned int *)(&reg[31])+1, 0xFFFFFFFF);
-   else
-      mov_m32_imm32((unsigned int *)(&reg[31])+1, 0);
-
    naddr = ((dst-1)->f.j.inst_index<<2) | (dst->addr & 0xF0000000);
 
    mov_m32_imm32(&last_addr, naddr);
@@ -1210,15 +1216,10 @@ void genjal_out(void)
       return;
    }
 
+   genjal_link();
    gendelayslot();
 
 #ifdef __x86_64__
-   mov_m32rel_imm32((unsigned int *)(reg + 31), dst->addr + 4);
-   if (((dst->addr + 4) & 0x80000000))
-      mov_m32rel_imm32((unsigned int *)(&reg[31])+1, 0xFFFFFFFF);
-   else
-      mov_m32rel_imm32((unsigned int *)(&reg[31])+1, 0);
-
    naddr = ((dst-1)->f.j.inst_index<<2) | (dst->addr & 0xF0000000);
 
    mov_m32rel_imm32((void*)(&last_addr), naddr);
@@ -1229,12 +1230,6 @@ void genjal_out(void)
    mov_reg64_imm64(RAX, (uint64_t) jump_to_func);
    call_reg64(RAX);
 #else
-   mov_m32_imm32((unsigned int *)(reg + 31), dst->addr + 4);
-   if (((dst->addr + 4) & 0x80000000))
-      mov_m32_imm32((unsigned int *)(&reg[31])+1, 0xFFFFFFFF);
-   else
-      mov_m32_imm32((unsigned int *)(&reg[31])+1, 0);
-
    naddr = ((dst-1)->f.j.inst_index<<2) | (dst->addr & 0xF0000000);
 
    mov_m32_imm32(&last_addr, naddr);
@@ -3936,13 +3931,15 @@ void genjalr(void)
    mov_xreg32_m32rel(EAX, (unsigned int *)dst->f.r.rs);
    mov_m32rel_xreg32((unsigned int *)&local_rs, EAX);
 
-   gendelayslot();
+   /* rd is written after rs is read and before the delay slot runs
+    * (n64-systemtest "JALR: Read RA within delay slot"). */
+   if (dst->f.r.rd != &reg[0])
+   {
+      mov_m32rel_imm32((unsigned int *)dst->f.r.rd, dst->addr+8);
+      mov_m32rel_imm32(((unsigned int *)dst->f.r.rd)+1, ((dst->addr+8) & 0x80000000) ? 0xFFFFFFFF : 0);
+   }
 
-   mov_m32rel_imm32((unsigned int *)(dst-1)->f.r.rd, dst->addr+4);
-   if ((dst->addr+4) & 0x80000000)
-      mov_m32rel_imm32(((unsigned int *)(dst-1)->f.r.rd)+1, 0xFFFFFFFF);
-   else
-      mov_m32rel_imm32(((unsigned int *)(dst-1)->f.r.rd)+1, 0);
+   gendelayslot();
 
    mov_xreg32_m32rel(EAX, (unsigned int *)&local_rs);
    mov_m32rel_xreg32((unsigned int *)&last_addr, EAX);
@@ -4003,13 +4000,15 @@ void genjalr(void)
    mov_eax_memoffs32((unsigned int *)dst->f.r.rs);
    mov_memoffs32_eax((unsigned int *)&local_rs);
 
-   gendelayslot();
+   /* rd is written after rs is read and before the delay slot runs
+    * (n64-systemtest "JALR: Read RA within delay slot"). */
+   if (dst->f.r.rd != &reg[0])
+   {
+      mov_m32_imm32((unsigned int *)dst->f.r.rd, dst->addr+8);
+      mov_m32_imm32(((unsigned int *)dst->f.r.rd)+1, ((dst->addr+8) & 0x80000000) ? 0xFFFFFFFF : 0);
+   }
 
-   mov_m32_imm32((unsigned int *)(dst-1)->f.r.rd, dst->addr+4);
-   if ((dst->addr+4) & 0x80000000)
-      mov_m32_imm32(((unsigned int *)(dst-1)->f.r.rd)+1, 0xFFFFFFFF);
-   else
-      mov_m32_imm32(((unsigned int *)(dst-1)->f.r.rd)+1, 0);
+   gendelayslot();
 
    mov_eax_memoffs32((unsigned int *)&local_rs);
    mov_memoffs32_eax((unsigned int *)&last_addr);

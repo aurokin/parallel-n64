@@ -413,7 +413,8 @@ static INLINE void SLTIU(u32 inst)
     const unsigned int rs = (inst >> 21) % (1 << 5);
     const unsigned int rt = (inst >> 16) % (1 << 5);
 
-    SR[rt] = ((u32)(SR[rs]) < (u16)(immediate)) ? 1 : 0;
+    /* The immediate is sign-extended, then compared unsigned (MIPS). */
+    SR[rt] = ((u32)(SR[rs]) < (u32)(s32)(s16)(immediate)) ? 1 : 0;
     SR[zero] = 0x00000000;
 }
 
@@ -1730,10 +1731,12 @@ static INLINE int SPECIAL(u32 inst, u32 PC)
         SR[rd] = (s32)(SR[rt]) >> MASK_SA(SR[rs]);
         SR[zero] = 0x00000000;
         break;
-    case 011: /* JALR */
+    case 011: /* JALR: the target is read before the link is written. */
+        rs = SPECIAL_DECODE_RS(inst);
+        set_PC(SR[rs]);
         SR[rd] = FIT_IMEM(PC + LINK_OFF);
         SR[zero] = 0x00000000;
-     /* Fall through. */
+        return 1;
     case 010: /* JR */
         rs = SPECIAL_DECODE_RS(inst);
         set_PC(SR[rs]);
@@ -1798,26 +1801,28 @@ static INLINE int REGIMM(u32 inst, u32 PC)
     const unsigned int base = (inst >> 21) % (1 << 5);
     const unsigned int rt   = (inst >> 16) % (1 << 5);
 
+    int taken;
+
+    /* The condition reads rs before BLTZAL/BGEZAL link into RA, which matters
+     * when rs is RA itself. The link is written whether or not it branches. */
     switch (rt) {
-    case 020: /* BLTZAL */
-        SR[ra] = FIT_IMEM(PC + LINK_OFF);
-     /* Fall through. */
     case 000: /* BLTZ */
-        if (!((s32)SR[base] < 0))
-            return 0;
-        set_PC(PC + 4*inst + SLOT_OFF);
+    case 020: /* BLTZAL */
+        taken = (s32)SR[base] < 0;
         break;
-    case 021: /* BGEZAL */
-        SR[ra] = FIT_IMEM(PC + LINK_OFF);
-     /* Fall through. */
     case 001: /* BGEZ */
-        if (!((s32)SR[base] >= 0))
-            return 0;
-        set_PC(PC + 4*inst + SLOT_OFF);
+    case 021: /* BGEZAL */
+        taken = (s32)SR[base] >= 0;
         break;
     default:
         res_S();
+        return 0;
     }
+    if (rt & 020)
+        SR[ra] = FIT_IMEM(PC + LINK_OFF);
+    if (!taken)
+        return 0;
+    set_PC(PC + 4*inst + SLOT_OFF);
     return 1;
 }
 
@@ -2032,7 +2037,7 @@ NOINLINE enum rsp_exit run_task(void)
         &&rsp_op_010, &&rsp_op_011, &&rsp_op_012, &&rsp_op_013, &&rsp_op_014, &&rsp_op_015, &&rsp_op_016, &&rsp_op_017,
         &&rsp_op_020, &&rsp_reserved, &&rsp_op_022, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
         &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
-        &&rsp_op_040, &&rsp_op_041, &&rsp_reserved, &&rsp_op_043, &&rsp_op_044, &&rsp_op_045, &&rsp_reserved, &&rsp_reserved,
+        &&rsp_op_040, &&rsp_op_041, &&rsp_reserved, &&rsp_op_043, &&rsp_op_044, &&rsp_op_045, &&rsp_reserved, &&rsp_op_047,
         &&rsp_op_050, &&rsp_op_051, &&rsp_reserved, &&rsp_op_053, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
         &&rsp_reserved, &&rsp_reserved, &&rsp_op_062, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
         &&rsp_reserved, &&rsp_reserved, &&rsp_op_072, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
@@ -2153,6 +2158,9 @@ EX:
             LH(inst_word);
             RSP_NEXT();
         RSP_CASE(043)
+            LW(inst_word);
+            RSP_NEXT();
+        RSP_CASE(047) /* LWU: the RSP has 32-bit registers; same as LW. */
             LW(inst_word);
             RSP_NEXT();
         RSP_CASE(044)

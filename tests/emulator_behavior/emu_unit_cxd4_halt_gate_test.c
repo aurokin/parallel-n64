@@ -77,6 +77,8 @@ int main(void)
     instruction(4, 0x40012000);
     instruction(8, 0x34020001);
     cxd4DoRspCycles(100);
+    expect("yielding task ran (its MFC0 read BROKE)", SR[1], SP_STATUS_BROKE);
+    expect("yield PC", pc & 0xffc, 0x8);
     expect("yield is not a BREAK exit", cp0[4], SP_STATUS_BROKE);
 
     /* A task that halts itself without BREAK stays halted, unlike a yield. */

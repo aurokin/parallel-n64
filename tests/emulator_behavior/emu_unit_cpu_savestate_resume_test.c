@@ -1,14 +1,15 @@
 /* Saving a state and loading it resume execution the same way, and neither
  * changes what the program computes (ADR-0019): a store that patches a later
  * word of the page being executed is seen after a save, after a fresh-process
- * style load, and without either. savestates_save_m64p ends with
- * savestates_load_set_pc(PC) and last_addr = PC, as the load does; a fresh
- * process has no decoded blocks, so "load" drops them all first. The hook
- * runs inside a store right before the patching store, as the frontend's
- * savestate calls run inside the CPU. */
+ * style load, and without either. The save and the load are the core's own
+ * savestates_save_m64p and savestates_load_m64p; a fresh process has no
+ * decoded blocks, so "load" saves, drops them all and loads what it saved.
+ * The hook runs inside a store right before the patching store, as the
+ * frontend's savestate calls run inside the CPU. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
+#include "main/savestates.h"
 #include "r4300/cached_interp.h"
 #include "r4300/r4300_core.h"
 
@@ -20,17 +21,30 @@ enum resume { NONE, SAVE, LOAD };
 static const char *const resume_names[] = { "no save", "save", "fresh load" };
 static enum resume mode;
 
+static unsigned char state[24u << 20];
+static int hook_failures;
+
 static void resume_hook(void)
 {
-   const uint32_t pc = *r4300_pc();
+   size_t size;
    if (mode == NONE)
       return;
-   if (mode == LOAD && get_r4300_emumode() != 0) {
-      free_blocks();
-      init_blocks();
+   size = savestates_get_m64p_size();
+   if (size > sizeof(state) || !savestates_save_m64p(state, sizeof(state))) {
+      hook_failures++;
+      return;
    }
-   savestates_load_set_pc(pc);
-   *r4300_last_addr() = pc;
+   if (mode == LOAD) {
+      /* A fresh process has no decoded blocks and is parked at some valid
+       * PC of its own (dropping the blocks here leaves PC dangling). */
+      if (get_r4300_emumode() != 0) {
+         free_blocks();
+         init_blocks();
+         savestates_load_set_pc(UINT32_C(0xa4000040));
+      }
+      if (!savestates_load_m64p(state, size))
+         hook_failures++;
+   }
 }
 
 int main(void)
@@ -87,5 +101,7 @@ int main(void)
       }
    }
    cpu_harness_set_hook(NULL);
-   return failures ? 1 : 0;
+   if (hook_failures)
+      printf("FAIL %d savestate calls failed\n", hook_failures);
+   return failures || hook_failures ? 1 : 0;
 }

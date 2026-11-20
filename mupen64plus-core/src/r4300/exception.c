@@ -46,11 +46,32 @@ void set_exception_cause(uint32_t cause)
    g_cp0_regs[CP0_CAUSE_REG] = (g_cp0_regs[CP0_CAUSE_REG] & keep) | cause;
 }
 
+/* Count at a load/store TLB exception covers the instructions before the
+ * faulting access, as exception_general's update does for every other
+ * exception. Every engine has PC one instruction past the access here (the
+ * interpreters advance it before the access, the recompiler's slow paths
+ * set it to the next instruction). Before, the interpreters also counted the
+ * access and the Hacktarux recompiler counted nothing since its last branch.
+ * new_dynarec keeps its own Count. */
+static void update_count_before_faulting_access(void)
+{
+   const uint32_t pc = PC->addr - 4;
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return;
+#endif
+   if ((int32_t)(pc - last_addr) > 0)
+   {
+      g_cp0_regs[CP0_COUNT_REG] += ((pc - last_addr) >> 2) * count_per_op;
+      last_addr = pc;
+   }
+}
+
 void TLB_refill_exception(uint32_t address, int w)
 {
    int usual_handler = 0, i, exl;
 
-   if (r4300emu != CORE_DYNAREC && w != 2) cp0_update_count();
+   if (w != 2) update_count_before_faulting_access();
    set_exception_cause(w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL);
    g_cp0_regs[CP0_BADVADDR_REG] = address;
    g_cp0_regs[CP0_CONTEXT_REG] = (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0xFF80000F)) | ((address >> 9) & UINT32_C(0x007FFFF0));

@@ -446,6 +446,12 @@ target_compile_definitions(emu_unit_rdp_frame_mapping_test PRIVATE GRANITE_VULKA
 target_compile_features(emu_unit_rdp_frame_mapping_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_frame_mapping COMMAND emu_unit_rdp_frame_mapping_test)
 
+add_executable(emu_unit_vi_frame_state_test emu_unit_vi_frame_state_test.cpp)
+target_include_directories(emu_unit_vi_frame_state_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")
+target_compile_features(emu_unit_vi_frame_state_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.vi_frame_state COMMAND emu_unit_vi_frame_state_test)
+
 add_library(emu_obj_rdp_renderer_compile OBJECT EXCLUDE_FROM_ALL
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp"
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires.cpp"

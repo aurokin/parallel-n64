@@ -723,7 +723,8 @@ void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const
 Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, const Vulkan::Image *divot_image,
                                                 Registers regs, const HorizontalInfoLines &lines,
                                                 unsigned scaling_factor, bool degenerate,
-                                                const ScanoutOptions &options, bool final_pass) const
+                                                const ScanoutOptions &options, bool final_pass,
+                                                uint32_t noise_frame) const
 {
 	Vulkan::ImageHandle scale_image;
 	Vulkan::QueryPoolHandle start_ts, end_ts;
@@ -868,7 +869,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	push.v_offset = int(crop_top);
 	push.v_start = regs.v_start;
 	push.y_add = regs.init_y_add;
-	push.frame_count = frame_count;
+	push.frame_count = noise_frame;
 
 	cmd.set_opaque_state();
 #ifdef PARALLEL_RDP_SHADER_DIR
@@ -1231,6 +1232,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 	if (regs.vi_offset == 0)
 	{
+		frame_state.begin_scanout(true, false, false, false);
 		prev_scanout_image.reset();
 		return scanout;
 	}
@@ -1258,9 +1260,11 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		regs.status &= ~VI_CONTROL_DITHER_FILTER_ENABLE_BIT;
 
 	bool is_blank = (regs.status & VI_CONTROL_TYPE_RGBA5551_BIT) == 0;
-	if (is_blank && previous_frame_blank)
+	auto step = frame_state.begin_scanout(false, is_blank,
+	                                      regs.h_res <= 0 || regs.h_start >= VI_SCANOUT_WIDTH,
+	                                      options.persist_frame_on_invalid_input);
+	if (step.kind == VIFrameState::Scanout::RepeatedBlank)
 	{
-		frame_count++;
 		prev_scanout_image.reset();
 		return scanout;
 	}
@@ -1269,17 +1273,14 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		prev_scanout_image.reset();
 
 	regs.status |= VI_CONTROL_TYPE_RGBA5551_BIT;
-	previous_frame_blank = is_blank;
 
 	bool divot = (regs.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 
-	if (regs.h_res <= 0 || regs.h_start >= VI_SCANOUT_WIDTH)
+	if (step.kind == VIFrameState::Scanout::Invalid)
 	{
-		frame_count++;
-
 		// A dirty hack to make it work for games which strobe the invalid state (but expect the image to persist),
 		// and games which legitimately render invalid frames for long stretches where a black screen is expected.
-		if (options.persist_frame_on_invalid_input && (frame_count - last_valid_frame_count < 4))
+		if (step.persist)
 		{
 			scanout = prev_scanout_image;
 
@@ -1298,8 +1299,6 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 		return scanout;
 	}
-
-	last_valid_frame_count = frame_count;
 
 	bool degenerate = regs.h_res <= 0 || regs.v_res <= 0;
 
@@ -1364,7 +1363,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	auto scale_image = scale_stage(*cmd, divot_image.get(),
 	                               regs, lines,
 	                               scaling_factor, degenerate, options,
-	                               is_final_pass);
+	                               is_final_pass, step.noise_frame);
 
 	auto src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
@@ -1428,7 +1427,6 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 	device->submit(cmd);
 	scanout = std::move(scale_image);
-	frame_count++;
 	return scanout;
 }
 }

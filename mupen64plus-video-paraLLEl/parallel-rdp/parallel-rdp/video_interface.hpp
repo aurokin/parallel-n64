@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include "device.hpp"
 #include "rdp_common.hpp"
+#include "vi_frame_state.hpp"
 
 namespace RDP
 {
@@ -146,7 +147,6 @@ private:
 	const ShaderBank *shader_bank = nullptr;
 
 	void init_gamma_table();
-	bool previous_frame_blank = false;
 	bool debug_channel = false;
 	int filter_debug_channel_x = -1;
 	int filter_debug_channel_y = -1;
@@ -156,8 +156,7 @@ private:
 	             uint32_t num_words, const Vulkan::DebugChannelInterface::Word *words) override;
 
 	// Frame state.
-	uint32_t frame_count = 0;
-	uint32_t last_valid_frame_count = 0;
+	VIFrameState frame_state;
 	Vulkan::ImageHandle prev_scanout_image;
 	VkImageLayout prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	bool prev_image_is_external = false;
@@ -224,7 +223,8 @@ private:
 	                                unsigned scaling_factor,
 	                                bool degenerate,
 	                                const ScanoutOptions &options,
-	                                bool final_pass) const;
+	                                bool final_pass,
+	                                uint32_t noise_frame) const;
 	Vulkan::ImageHandle downscale_stage(Vulkan::CommandBuffer &cmd,
 	                                    Vulkan::Image &scale_image,
 	                                    unsigned scaling_factor,

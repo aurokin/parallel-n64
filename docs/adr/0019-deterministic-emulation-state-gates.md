@@ -73,6 +73,9 @@ Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
 carrying the VI frame counter that seeds gamma-dither noise
 ([savestate trailers](../SAVESTATE_FORMAT.md)), so a loaded state presents the
 saving run's pixels and capture digests after a load can gate like any other.
+The previous presented image is display persistence, not machine state, and a
+load drops it, so the first presented frame after a load may differ from the
+saving run in interlaced output and across invalid frames.
 Every ParaLLEl-RDP end-state hash recorded before it changes by the appended
 bytes; goldens are replaced with a justification naming this amendment. Older
 states load with a fresh renderer's counter, which is what the scenario runner's

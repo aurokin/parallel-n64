@@ -57,7 +57,11 @@ survives teardown.
 ## Output
 
 `OUT/runs/<rom sha256[:16]>-<core sha256[:12]>-<run config[:12]>/` holds one
-run:
+run. Captures are the size of the core's output, not of the requested
+viewport: on headless Vulkan, ParaLLEish at 1x with its default 640x480 screen
+size gave 640x480 PNGs, and the window and viewport settings did not change
+that. Cores with different output sizes give captures of different sizes; the
+contact sheets scale every capture to the same thumbnail.
 
 - `record.json` holds the verdict and sub-class, the frames planned and
   reached, each capture's frame, sha256 and blank flag, and the exit class,
@@ -107,8 +111,8 @@ reached every planned frame and has every planned capture.
 | Verdict | Meaning | Sub-class |
 |---|---|---|
 | `pass` | Complete, clean exit, not blank, not frozen. | |
-| `frozen` | Complete and clean, and the last `frozen_min_captures` captures (default 5 of 8, so frames 2400–4800) are byte-identical. `static_from_frame` is where the identical tail starts. | `static-from-start` (every capture identical) or `advanced-then-static` |
-| `blank` | Complete and clean, and every capture is blank: at most three colours, or at least 99.5% of pixels with max RGB ≤ 8. | |
+| `frozen` | Complete and clean, and either the last `frozen_min_captures` captures (default 5 of 8, so frames 2400–4800) are byte-identical, or every capture shows the last capture's picture apart from local motion (16x12 grayscale thumbnails within a mean difference of 4 levels). `static_from_frame` is where the identical tail starts. | `static-from-start` (every capture identical), `advanced-then-static` or `near-static` (one picture throughout, with something small still moving) |
+| `blank` | Complete and clean, and every capture is blank (at most three colours, or at least 99.5% of pixels with max RGB ≤ 8), or at least `frozen_min_captures` captures are blank and the last one is. | none, or `mostly-blank` |
 | `quit-fail` | Complete, but the frontend did not quit cleanly. `screen` keeps the visual class (`pass`, `frozen`, `blank`). | `quit-timeout`, `stop-failed` or `orphan-reaped` |
 | `hang` | The session stopped making progress before completing. | `step` (stepping stopped), `unresponsive` (another command timed out while the frontend was alive) or `ttl` (session TTL expired) |
 | `crash` | The frontend exited before completing. | |
@@ -118,6 +122,13 @@ reached every planned frame and has every planned capture.
 `frozen` is purely mechanical: the frames stopped changing. A game waiting at
 a menu that ignores the pattern's inputs is frozen, and so is a hard lock-up.
 The sheets tell them apart.
+
+`near-static` and `mostly-blank` come from the November 20 hard-title sweep,
+where both cases were mechanical passes: Banjo-Tooie stuck on one scene with
+moving water for the whole run, and BattleTanx: Global Assault black apart from
+an intro card at two captures. In that sweep's 220 runs no other run met
+either rule. A run that changes screens and then waits at a menu with
+something moving (a cursor, a background swirl) is still a `pass`.
 
 ## Input
 
@@ -159,8 +170,8 @@ the key.
 ## Core profiles
 
 [`profiles.json`](profiles.json) holds the frontend settings shared by every
-core (a fixed 320x240 GPU-screenshot viewport and no vsync) and one entry per
-core:
+core (GPU screenshots, a 320x240 window and viewport request, no vsync) and
+one entry per core:
 
 ```json
 "my-core": {

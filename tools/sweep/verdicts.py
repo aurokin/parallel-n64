@@ -40,8 +40,42 @@ def static_from(captures: list[dict[str, Any]]) -> tuple[int | None, int]:
     return (captures[-count]["frame"] if count >= 2 else None), count
 
 
+# Thumbnails for the near-static rule: 16x12 grayscale, box-filtered. Two captures
+# whose thumbnails differ by at most this mean absolute level (0-255) show the same
+# picture with local motion only. Measured on the November 20 hard-title sweep:
+# Banjo-Tooie stuck on one scene with animated water stays under 2.2 against its
+# last capture; a change of screen measures 10 or more.
+THUMB_SIZE = (16, 12)
+NEAR_STATIC_MAD = 4.0
+
+
+def capture_thumbnail(image: Any) -> str:
+    """Hex string of the capture's 16x12 grayscale thumbnail. `image` is a Pillow image."""
+    from PIL import Image
+    return image.convert("L").resize(THUMB_SIZE, Image.Resampling.BOX).tobytes().hex()
+
+
+def thumbnail_distance(a: str, b: str) -> float:
+    x, y = bytes.fromhex(a), bytes.fromhex(b)
+    return sum(abs(p - q) for p, q in zip(x, y)) / len(x)
+
+
+def near_static(captures: list[dict[str, Any]]) -> bool:
+    """Every capture shows the last capture's picture, give or take local motion."""
+    thumbs = [c.get("thumb") for c in captures]
+    if len(thumbs) < 2 or not all(thumbs):
+        return False
+    return all(thumbnail_distance(t, thumbs[-1]) <= NEAR_STATIC_MAD for t in thumbs)
+
+
 def screen_class(captures: list[dict[str, Any]], frozen_min_captures: int) -> dict[str, Any]:
-    """Visual class of a complete capture series: blank, frozen or pass."""
+    """Visual class of a complete capture series: blank, frozen or pass.
+
+    Besides byte-identical tails, two cases are not a pass: most captures blank,
+    the last one included (`blank`/`mostly-blank`), and every capture the same
+    picture apart from local motion (`frozen`/`near-static`). A run that shows
+    progress and then waits at a screen with some motion stays a pass.
+    """
     first_frame, static_count = static_from(captures)
     nonblank = [c["frame"] for c in captures if not c["blank"]]
     result: dict[str, Any] = {"static_from_frame": first_frame, "static_captures": static_count,
@@ -51,6 +85,10 @@ def screen_class(captures: list[dict[str, Any]], frozen_min_captures: int) -> di
     if static_count >= frozen_min_captures:
         sub = "static-from-start" if static_count == len(captures) else "advanced-then-static"
         return {**result, "screen": "frozen", "screen_sub": sub}
+    if captures[-1]["blank"] and len(captures) - len(nonblank) >= frozen_min_captures:
+        return {**result, "screen": "blank", "screen_sub": "mostly-blank"}
+    if near_static(captures):
+        return {**result, "screen": "frozen", "screen_sub": "near-static"}
     return {**result, "screen": "pass", "screen_sub": None}
 
 
@@ -80,8 +118,11 @@ def classify(observation: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
     if complete:
         if exit_class == "clean":
             return verdict(screen["screen"], screen["screen_sub"], {
-                "blank": "every capture is blank",
-                "frozen": f"captures identical from frame {screen['static_from_frame']} to the end",
+                "blank": "every capture is blank" if screen["screen_sub"] is None
+                         else "most captures are blank, the last one included",
+                "frozen": f"captures identical from frame {screen['static_from_frame']} to the end"
+                          if screen["screen_sub"] != "near-static"
+                          else "every capture shows the same picture apart from local motion",
                 "pass": "all frames and captures completed; no failure signal"}[screen["screen"]])
         # Every step finished; only shutdown failed. `screen` keeps the visual class.
         if exit_class in FORCED_QUIT or "stop-failed" in flags:

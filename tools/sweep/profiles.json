@@ -1,7 +1,7 @@
 {
   "schema": "n64-sweep-profiles/1",
   "frontend": {
-    "description": "Settings shared by every core: GPU screenshots of a fixed 320x240 viewport, so captures from different cores have one size; no vsync, since frames are stepped.",
+    "description": "Settings shared by every core: GPU screenshots (their size is the core's output size, not this viewport), a 320x240 window and viewport request, no vsync, since frames are stepped.",
     "append_config": {
       "video_gpu_screenshot": "true",
       "video_vsync": "false",

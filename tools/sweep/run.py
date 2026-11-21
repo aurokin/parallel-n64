@@ -251,10 +251,12 @@ def observe(record: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         try:
             with Image.open(run_dir / checkpoint["capture_path"]) as image:
                 blank = verdicts.capture_is_blank(image)
+                thumb = verdicts.capture_thumbnail(image)
         except OSError as err:  # an unreadable capture is a harness failure, not a picture
-            exit_class, error, blank = "capture-failed", f"capture at {checkpoint['after_frames']}: {err}", None
+            exit_class, error = "capture-failed", f"capture at {checkpoint['after_frames']}: {err}"
+            blank = thumb = None
         captures.append({"frame": checkpoint["after_frames"], "sha256": checkpoint["capture_sha256"],
-                         "blank": blank, "path": checkpoint["capture_path"]})
+                         "blank": blank, "thumb": thumb, "path": checkpoint["capture_path"]})
     log = run_dir / record["bundle"] / "logs" / "retroarch.log"
     log_text = log.read_text(errors="replace") if log.is_file() else ""
     return {"exit_class": exit_class, "error": error, "log_flags": record["log_flags"],

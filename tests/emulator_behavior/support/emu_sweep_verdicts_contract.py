@@ -21,8 +21,10 @@ def recorded(name):
                          for c in raw["checkpoints"]]}
 
 
-def synthetic(hashes, *, exit_class="clean", flags=(), blank=(), frames=None, error=None, load=False):
+def synthetic(hashes, *, exit_class="clean", flags=(), blank=(), frames=None, error=None, load=False, thumbs=None):
     captures = [{"frame": f, "sha256": h, "blank": f in blank} for f, h in zip(PLAN["captures"], hashes)]
+    for capture, thumb in zip(captures, thumbs or []):
+        capture["thumb"] = thumb
     return {"exit_class": exit_class, "error": error, "log_flags": list(flags), "load_failure_logged": load,
             "frames_run": PLAN["frames"] if frames is None else frames, "captures": captures}
 
@@ -72,6 +74,35 @@ class SyntheticRuns(unittest.TestCase):
         self.assertEqual(result["verdict"], "blank")
         went_dark = self.classify(synthetic(["a", "b", "c", "k", "k", "k", "k", "k"], blank=PLAN["captures"][3:]))
         self.assertEqual((went_dark["verdict"], went_dark["first_nonblank_frame"]), ("frozen", 600))
+
+    def test_mostly_blank_with_a_blank_end_is_not_a_pass(self):
+        # BattleTanx: Global Assault on paraLLEl-RSP, November 20: an intro card at 1800 and 3600, black otherwise.
+        cards = self.classify(synthetic(list("abcdefgh"), blank=[600, 1200, 2400, 3000, 4200, 4800]))
+        self.assertEqual((cards["verdict"], cards["sub_class"]), ("blank", "mostly-blank"))
+        # Dark stretches that end on a picture stay a pass.
+        self.assertEqual(self.classify(synthetic(list("abcdefgh"), blank=PLAN["captures"][:6]))["verdict"], "pass")
+
+    def test_one_picture_with_local_motion_is_frozen(self):
+        def thumb(level, ripple=0):
+            return bytes([level] * 180 + [(level + ripple) % 256] * 12).hex()
+        # Banjo-Tooie on integration paraLLEl-RSP: one scene for the whole run, only its water moves.
+        water = [thumb(90, r) for r in (20, 30, 40, 25, 35, 15, 45, 30)]
+        stuck = self.classify(synthetic(list("abcdefgh"), thumbs=water))
+        self.assertEqual((stuck["verdict"], stuck["sub_class"]), ("frozen", "near-static"))
+        # Screens that change and then wait at a menu with motion stay a pass.
+        menus = [thumb(10), thumb(200), thumb(60)] + water[3:]
+        self.assertEqual(self.classify(synthetic(list("abcdefgh"), thumbs=menus))["verdict"], "pass")
+
+    def test_thumbnails_follow_the_picture(self):
+        from PIL import Image
+
+        scene = Image.new("RGB", (640, 480), (40, 120, 200))
+        moved = scene.copy()
+        moved.paste((255, 255, 255), (0, 0, 40, 30))  # local motion in one corner
+        other = Image.new("RGB", (640, 480), (200, 40, 40))
+        a, b, c = (verdicts.capture_thumbnail(i) for i in (scene, moved, other))
+        self.assertLessEqual(verdicts.thumbnail_distance(a, b), verdicts.NEAR_STATIC_MAD)
+        self.assertGreater(verdicts.thumbnail_distance(a, c), verdicts.NEAR_STATIC_MAD)
 
     def test_session_failures(self):
         live = ["a", "b"]

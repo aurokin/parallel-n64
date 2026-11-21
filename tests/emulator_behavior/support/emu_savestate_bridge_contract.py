@@ -212,16 +212,19 @@ def check_rdp_trailer(source):
     assert "vi state    frame count 4242  last drawn 4241  previous blank True" in report
     assert "rsp state   task locked True" in report
     assert "vi state" not in bridge.inspect(with_rsp)
-    # A full-size PRHR (1 MiB: the state is then longer than next's fixed
-    # queue, so the layout is told apart by the trailers); ours only,
-    # reported, and the hidden bits can be dumped.
+    # PRDC (a pending partial DP command) and a full-size PRHR (1 MiB: the state
+    # is then longer than next's fixed queue, so the layout is told apart by the
+    # trailers); ours only, reported, and the hidden bits can be dumped.
+    ingest = struct.pack("<2I", 3, 12) + bytes(range(168))
     hidden = bytearray(b"\xff" * (1 << 20))
     hidden[0] = 0xfc                     # halfword 0: bits 0
     hidden[-1] = 0x7f                    # last halfword: bits 1
-    with_all = with_vi + b"PRHR" + struct.pack("<2I", 1, len(hidden)) + bytes(hidden)
-    assert bridge.to_gliden64(with_all) == bridge.to_gliden64(source), "the hidden chunk is ours only"
+    with_all = (with_vi + b"PRDC" + struct.pack("<2I", 1, len(ingest)) + ingest
+                + b"PRHR" + struct.pack("<2I", 1, len(hidden)) + bytes(hidden))
+    assert bridge.to_gliden64(with_all) == bridge.to_gliden64(source), "the new chunks are ours only"
     report = bridge.inspect(with_all)
     assert "layout      parallel-n64" in report
+    assert "dp ingest   pending 9 doublewords (positions 3..12)" in report
     assert "hidden rdram 1048576 bytes for 8 MiB of RDRAM; 2 halfwords with hidden bits other than 3" in report
     assert "vi state    frame count 4242" in report
     assert bridge.dump_hidden(with_all) == bytes(hidden)

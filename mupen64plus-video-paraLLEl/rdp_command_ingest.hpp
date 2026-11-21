@@ -127,6 +127,67 @@ inline void process_command_ingest(CommandIngestState &state,
 	state.cmd_cur = 0;
 	dpc_current_reg = dpc_end_reg;
 }
+
+// Capacity of the ingest buffer in doublewords; a list that would run past it
+// is dropped (the check at the top of process_command_ingest).
+constexpr unsigned CommandIngestCapacity = 0x00040000 >> 3;
+// After a call, only a command whose words have not all arrived is left
+// (cmd_cur..cmd_ptr): every complete one is consumed, and the longest command
+// (a shaded, textured, Z-buffered triangle) is 22 doublewords.
+constexpr unsigned CommandIngestMaxPending = 21;
+
+// Savestate payload ("PRDC", docs/SAVESTATE_FORMAT.md), little-endian:
+// cmd_cur, cmd_ptr (doubleword positions; the overflow check depends on
+// where in the buffer the pending words sit), then the pending doublewords as
+// they were read, zero-padded to CommandIngestMaxPending.
+constexpr size_t CommandIngestSavestateSize = 8 + 8 * CommandIngestMaxPending;
+
+inline void put_ingest_word(uint8_t *p, uint32_t v)
+{
+	p[0] = uint8_t(v);
+	p[1] = uint8_t(v >> 8);
+	p[2] = uint8_t(v >> 16);
+	p[3] = uint8_t(v >> 24);
+}
+
+inline uint32_t get_ingest_word(const uint8_t *p)
+{
+	return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+// Returns false for a state that does not satisfy the bounds above (which the
+// ingest never leaves); the save then fails rather than store it.
+inline bool encode_command_ingest(const CommandIngestState &state, uint8_t *out)
+{
+	if (state.cmd_cur < 0 || state.cmd_ptr < state.cmd_cur ||
+	    unsigned(state.cmd_ptr - state.cmd_cur) > CommandIngestMaxPending ||
+	    unsigned(state.cmd_ptr) > CommandIngestCapacity)
+		return false;
+	for (size_t i = 0; i < CommandIngestSavestateSize; i++)
+		out[i] = 0;
+	put_ingest_word(out + 0, uint32_t(state.cmd_cur));
+	put_ingest_word(out + 4, uint32_t(state.cmd_ptr));
+	for (int i = 0; i < 2 * (state.cmd_ptr - state.cmd_cur); i++)
+		put_ingest_word(out + 8 + 4 * i, state.cmd_data[2 * state.cmd_cur + i]);
+	return true;
+}
+
+// Restores the positions and the pending words into `state.cmd_data`; returns
+// false, leaving the state empty, for a payload outside the bounds.
+inline bool decode_command_ingest(CommandIngestState &state, const uint8_t *in)
+{
+	uint32_t cur = get_ingest_word(in + 0);
+	uint32_t ptr = get_ingest_word(in + 4);
+	state.cmd_cur = 0;
+	state.cmd_ptr = 0;
+	if (ptr < cur || ptr - cur > CommandIngestMaxPending || ptr > CommandIngestCapacity)
+		return false;
+	for (uint32_t i = 0; i < 2 * (ptr - cur); i++)
+		state.cmd_data[2 * cur + i] = get_ingest_word(in + 8 + 4 * i);
+	state.cmd_cur = int(cur);
+	state.cmd_ptr = int(ptr);
+	return true;
+}
 }
 }
 

@@ -16,7 +16,7 @@ little-endian on every host.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRSP`, then, when
-   ParaLLEl-RDP is the renderer, `PRVI` and `PRHR`.
+   ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
 
 The size of a state is fixed for a configuration except for the event queue,
 which takes 8 bytes per pending event (at most 16) plus the terminator; every
@@ -106,9 +106,32 @@ copies of RDRAM, the previous presented image) to a fresh renderer's values, as
 the rest of the machine returns to power-on; a renderer restart (frontend video
 reinitialisation) also starts them from 0.
 
+## `PRDC` version 1: DP command ingest
+
+Written when ParaLLEl-RDP is the renderer, after `PRVI`, 176 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | `cmd_cur`: doubleword position of the first pending word in the ingest buffer |
+| 4 | 4 | `cmd_ptr`: position after the last |
+| 8 | 168 | the pending doublewords as read (two `u32` each), zero-padded |
+
+A `DPC_END` write hands the renderer every complete command up to `DPC_END` at
+once, inside the write (also while the DP is frozen); what is left is the
+start of a command whose remaining words a later `DPC_END` write will deliver.
+The longest command (shaded, textured, Z-buffered triangle) is 22 doublewords,
+and the ingest consumes every complete command, so at most 21 are pending; the
+writer refuses (the save fails) and the reader ignores a payload with more, or
+with positions past the 32768-doubleword buffer. The positions are kept
+because the ingest drops a list that would run past the end of its buffer.
+Nothing else waits between a `DPC_END` write and the renderer: the renderer's
+command ring and queued work are drained by the save's renderer sync.
+
+A state without `PRDC` loads with nothing pending.
+
 ## `PRHR` version 1: hidden RDRAM
 
-Written when ParaLLEl-RDP is the renderer, after `PRVI`: RDRAM's hidden
+Written when ParaLLEl-RDP is the renderer, after `PRDC`: RDRAM's hidden
 ("ninth") bits, which the RDP writes with coverage (or 3, or a copy of the
 low colour bit) and reads when it blends over memory and the VI reads for
 anti-aliasing. Two bits per 16-bit halfword (the hidden bits of its two

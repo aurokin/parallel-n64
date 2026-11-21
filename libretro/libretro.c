@@ -47,6 +47,7 @@ int InitGfx(void);
 
 /* The renderer defines the PRVI payload that the savestate code frames. */
 typedef char parallel_vi_state_size_matches[(PARALLEL_VI_STATE_SIZE == SAVESTATE_VI_PAYLOAD) ? 1 : -1];
+typedef char parallel_dp_ingest_size_matches[(PARALLEL_DP_INGEST_STATE_SIZE == SAVESTATE_DP_INGEST_PAYLOAD) ? 1 : -1];
 
 static struct retro_hw_render_callback hw_render;
 static struct retro_hw_render_context_negotiation_interface_vulkan hw_context_negotiation;
@@ -555,6 +556,8 @@ void reinit_gfx_plugin(void)
           savestate_vi_state_set = parallel_set_vi_state;
           poweron_renderer = parallel_power_on;
           savestate_renderer_sync = parallel_savestate_sync;
+          savestate_dp_ingest_get = parallel_get_dp_ingest;
+          savestate_dp_ingest_set = parallel_set_dp_ingest;
           savestate_hidden_rdram_get = parallel_get_hidden_rdram;
           savestate_hidden_rdram_set = parallel_set_hidden_rdram;
        }
@@ -566,6 +569,8 @@ void reinit_gfx_plugin(void)
           savestate_vi_state_set = NULL;
           poweron_renderer = NULL;
           savestate_renderer_sync = NULL;
+          savestate_dp_ingest_get = NULL;
+          savestate_dp_ingest_set = NULL;
           savestate_hidden_rdram_get = NULL;
           savestate_hidden_rdram_set = NULL;
           if (log_cb)
@@ -584,6 +589,8 @@ void deinit_gfx_plugin(void)
     savestate_vi_state_set = NULL;
     poweron_renderer = NULL;
     savestate_renderer_sync = NULL;
+    savestate_dp_ingest_get = NULL;
+    savestate_dp_ingest_set = NULL;
     savestate_hidden_rdram_get = NULL;
     savestate_hidden_rdram_set = NULL;
     parallel_deinit();

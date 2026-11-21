@@ -1,15 +1,15 @@
-/* ParaLLEl-RDP's machine state in savestates: RDRAM's hidden bits ("PRHR")
- * after PRVI. Checked here, with the
+/* ParaLLEl-RDP's machine state in savestates: the DP ingest's partial command
+ * ("PRDC") and RDRAM's hidden bits ("PRHR") after PRVI. Checked here, with the
  * renderer replaced by hooks that record their calls:
  *  - savestates_get_m64p_size (what retro_serialize_size returns) is exactly
  *    the number of bytes a save writes, with and without the renderer, and a
  *    fixed number for a configuration (it calls no renderer hook);
  *  - the renderer is drained before RDRAM is written, so a write it still had
  *    outstanding is in the saved RDRAM;
- *  - the chunk's position and size (dram_size / 8, so 1 MiB for 8 MiB of
+ *  - the chunks' order and sizes (PRHR: dram_size / 8, so 1 MiB for 8 MiB of
  *    RDRAM and 512 KiB for 4 MiB);
- *  - a load hands the payload back, and a state without the chunk loads and
- *    hands NULL (hidden RDRAM all 3s). */
+ *  - a load hands the payloads back, and a state without the chunks loads and
+ *    hands NULL (nothing pending, hidden RDRAM all 3s). */
 #include "main/device.h"
 #include "main/rom.h"
 #include "main/savestates.h"
@@ -59,15 +59,24 @@ static void set_rsp(const struct rsp_arch_state* state) { (void)state; }
 /* The renderer, as hooks. */
 #define LATE_WORD 100            /* RDRAM word a still-running RDP command writes */
 #define LATE_VALUE 0xCAFEF00Du
-static unsigned syncs, noise_gets, vi_gets, hidden_gets;
-static const unsigned char *hidden_loaded;
+static unsigned syncs, noise_gets, vi_gets, dp_gets, hidden_gets;
+static const unsigned char *dp_loaded, *hidden_loaded;
 static size_t hidden_loaded_size;
-static unsigned hidden_sets;
+static unsigned dp_sets, hidden_sets;
 static void sync(void) { ++syncs; ram[LATE_WORD] = LATE_VALUE; }
 static uint32_t noise_get(void) { ++noise_gets; return 77; }
 static void noise_set(uint32_t value) { (void)value; }
 static void vi_get(unsigned char* payload) { ++vi_gets; memset(payload, 0, SAVESTATE_VI_PAYLOAD); }
 static void vi_set(const unsigned char* payload) { (void)payload; }
+static int dp_get(unsigned char* payload)
+{
+    size_t i;
+    ++dp_gets;
+    for (i = 0; i < SAVESTATE_DP_INGEST_PAYLOAD; i++)
+        payload[i] = (unsigned char)(0x40 + i);
+    return 1;
+}
+static void dp_set(const unsigned char* payload) { ++dp_sets; dp_loaded = payload; }
 static void hidden_get(unsigned char* packed, size_t size)
 {
     size_t i;
@@ -89,6 +98,8 @@ static void attach(int on)
     savestate_rdp_noise_set = on ? noise_set : NULL;
     savestate_vi_state_get = on ? vi_get : NULL;
     savestate_vi_state_set = on ? vi_set : NULL;
+    savestate_dp_ingest_get = on ? dp_get : NULL;
+    savestate_dp_ingest_set = on ? dp_set : NULL;
     savestate_hidden_rdram_get = on ? hidden_get : NULL;
     savestate_hidden_rdram_set = on ? hidden_set : NULL;
 }
@@ -118,7 +129,7 @@ static unsigned char* save_exact(size_t* size)
 
 int main(void)
 {
-    const size_t prhr_8 = 12 + (8u << 20) / 8;
+    const size_t prhr_8 = 12 + (8u << 20) / 8, prdc = 12 + SAVESTATE_DP_INGEST_PAYLOAD;
     size_t size, size4, bare, i, rdram_at = 0;
     unsigned char *data, *old;
 
@@ -143,18 +154,20 @@ int main(void)
     attach(1);
     size = savestates_get_m64p_size();
     assert(size == savestates_get_m64p_size());
-    assert(syncs == 0 && noise_gets == 0 && vi_gets == 0 && hidden_gets == 0);
-    assert(size == bare + 12 + 24 + prhr_8);   /* PRDP, PRVI, PRHR */
+    assert(syncs == 0 && noise_gets == 0 && vi_gets == 0 && dp_gets == 0 && hidden_gets == 0);
+    assert(size == bare + 12 + 24 + prdc + prhr_8);   /* PRDP, PRVI, PRDC, PRHR */
 
     data = save_exact(&size);
     /* Two complete saves in save_exact (and one that did not fit). */
-    assert(syncs >= 2 && hidden_gets >= 2);
+    assert(syncs >= 2 && dp_gets >= 2 && hidden_gets >= 2);
 
-    /* Order and size at the end: ... PRSP, PRVI, PRHR. */
+    /* Order and sizes at the end: ... PRSP, PRVI, PRDC, PRHR. */
     assert(memcmp(data + size - prhr_8, "PRHR", 4) == 0);
     assert(le32(data + size - prhr_8 + 4) == 1 && le32(data + size - prhr_8 + 8) == (8u << 20) / 8);
-    assert(memcmp(data + size - prhr_8 - 24, "PRVI", 4) == 0);
-    assert(memcmp(data + size - prhr_8 - 24 - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + size - prhr_8 - prdc, "PRDC", 4) == 0);
+    assert(le32(data + size - prhr_8 - prdc + 8) == SAVESTATE_DP_INGEST_PAYLOAD);
+    assert(memcmp(data + size - prhr_8 - prdc - 24, "PRVI", 4) == 0);
+    assert(memcmp(data + size - prhr_8 - prdc - 24 - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
 
     /* The renderer was drained before RDRAM was written. */
     for (i = 0; i + 8 <= size; i += 4)
@@ -169,13 +182,16 @@ int main(void)
     /* A load hands back what was saved. */
     ram[LATE_WORD] = 0;
     assert(savestates_load_m64p(data, size));
+    assert(dp_sets == 1 && dp_loaded == data + size - prhr_8 - prdc + 12);
+    assert(dp_loaded[0] == 0x40 && dp_loaded[SAVESTATE_DP_INGEST_PAYLOAD - 1] == (unsigned char)(0x40 + 175));
     assert(hidden_sets == 1 && hidden_loaded == data + size - prhr_8 + 12 && hidden_loaded_size == (8u << 20) / 8);
     assert(hidden_loaded[(8u << 20) / 8 - 1] == (unsigned char)((((8u << 20) / 8 - 1) * 7) + (((8u << 20) / 8 - 1) >> 12)));
 
-    /* A state from before the chunk (ends at PRVI) loads and gets NULL. */
-    old = malloc(size - prhr_8);
-    memcpy(old, data, size - prhr_8);
-    assert(savestates_load_m64p(old, size - prhr_8));
+    /* A state from before the chunks (ends at PRVI) loads; both get NULL. */
+    old = malloc(size - prhr_8 - prdc);
+    memcpy(old, data, size - prhr_8 - prdc);
+    assert(savestates_load_m64p(old, size - prhr_8 - prdc));
+    assert(dp_sets == 2 && dp_loaded == NULL);
     assert(hidden_sets == 2 && hidden_loaded == NULL);
     free(old);
 

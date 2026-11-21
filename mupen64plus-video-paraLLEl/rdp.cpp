@@ -678,10 +678,31 @@ extern "C" void parallel_power_on(void)
 		RDP::frontend->power_on();
 }
 
+static_assert(PARALLEL_DP_INGEST_STATE_SIZE == RDP::detail::CommandIngestSavestateSize, "PRDC payload size");
+
 extern "C" void parallel_savestate_sync(void)
 {
 	if (RDP::frontend)
 		RDP::frontend->idle();
+}
+
+extern "C" int parallel_get_dp_ingest(unsigned char *out)
+{
+	RDP::detail::CommandIngestState state;
+	state.cmd_cur = RDP::cmd_cur;
+	state.cmd_ptr = RDP::cmd_ptr;
+	state.cmd_data = RDP::cmd_data;
+	return RDP::detail::encode_command_ingest(state, out);
+}
+
+extern "C" void parallel_set_dp_ingest(const unsigned char *in)
+{
+	RDP::detail::CommandIngestState state;
+	state.cmd_data = RDP::cmd_data;
+	if (in)
+		RDP::detail::decode_command_ingest(state, in);
+	RDP::cmd_cur = state.cmd_cur;
+	RDP::cmd_ptr = state.cmd_ptr;
 }
 
 extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size)

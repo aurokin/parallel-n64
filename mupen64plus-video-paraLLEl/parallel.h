@@ -23,9 +23,13 @@ void parallel_set_vi_state(const unsigned char *in);
  * poweron_renderer in device.h); options and caches are kept. */
 void parallel_power_on(void);
 /* Savestate support (see savestates.h): drain the renderer so RDRAM holds every
- * write of the commands it has taken; hidden RDRAM packed two bits per halfword
- * ("PRHR"; set with NULL restores the power-on 3s). */
+ * write of the commands it has taken; the DP command ingest's pending partial
+ * command ("PRDC"; get returns 0 if it cannot describe it); hidden RDRAM packed
+ * two bits per halfword ("PRHR"; set with NULL restores the power-on 3s). */
+#define PARALLEL_DP_INGEST_STATE_SIZE 176
 void parallel_savestate_sync(void);
+int parallel_get_dp_ingest(unsigned char *out);
+void parallel_set_dp_ingest(const unsigned char *in);
 void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size);
 void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size);
 bool parallel_frame_is_valid(void);

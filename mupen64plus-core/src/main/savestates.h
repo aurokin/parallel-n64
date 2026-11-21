@@ -58,7 +58,16 @@ extern void (*savestate_vi_state_set)(const unsigned char *payload);
  * RDRAM. Not called when only measuring a state. */
 extern void (*savestate_renderer_sync)(void);
 
-/* Optional "PRHR" chunk after "PRVI": RDRAM's hidden bits, two per 16-bit
+/* Optional "PRDC" chunk after "PRVI": the DP command ingest's pending partial
+ * command (a command split across DPC_END writes), SAVESTATE_DP_INGEST_PAYLOAD
+ * bytes whose layout the renderer defines. get returns 0 if it cannot describe
+ * its state; the save then fails. set receives NULL for a state without it
+ * (nothing pending). */
+#define SAVESTATE_DP_INGEST_PAYLOAD 176u
+extern int (*savestate_dp_ingest_get)(unsigned char *payload);
+extern void (*savestate_dp_ingest_set)(const unsigned char *payload);
+
+/* Optional "PRHR" chunk after "PRDC": RDRAM's hidden bits, two per 16-bit
  * halfword, four halfwords per byte, for the configured RDRAM (dram_size / 8
  * bytes). set receives NULL for a state without it (hidden RDRAM returns to
  * its power-on 3s), or the payload and its size. */

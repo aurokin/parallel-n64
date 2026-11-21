@@ -803,6 +803,13 @@ target_include_directories(emu_unit_hidden_rdram_pack_test PRIVATE
 target_compile_features(emu_unit_hidden_rdram_pack_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.hidden_rdram_pack COMMAND emu_unit_hidden_rdram_pack_test)
 
+add_executable(emu_unit_dp_ingest_savestate_test emu_unit_dp_ingest_savestate_test.cpp)
+target_include_directories(emu_unit_dp_ingest_savestate_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api")
+target_compile_features(emu_unit_dp_ingest_savestate_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.dp_ingest_savestate COMMAND emu_unit_dp_ingest_savestate_test)
+
 add_executable(emu_unit_rsp_completion_irq_test
   emu_unit_rsp_completion_irq_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"

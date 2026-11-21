@@ -66,6 +66,7 @@ OURS_EVENTS = frozenset(1 << bit for bit in range(12))
 EVENT_END = 0xFFFFFFFF
 PRSP_PAYLOAD = 712                  # rsp/rsp_state.h RSP_TRAILER_PAYLOAD
 PRVI_PAYLOAD = 12                   # main/savestates.h SAVESTATE_VI_PAYLOAD
+PRDC_PAYLOAD = 176                  # main/savestates.h SAVESTATE_DP_INGEST_PAYLOAD
 # Two-bit lanes (halfwords) per packed PRHR byte whose hidden bits are not 3.
 _NOT_FULL_LANES = bytes(sum(((b >> (2 * lane)) & 3) != 3 for lane in range(4)) for b in range(256))
 
@@ -298,6 +299,8 @@ def inspect(data: bytes) -> str:
         *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
         *([f"vi state    frame count {vi['frame_count']}  last drawn {vi['last_valid_frame_count']}  "
            f"previous blank {vi['previous_frame_blank']}"] if ours and (vi := vi_trailer(body, base_size)) is not None else []),
+        *([f"dp ingest   pending {dp['pending']} doublewords (positions {dp['cmd_cur']}..{dp['cmd_ptr']})"]
+          if ours and (dp := dp_ingest_trailer(body, base_size)) is not None else []),
         *([f"hidden rdram {hr['bytes']} bytes for {hr['halfwords'] * 2 >> 20} MiB of RDRAM; "
            f"{hr['not_full']} halfwords with hidden bits other than 3"]
           if ours and (hr := hidden_rdram_trailer(body, base_size)) is not None else []),
@@ -309,8 +312,8 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload: "PRSP", then "PRVI" and "PRHR" when ParaLLEl-RDP saved the
-    state (docs/SAVESTATE_FORMAT.md).
+    payload: "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP saved
+    the state (docs/SAVESTATE_FORMAT.md).
     """
     offset = queue_at
     while offset + 4 <= len(body):
@@ -360,6 +363,15 @@ def vi_trailer(body: bytes, queue_at: int) -> dict | None:
             frame_count, last_valid, flags = struct.unpack_from("<3I", payload, 0)
             return {"frame_count": frame_count, "last_valid_frame_count": last_valid,
                     "previous_frame_blank": bool(flags & 1)}
+    return None
+
+
+def dp_ingest_trailer(body: bytes, queue_at: int) -> dict | None:
+    """The DP ingest's pending partial command from a version-1 "PRDC" chunk, if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRDC" and version == 1 and len(payload) == PRDC_PAYLOAD:
+            cur, ptr = struct.unpack_from("<2I", payload, 0)
+            return {"cmd_cur": cur, "cmd_ptr": ptr, "pending": ptr - cur}
     return None
 
 

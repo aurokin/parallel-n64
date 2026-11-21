@@ -233,15 +233,8 @@ int main(void)
             failures++;
             continue;
          }
-         /* After an MTC0 Count the run without the save keeps a stale
-          * next_interrupt that the save rebuilds; count-write-retime (2d2f009f)
-          * retimes the queue at the write itself, and with it this case also
-          * matches. Until that lands, only the save-load agreement below holds. */
-         if (b == BODY_COUNT)
-            printf("skip %-18s %-32s saving run vs a run without the save: needs count-write-retime\n",
-                   cpu_engine_names[e], body_names[b]);
-         else {
-            why = run_forked(e, &p, (enum body)b, PLAIN, 0);
+         why = run_forked(e, &p, (enum body)b, PLAIN, 0);
+         {
             const struct record *u = &sh->end[PLAIN];
             size_t diff = 0, i;
             int ok;

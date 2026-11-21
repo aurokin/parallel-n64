@@ -269,7 +269,6 @@
     {"test": "krom.RSPCP2VEXTT", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VMULQ", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VRNDP", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VSAC", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "systemtest.base", "conditions": ["*"], "reason": "Fails sub-tests the core does not model (CPU caches, address-error exceptions, FPU flags, among others). \"Wired OOB/Random\" may fail: Random above Wired 31 is the hardware countdown, and with this core's instruction timing the test's value-dependent read loop can lock in phase with it and miss part of 0..63 (seen on both interpreters at 29e58662; the test itself notes the phase hazard). Older cores never printed a summary: 'RSP BREAK' failed on the SP_PC readback and left BROKE set, and the core then refused to start the RSP while BROKE was set, so the ROM polled SP_STATUS forever in 'RSP BREAK (within delay slot)'. Per-test results come from the IS-Viewer log."}
+    {"test": "krom.RSPCP2VSAC", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."}
   ]
 }

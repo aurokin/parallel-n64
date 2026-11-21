@@ -231,10 +231,18 @@ class ManifestContract(unittest.TestCase):
             for key in ("source", "version", "license", "redistribution"):
                 self.assertTrue(suite.get(key), f"{name}.{key}")
             self.assertIsInstance(suite.get("gating", True), bool, name)
+        subtest_roms = {t["id"]: t for t in manifest["tests"]
+                        if suites[t["suite"]]["decoder"] in decoders.SUBTEST_DECODERS}
         for entry in manifest["known_failures"]:
             self.assertIn(entry["test"], ids)
             self.assertTrue(entry["conditions"] and all(map(conditions.valid_pattern, entry["conditions"])), entry)
             self.assertTrue(entry["reason"], entry)
+            # Sub-test ROMs are gated per sub-test; a whole-ROM waiver would hide new failures.
+            self.assertNotIn(entry["test"], subtest_roms, entry)
+        for test_id, test in subtest_roms.items():
+            expectation = expectations.load(test_id)
+            self.assertIsNotNone(expectation, f"{test_id} has no expectation file")
+            self.assertEqual(expectation["rom_sha256"], test["sha256"], f"{test_id}: expectation is for another ROM")
 
 
 FAKE_ADAPTER = r'''#!/usr/bin/env python3

@@ -1,0 +1,16 @@
+{
+  "schema": "n64-conformance-expectations/1",
+  "test": "systemtest.cop0hazard",
+  "rom_sha256": "2720397ac587eb210a09064c359e1cf4a0bb81871ba28da1a2c985d2b89c66ac",
+  "conditions": ["dynamic_recompiler/parallel", "pure_interpreter/parallel"],
+  "updates": [
+    {"conditions": ["dynamic_recompiler/parallel", "pure_interpreter/parallel"], "core_commit": "4d024c34", "date": "2026-11-21", "reason": "Seeded from the 2026-11-20 Tortle conformance runs of core 4d024c34 (candidate3 = candidate-fixes 9e4cddda + candidate-cpu 8f87e491 + candidate-cxd4 32f725e9; HAVE_PARALLEL_RSP=1 build, sha256 f6c2b779): the base build in all six conditions of the 1,032-session run, the timing, cycle and cop0hazard builds on the recompiler and pure interpreter with paraLLEl-RSP. 'Wired OOB/Random' fails only on the two interpreters with paraLLEl-RSP, the phase lock of the Random countdown restored by 709e29fc.", "runs": [{"condition": "dynamic_recompiler/parallel", "core_sha256": "f6c2b7798be9588cff53400e25ff315faea41bb788c2d83479ca3f6193e818f1", "frames": 10800, "frontend_sha256": "539590b47a7ce75de9da9f0a6a6a84c0e01477308ce693043bc8d903f50364ce", "runtime_class": "linux-anv-headless-vk-1x", "summary": {"CP0-hazards": [5, 5]}}, {"condition": "pure_interpreter/parallel", "core_sha256": "f6c2b7798be9588cff53400e25ff315faea41bb788c2d83479ca3f6193e818f1", "frames": 10800, "frontend_sha256": "539590b47a7ce75de9da9f0a6a6a84c0e01477308ce693043bc8d903f50364ce", "runtime_class": "linux-anv-headless-vk-1x", "summary": {"CP0-hazards": [5, 5]}}]}
+  ],
+  "subtests": [
+    {"name": "MTC0/MFC0 COUNT hazards", "fail": [{"in": "*", "messages": 1, "digest": "4b046ff690f32661", "first": "failed: a == b expected, but a=0x2 b=0x0. First readback"}]},
+    {"name": "Random (read early)", "fail": [{"in": "*", "messages": 1, "digest": "d39334435b52c4b3", "first": "failed: a == b expected, but a=0x1b b=0x15. Wired set to 20, Random decremented 10 times"}]},
+    {"name": "SoftwareInterrupt1 (enable but disable right away)", "fail": [{"in": "*", "messages": 1, "digest": "450900f30a2eae31", "first": "failed with exception: Int"}]},
+    {"name": "SoftwareInterrupt1 (enabled, hazard)", "fail": [{"in": "*", "messages": 1, "digest": "06ec4f078faebe62", "first": "failed: a == b expected, but a=Cause { raw_value: 0x20008100, } b=Cause { raw_value: 0x100, }. Cause"}]},
+    {"name": "SoftwareInterrupt12 (enable and disable after one nop)", "fail": [{"in": "*", "messages": 1, "digest": "06ec4f078faebe62", "first": "failed: a == b expected, but a=Cause { raw_value: 0x20008100, } b=Cause { raw_value: 0x100, }. Cause"}]}
+  ]
+}

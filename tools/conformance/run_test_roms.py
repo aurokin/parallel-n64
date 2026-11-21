@@ -6,20 +6,22 @@ runner's adapter path: power on, step a fixed frame budget, capture, save the en
 state and stop. The suite's decoder (tools/conformance/decoders.py) reads the
 verdict from the saved state, so no screenshot comparison enters a gate.
 
-Outcomes per test and CPU engine:
+Every session runs one condition, a CPU engine and an RSP (`--cpucore`,
+`--rsp`), and every record states both. Outcomes per test and condition:
 
   pass        the decoder found the suite's pass evidence
-  fail        failing evidence, an unfinished test, a session error or a wrong engine
-  known-fail  a decoded failure the manifest lists for this engine (reported,
-              not gating); a session on the wrong engine still fails
+  fail        failing evidence, an unfinished test, a session error or a
+              wrong engine or RSP
+  known-fail  a decoded failure the manifest lists for this condition (reported,
+              not gating); a session on the wrong engine or RSP still fails
   fixed       a listed known failure that now passes (reported; update the manifest)
   reported    a failure in a suite marked "gating": false, which measures behaviour
               the core does not claim to model (reported, not gating)
   missing     the ROM is not staged (skip, never a pass)
 
 Exit status: 0 when nothing gating failed, 1 when a test failed or a suite is
-only partially staged, 2 for invalid arguments or a busy host, 77 when no
-selected ROM is staged.
+only partially staged, 2 for invalid arguments, an RSP the core cannot run or
+a busy host, 77 when no selected ROM is staged.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
-import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -37,16 +39,26 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "regression"))
 import run_scenarios as rs  # noqa: E402
+from conformance import conditions  # noqa: E402
 from conformance.decoders import DecodeError, decode  # noqa: E402
 from savestate_bridge import unwrap  # noqa: E402
 
-MANIFEST_SCHEMA = "n64-conformance-roms/1"
+MANIFEST_SCHEMA = "n64-conformance-roms/2"
 DEFAULT_MANIFEST = Path(__file__).resolve().with_name("test_roms.json")
+# The name each engine logs in "Starting R4300 emulator: <name>".
 ENGINES = {
     "dynamic_recompiler": "Dynamic Recompiler",
     "cached_interpreter": "Cached Interpreter",
     "pure_interpreter": "Pure Interpreter",
 }
+assert tuple(ENGINES) == conditions.ENGINES
+# The plugin prefix of each RSP's exported entry points (mupen64plus-core
+# src/plugin/plugin.c DEFINE_RSP). A core built without HAVE_PARALLEL_RSP has
+# no paraLLEl entry points and silently runs CXD4 when asked for paraLLEl.
+RSP_SYMBOLS = {"cxd4": b"cxd4DoRspCycles", "parallel": b"parallelRSPDoRspCycles"}
+assert tuple(RSP_SYMBOLS) == conditions.RSPS
+# libretro.c library_version: "<version> <short commit>" when built in a git checkout.
+CORE_VERSION_RE = re.compile(rb"\x00(\d+\.\d+[0-9A-Za-z.\-]*) ([0-9a-f]{7,40})\x00")
 GATING_FAILURES = {"fail"}
 
 
@@ -57,10 +69,52 @@ def load_manifest(path: Path) -> dict[str, Any]:
     return manifest
 
 
-def known_failure(manifest: dict[str, Any], test_id: str, cpucore: str) -> dict[str, Any] | None:
+def known_failure(manifest: dict[str, Any], test_id: str, cond: str) -> dict[str, Any] | None:
+    """The whole-ROM known failure listed for this test and condition (`<engine>/<rsp>` patterns)."""
     for entry in manifest.get("known_failures", []):
-        if entry["test"] == test_id and ("*" in entry["cpucores"] or cpucore in entry["cpucores"]):
+        if entry["test"] == test_id and any(conditions.matches(p, cond) for p in entry["conditions"]):
             return entry
+    return None
+
+
+def core_identity(core: Path) -> dict[str, Any]:
+    """What the core binary itself says: the RSPs it contains and the commit it was built from."""
+    data = core.read_bytes()
+    found = CORE_VERSION_RE.findall(data)
+    version = found[0] if len(found) == 1 else None
+    return {"core_rsps": [rsp for rsp, symbol in RSP_SYMBOLS.items() if symbol in data],
+            "core_version": b" ".join(version).decode() if version else None,
+            "core_build_commit": version[1].decode() if version else None}
+
+
+def config_value(path: Path, key: str) -> str | None:
+    """The last `key = "value"` in a RetroArch config or core options file."""
+    value = None
+    for line in path.read_text(errors="replace").splitlines():
+        name, sep, rest = line.partition("=")
+        if sep and name.strip() == key:
+            value = rest.strip().strip('"')
+    return value
+
+
+def rsp_conflict(extra_append_config: Path | None, rsp: str) -> str | None:
+    """Why a session would not run `rsp`, if the caller's config redirects the core options.
+
+    The adapter writes the requested RSP into its own core options file; an
+    extra append config that sets core_options_path replaces that file, so
+    the replacement must select the same RSP.
+    """
+    if extra_append_config is None:
+        return None
+    options = config_value(extra_append_config, "core_options_path")
+    if options is None:
+        return None
+    path = Path(options).expanduser()
+    if not path.is_file():
+        return f"{extra_append_config} points core_options_path at {path}, which does not exist"
+    selected_rsp = config_value(path, "parallel-n64-rspplugin")
+    if selected_rsp != rsp:
+        return f"{path} (core_options_path of {extra_append_config}) selects RSP {selected_rsp!r}, not {rsp!r}"
     return None
 
 
@@ -102,12 +156,23 @@ def engine_started(log_text: str) -> str | None:
     return None
 
 
+def session_env(args: argparse.Namespace) -> dict[str, str]:
+    """The adapter writes both overrides into the session's core options."""
+    return {"PARALLEL_N64_CPUCORE_OVERRIDE": args.cpucore, "PARALLEL_N64_RSPPLUGIN_OVERRIDE": args.rsp}
+
+
+def base_record(args: argparse.Namespace, ctx: rs.RunContext) -> dict[str, Any]:
+    """The fields every record starts with: its condition and the identities of what ran."""
+    return {"cpucore": args.cpucore, "rsp": args.rsp, "condition": conditions.condition(args.cpucore, args.rsp),
+            "runtime_class": args.runtime_class, **ctx.identities, **args.core_identity}
+
+
 def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunContext,
             manifest: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     frames = int(test.get("frames", suite["frames"]))
     capture = (rs.Checkpoint(frames, True, ()),) if not args.no_capture else ()
     scenario = rs.Scenario(
-        path=args.manifest, data={}, id=f"{test['id']}.{args.cpucore}", rom_sha256=test["sha256"],
+        path=args.manifest, data={}, id=f"{test['id']}.{args.cpucore}.{args.rsp}", rom_sha256=test["sha256"],
         start={"kind": "power-on"}, program=(f"STEP_FRAME {frames}",), checkpoints=capture,
         save_end=True, tags={"suite": test["suite"]}, modes=("off",))
     # Frames are VI-paced: a suite that keeps the CPU busy between VI interrupts
@@ -116,25 +181,32 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     ctx.args.step_chunk = int(suite.get("step_chunk", 600))
     ctx.args.ttl = suite.get("ttl_seconds")
     # A suite may need core debug features, e.g. the IS-Viewer for its output.
-    ctx.args.env = {"PARALLEL_N64_CPUCORE_OVERRIDE": args.cpucore, **suite.get("env", {})}
+    ctx.args.env = {**session_env(args), **suite.get("env", {})}
     record = rs.run_scenario(scenario, ctx)
     bundle = ctx.out / record["bundle"]
     log_path = bundle / "logs" / "retroarch.log"
     log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     engine = engine_started(log_text) if log_text else None
+    launch_options = bundle / "core-options.launch.opt"
+    rsp_option = config_value(launch_options, "parallel-n64-rspplugin") if launch_options.is_file() else None
     result: dict[str, Any] = {
-        "test": test["id"], "suite": test["suite"], "cpucore": args.cpucore, "engine_logged": engine,
-        "rom_sha256": test["sha256"], "frames": frames, "core_sha256": record["core_sha256"],
-        "frontend_sha256": record["frontend_sha256"], "runtime_class": args.runtime_class,
+        "test": test["id"], "suite": test["suite"], **base_record(args, ctx), "engine_logged": engine,
+        "rsp_option": rsp_option, "rom_sha256": test["sha256"], "frames": frames,
+        "core_sha256": record["core_sha256"], "frontend_sha256": record["frontend_sha256"],
         "exit_class": record["exit_class"], "wall_seconds": record["wall_seconds"],
         "bundle": record["bundle"], "log_flags": record["log_flags"], "verdict": None, "detail": "",
         "observed": {},
     }
-    known = known_failure(manifest, test["id"], args.cpucore)
+    cond = result["condition"]
+    known = known_failure(manifest, test["id"], cond)
     # A logged wrong engine gates even when the session then crashed or hung,
-    # so a known failure cannot hide a run on the wrong engine.
+    # so a known failure cannot hide a run on the wrong engine. The core logs
+    # no RSP name, so the RSP check is the option the adapter launched with.
     if engine is not None and engine != ENGINES[args.cpucore]:
         result.update(verdict="wrong-engine", detail=f"engine {engine!r} started, expected {ENGINES[args.cpucore]!r}")
+    elif launch_options.is_file() and rsp_option != args.rsp:
+        result.update(verdict="wrong-rsp", detail=f"session launched with RSP option {rsp_option!r}, "
+                                                  f"expected {args.rsp!r}")
     elif record["exit_class"] != "clean":
         result.update(verdict="error", detail=f"{record['exit_class']}: {record['error'] or ''}".strip())
     elif engine is None:
@@ -146,9 +218,11 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
             result.update(verdict=verdict.status, detail=verdict.detail, observed=verdict.observed)
         except (IndexError, DecodeError, ValueError) as error:
             result.update(verdict="error", detail=f"end state unreadable: {error}")
-    # Session errors and wrong engines never qualify for a waiver.
-    result["outcome"] = ("fail" if result["verdict"] in ("wrong-engine", "error")
-                         else classify(result["verdict"], known, result["observed"]))
+    # Session errors and wrong engines or RSPs never qualify for a waiver.
+    if result["verdict"] in ("wrong-engine", "wrong-rsp", "error"):
+        result["outcome"] = "fail"
+    else:
+        result["outcome"] = classify(result["verdict"], known, result["observed"])
     if result["outcome"] == "fail" and not suite.get("gating", True):
         result["outcome"] = "reported"
     if known:
@@ -167,8 +241,9 @@ def write_report(out: Path, results: list[dict[str, Any]], missing: list[dict[st
     lines = ["# Conformance test ROM report", ""]
     if results:
         first = results[0]
-        lines += [f"Core `{first['core_sha256']}`, frontend `{first['frontend_sha256']}`, "
-                  f"engine `{first['cpucore']}`, runtime class `{first['runtime_class']}`.", ""]
+        lines += [f"Core `{first['core_sha256']}` ({first.get('core_version') or 'no embedded version'}), "
+                  f"frontend `{first['frontend_sha256']}`, engine `{first['cpucore']}`, RSP `{first['rsp']}`, "
+                  f"runtime class `{first['runtime_class']}`.", ""]
     lines += ["Outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
               + (f", missing {len(missing)}" if missing else "") + ".", ""]
     for suite_id, suite in manifest["suites"].items():
@@ -205,6 +280,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--runtime-class", required=True, help="caller-declared runtime class label")
     parser.add_argument("--cpucore", choices=sorted(ENGINES), default="dynamic_recompiler",
                         help="parallel-n64-cpucore for every session (default dynamic_recompiler)")
+    parser.add_argument("--rsp", choices=sorted(RSP_SYMBOLS), required=True,
+                        help="parallel-n64-rspplugin for every session; the core must contain it")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--select", action="append", default=[], help="id glob or suite=a,b; all must match")
     parser.add_argument("--record-waiver-counts", action="store_true",
@@ -219,6 +296,13 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         if not getattr(args, name).is_file():
             parser.error(f"--{name.replace('_', '-')} not found: {getattr(args, name)}")
     args.manifest = args.manifest.resolve()
+    args.core_identity = core_identity(args.core)
+    if args.rsp not in args.core_identity["core_rsps"]:
+        parser.error(f"--rsp {args.rsp}: {args.core} contains only {args.core_identity['core_rsps'] or 'no known RSP'}"
+                     " (paraLLEl-RSP needs a HAVE_PARALLEL_RSP=1 build)")
+    conflict = rsp_conflict(args.extra_append_config, args.rsp)
+    if conflict:
+        parser.error(f"--rsp {args.rsp}: {conflict}")
     return args
 
 
@@ -234,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     present = [(t, path) for t, path in staged if path.is_file()]
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    print(f"[conformance] {len(present)} of {len(tests)} selected ROMs staged; engine {args.cpucore}")
+    print(f"[conformance] {len(present)} of {len(tests)} selected ROMs staged; engine {args.cpucore}, RSP {args.rsp}")
     if missing:
         print(f"[conformance] not staged (skipped): {', '.join(t['id'] for t in missing[:12])}"
               + (" ..." if len(missing) > 12 else "")
@@ -250,10 +334,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     runner_args = argparse.Namespace(
         core=args.core, retroarch_bin=args.retroarch_bin, base_config=args.base_config,
-        env={"PARALLEL_N64_CPUCORE_OVERRIDE": args.cpucore},
+        env=session_env(args),
         extra_append_config=args.extra_append_config, mode="off", pack=None, pack_map=None,
         rom=None, rom_map=None, blobs=None, ttl=None, step_chunk=600, orphan_grace=args.orphan_grace,
-        hires_summary_interval=600, runtime_class=f"{args.runtime_class}.{args.cpucore}")
+        hires_summary_interval=600, runtime_class=f"{args.runtime_class}.{args.cpucore}.{args.rsp}")
     ctx = rs.RunContext(args=runner_args, adapter=adapter, out=out, condition=f"off:{runner_args.runtime_class}",
                         identities={"core_sha256": rs.sha256_file(args.core),
                                     "frontend_sha256": rs.sha256_file(args.retroarch_bin)})
@@ -263,22 +347,20 @@ def main(argv: list[str] | None = None) -> int:
     with (out / "results.jsonl").open("a") as sink:
         for test, rom in present:
             if rs.sha256_file(rom) != test["sha256"]:
-                result = {"test": test["id"], "suite": test["suite"], "cpucore": args.cpucore, "verdict": "error",
-                          "outcome": "fail", "detail": f"{rom} does not match the manifest sha256", "bundle": None,
-                          "core_sha256": ctx.identities["core_sha256"],
-                          "frontend_sha256": ctx.identities["frontend_sha256"], "runtime_class": args.runtime_class}
+                result = {"test": test["id"], "suite": test["suite"], **base_record(args, ctx), "verdict": "error",
+                          "outcome": "fail", "detail": f"{rom} does not match the manifest sha256", "bundle": None}
             else:
                 result = run_one(test, suites[test["suite"]], rom, ctx, manifest, args)
             results.append(result)
             sink.write(json.dumps(result, sort_keys=True) + "\n")
             sink.flush()
-            print(f"[conformance] {test['id']} [{args.cpucore}]: {result['outcome']} ({result['detail']})")
+            print(f"[conformance] {test['id']} [{result['condition']}]: {result['outcome']} ({result['detail']})")
             if "orphan-survived" in result.get("log_flags", []):
                 print("[conformance] a frontend process survived reaping; stopping the run.", file=sys.stderr)
                 aborted = True
                 break
     if args.record_waiver_counts:
-        review = [{"test": r["test"], "cpucores": [r["cpucore"]],
+        review = [{"test": r["test"], "conditions": [r["condition"]],
                    "counts": {"pass": r["observed"]["pass_cells"], "fail": r["observed"]["fail_cells"]}}
                   for r in results if r.get("known_failure") and r.get("verdict") in ("pass", "fail")
                   and "pass_cells" in r.get("observed", {}) and "fail_cells" in r["observed"]]

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run one public conformance-ROM suite (tools/conformance/test_roms.json) on
-# every selected CPU engine and fail on any failure the manifest does not list.
+# every selected condition (CPU engine x RSP) and fail on any failure the
+# manifest does not list.
 #
 # Usage: emu_conformance_test_roms.sh <suite>
 #
@@ -10,6 +11,8 @@
 #                                      stage with tools/conformance/fetch_test_roms.py)
 #   EMU_CONFORMANCE_CORE               core (default ./paralleish_libretro.so)
 #   EMU_CONFORMANCE_CPUCORES           engines (default: all three)
+#   EMU_CONFORMANCE_RSPS               RSPs (default: cxd4, and parallel when the
+#                                      core is built with paraLLEl-RSP)
 #   EMU_CONFORMANCE_RUNTIME_CLASS      runtime class label (default local-4x)
 #   EMU_CONFORMANCE_OUT                output root (default artifacts/conformance-roms)
 #   RETROARCH_BIN, RETROARCH_BASE_CONFIG, RETROARCH_EXTRA_APPEND_CONFIG (optional)
@@ -27,6 +30,7 @@ fi
 ROMS="${EMU_CONFORMANCE_ROMS:-$REPO_ROOT/assets/conformance-roms}"
 CORE_PATH="${EMU_CONFORMANCE_CORE:-$REPO_ROOT/paralleish_libretro.so}"
 CPUCORES="${EMU_CONFORMANCE_CPUCORES:-dynamic_recompiler cached_interpreter pure_interpreter}"
+RSPS="${EMU_CONFORMANCE_RSPS:-}"
 RUNTIME_CLASS="${EMU_CONFORMANCE_RUNTIME_CLASS:-local-4x}"
 OUT_ROOT="${EMU_CONFORMANCE_OUT:-$REPO_ROOT/artifacts/conformance-roms}"
 RETROARCH_BIN="${RETROARCH_BIN:-$(command -v retroarch || true)}"
@@ -51,6 +55,17 @@ if [[ ! -f "$RETROARCH_BASE_CONFIG" ]]; then
   exit 1
 fi
 
+if [[ -z "$RSPS" ]]; then
+  # The runner refuses an RSP the core lacks; by default run the ones it has
+  # (paraLLEl-RSP's entry points exist only in HAVE_PARALLEL_RSP=1 builds).
+  RSPS="cxd4"
+  if grep -qa parallelRSPDoRspCycles "$CORE_PATH"; then
+    RSPS="cxd4 parallel"
+  else
+    echo "NOTE: $CORE_PATH has no paraLLEl-RSP; running the cxd4 conditions only."
+  fi
+fi
+
 extra=()
 if [[ -n "${RETROARCH_EXTRA_APPEND_CONFIG:-}" ]]; then
   extra+=(--extra-append-config "$RETROARCH_EXTRA_APPEND_CONFIG")
@@ -60,22 +75,24 @@ out="$OUT_ROOT/$SUITE-$(date -u +%Y%m%dT%H%M%SZ)"
 ran=0
 failed=0
 for cpucore in $CPUCORES; do
-  set +e
-  python3 "$REPO_ROOT/tools/conformance/run_test_roms.py" \
-    --roms "$ROMS" --select "suite=$SUITE" --cpucore "$cpucore" \
-    --core "$CORE_PATH" --retroarch-bin "$RETROARCH_BIN" --base-config "$RETROARCH_BASE_CONFIG" \
-    "${extra[@]}" --runtime-class "$RUNTIME_CLASS" --out "$out/$cpucore"
-  status=$?
-  set -e
-  case "$status" in
-    0) ran=1 ;;
-    77)
-      echo "SKIP: no $SUITE ROM is staged under $ROMS (see tools/conformance/README.md)."
-      exit 77
-      ;;
-    1) ran=1; failed=1 ;;
-    *) echo "FAIL: conformance runner exited with status $status." >&2; exit 1 ;;
-  esac
+  for rsp in $RSPS; do
+    set +e
+    python3 "$REPO_ROOT/tools/conformance/run_test_roms.py" \
+      --roms "$ROMS" --select "suite=$SUITE" --cpucore "$cpucore" --rsp "$rsp" \
+      --core "$CORE_PATH" --retroarch-bin "$RETROARCH_BIN" --base-config "$RETROARCH_BASE_CONFIG" \
+      "${extra[@]}" --runtime-class "$RUNTIME_CLASS" --out "$out/$rsp/$cpucore"
+    status=$?
+    set -e
+    case "$status" in
+      0) ran=1 ;;
+      77)
+        echo "SKIP: no $SUITE ROM is staged under $ROMS (see tools/conformance/README.md)."
+        exit 77
+        ;;
+      1) ran=1; failed=1 ;;
+      *) echo "FAIL: conformance runner exited with status $status." >&2; exit 1 ;;
+    esac
+  done
 done
 
 if ((failed)); then

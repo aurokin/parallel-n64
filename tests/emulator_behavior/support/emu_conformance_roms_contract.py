@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / "tools"
 sys.path.insert(0, str(TOOLS))
 from conformance import run_test_roms as runner
-from conformance import decoders  # noqa: E402
+from conformance import conditions, decoders  # noqa: E402
 from conformance.decoders import GPRS, PATTERNS, VI_ORIGIN, VI_WIDTH  # noqa: E402
 from savestate_bridge import RDRAM  # noqa: E402
 
@@ -206,7 +206,7 @@ class DecoderContract(unittest.TestCase):
 class ManifestContract(unittest.TestCase):
     def test_manifest_is_consistent(self):
         manifest = json.loads(MANIFEST.read_text())
-        self.assertEqual(manifest["schema"], "n64-conformance-roms/1")
+        self.assertEqual(manifest["schema"], "n64-conformance-roms/2")
         suites = manifest["suites"]
         ids = [t["id"] for t in manifest["tests"]]
         self.assertEqual(len(ids), len(set(ids)), "duplicate test ids")
@@ -227,10 +227,9 @@ class ManifestContract(unittest.TestCase):
             for key in ("source", "version", "license", "redistribution"):
                 self.assertTrue(suite.get(key), f"{name}.{key}")
             self.assertIsInstance(suite.get("gating", True), bool, name)
-        engines = {"dynamic_recompiler", "cached_interpreter", "pure_interpreter", "*"}
         for entry in manifest["known_failures"]:
             self.assertIn(entry["test"], ids)
-            self.assertTrue(set(entry["cpucores"]) <= engines, entry)
+            self.assertTrue(entry["conditions"] and all(map(conditions.valid_pattern, entry["conditions"])), entry)
             self.assertTrue(entry["reason"], entry)
 
 
@@ -256,6 +255,8 @@ if sub == "start":
                "pure_interpreter": "Pure Interpreter"}
     engine = plan.get("engine", {}).get(stem, engines[os.environ["PARALLEL_N64_CPUCORE_OVERRIDE"]])
     (bundle / "logs").mkdir(parents=True, exist_ok=True)
+    rsp = plan.get("rsp", {}).get(stem, os.environ.get("PARALLEL_N64_RSPPLUGIN_OVERRIDE", ""))
+    (bundle / "core-options.launch.opt").write_text(f'parallel-n64-rspplugin = "{rsp}"\n')
     log = f"[libretro INFO] mupen64plus: Starting R4300 emulator: {engine}\n"
     if os.environ.get("PARALLEL_N64_ISVIEWER") == "1":
         log += "".join(f"[libretro INFO] mupen64plus: isviewer: {line}\n" for line in plan.get("isviewer", {}).get(stem, []))
@@ -287,8 +288,11 @@ class RunnerContract(unittest.TestCase):
         self.adapter = self.root / "fake_adapter.py"
         self.adapter.write_text(FAKE_ADAPTER)
         self.adapter.chmod(0o755)
-        for name in ("core.so", "retroarch", "base.cfg"):
+        for name in ("retroarch", "base.cfg"):
             (self.root / name).write_bytes(name.encode())
+        # The strings a core built with both RSPs exports, and its library version.
+        (self.root / "core.so").write_bytes(b"\x00cxd4DoRspCycles\x00parallelRSPDoRspCycles\x002.0-rc2 1234abcd\x00")
+        (self.root / "cxd4-only.so").write_bytes(b"\x00cxd4DoRspCycles\x00")
         self.roms = self.root / "roms"
         (self.roms / "dillon").mkdir(parents=True)
         tests, bodies = [], {}
@@ -305,26 +309,27 @@ class RunnerContract(unittest.TestCase):
         self.plan = {"bodies": bodies, "engine": {"wrongengine": "Pure Interpreter"}}
         self.manifest = self.root / "manifest.json"
         self.manifest.write_text(json.dumps({
-            "schema": "n64-conformance-roms/1",
+            "schema": "n64-conformance-roms/2",
             "suites": {"dillon": {"title": "Dillon", "decoder": "dillon", "frames": 30,
                                   "fetch": {"kind": "zip"}}},
             "tests": tests,
-            "known_failures": [{"test": "dillon.known", "cpucores": ["dynamic_recompiler"], "reason": "listed"}],
+            "known_failures": [{"test": "dillon.known", "conditions": ["dynamic_recompiler/*"], "reason": "listed"}],
         }))
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_runner(self, out, *select):
+    def run_runner(self, out, *select, rsp="cxd4", core="core.so", extra=()):
         argv = [sys.executable, str(RUNNER), "--manifest", str(self.manifest), "--roms", str(self.roms),
-                "--core", str(self.root / "core.so"), "--retroarch-bin", str(self.root / "retroarch"),
-                "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake",
+                "--core", str(self.root / core), "--retroarch-bin", str(self.root / "retroarch"),
+                "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake", "--rsp", rsp,
                 "--out", str(self.root / out), "--adapter", str(self.adapter), "--orphan-grace", "0.2",
-                "--no-capture"]
+                "--no-capture", *extra]
         for selector in select:
             argv += ["--select", selector]
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(self.plan)}
         env.pop("PARALLEL_N64_CPUCORE_OVERRIDE", None)
+        env.pop("PARALLEL_N64_RSPPLUGIN_OVERRIDE", None)
         result = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
         path = self.root / out / "results.jsonl"
         records = [json.loads(l) for l in path.read_text().splitlines()] if path.is_file() else []
@@ -356,6 +361,47 @@ class RunnerContract(unittest.TestCase):
         result, records = self.run_runner("fixed", "dillon.known")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(records["dillon.known"]["outcome"], "fixed")
+
+    def test_records_state_engine_and_rsp(self):
+        result, records = self.run_runner("parallel", "dillon.good", rsp="parallel")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = records["dillon.good"]
+        self.assertEqual((record["cpucore"], record["rsp"], record["condition"]),
+                         ("dynamic_recompiler", "parallel", "dynamic_recompiler/parallel"))
+        self.assertEqual((record["rsp_option"], record["core_build_commit"]), ("parallel", "1234abcd"))
+
+    def test_known_failure_can_name_one_rsp(self):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["known_failures"][0]["conditions"] = ["*/parallel"]
+        self.manifest.write_text(json.dumps(manifest))
+        _, on_parallel = self.run_runner("kp", "dillon.known", rsp="parallel")
+        _, on_cxd4 = self.run_runner("kc", "dillon.known", rsp="cxd4")
+        self.assertEqual((on_parallel["dillon.known"]["outcome"], on_cxd4["dillon.known"]["outcome"]),
+                         ("known-fail", "fail"))
+
+    def test_rsp_the_core_lacks_is_refused(self):
+        # A core without paraLLEl-RSP would run CXD4 under a paraLLEl label.
+        result, records = self.run_runner("lacks", "dillon.good", rsp="parallel", core="cxd4-only.so")
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("contains only ['cxd4']", result.stderr)
+        self.assertEqual(records, {})
+
+    def test_core_options_that_select_another_rsp_are_refused(self):
+        options = self.root / "other.opt"
+        options.write_text('parallel-n64-rspplugin = "cxd4"\n')
+        extra = self.root / "extra.cfg"
+        extra.write_text(f'core_options_path = "{options}"\n')
+        result, _ = self.run_runner("redirect", "dillon.good", rsp="parallel",
+                                    extra=("--extra-append-config", str(extra)))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("selects RSP 'cxd4', not 'parallel'", result.stderr)
+
+    def test_session_on_another_rsp_fails(self):
+        self.plan["rsp"] = {"known": "parallel"}
+        result, records = self.run_runner("wrongrsp", "dillon.known", rsp="cxd4")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((records["dillon.known"]["verdict"], records["dillon.known"]["outcome"]),
+                         ("wrong-rsp", "fail"))
 
     def test_partially_staged_suite_fails(self):
         result, records = self.run_runner("partial", "dillon.[gu]*")

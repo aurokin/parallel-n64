@@ -236,6 +236,7 @@ class ManifestContract(unittest.TestCase):
         for entry in manifest["known_failures"]:
             self.assertIn(entry["test"], ids)
             self.assertTrue(entry["conditions"] and all(map(conditions.valid_pattern, entry["conditions"])), entry)
+            self.assertIn(entry.get("cause", "unclassified"), ("reference", "emulator", "unclassified"), entry)
             self.assertTrue(entry["reason"], entry)
             # Sub-test ROMs are gated per sub-test; a whole-ROM waiver would hide new failures.
             self.assertNotIn(entry["test"], subtest_roms, entry)

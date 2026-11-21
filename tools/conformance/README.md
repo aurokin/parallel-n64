@@ -74,9 +74,12 @@ build because they need hardware-exact time: instruction and exception cycle
 counts, cache-miss latencies, Count and Random stepping, RSP/RDP clocks
 (`timing`), mid-instruction effects (`cycle`) and COP0 hazards
 (`cop0hazard`). The core does not model these, so the suite is marked
-`"gating": false`: its runs are measurements and never fail the gate. It is
-not part of `--profile emu-conformance-roms`; run it with
-`run_test_roms.py --select suite=systemtest_timing`. The `timing` build gets
+`"gating": false`: its runs are measurements and never fail the gate, though
+each is still compared with its sub-test expectation and reported (recorded
+so far for `dynamic_recompiler/parallel` and `pure_interpreter/parallel`
+only; other conditions report "does not cover"). It is not part of
+`--profile emu-conformance-roms`; run it with
+`run_test_roms.py --rsp <rsp> --select suite=systemtest_timing`. The `timing` build gets
 45,000 frames (about 10 minutes headless): on this core "Compare (signalling
 2)" sets Compare behind Count for its small offsets and waits a full Count
 wrap, about 5,400 frames, for each.
@@ -91,47 +94,119 @@ EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-4x \
 ```
 
 The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
-`_dillon` and `_systemtest`, each on the three CPU engines
-(`EMU_CONFORMANCE_CPUCORES` narrows them). A suite with no staged ROM skips; a
-partially staged suite fails after running what is staged. Reports go to `artifacts/conformance-roms/<suite>-<time>/<engine>/`.
+`_dillon` and `_systemtest`, each in every condition: the three CPU engines
+times the RSPs the core contains (`cxd4` always, `parallel` in a
+`HAVE_PARALLEL_RSP=1` build). `EMU_CONFORMANCE_CPUCORES` and
+`EMU_CONFORMANCE_RSPS` narrow them. A suite with no staged ROM skips; a
+partially staged suite fails after running what is staged. Reports go to
+`artifacts/conformance-roms/<suite>-<time>/<rsp>/<engine>/`.
 
-One engine directly:
+One condition directly:
 
 ```sh
 tools/conformance/run_test_roms.py --roms assets/conformance-roms \
   --core paralleish_libretro.so --retroarch-bin "$RETROARCH_BIN" \
   --base-config "$RETROARCH_BASE_CONFIG" --runtime-class linux-radv-headless-vk-4x \
-  --cpucore cached_interpreter --select suite=krom --out artifacts/conformance-roms/krom-cached
+  --cpucore cached_interpreter --rsp cxd4 --select suite=krom --out artifacts/conformance-roms/krom-cached
 ```
 
-`--select` takes an id glob or `suite=a,b`. Each session sets
-`PARALLEL_N64_CPUCORE_OVERRIDE`, and the run checks the core log's
-`Starting R4300 emulator:` line, so a session on the wrong engine fails.
+`--select` takes an id glob or `suite=a,b`. A condition is written
+`<engine>/<rsp>` (`cached_interpreter/cxd4`). Each session sets
+`PARALLEL_N64_CPUCORE_OVERRIDE` and `PARALLEL_N64_RSPPLUGIN_OVERRIDE`, which
+the adapter writes into the session's core options; every record states
+`cpucore`, `rsp` and `condition`. The engine is checked against the core
+log's `Starting R4300 emulator:` line. The core logs no RSP name, so the RSP is
+checked three ways: `--rsp` is required; the runner refuses an RSP whose entry
+points the core binary lacks (a core without paraLLEl-RSP would otherwise run
+CXD4 silently) and an `--extra-append-config` whose `core_options_path`
+selects another RSP; and a session whose launch-time core options name another
+RSP fails as `wrong-rsp`. Records also carry the core's embedded version and
+build commit (`core_version`, `core_build_commit`).
 
 ## Outcomes
 
-| Outcome | Meaning | Gates |
+| Outcome | Meaning | Exit |
 |---|---|---|
-| `pass` | the suite's pass evidence was found | no |
-| `fail` | failing evidence, an unfinished test, a crash or hang, or the wrong engine | yes |
-| `known-fail` | a failure `known_failures` lists for this engine | no |
-| `fixed` | a listed known failure now passes; remove its entry | no |
-| `reported` | any failure in a suite marked `"gating": false` | no |
-| skipped | the ROM is not staged | no, and never counted as a pass |
+| `pass` | the suite's pass evidence was found | 0 |
+| `fail` | failing evidence, an unfinished test, a crash or hang, the wrong engine or RSP, or a gating sub-test difference | 1 |
+| `known-fail` | a failure `known_failures` lists for this condition, or exactly the expected sub-test failures | 0 |
+| `fixed` | a listed known failure now passes; remove its entry | 4 (stale) |
+| `improved` | an expected sub-test failure now passes; update the expectation | 4 (stale) |
+| `message-changed` | expected sub-test failures fail with other messages; update the expectation | 4 (stale) |
+| `reported` | any failure in a suite marked `"gating": false` | 0 |
+| skipped | the ROM is not staged | 77 if nothing ran; never a pass |
 
-A `known_failures` entry names the test, the engines (`"*"` for all) and a
-diagnosis. For `systemtest`, `failing_tests` lists the failing test names it
-covers, so a new failure in the same ROM still gates. Passing and known-failing
-bundles are deleted; failing bundles keep the capture, end state and logs.
+Exit 4 means nothing gating failed but a gating suite's expectation no longer
+matches; the ctest wrapper fails with "stale" until it is updated, so
+expectations cannot rot. A `"gating": false` suite gets the same comparison
+and report but never changes the exit status.
+
+A `known_failures` entry is a whole-ROM waiver. It names the test, the
+conditions it covers as `<engine>/<rsp>` patterns (`"*"` for all,
+`"*/parallel"`, `"cached_interpreter/*"`) and a diagnosis. `cause` says what
+is at fault when the repository's evidence establishes it: `reference` (the
+ROM's reference is wrong and the ROM is never expected to pass, e.g. krom's
+EverDrive64 Status value) or `emulator` (a core defect expected to be fixed);
+without `cause` the fault is not established. Sub-test ROMs never take a
+whole-ROM waiver. Passing and known-failing bundles are deleted; failing
+bundles keep the capture, end state and logs.
+
+## Sub-test expectations
+
+A ROM whose decoder lists every sub-test it ran (`systemtest` with the
+IS-Viewer log; `decoders.SUBTEST_DECODERS`) is gated per sub-test against
+[`expectations/<test id>.json`](expectations/), managed by
+[`expectations.py`](expectations.py). A file holds the conditions it covers,
+an update history (date, reason, core commit, the runs it came from) and one
+line per sub-test, sorted by name; a name the ROM runs twice gets ` #2`. A
+sub-test expected to fail carries `fail` groups: the conditions it fails in
+(`"*"` for all the file covers), the number of failure messages, a digest of
+their full text and an excerpt. Conditions with the same result share a
+group, so the 284 failures shared by all six conditions are written once and
+only the differences (e.g. `Wired OOB/Random`, which fails on both
+interpreters with paraLLEl-RSP only) name conditions.
+
+Each run is compared with its condition's expectation, and every difference
+is named with the sub-test, the condition and the message:
+
+```
+systemtest.base [pure_interpreter/cxd4]: REGRESSED 'Wired OOB/Random': failed: If WIRED>31, RANDOM can be [0..63]. ...
+systemtest.base [pure_interpreter/parallel]: IMPROVED 'Wired OOB/Random' now passes (expected: failed: ...)
+systemtest.base [dynamic_recompiler/cxd4]: MESSAGE CHANGED 'COP1: SQRT.D': was 29 x '...', now 27 x '...'
+systemtest.base [dynamic_recompiler/cxd4]: VANISHED 'MULT'
+systemtest.base [dynamic_recompiler/cxd4]: summary not reached (incomplete: stopped in 'RSP BREAK' ...)
+```
+
+`REGRESSED` (fails, not expected to), `APPEARED` and `VANISHED` (the sub-test
+list changed), a summary not reached, a record without engine or RSP, and a
+condition the file does not cover all fail the run. `IMPROVED` and
+`MESSAGE CHANGED` are stale (exit 4). The same comparison runs offline over
+stored records: `tools/conformance/expectations.py check OUT/*/*/results.jsonl`.
+
+Updating rewrites expectations from complete run records (one per condition)
+and refuses without a reason that names the commit(s) justifying it:
+
+```sh
+tools/conformance/expectations.py update \
+  --reason "Wired OOB/Random passes on the interpreters after 0123abcd (Random countdown phase)" \
+  artifacts/conformance-roms/systemtest-*/*/*/results.jsonl
+```
+
+The reason, the date and the core's build commit (from the records, or
+`--core-commit` for records that predate it) are appended to the file's
+history. Conditions the records do not cover are kept while the sub-test list
+is unchanged; review the diff, one line per changed sub-test, before
+committing.
 
 ## Updating a pin
 
 Change the commit or URL in the suite's `fetch` entry, stage the new files,
 and replace each test's `sha256`. For `krom`, regenerate `reference_cells`
 by running `decoders.find_krom_cells` over the reference screenshot's RGBA
-bytes. Re-run all three engines and update `known_failures` with diagnoses.
+bytes. Re-run every condition, update `known_failures` with diagnoses and
+re-record the sub-test expectations with a reason.
 
 Waivers may include `"counts": {"pass": N, "fail": M}` to pin observed
 framebuffer cell counts. Different counts fail; session errors, hangs, and
-wrong engines always fail. `--record-waiver-counts` writes observed counts for
+wrong engines or RSPs always fail. `--record-waiver-counts` writes observed counts for
 waived ROMs to `OUT/waiver-counts.json` for review, without editing the manifest.

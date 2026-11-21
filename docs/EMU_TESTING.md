@@ -60,13 +60,25 @@ Runtime tests require explicit local inputs and exclusive host runtime access.
 ## Conformance Test ROMs
 
 `emu.conformance.test_roms_krom`, `_dillon` and `_systemtest` run pinned public
-test ROMs ([tools/conformance](../tools/conformance/README.md)) on the dynamic
-recompiler and both interpreters and read each verdict from the saved end
-state: PASS/FAIL cells in the framebuffer, a result register, or the suite's
-summary text. ROMs are fetched or built by sha256 into
-`assets/conformance-roms/`; none is tracked. Failures the manifest lists as
-known, with a diagnosis, are reported without gating; anything else fails,
-including a crash, a hang or a session on the wrong engine.
+test ROMs ([tools/conformance](../tools/conformance/README.md)) in every
+condition, a CPU engine (dynamic recompiler, cached or pure interpreter) times
+an RSP (`cxd4`, and `parallel` when the core is built with it), and read each
+verdict from the saved end state: PASS/FAIL cells in the framebuffer, a result
+register, or the suite's printed output. ROMs are fetched or built by sha256
+into `assets/conformance-roms/`; none is tracked. Every record states its
+engine and RSP. Whole-ROM failures the manifest lists for a condition, with a
+diagnosis, are reported without gating; anything else fails, including a
+crash, a hang or a session on the wrong engine or RSP.
+
+n64-systemtest is gated per sub-test against
+`tools/conformance/expectations/<test>.json`: the sub-tests expected to fail
+in each condition, with a digest of their messages. A sub-test that starts
+failing, appears or vanishes, or a run that does not reach the summary, fails
+and is reported as `systemtest.base [<engine>/<rsp>]: REGRESSED '<sub-test>':
+<message>`. An expected failure that passes or fails differently is stale: the
+run exits 4 and the wrapper fails until the expectation is re-recorded with
+`tools/conformance/expectations.py update --reason "<why, naming commits>"
+<results.jsonl>...`, which stores the reason, date and core commit.
 
 ```sh
 tools/conformance/fetch_test_roms.py

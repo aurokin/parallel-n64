@@ -1429,4 +1429,12 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	scanout = std::move(scale_image);
 	return scanout;
 }
+
+void VideoInterface::restore_frame_state(const VIFrameState &state)
+{
+	frame_state = state;
+	prev_scanout_image.reset();
+	prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	prev_image_is_external = false;
+}
 }

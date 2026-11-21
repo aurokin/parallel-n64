@@ -45,6 +45,9 @@ int InitGfx(void);
 #if defined(HAVE_PARALLEL)
 #include "../mupen64plus-video-paraLLEl/parallel.h"
 
+/* The renderer defines the PRVI payload that the savestate code frames. */
+typedef char parallel_vi_state_size_matches[(PARALLEL_VI_STATE_SIZE == SAVESTATE_VI_PAYLOAD) ? 1 : -1];
+
 static struct retro_hw_render_callback hw_render;
 static struct retro_hw_render_context_negotiation_interface_vulkan hw_context_negotiation;
 static const struct retro_hw_render_interface_vulkan *vulkan;
@@ -548,11 +551,15 @@ void reinit_gfx_plugin(void)
        {
           savestate_rdp_noise_get = parallel_get_noise_state;
           savestate_rdp_noise_set = parallel_set_noise_state;
+          savestate_vi_state_get = parallel_get_vi_state;
+          savestate_vi_state_set = parallel_set_vi_state;
        }
        else
        {
           savestate_rdp_noise_get = NULL;
           savestate_rdp_noise_set = NULL;
+          savestate_vi_state_get = NULL;
+          savestate_vi_state_set = NULL;
           if (log_cb)
              log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
        }
@@ -565,6 +572,8 @@ void deinit_gfx_plugin(void)
 #if defined(HAVE_PARALLEL)
     savestate_rdp_noise_get = NULL;
     savestate_rdp_noise_set = NULL;
+    savestate_vi_state_get = NULL;
+    savestate_vi_state_set = NULL;
     parallel_deinit();
 #endif
 }

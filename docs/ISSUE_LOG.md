@@ -1199,7 +1199,25 @@ bridge carries them unchanged.
 
 ## Gamma-dither screenshots differ after a state load
 
-Status: open, October 29, 2026; cause not confirmed.
+Status: fixed in source, November 21, 2026, for states saved by cores with the
+`PRVI` chunk; runtime confirmation of the fix is pending. States saved earlier
+keep the gap.
+
+Confirmed on Linux on November 20, 2026 (RADV, 4x, hi-res off): of ten game
+scenarios saved mid-program and loaded in a fresh process, the eight whose
+VI_CTRL has gamma dither set presented captures that differed by at most 1 per
+channel on almost every pixel, while RAM cues and the whole end state were
+identical; F-Zero X and Paper Mario, which leave it clear, matched.
+
+Cause: the VI frame counter that seeds the gamma-dither noise counted scanouts
+since the renderer started and was not saved. It is now carried in a `PRVI`
+chunk with the rest of the VI's frame-to-frame state ([savestate
+trailers](SAVESTATE_FORMAT.md)); a load restores it and drops the previous
+presented image, which no state carries. A state without the chunk loads with a
+fresh renderer's values. Runs that never load present the same pixels as
+before; every ParaLLEl-RDP end-state hash grows by the 24 chunk bytes.
+
+Original report (October 29):
 
 On Android arm64 at 1x with VI gamma dithering on (the default), Super Mario 64
 reached byte-identical guest state after a state load, but the screenshots

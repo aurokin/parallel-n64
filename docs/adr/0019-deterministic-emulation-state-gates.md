@@ -69,6 +69,15 @@ under either LLE RSP. It is written in every state, so every end-state hash
 recorded before it changes by the appended bytes; goldens are replaced with a
 justification naming this amendment. Older states load as before.
 
+Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
+carrying the VI frame counter that seeds gamma-dither noise
+([savestate trailers](../SAVESTATE_FORMAT.md)), so a loaded state presents the
+saving run's pixels and capture digests after a load can gate like any other.
+Every ParaLLEl-RDP end-state hash recorded before it changes by the appended
+bytes; goldens are replaced with a justification naming this amendment. Older
+states load with a fresh renderer's counter, which is what the scenario runner's
+fresh-process loads already had.
+
 ## Consequences
 
 - Recorded agent play becomes a durable regression corpus; future play follows the

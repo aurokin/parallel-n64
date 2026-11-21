@@ -659,3 +659,16 @@ extern "C" void parallel_set_noise_state(uint32_t base_primitive_index)
 	if (RDP::frontend)
 		RDP::frontend->set_noise_state(base_primitive_index);
 }
+
+static_assert(PARALLEL_VI_STATE_SIZE == RDP::VIFrameState::savestate_size, "PRVI payload size");
+
+extern "C" void parallel_get_vi_state(unsigned char *out)
+{
+	(RDP::frontend ? RDP::frontend->get_vi_frame_state() : RDP::VIFrameState{}).encode(out);
+}
+
+extern "C" void parallel_set_vi_state(const unsigned char *in)
+{
+	if (RDP::frontend)
+		RDP::frontend->set_vi_frame_state(RDP::VIFrameState::from_savestate(in));
+}

@@ -120,6 +120,12 @@ public:
 	void latch_vi_register_for_scanline(unsigned vi_line);
 	void end_vi_register_per_scanline();
 
+	// Frame-to-frame scanout state carried in savestates. Restoring it also drops
+	// the previous presented image, which no state carries, so a load presents
+	// the same pixels in this process as in a fresh one.
+	const VIFrameState &get_frame_state() const { return frame_state; }
+	void restore_frame_state(const VIFrameState &state);
+
 private:
 	Vulkan::Device *device = nullptr;
 	Renderer *renderer = nullptr;

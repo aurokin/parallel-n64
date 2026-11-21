@@ -15,7 +15,8 @@ little-endian on every host.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently there is one.
+   not know the version of, by their length. Currently `PRSP`, then `PRVI`
+   when ParaLLEl-RDP is the renderer.
 
 ## `PRSP` version 1: RSP state
 
@@ -60,5 +61,38 @@ At power-on (and hard reset) both plugins return to the power-on register file
 and timeout, so a reset or a second game in one process starts as a fresh
 process does.
 
-`tools/savestate_bridge.py inspect` reports both trailers; conversion to
+## `PRVI` version 1: VI scanout state
+
+Written when ParaLLEl-RDP is the renderer, after `PRSP`, 12 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | frame count: VI frames with a non-zero origin scanned out so far; the next drawn frame's gamma-dither noise seed |
+| 4 | 4 | frame count of the last drawn frame (an invalid frame shows it again while fewer than four frames have counted since) |
+| 8 | 4 | flags: bit 0, the previous frame with a non-zero origin was blank (TYPE 0); other bits 0 |
+
+The gamma-dither noise (VI_CTRL bit 2) is a hash of the pixel position and
+the frame count. On hardware the noise is free-running, so the count is this
+renderer's model of it, and like other machine state it continues across a
+save and load: the first frame after a load is dithered as the saving run's
+next frame was. The RDP's own noise (combiner noise input, noise RGB and alpha
+dither, alpha-compare threshold) is seeded by the primitive count in `PRDP`.
+
+Not stored: the previous presented image, which a scanout blends into pixels
+the current frame does not cover (interlaced frames, borders) and shows again
+over up to two invalid frames. Loading drops it, in a fresh process as in the
+saving one, so the first frame after a load can differ from the saving run
+there and only there.
+
+A state without `PRVI` (saved before it existed, or without ParaLLEl-RDP), or
+with a `PRVI` version or flag this core does not know, loads with the values a
+freshly started renderer has: frame count 0, last drawn frame 0, previous
+frame not blank. Those are also the values a fresh process has when it loads
+a state after one power-on frame, as the scenario runner does, since VI_ORIGIN
+is still 0 then.
+
+The counters continue over a hard reset, as they did before the chunk existed;
+a renderer restart (frontend video reinitialisation) sets them back to 0.
+
+`tools/savestate_bridge.py inspect` reports all three trailers; conversion to
 mupen64plus-next drops them.

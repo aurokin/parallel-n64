@@ -136,6 +136,10 @@ public:
 	// Both drain the command ring first so the renderer thread is quiescent.
 	uint32_t get_noise_state();
 	void set_noise_state(uint32_t base_primitive_index);
+	// VI scanout state (gamma-dither frame counter, blank history), owned by the
+	// thread that calls scanout(); see VideoInterface::restore_frame_state().
+	const VIFrameState &get_vi_frame_state() const;
+	void set_vi_frame_state(const VIFrameState &state);
 	void begin_frame_context();
 
 	// Queues up state and drawing commands.

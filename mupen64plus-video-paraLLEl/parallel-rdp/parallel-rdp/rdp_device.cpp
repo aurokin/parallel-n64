@@ -945,6 +945,16 @@ void CommandProcessor::set_noise_state(uint32_t base_primitive_index)
 	renderer.set_base_primitive_index(base_primitive_index);
 }
 
+const VIFrameState &CommandProcessor::get_vi_frame_state() const
+{
+	return vi.get_frame_state();
+}
+
+void CommandProcessor::set_vi_frame_state(const VIFrameState &state)
+{
+	vi.restore_frame_state(state);
+}
+
 void CommandProcessor::idle()
 {
 	flush();

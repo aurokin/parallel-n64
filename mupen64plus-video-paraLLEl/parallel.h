@@ -14,6 +14,11 @@ void parallel_deinit(void);
 /* ParaLLEl-RDP noise-seed counter carried in savestates (see savestates.h). */
 uint32_t parallel_get_noise_state(void);
 void parallel_set_noise_state(uint32_t base_primitive_index);
+/* ParaLLEl-RDP VI scanout state carried in savestates ("PRVI", see savestates.h).
+ * set restores a fresh renderer's state for NULL or a payload it does not define. */
+#define PARALLEL_VI_STATE_SIZE 12
+void parallel_get_vi_state(unsigned char *out);
+void parallel_set_vi_state(const unsigned char *in);
 bool parallel_frame_is_valid(void);
 unsigned parallel_frame_width(void);
 unsigned parallel_frame_height(void);

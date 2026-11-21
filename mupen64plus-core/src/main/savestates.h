@@ -42,5 +42,15 @@ int savestates_save_m64p(unsigned char *data, size_t size);
 extern uint32_t (*savestate_rdp_noise_get)(void);
 extern void (*savestate_rdp_noise_set)(uint32_t);
 
+/* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
+ * frame counter that seeds gamma-dither noise, and the blank-frame history),
+ * SAVESTATE_VI_PAYLOAD bytes whose layout the renderer defines. Set while
+ * ParaLLEl-RDP is active; NULL writes no chunk. On load, set receives the
+ * payload, or NULL for a state without the chunk, which restores the values a
+ * freshly started renderer has. */
+#define SAVESTATE_VI_PAYLOAD 12u
+extern void (*savestate_vi_state_get)(unsigned char *payload);
+extern void (*savestate_vi_state_set)(const unsigned char *payload);
+
 
 #endif /* __SAVESTAVES_H__ */

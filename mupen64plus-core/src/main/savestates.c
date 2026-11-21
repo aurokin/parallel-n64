@@ -126,6 +126,18 @@ static size_t rdp_trailer_size(void)
    return savestate_rdp_noise_get ? RDP_TRAILER_SIZE : 0;
 }
 
+void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
+void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
+
+static const char vi_chunk_magic[4] = { 'P', 'R', 'V', 'I' };
+#define VI_CHUNK_VERSION 1u
+#define VI_CHUNK_SIZE (12u + SAVESTATE_VI_PAYLOAD)
+
+static size_t vi_chunk_size(void)
+{
+   return savestate_vi_state_get ? VI_CHUNK_SIZE : 0;
+}
+
 /* Trailer fields are little-endian on every host. */
 static uint32_t read_le32(const unsigned char *p)
 {
@@ -139,8 +151,9 @@ static void write_le32(unsigned char *p, uint32_t v)
 
 /* Trailers follow the event queue's terminator: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload), currently only "PRSP". Returns the
- * offset of the first chunk after the queue that starts at `queue`. */
+ * (tag, version, payload length, payload): "PRSP", then "PRVI" when the
+ * renderer provides one. Returns the offset of the first chunk after the queue
+ * that starts at `queue`. */
 static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
@@ -155,6 +168,27 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
    if (version == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
       savestate_rdp_noise_set(value);
    return offset + RDP_TRAILER_SIZE;
+}
+
+/* The payload of the chunk with this tag, version and payload size among
+ * `length` bytes of chunks, or NULL. Chunks with another tag, version or size
+ * are skipped by their length; a length past the end ends the search, as
+ * anything that is not a chunk (mupen64plus-next pads its queue) does. */
+static const unsigned char *find_chunk(const unsigned char *chunks, size_t length,
+      const char tag[4], uint32_t version, uint32_t payload_size)
+{
+   size_t offset = 0;
+   while (offset + 12 <= length)
+   {
+      uint32_t size = read_le32(chunks + offset + 8);
+      if (size > length - offset - 12)
+         return NULL;
+      if (memcmp(chunks + offset, tag, 4) == 0 &&
+            read_le32(chunks + offset + 4) == version && size == payload_size)
+         return chunks + offset + 12;
+      offset += 12 + size;
+   }
+   return NULL;
 }
 
 int savestates_load_m64p(const unsigned char *data, size_t size)
@@ -178,7 +212,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       char scratch[1024];
       size_t full = savestates_get_m64p_size();
-      size_t qlen = (size_t)save_eventqueue_infos(scratch) + rdp_trailer_size() + RSP_TRAILER_SIZE;
+      size_t qlen = (size_t)save_eventqueue_infos(scratch) + rdp_trailer_size() + RSP_TRAILER_SIZE +
+         vi_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -403,6 +438,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * has: the lock is dropped and the live RSP registers are kept. */
    if (chunks > remaining || !rsp_trailer_apply(&g_dev.sp, curr + chunks, remaining - chunks))
       g_dev.sp.rsp_task_locked = 0;
+   /* Without a PRVI chunk the VI restarts from a fresh renderer's state rather
+    * than keeping whatever this process last scanned out. */
+   if (savestate_vi_state_set)
+      savestate_vi_state_set(chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, vi_chunk_magic,
+               VI_CHUNK_VERSION, SAVESTATE_VI_PAYLOAD));
 
    /* deliver callback to indicate 
     * completion of state loading operation */
@@ -651,6 +692,16 @@ static int savestates_write_m64p(savestate_writer *writer)
       if (!rsp_trailer_write(&g_dev.sp, trailer))
          return 0;
       WRITEARRAY(writer, trailer, unsigned char, RSP_TRAILER_SIZE);
+   }
+
+   if (savestate_vi_state_get)
+   {
+      unsigned char chunk[VI_CHUNK_SIZE];
+      memcpy(chunk, vi_chunk_magic, 4);
+      write_le32(chunk + 4, VI_CHUNK_VERSION);
+      write_le32(chunk + 8, SAVESTATE_VI_PAYLOAD);
+      savestate_vi_state_get(chunk + 12);
+      WRITEARRAY(writer, chunk, unsigned char, VI_CHUNK_SIZE);
    }
 
    return 1;

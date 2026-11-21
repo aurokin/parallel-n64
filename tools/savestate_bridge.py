@@ -64,6 +64,7 @@ CART_INT = 0x800                 # ours; next uses 0x800 for RSP_DMA_EVT
 OURS_EVENTS = frozenset(1 << bit for bit in range(12))
 EVENT_END = 0xFFFFFFFF
 PRSP_PAYLOAD = 712                  # rsp/rsp_state.h RSP_TRAILER_PAYLOAD
+PRVI_PAYLOAD = 12                   # main/savestates.h SAVESTATE_VI_PAYLOAD
 
 # mupen64plus-next flashram modes and their closest equivalents here. This core
 # keeps a 64-bit status whose high word is the chip status register.
@@ -277,6 +278,8 @@ def inspect(data: bytes) -> str:
         "events      " + " ".join(f"{kind:#x}@{count:08x}" for kind, count in events),
         *([f"rdp noise   base primitive index {rdp_noise}"] if ours and (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
         *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
+        *([f"vi state    frame count {vi['frame_count']}  last drawn {vi['last_valid_frame_count']}  "
+           f"previous blank {vi['previous_frame_blank']}"] if ours and (vi := vi_trailer(body, base_size)) is not None else []),
     ])
 
 
@@ -285,7 +288,8 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload; currently only "PRSP" (docs/SAVESTATE_FORMAT.md).
+    payload: "PRSP", then "PRVI" when ParaLLEl-RDP saved the state
+    (docs/SAVESTATE_FORMAT.md).
     """
     offset = queue_at
     while offset + 4 <= len(body):
@@ -322,6 +326,19 @@ def rsp_trailer(body: bytes, queue_at: int) -> dict | None:
         if tag == b"PRSP" and version == 1 and len(payload) == PRSP_PAYLOAD:
             core_flags, timeout = struct.unpack_from("<2I", payload, 0)
             return {"task_locked": bool(core_flags & 1), "status_timeout": timeout}
+    return None
+
+
+def vi_trailer(body: bytes, queue_at: int) -> dict | None:
+    """The ParaLLEl-RDP VI scanout state from a version-1 "PRVI" chunk, if present.
+
+    frame_count seeds the next drawn frame's gamma-dither noise.
+    """
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRVI" and version == 1 and len(payload) == PRVI_PAYLOAD:
+            frame_count, last_valid, flags = struct.unpack_from("<3I", payload, 0)
+            return {"frame_count": frame_count, "last_valid_frame_count": last_valid,
+                    "previous_frame_blank": bool(flags & 1)}
     return None
 
 

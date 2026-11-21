@@ -205,6 +205,13 @@ def check_rdp_trailer(source):
     # Without the PRDP noise trailer the chunk is still found.
     assert "status timeout 16" in bridge.inspect(source + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload)
     assert "rdp noise" not in bridge.inspect(source)
+    # A PRVI chunk after PRSP (the VI frame counter) is ours only too, and reported.
+    with_vi = with_rsp + b"PRVI" + struct.pack("<5I", 1, 12, 4242, 4241, 1)
+    assert bridge.to_gliden64(with_vi) == bridge.to_gliden64(source), "the VI chunk is ours only"
+    report = bridge.inspect(with_vi)
+    assert "vi state    frame count 4242  last drawn 4241  previous blank True" in report
+    assert "rsp state   task locked True" in report
+    assert "vi state" not in bridge.inspect(with_rsp)
 
 
 def main():

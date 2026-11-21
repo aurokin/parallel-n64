@@ -2,7 +2,9 @@
 
 The decoders read verdicts out of synthetic M64+SAVE bodies laid out like this
 core's states (little-endian RDRAM words, VI registers, GPRs); the runner runs
-against a fake adapter that serves prepared end states.
+against a fake adapter that serves prepared end states. The per-sub-test
+expectation checks live in emu_conformance_expectations_contract.py and run
+from here, this file being the registered test.
 """
 import hashlib
 import json
@@ -19,9 +21,11 @@ REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / "tools"
 sys.path.insert(0, str(TOOLS))
 from conformance import run_test_roms as runner
-from conformance import conditions, decoders  # noqa: E402
+from conformance import conditions, decoders, expectations  # noqa: E402
 from conformance.decoders import GPRS, PATTERNS, VI_ORIGIN, VI_WIDTH  # noqa: E402
 from savestate_bridge import RDRAM  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from emu_conformance_expectations_contract import ComparisonContract, UpdateContract  # noqa: E402,F401
 
 RUNNER = TOOLS / "conformance" / "run_test_roms.py"
 MANIFEST = TOOLS / "conformance" / "test_roms.json"
@@ -324,7 +328,7 @@ class RunnerContract(unittest.TestCase):
                 "--core", str(self.root / core), "--retroarch-bin", str(self.root / "retroarch"),
                 "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake", "--rsp", rsp,
                 "--out", str(self.root / out), "--adapter", str(self.adapter), "--orphan-grace", "0.2",
-                "--no-capture", *extra]
+                "--no-capture", "--expectations", str(self.root / "expectations"), *extra]
         for selector in select:
             argv += ["--select", selector]
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(self.plan)}
@@ -356,11 +360,12 @@ class RunnerContract(unittest.TestCase):
         for verdict in ("error", "incomplete", "wrong-engine"):
             self.assertEqual(runner.classify(verdict, {"reason": "old failure"}, {}), "fail")
 
-    def test_known_failure_that_passes_is_reported_fixed(self):
+    def test_known_failure_that_passes_is_stale(self):
         self.plan["bodies"]["known"] = self.plan["bodies"]["good"]
         result, records = self.run_runner("fixed", "dillon.known")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
         self.assertEqual(records["dillon.known"]["outcome"], "fixed")
+        self.assertIn("stale expectations", result.stderr)
 
     def test_records_state_engine_and_rsp(self):
         result, records = self.run_runner("parallel", "dillon.good", rsp="parallel")
@@ -420,12 +425,30 @@ class RunnerContract(unittest.TestCase):
                                   "sha256": hashlib.sha256(rom).hexdigest()})
         self.manifest.write_text(json.dumps(manifest))
         self.plan["bodies"]["st"] = self.plan["bodies"]["good"]
-        self.plan["isviewer"] = {"st": ["Running A...", "Running B...", "Test 'B' failed: no",
-                                        "Finished in 1.00s. Base: Failed 1 of 2 tests (50% success rate)"]}
+        log = ["Running A...", "Running B...", "Test 'B' failed: no",
+               "Finished in 1.00s. Base: Failed 1 of 2 tests (50% success rate)"]
+        self.plan["isviewer"] = {"st": log}
         result, records = self.run_runner("st", "suite=systemtest")
         record = records["systemtest.base"]
         self.assertEqual((record["verdict"], record["outcome"]), ("fail", "fail"), record["detail"])
         self.assertEqual(record["observed"]["failed_tests"], ["B"])
+        self.assertIn("no expectation file for systemtest.base", result.stdout)
+
+        # B is expected to fail with CXD4 only.
+        (self.root / "expectations").mkdir()
+        expectation = expectations.build([{**record, "rsp": "cxd4"}], None, "seed 1234abcd", "2026-11-21", "1234abcd")
+        (self.root / "expectations/systemtest.base.json").write_text(expectations.dump(expectation))
+        result, records = self.run_runner("st-cxd4", "suite=systemtest")
+        self.assertEqual((result.returncode, records["systemtest.base"]["outcome"]), (0, "known-fail"),
+                         result.stdout + result.stderr)
+        self.plan["isviewer"]["st"] = ["Running A...", "Test 'A' failed: slow", *log[1:]]
+        result, records = self.run_runner("st-regressed", "suite=systemtest")
+        self.assertEqual((result.returncode, records["systemtest.base"]["outcome"]), (1, "fail"))
+        self.assertIn("systemtest.base [dynamic_recompiler/cxd4]: REGRESSED 'A': failed: slow", result.stdout)
+        self.plan["isviewer"]["st"] = ["Running A...", "Running B...",
+                                       "Finished in 1.00s. Base: Failed 0 of 2 tests (100% success rate)"]
+        result, records = self.run_runner("st-improved", "suite=systemtest")
+        self.assertEqual((result.returncode, records["systemtest.base"]["outcome"]), (4, "improved"))
 
     def test_failures_of_a_non_gating_suite_are_reported(self):
         manifest = json.loads(self.manifest.read_text())

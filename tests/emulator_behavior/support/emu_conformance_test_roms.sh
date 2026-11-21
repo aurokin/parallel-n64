@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one public conformance-ROM suite (tools/conformance/test_roms.json) on
 # every selected condition (CPU engine x RSP) and fail on any failure the
-# manifest does not list.
+# manifest or the sub-test expectations do not list, or on a stale one.
 #
 # Usage: emu_conformance_test_roms.sh <suite>
 #
@@ -74,6 +74,7 @@ fi
 out="$OUT_ROOT/$SUITE-$(date -u +%Y%m%dT%H%M%SZ)"
 ran=0
 failed=0
+stale=0
 for cpucore in $CPUCORES; do
   for rsp in $RSPS; do
     set +e
@@ -90,6 +91,7 @@ for cpucore in $CPUCORES; do
         exit 77
         ;;
       1) ran=1; failed=1 ;;
+      4) ran=1; stale=1 ;;
       *) echo "FAIL: conformance runner exited with status $status." >&2; exit 1 ;;
     esac
   done
@@ -97,6 +99,11 @@ done
 
 if ((failed)); then
   echo "FAIL: $SUITE conformance ROMs have unlisted failures; reports under $out." >&2
+  exit 1
+fi
+if ((stale)); then
+  echo "FAIL (stale): $SUITE has listed failures that now pass or changed; update the manifest or" \
+    "tools/conformance/expectations (see tools/conformance/README.md). Reports under $out." >&2
   exit 1
 fi
 ((ran)) && echo "emu_conformance_test_roms: PASS ($SUITE; reports under $out)"

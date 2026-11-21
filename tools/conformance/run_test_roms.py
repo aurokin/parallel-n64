@@ -9,19 +9,28 @@ verdict from the saved state, so no screenshot comparison enters a gate.
 Every session runs one condition, a CPU engine and an RSP (`--cpucore`,
 `--rsp`), and every record states both. Outcomes per test and condition:
 
-  pass        the decoder found the suite's pass evidence
-  fail        failing evidence, an unfinished test, a session error or a
-              wrong engine or RSP
-  known-fail  a decoded failure the manifest lists for this condition (reported,
-              not gating); a session on the wrong engine or RSP still fails
-  fixed       a listed known failure that now passes (reported; update the manifest)
-  reported    a failure in a suite marked "gating": false, which measures behaviour
-              the core does not claim to model (reported, not gating)
-  missing     the ROM is not staged (skip, never a pass)
+  pass             the decoder found the suite's pass evidence
+  fail             failing evidence, an unfinished test, a session error, a
+                   wrong engine, or (sub-test ROMs) any gating difference from
+                   the expectation
+  known-fail       a decoded failure the manifest lists for this condition, or
+                   (sub-test ROMs) exactly the expected sub-test failures
+  fixed            a listed known failure that now passes (stale: update the manifest)
+  improved         (sub-test ROMs) an expected sub-test failure now passes
+                   (stale: update the expectation)
+  message-changed  (sub-test ROMs) expected failures fail with other messages (stale)
+  reported         a failure in a suite marked "gating": false, which measures
+                   behaviour the core does not claim to model (never gating)
+  missing          the ROM is not staged (skip, never a pass)
 
-Exit status: 0 when nothing gating failed, 1 when a test failed or a suite is
-only partially staged, 2 for invalid arguments, an RSP the core cannot run or
-a busy host, 77 when no selected ROM is staged.
+ROMs whose decoder lists sub-tests (decoders.SUBTEST_DECODERS) are compared
+per sub-test with tools/conformance/expectations/<test>.json; see
+expectations.py.
+
+Exit status: 0 when clean, 1 when a gating test failed or a suite is only
+partially staged, 4 when nothing failed but a gating expectation is stale
+(fixed, improved, message-changed), 2 for invalid arguments, an RSP the core
+cannot run or a busy host, 77 when no selected ROM is staged.
 """
 
 from __future__ import annotations
@@ -39,8 +48,8 @@ TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 sys.path.insert(0, str(TOOLS_DIR / "regression"))
 import run_scenarios as rs  # noqa: E402
-from conformance import conditions  # noqa: E402
-from conformance.decoders import DecodeError, decode  # noqa: E402
+from conformance import conditions, expectations  # noqa: E402
+from conformance.decoders import SUBTEST_DECODERS, DecodeError, decode  # noqa: E402
 from savestate_bridge import unwrap  # noqa: E402
 
 MANIFEST_SCHEMA = "n64-conformance-roms/2"
@@ -60,6 +69,7 @@ assert tuple(RSP_SYMBOLS) == conditions.RSPS
 # libretro.c library_version: "<version> <short commit>" when built in a git checkout.
 CORE_VERSION_RE = re.compile(rb"\x00(\d+\.\d+[0-9A-Za-z.\-]*) ([0-9a-f]{7,40})\x00")
 GATING_FAILURES = {"fail"}
+STALE = {"fixed", "improved", "message-changed"}
 
 
 def load_manifest(path: Path) -> dict[str, Any]:
@@ -130,7 +140,7 @@ def selected(test: dict[str, Any], selectors: list[str]) -> bool:
 
 
 def classify(verdict_status: str, known: dict[str, Any] | None, observed: dict[str, Any]) -> str:
-    """Apply the manifest's known failures to a decoded verdict."""
+    """Apply the manifest's whole-ROM known failures to a decoded verdict."""
     if known is None:
         return "pass" if verdict_status == "pass" else "fail"
     if verdict_status not in ("pass", "fail"):
@@ -138,14 +148,7 @@ def classify(verdict_status: str, known: dict[str, Any] | None, observed: dict[s
     counts = known.get("counts")
     if counts is not None and counts != {"pass": observed.get("pass_cells"), "fail": observed.get("fail_cells")}:
         return "fail"
-    if verdict_status == "pass":
-        return "fixed"
-    # A suite that reports named failures stays gating for names the manifest
-    # does not list, so a known failure cannot hide a new one.
-    listed = known.get("failing_tests")
-    if listed is not None and observed.get("failed_tests") is not None:
-        return "known-fail" if set(observed["failed_tests"]) <= set(listed) else "fail"
-    return "known-fail"
+    return "fixed" if verdict_status == "pass" else "known-fail"
 
 
 def engine_started(log_text: str) -> str | None:
@@ -221,11 +224,15 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     # Session errors and wrong engines or RSPs never qualify for a waiver.
     if result["verdict"] in ("wrong-engine", "wrong-rsp", "error"):
         result["outcome"] = "fail"
+    elif suite["decoder"] in SUBTEST_DECODERS:
+        comparison = expectations.compare(args.expectation_files.get(test["id"]), result)
+        result["outcome"] = comparison["status"]
+        result["expectation"] = comparison
     else:
         result["outcome"] = classify(result["verdict"], known, result["observed"])
     if result["outcome"] == "fail" and not suite.get("gating", True):
         result["outcome"] = "reported"
-    if known:
+    if known and suite["decoder"] not in SUBTEST_DECODERS:
         result["known_failure"] = known["reason"]
     if result["outcome"] in ("pass", "known-fail", "fixed") and not args.keep_bundles:
         shutil.rmtree(bundle, ignore_errors=True)
@@ -265,6 +272,12 @@ def write_report(out: Path, results: list[dict[str, Any]], missing: list[dict[st
                     detail += f" [bundle `{r['bundle']}`]"
                 lines.append(f"| {r['test']} | {r['outcome']} | {r['verdict']} | {detail} |")
             lines.append("")
+            for r in rows:
+                if r.get("expectation"):
+                    findings = expectations.describe(r["test"], r["expectation"])
+                    lines += [f"### {r['test']} sub-tests: {r['expectation']['status']}", ""]
+                    lines += [f"- {line}" for line in findings] or ["- every sub-test as expected"]
+                    lines.append("")
     (out / "report.md").write_text("\n".join(lines) + "\n")
 
 
@@ -282,6 +295,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="parallel-n64-cpucore for every session (default dynamic_recompiler)")
     parser.add_argument("--rsp", choices=sorted(RSP_SYMBOLS), required=True,
                         help="parallel-n64-rspplugin for every session; the core must contain it")
+    parser.add_argument("--expectations", type=Path, default=expectations.DEFAULT_DIR,
+                        help="per-sub-test expectation directory (default tools/conformance/expectations)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--select", action="append", default=[], help="id glob or suite=a,b; all must match")
     parser.add_argument("--record-waiver-counts", action="store_true",
@@ -327,6 +342,15 @@ def main(argv: list[str] | None = None) -> int:
         write_report(out, [], missing, manifest)
         return 77
 
+    # Expectation files are read and validated before any session, so a broken
+    # file stops the run instead of costing a session's record.
+    try:
+        args.expectation_files = {t["id"]: expectations.load(t["id"], args.expectations) for t, _ in present
+                                  if manifest["suites"][t["suite"]]["decoder"] in SUBTEST_DECODERS}
+    except (expectations.ExpectationError, conditions.ConditionError, KeyError, ValueError) as error:
+        print(f"[conformance] unusable expectation file: {error}", file=sys.stderr)
+        return 2
+
     adapter = args.adapter.resolve()
     doctor = rs.subprocess.run([str(adapter), "doctor"], capture_output=True, text=True, check=False)
     if doctor.returncode != 0:
@@ -355,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
             sink.write(json.dumps(result, sort_keys=True) + "\n")
             sink.flush()
             print(f"[conformance] {test['id']} [{result['condition']}]: {result['outcome']} ({result['detail']})")
+            for line in expectations.describe(test["id"], result["expectation"]) if result.get("expectation") else ():
+                print(f"[conformance]   {line}")
             if "orphan-survived" in result.get("log_flags", []):
                 print("[conformance] a frontend process survived reaping; stopping the run.", file=sys.stderr)
                 aborted = True
@@ -372,8 +398,16 @@ def main(argv: list[str] | None = None) -> int:
     partial = sorted({t["suite"] for t in missing} & {t["suite"] for t, _ in present})
     if partial:
         print(f"[conformance] partially staged suite(s): {', '.join(partial)}", file=sys.stderr)
-    # An aborted run left staged ROMs unrun, so it cannot pass.
-    return 1 if aborted or partial or any(r["outcome"] in GATING_FAILURES for r in results) else 0
+    # An aborted run left staged ROMs unrun, so it cannot pass. A stale
+    # expectation is not a failure, but the run is not clean until it is updated.
+    if aborted or partial or any(r["outcome"] in GATING_FAILURES for r in results):
+        return 1
+    stale = [r for r in results if r["outcome"] in STALE and suites[r["suite"]].get("gating", True)]
+    if stale:
+        print("[conformance] stale expectations (update them with a reason): "
+              + ", ".join(f"{r['test']} [{r['condition']}] {r['outcome']}" for r in stale), file=sys.stderr)
+        return 4
+    return 0
 
 
 if __name__ == "__main__":

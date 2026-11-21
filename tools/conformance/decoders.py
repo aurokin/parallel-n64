@@ -60,6 +60,11 @@ SUMMARY_RE = re.compile(rb"Finished in [0-9.]+s\. " + CATEGORIES.encode() + rb":
 FAILED_TEST_RE = re.compile(rb"Test '([^'\x00\n]{1,120})'([^\x00\n]{0,200}?) failed")
 
 
+# Decoders whose verdict lists every sub-test the ROM ran. Their ROMs are gated
+# per sub-test against tools/conformance/expectations/, not as one verdict.
+SUBTEST_DECODERS = frozenset({"systemtest"})
+
+
 class DecodeError(ValueError):
     """The body is not a state this decoder can read."""
 

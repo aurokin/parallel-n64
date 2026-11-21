@@ -10,6 +10,7 @@
 #include "parallel-rdp/parallel-rdp/rdp_hires_capability_policy.hpp"
 #include <assert.h>
 #include <stdlib.h>
+#include <cstring>
 #include <cstdio>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -675,6 +676,26 @@ extern "C" void parallel_power_on(void)
 	RDP::cmd_ptr = 0;
 	if (RDP::frontend)
 		RDP::frontend->power_on();
+}
+
+extern "C" void parallel_savestate_sync(void)
+{
+	if (RDP::frontend)
+		RDP::frontend->idle();
+}
+
+extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size)
+{
+	if (RDP::frontend)
+		RDP::frontend->save_hidden_rdram(packed, packed_size * 4);
+	else
+		memset(packed, 0xff, packed_size);
+}
+
+extern "C" void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size)
+{
+	if (RDP::frontend)
+		RDP::frontend->load_hidden_rdram(packed, packed_size);
 }
 
 extern "C" void parallel_set_vi_state(const unsigned char *in)

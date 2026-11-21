@@ -52,5 +52,18 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 extern void (*savestate_vi_state_get)(unsigned char *payload);
 extern void (*savestate_vi_state_set)(const unsigned char *payload);
 
+/* Called before a save writes RDRAM and before a load reads it: a renderer
+ * with outstanding work finishes it, so the RDRAM a save writes holds every
+ * write of the commands it has taken, and no write of them lands in loaded
+ * RDRAM. Not called when only measuring a state. */
+extern void (*savestate_renderer_sync)(void);
+
+/* Optional "PRHR" chunk after "PRVI": RDRAM's hidden bits, two per 16-bit
+ * halfword, four halfwords per byte, for the configured RDRAM (dram_size / 8
+ * bytes). set receives NULL for a state without it (hidden RDRAM returns to
+ * its power-on 3s), or the payload and its size. */
+extern void (*savestate_hidden_rdram_get)(unsigned char *packed, size_t size);
+extern void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t size);
+
 
 #endif /* __SAVESTAVES_H__ */

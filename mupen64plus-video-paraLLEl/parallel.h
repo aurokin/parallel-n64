@@ -22,6 +22,12 @@ void parallel_set_vi_state(const unsigned char *in);
 /* Returns the renderer to a freshly started renderer's machine state (see
  * poweron_renderer in device.h); options and caches are kept. */
 void parallel_power_on(void);
+/* Savestate support (see savestates.h): drain the renderer so RDRAM holds every
+ * write of the commands it has taken; hidden RDRAM packed two bits per halfword
+ * ("PRHR"; set with NULL restores the power-on 3s). */
+void parallel_savestate_sync(void);
+void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size);
+void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size);
 bool parallel_frame_is_valid(void);
 unsigned parallel_frame_width(void);
 unsigned parallel_frame_height(void);

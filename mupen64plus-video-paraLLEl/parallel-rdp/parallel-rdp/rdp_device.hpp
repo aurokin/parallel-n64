@@ -145,6 +145,13 @@ public:
 	// copies of RDRAM and the VI frame state with its previous image. Options,
 	// shaders and hi-res residency (a cache) are kept. For a hard reset.
 	void power_on();
+	// Hidden RDRAM for savestates, packed two bits per halfword
+	// (hidden_rdram_pack.hpp). Both drain the command ring and wait for the
+	// GPU first, so the bits are those of the RDRAM the same save writes.
+	// save covers the first `halfwords` halfwords; load fills every halfword,
+	// from `packed` (nullptr: 3, the power-on value) and 3 past its end.
+	void save_hidden_rdram(uint8_t *packed, size_t halfwords);
+	void load_hidden_rdram(const uint8_t *packed, size_t packed_size);
 	void begin_frame_context();
 
 	// Queues up state and drawing commands.
@@ -235,6 +242,10 @@ private:
 	Renderer renderer;
 	VideoInterface vi;
 	CommandRing ring;
+
+	// Host copy of hidden RDRAM for savestates when the buffer is device-local.
+	Vulkan::BufferHandle hidden_staging;
+	Vulkan::Buffer &hidden_rdram_host_view();
 
 	void clear_hidden_rdram();
 	void clear_tmem();

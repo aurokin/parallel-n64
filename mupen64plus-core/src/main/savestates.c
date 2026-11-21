@@ -138,6 +138,24 @@ static size_t vi_chunk_size(void)
    return savestate_vi_state_get ? VI_CHUNK_SIZE : 0;
 }
 
+void (*savestate_renderer_sync)(void) = NULL;
+void (*savestate_hidden_rdram_get)(unsigned char *packed, size_t size) = NULL;
+void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t size) = NULL;
+
+static const char hidden_chunk_magic[4] = { 'P', 'R', 'H', 'R' };
+#define HIDDEN_CHUNK_VERSION 1u
+
+/* Fixed for a configuration: two hidden bits per halfword of the RDRAM in use. */
+static size_t hidden_payload_size(void)
+{
+   return g_dev.ri.rdram.dram_size / 8;
+}
+
+static size_t hidden_chunk_size(void)
+{
+   return savestate_hidden_rdram_get ? 12 + hidden_payload_size() : 0;
+}
+
 /* Trailer fields are little-endian on every host. */
 static uint32_t read_le32(const unsigned char *p)
 {
@@ -151,8 +169,8 @@ static void write_le32(unsigned char *p, uint32_t v)
 
 /* Trailers follow the event queue's terminator: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload): "PRSP", then "PRVI" when the
- * renderer provides one. Returns the offset of the first chunk after the queue
+ * (tag, version, payload length, payload): "PRSP", then "PRVI" and "PRHR"
+ * when the renderer provides them. Returns the offset of the first chunk after the queue
  * that starts at `queue`. */
 static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
 {
@@ -174,8 +192,8 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
  * `length` bytes of chunks, or NULL. Chunks with another tag, version or size
  * are skipped by their length; a length past the end ends the search, as
  * anything that is not a chunk (mupen64plus-next pads its queue) does. */
-static const unsigned char *find_chunk(const unsigned char *chunks, size_t length,
-      const char tag[4], uint32_t version, uint32_t payload_size)
+static const unsigned char *find_chunk_sized(const unsigned char *chunks, size_t length,
+      const char tag[4], uint32_t version, uint32_t max_payload, uint32_t *payload_size)
 {
    size_t offset = 0;
    while (offset + 12 <= length)
@@ -184,11 +202,22 @@ static const unsigned char *find_chunk(const unsigned char *chunks, size_t lengt
       if (size > length - offset - 12)
          return NULL;
       if (memcmp(chunks + offset, tag, 4) == 0 &&
-            read_le32(chunks + offset + 4) == version && size == payload_size)
+            read_le32(chunks + offset + 4) == version && size != 0 && size <= max_payload)
+      {
+         *payload_size = size;
          return chunks + offset + 12;
+      }
       offset += 12 + size;
    }
    return NULL;
+}
+
+static const unsigned char *find_chunk(const unsigned char *chunks, size_t length,
+      const char tag[4], uint32_t version, uint32_t payload_size)
+{
+   uint32_t size = 0;
+   const unsigned char *payload = find_chunk_sized(chunks, length, tag, version, payload_size, &size);
+   return payload && size == payload_size ? payload : NULL;
 }
 
 int savestates_load_m64p(const unsigned char *data, size_t size)
@@ -213,7 +242,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       char scratch[1024];
       size_t full = savestates_get_m64p_size();
       size_t qlen = (size_t)save_eventqueue_infos(scratch) + rdp_trailer_size() + RSP_TRAILER_SIZE +
-         vi_chunk_size();
+         vi_chunk_size() + hidden_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -231,6 +260,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
 
    if(version != 0x00010000)
       return 0;
+
+   if (savestate_renderer_sync)
+      savestate_renderer_sync();
 
    if(memcmp((char *)curr, ROM_SETTINGS.MD5, 32))
       return 0;
@@ -444,11 +476,60 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       savestate_vi_state_set(chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, vi_chunk_magic,
                VI_CHUNK_VERSION, SAVESTATE_VI_PAYLOAD));
+   /* Without a PRHR chunk hidden RDRAM is all 3s, as in a fresh process. A
+    * PRHR payload for another RDRAM size is accepted (fewer halfwords: the
+    * rest become 3). */
+   if (savestate_hidden_rdram_set)
+   {
+      uint32_t hidden_size = 0;
+      const unsigned char *hidden = chunks > remaining ? NULL :
+            find_chunk_sized(curr + chunks, remaining - chunks, hidden_chunk_magic,
+               HIDDEN_CHUNK_VERSION, RDRAM_MAX_SIZE / 8, &hidden_size);
+      savestate_hidden_rdram_set(hidden, hidden ? hidden_size : 0);
+   }
 
    /* deliver callback to indicate 
     * completion of state loading operation */
    StateChanged(M64CORE_STATE_LOADCOMPLETE, 1);
 
+   return 1;
+}
+
+/* Reserves `bytes` at the writer's position and returns where they go, or
+ * NULL when only measuring; *ok is cleared if they do not fit. */
+static unsigned char *savestate_writer_reserve(savestate_writer *writer, size_t bytes, int *ok)
+{
+   unsigned char *at;
+   if (writer->offset > writer->capacity || bytes > writer->capacity - writer->offset)
+   {
+      *ok = 0;
+      return NULL;
+   }
+   at = writer->data ? writer->data + writer->offset : NULL;
+   writer->offset += bytes;
+   return at;
+}
+
+/* A self-describing chunk whose payload `fill` writes in place; only the
+ * header is written when measuring, so measuring calls no renderer hook. */
+static int write_chunk(savestate_writer *writer, const char tag[4], uint32_t version, size_t payload,
+      int (*fill)(unsigned char *payload, size_t size))
+{
+   int ok = 1;
+   unsigned char *at = savestate_writer_reserve(writer, 12 + payload, &ok);
+   if (!ok)
+      return 0;
+   if (!at)
+      return 1;
+   memcpy(at, tag, 4);
+   write_le32(at + 4, version);
+   write_le32(at + 8, (uint32_t)payload);
+   return fill(at + 12, payload);
+}
+
+static int fill_hidden_rdram(unsigned char *payload, size_t size)
+{
+   savestate_hidden_rdram_get(payload, size);
    return 1;
 }
 
@@ -458,6 +539,11 @@ static int savestates_write_m64p(savestate_writer *writer)
    int i, queuelength;
    char queue[1024];
    uint32_t* cp0_regs = r4300_cp0_regs();
+
+   /* Before RDRAM is written; the later renderer chunks then describe the
+    * same moment. */
+   if (writer->data && savestate_renderer_sync)
+      savestate_renderer_sync();
 
    queuelength = save_eventqueue_infos(queue);
 
@@ -681,7 +767,8 @@ static int savestates_write_m64p(savestate_writer *writer)
       unsigned char trailer[RDP_TRAILER_SIZE];
       memcpy(trailer, rdp_trailer_magic, 4);
       write_le32(trailer + 4, RDP_TRAILER_VERSION);
-      write_le32(trailer + 8, savestate_rdp_noise_get());
+      /* Measuring needs only the size; the value would drain the renderer. */
+      write_le32(trailer + 8, writer->data ? savestate_rdp_noise_get() : 0);
       WRITEARRAY(writer, trailer, unsigned char, RDP_TRAILER_SIZE);
    }
 
@@ -700,9 +787,16 @@ static int savestates_write_m64p(savestate_writer *writer)
       memcpy(chunk, vi_chunk_magic, 4);
       write_le32(chunk + 4, VI_CHUNK_VERSION);
       write_le32(chunk + 8, SAVESTATE_VI_PAYLOAD);
-      savestate_vi_state_get(chunk + 12);
+      if (writer->data)
+         savestate_vi_state_get(chunk + 12);
+      else
+         memset(chunk + 12, 0, SAVESTATE_VI_PAYLOAD);
       WRITEARRAY(writer, chunk, unsigned char, VI_CHUNK_SIZE);
    }
+
+   if (savestate_hidden_rdram_get &&
+         !write_chunk(writer, hidden_chunk_magic, HIDDEN_CHUNK_VERSION, hidden_payload_size(), fill_hidden_rdram))
+      return 0;
 
    return 1;
 }

@@ -15,8 +15,17 @@ little-endian on every host.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently `PRSP`, then `PRVI`
-   when ParaLLEl-RDP is the renderer.
+   not know the version of, by their length. Currently `PRSP`, then, when
+   ParaLLEl-RDP is the renderer, `PRVI` and `PRHR`.
+
+The size of a state is fixed for a configuration except for the event queue,
+which takes 8 bytes per pending event (at most 16) plus the terminator; every
+trailer has a fixed size. `retro_serialize_size` measures a state without
+calling the renderer.
+
+Before a save writes RDRAM, and before a load reads it, the renderer finishes
+the commands it has taken, so the saved RDRAM holds their writes and the
+renderer trailers describe the same moment.
 
 ## `PRSP` version 1: RSP state
 
@@ -97,5 +106,24 @@ copies of RDRAM, the previous presented image) to a fresh renderer's values, as
 the rest of the machine returns to power-on; a renderer restart (frontend video
 reinitialisation) also starts them from 0.
 
-`tools/savestate_bridge.py inspect` reports all three trailers; conversion to
-mupen64plus-next drops them.
+## `PRHR` version 1: hidden RDRAM
+
+Written when ParaLLEl-RDP is the renderer, after `PRVI`: RDRAM's hidden
+("ninth") bits, which the RDP writes with coverage (or 3, or a copy of the
+low colour bit) and reads when it blends over memory and the VI reads for
+anti-aliasing. Two bits per 16-bit halfword (the hidden bits of its two
+bytes), four halfwords per byte, halfword 0 in bits 1:0, for the configured
+RDRAM: 1 MiB (1,048,576 bytes) for 8 MiB, 512 KiB for 4 MiB. A reader accepts
+a payload of up to 1 MiB; halfwords it does not cover (a 4 MiB state loaded
+with 8 MiB) become 3.
+
+A state without `PRHR` loads with hidden RDRAM all 3s, what it is at power-on
+and in a fresh process. The upscaled copies of hidden RDRAM are not stored
+(ADR-0019: derived display state). The CPU does not write hidden bits in this
+core (on hardware its writes do, as ares models); a state carries what the RDP
+left.
+
+`tools/savestate_bridge.py inspect` reports every trailer (for `PRHR`, its size
+and how many halfwords have hidden bits other than 3), `dump-hidden` writes
+the packed `PRHR` payload to a file, and conversion to mupen64plus-next drops
+the trailers.

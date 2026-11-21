@@ -21,6 +21,7 @@
  */
 
 #include "rdp_device.hpp"
+#include "hidden_rdram_pack.hpp"
 #include "rdp_common.hpp"
 #include "rdp_memory_path_policy.hpp"
 #include "rdp_other_modes_policy.hpp"
@@ -28,6 +29,7 @@
 #include "rdp_scissor_policy.hpp"
 #include "rdp_tex_rect_policy.hpp"
 #include "rdp_triangle_setup_policy.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -988,6 +990,74 @@ void CommandProcessor::power_on()
 	renderer.unlock_command_processing();
 
 	vi.restore_frame_state({});
+}
+
+Vulkan::Buffer &CommandProcessor::hidden_rdram_host_view()
+{
+	if (hidden_rdram->get_allocation().is_host_allocation())
+		return *hidden_rdram;
+	if (!hidden_staging)
+	{
+		BufferCreateInfo info = {};
+		info.size = hidden_rdram->get_create_info().size;
+		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		info.domain = BufferDomain::CachedHost;
+		hidden_staging = device.create_buffer(info);
+	}
+	return *hidden_staging;
+}
+
+void CommandProcessor::save_hidden_rdram(uint8_t *packed, size_t halfwords)
+{
+	idle();
+	renderer.lock_command_processing();
+	halfwords = std::min<size_t>(halfwords, hidden_rdram->get_create_info().size) & ~size_t(3);
+	auto &view = hidden_rdram_host_view();
+	if (&view != hidden_rdram.get())
+	{
+		// The renderer writes hidden RDRAM on the async compute queue.
+		auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+		cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+		             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		cmd->copy_buffer(view, 0, *hidden_rdram, 0, halfwords);
+		cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+		Fence fence;
+		device.submit(cmd, &fence);
+		fence->wait();
+	}
+	auto *hidden = static_cast<const uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords));
+	detail::pack_hidden_rdram(hidden, halfwords, packed);
+	device.unmap_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords);
+	renderer.unlock_command_processing();
+}
+
+void CommandProcessor::load_hidden_rdram(const uint8_t *packed, size_t packed_size)
+{
+	idle();
+	renderer.lock_command_processing();
+	const size_t halfwords = hidden_rdram->get_create_info().size;
+	auto &view = hidden_rdram_host_view();
+	const bool staged = &view != hidden_rdram.get();
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	if (!packed && staged)
+		cmd->fill_buffer(*hidden_rdram, 0x03030303);
+	else
+	{
+		auto *hidden = static_cast<uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_WRITE_BIT));
+		detail::unpack_hidden_rdram(packed, packed ? packed_size : 0, hidden, halfwords);
+		device.unmap_host_buffer(view, MEMORY_ACCESS_WRITE_BIT);
+		if (staged)
+			cmd->copy_buffer(*hidden_rdram, 0, view, 0, halfwords);
+	}
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
+	renderer.unlock_command_processing();
 }
 
 void CommandProcessor::idle()

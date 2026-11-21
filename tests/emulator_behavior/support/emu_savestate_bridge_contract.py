@@ -212,6 +212,24 @@ def check_rdp_trailer(source):
     assert "vi state    frame count 4242  last drawn 4241  previous blank True" in report
     assert "rsp state   task locked True" in report
     assert "vi state" not in bridge.inspect(with_rsp)
+    # A full-size PRHR (1 MiB: the state is then longer than next's fixed
+    # queue, so the layout is told apart by the trailers); ours only,
+    # reported, and the hidden bits can be dumped.
+    hidden = bytearray(b"\xff" * (1 << 20))
+    hidden[0] = 0xfc                     # halfword 0: bits 0
+    hidden[-1] = 0x7f                    # last halfword: bits 1
+    with_all = with_vi + b"PRHR" + struct.pack("<2I", 1, len(hidden)) + bytes(hidden)
+    assert bridge.to_gliden64(with_all) == bridge.to_gliden64(source), "the hidden chunk is ours only"
+    report = bridge.inspect(with_all)
+    assert "layout      parallel-n64" in report
+    assert "hidden rdram 1048576 bytes for 8 MiB of RDRAM; 2 halfwords with hidden bits other than 3" in report
+    assert "vi state    frame count 4242" in report
+    assert bridge.dump_hidden(with_all) == bytes(hidden)
+    try:
+        bridge.dump_hidden(with_vi)
+        raise AssertionError("a state without PRHR has nothing to dump")
+    except bridge.BridgeError:
+        pass
 
 
 def main():

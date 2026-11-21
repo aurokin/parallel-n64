@@ -784,6 +784,25 @@ target_include_directories(emu_unit_poweron_renderer_test PRIVATE
 target_compile_features(emu_unit_poweron_renderer_test PRIVATE c_std_99 cxx_std_17)
 add_test(NAME emu.unit.poweron_renderer COMMAND emu_unit_poweron_renderer_test)
 
+add_executable(emu_unit_savestate_renderer_chunks_test
+  emu_unit_savestate_renderer_chunks_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
+target_include_directories(emu_unit_savestate_renderer_chunks_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_savestate_renderer_chunks_test PRIVATE c_std_99)
+add_test(NAME emu.unit.savestate_renderer_chunks COMMAND emu_unit_savestate_renderer_chunks_test)
+
+add_executable(emu_unit_hidden_rdram_pack_test emu_unit_hidden_rdram_pack_test.cpp)
+target_include_directories(emu_unit_hidden_rdram_pack_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")
+target_compile_features(emu_unit_hidden_rdram_pack_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.hidden_rdram_pack COMMAND emu_unit_hidden_rdram_pack_test)
+
 add_executable(emu_unit_rsp_completion_irq_test
   emu_unit_rsp_completion_irq_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"

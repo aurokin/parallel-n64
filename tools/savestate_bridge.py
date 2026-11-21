@@ -27,6 +27,7 @@ raw, which RetroArch loads as-is.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import struct
 import sys
 import zlib
@@ -65,6 +66,8 @@ OURS_EVENTS = frozenset(1 << bit for bit in range(12))
 EVENT_END = 0xFFFFFFFF
 PRSP_PAYLOAD = 712                  # rsp/rsp_state.h RSP_TRAILER_PAYLOAD
 PRVI_PAYLOAD = 12                   # main/savestates.h SAVESTATE_VI_PAYLOAD
+# Two-bit lanes (halfwords) per packed PRHR byte whose hidden bits are not 3.
+_NOT_FULL_LANES = bytes(sum(((b >> (2 * lane)) & 3) != 3 for lane in range(4)) for b in range(256))
 
 # mupen64plus-next flashram modes and their closest equivalents here. This core
 # keeps a 64-bit status whose high word is the chip status register.
@@ -260,9 +263,24 @@ def to_parallel(data: bytes) -> bytes:
     return MAGIC + struct.pack(">I", OURS_VERSION) + md5 + out_body
 
 
+def is_ours(version: int, body: bytes) -> bool:
+    """This core's layout: shorter than next's fixed queue, or with one of our
+    trailers right after the queue (a state with PRHR is longer than next's)."""
+    if version != OURS_VERSION:
+        return False
+    if len(body) < NEXT_BASE_SIZE + QUEUE_SIZE:
+        return True
+    offset = OURS_BASE_SIZE
+    while offset + 4 <= len(body) and offset < OURS_BASE_SIZE + QUEUE_SIZE:
+        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
+            return body[offset + 4:offset + 8] in (b"PRDP", b"PRSP")
+        offset += 8
+    return False
+
+
 def inspect(data: bytes) -> str:
     version, md5, body = parse(data)
-    ours = version == OURS_VERSION and len(body) < NEXT_BASE_SIZE + QUEUE_SIZE
+    ours = is_ours(version, body)
     base_size = OURS_BASE_SIZE if ours else NEXT_BASE_SIZE
     pc, next_interrupt, next_vi, field = struct.unpack_from("<4I", body, base_size - 16)
     raw = MAGIC + struct.pack(">I", version) + md5 + body
@@ -280,6 +298,9 @@ def inspect(data: bytes) -> str:
         *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
         *([f"vi state    frame count {vi['frame_count']}  last drawn {vi['last_valid_frame_count']}  "
            f"previous blank {vi['previous_frame_blank']}"] if ours and (vi := vi_trailer(body, base_size)) is not None else []),
+        *([f"hidden rdram {hr['bytes']} bytes for {hr['halfwords'] * 2 >> 20} MiB of RDRAM; "
+           f"{hr['not_full']} halfwords with hidden bits other than 3"]
+          if ours and (hr := hidden_rdram_trailer(body, base_size)) is not None else []),
     ])
 
 
@@ -288,8 +309,8 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload: "PRSP", then "PRVI" when ParaLLEl-RDP saved the state
-    (docs/SAVESTATE_FORMAT.md).
+    payload: "PRSP", then "PRVI" and "PRHR" when ParaLLEl-RDP saved the
+    state (docs/SAVESTATE_FORMAT.md).
     """
     offset = queue_at
     while offset + 4 <= len(body):
@@ -342,6 +363,32 @@ def vi_trailer(body: bytes, queue_at: int) -> dict | None:
     return None
 
 
+def hidden_rdram_payload(body: bytes, queue_at: int) -> bytes | None:
+    """The packed hidden bits from a version-1 "PRHR" chunk (two per halfword), if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRHR" and version == 1 and payload:
+            return payload
+    return None
+
+
+def hidden_rdram_trailer(body: bytes, queue_at: int) -> dict | None:
+    """Size of the "PRHR" chunk and how many halfwords' hidden bits differ from 3."""
+    payload = hidden_rdram_payload(body, queue_at)
+    if payload is None:
+        return None
+    not_full = sum(_NOT_FULL_LANES[byte] * count for byte, count in Counter(payload).items())
+    return {"bytes": len(payload), "halfwords": 4 * len(payload), "not_full": not_full}
+
+
+def dump_hidden(data: bytes) -> bytes:
+    """The packed PRHR payload of one of this core's states."""
+    version, _, body = parse(data)
+    payload = hidden_rdram_payload(body, OURS_BASE_SIZE) if is_ours(version, body) else None
+    if payload is None:
+        raise BridgeError("state has no PRHR hidden-RDRAM chunk")
+    return payload
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -351,11 +398,18 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("source", type=Path)
         command.add_argument("destination", type=Path)
     sub.add_parser("inspect", help="print key fields of a state").add_argument("source", type=Path)
+    dump = sub.add_parser("dump-hidden", help="write a state's packed hidden RDRAM (PRHR payload: two bits "
+                                              "per halfword, halfword 0 in bits 1:0) to a file")
+    dump.add_argument("source", type=Path)
+    dump.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
         data = args.source.read_bytes()
         if args.command == "inspect":
             print(inspect(data))
+            return 0
+        if args.command == "dump-hidden":
+            args.destination.write_bytes(dump_hidden(data))
             return 0
         convert = to_gliden64 if args.command == "to-gliden64" else to_parallel
         args.destination.write_bytes(convert(data))

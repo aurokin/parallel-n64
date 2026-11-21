@@ -66,6 +66,10 @@ assert tuple(ENGINES) == conditions.ENGINES
 # no paraLLEl entry points and silently runs CXD4 when asked for paraLLEl.
 RSP_SYMBOLS = {"cxd4": b"cxd4DoRspCycles", "parallel": b"parallelRSPDoRspCycles"}
 assert tuple(RSP_SYMBOLS) == conditions.RSPS
+# The name each RSP logs in "Starting RSP: <name>" (plugin.c plugin_connect_all).
+# Cores older than that line log nothing; the launch option is then the only check.
+RSP_NAMES = {"cxd4": "CXD4", "parallel": "paraLLEl-RSP"}
+assert tuple(RSP_NAMES) == conditions.RSPS
 # libretro.c library_version: "<version> <short commit>" when built in a git checkout.
 CORE_VERSION_RE = re.compile(rb"\x00(\d+\.\d+[0-9A-Za-z.\-]*) ([0-9a-f]{7,40})\x00")
 GATING_FAILURES = {"fail"}
@@ -151,12 +155,20 @@ def classify(verdict_status: str, known: dict[str, Any] | None, observed: dict[s
     return "fixed" if verdict_status == "pass" else "known-fail"
 
 
-def engine_started(log_text: str) -> str | None:
-    marker = "Starting R4300 emulator: "
+def started(log_text: str, marker: str) -> str | None:
+    """What the first log line containing `marker` names after it."""
     for line in log_text.splitlines():
         if marker in line:
             return line.split(marker, 1)[1].strip()
     return None
+
+
+def engine_started(log_text: str) -> str | None:
+    return started(log_text, "Starting R4300 emulator: ")
+
+
+def rsp_started(log_text: str) -> str | None:
+    return started(log_text, "Starting RSP: ")
 
 
 def session_env(args: argparse.Namespace) -> dict[str, str]:
@@ -190,11 +202,12 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     log_path = bundle / "logs" / "retroarch.log"
     log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     engine = engine_started(log_text) if log_text else None
+    rsp_logged = rsp_started(log_text) if log_text else None
     launch_options = bundle / "core-options.launch.opt"
     rsp_option = config_value(launch_options, "parallel-n64-rspplugin") if launch_options.is_file() else None
     result: dict[str, Any] = {
         "test": test["id"], "suite": test["suite"], **base_record(args, ctx), "engine_logged": engine,
-        "rsp_option": rsp_option, "rom_sha256": test["sha256"], "frames": frames,
+        "rsp_option": rsp_option, "rsp_logged": rsp_logged, "rom_sha256": test["sha256"], "frames": frames,
         "core_sha256": record["core_sha256"], "frontend_sha256": record["frontend_sha256"],
         "exit_class": record["exit_class"], "wall_seconds": record["wall_seconds"],
         "bundle": record["bundle"], "log_flags": record["log_flags"], "verdict": None, "detail": "",
@@ -202,11 +215,13 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     }
     cond = result["condition"]
     known = known_failure(manifest, test["id"], cond)
-    # A logged wrong engine gates even when the session then crashed or hung,
-    # so a known failure cannot hide a run on the wrong engine. The core logs
-    # no RSP name, so the RSP check is the option the adapter launched with.
+    # A logged wrong engine or RSP gates even when the session then crashed or
+    # hung, so a known failure cannot hide a run on the wrong one. The RSP is
+    # checked twice: the name the core logs, and the option the adapter launched with.
     if engine is not None and engine != ENGINES[args.cpucore]:
         result.update(verdict="wrong-engine", detail=f"engine {engine!r} started, expected {ENGINES[args.cpucore]!r}")
+    elif rsp_logged is not None and rsp_logged != RSP_NAMES[args.rsp]:
+        result.update(verdict="wrong-rsp", detail=f"RSP {rsp_logged!r} started, expected {RSP_NAMES[args.rsp]!r}")
     elif launch_options.is_file() and rsp_option != args.rsp:
         result.update(verdict="wrong-rsp", detail=f"session launched with RSP option {rsp_option!r}, "
                                                   f"expected {args.rsp!r}")

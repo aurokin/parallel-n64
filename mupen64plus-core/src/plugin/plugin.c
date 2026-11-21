@@ -272,15 +272,19 @@ void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
    gfx = gfx_parallel;
 #endif
 
+   /* The names are matched by tools/conformance/run_test_roms.py, like the
+    * engine's "Starting R4300 emulator" line. */
    switch (rsp_plugin)
    {
 #ifdef HAVE_PARALLEL_RSP
       case RSP_PARALLEL:
          rsp = rsp_parallelRSP;
+         DebugMessage(M64MSG_INFO, "Starting RSP: paraLLEl-RSP");
          break;
 #endif
       default:
          rsp = rsp_cxd4;
+         DebugMessage(M64MSG_INFO, "Starting RSP: CXD4");
          break;
    }
 

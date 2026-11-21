@@ -115,8 +115,10 @@ tools/conformance/run_test_roms.py --roms assets/conformance-roms \
 `PARALLEL_N64_CPUCORE_OVERRIDE` and `PARALLEL_N64_RSPPLUGIN_OVERRIDE`, which
 the adapter writes into the session's core options; every record states
 `cpucore`, `rsp` and `condition`. The engine is checked against the core
-log's `Starting R4300 emulator:` line. The core logs no RSP name, so the RSP is
-checked three ways: `--rsp` is required; the runner refuses an RSP whose entry
+log's `Starting R4300 emulator:` line. The RSP is checked four ways: `--rsp`
+is required; a session whose core log's `Starting RSP:` line names another RSP
+(`CXD4` or `paraLLEl-RSP`) fails as `wrong-rsp` (cores older than that line log
+nothing, and then only the other checks apply); the runner refuses an RSP whose entry
 points the core binary lacks (a core without paraLLEl-RSP would otherwise run
 CXD4 silently) and an `--extra-append-config` whose `core_options_path`
 selects another RSP; and a session whose launch-time core options name another

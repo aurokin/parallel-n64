@@ -270,7 +270,10 @@ if sub == "start":
     (bundle / "logs").mkdir(parents=True, exist_ok=True)
     rsp = plan.get("rsp", {}).get(stem, os.environ.get("PARALLEL_N64_RSPPLUGIN_OVERRIDE", ""))
     (bundle / "core-options.launch.opt").write_text(f'parallel-n64-rspplugin = "{rsp}"\n')
+    rsp_name = plan.get("rsp_log", {}).get(stem, {"cxd4": "CXD4", "parallel": "paraLLEl-RSP"}.get(rsp))
     log = f"[libretro INFO] mupen64plus: Starting R4300 emulator: {engine}\n"
+    if rsp_name:
+        log += f"[libretro INFO] mupen64plus: Starting RSP: {rsp_name}\n"
     if os.environ.get("PARALLEL_N64_ISVIEWER") == "1":
         log += "".join(f"[libretro INFO] mupen64plus: isviewer: {line}\n" for line in plan.get("isviewer", {}).get(stem, []))
     (bundle / "logs/retroarch.log").write_text(log)
@@ -416,6 +419,17 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual((records["dillon.known"]["verdict"], records["dillon.known"]["outcome"]),
                          ("wrong-rsp", "fail"))
+
+    def test_session_whose_core_logs_another_rsp_fails(self):
+        # The launch option is right, but the core started the other RSP.
+        self.plan["rsp_log"] = {"good": "paraLLEl-RSP"}
+        result, records = self.run_runner("loggedrsp", "dillon.[gb]*", rsp="cxd4")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        good, bad = records["dillon.good"], records["dillon.bad"]
+        self.assertEqual((good["rsp_option"], good["rsp_logged"], good["verdict"], good["outcome"]),
+                         ("cxd4", "paraLLEl-RSP", "wrong-rsp", "fail"))
+        self.assertIn("RSP 'paraLLEl-RSP' started, expected 'CXD4'", good["detail"])
+        self.assertEqual((bad["rsp_logged"], bad["verdict"]), ("CXD4", "fail"))
 
     def test_partially_staged_suite_fails(self):
         result, records = self.run_runner("partial", "dillon.[gu]*")

@@ -2,11 +2,26 @@
 
 A ParaLLEish savestate is the Mupen64Plus `M64+SAVE` layout (version
 `0x00010000`): a fixed-length body written by
-`mupen64plus-core/src/main/savestates.c`, then the event queue as
-`(type, count)` pairs ended by `0xFFFFFFFF`. Everything after that terminator
-is a trailer. Readers that do not know a trailer ignore it, so older cores load
-newer states and newer cores load older ones. All trailer fields are
-little-endian on every host.
+`mupen64plus-core/src/main/savestates.c`, then the event queue section, then
+the trailers. Readers that do not know a trailer ignore it, so newer cores load
+older states. All trailer fields are little-endian on every host.
+
+## Event queue section
+
+132 bytes: the pending events as `(type, count)` pairs, the terminator
+`0xFFFFFFFF`, then zeros to the end. The queue holds at most 16 events
+(`EVENT_QUEUE_CAPACITY`; adding a 17th is refused and logged, and the event is
+lost, as it always was), so 16 pairs and the terminator fill it exactly. The
+trailers start at its end.
+
+States saved before the section had a fixed size end the queue at its
+terminator and start the trailers (or end) right after it. A reader tells the
+two apart by what follows the terminator: zeros up to the 132nd byte mean the
+fixed section, anything else (a trailer tag, or the end of the state) the
+older layout. Cores from before the fixed section read a newer state's queue
+but look for the trailers right after the terminator, find zeros, and load it
+without its trailers (or, depending on the queue length, some of them); their
+trailer reading is bounded by the state's size, so this is safe.
 
 ## Order
 
@@ -18,10 +33,12 @@ little-endian on every host.
    not know the version of, by their length. Currently `PRSP`, then, when
    ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
 
-The size of a state is fixed for a configuration except for the event queue,
-which takes 8 bytes per pending event (at most 16) plus the terminator; every
-trailer has a fixed size. `retro_serialize_size` measures a state without
-calling the renderer.
+Every state of a configuration (renderer, RDRAM size) has the same size, and
+equal machine states give equal bytes: the queue section and every trailer
+have fixed sizes. `retro_serialize_size` measures a state without calling the
+renderer; RetroArch asks it once for its rewind and netplay buffers, and
+`retro_serialize` refuses (writes nothing, returns false) a buffer smaller than
+the state.
 
 Before a save writes RDRAM, and before a load reads it, the renderer finishes
 the commands it has taken, so the saved RDRAM holds their writes and the

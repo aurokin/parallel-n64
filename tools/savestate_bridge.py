@@ -66,6 +66,8 @@ OURS_EVENTS = frozenset(1 << bit for bit in range(12))
 EVENT_END = 0xFFFFFFFF
 PRSP_PAYLOAD = 712                  # rsp/rsp_state.h RSP_TRAILER_PAYLOAD
 PRVI_PAYLOAD = 12                   # main/savestates.h SAVESTATE_VI_PAYLOAD
+EVENT_QUEUE_CAPACITY = 16           # r4300/interrupt.h
+EVENT_QUEUE_SAVE_SIZE = EVENT_QUEUE_CAPACITY * 8 + 4   # the queue section's fixed size
 PRDC_PAYLOAD = 176                  # main/savestates.h SAVESTATE_DP_INGEST_PAYLOAD
 # Two-bit lanes (halfwords) per packed PRHR byte whose hidden bits are not 3.
 _NOT_FULL_LANES = bytes(sum(((b >> (2 * lane)) & 3) != 3 for lane in range(4)) for b in range(256))
@@ -143,6 +145,32 @@ def read_queue(blob: bytes, offset: int, limit: int) -> list[tuple[int, int]]:
 
 def pack_queue(events: list[tuple[int, int]]) -> bytes:
     return b"".join(struct.pack("<2I", kind, count) for kind, count in events) + struct.pack("<I", EVENT_END)
+
+
+def queue_section(events: list[tuple[int, int]]) -> bytes:
+    """The queue as this core writes it: a fixed EVENT_QUEUE_SAVE_SIZE bytes,
+    zero after the terminator, so every state of a configuration has one size."""
+    if len(events) > EVENT_QUEUE_CAPACITY:
+        raise BridgeError(f"more than {EVENT_QUEUE_CAPACITY} pending events")
+    return pack_queue(events).ljust(EVENT_QUEUE_SAVE_SIZE, b"\0")
+
+
+def trailer_offset(body: bytes, queue_at: int) -> int | None:
+    """Where the trailers start after the queue at `queue_at`: after the zero
+    padding of the fixed section, or (states saved before the section was
+    fixed) right after the terminator. None if the queue has no terminator."""
+    offset = queue_at
+    while offset + 4 <= len(body):
+        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
+            break
+        offset += 8
+    else:
+        return None
+    offset += 4
+    end = queue_at + EVENT_QUEUE_SAVE_SIZE
+    if offset < end <= len(body) and not any(body[offset:end]):
+        offset = end
+    return offset
 
 
 def u32(blob: bytes, offset: int) -> int:
@@ -257,7 +285,7 @@ def to_parallel(data: bytes) -> bytes:
     extra = next_extra(version, body)
     last_read = u32(extra, 0) if extra is not None else 0
     split = AI_LAST_READ - HEADER_SIZE
-    out_body = bytes(base[:split]) + struct.pack("<I", last_read) + bytes(base[split:]) + pack_queue(events)
+    out_body = bytes(base[:split]) + struct.pack("<I", last_read) + bytes(base[split:]) + queue_section(events)
     if dropped:
         print("dropped mupen64plus-next-only events: " + ", ".join(f"0x{kind:x}" for kind in dropped),
               file=sys.stderr)
@@ -271,12 +299,8 @@ def is_ours(version: int, body: bytes) -> bool:
         return False
     if len(body) < NEXT_BASE_SIZE + QUEUE_SIZE:
         return True
-    offset = OURS_BASE_SIZE
-    while offset + 4 <= len(body) and offset < OURS_BASE_SIZE + QUEUE_SIZE:
-        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
-            return body[offset + 4:offset + 8] in (b"PRDP", b"PRSP")
-        offset += 8
-    return False
+    offset = trailer_offset(body[:OURS_BASE_SIZE + QUEUE_SIZE + 8], OURS_BASE_SIZE)
+    return offset is not None and body[offset:offset + 4] in (b"PRDP", b"PRSP")
 
 
 def inspect(data: bytes) -> str:
@@ -315,14 +339,9 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
     payload: "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP saved
     the state (docs/SAVESTATE_FORMAT.md).
     """
-    offset = queue_at
-    while offset + 4 <= len(body):
-        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
-            break
-        offset += 8
-    else:
+    offset = trailer_offset(body, queue_at)
+    if offset is None:
         return None, []
-    offset += 4
     noise = None
     if body[offset:offset + 4] == b"PRDP" and offset + 12 <= len(body):
         if struct.unpack_from("<I", body, offset + 4)[0] == 1:

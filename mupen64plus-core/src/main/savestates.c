@@ -41,6 +41,7 @@
 #include "../ai/ai_controller.h"
 #include "../memory/memory.h"
 #include "../r4300/cp1.h"
+#include "../r4300/interrupt.h"
 #include "../pi/pi_controller.h"
 #include "../plugin/plugin.h"
 #include "../r4300/r4300_core.h"
@@ -182,6 +183,14 @@ static void write_le32(unsigned char *p, uint32_t v)
  * (tag, version, payload length, payload): "PRSP", then "PRVI", "PRDC" and
  * "PRHR" when the renderer provides them. Returns the offset of the first chunk after the queue
  * that starts at `queue`. */
+static int all_zero(const unsigned char *p, size_t n)
+{
+   while (n--)
+      if (*p++)
+         return 0;
+   return 1;
+}
+
 static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
@@ -189,6 +198,12 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
    while (offset + 4 <= remaining && memcmp(queue + offset, "\xff\xff\xff\xff", 4) != 0)
       offset += 8; /* event entries are (type, count) pairs */
    offset += 4;
+   /* The queue section has a fixed size (EVENT_QUEUE_SAVE_SIZE): zeros follow
+    * the terminator up to its end. States saved before that have their
+    * trailers (or nothing) right after the terminator, never zeros. */
+   if (offset < EVENT_QUEUE_SAVE_SIZE && EVENT_QUEUE_SAVE_SIZE <= remaining &&
+         all_zero(queue + offset, EVENT_QUEUE_SAVE_SIZE - offset))
+      offset = EVENT_QUEUE_SAVE_SIZE;
    if (offset + RDP_TRAILER_SIZE > remaining || memcmp(queue + offset, rdp_trailer_magic, 4) != 0)
       return offset;
    version = read_le32(queue + offset + 4);
@@ -241,7 +256,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    unsigned char *curr = (unsigned char*)data; // < HACK
 
    /* Every section before the event queue is fixed-length; the queue
-    * (terminator included) is the final, variable tail. No well-formed
+    * section is EVENT_QUEUE_SAVE_SIZE bytes, or in states saved before it
+    * was fixed a variable tail ended by its terminator. No well-formed
     * state is therefore smaller than the fixed prefix plus the 4-byte
     * terminator. One entry gate bounds every read below — the magic
     * strncmp, the MD5 memcmp and the fixed-section GETDATA/COPYARRAY
@@ -249,9 +265,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * tail. Derive the minimum from the live writer rather than a
     * hardcoded constant so it tracks the format. */
    {
-      char scratch[1024];
       size_t full = savestates_get_m64p_size();
-      size_t qlen = (size_t)save_eventqueue_infos(scratch) + rdp_trailer_size() + RSP_TRAILER_SIZE +
+      size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + RSP_TRAILER_SIZE +
          vi_chunk_size() + dp_chunk_size() + hidden_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
@@ -779,8 +794,14 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, unsigned int, g_dev.vi.next_vi);
    WRITEDATA(writer, unsigned int, g_dev.vi.field);
 
-   to_little_endian_buffer(queue, 4, queuelength/4);
-   WRITEARRAY(writer, queue, char, queuelength);
+   /* A fixed-size section, so every state of a configuration has the same
+    * size (retro_serialize_size is asked once for rewind and netplay buffers)
+    * and equal machine states give equal bytes. */
+   if (queuelength > EVENT_QUEUE_SAVE_SIZE)
+      return 0;
+   memset(queue + queuelength, 0, EVENT_QUEUE_SAVE_SIZE - queuelength);
+   to_little_endian_buffer(queue, 4, EVENT_QUEUE_SAVE_SIZE/4);
+   WRITEARRAY(writer, queue, char, EVENT_QUEUE_SAVE_SIZE);
 
    if (savestate_rdp_noise_get)
    {

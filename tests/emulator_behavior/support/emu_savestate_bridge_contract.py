@@ -134,7 +134,7 @@ def check_to_parallel(source, converted):
     expected = bytearray(source)
     struct.pack_into("<I", expected, bridge.AI_LAST_READ, 0)
     del expected[bridge.HEADER_SIZE + bridge.OURS_BASE_SIZE:]
-    expected += bridge.pack_queue([(0x40, AI_COUNT), (bridge.VI_INT, VI_COUNT), (bridge.SPECIAL_INT, 0)])
+    expected += bridge.queue_section([(0x40, AI_COUNT), (bridge.VI_INT, VI_COUNT), (bridge.SPECIAL_INT, 0)])
     assert back == bytes(expected), "round trip must reproduce the source layout, FPRs included"
 
     # A state written by mupen64plus-next: last_read and flash come from the
@@ -231,6 +231,23 @@ def check_rdp_trailer(source):
     try:
         bridge.dump_hidden(with_vi)
         raise AssertionError("a state without PRHR has nothing to dump")
+    except bridge.BridgeError:
+        pass
+    # The fixed 132-byte queue section (zeros after the terminator) reads the
+    # same as the older layout, at both sizes; the trailers are found after it.
+    tail = with_all[len(source):]
+    queue_at = bridge.HEADER_SIZE + bridge.OURS_BASE_SIZE
+    events = bridge.read_queue(source, queue_at, len(source))
+    fixed = source[:queue_at] + bridge.queue_section(events) + tail
+    assert len(fixed) == queue_at + bridge.EVENT_QUEUE_SAVE_SIZE + len(tail)
+    assert bridge.inspect(fixed) == bridge.inspect(with_all)
+    assert bridge.dump_hidden(fixed) == bytes(hidden)
+    assert bridge.to_gliden64(fixed) == bridge.to_gliden64(source)
+    full = [(1 << (i % 12), 1000 + i) for i in range(bridge.EVENT_QUEUE_CAPACITY)]
+    assert len(bridge.queue_section(full)) == bridge.EVENT_QUEUE_SAVE_SIZE
+    try:
+        bridge.queue_section(full + [(1, 1)])
+        raise AssertionError("17 events do not fit the section")
     except bridge.BridgeError:
         pass
 

@@ -55,6 +55,12 @@ unsigned int get_event(int type);
 int has_interrupt_event(int type);
 int get_next_event_type(void);
 
+/* The queue holds at most this many events: add_interrupt_event_count drops
+ * (and logs) one more. A saved queue is therefore at most
+ * EVENT_QUEUE_CAPACITY (type, count) pairs and the terminator. */
+#define EVENT_QUEUE_CAPACITY 16
+#define EVENT_QUEUE_SAVE_SIZE (EVENT_QUEUE_CAPACITY * 8 + 4)
+
 int save_eventqueue_infos(char *buf);
 void load_eventqueue_infos(char *buf);
 

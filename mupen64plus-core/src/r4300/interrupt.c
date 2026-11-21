@@ -124,7 +124,7 @@ struct interrupt_event
 /***************************************************************************
  * Pool of Single Linked List Nodes
  **************************************************************************/
-#define POOL_CAPACITY 16
+#define POOL_CAPACITY EVENT_QUEUE_CAPACITY
 
 struct node
 {

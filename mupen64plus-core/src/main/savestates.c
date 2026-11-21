@@ -677,6 +677,15 @@ int savestates_save_m64p(unsigned char *data, size_t size)
    writer.offset = 0;
    writer.capacity = size;
 
+   /* Credit the instructions run since Count was last brought up to date.
+    * A frame end deferred until an instruction finished (MTC0 Status inside
+    * an exception return) arrives with last_addr still at that instruction;
+    * writing Count as it stands, and then resuming from the saved PC below,
+    * would drop those cycles from the saving run and from every load of the
+    * state. Bringing Count up to date first gives the run without the save
+    * the same total. */
+   cp0_update_count();
+
    if (!savestates_write_m64p(&writer))
       return 0;
 

@@ -20,7 +20,13 @@
  * two records are the same bytes, no frame end is inside an instruction or a
  * delay slot, and the word a delay-slot branch jumps over never runs. The
  * MTC0 Count loop also saves while next_interrupt is the untranslated value
- * an MTC0 Count leaves behind, which a load does not restore. */
+ * an MTC0 Count leaves behind, which a load does not restore.
+ *
+ * A third process runs the program without saving and records at the same
+ * frame: the saving run must match it too. A frame end that waited for an
+ * instruction to finish (MTC0 Status, Rogue Squadron's exception return) is
+ * taken before that instruction's Count is credited; a save there must not
+ * drop it. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -50,7 +56,7 @@ static const char *const body_names[BODIES] = {
    "MTC0 Status", "MTC0 Status, VI taken", "MTC0 Count", "SW MI_INTR_MASK",
    "MTC0 Count in a delay slot", "SW MI_INTR_MASK in a delay slot" };
 
-enum role { SAVER, LOADER };
+enum role { SAVER, LOADER, PLAIN };
 
 struct record {
    size_t size;
@@ -62,11 +68,11 @@ struct record {
 /* Shared with the forked runs. */
 struct shared {
    int saved_ok, loaded_ok;
-   int inside[2];              /* frame ends inside an instruction or a slot */
-   uint32_t park_pc[2];
+   int inside[3];              /* frame ends inside an instruction or a slot */
+   uint32_t park_pc[3];
    size_t saved_size;
    unsigned char saved[STATE_MAX];
-   struct record end[2];
+   struct record end[3];
 };
 
 static struct shared *sh;
@@ -100,7 +106,7 @@ static void frame_end(void)
       sh->park_pc[LOADER] = *r4300_pc();
       sh->loaded_ok = savestates_load_m64p(sh->saved, sh->saved_size);
    }
-   if (frames == (role == SAVER ? SAVE_FRAME : load_frame) + FRAMES_AFTER) {
+   if (frames == (role == LOADER ? load_frame : SAVE_FRAME) + FRAMES_AFTER) {
       record_end(&sh->end[role]);
       cpu_harness_stop();
    }
@@ -226,6 +232,32 @@ int main(void)
                    why ? why : "wrote no state");
             failures++;
             continue;
+         }
+         /* After an MTC0 Count the run without the save keeps a stale
+          * next_interrupt that the save rebuilds; count-write-retime (2d2f009f)
+          * retimes the queue at the write itself, and with it this case also
+          * matches. Until that lands, only the save-load agreement below holds. */
+         if (b == BODY_COUNT)
+            printf("skip %-18s %-32s saving run vs a run without the save: needs count-write-retime\n",
+                   cpu_engine_names[e], body_names[b]);
+         else {
+            why = run_forked(e, &p, (enum body)b, PLAIN, 0);
+            const struct record *u = &sh->end[PLAIN];
+            size_t diff = 0, i;
+            int ok;
+            if (!why && u->size == s->size)
+               for (i = 0; i < s->size; ++i)
+                  diff += s->bytes[i] != u->bytes[i];
+            ok = !why && u->size == s->size && diff == 0;
+            printf("%s %-18s %-32s saving run vs a run without the save (saved at pc %08x): ",
+                   ok ? "ok  " : "FAIL", cpu_engine_names[e], body_names[b], sh->park_pc[SAVER]);
+            if (why)
+               printf("run without the save %s\n", why);
+            else
+               printf("Count %08x/%08x pc %08x/%08x loops %llu/%llu, %zu bytes differ\n",
+                      s->count, u->count, s->pc, u->pc,
+                      (unsigned long long)s->loops, (unsigned long long)u->loops, diff);
+            failures += !ok;
          }
          for (at = 1; at <= 2; ++at) {
             size_t diff = 0, i;

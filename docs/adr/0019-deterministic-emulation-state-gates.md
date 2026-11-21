@@ -76,6 +76,10 @@ saving run's pixels and capture digests after a load can gate like any other.
 The previous presented image is display persistence, not machine state, and a
 load drops it, so the first presented frame after a load may differ from the
 saving run in interlaced output and across invalid frames.
+The upscaled copies of RDRAM are derived display state too, not machine state:
+after a load at an upscaled runtime class, regions the game has not yet redrawn
+are shown from native-resolution RDRAM until it redraws them. At 1x there is no
+such exemption.
 Every ParaLLEl-RDP end-state hash recorded before it changes by the appended
 bytes; goldens are replaced with a justification naming this amendment. Older
 states load with a fresh renderer's counter, which is what the scenario runner's

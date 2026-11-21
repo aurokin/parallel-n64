@@ -150,8 +150,15 @@ public:
 	// GPU first, so the bits are those of the RDRAM the same save writes.
 	// save covers the first `halfwords` halfwords; load fills every halfword,
 	// from `packed` (nullptr: 3, the power-on value) and 3 past its end.
-	void save_hidden_rdram(uint8_t *packed, size_t halfwords);
-	void load_hidden_rdram(const uint8_t *packed, size_t packed_size);
+	// Both return how long their three steps took (for PARALLEL_N64_SAVE_TIMING).
+	struct HiddenTransferTiming
+	{
+		uint64_t drain_us = 0; // idle(): ring flushed, timeline waited for
+		uint64_t gpu_us = 0;   // the copy (or fill) on the GPU and the fence wait
+		uint64_t cpu_us = 0;   // packing or unpacking
+	};
+	HiddenTransferTiming save_hidden_rdram(uint8_t *packed, size_t halfwords);
+	HiddenTransferTiming load_hidden_rdram(const uint8_t *packed, size_t packed_size);
 	void begin_frame_context();
 
 	// Queues up state and drawing commands.

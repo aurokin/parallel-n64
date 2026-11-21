@@ -1007,9 +1007,19 @@ Vulkan::Buffer &CommandProcessor::hidden_rdram_host_view()
 	return *hidden_staging;
 }
 
-void CommandProcessor::save_hidden_rdram(uint8_t *packed, size_t halfwords)
+static uint64_t elapsed_us(std::chrono::steady_clock::time_point since)
 {
+	return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - since).count());
+}
+
+CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8_t *packed, size_t halfwords)
+{
+	HiddenTransferTiming timing;
+	auto started = std::chrono::steady_clock::now();
 	idle();
+	timing.drain_us = elapsed_us(started);
+	started = std::chrono::steady_clock::now();
 	renderer.lock_command_processing();
 	halfwords = std::min<size_t>(halfwords, hidden_rdram->get_create_info().size) & ~size_t(3);
 	auto &view = hidden_rdram_host_view();
@@ -1026,15 +1036,22 @@ void CommandProcessor::save_hidden_rdram(uint8_t *packed, size_t halfwords)
 		device.submit(cmd, &fence);
 		fence->wait();
 	}
+	timing.gpu_us = elapsed_us(started);
+	started = std::chrono::steady_clock::now();
 	auto *hidden = static_cast<const uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords));
 	detail::pack_hidden_rdram(hidden, halfwords, packed);
 	device.unmap_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords);
 	renderer.unlock_command_processing();
+	timing.cpu_us = elapsed_us(started);
+	return timing;
 }
 
-void CommandProcessor::load_hidden_rdram(const uint8_t *packed, size_t packed_size)
+CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const uint8_t *packed, size_t packed_size)
 {
+	HiddenTransferTiming timing;
+	auto started = std::chrono::steady_clock::now();
 	idle();
+	timing.drain_us = elapsed_us(started);
 	renderer.lock_command_processing();
 	const size_t halfwords = hidden_rdram->get_create_info().size;
 	auto &view = hidden_rdram_host_view();
@@ -1046,18 +1063,23 @@ void CommandProcessor::load_hidden_rdram(const uint8_t *packed, size_t packed_si
 		cmd->fill_buffer(*hidden_rdram, 0x03030303);
 	else
 	{
+		started = std::chrono::steady_clock::now();
 		auto *hidden = static_cast<uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_WRITE_BIT));
 		detail::unpack_hidden_rdram(packed, packed ? packed_size : 0, hidden, halfwords);
 		device.unmap_host_buffer(view, MEMORY_ACCESS_WRITE_BIT);
+		timing.cpu_us = elapsed_us(started);
 		if (staged)
 			cmd->copy_buffer(*hidden_rdram, 0, view, 0, halfwords);
 	}
+	started = std::chrono::steady_clock::now();
 	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
 	Fence fence;
 	device.submit(cmd, &fence);
 	fence->wait();
 	renderer.unlock_command_processing();
+	timing.gpu_us = elapsed_us(started);
+	return timing;
 }
 
 void CommandProcessor::idle()

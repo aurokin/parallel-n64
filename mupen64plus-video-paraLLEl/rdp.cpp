@@ -2,6 +2,7 @@
 #include "rdp_command_ingest.hpp"
 #include "rdp_frame_mapping.hpp"
 #include "rdp_init_policy.hpp"
+#include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
 #include "Gfx #1.3.h"
 #include "parallel.h"
@@ -11,6 +12,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <cstring>
+#include <chrono>
 #include <cstdio>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -31,6 +33,7 @@ static uint32_t cmd_data[0x00040000 >> 2];
 static uint64_t pending_timeline_value, timeline_value;
 
 static unique_ptr<Util::TimelineTraceFile> timeline_trace_file;
+static detail::SaveTiming save_timing;
 static unique_ptr<CommandProcessor> frontend;
 static unique_ptr<Device> device;
 static unique_ptr<Context> context;
@@ -309,6 +312,9 @@ void begin_frame()
 
 bool init()
 {
+	const char *timing_env = getenv("PARALLEL_N64_SAVE_TIMING");
+	save_timing.enabled = timing_env && *timing_env && strcmp(timing_env, "0") != 0;
+
 	if (!detail::init_prerequisites_met(context.get(), vulkan))
 		return false;
 
@@ -447,6 +453,13 @@ bool init()
 
 void deinit()
 {
+	auto timing = save_timing.report();
+	if (!timing.empty())
+	{
+		fputs(timing.c_str(), stderr);
+		fflush(stderr);
+	}
+	save_timing.clear();
 	detail::clear_deinit_state(begin_ts, end_ts, retro_image_handles, retro_images, frontend, device, context);
 	timeline_trace_file.reset();
 }
@@ -680,10 +693,29 @@ extern "C" void parallel_power_on(void)
 
 static_assert(PARALLEL_DP_INGEST_STATE_SIZE == RDP::detail::CommandIngestSavestateSize, "PRDC payload size");
 
+static_assert(PARALLEL_SAVE_TIMING_SAVE_CALL == RDP::detail::SaveTimingSaveCall &&
+              PARALLEL_SAVE_TIMING_LOAD_CALL == RDP::detail::SaveTimingLoadCall, "timing metrics");
+
+extern "C" uint64_t parallel_save_timing_now_us(void)
+{
+	if (!RDP::save_timing.enabled)
+		return 0;
+	return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+extern "C" void parallel_save_timing_note(int metric, uint64_t started_us)
+{
+	if (RDP::save_timing.enabled)
+		RDP::save_timing.note(unsigned(metric), parallel_save_timing_now_us() - started_us);
+}
+
 extern "C" void parallel_savestate_sync(void)
 {
+	uint64_t started = parallel_save_timing_now_us();
 	if (RDP::frontend)
 		RDP::frontend->idle();
+	parallel_save_timing_note(RDP::detail::SaveTimingSync, started);
 }
 
 extern "C" int parallel_get_dp_ingest(unsigned char *out)
@@ -708,7 +740,12 @@ extern "C" void parallel_set_dp_ingest(const unsigned char *in)
 extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size)
 {
 	if (RDP::frontend)
-		RDP::frontend->save_hidden_rdram(packed, packed_size * 4);
+	{
+		auto t = RDP::frontend->save_hidden_rdram(packed, packed_size * 4);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveDrain, t.drain_us);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveCopy, t.gpu_us);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSavePack, t.cpu_us);
+	}
 	else
 		memset(packed, 0xff, packed_size);
 }
@@ -716,7 +753,12 @@ extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_s
 extern "C" void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size)
 {
 	if (RDP::frontend)
-		RDP::frontend->load_hidden_rdram(packed, packed_size);
+	{
+		auto t = RDP::frontend->load_hidden_rdram(packed, packed_size);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadDrain, t.drain_us);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadUnpack, t.cpu_us);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadUpload, t.gpu_us);
+	}
 }
 
 extern "C" void parallel_set_vi_state(const unsigned char *in)

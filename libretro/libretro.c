@@ -1341,14 +1341,21 @@ bool retro_serialize(void *data, size_t size)
     if (initializing)
        return false;
 
-    required_size = savestates_get_m64p_size();
-    if (required_size == 0 || size < required_size)
-       return false;
+    {
+       int saved;
+#if defined(HAVE_PARALLEL)
+       uint64_t started = parallel_save_timing_now_us();
+#endif
+       required_size = savestates_get_m64p_size();
+       if (required_size == 0 || size < required_size)
+          return false;
 
-    if (savestates_save_m64p(data, size))
-        return true;
-
-    return false;
+       saved = savestates_save_m64p(data, size);
+#if defined(HAVE_PARALLEL)
+       parallel_save_timing_note(PARALLEL_SAVE_TIMING_SAVE_CALL, started);
+#endif
+       return saved != 0;
+    }
 }
 
 bool retro_unserialize(const void * data, size_t size)
@@ -1356,7 +1363,18 @@ bool retro_unserialize(const void * data, size_t size)
     if (initializing)
        return false;
 
-    if (savestates_load_m64p(data, size))
+#if defined(HAVE_PARALLEL)
+    {
+       uint64_t started = parallel_save_timing_now_us();
+       int loaded = savestates_load_m64p(data, size);
+       parallel_save_timing_note(PARALLEL_SAVE_TIMING_LOAD_CALL, started);
+       if (!loaded)
+          return false;
+    }
+#else
+    if (!savestates_load_m64p(data, size))
+       return false;
+#endif
     {
         /* Rumble is latched frontend state, outside the savestate. */
         if (rumble.set_rumble_state)
@@ -1370,8 +1388,6 @@ bool retro_unserialize(const void * data, size_t size)
         }
         return true;
     }
-
-    return false;
 }
 
 /*Needed to be able to detach controllers

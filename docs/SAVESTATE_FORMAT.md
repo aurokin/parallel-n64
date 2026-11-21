@@ -163,6 +163,15 @@ and in a fresh process. The upscaled copies of hidden RDRAM are not stored
 core (on hardware its writes do, as ares models); a state carries what the RDP
 left.
 
+Saving reads the hidden bits back from the GPU (a 4 MiB copy and a fence
+wait, then packing); loading uploads them. With `PARALLEL_N64_SAVE_TIMING=1`
+the core times each step and the whole `retro_serialize`/`retro_unserialize`
+call and logs, when the renderer shuts down, one line per step:
+`Savestate timing: <step> count=N median_us=M max_us=X` (steps: `save_call`,
+`sync`, `hidden_save_drain`, `hidden_save_copy`, `hidden_save_pack`,
+`load_call`, `hidden_load_drain`, `hidden_load_unpack`, `hidden_load_upload`).
+Off by default; it changes nothing else.
+
 `tools/savestate_bridge.py inspect` reports every trailer (for `PRHR`, its size
 and how many halfwords have hidden bits other than 3), `dump-hidden` writes
 the packed `PRHR` payload to a file, and conversion to mupen64plus-next drops

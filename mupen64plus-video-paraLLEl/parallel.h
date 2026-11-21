@@ -32,6 +32,18 @@ int parallel_get_dp_ingest(unsigned char *out);
 void parallel_set_dp_ingest(const unsigned char *in);
 void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size);
 void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size);
+
+/* With PARALLEL_N64_SAVE_TIMING set, the core times its savestate work and
+ * logs count, median and maximum per step when the renderer shuts down
+ * (savestate_timing.hpp). now_us returns 0 when it is off; note records the
+ * time since `started_us` for a metric. */
+enum parallel_save_timing_metric
+{
+   PARALLEL_SAVE_TIMING_SAVE_CALL = 0, /* retro_serialize, whole */
+   PARALLEL_SAVE_TIMING_LOAD_CALL = 5  /* retro_unserialize, whole */
+};
+uint64_t parallel_save_timing_now_us(void);
+void parallel_save_timing_note(int metric, uint64_t started_us);
 bool parallel_frame_is_valid(void);
 unsigned parallel_frame_width(void);
 unsigned parallel_frame_height(void);

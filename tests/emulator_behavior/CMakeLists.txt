@@ -810,6 +810,11 @@ target_include_directories(emu_unit_savestate_queue_size_test PRIVATE
 target_compile_features(emu_unit_savestate_queue_size_test PRIVATE c_std_99)
 add_test(NAME emu.unit.savestate_queue_size COMMAND emu_unit_savestate_queue_size_test)
 
+add_executable(emu_unit_savestate_timing_test emu_unit_savestate_timing_test.cpp)
+target_include_directories(emu_unit_savestate_timing_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_savestate_timing_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.savestate_timing COMMAND emu_unit_savestate_timing_test)
+
 add_executable(emu_unit_hidden_rdram_pack_test emu_unit_hidden_rdram_pack_test.cpp)
 target_include_directories(emu_unit_hidden_rdram_pack_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")

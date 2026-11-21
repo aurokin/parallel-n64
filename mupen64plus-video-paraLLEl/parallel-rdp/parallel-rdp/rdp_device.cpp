@@ -955,6 +955,41 @@ void CommandProcessor::set_vi_frame_state(const VIFrameState &state)
 	vi.restore_frame_state(state);
 }
 
+void CommandProcessor::power_on()
+{
+	idle();
+	renderer.lock_command_processing();
+	scissor_state = {};
+	static_state = {};
+	depth_blend = {};
+	texture_image = {};
+
+	// The fills go on the async compute queue, where the renderer writes and
+	// the VI fetch reads these buffers, behind a barrier on everything before.
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	const bool hidden_on_host = hidden_rdram->get_allocation().is_host_allocation();
+	const bool tmem_on_host = tmem->get_allocation().is_host_allocation();
+	if (!hidden_on_host)
+		cmd->fill_buffer(*hidden_rdram, 0x03030303);
+	if (!tmem_on_host)
+		cmd->fill_buffer(*tmem, 0);
+	renderer.power_on(*cmd);
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
+	if (hidden_on_host)
+		clear_hidden_rdram();
+	if (tmem_on_host)
+		clear_tmem();
+	renderer.unlock_command_processing();
+
+	vi.restore_frame_state({});
+}
+
 void CommandProcessor::idle()
 {
 	flush();

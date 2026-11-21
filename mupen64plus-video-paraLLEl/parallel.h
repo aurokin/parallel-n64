@@ -19,6 +19,9 @@ void parallel_set_noise_state(uint32_t base_primitive_index);
 #define PARALLEL_VI_STATE_SIZE 12
 void parallel_get_vi_state(unsigned char *out);
 void parallel_set_vi_state(const unsigned char *in);
+/* Returns the renderer to a freshly started renderer's machine state (see
+ * poweron_renderer in device.h); options and caches are kept. */
+void parallel_power_on(void);
 bool parallel_frame_is_valid(void);
 unsigned parallel_frame_width(void);
 unsigned parallel_frame_height(void);

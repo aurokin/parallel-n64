@@ -1989,6 +1989,20 @@ bool HiresReplacement::resolve_hires_jabo_draw_candidate(const TileMeta &tile_me
 	return hit;
 }
 
+void HiresReplacement::power_on()
+{
+	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+	{
+		replacement_tiles[i] = {};
+		hires_rdram_load_addr[i] = 0;
+		hires_load_tile_source[i] = {};
+		clear_hires_tile_binding(i);
+	}
+	memset(tlut_shadow, 0, sizeof(tlut_shadow));
+	memset(tlut_tmem_shadow, 0, sizeof(tlut_tmem_shadow));
+	tlut_shadow_valid = false;
+}
+
 void HiresReplacement::clear_hires_tile_binding(unsigned tile)
 {
 	tiles[tile].replacement = {};

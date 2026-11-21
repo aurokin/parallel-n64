@@ -553,6 +553,7 @@ void reinit_gfx_plugin(void)
           savestate_rdp_noise_set = parallel_set_noise_state;
           savestate_vi_state_get = parallel_get_vi_state;
           savestate_vi_state_set = parallel_set_vi_state;
+          poweron_renderer = parallel_power_on;
        }
        else
        {
@@ -560,6 +561,7 @@ void reinit_gfx_plugin(void)
           savestate_rdp_noise_set = NULL;
           savestate_vi_state_get = NULL;
           savestate_vi_state_set = NULL;
+          poweron_renderer = NULL;
           if (log_cb)
              log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
        }
@@ -574,6 +576,7 @@ void deinit_gfx_plugin(void)
     savestate_rdp_noise_set = NULL;
     savestate_vi_state_get = NULL;
     savestate_vi_state_set = NULL;
+    poweron_renderer = NULL;
     parallel_deinit();
 #endif
 }

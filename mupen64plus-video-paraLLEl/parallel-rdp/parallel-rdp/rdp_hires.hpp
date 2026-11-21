@@ -201,6 +201,9 @@ public:
 	// RDP texture-memory events, in command order.
 	// SetTile, before the renderer stores the new descriptor.
 	void tile_set(unsigned tile, const TileMeta &meta);
+	// Forgets what each tile and the TLUT were loaded from, as at power-on.
+	// Resident images and lookup counters are a cache and statistics and stay.
+	void power_on();
 	// Start of one TMEM load iteration, before it is decomposed for upload.
 	void tmem_load_begin(unsigned tile);
 	// The same iteration once decomposed: tmem_address is where it writes TMEM

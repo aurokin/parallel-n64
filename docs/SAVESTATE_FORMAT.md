@@ -91,8 +91,11 @@ frame not blank. Those are also the values a fresh process has when it loads
 a state after one power-on frame, as the scenario runner does, since VI_ORIGIN
 is still 0 then.
 
-The counters continue over a hard reset, as they did before the chunk existed;
-a renderer restart (frontend video reinitialisation) sets them back to 0.
+A hard reset returns them, the `PRDP` primitive count and the rest of the
+renderer's machine state (RDP registers, TMEM, hidden RDRAM bits, the upscaled
+copies of RDRAM, the previous presented image) to a fresh renderer's values, as
+the rest of the machine returns to power-on; a renderer restart (frontend video
+reinitialisation) also starts them from 0.
 
 `tools/savestate_bridge.py inspect` reports all three trailers; conversion to
 mupen64plus-next drops them.

@@ -145,6 +145,10 @@ public:
 	// carried in savestates so a loaded state continues the saving run's noise.
 	uint32_t get_base_primitive_index() const { return base_primitive_index; }
 	void set_base_primitive_index(uint32_t index) { base_primitive_index = index; }
+	// The renderer's half of CommandProcessor::power_on(): resets its RDP state
+	// and records the fills of its upscaled RDRAM copies into `cmd`. The queues
+	// must be idle.
+	void power_on(Vulkan::CommandBuffer &cmd);
 	HiresReplacement &get_hires() { return hires; }
 	const HiresReplacement &get_hires() const { return hires; }
 

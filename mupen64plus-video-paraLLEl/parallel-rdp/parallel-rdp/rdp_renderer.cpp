@@ -762,6 +762,29 @@ void Renderer::set_depth_framebuffer(uint32_t addr)
 	fb.depth_addr = addr;
 }
 
+void Renderer::power_on(Vulkan::CommandBuffer &cmd)
+{
+	constants = {};
+	for (auto &tile : tiles)
+		tile = {};
+	fb = decltype(fb){};
+	stream.scissor_state = {};
+	stream.static_raster_state = {};
+	stream.depth_blend_state = {};
+	base_primitive_index = 0;
+	hires.power_on();
+
+	// The upscaled copies resynchronize from RDRAM only where it differs from
+	// the reference copy, so samples from before a reset would survive where the
+	// old and new native values agree. Fill them as allocate_upscaled_domain does.
+	if (upscaling_reference_rdram)
+	{
+		cmd.fill_buffer(*upscaling_reference_rdram, 0);
+		cmd.fill_buffer(*upscaling_multisampled_rdram, 0);
+		cmd.fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
+	}
+}
+
 void Renderer::set_scissor_state(const ScissorState &state)
 {
 	stream.scissor_state = state;

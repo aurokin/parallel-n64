@@ -140,6 +140,11 @@ public:
 	// thread that calls scanout(); see VideoInterface::restore_frame_state().
 	const VIFrameState &get_vi_frame_state() const;
 	void set_vi_frame_state(const VIFrameState &state);
+	// Returns the RDP and VI to the state a freshly constructed processor has:
+	// RDP registers, tiles, TMEM, hidden RDRAM, the noise count, the upscaled
+	// copies of RDRAM and the VI frame state with its previous image. Options,
+	// shaders and hi-res residency (a cache) are kept. For a hard reset.
+	void power_on();
 	void begin_frame_context();
 
 	// Queues up state and drawing commands.

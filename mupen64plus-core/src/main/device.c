@@ -94,8 +94,12 @@ void init_device(
    init_dd(&dev->dd, &dev->r4300, dd_disk, dd_disk_size);
 }
 
+void (*poweron_renderer)(void) = NULL;
+
 void poweron_device(struct device* dev)
 {
+    if (poweron_renderer)
+        poweron_renderer();
     poweron_r4300(&dev->r4300);
     poweron_rdp(&dev->dp);
     poweron_rsp(&dev->sp);

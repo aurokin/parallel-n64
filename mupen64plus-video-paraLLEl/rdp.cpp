@@ -667,6 +667,16 @@ extern "C" void parallel_get_vi_state(unsigned char *out)
 	(RDP::frontend ? RDP::frontend->get_vi_frame_state() : RDP::VIFrameState{}).encode(out);
 }
 
+extern "C" void parallel_power_on(void)
+{
+	// A command split across DPC_END writes would otherwise continue into the
+	// next program's first command.
+	RDP::cmd_cur = 0;
+	RDP::cmd_ptr = 0;
+	if (RDP::frontend)
+		RDP::frontend->power_on();
+}
+
 extern "C" void parallel_set_vi_state(const unsigned char *in)
 {
 	if (RDP::frontend)

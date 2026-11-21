@@ -22,6 +22,7 @@
 #include "vi/vi_controller.h"
 #include "libretro_memory.h"
 #include "plugin/plugin.h"
+#include "pifbootrom/pifbootrom.h"
 
 const char *const cpu_engine_names[3] = { "pure_interpreter", "cached_interpreter", "dynamic_recompiler" };
 
@@ -157,8 +158,16 @@ void cpu_harness_stop(void)
 /* With boot_words, the program is the ROM's boot code (copied to DMEM 0x40 at
  * power-on here, and by pifbootrom_hle_execute at every reset); otherwise a
  * stub at DMEM 0x40 jumps to the RDRAM program. */
+void cpu_harness_set_boot(const uint32_t *words, size_t count)
+{
+   size_t i;
+   memset(harness_rom + 0x40, 0, 0x1000 - 0x40);
+   for (i = 0; i < count && 0x40 + 4 * i < 0x1000; ++i)
+      ((uint32_t *)harness_rom)[0x40 / 4 + i] = words[i];
+}
+
 static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t count,
-                       uint32_t load_address, const uint32_t *boot_words, size_t boot_count)
+                       uint32_t load_address, const uint32_t *boot_words, size_t boot_count, int pif_boot)
 {
    size_t i;
    uint32_t entry = UINT32_C(0x80000000) | load_address;
@@ -185,6 +194,8 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
          vi_clock_from_tv_standard(SYSTEM_NTSC), 60,
          NULL, 0, NULL, 0);
    poweron_device(&g_dev);
+   if (pif_boot)
+      pifbootrom_hle_execute(&g_dev);
    cpu_harness_install_handlers();
 
    for (i = 0; i < queued_count; ++i)
@@ -193,7 +204,10 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    for (i = 0; i < count; ++i)
       harness_rdram[(load_address & 0x7FFFFF) / 4 + i] = words[i];
    if (boot_words)
-      memcpy((uint8_t *)g_dev.sp.mem + 0x40, harness_rom + 0x40, 0xfc0);
+   {
+      if (!pif_boot)   /* the PIF boot has copied it */
+         memcpy((uint8_t *)g_dev.sp.mem + 0x40, harness_rom + 0x40, 0xfc0);
+   }
    else
    {
       /* Boot stub at 0xA4000040: lui k0, entry>>16; ori k0, entry; jr k0; nop. */
@@ -203,11 +217,14 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
       g_dev.sp.mem[0x4C / 4] = mips_nop();
    }
 
-   for (i = 0; i < 32; ++i)
-      reg[i] = seeded_gpr[i];
-   for (i = 0; i < 32; ++i)
-      if (seeded_cp0_mask & (1u << i))
-         g_cp0_regs[i] = seeded_cp0[i];
+   if (!pif_boot)
+   {
+      for (i = 0; i < 32; ++i)
+         reg[i] = seeded_gpr[i];
+      for (i = 0; i < 32; ++i)
+         if (seeded_cp0_mask & (1u << i))
+            g_cp0_regs[i] = seeded_cp0[i];
+   }
    memset(seeded_gpr, 0, sizeof(seeded_gpr));
    seeded_cp0_mask = 0;
 
@@ -228,10 +245,15 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
 int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
                     uint32_t load_address)
 {
-   return run_machine(engine, words, count, load_address, NULL, 0);
+   return run_machine(engine, words, count, load_address, NULL, 0, 0);
 }
 
 int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t count)
 {
-   return run_machine(engine, NULL, 0, 0, words, count);
+   return run_machine(engine, NULL, 0, 0, words, count, 0);
+}
+
+int cpu_harness_run_boot_pif(enum cpu_engine engine, const uint32_t *words, size_t count)
+{
+   return run_machine(engine, NULL, 0, 0, words, count, 1);
 }

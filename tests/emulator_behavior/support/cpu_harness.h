@@ -31,6 +31,14 @@ int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
  * (pifbootrom_hle_execute), which also clears RDRAM. */
 int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t count);
 
+/* As cpu_harness_run_boot, but powering on as a fresh frontend process does
+ * (main_init: poweron_device, then the PIF boot, which sets the registers IPL3
+ * expects), with no registers seeded. */
+int cpu_harness_run_boot_pif(enum cpu_engine engine, const uint32_t *words, size_t count);
+
+/* Replaces the cartridge's boot code, which the next reset copies to DMEM. */
+void cpu_harness_set_boot(const uint32_t *words, size_t count);
+
 /* Installs the stop and hook write handlers; a hard reset rebuilds the
  * memory map (poweron_device), so a hook that resets must call it again. */
 void cpu_harness_install_handlers(void);

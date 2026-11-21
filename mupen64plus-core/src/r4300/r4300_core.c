@@ -48,6 +48,9 @@ void poweron_r4300(struct r4300_core* r4300)
    unsigned int i;
 
 
+   /* A fresh process starts with every register zero (the PIF boot then sets
+    * the few IPL3 reads); a hard reset must not keep the previous program's. */
+   memset(reg, 0, sizeof(reg));
    hi=0;
    lo=0;
    llbit=0;

@@ -259,16 +259,11 @@
     {"test": "krom.ExceptionTEQDelay", "conditions": ["*"], "reason": "The trap is taken correctly; the Status row fails because krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value (n64-systemtest src/tests/startup/mod.rs); hardware and this core boot with 0x34000000, so this row fails against a flashcart reference."},
     {"test": "krom.ExceptionUnaligned", "conditions": ["*"], "reason": "Unaligned loads/stores do not raise address-error exceptions."},
     {"test": "krom.ExceptionUnalignedDelay", "conditions": ["*"], "reason": "Unaligned loads/stores do not raise address-error exceptions."},
-    {"test": "krom.RSPCP2LWV", "conditions": ["*"], "reason": "LWV produces incorrect vector results under the default RSP."},
-    {"test": "krom.RSPTransposeMatrix", "conditions": ["*"], "reason": "Vector matrix transpose fails 8 of 16 reference cells under the default RSP."},
-    {"test": "krom.RSPTransposeMatrixVMOV", "conditions": ["*"], "reason": "VMOV matrix transpose fails 8 of 16 reference cells under the default RSP."},
     {"test": "krom.RSPCP2V073", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VACC", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VEXTN", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VEXTQ", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VEXTT", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VMULQ", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VRNDP", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
     {"test": "krom.RSPCP2VSAC", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."}
   ]
 }

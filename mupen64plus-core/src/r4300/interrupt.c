@@ -343,6 +343,9 @@ int get_next_event_type(void)
       : q.first->data.type;
 }
 
+/* Drops the first event of this type. Dropping the head moves the next
+ * interrupt check to the new head; otherwise the check would come at the
+ * dropped event's Count and take whatever is first then, early. */
 void remove_event(int type)
 {
    struct node* to_del;
@@ -355,6 +358,7 @@ void remove_event(int type)
    {
       q.first = e->next;
       free_node(&q.pool, e);
+      set_next_interrupt_from_queue();
    }
    else
    {

@@ -27,6 +27,11 @@
  * write jumps past Compare (the next match is a full wrap away). A write that
  * makes Count equal to Compare is not covered.
  *
+ * Other writers: moving Compare later past a pending PI end while Compare is
+ * the next event, and a PI reset that cancels the DMA end that is next, must
+ * not leave the old time as the next interrupt check (which took the
+ * following event early).
+ *
  * The harness powers on with the first VI at Count 5,000 and Count at 0x5000;
  * a warm-up loop lets it be taken first.
  *
@@ -291,6 +296,98 @@ static void vi_case(enum cpu_engine e, const char *name, enum write_kind w, uint
    failures += !ok;
 }
 
+/* Other writers that drop the next event and so must refresh next_interrupt.
+ *
+ * Moving Compare: Compare = Count + 100 (the next event), a PI DMA end 256
+ * Count away, then Compare moved to Count + 3000. The PI end must show after
+ * as many loop passes as when the second write goes to EPC instead.
+ *
+ * Cancelling a PI DMA: Compare = Count + 3000, a PI DMA end 256 Count away
+ * (now the next event), then a PI reset cancels it. Compare must be seen
+ * within two loop passes of Count reaching it. */
+enum dropped { MOVE_COMPARE_LATER, CANCEL_PI_DMA };
+
+struct dropped_result { int ok, seen; uint64_t passes; uint32_t compare, seen_at; };
+
+static struct dropped_result run_dropped(enum cpu_engine e, enum dropped how, int really)
+{
+   struct mips_program p;
+   struct dropped_result r;
+   size_t loop, b;
+
+   p.count = 0;
+   emit(&p, mips_ori(T0, R0, 200));             /* warm-up, as in run() */
+   emit(&p, mips_addiu(T0, T0, -1));
+   emit(&p, mips_bne(T0, R0, -2));
+   emit(&p, mips_nop());
+   emit(&p, mips_lui(T4, PI_BASE >> 16));
+   emit(&p, mips_lui(T6, MI_BASE >> 16));
+   emit(&p, mips_mfc0(T3, 9));
+   emit(&p, mips_addiu(T3, T3, how == MOVE_COMPARE_LATER ? 100 : 3000));
+   emit(&p, mips_mtc0(T3, 11));
+   emit_li(&p, T0, 0x00100000);
+   emit(&p, mips_sw(T0, 0x0, T4));
+   emit_li(&p, T0, 0x10000000);
+   emit(&p, mips_sw(T0, 0x4, T4));
+   emit(&p, mips_ori(T0, R0, 0x7FF));
+   emit(&p, mips_sw(T0, 0xC, T4));             /* PI end 256 Count away */
+   if (how == MOVE_COMPARE_LATER) {
+      emit(&p, mips_mfc0(T7, 9));
+      emit(&p, mips_addiu(T7, T7, 3000));
+      emit(&p, mips_mtc0(T7, really ? 11 : 14));
+   } else {
+      emit(&p, mips_ori(T0, R0, 0x1));
+      emit(&p, mips_sw(T0, 0x10, T4));         /* PI_STATUS reset: cancelled */
+   }
+   loop = p.count;
+   if (how == MOVE_COMPARE_LATER) {
+      emit(&p, mips_lw(T1, 0x8, T6));          /* MI_INTR_REG.PI */
+      emit(&p, mips_andi(T1, T1, 0x10));
+   } else {
+      emit(&p, mips_mfc0(T1, 13));             /* Cause.IP7 */
+      emit(&p, mips_andi(T1, T1, 0x8000));
+   }
+   b = emit(&p, mips_bne(T1, R0, 0));
+   emit(&p, mips_nop());
+   emit(&p, mips_addiu(S0, S0, 1));
+   emit(&p, mips_bne(S0, S5, (int16_t)(loop - p.count - 1)));
+   emit(&p, mips_nop());
+   emit(&p, mips_beq(R0, R0, 2));
+   emit(&p, mips_nop());
+   p.words[b] = mips_bne(T1, R0, (int16_t)(p.count - b - 1));
+   emit(&p, mips_ori(S6, R0, 1));
+   emit(&p, mips_mfc0(T2, 9));
+   emit_stop(&p);
+
+   cpu_harness_set_gpr(S5, LOOP_LIMIT);
+   memset(&r, 0, sizeof(r));
+   r.ok = cpu_harness_run(e, p.words, p.count, CODE);
+   r.seen = cpu_harness_gpr(S6) == 1;
+   r.passes = cpu_harness_gpr(S0);
+   r.compare = (uint32_t)cpu_harness_gpr(T3);
+   r.seen_at = (uint32_t)cpu_harness_gpr(T2);
+   return r;
+}
+
+static void dropped_head_case(enum cpu_engine e, enum dropped how)
+{
+   struct dropped_result got = run_dropped(e, how, 1);
+   int ok;
+   if (how == MOVE_COMPARE_LATER) {
+      struct dropped_result base = run_dropped(e, how, 0);
+      ok = got.ok && base.ok && got.seen && base.seen && got.passes == base.passes;
+      printf("%s %-18s Compare moved later past a pending PI end: PI end after %llu passes (%llu without the move)\n",
+             ok ? "ok  " : "FAIL", cpu_engine_names[e],
+             (unsigned long long)got.passes, (unsigned long long)base.passes);
+   } else {
+      ok = got.ok && got.seen && (uint32_t)(got.seen_at - got.compare) < 2 * PASS_COUNTS;
+      printf("%s %-18s PI DMA cancelled by a PI reset while next: Compare seen at %08x (Compare %08x, %+lld)\n",
+             ok ? "ok  " : "FAIL", cpu_engine_names[e], got.seen_at, got.compare,
+             got.seen ? (long long)(int32_t)(got.seen_at - got.compare) : 0ll);
+   }
+   failures += !ok;
+}
+
 static void savestate_case(enum cpu_engine e, const char *name, int hook_at, uint32_t value)
 {
    struct result saved, loaded;
@@ -332,6 +429,9 @@ int main(void)
       compare_case(e, "Count forward, still before Compare", WRITE_RELATIVE, 0x400, 3000, 0, 1);
       compare_case(e, "Count written past Compare", WRITE_RELATIVE, 4000, 3000, 0, 0);
       compare_case(e, "Count to 0xFFFFF000, Compare 0x800", WRITE_ABSOLUTE, 0xFFFFF000u, 0x800, 1, 1);
+
+      dropped_head_case(e, MOVE_COMPARE_LATER);
+      dropped_head_case(e, CANCEL_PI_DMA);
 
       savestate_case(e, "right after the Count write (back 0x4000)", 1, (uint32_t)-0x4000);
       savestate_case(e, "right before the Count write (back 0x4000)", 0, (uint32_t)-0x4000);

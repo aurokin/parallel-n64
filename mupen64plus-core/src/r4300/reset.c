@@ -46,6 +46,11 @@ void reset_hard(void)
     * NMI path clears dyna_interp the same way). */
    skip_jump = 0;
    dyna_interp = 0;
+   /* Nor a frame end deferred from the previous program (a VI it took inside
+    * an instruction): gen_interrupt hands any pending one to the frontend right
+    * after the reset, a frame end a fresh process (r4300_init clears it) never
+    * has. */
+   clear_deferred_frame_end();
    next_interrupt = 624999;
    init_interrupt();
 

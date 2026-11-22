@@ -1170,10 +1170,12 @@ void gennop(void)
 {
 }
 
-/* A load into r0 still accesses memory and can fault (see LOAD_TARGET in
- * mips_instructions.def); it runs the interpreter's instruction, which drops
- * the value. Compilers do not emit such loads, so they are rare. */
-void gendiscarded_load(void)
+/* An instruction whose result goes to r0 but which still has an effect runs
+ * the interpreter's instruction, which drops the value: a load into r0
+ * accesses memory and can fault (LOAD_TARGET in mips_instructions.def), a
+ * coprocessor move into r0 checks the coprocessor is usable (MOVE_TARGET).
+ * Compilers do not emit either, so they are rare. */
+void gendiscarded_result(void)
 {
    gencallinterp((native_type)dst->ops, 0);
 }

@@ -101,7 +101,7 @@ void genxor(void);
 void gencop2(void);
 void genreserved(void);
 void gennop(void);
-void gendiscarded_load(void);
+void gendiscarded_result(void);
 void gensll(void);
 void gensrl(void);
 void gensra(void);

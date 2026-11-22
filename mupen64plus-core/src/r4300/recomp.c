@@ -821,7 +821,7 @@ static void RMFC0(void)
    recompile_standard_r_type();
    dst->f.r.rd = (int64_t*) (g_cp0_regs + ((src >> 11) & 0x1F));
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RDMFC0(void)
@@ -830,7 +830,7 @@ static void RDMFC0(void)
    recomp_func = gendmfc0;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RMTC0(void)
@@ -1544,7 +1544,7 @@ static void RMFC1(void)
    recomp_func = genmfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RDMFC1(void)
@@ -1553,7 +1553,7 @@ static void RDMFC1(void)
    recomp_func = gendmfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RCFC1(void)
@@ -1562,7 +1562,7 @@ static void RCFC1(void)
    recomp_func = gencfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RMTC1(void)
@@ -1955,7 +1955,7 @@ static void RLDL(void)
    dst->ops = current_instruction_table.LDL;
    recomp_func = genldl;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLDR(void)
@@ -1963,7 +1963,7 @@ static void RLDR(void)
    dst->ops = current_instruction_table.LDR;
    recomp_func = genldr;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLB(void)
@@ -1971,7 +1971,7 @@ static void RLB(void)
    dst->ops = current_instruction_table.LB;
    recomp_func = genlb;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLH(void)
@@ -1979,7 +1979,7 @@ static void RLH(void)
    dst->ops = current_instruction_table.LH;
    recomp_func = genlh;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWL(void)
@@ -1987,7 +1987,7 @@ static void RLWL(void)
    dst->ops = current_instruction_table.LWL;
    recomp_func = genlwl;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLW(void)
@@ -1995,7 +1995,7 @@ static void RLW(void)
    dst->ops = current_instruction_table.LW;
    recomp_func = genlw;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLBU(void)
@@ -2003,7 +2003,7 @@ static void RLBU(void)
    dst->ops = current_instruction_table.LBU;
    recomp_func = genlbu;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLHU(void)
@@ -2011,7 +2011,7 @@ static void RLHU(void)
    dst->ops = current_instruction_table.LHU;
    recomp_func = genlhu;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWR(void)
@@ -2019,7 +2019,7 @@ static void RLWR(void)
    dst->ops = current_instruction_table.LWR;
    recomp_func = genlwr;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWU(void)
@@ -2027,7 +2027,7 @@ static void RLWU(void)
    dst->ops = current_instruction_table.LWU;
    recomp_func = genlwu;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSB(void)
@@ -2091,7 +2091,7 @@ static void RLL(void)
    recomp_func = genll;
    dst->ops = current_instruction_table.LL;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWC1(void)
@@ -2120,7 +2120,7 @@ static void RLD(void)
    dst->ops = current_instruction_table.LD;
    recomp_func = genld;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSC(void)
@@ -2128,7 +2128,7 @@ static void RSC(void)
    dst->ops = current_instruction_table.SC;
    recomp_func = gensc;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_load;
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSWC1(void)

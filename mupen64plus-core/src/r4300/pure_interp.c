@@ -452,12 +452,10 @@ void InterpretOpcode(void)
 	case 16: /* Coprocessor 0 prefix */
 		switch ((op >> 21) & 0x1F) {
 		case 0: /* Coprocessor 0 opcode 0: MFC0 */
-			if (RT_OF(op) != 0) MFC0(op);
-			else                NOP(0);
+			MFC0(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 1: /* Coprocessor 0 opcode 1: DMFC0 */
-			if (RT_OF(op) != 0) DMFC0(op);
-			else                NOP(0);
+			DMFC0(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 4:
 		case 5: /* DMTC0: MTC0 writes all 64 bits already. */
@@ -484,16 +482,13 @@ void InterpretOpcode(void)
 	case 17: /* Coprocessor 1 prefix */
 		switch ((op >> 21) & 0x1F) {
 		case 0: /* Coprocessor 1 opcode 0: MFC1 */
-			if (RT_OF(op) != 0) MFC1(op);
-			else                NOP(0);
+			MFC1(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 1: /* Coprocessor 1 opcode 1: DMFC1 */
-			if (RT_OF(op) != 0) DMFC1(op);
-			else                NOP(0);
+			DMFC1(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 2: /* Coprocessor 1 opcode 2: CFC1 */
-			if (RT_OF(op) != 0) CFC1(op);
-			else                NOP(0);
+			CFC1(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 4: MTC1(op); break;
 		case 5: DMTC1(op); break;

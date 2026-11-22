@@ -873,17 +873,25 @@ static uint64_t read_cop0_register(unsigned int index)
    return cp0_reg64(g_cp0_regs, g_cp0_regs_hi, index);
 }
 
+/* A move from a coprocessor into r0 still checks that the coprocessor is
+ * usable (ares cpu/interpreter-scc.cpp MFC0 and interpreter-fpu.cpp
+ * MFC1/CFC1 raise before writing rt); only the value is dropped, as for loads
+ * (LOAD_TARGET). */
+#define MOVE_TARGET(discard) (&rrt == &reg[0] ? &(discard) : &rrt)
+
 DECLARE_INSTRUCTION(MFC0)
 {
+   int64_t discard;
    if (check_cop0_unusable()) return;
-   rrt = SE32((uint32_t)read_cop0_register(rfs));
+   *MOVE_TARGET(discard) = SE32((uint32_t)read_cop0_register(rfs));
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DMFC0)
 {
+   int64_t discard;
    if (check_cop0_unusable()) return;
-   rrt = (int64_t)read_cop0_register(rfs);
+   *MOVE_TARGET(discard) = (int64_t)read_cop0_register(rfs);
    ADD_TO_PC(1);
 }
 
@@ -1057,28 +1065,31 @@ DECLARE_JUMP(BC1TL, PCADDR + (iimmediate+1)*4, (FCR31 & FCR31_CMP_BIT)!=0, &reg[
 
 DECLARE_INSTRUCTION(MFC1)
 {
+   int64_t discard;
    if (check_cop1_unusable()) return;
-   rrt = SE32(*((int32_t*) reg_cop1_simple[rfs]));
+   *MOVE_TARGET(discard) = SE32(*((int32_t*) reg_cop1_simple[rfs]));
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DMFC1)
 {
+   int64_t discard;
    if (check_cop1_unusable()) return;
-   rrt = *((int64_t*) reg_cop1_double[rfs]);
+   *MOVE_TARGET(discard) = *((int64_t*) reg_cop1_double[rfs]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CFC1)
-{  
+{
+   int64_t discard;
    if (check_cop1_unusable()) return;
    if (rfs==31)
    {
-      rrt = SE32(FCR31);
+      *MOVE_TARGET(discard) = SE32(FCR31);
    }
    if (rfs==0)
    {
-      rrt = SE32(FCR0);
+      *MOVE_TARGET(discard) = SE32(FCR0);
    }
    ADD_TO_PC(1);
 }

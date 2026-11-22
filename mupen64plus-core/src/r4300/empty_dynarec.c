@@ -463,7 +463,7 @@ void gennop()
 {
 }
 
-void gendiscarded_load()
+void gendiscarded_result()
 {
 }
 

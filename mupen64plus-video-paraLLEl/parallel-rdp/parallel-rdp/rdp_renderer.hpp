@@ -149,6 +149,9 @@ public:
 	// and records the fills of its upscaled RDRAM copies into `cmd`. The queues
 	// must be idle.
 	void power_on(Vulkan::CommandBuffer &cmd);
+	// Counts the submissions that can write native hidden RDRAM (every flush
+	// that renders); a savestate reuses its last readback while it is unchanged.
+	uint64_t get_hidden_rdram_write_count() const { return hidden_rdram_writes.load(); }
 	HiresReplacement &get_hires() { return hires; }
 	const HiresReplacement &get_hires() const { return hires; }
 
@@ -345,6 +348,7 @@ private:
 	uint32_t sync_indices_needs_flush = 0;
 	unsigned buffer_instance = 0;
 	uint32_t base_primitive_index = 0;
+	std::atomic<uint64_t> hidden_rdram_writes{0};
 	unsigned pending_render_passes = 0;
 	unsigned pending_render_passes_upscaled = 0;
 	unsigned pending_primitives = 0;

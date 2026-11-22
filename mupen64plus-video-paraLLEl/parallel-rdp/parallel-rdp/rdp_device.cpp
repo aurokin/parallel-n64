@@ -990,6 +990,7 @@ void CommandProcessor::power_on()
 	renderer.unlock_command_processing();
 
 	vi.restore_frame_state({});
+	hidden_cache.invalidate();
 }
 
 Vulkan::Buffer &CommandProcessor::hidden_rdram_host_view()
@@ -1020,8 +1021,15 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8
 	idle();
 	timing.drain_us = elapsed_us(started);
 	started = std::chrono::steady_clock::now();
-	renderer.lock_command_processing();
 	halfwords = std::min<size_t>(halfwords, hidden_rdram->get_create_info().size) & ~size_t(3);
+	const uint64_t writes = renderer.get_hidden_rdram_write_count();
+	if (hidden_cache.lookup(writes, halfwords, packed))
+	{
+		timing.cpu_us = elapsed_us(started);
+		timing.cached = true;
+		return timing;
+	}
+	renderer.lock_command_processing();
 	auto &view = hidden_rdram_host_view();
 	if (&view != hidden_rdram.get())
 	{
@@ -1042,6 +1050,7 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8
 	detail::pack_hidden_rdram(hidden, halfwords, packed);
 	device.unmap_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords);
 	renderer.unlock_command_processing();
+	hidden_cache.store(writes, packed, halfwords / 4, halfwords / 4);
 	timing.cpu_us = elapsed_us(started);
 	return timing;
 }
@@ -1079,6 +1088,9 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const
 	fence->wait();
 	renderer.unlock_command_processing();
 	timing.gpu_us = elapsed_us(started);
+
+	// What was just written is the cache: the payload, 3s past it.
+	hidden_cache.store(renderer.get_hidden_rdram_write_count(), packed, packed ? packed_size : 0, halfwords / 4);
 	return timing;
 }
 

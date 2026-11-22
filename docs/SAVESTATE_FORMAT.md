@@ -171,12 +171,16 @@ core (on hardware its writes do, as ares models); a state carries what the RDP
 left.
 
 Saving reads the hidden bits back from the GPU (a 4 MiB copy and a fence
-wait, then packing); loading uploads them. With `PARALLEL_N64_SAVE_TIMING=1`
+wait, then packing), unless the renderer has made no submission that can write
+them since the last readback or load, in which case that copy is reused;
+loading uploads them. With `PARALLEL_N64_SAVE_TIMING=1`
 the core times each step and the whole `retro_serialize`/`retro_unserialize`
 call and logs, when the renderer shuts down, one line per step:
 `Savestate timing: <step> count=N median_us=M max_us=X` (steps: `save_call`,
 `sync`, `hidden_save_drain`, `hidden_save_copy`, `hidden_save_pack`,
-`load_call`, `hidden_load_drain`, `hidden_load_unpack`, `hidden_load_upload`).
+`load_call`, `hidden_load_drain`, `hidden_load_unpack`, `hidden_load_upload`,
+`hidden_save_cached`), and `Savestate timing: hidden_save_readback hits=H
+misses=M` for the reuse.
 Off by default; it changes nothing else.
 
 `tools/savestate_bridge.py inspect` reports every trailer (for `PRHR`, its size

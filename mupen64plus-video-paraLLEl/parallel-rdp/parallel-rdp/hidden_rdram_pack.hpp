@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <vector>
 #if defined(__SSE2__) || defined(_M_X64)
 #include <emmintrin.h>
 #endif
@@ -165,5 +166,40 @@ inline void unpack_hidden_rdram(const uint8_t *packed, size_t packed_size, uint8
 	unpack_hidden_rdram_wide(packed, packed_size, hidden, halfwords);
 #endif
 }
+
+// The last packed hidden RDRAM a savestate read back, or what the last load
+// wrote, for its first packed.size() * 4 halfwords. It stands for hidden RDRAM
+// while the renderer has made no submission that can write it since
+// (`writes`, the renderer's count), so a save can reuse it instead of a GPU
+// readback. A power-on (or anything else that writes hidden RDRAM outside a
+// renderer submission) invalidates it.
+struct HiddenReadbackCache
+{
+	std::vector<uint8_t> packed;
+	uint64_t writes = 0;
+	bool valid = false;
+
+	// Copies the first halfwords / 4 packed bytes into `out` if they are current.
+	bool lookup(uint64_t current_writes, size_t halfwords, uint8_t *out) const
+	{
+		if (!valid || writes != current_writes || packed.size() < halfwords / 4)
+			return false;
+		memcpy(out, packed.data(), halfwords / 4);
+		return true;
+	}
+
+	// `bytes` packed bytes as hidden RDRAM now holds them, padded with 0xFF
+	// (3s) to `total` bytes.
+	void store(uint64_t current_writes, const uint8_t *data, size_t bytes, size_t total)
+	{
+		packed.assign(total, 0xff);
+		if (data)
+			memcpy(packed.data(), data, bytes < total ? bytes : total);
+		writes = current_writes;
+		valid = true;
+	}
+
+	void invalidate() { valid = false; }
+};
 }
 }

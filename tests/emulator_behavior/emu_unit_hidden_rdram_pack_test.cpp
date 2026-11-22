@@ -120,6 +120,26 @@ int main()
 		}
 	}
 
+	// The readback cache stands for hidden RDRAM only while the renderer's
+	// count of hidden-writing submissions is unchanged.
+	{
+		HiddenReadbackCache cache;
+		uint8_t out[8] = {}, data[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+		assert(!cache.lookup(0, 32, out));                 // nothing read back yet
+		cache.store(7, data, 8, 8);                        // a readback at count 7
+		assert(cache.lookup(7, 32, out) && memcmp(out, data, 8) == 0);
+		assert(cache.lookup(7, 16, out) && memcmp(out, data, 4) == 0);   // fewer halfwords: a prefix
+		assert(!cache.lookup(7, 36, out));                 // more than it holds
+		assert(!cache.lookup(8, 32, out));                 // the renderer has rendered since
+		cache.invalidate();                                 // a power-on
+		assert(!cache.lookup(7, 32, out));
+		cache.store(9, data, 3, 8);                        // a load of a shorter payload
+		assert(cache.lookup(9, 32, out));
+		assert(out[2] == 3 && out[3] == 0xff && out[7] == 0xff);
+		cache.store(9, nullptr, 0, 8);                     // a load without PRHR: all 3s
+		assert(cache.lookup(9, 32, out) && out[0] == 0xff && out[7] == 0xff);
+	}
+
 	// No payload: everything is 3.
 	{
 		std::vector<uint8_t> back(64, 0);

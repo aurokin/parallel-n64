@@ -29,6 +29,7 @@ enum SaveTimingMetric : unsigned
 	SaveTimingHiddenLoadDrain, // hidden RDRAM upload: drain
 	SaveTimingHiddenLoadUnpack,// ... unpacking on the CPU
 	SaveTimingHiddenLoadUpload,// ... GPU copy (or fill) and fence wait
+	SaveTimingHiddenSaveCached,// hidden RDRAM: the last readback reused (copy)
 	SaveTimingMetricCount
 };
 
@@ -37,6 +38,7 @@ inline const char *save_timing_metric_name(unsigned metric)
 	static const char *const names[SaveTimingMetricCount] = {
 		"save_call", "sync", "hidden_save_drain", "hidden_save_copy", "hidden_save_pack",
 		"load_call", "hidden_load_drain", "hidden_load_unpack", "hidden_load_upload",
+		"hidden_save_cached",
 	};
 	return metric < SaveTimingMetricCount ? names[metric] : "unknown";
 }
@@ -53,8 +55,10 @@ struct SaveTiming
 	}
 
 	// One line per metric that has samples ("Savestate timing: <metric>
-	// count=N median_us=M max_us=X"); empty when nothing was recorded. The
-	// median of an even count is the lower middle sample.
+	// count=N median_us=M max_us=X"), then, if hidden RDRAM was saved, how
+	// often the readback was skipped ("Savestate timing: hidden_save_readback
+	// hits=H misses=M"); empty when nothing was recorded. The median of an even
+	// count is the lower middle sample.
 	std::string report() const
 	{
 		std::string out;
@@ -67,6 +71,14 @@ struct SaveTiming
 			char line[160];
 			snprintf(line, sizeof(line), "Savestate timing: %s count=%zu median_us=%u max_us=%u\n",
 			         save_timing_metric_name(m), sorted.size(), sorted[(sorted.size() - 1) / 2], sorted.back());
+			out += line;
+		}
+		const size_t hits = samples[SaveTimingHiddenSaveCached].size();
+		const size_t misses = samples[SaveTimingHiddenSaveCopy].size();
+		if (hits || misses)
+		{
+			char line[96];
+			snprintf(line, sizeof(line), "Savestate timing: hidden_save_readback hits=%zu misses=%zu\n", hits, misses);
 			out += line;
 		}
 		return out;

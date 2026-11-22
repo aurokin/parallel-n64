@@ -782,8 +782,13 @@ extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_s
 	{
 		auto t = RDP::frontend->save_hidden_rdram(packed, packed_size * 4);
 		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveDrain, t.drain_us);
-		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveCopy, t.gpu_us);
-		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSavePack, t.cpu_us);
+		if (t.cached)
+			RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveCached, t.cpu_us);
+		else
+		{
+			RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveCopy, t.gpu_us);
+			RDP::save_timing.note(RDP::detail::SaveTimingHiddenSavePack, t.cpu_us);
+		}
 	}
 	else
 	{

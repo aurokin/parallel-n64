@@ -3031,6 +3031,7 @@ void Renderer::flush_queues()
 		reset_context();
 		return;
 	}
+	hidden_rdram_writes++;
 
 	if (!is_host_coherent)
 	{

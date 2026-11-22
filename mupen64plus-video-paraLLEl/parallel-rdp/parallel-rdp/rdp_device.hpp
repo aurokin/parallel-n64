@@ -31,6 +31,7 @@
 #include "rdp_common.hpp"
 #include "command_ring.hpp"
 #include "worker_thread.hpp"
+#include "hidden_rdram_pack.hpp"
 #include "rdp_dump_write.hpp"
 
 #ifndef GRANITE_VULKAN_MT
@@ -155,7 +156,8 @@ public:
 	{
 		uint64_t drain_us = 0; // idle(): ring flushed, timeline waited for
 		uint64_t gpu_us = 0;   // the copy (or fill) on the GPU and the fence wait
-		uint64_t cpu_us = 0;   // packing or unpacking
+		uint64_t cpu_us = 0;   // packing or unpacking (or, cached, the copy)
+		bool cached = false;   // the last readback was reused
 	};
 	HiddenTransferTiming save_hidden_rdram(uint8_t *packed, size_t halfwords);
 	HiddenTransferTiming load_hidden_rdram(const uint8_t *packed, size_t packed_size);
@@ -252,6 +254,8 @@ private:
 
 	// Host copy of hidden RDRAM for savestates when the buffer is device-local.
 	Vulkan::BufferHandle hidden_staging;
+	// The last packed readback, reused while nothing has written hidden RDRAM.
+	detail::HiddenReadbackCache hidden_cache;
 	Vulkan::Buffer &hidden_rdram_host_view();
 
 	void clear_hidden_rdram();

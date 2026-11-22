@@ -48,6 +48,7 @@
 
 #include "../main/device.h"
 #include "fpu.h"
+#include "fpu_ops.h"
 
 /* Doubleword stores write two words, possibly two decoded instructions;
  * check both (both lie in the same page for an aligned doubleword). */
@@ -1147,57 +1148,87 @@ DECLARE_INSTRUCTION(CTC1)
  * clears the upper half of fd (ares fgr_d<f32>, fgr_d<s32>; n64-systemtest
  * cop1 "Upper bits of 32 bit operation"). */
 #define COP1_FPR_S(index) ((float*)reg_cop1_fgr[index] + COP1_LO_WORD)
+/* Arithmetic and conversions run the shared implementation (fpu_ops.c); when
+ * it reports an exception, the instruction takes FPE and fd is unchanged. */
+#define COP1_EXCEPTION() do { set_exception_cause(CP0_CAUSE_EXCCODE_FPE); exception_general(); } while (0)
 #define COP1_CLEAR_UPPER(index) (((uint32_t*)reg_cop1_fgr[index])[COP1_HI_WORD] = 0)
 
 // COP1_D
 DECLARE_INSTRUCTION(ADD_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   add_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_arith_d(FPU_ADD, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SUB_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   sub_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_arith_d(FPU_SUB, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(MUL_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   mul_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_arith_d(FPU_MUL, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DIV_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   if((FCR31 & UINT32_C(0x400)) && *(double*)reg_cop1_fgr[cfft] == 0)
+   if (!fpu_arith_d(FPU_DIV, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
    {
-      //FCR31 |= 0x8020;
-      /*FCR31 |= 0x8000;
-      Cause = 15 << 2;
-      exception_general();*/
-      DebugMessage(M64MSG_ERROR, "DIV_D by 0");
-      //return;
+      COP1_EXCEPTION();
+      return;
    }
-   div_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft], (double*)reg_cop1_fgr[cffd]);
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SQRT_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   sqrt_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_arith_d(FPU_SQRT, *(const uint64_t*)reg_cop1_double[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ABS_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   abs_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_arith_d(FPU_ABS, *(const uint64_t*)reg_cop1_double[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1212,91 +1243,163 @@ DECLARE_INSTRUCTION(MOV_D)
 
 DECLARE_INSTRUCTION(NEG_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   neg_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_arith_d(FPU_NEG, *(const uint64_t*)reg_cop1_double[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_l_d(reg_cop1_double[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_NEAREST, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_l_d(reg_cop1_double[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_ZERO, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_l_d(reg_cop1_double[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_UP, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_l_d(reg_cop1_double[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_DOWN, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_w_d(reg_cop1_double[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_NEAREST, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_w_d(reg_cop1_double[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_ZERO, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_w_d(reg_cop1_double[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_UP, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_w_d(reg_cop1_double[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_DOWN, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_S_D)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   cvt_s_d(reg_cop1_double[cffs], COP1_FPR_S(cffd));
+   if (!fpu_cvt_s_d(*(const uint64_t*)reg_cop1_double[cffs], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_w_d(reg_cop1_double[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_CURRENT, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_l_d(reg_cop1_double[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_CURRENT, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1495,68 +1598,112 @@ DECLARE_INSTRUCTION(C_NGT_D)
 // COP1_L
 DECLARE_INSTRUCTION(CVT_S_L)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   cvt_s_l((int64_t*) reg_cop1_double[cffs], COP1_FPR_S(cffd));
+   if (!fpu_cvt_s_int(*(const int64_t*)reg_cop1_double[cffs], 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_D_L)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   cvt_d_l((int64_t*) reg_cop1_double[cffs], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_cvt_d_int(*(const int64_t*)reg_cop1_double[cffs], 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 // COP1_S
 DECLARE_INSTRUCTION(ADD_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   add_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft), COP1_FPR_S(cffd));
+   if (!fpu_arith_s(FPU_ADD, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SUB_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   sub_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft), COP1_FPR_S(cffd));
+   if (!fpu_arith_s(FPU_SUB, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(MUL_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   mul_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft), COP1_FPR_S(cffd));
+   if (!fpu_arith_s(FPU_MUL, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DIV_S)
-{  
+{
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   if((FCR31 & UINT32_C(0x400)) && *COP1_FPR_S(cfft) == 0)
+   if (!fpu_arith_s(FPU_DIV, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
    {
-     DebugMessage(M64MSG_ERROR, "DIV_S by 0");
+      COP1_EXCEPTION();
+      return;
    }
-   div_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft), COP1_FPR_S(cffd));
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SQRT_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   sqrt_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cffd));
+   if (!fpu_arith_s(FPU_SQRT, *(const uint32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ABS_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   abs_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cffd));
+   if (!fpu_arith_s(FPU_ABS, *(const uint32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
@@ -1570,91 +1717,163 @@ DECLARE_INSTRUCTION(MOV_S)
 
 DECLARE_INSTRUCTION(NEG_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   neg_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cffd));
+   if (!fpu_arith_s(FPU_NEG, *(const uint32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_l_s(reg_cop1_fs_simple[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_NEAREST, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_l_s(reg_cop1_fs_simple[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_ZERO, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_l_s(reg_cop1_fs_simple[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_UP, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_l_s(reg_cop1_fs_simple[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_DOWN, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_w_s(reg_cop1_fs_simple[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_NEAREST, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_w_s(reg_cop1_fs_simple[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_ZERO, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_w_s(reg_cop1_fs_simple[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_UP, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_w_s(reg_cop1_fs_simple[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_DOWN, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_D_S)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   cvt_d_s(reg_cop1_fs_simple[cffs], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_cvt_d_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_w_s(reg_cop1_fs_simple[cffs], (int32_t*) COP1_FPR_S(cffd));
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_CURRENT, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_l_s(reg_cop1_fs_simple[cffs], reg_cop1_fgr[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_CURRENT, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1852,17 +2071,29 @@ DECLARE_INSTRUCTION(C_NGT_S)
 
 // COP1_W
 DECLARE_INSTRUCTION(CVT_S_W)
-{  
+{
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   cvt_s_w((int32_t*) reg_cop1_fs_simple[cffs], COP1_FPR_S(cffd));
+   if (!fpu_cvt_s_int(*(const int32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
    COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_D_W)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   cvt_d_w((int32_t*) reg_cop1_fs_simple[cffs], (double*)reg_cop1_fgr[cffd]);
+   if (!fpu_cvt_d_int(*(const int32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 

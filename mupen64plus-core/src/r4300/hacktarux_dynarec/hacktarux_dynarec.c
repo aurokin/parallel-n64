@@ -6161,142 +6161,32 @@ void generet(void)
 
 void genadd_d(void)
 {
-#ifdef INTERPRET_ADD_D
    gencallinterp((native_type)cached_interpreter_table.ADD_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fadd_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.ft]));
-   fadd_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void gensub_d(void)
 {
-#ifdef INTERPRET_SUB_D
    gencallinterp((native_type)cached_interpreter_table.SUB_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fsub_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.ft]));
-   fsub_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void genmul_d(void)
 {
-#ifdef INTERPRET_MUL_D
    gencallinterp((native_type)cached_interpreter_table.MUL_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fmul_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.ft]));
-   fmul_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void gendiv_d(void)
 {
-#ifdef INTERPRET_DIV_D
    gencallinterp((native_type)cached_interpreter_table.DIV_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fdiv_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.ft]));
-   fdiv_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void gensqrt_d(void)
 {
-#ifdef INTERPRET_SQRT_D
    gencallinterp((native_type)cached_interpreter_table.SQRT_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fsqrt();
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   fsqrt();
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void genabs_d(void)
 {
-#ifdef INTERPRET_ABS_D
    gencallinterp((native_type)cached_interpreter_table.ABS_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fabs_();
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   fabs_();
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void genmov_d(void)
@@ -6325,282 +6215,62 @@ void genmov_d(void)
 
 void genneg_d(void)
 {
-#ifdef INTERPRET_NEG_D
    gencallinterp((native_type)cached_interpreter_table.NEG_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fchs();
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   fchs();
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void genround_l_d(void)
 {
-#ifdef INTERPRET_ROUND_L_D
    gencallinterp((native_type)cached_interpreter_table.ROUND_L_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&round_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&round_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void gentrunc_l_d(void)
 {
-#ifdef INTERPRET_TRUNC_L_D
    gencallinterp((native_type)cached_interpreter_table.TRUNC_L_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&trunc_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&trunc_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genceil_l_d(void)
 {
-#ifdef INTERPRET_CEIL_L_D
    gencallinterp((native_type)cached_interpreter_table.CEIL_L_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&ceil_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&ceil_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genfloor_l_d(void)
 {
-#ifdef INTERPRET_FLOOR_L_D
    gencallinterp((native_type)cached_interpreter_table.FLOOR_L_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&floor_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&floor_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genround_w_d(void)
 {
-#ifdef INTERPRET_ROUND_W_D
    gencallinterp((native_type)cached_interpreter_table.ROUND_W_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&round_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&round_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void gentrunc_w_d(void)
 {
-#ifdef INTERPRET_TRUNC_W_D
    gencallinterp((native_type)cached_interpreter_table.TRUNC_W_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&trunc_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&trunc_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genceil_w_d(void)
 {
-#ifdef INTERPRET_CEIL_W_D
    gencallinterp((native_type)cached_interpreter_table.CEIL_W_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&ceil_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&ceil_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genfloor_w_d(void)
 {
-#ifdef INTERPRET_FLOOR_W_D
    gencallinterp((native_type)cached_interpreter_table.FLOOR_W_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&floor_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&floor_mode);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void gencvt_s_d(void)
 {
-#ifdef INTERPRET_CVT_S_D
    gencallinterp((native_type)cached_interpreter_table.CVT_S_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gencvt_w_d(void)
 {
-#ifdef INTERPRET_CVT_W_D
    gencallinterp((native_type)cached_interpreter_table.CVT_W_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gencvt_l_d(void)
 {
-#ifdef INTERPRET_CVT_L_D
    gencallinterp((native_type)cached_interpreter_table.CVT_L_D, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 /* Native FPU compare, x86-64: ft then fs on the x87 stack, FUCOMIP, and the
@@ -6615,6 +6285,9 @@ enum fpu_compare_kind { FPU_COMPARE_FALSE, FPU_COMPARE_EQ, FPU_COMPARE_LT, FPU_C
 static void gencompare(int is_double, enum fpu_compare_kind kind, native_type interp)
 {
    unsigned int ordered, done;
+   /* Every compare clears the causes (ares fpuCheckStart); before FUCOMIP,
+    * whose flags the branches below read. */
+   and_m32rel_imm32((unsigned int*)&FCR31, ~0x3F000);
    if (is_double)
    {
       mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
@@ -7027,193 +6700,44 @@ void genc_ngt_d(void)
 
 void gencvt_s_l(void)
 {
-#ifdef INTERPRET_CVT_S_L
    gencallinterp((native_type)cached_interpreter_table.CVT_S_L, 0);
-#else
-   gencheck_cop1_unusable();
-
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fild_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fild_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gencvt_d_l(void)
 {
-#ifdef INTERPRET_CVT_D_L
    gencallinterp((native_type)cached_interpreter_table.CVT_D_L, 0);
-#else
-   gencheck_cop1_unusable();
-
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fild_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fs]));
-   fild_preg32_qword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 /* COP1 S instructions */
 
 void genadd_s(void)
 {
-#ifdef INTERPRET_ADD_S
    gencallinterp((native_type)cached_interpreter_table.ADD_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fadd_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fadd_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gensub_s(void)
 {
-#ifdef INTERPRET_SUB_S
    gencallinterp((native_type)cached_interpreter_table.SUB_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fsub_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fsub_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void genmul_s(void)
 {
-#ifdef INTERPRET_MUL_S
    gencallinterp((native_type)cached_interpreter_table.MUL_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fmul_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fmul_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gendiv_s(void)
 {
-#ifdef INTERPRET_DIV_S
    gencallinterp((native_type)cached_interpreter_table.DIV_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   fdiv_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fdiv_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gensqrt_s(void)
 {
-#ifdef INTERPRET_SQRT_S
    gencallinterp((native_type)cached_interpreter_table.SQRT_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fsqrt();
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   fsqrt();
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void genabs_s(void)
 {
-#ifdef INTERPRET_ABS_S
    gencallinterp((native_type)cached_interpreter_table.ABS_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fabs_();
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   fabs_();
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void genmov_s(void)
@@ -7241,283 +6765,62 @@ void genmov_s(void)
 
 void genneg_s(void)
 {
-#ifdef INTERPRET_NEG_S
    gencallinterp((native_type)cached_interpreter_table.NEG_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fchs();
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   fchs();
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void genround_l_s(void)
 {
-#ifdef INTERPRET_ROUND_L_S
    gencallinterp((native_type)cached_interpreter_table.ROUND_L_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&round_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&round_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void gentrunc_l_s(void)
 {
-#ifdef INTERPRET_TRUNC_L_S
    gencallinterp((native_type)cached_interpreter_table.TRUNC_L_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&trunc_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&trunc_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genceil_l_s(void)
 {
-#ifdef INTERPRET_CEIL_L_S
    gencallinterp((native_type)cached_interpreter_table.CEIL_L_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&ceil_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&ceil_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genfloor_l_s(void)
 {
-#ifdef INTERPRET_FLOOR_L_S
    gencallinterp((native_type)cached_interpreter_table.FLOOR_L_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&floor_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&floor_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genround_w_s(void)
 {
-#ifdef INTERPRET_ROUND_W_S
    gencallinterp((native_type)cached_interpreter_table.ROUND_W_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&round_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&round_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void gentrunc_w_s(void)
 {
-#ifdef INTERPRET_TRUNC_W_S
    gencallinterp((native_type)cached_interpreter_table.TRUNC_W_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&trunc_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&trunc_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genceil_w_s(void)
 {
-#ifdef INTERPRET_CEIL_W_S
    gencallinterp((native_type)cached_interpreter_table.CEIL_W_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&ceil_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&ceil_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void genfloor_w_s(void)
 {
-#ifdef INTERPRET_FLOOR_W_S
    gencallinterp((native_type)cached_interpreter_table.FLOOR_W_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   fldcw_m16rel((uint16_t*)&floor_mode);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-   fldcw_m16rel((uint16_t*)&rounding_mode);
-#else
-   fldcw_m16((uint16_t*)&floor_mode);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-   fldcw_m16((uint16_t*)&rounding_mode);
-#endif
-#endif
 }
 
 void gencvt_d_s(void)
 {
-#ifdef INTERPRET_CVT_D_S
    gencallinterp((native_type)cached_interpreter_table.CVT_D_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void gencvt_w_s(void)
 {
-#ifdef INTERPRET_CVT_W_S
    gencallinterp((native_type)cached_interpreter_table.CVT_W_S, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fd]));
-   fistp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gencvt_l_s(void)
 {
-#ifdef INTERPRET_CVT_L_S
    gencallinterp((native_type)cached_interpreter_table.CVT_L_S, 0);
-#else
-   gencheck_cop1_unusable();
-
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fistp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int *)(&reg_cop1_double[dst->f.cf.fd]));
-   fistp_preg32_qword(EAX);
-#endif
-#endif
 }
 
 void genc_f_s(void)
@@ -7892,42 +7195,11 @@ void genc_ngt_s(void)
 
 void gencvt_s_w(void)
 {
-#ifdef INTERPRET_CVT_S_W
    gencallinterp((native_type)cached_interpreter_table.CVT_S_W, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fild_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_dword(RAX);
-   mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fs]));
-   fild_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fd]));
-   fstp_preg32_dword(EAX);
-#endif
-#endif
 }
 
 void gencvt_d_w(void)
 {
-#ifdef INTERPRET_CVT_D_W
    gencallinterp((native_type)cached_interpreter_table.CVT_D_W, 0);
-#else
-   gencheck_cop1_unusable();
-#ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
-   fild_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
-   fstp_preg64_qword(RAX);
-#else
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_simple[dst->f.cf.fs]));
-   fild_preg32_dword(EAX);
-   mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.fd]));
-   fstp_preg32_qword(EAX);
-#endif
-#endif
 }
 

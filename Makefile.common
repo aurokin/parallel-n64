@@ -62,6 +62,7 @@ SOURCES_C += \
 	$(CORE_DIR)/src/r4300/cached_interp.c \
 	$(CORE_DIR)/src/r4300/cp0.c \
 	$(CORE_DIR)/src/r4300/cp1.c \
+	$(CORE_DIR)/src/r4300/fpu_ops.c \
 	$(CORE_DIR)/src/r4300/exception.c \
 	$(CORE_DIR)/src/r4300/instr_counters.c \
 	$(CORE_DIR)/src/r4300/interrupt.c \

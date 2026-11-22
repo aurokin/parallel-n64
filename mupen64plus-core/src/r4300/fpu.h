@@ -311,13 +311,10 @@ M64P_FPU_INLINE int fpu_signaling_nan_d(const double *value)
  * the instruction takes a floating-point exception without writing the
  * condition (returns nonzero); otherwise the flag is set too (ares
  * cpu/interpreter-fpu.cpp XORDERED, fpeInvalidOperation; n64-systemtest
- * cop1/compares.rs). The other causes are cleared, as by every FPU
- * operation. Compares without a NaN leave the cause bits alone: this core
- * does not model the causes of the other FPU operations, so it has none to
- * clear. */
+ * cop1/compares.rs). Every compare first clears the causes, as every FPU
+ * operation does (ares fpuCheckStart). */
 M64P_FPU_INLINE int fpu_compare_unordered(int invalid, int condition)
 {
-  FCR31 &= ~FCR31_CAUSE_MASK;
   if (invalid)
   {
     FCR31 |= FCR31_CAUSE_INVALID;
@@ -332,6 +329,7 @@ M64P_FPU_INLINE int fpu_compare_unordered(int invalid, int condition)
 #define FPU_COMPARE(name, type, fmt, signaling, unordered, ordered_result) \
 M64P_FPU_INLINE int name(const type *source, const type *target) \
 { \
+  FCR31 &= ~FCR31_CAUSE_MASK; \
   if (fpu_unordered_##fmt(source, target)) \
     return fpu_compare_unordered((signaling) || fpu_signaling_nan_##fmt(source) \
                                  || fpu_signaling_nan_##fmt(target), (unordered)); \

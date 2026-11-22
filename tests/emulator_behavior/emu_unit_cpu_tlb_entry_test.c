@@ -1,0 +1,124 @@
+/* TLB entry contents (ares cpu/tlb.cpp Entry::synchronize; n64-systemtest
+ * tlb/mod.rs
+ * "PageMask after TLBWI/TLBR", "EntryLo0/1/Hi after TLBWI/TLBR", "TLB: Use and
+ * match via TLBP"):
+ * - PageMask takes effect in bit pairs (13+14, 15+16, ...): the upper bit
+ *   selects a pair, a lower bit alone is dropped; TLBR reads the result;
+ * - an entry keeps a 20-bit PFN (32-bit physical addresses): TLBR reads EntryLo
+ *   bits 29:26 as 0, and G as the AND of both halves' G;
+ * - an entry keeps EntryHi's whole VPN2 (39:13) and region (63:62): TLBR reads
+ *   them back with the VPN2 bits under the page mask as 0, and TLBP matches
+ *   only an EntryHi with the same region, a miss leaving Index 0x80000000. */
+#include <stdio.h>
+
+#include "support/cpu_harness.h"
+
+#define CODE 0x00001000u
+
+static int failures;
+
+static uint32_t mips_tlbr(void) { return 0x42000001u; }
+static uint32_t mips_tlbp(void) { return 0x42000008u; }
+static uint32_t mips_dmfc0(unsigned rt, unsigned rd) { return (0x10u << 26) | (1u << 21) | (rt << 16) | (rd << 11); }
+static uint32_t mips_dmtc0(unsigned rt, unsigned rd) { return (0x10u << 26) | (5u << 21) | (rt << 16) | (rd << 11); }
+
+static void check(enum cpu_engine e, const char *what, uint64_t got, uint64_t want)
+{
+   if (got != want) {
+      printf("FAIL %-18s %s: 0x%llx, want 0x%llx\n", cpu_engine_names[e], what,
+             (unsigned long long)got, (unsigned long long)want);
+      failures++;
+   } else
+      printf("ok   %-18s %s\n", cpu_engine_names[e], what);
+}
+
+static void write_entry(struct mips_program *p, uint32_t index, uint32_t pagemask, uint32_t lo0, uint32_t lo1, uint32_t hi)
+{
+   emit_li(p, T0, pagemask); emit(p, mips_mtc0(T0, 5));
+   emit_li(p, T0, lo0);      emit(p, mips_mtc0(T0, 2));
+   emit_li(p, T0, lo1);      emit(p, mips_mtc0(T0, 3));
+   emit_li(p, T0, hi);       emit(p, mips_mtc0(T0, 10));
+   emit_li(p, T0, index);    emit(p, mips_mtc0(T0, 0));
+   emit(p, mips_tlbwi());
+}
+
+static void readback(enum cpu_engine e, const char *name, uint32_t pagemask, uint32_t lo0, uint32_t lo1,
+                     uint32_t want_pagemask, uint32_t want_lo0, uint32_t want_lo1)
+{
+   struct mips_program p;
+   char what[96];
+   p.count = 0;
+   write_entry(&p, 6, pagemask, lo0, lo1, 0x0DEA0000u);
+   emit(&p, mips_mtc0(R0, 5));
+   emit(&p, mips_mtc0(R0, 2));
+   emit(&p, mips_mtc0(R0, 3));
+   emit(&p, mips_tlbr());
+   emit(&p, mips_mfc0(S0, 5));
+   emit(&p, mips_mfc0(S1, 2));
+   emit(&p, mips_mfc0(S3, 3));
+   emit_stop(&p);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s %s: did not stop\n", cpu_engine_names[e], name);
+      failures++;
+      return;
+   }
+   snprintf(what, sizeof(what), "%s: PageMask", name);
+   check(e, what, cpu_harness_gpr(S0), want_pagemask);
+   snprintf(what, sizeof(what), "%s: EntryLo0", name);
+   check(e, what, cpu_harness_gpr(S1), (uint64_t)(int64_t)(int32_t)want_lo0);
+   snprintf(what, sizeof(what), "%s: EntryLo1", name);
+   check(e, what, cpu_harness_gpr(S3), (uint64_t)(int64_t)(int32_t)want_lo1);
+}
+
+/* TLBWI with EntryHi `entryhi` (64 bits, from a seeded register) and
+ * `pagemask`, then TLBR into a cleared EntryHi; then TLBP with `probe`. */
+static void entryhi_case(enum cpu_engine e, const char *name, uint64_t entryhi, uint32_t pagemask,
+                         uint64_t want_entryhi, uint64_t probe, int want_match)
+{
+   struct mips_program p;
+   char what[96];
+   p.count = 0;
+   emit_li(&p, T0, pagemask); emit(&p, mips_mtc0(T0, 5));
+   emit_li(&p, T0, 0x7u);    emit(&p, mips_mtc0(T0, 2));   /* V, D, G */
+   emit_li(&p, T0, 0x7u);    emit(&p, mips_mtc0(T0, 3));
+   emit(&p, mips_dmtc0(T4, 10));
+   emit_li(&p, T0, 9);       emit(&p, mips_mtc0(T0, 0));
+   emit(&p, mips_tlbwi());
+   emit(&p, mips_dmtc0(R0, 10));
+   emit(&p, mips_tlbr());
+   emit(&p, mips_dmfc0(S0, 10));
+   emit(&p, mips_dmtc0(T5, 10));
+   emit(&p, mips_tlbp());
+   emit(&p, mips_mfc0(S1, 0));
+   emit_stop(&p);
+   cpu_harness_set_gpr(T4, entryhi);
+   cpu_harness_set_gpr(T5, probe);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s %s: did not stop\n", cpu_engine_names[e], name);
+      failures++;
+      return;
+   }
+   snprintf(what, sizeof(what), "%s: EntryHi after TLBR", name);
+   check(e, what, cpu_harness_gpr(S0), want_entryhi);
+   /* A miss reads 0x80000000: P set, the index bits cleared. */
+   snprintf(what, sizeof(what), "%s: TLBP Index", name);
+   check(e, what, cpu_harness_gpr(S1), want_match ? 9 : UINT64_C(0xFFFFFFFF80000000));
+}
+
+int main(void)
+{
+   enum cpu_engine e;
+   setvbuf(stdout, NULL, _IONBF, 0);
+   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+      readback(e, "PageMask 0x2000 (lower bit alone)", 0x2000u, 0x3FFFFFFFu, 0x3FFFFFFEu, 0, 0x03FFFFFEu, 0x03FFFFFEu);
+      readback(e, "PageMask 0x6000 (pair)", 0x6000u, 0x3FFFFFFFu, 0x3FFFFFFFu, 0x6000u, 0x03FFFFFFu, 0x03FFFFFFu);
+      readback(e, "PageMask 0x1FFE000 (all pairs)", 0x1FFE000u, 0x00000006u, 0x00000006u, 0x1FFE000u, 0x6u, 0x6u);
+      entryhi_case(e, "EntryHi 0x00000000_FFFFE0FF, PageMask 0x6000", UINT64_C(0x00000000FFFFE0FF), 0x6000u,
+                   UINT64_C(0x00000000FFFF80FF), UINT64_C(0x00000000FFFF80FF), 1);
+      entryhi_case(e, "EntryHi region 3", UINT64_C(0xC00000FFFFFFE0FF), 0,
+                   UINT64_C(0xC00000FFFFFFE0FF), UINT64_C(0xC00000FFFFFFE0FF), 1);
+      entryhi_case(e, "TLBP with another region", UINT64_C(0x400000000DEA6001), 0,
+                   UINT64_C(0x400000000DEA6001), UINT64_C(0x000000000DEA6001), 0);
+   }
+   return failures ? 1 : 0;
+}

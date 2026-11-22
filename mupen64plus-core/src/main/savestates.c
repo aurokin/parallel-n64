@@ -476,6 +476,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       tlb_e[i].end_odd    = GETDATA(curr, unsigned int);
       tlb_e[i].phys_odd   = GETDATA(curr, unsigned int);
    }
+   tlb_complete_loaded_entries();
 
    savestates_load_set_pc(GETDATA(curr, uint32_t));
 

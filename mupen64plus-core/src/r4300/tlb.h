@@ -58,6 +58,10 @@ extern uint32_t tlb_LUT_w[0x100000];
 
 void poweron_tlb(void);
 
+/* Completes entries loaded from a savestate written before entries kept VPN2
+ * bits 39:32 and the region (see tlb.c). */
+void tlb_complete_loaded_entries(void);
+
 void tlb_unmap(tlb *entry);
 void tlb_map(tlb *entry);
 uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w);

@@ -1019,7 +1019,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   target_compile_options(emu_cpu_harness PUBLIC -fcommon -msse2 -w)
   target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
 
-  foreach(cpu_test link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width)
+  foreach(cpu_test link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry)
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)

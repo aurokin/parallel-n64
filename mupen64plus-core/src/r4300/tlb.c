@@ -43,6 +43,22 @@ void poweron_tlb(void)
    memset(tlb_LUT_w, 0, 0x100000 * sizeof(tlb_LUT_w[0]));
 }
 
+/* Savestates written before TLB entries kept VPN2 39:32 and the region hold
+ * only VPN2 31:13 there, with the region 0. A 32-bit program writes EntryHi
+ * from sign-extended registers, so its entries for 0x80000000 and up have
+ * VPN2 39:32 all ones and region 3: restore that, or TLBP would no longer
+ * find them. An entry already holding upper bits is left alone. */
+void tlb_complete_loaded_entries(void)
+{
+    int i;
+    for (i = 0; i < 32; i++)
+        if (tlb_e[i].r == 0 && (tlb_e[i].vpn2 >> 18) == 1)
+        {
+            tlb_e[i].vpn2 |= UINT32_C(0xFF) << 19;
+            tlb_e[i].r = 3;
+        }
+}
+
 /* The mapping loops count pages, not bytes: an entry ending at 0xFFFFFFFF
  * made a byte counter wrap to 0 and loop forever. */
 void tlb_unmap(tlb *entry)

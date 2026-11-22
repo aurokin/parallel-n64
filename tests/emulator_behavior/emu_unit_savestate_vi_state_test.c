@@ -39,6 +39,7 @@ uint32_t* r4300_cp1_fcr0(void) { return &fcr0; }
 uint32_t* r4300_cp1_fcr31(void) { return &fcr31; }
 void set_fpr_pointers(uint32_t status) { (void)status; }
 void cp0_derive_upper_halves(void) {}
+void tlb_complete_loaded_entries(void) {}
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void update_x86_rounding_mode(uint32_t value) { (void)value; }

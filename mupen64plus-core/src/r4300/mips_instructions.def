@@ -2121,9 +2121,14 @@ DECLARE_INSTRUCTION(TLBR)
    index = g_cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
    if (index < 32) /* the TLB has 32 entries */
    {
+      /* EntryHi: region, VPN2 39:13 with the bits under the page mask read
+       * as 0, ASID (ares Entry::synchronize masks the virtual address;
+       * n64-systemtest tlb "EntryLo0/1/Hi after TLBWI/TLBR"). */
+      const uint64_t vpn2 = tlb_e[index].vpn2 & ~(uint32_t)(uint16_t)tlb_e[index].mask;
+      const uint64_t entryhi = ((uint64_t)(tlb_e[index].r & 3) << 62) | (vpn2 << 13) | tlb_e[index].asid;
       g_cp0_regs[CP0_PAGEMASK_REG] = tlb_e[index].mask << 13;
-      g_cp0_regs[CP0_ENTRYHI_REG] = ((tlb_e[index].vpn2 << 13) | tlb_e[index].asid);
-      g_cp0_regs_hi[CP0_ENTRYHI_REG] = cp0_upper_half_of(CP0_ENTRYHI_REG, g_cp0_regs[CP0_ENTRYHI_REG]);
+      g_cp0_regs[CP0_ENTRYHI_REG] = (uint32_t)entryhi;
+      g_cp0_regs_hi[CP0_ENTRYHI_REG] = (uint32_t)(entryhi >> 32);
       g_cp0_regs[CP0_ENTRYLO0_REG] = (tlb_e[index].pfn_even << 6) | (tlb_e[index].c_even << 3)
         | (tlb_e[index].d_even << 2) | (tlb_e[index].v_even << 1)
           | tlb_e[index].g;
@@ -2190,8 +2195,11 @@ static void TLBWrite(unsigned int idx)
    tlb_unmap(&tlb_e[idx]);
 
    tlb_e[idx].g = (g_cp0_regs[CP0_ENTRYLO0_REG] & g_cp0_regs[CP0_ENTRYLO1_REG] & 1);
-   tlb_e[idx].pfn_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x3FFFFFC0)) >> 6;
-   tlb_e[idx].pfn_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x3FFFFFC0)) >> 6;
+   /* Physical addresses are 32 bits: PFN bits 35:32 (EntryLo 29:26) are not
+    * kept, and TLBR reads them as 0 (ares cpu/tlb.cpp Entry::synchronize;
+    * n64-systemtest tlb "EntryLo0/1/Hi after TLBWI/TLBR"). */
+   tlb_e[idx].pfn_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x03FFFFC0)) >> 6;
+   tlb_e[idx].pfn_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x03FFFFC0)) >> 6;
    tlb_e[idx].c_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x38)) >> 3;
    tlb_e[idx].c_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x38)) >> 3;
    tlb_e[idx].d_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x4)) >> 2;
@@ -2199,9 +2207,16 @@ static void TLBWrite(unsigned int idx)
    tlb_e[idx].v_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x2)) >> 1;
    tlb_e[idx].v_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x2)) >> 1;
    tlb_e[idx].asid = (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF));
-   tlb_e[idx].vpn2 = (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFFFFE000)) >> 13;
-   //tlb_e[idx].r = (g_cp0_regs[CP0_ENTRYHI_REG] & 0xC000000000000000LL) >> 62;
-   tlb_e[idx].mask = (g_cp0_regs[CP0_PAGEMASK_REG] & UINT32_C(0x1FFE000)) >> 13;
+   /* The whole VPN2 (39:13) and the region (63:62); address translation here
+    * uses VPN2 31:13 (start_even...), TLBP and TLBR the whole entry. */
+   tlb_e[idx].vpn2 = (uint32_t)(cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_ENTRYHI_REG) >> 13) & UINT32_C(0x7FFFFFF);
+   tlb_e[idx].r = (char)(g_cp0_regs_hi[CP0_ENTRYHI_REG] >> 30);
+   /* PageMask takes effect in bit pairs: the upper bit of each pair (14, 16,
+    * ... 24) selects it and is copied to the lower one, a lower bit alone is
+    * dropped; TLBR reads the result (ares cpu/tlb.cpp Entry::synchronize;
+    * n64-systemtest tlb "PageMask after TLBWI/TLBR"). */
+   tlb_e[idx].mask = (g_cp0_regs[CP0_PAGEMASK_REG] >> 13) & UINT32_C(0xAAA);
+   tlb_e[idx].mask |= tlb_e[idx].mask >> 1;
    
    tlb_e[idx].start_even = tlb_e[idx].vpn2 << 13;
    tlb_e[idx].end_even = tlb_e[idx].start_even+
@@ -2263,14 +2278,21 @@ DECLARE_INSTRUCTION(TLBWR)
 
 DECLARE_INSTRUCTION(TLBP)
 {
+   /* An entry matches on VPN2 39:13 above its page mask, the region and the
+    * ASID unless it is global; a miss leaves Index 0x80000000, the index
+    * bits cleared (ares cpu/interpreter-scc.cpp TLBP; n64-systemtest tlb
+    * "TLB: Use and match via TLBP" expects exactly 0x80000000). */
+   const uint64_t entryhi = cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_ENTRYHI_REG);
+   const uint32_t vpn2 = (uint32_t)(entryhi >> 13) & UINT32_C(0x7FFFFFF);
+   const char region = (char)(entryhi >> 62);
    int i;
-   g_cp0_regs[CP0_INDEX_REG] |= UINT32_C(0x80000000);
+   g_cp0_regs[CP0_INDEX_REG] = UINT32_C(0x80000000);
    for (i=0; i<32; i++)
    {
-      if (((tlb_e[i].vpn2 & (~tlb_e[i].mask)) ==
-         (((g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFFFFE000)) >> 13) & (~tlb_e[i].mask))) &&
+      if ((((tlb_e[i].vpn2 ^ vpn2) & ~(uint32_t)(uint16_t)tlb_e[i].mask) == 0) &&
+        ((tlb_e[i].r & 3) == region) &&
         ((tlb_e[i].g) ||
-         (tlb_e[i].asid == (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF)))))
+         (tlb_e[i].asid == (entryhi & UINT32_C(0xFF)))))
       {
          g_cp0_regs[CP0_INDEX_REG] = i;
          break;

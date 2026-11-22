@@ -974,16 +974,20 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_IP7;
       break;
     case CP0_STATUS_REG:
-      rrt32 &= ~(1 << 19); /* 19th bit isn't writable */
+    {
+      /* Bit 19 is not writable. The source register is left as it is (the
+       * mask used to be applied to rt itself). */
+      const uint32_t status = (uint32_t)rrt32 & ~(UINT32_C(1) << 19);
 
-      if((rrt32 & CP0_STATUS_FR) != (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_FR))
+      if((status & CP0_STATUS_FR) != (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_FR))
       {
-          cp1_switch_fr_mode(g_cp0_regs[CP0_STATUS_REG], rrt32);
-          set_fpr_pointers(rrt32);
+          cp1_switch_fr_mode(g_cp0_regs[CP0_STATUS_REG], status);
+          set_fpr_pointers(status);
       }
-      g_cp0_regs[CP0_STATUS_REG] = rrt32;
+      g_cp0_regs[CP0_STATUS_REG] = status;
       deliver_interrupt_after_mtc0();
       break;
+    }
     case CP0_CAUSE_REG:
       /* Only IP0-IP1 are writable; the other IP bits follow interrupt lines. */
       g_cp0_regs[CP0_CAUSE_REG] = (g_cp0_regs[CP0_CAUSE_REG] & ~(CP0_CAUSE_IP0 | CP0_CAUSE_IP1))

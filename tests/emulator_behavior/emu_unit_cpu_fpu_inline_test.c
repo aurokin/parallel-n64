@@ -1,0 +1,164 @@
+/* The recompiler's inline ADD/SUB/MUL/DIV.S/D (gen_fpu_binary) must give
+ * exactly what the shared implementation gives (fpu_ops.c, used as is by the
+ * pure interpreter): the same fd, FCSR and exception for every operand class
+ * and FCSR setting. Random operands: normal values over the whole exponent
+ * range (including ones that overflow, underflow or cancel), zeros,
+ * infinities, subnormals and both NaN kinds, under every rounding mode, with
+ * FS on or off and random enables. Each run stores FCSR and fd after every
+ * operation, and the handler stores FCSR when an exception is taken; the
+ * three engines' stores must match. The rules themselves are checked by
+ * emu.unit.cpu_fpu_arith. */
+#include <stdio.h>
+#include <string.h>
+
+#include "support/cpu_harness.h"
+
+#define CODE 0x00001000u
+#define DATA 0x00200000u
+#define OUT 0x00300000u
+#define OPS 200
+#define RUNS 12
+
+static uint64_t state = UINT64_C(0x9E3779B97F4A7C15);
+static uint64_t next(void)
+{
+   state ^= state << 13;
+   state ^= state >> 7;
+   state ^= state << 17;
+   return state;
+}
+
+static uint64_t operand(int dbl)
+{
+   const unsigned kind = (unsigned)(next() % 20);
+   const uint64_t sign = (next() & 1) ? (dbl ? UINT64_C(0x8000000000000000) : 0x80000000u) : 0;
+   const uint64_t r = next();
+   if (dbl) {
+      const uint64_t m = r & UINT64_C(0xFFFFFFFFFFFFF);
+      switch (kind) {
+      case 0: return sign;                                          /* zero */
+      case 1: return sign | UINT64_C(0x7FF0000000000000);           /* infinity */
+      case 2: return sign | (m ? m : 1);                            /* subnormal */
+      case 3: return UINT64_C(0x7FF0000000000000) | (m & UINT64_C(0x7FFFFFFFFFFFF)) | 1;  /* VR4300 quiet NaN */
+      case 4: return UINT64_C(0x7FF8000000000000) | m;              /* VR4300 signaling NaN */
+      case 5: return sign | (UINT64_C(0x7FE) << 52) | m;             /* near overflow */
+      case 6: return sign | (UINT64_C(0x001) << 52) | m;             /* near underflow */
+      case 7: return sign | UINT64_C(0x3FF0000000000000);           /* exactly 1 */
+      default: return sign | ((UINT64_C(0x3FF) - 40 + (r >> 58)) << 52) | m;   /* ordinary */
+      }
+   } else {
+      const uint32_t m = (uint32_t)r & 0x7FFFFF;
+      switch (kind) {
+      case 0: return sign;
+      case 1: return sign | 0x7F800000u;
+      case 2: return sign | (m ? m : 1);
+      case 3: return 0x7F800000u | (m & 0x3FFFFF) | 1;
+      case 4: return 0x7FC00000u | m;
+      case 5: return sign | (0xFEu << 23) | m;
+      case 6: return sign | (0x01u << 23) | m;
+      case 7: return sign | 0x3F800000u;
+      default: return sign | ((127u - 12 + (uint32_t)(r >> 60)) << 23) | m;
+      }
+   }
+}
+
+static uint32_t mips_ctc1(unsigned rt, unsigned rd) { return 0x44C00000u | (rt << 16) | (rd << 11); }
+static uint32_t mips_cfc1(unsigned rt, unsigned rd) { return 0x44400000u | (rt << 16) | (rd << 11); }
+static uint32_t mips_dmtc1(unsigned rt, unsigned fs) { return 0x44A00000u | (rt << 16) | (fs << 11); }
+static uint32_t mips_dmfc1(unsigned rt, unsigned fs) { return 0x44200000u | (rt << 16) | (fs << 11); }
+
+static uint32_t data[OPS * 4];
+static uint32_t ops[OPS];
+static uint32_t fcsrs[OPS];
+static uint32_t results[3][RUNS][OPS * 6];
+
+static void build(void)
+{
+   size_t i;
+   for (i = 0; i < OPS; ++i) {
+      const unsigned funct = (unsigned)(next() % 4), dbl = (unsigned)(next() & 1);
+      const uint64_t a = operand((int)dbl), b = operand((int)dbl);
+      const unsigned enables = (next() % 10) < 6 ? 0 : (next() % 2) ? 0x800 : (unsigned)(next() & 0xF80);
+      ops[i] = (dbl ? 0x46200000u : 0x46000000u) | (4u << 16) | (2u << 11) | (6u << 6) | funct;
+      fcsrs[i] = (unsigned)(next() & 3) | ((next() & 1) ? 0x1000000u : 0) | enables;
+      data[4 * i] = (uint32_t)(a >> 32);
+      data[4 * i + 1] = (uint32_t)a;
+      data[4 * i + 2] = (uint32_t)(b >> 32);
+      data[4 * i + 3] = (uint32_t)b;
+   }
+}
+
+static int run(enum cpu_engine e, uint32_t *out)
+{
+   struct mips_program p, h;
+   size_t i;
+   p.count = h.count = 0;
+   emit(&h, mips_cfc1(K0, 31));
+   emit(&h, mips_sd(K0, 16, S4));
+   emit(&h, mips_ctc1(R0, 31));
+   emit(&h, mips_mfc0(K1, 14));
+   emit(&h, mips_addiu(K1, K1, 4));
+   emit(&h, mips_mtc0(K1, 14));
+   emit(&h, mips_eret());
+   cpu_harness_load(0x180, h.words, h.count);
+   cpu_harness_load(DATA, data, OPS * 4);
+   emit_li(&p, T0, 0x34000000u);
+   emit(&p, mips_mtc0(T0, 12));
+   emit_li(&p, S5, 0x80000000u | DATA);
+   emit_li(&p, S4, 0x80000000u | OUT);
+   for (i = 0; i < OPS; ++i) {
+      emit_li(&p, T0, fcsrs[i]);
+      emit(&p, mips_ctc1(T0, 31));
+      emit(&p, mips_ld(T1, 0, S5));
+      emit(&p, mips_ld(T2, 8, S5));
+      emit(&p, mips_dmtc1(T1, 2));
+      emit(&p, mips_dmtc1(T2, 4));
+      emit(&p, mips_dmtc1(T3, 6));
+      emit(&p, mips_sd(R0, 16, S4));
+      emit(&p, ops[i]);
+      emit(&p, mips_cfc1(T9, 31));
+      emit(&p, mips_sd(T9, 0, S4));
+      emit(&p, mips_dmfc1(T8, 6));
+      emit(&p, mips_sd(T8, 8, S4));
+      emit(&p, mips_addiu(S5, S5, 16));
+      emit(&p, mips_addiu(S4, S4, 24));
+   }
+   emit_stop(&p);
+   cpu_harness_set_gpr(T3, UINT64_C(0xDEADBEEFDEADBEEF));
+   if (!cpu_harness_run(e, p.words, p.count, CODE))
+      return 0;
+   for (i = 0; i < OPS * 6; ++i)
+      out[i] = cpu_harness_read_word(OUT + 4 * (uint32_t)i);
+   return 1;
+}
+
+int main(void)
+{
+   int r, failures = 0;
+   enum cpu_engine e;
+   setvbuf(stdout, NULL, _IONBF, 0);
+   for (r = 0; r < RUNS; ++r) {
+      build();
+      for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+         if (!run(e, results[e][r])) {
+            printf("FAIL %-18s run %d did not stop\n", cpu_engine_names[e], r);
+            return 1;
+         }
+      for (e = ENGINE_CACHED; e <= ENGINE_DYNAREC; ++e) {
+         size_t i;
+         for (i = 0; i < OPS; ++i)
+            if (memcmp(&results[e][r][6 * i], &results[ENGINE_PURE][r][6 * i], 24)) {
+               const uint32_t *x = &results[e][r][6 * i], *y = &results[ENGINE_PURE][r][6 * i];
+               if (failures++ < 12)
+                  printf("FAIL %-18s run %d op %u (0x%08x, FCSR 0x%08x, fs 0x%08x%08x, ft 0x%08x%08x): "
+                         "FCSR %08x fd %08x%08x exc-FCSR %08x, pure %08x %08x%08x %08x\n",
+                         cpu_engine_names[e], r, (unsigned)i, ops[i], fcsrs[i],
+                         data[4 * i], data[4 * i + 1], data[4 * i + 2], data[4 * i + 3],
+                         x[1], x[2], x[3], x[5], y[1], y[2], y[3], y[5]);
+            }
+      }
+   }
+   if (!failures)
+      printf("ok   %d operations: recompiler and cached interpreter match the shared implementation\n", RUNS * OPS);
+   return failures ? 1 : 0;
+}

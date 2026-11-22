@@ -6159,24 +6159,133 @@ void generet(void)
 
 /* COP1 D instructions */
 
+/* DYNAREC_FPU_INLINE (on by default; Makefile DYNAREC_FPU_INLINE=0 turns it
+ * off): ADD/SUB/MUL/DIV.S/D run natively on SSE when the shared implementation
+ * (fpu_ops.c) would do nothing but the plain operation, and call it otherwise.
+ * The operation runs under the guest MXCSR (fpu_guest_mxcsr) between saves
+ * and restores of the host's; its flags then hold exactly this operation's
+ * conditions. Operand classes need no test: a subnormal operand raises DE
+ * (except in a division by zero, where x86 reports only ZE: hence ZE always
+ * takes the shared implementation, found by emu.unit.cpu_fpu_inline), a
+ * VR4300 quiet NaN (an x86 signaling NaN) IE, a VR4300 signaling NaN gives a
+ * NaN result. The native result stands when no flag of fpu_slow_mask is set
+ * (IE, DE, ZE and UE always, OE and PE when enabled) and it is neither
+ * subnormal nor NaN; FCR31's causes and flags are then set from the flags,
+ * as the shared implementation sets them. Otherwise fd and FCR31 are
+ * untouched and the shared instruction runs, taking any exception at this
+ * instruction. Off, every operation calls the shared instruction, for
+ * comparing the two. */
+#ifndef DYNAREC_FPU_INLINE
+#define DYNAREC_FPU_INLINE 1
+#endif
+
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+static void gen_fpu_binary(int is_double, unsigned char sse_opcode, native_type interp)
+{
+   unsigned int slow_flags, slow_subnormal, slow_nan, done;
+   gencheck_cop1_unusable();
+   if (is_double)
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
+   else
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
+   movs_xmm_preg64(is_double, 0, RAX);
+   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
+   movs_xmm_preg64(is_double, 1, RAX);
+   stmxcsr_m32rel(&fpu_host_mxcsr);
+   ldmxcsr_m32rel(&fpu_guest_mxcsr);
+   sse_arith_xmm_xmm(is_double, sse_opcode, 0, 1);
+   stmxcsr_m32rel(&fpu_mxcsr_after);
+   ldmxcsr_m32rel(&fpu_host_mxcsr);
+   mov_xreg32_m32rel(EAX, &fpu_mxcsr_after);
+   mov_xreg32_m32rel(ECX, &fpu_slow_mask);
+   test_reg32_reg32(EAX, ECX);
+   jne_rj(0);
+   slow_flags = code_length;
+   if (is_double)
+   {
+      /* t = 2 |bits|: subnormal for t - 2 below 0x1FFFFFFFFFFFFD, NaN above 0xFFE0... */
+      movq_reg64_xmm(RCX, 0);
+      shl_reg64_imm8(RCX, 1);
+      mov_reg64_reg64(RDX, RCX);
+      sub_reg64_imm32(RDX, 2);
+      mov_reg64_imm64(RSI, UINT64_C(0x001FFFFFFFFFFFFD));
+      cmp_reg64_reg64(RDX, RSI);
+      jb_rj(0);
+      slow_subnormal = code_length;
+      mov_reg64_imm64(RSI, UINT64_C(0xFFE0000000000000));
+      cmp_reg64_reg64(RCX, RSI);
+      ja_rj(0);
+      slow_nan = code_length;
+   }
+   else
+   {
+      /* t = |bits|: subnormal for t - 1 below 0x7FFFFF, NaN above 0x7F800000 */
+      movd_reg32_xmm(ECX, 0);
+      and_reg32_imm32(ECX, 0x7FFFFFFF);
+      mov_reg32_reg32(EDX, ECX);
+      sub_reg64_imm32(RDX, 1);
+      cmp_reg32_imm32(EDX, 0x007FFFFF);
+      jb_rj(0);
+      slow_subnormal = code_length;
+      cmp_reg32_imm32(ECX, 0x7F800000);
+      ja_rj(0);
+      slow_nan = code_length;
+   }
+   and_reg32_imm32(EAX, 0x3F);
+   mov_reg64_imm64(RDX, (uint64_t)fpu_fcsr_of_mxcsr);
+   mov_reg64_preg64x8preg64(RAX, RAX, RDX);
+   mov_xreg32_m32rel(ECX, (unsigned int *)&FCR31);
+   and_reg32_imm32(ECX, ~UINT32_C(0x3F000));
+   or_reg64_reg64(RCX, RAX);
+   mov_m32rel_xreg32((unsigned int *)&FCR31, ECX);
+   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.fd]));
+   movs_preg64_xmm(is_double, RAX, 0);
+   if (!is_double)
+      mov_preg64pimm8_imm32(RAX, 4, 0); /* a 32-bit result clears bits 63:32 */
+   jmp_imm_short(0);
+   done = code_length;
+   patch_jump8(slow_flags);
+   patch_jump8(slow_subnormal);
+   patch_jump8(slow_nan);
+   gencall_interp_flushed(RAX, interp);
+   patch_jump8(done);
+}
+#endif
+
 void genadd_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(1, 0x58, (native_type)cached_interpreter_table.ADD_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.ADD_D, 0);
+#endif
 }
 
 void gensub_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(1, 0x5C, (native_type)cached_interpreter_table.SUB_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.SUB_D, 0);
+#endif
 }
 
 void genmul_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(1, 0x59, (native_type)cached_interpreter_table.MUL_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.MUL_D, 0);
+#endif
 }
 
 void gendiv_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(1, 0x5E, (native_type)cached_interpreter_table.DIV_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.DIV_D, 0);
+#endif
 }
 
 void gensqrt_d(void)
@@ -6712,22 +6821,38 @@ void gencvt_d_l(void)
 
 void genadd_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(0, 0x58, (native_type)cached_interpreter_table.ADD_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.ADD_S, 0);
+#endif
 }
 
 void gensub_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(0, 0x5C, (native_type)cached_interpreter_table.SUB_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.SUB_S, 0);
+#endif
 }
 
 void genmul_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(0, 0x59, (native_type)cached_interpreter_table.MUL_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.MUL_S, 0);
+#endif
 }
 
 void gendiv_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_binary(0, 0x5E, (native_type)cached_interpreter_table.DIV_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.DIV_S, 0);
+#endif
 }
 
 void gensqrt_s(void)

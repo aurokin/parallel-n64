@@ -392,6 +392,77 @@ static INLINE void cmp_xreg64_m64rel(int xreg64, uint64_t *m64)
    put8(0x87 | ((xreg64 & 7) << 3));
    put32(offset);
 }
+/* SSE2 scalar, xmm0..xmm7 and base registers other than RSP/RBP: `dbl`
+ * selects the double form (F2 prefix) over the single one (F3). */
+static INLINE void movs_xmm_preg64(int dbl, int xmm, int reg64)
+{
+   put8(dbl ? 0xF2 : 0xF3);
+   put8(0x0F);
+   put8(0x10);
+   put8((xmm << 3) | reg64);
+}
+
+static INLINE void movs_preg64_xmm(int dbl, int reg64, int xmm)
+{
+   put8(dbl ? 0xF2 : 0xF3);
+   put8(0x0F);
+   put8(0x11);
+   put8((xmm << 3) | reg64);
+}
+
+/* addss 0x58, mulss 0x59, subss 0x5C, divss 0x5E (and sd): dst op= src */
+static INLINE void sse_arith_xmm_xmm(int dbl, unsigned char opcode, int dst, int src)
+{
+   put8(dbl ? 0xF2 : 0xF3);
+   put8(0x0F);
+   put8(opcode);
+   put8(0xC0 | (dst << 3) | src);
+}
+
+static INLINE void movd_reg32_xmm(int reg32, int xmm)
+{
+   put8(0x66);
+   put8(0x0F);
+   put8(0x7E);
+   put8(0xC0 | (xmm << 3) | reg32);
+}
+
+static INLINE void movq_reg64_xmm(int reg64, int xmm)
+{
+   put8(0x66);
+   put8(0x48);
+   put8(0x0F);
+   put8(0x7E);
+   put8(0xC0 | (xmm << 3) | reg64);
+}
+
+static INLINE void ldmxcsr_m32rel(unsigned int *m32)
+{
+   int offset = rel_r15_offset(m32, "ldmxcsr_m32rel");
+   put8(0x41);
+   put8(0x0F);
+   put8(0xAE);
+   put8(0x97);
+   put32(offset);
+}
+
+static INLINE void stmxcsr_m32rel(unsigned int *m32)
+{
+   int offset = rel_r15_offset(m32, "stmxcsr_m32rel");
+   put8(0x41);
+   put8(0x0F);
+   put8(0xAE);
+   put8(0x9F);
+   put32(offset);
+}
+
+/* test reg1, reg2 (32-bit, EAX..EDI) */
+static INLINE void test_reg32_reg32(int reg1, int reg2)
+{
+   put8(0x85);
+   put8(0xC0 | (reg2 << 3) | reg1);
+}
+
 /* test reg32, imm32 (EAX..EDI) */
 static INLINE void test_reg32_imm32(int reg32, unsigned int imm32)
 {

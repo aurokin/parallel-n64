@@ -53,8 +53,35 @@ uint32_t rounding_mode = UINT32_C(0x33F);
 /* XXX: This shouldn't really be here, but rounding_mode is used by the
  * Hacktarux JIT and updated by CTC1 and saved states. Figure out a better
  * place for this. */
+/* For the recompiler's inline FPU arithmetic (gen_fpu_binary): the MXCSR an
+ * operation runs under (FCSR's rounding, exceptions masked, flags clear, no
+ * FTZ/DAZ, as fpu_ops.c guest_mxcsr), the MXCSR flags that send it to the
+ * shared implementation (invalid, denormal operand, divide-by-zero and
+ * underflow always; overflow and inexact when enabled), and FCR31's cause and
+ * flag bits for each combination of MXCSR flags. Derived from FCR31 wherever
+ * its control bits change (CTC1, power-on, savestate load). */
+uint32_t fpu_guest_mxcsr = 0x1F80, fpu_slow_mask = 0x17;
+uint32_t fpu_host_mxcsr, fpu_mxcsr_after;
+uint64_t fpu_fcsr_of_mxcsr[64];
+
+static void update_fpu_inline_state(uint32_t fcr31)
+{
+   static const uint32_t rc[4] = { 0, 3, 2, 1 };
+   unsigned m;
+   fpu_guest_mxcsr = 0x1F80u | (rc[fcr31 & 3] << 13);
+   fpu_slow_mask = 0x17u | ((fcr31 & 0x200) ? 0x08u : 0) | ((fcr31 & 0x080) ? 0x20u : 0);
+   for (m = 0; m < 64; m++)
+   {
+      /* I, U, O, Z, V from PE, UE, OE, ZE, IE */
+      const uint32_t c = ((m & 0x20) ? 1u : 0) | ((m & 0x10) ? 2u : 0) | ((m & 0x08) ? 4u : 0)
+         | ((m & 0x04) ? 8u : 0) | ((m & 0x01) ? 16u : 0);
+      fpu_fcsr_of_mxcsr[m] = (c << 12) | (c << 2);
+   }
+}
+
 void update_x86_rounding_mode(uint32_t FCR31)
 {
+   update_fpu_inline_state(FCR31);
    switch (FCR31 & 3)
    {
       case 0: /* Round to nearest, or to even if equidistant */

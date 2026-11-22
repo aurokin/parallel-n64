@@ -927,6 +927,11 @@ endif
 ifeq ($(DYNAREC_CHECK_BASE_SIGN_EXTENSION), 1)
   DYNAFLAGS += -DDYNAREC_CHECK_BASE_SIGN_EXTENSION
 endif
+# 0: the recompiler calls the shared COP1 implementation for every arithmetic
+# operation instead of running the common case inline (see gen_fpu_binary).
+ifeq ($(DYNAREC_FPU_INLINE), 0)
+  DYNAFLAGS += -DDYNAREC_FPU_INLINE=0
+endif
 
 ASFLAGS     := $(ASFLAGS) $(CFLAGS) $(CPUFLAGS)
 

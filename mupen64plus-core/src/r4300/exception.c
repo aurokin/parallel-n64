@@ -157,6 +157,14 @@ void TLB_refill_exception(uint32_t address, int w)
    uint32_t vector = 0;
    int i;
 
+   /* Distinct 64-bit entries can share a truncated page. If the LUT chose
+    * a readable, clean alias, classify the miss from that mapping. */
+   if (w == 1 && tlb_LUT_r[address >> 12] && !tlb_LUT_w[address >> 12])
+   {
+      access_exception(CP0_CAUSE_EXCCODE_MOD, (uint64_t)(int64_t)(int32_t)address, w, 0x180);
+      return;
+   }
+
    if (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
       vector = 0x180;
    for (i = 0; i < 32; i++)

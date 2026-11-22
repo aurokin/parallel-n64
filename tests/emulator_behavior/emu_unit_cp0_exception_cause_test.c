@@ -41,6 +41,7 @@ int stop;
 int reset_hard_job;
 int g_gs_vi_counter;
 tlb tlb_e[32];
+uint32_t tlb_LUT_r[0x100000], tlb_LUT_w[0x100000];
 unsigned int tlb_extended_entries;
 void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
 #ifdef NEW_DYNAREC

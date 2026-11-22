@@ -488,6 +488,16 @@ DECLARE_INSTRUCTION(SH)
    CHECK_MEMORY();
 }
 
+/* Check store permissions before fetching bytes for a merge. The exception
+ * uses the instruction's effective address, while the memory access itself
+ * uses the containing aligned word or doubleword. */
+static uint32_t unaligned_store_address(uint32_t vaddr)
+{
+   if ((vaddr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+      return vaddr;
+   return virtual_to_physical_address(&g_dev.r4300, vaddr, 1);
+}
+
 DECLARE_INSTRUCTION(SWL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
@@ -496,16 +506,19 @@ DECLARE_INSTRUCTION(SWL)
    uint64_t old_word = 0;
    ADD_TO_PC(1);
    if (data_address_error(lsvaddr, 0, 1)) return;
+   const uint32_t write_addr = lsaddr & ~UINT32_C(3);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(3);
    if ((lsaddr & 3) == 0)
    {
-     address = lsaddr;
      cpu_word = (uint32_t) *lsrtp;
+     address = write_addr;
      write_word_in_memory();
      CHECK_MEMORY();
    }
    else
    {
-     address = lsaddr & UINT32_C(0xFFFFFFFC);
      rdword = &old_word;
      read_word_in_memory();
      if (address)
@@ -517,6 +530,7 @@ DECLARE_INSTRUCTION(SWL)
         * of its high bits into the low bits of the memory word? */
        int new_shift = (lsaddr & 3) * 8;
        cpu_word = ((uint32_t) old_word & old_mask) | ((uint32_t) *lsrtp >> new_shift);
+       address = write_addr;
        write_word_in_memory();
        CHECK_MEMORY();
      }
@@ -544,16 +558,19 @@ DECLARE_INSTRUCTION(SDL)
    uint64_t old_word = 0;
    ADD_TO_PC(1);
    if (data_address_error(lsvaddr, 0, 1)) return;
+   const uint32_t write_addr = lsaddr & ~UINT32_C(7);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(7);
    if ((lsaddr & 7) == 0)
    {
-     address = lsaddr;
      cpu_dword = *lsrtp;
+     address = write_addr;
      write_dword_in_memory();
      CHECK_MEMORY_DWORD();
    }
    else
    {
-     address = lsaddr & UINT32_C(0xFFFFFFF8);
      rdword = &old_word;
      read_dword_in_memory();
      if (address)
@@ -565,6 +582,7 @@ DECLARE_INSTRUCTION(SDL)
         * of its high bits into the low bits of the memory word? */
        int new_shift = (lsaddr & 7) * 8;
        cpu_dword = (old_word & old_mask) | ((uint64_t) *lsrtp >> new_shift);
+       address = write_addr;
        write_dword_in_memory();
        CHECK_MEMORY_DWORD();
      }
@@ -579,10 +597,14 @@ DECLARE_INSTRUCTION(SDR)
    uint64_t old_word = 0;
    ADD_TO_PC(1);
    if (data_address_error(lsvaddr, 0, 1)) return;
-   address = lsaddr & UINT32_C(0xFFFFFFF8);
+   const uint32_t write_addr = lsaddr & ~UINT32_C(7);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(7);
    if ((lsaddr & 7) == 7)
    {
      cpu_dword = *lsrtp;
+     address = write_addr;
      write_dword_in_memory();
      CHECK_MEMORY_DWORD();
    }
@@ -598,7 +620,8 @@ DECLARE_INSTRUCTION(SDR)
        /* How many bits up do we need to shift the register to store some
         * of its low bits into the high bits of the memory word? */
        int new_shift = (7 - (lsaddr & 7)) * 8;
-       cpu_dword = (old_word & old_mask) | (*lsrtp << new_shift);
+       cpu_dword = (old_word & old_mask) | ((uint64_t) *lsrtp << new_shift);
+       address = write_addr;
        write_dword_in_memory();
        CHECK_MEMORY_DWORD();
      }
@@ -613,10 +636,14 @@ DECLARE_INSTRUCTION(SWR)
    uint64_t old_word = 0;
    ADD_TO_PC(1);
    if (data_address_error(lsvaddr, 0, 1)) return;
-   address = lsaddr & UINT32_C(0xFFFFFFFC);
+   const uint32_t write_addr = lsaddr & ~UINT32_C(3);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(3);
    if ((lsaddr & 3) == 3)
    {
      cpu_word = (uint32_t) *lsrtp;
+     address = write_addr;
      write_word_in_memory();
      CHECK_MEMORY();
    }
@@ -633,6 +660,7 @@ DECLARE_INSTRUCTION(SWR)
         * of its low bits into the high bits of the memory word? */
        int new_shift = (3 - (lsaddr & 3)) * 8;
        cpu_word = ((uint32_t) old_word & old_mask) | ((uint32_t) *lsrtp << new_shift);
+       address = write_addr;
        write_word_in_memory();
        CHECK_MEMORY();
      }

@@ -1,14 +1,19 @@
-/* TLB entry contents (ares cpu/tlb.cpp Entry::synchronize; n64-systemtest
- * tlb/mod.rs
- * "PageMask after TLBWI/TLBR", "EntryLo0/1/Hi after TLBWI/TLBR", "TLB: Use and
- * match via TLBP"):
+/* TLB entry contents and the exception a refused mapped store takes (ares
+ * cpu/tlb.cpp Entry::synchronize and store(); n64-systemtest tlb/mod.rs
+ * "PageMask after TLBWI/TLBR", "EntryLo0/1/Hi after TLBWI/TLBR" and
+ * tlb/exceptions.rs "Store inside 4k page which isn't dirty, expect Mod",
+ * "... TLBS wins over Mod"):
  * - PageMask takes effect in bit pairs (13+14, 15+16, ...): the upper bit
  *   selects a pair, a lower bit alone is dropped; TLBR reads the result;
  * - an entry keeps a 20-bit PFN (32-bit physical addresses): TLBR reads EntryLo
  *   bits 29:26 as 0, and G as the AND of both halves' G;
  * - an entry keeps EntryHi's whole VPN2 (39:13) and region (63:62): TLBR reads
  *   them back with the VPN2 bits under the page mask as 0, and TLBP matches
- *   only an EntryHi with the same region, a miss leaving Index 0x80000000. */
+ *   only an EntryHi with the same region, a miss leaving Index 0x80000000;
+ * - a store to a valid page whose D bit is clear raises Mod (ExcCode 1), one to
+ *   an invalid page of a matching entry TLBS, both at the general vector.
+ * The handlers count refill-vector (s6) and general-vector (s7) entries and
+ * shift each ExcCode into s2. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -21,6 +26,23 @@ static uint32_t mips_tlbr(void) { return 0x42000001u; }
 static uint32_t mips_tlbp(void) { return 0x42000008u; }
 static uint32_t mips_dmfc0(unsigned rt, unsigned rd) { return (0x10u << 26) | (1u << 21) | (rt << 16) | (rd << 11); }
 static uint32_t mips_dmtc0(unsigned rt, unsigned rd) { return (0x10u << 26) | (5u << 21) | (rt << 16) | (rd << 11); }
+static uint32_t mips_andi(unsigned rt, unsigned rs, uint16_t imm) { return mips_i(0x0C, rs, rt, imm); }
+
+static void load_handler(unsigned vector, unsigned counter)
+{
+   struct mips_program h;
+   h.count = 0;
+   emit(&h, mips_addiu(counter, counter, 1));
+   emit(&h, mips_mfc0(K0, 13));
+   emit(&h, mips_andi(K0, K0, 0x7C));
+   emit(&h, mips_r(0, S2, S2, 8, 0x00));      /* sll s2, s2, 8 */
+   emit(&h, mips_or(S2, S2, K0));
+   emit(&h, mips_mfc0(K1, 14));
+   emit(&h, mips_addiu(K1, K1, 4));
+   emit(&h, mips_mtc0(K1, 14));
+   emit(&h, mips_eret());
+   cpu_harness_load(vector, h.words, h.count);
+}
 
 static void check(enum cpu_engine e, const char *what, uint64_t got, uint64_t want)
 {
@@ -105,6 +127,31 @@ static void entryhi_case(enum cpu_engine e, const char *name, uint64_t entryhi, 
    check(e, what, cpu_harness_gpr(S1), want_match ? 9 : UINT64_C(0xFFFFFFFF80000000));
 }
 
+static void mod_case(enum cpu_engine e)
+{
+   struct mips_program p;
+   p.count = 0;
+   /* Even 4 KiB page 0x12344000 -> physical 0x100000, valid, clean, global;
+    * odd page invalid. */
+   write_entry(&p, 10, 0, ((0x100000u >> 12) << 6) | (3u << 3) | 2u | 1u, 1u, 0x12344000u);
+   emit_li(&p, T1, 0x12344FFCu);
+   emit_li(&p, T2, 0x12345000u);
+   emit(&p, mips_sw(T0, 0, T1));      /* Mod */
+   emit(&p, mips_sw(T0, 0, T2));      /* TLBS */
+   emit(&p, mips_lw(T3, 0, T1));      /* reads fine */
+   emit_stop(&p);
+   load_handler(0x000, S6);
+   load_handler(0x180, S7);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s Mod: did not stop\n", cpu_engine_names[e]);
+      failures++;
+      return;
+   }
+   check(e, "stores to a clean and an invalid page: refill-vector entries", cpu_harness_gpr(S6), 0);
+   check(e, "stores to a clean and an invalid page: general-vector entries", cpu_harness_gpr(S7), 2);
+   check(e, "stores to a clean and an invalid page: Mod then TLBS", cpu_harness_gpr(S2), (1u << 2 << 8) | (3u << 2));
+}
+
 int main(void)
 {
    enum cpu_engine e;
@@ -119,6 +166,7 @@ int main(void)
                    UINT64_C(0xC00000FFFFFFE0FF), UINT64_C(0xC00000FFFFFFE0FF), 1);
       entryhi_case(e, "TLBP with another region", UINT64_C(0x400000000DEA6001), 0,
                    UINT64_C(0x400000000DEA6001), UINT64_C(0x000000000DEA6001), 0);
+      mod_case(e);
    }
    return failures ? 1 : 0;
 }

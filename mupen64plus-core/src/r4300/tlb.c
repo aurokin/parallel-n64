@@ -43,26 +43,28 @@ void poweron_tlb(void)
    memset(tlb_LUT_w, 0, 0x100000 * sizeof(tlb_LUT_w[0]));
 }
 
+/* The mapping loops count pages, not bytes: an entry ending at 0xFFFFFFFF
+ * made a byte counter wrap to 0 and loop forever. */
 void tlb_unmap(tlb *entry)
 {
     unsigned int i;
 
     if (entry->v_even)
     {
-        for (i=entry->start_even; i<entry->end_even; i += 0x1000)
-            tlb_LUT_r[i>>12] = 0;
+        for (i=entry->start_even>>12; i<=entry->end_even>>12; i++)
+            tlb_LUT_r[i] = 0;
         if (entry->d_even)
-            for (i=entry->start_even; i<entry->end_even; i += 0x1000)
-                tlb_LUT_w[i>>12] = 0;
+            for (i=entry->start_even>>12; i<=entry->end_even>>12; i++)
+                tlb_LUT_w[i] = 0;
     }
 
     if (entry->v_odd)
     {
-        for (i=entry->start_odd; i<entry->end_odd; i += 0x1000)
-            tlb_LUT_r[i>>12] = 0;
+        for (i=entry->start_odd>>12; i<=entry->end_odd>>12; i++)
+            tlb_LUT_r[i] = 0;
         if (entry->d_odd)
-            for (i=entry->start_odd; i<entry->end_odd; i += 0x1000)
-                tlb_LUT_w[i>>12] = 0;
+            for (i=entry->start_odd>>12; i<=entry->end_odd>>12; i++)
+                tlb_LUT_w[i] = 0;
     }
 }
 
@@ -76,11 +78,11 @@ void tlb_map(tlb *entry)
             !(entry->start_even >= 0x80000000 && entry->end_even < 0xC0000000) &&
             entry->phys_even < 0x20000000)
         {
-            for (i=entry->start_even;i<entry->end_even;i+=0x1000)
-                tlb_LUT_r[i>>12] = UINT32_C(0x80000000) | (entry->phys_even + (i - entry->start_even) + 0xFFF);
+            for (i=entry->start_even>>12;i<=entry->end_even>>12;i++)
+                tlb_LUT_r[i] = UINT32_C(0x80000000) | (entry->phys_even + ((i << 12) - entry->start_even) + 0xFFF);
             if (entry->d_even)
-                for (i=entry->start_even;i<entry->end_even;i+=0x1000)
-                    tlb_LUT_w[i>>12] = UINT32_C(0x80000000) | (entry->phys_even + (i - entry->start_even) + 0xFFF);
+                for (i=entry->start_even>>12;i<=entry->end_even>>12;i++)
+                    tlb_LUT_w[i] = UINT32_C(0x80000000) | (entry->phys_even + ((i << 12) - entry->start_even) + 0xFFF);
         }
     }
 
@@ -90,11 +92,11 @@ void tlb_map(tlb *entry)
             !(entry->start_odd >= 0x80000000 && entry->end_odd < 0xC0000000) &&
             entry->phys_odd < 0x20000000)
         {
-            for (i=entry->start_odd;i<entry->end_odd;i+=0x1000)
-                tlb_LUT_r[i>>12] = UINT32_C(0x80000000) | (entry->phys_odd + (i - entry->start_odd) + 0xFFF);
+            for (i=entry->start_odd>>12;i<=entry->end_odd>>12;i++)
+                tlb_LUT_r[i] = UINT32_C(0x80000000) | (entry->phys_odd + ((i << 12) - entry->start_odd) + 0xFFF);
             if (entry->d_odd)
-                for (i=entry->start_odd;i<entry->end_odd;i+=0x1000)
-                    tlb_LUT_w[i>>12] = UINT32_C(0x80000000) | (entry->phys_odd + (i - entry->start_odd) + 0xFFF);
+                for (i=entry->start_odd>>12;i<=entry->end_odd>>12;i++)
+                    tlb_LUT_w[i] = UINT32_C(0x80000000) | (entry->phys_odd + ((i << 12) - entry->start_odd) + 0xFFF);
         }
     }
 }

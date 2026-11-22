@@ -206,6 +206,16 @@ than the 1x presented pass, replacement changes the framebuffer and depth-buffer
 contents written back, and those ranges are expected.
 
 
+An `end_state` or `end_savefile` gate that fails against an expectation
+recorded on another core (its `core_sha256` is not the running core) carries
+`core_mismatch` in the result and says "expectation recorded on core X, run
+on core Y: re-record or justify". When every failing gate is of that kind the
+outcome is `other-core`, listed in the report's own section, not under
+failures: state bytes are exact only on the recording core (ADR-0019), so the
+expectation is stale rather than evidence of a regression. The run still exits
+1 until the expectation is re-recorded with `--record-expectations` or
+justified.
+
 Runs with no comparison expectations have outcome `no-coverage`. With
 `--expectations`, they fail the invocation unless `--allow-missing-expectations`
 is given. `--record-expectations` only records runs without failed gates.

@@ -849,6 +849,21 @@ def compare(name: str, observed: str | None, expected: str | None, on_mismatch: 
     return gate(name, on_mismatch, f"observed {observed}, expected {expected}")
 
 
+def on_core(result: dict[str, Any], expected: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """Mark a failed state gate whose expectation was recorded on another core.
+
+    State bytes are exact only on the core that recorded them (ADR-0019), so
+    such a failure says the expectation is stale for this core, not that this
+    core regressed; outcome() reports it as `other-core`.
+    """
+    recorded, running = expected.get("core_sha256"), record.get("core_sha256")
+    if result["status"] == "fail" and recorded and running and recorded != running:
+        result["core_mismatch"] = {"expectation_core_sha256": recorded, "core_sha256": running}
+        result["detail"] += (f"; expectation recorded on core {recorded}, run on core {running}: "
+                             "re-record or justify")
+    return result
+
+
 def liveness(record: dict[str, Any], expected: dict[str, Any]) -> dict[str, str]:
     """Detect frozen tails and newly black captures without decoding PNGs.
 
@@ -921,10 +936,11 @@ def evaluate(scenario: Scenario, record: dict[str, Any], expected: dict[str, Any
                 gates.append(compare(name, seen["capture_sha256"], reference, on_mismatch="review" if renderer_change else "fail"))
     if scenario.save_end:
         # Both modes are deterministic, so the end state gates in each (ADR-0019, ADR-0020).
-        gates.append(compare("end_state", record["end_state_sha256"], expected.get("end_state_sha256")))
+        gates.append(on_core(compare("end_state", record["end_state_sha256"], expected.get("end_state_sha256")),
+                             expected, record))
     if expected.get("end_savefile_sha256"):
-        gates.append(compare("end_savefile", record.get("end_savefile_sha256"),
-                             expected["end_savefile_sha256"]))
+        gates.append(on_core(compare("end_savefile", record.get("end_savefile_sha256"),
+                                     expected["end_savefile_sha256"]), expected, record))
     if mode == "on" and expected.get("pack_sha256"):
         # Goldens recorded with another pack describe different replacement content.
         gates.append(compare("pack", record["pack_sha256"], expected["pack_sha256"], on_mismatch="review"))
@@ -1023,8 +1039,10 @@ def latest_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def outcome(rec: dict[str, Any]) -> str:
     statuses = {g["status"] for g in rec["gates"]}
-    if "fail" in statuses:
-        return "fail"
+    failing = [g for g in rec["gates"] if g["status"] == "fail"]
+    if failing:
+        # Only state gates against an expectation from another core: stale, not a regression on this core.
+        return "other-core" if all(g.get("core_mismatch") for g in failing) else "fail"
     comparisons = [g for g in rec["gates"] if g["name"].startswith(("ram@", "capture@"))
                    or g["name"] in ("end_state", "end_savefile")]
     if not comparisons or all(g["status"] == "skip" for g in comparisons):
@@ -1034,9 +1052,9 @@ def outcome(rec: dict[str, Any]) -> str:
 
 def write_report(out: Path, records: list[dict[str, Any]]) -> None:
     lines = ["# Regression scenario report", ""]
-    counts = {k: sum(outcome(r) == k for r in records) for k in ("pass", "review", "fail")}
+    counts = {k: sum(outcome(r) == k for r in records) for k in ("pass", "review", "fail", "other-core")}
     lines += [f"Generated {utc_now()}. Scenarios: {len(records)}; pass {counts['pass']}, "
-              f"review {counts['review']}, fail {counts['fail']}.", ""]
+              f"review {counts['review']}, fail {counts['fail']}, other-core {counts['other-core']}.", ""]
     for rec in records[:1]:
         lines += [f"Core `{rec['core_sha256']}`, frontend `{rec['frontend_sha256']}`.", ""]
     packs = sorted({(rec["rom_sha256"], rec["pack_sha256"]) for rec in records if rec["pack_sha256"]})
@@ -1051,7 +1069,13 @@ def write_report(out: Path, records: list[dict[str, Any]]) -> None:
     failures = [(r, g) for r in records for g in r["gates"] if g["status"] == "fail"]
     lines += ["", "## Failures", ""]
     lines += [f"- `{r['scenario']}` {r['condition']} **{g['name']}**: {g['detail']} (bundle `{r['bundle']}`)"
-              for r, g in failures] or ["None."]
+              for r, g in failures if outcome(r) == "fail"] or ["None."]
+    lines += ["", "## Expectations recorded on another core", "",
+              "State gates are exact only on the recording core. Re-record these on this core, or justify keeping the old core's values.", ""]
+    lines += [f"- `{r['scenario']}` {r['condition']} **{g['name']}**: expectation recorded on core "
+              f"`{g['core_mismatch']['expectation_core_sha256']}`, run on core `{g['core_mismatch']['core_sha256']}`: "
+              f"re-record or justify (bundle `{r['bundle']}`)"
+              for r, g in failures if outcome(r) == "other-core"] or ["None."]
     lines += ["", "## Review queue", "",
               "Changed hi-res-on captures require --renderer-change to enter visual review (ADR-0004).", ""]
     reviews = []
@@ -1252,7 +1276,7 @@ def main(argv: list[str] | None = None) -> int:
 
     records = latest_records(read_results(results_path))
     write_report(out, records)
-    failed = any(outcome(r) == "fail" or
+    failed = any(outcome(r) in ("fail", "other-core") or
                  (outcome(r) == "no-coverage" and args.expectations and not args.allow_missing_expectations)
                  for r in records)
     print(f"[regression] report: {out / 'report.md'}")

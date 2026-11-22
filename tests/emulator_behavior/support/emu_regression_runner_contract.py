@@ -528,6 +528,36 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.gates(records["field-state"])["end_state"], "fail")
 
+    def test_state_gate_from_another_core_is_reported_as_other_core(self):
+        expectations = self.record_golden()
+        path = expectations / "field-state.expect.json"
+        golden = json.loads(path.read_text())
+        # A drifted end state on the recording core is a plain failure.
+        result, records = self.run_runner("same-core", "--expectations", str(expectations), "--select", "field-state",
+                                          plan={"state": "drifted"})
+        self.assertEqual((result.returncode, runner.outcome(records["field-state"])), (1, "fail"))
+        self.assertNotIn("core_mismatch", next(g for g in records["field-state"]["gates"] if g["name"] == "end_state"))
+        # The same drift against an expectation recorded on another core names both cores.
+        other = "9" * 64
+        for entry in golden["conditions"].values():
+            entry["core_sha256"] = other
+        path.write_text(json.dumps(golden))
+        result, records = self.run_runner("other-core", "--expectations", str(expectations), "--select", "field-state",
+                                          plan={"state": "drifted"})
+        record = records["field-state"]
+        gate = next(g for g in record["gates"] if g["name"] == "end_state")
+        self.assertEqual((result.returncode, gate["status"], runner.outcome(record)), (1, "fail", "other-core"))
+        self.assertEqual(gate["core_mismatch"], {"expectation_core_sha256": other, "core_sha256": record["core_sha256"]})
+        self.assertIn(f"expectation recorded on core {other}, run on core {record['core_sha256']}: re-record or justify", gate["detail"])
+        report = (self.root / "other-core" / "report.md").read_text()
+        self.assertIn("other-core 1", report)
+        failures = report.split("## Failures")[1].split("## Expectations recorded on another core")
+        self.assertIn("None.", failures[0])
+        self.assertIn("re-record or justify", failures[1])
+        # A matching end state on another core still passes.
+        result, records = self.run_runner("other-core-same-bytes", "--expectations", str(expectations), "--select", "field-state")
+        self.assertEqual((result.returncode, runner.outcome(records["field-state"])), (0, "pass"))
+
     def test_end_savefile_mismatch_fails_both_modes(self):
         for mode in ("off", "on"):
             expectations = self.record_golden(mode)

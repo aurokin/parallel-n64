@@ -1076,16 +1076,28 @@ DECLARE_INSTRUCTION(DMTC1)
    ADD_TO_PC(1);
 }
 
+/* FCSR keeps the rounding mode (1:0), flags (6:2), enables (11:7), causes
+ * (17:12), the condition (23) and FS (24); the rest reads 0. A write that
+ * leaves a cause with its enable set, or the unimplemented-operation cause,
+ * raises a floating-point exception at the CTC1 with the value written (ares
+ * cpu/interpreter-fpu.cpp setControlRegisterFPU; n64-systemtest cop1 "CFC1 /
+ * CTC1 FCSR", "Fire exception through CTC1"). */
+#define FCR31_WRITE_MASK UINT32_C(0x0183FFFF)
+
 DECLARE_INSTRUCTION(CTC1)
 {
    if (check_cop1_unusable()) return;
    if (rfs==31)
    {
-      FCR31 = rrt32;
-      update_x86_rounding_mode(rrt32);
+      FCR31 = rrt32 & FCR31_WRITE_MASK;
+      update_x86_rounding_mode(FCR31);
+      if (((FCR31 >> 12) & (FCR31 >> 7) & 0x1F) || (FCR31 & UINT32_C(0x20000)))
+      {
+         set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+         exception_general();
+         return;
+      }
    }
-   //if ((FCR31 >> 7) & 0x1F) printf("FPU Exception enabled : %x\n",
-   //                 (int)((FCR31 >> 7) & 0x1F));
    ADD_TO_PC(1);
 }
 

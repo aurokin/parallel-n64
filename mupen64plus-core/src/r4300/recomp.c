@@ -1589,9 +1589,15 @@ static void RCTC1(void)
    dst->f.r.nrd = (src >> 11) & 0x1F;
 }
 
+/* BC1 with rt 4-31 is not a branch: the FPU raises an unimplemented
+ * operation (ares cpu/interpreter.cpp decoderFPU; n64-systemtest
+ * exception_instructions/reserved.rs "Reserved COP1 encodings raise FPE"). */
 static void RBC(void)
 {
-   recomp_bc[((src >> 16) & 3)]();
+   if ((src >> 16) & 0x1C)
+      RSV();
+   else
+      recomp_bc[((src >> 16) & 3)]();
 }
 
 static void RS(void)

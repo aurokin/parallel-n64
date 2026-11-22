@@ -499,6 +499,10 @@ void InterpretOpcode(void)
 		case 5: DMTC1(op); break;
 		case 6: CTC1(op); break;
 		case 8: /* Coprocessor 1 opcode 8: Branch on C1 condition... */
+			if ((op >> 16) & 0x1C) { /* rt 4-31: unimplemented (FPE) */
+				RESERVED(op);
+				break;
+			}
 			switch ((op >> 16) & 0x3) {
 			case 0: /* opcode 0: BC1F */
 				if (IS_RELATIVE_IDLE_LOOP(op, PC->addr)) BC1F_IDLE(op);

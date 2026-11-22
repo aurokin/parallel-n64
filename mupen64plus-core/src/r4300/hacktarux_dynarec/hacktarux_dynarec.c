@@ -513,62 +513,16 @@ void gendmtc1(void)
 #endif
 }
 
+/* CTC1 runs the shared instruction (FCSR mask and the exceptions a write can
+ * raise), then loads the x87 control word for the native FPU code with the
+ * rounding mode it set. CTC1 is rare. */
 void genctc1(void)
 {
-#ifdef INTERPRET_CTC1
    gencallinterp((native_type)cached_interpreter_table.CTC1, 0);
-#else
-   gencheck_cop1_unusable();
-   
-   if (dst->f.r.nrd != 31)
-      return;
 #ifdef __x86_64__
-   mov_xreg32_m32rel(EAX, (unsigned int*)dst->f.r.rt);
-   mov_m32rel_xreg32((unsigned int*)&FCR31, EAX);
-   and_eax_imm32(3);
-   
-   cmp_eax_imm32(0);
-   jne_rj(13);
-   mov_m32rel_imm32((unsigned int*)&rounding_mode, 0x33F); // 11
-   jmp_imm_short(51); // 2
-   
-   cmp_eax_imm32(1); // 5
-   jne_rj(13); // 2
-   mov_m32rel_imm32((unsigned int*)&rounding_mode, 0xF3F); // 11
-   jmp_imm_short(31); // 2
-   
-   cmp_eax_imm32(2); // 5
-   jne_rj(13); // 2
-   mov_m32rel_imm32((unsigned int*)&rounding_mode, 0xB3F); // 11
-   jmp_imm_short(11); // 2
-   
-   mov_m32rel_imm32((unsigned int*)&rounding_mode, 0x73F); // 11
-   
    fldcw_m16rel((uint16_t*)&rounding_mode);
 #else
-   mov_eax_memoffs32((unsigned int*)dst->f.r.rt);
-   mov_memoffs32_eax((unsigned int*)&FCR31);
-   and_eax_imm32(3);
-   
-   cmp_eax_imm32(0);
-   jne_rj(12);
-   mov_m32_imm32((unsigned int*)&rounding_mode, 0x33F); // 10
-   jmp_imm_short(48); // 2
-   
-   cmp_eax_imm32(1); // 5
-   jne_rj(12); // 2
-   mov_m32_imm32((unsigned int*)&rounding_mode, 0xF3F); // 10
-   jmp_imm_short(29); // 2
-   
-   cmp_eax_imm32(2); // 5
-   jne_rj(12); // 2
-   mov_m32_imm32((unsigned int*)&rounding_mode, 0xB3F); // 10
-   jmp_imm_short(10); // 2
-   
-   mov_m32_imm32((unsigned int*)&rounding_mode, 0x73F); // 10
-   
    fldcw_m16((uint16_t*)&rounding_mode);
-#endif
 #endif
 }
 

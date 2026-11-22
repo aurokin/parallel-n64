@@ -170,6 +170,11 @@ static size_t hidden_chunk_size(void)
    return savestate_hidden_rdram_get ? 12 + hidden_payload_size() : 0;
 }
 
+/* Written in every state, the first chunk. */
+static const char cpu_chunk_magic[4] = { 'P', 'R', 'C', 'P' };
+#define CPU_CHUNK_VERSION 1u
+#define CPU_CHUNK_SIZE (12u + CP0_SAVESTATE_PAYLOAD)
+
 /* Trailer fields are little-endian on every host. */
 static uint32_t read_le32(const unsigned char *p)
 {
@@ -181,11 +186,6 @@ static void write_le32(unsigned char *p, uint32_t v)
    p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
 }
 
-/* Trailers follow the event queue's terminator: first the fixed-size "PRDP"
- * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload): "PRSP", then "PRVI", "PRDC" and
- * "PRHR" when the renderer provides them. Returns the offset of the first chunk after the queue
- * that starts at `queue`. */
 static int all_zero(const unsigned char *p, size_t n)
 {
    while (n--)
@@ -194,10 +194,14 @@ static int all_zero(const unsigned char *p, size_t n)
    return 1;
 }
 
-static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
+/* Trailers follow the event queue section: first the fixed-size "PRDP"
+ * noise seed (when the renderer provides one), then self-describing chunks
+ * (tag, version, payload length, payload): "PRCP", "PRSP", then "PRVI",
+ * "PRDC" and "PRHR" when the renderer provides them. Returns the offset,
+ * from the queue section at `queue`, of its end (where PRDP would be). */
+static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
-   uint32_t version, value;
    while (offset + 4 <= remaining && memcmp(queue + offset, "\xff\xff\xff\xff", 4) != 0)
       offset += 8; /* event entries are (type, count) pairs */
    offset += 4;
@@ -207,13 +211,30 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
    if (offset < EVENT_QUEUE_SAVE_SIZE && EVENT_QUEUE_SAVE_SIZE <= remaining &&
          all_zero(queue + offset, EVENT_QUEUE_SAVE_SIZE - offset))
       offset = EVENT_QUEUE_SAVE_SIZE;
-   if (offset + RDP_TRAILER_SIZE > remaining || memcmp(queue + offset, rdp_trailer_magic, 4) != 0)
-      return offset;
-   version = read_le32(queue + offset + 4);
-   value = read_le32(queue + offset + 8);
-   if (version == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
-      savestate_rdp_noise_set(value);
-   return offset + RDP_TRAILER_SIZE;
+   return offset;
+}
+
+static int has_rdp_trailer(const unsigned char *queue, size_t remaining, size_t at)
+{
+   return at + RDP_TRAILER_SIZE <= remaining && memcmp(queue + at, rdp_trailer_magic, 4) == 0;
+}
+
+/* The offset of the first chunk after the queue section at `queue`. */
+static size_t trailer_chunks_offset(const unsigned char *queue, size_t remaining)
+{
+   const size_t end = queue_section_end(queue, remaining);
+   return has_rdp_trailer(queue, remaining, end) ? end + RDP_TRAILER_SIZE : end;
+}
+
+/* Applies the PRDP noise seed; returns trailer_chunks_offset. */
+static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
+{
+   const size_t end = queue_section_end(queue, remaining);
+   if (!has_rdp_trailer(queue, remaining, end))
+      return end;
+   if (read_le32(queue + end + 4) == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
+      savestate_rdp_noise_set(read_le32(queue + end + 8));
+   return end + RDP_TRAILER_SIZE;
 }
 
 /* The payload of the chunk with this tag, version and payload size among
@@ -270,7 +291,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + RSP_TRAILER_SIZE +
-         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size();
+         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -431,8 +452,6 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    *r4300_llbit() = GETDATA(curr, unsigned int);
    COPYARRAY(r4300_regs(), curr, int64_t, 32);
    COPYARRAY(cp0_regs, curr, uint32_t, 32);
-   /* Bits 63:32 of the 64-bit COP0 registers are not stored. */
-   cp0_derive_upper_halves();
    set_fpr_pointers(cp0_regs[CP0_STATUS_REG]);
    *r4300_mult_lo() = GETDATA(curr, int64_t);
    *r4300_mult_hi() = GETDATA(curr, int64_t);
@@ -476,7 +495,20 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       tlb_e[i].end_odd    = GETDATA(curr, unsigned int);
       tlb_e[i].phys_odd   = GETDATA(curr, unsigned int);
    }
-   tlb_complete_loaded_entries();
+   /* The PRCP chunk holds the rest of the COP0 state and marks the TLB
+    * entries as complete. It is read here, from the trailers after the
+    * queue, because setting PC below goes through the TLB. The queue section
+    * follows PC, next_interrupt, next_vi and field (the entry gate keeps it
+    * in bounds). */
+   {
+      const unsigned char *queue_at = curr + 16;
+      const size_t left = size - (size_t)(queue_at - data);
+      const size_t at = trailer_chunks_offset(queue_at, left);
+      const unsigned char *cpu = at > left ? NULL :
+            find_chunk(queue_at + at, left - at, cpu_chunk_magic, CPU_CHUNK_VERSION, CP0_SAVESTATE_PAYLOAD);
+      cp0_savestate_load(cpu);
+      tlb_complete_loaded_entries(cpu != NULL);
+   }
 
    savestates_load_set_pc(GETDATA(curr, uint32_t));
 
@@ -819,6 +851,15 @@ static int savestates_write_m64p(savestate_writer *writer)
       /* Measuring needs only the size; the value would drain the renderer. */
       write_le32(trailer + 8, writer->data ? savestate_rdp_noise_get() : 0);
       WRITEARRAY(writer, trailer, unsigned char, RDP_TRAILER_SIZE);
+   }
+
+   {
+      unsigned char chunk[CPU_CHUNK_SIZE];
+      memcpy(chunk, cpu_chunk_magic, 4);
+      write_le32(chunk + 4, CPU_CHUNK_VERSION);
+      write_le32(chunk + 8, CP0_SAVESTATE_PAYLOAD);
+      cp0_savestate_write(chunk + 12);
+      WRITEARRAY(writer, chunk, unsigned char, CPU_CHUNK_SIZE);
    }
 
    {

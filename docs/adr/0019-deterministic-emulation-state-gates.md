@@ -85,6 +85,16 @@ bytes; goldens are replaced with a justification naming this amendment. Older
 states load with a fresh renderer's counter, which is what the scenario runner's
 fresh-process loads already had.
 
+Amendment (2026-11-22): states also carry a `PRCP` chunk, the first after the
+queue section (after `PRDP`), with bits 63:32 of the six 64-bit COP0 registers
+and the 64-bit CP0 latch ([savestate trailers](../SAVESTATE_FORMAT.md)), so a
+loaded state continues as the saving run did where a program left values
+there that are not a 32-bit program's sign extension, or read a nonexistent
+COP0 register. It is written in every state, so every end-state hash recorded
+before it changes by the inserted 44 bytes; goldens are replaced with a
+justification naming this amendment. Older states load as before (upper halves
+derived from the low halves, latch kept).
+
 ## Consequences
 
 - Recorded agent play becomes a durable regression corpus; future play follows the

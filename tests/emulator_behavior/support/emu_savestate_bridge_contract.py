@@ -202,6 +202,17 @@ def check_rdp_trailer(source):
     report = bridge.inspect(with_rsp)
     assert "rdp noise   base primitive index 27087" in report
     assert "rsp state   task locked True  status timeout 16" in report
+    # A PRCP chunk (COP0 bits 63:32 and the latch) before PRSP, as the core
+    # writes it: ours only, reported, and PRSP is still found after it.
+    cpu = struct.pack("<8I", 0x55555555, 0, 0x40000012, 0x01234567, 0xAAAAAAAA, 0x76543210,
+                      0x55667788, 0x11223344)
+    with_cpu = with_trailer + b"PRCP" + struct.pack("<2I", 1, len(cpu)) + cpu + with_rsp[len(with_trailer):]
+    assert bridge.to_gliden64(with_cpu) == bridge.to_gliden64(source), "the CPU chunk is ours only"
+    report = bridge.inspect(with_cpu)
+    assert ("cpu state   cp0 bits 63:32 context 55555555 badvaddr 00000000 entryhi 40000012 epc 01234567 "
+            "xcontext aaaaaaaa errorepc 76543210  latch 1122334455667788") in report
+    assert "rsp state   task locked True  status timeout 16" in report
+    assert "cpu state" not in bridge.inspect(with_rsp)
     # Without the PRDP noise trailer the chunk is still found.
     assert "status timeout 16" in bridge.inspect(source + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload)
     assert "rdp noise" not in bridge.inspect(source)

@@ -47,11 +47,13 @@ void poweron_tlb(void)
  * only VPN2 31:13 there, with the region 0. A 32-bit program writes EntryHi
  * from sign-extended registers, so its entries for 0x80000000 and up have
  * VPN2 39:32 all ones and region 3: restore that, or TLBP would no longer
- * find them. An entry already holding upper bits is left alone. */
-void tlb_complete_loaded_entries(void)
+ * find them. An entry already holding upper bits is left alone. States with a
+ * PRCP chunk were written with the whole fields and are taken as they are (an
+ * entry for 0x00000000_80000000 is then not mistaken for 0xFFFFFFFF_80000000). */
+void tlb_complete_loaded_entries(int entries_complete)
 {
     int i;
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < 32 && !entries_complete; i++)
         if (tlb_e[i].r == 0 && (tlb_e[i].vpn2 >> 18) == 1)
         {
             tlb_e[i].vpn2 |= UINT32_C(0xFF) << 19;

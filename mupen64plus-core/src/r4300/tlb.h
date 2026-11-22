@@ -58,9 +58,10 @@ extern uint32_t tlb_LUT_w[0x100000];
 
 void poweron_tlb(void);
 
-/* Completes entries loaded from a savestate written before entries kept VPN2
- * bits 39:32 and the region, and rebuilds the lookup tables (see tlb.c). */
-void tlb_complete_loaded_entries(void);
+/* Rebuilds the lookup tables from entries loaded from a savestate. Unless
+ * `entries_complete` (the state has a PRCP chunk, so it was written with VPN2
+ * bits 39:32 and the region), first completes the entries as tlb.c says. */
+void tlb_complete_loaded_entries(int entries_complete);
 
 /* Whether an entry translates 32-bit addresses for `asid`: global or of that
  * ASID, with the region and VPN2 39:32 a sign-extended address has (ares

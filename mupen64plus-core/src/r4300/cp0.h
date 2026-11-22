@@ -155,6 +155,18 @@ static inline uint64_t cp0_reg64(const uint32_t* regs, const uint32_t* regs_hi, 
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low);
 void cp0_derive_upper_halves(void);
 
+/* The payload of a savestate's "PRCP" chunk (docs/SAVESTATE_FORMAT.md): the
+ * COP0 state the M64+SAVE body has no room for. Little-endian: bits 63:32 of
+ * Context, BadVAddr, EntryHi, EPC, XContext and ErrorEPC, then the 64-bit
+ * latch (bits 31:0, then 63:32). */
+#define CP0_SAVESTATE_PAYLOAD 32u
+void cp0_savestate_write(unsigned char *payload);
+/* Restores that state after the body's COP0 registers are loaded. Without
+ * the chunk (payload NULL: a state saved before it existed) the upper halves
+ * are derived from the low halves and the latch is kept, as such states have
+ * always loaded. */
+void cp0_savestate_load(const unsigned char *payload);
+
 /* Records a faulting virtual address as an address error or TLB exception
  * does: BadVAddr, the BadVPN2 fields of Context and XContext (and XContext's
  * region), EntryHi's VPN2 and region; EntryHi's ASID is kept (ares

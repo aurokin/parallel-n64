@@ -70,6 +70,46 @@ void cp0_derive_upper_halves(void)
       g_cp0_regs_hi[reg] = cp0_upper_half_of(reg, g_cp0_regs[reg]);
 }
 
+static const unsigned char savestate_upper_regs[6] = {
+   CP0_CONTEXT_REG, CP0_BADVADDR_REG, CP0_ENTRYHI_REG,
+   CP0_EPC_REG, CP0_XCONTEXT_REG, CP0_ERROREPC_REG,
+};
+
+static void put_le32(unsigned char *p, uint32_t v)
+{
+   p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
+}
+
+static uint32_t get_le32(const unsigned char *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+void cp0_savestate_write(unsigned char *payload)
+{
+   unsigned i;
+   for (i = 0; i < sizeof(savestate_upper_regs); i++)
+      put_le32(payload + 4 * i, g_cp0_regs_hi[savestate_upper_regs[i]]);
+   put_le32(payload + 24, (uint32_t)cp0_latch);
+   put_le32(payload + 28, (uint32_t)(cp0_latch >> 32));
+}
+
+void cp0_savestate_load(const unsigned char *payload)
+{
+   unsigned i;
+   if (!payload)
+   {
+      cp0_derive_upper_halves();
+      return;
+   }
+   memset(g_cp0_regs_hi, 0, sizeof(g_cp0_regs_hi));
+   for (i = 0; i < sizeof(savestate_upper_regs); i++)
+      g_cp0_regs_hi[savestate_upper_regs[i]] = get_le32(payload + 4 * i);
+   /* EntryHi bits 61:40 do not exist (MTC0's write mask). */
+   g_cp0_regs_hi[CP0_ENTRYHI_REG] &= UINT32_C(0xC00000FF);
+   cp0_latch = (uint64_t)get_le32(payload + 24) | ((uint64_t)get_le32(payload + 28) << 32);
+}
+
 void cp0_set_fault_address(uint64_t vaddr)
 {
    const uint64_t xcontext = cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_XCONTEXT_REG);

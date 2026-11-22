@@ -26,6 +26,7 @@
 #include "api/m64p_types.h"
 #include "osal/preproc.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 enum { RDRAM_MAX_SIZE = 0x800000 };
@@ -53,6 +54,10 @@ int  main_set_core_defaults(void);
 void main_message(m64p_msg_level level, unsigned int osd_corner, const char *format, ...);
 
 m64p_error main_init(void);
+/* The RDRAM size main_init gives the device: 8 MiB, or 4 MiB with the
+ * expansion pak disabled by the option or the ROM database. Known once the
+ * ROM is open. */
+size_t main_configured_rdram_size(void);
 m64p_error main_pre_run(void);
 m64p_error main_run(void);
 void mupen_main_exit(void);

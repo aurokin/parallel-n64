@@ -128,6 +128,8 @@ unsigned int FAKE_SDL_TICKS         = 0;
 bool alternate_mapping;
 
 static bool initializing            = true;
+/* From a successful retro_load_game to retro_unload_game. */
+static bool content_loaded          = false;
 
 /* after the controller's CONTROL* member has been assigned we can update
  * them straight from here... */
@@ -530,6 +532,25 @@ static void emu_step_initialize(void)
    CoreDoCommand(M64CMD_EXECUTE, 0, NULL);
 }
 
+/* Attaches the savestate and power-on hooks for the session's renderer, or
+ * detaches them, and fixes the RDRAM size states are written for. */
+static void attach_renderer_state(bool attach)
+{
+   savestate_rdram_size = attach ? main_configured_rdram_size() : 0;
+#if defined(HAVE_PARALLEL)
+   savestate_rdp_noise_get = attach ? parallel_get_noise_state : NULL;
+   savestate_rdp_noise_set = attach ? parallel_set_noise_state : NULL;
+   savestate_vi_state_get = attach ? parallel_get_vi_state : NULL;
+   savestate_vi_state_set = attach ? parallel_set_vi_state : NULL;
+   poweron_renderer = attach ? parallel_power_on : NULL;
+   savestate_renderer_sync = attach ? parallel_savestate_sync : NULL;
+   savestate_dp_ingest_get = attach ? parallel_get_dp_ingest : NULL;
+   savestate_dp_ingest_set = attach ? parallel_set_dp_ingest : NULL;
+   savestate_hidden_rdram_get = attach ? parallel_get_hidden_rdram : NULL;
+   savestate_hidden_rdram_set = attach ? parallel_set_hidden_rdram : NULL;
+#endif
+}
+
 void reinit_gfx_plugin(void)
 {
     if(first_context_reset)
@@ -548,34 +569,11 @@ void reinit_gfx_plugin(void)
     }
     else
     {
-       if (parallel_init(vulkan))
-       {
-          savestate_rdp_noise_get = parallel_get_noise_state;
-          savestate_rdp_noise_set = parallel_set_noise_state;
-          savestate_vi_state_get = parallel_get_vi_state;
-          savestate_vi_state_set = parallel_set_vi_state;
-          poweron_renderer = parallel_power_on;
-          savestate_renderer_sync = parallel_savestate_sync;
-          savestate_dp_ingest_get = parallel_get_dp_ingest;
-          savestate_dp_ingest_set = parallel_set_dp_ingest;
-          savestate_hidden_rdram_get = parallel_get_hidden_rdram;
-          savestate_hidden_rdram_set = parallel_set_hidden_rdram;
-       }
-       else
-       {
-          savestate_rdp_noise_get = NULL;
-          savestate_rdp_noise_set = NULL;
-          savestate_vi_state_get = NULL;
-          savestate_vi_state_set = NULL;
-          poweron_renderer = NULL;
-          savestate_renderer_sync = NULL;
-          savestate_dp_ingest_get = NULL;
-          savestate_dp_ingest_set = NULL;
-          savestate_hidden_rdram_get = NULL;
-          savestate_hidden_rdram_set = NULL;
-          if (log_cb)
-             log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
-       }
+       /* The savestate hooks stay attached for the whole content session
+        * (attach_renderer_state); without a renderer they report a fresh
+        * renderer's state and keep what a load gives them for the next one. */
+       if (!parallel_init(vulkan) && log_cb)
+          log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
     }
 #endif
 }
@@ -583,16 +581,6 @@ void reinit_gfx_plugin(void)
 void deinit_gfx_plugin(void)
 {
 #if defined(HAVE_PARALLEL)
-    savestate_rdp_noise_get = NULL;
-    savestate_rdp_noise_set = NULL;
-    savestate_vi_state_get = NULL;
-    savestate_vi_state_set = NULL;
-    poweron_renderer = NULL;
-    savestate_renderer_sync = NULL;
-    savestate_dp_ingest_get = NULL;
-    savestate_dp_ingest_set = NULL;
-    savestate_hidden_rdram_get = NULL;
-    savestate_hidden_rdram_set = NULL;
     parallel_deinit();
 #endif
 }
@@ -1169,6 +1157,8 @@ bool retro_load_game(const struct retro_game_info *game)
       return false;
 
    first_context_reset = true;
+   attach_renderer_state(true);
+   content_loaded = true;
 
    return true;
 }
@@ -1203,6 +1193,8 @@ void retro_unload_game(void)
 
     CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
     emu_initialized = false;
+    content_loaded = false;
+    attach_renderer_state(false);
 }
 
 void retro_run (void)
@@ -1326,9 +1318,15 @@ size_t retro_get_memory_size(unsigned type)
    return 0;
 }
 
+/* The size is a function of the configuration alone (the renderer attached,
+ * the RDRAM size; the event queue section is fixed), so it is answered from
+ * content load on, before the first frame: RetroArch sizes its rewind buffer
+ * then. Saving and loading wait for the first frame (`initializing`): until
+ * then the device is not powered on and the CPU has no PC, and a load would
+ * be overwritten when emulation starts. */
 size_t retro_serialize_size (void)
 {
-    if (initializing)
+    if (!content_loaded)
        return 0;
 
     return savestates_get_m64p_size();

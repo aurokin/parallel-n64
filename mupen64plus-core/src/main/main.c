@@ -303,10 +303,15 @@ static void dummy_save(void *user_data)
 /*********************************************************************************************************
 * emulation thread - runs the core
 */
+size_t main_configured_rdram_size(void)
+{
+   return (ConfigGetParamInt(g_CoreConfig, "DisableExtraMem") || ROM_PARAMS.disableextramem)
+         ? 0x400000 : 0x800000;
+}
+
 m64p_error main_init(void)
 {
    size_t i;
-   unsigned int disable_extra_mem;
    size_t eeprom_size = eeprom_size_with_legacy_save(
          ROM_SETTINGS.savetype == EEPROM_16KB ? 0x800 :
          ROM_SETTINGS.savetype == EEPROM_4KB ? 0x200 : 0,
@@ -316,8 +321,6 @@ m64p_error main_init(void)
 
    /* set some other core parameters based on the config file values */
    no_compiled_jump = ConfigGetParamBool(g_CoreConfig, "NoCompiledJump");
-   disable_extra_mem = ConfigGetParamInt(g_CoreConfig, "DisableExtraMem")
-         || ROM_PARAMS.disableextramem;
 
    if (count_per_op <= 0)
       count_per_op = 2;
@@ -349,7 +352,7 @@ m64p_error main_init(void)
          g_rom, g_rom_size,
          NULL, dummy_save, saved_memory.flashram,
          NULL, dummy_save, saved_memory.sram,
-         g_rdram, (disable_extra_mem == 0) ? 0x800000 : 0x400000,
+         g_rdram, main_configured_rdram_size(),
          NULL,dummy_save,saved_memory.eeprom,
          eeprom_size,
          eeprom_size == 0x800 ? 0xc000 :

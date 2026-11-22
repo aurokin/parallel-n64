@@ -36,9 +36,16 @@ trailer reading is bounded by the state's size, so this is safe.
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
 have fixed sizes. `retro_serialize_size` measures a state without calling the
-renderer; RetroArch asks it once for its rewind and netplay buffers, and
+renderer or reading machine state, so it answers from content load on, before
+the first frame (RetroArch sizes its rewind buffer then, and its run-ahead and
+netplay buffers once); the size depends only on the RDRAM size the
+configuration gives (`main_configured_rdram_size`, known once the ROM is open)
+and on whether ParaLLEl-RDP is the session's renderer, whose chunks are written
+for the whole content session even while its context is lost.
 `retro_serialize` refuses (writes nothing, returns false) a buffer smaller than
-the state.
+the state. Saving and loading wait for the first frame: before it the device is
+not powered on and the CPU has no PC, and a loaded state would be overwritten
+when emulation starts, so both return false.
 
 Before a save writes RDRAM, and before a load reads it, the renderer finishes
 the commands it has taken, so the saved RDRAM holds their writes and the

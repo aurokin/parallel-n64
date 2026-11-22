@@ -72,6 +72,10 @@ extern void (*savestate_dp_ingest_set)(const unsigned char *payload);
  * bytes). set receives NULL for a state without it (hidden RDRAM returns to
  * its power-on 3s), or the payload and its size. */
 extern void (*savestate_hidden_rdram_get)(unsigned char *packed, size_t size);
+/* The RDRAM size the configuration will give the device, set when content is
+ * loaded (before main_init creates the device), so the size of a state is
+ * known from then on. 0: use the device's. */
+extern size_t savestate_rdram_size;
 extern void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t size);
 
 

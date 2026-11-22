@@ -34,7 +34,31 @@ static uint64_t pending_timeline_value, timeline_value;
 
 static unique_ptr<Util::TimelineTraceFile> timeline_trace_file;
 static detail::SaveTiming save_timing;
+
+// Renderer state a load (or a power-on) gave while no renderer existed: before
+// the first context reset, or between a context destroy and the next reset.
+// The savestate hooks stay attached for the whole content session, so a save
+// in that window reports this, and the next renderer starts from it.
+static struct PendingRendererState
+{
+	bool has_noise = false;
+	uint32_t noise = 0;
+	bool has_vi = false;
+	uint8_t vi[VIFrameState::savestate_size] = {};
+	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
+} pending_state;
 static unique_ptr<CommandProcessor> frontend;
+
+static void apply_pending_renderer_state()
+{
+	if (pending_state.has_noise)
+		frontend->set_noise_state(pending_state.noise);
+	if (pending_state.has_vi)
+		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi));
+	if (!pending_state.hidden.empty())
+		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
+	pending_state = {};
+}
 static unique_ptr<Device> device;
 static unique_ptr<Context> context;
 static QueryPoolHandle begin_ts, end_ts;
@@ -448,6 +472,7 @@ bool init()
 	pending_timeline_value = 0;
 	width = 0;
 	height = 0;
+	apply_pending_renderer_state();
 	return true;
 }
 
@@ -665,20 +690,32 @@ const VkApplicationInfo *parallel_get_application_info(void)
 
 extern "C" uint32_t parallel_get_noise_state(void)
 {
-	return RDP::frontend ? RDP::frontend->get_noise_state() : 0;
+	if (RDP::frontend)
+		return RDP::frontend->get_noise_state();
+	return RDP::pending_state.has_noise ? RDP::pending_state.noise : 0;
 }
 
 extern "C" void parallel_set_noise_state(uint32_t base_primitive_index)
 {
 	if (RDP::frontend)
 		RDP::frontend->set_noise_state(base_primitive_index);
+	else
+	{
+		RDP::pending_state.has_noise = true;
+		RDP::pending_state.noise = base_primitive_index;
+	}
 }
 
 static_assert(PARALLEL_VI_STATE_SIZE == RDP::VIFrameState::savestate_size, "PRVI payload size");
 
 extern "C" void parallel_get_vi_state(unsigned char *out)
 {
-	(RDP::frontend ? RDP::frontend->get_vi_frame_state() : RDP::VIFrameState{}).encode(out);
+	if (RDP::frontend)
+		RDP::frontend->get_vi_frame_state().encode(out);
+	else if (RDP::pending_state.has_vi)
+		memcpy(out, RDP::pending_state.vi, sizeof(RDP::pending_state.vi));
+	else
+		RDP::VIFrameState{}.encode(out);
 }
 
 extern "C" void parallel_power_on(void)
@@ -689,6 +726,8 @@ extern "C" void parallel_power_on(void)
 	RDP::cmd_ptr = 0;
 	if (RDP::frontend)
 		RDP::frontend->power_on();
+	else
+		RDP::pending_state = {};
 }
 
 static_assert(PARALLEL_DP_INGEST_STATE_SIZE == RDP::detail::CommandIngestSavestateSize, "PRDC payload size");
@@ -747,7 +786,12 @@ extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_s
 		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSavePack, t.cpu_us);
 	}
 	else
-		memset(packed, 0xff, packed_size);
+	{
+		const auto &kept = RDP::pending_state.hidden;
+		size_t copied = std::min(kept.size(), packed_size);
+		memcpy(packed, kept.data(), copied);
+		memset(packed + copied, 0xff, packed_size - copied);
+	}
 }
 
 extern "C" void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size)
@@ -759,10 +803,20 @@ extern "C" void parallel_set_hidden_rdram(const unsigned char *packed, size_t pa
 		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadUnpack, t.cpu_us);
 		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadUpload, t.gpu_us);
 	}
+	else if (packed)
+		RDP::pending_state.hidden.assign(packed, packed + packed_size);
+	else
+		RDP::pending_state.hidden.clear();
 }
 
 extern "C" void parallel_set_vi_state(const unsigned char *in)
 {
+	auto state = RDP::VIFrameState::from_savestate(in);
 	if (RDP::frontend)
-		RDP::frontend->set_vi_frame_state(RDP::VIFrameState::from_savestate(in));
+		RDP::frontend->set_vi_frame_state(state);
+	else
+	{
+		RDP::pending_state.has_vi = true;
+		state.encode(RDP::pending_state.vi);
+	}
 }

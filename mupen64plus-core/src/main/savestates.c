@@ -156,10 +156,13 @@ static size_t dp_chunk_size(void)
    return savestate_dp_ingest_get ? DP_CHUNK_SIZE : 0;
 }
 
-/* Fixed for a configuration: two hidden bits per halfword of the RDRAM in use. */
+size_t savestate_rdram_size = 0;
+
+/* Fixed for a configuration: two hidden bits per halfword of the RDRAM in use
+ * (the device's, or before it exists the configured size). */
 static size_t hidden_payload_size(void)
 {
-   return g_dev.ri.rdram.dram_size / 8;
+   return (g_dev.ri.rdram.dram_size ? g_dev.ri.rdram.dram_size : savestate_rdram_size) / 8;
 }
 
 static size_t hidden_chunk_size(void)
@@ -753,10 +756,12 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, int64_t, *r4300_mult_lo());
    WRITEDATA(writer, int64_t, *r4300_mult_hi());
 
-   if ((cp0_regs[CP0_STATUS_REG] & UINT32_C(0x04000000)) == 0) // FR bit == 0 means 32-bit (MIPS I) FGR mode
+   /* Measuring reads no machine state: retro_serialize_size is answered from
+    * content load on, before the CPU, the RSP plugin or the device exist. */
+   if (writer->data && (cp0_regs[CP0_STATUS_REG] & UINT32_C(0x04000000)) == 0) // FR bit == 0 means 32-bit (MIPS I) FGR mode
       shuffle_fpr_data(0, UINT32_C(0x04000000));  // shuffle data into 64-bit register format for storage
    WRITEARRAY(writer, r4300_cp1_regs(), int64_t, 32);
-   if ((cp0_regs[CP0_STATUS_REG] & UINT32_C(0x04000000)) == 0)
+   if (writer->data && (cp0_regs[CP0_STATUS_REG] & UINT32_C(0x04000000)) == 0)
       shuffle_fpr_data(UINT32_C(0x04000000), 0);  // put it back in 32-bit mode
 
    WRITEDATA(writer, uint32_t, *r4300_cp1_fcr0());
@@ -788,7 +793,7 @@ static int savestates_write_m64p(savestate_writer *writer)
       WRITEDATA(writer, unsigned int, tlb_e[i].end_odd);
       WRITEDATA(writer, unsigned int, tlb_e[i].phys_odd);
    }
-   WRITEDATA(writer, uint32_t, *r4300_pc());
+   WRITEDATA(writer, uint32_t, writer->data ? *r4300_pc() : 0);   /* PC is set by r4300_init */
 
    WRITEDATA(writer, unsigned int, *r4300_next_interrupt());
    WRITEDATA(writer, unsigned int, g_dev.vi.next_vi);
@@ -817,7 +822,7 @@ static int savestates_write_m64p(savestate_writer *writer)
       /* Always present, so identical moments give identical files; the
        * plugin refuses if its state is not architectural at this point. */
       unsigned char trailer[RSP_TRAILER_SIZE];
-      if (!rsp_trailer_write(&g_dev.sp, trailer))
+      if (writer->data && !rsp_trailer_write(&g_dev.sp, trailer))
          return 0;
       WRITEARRAY(writer, trailer, unsigned char, RSP_TRAILER_SIZE);
    }

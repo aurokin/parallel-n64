@@ -463,6 +463,10 @@ void gennop()
 {
 }
 
+void gendiscarded_load()
+{
+}
+
 void genj()
 {
 }

@@ -1200,6 +1200,14 @@ void gennop(void)
 {
 }
 
+/* A load into r0 still accesses memory and can fault (see LOAD_TARGET in
+ * mips_instructions.def); it runs the interpreter's instruction, which drops
+ * the value. Compilers do not emit such loads, so they are rare. */
+void gendiscarded_load(void)
+{
+   gencallinterp((native_type)dst->ops, 0);
+}
+
 void genj(void)
 {
 #ifdef INTERPRET_J
@@ -2304,8 +2312,11 @@ void gendaddiu(void)
 #endif
 }
 
+/* CACHE only checks its address (the caches are not modelled), which can
+ * raise an address error. */
 void gencache(void)
 {
+   gencallinterp((native_type)cached_interpreter_table.CACHE, 0);
 }
 
 void genldl(void)
@@ -3788,7 +3799,9 @@ void genjr(void)
 
    mov_xreg32_m32rel(EAX, (unsigned int *)&local_rs);
    mov_reg32_reg32(EBX, EAX);
-   and_eax_imm32(0xFFFFF000);
+   /* An unaligned target fails the same-page test (bits 1:0 kept) and
+    * reaches jump_to_func, which raises the fetch address error. */
+   and_eax_imm32(0xFFFFF003);
    cmp_eax_imm32(dst_block->start & 0xFFFFF000);
    je_near_rj(0);
 
@@ -3848,7 +3861,9 @@ void genjr(void)
 
    mov_eax_memoffs32((unsigned int *)&local_rs);
    mov_reg32_reg32(EBX, EAX);
-   and_eax_imm32(0xFFFFF000);
+   /* An unaligned target fails the same-page test (bits 1:0 kept) and
+    * reaches jump_to_func, which raises the fetch address error. */
+   and_eax_imm32(0xFFFFF003);
    cmp_eax_imm32(dst_block->start & 0xFFFFF000);
    je_near_rj(0);
 
@@ -3919,7 +3934,9 @@ void genjalr(void)
 
    mov_xreg32_m32rel(EAX, (unsigned int *)&local_rs);
    mov_reg32_reg32(EBX, EAX);
-   and_eax_imm32(0xFFFFF000);
+   /* An unaligned target fails the same-page test (bits 1:0 kept) and
+    * reaches jump_to_func, which raises the fetch address error. */
+   and_eax_imm32(0xFFFFF003);
    cmp_eax_imm32(dst_block->start & 0xFFFFF000);
    je_near_rj(0);
 
@@ -3987,7 +4004,9 @@ void genjalr(void)
 
    mov_eax_memoffs32((unsigned int *)&local_rs);
    mov_reg32_reg32(EBX, EAX);
-   and_eax_imm32(0xFFFFF000);
+   /* An unaligned target fails the same-page test (bits 1:0 kept) and
+    * reaches jump_to_func, which raises the fetch address error. */
+   and_eax_imm32(0xFFFFF003);
    cmp_eax_imm32(dst_block->start & 0xFFFFF000);
    je_near_rj(0);
 

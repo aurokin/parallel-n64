@@ -240,10 +240,18 @@ DECLARE_INSTRUCTION(DADDIU)
 #define BITS_BELOW_MASK64(x) ((UINT64_C(1) << (x)) - 1)
 #define BITS_ABOVE_MASK64(x) (~((UINT64_C(1) << (x)) - 1))
 
+/* A load into r0 still reads memory: it can fault, and a device register read
+ * can have side effects (n64-systemtest tlb "Read after 4k page" loads into
+ * $zero and expects TLBL). Only the value is dropped; r0 is not reset after
+ * each instruction, so a load must never write it. SC and SCD to r0 likewise
+ * store and drop their result. */
+#define LOAD_TARGET(discard) (&irt == &reg[0] ? &(discard) : &irt)
+
 DECLARE_INSTRUCTION(LDL)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
    if ((lsaddr & 7) == 0)
@@ -271,7 +279,8 @@ DECLARE_INSTRUCTION(LDL)
 DECLARE_INSTRUCTION(LDR)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
    address = lsaddr & UINT32_C(0xFFFFFFF8);
@@ -298,7 +307,8 @@ DECLARE_INSTRUCTION(LDR)
 DECLARE_INSTRUCTION(LB)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -310,7 +320,8 @@ DECLARE_INSTRUCTION(LB)
 DECLARE_INSTRUCTION(LH)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -322,7 +333,8 @@ DECLARE_INSTRUCTION(LH)
 DECLARE_INSTRUCTION(LWL)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
    if ((lsaddr & 3) == 0)
@@ -352,7 +364,8 @@ DECLARE_INSTRUCTION(LWL)
 DECLARE_INSTRUCTION(LW)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -364,7 +377,8 @@ DECLARE_INSTRUCTION(LW)
 DECLARE_INSTRUCTION(LBU)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -374,7 +388,8 @@ DECLARE_INSTRUCTION(LBU)
 DECLARE_INSTRUCTION(LHU)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -384,7 +399,8 @@ DECLARE_INSTRUCTION(LHU)
 DECLARE_INSTRUCTION(LWR)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
    address = lsaddr & UINT32_C(0xFFFFFFFC);
@@ -417,7 +433,8 @@ DECLARE_INSTRUCTION(LWR)
 DECLARE_INSTRUCTION(LWU)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -595,7 +612,8 @@ DECLARE_INSTRUCTION(CACHE)
 DECLARE_INSTRUCTION(LL)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -613,7 +631,7 @@ DECLARE_INSTRUCTION(LLD)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
    int64_t discard = 0;
-   int64_t *lsrtp = &irt == &reg[0] ? &discard : &irt;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -653,7 +671,8 @@ DECLARE_INSTRUCTION(LDC1)
 DECLARE_INSTRUCTION(LD)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
@@ -663,7 +682,8 @@ DECLARE_INSTRUCTION(LD)
 DECLARE_INSTRUCTION(SC)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
@@ -689,7 +709,7 @@ DECLARE_INSTRUCTION(SCD)
 {
    const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
    int64_t discard = 0;
-   int64_t *lsrtp = &irt == &reg[0] ? &discard : &irt;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {

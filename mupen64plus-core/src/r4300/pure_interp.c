@@ -652,46 +652,16 @@ void InterpretOpcode(void)
 		if (RT_OF(op) != 0) DADDIU(op);
 		else                NOP(0);
 		break;
-	case 26: /* Major opcode 26: LDL */
-		if (RT_OF(op) != 0) LDL(op);
-		else                NOP(0);
-		break;
-	case 27: /* Major opcode 27: LDR */
-		if (RT_OF(op) != 0) LDR(op);
-		else                NOP(0);
-		break;
-	case 32: /* Major opcode 32: LB */
-		if (RT_OF(op) != 0) LB(op);
-		else                NOP(0);
-		break;
-	case 33: /* Major opcode 33: LH */
-		if (RT_OF(op) != 0) LH(op);
-		else                NOP(0);
-		break;
-	case 34: /* Major opcode 34: LWL */
-		if (RT_OF(op) != 0) LWL(op);
-		else                NOP(0);
-		break;
-	case 35: /* Major opcode 35: LW */
-		if (RT_OF(op) != 0) LW(op);
-		else                NOP(0);
-		break;
-	case 36: /* Major opcode 36: LBU */
-		if (RT_OF(op) != 0) LBU(op);
-		else                NOP(0);
-		break;
-	case 37: /* Major opcode 37: LHU */
-		if (RT_OF(op) != 0) LHU(op);
-		else                NOP(0);
-		break;
-	case 38: /* Major opcode 38: LWR */
-		if (RT_OF(op) != 0) LWR(op);
-		else                NOP(0);
-		break;
-	case 39: /* Major opcode 39: LWU */
-		if (RT_OF(op) != 0) LWU(op);
-		else                NOP(0);
-		break;
+	case 26: LDL(op); break; /* also into r0: see LOAD_TARGET */
+	case 27: LDR(op); break; /* also into r0: see LOAD_TARGET */
+	case 32: LB(op); break; /* also into r0: see LOAD_TARGET */
+	case 33: LH(op); break; /* also into r0: see LOAD_TARGET */
+	case 34: LWL(op); break; /* also into r0: see LOAD_TARGET */
+	case 35: LW(op); break; /* also into r0: see LOAD_TARGET */
+	case 36: LBU(op); break; /* also into r0: see LOAD_TARGET */
+	case 37: LHU(op); break; /* also into r0: see LOAD_TARGET */
+	case 38: LWR(op); break; /* also into r0: see LOAD_TARGET */
+	case 39: LWU(op); break; /* also into r0: see LOAD_TARGET */
 	case 40: SB(op); break;
 	case 41: SH(op); break;
 	case 42: SWL(op); break;
@@ -700,21 +670,12 @@ void InterpretOpcode(void)
 	case 45: SDR(op); break;
 	case 46: SWR(op); break;
 	case 47: CACHE(op); break;
-	case 48: /* Major opcode 48: LL */
-		if (RT_OF(op) != 0) LL(op);
-		else                NOP(0);
-		break;
+	case 48: LL(op); break; /* also into r0: see LOAD_TARGET */
 	case 49: LWC1(op); break;
 	case 52: LLD(op); break;
 	case 53: LDC1(op); break;
-	case 55: /* Major opcode 55: LD */
-		if (RT_OF(op) != 0) LD(op);
-		else                NOP(0);
-		break;
-	case 56: /* Major opcode 56: SC */
-		if (RT_OF(op) != 0) SC(op);
-		else                NOP(0);
-		break;
+	case 55: LD(op); break; /* also into r0: see LOAD_TARGET */
+	case 56: SC(op); break; /* also into r0: see LOAD_TARGET */
 	case 57: SWC1(op); break;
 	case 60: SCD(op); break;
 	case 61: SDC1(op); break;

@@ -767,9 +767,14 @@ DECLARE_INSTRUCTION(SD)
 }
 
 /* COP0 */
-DECLARE_INSTRUCTION(MFC0)
+/* MFC0 reads bits 31:0 of the register sign-extended, DMFC0 all 64 bits
+ * (registers narrower than 64 bits read zero-extended); the nonexistent
+ * registers 7, 21-25 and 31 read the 64-bit value of the last MTC0/DMTC0
+ * (ares cpu/interpreter-scc.cpp MFC0/DMFC0, getControlRegister's default;
+ * n64-systemtest cop0 "Unused COP0 Registers"). */
+static uint64_t read_cop0_register(unsigned int index)
 {
-   switch(rfs)
+   switch (index)
    {
       case CP0_RANDOM_REG:
          cp0_update_count();
@@ -778,7 +783,6 @@ DECLARE_INSTRUCTION(MFC0)
       case CP0_COUNT_REG:
          cp0_update_count();
          break;
-      /* Nonexistent registers read the last MTC0 source value. */
       case 7:
       case 21:
       case 22:
@@ -786,47 +790,20 @@ DECLARE_INSTRUCTION(MFC0)
       case 24:
       case 25:
       case 31:
-         rrt = (int64_t)cp0_latch;
-         ADD_TO_PC(1);
-         return;
+         return cp0_latch;
    }
+   return cp0_reg64(g_cp0_regs, g_cp0_regs_hi, index);
+}
 
-   rrt = SE32(g_cp0_regs[rfs]);
+DECLARE_INSTRUCTION(MFC0)
+{
+   rrt = SE32((uint32_t)read_cop0_register(rfs));
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DMFC0)
 {
-   switch(rfs)
-   {
-      case CP0_RANDOM_REG:
-         cp0_update_count();
-         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_value(g_cp0_regs);
-         break;
-      case CP0_COUNT_REG:
-         cp0_update_count();
-         break;
-      /* The address registers are 64 bits wide and hold the
-       * sign-extended 32-bit address. */
-      case CP0_BADVADDR_REG:
-      case CP0_EPC_REG:
-      case CP0_ERROREPC_REG:
-         rrt = SE32(g_cp0_regs[rfs]);
-         ADD_TO_PC(1);
-         return;
-      case 7:
-      case 21:
-      case 22:
-      case 23:
-      case 24:
-      case 25:
-      case 31:
-         rrt = (int64_t)cp0_latch;
-         ADD_TO_PC(1);
-         return;
-   }
-
-   rrt = g_cp0_regs[rfs];
+   rrt = (int64_t)read_cop0_register(rfs);
    ADD_TO_PC(1);
 }
 
@@ -852,10 +829,13 @@ static void deliver_interrupt_after_mtc0(void)
    ADD_TO_PC(-1);
 }
 
+/* MTC0 and DMTC0 both transfer all 64 bits of rt (n64-systemtest cop0
+ * "Writing Context (MTC0) also transfers the upper bits"; ares passes rt.u64
+ * to setControlRegister for both); the decoders send both here. */
 DECLARE_INSTRUCTION(MTC0)
 {
   /* Every MTC0 updates the latch, even for nonexistent registers. */
-  cp0_latch = (uint32_t)rrt32;
+  cp0_latch = (uint64_t)rrt;
 
   switch(rfs)
   {
@@ -871,8 +851,10 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_ENTRYLO1_REG] = rrt32 & UINT32_C(0x3FFFFFFF);
       break;
     case CP0_CONTEXT_REG:
+      /* PTEBase (63:23) is writable, BadVPN2 (22:4) is not. */
       g_cp0_regs[CP0_CONTEXT_REG] = (rrt32 & UINT32_C(0xFF800000))
                                   | (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0x007FFFF0));
+      g_cp0_regs_hi[CP0_CONTEXT_REG] = (uint32_t)((uint64_t)rrt >> 32);
       break;
     case CP0_PAGEMASK_REG:
       g_cp0_regs[CP0_PAGEMASK_REG] = rrt32 & UINT32_C(0x01FFE000);
@@ -891,7 +873,9 @@ DECLARE_INSTRUCTION(MTC0)
       translate_event_queue(rrt32);   /* also writes Count */
       break;
     case CP0_ENTRYHI_REG:
+      /* ASID 7:0, VPN2 39:13, region 63:62. */
       g_cp0_regs[CP0_ENTRYHI_REG] = rrt32 & UINT32_C(0xFFFFE0FF);
+      g_cp0_regs_hi[CP0_ENTRYHI_REG] = (uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xC00000FF);
       break;
     case CP0_COMPARE_REG:
       cp0_update_count();
@@ -923,6 +907,7 @@ DECLARE_INSTRUCTION(MTC0)
       break;
     case CP0_EPC_REG:
       g_cp0_regs[CP0_EPC_REG] = rrt32;
+      g_cp0_regs_hi[CP0_EPC_REG] = (uint32_t)((uint64_t)rrt >> 32);
       break;
     case CP0_PREVID_REG:
       break;
@@ -941,7 +926,10 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_WATCHHI_REG] = rrt32;
       break;
     case CP0_XCONTEXT_REG:
-      /* hardware ignores writes */
+      /* Only PTEBase (63:33) is writable; BadVPN2 and the region are set
+       * by exceptions (n64-systemtest cop0 "XContext (masking)"). */
+      g_cp0_regs_hi[CP0_XCONTEXT_REG] = (g_cp0_regs_hi[CP0_XCONTEXT_REG] & 1)
+         | ((uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xFFFFFFFE));
       break;
     case CP0_CACHEERR_REG:
       /* hardware ignores writes to the cache-error register */
@@ -950,13 +938,16 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_PARITYERR_REG] = rrt32 & UINT32_C(0x000000FF);
       break;
     case CP0_TAGLO_REG:
-      g_cp0_regs[CP0_TAGLO_REG] = rrt32 & UINT32_C(0x0FFFFFC0);
+      /* All 32 bits read back (n64-systemtest cop0 "TagLo (masking)"; ares
+       * keeps data.bit(0,31)). */
+      g_cp0_regs[CP0_TAGLO_REG] = rrt32;
       break;
     case CP0_TAGHI_REG:
       g_cp0_regs[CP0_TAGHI_REG] = 0;
       break;
     case CP0_ERROREPC_REG:
       g_cp0_regs[CP0_ERROREPC_REG] = rrt32;
+      g_cp0_regs_hi[CP0_ERROREPC_REG] = (uint32_t)((uint64_t)rrt >> 32);
       break;
     /* Nonexistent registers only update the latch. */
     case 7:
@@ -2132,6 +2123,7 @@ DECLARE_INSTRUCTION(TLBR)
    {
       g_cp0_regs[CP0_PAGEMASK_REG] = tlb_e[index].mask << 13;
       g_cp0_regs[CP0_ENTRYHI_REG] = ((tlb_e[index].vpn2 << 13) | tlb_e[index].asid);
+      g_cp0_regs_hi[CP0_ENTRYHI_REG] = cp0_upper_half_of(CP0_ENTRYHI_REG, g_cp0_regs[CP0_ENTRYHI_REG]);
       g_cp0_regs[CP0_ENTRYLO0_REG] = (tlb_e[index].pfn_even << 6) | (tlb_e[index].c_even << 3)
         | (tlb_e[index].d_even << 2) | (tlb_e[index].v_even << 1)
           | tlb_e[index].g;

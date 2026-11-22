@@ -40,8 +40,56 @@
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
 #endif
 
+uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
+
 /* Nonexistent CP0 slots read the source latched by the last MTC0. */
 uint64_t cp0_latch;
+
+uint32_t cp0_upper_half_of(unsigned reg, uint32_t low)
+{
+   const uint32_t sign = (low & UINT32_C(0x80000000)) ? UINT32_C(0xFFFFFFFF) : 0;
+   switch (reg)
+   {
+      case CP0_CONTEXT_REG:
+      case CP0_BADVADDR_REG:
+      case CP0_EPC_REG:
+      case CP0_ERROREPC_REG:
+         return sign;
+      case CP0_ENTRYHI_REG:   /* region 63:62 and VPN2 39:32 */
+         return sign & UINT32_C(0xC00000FF);
+      case CP0_XCONTEXT_REG:  /* region bit 32; PTEBase is not known */
+         return sign & 1;
+   }
+   return 0;
+}
+
+void cp0_derive_upper_halves(void)
+{
+   unsigned reg;
+   for (reg = 0; reg < CP0_REGS_COUNT; reg++)
+      g_cp0_regs_hi[reg] = cp0_upper_half_of(reg, g_cp0_regs[reg]);
+}
+
+void cp0_set_fault_address(uint64_t vaddr)
+{
+   const uint64_t xcontext = cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_XCONTEXT_REG);
+   const uint64_t entryhi = cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_ENTRYHI_REG);
+   /* XContext: BadVPN2 (vaddr 39:13) in bits 30:4, region (vaddr 63:62) in 32:31. */
+   const uint64_t new_xcontext = (xcontext & ~UINT64_C(0x1FFFFFFFF))
+      | (((vaddr >> 13) & UINT64_C(0x7FFFFFF)) << 4) | ((vaddr >> 62) << 31);
+   const uint64_t new_entryhi = (entryhi & UINT64_C(0xFF))
+      | (vaddr & UINT64_C(0xC00000FFFFFFE000));
+
+   g_cp0_regs[CP0_BADVADDR_REG] = (uint32_t)vaddr;
+   g_cp0_regs_hi[CP0_BADVADDR_REG] = (uint32_t)(vaddr >> 32);
+   /* Context: BadVPN2 (vaddr 31:13) in bits 22:4 under PTEBase. */
+   g_cp0_regs[CP0_CONTEXT_REG] = (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0xFF800000))
+      | ((uint32_t)(vaddr >> 9) & UINT32_C(0x007FFFF0));
+   g_cp0_regs[CP0_XCONTEXT_REG] = (uint32_t)new_xcontext;
+   g_cp0_regs_hi[CP0_XCONTEXT_REG] = (uint32_t)(new_xcontext >> 32);
+   g_cp0_regs[CP0_ENTRYHI_REG] = (uint32_t)new_entryhi;
+   g_cp0_regs_hi[CP0_ENTRYHI_REG] = (uint32_t)(new_entryhi >> 32);
+}
 
 void init_cp0(unsigned int _count_per_op)
 {
@@ -67,6 +115,7 @@ void poweron_cp0(void)
    g_cp0_regs[CP0_EPC_REG] = UINT32_C(0xFFFFFFFF);
    g_cp0_regs[CP0_BADVADDR_REG] = UINT32_C(0xFFFFFFFF);
    g_cp0_regs[CP0_ERROREPC_REG] = UINT32_C(0xFFFFFFFF);
+   cp0_derive_upper_halves();
 
    init_interrupt();
 

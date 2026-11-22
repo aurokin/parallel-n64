@@ -528,6 +528,7 @@ static void wrapped_exception_general(void)
    if (r4300emu == CORE_DYNAREC)
    {
       g_cp0_regs[CP0_EPC_REG] = (pcaddr&~3)-(pcaddr&1)*4;
+      g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
       pcaddr = 0x80000180;
       g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
       if(pcaddr&1)
@@ -623,6 +624,7 @@ static void nmi_int_handler(void)
    {
       g_cp0_regs[CP0_ERROREPC_REG]-=4;
    }
+   g_cp0_regs_hi[CP0_ERROREPC_REG] = cp0_upper_half_of(CP0_ERROREPC_REG, g_cp0_regs[CP0_ERROREPC_REG]);
    g_dev.r4300.delay_slot = 0;
    dyna_interp = 0;
    /* set next instruction address to reset vector */
@@ -633,6 +635,7 @@ static void nmi_int_handler(void)
    if (r4300emu == CORE_DYNAREC)
    {
       g_cp0_regs[CP0_ERROREPC_REG]=(pcaddr&~3)-(pcaddr&1)*4;
+      g_cp0_regs_hi[CP0_ERROREPC_REG] = cp0_upper_half_of(CP0_ERROREPC_REG, g_cp0_regs[CP0_ERROREPC_REG]);
       pcaddr = 0xa4000040;
       pending_exception = 1;
       invalidate_all_pages();

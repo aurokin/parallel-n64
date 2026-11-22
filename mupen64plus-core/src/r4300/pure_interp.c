@@ -458,7 +458,7 @@ void InterpretOpcode(void)
 			else                NOP(0);
 			break;
 		case 4:
-		case 5: /* DMTC0 shares the low-word MTC0 write path. */
+		case 5: /* DMTC0: MTC0 writes all 64 bits already. */
 			MTC0(op); break;
 		case 16: case 17: case 18: case 19:
 		case 20: case 21: case 22: case 23:

@@ -136,6 +136,32 @@ enum r4300_cp0_registers
     CP0_REGS_COUNT = 32
 };
 
+/* Bits 63:32 of the 64-bit COP0 registers: Context, BadVAddr, EntryHi, EPC,
+ * XContext and ErrorEPC (ares cpu/interpreter-scc.cpp; n64-systemtest cop0
+ * "Context (sign extension)", "ExceptPC (no masking)"). g_cp0_regs holds bits
+ * 31:0 of every register and is what savestates store; the other entries of
+ * this array stay 0. MTC0 and DMTC0 both write all 64 bits of rt. */
+extern uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
+
+static inline uint64_t cp0_reg64(const uint32_t* regs, const uint32_t* regs_hi, unsigned reg)
+{
+    return ((uint64_t)regs_hi[reg] << 32) | regs[reg];
+}
+
+/* The upper half a 32-bit program leaves in `reg` when its low half is `low`
+ * (every value it writes is a sign-extended register, every address it faults
+ * on a sign-extended address). Used where only the low half is known: power-on,
+ * savestate load, TLBR and writers that set only the low half. */
+uint32_t cp0_upper_half_of(unsigned reg, uint32_t low);
+void cp0_derive_upper_halves(void);
+
+/* Records a faulting virtual address as an address error or TLB exception
+ * does: BadVAddr, the BadVPN2 fields of Context and XContext (and XContext's
+ * region), EntryHi's VPN2 and region; EntryHi's ASID is kept (ares
+ * cpu/memory.cpp addressException; n64-systemtest tlb/exceptions.rs checks
+ * EntryHi keeps the previous ASID). */
+void cp0_set_fault_address(uint64_t vaddr);
+
 void init_cp0(unsigned int _count_per_op);
 
 void poweron_cp0(void);

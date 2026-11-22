@@ -73,9 +73,7 @@ void TLB_refill_exception(uint32_t address, int w)
 
    if (w != 2) update_count_before_faulting_access();
    set_exception_cause(w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL);
-   g_cp0_regs[CP0_BADVADDR_REG] = address;
-   g_cp0_regs[CP0_CONTEXT_REG] = (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0xFF80000F)) | ((address >> 9) & UINT32_C(0x007FFFF0));
-   g_cp0_regs[CP0_ENTRYHI_REG] = address & UINT32_C(0xFFFFE000);
+   cp0_set_fault_address((uint64_t)(int64_t)(int32_t)address);
    /* A miss taken inside a handler (EXL already set) goes to the general
     * vector and leaves EPC and BD alone, so the handler's own ERET still
     * returns where the first exception was taken. */
@@ -130,6 +128,7 @@ void TLB_refill_exception(uint32_t address, int w)
          g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_BD;
       }
       if(w != 2) g_cp0_regs[CP0_EPC_REG]-=4;
+      g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
    }
 
    last_addr = PC->addr;
@@ -174,6 +173,7 @@ void exception_general(void)
       {
          g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_BD;
       }
+      g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
    }
    g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
 

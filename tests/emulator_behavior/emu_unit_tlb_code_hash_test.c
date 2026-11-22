@@ -7,6 +7,7 @@
 
 struct device g_dev;
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
+uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 unsigned int r4300emu;
 static uint32_t test_pc = 0x80000000;
 uint32_t *r4300_pc(void) { return &test_pc; }

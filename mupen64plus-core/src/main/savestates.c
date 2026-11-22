@@ -431,6 +431,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    *r4300_llbit() = GETDATA(curr, unsigned int);
    COPYARRAY(r4300_regs(), curr, int64_t, 32);
    COPYARRAY(cp0_regs, curr, uint32_t, 32);
+   /* Bits 63:32 of the 64-bit COP0 registers are not stored. */
+   cp0_derive_upper_halves();
    set_fpr_pointers(cp0_regs[CP0_STATUS_REG]);
    *r4300_mult_lo() = GETDATA(curr, int64_t);
    *r4300_mult_hi() = GETDATA(curr, int64_t);

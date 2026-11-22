@@ -290,13 +290,13 @@ static void setup_variables(void)
       { "parallel-n64-parallel-rdp-hirestex-memory",
          "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
 #endif
+      /* The label says what "auto" (RSP_PLUGIN_AUTO) selects in this build. */
       { "parallel-n64-rspplugin",
-         "RSP Plugin; auto"
-		 "|cxd4"
 #ifdef HAVE_PARALLEL_RSP
-         "|parallel"
+         "RSP Plugin (auto = paraLLEl-RSP); auto|parallel|cxd4" },
+#else
+         "RSP Plugin (auto = CXD4, the only RSP in this build); auto|cxd4" },
 #endif
-         },
 
 #ifdef HAVE_PARALLEL
       { "parallel-n64-screensize",

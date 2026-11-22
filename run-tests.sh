@@ -29,6 +29,11 @@ Options:
   -R REGEX              Pass test regex to ctest
   -h, --help            Show this help
 
+The runtime profiles (emu-runtime-conformance, emu-conformance-roms) rebuild
+./paralleish_libretro.so with the Makefile's defaults: both RSPs on x86-64
+Linux, so the conformance ROMs run every engine with CXD4 and paraLLEl-RSP.
+HAVE_PARALLEL_RSP=0 in the environment builds and tests CXD4 only.
+
 Examples:
   ./run-tests.sh
   ./run-tests.sh --profile emu-required
@@ -218,8 +223,9 @@ if (( enable_runtime_conformance )); then
   if (( clean_build )); then
     core_make_args+=(-B)
   fi
-  echo "[tests] build runtime libretro core: $SCRIPT_DIR/paralleish_libretro.so"
-  make -C "$SCRIPT_DIR" "${core_make_args[@]}" HAVE_PARALLEL=1 paralleish_libretro.so
+  # HAVE_PARALLEL_RSP comes from the environment, else the Makefile's "auto".
+  echo "[tests] build runtime libretro core: $SCRIPT_DIR/paralleish_libretro.so (HAVE_PARALLEL_RSP=${HAVE_PARALLEL_RSP:-auto})"
+  make -C "$SCRIPT_DIR" "${core_make_args[@]}" HAVE_PARALLEL=1 HAVE_PARALLEL_RSP="${HAVE_PARALLEL_RSP:-auto}" paralleish_libretro.so
 fi
 
 if (( list_only )); then

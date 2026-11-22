@@ -2,7 +2,8 @@
 
 The combined ParaLLEish libretro core is distributed under GPLv2 because it
 contains the Mupen64Plus core. The full GPLv2 text is in [LICENSE](LICENSE).
-A build that includes paraLLEl-RSP (`HAVE_PARALLEL_RSP=1`) links GNU Lightning
+A build that includes paraLLEl-RSP (the default on x86-64 Linux, or
+`HAVE_PARALLEL_RSP=1`; not with `HAVE_PARALLEL_RSP=0`) links GNU Lightning
 (LGPLv3 or later) and is distributed under GPLv3, which the Mupen64Plus
 sources' "version 2 or any later version" terms allow.
 

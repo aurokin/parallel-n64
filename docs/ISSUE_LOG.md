@@ -87,10 +87,14 @@ With `parallel-n64-rspplugin` at `auto`,
 for `GAUNTLET LEGENDS`, then overrides that whenever `vulkan_inited` is set.
 It runs only from `emu_step_initialize()`, after `retro_load_game()` has set
 `vulkan_inited`, so the override always wins. Gauntlet Legends runs on the
-same RSP as every other game: paraLLEl-RSP in a `HAVE_PARALLEL_RSP=1` build
-(the release scripts), CXD4 otherwise. The case may have hidden a
-paraLLEl-RSP problem with this game. Run Gauntlet Legends on paraLLEl-RSP
-before the case is removed or made effective. The CXD4 module also carries a
+same RSP as every other game: paraLLEl-RSP in a build that contains it (the
+default on x86-64 Linux, and the release scripts), CXD4 otherwise. The case may have hidden a
+paraLLEl-RSP problem with this game. A boot check exists: in the November 22
+tier-1 boot sweep, Gauntlet Legends (USA) and (Japan) on paraLLEl-RSP passed
+4,800 frames of the sweep's power-on input pattern, without and with a
+Controller Pak, with all eight captures byte-identical to CXD4's. Gameplay
+beyond that was not checked; do so before the case is removed or made
+effective. The CXD4 module also carries a
 name list, Gauntlet Legends included, that sets `CFG_HLE_GFX = 0`
 (`mupen64plus-rsp-cxd4/module.c` `update_conf`). That function zeroes the
 configuration first, so the list sets a value that is already 0 for every

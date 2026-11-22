@@ -11,8 +11,9 @@
 #                                      stage with tools/conformance/fetch_test_roms.py)
 #   EMU_CONFORMANCE_CORE               core (default ./paralleish_libretro.so)
 #   EMU_CONFORMANCE_CPUCORES           engines (default: all three)
-#   EMU_CONFORMANCE_RSPS               RSPs (default: cxd4, and parallel when the
-#                                      core is built with paraLLEl-RSP)
+#   EMU_CONFORMANCE_RSPS               RSPs (default: every RSP the core contains:
+#                                      cxd4 and parallel in a default x86-64 Linux
+#                                      build, cxd4 in a HAVE_PARALLEL_RSP=0 build)
 #   EMU_CONFORMANCE_RUNTIME_CLASS      runtime class label (default local-4x)
 #   EMU_CONFORMANCE_OUT                output root (default artifacts/conformance-roms)
 #   RETROARCH_BIN, RETROARCH_BASE_CONFIG, RETROARCH_EXTRA_APPEND_CONFIG (optional)
@@ -57,12 +58,13 @@ fi
 
 if [[ -z "$RSPS" ]]; then
   # The runner refuses an RSP the core lacks; by default run the ones it has
-  # (paraLLEl-RSP's entry points exist only in HAVE_PARALLEL_RSP=1 builds).
+  # (paraLLEl-RSP's entry points exist only in builds that include it: the
+  # default on x86-64 Linux, absent with HAVE_PARALLEL_RSP=0).
   RSPS="cxd4"
   if grep -qa parallelRSPDoRspCycles "$CORE_PATH"; then
     RSPS="cxd4 parallel"
   else
-    echo "NOTE: $CORE_PATH has no paraLLEl-RSP; running the cxd4 conditions only."
+    echo "NOTE: $CORE_PATH is a CXD4-only build (HAVE_PARALLEL_RSP=0, or a platform built without paraLLEl-RSP); running the cxd4 conditions only."
   fi
 fi
 

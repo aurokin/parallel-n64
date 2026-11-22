@@ -95,8 +95,9 @@ EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-4x \
 
 The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
 `_dillon` and `_systemtest`, each in every condition: the three CPU engines
-times the RSPs the core contains (`cxd4` always, `parallel` in a
-`HAVE_PARALLEL_RSP=1` build). `EMU_CONFORMANCE_CPUCORES` and
+times the RSPs the core contains (`cxd4` always, and `parallel` in the default
+x86-64 Linux build; a `HAVE_PARALLEL_RSP=0` build runs the `cxd4` conditions
+only). `EMU_CONFORMANCE_CPUCORES` and
 `EMU_CONFORMANCE_RSPS` narrow them. A suite with no staged ROM skips; a
 partially staged suite fails after running what is staged. Reports go to
 `artifacts/conformance-roms/<suite>-<time>/<rsp>/<engine>/`.

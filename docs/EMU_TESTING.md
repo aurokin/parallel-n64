@@ -62,7 +62,8 @@ Runtime tests require explicit local inputs and exclusive host runtime access.
 `emu.conformance.test_roms_krom`, `_dillon` and `_systemtest` run pinned public
 test ROMs ([tools/conformance](../tools/conformance/README.md)) in every
 condition, a CPU engine (dynamic recompiler, cached or pure interpreter) times
-an RSP (`cxd4`, and `parallel` when the core is built with it), and read each
+an RSP (`cxd4` and `parallel`; `cxd4` only in a `HAVE_PARALLEL_RSP=0` or
+non-x86-64 build, which lacks paraLLEl-RSP), and read each
 verdict from the saved end state: PASS/FAIL cells in the framebuffer, a result
 register, or the suite's printed output. ROMs are fetched or built by sha256
 into `assets/conformance-roms/`; none is tracked. Every record states its

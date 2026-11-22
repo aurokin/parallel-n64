@@ -3,8 +3,9 @@
 ParaLLEish binaries are built with `RELEASE=1` (for example
 `make platform=win64 RELEASE=1`).
 
-`HAVE_PARALLEL_RSP=1` adds paraLLEl-RSP, which bundles GNU Lightning (LGPLv3 or
-later). The Mupen64Plus sources in this tree are licensed "GPLv2 or any later
+paraLLEl-RSP, which bundles GNU Lightning (LGPLv3 or later), is in every
+default x86-64 Linux build (`HAVE_PARALLEL_RSP` resolves to 1 there) and in any
+build with `HAVE_PARALLEL_RSP=1`. The Mupen64Plus sources in this tree are licensed "GPLv2 or any later
 version", so such a binary is a GPLv3 combination: publish it under GPLv3, and
 add Lightning's `COPYING` and `COPYING.LESSER` and the paraLLEl-RSP license to
 its `licenses/` directory. A binary built without it stays GPLv2.

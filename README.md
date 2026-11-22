@@ -9,8 +9,12 @@ paths and launch parameters, but this repository remains buildable and testable
 without a fleet controller or private workspace.
 
 The shipped core uses Mupen64Plus with Vulkan paraLLEl-RDP. Angrylion, Rice,
-Glide64/Glitch64 and gln64 renderers are not included. The RSP is CXD4 or, in
-a build with `HAVE_PARALLEL_RSP=1`, paraLLEl-RSP; both are low-level.
+Glide64/Glitch64 and gln64 renderers are not included. Both RSPs are low-level.
+A default build on x86-64 Linux contains paraLLEl-RSP and CXD4, and the RSP
+option's `auto` selects paraLLEl-RSP. Every other platform builds CXD4 only
+until it is built and tested with paraLLEl-RSP (`HAVE_PARALLEL_RSP=1` opts
+in); `HAVE_PARALLEL_RSP=0` or `./run-build.sh --no-parallel-rsp` builds CXD4
+only anywhere.
 
 ## Current Capabilities
 
@@ -30,7 +34,8 @@ compatibility breadth and do not define renderer policy.
 No package manager is used.
 
 ```sh
-./run-build.sh
+./run-build.sh                    # both RSPs on x86-64 Linux
+./run-build.sh --no-parallel-rsp  # CXD4 only
 ./run-tests.sh --profile emu-required
 ```
 

@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "cp0_private.h"
 #include "r4300_core.h"
 
 typedef struct _tlb
@@ -63,10 +64,28 @@ void poweron_tlb(void);
  * bits 39:32 and the region), first completes the entries as tlb.c says. */
 void tlb_complete_loaded_entries(int entries_complete);
 
-/* Whether an entry translates 32-bit addresses for `asid`: global or of that
- * ASID, with the region and VPN2 39:32 a sign-extended address has (ares
- * cpu/tlb.cpp load/store match on ASID or global, VPN2 and region). */
+/* ASID/global matching always applies. The region and upper VPN2 bits
+ * must be sign-extended when the current mode uses 32-bit addresses. */
 int tlb_entry_visible(const tlb *entry, uint32_t asid);
+void tlb_switch_asid(uint32_t new_entryhi_low);
+void tlb_write_entry(unsigned int index, const tlb *entry);
+
+extern unsigned int tlb_extended_entries;
+void tlb_change_addressing(uint32_t status);
+
+/* Update before any fetch in the new mode. Ordinary TLB entries are
+ * visible in either width and need no work on a Status write. */
+static inline int tlb_set_status(uint32_t status)
+{
+    if (tlb_extended_entries
+        && cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]) != cp0_addressing_is_64bit(status))
+    {
+        tlb_change_addressing(status);
+        return 1;
+    }
+    g_cp0_regs[CP0_STATUS_REG] = status;
+    return 0;
+}
 
 void tlb_unmap(tlb *entry);
 void tlb_map(tlb *entry);

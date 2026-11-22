@@ -5,6 +5,9 @@
 #undef NDEBUG
 #include <assert.h>
 
+#define XXH_INLINE_ALL
+#include "../../mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.h"
+
 struct device g_dev;
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
 uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];

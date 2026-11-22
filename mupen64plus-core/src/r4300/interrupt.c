@@ -42,6 +42,7 @@
 #include "new_dynarec/new_dynarec.h"
 #include "pi/pi_controller.h"
 #include "r4300.h"
+#include "tlb.h"
 #include "r4300_core.h"
 #include "rdp/rdp_core.h"
 #include "recomp.h"
@@ -530,7 +531,7 @@ static void wrapped_exception_general(void)
       g_cp0_regs[CP0_EPC_REG] = (pcaddr&~3)-(pcaddr&1)*4;
       g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
       pcaddr = 0x80000180;
-      g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
+      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] | CP0_STATUS_EXL);
       if(pcaddr&1)
          g_cp0_regs[CP0_CAUSE_REG] |= CP0_CAUSE_BD;
       else
@@ -596,7 +597,8 @@ static void nmi_int_handler(void)
    /* Non Maskable Interrupt -- remove interrupt event from queue */
    remove_interrupt_event();
    /* setup r4300 Status flags: reset TS and SR, set BEV, ERL, and SR */
-   g_cp0_regs[CP0_STATUS_REG] = (g_cp0_regs[CP0_STATUS_REG] & ~(CP0_STATUS_SR | CP0_STATUS_TS | UINT32_C(0x00080000))) | (CP0_STATUS_ERL | CP0_STATUS_BEV | CP0_STATUS_SR);
+   tlb_set_status((g_cp0_regs[CP0_STATUS_REG] & ~(CP0_STATUS_SR | CP0_STATUS_TS | UINT32_C(0x00080000)))
+      | (CP0_STATUS_ERL | CP0_STATUS_BEV | CP0_STATUS_SR));
    g_cp0_regs[CP0_CAUSE_REG]  = 0x00000000;
    /* simulate the soft reset code which would run from the PIF ROM */
    pifbootrom_hle_execute(&g_dev);

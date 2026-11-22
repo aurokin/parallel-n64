@@ -101,7 +101,7 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
       else g_cp0_regs[CP0_EPC_REG] = PC->addr;
 
       g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_BD;
-      g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
+      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] | CP0_STATUS_EXL);
 
       generic_jump_to(UINT32_C(0x80000000) + vector);
    }
@@ -214,7 +214,7 @@ void exception_general(void)
       }
       g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
    }
-   g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
+   tlb_set_status(g_cp0_regs[CP0_STATUS_REG] | CP0_STATUS_EXL);
 
    generic_jump_to(UINT32_C(0x80000180));
    last_addr = PC->addr;

@@ -25,6 +25,8 @@ rsp_plugin_functions rsp;
 gfx_plugin_functions gfx;
 void poweron_fb(struct fb *fb) { (void)fb; }
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
+unsigned int tlb_extended_entries;
+void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
 uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 struct precomp_instr *PC;

@@ -32,8 +32,6 @@
 #include "api/callbacks.h"
 #include "api/debugger.h"
 #include "api/m64p_types.h"
-/* TLBWrite requires invalid_code and blocks from cached_interp.h, but only if
- * (at run time) the active core is not the Pure Interpreter. */
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"

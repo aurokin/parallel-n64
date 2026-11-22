@@ -22,21 +22,37 @@
 #include "tlb.h"
 
 #include "api/m64p_types.h"
+#include "cached_interp.h"
 #include "cp0_private.h"
 #include "exception.h"
+#include "main/device.h"
+#include "main/main.h"
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "r4300.h"
 #include "r4300_core.h"
 #include "recomp.h"
 
+#define XXH_INLINE_ALL
+#include "../../../mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.h"
+
 tlb tlb_e[32];
+unsigned int tlb_extended_entries;
+
+static int tlb_entry_is_extended(const tlb *entry)
+{
+    /* VA bit 31 (VPN2 bit 18) determines the sign extension. */
+    const int upper = (entry->vpn2 >> 18) & 1;
+    return (entry->vpn2 >> 19) != (upper ? UINT32_C(0xFF) : 0)
+        || (entry->r & 3) != (upper ? 3 : 0);
+}
 
 uint32_t tlb_LUT_r[0x100000];
 uint32_t tlb_LUT_w[0x100000];
 
 void poweron_tlb(void)
 {
+   tlb_extended_entries = 0;
    /* clear TLB entries */		
    memset(tlb_e, 0, 32 * sizeof(tlb_e[0]));		
    memset(tlb_LUT_r, 0, 0x100000 * sizeof(tlb_LUT_r[0]));		
@@ -59,23 +75,25 @@ void tlb_complete_loaded_entries(int entries_complete)
             tlb_e[i].vpn2 |= UINT32_C(0xFF) << 19;
             tlb_e[i].r = 3;
         }
-    /* The stored lookup tables of older states map every entry whatever its
-     * ASID; rebuild them from the entries (the load drops compiled code). */
-    memset(tlb_LUT_r, 0, 0x100000 * sizeof(tlb_LUT_r[0]));
-    memset(tlb_LUT_w, 0, 0x100000 * sizeof(tlb_LUT_w[0]));
+    /* Rebuild using the restored Status and ASID before the load sets PC. */
+    tlb_extended_entries = 0;
+    memset(tlb_LUT_r, 0, sizeof(tlb_LUT_r));
+    memset(tlb_LUT_w, 0, sizeof(tlb_LUT_w));
     for (i = 0; i < 32; i++)
+    {
+        tlb_extended_entries += tlb_entry_is_extended(&tlb_e[i]);
         tlb_map(&tlb_e[i]);
+    }
 }
 
 int tlb_entry_visible(const tlb *entry, uint32_t asid)
 {
-    /* VA bit 31 (VPN2 bit 18) decides what a sign-extended 32-bit address
-     * has in VPN2 39:32 and the region. */
-    const int upper = (entry->vpn2 >> 18) & 1;
     if (!entry->g && entry->asid != (asid & 0xFF))
         return 0;
-    return (entry->vpn2 >> 19) == (upper ? UINT32_C(0xFF) : 0)
-        && (entry->r & 3) == (upper ? 3 : 0);
+    /* Only low address bits reach the MMU. In 64-bit addressing mode
+     * they cannot rule out a mapping with a different region or VPN2 high. */
+    return !tlb_entry_is_extended(entry)
+        || cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]);
 }
 
 static uint32_t current_asid(void)
@@ -127,11 +145,11 @@ void tlb_map(tlb *entry)
             !(entry->start_even >= 0x80000000 && entry->end_even < 0xC0000000) &&
             entry->phys_even < 0x20000000)
         {
-            for (i=entry->start_even>>12;i<=entry->end_even>>12;i++)
+            for (i = entry->start_even >> 12; i <= entry->end_even >> 12; i++)
+            {
                 tlb_LUT_r[i] = UINT32_C(0x80000000) | (entry->phys_even + ((i << 12) - entry->start_even) + 0xFFF);
-            if (entry->d_even)
-                for (i=entry->start_even>>12;i<=entry->end_even>>12;i++)
-                    tlb_LUT_w[i] = UINT32_C(0x80000000) | (entry->phys_even + ((i << 12) - entry->start_even) + 0xFFF);
+                tlb_LUT_w[i] = entry->d_even ? tlb_LUT_r[i] : 0;
+            }
         }
     }
 
@@ -141,13 +159,126 @@ void tlb_map(tlb *entry)
             !(entry->start_odd >= 0x80000000 && entry->end_odd < 0xC0000000) &&
             entry->phys_odd < 0x20000000)
         {
-            for (i=entry->start_odd>>12;i<=entry->end_odd>>12;i++)
+            for (i = entry->start_odd >> 12; i <= entry->end_odd >> 12; i++)
+            {
                 tlb_LUT_r[i] = UINT32_C(0x80000000) | (entry->phys_odd + ((i << 12) - entry->start_odd) + 0xFFF);
-            if (entry->d_odd)
-                for (i=entry->start_odd>>12;i<=entry->end_odd>>12;i++)
-                    tlb_LUT_w[i] = UINT32_C(0x80000000) | (entry->phys_odd + ((i << 12) - entry->start_odd) + 0xFFF);
+                tlb_LUT_w[i] = entry->d_odd ? tlb_LUT_r[i] : 0;
+            }
         }
     }
+}
+
+/* Compiled code for the virtual pages of a mapping about to disappear is
+ * invalidated, keeping a hash of each page's bytes so that a mapping showing
+ * the same bytes there again revalidates it (tlb_pages_mapped). Only entries
+ * the lookup tables hold (visible to the current ASID) have pages to drop. */
+static void tlb_pages_unmapping(unsigned int idx)
+{
+   const tlb *e = &tlb_e[idx];
+   unsigned int half, i;
+   if (r4300emu == CORE_PURE_INTERPRETER || !tlb_entry_visible(e, g_cp0_regs[CP0_ENTRYHI_REG]))
+      return;
+   for (half = 0; half < 2; half++)
+   {
+      if (!(half ? e->v_odd : e->v_even))
+         continue;
+      for (i = (half ? e->start_odd : e->start_even) >> 12; i <= (half ? e->end_odd : e->end_even) >> 12; i++)
+      {
+         if (!tlb_LUT_r[i])
+            continue;
+         if(!invalid_code[i] &&(invalid_code[tlb_LUT_r[i]>>12] ||
+            invalid_code[(tlb_LUT_r[i]>>12)+0x20000]))
+            invalid_code[i] = 1;
+         if (!invalid_code[i])
+         {
+            blocks[i]->code_hash = XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4], 0x1000);
+            invalid_code[i] = 1;
+         }
+         else if (blocks[i])
+         {
+            blocks[i]->code_hash = 0;
+         }
+      }
+   }
+}
+
+static void tlb_pages_mapped(unsigned int idx)
+{
+   const tlb *e = &tlb_e[idx];
+   unsigned int half, i;
+   if (r4300emu == CORE_PURE_INTERPRETER || !tlb_entry_visible(e, g_cp0_regs[CP0_ENTRYHI_REG]))
+      return;
+   for (half = 0; half < 2; half++)
+   {
+      if (!(half ? e->v_odd : e->v_even))
+         continue;
+      for (i = (half ? e->start_odd : e->start_even) >> 12; i <= (half ? e->end_odd : e->end_even) >> 12; i++)
+      {
+         if(tlb_LUT_r[i] && blocks[i] && blocks[i]->code_hash)
+         {
+            if(blocks[i]->code_hash == XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4],0x1000))
+               invalid_code[i] = 0;
+         }
+      }
+   }
+}
+
+/* Truncation can alias two otherwise distinct entries. Rebuild in slot
+ * order whenever extended entries are installed, so removing an alias
+ * restores the underlying mapping and the same entries rebuild on load. */
+static void tlb_remove_mappings(int nonglobal_only)
+{
+    unsigned int i;
+    for (i = 0; i < 32; i++)
+        if (!nonglobal_only || !tlb_e[i].g)
+            tlb_pages_unmapping(i);
+    for (i = 0; i < 32; i++)
+        if (!nonglobal_only || !tlb_e[i].g)
+            tlb_unmap(&tlb_e[i]);
+}
+
+static void tlb_install_mappings(int nonglobal_only)
+{
+    unsigned int i;
+    for (i = 0; i < 32; i++)
+        if (!nonglobal_only || !tlb_e[i].g)
+            tlb_map(&tlb_e[i]);
+    for (i = 0; i < 32; i++)
+        if (!nonglobal_only || !tlb_e[i].g)
+            tlb_pages_mapped(i);
+}
+
+void tlb_switch_asid(uint32_t new_entryhi_low)
+{
+    const int nonglobal_only = !tlb_extended_entries;
+    tlb_remove_mappings(nonglobal_only);
+    g_cp0_regs[CP0_ENTRYHI_REG] = new_entryhi_low;
+    tlb_install_mappings(nonglobal_only);
+}
+
+void tlb_write_entry(unsigned int index, const tlb *entry)
+{
+    const int extended = tlb_entry_is_extended(entry);
+    if (tlb_extended_entries || extended)
+    {
+        tlb_remove_mappings(0);
+        tlb_extended_entries += extended - tlb_entry_is_extended(&tlb_e[index]);
+        tlb_e[index] = *entry;
+        tlb_install_mappings(0);
+        return;
+    }
+    tlb_pages_unmapping(index);
+    tlb_unmap(&tlb_e[index]);
+    tlb_e[index] = *entry;
+    tlb_map(&tlb_e[index]);
+    tlb_pages_mapped(index);
+}
+
+void tlb_change_addressing(uint32_t status)
+{
+    tlb_remove_mappings(0);
+    g_cp0_regs[CP0_STATUS_REG] = status;
+    tlb_install_mappings(0);
 }
 
 uint32_t physical_address_of_load(uint32_t vaddr)

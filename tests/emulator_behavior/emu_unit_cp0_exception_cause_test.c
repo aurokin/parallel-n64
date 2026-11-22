@@ -61,6 +61,7 @@ void cp0_update_count(void) {}
 uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 void cp0_set_fault_address(uint64_t vaddr) { g_cp0_regs[CP0_BADVADDR_REG] = (uint32_t)vaddr; }
+int tlb_entry_visible(const tlb *entry, uint32_t asid) { return entry->g || entry->asid == (asid & 0xFF); }
 void dyna_jump(void) {}
 void dyna_stop(void) {}
 void init_blocks(void) {}

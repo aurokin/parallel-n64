@@ -163,7 +163,7 @@ void TLB_refill_exception(uint32_t address, int w)
    {
       const tlb *e = &tlb_e[i];
       int valid, dirty;
-      if (!e->g && e->asid != asid)
+      if (!tlb_entry_visible(e, asid))
          continue;
       if (address >= e->start_even && address <= e->end_even)
          valid = e->v_even, dirty = e->d_even;

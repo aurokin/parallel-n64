@@ -57,13 +57,41 @@ void tlb_complete_loaded_entries(void)
             tlb_e[i].vpn2 |= UINT32_C(0xFF) << 19;
             tlb_e[i].r = 3;
         }
+    /* The stored lookup tables of older states map every entry whatever its
+     * ASID; rebuild them from the entries (the load drops compiled code). */
+    memset(tlb_LUT_r, 0, 0x100000 * sizeof(tlb_LUT_r[0]));
+    memset(tlb_LUT_w, 0, 0x100000 * sizeof(tlb_LUT_w[0]));
+    for (i = 0; i < 32; i++)
+        tlb_map(&tlb_e[i]);
 }
 
-/* The mapping loops count pages, not bytes: an entry ending at 0xFFFFFFFF
+int tlb_entry_visible(const tlb *entry, uint32_t asid)
+{
+    /* VA bit 31 (VPN2 bit 18) decides what a sign-extended 32-bit address
+     * has in VPN2 39:32 and the region. */
+    const int upper = (entry->vpn2 >> 18) & 1;
+    if (!entry->g && entry->asid != (asid & 0xFF))
+        return 0;
+    return (entry->vpn2 >> 19) == (upper ? UINT32_C(0xFF) : 0)
+        && (entry->r & 3) == (upper ? 3 : 0);
+}
+
+static uint32_t current_asid(void)
+{
+    return g_cp0_regs[CP0_ENTRYHI_REG] & 0xFF;
+}
+
+/* The lookup tables hold the entries visible to the current ASID: tlb_map and
+ * tlb_unmap act only on those, and a change of EntryHi's ASID moves the
+ * non-global entries in and out (MTC0, mips_instructions.def).
+ * The mapping loops count pages, not bytes: an entry ending at 0xFFFFFFFF
  * made a byte counter wrap to 0 and loop forever. */
 void tlb_unmap(tlb *entry)
 {
     unsigned int i;
+
+    if (!tlb_entry_visible(entry, current_asid()))
+        return;
 
     if (entry->v_even)
     {
@@ -87,6 +115,9 @@ void tlb_unmap(tlb *entry)
 void tlb_map(tlb *entry)
 {
     unsigned int i;
+
+    if (!tlb_entry_visible(entry, current_asid()))
+        return;
 
     if (entry->v_even)
     {

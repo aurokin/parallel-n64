@@ -59,8 +59,13 @@ extern uint32_t tlb_LUT_w[0x100000];
 void poweron_tlb(void);
 
 /* Completes entries loaded from a savestate written before entries kept VPN2
- * bits 39:32 and the region (see tlb.c). */
+ * bits 39:32 and the region, and rebuilds the lookup tables (see tlb.c). */
 void tlb_complete_loaded_entries(void);
+
+/* Whether an entry translates 32-bit addresses for `asid`: global or of that
+ * ASID, with the region and VPN2 39:32 a sign-extended address has (ares
+ * cpu/tlb.cpp load/store match on ASID or global, VPN2 and region). */
+int tlb_entry_visible(const tlb *entry, uint32_t asid);
 
 void tlb_unmap(tlb *entry);
 void tlb_map(tlb *entry);

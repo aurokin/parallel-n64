@@ -6459,6 +6459,58 @@ void gencvt_l_d(void)
 #endif
 }
 
+/* Native FPU compare, x86-64: ft then fs on the x87 stack, FUCOMIP, and the
+ * condition from ZF/CF for ordered operands. Unordered operands (a NaN, PF
+ * set) are the exceptional case: the shared instruction handles them (the
+ * Invalid Operation cause, flag and exception, see fpu_compare_unordered),
+ * placed before the ordered code and skipped by a JNP that replaces the JP
+ * the ordered path took before, so that path costs what it did. */
+enum fpu_compare_kind { FPU_COMPARE_FALSE, FPU_COMPARE_EQ, FPU_COMPARE_LT, FPU_COMPARE_LE };
+
+#ifdef __x86_64__
+static void gencompare(int is_double, enum fpu_compare_kind kind, native_type interp)
+{
+   unsigned int ordered, done;
+   if (is_double)
+   {
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
+      fld_preg64_qword(RAX);
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
+      fld_preg64_qword(RAX);
+   }
+   else
+   {
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
+      fld_preg64_dword(RAX);
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
+      fld_preg64_dword(RAX);
+   }
+   fucomip_fpreg(1);
+   ffree_fpreg(0);
+   jnp_rj(0);
+   ordered = code_length;
+   gencall_interp_flushed(RAX, interp);
+   jmp_imm_short(0);
+   done = code_length;
+   patch_jump8(ordered);
+   if (kind == FPU_COMPARE_FALSE)
+      and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000);
+   else
+   {
+      if (kind == FPU_COMPARE_EQ)
+         jne_rj(13); /* not equal: clear */
+      else if (kind == FPU_COMPARE_LT)
+         jae_rj(13);
+      else
+         ja_rj(13);
+      or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
+      jmp_imm_short(11); // 2
+      and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   }
+   patch_jump8(done);
+}
+#endif
+
 void genc_f_d(void)
 {
 #ifdef INTERPRET_C_F_D
@@ -6466,7 +6518,7 @@ void genc_f_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000);
+   gencompare(1, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_F_D);
 #else
    and_m32_imm32((unsigned int*)&FCR31, ~0x800000);
 #endif
@@ -6480,16 +6532,7 @@ void genc_un_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(13);
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
-   jmp_imm_short(11); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
+   gencompare(1, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_UN_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6512,17 +6555,7 @@ void genc_eq_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jne_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_EQ_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6546,17 +6579,7 @@ void genc_ueq_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jne_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_UEQ_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6580,17 +6603,7 @@ void genc_olt_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jae_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_OLT_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6614,17 +6627,7 @@ void genc_ult_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jae_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_ULT_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6648,17 +6651,7 @@ void genc_ole_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   ja_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_OLE_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6682,17 +6675,7 @@ void genc_ule_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   ja_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_ULE_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6716,13 +6699,7 @@ void genc_sf_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000);
+   gencompare(1, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_SF_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6742,16 +6719,7 @@ void genc_ngle_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(13);
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
-   jmp_imm_short(11); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
+   gencompare(1, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_NGLE_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6774,17 +6742,7 @@ void genc_seq_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jne_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_SEQ_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6808,17 +6766,7 @@ void genc_ngl_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jne_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_NGL_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6842,17 +6790,7 @@ void genc_lt_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jae_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_LT_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6876,17 +6814,7 @@ void genc_nge_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jae_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_NGE_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6910,17 +6838,7 @@ void genc_le_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   ja_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_LE_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -6944,17 +6862,7 @@ void genc_ngt_d(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.ft]));
-   fld_preg64_qword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
-   fld_preg64_qword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   ja_rj(13); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(1, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_NGT_D);
 #else
    mov_eax_memoffs32((unsigned int*)(&reg_cop1_double[dst->f.cf.ft]));
    fld_preg32_qword(EAX);
@@ -7459,7 +7367,7 @@ void genc_f_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000);
+   gencompare(0, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_F_S);
 #else
    and_m32_imm32((unsigned int*)&FCR31, ~0x800000);
 #endif
@@ -7473,16 +7381,7 @@ void genc_un_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(13);
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
-   jmp_imm_short(11); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
+   gencompare(0, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_UN_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7505,17 +7404,7 @@ void genc_eq_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jne_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_EQ_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7539,17 +7428,7 @@ void genc_ueq_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jne_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_UEQ_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7573,17 +7452,7 @@ void genc_olt_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jae_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_OLT_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7607,17 +7476,7 @@ void genc_ult_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jae_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_ULT_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7641,17 +7500,7 @@ void genc_ole_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   ja_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_OLE_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7675,17 +7524,7 @@ void genc_ule_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fucomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   ja_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_ULE_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7709,13 +7548,7 @@ void genc_sf_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000);
+   gencompare(0, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_SF_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7735,16 +7568,7 @@ void genc_ngle_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(13);
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
-   jmp_imm_short(11); // 2
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
+   gencompare(0, FPU_COMPARE_FALSE, (native_type)cached_interpreter_table.C_NGLE_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7767,17 +7591,7 @@ void genc_seq_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jne_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_SEQ_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7801,17 +7615,7 @@ void genc_ngl_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jne_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_EQ, (native_type)cached_interpreter_table.C_NGL_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7835,17 +7639,7 @@ void genc_lt_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   jae_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_LT_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7869,17 +7663,7 @@ void genc_nge_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   jae_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LT, (native_type)cached_interpreter_table.C_NGE_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7903,17 +7687,7 @@ void genc_le_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(15); /* unordered: clear */
-   ja_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_LE_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);
@@ -7937,17 +7711,7 @@ void genc_ngt_s(void)
 #else
    gencheck_cop1_unusable();
 #ifdef __x86_64__
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.ft]));
-   fld_preg64_dword(RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_simple[dst->f.cf.fs]));
-   fld_preg64_dword(RAX);
-   fcomip_fpreg(1);
-   ffree_fpreg(0);
-   jp_rj(2); /* unordered: set */
-   ja_rj(13);
-   or_m32rel_imm32((unsigned int*)&FCR31, 0x800000); // 11
-   jmp_imm_short(11); // 2
-   and_m32rel_imm32((unsigned int*)&FCR31, ~0x800000); // 11
+   gencompare(0, FPU_COMPARE_LE, (native_type)cached_interpreter_table.C_NGT_S);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg_cop1_simple[dst->f.cf.ft]));
    fld_preg32_dword(EAX);

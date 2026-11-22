@@ -850,6 +850,12 @@ static INLINE void jae_rj(unsigned char saut)
    put8(saut);
 }
 
+static INLINE void jnp_rj(unsigned char saut)
+{
+   put8(0x7B);
+   put8(saut);
+}
+
 static INLINE void jp_rj(unsigned char saut)
 {
    put8(0x7A);

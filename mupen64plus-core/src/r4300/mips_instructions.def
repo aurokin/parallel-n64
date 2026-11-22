@@ -827,6 +827,24 @@ DECLARE_INSTRUCTION(SD)
 }
 
 /* COP0 */
+/* Outside kernel mode (KSU user or supervisor, EXL and ERL clear) the COP0
+ * instructions need Status.CU0, else they raise a coprocessor-unusable
+ * exception naming coprocessor 0 (ares cpu/interpreter-scc.cpp MFC0, MTC0,
+ * TLBP..., ERET; n64-systemtest privilege "COP0 unusable in user mode").
+ * CACHE is not checked here, and the 64-bit DMFC0/DMTC0 are not refused in
+ * 32-bit user or supervisor mode (both need the privilege model this core
+ * lacks). */
+static int check_cop0_unusable(void)
+{
+   const uint32_t status = g_cp0_regs[CP0_STATUS_REG];
+   if ((status & (CP0_STATUS_EXL | CP0_STATUS_ERL | CP0_STATUS_CU0))
+         || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_K)
+      return 0;
+   set_exception_cause(CP0_CAUSE_EXCCODE_CPU);
+   exception_general();
+   return 1;
+}
+
 /* MFC0 reads bits 31:0 of the register sign-extended, DMFC0 all 64 bits
  * (registers narrower than 64 bits read zero-extended); the nonexistent
  * registers 7, 21-25 and 31 read the 64-bit value of the last MTC0/DMTC0
@@ -857,12 +875,14 @@ static uint64_t read_cop0_register(unsigned int index)
 
 DECLARE_INSTRUCTION(MFC0)
 {
+   if (check_cop0_unusable()) return;
    rrt = SE32((uint32_t)read_cop0_register(rfs));
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DMFC0)
 {
+   if (check_cop0_unusable()) return;
    rrt = (int64_t)read_cop0_register(rfs);
    ADD_TO_PC(1);
 }
@@ -894,6 +914,7 @@ static void deliver_interrupt_after_mtc0(void)
  * to setControlRegister for both); the decoders send both here. */
 DECLARE_INSTRUCTION(MTC0)
 {
+  if (check_cop0_unusable()) return;
   /* Every MTC0 updates the latch, even for nonexistent registers. */
   cp0_latch = (uint64_t)rrt;
 
@@ -2303,6 +2324,7 @@ DECLARE_INSTRUCTION(DSRA32)
 
 DECLARE_INSTRUCTION(TLBR)
 {
+   if (check_cop0_unusable()) return;
    int index;
    index = g_cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
    if (index < 32) /* the TLB has 32 entries */
@@ -2448,6 +2470,7 @@ static void TLBWrite(unsigned int idx)
 
 DECLARE_INSTRUCTION(TLBWI)
 {
+   if (check_cop0_unusable()) return;
    int index = g_cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
    if (index < 32) /* the TLB has 32 entries */
       TLBWrite(index);
@@ -2456,6 +2479,7 @@ DECLARE_INSTRUCTION(TLBWI)
 
 DECLARE_INSTRUCTION(TLBWR)
 {
+   if (check_cop0_unusable()) return;
    cp0_update_count();
    g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index(g_cp0_regs);
    TLBWrite(g_cp0_regs[CP0_RANDOM_REG]);
@@ -2464,6 +2488,7 @@ DECLARE_INSTRUCTION(TLBWR)
 
 DECLARE_INSTRUCTION(TLBP)
 {
+   if (check_cop0_unusable()) return;
    /* An entry matches on VPN2 39:13 above its page mask, the region and the
     * ASID unless it is global; a miss leaves Index 0x80000000, the index
     * bits cleared (ares cpu/interpreter-scc.cpp TLBP; n64-systemtest tlb
@@ -2489,6 +2514,7 @@ DECLARE_INSTRUCTION(TLBP)
 
 DECLARE_INSTRUCTION(ERET)
 {
+   if (check_cop0_unusable()) return;
    cp0_update_count();
    /* An error exception (reset, NMI) returns through ErrorEPC and clears
     * ERL; any other exception returns through EPC and clears EXL. */

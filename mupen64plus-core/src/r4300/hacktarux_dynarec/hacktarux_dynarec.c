@@ -907,6 +907,25 @@ static void gencall_interp_flushed(int scratch, native_type op)
    call_reg64(scratch);
 }
 
+/* DYNAREC_CHECK_BASE_SIGN_EXTENSION (build-time, off by default): with
+ * 32-bit addressing an address whose bits 63:32 are not the sign extension of
+ * bit 31 raises an address error (data_address_error). The inline RDRAM fast
+ * path forms the address from the base register's low word only; the switch
+ * adds a check that the base's upper word is all ones, sending anything else
+ * to the slow path, where the shared instruction decides. Within the fast
+ * path's range (kseg0/kseg1) no carry reaches bit 32, so the base's upper
+ * word alone decides. Off, a non-sign-extended base pointing into RDRAM
+ * through kseg0/kseg1 is accepted without an exception, on this engine only.
+ * Emits cmp dword [base + 4], -1; jne (13 bytes); returns the jne's end. */
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+static unsigned int genbase_sign_check(unsigned int *base_low)
+{
+   cmp_m32rel_imm32(base_low + 1, 0xFFFFFFFF);
+   jne_rj(0);
+   return code_length;
+}
+#endif
+
 /* Page index of the last store that hit decoded code, for code_store_hit. */
 static uint32_t code_store_page;
 
@@ -2348,9 +2367,15 @@ void genlb(void)
 #else
 
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    int gpr1, gpr2, base1, base2 = 0;
 
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
 
@@ -2369,15 +2394,11 @@ void genlb(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
 
-   mov_reg64_imm64(gpr1, (uint64_t) (dst+1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), gpr1);
-   mov_m32rel_xreg32((unsigned int *)(&address), gpr2);
-   mov_reg64_imm64(gpr1, (uint64_t) dst->f.i.rt);
-   mov_m64rel_xreg64((uint64_t *)(&rdword), gpr1);
-   shr_reg32_imm8(gpr2, 16);
-   mov_reg64_preg64x8preg64(gpr2, gpr2, base1);
-   call_reg64(gpr2);
+   gencall_interp_flushed(gpr1, (native_type)cached_interpreter_table.LB);
    movsx_xreg32_m8rel(gpr1, (unsigned char *)dst->f.i.rt);
    jmp_imm_short(24);
 
@@ -2431,9 +2452,15 @@ void genlh(void)
    gencallinterp((native_type)cached_interpreter_table.LH, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    int gpr1, gpr2, base1, base2 = 0;
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
 
@@ -2455,6 +2482,9 @@ void genlh(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -2517,9 +2547,15 @@ void genlw(void)
    gencallinterp((native_type)cached_interpreter_table.LW, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    int gpr1, gpr2, base1, base2 = 0;
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
 
@@ -2546,6 +2582,9 @@ void genlw(void)
    mov_reg32_preg64preg64(gpr1, gpr2, base1); // 3
    jmp_imm_short(0); // 2
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -2597,8 +2636,14 @@ void genlbu(void)
    gencallinterp((native_type)cached_interpreter_table.LBU, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    int gpr1, gpr2, base1, base2 = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
 
@@ -2617,15 +2662,11 @@ void genlbu(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
 
-   mov_reg64_imm64(gpr1, (uint64_t) (dst+1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), gpr1);
-   mov_m32rel_xreg32((unsigned int *)(&address), gpr2);
-   mov_reg64_imm64(gpr1, (uint64_t) dst->f.i.rt);
-   mov_m64rel_xreg64((uint64_t *)(&rdword), gpr1);
-   shr_reg32_imm8(gpr2, 16);
-   mov_reg64_preg64x8preg64(gpr2, gpr2, base1);
-   call_reg64(gpr2);
+   gencall_interp_flushed(gpr1, (native_type)cached_interpreter_table.LBU);
    mov_xreg32_m32rel(gpr1, (unsigned int *)dst->f.i.rt);
    jmp_imm_short(23);
 
@@ -2682,9 +2723,15 @@ void genlhu(void)
    gencallinterp((native_type)cached_interpreter_table.LHU, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    int gpr1, gpr2, base1, base2 = 0;
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
 
@@ -2706,6 +2753,9 @@ void genlhu(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -2771,9 +2821,15 @@ void genlwu(void)
    gencallinterp((native_type)cached_interpreter_table.LWU, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    int gpr1, gpr2, base1, base2 = 0;
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
 
@@ -2795,6 +2851,9 @@ void genlwu(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -2852,7 +2911,13 @@ void gensb(void)
    gencallinterp((native_type)cached_interpreter_table.SB, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    mov_xreg8_m8rel(CL, (unsigned char *)dst->f.i.rt);
    mov_xreg32_m32rel(EAX, (unsigned int *)dst->f.i.rs);
@@ -2871,17 +2936,16 @@ void gensb(void)
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(49);
+   je_rj(0);
+   jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_m8rel_xreg8((unsigned char *)(&cpu_byte), CL); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.SB);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&address)); // 7
    jmp_imm_short(25); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    mov_reg32_reg32(EAX, EBX); // 2
@@ -2935,8 +2999,14 @@ void gensh(void)
    gencallinterp((native_type)cached_interpreter_table.SH, 0);
 #else
 #if defined(__x86_64__)
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    mov_xreg16_m16rel(CX, (unsigned short *)dst->f.i.rt);
    mov_xreg32_m32rel(EAX, (unsigned int *)dst->f.i.rs);
@@ -2960,6 +3030,9 @@ void gensh(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3025,8 +3098,14 @@ void gensw(void)
    gencallinterp((native_type)cached_interpreter_table.SW, 0);
 #else
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    mov_xreg32_m32rel(ECX, (unsigned int *)dst->f.i.rt);
    mov_xreg32_m32rel(EAX, (unsigned int *)dst->f.i.rs);
@@ -3050,6 +3129,9 @@ void gensw(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3125,7 +3207,13 @@ void genlwc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)&reg[dst->f.lf.base]);
+#endif
    mov_xreg32_m32rel(EAX, (unsigned int *)(&reg[dst->f.lf.base]));
    add_eax_imm32((int)dst->f.lf.offset);
    mov_reg32_reg32(EBX, EAX);
@@ -3147,6 +3235,9 @@ void genlwc1(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3201,7 +3292,13 @@ void genldc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)&reg[dst->f.lf.base]);
+#endif
    mov_xreg32_m32rel(EAX, (unsigned int *)(&reg[dst->f.lf.base]));
    add_eax_imm32((int)dst->f.lf.offset);
    mov_reg32_reg32(EBX, EAX);
@@ -3223,6 +3320,9 @@ void genldc1(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3278,8 +3378,14 @@ void genld(void)
 #if defined(INTERPRET_LD) || !defined(__x86_64__)
    gencallinterp((native_type)cached_interpreter_table.LD, 0);
 #else
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    mov_xreg32_m32rel(EAX, (unsigned int *)dst->f.i.rs);
    add_eax_imm32((int)dst->f.i.immediate);
@@ -3302,6 +3408,9 @@ void genld(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3330,7 +3439,13 @@ void genswc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)&reg[dst->f.lf.base]);
+#endif
    mov_xreg64_m64rel(RDX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft]));
    mov_reg32_preg64(ECX, RDX);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&reg[dst->f.lf.base]));
@@ -3354,6 +3469,9 @@ void genswc1(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3413,7 +3531,13 @@ void gensdc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)&reg[dst->f.lf.base]);
+#endif
    mov_xreg64_m64rel(RSI, (uint64_t *)(&reg_cop1_double[dst->f.lf.ft]));
    mov_reg32_preg64(ECX, RSI);
    mov_reg32_preg64pimm32(EDX, RSI, 4);
@@ -3438,6 +3562,9 @@ void gensdc1(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 
@@ -3500,8 +3627,14 @@ void gensd(void)
 #else
 
 #ifdef __x86_64__
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   unsigned int base_check;
+#endif
    unsigned int misaligned = 0;
    free_registers_move_start();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
+#endif
 
    mov_xreg32_m32rel(ECX, (unsigned int *)dst->f.i.rt);
    mov_xreg32_m32rel(EDX, ((unsigned int *)dst->f.i.rt)+1);
@@ -3526,6 +3659,9 @@ void gensd(void)
    }
    je_rj(0);
    jump_start_rel8();
+#ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   patch_jump8(base_check);
+#endif
    if (!g_dev.r4300.recomp.fast_memory)
       patch_jump8(misaligned);
 

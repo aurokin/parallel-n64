@@ -922,6 +922,12 @@ ifeq ($(HAVE_LTCG),1)
   CPUFLAGS += -flto
 endif
 
+# 1: the recompiler also checks bits 63:32 of load/store base registers on its
+# inline RDRAM path (off by default; see hacktarux_dynarec.c genbase_sign_check).
+ifeq ($(DYNAREC_CHECK_BASE_SIGN_EXTENSION), 1)
+  DYNAFLAGS += -DDYNAREC_CHECK_BASE_SIGN_EXTENSION
+endif
+
 ASFLAGS     := $(ASFLAGS) $(CFLAGS) $(CPUFLAGS)
 
 ### Finalize ###

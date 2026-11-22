@@ -1017,6 +1017,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION
     DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
   target_compile_options(emu_cpu_harness PUBLIC -fcommon -msse2 -w)
+  # The recompiler's build-time switches (off by default, as in the core).
+  option(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION "Harness recompiler checks base bits 63:32 inline" OFF)
+  if(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION)
+    target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_CHECK_BASE_SIGN_EXTENSION)
+  endif()
   target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
 
   foreach(cpu_test link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid)

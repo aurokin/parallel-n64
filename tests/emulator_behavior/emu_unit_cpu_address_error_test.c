@@ -196,9 +196,12 @@ int main(void)
       not_sign_extended_case(e, "LW, base 0x00000000_A4000000", 0xA4000000u, 0x23, 0x10);
       not_sign_extended_case(e, "SW, base 0x00000000_A4000000", 0xA4000000u, 0x2B, 0x14);
       /* RDRAM through kseg0: the recompiler's inline RDRAM path takes the low
-       * 32 bits of the base without checking bits 63:32 (a deliberate
-       * omission, see the report), so only the interpreters are checked. */
+       * 32 bits of the base without checking bits 63:32 unless built with
+       * DYNAREC_CHECK_BASE_SIGN_EXTENSION, so by default only the
+       * interpreters are checked. */
+#ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
       if (e != ENGINE_DYNAREC)
+#endif
          not_sign_extended_case(e, "LW, base 0x00000000_80001F00", DATA, 0x23, 0x10);
       unaligned_jump_case(e);
    }

@@ -517,11 +517,13 @@ void check_interrupt(void)
 
 /* Delivers an interrupt exception. A synchronous exception taken while the
  * interrupt was pending left its code in Cause, so the code is reset here
- * rather than relying on whoever raised the interrupt to clear it. CE is left
- * as it was, as before. */
+ * rather than relying on whoever raised the interrupt to clear it. CE is
+ * cleared too: every exception writes it, 0 for all but coprocessor-unusable
+ * ones (ares cpu/exceptions.cpp trigger(); n64-systemtest
+ * exception_instructions "SoftwareInterrupt*" preset CE to 2 first). */
 static void wrapped_exception_general(void)
 {
-   g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_EXCCODE_MASK;
+   g_cp0_regs[CP0_CAUSE_REG] &= ~(CP0_CAUSE_EXCCODE_MASK | CP0_CAUSE_CE_MASK);
 #ifdef NEW_DYNAREC
    if (r4300emu == CORE_DYNAREC)
    {

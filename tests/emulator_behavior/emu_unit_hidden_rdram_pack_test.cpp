@@ -1,7 +1,8 @@
 // Hidden RDRAM goes into savestates packed two bits per halfword
 // (hidden_rdram_pack.hpp). Packing and unpacking must give back every
-// halfword's bits, the first and the last included, and a payload saved with
-// less RDRAM must leave the rest at the power-on value 3.
+// halfword's bits, the first and the last included, a payload saved with less
+// RDRAM must leave the rest at the power-on value 3, and the fast
+// formulations (wide-word, SSE2) must give the plain one's bytes exactly.
 #include "hidden_rdram_pack.hpp"
 
 #undef NDEBUG
@@ -70,6 +71,53 @@ int main()
 		unpack_hidden_rdram(packed.data(), packed.size(), back.data(), halfwords);
 		for (size_t i = 0; i < halfwords; i++)
 			assert(back[i] == (i < hidden.size() ? hidden[i] : 3));
+	}
+
+	// The fast formulations give the reference's bytes: random hidden bytes
+	// (only bits 1:0 matter; the rest must be ignored) at every length up to a
+	// few SSE2 steps past one, so every tail is covered, and at full size; and
+	// back, for packed payloads shorter than, equal to and longer than the
+	// halfwords to fill.
+	{
+		uint32_t x = 0x9E3779B9u;
+		auto next = [&x]() { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+		std::vector<size_t> lengths;
+		for (size_t n = 0; n <= 160; n += 4)
+			lengths.push_back(n);
+		lengths.push_back(4096 + 28);
+		lengths.push_back(halfwords);
+		for (size_t n : lengths)
+		{
+			std::vector<uint8_t> hidden(n);
+			for (auto &b : hidden)
+				b = uint8_t(next());
+			std::vector<uint8_t> ref(n / 4 + 1, 0xa5), fast(n / 4 + 1, 0xa5), wide(n / 4 + 1, 0xa5);
+			pack_hidden_rdram_reference(hidden.data(), n, ref.data());
+			pack_hidden_rdram(hidden.data(), n, fast.data());
+			pack_hidden_rdram_wide(hidden.data(), n, wide.data());
+			assert(fast == ref && wide == ref);   // including the untouched byte after
+#if defined(__SSE2__) || defined(_M_X64)
+			std::vector<uint8_t> sse2(n / 4 + 1, 0xa5);
+			pack_hidden_rdram_sse2(hidden.data(), n, sse2.data());
+			assert(sse2 == ref);
+#endif
+			for (size_t packed_size : { n / 4, n / 4 > 3 ? n / 4 - 3 : size_t(0), n / 4 + 1 })
+			{
+				for (size_t fill : { n, n > 5 ? n - 5 : size_t(0) })
+				{
+					std::vector<uint8_t> back_ref(fill + 1, 0xee), back_fast(fill + 1, 0xee), back_wide(fill + 1, 0xee);
+					unpack_hidden_rdram_reference(ref.data(), packed_size, back_ref.data(), fill);
+					unpack_hidden_rdram(ref.data(), packed_size, back_fast.data(), fill);
+					unpack_hidden_rdram_wide(ref.data(), packed_size, back_wide.data(), fill);
+					assert(back_fast == back_ref && back_wide == back_ref);
+#if defined(__SSE2__) || defined(_M_X64)
+					std::vector<uint8_t> back_sse2(fill + 1, 0xee);
+					unpack_hidden_rdram_sse2(ref.data(), packed_size, back_sse2.data(), fill);
+					assert(back_sse2 == back_ref);
+#endif
+				}
+			}
+		}
 	}
 
 	// No payload: everything is 3.

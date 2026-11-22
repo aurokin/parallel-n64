@@ -937,6 +937,22 @@ static void patch_jump8(unsigned int after_jump)
    (*inst_pointer)[after_jump - 1] = (unsigned char)distance;
 }
 
+/* Calls the interpreter's instruction `op` for the instruction being
+ * compiled from inside native code whose registers are already written back
+ * (free_registers_move_start), as the slow path of a native fast path. Used
+ * by inline loads and stores, whose interpreter instruction repeats the access
+ * with all its checks (alignment, address range, TLB, device handlers) and
+ * raises any exception: misaligned addresses never pass their fast-path test
+ * (see the access masks), so the aligned RDRAM fast path needs no instruction
+ * of its own for them. */
+static void gencall_interp_flushed(int scratch, native_type op)
+{
+   mov_reg64_imm64(scratch, (uint64_t) dst);
+   mov_m64rel_xreg64((uint64_t *)(&PC), scratch);
+   mov_reg64_imm64(scratch, (uint64_t) op);
+   call_reg64(scratch);
+}
+
 /* Page index of the last store that hit decoded code, for code_store_hit. */
 static uint32_t code_store_page;
 
@@ -2460,6 +2476,7 @@ void genlh(void)
 #else
 #ifdef __x86_64__
    int gpr1, gpr2, base1, base2 = 0;
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
@@ -2467,11 +2484,14 @@ void genlh(void)
    mov_reg64_imm64(base1, (uint64_t) readmemh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
+      and_reg32_imm32(gpr1, 0xDF800000 | 1);
       cmp_reg32_imm32(gpr1, 0x80000000);
    }
    else
    {
+      test_reg32_imm32(gpr1, 1);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(base2, (uint64_t) read_rdramh);
       shr_reg32_imm8(gpr1, 16);
       mov_reg64_preg64x8preg64(gpr1, gpr1, base1);
@@ -2479,15 +2499,10 @@ void genlh(void)
    }
    je_rj(0);
    jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(gpr1, (uint64_t) (dst+1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), gpr1);
-   mov_m32rel_xreg32((unsigned int *)(&address), gpr2);
-   mov_reg64_imm64(gpr1, (uint64_t) dst->f.i.rt);
-   mov_m64rel_xreg64((uint64_t *)(&rdword), gpr1);
-   shr_reg32_imm8(gpr2, 16);
-   mov_reg64_preg64x8preg64(gpr2, gpr2, base1);
-   call_reg64(gpr2);
+   gencall_interp_flushed(gpr1, (native_type)cached_interpreter_table.LH);
    movsx_xreg32_m16rel(gpr1, (unsigned short *)dst->f.i.rt);
    jmp_imm_short(24);
 
@@ -2547,6 +2562,7 @@ void genlw(void)
 #else
 #ifdef __x86_64__
    int gpr1, gpr2, base1, base2 = 0;
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
@@ -2554,11 +2570,14 @@ void genlw(void)
    mov_reg64_imm64(base1, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
+      and_reg32_imm32(gpr1, 0xDF800000 | 3);
       cmp_reg32_imm32(gpr1, 0x80000000);
    }
    else
    {
+      test_reg32_imm32(gpr1, 3);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(base2, (uint64_t) read_rdram);
       shr_reg32_imm8(gpr1, 16);
       mov_reg64_preg64x8preg64(gpr1, gpr1, base1);
@@ -2571,15 +2590,10 @@ void genlw(void)
    mov_reg32_preg64preg64(gpr1, gpr2, base1); // 3
    jmp_imm_short(0); // 2
    jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(gpr1, (uint64_t) (dst+1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), gpr1);
-   mov_m32rel_xreg32((unsigned int *)(&address), gpr2);
-   mov_reg64_imm64(gpr1, (uint64_t) dst->f.i.rt);
-   mov_m64rel_xreg64((uint64_t *)(&rdword), gpr1);
-   shr_reg32_imm8(gpr2, 16);
-   mov_reg64_preg64x8preg64(gpr1, gpr2, base1);
-   call_reg64(gpr1);
+   gencall_interp_flushed(gpr1, (native_type)cached_interpreter_table.LW);
    mov_xreg32_m32rel(gpr1, (unsigned int *)(dst->f.i.rt));
 
    jump_end_rel8();
@@ -2713,6 +2727,7 @@ void genlhu(void)
 #else
 #ifdef __x86_64__
    int gpr1, gpr2, base1, base2 = 0;
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
@@ -2720,11 +2735,14 @@ void genlhu(void)
    mov_reg64_imm64(base1, (uint64_t) readmemh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
+      and_reg32_imm32(gpr1, 0xDF800000 | 1);
       cmp_reg32_imm32(gpr1, 0x80000000);
    }
    else
    {
+      test_reg32_imm32(gpr1, 1);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(base2, (uint64_t) read_rdramh);
       shr_reg32_imm8(gpr1, 16);
       mov_reg64_preg64x8preg64(gpr1, gpr1, base1);
@@ -2732,15 +2750,10 @@ void genlhu(void)
    }
    je_rj(0);
    jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(gpr1, (uint64_t) (dst+1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), gpr1);
-   mov_m32rel_xreg32((unsigned int *)(&address), gpr2);
-   mov_reg64_imm64(gpr1, (uint64_t) dst->f.i.rt);
-   mov_m64rel_xreg64((uint64_t *)(&rdword), gpr1);
-   shr_reg32_imm8(gpr2, 16);
-   mov_reg64_preg64x8preg64(gpr2, gpr2, base1);
-   call_reg64(gpr2);
+   gencall_interp_flushed(gpr1, (native_type)cached_interpreter_table.LHU);
    mov_xreg32_m32rel(gpr1, (unsigned int *)dst->f.i.rt);
    jmp_imm_short(23);
 
@@ -2803,6 +2816,7 @@ void genlwu(void)
 #else
 #ifdef __x86_64__
    int gpr1, gpr2, base1, base2 = 0;
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    ld_register_alloc(&gpr1, &gpr2, &base1, &base2);
@@ -2810,11 +2824,14 @@ void genlwu(void)
    mov_reg64_imm64(base1, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
+      and_reg32_imm32(gpr1, 0xDF800000 | 3);
       cmp_reg32_imm32(gpr1, 0x80000000);
    }
    else
    {
+      test_reg32_imm32(gpr1, 3);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(base2, (uint64_t) read_rdram);
       shr_reg32_imm8(gpr1, 16);
       mov_reg64_preg64x8preg64(gpr1, gpr1, base1);
@@ -2822,15 +2839,10 @@ void genlwu(void)
    }
    je_rj(0);
    jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(gpr1, (uint64_t) (dst+1));
-   mov_m64rel_xreg64((uint64_t *)(&PC), gpr1);
-   mov_m32rel_xreg32((unsigned int *)(&address), gpr2);
-   mov_reg64_imm64(gpr1, (uint64_t) dst->f.i.rt);
-   mov_m64rel_xreg64((uint64_t *)(&rdword), gpr1);
-   shr_reg32_imm8(gpr2, 16);
-   mov_reg64_preg64x8preg64(gpr2, gpr2, base1);
-   call_reg64(gpr2);
+   gencall_interp_flushed(gpr1, (native_type)cached_interpreter_table.LWU);
    mov_xreg32_m32rel(gpr1, (unsigned int *)dst->f.i.rt);
    jmp_imm_short(19);
 
@@ -2967,6 +2979,7 @@ void gensh(void)
    gencallinterp((native_type)cached_interpreter_table.SH, 0);
 #else
 #if defined(__x86_64__)
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    mov_xreg16_m16rel(CX, (unsigned short *)dst->f.i.rt);
@@ -2976,27 +2989,28 @@ void gensh(void)
    mov_reg64_imm64(RSI, (uint64_t) writememh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 1);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 1);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) write_rdramh);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(50);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_m16rel_xreg16((unsigned short *)(&cpu_hword), CX); // 8
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.SH);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&address)); // 7
    jmp_imm_short(26); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    mov_reg32_reg32(EAX, EBX); // 2
@@ -3055,6 +3069,7 @@ void gensw(void)
    gencallinterp((native_type)cached_interpreter_table.SW, 0);
 #else
 #ifdef __x86_64__
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    mov_xreg32_m32rel(ECX, (unsigned int *)dst->f.i.rt);
@@ -3064,27 +3079,28 @@ void gensw(void)
    mov_reg64_imm64(RSI, (uint64_t) writemem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 3);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 3);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) write_rdram);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(49);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&cpu_word), ECX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.SW);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&address)); // 7
    jmp_imm_short(21); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    mov_reg32_reg32(EAX, EBX); // 2
@@ -3153,33 +3169,34 @@ void genlwc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+   unsigned int misaligned = 0;
    mov_xreg32_m32rel(EAX, (unsigned int *)(&reg[dst->f.lf.base]));
    add_eax_imm32((int)dst->f.lf.offset);
    mov_reg32_reg32(EBX, EAX);
    mov_reg64_imm64(RSI, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 3);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 3);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) read_rdram);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(49);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_xreg64_m64rel(RDX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft])); // 7
-   mov_m64rel_xreg64((uint64_t *)(&rdword), RDX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.LWC1);
    jmp_imm_short(28); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
@@ -3228,33 +3245,34 @@ void genldc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+   unsigned int misaligned = 0;
    mov_xreg32_m32rel(EAX, (unsigned int *)(&reg[dst->f.lf.base]));
    add_eax_imm32((int)dst->f.lf.offset);
    mov_reg32_reg32(EBX, EAX);
    mov_reg64_imm64(RSI, (uint64_t) readmemd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 7);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 7);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) read_rdramd);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(49);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_xreg64_m64rel(RDX, (uint64_t *)(&reg_cop1_double[dst->f.lf.ft])); // 7
-   mov_m64rel_xreg64((uint64_t *)(&rdword), RDX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.LDC1);
    jmp_imm_short(39); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
@@ -3304,6 +3322,7 @@ void genld(void)
 #if defined(INTERPRET_LD) || !defined(__x86_64__)
    gencallinterp((native_type)cached_interpreter_table.LD, 0);
 #else
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    mov_xreg32_m32rel(EAX, (unsigned int *)dst->f.i.rs);
@@ -3312,28 +3331,28 @@ void genld(void)
    mov_reg64_imm64(RSI, (uint64_t) readmemd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 7);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 7);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) read_rdramd);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(59);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_reg64_imm64(RAX, (uint64_t) dst->f.i.rt); // 10
-   mov_m64rel_xreg64((uint64_t *)(&rdword), RAX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.LD);
    mov_xreg64_m64rel(RAX, (uint64_t *)(dst->f.i.rt)); // 7
    jmp_imm_short(33); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    and_reg32_imm32(EBX, 0x7FFFFF); // 6
@@ -3355,6 +3374,7 @@ void genswc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+   unsigned int misaligned = 0;
    mov_xreg64_m64rel(RDX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft]));
    mov_reg32_preg64(ECX, RDX);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&reg[dst->f.lf.base]));
@@ -3363,27 +3383,28 @@ void genswc1(void)
    mov_reg64_imm64(RSI, (uint64_t) writemem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 3);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 3);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) write_rdram);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(49);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&cpu_word), ECX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.SWC1);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&address)); // 7
    jmp_imm_short(21); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    mov_reg32_reg32(EAX, EBX); // 2
@@ -3436,6 +3457,7 @@ void gensdc1(void)
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
+   unsigned int misaligned = 0;
    mov_xreg64_m64rel(RSI, (uint64_t *)(&reg_cop1_double[dst->f.lf.ft]));
    mov_reg32_preg64(ECX, RSI);
    mov_reg32_preg64pimm32(EDX, RSI, 4);
@@ -3445,28 +3467,28 @@ void gensdc1(void)
    mov_reg64_imm64(RSI, (uint64_t) writememd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 7);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 7);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) write_rdramd);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(56);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&cpu_dword), ECX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&cpu_dword)+1, EDX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.SDC1);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&address)); // 7
    jmp_imm_short(28); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    mov_reg32_reg32(EAX, EBX); // 2
@@ -3522,6 +3544,7 @@ void gensd(void)
 #else
 
 #ifdef __x86_64__
+   unsigned int misaligned = 0;
    free_registers_move_start();
 
    mov_xreg32_m32rel(ECX, (unsigned int *)dst->f.i.rt);
@@ -3532,28 +3555,28 @@ void gensd(void)
    mov_reg64_imm64(RSI, (uint64_t) writememd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_eax_imm32(0xDF800000 | 7);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
+      test_reg32_imm32(EAX, 7);
+      jne_rj(0);
+      misaligned = code_length;
       mov_reg64_imm64(RDI, (uint64_t) write_rdramd);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(56);
+   je_rj(0);
+   jump_start_rel8();
+   if (!g_dev.r4300.recomp.fast_memory)
+      patch_jump8(misaligned);
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&cpu_dword), ECX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&cpu_dword)+1, EDX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
+   gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.SD);
    mov_xreg32_m32rel(EAX, (unsigned int *)(&address)); // 7
    jmp_imm_short(28); // 2
+   jump_end_rel8();
 
    mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
    mov_reg32_reg32(EAX, EBX); // 2

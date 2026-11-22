@@ -27,6 +27,7 @@
 #include "api/debugger.h"
 #include "api/m64p_types.h"
 #include "cached_interp.h"
+#include "exception.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
 #include "interrupt.h"
@@ -68,7 +69,12 @@ cpu_instruction_table current_instruction_table;
 void generic_jump_to(uint32_t address)
 {
    if (r4300emu == CORE_PURE_INTERPRETER)
+   {
       PC->addr = address;
+      /* ERET to an unaligned EPC; jump_to_func checks for the others. */
+      if (address & 3)
+         address_error_exception((uint64_t)(int64_t)(int32_t)address, 2);
+   }
    else {
 #if NEW_DYNAREC
       if (r4300emu == CORE_DYNAREC)

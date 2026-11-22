@@ -179,6 +179,19 @@ void TLB_refill_exception(uint32_t address, int w)
    access_exception(exccode, (uint64_t)(int64_t)(int32_t)address, w, vector);
 }
 
+void address_error_exception(uint64_t vaddr, int w)
+{
+   access_exception(w == 1 ? CP0_CAUSE_EXCCODE_ADES : CP0_CAUSE_EXCCODE_ADEL, vaddr, w, 0x180);
+}
+
+int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
+{
+   if (!(vaddr & align_mask) && cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]))
+      return 0;
+   address_error_exception(vaddr, store);
+   return 1;
+}
+
 void exception_general(void)
 {
    cp0_update_count();

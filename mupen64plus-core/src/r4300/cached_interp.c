@@ -97,7 +97,8 @@ uint32_t jump_to_address;
          } \
          else if (take_jump && !skip_jump) \
          { \
-            PC=actual->block+((jump_target-actual->start)>>2); \
+            if (jump_target & 3) { jump_to(jump_target); } \
+            else PC=actual->block+((jump_target-actual->start)>>2); \
          } \
       } \
       else \
@@ -625,6 +626,15 @@ void jump_to_func(void)
 {
    unsigned int paddr;
    if (skip_jump) return;
+   /* Fetching from an unaligned address (JR, JALR or ERET to one) raises an
+    * address error with EPC and BadVAddr the target (ares cpu/cpu.cpp
+    * instruction fetch; n64-systemtest address_error_exception "Unaligned
+    * jump exception"). */
+   if (addr & 3)
+   {
+      address_error_exception((uint64_t)(int64_t)(int32_t)addr, 2);
+      return;
+   }
    paddr = update_invalid_addr(addr);
    if (!paddr) return;
    actual = blocks[addr>>12];

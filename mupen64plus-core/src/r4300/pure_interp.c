@@ -78,6 +78,8 @@ static void InterpretOpcode(void);
         if (take_jump && !skip_jump) \
         { \
           interp_PC.addr = jump_target; \
+          if (jump_target & 3) \
+            address_error_exception((uint64_t)(int64_t)(int32_t)jump_target, 2); \
         } \
       } \
       else \

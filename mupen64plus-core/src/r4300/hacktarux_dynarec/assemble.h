@@ -392,6 +392,14 @@ static INLINE void cmp_xreg64_m64rel(int xreg64, uint64_t *m64)
    put8(0x87 | ((xreg64 & 7) << 3));
    put32(offset);
 }
+/* test reg32, imm32 (EAX..EDI) */
+static INLINE void test_reg32_imm32(int reg32, unsigned int imm32)
+{
+   put8(0xF7);
+   put8(0xC0 + reg32);
+   put32(imm32);
+}
+
 #else
 static INLINE void or_reg32_reg32(unsigned int reg1, unsigned int reg2)
 {

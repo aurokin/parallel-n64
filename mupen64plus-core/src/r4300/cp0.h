@@ -162,6 +162,18 @@ void cp0_derive_upper_halves(void);
  * EntryHi keeps the previous ASID). */
 void cp0_set_fault_address(uint64_t vaddr);
 
+/* Whether the mode Status selects uses 64-bit addresses: KX in kernel mode
+ * (KSU 0, or EXL or ERL set), SX in supervisor mode, UX in user mode (KSU 2;
+ * the reserved KSU 3 behaves as user mode, as in ares cpu/context.cpp). */
+static inline int cp0_addressing_is_64bit(uint32_t status)
+{
+    if ((status & (CP0_STATUS_EXL | CP0_STATUS_ERL)) || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_K)
+        return (status & CP0_STATUS_KX) != 0;
+    if ((status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_S)
+        return (status & CP0_STATUS_SX) != 0;
+    return (status & CP0_STATUS_UX) != 0;
+}
+
 void init_cp0(unsigned int _count_per_op);
 
 void poweron_cp0(void);

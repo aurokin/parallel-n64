@@ -2077,6 +2077,7 @@ static void RCACHE(void)
 {
    recomp_func = gencache;
    dst->ops = current_instruction_table.CACHE;
+   recompile_standard_i_type();
 }
 
 static void RLL(void)

@@ -1392,6 +1392,15 @@ static INLINE void mov_preg64pimm32_reg32(int reg1, unsigned int imm32, int reg2
    put32(imm32);
 }
 
+/* mov dword [reg64 + imm8], imm32 (reg64 not RSP) */
+static INLINE void mov_preg64pimm8_imm32(int reg64, unsigned char imm8, unsigned int imm32)
+{
+   put8(0xC7);
+   put8(0x40 | reg64);
+   put8(imm8);
+   put32(imm32);
+}
+
 static INLINE void mov_preg64pimm8_reg64(int reg1, unsigned int imm8, int reg2)
 {
    put8(0x48);

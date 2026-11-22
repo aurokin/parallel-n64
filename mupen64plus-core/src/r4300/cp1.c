@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "cp0.h"
+#include "cp1_private.h"
 
 #include "new_dynarec/new_dynarec.h"
 
@@ -39,6 +40,8 @@ extern uint32_t FCR0, FCR31;
 #endif
 
 int64_t reg_cop1_fgr_64[32];
+float *reg_cop1_fs_simple[32];
+int64_t *reg_cop1_fgr[32];
 
 /* This is the x86 version of the rounding mode contained in FCR31.
  * It should not really be here. Its size should also really be uint16_t,
@@ -171,6 +174,47 @@ void shuffle_fpr_data(uint32_t oldStatus, uint32_t newStatus)
    }
 }
 
+/* Status.FR changes how instructions name the FPU registers, not the register
+ * file, which always holds 32 64-bit registers (ares cpu/interpreter-fpu.cpp
+ * fgr_t/fgr_s/fgr_d; n64-systemtest cop1/full_vs_half_mode.rs). With FR=1
+ * register i is reg_cop1_fgr_64[i]. With FR=0 this core keeps register 2k in
+ * reg_cop1_fgr_64[k] (its halves are the even and odd 32-bit registers of the
+ * pair, the FR=0 layout savestates have always stored through
+ * shuffle_fpr_data) and register 2k+1, which FR=0 code mostly cannot see, in
+ * reg_cop1_fgr_64[16 + k]. A mode change moves the registers between the two
+ * placements without changing them. */
+void cp1_switch_fr_mode(uint32_t oldStatus, uint32_t newStatus)
+{
+   int64_t old_regs[32];
+   int k;
+   if ((newStatus & CP0_STATUS_FR) == (oldStatus & CP0_STATUS_FR))
+      return;
+   memcpy(old_regs, reg_cop1_fgr_64, sizeof(old_regs));
+   for (k = 0; k < 16; k++)
+   {
+      if (newStatus & CP0_STATUS_FR)
+      {
+         reg_cop1_fgr_64[2 * k] = old_regs[k];
+         reg_cop1_fgr_64[2 * k + 1] = old_regs[16 + k];
+      }
+      else
+      {
+         reg_cop1_fgr_64[k] = old_regs[2 * k];
+         reg_cop1_fgr_64[16 + k] = old_regs[2 * k + 1];
+      }
+   }
+}
+
+/* The register views, by the role an operand plays (ares fgr_*):
+ * - reg_cop1_simple: 32-bit transfers (MTC1, MFC1, LWC1, SWC1): with FR=0 an
+ *   odd index is the upper half of the even register;
+ * - reg_cop1_double: 64-bit transfers (DMTC1, DMFC1, LDC1, SDC1) and fs of
+ *   D/L operations: with FR=0 the even register of the pair;
+ * - reg_cop1_fs_simple: fs of S/W operations: with FR=0 the lower half of the
+ *   even register;
+ * - reg_cop1_fgr: register i itself, for ft and for results; a 32-bit result
+ *   clears the upper half.
+ * With FR=1 all of them name register i. */
 void set_fpr_pointers(uint32_t newStatus)
 {
    int i;
@@ -181,11 +225,9 @@ void set_fpr_pointers(uint32_t newStatus)
       for (i = 0; i < 32; i++)
       {
          reg_cop1_double[i] = (double*) &reg_cop1_fgr_64[i];
-#ifdef MSB_FIRST
-         reg_cop1_simple[i] = ((float*) &reg_cop1_fgr_64[i]) + 1;
-#else
-         reg_cop1_simple[i] = ((float*) &reg_cop1_fgr_64[i]);
-#endif
+         reg_cop1_simple[i] = ((float*) &reg_cop1_fgr_64[i]) + COP1_LO_WORD;
+         reg_cop1_fs_simple[i] = reg_cop1_simple[i];
+         reg_cop1_fgr[i] = &reg_cop1_fgr_64[i];
       }
    }
    else
@@ -193,11 +235,9 @@ void set_fpr_pointers(uint32_t newStatus)
       for (i = 0; i < 32; i++)
       {
          reg_cop1_double[i] = (double*) &reg_cop1_fgr_64[i>>1];
-#ifdef MSB_FIRST
-         reg_cop1_simple[i] = ((float*) &reg_cop1_fgr_64[i>>1]) + ((i & 1) ^ 1);
-#else
-         reg_cop1_simple[i] = ((float*) &reg_cop1_fgr_64[i>>1]) + ((i & 1) ^ 0);
-#endif
+         reg_cop1_simple[i] = ((float*) &reg_cop1_fgr_64[i>>1]) + ((i & 1) ? COP1_HI_WORD : COP1_LO_WORD);
+         reg_cop1_fs_simple[i] = ((float*) &reg_cop1_fgr_64[i>>1]) + COP1_LO_WORD;
+         reg_cop1_fgr[i] = (i & 1) ? &reg_cop1_fgr_64[16 + (i>>1)] : &reg_cop1_fgr_64[i>>1];
       }
    }
 }

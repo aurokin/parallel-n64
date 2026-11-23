@@ -2395,6 +2395,8 @@ static void mark_code_alias(uint32_t address)
 /**********************************************************************
  ********************* recompile a block of code **********************
  **********************************************************************/
+static int is_jump(void);
+
 void recompile_block(const uint32_t *source, struct precomp_block *block, uint32_t func)
 {
    uint32_t i;
@@ -2404,6 +2406,8 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    dst_block = block;
 
    block->code_hash = 0;
+   if ((func & 0xfff) == 0)
+      block->first_word = *source;
 
 #ifdef DYNAREC
    if (r4300emu == CORE_DYNAREC)
@@ -2450,6 +2454,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
          if (entry->reg_cache_infos.native_entry)
             free_all_registers();
          unsigned int entry_offset = code_length;
+         gencheck_fetch(SRC, is_jump() && i + 1 < (uint32_t)length);
          recomp_func();
          entry->local_addr = entry->reg_cache_infos.native_entry ? entry_offset : i * block->stub_size;
 #else
@@ -2520,6 +2525,9 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    if (r4300emu == CORE_DYNAREC)
    {
       free_all_registers();
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      finish_fetch_exits();
+#endif
       passe2(block->block, (func&0xFFF)/4, i, block);
       block->code_length = code_length;
       block->max_code_length = max_code_length;

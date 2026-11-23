@@ -225,7 +225,7 @@ static void FIN_BLOCK(void)
       jump_to((PC-1)->addr+4);
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
       if (r4300emu == CORE_DYNAREC)
-         return;  /* jump_to installed the native entry */
+         return;  /* jump_to installed the checked native entry */
 #endif
 #if 0
 #ifdef DBG
@@ -254,6 +254,20 @@ static void FIN_BLOCK(void)
        * first instruction would run twice. */
       if (!skip_jump)
       {
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+         /* C executes this slot while its branch is pending, bypassing the
+          * native fetch check. Validate its decoded word before calling it. */
+         if (r4300emu == CORE_DYNAREC && PC->ops != current_instruction_table.NOTCOMPILED &&
+             PC->ops != current_instruction_table.NOTCOMPILED2)
+         {
+            uint32_t *word = fast_mem_access(PC->addr);
+            if (word == NULL || actual->first_word != *word)
+            {
+               invalid_code[PC->addr >> 12] = 1;
+               jump_to(PC->addr);
+            }
+         }
+#endif
          PC->ops();
          actual = blk;
          PC = inst+1;
@@ -290,7 +304,7 @@ void dynarec_compile_entry(void)
    if (PC->ops != current_instruction_table.NOTCOMPILED &&
        PC->ops != current_instruction_table.NOTCOMPILED2)
    {
-      /* A new interior target. Rebuild links and keep the
+      /* A new interior target or a stale fetch. Rebuild links and keep the
        * new entry boundary when another trace is compiled across this PC. */
       PC->reg_cache_infos.native_entry = 1;
       invalid_code[PC->addr >> 12] = 1;

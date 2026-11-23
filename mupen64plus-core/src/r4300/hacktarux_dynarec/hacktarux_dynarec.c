@@ -1057,6 +1057,61 @@ void dynarec_finish_branch_after_code_store(void)
 
 /* global functions */
 
+#ifdef __x86_64__
+/* R15 is the GPR base. Static RAM and TLB tables within displacement
+ * range need only one memory compare on the ordinary fetch path. */
+static int near_register_file(const void *address)
+{
+   int64_t distance = (int64_t)(uintptr_t)address - (int64_t)(uintptr_t)reg;
+   return distance >= INT32_MIN && distance <= INT32_MAX;
+}
+
+static void compare_fetch_word(const uint32_t *address)
+{
+   if (near_register_file(address))
+      cmp_m32rel_imm32((uint32_t *)address, *address);
+   else
+   {
+      put8(0x49); put8(0xba); put64((uintptr_t)address); /* MOV R10, address */
+      put8(0x41); put8(0x81); put8(0x3a); /* CMP dword ptr [R10], imm32 */
+      put32(*address);
+   }
+}
+
+/* Device writes can bypass the CPU store checks. A stale native entry must
+ * leave before executing its opcode or its inlined delay slot. An outlined exit
+ * materializes the lexical register cache only when a comparison fails. */
+void gencheck_fetch(const uint32_t *source, int with_slot)
+{
+   unsigned int stub = ((dst->addr & 0xfff) >> 2) * dst_block->stub_size;
+   if ((dst->addr & 0xc0000000u) != 0x80000000u)
+   {
+      uint32_t *mapping = &tlb_LUT_r[dst->addr >> 12];
+      compare_fetch_word(mapping);
+      gen_fetch_miss_jump(stub);
+   }
+   if (with_slot)
+   {
+      uint64_t pair;
+      memcpy(&pair, source, sizeof(pair));
+      put8(0x49); put8(0xbb); put64(pair); /* MOV R11, pair */
+      if (near_register_file(source))
+      {
+         put8(0x4d); put8(0x3b); put8(0x9f); /* CMP R11, [R15+disp32] */
+         put32(rel_r15_offset((void *)source, "fetch pair"));
+      }
+      else
+      {
+         put8(0x49); put8(0xba); put64((uintptr_t)source);
+         put8(0x4d); put8(0x3b); put8(0x1a); /* CMP R11, [R10] */
+      }
+   }
+   else
+      compare_fetch_word(source);
+   gen_fetch_miss_jump(stub);
+}
+#endif
+
 void gennotcompiled(void)
 {
 #ifdef __x86_64__

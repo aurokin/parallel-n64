@@ -67,6 +67,34 @@ static void check_sp_bank(enum cpu_engine engine)
    failures += !ok;
 }
 
+/* A plugin can write RDRAM through its pointer and return to the same
+ * native trace. The changed word follows arithmetic with dirty GPRs. */
+static unsigned int patch_address;
+
+static void patch_fallthrough(void)
+{
+   cpu_harness_write_word(patch_address, mips_addiu(T1, T1, 7));
+}
+
+static void check_fallthrough(void)
+{
+   struct mips_program p = {0};
+   emit_li(&p, T0, CPU_HARNESS_HOOK);
+   emit(&p, mips_sw(R0, 0, T0));
+   emit(&p, mips_addiu(T1, R0, -3));
+   emit(&p, mips_addiu(T2, T1, -8));
+   patch_address = CODE + 4 * p.count;
+   emit(&p, mips_addiu(T1, T1, 1));
+   emit_stop(&p);
+   cpu_harness_set_hook(patch_fallthrough);
+   int ok = cpu_harness_run(ENGINE_DYNAREC, p.words, p.count, CODE)
+         && cpu_harness_gpr(T1) == 4 && cpu_harness_gpr(T2) == (uint64_t)-11;
+   printf("%s callback patch on lexical fallthrough: t1=%lld t2=%lld\n",
+          ok ? "ok  " : "FAIL", (long long)cpu_harness_gpr(T1), (long long)cpu_harness_gpr(T2));
+   failures += !ok;
+   cpu_harness_set_hook(NULL);
+}
+
 int main(void)
 {
    struct mips_program sp, si;
@@ -113,5 +141,6 @@ int main(void)
       check(e, "SP DMA over a routine that ran", &sp, 0x2222);
       check(e, "SI DMA over a routine that ran", &si, 0x5555);
    }
+   check_fallthrough();
    return failures ? 1 : 0;
 }

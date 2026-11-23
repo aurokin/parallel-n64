@@ -2194,7 +2194,6 @@ static size_t get_block_memsize(const struct precomp_block *block)
 void init_block(struct precomp_block *block)
 {
    int i, length, already_exist = 1;
-   static int init_length;
    timed_section_start(TIMED_SECTION_COMPILER);
 #ifdef CORE_DBG
    DebugMessage(M64MSG_INFO, "init block %" PRIX32 " - %" PRIX32, block->start, block->end);
@@ -2275,16 +2274,16 @@ void init_block(struct precomp_block *block)
             recomp_func();
 #endif
       }
-      init_length = code_length;
+      block->stub_size = code_length / length;
    }
    else
    {
-      code_length = init_length; /* recompile everything, overwrite old recompiled instructions */
+      code_length = block->stub_size * length; /* recompile everything, overwrite old recompiled instructions */
       for (i=0; i<length; i++)
       {
          dst = block->block + i;
          dst->reg_cache_infos.need_map = 0;
-         dst->local_addr = i * (init_length / length);
+         dst->local_addr = i * block->stub_size;
          dst->ops = current_instruction_table.NOTCOMPILED;
       }
    }
@@ -2413,6 +2412,9 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       max_code_length = block->max_code_length;
       inst_pointer = &block->code;
       init_assembler(block->jumps_table, block->jumps_number, block->riprel_table, block->riprel_number);
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      block->block[(func & 0xfff) / 4].reg_cache_infos.native_entry = 1;
+#endif
       init_cache(block->block + (func & 0xFFF) / 4);
    }
 #endif
@@ -2431,7 +2433,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
 
       SRC = source + i;
       src = source[i];
-      check_nop = source[i+1] == 0;
+      check_nop = i + 1 < (uint32_t)length && source[i+1] == 0;
       dst = block->block + i;
       dst->addr = block->start + i*4;
       dst->reg_cache_infos.need_map = 0;
@@ -2440,7 +2442,20 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       recomp_ops[((src >> 26) & 0x3F)]();
 #ifdef DYNAREC
       if (r4300emu == CORE_DYNAREC)
+      {
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+         /* Lexical execution keeps its register cache. An external jump can
+          * use a native entry only after compiling it from a clean cache. */
+         struct precomp_instr *entry = dst;
+         if (entry->reg_cache_infos.native_entry)
+            free_all_registers();
+         unsigned int entry_offset = code_length;
          recomp_func();
+         entry->local_addr = entry->reg_cache_infos.native_entry ? entry_offset : i * block->stub_size;
+#else
+         recomp_func();
+#endif
+      }
 #endif
       dst = block->block + i;
 

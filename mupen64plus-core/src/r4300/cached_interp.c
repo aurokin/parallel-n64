@@ -223,6 +223,10 @@ static void FIN_BLOCK(void)
    if (!g_dev.r4300.delay_slot)
    {
       jump_to((PC-1)->addr+4);
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      if (r4300emu == CORE_DYNAREC)
+         return;  /* jump_to installed the native entry */
+#endif
 #if 0
 #ifdef DBG
       if (g_DebuggerActive) update_debugger(PC->addr);
@@ -259,25 +263,54 @@ static void FIN_BLOCK(void)
    }
 }
 
-static void NOTCOMPILED(void)
+static int compile_at_pc(void)
 {
    uint32_t *mem = fast_mem_access(blocks[PC->addr>>12]->start);
 #ifdef CORE_DBG
    DebugMessage(M64MSG_INFO, "NOTCOMPILED: addr = %x ops = %lx", PC->addr, (long) PC->ops);
 #endif
 
-   if (mem != NULL)
-      recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
-   else
-      DebugMessage(M64MSG_ERROR, "not compiled exception");
+   if (mem == NULL)
+   {
+      DebugMessage(M64MSG_ERROR, "No executable memory at %08x", PC->addr);
+      stop = 1;
+      if (r4300emu == CORE_DYNAREC)
+         dyna_stop();
+      return 0;
+   }
+   recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
+   return 1;
+}
 
-#if 0
-#ifdef DBG
-   if (g_DebuggerActive) update_debugger(PC->addr);
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+/* A native miss resumes at the new native entry. C callers such as the
+ * page-end delay-slot handler still need one interpreted instruction. */
+void dynarec_compile_entry(void)
+{
+   if (PC->ops != current_instruction_table.NOTCOMPILED &&
+       PC->ops != current_instruction_table.NOTCOMPILED2)
+   {
+      /* A new interior target. Rebuild links and keep the
+       * new entry boundary when another trace is compiled across this PC. */
+      PC->reg_cache_infos.native_entry = 1;
+      invalid_code[PC->addr >> 12] = 1;
+      jump_to(PC->addr);
+      return;
+   }
+   if (compile_at_pc())
+      dyna_jump();
+}
 #endif
-   /* The preceeding update_debugger SHOULD be unnecessary since it should have been
-      called before NOTCOMPILED would have been executed */
-#endif
+
+static void NOTCOMPILED(void)
+{
+   if (!compile_at_pc())
+      return;
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+   /* Only interpreted callers arrive here. A miss has the same effect on
+    * their pending branch and exception state as a decoded slot. */
+   PC->ops();
+#else
    /* The recompiler runs the first instruction of a fresh block here, in the
     * interpreter, so mark it as an interpreted instruction (as gencallinterp
     * with a jump does): a branch's delay slot that raises an exception must
@@ -292,6 +325,7 @@ static void NOTCOMPILED(void)
    }
    else
       PC->ops();
+#endif
 }
 
 static void NOTCOMPILED2(void)

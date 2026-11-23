@@ -34,7 +34,7 @@ typedef struct _reg_cache_struct
    int need_map;
    void *needed_registers[8];
    unsigned char jump_wrapper[JUMP_WRAPPER_SIZE];
-   int need_cop1_check;
+   unsigned char native_entry; /* clean GPR cache at this dispatch target */
 } reg_cache_struct;
 
 #endif /* __ASSEMBLE_STRUCT_H__ */

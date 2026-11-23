@@ -76,6 +76,7 @@ struct precomp_block
    unsigned char *code;
    unsigned int code_length;
    unsigned int max_code_length;
+   unsigned int stub_size; /* bytes in one native cold-entry stub */
    void *jumps_table;
    int jumps_number;
    void *riprel_table;

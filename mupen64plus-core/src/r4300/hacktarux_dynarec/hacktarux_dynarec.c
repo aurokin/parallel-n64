@@ -1064,7 +1064,7 @@ void gennotcompiled(void)
 
    mov_reg64_imm64(RAX, (uint64_t) dst);
    mov_memoffs64_rax((uint64_t *) &PC); /* RIP-relative will not work here */
-   mov_reg64_imm64(RAX, (uint64_t) cached_interpreter_table.NOTCOMPILED);
+   mov_reg64_imm64(RAX, (uint64_t) dynarec_compile_entry);
    call_reg64(RAX);
 #else
    free_all_registers();

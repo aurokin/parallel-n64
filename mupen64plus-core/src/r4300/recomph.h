@@ -175,6 +175,7 @@ void genabs_s(void);
 void gensc(void);
 void genscd(void);
 void gennotcompiled(void);
+void dynarec_compile_entry(void);
 void genjal_idle(void);
 void genjal_out(void);
 void genbeq_out(void);

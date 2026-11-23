@@ -137,7 +137,9 @@ void passe2(struct precomp_instr *dest, int start, int end, struct precomp_block
 {
    unsigned int real_code_length;
    int i;
+#ifndef __x86_64__
    build_wrappers(dest, start, end, block);
+#endif
 
 #ifdef __x86_64__
    /* First, fix up all the jumps.  This involves a table lookup to find the offset into the block of x86_64 code for

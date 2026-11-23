@@ -125,9 +125,12 @@ static const char rdp_trailer_magic[4] = { 'P', 'R', 'D', 'P' };
 /* The queue already contains the next slice deadline. PRTS preserves the
  * position within that interval and the fractional issue clock. */
 #define SLICE_CHUNK_SIZE 24u
+void (*savestate_live_rdp_get)(unsigned char *) = NULL;
+void (*savestate_live_rdp_set)(const unsigned char *) = NULL;
 static size_t slice_chunk_size(void)
 {
-   return g_dev.sp.timeslice ? SLICE_CHUNK_SIZE : 0;
+   if (!g_dev.sp.timeslice) return 0;
+   return SLICE_CHUNK_SIZE + (savestate_live_rdp_get ? 12u + SAVESTATE_LIVE_RDP_PAYLOAD : 0);
 }
 
 static size_t rdp_trailer_size(void)
@@ -533,6 +536,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
             do_SP_Task(&g_dev.sp);
       }
    }
+   if (g_dev.sp.timeslice && savestate_live_rdp_set)
+      savestate_live_rdp_set(chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD));
    /* Without a PRVI chunk the VI restarts from a fresh renderer's state rather
     * than keeping whatever this process last scanned out. */
    if (savestate_vi_state_set)
@@ -872,6 +878,14 @@ static int savestates_write_m64p(savestate_writer *writer)
          write_le32(chunk + 20, g_dev.sp.graphics);
       }
       WRITEARRAY(writer, chunk, unsigned char, SLICE_CHUNK_SIZE);
+      if (savestate_live_rdp_get) {
+         unsigned char render[12u + SAVESTATE_LIVE_RDP_PAYLOAD] = { 'P', 'R', 'R', 'G' };
+         write_le32(render + 4, 1);
+         write_le32(render + 8, SAVESTATE_LIVE_RDP_PAYLOAD);
+         if (writer->data)
+            savestate_live_rdp_get(render + 12);
+         WRITEARRAY(writer, render, unsigned char, sizeof(render));
+      }
    }
 
    if (savestate_vi_state_get)

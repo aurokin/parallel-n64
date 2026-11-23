@@ -538,6 +538,8 @@ static void attach_renderer_state(bool attach)
 {
    savestate_rdram_size = attach ? main_configured_rdram_size() : 0;
 #if defined(HAVE_PARALLEL)
+   savestate_live_rdp_get = attach ? parallel_get_live_rdp : NULL;
+   savestate_live_rdp_set = attach ? parallel_set_live_rdp : NULL;
    savestate_rdp_noise_get = attach ? parallel_get_noise_state : NULL;
    savestate_rdp_noise_set = attach ? parallel_set_noise_state : NULL;
    savestate_vi_state_get = attach ? parallel_get_vi_state : NULL;

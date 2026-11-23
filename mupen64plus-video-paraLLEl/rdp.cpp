@@ -45,6 +45,7 @@ static struct PendingRendererState
 	uint32_t noise = 0;
 	bool has_vi = false;
 	uint8_t vi[VIFrameState::savestate_size] = {};
+	std::vector<uint8_t> live_rdp;
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
 static unique_ptr<CommandProcessor> frontend;
@@ -55,6 +56,8 @@ static void apply_pending_renderer_state()
 		frontend->set_noise_state(pending_state.noise);
 	if (pending_state.has_vi)
 		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi));
+	if (!pending_state.live_rdp.empty())
+		frontend->load_live_state(pending_state.live_rdp.data());
 	if (!pending_state.hidden.empty())
 		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
 	pending_state = {};
@@ -747,6 +750,27 @@ extern "C" void parallel_save_timing_note(int metric, uint64_t started_us)
 {
 	if (RDP::save_timing.enabled)
 		RDP::save_timing.note(unsigned(metric), parallel_save_timing_now_us() - started_us);
+}
+
+extern "C" void parallel_get_live_rdp(unsigned char *payload)
+{
+	static_assert(RDP::CommandProcessor::live_state_size == 5120, "PRRG v1");
+	if (RDP::frontend)
+		RDP::frontend->save_live_state(payload);
+	else if (!RDP::pending_state.live_rdp.empty())
+		memcpy(payload, RDP::pending_state.live_rdp.data(), RDP::CommandProcessor::live_state_size);
+	else
+		memset(payload, 0, RDP::CommandProcessor::live_state_size);
+}
+
+extern "C" void parallel_set_live_rdp(const unsigned char *payload)
+{
+	if (!payload)
+		RDP::pending_state.live_rdp.clear();
+	else if (RDP::frontend)
+		RDP::frontend->load_live_state(payload);
+	else
+		RDP::pending_state.live_rdp.assign(payload, payload + RDP::CommandProcessor::live_state_size);
 }
 
 extern "C" void parallel_savestate_sync(void)

@@ -95,8 +95,14 @@ static void hidden_set(const unsigned char* packed, size_t size)
     hidden_loaded_size = size;
 }
 
+static const unsigned char *live_loaded;
+static void live_get(unsigned char *bytes) { memset(bytes, 0x75, SAVESTATE_LIVE_RDP_PAYLOAD); }
+static void live_set(const unsigned char *bytes) { live_loaded = bytes; }
+
 static void attach(int on)
 {
+    savestate_live_rdp_get = on ? live_get : NULL;
+    savestate_live_rdp_set = on ? live_set : NULL;
     savestate_renderer_sync = on ? sync : NULL;
     savestate_rdp_noise_get = on ? noise_get : NULL;
     savestate_rdp_noise_set = on ? noise_set : NULL;
@@ -206,6 +212,13 @@ int main(void)
     assert(size4 == size - (4u << 20) / 8);
     assert(savestates_load_m64p(data, size));
     assert(hidden_loaded_size == (8u << 20) / 8);
+    free(data);
+
+    g_dev.sp.timeslice = 1;
+    data = save_exact(&size);
+    assert(size == size4 + 24 + 12 + SAVESTATE_LIVE_RDP_PAYLOAD);
+    assert(savestates_load_m64p(data, size));
+    assert(live_loaded && live_loaded[0] == 0x75 && live_loaded[SAVESTATE_LIVE_RDP_PAYLOAD - 1] == 0x75);
     free(data);
     return 0;
 }

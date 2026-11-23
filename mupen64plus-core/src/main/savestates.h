@@ -40,6 +40,9 @@ int savestates_save_m64p(unsigned char *data, size_t size);
  * ("PRDP", version, parallel-RDP noise-seed counter). Set while ParaLLEl-RDP is
  * active; NULL writes no trailer. States without the trailer load unchanged. */
 extern uint32_t (*savestate_rdp_noise_get)(void);
+#define SAVESTATE_LIVE_RDP_PAYLOAD 5120u
+extern void (*savestate_live_rdp_get)(unsigned char *payload);
+extern void (*savestate_live_rdp_set)(const unsigned char *payload);
 extern void (*savestate_rdp_noise_set)(uint32_t);
 
 /* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the

@@ -107,6 +107,7 @@ enum class HiresDrawClass : uint8_t
 
 class Renderer : public Vulkan::DebugChannelInterface
 {
+	friend class CommandProcessor; // save/restore the architectural registers after draining the ring
 public:
 	explicit Renderer(CommandProcessor &processor);
 	~Renderer();

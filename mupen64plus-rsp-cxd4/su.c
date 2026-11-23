@@ -22,6 +22,9 @@
 #include "module.h"
 
 u32 inst_word;
+static int budgeted;
+int cxd4_delay_pending;
+static unsigned remaining;
 
 u32 SR[32];
 typedef VECTOR_OPERATION(*p_vector_func)(v16, v16);
@@ -58,6 +61,10 @@ void SP_CP0_MF(unsigned int rt, unsigned int rd)
 
     SR[rt] = value;
     SR[zero] = 0x00000000;
+    if (budgeted) {
+        if (rd == 7) GET_RCP_REG(SP_SEMAPHORE_REG) = 1;
+        return;
+    }
     if (rd == 0x7) {
         /* SP_SEMAPHORE is a test-and-set on read (ares rsp/io.cpp; rcp.h
          * "set on read"). A read of 0 took the lock and the task runs on.
@@ -141,7 +148,7 @@ static void MT_SP_STATUS(unsigned int rt)
         *MI_INTR_REG &= ~0x00000001;   /* SP interrupt */
     if (SP_WRITE_SETS(w, 0x00000008, 0x00000010)) {
         *MI_INTR_REG |=  0x00000001;
-        *SP_STATUS_REG |= 0x00000001;  /* int set halt */
+        if (!budgeted) *SP_STATUS_REG |= 0x00000001;
     }
     if (SP_WRITE_CLEARS(w, 0x00000020, 0x00000040))
         *SP_STATUS_REG &= ~0x00000020; /* single step; setting it is not emulated */
@@ -1277,6 +1284,7 @@ static INLINE void COP2(u32 inst)
     rsp_vector_035, rsp_vector_037, rsp_cold, EX
 #define RSP_NEXT() do { \
         const void *target_; \
+        if (budgeted && remaining-- == 0) goto RSP_halted_CPU_exit_point; \
         fetched_pc = FIT_IMEM(PC); \
         inst_word = *(pi32)(IMEM + fetched_pc); \
         PC = (PC + 0x004); \
@@ -1357,9 +1365,18 @@ NOINLINE enum rsp_exit run_task(void)
 
     halted_by_mtc0 = 0;
     PC = FIT_IMEM(GET_RCP_REG(SP_PC_REG));
+#ifdef EMULATE_STATIC_PC
+    if (budgeted && cxd4_delay_pending) {
+        cxd4_delay_pending = 0;
+        goto set_branch_delay;
+    }
+#endif
     for (;;) {
 #ifdef CXD4_PREDECODE
 rsp_next_instruction:
+#endif
+        if (budgeted && remaining-- == 0) goto RSP_halted_CPU_exit_point;
+#ifdef CXD4_PREDECODE
         fetched_pc = FIT_IMEM(PC);
 #endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));
@@ -1549,6 +1566,10 @@ EX:
 #else
         continue;
 set_branch_delay:
+        if (budgeted && remaining-- == 0) {
+            cxd4_delay_pending = 1;
+            goto RSP_halted_CPU_exit_point;
+        }
 #ifdef CXD4_PREDECODE
         fetched_pc = FIT_IMEM(PC);
 #endif
@@ -1565,3 +1586,11 @@ RSP_halted_CPU_exit_point:
 #undef RSP_CASE
 #undef RSP_NEXT
 #undef CXD4_PREDECODE
+
+void cxd4_run_slice(unsigned cycles)
+{
+    remaining = cycles;
+    budgeted = 1;
+    run_task();
+    budgeted = 0;
+}

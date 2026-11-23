@@ -174,6 +174,10 @@ static void update_sp_status(struct rsp_core* sp, uint32_t w)
     if ((w & 0x1800000) == 0x800000) sp->regs[SP_STATUS_REG] &= ~SP_STATUS_SIG7;
     if ((w & 0x1800000) == 0x1000000) sp->regs[SP_STATUS_REG] |= SP_STATUS_SIG7;
 
+    if (sp->timeslice && sp->active && (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT)) {
+        sp->active = 0;
+        remove_event(RSP_SLICE_INT);
+    }
     if (sp->rsp_task_locked && (get_event(SP_INT))) return;
     if (!((w & 0x3) == 1) && !(w & 0x4) && !sp->rsp_task_locked)
         return;
@@ -204,6 +208,7 @@ void poweron_rsp(struct rsp_core* sp)
     memset(sp->regs, 0, SP_REGS_COUNT*sizeof(uint32_t));
     memset(sp->regs2, 0, SP_REGS2_COUNT*sizeof(uint32_t));
 
+    sp->active = sp->phase = 0;
     sp->rsp_task_locked     = 0;
     sp->regs[SP_STATUS_REG] = 1;
     self_halt_reported      = 0;
@@ -221,6 +226,7 @@ int read_rsp_mem(void* opaque, uint32_t address, uint32_t* value)
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t addr       = RSP_MEM_ADDR(address);
 
+    rsp_sync(sp);
     *value = sp->mem[addr];
 
     return 0;
@@ -231,6 +237,7 @@ int write_rsp_mem(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t addr       = RSP_MEM_ADDR(address);
 
+    rsp_sync(sp);
     sp->mem[addr] = MASKED_WRITE(&sp->mem[addr], value, mask);
 
     return 0;
@@ -242,6 +249,7 @@ int read_rsp_regs(void* opaque, uint32_t address, uint32_t* value)
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t reg        = RSP_REG(address);
 
+    rsp_sync(sp);
     *value = (reg < SP_REGS_COUNT) ? sp->regs[reg] : 0u;
 
     if (reg == SP_SEMAPHORE_REG)
@@ -256,6 +264,7 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
    struct rsp_core* sp = (struct rsp_core*)opaque;
    uint32_t reg        = RSP_REG(address);
 
+    rsp_sync(sp);
     switch(reg)
     {
        case SP_STATUS_REG:
@@ -308,6 +317,7 @@ int read_rsp_regs2(void* opaque, uint32_t address, uint32_t* value)
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t reg        = RSP_REG2(address);
 
+    rsp_sync(sp);
     *value = (reg < SP_REGS2_COUNT) ? sp->regs2[reg] : 0u;
 
     /* SP_PC is a 12-bit word address; the RSP plugins keep IMEM's base in
@@ -323,6 +333,7 @@ int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mas
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t reg        = RSP_REG2(address);
 
+    rsp_sync(sp);
     if (reg == SP_PC_REG)
         mask &= 0xffc;
 
@@ -349,6 +360,37 @@ static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
           (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
 }
 
+/* One RSP issue clock per instruction. Four ticks per architectural
+ * Count and three per issue clock; retain thirds across observation points. */
+void rsp_sync(struct rsp_core *sp)
+{
+    if (!sp->active) return;
+    cp0_update_count();
+    uint32_t now = r4300_cp0_regs()[CP0_COUNT_REG];
+    uint64_t ticks = 4ull * (uint32_t)(now - sp->last_count) + sp->phase;
+    unsigned budget = ticks / 3;
+    sp->phase = ticks % 3;
+    sp->last_count = now;
+    if (!budget) return;
+    uint32_t mi = sp->r4300->mi.regs[MI_INTR_REG];
+    rsp.doRspCycles(budget);
+    if (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) {
+        sp->active = 0;
+        remove_event(RSP_SLICE_INT);
+        if (sp->graphics) {
+            protect_framebuffers(sp->dp);
+            new_frame();
+        }
+    }
+    if (mi != sp->r4300->mi.regs[MI_INTR_REG]) check_interrupt();
+}
+
+void rsp_slice_event(struct rsp_core *sp)
+{
+    rsp_sync(sp);
+    if (sp->active) add_interrupt_event(RSP_SLICE_INT, 48);
+}
+
 void do_SP_Task(struct rsp_core* sp)
 {
     uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
@@ -356,6 +398,18 @@ void do_SP_Task(struct rsp_core* sp)
     uint32_t completion_delay = task_type == 2 ? 4000 : (task_type == 1 ? 1000 : 0);
     uint32_t sp_intr_pending = sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SP;
 
+    if (sp->timeslice) {
+        if (!sp->active) {
+            sp->graphics = task_type == 1;
+            if (sp->graphics) unprotect_framebuffers(sp->dp);
+            cp0_update_count();
+            sp->last_count = r4300_cp0_regs()[CP0_COUNT_REG];
+            sp->phase = 0;
+            sp->active = 1;
+            add_interrupt_event(RSP_SLICE_INT, 48);
+        }
+        return;
+    }
     if (sp->mem[0xfc0/4] == 1)
     {
 	if (ROM_PARAMS.special_rom != PERFECT_DARK)

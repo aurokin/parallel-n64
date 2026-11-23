@@ -429,6 +429,7 @@ void translate_event_queue(unsigned int base)
    }
    /* The VI keeps the Count of its next interrupt to schedule the one after
     * and to compute VI_CURRENT; it moves with the queue. */
+   if (g_dev.sp.active) g_dev.sp.last_count += base - g_cp0_regs[CP0_COUNT_REG];
    g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
    g_cp0_regs[CP0_COUNT_REG] = base;
    queue_wrap_marker();
@@ -728,6 +729,11 @@ void gen_interrupt(void)
       case AI_INT:
          remove_interrupt_event();
          ai_end_of_dma_event(&g_dev.ai);
+         break;
+
+      case RSP_SLICE_INT:
+         remove_interrupt_event();
+         rsp_slice_event(&g_dev.sp);
          break;
 
       case SP_INT:

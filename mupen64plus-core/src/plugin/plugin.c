@@ -24,6 +24,8 @@
 #include <stdlib.h>
 
 #include "plugin.h"
+#include <stdlib.h>
+#include <string.h>
 
 #include "r4300/r4300_core.h"
 #include "../rdp/rdp_core.h"
@@ -288,6 +290,8 @@ void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
          break;
    }
 
+   const char *mode = getenv("PARALLEL_N64_RSP_TIMESLICE");
+   g_dev.sp.timeslice = rsp.doRspCycles == cxd4DoRspCycles && mode && !strcmp(mode,"1");
    plugin_start_gfx();
    plugin_start_input();
    plugin_start_rsp();

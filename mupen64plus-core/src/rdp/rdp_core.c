@@ -92,6 +92,7 @@ int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value)
     struct rdp_core* dp = (struct rdp_core*)opaque;
     uint32_t reg        = DPC_REG(address);
 
+    rsp_sync(dp->sp);
     *value              = (reg < DPC_REGS_COUNT) ? dp->dpc_regs[reg] : 0u;
 
     return 0;
@@ -102,6 +103,7 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
    struct rdp_core* dp = (struct rdp_core*)opaque;
    uint32_t reg        = DPC_REG(address);
 
+   rsp_sync(dp->sp);
    switch(reg)
    {
       case DPC_STATUS_REG:

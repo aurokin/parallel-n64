@@ -90,6 +90,11 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
         return 0x00000000;
     }
 
+    if (cycles != 0xffffffffu) {
+        cxd4_run_slice(cycles);
+        return cycles;
+    }
+
     task_type = *((pi32)(DMEM + 0x000FC0U));
     switch (task_type) {
 #ifdef EXTERN_COMMAND_LIST_GBI
@@ -300,8 +305,8 @@ EXPORT int CALL API_PREFIX(GetState)(struct rsp_arch_state *state)
     state->div_in = (u16)((u32)DivIn >> 16);
     state->div_out = (u16)((u32)DivOut >> 16);
     state->dp = (DPH == SP_DIV_PRECISION_DOUBLE);
-    state->pending_branch = 0;
-    state->branch_target = 0;
+    state->pending_branch = cxd4_delay_pending;
+    state->branch_target = cxd4_delay_pending ? FIT_IMEM(temp_PC) : 0;
     state->status_timeout = (uint32_t)MF_SP_STATUS_TIMEOUT;
     return 1;
 }
@@ -331,6 +336,8 @@ EXPORT void CALL API_PREFIX(SetState)(const struct rsp_arch_state *state)
     DivIn = (s32)((u32)state->div_in << 16);
     DivOut = (s32)((u32)state->div_out << 16);
     DPH = state->dp ? SP_DIV_PRECISION_DOUBLE : SP_DIV_PRECISION_SINGLE;
+    cxd4_delay_pending = state->pending_branch;
+    if (cxd4_delay_pending) temp_PC = state->branch_target;
     MF_SP_STATUS_TIMEOUT = (int)state->status_timeout;
 }
 

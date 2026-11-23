@@ -18,6 +18,7 @@
 extern "C"
 {
 unsigned int cxd4DoRspCycles(unsigned int cycles);
+void cxd4_run_slice(unsigned instructions);
 void cxd4InitiateRSP(RSP_INFO info, unsigned int *cycle_count);
 int cxd4GetState(struct rsp_arch_state *state);
 void cxd4SetState(const struct rsp_arch_state *state);
@@ -272,9 +273,42 @@ static void same(const char *what, const Result &x, const Result &y)
 	}
 }
 
+/* Save exactly before a taken branch's delay slot. The straight-line path
+ * overwrites r2, so losing the target changes both DMEM and the final state. */
+static Result sliced(bool reload)
+{
+    start(cxd4);
+    uint32_t program[] = {
+        ori(2,0,7), 0x10000002, addiu(2,2,1), ori(2,0,13), sw(2,0), 0x0000000d
+    };
+    std::memcpy(sp_memory + 0x1000 / 4, program, sizeof(program));
+    cxd4_run_slice(2);
+    if (reload) {
+        rsp_arch_state saved = {}, decoded = {};
+        if (!cxd4.get(&saved) || !saved.pending_branch)
+            fail("expected to save before the delay slot");
+        uint32_t memory[0x2000 / 4], registers[32], lock;
+        std::memcpy(memory, sp_memory, sizeof(memory));
+        std::memcpy(registers, regs, sizeof(registers));
+        clobber(cxd4);
+        unsigned char payload[RSP_TRAILER_PAYLOAD];
+        rsp_state_encode(&saved,0,payload);
+        rsp_state_decode(payload,&decoded,&lock);
+        std::memcpy(sp_memory,memory,sizeof(memory));
+        std::memcpy(regs,registers,sizeof(registers));
+        cxd4.set(&decoded);
+    }
+    cxd4_run_slice(3);
+    if (sp_memory[0] != 8 || !(regs[STATUS] & 1))
+        fail("sliced task did not execute its delay slot and finish");
+    return finish(cxd4,2);
+}
+
 int main()
 {
 	initiate();
+    const Result original = sliced(false);
+    same("CXD4 mid-slice reload", original, sliced(true));
 	const Result c = uninterrupted(cxd4);
 	const Result p = uninterrupted(parallel);
 	if (c.runs != 3)

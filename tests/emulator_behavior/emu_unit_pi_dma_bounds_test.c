@@ -13,7 +13,18 @@ void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
 void clear_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
-void invalidate_r4300_cached_code(uint32_t addr, size_t size) { (void)addr; (void)size; }
+static unsigned notices;
+static uint32_t notified[2];
+static size_t notified_size[2];
+
+void invalidate_r4300_cached_code(uint32_t addr, size_t size)
+{
+    if (notices < 2) {
+        notified[notices] = addr;
+        notified_size[notices] = size;
+    }
+    ++notices;
+}
 void force_detected_rdram_size_hack(void) {}
 void dd_pi_test(void) {}
 void dd_update_bm(void* dd) { (void)dd; }
@@ -35,7 +46,15 @@ static void flash_status(struct pi_controller* pi, uint32_t address)
     pi->regs[PI_DRAM_ADDR_REG] = address;
     pi->flashram.mode = FLASHRAM_MODE_STATUS;
     pi->flashram.status = UINT64_C(0x0123456789abcdef);
+    notices = 0;
     dma_read_flashram(pi);
+    uint32_t physical = address & 0x3fffffcu;
+    size_t bytes = physical >= 0x800000 ? 0 : (physical == 0x7ffffc ? 4 : 8);
+    assert(notices == (bytes ? 2 : 0));
+    if (bytes) {
+        assert(notified[0] == 0x80000000u + physical && notified[1] == 0xa0000000u + physical);
+        assert(notified_size[0] == bytes && notified_size[1] == bytes);
+    }
     for (unsigned int i = 0x800000 / 4; i < sizeof(ram) / 4; ++i)
         assert(ram[i] == 0x5a5a5a5a);
 }

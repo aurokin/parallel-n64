@@ -78,6 +78,7 @@ void dma_read_sram(struct pi_controller* pi)
    uint32_t cart_addr = (pi->regs[PI_CART_ADDR_REG] - 0x08000000) & 0xffff;
    uint32_t dram_addr = pi->regs[PI_DRAM_ADDR_REG];
 
+   invalidate_rdram_dma(dram_addr, length);
    for(i = 0; i < length; ++i)
    {
       const unsigned int sram_i = (cart_addr+i)^S8;

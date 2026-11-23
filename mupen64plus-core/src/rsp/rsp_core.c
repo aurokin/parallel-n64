@@ -68,6 +68,19 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
     unsigned char *spmem  = (unsigned char*)sp->mem + bank;
     unsigned char *dram   = (unsigned char*)sp->ri->rdram.dram;
 
+    /* DMA advances contiguously on the SP side, wrapping within its bank.
+     * Drop both direct CPU aliases of every overwritten instruction. */
+    unsigned int span = length * count;
+    if (span >= 0x1000) {
+        invalidate_r4300_physical_range(0x04000000 + bank, 0x1000);
+    } else {
+        unsigned int first = 0x1000 - memaddr;
+        if (first > span)
+            first = span;
+        invalidate_r4300_physical_range(0x04000000 + bank + memaddr, first);
+        invalidate_r4300_physical_range(0x04000000 + bank, span - first);
+    }
+
     for(j = 0; j < count; j++)
     {
         if (j != 0)
@@ -99,8 +112,7 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
             dramaddr += skip;
         /* RDRAM written behind the CPU's back: drop code decoded from it, in
          * both segments, as PI DMA does. */
-        invalidate_r4300_cached_code(0x80000000 + dramaddr, length);
-        invalidate_r4300_cached_code(0xa0000000 + dramaddr, length);
+        invalidate_rdram_dma(dramaddr, length);
         for(i = 0; i < length; i++)
         {
             rdram_safe_write_byte(dram, dramaddr^S8, spmem[(memaddr^S8) & 0xfffu]);

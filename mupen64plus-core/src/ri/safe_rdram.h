@@ -2,6 +2,25 @@
 #define M64P_RI_SAFE_RDRAM_H
 
 #include <stdint.h>
+#include "../r4300/r4300_core.h"
+
+/* Match the 26-bit bus decode used below, including a DMA crossing
+ * the end of the bus window. Only the first 8 MiB has backing bytes. */
+static inline void invalidate_rdram_dma(uint32_t address, size_t size)
+{
+    address &= 0x3ffffffu;
+    while (size) {
+        size_t span = 0x4000000u - address;
+        if (span > size)
+            span = size;
+        if (address < 0x800000u) {
+            size_t available = 0x800000u - address;
+            invalidate_r4300_physical_range(address, span < available ? span : available);
+        }
+        size -= span;
+        address = 0;
+    }
+}
 
 static inline uint8_t rdram_safe_read_byte(const void *rdram, uint32_t addr)
 {

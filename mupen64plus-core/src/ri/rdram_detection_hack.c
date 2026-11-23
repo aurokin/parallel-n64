@@ -39,5 +39,6 @@ void force_detected_rdram_size_hack(void)
         ? 0x318
         : 0x3f0;
 
+    invalidate_r4300_physical_range(address, 4);
     g_dev.ri.rdram.dram[address/4] = g_dev.ri.rdram.dram_size;
 }

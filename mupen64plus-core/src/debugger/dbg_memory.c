@@ -58,8 +58,6 @@ static void *opaddr_recompiled[564];
 
 static disassemble_info dis_info;
 
-#define CHECK_MEM(address) invalidate_r4300_cached_code(address, 4);
-
 static void process_opcode_out(void *strm, const char *fmt, ...){
   va_list ap;
   va_start(ap, fmt);
@@ -221,8 +219,6 @@ int get_has_recompiled(uint32 addr)
 
 #else
 
-#define CHECK_MEM(address)
-
 int get_num_recompiled(uint32 addr)
 {
     return 0;
@@ -374,7 +370,7 @@ void write_memory_32(uint32 addr, uint32 value){
     {
     case M64P_MEM_RDRAM:
        g_dev.ri.rdram.dram[(addr & 0xFFFFFF) >> 2] = value;
-      CHECK_MEM(addr)
+       invalidate_r4300_physical_range(addr & 0xfffffcu, 4);
       break;
     }
 }

@@ -39,6 +39,34 @@ static void check(enum cpu_engine e, const char *name, const struct mips_program
    failures += !ok;
 }
 
+static void check_sp_bank(enum cpu_engine engine)
+{
+   struct mips_program p = {0};
+   uint32_t replacement[] = {mips_jr(RA), NEW_INSN};
+   cpu_harness_load(ROUTINE, replacement, 2);
+   emit_li(&p, S0, 0xa4000300);
+   emit_li(&p, T0, mips_jr(RA));
+   emit(&p, mips_sw(T0, 0, S0));
+   emit_li(&p, T0, OLD_INSN);
+   emit(&p, mips_sw(T0, 4, S0));
+   emit(&p, mips_jalr(RA, S0));
+   emit(&p, mips_nop());
+   emit_li(&p, T0, 0xa4040000);
+   emit_li(&p, T2, 0x300);
+   emit(&p, mips_sw(T2, 0, T0));
+   emit_li(&p, T2, ROUTINE);
+   emit(&p, mips_sw(T2, 4, T0));
+   emit(&p, mips_addiu(T2, R0, 7));
+   emit(&p, mips_sw(T2, 8, T0)); /* SP_RD_LEN: replace JR and its slot */
+   emit(&p, mips_jalr(RA, S0));
+   emit(&p, mips_nop());
+   emit_stop(&p);
+   int ok = cpu_harness_run(engine, p.words, p.count, CODE) && cpu_harness_gpr(T1) == 0x2222;
+   printf("%s %s SP DMA into DMEM: t1=%llx\n", ok ? "ok  " : "FAIL",
+         cpu_engine_names[engine], (unsigned long long)cpu_harness_gpr(T1));
+   failures += !ok;
+}
+
 int main(void)
 {
    struct mips_program sp, si;
@@ -81,6 +109,7 @@ int main(void)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+      check_sp_bank(e);
       check(e, "SP DMA over a routine that ran", &sp, 0x2222);
       check(e, "SI DMA over a routine that ran", &si, 0x5555);
    }

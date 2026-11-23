@@ -598,6 +598,7 @@ static void nmi_int_handler(void)
    g_cp0_regs[CP0_CAUSE_REG]  = 0x00000000;
    /* simulate the soft reset code which would run from the PIF ROM */
    pifbootrom_hle_execute(&g_dev);
+   g_dev.sp.active = 0;
    /* clear all interrupts, reset interrupt counters back to 0 */
    g_cp0_regs[CP0_COUNT_REG] = 0;
    g_gs_vi_counter = 0;

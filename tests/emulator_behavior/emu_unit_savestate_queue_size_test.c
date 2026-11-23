@@ -72,6 +72,9 @@ int save_eventqueue_infos(char* data)
     memcpy(data + 8 * pending, &end, 4);
     return (int)(8 * pending + 4);
 }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void remove_event(int type) { (void)type; }
+int has_interrupt_event(int type) { (void)type; return 0; }
 void load_eventqueue_infos(char* data)
 {
     loaded_events = 0;

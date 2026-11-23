@@ -50,6 +50,9 @@ void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void remove_event(int type) { (void)type; }
+int has_interrupt_event(int type) { (void)type; return 0; }
 void load_eventqueue_infos(char* data) { (void)data; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 static void vi_changed(void) {}

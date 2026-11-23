@@ -122,6 +122,14 @@ static const char rdp_trailer_magic[4] = { 'P', 'R', 'D', 'P' };
 #define RDP_TRAILER_VERSION 1u
 #define RDP_TRAILER_SIZE 12u
 
+/* The queue already contains the next slice deadline. PRTS preserves the
+ * position within that interval and the fractional issue clock. */
+#define SLICE_CHUNK_SIZE 24u
+static size_t slice_chunk_size(void)
+{
+   return g_dev.sp.timeslice ? SLICE_CHUNK_SIZE : 0;
+}
+
 static size_t rdp_trailer_size(void)
 {
    return savestate_rdp_noise_get ? RDP_TRAILER_SIZE : 0;
@@ -270,9 +278,19 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + RSP_TRAILER_SIZE +
-         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size();
+         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + slice_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
+      /* A legacy engine cannot resume a slice event. Check before touching
+       * machine state. Idle prototype states have no such dependency. */
+      size_t prefix = full - qlen;
+      size_t offset = 0;
+      while (offset + 8 <= size - prefix) {
+         uint32_t type = read_le32(data + prefix + offset);
+         if (type == UINT32_MAX) break;
+         if (type == RSP_SLICE_INT && !g_dev.sp.timeslice) return 0;
+         offset += 8;
+      }
    }
 
    /* Read and check Mupen64Plus magic number. */
@@ -498,6 +516,23 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * has: the lock is dropped and the live RSP registers are kept. */
    if (chunks > remaining || !rsp_trailer_apply(&g_dev.sp, curr + chunks, remaining - chunks))
       g_dev.sp.rsp_task_locked = 0;
+   g_dev.sp.active = 0;
+   if (g_dev.sp.timeslice) {
+      const unsigned char *slice = chunks > remaining ? NULL :
+         find_chunk(curr + chunks, remaining - chunks, "PRTS", 1, 12);
+      if (slice && has_interrupt_event(RSP_SLICE_INT)) {
+         g_dev.sp.active = 1;
+         g_dev.sp.last_count = cp0_regs[CP0_COUNT_REG] - read_le32(slice);
+         g_dev.sp.phase = read_le32(slice + 4);
+         g_dev.sp.graphics = read_le32(slice + 8);
+      } else if (!slice && g_dev.sp.rsp_task_locked) {
+         /* Import a legacy polling yield as a live instruction stream. */
+         remove_event(SP_INT);
+         g_dev.sp.rsp_task_locked = 0;
+         if (!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT))
+            do_SP_Task(&g_dev.sp);
+      }
+   }
    /* Without a PRVI chunk the VI restarts from a fresh renderer's state rather
     * than keeping whatever this process last scanned out. */
    if (savestate_vi_state_set)
@@ -825,6 +860,18 @@ static int savestates_write_m64p(savestate_writer *writer)
       if (writer->data && !rsp_trailer_write(&g_dev.sp, trailer))
          return 0;
       WRITEARRAY(writer, trailer, unsigned char, RSP_TRAILER_SIZE);
+   }
+
+   if (g_dev.sp.timeslice) {
+      unsigned char chunk[SLICE_CHUNK_SIZE] = { 'P', 'R', 'T', 'S' };
+      write_le32(chunk + 4, 1);
+      write_le32(chunk + 8, 12);
+      if (writer->data && g_dev.sp.active) {
+         write_le32(chunk + 12, r4300_cp0_regs()[CP0_COUNT_REG] - g_dev.sp.last_count);
+         write_le32(chunk + 16, g_dev.sp.phase);
+         write_le32(chunk + 20, g_dev.sp.graphics);
+      }
+      WRITEARRAY(writer, chunk, unsigned char, SLICE_CHUNK_SIZE);
    }
 
    if (savestate_vi_state_get)

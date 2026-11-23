@@ -92,6 +92,8 @@ struct rsp_core
     uint32_t regs2[SP_REGS2_COUNT];
     uint32_t rsp_task_locked;
     uint32_t audio_signal;
+    /* CXD4's optional Count scheduler: last synchronization point, issue
+     * clock remainder (thirds), and whether to finish a graphics frame. */
     unsigned timeslice, active, last_count, phase, graphics;
 
     struct r4300_core* r4300;

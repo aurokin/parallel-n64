@@ -90,11 +90,6 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
         return 0x00000000;
     }
 
-    if (cycles != 0xffffffffu) {
-        cxd4_run_slice(cycles);
-        return cycles;
-    }
-
     task_type = *((pi32)(DMEM + 0x000FC0U));
     switch (task_type) {
 #ifdef EXTERN_COMMAND_LIST_GBI
@@ -280,8 +275,8 @@ EXPORT void CALL API_PREFIX(RomClosed)(void)
 }
 
 /* Savestate access to the register file (rsp/rsp_state.h). CXD4 always
- * leaves a task at an instruction boundary with any branch already taken
- * into SP_PC, so it never has a pending branch to report. */
+ * stops at instruction boundaries. A budget can expire immediately before
+ * the delay slot of a taken branch. */
 EXPORT int CALL API_PREFIX(GetState)(struct rsp_arch_state *state)
 {
     register unsigned int r, i;

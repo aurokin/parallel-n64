@@ -142,7 +142,7 @@ static void update_sp_status(struct rsp_core* sp, uint32_t w)
     if ((w & 0x600) == 0x400)
     {
          sp->regs[SP_STATUS_REG] |= SP_STATUS_SIG0;
-         if (sp->audio_signal)
+         if (sp->audio_signal && !sp->timeslice)
              signal_rcp_interrupt(sp->r4300, MI_INTR_SP);
      }
 
@@ -334,8 +334,18 @@ int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mas
     uint32_t reg        = RSP_REG2(address);
 
     rsp_sync(sp);
-    if (reg == SP_PC_REG)
+    if (reg == SP_PC_REG) {
         mask &= 0xffc;
+        if (sp->timeslice && mask) {
+            struct rsp_arch_state state;
+            rsp.getState(&state);
+            if (state.pending_branch) {
+                state.pending_branch = 0;
+                state.branch_target = 0;
+                rsp.setState(&state);
+            }
+        }
+    }
 
     if (reg < SP_REGS2_COUNT)
         sp->regs2[reg] = MASKED_WRITE(&sp->regs2[reg], value, mask);
@@ -373,7 +383,7 @@ void rsp_sync(struct rsp_core *sp)
     sp->last_count = now;
     if (!budget) return;
     uint32_t mi = sp->r4300->mi.regs[MI_INTR_REG];
-    rsp.doRspCycles(budget);
+    rsp.runSlice(budget);
     if (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) {
         sp->active = 0;
         remove_event(RSP_SLICE_INT);

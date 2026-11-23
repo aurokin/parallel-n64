@@ -1260,6 +1260,32 @@ void genj_out(void)
 #endif
 }
 
+#ifdef __x86_64__
+/* Idle skips read time before the ordinary branch credits its delay slot.
+ * Account for preceding straight-line instructions first. An overdue event
+ * has a negative signed distance and must never move the guest clock back. */
+static void gen_idle_skip(int conditional)
+{
+   gencallinterp((native_type)cp0_update_count, 0);
+   if (conditional)
+   {
+      cmp_m32rel_imm32((unsigned int *)&branch_taken, 0);
+      je_near_rj(0);
+      jump_start_rel32();
+   }
+   mov_xreg32_m32rel(EAX, &next_interrupt);
+   sub_xreg32_m32rel(EAX, &g_cp0_regs[CP0_COUNT_REG]);
+   cmp_reg32_imm8(EAX, 3);
+   jle_rj(0);
+   jump_start_rel8();
+   and_eax_imm32(0xfffffffc);
+   add_m32rel_xreg32(&g_cp0_regs[CP0_COUNT_REG], EAX);
+   jump_end_rel8();
+   if (conditional)
+      jump_end_rel32();
+}
+#endif
+
 void genj_idle(void)
 {
 #ifdef INTERPRET_J_IDLE
@@ -1272,13 +1298,7 @@ void genj_idle(void)
    }
 
 #ifdef __x86_64__
-   mov_xreg32_m32rel(EAX, (unsigned int *)(&next_interrupt));
-   sub_xreg32_m32rel(EAX, (unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]));
-   cmp_reg32_imm8(EAX, 3);
-   jbe_rj(12);
-
-   and_eax_imm32(0xFFFFFFFC);  // 5
-   add_m32rel_xreg32((unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]), EAX); // 7
+   gen_idle_skip(0);
 #else
    mov_eax_memoffs32((unsigned int *)(&next_interrupt));
    sub_reg32_m32(EAX, (unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]));
@@ -1391,13 +1411,7 @@ void genjal_idle(void)
    }
 
 #ifdef __x86_64__
-   mov_xreg32_m32rel(EAX, (unsigned int *)(&next_interrupt));
-   sub_xreg32_m32rel(EAX, (unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]));
-   cmp_reg32_imm8(EAX, 3);
-   jbe_rj(12);
-
-   and_eax_imm32(0xFFFFFFFC);  // 5
-   add_m32rel_xreg32((unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]), EAX); // 7
+   gen_idle_skip(0);
 #else
    mov_eax_memoffs32((unsigned int *)(&next_interrupt));
    sub_reg32_m32(EAX, (unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]));
@@ -1518,27 +1532,11 @@ void genbeq_out(void)
 
 void gentest_idle(void)
 {
-   int reg;
-
-   reg = lru_register();
-   free_register(reg);
-
 #ifdef __x86_64__
-   cmp_m32rel_imm32((unsigned int *)(&branch_taken), 0);
-   je_near_rj(0);
-   jump_start_rel32();
-
-   mov_xreg32_m32rel(reg, (unsigned int *)(&next_interrupt));
-   sub_xreg32_m32rel(reg, (unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]));
-   cmp_reg32_imm8(reg, 3);
-   jbe_rj(0);
-   jump_start_rel8();
-
-   and_reg32_imm32(reg, 0xFFFFFFFC);
-   add_m32rel_xreg32((unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]), reg);
-
-   jump_end_rel8();
+   gen_idle_skip(1);
 #else
+   int reg = lru_register();
+   free_register(reg);
    cmp_m32_imm32((unsigned int *)(&branch_taken), 0);
    je_near_rj(0);
 
@@ -1552,8 +1550,8 @@ void gentest_idle(void)
    sub_reg32_imm32(reg, 2); // 6
    and_reg32_imm32(reg, 0xFFFFFFFC); // 6
    add_m32_reg32((unsigned int *)(&g_cp0_regs[CP0_COUNT_REG]), reg); // 6
-#endif
    jump_end_rel32();
+#endif
 }
 
 void genbeq_idle(void)

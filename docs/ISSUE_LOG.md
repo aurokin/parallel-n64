@@ -78,6 +78,28 @@ decoder correction. `emu.support.conformance_roms_contract` passes without
 a display. The boot failure still prevents verification of individual
 systemtest cases.
 
+## Gauntlet Legends RSP special case never applies
+
+Status: open, November 20, 2026; needs an emulator check.
+
+With `parallel-n64-rspplugin` at `auto`,
+`core_settings_autoselect_rsp_plugin()` in `libretro/libretro.c` picks CXD4
+for `GAUNTLET LEGENDS`, then overrides that whenever `vulkan_inited` is set.
+It runs only from `emu_step_initialize()`, after `retro_load_game()` has set
+`vulkan_inited`, so the override always wins. Gauntlet Legends runs on the
+same RSP as every other game: paraLLEl-RSP in a build that contains it (the
+default on x86-64 Linux, and the release scripts), CXD4 otherwise. The case may have hidden a
+paraLLEl-RSP problem with this game. A boot check exists: in the November 22
+tier-1 boot sweep, Gauntlet Legends (USA) and (Japan) on paraLLEl-RSP passed
+4,800 frames of the sweep's power-on input pattern, without and with a
+Controller Pak, with all eight captures byte-identical to CXD4's. Gameplay
+beyond that was not checked; do so before the case is removed or made
+effective. The CXD4 module also carries a
+name list, Gauntlet Legends included, that sets `CFG_HLE_GFX = 0`
+(`mupen64plus-rsp-cxd4/module.c` `update_conf`). That function zeroes the
+configuration first, so the list sets a value that is already 0 for every
+game.
+
 ## Exceptions dropped pending interrupts (Conker deadlock)
 
 Status: resolved, October 20, 2026.
@@ -188,6 +210,18 @@ continuation with a fresh-process load of that save (neutral input, hi-res off):
 With both, nine probe states across Ocarina of Time, Majora's Mask, GoldenEye and
 Paper Mario reproduce, and a seven-chunk Ocarina of Time recording with inputs
 replays chunk for chunk from fresh processes (six chunks start from saves).
+
+A third cause, found by code reading in November 2026 and fixed without a
+runtime reproduction: a state saved while an RSP task is yielded (SP_STATUS.HALT
+clear, `rsp_task_locked` set) lost the lock on load, and with it the CPU's way
+to resume the task, while the RSP's registers and the plugins' SP_STATUS timeout
+were not saved at all. States now carry a `PRSP` trailer with the lock and an
+RSP-neutral register file ([savestate trailers](SAVESTATE_FORMAT.md)). None of
+the 288 scenario-corpus start states was saved while a task was yielded; the
+five with HALT clear are Banjo-Kazooie/Tooie graphics tasks waiting on a frozen
+DP, which resume through the unfreeze and need no lock. Games whose microcode
+polls SP_STATUS or the semaphore (Gauntlet Legends, World Driver Championship,
+Stunt Racer 64, Factor 5 titles) are the ones that yield.
 
 Original report (October 16):
 
@@ -1169,7 +1203,25 @@ bridge carries them unchanged.
 
 ## Gamma-dither screenshots differ after a state load
 
-Status: open, October 29, 2026; cause not confirmed.
+Status: fixed in source, November 21, 2026, for states saved by cores with the
+`PRVI` chunk; runtime confirmation of the fix is pending. States saved earlier
+keep the gap.
+
+Confirmed on Linux on November 20, 2026 (RADV, 4x, hi-res off): of ten game
+scenarios saved mid-program and loaded in a fresh process, the eight whose
+VI_CTRL has gamma dither set presented captures that differed by at most 1 per
+channel on almost every pixel, while RAM cues and the whole end state were
+identical; F-Zero X and Paper Mario, which leave it clear, matched.
+
+Cause: the VI frame counter that seeds the gamma-dither noise counted scanouts
+since the renderer started and was not saved. It is now carried in a `PRVI`
+chunk with the rest of the VI's frame-to-frame state ([savestate
+trailers](SAVESTATE_FORMAT.md)); a load restores it and drops the previous
+presented image, which no state carries. A state without the chunk loads with a
+fresh renderer's values. Runs that never load present the same pixels as
+before; every ParaLLEl-RDP end-state hash grows by the 24 chunk bytes.
+
+Original report (October 29):
 
 On Android arm64 at 1x with VI gamma dithering on (the default), Super Mario 64
 reached byte-identical guest state after a state load, but the screenshots

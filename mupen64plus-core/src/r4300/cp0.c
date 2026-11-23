@@ -53,11 +53,14 @@ void init_cp0(unsigned int _count_per_op)
 void poweron_cp0(void)
 {
    memset(g_cp0_regs, 0, CP0_REGS_COUNT * sizeof(g_cp0_regs[0]));
+   /* The value MFC0 of an unimplemented register returns (the last MTC0). */
+   cp0_latch = 0;
    g_cp0_regs[CP0_RANDOM_REG] = UINT32_C(31);
    g_cp0_regs[CP0_STATUS_REG]= UINT32_C(0x34000000);
    set_fpr_pointers(g_cp0_regs[CP0_STATUS_REG]);
    g_cp0_regs[CP0_CONFIG_REG]= UINT32_C(0x6e463);
-   g_cp0_regs[CP0_PREVID_REG] = UINT32_C(0xb00);
+   /* VR4300 implementation 0x0B, revision 2.2, as most consoles report. */
+   g_cp0_regs[CP0_PREVID_REG] = UINT32_C(0xb22);
    g_cp0_regs[CP0_COUNT_REG] = UINT32_C(0x5000);
    g_cp0_regs[CP0_CAUSE_REG] = UINT32_C(0x5C);
    g_cp0_regs[CP0_CONTEXT_REG] = UINT32_C(0x7FFFF0);

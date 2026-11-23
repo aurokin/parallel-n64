@@ -27,6 +27,7 @@
 
 #include "cart_rom.h"
 #include "flashram.h"
+#include "is_viewer.h"
 #include "sram.h"
 #include "../dd/dd_rom.h"
 
@@ -75,6 +76,7 @@ struct pi_controller
     struct flashram flashram;
     struct sram sram;
     struct dd_rom dd_rom;
+    struct is_viewer is_viewer;
 
     int use_flashram;
 

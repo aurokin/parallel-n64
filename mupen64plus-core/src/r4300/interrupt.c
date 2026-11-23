@@ -56,6 +56,64 @@ extern int retro_return(bool just_flipping);
 
 int interrupt_unsafe_state = 0;
 
+/* Frame-end switch to the frontend (see take_deferred_frame_end). Pending: a
+ * VI was taken where the core cannot yield. Forced: the pending switch waits
+ * for the interrupt check that ends the branch whose delay slot took the VI,
+ * so next_interrupt holds Count until that check runs and puts the real value
+ * back. That check then calls gen_interrupt even when no event is due; it
+ * handles exactly the events it would have handled anyway, so the emulated
+ * instruction stream is unchanged. Nothing between the delay slot and that
+ * check reads or writes next_interrupt (an idle-loop skip needs a NOP slot). */
+static int frame_end_pending;
+static int frame_end_forced;
+static uint32_t frame_end_next_interrupt;
+
+/* Whole-instruction point: not inside an instruction's own interrupt check
+ * and not inside a branch delay slot (whose branch has yet to finish).
+ * new_dynarec does not keep the delay_slot flag (and keeps its cycle counter
+ * relative to next_interrupt, which force_interrupt_check would disturb), so
+ * there only the instruction's own check defers the switch. */
+static int frame_end_can_switch(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return !interrupt_unsafe_state;
+#endif
+   return !interrupt_unsafe_state && !g_dev.r4300.delay_slot;
+}
+
+static void switch_to_frontend_if_pending(void)
+{
+   if (frame_end_pending && frame_end_can_switch())
+   {
+      frame_end_pending = 0;
+      retro_return(false);
+   }
+}
+
+static void force_interrupt_check(void)
+{
+   frame_end_next_interrupt = next_interrupt;
+   next_interrupt = g_cp0_regs[CP0_COUNT_REG];
+   frame_end_forced = 1;
+}
+
+void take_deferred_frame_end(void)
+{
+   if (!frame_end_pending || frame_end_forced)
+      return;
+   if (frame_end_can_switch())
+      switch_to_frontend_if_pending();
+   else
+      force_interrupt_check();
+}
+
+void clear_deferred_frame_end(void)
+{
+   frame_end_pending = 0;
+   frame_end_forced = 0;
+}
+
 struct interrupt_event
 {
    int type;
@@ -66,7 +124,7 @@ struct interrupt_event
 /***************************************************************************
  * Pool of Single Linked List Nodes
  **************************************************************************/
-#define POOL_CAPACITY 16
+#define POOL_CAPACITY EVENT_QUEUE_CAPACITY
 
 struct node
 {
@@ -228,20 +286,28 @@ void add_interrupt_event_count(int type, unsigned int count)
    }
 }
 
-static void remove_interrupt_event(void)
+/* next_interrupt for the current queue head: its Count, or 0 when the head
+ * is more than half the Count range behind (the wrap marker's case). */
+static void set_next_interrupt_from_queue(void)
 {
-   struct node* e = q.first;
    uint32_t count = g_cp0_regs[CP0_COUNT_REG];
-
-   q.first = e->next;
-
-   free_node(&q.pool, e);
 
    next_interrupt = (q.first != NULL
          && (q.first->data.count >count 
             || (count - q.first->data.count) < UINT32_C(0x80000000)))
       ? q.first->data.count
       : 0;
+}
+
+static void remove_interrupt_event(void)
+{
+   struct node* e = q.first;
+
+   q.first = e->next;
+
+   free_node(&q.pool, e);
+
+   set_next_interrupt_from_queue();
 }
 
 unsigned int get_event(int type)
@@ -277,6 +343,9 @@ int get_next_event_type(void)
       : q.first->data.type;
 }
 
+/* Drops the first event of this type. Dropping the head moves the next
+ * interrupt check to the new head; otherwise the check would come at the
+ * dropped event's Count and take whatever is first then, early. */
 void remove_event(int type)
 {
    struct node* to_del;
@@ -289,6 +358,7 @@ void remove_event(int type)
    {
       q.first = e->next;
       free_node(&q.pool, e);
+      set_next_interrupt_from_queue();
    }
    else
    {
@@ -303,6 +373,49 @@ void remove_event(int type)
    }
 }
 
+/* Queues the wrap marker (SPECIAL_INT at Count 0) where Count 0 falls for
+ * the current Count. add_interrupt_event_count always appends it, which is
+ * right only while the wrap is more than half the Count range away: below
+ * 0x80000000 the marker goes last and counts as passed (SPECIAL_done), above
+ * it every event due after the wrap must come after the marker. */
+static void queue_wrap_marker(void)
+{
+   uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   struct node **link = &q.first;
+   struct node *marker = alloc_node(&q.pool);
+
+   if (marker == NULL)
+   {
+      DebugMessage(M64MSG_ERROR, "Failed to allocate node for new interrupt event");
+      return;
+   }
+   marker->data.type = SPECIAL_INT;
+   marker->data.count = 0;
+   SPECIAL_done = count <= UINT32_C(0x80000000);
+
+   if (count > UINT32_C(0x80000000))
+      for (; *link != NULL; link = &(*link)->next)
+      {
+         uint32_t distance = (*link)->data.count - count;
+         if (distance < UINT32_C(0x80000000) && distance >= 0u - count)
+            break;
+      }
+   else
+      while (*link != NULL)
+         link = &(*link)->next;
+
+   marker->next = *link;
+   *link = marker;
+}
+
+/* A write of base to Count. Count is the only thing it changes: every event
+ * keeps its distance in Count from now (VI, AI, PI, SI, SP and DP run on
+ * their own clocks), Compare fires when the new Count reaches it, and the
+ * wrap marker goes back to Count 0. The VI's own next_vi moves with the
+ * queue. The new Count is in place before those
+ * two are queued, since the queue order is taken relative to Count; the wrap
+ * marker goes in first so that a Compare already passed waits behind it for
+ * the next match; and next_interrupt follows the new head. */
 void translate_event_queue(unsigned int base)
 {
    struct node* e;
@@ -314,8 +427,13 @@ void translate_event_queue(unsigned int base)
    {
       e->data.count = (e->data.count - g_cp0_regs[CP0_COUNT_REG]) + base;
    }
+   /* The VI keeps the Count of its next interrupt to schedule the one after
+    * and to compute VI_CURRENT; it moves with the queue. */
+   g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
+   g_cp0_regs[CP0_COUNT_REG] = base;
+   queue_wrap_marker();
    add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
-   add_interrupt_event_count(SPECIAL_INT, 0);
+   set_next_interrupt_from_queue();
 }
 
 int save_eventqueue_infos(char *buf)
@@ -352,6 +470,9 @@ void load_eventqueue_infos(char *buf)
 void init_interrupt(void)
 {
    SPECIAL_done = 1;
+   /* Every caller sets next_interrupt afresh; a pending frame end survives
+    * (it is taken at the next whole-instruction point). */
+   frame_end_forced = 0;
 
 
    clear_queue(&q);
@@ -526,12 +647,28 @@ void gen_interrupt(void)
       dyna_stop();
    }
 
+   if (frame_end_forced)
+   {
+      frame_end_forced = 0;
+      next_interrupt = frame_end_next_interrupt;
+      /* Called only for the pending frame end: nothing else is due. */
+      if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) < 0)
+      {
+         if (frame_end_can_switch())
+            switch_to_frontend_if_pending();
+         else
+            force_interrupt_check();
+         return;
+      }
+   }
+
    if (!interrupt_unsafe_state)
    {
       if (reset_hard_job)
       {
          reset_hard();
          reset_hard_job = 0;
+         switch_to_frontend_if_pending();
          return;
       }
    }
@@ -549,6 +686,7 @@ void gen_interrupt(void)
 
       last_addr = dest;
       generic_jump_to(dest);
+      switch_to_frontend_if_pending();
       return;
    } 
 
@@ -561,7 +699,9 @@ void gen_interrupt(void)
       case VI_INT:
          remove_interrupt_event();
          vi_vertical_interrupt_event(&g_dev.vi);
-         retro_return(false);
+         /* The frame ends here; the frontend gets control below, or once the
+          * instruction (or branch) running this check has finished. */
+         frame_end_pending = 1;
          break;
 
       case COMPARE_INT:
@@ -570,7 +710,9 @@ void gen_interrupt(void)
 
       case CHECK_INT:
          remove_interrupt_event();
-         wrapped_exception_general();
+         /* The check was queued when an interrupt became pending; take it
+          * only if it still is, and is still enabled, now that it fires. */
+         raise_maskable_interrupt(0);
          break;
 
       case SI_INT:
@@ -626,5 +768,6 @@ void gen_interrupt(void)
          wrapped_exception_general();
          break;
    }
-}
 
+   switch_to_frontend_if_pending();
+}

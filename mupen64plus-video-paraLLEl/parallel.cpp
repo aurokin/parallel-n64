@@ -155,11 +155,6 @@ void parallel_begin_frame()
 		RDP::begin_frame();
 }
 
-void parallel_set_synchronous_rdp(bool enable)
-{
-	RDP::synchronous = enable;
-}
-
 void parallel_set_divot_filter(bool enable)
 {
 	RDP::divot_filter = enable;
@@ -205,6 +200,11 @@ void parallel_profile_video_refresh_end(void)
 void parallel_set_upscaling(unsigned factor)
 {
 	RDP::upscaling = factor;
+}
+
+unsigned parallel_get_upscaling()
+{
+	return RDP::upscaling;
 }
 
 void parallel_set_downscaling_steps(unsigned steps)

@@ -38,6 +38,26 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_conformance_roms_contract.py"
 )
 
+add_test(
+  NAME emu.support.sweep_input_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_sweep_input_contract.py"
+)
+
+add_test(
+  NAME emu.support.sweep_verdicts_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_sweep_verdicts_contract.py"
+)
+
+add_test(
+  NAME emu.support.sweep_run_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_sweep_run_contract.py"
+)
+
+add_test(
+  NAME emu.support.sweep_report_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_sweep_report_contract.py"
+)
+
 set(EMU_BEHAVIOR_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
 
 add_test(
@@ -112,15 +132,6 @@ target_include_directories(emu_unit_rom_settings_test PRIVATE
 target_compile_features(emu_unit_rom_settings_test PRIVATE c_std_99)
 add_test(NAME emu.unit.rom_settings COMMAND emu_unit_rom_settings_test)
 
-add_executable(emu_unit_vi_refresh_rate_test
-  emu_unit_vi_refresh_rate_test.c
-)
-target_include_directories(emu_unit_vi_refresh_rate_test PRIVATE
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
-)
-target_compile_features(emu_unit_vi_refresh_rate_test PRIVATE c_std_99)
-add_test(NAME emu.unit.vi_refresh_rate COMMAND emu_unit_vi_refresh_rate_test)
-
 add_executable(emu_unit_vi_timing_test
   emu_unit_vi_timing_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/vi/vi_controller.c"
@@ -166,6 +177,108 @@ foreach(dispatch IN LISTS cxd4_dispatch_variants)
   add_test(NAME emu.unit.cxd4_dispatch_${dispatch} COMMAND ${target})
   set_tests_properties(emu.unit.cxd4_dispatch_${dispatch} PROPERTIES TIMEOUT 10)
 endforeach()
+
+add_executable(emu_unit_cxd4_dma_test emu_unit_cxd4_dma_test.c)
+target_include_directories(emu_unit_cxd4_dma_test PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4")
+target_compile_features(emu_unit_cxd4_dma_test PRIVATE c_std_99)
+add_test(NAME emu.unit.cxd4_dma COMMAND emu_unit_cxd4_dma_test)
+set_tests_properties(emu.unit.cxd4_dma PROPERTIES TIMEOUT 10)
+
+# paraLLEl-RSP's JIT (GNU Lightning) is built for x86_64 only.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set(parallel_rsp_dir "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-paraLLEl")
+  file(GLOB parallel_rsp_core_sources "${parallel_rsp_dir}/rsp/*.cpp")
+  add_executable(emu_unit_parallel_rsp_halt_gate_test
+    emu_unit_parallel_rsp_halt_gate_test.cpp
+    "${parallel_rsp_dir}/parallel.cpp"
+    "${parallel_rsp_dir}/rsp_disasm.cpp"
+    "${parallel_rsp_dir}/rsp_jit.cpp"
+    "${parallel_rsp_dir}/jit_allocator.cpp"
+    "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
+    ${parallel_rsp_core_sources}
+    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
+    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+  target_include_directories(emu_unit_parallel_rsp_halt_gate_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${parallel_rsp_dir}/arch/x86_64/rsp"
+    "${parallel_rsp_dir}/lightning/include"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include")
+  target_compile_definitions(emu_unit_parallel_rsp_halt_gate_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2)
+  target_compile_options(emu_unit_parallel_rsp_halt_gate_test PRIVATE -msse2 -fcommon)
+  target_link_libraries(emu_unit_parallel_rsp_halt_gate_test PRIVATE pthread)
+  add_test(NAME emu.unit.parallel_rsp_halt_gate COMMAND emu_unit_parallel_rsp_halt_gate_test)
+  set_tests_properties(emu.unit.parallel_rsp_halt_gate PROPERTIES TIMEOUT 10)
+
+  # Both LLE RSPs in one binary, to move a yielded task between them.
+  add_executable(emu_unit_rsp_state_roundtrip_test
+    emu_unit_rsp_state_roundtrip_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    "${parallel_rsp_dir}/parallel.cpp"
+    "${parallel_rsp_dir}/rsp_disasm.cpp"
+    "${parallel_rsp_dir}/rsp_jit.cpp"
+    "${parallel_rsp_dir}/jit_allocator.cpp"
+    "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
+    ${parallel_rsp_core_sources}
+    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
+    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
+    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+  target_include_directories(emu_unit_rsp_state_roundtrip_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${parallel_rsp_dir}/arch/x86_64/rsp"
+    "${parallel_rsp_dir}/lightning/include"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_state_roundtrip_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_state_roundtrip_test PRIVATE -msse2 -fcommon)
+  target_link_libraries(emu_unit_rsp_state_roundtrip_test PRIVATE pthread)
+  add_test(NAME emu.unit.rsp_state_roundtrip COMMAND emu_unit_rsp_state_roundtrip_test)
+  set_tests_properties(emu.unit.rsp_state_roundtrip PROPERTIES TIMEOUT 10)
+endif()
+
+add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)
+target_include_directories(emu_unit_cxd4_halt_gate_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_definitions(emu_unit_cxd4_halt_gate_test PRIVATE __LIBRETRO__ M64P_PLUGIN_API)
+add_test(NAME emu.unit.cxd4_halt_gate COMMAND emu_unit_cxd4_halt_gate_test)
+set_tests_properties(emu.unit.cxd4_halt_gate PROPERTIES TIMEOUT 10)
+
+add_executable(emu_unit_dpc_registers_test emu_unit_dpc_registers_test.c)
+target_include_directories(emu_unit_dpc_registers_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_dpc_registers_test PRIVATE c_std_99)
+add_test(NAME emu.unit.dpc_registers COMMAND emu_unit_dpc_registers_test)
+set_tests_properties(emu.unit.dpc_registers PROPERTIES TIMEOUT 10)
+
+add_executable(emu_unit_cxd4_dpc_registers_test emu_unit_cxd4_dpc_registers_test.c)
+target_include_directories(emu_unit_cxd4_dpc_registers_test PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4")
+target_compile_features(emu_unit_cxd4_dpc_registers_test PRIVATE c_std_99)
+add_test(NAME emu.unit.cxd4_dpc_registers COMMAND emu_unit_cxd4_dpc_registers_test)
+set_tests_properties(emu.unit.cxd4_dpc_registers PROPERTIES TIMEOUT 10)
 
 add_executable(emu_unit_cp0_exception_cause_test
   emu_unit_cp0_exception_cause_test.c
@@ -213,6 +326,8 @@ add_test(NAME emu.unit.hires_game_ident
 add_executable(emu_unit_texture_replacement_provider_test
   emu_unit_texture_replacement_provider_test.cpp
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.cpp"
+  # LOGI/LOGW/LOGE route through Util::interface_log.
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util/logging.cpp"
 )
 target_include_directories(emu_unit_texture_replacement_provider_test PRIVATE
   "${CMAKE_SOURCE_DIR}"
@@ -272,6 +387,16 @@ target_include_directories(emu_unit_hires_pass_policy_test PRIVATE "${CMAKE_SOUR
 target_compile_features(emu_unit_hires_pass_policy_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.hires_pass_policy COMMAND emu_unit_hires_pass_policy_test)
 
+add_executable(emu_unit_hires_tex_rect_lift_test
+  emu_unit_hires_tex_rect_lift_test.cpp
+)
+target_include_directories(emu_unit_hires_tex_rect_lift_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+)
+target_compile_features(emu_unit_hires_tex_rect_lift_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.hires_tex_rect_lift COMMAND emu_unit_hires_tex_rect_lift_test)
+
 add_executable(emu_unit_hires_ci_palette_policy_test
   emu_unit_hires_ci_palette_policy_test.cpp
 )
@@ -320,6 +445,12 @@ target_include_directories(emu_unit_rdp_frame_mapping_test PRIVATE
 target_compile_definitions(emu_unit_rdp_frame_mapping_test PRIVATE GRANITE_VULKAN_MT)
 target_compile_features(emu_unit_rdp_frame_mapping_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_frame_mapping COMMAND emu_unit_rdp_frame_mapping_test)
+
+add_executable(emu_unit_vi_frame_state_test emu_unit_vi_frame_state_test.cpp)
+target_include_directories(emu_unit_vi_frame_state_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")
+target_compile_features(emu_unit_vi_frame_state_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.vi_frame_state COMMAND emu_unit_vi_frame_state_test)
 
 add_library(emu_obj_rdp_renderer_compile OBJECT EXCLUDE_FROM_ALL
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp"
@@ -454,43 +585,6 @@ target_include_directories(emu_unit_worker_thread_test PRIVATE
 target_compile_features(emu_unit_worker_thread_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.worker_thread COMMAND emu_unit_worker_thread_test)
 
-add_executable(emu_conformance_vi_scanout_range_test
-  emu_conformance_vi_scanout_range_test.cpp
-)
-target_include_directories(emu_conformance_vi_scanout_range_test PRIVATE
-  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
-)
-target_compile_features(emu_conformance_vi_scanout_range_test PRIVATE cxx_std_17)
-add_test(NAME emu.conformance.vi_scanout_range COMMAND emu_conformance_vi_scanout_range_test)
-
-add_executable(emu_conformance_vi_scaling_crop_test
-  emu_conformance_vi_scaling_crop_test.cpp
-)
-target_include_directories(emu_conformance_vi_scaling_crop_test PRIVATE
-  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
-)
-target_compile_features(emu_conformance_vi_scaling_crop_test PRIVATE cxx_std_17)
-add_test(NAME emu.conformance.vi_scaling_crop COMMAND emu_conformance_vi_scaling_crop_test)
-
-add_executable(emu_unit_vi_register_interaction_matrix_test
-  emu_unit_vi_register_interaction_matrix_test.cpp
-)
-target_include_directories(emu_unit_vi_register_interaction_matrix_test PRIVATE
-  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
-)
-target_compile_features(emu_unit_vi_register_interaction_matrix_test PRIVATE cxx_std_17)
-add_test(NAME emu.unit.vi_register_interaction_matrix COMMAND emu_unit_vi_register_interaction_matrix_test)
-
-add_executable(emu_unit_vi_scale_policy_test
-  emu_unit_vi_scale_policy_test.cpp
-)
-target_include_directories(emu_unit_vi_scale_policy_test PRIVATE
-  "${CMAKE_SOURCE_DIR}"
-  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
-)
-target_compile_features(emu_unit_vi_scale_policy_test PRIVATE cxx_std_17)
-add_test(NAME emu.unit.vi_scale_policy COMMAND emu_unit_vi_scale_policy_test)
-
 add_test(
   NAME emu.conformance.runtime_smoke_lavapipe
   COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_conformance_runtime_smoke.sh"
@@ -541,7 +635,58 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
   target_compile_options(emu_unit_tlb_code_hash_test PRIVATE -ffunction-sections -fdata-sections)
   target_link_options(emu_unit_tlb_code_hash_test PRIVATE -Wl,--gc-sections)
   add_test(NAME emu.unit.tlb_code_hash COMMAND emu_unit_tlb_code_hash_test)
+
+  add_executable(emu_unit_ll_lladdr_test
+    emu_unit_ll_lladdr_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  )
+  target_include_directories(emu_unit_ll_lladdr_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  )
+  target_compile_definitions(emu_unit_ll_lladdr_test PRIVATE M64P_CORE_PROTOTYPES)
+  target_compile_features(emu_unit_ll_lladdr_test PRIVATE c_std_99)
+  target_compile_options(emu_unit_ll_lladdr_test PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(emu_unit_ll_lladdr_test PRIVATE -Wl,--gc-sections)
+  add_test(NAME emu.unit.ll_lladdr COMMAND emu_unit_ll_lladdr_test)
+
+  add_executable(emu_unit_ll_lladdr_pure_test
+    emu_unit_ll_lladdr_pure_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  )
+  target_include_directories(emu_unit_ll_lladdr_pure_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  )
+  target_compile_definitions(emu_unit_ll_lladdr_pure_test PRIVATE M64P_CORE_PROTOTYPES)
+  target_compile_features(emu_unit_ll_lladdr_pure_test PRIVATE c_std_99)
+  target_compile_options(emu_unit_ll_lladdr_pure_test PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(emu_unit_ll_lladdr_pure_test PRIVATE -Wl,--gc-sections)
+  add_test(NAME emu.unit.ll_lladdr_pure COMMAND emu_unit_ll_lladdr_pure_test)
 endif()
+
+add_executable(emu_unit_xkphys_alias_test
+  emu_unit_xkphys_alias_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+)
+target_include_directories(emu_unit_xkphys_alias_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+)
+target_compile_definitions(emu_unit_xkphys_alias_test PRIVATE M64P_CORE_PROTOTYPES)
+target_compile_features(emu_unit_xkphys_alias_test PRIVATE c_std_99)
+target_compile_options(emu_unit_xkphys_alias_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_options(emu_unit_xkphys_alias_test PRIVATE -Wl,--gc-sections)
+add_test(NAME emu.unit.xkphys_alias COMMAND emu_unit_xkphys_alias_test)
 
 add_executable(emu_unit_snap_cheat_gating_test
   emu_unit_snap_cheat_gating_test.c
@@ -575,6 +720,7 @@ add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 add_executable(emu_unit_pi_dma_bounds_test
   emu_unit_pi_dma_bounds_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")
 target_include_directories(emu_unit_pi_dma_bounds_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -598,6 +744,7 @@ add_test(NAME emu.unit.expansion_pak_option COMMAND emu_unit_expansion_pak_optio
 add_executable(emu_unit_savestate_rsp_lock_test
   emu_unit_savestate_rsp_lock_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_rsp_lock_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -607,9 +754,98 @@ target_include_directories(emu_unit_savestate_rsp_lock_test PRIVATE
 target_compile_features(emu_unit_savestate_rsp_lock_test PRIVATE c_std_99)
 add_test(NAME emu.unit.savestate_rsp_lock COMMAND emu_unit_savestate_rsp_lock_test)
 
+add_executable(emu_unit_savestate_vi_state_test
+  emu_unit_savestate_vi_state_test.c
+  "${EMU_BEHAVIOR_SUPPORT_DIR}/vi_frame_state_model.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
+target_include_directories(emu_unit_savestate_vi_state_test PRIVATE
+  "${EMU_BEHAVIOR_SUPPORT_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")
+target_compile_features(emu_unit_savestate_vi_state_test PRIVATE c_std_99 cxx_std_17)
+add_test(NAME emu.unit.savestate_vi_state COMMAND emu_unit_savestate_vi_state_test)
+
+add_executable(emu_unit_poweron_renderer_test
+  emu_unit_poweron_renderer_test.c
+  "${EMU_BEHAVIOR_SUPPORT_DIR}/vi_frame_state_model.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/device.c")
+target_include_directories(emu_unit_poweron_renderer_test PRIVATE
+  "${EMU_BEHAVIOR_SUPPORT_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")
+target_compile_features(emu_unit_poweron_renderer_test PRIVATE c_std_99 cxx_std_17)
+add_test(NAME emu.unit.poweron_renderer COMMAND emu_unit_poweron_renderer_test)
+
+add_executable(emu_unit_savestate_renderer_chunks_test
+  emu_unit_savestate_renderer_chunks_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
+target_include_directories(emu_unit_savestate_renderer_chunks_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_savestate_renderer_chunks_test PRIVATE c_std_99)
+add_test(NAME emu.unit.savestate_renderer_chunks COMMAND emu_unit_savestate_renderer_chunks_test)
+
+add_executable(emu_unit_savestate_queue_size_test
+  emu_unit_savestate_queue_size_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
+target_include_directories(emu_unit_savestate_queue_size_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_savestate_queue_size_test PRIVATE c_std_99)
+add_test(NAME emu.unit.savestate_queue_size COMMAND emu_unit_savestate_queue_size_test)
+
+add_executable(emu_unit_savestate_early_size_test
+  emu_unit_savestate_early_size_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
+target_include_directories(emu_unit_savestate_early_size_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_savestate_early_size_test PRIVATE c_std_99)
+add_test(NAME emu.unit.savestate_early_size COMMAND emu_unit_savestate_early_size_test)
+
+add_executable(emu_unit_savestate_timing_test emu_unit_savestate_timing_test.cpp)
+target_include_directories(emu_unit_savestate_timing_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_savestate_timing_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.savestate_timing COMMAND emu_unit_savestate_timing_test)
+
+add_executable(emu_unit_hidden_rdram_pack_test emu_unit_hidden_rdram_pack_test.cpp)
+target_include_directories(emu_unit_hidden_rdram_pack_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp")
+target_compile_features(emu_unit_hidden_rdram_pack_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.hidden_rdram_pack COMMAND emu_unit_hidden_rdram_pack_test)
+
+add_executable(emu_unit_dp_ingest_savestate_test emu_unit_dp_ingest_savestate_test.cpp)
+target_include_directories(emu_unit_dp_ingest_savestate_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api")
+target_compile_features(emu_unit_dp_ingest_savestate_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.dp_ingest_savestate COMMAND emu_unit_dp_ingest_savestate_test)
+
 add_executable(emu_unit_rsp_completion_irq_test
   emu_unit_rsp_completion_irq_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
 target_include_directories(emu_unit_rsp_completion_irq_test PRIVATE
@@ -638,6 +874,7 @@ add_executable(emu_unit_pi_cart_io_test
   emu_unit_pi_cart_io_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/cart_rom.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")
 target_include_directories(emu_unit_pi_cart_io_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -646,6 +883,18 @@ target_include_directories(emu_unit_pi_cart_io_test PRIVATE
   "${CMAKE_SOURCE_DIR}/libretro")
 target_compile_features(emu_unit_pi_cart_io_test PRIVATE c_std_99)
 add_test(NAME emu.unit.pi_cart_io COMMAND emu_unit_pi_cart_io_test)
+
+add_executable(emu_unit_is_viewer_test
+  emu_unit_is_viewer_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c")
+target_include_directories(emu_unit_is_viewer_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_is_viewer_test PRIVATE c_std_99)
+target_compile_definitions(emu_unit_is_viewer_test PRIVATE _POSIX_C_SOURCE=200112L)
+add_test(NAME emu.unit.is_viewer COMMAND emu_unit_is_viewer_test)
 
 # This target executes real emitted x86-64 code through a SysV ABI wrapper.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
@@ -674,9 +923,106 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   add_test(NAME emu.unit.hacktarux_regcache_width
     COMMAND emu_unit_hacktarux_regcache_width_test)
   set_tests_properties(emu.unit.hacktarux_regcache_width PROPERTIES TIMEOUT 10)
+
+  add_executable(emu_unit_hacktarux_interrupt_check_test
+    emu_unit_hacktarux_interrupt_check_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/regcache.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/hacktarux_dynarec.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/assemble.c"
+  )
+  target_include_directories(emu_unit_hacktarux_interrupt_check_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro"
+  )
+  target_compile_features(emu_unit_hacktarux_interrupt_check_test PRIVATE c_std_99)
+  target_compile_definitions(emu_unit_hacktarux_interrupt_check_test PRIVATE
+    DYNAREC HAVE_DYNAREC_HACKTARUX _M_X64 M64P_CORE_PROTOTYPES DEBUG)
+  target_compile_options(emu_unit_hacktarux_interrupt_check_test PRIVATE
+    -m64 -fomit-frame-pointer -fno-strict-aliasing -fno-pie
+    -fcf-protection=none -ffunction-sections -fdata-sections)
+  target_link_options(emu_unit_hacktarux_interrupt_check_test PRIVATE
+    -m64 -no-pie -Wl,--gc-sections -Wl,-z,noexecstack)
+  add_test(NAME emu.unit.hacktarux_interrupt_check
+    COMMAND emu_unit_hacktarux_interrupt_check_test)
+  set_tests_properties(emu.unit.hacktarux_interrupt_check PROPERTIES TIMEOUT 10)
 else()
   add_test(NAME emu.unit.hacktarux_regcache_width
     COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: native Hacktarux test requires Linux x86-64 with GCC or Clang")
   set_tests_properties(emu.unit.hacktarux_regcache_width PROPERTIES
     SKIP_REGULAR_EXPRESSION "^SKIP:")
+  add_test(NAME emu.unit.hacktarux_interrupt_check
+    COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: native Hacktarux test requires Linux x86-64 with GCC or Clang")
+  set_tests_properties(emu.unit.hacktarux_interrupt_check PROPERTIES
+    SKIP_REGULAR_EXPRESSION "^SKIP:")
+endif()
+
+# Three-engine CPU harness (support/cpu_harness.h): the core's r4300, memory
+# and device sources run short MIPS programs on the pure interpreter, the
+# cached interpreter and the Hacktarux recompiler, with frontend and plugins
+# stubbed. The recompiler's entry glue is GNU inline assembly for x86-64.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
+   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set(CPU_HARNESS_CORE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+  set(CPU_HARNESS_SOURCES
+    ${CPU_HARNESS_CORE}/api/callbacks.c ${CPU_HARNESS_CORE}/api/common.c
+    ${CPU_HARNESS_CORE}/api/config.c ${CPU_HARNESS_CORE}/api/frontend.c
+    ${CPU_HARNESS_CORE}/main/cheat.c ${CPU_HARNESS_CORE}/main/eventloop.c
+    ${CPU_HARNESS_CORE}/main/main.c ${CPU_HARNESS_CORE}/main/device.c
+    ${CPU_HARNESS_CORE}/main/profile.c ${CPU_HARNESS_CORE}/main/md5.c
+    ${CPU_HARNESS_CORE}/main/rom.c ${CPU_HARNESS_CORE}/main/savestates.c
+    ${CPU_HARNESS_CORE}/main/util.c ${CPU_HARNESS_CORE}/memory/m64p_memory.c
+    ${CPU_HARNESS_CORE}/gb/gb_cart.c ${CPU_HARNESS_CORE}/si/n64_cic_nus_6105.c
+    ${CPU_HARNESS_CORE}/si/pif.c ${CPU_HARNESS_CORE}/si/af_rtc.c
+    ${CPU_HARNESS_CORE}/si/cic.c ${CPU_HARNESS_CORE}/si/eeprom.c
+    ${CPU_HARNESS_CORE}/si/game_controller.c ${CPU_HARNESS_CORE}/si/mempak.c
+    ${CPU_HARNESS_CORE}/si/rumblepak.c ${CPU_HARNESS_CORE}/si/transferpak.c
+    ${CPU_HARNESS_CORE}/si/si_controller.c
+    ${CPU_HARNESS_CORE}/plugin/plugin.c
+    ${CPU_HARNESS_CORE}/plugin/get_time_using_C_localtime.c
+    ${CPU_HARNESS_CORE}/plugin/rumble_via_input_plugin.c
+    ${CPU_HARNESS_CORE}/pifbootrom/pifbootrom.c
+    ${CPU_HARNESS_CORE}/r4300/r4300.c ${CPU_HARNESS_CORE}/r4300/cached_interp.c
+    ${CPU_HARNESS_CORE}/r4300/cp0.c ${CPU_HARNESS_CORE}/r4300/cp1.c
+    ${CPU_HARNESS_CORE}/r4300/exception.c ${CPU_HARNESS_CORE}/r4300/instr_counters.c
+    ${CPU_HARNESS_CORE}/r4300/interrupt.c ${CPU_HARNESS_CORE}/r4300/mi_controller.c
+    ${CPU_HARNESS_CORE}/r4300/pure_interp.c ${CPU_HARNESS_CORE}/r4300/r4300_core.c
+    ${CPU_HARNESS_CORE}/r4300/recomp.c ${CPU_HARNESS_CORE}/r4300/reset.c
+    ${CPU_HARNESS_CORE}/r4300/tlb.c ${CPU_HARNESS_CORE}/r4300/empty_dynarec.c
+    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
+    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
+    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c
+    ${CPU_HARNESS_CORE}/dd/dd_controller.c ${CPU_HARNESS_CORE}/dd/dd_rom.c
+    ${CPU_HARNESS_CORE}/dd/dd_disk.c
+    ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
+    ${CPU_HARNESS_CORE}/ri/rdram_detection_hack.c
+    ${CPU_HARNESS_CORE}/vi/vi_controller.c
+    ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/fb.c
+    ${CPU_HARNESS_CORE}/rsp/rsp_core.c ${CPU_HARNESS_CORE}/rsp/rsp_state.c
+    ${CPU_HARNESS_CORE}/ai/ai_controller.c
+    ${CPU_HARNESS_CORE}/pi/pi_controller.c ${CPU_HARNESS_CORE}/pi/sram.c
+    ${CPU_HARNESS_CORE}/pi/flashram.c ${CPU_HARNESS_CORE}/pi/is_viewer.c
+    ${CPU_HARNESS_CORE}/pi/cart_rom.c
+    support/cpu_harness.c
+  )
+  add_library(emu_cpu_harness STATIC ${CPU_HARNESS_SOURCES})
+  target_include_directories(emu_cpu_harness PUBLIC
+    "${CPU_HARNESS_CORE}" "${CPU_HARNESS_CORE}/api"
+    "${CMAKE_SOURCE_DIR}/libretro" "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_definitions(emu_cpu_harness PUBLIC
+    M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__ INLINE=inline
+    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION
+    DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
+  target_compile_options(emu_cpu_harness PUBLIC -fcommon -msse2 -w)
+  target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
+
+  foreach(cpu_test link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end)
+    add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
+    target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
+    add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
+  endforeach()
 endif()

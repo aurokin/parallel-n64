@@ -1,4 +1,3 @@
-RSPDIR             = $(ROOT_DIR)/mupen64plus-rsp-hle
 CXD4DIR            = $(ROOT_DIR)/mupen64plus-rsp-cxd4
 CORE_DIR           = $(ROOT_DIR)/mupen64plus-core
 LIBRETRO_COMM_DIR  = $(ROOT_DIR)/libretro-common
@@ -19,21 +18,6 @@ INCFLAGS += \
 ifneq ($(platform), emscripten)
 SOURCES_C += $(LIBRETRO_COMM_DIR)/libco/libco.c
 endif
-
-SOURCES_C += $(RSPDIR)/src/alist.c \
-    $(RSPDIR)/src/alist_audio.c \
-    $(RSPDIR)/src/alist_naudio.c \
-    $(RSPDIR)/src/alist_nead.c \
-    $(RSPDIR)/src/audio.c \
-    $(RSPDIR)/src/cicx105.c \
-    $(RSPDIR)/src/hle.c \
-    $(RSPDIR)/src/jpeg.c \
-    $(RSPDIR)/src/hle_memory.c \
-    $(RSPDIR)/src/mp3.c \
-    $(RSPDIR)/src/musyx.c \
-    $(RSPDIR)/src/re2.c \
-	$(RSPDIR)/src/hvqm.c \
-    $(RSPDIR)/src/hle_plugin.c
 
 SOURCES_C += $(CXD4DIR)/rsp.c
 
@@ -98,10 +82,12 @@ SOURCES_C += \
 	$(CORE_DIR)/src/rdp/rdp_core.c \
 	$(CORE_DIR)/src/rdp/fb.c \
 	$(CORE_DIR)/src/rsp/rsp_core.c \
+	$(CORE_DIR)/src/rsp/rsp_state.c \
 	$(CORE_DIR)/src/ai/ai_controller.c \
 	$(CORE_DIR)/src/pi/pi_controller.c \
 	$(CORE_DIR)/src/pi/sram.c \
 	$(CORE_DIR)/src/pi/flashram.c \
+	$(CORE_DIR)/src/pi/is_viewer.c \
 	$(CORE_DIR)/src/pi/cart_rom.c
 
 #	$(CORE_DIR)/src/api/debugger.c \
@@ -240,8 +226,6 @@ ifeq ($(HAVE_NEON),1)
 endif
 
 
-SOURCES_C += $(ROOT_DIR)/Graphics/plugins.c
-
 ifeq ($(HAVE_PARALLEL),1)
 	PARALLEL_RDP_IMPLEMENTATION = $(VIDEODIR_PARALLEL)/parallel-rdp
 	include $(PARALLEL_RDP_IMPLEMENTATION)/config.mk
@@ -256,11 +240,9 @@ ifeq (,$(findstring win,$(platform)))
 endif
 endif
 
-# paraLLEl-RSP bundles GNU Lightning (GPLv3/LGPLv3), which cannot be combined
-# with the GPLv2-only Mupen64Plus core in a distributed binary.
-ifeq ($(RELEASE)$(HAVE_PARALLEL_RSP), 11)
-$(error RELEASE=1 cannot include paraLLEl-RSP (GNU Lightning is GPLv3/LGPLv3); build with HAVE_PARALLEL_RSP=0)
-endif
+# paraLLEl-RSP bundles GNU Lightning (LGPLv3 or later). The Mupen64Plus sources
+# are GPLv2 or later, so a binary that includes it is distributed under GPLv3;
+# see docs/RELEASE.md.
 
 ifeq ($(HAVE_PARALLEL_RSP), 1)
 	PARALLEL_RSP_ARCH := x86_64

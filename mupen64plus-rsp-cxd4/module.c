@@ -23,6 +23,7 @@
 
 #include "module.h"
 #include "main/rom.h"
+#include "rsp/rsp_state.h"
 #include "su.h"
 
 RSP_INFO RSP_INFO_NAME;
@@ -80,8 +81,10 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
 {
     OSTask_type task_type;
     register unsigned int i;
+    enum rsp_exit exit_reason;
 
-    if (GET_RCP_REG(SP_STATUS_REG) & 0x00000003)
+    /* Only HALT keeps the RSP from running; BROKE is a status flag. */
+    if (GET_RCP_REG(SP_STATUS_REG) & SP_STATUS_HALT)
     {
         message("SP_STATUS_HALT");
         return 0x00000000;
@@ -152,7 +155,7 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
     for (i = 0; i < 32; i++)
         MFC0_count[i] = 0;
 #endif
-    run_task();
+    exit_reason = run_task();
 
 #if 0
 /*
@@ -166,8 +169,13 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
 #endif
 #endif
 
-    if (*CR[0x4] & SP_STATUS_BROKE) /* normal exit, from executing BREAK */
+    if (exit_reason == RSP_EXIT_BREAK) /* normal exit, from executing BREAK */
         return (cycles);
+    if (exit_reason == RSP_EXIT_HALT) { /* halted itself; it stays halted */
+        if (GET_RCP_REG(MI_INTR_REG) & 1)
+            GET_RSP_INFO(CheckInterrupts)();
+        return (cycles);
+    }
     else if (GET_RCP_REG(MI_INTR_REG) & 1) /* interrupt set by MTC0 to break */
         GET_RSP_INFO(CheckInterrupts)();
     else if (*CR[0x7] != 0x00000000) /* semaphore lock fixes */
@@ -264,6 +272,66 @@ EXPORT void CALL API_PREFIX(InitiateRSP)(RSP_INFO Rsp_Info, pu32 CycleCount)
 EXPORT void CALL API_PREFIX(RomClosed)(void)
 {
     GET_RCP_REG(SP_PC_REG) = 0x04001000;
+}
+
+/* Savestate access to the register file (rsp/rsp_state.h). CXD4 always
+ * leaves a task at an instruction boundary with any branch already taken
+ * into SP_PC, so it never has a pending branch to report. */
+EXPORT int CALL API_PREFIX(GetState)(struct rsp_arch_state *state)
+{
+    register unsigned int r, i;
+
+    for (r = 0; r < 32; r++)
+        state->sr[r] = SR[r];
+    state->sr[0] = 0;
+    for (r = 0; r < 32; r++)
+        for (i = 0; i < N; i++)
+            state->vr[r][i] = (u16)VR[r][i];
+    for (i = 0; i < N; i++) {
+        state->acc[0][i] = (u16)VACC_H[i];
+        state->acc[1][i] = (u16)VACC_M[i];
+        state->acc[2][i] = (u16)VACC_L[i];
+    }
+    state->vco = get_VCO();
+    state->vcc = get_VCC();
+    state->vce = get_VCE();
+    /* VRCPH/VRSQH leave the latched upper half in DivIn's upper half;
+     * only DivOut's upper half is read back (by VRCPH/VRSQH). */
+    state->div_in = (u16)((u32)DivIn >> 16);
+    state->div_out = (u16)((u32)DivOut >> 16);
+    state->dp = (DPH == SP_DIV_PRECISION_DOUBLE);
+    state->pending_branch = 0;
+    state->branch_target = 0;
+    state->status_timeout = (uint32_t)MF_SP_STATUS_TIMEOUT;
+    return 1;
+}
+
+EXPORT void CALL API_PREFIX(SetState)(const struct rsp_arch_state *state)
+{
+    register unsigned int r, i;
+
+    for (r = 0; r < 32; r++)
+        SR[r] = state->sr[r];
+    SR[0] = 0;
+    for (r = 0; r < 32; r++)
+        for (i = 0; i < N; i++) {
+            VR[r][i] = (i16)state->vr[r][i];
+#if (VR_STATIC_WRAPAROUND == 1)
+            VR[r][i + N] = (i16)state->vr[r][i];
+#endif
+        }
+    for (i = 0; i < N; i++) {
+        VACC_H[i] = (i16)state->acc[0][i];
+        VACC_M[i] = (i16)state->acc[1][i];
+        VACC_L[i] = (i16)state->acc[2][i];
+    }
+    set_VCO(state->vco);
+    set_VCC(state->vcc);
+    set_VCE((u8)state->vce);
+    DivIn = (s32)((u32)state->div_in << 16);
+    DivOut = (s32)((u32)state->div_out << 16);
+    DPH = state->dp ? SP_DIV_PRECISION_DOUBLE : SP_DIV_PRECISION_SINGLE;
+    MF_SP_STATUS_TIMEOUT = (int)state->status_timeout;
 }
 
 NOINLINE void message(const char* body)

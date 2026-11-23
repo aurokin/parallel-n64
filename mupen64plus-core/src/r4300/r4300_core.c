@@ -48,6 +48,9 @@ void poweron_r4300(struct r4300_core* r4300)
    unsigned int i;
 
 
+   /* A fresh process starts with every register zero (the PIF boot then sets
+    * the few IPL3 reads); a hard reset must not keep the previous program's. */
+   memset(reg, 0, sizeof(reg));
    hi=0;
    lo=0;
    llbit=0;
@@ -137,7 +140,13 @@ void savestates_load_set_pc(uint32_t pc)
     else
 #endif
     {
-        generic_jump_to(pc);
+        /* Drop decoded code first, then jump: jump_to rebuilds the page that
+         * holds PC and leaves it valid, in the saving run and in a fresh load
+         * alike. Jumping first kept the saving run in its old block, and the
+         * invalidation then left the running page marked invalid, so the store
+         * checks (which skip invalid pages) missed stores into it there but
+         * not in a run without the save (ADR-0019). */
         invalidate_r4300_cached_code(0,0);
+        generic_jump_to(pc);
     }
 }

@@ -27,6 +27,7 @@ raw, which RetroArch loads as-is.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import struct
 import sys
 import zlib
@@ -63,6 +64,13 @@ SPECIAL_INT = 0x020              # count wrap: 0 here; next re-derives a half-wr
 CART_INT = 0x800                 # ours; next uses 0x800 for RSP_DMA_EVT
 OURS_EVENTS = frozenset(1 << bit for bit in range(12))
 EVENT_END = 0xFFFFFFFF
+PRSP_PAYLOAD = 712                  # rsp/rsp_state.h RSP_TRAILER_PAYLOAD
+PRVI_PAYLOAD = 12                   # main/savestates.h SAVESTATE_VI_PAYLOAD
+EVENT_QUEUE_CAPACITY = 16           # r4300/interrupt.h
+EVENT_QUEUE_SAVE_SIZE = EVENT_QUEUE_CAPACITY * 8 + 4   # the queue section's fixed size
+PRDC_PAYLOAD = 176                  # main/savestates.h SAVESTATE_DP_INGEST_PAYLOAD
+# Two-bit lanes (halfwords) per packed PRHR byte whose hidden bits are not 3.
+_NOT_FULL_LANES = bytes(sum(((b >> (2 * lane)) & 3) != 3 for lane in range(4)) for b in range(256))
 
 # mupen64plus-next flashram modes and their closest equivalents here. This core
 # keeps a 64-bit status whose high word is the chip status register.
@@ -137,6 +145,32 @@ def read_queue(blob: bytes, offset: int, limit: int) -> list[tuple[int, int]]:
 
 def pack_queue(events: list[tuple[int, int]]) -> bytes:
     return b"".join(struct.pack("<2I", kind, count) for kind, count in events) + struct.pack("<I", EVENT_END)
+
+
+def queue_section(events: list[tuple[int, int]]) -> bytes:
+    """The queue as this core writes it: a fixed EVENT_QUEUE_SAVE_SIZE bytes,
+    zero after the terminator, so every state of a configuration has one size."""
+    if len(events) > EVENT_QUEUE_CAPACITY:
+        raise BridgeError(f"more than {EVENT_QUEUE_CAPACITY} pending events")
+    return pack_queue(events).ljust(EVENT_QUEUE_SAVE_SIZE, b"\0")
+
+
+def trailer_offset(body: bytes, queue_at: int) -> int | None:
+    """Where the trailers start after the queue at `queue_at`: after the zero
+    padding of the fixed section, or (states saved before the section was
+    fixed) right after the terminator. None if the queue has no terminator."""
+    offset = queue_at
+    while offset + 4 <= len(body):
+        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
+            break
+        offset += 8
+    else:
+        return None
+    offset += 4
+    end = queue_at + EVENT_QUEUE_SAVE_SIZE
+    if offset < end <= len(body) and not any(body[offset:end]):
+        offset = end
+    return offset
 
 
 def u32(blob: bytes, offset: int) -> int:
@@ -251,16 +285,27 @@ def to_parallel(data: bytes) -> bytes:
     extra = next_extra(version, body)
     last_read = u32(extra, 0) if extra is not None else 0
     split = AI_LAST_READ - HEADER_SIZE
-    out_body = bytes(base[:split]) + struct.pack("<I", last_read) + bytes(base[split:]) + pack_queue(events)
+    out_body = bytes(base[:split]) + struct.pack("<I", last_read) + bytes(base[split:]) + queue_section(events)
     if dropped:
         print("dropped mupen64plus-next-only events: " + ", ".join(f"0x{kind:x}" for kind in dropped),
               file=sys.stderr)
     return MAGIC + struct.pack(">I", OURS_VERSION) + md5 + out_body
 
 
+def is_ours(version: int, body: bytes) -> bool:
+    """This core's layout: shorter than next's fixed queue, or with one of our
+    trailers right after the queue (a state with PRHR is longer than next's)."""
+    if version != OURS_VERSION:
+        return False
+    if len(body) < NEXT_BASE_SIZE + QUEUE_SIZE:
+        return True
+    offset = trailer_offset(body[:OURS_BASE_SIZE + QUEUE_SIZE + 8], OURS_BASE_SIZE)
+    return offset is not None and body[offset:offset + 4] in (b"PRDP", b"PRSP")
+
+
 def inspect(data: bytes) -> str:
     version, md5, body = parse(data)
-    ours = version == OURS_VERSION and len(body) < NEXT_BASE_SIZE + QUEUE_SIZE
+    ours = is_ours(version, body)
     base_size = OURS_BASE_SIZE if ours else NEXT_BASE_SIZE
     pc, next_interrupt, next_vi, field = struct.unpack_from("<4I", body, base_size - 16)
     raw = MAGIC + struct.pack(">I", version) + md5 + body
@@ -274,21 +319,105 @@ def inspect(data: bytes) -> str:
         f"rsp halted  {bool(u32(raw, SP_STATUS) & SP_STATUS_HALT)}  cp0 status {status:08x} "
         f"(FR={int(bool(status & CP0_STATUS_FR))})",
         "events      " + " ".join(f"{kind:#x}@{count:08x}" for kind, count in events),
-        *([f"rdp noise   base primitive index {rdp_noise}"] if (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
+        *([f"rdp noise   base primitive index {rdp_noise}"] if ours and (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
+        *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
+        *([f"vi state    frame count {vi['frame_count']}  last drawn {vi['last_valid_frame_count']}  "
+           f"previous blank {vi['previous_frame_blank']}"] if ours and (vi := vi_trailer(body, base_size)) is not None else []),
+        *([f"dp ingest   pending {dp['pending']} doublewords (positions {dp['cmd_cur']}..{dp['cmd_ptr']})"]
+          if ours and (dp := dp_ingest_trailer(body, base_size)) is not None else []),
+        *([f"hidden rdram {hr['bytes']} bytes for {hr['halfwords'] * 2 >> 20} MiB of RDRAM; "
+           f"{hr['not_full']} halfwords with hidden bits other than 3"]
+          if ours and (hr := hidden_rdram_trailer(body, base_size)) is not None else []),
     ])
+
+
+def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, int, bytes]]]:
+    """Trailers after the event queue: the PRDP noise seed, then self-describing chunks.
+
+    PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
+    4-byte tag, a version and a payload length (little-endian), then the
+    payload: "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP saved
+    the state (docs/SAVESTATE_FORMAT.md).
+    """
+    offset = trailer_offset(body, queue_at)
+    if offset is None:
+        return None, []
+    noise = None
+    if body[offset:offset + 4] == b"PRDP" and offset + 12 <= len(body):
+        if struct.unpack_from("<I", body, offset + 4)[0] == 1:
+            noise = struct.unpack_from("<I", body, offset + 8)[0]
+        offset += 12
+    chunks = []
+    while offset + 12 <= len(body):
+        tag = body[offset:offset + 4]
+        version, size = struct.unpack_from("<2I", body, offset + 4)
+        if offset + 12 + size > len(body):
+            break  # not a chunk (other layouts pad the queue); stop, as the core does
+        chunks.append((tag, version, body[offset + 12:offset + 12 + size]))
+        offset += 12 + size
+    return noise, chunks
 
 
 def rdp_trailer(body: bytes, queue_at: int) -> int | None:
     """The ParaLLEl-RDP noise-seed counter from a "PRDP" trailer after the event queue, if present."""
-    offset = queue_at
-    while offset + 4 <= len(body):
-        if struct.unpack_from("<I", body, offset)[0] == EVENT_END:
-            tail = body[offset + 4:]
-            if len(tail) == 12 and tail[:4] == b"PRDP" and struct.unpack_from("<I", tail, 4)[0] == 1:
-                return struct.unpack_from("<I", tail, 8)[0]
-            return None
-        offset += 8
+    return trailers(body, queue_at)[0]
+
+
+def rsp_trailer(body: bytes, queue_at: int) -> dict | None:
+    """Summary of a version-1 "PRSP" RSP trailer, if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRSP" and version == 1 and len(payload) == PRSP_PAYLOAD:
+            core_flags, timeout = struct.unpack_from("<2I", payload, 0)
+            return {"task_locked": bool(core_flags & 1), "status_timeout": timeout}
     return None
+
+
+def vi_trailer(body: bytes, queue_at: int) -> dict | None:
+    """The ParaLLEl-RDP VI scanout state from a version-1 "PRVI" chunk, if present.
+
+    frame_count seeds the next drawn frame's gamma-dither noise.
+    """
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRVI" and version == 1 and len(payload) == PRVI_PAYLOAD:
+            frame_count, last_valid, flags = struct.unpack_from("<3I", payload, 0)
+            return {"frame_count": frame_count, "last_valid_frame_count": last_valid,
+                    "previous_frame_blank": bool(flags & 1)}
+    return None
+
+
+def dp_ingest_trailer(body: bytes, queue_at: int) -> dict | None:
+    """The DP ingest's pending partial command from a version-1 "PRDC" chunk, if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRDC" and version == 1 and len(payload) == PRDC_PAYLOAD:
+            cur, ptr = struct.unpack_from("<2I", payload, 0)
+            return {"cmd_cur": cur, "cmd_ptr": ptr, "pending": ptr - cur}
+    return None
+
+
+def hidden_rdram_payload(body: bytes, queue_at: int) -> bytes | None:
+    """The packed hidden bits from a version-1 "PRHR" chunk (two per halfword), if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRHR" and version == 1 and payload:
+            return payload
+    return None
+
+
+def hidden_rdram_trailer(body: bytes, queue_at: int) -> dict | None:
+    """Size of the "PRHR" chunk and how many halfwords' hidden bits differ from 3."""
+    payload = hidden_rdram_payload(body, queue_at)
+    if payload is None:
+        return None
+    not_full = sum(_NOT_FULL_LANES[byte] * count for byte, count in Counter(payload).items())
+    return {"bytes": len(payload), "halfwords": 4 * len(payload), "not_full": not_full}
+
+
+def dump_hidden(data: bytes) -> bytes:
+    """The packed PRHR payload of one of this core's states."""
+    version, _, body = parse(data)
+    payload = hidden_rdram_payload(body, OURS_BASE_SIZE) if is_ours(version, body) else None
+    if payload is None:
+        raise BridgeError("state has no PRHR hidden-RDRAM chunk")
+    return payload
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -300,11 +429,18 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("source", type=Path)
         command.add_argument("destination", type=Path)
     sub.add_parser("inspect", help="print key fields of a state").add_argument("source", type=Path)
+    dump = sub.add_parser("dump-hidden", help="write a state's packed hidden RDRAM (PRHR payload: two bits "
+                                              "per halfword, halfword 0 in bits 1:0) to a file")
+    dump.add_argument("source", type=Path)
+    dump.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     try:
         data = args.source.read_bytes()
         if args.command == "inspect":
             print(inspect(data))
+            return 0
+        if args.command == "dump-hidden":
+            args.destination.write_bytes(dump_hidden(data))
             return 0
         convert = to_gliden64 if args.command == "to-gliden64" else to_parallel
         args.destination.write_bytes(convert(data))

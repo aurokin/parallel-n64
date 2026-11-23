@@ -242,6 +242,10 @@ int write_ai_regs(void* opaque, uint32_t address,
          }
          return 0;
       case AI_LEN_REG:
+         /* With both FIFO slots taken the write is dropped; queueing it
+          * anyway replaced the buffer already waiting in the second slot. */
+         if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
+            return 0;
          ai->regs[AI_LEN_REG] = MASKED_WRITE(&ai->regs[AI_LEN_REG], value, mask);
          fifo_push(ai);
          return 0;
@@ -271,6 +275,7 @@ void ai_end_of_dma_event(struct ai_controller* ai)
    {
       unsigned int diff = ai->fifo[0].length - ai->last_read;
       ai_push_span(ai, diff, ai->last_read);
+      ai->last_read = 0;
    } 
  
    fifo_pop(ai);

@@ -2,6 +2,10 @@
 
 The combined ParaLLEish libretro core is distributed under GPLv2 because it
 contains the Mupen64Plus core. The full GPLv2 text is in [LICENSE](LICENSE).
+A build that includes paraLLEl-RSP (the default on x86-64 Linux, or
+`HAVE_PARALLEL_RSP=1`; not with `HAVE_PARALLEL_RSP=0`) links GNU Lightning
+(LGPLv3 or later) and is distributed under GPLv3, which the Mupen64Plus
+sources' "version 2 or any later version" terms allow.
 
 The hi-res renderer (paraLLEl-RDP plus our replacement additions) and the pack
 converter, including the PHRB format, are MIT and may be used separately from
@@ -13,15 +17,13 @@ the [MIT file inventory](docs/MIT_COMPONENTS.md) and
 |-----------|----------------------|
 | Mupen64Plus core | [`mupen64plus-core/LICENSES`](mupen64plus-core/LICENSES): GNU GPL version 2, with separately identified bundled components |
 | Embedded Mupen64Plus ROM catalog | [`mupen64plus.ini.h`](mupen64plus-core/src/main/mupen64plus.ini.h), imported from libretro/parallel-n64 `a467ddaf`, under the core's GPLv2 declaration above; compiled into every platform's core through `rom.c`, with no external runtime data file |
-| Mupen64Plus HLE RSP | [`mupen64plus-rsp-hle/LICENSES`](mupen64plus-rsp-hle/LICENSES): GNU GPL version 2 |
 | CXD4 RSP | [`mupen64plus-rsp-cxd4/COPYING`](mupen64plus-rsp-cxd4/COPYING): CC0 1.0 Universal |
 | ParaLLEl RSP | [`mupen64plus-rsp-paraLLEl/LICENSE`](mupen64plus-rsp-paraLLEl/LICENSE): dual MIT or LGPLv3 |
 | GNU Lightning bundled with ParaLLEl RSP | [`lightning/COPYING`](mupen64plus-rsp-paraLLEl/lightning/COPYING) and [`lightning/COPYING.LESSER`](mupen64plus-rsp-paraLLEl/lightning/COPYING.LESSER): GPLv3 or LGPLv3 as described by the component |
-| Vendored paraLLEl-RDP project-owned code | [`mupen64plus-video-paraLLEl/parallel-rdp/LICENSE`](mupen64plus-video-paraLLEl/parallel-rdp/LICENSE): MIT; imported headers and third-party code retain their own notices, including Apache-2.0 SPIRV-Cross/Vulkan material and MIT-licensed volk |
+| Vendored paraLLEl-RDP project-owned code | [`mupen64plus-video-paraLLEl/parallel-rdp/LICENSE`](mupen64plus-video-paraLLEl/parallel-rdp/LICENSE): MIT; imported headers and third-party code retain their own notices, including Apache-2.0 Vulkan material and MIT-licensed volk |
 | Hi-res pack converter and PHRB format | [`tools/LICENSE-hires-converter`](tools/LICENSE-hires-converter): MIT; covered files are listed in [`tools/README.md`](tools/README.md#license) |
 | Granite runtime/util imports in paraLLEl-RDP | MIT; copyright and permission notices retained in [`util/`](mupen64plus-video-paraLLEl/parallel-rdp/util/) and [`vulkan/`](mupen64plus-video-paraLLEl/parallel-rdp/vulkan/) |
 | xxHash 0.8.4 (renderer and core) | [`xxhash.LICENSE`](mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.LICENSE) and [`xxhash.h`](mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.h): BSD-2-Clause, Yann Collet |
-| SPIRV-Cross | [`spirv-cross/LICENSE`](mupen64plus-video-paraLLEl/parallel-rdp/spirv-cross/LICENSE): Apache-2.0; generated Khronos enum headers retain their own permissive grants |
 | Vulkan-Headers | [`vulkan-headers/LICENSE.txt`](mupen64plus-video-paraLLEl/parallel-rdp/vulkan-headers/LICENSE.txt): Apache-2.0 in these pinned headers, with per-file notices retained |
 | volk | MIT, Arseny Kapoulkine; full notice in [`volk.h`](mupen64plus-video-paraLLEl/parallel-rdp/volk/volk.h) |
 | libretro-common and libretro API | Primarily MIT, with per-file declarations in [`libretro-common/`](libretro-common/); the [`libretro.h`](libretro-common/include/libretro.h) API header is MIT |

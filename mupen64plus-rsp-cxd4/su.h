@@ -137,7 +137,7 @@ int stage;
 
 extern int temp_PC;
 #ifdef WAIT_FOR_CPU_HOST
-extern short MFC0_count[32];
+extern int MFC0_count[32];
 /* Keep one C0 MF status read count for each scalar register. */
 #endif
 
@@ -339,12 +339,23 @@ extern void SRV(unsigned vt, unsigned element, signed offset, unsigned base);
 
 /*
  * Group V vector loads and stores
- * TV and SWV (As of RCP implementation, LTWV opcode was undesired.)
+ * TV, SWV and LWV (LWV has no effect on hardware)
  */
+extern void LWV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void LTV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void SWV(unsigned vt, unsigned element, signed offset, unsigned base);
 extern void STV(unsigned vt, unsigned element, signed offset, unsigned base);
 
-NOINLINE extern void run_task(void);
+/* Why run_task() returned. Only RSP_EXIT_YIELD is an emulator artifact: the
+ * RSP stopped to let the CPU run (SP_STATUS polling, the semaphore or a
+ * raised interrupt) and its HALT bit is a transient. */
+enum rsp_exit
+{
+    RSP_EXIT_YIELD = 0,
+    RSP_EXIT_BREAK,
+    RSP_EXIT_HALT /* the RSP set SP_STATUS.HALT itself through MTC0 */
+};
+
+NOINLINE extern enum rsp_exit run_task(void);
 
 #endif

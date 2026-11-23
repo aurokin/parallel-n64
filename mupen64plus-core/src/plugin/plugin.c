@@ -102,13 +102,6 @@ DEFINE_GFX(parallel);
 gfx_plugin_functions gfx;
 GFX_INFO gfx_info;
 
-static void plugin_select_default_gfx(void)
-{
-#ifdef HAVE_PARALLEL
-   gfx = gfx_parallel;
-#endif
-}
-
 static m64p_error plugin_start_gfx(void)
 {
    /* fill in the GFX_INFO data structure */
@@ -210,21 +203,24 @@ static m64p_error plugin_start_input(void)
    return M64ERR_SUCCESS;
 }
 
-/* RSP */
+/* RSP. Each plugin also exposes its register file for savestates. */
 #define DEFINE_RSP(X) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
     EXPORT void CALL X##RomClosed(void); \
+    EXPORT int CALL X##GetState(struct rsp_arch_state *state); \
+    EXPORT void CALL X##SetState(const struct rsp_arch_state *state); \
     \
     static const rsp_plugin_functions rsp_##X = { \
         X##PluginGetVersion, \
         X##DoRspCycles, \
         X##InitiateRSP, \
-        X##RomClosed \
+        X##RomClosed, \
+        X##GetState, \
+        X##SetState \
     }
 
-DEFINE_RSP(hle);
 DEFINE_RSP(cxd4);
 #ifdef HAVE_PARALLEL_RSP
 DEFINE_RSP(parallelRSP);
@@ -266,43 +262,29 @@ static m64p_error plugin_start_rsp(void)
    /* call the RSP plugin  */
    rsp.initiateRSP(rsp_info, NULL);
 
-   /* Audio routing can be enabled at runtime, so prepare HLE alongside LLE. */
-   if (rsp.initiateRSP != hleInitiateRSP)
-      hleInitiateRSP(rsp_info, NULL);
-
    return M64ERR_SUCCESS;
 }
 
 /* global functions */
-void plugin_connect_all(enum gfx_plugin_type gfx_plugin, enum rsp_plugin_type rsp_plugin)
+void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
 {
-   switch (gfx_plugin)
-   {
-      case GFX_PARALLEL:
 #ifdef HAVE_PARALLEL
-         gfx = gfx_parallel;
+   gfx = gfx_parallel;
 #endif
-         break;
-      default:
-         plugin_select_default_gfx();
-         break;
-   }
 
-   if (gfx.initiateGFX == NULL)
-      plugin_select_default_gfx();
-
+   /* The names are matched by tools/conformance/run_test_roms.py, like the
+    * engine's "Starting R4300 emulator" line. */
    switch (rsp_plugin)
    {
-      case RSP_CXD4:
-         rsp = rsp_cxd4;
-         break;
 #ifdef HAVE_PARALLEL_RSP
       case RSP_PARALLEL:
          rsp = rsp_parallelRSP;
+         DebugMessage(M64MSG_INFO, "Starting RSP: paraLLEl-RSP");
          break;
 #endif
       default:
-         rsp = rsp_hle;
+         rsp = rsp_cxd4;
+         DebugMessage(M64MSG_INFO, "Starting RSP: CXD4");
          break;
    }
 

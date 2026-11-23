@@ -42,5 +42,41 @@ int savestates_save_m64p(unsigned char *data, size_t size);
 extern uint32_t (*savestate_rdp_noise_get)(void);
 extern void (*savestate_rdp_noise_set)(uint32_t);
 
+/* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
+ * frame counter that seeds gamma-dither noise, and the blank-frame history),
+ * SAVESTATE_VI_PAYLOAD bytes whose layout the renderer defines. Set while
+ * ParaLLEl-RDP is active; NULL writes no chunk. On load, set receives the
+ * payload, or NULL for a state without the chunk, which restores the values a
+ * freshly started renderer has. */
+#define SAVESTATE_VI_PAYLOAD 12u
+extern void (*savestate_vi_state_get)(unsigned char *payload);
+extern void (*savestate_vi_state_set)(const unsigned char *payload);
+
+/* Called before a save writes RDRAM and before a load reads it: a renderer
+ * with outstanding work finishes it, so the RDRAM a save writes holds every
+ * write of the commands it has taken, and no write of them lands in loaded
+ * RDRAM. Not called when only measuring a state. */
+extern void (*savestate_renderer_sync)(void);
+
+/* Optional "PRDC" chunk after "PRVI": the DP command ingest's pending partial
+ * command (a command split across DPC_END writes), SAVESTATE_DP_INGEST_PAYLOAD
+ * bytes whose layout the renderer defines. get returns 0 if it cannot describe
+ * its state; the save then fails. set receives NULL for a state without it
+ * (nothing pending). */
+#define SAVESTATE_DP_INGEST_PAYLOAD 176u
+extern int (*savestate_dp_ingest_get)(unsigned char *payload);
+extern void (*savestate_dp_ingest_set)(const unsigned char *payload);
+
+/* Optional "PRHR" chunk after "PRDC": RDRAM's hidden bits, two per 16-bit
+ * halfword, four halfwords per byte, for the configured RDRAM (dram_size / 8
+ * bytes). set receives NULL for a state without it (hidden RDRAM returns to
+ * its power-on 3s), or the payload and its size. */
+extern void (*savestate_hidden_rdram_get)(unsigned char *packed, size_t size);
+/* The RDRAM size the configuration will give the device, set when content is
+ * loaded (before main_init creates the device), so the size of a state is
+ * known from then on. 0: use the device's. */
+extern size_t savestate_rdram_size;
+extern void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t size);
+
 
 #endif /* __SAVESTAVES_H__ */

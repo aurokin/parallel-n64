@@ -88,4 +88,11 @@ void init_device(
  */
 void poweron_device(struct device* dev);
 
+/* Machine state a renderer keeps outside these structs (ParaLLEl-RDP's RDP
+ * registers, TMEM, hidden RDRAM bits, noise count and VI frame state). When
+ * set, poweron_device calls it first, so a hard reset returns the renderer to
+ * a fresh renderer's state, and the renderer is idle before RDRAM is cleared.
+ * NULL when no renderer is attached. */
+extern void (*poweron_renderer)(void);
+
 #endif

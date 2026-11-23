@@ -134,7 +134,7 @@ def check_to_parallel(source, converted):
     expected = bytearray(source)
     struct.pack_into("<I", expected, bridge.AI_LAST_READ, 0)
     del expected[bridge.HEADER_SIZE + bridge.OURS_BASE_SIZE:]
-    expected += bridge.pack_queue([(0x40, AI_COUNT), (bridge.VI_INT, VI_COUNT), (bridge.SPECIAL_INT, 0)])
+    expected += bridge.queue_section([(0x40, AI_COUNT), (bridge.VI_INT, VI_COUNT), (bridge.SPECIAL_INT, 0)])
     assert back == bytes(expected), "round trip must reproduce the source layout, FPRs included"
 
     # A state written by mupen64plus-next: last_read and flash come from the
@@ -195,7 +195,61 @@ def check_rdp_trailer(source):
     with_trailer = source + b"PRDP" + struct.pack("<2I", 1, 27087)
     assert bridge.to_gliden64(with_trailer) == bridge.to_gliden64(source), "the trailer is ours only"
     assert "rdp noise   base primitive index 27087" in bridge.inspect(with_trailer)
+    # A PRSP chunk after it is skipped by conversion and summarised by inspect.
+    payload = struct.pack("<2I", 1, 16) + bytes(712 - 8)
+    with_rsp = with_trailer + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload
+    assert bridge.to_gliden64(with_rsp) == bridge.to_gliden64(source), "the RSP trailer is ours only"
+    report = bridge.inspect(with_rsp)
+    assert "rdp noise   base primitive index 27087" in report
+    assert "rsp state   task locked True  status timeout 16" in report
+    # Without the PRDP noise trailer the chunk is still found.
+    assert "status timeout 16" in bridge.inspect(source + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload)
     assert "rdp noise" not in bridge.inspect(source)
+    # A PRVI chunk after PRSP (the VI frame counter) is ours only too, and reported.
+    with_vi = with_rsp + b"PRVI" + struct.pack("<5I", 1, 12, 4242, 4241, 1)
+    assert bridge.to_gliden64(with_vi) == bridge.to_gliden64(source), "the VI chunk is ours only"
+    report = bridge.inspect(with_vi)
+    assert "vi state    frame count 4242  last drawn 4241  previous blank True" in report
+    assert "rsp state   task locked True" in report
+    assert "vi state" not in bridge.inspect(with_rsp)
+    # PRDC (a pending partial DP command) and a full-size PRHR (1 MiB: the state
+    # is then longer than next's fixed queue, so the layout is told apart by the
+    # trailers); ours only, reported, and the hidden bits can be dumped.
+    ingest = struct.pack("<2I", 3, 12) + bytes(range(168))
+    hidden = bytearray(b"\xff" * (1 << 20))
+    hidden[0] = 0xfc                     # halfword 0: bits 0
+    hidden[-1] = 0x7f                    # last halfword: bits 1
+    with_all = (with_vi + b"PRDC" + struct.pack("<2I", 1, len(ingest)) + ingest
+                + b"PRHR" + struct.pack("<2I", 1, len(hidden)) + bytes(hidden))
+    assert bridge.to_gliden64(with_all) == bridge.to_gliden64(source), "the new chunks are ours only"
+    report = bridge.inspect(with_all)
+    assert "layout      parallel-n64" in report
+    assert "dp ingest   pending 9 doublewords (positions 3..12)" in report
+    assert "hidden rdram 1048576 bytes for 8 MiB of RDRAM; 2 halfwords with hidden bits other than 3" in report
+    assert "vi state    frame count 4242" in report
+    assert bridge.dump_hidden(with_all) == bytes(hidden)
+    try:
+        bridge.dump_hidden(with_vi)
+        raise AssertionError("a state without PRHR has nothing to dump")
+    except bridge.BridgeError:
+        pass
+    # The fixed 132-byte queue section (zeros after the terminator) reads the
+    # same as the older layout, at both sizes; the trailers are found after it.
+    tail = with_all[len(source):]
+    queue_at = bridge.HEADER_SIZE + bridge.OURS_BASE_SIZE
+    events = bridge.read_queue(source, queue_at, len(source))
+    fixed = source[:queue_at] + bridge.queue_section(events) + tail
+    assert len(fixed) == queue_at + bridge.EVENT_QUEUE_SAVE_SIZE + len(tail)
+    assert bridge.inspect(fixed) == bridge.inspect(with_all)
+    assert bridge.dump_hidden(fixed) == bytes(hidden)
+    assert bridge.to_gliden64(fixed) == bridge.to_gliden64(source)
+    full = [(1 << (i % 12), 1000 + i) for i in range(bridge.EVENT_QUEUE_CAPACITY)]
+    assert len(bridge.queue_section(full)) == bridge.EVENT_QUEUE_SAVE_SIZE
+    try:
+        bridge.queue_section(full + [(1, 1)])
+        raise AssertionError("17 events do not fit the section")
+    except bridge.BridgeError:
+        pass
 
 
 def main():

@@ -1,0 +1,88 @@
+/* RDRAM written by a CPU-started SP DMA (DMEM to RDRAM) or an SI DMA (PIF RAM
+ * to RDRAM) drops the code decoded from it, as PI DMA does: a routine that ran
+ * once, is overwritten by the DMA and is called again runs the new words.
+ * SP: DMEM holds ori t1, 0x2222; jr ra; the routine held ori t1, 0x1111.
+ * SI: PIF RAM is all zero (64 bytes of NOPs reach RDRAM; zero bytes are
+ * skipped channels for the PIF), so the second call leaves t1 alone. */
+#include <stdio.h>
+
+#include "support/cpu_harness.h"
+
+#define CODE 0x00001000u
+#define ROUTINE 0x00004000u
+#define NEW_INSN 0x34092222u
+#define OLD_INSN 0x34091111u
+
+static int failures;
+
+static void load_routine(void)
+{
+   static uint32_t words[20];
+   size_t i;
+   words[0] = OLD_INSN;
+   words[1] = mips_jr(RA);
+   words[2] = mips_nop();
+   for (i = 3; i < 16; ++i)
+      words[i] = mips_nop();
+   words[16] = mips_jr(RA);        /* reached after 64 bytes of NOPs */
+   words[17] = mips_nop();
+   cpu_harness_load(ROUTINE, words, 18);
+}
+
+static void check(enum cpu_engine e, const char *name, const struct mips_program *p, uint64_t want)
+{
+   int ok;
+   load_routine();
+   ok = cpu_harness_run(e, p->words, p->count, CODE) && cpu_harness_gpr(T1) == want;
+   printf("%s %-18s %s: t1=0x%llx want 0x%llx\n", ok ? "ok  " : "FAIL", cpu_engine_names[e], name,
+          (unsigned long long)cpu_harness_gpr(T1), (unsigned long long)want);
+   failures += !ok;
+}
+
+int main(void)
+{
+   struct mips_program sp, si;
+   enum cpu_engine e;
+
+   sp.count = 0;
+   emit(&sp, mips_nop());
+   emit_li(&sp, S0, 0x80000000u | ROUTINE);
+   emit(&sp, mips_jalr(RA, S0));                  /* compile and run the old routine */
+   emit(&sp, mips_nop());
+   emit_li(&sp, T0, 0xA4000000u);                 /* SP DMEM */
+   emit_li(&sp, T2, NEW_INSN);
+   emit(&sp, mips_sw(T2, 0, T0));
+   emit_li(&sp, T2, mips_jr(RA));
+   emit(&sp, mips_sw(T2, 4, T0));
+   emit_li(&sp, T0, 0xA4040000u);                 /* SP registers */
+   emit(&sp, mips_sw(R0, 0, T0));                 /* SP_MEM_ADDR = 0 */
+   emit_li(&sp, T2, ROUTINE);
+   emit(&sp, mips_sw(T2, 4, T0));                 /* SP_DRAM_ADDR */
+   emit_li(&sp, T2, 7);
+   emit(&sp, mips_sw(T2, 0xC, T0));               /* SP_WR_LEN: 8 bytes DMEM -> RDRAM */
+   emit(&sp, mips_jalr(RA, S0));
+   emit(&sp, mips_nop());
+   emit_stop(&sp);
+
+   si.count = 0;
+   emit(&si, mips_nop());
+   emit_li(&si, S0, 0x80000000u | ROUTINE);
+   emit(&si, mips_jalr(RA, S0));
+   emit(&si, mips_nop());
+   emit(&si, mips_ori(T1, R0, 0x5555));
+   emit_li(&si, T0, 0xA4800000u);                 /* SI registers */
+   emit_li(&si, T2, ROUTINE);
+   emit(&si, mips_sw(T2, 0, T0));                 /* SI_DRAM_ADDR */
+   emit_li(&si, T2, 0x1FC007C0u);
+   emit(&si, mips_sw(T2, 4, T0));                 /* SI_PIF_ADDR_RD64B: PIF RAM -> RDRAM */
+   emit(&si, mips_jalr(RA, S0));
+   emit(&si, mips_nop());
+   emit_stop(&si);
+
+   setvbuf(stdout, NULL, _IONBF, 0);
+   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+      check(e, "SP DMA over a routine that ran", &sp, 0x2222);
+      check(e, "SI DMA over a routine that ran", &si, 0x5555);
+   }
+   return failures ? 1 : 0;
+}

@@ -1,0 +1,189 @@
+# Savestate trailers
+
+A ParaLLEish savestate is the Mupen64Plus `M64+SAVE` layout (version
+`0x00010000`): a fixed-length body written by
+`mupen64plus-core/src/main/savestates.c`, then the event queue section, then
+the trailers. Readers that do not know a trailer ignore it, so newer cores load
+older states. All trailer fields are little-endian on every host.
+
+## Event queue section
+
+132 bytes: the pending events as `(type, count)` pairs, the terminator
+`0xFFFFFFFF`, then zeros to the end. The queue holds at most 16 events
+(`EVENT_QUEUE_CAPACITY`; adding a 17th is refused and logged, and the event is
+lost, as it always was), so 16 pairs and the terminator fill it exactly. The
+trailers start at its end.
+
+States saved before the section had a fixed size end the queue at its
+terminator and start the trailers (or end) right after it. A reader tells the
+two apart by what follows the terminator: zeros up to the 132nd byte mean the
+fixed section, anything else (a trailer tag, or the end of the state) the
+older layout. Cores from before the fixed section read a newer state's queue
+but look for the trailers right after the terminator, find zeros, and load it
+without its trailers (or, depending on the queue length, some of them); their
+trailer reading is bounded by the state's size, so this is safe.
+
+## Order
+
+1. `PRDP`, when ParaLLEl-RDP is the renderer: 12 bytes, `"PRDP"`, version 1,
+   the RDP's running primitive count that seeds its noise. It has no length
+   field; a reader recognises it by tag and version.
+2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
+   length, then the payload. A reader skips chunks it does not know, or does
+   not know the version of, by their length. Currently `PRSP`, then, when
+   ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
+
+Every state of a configuration (renderer, RDRAM size) has the same size, and
+equal machine states give equal bytes: the queue section and every trailer
+have fixed sizes. `retro_serialize_size` measures a state without calling the
+renderer or reading machine state, so it answers from content load on, before
+the first frame (RetroArch sizes its rewind buffer then, and its run-ahead and
+netplay buffers once); the size depends only on the RDRAM size the
+configuration gives (`main_configured_rdram_size`, known once the ROM is open)
+and on whether ParaLLEl-RDP is the session's renderer, whose chunks are written
+for the whole content session even while its context is lost.
+`retro_serialize` refuses (writes nothing, returns false) a buffer smaller than
+the state. Saving and loading wait for the first frame: before it the device is
+not powered on and the CPU has no PC, and a loaded state would be overwritten
+when emulation starts, so both return false.
+
+Before a save writes RDRAM, and before a load reads it, the renderer finishes
+the commands it has taken, so the saved RDRAM holds their writes and the
+renderer trailers describe the same moment.
+
+## `PRSP` version 1: RSP state
+
+Written in every state (so two identical moments give identical files), 712
+payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | core flags: bit 0, the core holds a yielded task (`rsp_task_locked`) |
+| 4 | 4 | SP_STATUS timeout: MFC0 SP_STATUS reads after which a polling task yields to the CPU (0x7FFF until the first yield the plugin cannot explain, 16 afterwards) |
+| 8 | 4 | branch target (see pending branch) |
+| 12 | 1 | pending branch: the instruction at SP_PC is a taken branch's delay slot. Always 0 in version 1 |
+| 13 | 1 | DP flag: VRCPH/VRSQH armed a double-precision VRCPL/VRSQL |
+| 14 | 2 | divide input, upper half (latched by VRCPH/VRSQH) |
+| 16 | 2 | divide output, upper half (of the last VRCP/VRSQ family result) |
+| 18 | 2 | VCO, as CFC2 reads it |
+| 20 | 2 | VCC |
+| 22 | 2 | VCE (architecturally 8 bits; paraLLEl-RSP stores its CFC2 value) |
+| 24 | 128 | scalar registers r0-r31 (r0 is 0) |
+| 152 | 512 | vector registers v0-v31, eight 16-bit elements each, element 0 first |
+| 664 | 48 | accumulator: bits 47:32, then 31:16, then 15:0, eight elements each |
+
+The register state is RSP-neutral: CXD4 and paraLLEl-RSP both write and read
+it (`rsp/rsp_state.h`), so a state saved under one continues under the other.
+SP_PC, SP_STATUS, the DMA registers, DMEM and IMEM are in the fixed body.
+
+Not stored, because it is rebuilt or reset: the plugins' per-call MFC0
+counters (cleared at every task entry), CXD4's decode cache and paraLLEl-RSP's
+JIT blocks (both validated against IMEM), and the RSP-internal scratch
+copies.
+
+Both plugins return from a task with any branch already taken into SP_PC
+(CXD4 executes a delay slot after moving PC to the target; paraLLEl-RSP's JIT
+resolves a latent delay slot on every exit), so version 1 writers never set
+the pending-branch byte. If a plugin cannot describe its state exactly, the
+save fails instead of writing something inexact; a reader treats a chunk with
+a pending branch as one it does not understand.
+
+A state without `PRSP` (saved before it existed) loads as such states always
+have: the task lock is dropped and the live plugin registers are kept.
+At power-on (and hard reset) both plugins return to the power-on register file
+and timeout, so a reset or a second game in one process starts as a fresh
+process does.
+
+## `PRVI` version 1: VI scanout state
+
+Written when ParaLLEl-RDP is the renderer, after `PRSP`, 12 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | frame count: VI frames with a non-zero origin scanned out so far; the next drawn frame's gamma-dither noise seed |
+| 4 | 4 | frame count of the last drawn frame (an invalid frame shows it again while fewer than four frames have counted since) |
+| 8 | 4 | flags: bit 0, the previous frame with a non-zero origin was blank (TYPE 0); other bits 0 |
+
+The gamma-dither noise (VI_CTRL bit 2) is a hash of the pixel position and
+the frame count. On hardware the noise is free-running, so the count is this
+renderer's model of it, and like other machine state it continues across a
+save and load: the first frame after a load is dithered as the saving run's
+next frame was. The RDP's own noise (combiner noise input, noise RGB and alpha
+dither, alpha-compare threshold) is seeded by the primitive count in `PRDP`.
+
+Not stored: the previous presented image, which a scanout blends into pixels
+the current frame does not cover (interlaced frames, borders) and shows again
+over up to two invalid frames. Loading drops it, in a fresh process as in the
+saving one, so the first frame after a load can differ from the saving run
+there and only there.
+
+A state without `PRVI` (saved before it existed, or without ParaLLEl-RDP), or
+with a `PRVI` version or flag this core does not know, loads with the values a
+freshly started renderer has: frame count 0, last drawn frame 0, previous
+frame not blank. Those are also the values a fresh process has when it loads
+a state after one power-on frame, as the scenario runner does, since VI_ORIGIN
+is still 0 then.
+
+A hard reset returns them, the `PRDP` primitive count and the rest of the
+renderer's machine state (RDP registers, TMEM, hidden RDRAM bits, the upscaled
+copies of RDRAM, the previous presented image) to a fresh renderer's values, as
+the rest of the machine returns to power-on; a renderer restart (frontend video
+reinitialisation) also starts them from 0.
+
+## `PRDC` version 1: DP command ingest
+
+Written when ParaLLEl-RDP is the renderer, after `PRVI`, 176 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | `cmd_cur`: doubleword position of the first pending word in the ingest buffer |
+| 4 | 4 | `cmd_ptr`: position after the last |
+| 8 | 168 | the pending doublewords as read (two `u32` each), zero-padded |
+
+A `DPC_END` write hands the renderer every complete command up to `DPC_END` at
+once, inside the write (also while the DP is frozen); what is left is the
+start of a command whose remaining words a later `DPC_END` write will deliver.
+The longest command (shaded, textured, Z-buffered triangle) is 22 doublewords,
+and the ingest consumes every complete command, so at most 21 are pending; the
+writer refuses (the save fails) and the reader ignores a payload with more, or
+with positions past the 32768-doubleword buffer. The positions are kept
+because the ingest drops a list that would run past the end of its buffer.
+Nothing else waits between a `DPC_END` write and the renderer: the renderer's
+command ring and queued work are drained by the save's renderer sync.
+
+A state without `PRDC` loads with nothing pending.
+
+## `PRHR` version 1: hidden RDRAM
+
+Written when ParaLLEl-RDP is the renderer, after `PRDC`: RDRAM's hidden
+("ninth") bits, which the RDP writes with coverage (or 3, or a copy of the
+low colour bit) and reads when it blends over memory and the VI reads for
+anti-aliasing. Two bits per 16-bit halfword (the hidden bits of its two
+bytes), four halfwords per byte, halfword 0 in bits 1:0, for the configured
+RDRAM: 1 MiB (1,048,576 bytes) for 8 MiB, 512 KiB for 4 MiB. A reader accepts
+a payload of up to 1 MiB; halfwords it does not cover (a 4 MiB state loaded
+with 8 MiB) become 3.
+
+A state without `PRHR` loads with hidden RDRAM all 3s, what it is at power-on
+and in a fresh process. The upscaled copies of hidden RDRAM are not stored
+(ADR-0019: derived display state). The CPU does not write hidden bits in this
+core (on hardware its writes do, as ares models); a state carries what the RDP
+left.
+
+Saving reads the hidden bits back from the GPU (a 4 MiB copy and a fence
+wait, then packing), unless the renderer has made no submission that can write
+them since the last readback or load, in which case that copy is reused;
+loading uploads them. With `PARALLEL_N64_SAVE_TIMING=1`
+the core times each step and the whole `retro_serialize`/`retro_unserialize`
+call and logs, when the renderer shuts down, one line per step:
+`Savestate timing: <step> count=N median_us=M max_us=X` (steps: `save_call`,
+`sync`, `hidden_save_drain`, `hidden_save_copy`, `hidden_save_pack`,
+`load_call`, `hidden_load_drain`, `hidden_load_unpack`, `hidden_load_upload`,
+`hidden_save_cached`), and `Savestate timing: hidden_save_readback hits=H
+misses=M` for the reuse.
+Off by default; it changes nothing else.
+
+`tools/savestate_bridge.py inspect` reports every trailer (for `PRHR`, its size
+and how many halfwords have hidden bits other than 3), `dump-hidden` writes
+the packed `PRHR` payload to a file, and conversion to mupen64plus-next drops
+the trailers.

@@ -13,7 +13,6 @@
 
 unsigned int count_per_op;
 int g_MemHasBeenBSwapped, g_delay_si;
-bool frame_dupe;
 
 void DebugMessage(int level, const char *message, ...)
 {

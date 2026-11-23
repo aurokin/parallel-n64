@@ -17,6 +17,7 @@
 #include "main/cheat.h"
 #include "main/version.h"
 #include "main/savestates.h"
+#include "main/rom.h"
 #include "dd/dd_disk.h"
 #include "pi/pi_controller.h"
 #include "si/pif.h"
@@ -25,7 +26,6 @@
 /* Cxd4 RSP */
 #include "../mupen64plus-rsp-cxd4/config.h"
 #include "plugin/audio_libretro/audio_plugin.h"
-#include "../Graphics/plugin.h"
 
 #ifndef PRESCALE_WIDTH
 #define PRESCALE_WIDTH  640
@@ -44,6 +44,10 @@ int InitGfx(void);
 
 #if defined(HAVE_PARALLEL)
 #include "../mupen64plus-video-paraLLEl/parallel.h"
+
+/* The renderer defines the PRVI payload that the savestate code frames. */
+typedef char parallel_vi_state_size_matches[(PARALLEL_VI_STATE_SIZE == SAVESTATE_VI_PAYLOAD) ? 1 : -1];
+typedef char parallel_dp_ingest_size_matches[(PARALLEL_DP_INGEST_STATE_SIZE == SAVESTATE_DP_INGEST_PAYLOAD) ? 1 : -1];
 
 static struct retro_hw_render_callback hw_render;
 static struct retro_hw_render_context_negotiation_interface_vulkan hw_context_negotiation;
@@ -102,32 +106,30 @@ static uint8_t* disk_data           = NULL;
 static uint32_t disk_size           = 0;
 
 static bool     emu_initialized     = false;
-static unsigned initial_boot        = true;
 static unsigned audio_buffer_size   = 2048;
 
 static bool     reinit_screen       = false;
 static bool     first_context_reset = false;
-static bool     pushed_frame        = false;
 
-bool frame_dupe                     = false;
-
-uint32_t gfx_plugin_accuracy        = 2;
-static enum rsp_plugin_type
-                 rsp_plugin;
+/* The RSP that "auto" selects: paraLLEl-RSP when it is built in, else CXD4. */
+#if defined(HAVE_PARALLEL_RSP)
+#define RSP_PLUGIN_AUTO RSP_PARALLEL
+#else
+#define RSP_PLUGIN_AUTO RSP_CXD4
+#endif
+static enum rsp_plugin_type rsp_plugin = RSP_PLUGIN_AUTO;
 uint32_t screen_width               = 640;
 uint32_t screen_height              = 480;
 uint32_t screen_pitch               = 0;
 uint32_t screen_aspectmodehint;
-uint32_t send_allist_to_hle_rsp     = 0;
 
-unsigned int BUFFERSWAP             = 0;
 unsigned int FAKE_SDL_TICKS         = 0;
 
 bool alternate_mapping;
 
 static bool initializing            = true;
-
-extern int g_vi_refresh_rate;
+/* From a successful retro_load_game to retro_unload_game. */
+static bool content_loaded          = false;
 
 /* after the controller's CONTROL* member has been assigned we can update
  * them straight from here... */
@@ -172,89 +174,12 @@ static void n64DebugCallback(void* aContext, int aLevel, const char* aMessage)
 
 extern m64p_rom_header ROM_HEADER;
 
-static void core_settings_autoselect_gfx_plugin(void)
-{
-   struct retro_variable gfx_var = { "parallel-n64-gfxplugin", 0 };
-
-   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &gfx_var);
-
-   if (gfx_var.value && strcmp(gfx_var.value, "auto") != 0)
-      return;
-
-#if defined(HAVE_PARALLEL)
-   if (vulkan_inited)
-   {
-      gfx_plugin = GFX_PARALLEL;
-      return;
-   }
-#endif
-
-}
-
-unsigned libretro_get_gfx_plugin(void)
-{
-   return gfx_plugin;
-}
-
-static bool core_settings_get_env_gfx_plugin_override(enum gfx_plugin_type *override_plugin)
-{
-   const char *env = getenv("PARALLEL_N64_GFX_PLUGIN_OVERRIDE");
-
-   if (!env || !*env || !override_plugin)
-      return false;
-
-#ifdef HAVE_PARALLEL
-   if (!strcmp(env, "parallel"))
-   {
-      *override_plugin = GFX_PARALLEL;
-      return true;
-   }
-#endif
-
-   return false;
-}
-
 static void core_settings_autoselect_rsp_plugin(void);
 
 static void core_settings_set_defaults(void)
 {
-   /* Load GFX plugin core option */
-   struct retro_variable gfx_var = { "parallel-n64-gfxplugin", 0 };
    struct retro_variable rsp_var = { "parallel-n64-rspplugin", 0 };
-   enum gfx_plugin_type env_gfx_plugin = gfx_plugin;
-   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &gfx_var);
    environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &rsp_var);
-
-   if (core_settings_get_env_gfx_plugin_override(&env_gfx_plugin))
-   {
-      gfx_plugin = env_gfx_plugin;
-      if (log_cb)
-         log_cb(RETRO_LOG_INFO, "parallel-n64: overriding GFX plugin via PARALLEL_N64_GFX_PLUGIN_OVERRIDE=%s.\n", getenv("PARALLEL_N64_GFX_PLUGIN_OVERRIDE"));
-   }
-   else if (gfx_var.value)
-   {
-      if (gfx_var.value && !strcmp(gfx_var.value, "auto"))
-         core_settings_autoselect_gfx_plugin();
-#ifdef HAVE_PARALLEL
-	  if(gfx_var.value && !strcmp(gfx_var.value, "parallel") && vulkan_inited)
-         gfx_plugin = GFX_PARALLEL;
-#endif
-   }
-
-   gfx_var.key = "parallel-n64-gfxplugin-accuracy";
-   gfx_var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &gfx_var) && gfx_var.value)
-   {
-       if (gfx_var.value && !strcmp(gfx_var.value, "veryhigh"))
-          gfx_plugin_accuracy = 3;
-       else if (gfx_var.value && !strcmp(gfx_var.value, "high"))
-          gfx_plugin_accuracy = 2;
-       else if (gfx_var.value && !strcmp(gfx_var.value, "medium"))
-          gfx_plugin_accuracy = 1;
-       else if (gfx_var.value && !strcmp(gfx_var.value, "low"))
-          gfx_plugin_accuracy = 0;
-   }
 
    /* Load RSP plugin core option */
 
@@ -262,8 +187,6 @@ static void core_settings_set_defaults(void)
    {
       if (rsp_var.value && !strcmp(rsp_var.value, "auto"))
          core_settings_autoselect_rsp_plugin();
-      if (rsp_var.value && !strcmp(rsp_var.value, "hle") && !vulkan_inited)
-         rsp_plugin = RSP_HLE;
       if (rsp_var.value && !strcmp(rsp_var.value, "cxd4"))
          rsp_plugin = RSP_CXD4;
       if (rsp_var.value && !strcmp(rsp_var.value, "parallel"))
@@ -282,7 +205,7 @@ static void core_settings_autoselect_rsp_plugin(void)
    if (rsp_var.value && strcmp(rsp_var.value, "auto") != 0)
       return;
 
-   rsp_plugin = RSP_HLE;
+   rsp_plugin = RSP_PLUGIN_AUTO;
 
    if (
           (!strcmp((const char*)ROM_HEADER.Name, "GAUNTLET LEGENDS"))
@@ -291,17 +214,12 @@ static void core_settings_autoselect_rsp_plugin(void)
       rsp_plugin = RSP_CXD4;
    }
 
-   if (!strcmp((const char*)ROM_HEADER.Name, "CONKER BFD"))
-      rsp_plugin = RSP_HLE;
-
+   /* This only runs from emu_step_initialize(), after retro_load_game() has
+    * set vulkan_inited, so it always overrides the Gauntlet Legends case:
+    * that game runs on RSP_PLUGIN_AUTO like every other. The case is kept
+    * until Gauntlet Legends has been checked on paraLLEl-RSP. */
    if (vulkan_inited)
-   {
-#if defined(HAVE_PARALLEL_RSP)
-      rsp_plugin = RSP_PARALLEL;
-#else
-      rsp_plugin = RSP_CXD4;
-#endif
-   }
+      rsp_plugin = RSP_PLUGIN_AUTO;
 
 }
 
@@ -344,15 +262,7 @@ static void setup_variables(void)
         "Player 4 Pak; none|memory|rumble"},
       { "parallel-n64-disable_expmem",
          "Enable Expansion Pak RAM; enabled|disabled" },
-      { "parallel-n64-gfxplugin-accuracy",
-#if defined(IOS) || defined(ANDROID)
-         "GFX Accuracy (restart); medium|high|veryhigh|low" },
-#else
-         "GFX Accuracy (restart); veryhigh|high|medium|low" },
-#endif
 #ifdef HAVE_PARALLEL
-      { "parallel-n64-parallel-rdp-synchronous",
-         "ParaLLEl Synchronous RDP; enabled|disabled" },
       { "parallel-n64-parallel-rdp-overscan",
          "(ParaLLEl-RDP) Crop pixel border pixels; 0|2|4|6|8|10|12|14|16|18|20|22|24|26|28|30|32|34|36|38|40|42|44|46|48|50|52|54|56|58|60|62|64" },
       { "parallel-n64-parallel-rdp-divot-filter",
@@ -380,22 +290,13 @@ static void setup_variables(void)
       { "parallel-n64-parallel-rdp-hirestex-memory",
          "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
 #endif
-      { "parallel-n64-send_allist_to_hle_rsp",
-         "Send audio lists to HLE RSP; disabled|enabled" },
-      { "parallel-n64-gfxplugin",
-         "GFX Plugin; auto"
-#ifdef HAVE_PARALLEL
-            "|parallel"
-#endif
-      },
+      /* The label says what "auto" (RSP_PLUGIN_AUTO) selects in this build. */
       { "parallel-n64-rspplugin",
-         "RSP Plugin; auto"
-		 "|hle"
-		 "|cxd4"
 #ifdef HAVE_PARALLEL_RSP
-         "|parallel"
+         "RSP Plugin (auto = paraLLEl-RSP); auto|parallel|cxd4" },
+#else
+         "RSP Plugin (auto = CXD4, the only RSP in this build); auto|cxd4" },
 #endif
-         },
 
 #ifdef HAVE_PARALLEL
       { "parallel-n64-screensize",
@@ -407,13 +308,6 @@ static void setup_variables(void)
       { "parallel-n64-aspectratiohint",
          "Aspect ratio hint (reinit); normal|widescreen" },
 #endif
-      { "parallel-n64-virefresh",
-         "VI Refresh (Overclock); auto|1500|2200" },
-      { "parallel-n64-bufferswap",
-         "Buffer Swap; disabled|enabled"
-      },
-      { "parallel-n64-framerate",
-         "Framerate (restart); original|fullspeed" },
 
       { "parallel-n64-alt-map",
         "Independent C-button Controls; disabled|enabled" },
@@ -608,29 +502,14 @@ bool emu_step_render(void)
 {
    if (flip_only)
    {
-      switch (gfx_plugin)
-      {
-
-         case GFX_PARALLEL:
 #if defined(HAVE_PARALLEL)
-            parallel_profile_video_refresh_begin();
-            video_cb(parallel_frame_is_valid() ? RETRO_HW_FRAME_BUFFER_VALID : NULL,
-                    parallel_frame_width(), parallel_frame_height(), 0);
-            parallel_profile_video_refresh_end();
+      parallel_profile_video_refresh_begin();
+      video_cb(parallel_frame_is_valid() ? RETRO_HW_FRAME_BUFFER_VALID : NULL,
+              parallel_frame_width(), parallel_frame_height(), 0);
+      parallel_profile_video_refresh_end();
 #endif
-            break;
-
-         default:
-            video_cb(NULL, screen_width, screen_height, screen_pitch);
-            break;
-      }
-
-      pushed_frame = true;
       return true;
    }
-
-   if (!pushed_frame && frame_dupe) /* Dupe. Not duping violates libretro API, consider it a speedhack. */
-      video_cb(NULL, screen_width, screen_height, screen_pitch);
 
    return false;
 }
@@ -643,15 +522,33 @@ static void emu_step_initialize(void)
    emu_initialized = true;
 
    core_settings_set_defaults();
-   core_settings_autoselect_gfx_plugin();
    core_settings_autoselect_rsp_plugin();
 
-   plugin_connect_all(gfx_plugin, rsp_plugin);
+   plugin_connect_all(rsp_plugin);
 
    if (log_cb)
       log_cb(RETRO_LOG_INFO, "EmuThread: M64CMD_EXECUTE.\n");
 
    CoreDoCommand(M64CMD_EXECUTE, 0, NULL);
+}
+
+/* Attaches the savestate and power-on hooks for the session's renderer, or
+ * detaches them, and fixes the RDRAM size states are written for. */
+static void attach_renderer_state(bool attach)
+{
+   savestate_rdram_size = attach ? main_configured_rdram_size() : 0;
+#if defined(HAVE_PARALLEL)
+   savestate_rdp_noise_get = attach ? parallel_get_noise_state : NULL;
+   savestate_rdp_noise_set = attach ? parallel_set_noise_state : NULL;
+   savestate_vi_state_get = attach ? parallel_get_vi_state : NULL;
+   savestate_vi_state_set = attach ? parallel_set_vi_state : NULL;
+   poweron_renderer = attach ? parallel_power_on : NULL;
+   savestate_renderer_sync = attach ? parallel_savestate_sync : NULL;
+   savestate_dp_ingest_get = attach ? parallel_get_dp_ingest : NULL;
+   savestate_dp_ingest_set = attach ? parallel_set_dp_ingest : NULL;
+   savestate_hidden_rdram_get = attach ? parallel_get_hidden_rdram : NULL;
+   savestate_hidden_rdram_set = attach ? parallel_set_hidden_rdram : NULL;
+#endif
 }
 
 void reinit_gfx_plugin(void)
@@ -664,49 +561,28 @@ void reinit_gfx_plugin(void)
 #endif
     }
 
-    switch (gfx_plugin)
-    {
-       case GFX_PARALLEL:
 #ifdef HAVE_PARALLEL
-          if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, &vulkan) || !vulkan)
-          {
-             if (log_cb)
-                log_cb(RETRO_LOG_ERROR, "Failed to obtain Vulkan interface.\n");
-          }
-          else
-          {
-             if (parallel_init(vulkan))
-             {
-                savestate_rdp_noise_get = parallel_get_noise_state;
-                savestate_rdp_noise_set = parallel_set_noise_state;
-             }
-             else
-             {
-                savestate_rdp_noise_get = NULL;
-                savestate_rdp_noise_set = NULL;
-                if (log_cb)
-                   log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
-             }
-          }
-#endif
-          break;
+    if (!environ_cb(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, &vulkan) || !vulkan)
+    {
+       if (log_cb)
+          log_cb(RETRO_LOG_ERROR, "Failed to obtain Vulkan interface.\n");
     }
+    else
+    {
+       /* The savestate hooks stay attached for the whole content session
+        * (attach_renderer_state); without a renderer they report a fresh
+        * renderer's state and keep what a load gives them for the next one. */
+       if (!parallel_init(vulkan) && log_cb)
+          log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
+    }
+#endif
 }
 
 void deinit_gfx_plugin(void)
 {
-    switch (gfx_plugin)
-    {
-       case GFX_PARALLEL:
 #if defined(HAVE_PARALLEL)
-          savestate_rdp_noise_get = NULL;
-          savestate_rdp_noise_set = NULL;
-          parallel_deinit();
+    parallel_deinit();
 #endif
-          break;
-       default:
-          break;
-    }
 }
 
 #ifdef NO_LIBCO
@@ -831,23 +707,13 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
    info->geometry.max_width    = screen_width;
    info->geometry.max_height   = screen_height;
    info->geometry.aspect_ratio = 4.0 / 3.0;
-   /* Use the emulated VI period once V_SYNC is programmed. Until then,
-    * estimate it from the standard region V_SYNC, as upstream does. */
-   {
-      double fps = vi_actual_refresh_rate(&g_dev.vi);
-
-      if (fps <= 0.0)
-      {
-         const unsigned int clock = vi_clock_from_tv_standard(region);
-         const unsigned int rr    = vi_expected_refresh_rate_from_tv_standard(region);
-         const unsigned int vsync = (region == SYSTEM_PAL) ? 625u : 525u;
-         const unsigned int delay = vsync * ((clock / rr) / vsync);
-
-         fps = (delay != 0) ? (double)clock / (double)delay : (double)rr;
-      }
-
-      info->timing.fps = fps;
-   }
+   /* The AI paces audio as expected_refresh_rate VI periods per second of
+    * samples (get_dma_duration in ai_controller.c), so frames and audio are
+    * produced together at exactly that rate, whatever V_SYNC and the count
+    * per scanline make the VI period in CPU counts. Read it from the ROM's
+    * system type, which the VI is initialised from, because the VI itself
+    * is not initialised yet when the frontend asks after loading. */
+   info->timing.fps = vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
    info->timing.sample_rate = 44100.0;
 }
 
@@ -959,13 +825,6 @@ void update_variables(bool startup)
    struct retro_variable var;
 
 #if defined(HAVE_PARALLEL)
-   var.key = "parallel-n64-parallel-rdp-synchronous";
-   var.value = NULL;
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-      parallel_set_synchronous_rdp(!strcmp(var.value, "enabled"));
-   else
-      parallel_set_synchronous_rdp(true);
-
    var.key = "parallel-n64-parallel-rdp-overscan";
    var.value = NULL;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -1089,19 +948,6 @@ void update_variables(bool startup)
    }
 #endif
 
-   var.key   = "parallel-n64-send_allist_to_hle_rsp";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if(!strcmp(var.value, "enabled"))
-         send_allist_to_hle_rsp = true;
-      else
-         send_allist_to_hle_rsp = false;
-   }
-   else
-      send_allist_to_hle_rsp = false;
-
    var.key   = "parallel-n64-screensize";
    var.value = NULL;
 
@@ -1127,40 +973,12 @@ void update_variables(bool startup)
 
       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
          audio_buffer_size = atoi(var.value);
-
-      var.key = "parallel-n64-gfxplugin";
-      var.value = NULL;
-
-      environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
-
-      {
-         enum gfx_plugin_type env_gfx_plugin = gfx_plugin;
-         if (core_settings_get_env_gfx_plugin_override(&env_gfx_plugin))
-         {
-            gfx_plugin = env_gfx_plugin;
-            if (log_cb)
-               log_cb(RETRO_LOG_INFO, "parallel-n64: overriding GFX plugin via PARALLEL_N64_GFX_PLUGIN_OVERRIDE=%s.\n", getenv("PARALLEL_N64_GFX_PLUGIN_OVERRIDE"));
-         }
-         else if (var.value)
-         {
-#ifdef HAVE_PARALLEL
-            if (!strcmp(var.value, "auto") || !strcmp(var.value, "parallel"))
-               gfx_plugin = GFX_PARALLEL;
-#endif
-         }
-         else
-            core_settings_autoselect_gfx_plugin();
-      }
    }
 
-   
-   CFG_HLE_GFX = 1;
-
-#ifdef HAVE_PARALLEL
-   if (gfx_plugin == GFX_PARALLEL)
-      CFG_HLE_GFX = 0;
-#endif
-   CFG_HLE_AUD = 0; /* There is no HLE audio code in libretro audio plugin. */
+   /* paraLLEl-RDP takes RDP command lists, so the LLE RSPs run graphics
+    * tasks themselves; there is no HLE audio code in the audio plugin. */
+   CFG_HLE_GFX = 0;
+   CFG_HLE_AUD = 0;
 
    var.key = "parallel-n64-astick-deadzone";
    var.value = NULL;
@@ -1200,55 +1018,6 @@ void update_variables(bool startup)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
       astick_sensitivity = atoi(var.value);
-
-   var.key = "parallel-n64-gfxplugin-accuracy";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-       if (var.value && !strcmp(var.value, "veryhigh"))
-          gfx_plugin_accuracy = 3;
-       else if (var.value && !strcmp(var.value, "high"))
-          gfx_plugin_accuracy = 2;
-       else if (var.value && !strcmp(var.value, "medium"))
-          gfx_plugin_accuracy = 1;
-       else if (var.value && !strcmp(var.value, "low"))
-          gfx_plugin_accuracy = 0;
-   }
-
-   var.key = "parallel-n64-virefresh";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if (!strcmp(var.value, "auto")) { }
-      else if (!strcmp(var.value, "1500"))
-         g_vi_refresh_rate = 1500;
-      else if (!strcmp(var.value, "2200"))
-         g_vi_refresh_rate = 2200;
-   }
-
-   var.key = "parallel-n64-bufferswap";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-   {
-      if (!strcmp(var.value, "enabled"))
-         BUFFERSWAP = true;
-      else if (!strcmp(var.value, "disabled"))
-         BUFFERSWAP = false;
-   }
-
-   var.key = "parallel-n64-framerate";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && initial_boot)
-   {
-      if (!strcmp(var.value, "original"))
-         frame_dupe = false;
-      else if (!strcmp(var.value, "fullspeed"))
-         frame_dupe = true;
-   }
 
    var.key = "parallel-n64-alt-map";
    var.value = NULL;
@@ -1355,26 +1124,12 @@ bool retro_load_game(const struct retro_game_info *game)
    format_saved_memory();
 
    update_variables(true);
-   initial_boot = false;
 
    init_audio_libretro(audio_buffer_size);
 
    if (!retro_init_vulkan())
       return false;
    vulkan_inited = true;
-
-   switch (rsp_plugin)
-   {
-      case RSP_HLE:
-#if defined(HAVE_PARALLEL_RSP)
-         rsp_plugin = RSP_PARALLEL;
-#else
-         rsp_plugin = RSP_CXD4;
-#endif
-         break;
-      default:
-         break;
-   }
 
    if (is_cartridge_rom(game->data))
    {
@@ -1402,6 +1157,8 @@ bool retro_load_game(const struct retro_game_info *game)
       return false;
 
    first_context_reset = true;
+   attach_renderer_state(true);
+   content_loaded = true;
 
    return true;
 }
@@ -1436,6 +1193,8 @@ void retro_unload_game(void)
 
     CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
     emu_initialized = false;
+    content_loaded = false;
+    attach_renderer_state(false);
 }
 
 void retro_run (void)
@@ -1471,16 +1230,6 @@ void retro_run (void)
          if (aspect_val != last_aspect)
          {
             screen_aspectmodehint = aspectmode;
-
-            switch (gfx_plugin)
-            {
-               case GFX_PARALLEL:
-#ifdef HAVE_PARALLEL
-                  /* Stub */
-#endif
-                  break;
-            }
-
             last_aspect = aspect_val;
             reinit_screen = true;
          }
@@ -1488,7 +1237,6 @@ void retro_run (void)
    }
 
    FAKE_SDL_TICKS += 16;
-   pushed_frame = false;
 
    if (reinit_screen)
    {
@@ -1510,14 +1258,9 @@ void retro_run (void)
 
    do
    {
-      switch (gfx_plugin)
-      {
-         case GFX_PARALLEL:
 #if defined(HAVE_PARALLEL)
-            parallel_begin_frame();
+      parallel_begin_frame();
 #endif
-            break;
-      }
 
       if (first_time)
       {
@@ -1575,9 +1318,15 @@ size_t retro_get_memory_size(unsigned type)
    return 0;
 }
 
+/* The size is a function of the configuration alone (the renderer attached,
+ * the RDRAM size; the event queue section is fixed), so it is answered from
+ * content load on, before the first frame: RetroArch sizes its rewind buffer
+ * then. Saving and loading wait for the first frame (`initializing`): until
+ * then the device is not powered on and the CPU has no PC, and a load would
+ * be overwritten when emulation starts. */
 size_t retro_serialize_size (void)
 {
-    if (initializing)
+    if (!content_loaded)
        return 0;
 
     return savestates_get_m64p_size();
@@ -1590,14 +1339,21 @@ bool retro_serialize(void *data, size_t size)
     if (initializing)
        return false;
 
-    required_size = savestates_get_m64p_size();
-    if (required_size == 0 || size < required_size)
-       return false;
+    {
+       int saved;
+#if defined(HAVE_PARALLEL)
+       uint64_t started = parallel_save_timing_now_us();
+#endif
+       required_size = savestates_get_m64p_size();
+       if (required_size == 0 || size < required_size)
+          return false;
 
-    if (savestates_save_m64p(data, size))
-        return true;
-
-    return false;
+       saved = savestates_save_m64p(data, size);
+#if defined(HAVE_PARALLEL)
+       parallel_save_timing_note(PARALLEL_SAVE_TIMING_SAVE_CALL, started);
+#endif
+       return saved != 0;
+    }
 }
 
 bool retro_unserialize(const void * data, size_t size)
@@ -1605,7 +1361,18 @@ bool retro_unserialize(const void * data, size_t size)
     if (initializing)
        return false;
 
-    if (savestates_load_m64p(data, size))
+#if defined(HAVE_PARALLEL)
+    {
+       uint64_t started = parallel_save_timing_now_us();
+       int loaded = savestates_load_m64p(data, size);
+       parallel_save_timing_note(PARALLEL_SAVE_TIMING_LOAD_CALL, started);
+       if (!loaded)
+          return false;
+    }
+#else
+    if (!savestates_load_m64p(data, size))
+       return false;
+#endif
     {
         /* Rumble is latched frontend state, outside the savestate. */
         if (rumble.set_rumble_state)
@@ -1619,8 +1386,6 @@ bool retro_unserialize(const void * data, size_t size)
         }
         return true;
     }
-
-    return false;
 }
 
 /*Needed to be able to detach controllers

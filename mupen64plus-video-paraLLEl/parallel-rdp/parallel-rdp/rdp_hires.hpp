@@ -81,6 +81,61 @@ struct HiresSummaryIntervalClock
 };
 }
 
+// How often each special-case replacement rule changed an outcome since the
+// provider was last attached. Each counter is bumped only where its rule alters
+// a binding, key, texel or raster decision, never where it is merely evaluated,
+// so a rule whose counter stays at zero across the regression suite never fired.
+// Renderer-thread only; the summary reads them after the command ring drains.
+// Emitted, with the provider's load- and decode-time counters, as the
+// "Hi-res rule counters" summary line (see emit_hires_summary for key order).
+struct HiresRuleCounters
+{
+	// Draws flagged for the shading stage's HLE-style ~0-alpha kill.
+	uint64_t alpha_kill_draws = 0;
+	// Uploaded replacement images with nonzero RGB under a zero-alpha texel.
+	uint64_t transparent_rgb_zeroed_textures = 0;
+	// Upload-time hits found only by re-keying a CI8 load as CI4.
+	uint64_t ci8_as_ci4_hits = 0;
+	// Draw slots whose hit was dropped for a tile format/size mismatch.
+	uint64_t formatsize_mismatch_drops = 0;
+	// Draw slots served native because the view reads past the keyed window.
+	uint64_t view_exceeds_key_draws = 0;
+	// Draw slots whose hit was dropped by the stale-binding (load address) guard.
+	uint64_t stale_binding_drops = 0;
+	// Tiles at another TMEM offset invalidated by an overlapping load: hits
+	// dropped, and (separately) tracked load origins dropped without a hit.
+	uint64_t overlap_binding_drops = 0;
+	uint64_t overlap_origin_drops = 0;
+	// TLUT loads whose keying palette was read from the texture image base
+	// rather than the load tile's offset address (the two differ).
+	uint64_t tlut_image_base_loads = 0;
+	// Texrects whose native-resolution snap was lifted at upscale > 1, and
+	// the presented-pass bottom-edge round-up, split by whether a snap was
+	// present (without one, only copy-mode rects round up).
+	uint64_t texrect_snap_lifts = 0;
+	uint64_t texrect_bottom_round_ups = 0;
+	uint64_t texrect_bottom_round_ups_unsnapped = 0;
+	// Draws sampling a replacement whose empty texels keep the surface.
+	uint64_t cutout_surface_draws = 0;
+	// Draw slots whose missing load origin was recovered from a peer tile.
+	uint64_t load_origin_recoveries = 0;
+	// Tiles re-pointed by SetTile that adopted another tile's tracked load.
+	uint64_t repoint_origin_adoptions = 0;
+	// Draw slots whose source-layout-qualified hit retired with its layout.
+	uint64_t source_layout_retires = 0;
+	// Draw-time compat lookups by why they ran: the tile had no keyed state,
+	// had a miss, or had a hit whose source view re-keyed to a different key.
+	// compat_rekey_confirmed counts re-keys that matched the existing hit, so
+	// no lookup ran.
+	uint64_t compat_lookups_unkeyed = 0;
+	uint64_t compat_lookups_after_miss = 0;
+	uint64_t compat_lookups_rekey = 0;
+	uint64_t compat_rekey_confirmed = 0;
+	// Draws with an upload miss on a sampled tile that skipped the compat lane
+	// only because no loaded pack has compat or Jabo entries.
+	uint64_t compat_gate_skipped_misses = 0;
+};
+
 // What a draw's replacement bindings ask of the renderer.
 struct HiresDrawBinding
 {
@@ -91,7 +146,14 @@ struct HiresDrawBinding
 	// stage kills ~0-alpha pixels as the HLE renderers packs target do.
 	bool alpha_kill = false;
 	bool replacements_attached = false;
+	// A sampled tile of this draw has a GPU-visible replacement.
+	bool samples_replacement = false;
+	// The component's counters, for rules decided after prepare_draw returns.
+	HiresRuleCounters *rule_counters = nullptr;
 
+	// For any texture rectangle: marks its queued setup so the shading stage
+	// reconstructs replacement point samples as rectangle samples.
+	void mark_tex_rect(TriangleSetup &queued_setup) const;
 	// For a non-flipped texture rectangle: patches its queued setup.
 	void lift_tex_rect_snap(TriangleSetup &queued_setup, unsigned upscaling) const;
 	// Hi-res bits to add to the draw's normalized static raster state.
@@ -139,11 +201,19 @@ public:
 	// RDP texture-memory events, in command order.
 	// SetTile, before the renderer stores the new descriptor.
 	void tile_set(unsigned tile, const TileMeta &meta);
+	// Forgets what each tile and the TLUT were loaded from, as at power-on.
+	// Resident images and lookup counters are a cache and statistics and stay.
+	void power_on();
 	// Start of one TMEM load iteration, before it is decomposed for upload.
 	void tmem_load_begin(unsigned tile);
 	// The same iteration once decomposed: tmem_address is where it writes TMEM
 	// and rdram_pitch the RDRAM row pitch in texels the RDP walks.
-	// tmem_offset is the line offset of a load split into 4 KiB iterations.
+	// The renderer splits a LoadTile whose TMEM span exceeds one wrap into
+	// row-aligned iterations: 4 KiB, or 2 KiB for YUV, which writes both TMEM
+	// halves at once. tmem_offset is an iteration's byte offset (first row
+	// times the tile stride) within the load, 0 for the first or only one.
+	// Each iteration is keyed over its own rows and replaces the tile's
+	// binding, so a split load ends up keyed over its last iteration.
 	void tmem_load(unsigned tile, const LoadTileInfo &info, uint32_t tmem_offset,
 	               int32_t tmem_address, int32_t rdram_pitch);
 
@@ -276,6 +346,7 @@ private:
 	uint64_t hires_jabo_draw_misses = 0;
 	uint64_t hires_jabo_md5_computations = 0;
 	uint64_t hires_jabo_memo_hits = 0;
+	HiresRuleCounters rule_counters;
 	std::unordered_map<detail::HiresJaboMemoKey, std::array<uint8_t, 16>, detail::HiresJaboMemoKeyHash> hires_jabo_memo;
 	std::vector<uint8_t> hires_jabo_scratch;
 	enum class HiresKeySource : uint8_t

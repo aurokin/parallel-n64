@@ -25,10 +25,17 @@
 
 #include "api/m64p_common.h"
 #include "api/m64p_plugin.h"
+#include "rsp/rsp_state.h"
 
-#include "../../../Graphics/plugin.h"
+enum rsp_plugin_type
+{
+   RSP_CXD4,
+   RSP_PARALLEL
+};
 
-extern void plugin_connect_all(enum gfx_plugin_type gfx_plugin, enum rsp_plugin_type);
+/* Connects paraLLEl-RDP and the given RSP, then starts them. RSP_PARALLEL
+ * falls back to CXD4 in a build without paraLLEl-RSP. */
+extern void plugin_connect_all(enum rsp_plugin_type rsp_plugin);
 
 extern GFX_INFO gfx_info;
 
@@ -86,6 +93,9 @@ typedef struct _rsp_plugin_functions
 	ptr_DoRspCycles         doRspCycles;
 	ptr_InitiateRSP         initiateRSP;
 	ptr_RomClosed           romClosed;
+	/* Register-file access for savestates (rsp/rsp_state.h). */
+	ptr_RspGetState         getState;
+	ptr_RspSetState         setState;
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;

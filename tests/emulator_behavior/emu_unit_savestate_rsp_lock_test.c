@@ -1,10 +1,14 @@
-/* A hot state load drops the live, unserialized RSP task lock. */
+/* The "PRSP" savestate trailer carries the RSP task lock and the plugin's
+ * register file, so a state saved while a task is yielded continues as the
+ * saving run did (ADR-0019). States without it load as before: the lock is
+ * dropped and the live plugin registers are kept. */
 #include "main/device.h"
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "plugin/plugin.h"
 #include "r4300/cp1.h"
 #include "r4300/tlb.h"
+#include "rsp/rsp_state.h"
 #undef NDEBUG
 #include <assert.h>
 #include <stdlib.h>
@@ -13,6 +17,7 @@
 struct device g_dev;
 m64p_rom_settings ROM_SETTINGS;
 gfx_plugin_functions gfx;
+rsp_plugin_functions rsp;
 uint32_t tlb_LUT_r[0x100000], tlb_LUT_w[0x100000];
 tlb tlb_e[32];
 static uint32_t ram[0x800000 / 4];
@@ -36,47 +41,128 @@ void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
+void cp0_update_count(void) { }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
 void load_eventqueue_infos(char* data) { assert((unsigned char)data[0] == 0xff); }
 void StateChanged(m64p_core_param param, int value)
 {
     if (param == M64CORE_STATE_LOADCOMPLETE)
     {
-        assert(value == 1 && g_dev.sp.rsp_task_locked == 0);
+        assert(value == 1);
         ++load_callbacks;
     }
 }
 static void vi_changed(void) {}
 
+/* A fake plugin register file. */
+static struct rsp_arch_state plugin, loaded;
+static int plugin_clean = 1;
+static unsigned set_calls;
+static int get_state(struct rsp_arch_state* state) { *state = plugin; return plugin_clean; }
+static void set_state(const struct rsp_arch_state* state) { loaded = *state; ++set_calls; }
+
+static unsigned char* save(size_t* size)
+{
+    unsigned char* data;
+    *size = savestates_get_m64p_size();
+    assert(*size != 0);
+    data = malloc(*size);
+    assert(data != NULL && savestates_save_m64p(data, *size));
+    return data;
+}
+
 int main(void)
 {
+    size_t size, size2, i;
+    unsigned char *data, *again, *old;
+
     g_dev.ri.rdram.dram = ram;
     g_dev.ri.rdram.dram_size = sizeof(ram);
     gfx.viStatusChanged = vi_changed;
     gfx.viWidthChanged = vi_changed;
+    rsp.getState = get_state;
+    rsp.setState = set_state;
     cp0[CP0_STATUS_REG] = CP0_STATUS_FR;
     pc = 0x80000400;
-    size_t size = savestates_get_m64p_size();
-    unsigned char* data = malloc(size);
-    assert(data != NULL && size != 0);
-    assert(savestates_save_m64p(data, size));
 
-    for (int locked = 0; locked <= 1; ++locked)
-    {
-        g_dev.sp.rsp_task_locked = locked;
-        assert(savestates_load_m64p(data, size));
-        assert(g_dev.sp.rsp_task_locked == 0);
-        assert(pc == 0x80000400 && last_pc == pc);
-        assert(size == savestates_get_m64p_size());
-    }
-    assert(load_callbacks == 2);
+    /* A task yielded mid-program: the lock and every register round-trip. */
+    for (i = 0; i < 32; i++)
+        plugin.sr[i] = i ? 0x01010101u * (uint32_t)i : 0;
+    for (i = 0; i < 32 * 8; i++)
+        plugin.vr[i / 8][i % 8] = (uint16_t)(0x9000 + i);
+    for (i = 0; i < 24; i++)
+        plugin.acc[i / 8][i % 8] = (uint16_t)(0x4000 + i);
+    plugin.vco = 0x81ff; plugin.vcc = 0x1234; plugin.vce = 0x5a;
+    plugin.div_in = 0xfedc; plugin.div_out = 0x7fff; plugin.dp = 1;
+    plugin.status_timeout = 16;
+    g_dev.sp.rsp_task_locked = 1;
+    data = save(&size);
+    assert(memcmp(data + size - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
 
+    /* Saving changes nothing, and identical moments give identical bytes. */
+    assert(g_dev.sp.rsp_task_locked == 1 && set_calls == 0);
+    again = save(&size2);
+    assert(size2 == size && memcmp(again, data, size) == 0);
+    free(again);
+
+    g_dev.sp.rsp_task_locked = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.sp.rsp_task_locked == 1 && set_calls == 1);
+    assert(memcmp(&loaded, &plugin, sizeof(plugin)) == 0);
+    assert(pc == 0x80000400 && last_pc == pc);
+
+    /* A state from before the trailer: the lock is dropped and the plugin
+     * registers are left as they are, as every earlier core loaded it. */
+    old = malloc(size - RSP_TRAILER_SIZE);
+    memcpy(old, data, size - RSP_TRAILER_SIZE);
+    g_dev.sp.rsp_task_locked = 1;
+    set_calls = 0;
+    assert(savestates_load_m64p(old, size - RSP_TRAILER_SIZE));
+    assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
+    free(old);
+
+    /* An unknown chunk before PRSP is skipped by its length. */
+    old = malloc(size + 20);
+    memcpy(old, data, size - RSP_TRAILER_SIZE);
+    memcpy(old + size - RSP_TRAILER_SIZE, "ZZZZ\1\0\0\0\x08\0\0\0abcdefgh", 20);
+    memcpy(old + size - RSP_TRAILER_SIZE + 20, data + size - RSP_TRAILER_SIZE, RSP_TRAILER_SIZE);
+    g_dev.sp.rsp_task_locked = 0;
+    assert(savestates_load_m64p(old, size + 20));
+    assert(g_dev.sp.rsp_task_locked == 1 && set_calls == 1);
+
+    /* A PRSP version this core does not know is ignored like a missing one. */
+    old[size - RSP_TRAILER_SIZE + 20 + 4] = 2;
+    set_calls = 0;
+    assert(savestates_load_m64p(old, size + 20));
+    assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
+    free(old);
+
+    /* A plugin not at an exact point refuses; the save fails rather than
+     * store something that would not continue the same way. */
+    plugin_clean = 0;
+    again = malloc(size);
+    assert(!savestates_save_m64p(again, size));
+    plugin_clean = 1;
+    free(again);
+
+    /* No writer stores a pending branch (the plugins resolve it into SP_PC);
+     * a chunk with one is not understood, so it loads like a missing one and
+     * the plugin registers are left alone. Byte 12 of the payload. */
+    again = malloc(size);
+    memcpy(again, data, size);
+    again[size - RSP_TRAILER_SIZE + 12 + 12] = 1;
+    g_dev.sp.rsp_task_locked = 1;
+    set_calls = 0;
+    assert(savestates_load_m64p(again, size));
+    assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
+    free(again);
+
+    /* Truncated and foreign inputs are still rejected without side effects. */
     g_dev.sp.rsp_task_locked = 1;
     assert(!savestates_load_m64p(data, 0));
-    assert(g_dev.sp.rsp_task_locked == 1 && load_callbacks == 2);
     data[0] ^= 1;
     assert(!savestates_load_m64p(data, size));
-    assert(g_dev.sp.rsp_task_locked == 1 && load_callbacks == 2);
+    assert(g_dev.sp.rsp_task_locked == 1);
     free(data);
     return 0;
 }

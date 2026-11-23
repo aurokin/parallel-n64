@@ -48,6 +48,12 @@ if sub == "start":
     (bundle / "start-options.json").write_text(json.dumps(opts))
     assert "--start-paused" in flags and opts["--mode"] in ("off", "on")
     (bundle / "session-env.json").write_text(json.dumps(dict(os.environ)))
+    # The real adapter defaults the scale to 4x; "core_scale" simulates a core
+    # that used another one, None a core that logs no scale line (old 1x).
+    scale = plan.get("core_scale", os.environ.get("PARALLEL_RDP_UPSCALING_OVERRIDE", "4x"))
+    emit("[libretro INFO] Using 3 sync frames for parallel-RDP.")
+    if scale is not None:
+        emit(f"[libretro INFO] Using {scale} upscaling!")
     config = Path(opts["--extra-append-config"]).read_text()
     assert 'video_font_enable = "false"' in config
     if opts["--mode"] == "on":
@@ -139,6 +145,8 @@ elif sub == "stop":
              "sampled_detail(family_singleton=0 ordered_surface_singleton=0 exact_selector=0).")
         if "jabo" in plan:
             emit(f"[INFO] Hi-res Jabo summary: {plan['jabo']} md5=1 memo_hits=0.")
+        for line in plan.get("rules", []):
+            emit(f"[INFO] Hi-res rule counters{line}.")
     if plan.get("fail") == "stop":
         print("[interactive] stop failed.", file=sys.stderr)
         state_file.write_text(json.dumps(st))
@@ -338,6 +346,41 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(rec["env"], {"RDP_TEST": "hello"})
         self.assertIn(":env-", rec["condition"])
 
+    def test_requested_scale_reaches_the_session_and_is_checked(self):
+        # The runtime class suffix requests the scale; it reaches the session
+        # although inherited PARALLEL_RDP_* variables are stripped.
+        _, records = self.run_runner("scale-1x", "--select", "boot-power-on", "--runtime-class", "fake-1x")
+        rec = records["boot-power-on"]
+        env = json.loads((self.root / "scale-1x" / rec["bundle"] / "session-env.json").read_text())
+        self.assertEqual(env["PARALLEL_RDP_UPSCALING_OVERRIDE"], "1x")
+        self.assertEqual(rec["upscaling"], {"requested": "1x", "core": "1x"})
+        self.assertEqual(self.gates(rec)["upscaling"], "pass")
+        # A core that logs no scale line rendered at 1x.
+        _, records = self.run_runner("scale-old", "--select", "boot-power-on", "--runtime-class", "fake-1x",
+                                     plan={"core_scale": None})
+        self.assertEqual(records["boot-power-on"]["upscaling"]["core"], "1x")
+        # A core that used another scale fails the row.
+        result, records = self.run_runner("scale-wrong", "--select", "boot-power-on", "--runtime-class", "fake-1x",
+                                          plan={"core_scale": "4x"})
+        self.assertEqual(result.returncode, 1)
+        rec = records["boot-power-on"]
+        self.assertEqual(rec["upscaling"], {"requested": "1x", "core": "4x"})
+        self.assertEqual(self.gates(rec)["upscaling"], "fail")
+
+    def test_conflicting_scale_requests_refuse_to_start(self):
+        for extra, env in ((("--runtime-class", "fake-1x", "--upscaling", "4x"), {}),
+                           (("--runtime-class", "fake-4x", "--env", "PARALLEL_RDP_UPSCALING_OVERRIDE=1x"), {}),
+                           (("--runtime-class", "fake-4x"), {"PARALLEL_RDP_UPSCALING_OVERRIDE": "1x"})):
+            with self.subTest(extra=extra, env=env):
+                argv = [sys.executable, str(RUNNER), "--scenarios", str(self.scenarios),
+                        "--blobs", str(self.root / "blobs"), "--core", str(self.root / "core.so"),
+                        "--retroarch-bin", str(self.root / "retroarch"), "--base-config", str(self.root / "base.cfg"),
+                        "--mode", "off", "--out", str(self.root / "conflict"), "--adapter", str(self.adapter), *extra]
+                result = subprocess.run(argv, capture_output=True, text=True, env={**os.environ, **env}, timeout=60)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("scale", result.stderr)
+                self.assertFalse((self.root / "conflict" / "results.jsonl").exists())
+
     def test_capture_failure_records_failure_and_continues(self):
         path = self.scenarios / "boot-power-on.json"
         scenario = json.loads(path.read_text())
@@ -536,6 +579,15 @@ class RegressionRunnerContract(unittest.TestCase):
         record = records["boot-power-on"]
         self.assertEqual(self.gates(record)["hires.served"], "pass")
         self.assertEqual(record["hires"]["jabo"], {"entries": 9, "hits": 2, "misses": 1})
+
+    def test_rule_counters_parse_last_line_and_stay_absent_for_older_cores(self):
+        _, records = self.run_runner("rules", "--select", "boot-power-on", mode="on", plan={"rules": [
+            " (periodic, frame=60): alpha_kill_draws=1 stale_binding_drops=0",
+            ": alpha_kill_draws=7 stale_binding_drops=0 compat_lookups_rekey=2"]})
+        self.assertEqual(records["boot-power-on"]["hires"]["rules"],
+                         {"alpha_kill_draws": 7, "stale_binding_drops": 0, "compat_lookups_rekey": 2})
+        _, records = self.run_runner("no-rules", "--select", "boot-power-on", mode="on")
+        self.assertIsNone(records["boot-power-on"]["hires"]["rules"])
 
     def test_failed_stop_fails_the_exit_gate(self):
         result, records = self.run_runner("stop", "--select", "boot-power-on", plan={"fail": "stop"})

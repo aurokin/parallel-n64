@@ -1,0 +1,89 @@
+/* DPC_START/DPC_END as the CPU writes them: addresses keep bits 23:3, START
+ * is held with START_VALID until the next END write moves it to CURRENT, and
+ * a second START while one is held is ignored (n64-systemtest rdp "RDP START &
+ * END REG (masking)" and "RSP STATUS: start-valid"; ares rdp/io.cpp). The RSP
+ * side is emu_unit_cxd4_dpc_registers_test.c. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "rdp/rdp_core.c"
+
+gfx_plugin_functions gfx;
+
+static struct rdp_core dp;
+static uint32_t seen_current, lists;
+
+void signal_rcp_interrupt(struct r4300_core *r4300, uint32_t mi_intr) { (void)r4300; (void)mi_intr; }
+void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t mi_intr) { (void)r4300; (void)mi_intr; }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void poweron_fb(struct fb *fb) { (void)fb; }
+
+static void process_list(void)
+{
+    seen_current = dp.dpc_regs[DPC_CURRENT_REG];
+    ++lists;
+}
+
+static void expect(const char *what, uint32_t actual, uint32_t expected)
+{
+    if (actual != expected) {
+        fprintf(stderr, "%s: got %08x, expected %08x\n", what, (unsigned)actual, (unsigned)expected);
+        exit(1);
+    }
+}
+
+static void cpu_write(uint32_t reg, uint32_t value)
+{
+    write_dpc_regs(&dp, 0x04100000u + reg * 4, value, 0xffffffffu);
+}
+
+static void reset(void)
+{
+    memset(&dp, 0, sizeof dp);
+    gfx.processRDPList = process_list;
+    seen_current = lists = 0;
+}
+
+static const uint32_t masking_values[] = { 0xfff, 0xffffff, 0x12ffffff, 0x12800000, 0xffffffff, 0 };
+
+static void cpu_masking(void)
+{
+    unsigned i;
+    reset();
+    for (i = 0; i < sizeof masking_values / sizeof masking_values[0]; ++i) {
+        uint32_t value = masking_values[i];
+        cpu_write(DPC_START_REG, value);
+        cpu_write(DPC_END_REG, value);
+        expect("CPU START masked", dp.dpc_regs[DPC_START_REG], value & 0xfffff8);
+        expect("CPU CURRENT = START", dp.dpc_regs[DPC_CURRENT_REG], value & 0xfffff8);
+        expect("CPU END masked", dp.dpc_regs[DPC_END_REG], value & 0xfffff8);
+    }
+}
+
+static void cpu_start_valid(void)
+{
+    reset();
+    dp.dpc_regs[DPC_CURRENT_REG] = 0x500;
+    cpu_write(DPC_START_REG, 0x1238);
+    expect("START_VALID after START", dp.dpc_regs[DPC_STATUS_REG] & (DPC_STATUS_START_VALID | DPC_STATUS_END_VALID), DPC_STATUS_START_VALID);
+    expect("START latched", dp.dpc_regs[DPC_START_REG], 0x1238);
+    cpu_write(DPC_START_REG, 0x123450);
+    expect("second START ignored", dp.dpc_regs[DPC_START_REG], 0x1238);
+    expect("START leaves CURRENT", dp.dpc_regs[DPC_CURRENT_REG], 0x500);
+    cpu_write(DPC_END_REG, 0x1300);
+    expect("END clears START_VALID", dp.dpc_regs[DPC_STATUS_REG] & (DPC_STATUS_START_VALID | DPC_STATUS_END_VALID), 0);
+    expect("list starts at START", seen_current, 0x1238);
+    /* Appending: END without a new START continues from CURRENT. */
+    dp.dpc_regs[DPC_CURRENT_REG] = 0x1300;
+    cpu_write(DPC_END_REG, 0x1340);
+    expect("append continues from CURRENT", seen_current, 0x1300);
+    expect("one list per END", lists, 2);
+}
+
+int main(void)
+{
+    cpu_masking();
+    cpu_start_valid();
+    return 0;
+}

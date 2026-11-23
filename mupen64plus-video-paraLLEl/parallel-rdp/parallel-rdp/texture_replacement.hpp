@@ -5,8 +5,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace RDP
@@ -51,6 +53,14 @@ struct ReplacementProviderStats
 	uint32_t sampled_family_count = 0;
 	uint32_t source_phrb_entry_count = 0;
 	uint32_t jabo_entry_count = 0;
+	// Special-case rule counters (see RDP::HiresRuleCounters). Decode counts
+	// are per decoded texture, so a re-upload after eviction counts again.
+	// Sampled keys whose duplicate tie-break kept a later entry over the first.
+	uint32_t sampled_duplicate_reordered_keys = 0;
+	// Jabo decodes drawn as I whose >= 254 alpha was replaced by intensity.
+	uint64_t jabo_intensity_alpha_textures = 0;
+	// Compat decodes found only through the palette-less CI (_ci.bmp) key.
+	uint64_t compat_ci_live_palette_textures = 0;
 };
 
 struct SampledDuplicateDiagnostics
@@ -145,6 +155,8 @@ public:
 	bool load_cache_dir(const std::string &path, bool append = false);
 	ReplacementLoadStatus load_error() const { return load_error_; }
 	const std::string &rejected_path() const { return rejected_path_; }
+	// Why the first rejected package failed, e.g. "asset 3 payload ... lies outside ...".
+	const std::string &rejected_reason() const { return rejected_reason_; }
 	const std::string &loaded_path() const { return loaded_path_; }
 	std::vector<ReplacementPackageStats> package_stats() const;
 	bool has_phrb_compat_entries() const;
@@ -231,9 +243,11 @@ private:
 	struct Entry
 	{
 		std::string source_path;
-		std::string phrb_policy_key;
-		std::string phrb_replacement_id;
-		std::string phrb_sampled_object_id;
+		// Point into the package's string table in string_tables_, which lives
+		// as long as the entry, so a pack's entries share one copy of each string.
+		const char *phrb_policy_key = "";
+		const char *phrb_replacement_id = "";
+		const char *phrb_sampled_object_id = "";
 		uint64_t checksum64 = 0;
 		uint64_t data_offset = 0;
 		uint32_t data_size = 0;
@@ -328,6 +342,48 @@ private:
 		size_t operator()(const SampledFamilyLookupKey &key) const;
 	};
 
+	// A family resolves as a singleton only while every entry shares one selector.
+	struct SampledFamilySelectors
+	{
+		uint64_t selector_checksum64 = 0;
+		bool mixed = false;
+	};
+
+	// An aggregate (no member initializers), so C++11 can brace-initialize it.
+	struct ChecksumLookupKey
+	{
+		uint64_t checksum64;
+		uint64_t selector_checksum64;
+		uint16_t formatsize;
+
+		bool operator==(const ChecksumLookupKey &other) const
+		{
+			return checksum64 == other.checksum64 && selector_checksum64 == other.selector_checksum64 &&
+			       formatsize == other.formatsize;
+		}
+	};
+
+	struct ChecksumLookupKeyHash
+	{
+		size_t operator()(const ChecksumLookupKey &key) const;
+	};
+
+	// Both maps hold the most recently added entry, which is the one a lookup returns.
+	struct ChecksumIndex
+	{
+		std::unordered_map<uint64_t, size_t> latest;
+		std::unordered_map<ChecksumLookupKey, size_t, ChecksumLookupKeyHash> exact;
+		void clear() { latest.clear(); exact.clear(); }
+	};
+
+	// A validated package that has not touched the provider yet.
+	struct ParsedPackage
+	{
+		std::unique_ptr<std::string> strings;
+		std::vector<Entry> entries;
+		std::string reason;
+	};
+
 	using JaboKey = std::array<uint64_t, 2>;
 	struct JaboKeyHash
 	{
@@ -341,8 +397,9 @@ private:
 
 	const Entry *find_any_entry(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64) const;
 	const Entry *find_native_entry(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64) const;
-	const Entry *find_compat_entry(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64) const;
-	const Entry *find_indexed_entry(const std::unordered_map<uint64_t, std::vector<size_t>> &index_map,
+	const Entry *find_compat_entry(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64,
+	                               bool *live_palette_fallback = nullptr) const;
+	const Entry *find_indexed_entry(const ChecksumIndex &index,
 	                               uint64_t checksum64,
 	                               uint16_t formatsize,
 	                               uint64_t selector_checksum64) const;
@@ -378,7 +435,8 @@ private:
 	                                                 bool allow_ordered_surface_selectors,
 	                                                 uint64_t *resolved_selector_checksum64 = nullptr,
 	                                                 bool *resolved_ordered_surface_singleton = nullptr) const;
-	ReplacementLoadStatus load_phrb(const std::string &path);
+	ReplacementLoadStatus load_phrb(const std::string &path, std::string &reason);
+	static ReplacementLoadStatus parse_phrb(const std::string &path, ParsedPackage &out);
 	bool read_blob(const Entry &entry, std::vector<uint8_t> &blob) const;
 	bool decode_entry_rgba8(const Entry &entry, ReplacementImage *out, const ReplacementPalette *palette = nullptr) const;
 	void populate_meta_from_entry(const Entry &entry, ReplacementMeta *out) const;
@@ -413,15 +471,19 @@ private:
 	void add_entry(Entry &&entry);
 
 	bool enabled_ = false;
-	std::string cache_dir_;
+	std::vector<std::unique_ptr<std::string>> string_tables_;
 	std::vector<Entry> entries_;
-	std::unordered_map<uint64_t, std::vector<size_t>> native_checksum_index_;
-	std::unordered_map<uint64_t, std::vector<size_t>> compat_checksum_index_;
+	ChecksumIndex native_checksum_index_;
+	ChecksumIndex compat_checksum_index_;
 	std::unordered_map<SampledLookupKey, size_t, SampledLookupKeyHash> sampled_index_;
 	std::unordered_map<SampledLookupKey, uint32_t, SampledLookupKeyHash> sampled_duplicate_index_;
-	std::unordered_map<SampledFamilyLookupKey, std::vector<size_t>, SampledFamilyLookupKeyHash> sampled_family_index_;
+	std::unordered_map<SampledFamilyLookupKey, SampledFamilySelectors, SampledFamilyLookupKeyHash> sampled_family_index_;
 	std::unordered_map<JaboKey, size_t, JaboKeyHash> jabo_index_;
+	std::unordered_set<SampledLookupKey, SampledLookupKeyHash> sampled_duplicate_reordered_;
+	// Decode-time rule counters. Decodes run on the renderer thread only.
+	mutable uint64_t jabo_intensity_alpha_decodes_ = 0;
+	mutable uint64_t compat_ci_live_palette_decodes_ = 0;
 	ReplacementLoadStatus load_error_ = ReplacementLoadStatus::NotFound;
-	std::string rejected_path_, loaded_path_;
+	std::string rejected_path_, rejected_reason_, loaded_path_;
 };
 }

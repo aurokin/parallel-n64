@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 JOBS="${JOBS:-$(nproc)}"
 BUILD_TYPE="${BUILD_TYPE:-release}"
 HAVE_PARALLEL="${HAVE_PARALLEL:-1}"
-HAVE_PARALLEL_RSP="${HAVE_PARALLEL_RSP:-0}"
+HAVE_PARALLEL_RSP="${HAVE_PARALLEL_RSP:-auto}"
 AUTO_CLEAN="${RUN_BUILD_AUTO_CLEAN:-1}"
 STATE_DIR="$SCRIPT_DIR/.build"
 STATE_FILE="$STATE_DIR/run-build.last-fingerprint"
@@ -22,13 +22,15 @@ Options:
   --jobs N                Parallel jobs (default: nproc)
   --debug                 Build with DEBUG=1
   --release               Build with DEBUG=0 (default)
-  --no-parallel-rsp       Build with HAVE_PARALLEL_RSP=0 (default)
-  --parallel-rsp          Build with HAVE_PARALLEL_RSP=1 (opt-in)
+  --parallel-rsp          Build paraLLEl-RSP in beside CXD4 (HAVE_PARALLEL_RSP=1)
+  --no-parallel-rsp       Build CXD4 only (HAVE_PARALLEL_RSP=0)
   -h, --help              Show this help
 
 Notes:
-  - Defaults match the runtime test profile: HAVE_PARALLEL=1
-    HAVE_PARALLEL_RSP=0. Vulkan paraLLEl-RDP is required.
+  - Defaults match a plain `make` and the runtime test profile:
+    HAVE_PARALLEL=1, HAVE_PARALLEL_RSP=auto (both RSPs on x86-64 Linux, where
+    the RSP option's "auto" then selects paraLLEl-RSP; CXD4 only elsewhere).
+    Vulkan paraLLEl-RDP is required.
   - Automatically runs `make clean` when effective build flags change.
     Set `RUN_BUILD_AUTO_CLEAN=0` to disable this behavior.
   - Additional make args can be passed after `--`.
@@ -121,4 +123,9 @@ make -j"$JOBS" \
 
 printf '%s\n' "$BUILD_FINGERPRINT" > "$STATE_FILE"
 
-echo "[build] output: $SCRIPT_DIR/paralleish_libretro.so"
+if grep -qa parallelRSPDoRspCycles "$SCRIPT_DIR/paralleish_libretro.so"; then
+  rsps="paraLLEl-RSP (auto) and CXD4"
+else
+  rsps="CXD4 only"
+fi
+echo "[build] output: $SCRIPT_DIR/paralleish_libretro.so (RSP: $rsps)"

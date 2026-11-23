@@ -213,6 +213,16 @@ Inherited `PARALLEL_RDP_*`, `RDP_*`, and `PARALLEL_N64_CPUCORE_OVERRIDE` variabl
 are stripped. Repeat `--env NAME=VALUE` for explicit overrides; these are recorded
 and included in the condition identity. Loading is always synchronous.
 
+The renderer scale is requested explicitly: `--upscaling Nx`, else an
+`--env PARALLEL_RDP_UPSCALING_OVERRIDE=Nx`, else the runtime class's `-Nx`
+suffix, else 4x. These must agree, and an inherited
+`PARALLEL_RDP_UPSCALING_OVERRIDE` that disagrees refuses the run instead of
+being dropped. The runner sets the scale for every session and records
+`upscaling.requested` and `upscaling.core`, the scale in the core's
+`Using Nx upscaling!` log line (a log with the renderer's init line and no
+scale line is 1x, as cores before that line logged nothing at 1x). The
+`upscaling` gate fails the row when the two differ or the core reported none.
+
 ## Capture policy (2026-11-16)
 
 Hi-res-on captures must match the expectation's reference capture hash by

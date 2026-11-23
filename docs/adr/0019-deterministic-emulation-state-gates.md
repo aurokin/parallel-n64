@@ -62,6 +62,29 @@ run"), so recordings made by such cores reproduce from their saves. Decision 5
 still applies: recordings made before the fix keep their qualification
 outcome on their recording core.
 
+Amendment (2026-11-20): states also end with a `PRSP` trailer carrying the RSP
+task lock and an RSP-neutral register file ([savestate trailers](../SAVESTATE_FORMAT.md)),
+so a state saved while an RSP task is yielded continues as the saving run did,
+under either LLE RSP. It is written in every state, so every end-state hash
+recorded before it changes by the appended bytes; goldens are replaced with a
+justification naming this amendment. Older states load as before.
+
+Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
+carrying the VI frame counter that seeds gamma-dither noise
+([savestate trailers](../SAVESTATE_FORMAT.md)), so a loaded state presents the
+saving run's pixels and capture digests after a load can gate like any other.
+The previous presented image is display persistence, not machine state, and a
+load drops it, so the first presented frame after a load may differ from the
+saving run in interlaced output and across invalid frames.
+The upscaled copies of RDRAM are derived display state too, not machine state:
+after a load at an upscaled runtime class, regions the game has not yet redrawn
+are shown from native-resolution RDRAM until it redraws them. At 1x there is no
+such exemption.
+Every ParaLLEl-RDP end-state hash recorded before it changes by the appended
+bytes; goldens are replaced with a justification naming this amendment. Older
+states load with a fresh renderer's counter, which is what the scenario runner's
+fresh-process loads already had.
+
 ## Consequences
 
 - Recorded agent play becomes a durable regression corpus; future play follows the

@@ -6,12 +6,16 @@
 namespace RSP
 {
 extern RSP_INFO rsp;
-extern short MFC0_count[32];
+extern int MFC0_count[32];
 extern int SP_STATUS_TIMEOUT;
+extern bool halted_by_mtc0;
 } // namespace RSP
 #endif
 
 using namespace RSP;
+
+static const uint32_t DPC_ADDRESS_MASK = 0x00fffff8u;
+static const uint32_t DPC_STATUS_START_VALID = 0x400u;
 
 extern "C"
 {
@@ -38,24 +42,32 @@ extern "C"
 				return MODE_CHECK_FLAGS;
 			}
 		}
-#endif
-
-#if 0 // FIXME: this is broken with upstream mupen64plus-core
-		if (rd == CP0_REGISTER_SP_SEMAPHORE)
+		else if (rd == CP0_REGISTER_SP_SEMAPHORE)
 		{
-			if (*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE])
+			/* Test-and-set on read, as the hardware does (ares
+			 * rsp/io.cpp; rcp.h "set on read"). The core applies the
+			 * set-on-read side effect only to CPU-bus reads, and the RSP's
+			 * MFC0 bypasses it, so it is done here; res already holds
+			 * the value read.
+			 *
+			 * A read of 0 acquired the lock and the task goes on, as on
+			 * hardware. Only a read of 1 means the RSP is spinning on a
+			 * lock the CPU holds: the RSP runs synchronously, so the CPU
+			 * can release it only after the RSP yields. Count those reads
+			 * toward the SP_STATUS poll timeout (faster) and yield through
+			 * the same HALT exit. Yielding on every acquire instead cut
+			 * every audio task into one slice per DMA, each resumed only
+			 * through a spurious SP interrupt. */
+			*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 1;
+			if (res != 0)
 			{
-#ifdef PARALLEL_INTEGRATION
-				RSP::MFC0_count[rt] += 8; // Almost certainly waiting on the CPU. Timeout faster.
+				RSP::MFC0_count[rt] += 8;
 				if (RSP::MFC0_count[rt] >= RSP::SP_STATUS_TIMEOUT)
 				{
 					*RSP::rsp.SP_STATUS_REG |= SP_STATUS_HALT;
 					return MODE_CHECK_FLAGS;
 				}
-#endif
 			}
-			else
-				*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 1;
 		}
 #endif
 
@@ -79,6 +91,11 @@ extern "C"
 
 		uint32_t status = *rsp->cp0.cr[CP0_REGISTER_SP_STATUS];
 
+#ifdef PARALLEL_INTEGRATION
+		// A halt the task requests itself is real, unlike the yields above.
+		if ((rt & (SP_SET_HALT | SP_CLR_HALT)) == SP_SET_HALT)
+			RSP::halted_by_mtc0 = true;
+#endif
 		RSP_HANDLE_STATUS_WRITE(HALT)
 		RSP_HANDLE_STATUS_WRITE(SSTEP)
 		RSP_HANDLE_STATUS_WRITE(INTR_BREAK)
@@ -106,56 +123,60 @@ extern "C"
 	}
 
 #ifdef PARALLEL_INTEGRATION
+	/* A transfer stays inside the 4 KiB bank bit 12 of the memory address
+	 * picks, wrapping there; the skip falls between rows, not after the
+	 * last one. Both length registers then read back the skip, a zero count
+	 * and a 0xff8 length. */
+	static void rsp_dma_finish(RSP::CPUState *rsp, uint32_t length_reg, uint32_t bank, uint32_t mem,
+	                           uint32_t dram)
+	{
+		*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] = bank | (mem & 0xff8);
+		*rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] = dram & 0xfffff8;
+		*rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH] = (length_reg & 0xff800000u) | 0xff8;
+		*rsp->cp0.cr[CP0_REGISTER_DMA_WRITE_LENGTH] = (length_reg & 0xff800000u) | 0xff8;
+	}
+
 	static int rsp_dma_read(RSP::CPUState *rsp)
 	{
 		uint32_t length_reg = *rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH];
 		uint32_t length = ((length_reg & 0xFFF) | 7) + 1;
 		uint32_t skip = (length_reg >> 20) & 0xFF8;
 		unsigned count = ((length_reg >> 12) & 0xFF) + 1;
-
-		// Check length.
-		if (((*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xFFF) + length) > 0x1000)
-			length = 0x1000 - (*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xFFF);
-
-		unsigned i = 0;
-		uint32_t source = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM];
-		uint32_t dest = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE];
+		uint32_t bank = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0x1000;
+		uint32_t mem = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xff8;
+		uint32_t dram = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] & 0xfffff8;
+		unsigned i, j;
 
 #ifdef INTENSE_DEBUG
-		fprintf(stderr, "DMA READ: (0x%x <- 0x%x) len %u, count %u, skip %u\n", dest & 0x1ffc, source & 0x7ffffc,
-		        length, count + 1, skip);
+		fprintf(stderr, "DMA READ: (0x%x <- 0x%x) len %u, count %u, skip %u\n", bank | mem, dram,
+		        length, count, skip);
 #endif
 
-		do
+		for (i = 0; i < count; i++)
 		{
-			unsigned j = 0;
-			do
+			if (i != 0)
+				dram += skip;
+			for (j = 0; j < length; j += 4)
 			{
-				uint32_t source_addr = (source + j) & 0x7FFFFC;
-				uint32_t dest_addr = (dest + j) & 0x1FFC;
-				uint32_t word = rsp->rdram[source_addr >> 2];
+				uint32_t word = rsp->rdram[(dram & 0x7FFFFC) >> 2];
+				uint32_t off = mem & 0xffc;
 
-				if (dest_addr & 0x1000)
+				if (bank)
 				{
-					// Invalidate IMEM.
-					unsigned block = (dest_addr & 0xfff) / CODE_BLOCK_SIZE;
+					/* invalidate IMEM */
+					unsigned block = off / CODE_BLOCK_SIZE;
 					rsp->dirty_blocks |= (0x3 << block) >> 1;
-					//rsp->dirty_blocks = ~0u;
-					rsp->imem[(dest_addr & 0xfff) >> 2] = word;
+					rsp->imem[off >> 2] = word;
 				}
 				else
-					rsp->dmem[dest_addr >> 2] = word;
+					rsp->dmem[off >> 2] = word;
 
-				j += 4;
-			} while (j < length);
+				mem = (mem + 4) & 0xfff;
+				dram += 4;
+			}
+		}
 
-			source += length + skip;
-			dest += length;
-		} while (++i < count);
-
-		*rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] = source;
-		*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] = dest;
-		*rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH] = 0xff8;
+		rsp_dma_finish(rsp, length_reg, bank, mem, dram);
 
 #ifdef INTENSE_DEBUG
 		log_rsp_mem_parallel();
@@ -169,46 +190,35 @@ extern "C"
 		uint32_t length = ((length_reg & 0xFFF) | 7) + 1;
 		uint32_t skip = (length_reg >> 20) & 0xFF8;
 		unsigned count = ((length_reg >> 12) & 0xFF) + 1;
-
-		// Check length.
-		if (((*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xFFF) + length) > 0x1000)
-			length = 0x1000 - (*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xFFF);
-
-		uint32_t dest = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM];
-		uint32_t source = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE];
+		uint32_t bank = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0x1000;
+		uint32_t mem = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xff8;
+		uint32_t dram = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] & 0xfffff8;
+		unsigned i, j;
 
 #ifdef INTENSE_DEBUG
-		fprintf(stderr, "DMA WRITE: (0x%x <- 0x%x) len %u, count %u, skip %u\n", dest & 0x7ffffc, source & 0x1ffc,
-		        length, count + 1, skip);
+		fprintf(stderr, "DMA WRITE: (0x%x <- 0x%x) len %u, count %u, skip %u\n", dram, bank | mem,
+		        length, count, skip);
 #endif
 
-		unsigned i = 0;
-		do
+		for (i = 0; i < count; i++)
 		{
-			unsigned j = 0;
-
-			do
+			if (i != 0)
+				dram += skip;
+			for (j = 0; j < length; j += 4)
 			{
-				uint32_t source_addr = (source + j) & 0x1FFC;
-				uint32_t dest_addr = (dest + j) & 0x7FFFFC;
+				uint32_t off = mem & 0xffc;
+				rsp->rdram[(dram & 0x7FFFFC) >> 2] = bank ? rsp->imem[off >> 2] : rsp->dmem[off >> 2];
+				mem = (mem + 4) & 0xfff;
+				dram += 4;
+			}
+		}
 
-				rsp->rdram[dest_addr >> 2] =
-				    (source_addr & 0x1000) ? rsp->imem[(source_addr & 0xfff) >> 2] : rsp->dmem[source_addr >> 2];
-
-				j += 4;
-			} while (j < length);
-
-			source += length;
-			dest += length + skip;
-		} while (++i < count);
-
-		*rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] = source;
-		*rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] = dest;
-		*rsp->cp0.cr[CP0_REGISTER_DMA_WRITE_LENGTH] = 0xff8;
+		rsp_dma_finish(rsp, length_reg, bank, mem, dram);
 #ifdef INTENSE_DEBUG
 		log_rsp_mem_parallel();
 #endif
 	}
+
 #endif
 
 	int RSP_MTC0(RSP::CPUState *rsp, unsigned rd, unsigned rt)
@@ -248,19 +258,29 @@ extern "C"
 			*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 0;
 			break;
 
+		// The command addresses keep bits 23:3. A START write is held
+		// (START_VALID) and ignored while one is already held; the next END
+		// write makes it the read position. END is consumed at once, so
+		// END_VALID never shows.
 		case CP0_REGISTER_CMD_START:
 #ifdef INTENSE_DEBUG
-			fprintf(stderr, "CMD_START 0x%x\n", val & 0xfffffff8u);
+			fprintf(stderr, "CMD_START 0x%x\n", val & DPC_ADDRESS_MASK);
 #endif
-			*rsp->cp0.cr[CP0_REGISTER_CMD_START] = *rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] =
-			    *rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & 0xfffffff8u;
+			if (!(*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_START_VALID))
+				*rsp->cp0.cr[CP0_REGISTER_CMD_START] = val & DPC_ADDRESS_MASK;
+			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= DPC_STATUS_START_VALID;
 			break;
 
 		case CP0_REGISTER_CMD_END:
 #ifdef INTENSE_DEBUG
-			fprintf(stderr, "CMD_END 0x%x\n", val & 0xfffffff8u);
+			fprintf(stderr, "CMD_END 0x%x\n", val & DPC_ADDRESS_MASK);
 #endif
-			*rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & 0xfffffff8u;
+			*rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & DPC_ADDRESS_MASK;
+			if (*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_START_VALID)
+			{
+				*rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] = *rsp->cp0.cr[CP0_REGISTER_CMD_START];
+				*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~DPC_STATUS_START_VALID;
+			}
 
 #ifdef PARALLEL_INTEGRATION
 			RSP::rsp.ProcessRdpList();
@@ -282,6 +302,9 @@ extern "C"
 			*rsp->cp0.cr[CP0_REGISTER_CMD_CLOCK] &= !(val & 0x200) * -1;
 			break;
 
+		/* DMA_FULL and DMA_BUSY are read-only */
+		case CP0_REGISTER_DMA_FULL:
+		case CP0_REGISTER_DMA_BUSY:
 		case CP0_REGISTER_CMD_CURRENT:
 		case CP0_REGISTER_CMD_BUSY:
 		case CP0_REGISTER_CMD_PIPE_BUSY:

@@ -9,8 +9,12 @@ paths and launch parameters, but this repository remains buildable and testable
 without a fleet controller or private workspace.
 
 The shipped core uses Mupen64Plus with Vulkan paraLLEl-RDP. Angrylion, Rice,
-Glide64/Glitch64 and gln64 renderers are not included. CXD4, HLE and optional
-paraLLEl-RSP remain available; Vulkan graphics uses an LLE RSP.
+Glide64/Glitch64 and gln64 renderers are not included. Both RSPs are low-level.
+A default build on x86-64 Linux contains paraLLEl-RSP and CXD4, and the RSP
+option's `auto` selects paraLLEl-RSP. Every other platform builds CXD4 only
+until it is built and tested with paraLLEl-RSP (`HAVE_PARALLEL_RSP=1` opts
+in); `HAVE_PARALLEL_RSP=0` or `./run-build.sh --no-parallel-rsp` builds CXD4
+only anywhere.
 
 ## Current Capabilities
 
@@ -30,7 +34,8 @@ compatibility breadth and do not define renderer policy.
 No package manager is used.
 
 ```sh
-./run-build.sh
+./run-build.sh                    # both RSPs on x86-64 Linux
+./run-build.sh --no-parallel-rsp  # CXD4 only
 ./run-tests.sh --profile emu-required
 ```
 
@@ -116,7 +121,8 @@ beside their source.
 ## License
 
 The combined ParaLLEish libretro core is distributed under **GPLv2** because
-it includes the Mupen64Plus core. See [LICENSE](LICENSE).
+it includes the Mupen64Plus core. See [LICENSE](LICENSE). Builds that include
+paraLLEl-RSP are distributed under GPLv3; see [LICENSES.md](LICENSES.md).
 
 The hi-res renderer (paraLLEl-RDP and our replacement additions) and the pack
 converter, including the PHRB format, are **MIT** and can be used separately

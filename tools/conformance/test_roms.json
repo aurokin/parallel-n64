@@ -1,5 +1,5 @@
 {
-  "schema": "n64-conformance-roms/1",
+  "schema": "n64-conformance-roms/2",
   "suites": {
     "krom": {
       "title": "PeterLemon (krom) N64 test ROMs",
@@ -41,9 +41,27 @@
         "script": "tools/conformance/build_n64_systemtest.sh"
       },
       "decoder": "systemtest",
-      "frames": 3600,
+      "env": {"PARALLEL_N64_ISVIEWER": "1"},
+      "frames": 10800,
       "step_chunk": 60,
       "ttl_seconds": 2400
+    },
+    "systemtest_timing": {
+      "title": "n64-systemtest timing, cycle and cop0hazard builds (not gating)",
+      "source": "https://github.com/thelemmy/nemu64-test",
+      "version": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c (package n64-systemtest 3.0.0)",
+      "license": "MIT (LICENSE); boot code is libdragon's open-source IPL3 bundled by nust64 0.4.1",
+      "redistribution": "redistributable, but kept out of the tree like every ROM; built reproducibly from the pinned source",
+      "fetch": {
+        "kind": "build",
+        "script": "tools/conformance/build_n64_systemtest.sh"
+      },
+      "decoder": "systemtest",
+      "env": {"PARALLEL_N64_ISVIEWER": "1"},
+      "frames": 10800,
+      "step_chunk": 60,
+      "ttl_seconds": 2400,
+      "gating": false
     }
   },
   "tests": [
@@ -218,45 +236,34 @@
     {"id": "dillon.subu", "suite": "dillon", "path": "subu.z64", "sha256": "f1fa67aef8100a40a3edad291ad57059ebc238ec01272855aff8807ed9913c0c"},
     {"id": "dillon.xor", "suite": "dillon", "path": "xor.z64", "sha256": "c64da26c2bff6590361fe35882dfa4dfa6c4c5ca74171bfb50ac80e3347e2429"},
     {"id": "dillon.xori", "suite": "dillon", "path": "xori.z64", "sha256": "0b3b71a5e11db446937e005a5b5cbe422b2abab5425cd5b8af3a0936c43e7b0f"},
-    {"id": "systemtest.base", "suite": "systemtest", "path": "n64-systemtest.z64", "sha256": "d2336eb976c366f67f1369c42275483e854e719289fd1f38f063b6d43707ba60"}
+    {"id": "systemtest.base", "suite": "systemtest", "path": "n64-systemtest.z64", "sha256": "d2336eb976c366f67f1369c42275483e854e719289fd1f38f063b6d43707ba60"},
+    {"id": "systemtest.timing", "suite": "systemtest_timing", "path": "n64-systemtest-timing.z64", "sha256": "6f11ba681afa8b1ea384d03e29f9fceaa5fdf848f70c8ca974219c63942770ae", "build_features": ["timing"], "frames": 45000},
+    {"id": "systemtest.cycle", "suite": "systemtest_timing", "path": "n64-systemtest-cycle.z64", "sha256": "17a3836c1307ec0ad50bd2782292f8c48474456e3ef453546df2f67666222c8f", "build_features": ["cycle"]},
+    {"id": "systemtest.cop0hazard", "suite": "systemtest_timing", "path": "n64-systemtest-cop0hazard.z64", "sha256": "2720397ac587eb210a09064c359e1cf4a0bb81871ba28da1a2c985d2b89c66ac", "build_features": ["cop0hazard"]}
   ],
   "known_failures": [
-    {"test": "krom.COP0Cause", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Expects Cause CE=3 at program start, probably the EverDrive64 boot state like the krom Status references; this core leaves CE=0. Cause writes themselves no longer halt."},
-    {"test": "krom.COP0Register", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); COP0 register checks fail."},
-    {"test": "krom.CP1ROUND", "cpucores": ["cached_interpreter", "pure_interpreter"], "reason": "Cached and pure interpreter ROUND results fail 8 of 28 reference cells; the dynamic recompiler passes."},
-    {"test": "krom.ExceptionCompareRegisters", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionSyscall", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionSyscallDelay", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionSyscallDelay2", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionSyscallWhileInException", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTLBReadMiss", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTLBReadMissDelay", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTLBReadMissNested", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTLBReadMissNestedDelay", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTLBWriteMiss", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTLBWriteMissDelay", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Status reference is the EverDrive64 value 0x241000E0 (hardware: 0x34000000, as this core); exception register checks fail."},
-    {"test": "krom.ExceptionTEQ", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "The trap is taken correctly; the Status row fails because krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value (n64-systemtest src/tests/startup/mod.rs); hardware and this core boot with 0x34000000, so this row fails against a flashcart reference."},
-    {"test": "krom.ExceptionTEQDelay", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "The trap is taken correctly; the Status row fails because krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value (n64-systemtest src/tests/startup/mod.rs); hardware and this core boot with 0x34000000, so this row fails against a flashcart reference."},
-    {"test": "krom.ExceptionUnaligned", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Unaligned loads/stores do not raise address-error exceptions."},
-    {"test": "krom.ExceptionUnalignedDelay", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Unaligned loads/stores do not raise address-error exceptions."},
-    {"test": "krom.RDPTestCPU", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "RDP CPU-path checks fail all 4 reference cells under the default RSP/RDP configuration."},
-    {"test": "krom.RDPTestRSP", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "RDP RSP-path checks fail 2 of 4 reference cells under the default RSP/RDP configuration."},
-    {"test": "krom.RSPCP2LWV", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "LWV produces incorrect vector results under the default RSP."},
-    {"test": "krom.RSPTransposeMatrix", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Vector matrix transpose fails 8 of 16 reference cells under the default RSP."},
-    {"test": "krom.RSPTransposeMatrixVMOV", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "VMOV matrix transpose fails 8 of 16 reference cells under the default RSP."},
-    {"test": "krom.RSPCP2V056", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2V073", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VACC", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VADDB", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VEXTN", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VEXTQ", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VEXTT", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VMULQ", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VRNDP", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VSAC", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VSUBB", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VSUT", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
-    {"test": "krom.RSPCP2VNOP", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "VNOP fails 3 of 8 reference cells under the default RSP."},
-    {"test": "systemtest.base", "cpucores": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter"], "reason": "Boots through IPL3 and the emulator-extension probe (reserved COP0 functions are no-ops); then the interpreters stop on repeated COP2 move exceptions and the recompiler loops on TLB refills, so the results summary is never reached."}
+    {"test": "krom.COP0Cause", "conditions": ["*"], "cause": "reference", "reason": "Reference fault, inferred and not confirmed on a console: every row expects Cause CE=3 at program start. CE is read-only (set by the boot path before the ROM runs) and this core leaves CE=0; CE=3 is probably the EverDrive64 boot state behind the krom Status references. All five rows include CE, so the ROM cannot pass on this core's boot state, and the rows' IP0/IP1/IP7 parts cannot be judged from it. Cause writes themselves no longer halt."},
+    {"test": "krom.COP0Register", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (88,112), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionCompareRegisters", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionSyscall", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionSyscallDelay", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionSyscallDelay2", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionSyscallWhileInException", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTLBReadMiss", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTLBReadMissDelay", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTLBReadMissNested", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTLBReadMissNestedDelay", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTLBWriteMiss", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTLBWriteMissDelay", "conditions": ["*"], "cause": "reference", "reason": "Reference fault: krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value; hardware boots with 0x34000000 (n64-systemtest src/tests/startup/mod.rs), as this core does. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTEQ", "conditions": ["*"], "cause": "reference", "reason": "The trap is taken correctly; the Status row fails because krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value (n64-systemtest src/tests/startup/mod.rs); hardware and this core boot with 0x34000000, so this row fails against a flashcart reference. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionTEQDelay", "conditions": ["*"], "cause": "reference", "reason": "The trap is taken correctly; the Status row fails because krom's reference reads Status 0x241000E0, the EverDrive64's post-boot value (n64-systemtest src/tests/startup/mod.rs); hardware and this core boot with 0x34000000, so this row fails against a flashcart reference. Only the Status row fails: one FAIL cell, at (340,96), in all six conditions (engine x RSP) at 4d024c34."},
+    {"test": "krom.ExceptionUnaligned", "conditions": ["*"], "cause": "emulator", "reason": "Unaligned loads/stores do not raise address-error exceptions."},
+    {"test": "krom.ExceptionUnalignedDelay", "conditions": ["*"], "cause": "emulator", "reason": "Unaligned loads/stores do not raise address-error exceptions."},
+    {"test": "krom.RSPCP2V073", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
+    {"test": "krom.RSPCP2VACC", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
+    {"test": "krom.RSPCP2VEXTN", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
+    {"test": "krom.RSPCP2VEXTQ", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
+    {"test": "krom.RSPCP2VEXTT", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."},
+    {"test": "krom.RSPCP2VSAC", "conditions": ["*"], "reason": "Reserved vector opcode behavior differs from hardware under the default RSP."}
   ]
 }

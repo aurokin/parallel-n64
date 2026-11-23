@@ -228,6 +228,44 @@ int lru_base_register(void) /* EBP cannot be used as a base register for SIB add
    return reg;
 }
 
+/* Frees and returns the least recently used host register other than keep1
+ * and keep2, for a scratch value the cache does not track. */
+int free_scratch_register(int keep1, int keep2)
+{
+   uint64_t oldest_access = 0xFFFFFFFFFFFFFFFFULL;
+   int i, reg = -1;
+
+   for (i = 0; i < 8; i++)
+   {
+      if (i == ESP || i == keep1 || i == keep2)
+         continue;
+      if ((uint64_t)last_access[i] < oldest_access)
+      {
+         oldest_access = (uint64_t)last_access[i];
+         reg = i;
+      }
+   }
+   free_register(reg);
+   return reg;
+}
+
+/* Emits stores of every dirty cached register for a path that leaves the
+ * block and never returns (an exception); the cache state is unchanged, so
+ * the code after it compiles as if the path did not exist. */
+void spill_dirty_registers_for_exit(void)
+{
+   int i;
+
+   for (i = 0; i < 8; i++)
+   {
+      if (!last_access[i] || !dirty[i])
+         continue;
+      if (!r64[i])
+         movsxd_reg64_reg32(i, i);
+      mov_m64rel_xreg64((uint64_t*)reg_content[i], i);
+   }
+}
+
 int lock_register(int reg)
 {
    free_register(reg);

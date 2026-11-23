@@ -54,15 +54,23 @@ int MF_SP_STATUS_TIMEOUT;
 
 void SP_CP0_MF(unsigned int rt, unsigned int rd)
 {
-    SR[rt] = *(CR[rd %= NUMBER_OF_CP0_REGISTERS]);
+    const u32 value = *(CR[rd %= NUMBER_OF_CP0_REGISTERS]);
+
+    SR[rt] = value;
     SR[zero] = 0x00000000;
     if (rd == 0x7) {
-        if (CFG_MEND_SEMAPHORE_LOCK == 0)
-            return;
-        if (CFG_HLE_GFX | CFG_HLE_AUD)
-            return;
+        /* SP_SEMAPHORE is a test-and-set on read (ares rsp/io.cpp; rcp.h
+         * "set on read"). A read of 0 took the lock and the task runs on.
+         * A read of 1 is a spin on a lock the CPU holds; the CPU can only
+         * release it once this synchronous RSP yields, so such reads count
+         * toward the SP_STATUS poll timeout, eight at a time. */
         GET_RCP_REG(SP_SEMAPHORE_REG) = 0x00000001;
-        GET_RCP_REG(SP_STATUS_REG) |= SP_STATUS_HALT; /* temporary hack */
+#ifdef WAIT_FOR_CPU_HOST
+        if (value != 0) {
+            MFC0_count[rt] += 8;
+            GET_RCP_REG(SP_STATUS_REG) |= (MFC0_count[rt] >= MF_SP_STATUS_TIMEOUT);
+        }
+#endif
         return;
     }
 #ifdef WAIT_FOR_CPU_HOST
@@ -96,42 +104,59 @@ static void MT_DMA_WRITE_LENGTH(unsigned int rt)
     SP_DMA_WRITE();
     return;
 }
+/* Set when the running task writes SET_HALT (without CLEAR_HALT) to its own
+ * SP_STATUS, so run_task() can tell that halt from an emulator yield. */
+static int halted_by_mtc0;
+
+/*
+ * Each SP_STATUS field has a CLEAR and a SET bit in the written word; a word
+ * with both leaves the field as it is, as on hardware (ares rsp/io.cpp, and
+ * the CPU-side write in the core's rsp_core.c).
+ */
+#define SP_WRITE_CLEARS(w, clr, set)    (((w) & ((clr) | (set))) == (clr))
+#define SP_WRITE_SETS(w, clr, set)      (((w) & ((clr) | (set))) == (set))
+
 static void MT_SP_STATUS(unsigned int rt)
 {
     pu32 MI_INTR_REG;
     pu32 SP_STATUS_REG;
+    const u32 w = SR[rt];
+    unsigned int i;
 
-    if (SR[rt] & 0xFE000040)
+    if (SP_WRITE_SETS(w, 0x00000001, 0x00000002))
+        halted_by_mtc0 = 1;
+
+    if (w & 0xFE000040)
         message("MTC0\nSP_STATUS");
     MI_INTR_REG = GET_RSP_INFO(MI_INTR_REG);
     SP_STATUS_REG = GET_RSP_INFO(SP_STATUS_REG);
 
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000001) <<  0);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000002) <<  0);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000004) <<  1);
-    *MI_INTR_REG &= ~((SR[rt] & 0x00000008) >> 3); /* SP_CLR_INTR */
-    *MI_INTR_REG |=  ((SR[rt] & 0x00000010) >> 4); /* SP_SET_INTR */
-    *SP_STATUS_REG |= (SR[rt] & 0x00000010) >> 4; /* int set halt */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000020) <<  5);
- /* *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000040) <<  5); */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000080) <<  6);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000100) <<  6);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000200) <<  7);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00000400) <<  7); /* yield request? */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00000800) <<  8);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00001000) <<  8); /* yielded? */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00002000) <<  9);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00004000) <<  9); /* task done? */
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00008000) << 10);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00010000) << 10);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00020000) << 11);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00040000) << 11);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00080000) << 12);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00100000) << 12);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00200000) << 13);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x00400000) << 13);
-    *SP_STATUS_REG &= ~(!!(SR[rt] & 0x00800000) << 14);
-    *SP_STATUS_REG |=  (!!(SR[rt] & 0x01000000) << 14);
+    if (SP_WRITE_CLEARS(w, 0x00000001, 0x00000002))
+        *SP_STATUS_REG &= ~0x00000001; /* halt */
+    if (SP_WRITE_SETS(w, 0x00000001, 0x00000002))
+        *SP_STATUS_REG |=  0x00000001;
+    if (w & 0x00000004)
+        *SP_STATUS_REG &= ~0x00000002; /* broke */
+    if (SP_WRITE_CLEARS(w, 0x00000008, 0x00000010))
+        *MI_INTR_REG &= ~0x00000001;   /* SP interrupt */
+    if (SP_WRITE_SETS(w, 0x00000008, 0x00000010)) {
+        *MI_INTR_REG |=  0x00000001;
+        *SP_STATUS_REG |= 0x00000001;  /* int set halt */
+    }
+    if (SP_WRITE_CLEARS(w, 0x00000020, 0x00000040))
+        *SP_STATUS_REG &= ~0x00000020; /* single step; setting it is not emulated */
+    if (SP_WRITE_CLEARS(w, 0x00000080, 0x00000100))
+        *SP_STATUS_REG &= ~0x00000040; /* interrupt on break */
+    if (SP_WRITE_SETS(w, 0x00000080, 0x00000100))
+        *SP_STATUS_REG |=  0x00000040;
+    for (i = 0; i < 8; i++) { /* signals 0-7: SIG0 yield request, SIG1 yielded, SIG2 task done */
+        const u32 clr = 0x00000200ul << (2 * i), set = clr << 1, bit = 0x00000080ul << i;
+
+        if (SP_WRITE_CLEARS(w, clr, set))
+            *SP_STATUS_REG &= ~bit;
+        if (SP_WRITE_SETS(w, clr, set))
+            *SP_STATUS_REG |=  bit;
+    }
     return;
 }
 static void MT_SP_RESERVED(unsigned int rt)
@@ -141,23 +166,32 @@ static void MT_SP_RESERVED(unsigned int rt)
     GET_RCP_REG(SP_SEMAPHORE_REG) = source;
     return;
 }
+/*
+ * The command addresses keep bits 23:3. A START write is held (START_VALID,
+ * DPC_STATUS bit 10) and ignored while one is already held; the next END
+ * write makes it the read position. END is consumed at once, so END_VALID
+ * never shows.
+ */
+#define DPC_ADDRESS_MASK        0x00FFFFF8ul
+#define DPC_STATUS_START_VALID  0x00000400ul
 static void MT_CMD_START(unsigned int rt)
 {
-    const u32 source = SR[rt] & 0xFFFFFFF8ul; /* Funnelcube demo by marshallh */
-
     if (GET_RCP_REG(DPC_BUFBUSY_REG)) /* lock hazards not implemented */
         message("MTC0\nCMD_START");
-    GET_RCP_REG(DPC_END_REG)
-  = GET_RCP_REG(DPC_CURRENT_REG)
-  = GET_RCP_REG(DPC_START_REG)
-  = source;
+    if (!(GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_START_VALID))
+        GET_RCP_REG(DPC_START_REG) = SR[rt] & DPC_ADDRESS_MASK;
+    GET_RCP_REG(DPC_STATUS_REG) |= DPC_STATUS_START_VALID;
     return;
 }
 static void MT_CMD_END(unsigned int rt)
 {
     if (GET_RCP_REG(DPC_BUFBUSY_REG))
         message("MTC0\nCMD_END"); /* This is just CA-related. */
-    GET_RCP_REG(DPC_END_REG) = SR[rt] & 0xFFFFFFF8ul;
+    GET_RCP_REG(DPC_END_REG) = SR[rt] & DPC_ADDRESS_MASK;
+    if (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_START_VALID) {
+        GET_RCP_REG(DPC_CURRENT_REG) = GET_RCP_REG(DPC_START_REG);
+        GET_RCP_REG(DPC_STATUS_REG) &= ~DPC_STATUS_START_VALID;
+    }
     if (GET_RSP_INFO(ProcessRdpList) == NULL) /* zilmar GFX #1.2 */
         return;
     GET_RSP_INFO(ProcessRdpList)();
@@ -207,79 +241,60 @@ MT_CMD_START       ,MT_CMD_END         ,MT_READ_ONLY       ,MT_CMD_STATUS,
 MT_CMD_CLOCK       ,MT_READ_ONLY       ,MT_READ_ONLY       ,MT_READ_ONLY
 };
 
-void SP_DMA_READ(void)
+/* An SP DMA stays inside the 4 KiB bank (DMEM or IMEM) that bit 12 of the
+ * memory address picks, wrapping there; the skip falls between rows, not
+ * after the last one. Afterwards the memory address keeps its bank, the DRAM
+ * address is 8-byte aligned and both length registers read back the skip with
+ * a zero count and a 0xFF8 length, as the core's CPU-side DMA and paraLLEl
+ * leave them. */
+static void SP_DMA_finish(u32 length_reg, u32 bank, u32 mem, u32 dram)
 {
-    unsigned int offC, offD; /* SP cache and dynamic DMA pointers */
-    register unsigned int length;
-    register unsigned int count;
-    register unsigned int skip;
-
-    length = (GET_RCP_REG(SP_RD_LEN_REG) & 0x00000FFFul) >>  0;
-    count  = (GET_RCP_REG(SP_RD_LEN_REG) & 0x000FF000ul) >> 12;
-    skip   = (GET_RCP_REG(SP_RD_LEN_REG) & 0xFFF00000ul) >> 20;
-#ifdef _DEBUG
-    length |= 07; /* already corrected by mtc0 */
-#endif
-    ++length;
-    ++count;
-    skip += length;
-    do {
-        register unsigned int i;
-
-        i = 0;
-        --count;
-        do {
-            offC = (count*length + *CR[0x0] + i) & 0x00001FF8ul;
-            offD = (count*skip + *CR[0x1] + i) & 0x00FFFFF8ul;
-            *(pi64)(DMEM + offC) =
-                *(pi64)(DRAM + offD)
-              & (offD & ~MAX_DRAM_DMA_ADDR ? 0 : ~0) /* 0 if (addr > limit) */
-            ;
-            i += 0x008;
-        } while (i < length);
-    } while (count);
-
-    if ((*CR[0x0] & 0x1000) ^ (offC & 0x1000))
-        message("DMA over the DMEM-to-IMEM gap.");
+    *CR[0x0] = bank | (mem & 0x00000FF8ul);
+    *CR[0x1] = dram & 0x00FFFFF8ul;
+    *CR[0x2] = (length_reg & 0xFF800000ul) | 0x00000FF8ul;
+    *CR[0x3] = (length_reg & 0xFF800000ul) | 0x00000FF8ul;
     GET_RCP_REG(SP_DMA_BUSY_REG)  =  0x00000000;
     GET_RCP_REG(SP_STATUS_REG)   &= ~SP_STATUS_DMA_BUSY;
-    return;
+}
+
+static void SP_DMA(u32 length_reg, int to_dram)
+{
+    const unsigned int length = ((length_reg & 0x00000FFFul) | 07) + 1;
+    const unsigned int count  = ((length_reg & 0x000FF000ul) >> 12) + 1;
+    const unsigned int skip   = (length_reg >> 20) & 0x00000FF8ul;
+    const u32 bank = *CR[0x0] & 0x00001000ul;
+    u32 mem  = *CR[0x0] & 0x00000FF8ul;
+    u32 dram = *CR[0x1] & 0x00FFFFF8ul;
+    unsigned int row, i;
+
+    for (row = 0; row < count; row++) {
+        if (row != 0)
+            dram += skip;
+        for (i = 0; i < length; i += 8) {
+            const u32 offC = bank | (mem & 0x00000FF8ul);
+            const u32 offD = dram & 0x00FFFFF8ul;
+            if (to_dram) {
+                if (!(offD & ~MAX_DRAM_DMA_ADDR))
+                    *(pi64)(DRAM + offD) = *(pi64)(DMEM + offC);
+            } else {
+                *(pi64)(DMEM + offC) = (offD & ~MAX_DRAM_DMA_ADDR)
+                    ? 0 /* nothing is mapped past the end of RDRAM */
+                    : *(pi64)(DRAM + offD);
+            }
+            mem  += 8;
+            dram += 8;
+        }
+    }
+    SP_DMA_finish(length_reg, bank, mem, dram);
+}
+
+void SP_DMA_READ(void)
+{
+    SP_DMA(GET_RCP_REG(SP_RD_LEN_REG), 0);
 }
 void SP_DMA_WRITE(void)
 {
-    unsigned int offC, offD; /* SP cache and dynamic DMA pointers */
-    register unsigned int length;
-    register unsigned int count;
-    register unsigned int skip;
-
-    length = (GET_RCP_REG(SP_WR_LEN_REG) & 0x00000FFFul) >>  0;
-    count  = (GET_RCP_REG(SP_WR_LEN_REG) & 0x000FF000ul) >> 12;
-    skip   = (GET_RCP_REG(SP_WR_LEN_REG) & 0xFFF00000ul) >> 20;
-
-#ifdef _DEBUG
-    length |= 07; /* already corrected by mtc0 */
-#endif
-    ++length;
-    ++count;
-    skip += length;
-    do {
-        register unsigned int i;
-
-        i = 0;
-        --count;
-        do {
-            offC = (count*length + *CR[0x0] + i) & 0x00001FF8ul;
-            offD = (count*skip + *CR[0x1] + i) & 0x00FFFFF8ul;
-            *(pi64)(DRAM + offD) = *(pi64)(DMEM + offC);
-            i += 0x000008;
-        } while (i < length);
-    } while (count);
-
-    if ((*CR[0x0] & 0x1000) ^ (offC & 0x1000))
-        message("DMA over the DMEM-to-IMEM gap.");
-    GET_RCP_REG(SP_DMA_BUSY_REG)  =  0x00000000;
-    GET_RCP_REG(SP_STATUS_REG)   &= ~SP_STATUS_DMA_BUSY;
-    return;
+    SP_DMA(GET_RCP_REG(SP_WR_LEN_REG), 1);
 }
 
 /*** scalar, R4000 control flow manipulation ***/
@@ -398,7 +413,8 @@ static INLINE void SLTIU(u32 inst)
     const unsigned int rs = (inst >> 21) % (1 << 5);
     const unsigned int rt = (inst >> 16) % (1 << 5);
 
-    SR[rt] = ((u32)(SR[rs]) < (u16)(immediate)) ? 1 : 0;
+    /* The immediate is sign-extended, then compared unsigned (MIPS). */
+    SR[rt] = ((u32)(SR[rs]) < (u32)(s32)(s16)(immediate)) ? 1 : 0;
     SR[zero] = 0x00000000;
 }
 
@@ -569,138 +585,6 @@ void LBV(unsigned vt, unsigned element, signed offset, unsigned base)
     VR_B(vt, e) = DMEM[BES(addr)];
     return;
 }
-void LSV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    signed int correction;
-    register u32 addr;
-    const unsigned int e = element;
-
-    if (e & 0x1) {
-        message("LSV\nIllegal element.");
-        return;
-    }
-    addr = (SR[base] + 2*offset) & 0x00000FFF;
-    correction = (signed)(addr % 0x004);
-    if (correction == 0x003) {
-        message("LSV\nWeird addr.");
-        return;
-    }
-    correction = (correction - 1) * HES(0x000);
-    VR_S(vt, e) = *(pi16)(DMEM + addr - correction);
-    return;
-}
-void LLV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    signed int correction;
-    register u32 addr;
-    const unsigned int e = element;
-
-    if (e & 0x1) {
-        message("LLV\nOdd element.");
-        return;
-    } /* Illegal (but still even) elements are used by Boss Game Studios. */
-    addr = (SR[base] + 4*offset) & 0x00000FFF;
-    if (addr & 0x00000001) {
-        VR_A(vt, e+0x0) = DMEM[BES(addr)];
-        addr = (addr + 0x00000001) & 0x00000FFF;
-        VR_U(vt, e+0x1) = DMEM[BES(addr)];
-        addr = (addr + 0x00000001) & 0x00000FFF;
-        VR_A(vt, e+0x2) = DMEM[BES(addr)];
-        addr = (addr + 0x00000001) & 0x00000FFF;
-        VR_U(vt, e+0x3) = DMEM[BES(addr)];
-        return;
-    } /* branch very unlikely:  "Star Wars:  Battle for Naboo" unaligned addr */
-    correction = HES(0x000)*(addr%0x004 - 1);
-    VR_S(vt, e+0x0) = *(pi16)(DMEM + addr - correction);
-    addr = (addr + 0x00000002) & 0x00000FFF; /* F3DLX 1.23:  addr%4 is 0x002. */
-    VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + correction);
-    return;
-}
-void LDV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    register u32 addr;
-    const unsigned int e = element;
-
-    if (e & 0x1) {
-        message("LDV\nOdd element.");
-        return;
-    } /* Illegal (but still even) elements are used by Boss Game Studios. */
-    addr = (SR[base] + 8*offset) & 0x00000FFF;
-
-    switch (addr & 07) {
-    case 00:
-        VR_S(vt, e+0x0) = *(pi16)(DMEM + addr + HES(0x000));
-        VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + HES(0x002));
-        VR_S(vt, e+0x4) = *(pi16)(DMEM + addr + HES(0x004));
-        VR_S(vt, e+0x6) = *(pi16)(DMEM + addr + HES(0x006));
-        break;
-    case 01: /* standard ABI ucodes (unlike e.g. MusyX w/ even addresses) */
-        VR_S(vt, e+0x0) = *(pi16)(DMEM + addr + 0x000);
-        VR_A(vt, e+0x2) = DMEM[addr + 0x002 - BES(0x000)];
-        VR_U(vt, e+0x3) = DMEM[addr + 0x003 + BES(0x000)];
-        VR_S(vt, e+0x4) = *(pi16)(DMEM + addr + 0x004);
-        VR_A(vt, e+0x6) = DMEM[addr + 0x006 - BES(0x000)];
-        addr += 0x007 + BES(00);
-        addr &= 0x00000FFF;
-        VR_U(vt, e+0x7) = DMEM[addr];
-        break;
-    case 02:
-        VR_S(vt, e+0x0) = *(pi16)(DMEM + addr + 0x000 - HES(0x000));
-        VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + 0x002 + HES(0x000));
-        VR_S(vt, e+0x4) = *(pi16)(DMEM + addr + 0x004 - HES(0x000));
-        addr += 0x006 + HES(00);
-        addr &= 0x00000FFF;
-        VR_S(vt, e+0x6) = *(pi16)(DMEM + addr);
-        break;
-    case 03: /* standard ABI ucodes (unlike e.g. MusyX w/ even addresses) */
-        VR_A(vt, e+0x0) = DMEM[addr + 0x000 - BES(0x000)];
-        VR_U(vt, e+0x1) = DMEM[addr + 0x001 + BES(0x000)];
-        VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + 0x002);
-        VR_A(vt, e+0x4) = DMEM[addr + 0x004 - BES(0x000)];
-        addr += 0x005 + BES(00);
-        addr &= 0x00000FFF;
-        VR_U(vt, e+0x5) = DMEM[addr];
-        VR_S(vt, e+0x6) = *(pi16)(DMEM + addr + 0x001 - BES(0x000));
-        break;
-    case 04:
-        VR_S(vt, e+0x0) = *(pi16)(DMEM + addr + HES(0x000));
-        VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + HES(0x002));
-        addr += 0x004 + WES(00);
-        addr &= 0x00000FFF;
-        VR_S(vt, e+0x4) = *(pi16)(DMEM + addr + HES(0x000));
-        VR_S(vt, e+0x6) = *(pi16)(DMEM + addr + HES(0x002));
-        break;
-    case 05: /* standard ABI ucodes (unlike e.g. MusyX w/ even addresses) */
-        VR_S(vt, e+0x0) = *(pi16)(DMEM + addr + 0x000);
-        VR_A(vt, e+0x2) = DMEM[addr + 0x002 - BES(0x000)];
-        addr += 0x003;
-        addr &= 0x00000FFF;
-        VR_U(vt, e+0x3) = DMEM[addr + BES(0x000)];
-        VR_S(vt, e+0x4) = *(pi16)(DMEM + addr + 0x001);
-        VR_A(vt, e+0x6) = DMEM[addr + BES(0x003)];
-        VR_U(vt, e+0x7) = DMEM[addr + BES(0x004)];
-        break;
-    case 06:
-        VR_S(vt, e+0x0) = *(pi16)(DMEM + addr - HES(0x000));
-        addr += 0x002;
-        addr &= 0x00000FFF;
-        VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + HES(0x000));
-        VR_S(vt, e+0x4) = *(pi16)(DMEM + addr + HES(0x002));
-        VR_S(vt, e+0x6) = *(pi16)(DMEM + addr + HES(0x004));
-        break;
-    case 07: /* standard ABI ucodes (unlike e.g. MusyX w/ even addresses) */
-        VR_A(vt, e+0x0) = DMEM[addr - BES(0x000)];
-        addr += 0x001;
-        addr &= 0x00000FFF;
-        VR_U(vt, e+0x1) = DMEM[addr + BES(0x000)];
-        VR_S(vt, e+0x2) = *(pi16)(DMEM + addr + 0x001);
-        VR_A(vt, e+0x4) = DMEM[addr + BES(0x003)];
-        VR_U(vt, e+0x5) = DMEM[addr + BES(0x004)];
-        VR_S(vt, e+0x6) = *(pi16)(DMEM + addr + 0x005);
-        break;
-    }
-    return;
-}
 void SBV(unsigned vt, unsigned element, signed offset, unsigned base)
 {
     register u32 addr;
@@ -719,116 +603,6 @@ void SSV(unsigned vt, unsigned element, signed offset, unsigned base)
     DMEM[BES(addr)] = VR_B(vt, (e + 0x0));
     addr = (addr + 0x00000001) & 0x00000FFF;
     DMEM[BES(addr)] = VR_B(vt, (e + 0x1) & 0xF);
-    return;
-}
-void SLV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    signed int correction;
-    register u32 addr;
-    const unsigned int e = element;
-
-    if ((e & 0x1) || e > 0xC) {
-        message("SLV\nIllegal element.");
-        return;
-    } /* must support illegal even elements in F3DEX2 */
-    addr = (SR[base] + 4*offset) & 0x00000FFF;
-    if (addr & 0x00000001) {
-        message("SLV\nOdd addr.");
-        return;
-    }
-    correction = HES(0x000)*(addr%0x004 - 1);
-    *(pi16)(DMEM + addr - correction) = VR_S(vt, e+0x0);
-    addr = (addr + 0x00000002) & 0x00000FFF; /* F3DLX 0.95:  "Mario Kart 64" */
-    *(pi16)(DMEM + addr + correction) = VR_S(vt, e+0x2);
-    return;
-}
-void SDV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    register u32 addr;
-    const unsigned int e = element;
-
-    addr = (SR[base] + 8*offset) & 0x00000FFF;
-    if (e > 0x8 || (e & 0x1)) {
-        register unsigned int i;
-
-#if (VR_STATIC_WRAPAROUND == 1)
-        vector_copy(VR[vt] + N, VR[vt]);
-        for (i = 0; i < 8; i++)
-            DMEM[BES(addr++ & 0x00000FFF)] = VR_B(vt, e + i);
-#else
-        for (i = 0; i < 8; i++)
-            DMEM[BES(addr++ & 0x00000FFF)] = VR_B(vt, (e+i)&0xF);
-#endif
-        return;
-    } /* Illegal elements with Boss Game Studios publications. */
-    switch (addr & 07) {
-    case 00:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR_S(vt, e+0x0);
-        *(pi16)(DMEM + addr + HES(0x002)) = VR_S(vt, e+0x2);
-        *(pi16)(DMEM + addr + HES(0x004)) = VR_S(vt, e+0x4);
-        *(pi16)(DMEM + addr + HES(0x006)) = VR_S(vt, e+0x6);
-        break;
-    case 01: /* "Tetrisphere" audio ucode */
-        *(pi16)(DMEM + addr + 0x000) = VR_S(vt, e+0x0);
-        DMEM[addr + 0x002 - BES(0x000)] = VR_A(vt, e+0x2);
-        DMEM[addr + 0x003 + BES(0x000)] = VR_U(vt, e+0x3);
-        *(pi16)(DMEM + addr + 0x004) = VR_S(vt, e+0x4);
-        DMEM[addr + 0x006 - BES(0x000)] = VR_A(vt, e+0x6);
-        addr += 0x007 + BES(0x000);
-        addr &= 0x00000FFF;
-        DMEM[addr] = VR_U(vt, e+0x7);
-        break;
-    case 02:
-        *(pi16)(DMEM + addr + 0x000 - HES(0x000)) = VR_S(vt, e+0x0);
-        *(pi16)(DMEM + addr + 0x002 + HES(0x000)) = VR_S(vt, e+0x2);
-        *(pi16)(DMEM + addr + 0x004 - HES(0x000)) = VR_S(vt, e+0x4);
-        addr += 0x006 + HES(0x000);
-        addr &= 0x00000FFF;
-        *(pi16)(DMEM + addr) = VR_S(vt, e+0x6);
-        break;
-    case 03: /* "Tetrisphere" audio ucode */
-        DMEM[addr + 0x000 - BES(0x000)] = VR_A(vt, e+0x0);
-        DMEM[addr + 0x001 + BES(0x000)] = VR_U(vt, e+0x1);
-        *(pi16)(DMEM + addr + 0x002) = VR_S(vt, e+0x2);
-        DMEM[addr + 0x004 - BES(0x000)] = VR_A(vt, e+0x4);
-        addr += 0x005 + BES(0x000);
-        addr &= 0x00000FFF;
-        DMEM[addr] = VR_U(vt, e+0x5);
-        *(pi16)(DMEM + addr + 0x001 - BES(0x000)) = VR_S(vt, 0x6);
-        break;
-    case 04:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR_S(vt, e+0x0);
-        *(pi16)(DMEM + addr + HES(0x002)) = VR_S(vt, e+0x2);
-        addr = (addr + 0x004) & 0x00000FFF;
-        *(pi16)(DMEM + addr + HES(0x000)) = VR_S(vt, e+0x4);
-        *(pi16)(DMEM + addr + HES(0x002)) = VR_S(vt, e+0x6);
-        break;
-    case 05: /* "Tetrisphere" audio ucode */
-        *(pi16)(DMEM + addr + 0x000) = VR_S(vt, e+0x0);
-        DMEM[addr + 0x002 - BES(0x000)] = VR_A(vt, e+0x2);
-        addr = (addr + 0x003) & 0x00000FFF;
-        DMEM[addr + BES(0x000)] = VR_U(vt, e+0x3);
-        *(pi16)(DMEM + addr + 0x001) = VR_S(vt, e+0x4);
-        DMEM[addr + BES(0x003)] = VR_A(vt, e+0x6);
-        DMEM[addr + BES(0x004)] = VR_U(vt, e+0x7);
-        break;
-    case 06:
-        *(pi16)(DMEM + addr - HES(0x000)) = VR_S(vt, e+0x0);
-        addr = (addr + 0x002) & 0x00000FFF;
-        *(pi16)(DMEM + addr + HES(0x000)) = VR_S(vt, e+0x2);
-        *(pi16)(DMEM + addr + HES(0x002)) = VR_S(vt, e+0x4);
-        *(pi16)(DMEM + addr + HES(0x004)) = VR_S(vt, e+0x6);
-        break;
-    case 07: /* "Tetrisphere" audio ucode */
-        DMEM[addr - BES(0x000)] = VR_A(vt, e+0x0);
-        addr = (addr + 0x001) & 0x00000FFF;
-        DMEM[addr + BES(0x000)] = VR_U(vt, e+0x1);
-        *(pi16)(DMEM + addr + 0x001) = VR_S(vt, e+0x2);
-        DMEM[addr + BES(0x003)] = VR_A(vt, e+0x4);
-        DMEM[addr + BES(0x004)] = VR_U(vt, e+0x5);
-        *(pi16)(DMEM + addr + 0x005) = VR_S(vt, e+0x6);
-        break;
-    }
     return;
 }
 
@@ -859,812 +633,290 @@ NOINLINE void res_lsw(
     return;
 }
 
-/*
- * Group II vector loads and stores:
- * PV and UV (As of RCP implementation, XV and ZV are reserved opcodes.)
- */
-void LPV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    register u32 addr;
-    register int b;
-    const unsigned int e = element;
 
-    if (e != 0x0) {
-        message("LPV\nIllegal element.");
-        return;
-    }
-    addr = (SR[base] + 8*offset) & 0x00000FFF;
-    b = addr & 07;
-    addr &= ~07;
-    switch (b) {
-    case 00:
-        VR[vt][07] = DMEM[addr + BES(0x007)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][00] = DMEM[addr + BES(0x000)] << 8;
-        break;
-    case 01: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        VR[vt][00] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x007)] << 8;
-        addr += BES(0x008);
-        addr &= 0x00000FFF;
-        VR[vt][07] = DMEM[addr] << 8;
-        break;
-    case 02: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        VR[vt][00] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x007)] << 8;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][06] = DMEM[addr + BES(0x000)] << 8;
-        VR[vt][07] = DMEM[addr + BES(0x001)] << 8;
-        break;
-    case 03: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        VR[vt][00] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x007)] << 8;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][05] = DMEM[addr + BES(0x000)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][07] = DMEM[addr + BES(0x002)] << 8;
-        break;
-    case 04: /* "Resident Evil 2" in-game 3-D, F3DLX 2.08--"WWF No Mercy" */
-        VR[vt][00] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x007)] << 8;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][04] = DMEM[addr + BES(0x000)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][07] = DMEM[addr + BES(0x003)] << 8;
-        break;
-    case 05: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        VR[vt][00] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x007)] << 8;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][03] = DMEM[addr + BES(0x000)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][07] = DMEM[addr + BES(0x004)] << 8;
-        break;
-    case 06: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        VR[vt][00] = DMEM[addr + BES(0x006)] << 8;
-        VR[vt][01] = DMEM[addr + BES(0x007)] << 8;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][02] = DMEM[addr + BES(0x000)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][07] = DMEM[addr + BES(0x005)] << 8;
-        break;
-    case 07: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        VR[vt][00] = DMEM[addr + BES(0x007)] << 8;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][01] = DMEM[addr + BES(0x000)] << 8;
-        VR[vt][02] = DMEM[addr + BES(0x001)] << 8;
-        VR[vt][03] = DMEM[addr + BES(0x002)] << 8;
-        VR[vt][04] = DMEM[addr + BES(0x003)] << 8;
-        VR[vt][05] = DMEM[addr + BES(0x004)] << 8;
-        VR[vt][06] = DMEM[addr + BES(0x005)] << 8;
-        VR[vt][07] = DMEM[addr + BES(0x006)] << 8;
-        break;
-    }
-    return;
-}
-void LUV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element;
 
-    addr = (SR[base] + 8*offset) & 0x00000FFF;
-    if (e != 0x0) {
-        addr += (~e + 0x1) & 0xF;
-        for (b = 0; b < 8; b++) {
-            VR[vt][b] = DMEM[BES(addr &= 0x00000FFF)] << 7;
-            addr -= 16 * (e - b - 1 == 0x0);
-            ++addr;
-        }
-        return;
-    } /* "Mia Hamm Soccer 64" SP exception override (zilmar) */
-    b = addr & 07;
-    addr &= ~07;
-    switch (b) {
-    case 00:
-        VR[vt][07] = DMEM[addr + BES(0x007)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][00] = DMEM[addr + BES(0x000)] << 7;
-        break;
-    case 01: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x007)] << 7;
-        addr += BES(0x008);
-        addr &= 0x00000FFF;
-        VR[vt][07] = DMEM[addr] << 7;
-        break;
-    case 02: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x007)] << 7;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][06] = DMEM[addr + BES(0x000)] << 7;
-        VR[vt][07] = DMEM[addr + BES(0x001)] << 7;
-        break;
-    case 03: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x007)] << 7;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][05] = DMEM[addr + BES(0x000)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][07] = DMEM[addr + BES(0x002)] << 7;
-        break;
-    case 04: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x007)] << 7;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][04] = DMEM[addr + BES(0x000)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][07] = DMEM[addr + BES(0x003)] << 7;
-        break;
-    case 05: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x007)] << 7;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][03] = DMEM[addr + BES(0x000)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][07] = DMEM[addr + BES(0x004)] << 7;
-        break;
-    case 06: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x006)] << 7;
-        VR[vt][01] = DMEM[addr + BES(0x007)] << 7;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][02] = DMEM[addr + BES(0x000)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][07] = DMEM[addr + BES(0x005)] << 7;
-        break;
-    case 07: /* PKMN Puzzle League HVQM decoder */
-        VR[vt][00] = DMEM[addr + BES(0x007)] << 7;
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        VR[vt][01] = DMEM[addr + BES(0x000)] << 7;
-        VR[vt][02] = DMEM[addr + BES(0x001)] << 7;
-        VR[vt][03] = DMEM[addr + BES(0x002)] << 7;
-        VR[vt][04] = DMEM[addr + BES(0x003)] << 7;
-        VR[vt][05] = DMEM[addr + BES(0x004)] << 7;
-        VR[vt][06] = DMEM[addr + BES(0x005)] << 7;
-        VR[vt][07] = DMEM[addr + BES(0x006)] << 7;
-        break;
-    }
-    return;
-}
-void SPV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element;
 
-    if (e != 0x0) {
-        message("SPV\nIllegal element.");
-        return;
-    }
-    addr = (SR[base] + 8*offset) & 0x00000FFF;
-    b = addr & 07;
-    addr &= ~07;
-    switch (b) {
-    case 00:
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][07] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][00] >> 8);
-        break;
-    case 01: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][00] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][06] >> 8);
-        addr += BES(0x008);
-        addr &= 0x00000FFF;
-        DMEM[addr] = (u8)(VR[vt][07] >> 8);
-        break;
-    case 02: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][00] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][05] >> 8);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][07] >> 8);
-        break;
-    case 03: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][00] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][04] >> 8);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][07] >> 8);
-        break;
-    case 04: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][00] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][03] >> 8);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][07] >> 8);
-        break;
-    case 05: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][00] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][02] >> 8);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][07] >> 8);
-        break;
-    case 06: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][00] >> 8);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][01] >> 8);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][07] >> 8);
-        break;
-    case 07: /* F3DZEX 2.08J "Doubutsu no Mori" (Animal Forest) CPU CFB */
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][00] >> 8);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][01] >> 8);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][02] >> 8);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][03] >> 8);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][04] >> 8);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][05] >> 8);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][06] >> 8);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][07] >> 8);
-        break;
-    }
-    return;
-}
-void SUV(unsigned vt, unsigned element, signed offset, unsigned base)
-{
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element;
-
-    if (e != 0x0) {
-        message("SUV\nIllegal element.");
-        return;
-    }
-    addr = (SR[base] + 8*offset) & 0x00000FFF;
-    b = addr & 07;
-    addr &= ~07;
-    switch (b) {
-    case 00:
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][07] >> 7);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][06] >> 7);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][05] >> 7);
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][04] >> 7);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][03] >> 7);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][02] >> 7);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][01] >> 7);
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][00] >> 7);
-        break;
-    case 04: /* "Indiana Jones and the Infernal Machine" in-game */
-        DMEM[addr + BES(0x004)] = (u8)(VR[vt][00] >> 7);
-        DMEM[addr + BES(0x005)] = (u8)(VR[vt][01] >> 7);
-        DMEM[addr + BES(0x006)] = (u8)(VR[vt][02] >> 7);
-        DMEM[addr + BES(0x007)] = (u8)(VR[vt][03] >> 7);
-        addr += 0x008;
-        addr &= 0x00000FFF;
-        DMEM[addr + BES(0x000)] = (u8)(VR[vt][04] >> 7);
-        DMEM[addr + BES(0x001)] = (u8)(VR[vt][05] >> 7);
-        DMEM[addr + BES(0x002)] = (u8)(VR[vt][06] >> 7);
-        DMEM[addr + BES(0x003)] = (u8)(VR[vt][07] >> 7);
-        break;
-    default: /* Completely legal, just never seen it be done. */
-        message("SUV\nWeird addr.");
-    }
-    return;
-}
 
 /*
- * Group III vector loads and stores:
- * HV, FV, and AV (As of RCP implementation, AV opcodes are reserved.)
+ * Vector loads and stores (LWC2/SWC2).
+ *
+ * Semantics follow n64-systemtest's hardware-verified models
+ * (src/tests/rsp/op_vector_loads.rs, op_vector_stores.rs), with ares as a
+ * second reference:
+ * - The element field selects the first byte of the register. Loads never
+ *   wrap inside the register (bytes past 15 are dropped); stores do.
+ * - Linear transfers (S, L, D, Q, R) touch consecutive DMEM bytes; only S, L
+ *   and D can run past the end of DMEM and continue at 0. Q stops at the end
+ *   of its 16-byte line, R starts at the beginning of it.
+ * - Packed, half, fourth and transpose forms (P, U, H, F, T, W) address an
+ *   8-byte-aligned base plus an offset wrapped to 16 bytes.
+ * Even element and even address are the forms standard microcode uses; they
+ * take whole-halfword copies, everything else goes byte by byte.
  */
-void LHV(unsigned vt, unsigned element, signed offset, unsigned base)
+#define DMEM_BYTE(addr)         DMEM[BES((addr) & 0x00000FFFul)]
+#define DMEM_HALF(addr)         *(pi16)(DMEM + HES((addr) & 0x00000FFFul))
+
+static INLINE void load_linear(
+    unsigned vt, unsigned e, unsigned length, u32 addr)
 {
-    register u32 addr;
-    const unsigned int e = element;
+    const unsigned end = (e + length < 16) ? e + length : 16;
+    register unsigned int b;
 
-    if (e != 0x0) {
-        message("LHV\nIllegal element.");
+    if (((e | length | addr) & 1) == 0) {
+        for (b = e; b < end; b += 2, addr += 2)
+            VR_S(vt, b) = DMEM_HALF(addr);
         return;
     }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x0000000E) {
-        message("LHV\nIllegal addr.");
-        return;
-    }
-    addr ^= MES(00);
-    VR[vt][07] = DMEM[addr + HES(0x00E)] << 7;
-    VR[vt][06] = DMEM[addr + HES(0x00C)] << 7;
-    VR[vt][05] = DMEM[addr + HES(0x00A)] << 7;
-    VR[vt][04] = DMEM[addr + HES(0x008)] << 7;
-    VR[vt][03] = DMEM[addr + HES(0x006)] << 7;
-    VR[vt][02] = DMEM[addr + HES(0x004)] << 7;
-    VR[vt][01] = DMEM[addr + HES(0x002)] << 7;
-    VR[vt][00] = DMEM[addr + HES(0x000)] << 7;
-    return;
+    for (b = e; b < end; b++, addr++)
+        VR_B(vt, b) = DMEM_BYTE(addr);
 }
-void LFV(unsigned vt, unsigned element, signed offset, unsigned base)
-{ /* Dummy implementation only:  Do any games execute this? */
-    res_lsw(vt, element, offset, base);
-    return;
-}
-void SHV(unsigned vt, unsigned element, signed offset, unsigned base)
+static INLINE void store_linear(
+    unsigned vt, unsigned e, unsigned length, u32 addr)
 {
-    register u32 addr;
-    const unsigned int e = element;
+    register unsigned int i;
 
-    if (e != 0x0) {
-        message("SHV\nIllegal element.");
+    if (((e | length | addr) & 1) == 0) {
+        for (i = 0; i < length; i += 2)
+            DMEM_HALF(addr + i) = VR[vt][((e + i) >> 1) & 07];
         return;
     }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x0000000E) {
-        message("SHV\nIllegal addr.");
-        return;
-    }
-    addr ^= MES(00);
-    DMEM[addr + HES(0x00E)] = (u8)(VR[vt][07] >> 7);
-    DMEM[addr + HES(0x00C)] = (u8)(VR[vt][06] >> 7);
-    DMEM[addr + HES(0x00A)] = (u8)(VR[vt][05] >> 7);
-    DMEM[addr + HES(0x008)] = (u8)(VR[vt][04] >> 7);
-    DMEM[addr + HES(0x006)] = (u8)(VR[vt][03] >> 7);
-    DMEM[addr + HES(0x004)] = (u8)(VR[vt][02] >> 7);
-    DMEM[addr + HES(0x002)] = (u8)(VR[vt][01] >> 7);
-    DMEM[addr + HES(0x000)] = (u8)(VR[vt][00] >> 7);
-    return;
+    for (i = 0; i < length; i++)
+        DMEM_BYTE(addr + i) = VR_B(vt, (e + i) & 0xF);
 }
-void SFV(unsigned vt, unsigned element, signed offset, unsigned base)
+
+/* LPV, LUV and LHV: one DMEM byte per lane, from an 8-byte-aligned base,
+ * starting `e` bytes before the misalignment and wrapping within 16 bytes. */
+static INLINE void load_packed(unsigned vt, unsigned e, u32 addr,
+    unsigned stride, unsigned shift)
 {
-    register u32 addr;
-    const unsigned int e = element;
+    const u32 aligned = addr & ~07ul;
+    const unsigned index = (addr & 07) - e;
+    register unsigned int i;
 
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    addr &= 0x00000FF3;
-    addr ^= BES(00);
-    switch (e) {
-    case 0x0:
-        DMEM[addr + 0x000] = (u8)(VR[vt][00] >> 7);
-        DMEM[addr + 0x004] = (u8)(VR[vt][01] >> 7);
-        DMEM[addr + 0x008] = (u8)(VR[vt][02] >> 7);
-        DMEM[addr + 0x00C] = (u8)(VR[vt][03] >> 7);
-        break;
-    case 0x8:
-        DMEM[addr + 0x000] = (u8)(VR[vt][04] >> 7);
-        DMEM[addr + 0x004] = (u8)(VR[vt][05] >> 7);
-        DMEM[addr + 0x008] = (u8)(VR[vt][06] >> 7);
-        DMEM[addr + 0x00C] = (u8)(VR[vt][07] >> 7);
-        break;
-    default:
-        message("SFV\nIllegal element.");
+    if (e == 0 && stride == 1 && (addr & 0x00000FFFul) <= 0xFF8) {
+        /* LPV, LUV: eight consecutive bytes that do not reach the end of DMEM */
+        const pu8 bytes = DMEM + (aligned & 0x00000FFFul);
+        for (i = 0; i < N; i++)
+            VR[vt][i] = (i16)(bytes[BES((addr & 07) + i)] << shift);
+        return;
     }
-    return;
+    for (i = 0; i < N; i++)
+        VR[vt][i] = (i16)(DMEM_BYTE(aligned + ((index + stride*i) & 0xF)) << shift);
 }
 
-/*
- * Group IV vector loads and stores:
- * QV and RV
- */
+void LSV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    load_linear(vt, element, 2, SR[base] + 2*offset);
+}
+void LLV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    load_linear(vt, element, 4, SR[base] + 4*offset);
+}
+void LDV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    load_linear(vt, element, 8, SR[base] + 8*offset);
+}
 void LQV(unsigned vt, unsigned element, signed offset, unsigned base)
 {
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element; /* Boss Game Studios illegal elements */
+    const u32 addr = SR[base] + 16*offset;
+    register unsigned int i;
 
-    if (e & 0x1) {
-        message("LQV\nOdd element.");
+    if (element == 0 && (addr & 0xF) == 0) {
+        const pi16 line = (pi16)(DMEM + (addr & 0x00000FF0ul));
+        for (i = 0; i < N; i++)
+            VR[vt][i] = line[HES(2*i) / 2];
         return;
     }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x00000001) {
-        message("LQV\nOdd addr.");
-        return;
-    }
-    b = addr & 0x0000000F;
-
-    addr &= ~0x0000000F;
-    switch (b/2) { /* mistake in SGI patent regarding LQV */
-    case 0x0/2:
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x000));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x002));
-        VR_S(vt,e+0x4) = *(pi16)(DMEM + addr + HES(0x004));
-        VR_S(vt,e+0x6) = *(pi16)(DMEM + addr + HES(0x006));
-        VR_S(vt,e+0x8) = *(pi16)(DMEM + addr + HES(0x008));
-        VR_S(vt,e+0xA) = *(pi16)(DMEM + addr + HES(0x00A));
-        VR_S(vt,e+0xC) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0xE) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0x2/2:
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x002));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x004));
-        VR_S(vt,e+0x4) = *(pi16)(DMEM + addr + HES(0x006));
-        VR_S(vt,e+0x6) = *(pi16)(DMEM + addr + HES(0x008));
-        VR_S(vt,e+0x8) = *(pi16)(DMEM + addr + HES(0x00A));
-        VR_S(vt,e+0xA) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0xC) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0x4/2:
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x004));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x006));
-        VR_S(vt,e+0x4) = *(pi16)(DMEM + addr + HES(0x008));
-        VR_S(vt,e+0x6) = *(pi16)(DMEM + addr + HES(0x00A));
-        VR_S(vt,e+0x8) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0xA) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0x6/2:
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x006));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x008));
-        VR_S(vt,e+0x4) = *(pi16)(DMEM + addr + HES(0x00A));
-        VR_S(vt,e+0x6) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0x8) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0x8/2: /* "Resident Evil 2" cinematics and Boss Game Studios */
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x008));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x00A));
-        VR_S(vt,e+0x4) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0x6) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0xA/2: /* "Conker's Bad Fur Day" audio microcode by Rareware */
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x00A));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0x4) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0xC/2: /* "Conker's Bad Fur Day" audio microcode by Rareware */
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x00C));
-        VR_S(vt,e+0x2) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    case 0xE/2: /* "Conker's Bad Fur Day" audio microcode by Rareware */
-        VR_S(vt,e+0x0) = *(pi16)(DMEM + addr + HES(0x00E));
-        break;
-    }
-    return;
+    load_linear(vt, element, 16 - (addr & 0xF), addr);
 }
 void LRV(unsigned vt, unsigned element, signed offset, unsigned base)
 {
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element;
+    const u32 addr = SR[base] + 16*offset;
+    const unsigned start = 16 + element - (addr & 0xF);
 
-    if (e != 0x0) {
-        message("LRV\nIllegal element.");
-        return;
+    if (start < 16)
+        load_linear(vt, start, 16 - start, addr & ~0xFul);
+}
+void LPV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    load_packed(vt, element, SR[base] + 8*offset, 1, 8);
+}
+void LUV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    load_packed(vt, element, SR[base] + 8*offset, 1, 7);
+}
+void LHV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    load_packed(vt, element, SR[base] + 16*offset, 2, 7);
+}
+void LFV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    ALIGNED i16 fourths[N];
+    const u32 addr = SR[base] + 16*offset;
+    const u32 aligned = addr & ~07ul;
+    const unsigned index = (addr & 07) - element;
+    const unsigned end = (element < 8) ? element + 8 : 16;
+    register unsigned int i;
+
+    for (i = 0; i < 4; i++) {
+        fourths[i + 0] = (i16)(DMEM_BYTE(aligned + ((index + 4*i + 0) & 0xF)) << 7);
+        fourths[i + 4] = (i16)(DMEM_BYTE(aligned + ((index + 4*i + 8) & 0xF)) << 7);
     }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x00000001) {
-        message("LRV\nOdd addr.");
-        return;
+    for (i = element; i < end; i++)
+        VR_B(vt, i) = *((unsigned char *)fourths + MES(i));
+}
+void LWV(unsigned vt, unsigned element, signed offset, unsigned base)
+{ /* No effect on hardware (n64-systemtest "RSP LWV", krom RSPCP2LWV). */
+    (void)vt; (void)element; (void)offset; (void)base;
+}
+/* LTV writes lane i of register (vt & ~7) + ((e/2 + i) & 7), reading DMEM
+ * from an 8-byte-aligned base at a byte offset of e (+8 if the address has
+ * bit 3 set), wrapping within 16 bytes. */
+void LTV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    const u32 addr = SR[base] + 16*offset;
+    const u32 aligned = addr & ~07ul;
+    const unsigned group = vt & ~07u;
+    unsigned position = element + (addr & 0x8);
+    register unsigned int i;
+
+    for (i = 0; i < N; i++) {
+        const unsigned reg = group + ((element/2 + i) & 07);
+
+        VR_B(reg, 2*i + 0) = DMEM_BYTE(aligned + (position++ & 0xF));
+        VR_B(reg, 2*i + 1) = DMEM_BYTE(aligned + (position++ & 0xF));
     }
-    b = addr & 0x0000000F;
-    addr &= ~0x0000000F;
-    switch (b/2) {
-    case 0xE/2:
-        VR[vt][01] = *(pi16)(DMEM + addr + HES(0x000));
-        VR[vt][02] = *(pi16)(DMEM + addr + HES(0x002));
-        VR[vt][03] = *(pi16)(DMEM + addr + HES(0x004));
-        VR[vt][04] = *(pi16)(DMEM + addr + HES(0x006));
-        VR[vt][05] = *(pi16)(DMEM + addr + HES(0x008));
-        VR[vt][06] = *(pi16)(DMEM + addr + HES(0x00A));
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x00C));
-        break;
-    case 0xC/2:
-        VR[vt][02] = *(pi16)(DMEM + addr + HES(0x000));
-        VR[vt][03] = *(pi16)(DMEM + addr + HES(0x002));
-        VR[vt][04] = *(pi16)(DMEM + addr + HES(0x004));
-        VR[vt][05] = *(pi16)(DMEM + addr + HES(0x006));
-        VR[vt][06] = *(pi16)(DMEM + addr + HES(0x008));
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x00A));
-        break;
-    case 0xA/2:
-        VR[vt][03] = *(pi16)(DMEM + addr + HES(0x000));
-        VR[vt][04] = *(pi16)(DMEM + addr + HES(0x002));
-        VR[vt][05] = *(pi16)(DMEM + addr + HES(0x004));
-        VR[vt][06] = *(pi16)(DMEM + addr + HES(0x006));
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x008));
-        break;
-    case 0x8/2:
-        VR[vt][04] = *(pi16)(DMEM + addr + HES(0x000));
-        VR[vt][05] = *(pi16)(DMEM + addr + HES(0x002));
-        VR[vt][06] = *(pi16)(DMEM + addr + HES(0x004));
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x006));
-        break;
-    case 0x6/2:
-        VR[vt][05] = *(pi16)(DMEM + addr + HES(0x000));
-        VR[vt][06] = *(pi16)(DMEM + addr + HES(0x002));
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x004));
-        break;
-    case 0x4/2:
-        VR[vt][06] = *(pi16)(DMEM + addr + HES(0x000));
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x002));
-        break;
-    case 0x2/2:
-        VR[vt][07] = *(pi16)(DMEM + addr + HES(0x000));
-        break;
-    case 0x0/2:
-        break;
-    }
-    return;
+}
+
+void SLV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    store_linear(vt, element, 4, SR[base] + 4*offset);
+}
+void SDV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    store_linear(vt, element, 8, SR[base] + 8*offset);
 }
 void SQV(unsigned vt, unsigned element, signed offset, unsigned base)
 {
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element;
+    const u32 addr = SR[base] + 16*offset;
+    register unsigned int i;
 
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (e != 0x0) {
-        register unsigned int i;
-
-#if (VR_STATIC_WRAPAROUND == 1)
-        vector_copy(VR[vt] + N, VR[vt]);
-        for (i = 0; i < 16 - addr%16; i++)
-            DMEM[BES((addr + i) & 0xFFF)] = VR_B(vt, e + i);
-#else
-        for (i = 0; i < 16 - addr%16; i++)
-            DMEM[BES((addr + i) & 0xFFF)] = VR_B(vt, (e + i) & 0xF);
-#endif
+    if (element == 0 && (addr & 0xF) == 0) {
+        const pi16 line = (pi16)(DMEM + (addr & 0x00000FF0ul));
+        for (i = 0; i < N; i++)
+            line[HES(2*i) / 2] = VR[vt][i];
         return;
-    } /* illegal SQV, happens with "Mia Hamm Soccer 64" */
-    b = addr & 0x0000000F;
-    addr &= ~0x0000000F;
-    switch (b) {
-    case 00:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][00];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][01];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][02];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x00A)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x00C)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x00E)) = VR[vt][07];
-        break;
-    case 02:
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][00];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][01];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][02];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x00A)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x00C)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x00E)) = VR[vt][06];
-        break;
-    case 04:
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][00];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][01];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][02];
-        *(pi16)(DMEM + addr + HES(0x00A)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x00C)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x00E)) = VR[vt][05];
-        break;
-    case 06:
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][00];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][01];
-        *(pi16)(DMEM + addr + HES(0x00A)) = VR[vt][02];
-        *(pi16)(DMEM + addr + HES(0x00C)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x00E)) = VR[vt][04];
-        break;
-    default:
-        message("SQV\nWeird addr.");
     }
-    return;
+    store_linear(vt, element, 16 - (addr & 0xF), addr);
 }
 void SRV(unsigned vt, unsigned element, signed offset, unsigned base)
 {
-    register u32 addr;
-    register unsigned int b;
-    const unsigned int e = element;
+    const u32 addr = SR[base] + 16*offset;
+    const unsigned length = addr & 0xF;
 
-    if (e != 0x0) {
-        message("SRV\nIllegal element.");
-        return;
-    }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x00000001) {
-        message("SRV\nOdd addr.");
-        return;
-    }
-    b = addr & 0x0000000F;
-
-    addr &= ~0x0000000F;
-    switch (b/2) {
-    case 0xE/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][01];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][02];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x00A)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x00C)) = VR[vt][07];
-        break;
-    case 0xC/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][02];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x00A)) = VR[vt][07];
-        break;
-    case 0xA/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][03];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x008)) = VR[vt][07];
-        break;
-    case 0x8/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][04];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x006)) = VR[vt][07];
-        break;
-    case 0x6/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][05];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x004)) = VR[vt][07];
-        break;
-    case 0x4/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][06];
-        *(pi16)(DMEM + addr + HES(0x002)) = VR[vt][07];
-        break;
-    case 0x2/2:
-        *(pi16)(DMEM + addr + HES(0x000)) = VR[vt][07];
-        break;
-    case 0x0/2:
-        break;
-    }
-    return;
+    store_linear(vt, (element + 16 - length) & 0xF, length, addr & ~0xFul);
 }
-
-/*
- * Group V vector loads and stores
- * TV and SWV (As of RCP implementation, LTWV opcode was undesired.)
- */
-void LTV(unsigned vt, unsigned element, signed offset, unsigned base)
+/* SPV and SUV mirror each other: byte offsets 0-7 of the element walk take
+ * the lane's high byte (SPV) or bits 14..7 (SUV); offsets 8-15 the other. */
+static INLINE void store_packed(unsigned vt, unsigned e, u32 addr,
+    unsigned low_shift, unsigned high_shift)
 {
-    register u32 addr;
     register unsigned int i;
-    const unsigned int e = element;
 
-    if (e & 1) {
-        message("LTV\nIllegal element.");
+    if (e == 0 && (addr & 0x00000FFFul) <= 0xFF8) {
+        const pu8 bytes = DMEM + (addr & 0x00000FF8ul);
+        for (i = 0; i < N; i++)
+            bytes[BES((addr & 07) + i)] = (u8)(VR[vt][i] >> low_shift);
         return;
     }
-    if (vt & 07) {
-        message("LTV\nUncertain case!");
-        return; /* For LTV I am not sure; for STV I have an idea. */
-    }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x0000000F) {
-        message("LTV\nIllegal addr.");
-        return;
-    }
-    for (i = 0; i < 8; i++) /* SGI screwed LTV up on N64.  See STV instead. */
-        VR[vt + i][(i - e/2) & 07] = *(pi16)(DMEM + addr + HES(2*i));
-    return;
+    for (i = e; i < e + 8; i++, addr++)
+        DMEM_BYTE(addr) = (u8)(VR[vt][i & 07] >> ((i & 0xF) < 8 ? low_shift : high_shift));
 }
+void SPV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    store_packed(vt, element, SR[base] + 8*offset, 8, 7);
+}
+void SUV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    store_packed(vt, element, SR[base] + 8*offset, 7, 8);
+}
+void SHV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    const u32 addr = SR[base] + 16*offset;
+    const u32 aligned = addr & ~07ul;
+    const unsigned index = addr & 07;
+    register unsigned int i;
+
+    for (i = 0; i < N; i++) {
+        const unsigned b = element + 2*i;
+
+        DMEM_BYTE(aligned + ((index + 2*i) & 0xF)) = (u8)(
+            VR_B(vt, b & 0xF) << 1 | VR_B(vt, (b + 1) & 0xF) >> 7);
+    }
+}
+/* SFV stores bits 14..7 of four lanes to every fourth byte; which lanes
+ * depends on the element, and elements outside this table store zeroes. */
+void SFV(unsigned vt, unsigned element, signed offset, unsigned base)
+{
+    static const signed char lanes[16][4] = {
+        { 0, 1, 2, 3 }, { 6, 7, 4, 5 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 },
+        { 1, 2, 3, 0 }, { 7, 4, 5, 6 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 },
+        { 4, 5, 6, 7 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 }, { 3, 0, 1, 2 },
+        { 5, 6, 7, 4 }, {-1,-1,-1,-1 }, {-1,-1,-1,-1 }, { 0, 1, 2, 3 },
+    };
+    const u32 addr = SR[base] + 16*offset;
+    const u32 aligned = addr & ~07ul;
+    const unsigned index = addr & 07;
+    register unsigned int i;
+
+    for (i = 0; i < 4; i++) {
+        const signed char lane = lanes[element][i];
+
+        DMEM_BYTE(aligned + ((index + 4*i) & 0xF)) =
+            (lane < 0) ? 0 : (u8)(VR[vt][lane] >> 7);
+    }
+}
+/* SWV stores the whole register, starting at byte `e` and wrapping, to an
+ * 8-byte-aligned base plus the misalignment, wrapping within 16 bytes. */
 void SWV(unsigned vt, unsigned element, signed offset, unsigned base)
-{ /* Dummy implementation only:  Do any games execute this? */
-    res_lsw(vt, element, offset, base);
-    return;
+{
+    const u32 addr = SR[base] + 16*offset;
+    const u32 aligned = addr & ~07ul;
+    const unsigned index = addr & 07;
+    register unsigned int i;
+
+    for (i = 0; i < 16; i++)
+        DMEM_BYTE(aligned + ((index + i) & 0xF)) = VR_B(vt, (element + i) & 0xF);
 }
+/* STV stores lane pairs from the eight registers of vt's group, register
+ * r at byte offset (misalignment - e + 2r) of the 16-byte window. */
 void STV(unsigned vt, unsigned element, signed offset, unsigned base)
 {
-    register u32 addr;
-    register unsigned int i;
-    const unsigned int e = element;
+    const u32 addr = SR[base] + 16*offset;
+    const u32 aligned = addr & ~07ul;
+    const unsigned group = vt & ~07u;
+    const unsigned e = element & ~1u;
+    unsigned position = (addr & 07) - e;
+    unsigned source = 16 - e;
+    register unsigned int r;
 
-    if (e & 1) {
-        message("STV\nIllegal element.");
-        return;
+    for (r = group; r < group + 8; r++) {
+        DMEM_BYTE(aligned + (position++ & 0xF)) = VR_B(r, source++ & 0xF);
+        DMEM_BYTE(aligned + (position++ & 0xF)) = VR_B(r, source++ & 0xF);
     }
-    if (vt & 07) {
-        message("STV\nUncertain case!");
-        return; /* vt &= 030; */
-    }
-    addr = (SR[base] + 16*offset) & 0x00000FFF;
-    if (addr & 0x0000000F) {
-        message("STV\nIllegal addr.");
-        return;
-    }
-    for (i = 0; i < 8; i++)
-        *(pi16)(DMEM + addr + HES(2*i)) = VR[vt + (e/2 + i)%8][i];
-    return;
 }
+
+#undef DMEM_BYTE
+#undef DMEM_HALF
 
 int temp_PC;
 #ifdef WAIT_FOR_CPU_HOST
-short MFC0_count[32];
+int MFC0_count[32];
 #endif
 
 mwc2_func LWC2[2 * 8*2] = {
     LBV    ,LSV    ,LLV    ,LDV    ,LQV    ,LRV    ,LPV    ,LUV    ,
-    LHV    ,LFV    ,res_lsw,LTV    ,res_lsw,res_lsw,res_lsw,res_lsw,
+    LHV    ,LFV    ,LWV    ,LTV    ,res_lsw,res_lsw,res_lsw,res_lsw,
     res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,
     res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,res_lsw,
 };
@@ -1732,10 +984,12 @@ static INLINE int SPECIAL(u32 inst, u32 PC)
         SR[rd] = (s32)(SR[rt]) >> MASK_SA(SR[rs]);
         SR[zero] = 0x00000000;
         break;
-    case 011: /* JALR */
+    case 011: /* JALR: the target is read before the link is written. */
+        rs = SPECIAL_DECODE_RS(inst);
+        set_PC(SR[rs]);
         SR[rd] = FIT_IMEM(PC + LINK_OFF);
         SR[zero] = 0x00000000;
-     /* Fall through. */
+        return 1;
     case 010: /* JR */
         rs = SPECIAL_DECODE_RS(inst);
         set_PC(SR[rs]);
@@ -1800,26 +1054,28 @@ static INLINE int REGIMM(u32 inst, u32 PC)
     const unsigned int base = (inst >> 21) % (1 << 5);
     const unsigned int rt   = (inst >> 16) % (1 << 5);
 
+    int taken;
+
+    /* The condition reads rs before BLTZAL/BGEZAL link into RA, which matters
+     * when rs is RA itself. The link is written whether or not it branches. */
     switch (rt) {
-    case 020: /* BLTZAL */
-        SR[ra] = FIT_IMEM(PC + LINK_OFF);
-     /* Fall through. */
     case 000: /* BLTZ */
-        if (!((s32)SR[base] < 0))
-            return 0;
-        set_PC(PC + 4*inst + SLOT_OFF);
+    case 020: /* BLTZAL */
+        taken = (s32)SR[base] < 0;
         break;
-    case 021: /* BGEZAL */
-        SR[ra] = FIT_IMEM(PC + LINK_OFF);
-     /* Fall through. */
     case 001: /* BGEZ */
-        if (!((s32)SR[base] >= 0))
-            return 0;
-        set_PC(PC + 4*inst + SLOT_OFF);
+    case 021: /* BGEZAL */
+        taken = (s32)SR[base] >= 0;
         break;
     default:
         res_S();
+        return 0;
     }
+    if (rt & 020)
+        SR[ra] = FIT_IMEM(PC + LINK_OFF);
+    if (!taken)
+        return 0;
+    set_PC(PC + 4*inst + SLOT_OFF);
     return 1;
 }
 
@@ -1995,7 +1251,46 @@ static INLINE void COP2(u32 inst)
     !defined(CXD4_PORTABLE_DISPATCH)
 #define CXD4_PREDECODE
 #define RSP_CASE(op) rsp_op_##op:
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(SP_EXECUTE_LOG)
+/* Threaded dispatch. Each handler fetches the next instruction and jumps to
+ * its handler itself, so every handler has its own indirect jump and the
+ * branch predictor learns which handler follows which. With the one shared
+ * dispatch jump it missed most transitions, and how often depended on how the
+ * compiler laid out the loop: e8c0e4cc and 0139fbdb cost 9-16% at 1x that way
+ * without executing more RSP instructions (final-20261120 ROUND2.md, part B).
+ *
+ * GCC factors every computed goto into one shared jump, so the per-handler
+ * jump is an asm goto, which the compiler treats as an ordinary branch to the
+ * listed labels; the per-site operand stops identical copies from being
+ * merged, and notrack matches GCC's own computed gotos. An asm statement takes
+ * at most 30 operands, so only the 26 most executed handlers are direct
+ * targets (94% of RSP instructions in F3D, F3DEX, F3DZEX and audio tasks);
+ * the others go through rsp_cold, and a decode-cache miss through EX, both of
+ * which keep the shared jump. Which handler runs is unchanged. */
+#define CXD4_THREADED_DISPATCH
+#define RSP_HOT_LABELS \
+    rsp_op_000, rsp_op_003, rsp_op_004, rsp_op_005, rsp_op_006, rsp_op_007, \
+    rsp_op_010, rsp_op_014, rsp_op_020, rsp_op_022, rsp_op_041, rsp_op_043, \
+    rsp_op_044, rsp_op_053, rsp_op_062, rsp_op_072, \
+    rsp_vector_020, rsp_vector_024, rsp_vector_027, rsp_vector_030, \
+    rsp_vector_031, rsp_vector_032, rsp_vector_033, rsp_vector_034, \
+    rsp_vector_035, rsp_vector_037, rsp_cold, EX
+#define RSP_NEXT() do { \
+        const void *target_; \
+        fetched_pc = FIT_IMEM(PC); \
+        inst_word = *(pi32)(IMEM + fetched_pc); \
+        PC = (PC + 0x004); \
+        decoded = &cache[fetched_pc >> 2]; \
+        target_ = decoded->word == inst_word ? decoded->fast : NULL; \
+        if (target_ == NULL) \
+            target_ = &&EX; \
+        __asm__ goto ("notrack jmp *%0 # rsp dispatch %1" \
+            : : "r" (target_), "i" (__LINE__) : : RSP_HOT_LABELS); \
+        __builtin_unreachable(); \
+    } while (0)
+#else
 #define RSP_NEXT() goto rsp_next_instruction
+#endif
 #else
 #define RSP_CASE(op) case op:
 #define RSP_NEXT() break
@@ -2004,15 +1299,17 @@ static INLINE void COP2(u32 inst)
 #ifdef CXD4_PREDECODE
 struct rsp_decoded {
     const void *handler;
+    const void *fast; /* handler, or rsp_cold if it is not a direct target */
     p_vector_func vector;
     u32 word;
     unsigned char vt, vs, vd;
 };
 #endif
 
-NOINLINE void run_task(void)
+NOINLINE enum rsp_exit run_task(void)
 {
     register u32 PC;
+    enum rsp_exit exit_reason = RSP_EXIT_YIELD;
 #ifdef CXD4_PREDECODE
     unsigned int fetched_pc;
 #endif
@@ -2033,13 +1330,32 @@ NOINLINE void run_task(void)
         &&rsp_op_010, &&rsp_op_011, &&rsp_op_012, &&rsp_op_013, &&rsp_op_014, &&rsp_op_015, &&rsp_op_016, &&rsp_op_017,
         &&rsp_op_020, &&rsp_reserved, &&rsp_op_022, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
         &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
-        &&rsp_op_040, &&rsp_op_041, &&rsp_reserved, &&rsp_op_043, &&rsp_op_044, &&rsp_op_045, &&rsp_reserved, &&rsp_reserved,
+        &&rsp_op_040, &&rsp_op_041, &&rsp_reserved, &&rsp_op_043, &&rsp_op_044, &&rsp_op_045, &&rsp_reserved, &&rsp_op_047,
         &&rsp_op_050, &&rsp_op_051, &&rsp_reserved, &&rsp_op_053, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
         &&rsp_reserved, &&rsp_reserved, &&rsp_op_062, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
         &&rsp_reserved, &&rsp_reserved, &&rsp_op_072, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved, &&rsp_reserved,
     };
+#ifdef CXD4_THREADED_DISPATCH
+    static const void *const hot_vector_dispatch[16] = {
+        &&rsp_vector_020, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_vector_024, &&rsp_cold, &&rsp_cold, &&rsp_vector_027,
+        &&rsp_vector_030, &&rsp_vector_031, &&rsp_vector_032, &&rsp_vector_033,
+        &&rsp_vector_034, &&rsp_vector_035, &&rsp_cold, &&rsp_vector_037,
+    };
+    static const void *const hot_dispatch[64] = {
+        &&rsp_op_000, &&rsp_cold, &&rsp_cold, &&rsp_op_003, &&rsp_op_004, &&rsp_op_005, &&rsp_op_006, &&rsp_op_007,
+        &&rsp_op_010, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_op_014, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_op_020, &&rsp_cold, &&rsp_op_022, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_cold, &&rsp_op_041, &&rsp_cold, &&rsp_op_043, &&rsp_op_044, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_op_053, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_cold, &&rsp_cold, &&rsp_op_062, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+        &&rsp_cold, &&rsp_cold, &&rsp_op_072, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold, &&rsp_cold,
+    };
+#endif
 #endif
 
+    halted_by_mtc0 = 0;
     PC = FIT_IMEM(GET_RCP_REG(SP_PC_REG));
     for (;;) {
 #ifdef CXD4_PREDECODE
@@ -2065,8 +1381,14 @@ EX:
         if (decoded->word != inst_word || decoded->handler == NULL) {
             decoded->word = inst_word;
             decoded->handler = dispatch[inst_word >> 26];
+#ifdef CXD4_THREADED_DISPATCH
+            decoded->fast = hot_dispatch[inst_word >> 26];
+#endif
             if ((inst_word >> 25) == 0x25) {
                 decoded->handler = vector_dispatch[(inst_word >> 21) & 15];
+#ifdef CXD4_THREADED_DISPATCH
+                decoded->fast = hot_vector_dispatch[(inst_word >> 21) & 15];
+#endif
                 decoded->vector = COP2_C2[inst_word & 63];
                 decoded->vt = (inst_word >> 16) & 31;
                 decoded->vs = IW_RD(inst_word);
@@ -2080,6 +1402,7 @@ EX:
         RSP_CASE(000) /* SPECIAL */
             switch (SPECIAL(inst_word, PC)) {
             case -1: /* BREAK */
+                exit_reason = RSP_EXIT_BREAK;
                 goto RSP_halted_CPU_exit_point;
             case +1: /* JR and JALR */
                 JUMP;
@@ -2136,7 +1459,11 @@ EX:
         RSP_CASE(020)
             COP0(inst_word);
             if (GET_RCP_REG(SP_STATUS_REG) & SP_STATUS_HALT)
+            {
+                if (halted_by_mtc0)
+                    exit_reason = RSP_EXIT_HALT;
                 goto RSP_halted_CPU_exit_point;
+            }
             RSP_NEXT();
         RSP_CASE(022)
             COP2(inst_word);
@@ -2148,6 +1475,9 @@ EX:
             LH(inst_word);
             RSP_NEXT();
         RSP_CASE(043)
+            LW(inst_word);
+            RSP_NEXT();
+        RSP_CASE(047) /* LWU: the RSP has 32-bit registers; same as LW. */
             LW(inst_word);
             RSP_NEXT();
         RSP_CASE(044)
@@ -2193,6 +1523,10 @@ EX:
         RSP_VECTOR(036);
         RSP_VECTOR(037);
 #undef RSP_VECTOR
+#ifdef CXD4_THREADED_DISPATCH
+        rsp_cold:
+            goto *decoded->handler;
+#endif
         rsp_reserved:
 #else
         default:
@@ -2225,7 +1559,7 @@ set_branch_delay:
     }
 RSP_halted_CPU_exit_point:
     GET_RCP_REG(SP_PC_REG) = 0x04001000 | FIT_IMEM(PC);
-    return;
+    return exit_reason;
 }
 
 #undef RSP_CASE

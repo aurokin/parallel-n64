@@ -4,7 +4,10 @@ WITH_CRC=brumme
 HAVE_VULKAN_DEBUG=0
 HAVE_RSP_DUMP=0
 HAVE_PARALLEL?=1
-HAVE_PARALLEL_RSP?=0
+# paraLLEl-RSP: 1 builds it in beside CXD4 (and the RSP option's "auto"
+# selects it), 0 builds CXD4 only. "auto" resolves below: 1 where the build is
+# made and tested (platform unix on x86-64), 0 for every other platform.
+HAVE_PARALLEL_RSP?=auto
 STATIC_LINKING=0
 WANT_LLVM_OVERRIDE=0
 HAVE_LTCG ?= 0
@@ -756,6 +759,18 @@ else ifneq (,$(findstring win,$(platform)))
 #endif
 #endif
 
+endif
+
+# The platform sections above that cannot build paraLLEl-RSP set 0 themselves.
+# Of the rest, only x86-64 Linux/Unix is built and tested with it; the others
+# (ARM and AArch64 boards, Android, macOS, iOS/tvOS, MinGW, i686) stay CXD4-only
+# until someone builds and tests them. Pass HAVE_PARALLEL_RSP=1 to opt in.
+ifeq ($(HAVE_PARALLEL_RSP),auto)
+   ifeq ($(platform)/$(WITH_DYNAREC),unix/x86_64)
+      override HAVE_PARALLEL_RSP = 1
+   else
+      override HAVE_PARALLEL_RSP = 0
+   endif
 endif
 
 ifneq ($(SANITIZER),)

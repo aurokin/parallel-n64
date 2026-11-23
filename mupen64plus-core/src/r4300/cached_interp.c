@@ -40,6 +40,7 @@
 #include "exception.h"
 #include "interrupt.h"
 #include "macros.h"
+#include "main/device.h"
 #include "main/main.h"
 #include "memory/memory.h"
 #include "ops.h"
@@ -90,7 +91,11 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
-         if (take_jump && !skip_jump) \
+         if (!skip_jump && invalid_code[actual->start>>12]) \
+         { \
+            jump_to(take_jump ? jump_target : PC->addr); \
+         } \
+         else if (take_jump && !skip_jump) \
          { \
             PC=actual->block+((jump_target-actual->start)>>2); \
          } \
@@ -101,7 +106,7 @@ uint32_t jump_to_address;
          cp0_update_count(); \
       } \
       last_addr = PC->addr; \
-      if (next_interrupt <= g_cp0_regs[CP0_COUNT_REG]) gen_interrupt(); \
+      if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt(); \
    } \
    static void name##_OUT(void) \
    { \
@@ -125,6 +130,10 @@ uint32_t jump_to_address;
          { \
             jump_to(jump_target); \
          } \
+         else if (!skip_jump && invalid_code[actual->start>>12]) \
+         { \
+            jump_to(PC->addr); \
+         } \
       } \
       else \
       { \
@@ -132,7 +141,7 @@ uint32_t jump_to_address;
          cp0_update_count(); \
       } \
       last_addr = PC->addr; \
-      if (next_interrupt <= g_cp0_regs[CP0_COUNT_REG]) gen_interrupt(); \
+      if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt(); \
    } \
    static void name##_IDLE(void) \
    { \
@@ -149,11 +158,52 @@ uint32_t jump_to_address;
       else name(); \
    }
 
+/* Physical 4 KiB frame of page index `page` (address >> 12); kseg0 and kseg1
+ * share theirs, an unmapped TLB page has none (UINT32_MAX). */
+static uint32_t code_frame(uint32_t page)
+{
+   if (page >= 0x80000 && page < 0xC0000)
+      return page & 0x1FFFF;
+   if (tlb_LUT_r[page])
+      return (tlb_LUT_r[page] >> 12) & 0x1FFFF;
+   return UINT32_MAX;
+}
+
+/* A CPU store at page index `page` changed a word that a block engine had
+ * decoded; the page is already marked invalid. When the word belongs to the
+ * block being executed (through any alias), the rest of that block is stale:
+ * mark it invalid too and continue at the next instruction through jump_to,
+ * which decodes it again from memory. Hardware fetches the new word whenever
+ * its I-cache line is not loaded yet, which is the case the pure interpreter
+ * (no decoded copy) always models; n64-systemtest's icache group checks it.
+ * A store in a delay slot cannot leave yet: the branch does, after the slot
+ * (DECLARE_JUMP here and for the recompiler's interpreted branches,
+ * dynarec_finish_branch_after_code_store for its native ones). The
+ * recompiler calls this for its inline stores with PC set to the next
+ * instruction. */
+void code_store_hit(uint32_t page)
+{
+   if (actual == NULL || code_frame(page) != code_frame(actual->start >> 12))
+      return;
+   invalid_code[actual->start >> 12] = 1;
+   if (!g_dev.r4300.delay_slot)
+   {
+      jump_to(PC->addr);
+   }
+#ifdef HAVE_DYNAREC_HACKTARUX
+   else if (r4300emu == CORE_DYNAREC && !dyna_interp)
+      dynarec_finish_branch_after_code_store();
+#endif
+}
+
 #define CHECK_MEMORY() \
    if (!invalid_code[address>>12]) \
       if (blocks[address>>12]->block[(address&0xFFF)/4].ops != \
           current_instruction_table.NOTCOMPILED) \
-         invalid_code[address>>12] = 1;
+      { \
+         invalid_code[address>>12] = 1; \
+         code_store_hit(address>>12); \
+      }
 
 // two functions are defined from the macros above but never used
 // these prototype declarations will prevent a warning
@@ -193,14 +243,16 @@ static void FIN_BLOCK(void)
 #endif
       /* Used by dynarec only, check should be unnecessary */
 #endif
+      /* When fetching the delay slot raised an exception (a TLB miss on the
+       * next page), PC is already the vector and skip_jump makes the branch
+       * finish the exception entry; nothing executes here, or the vector's
+       * first instruction would run twice. */
       if (!skip_jump)
       {
          PC->ops();
          actual = blk;
          PC = inst+1;
       }
-      else
-         PC->ops();
 
       if (r4300emu == CORE_DYNAREC) dyna_jump();
    }
@@ -225,9 +277,20 @@ static void NOTCOMPILED(void)
    /* The preceeding update_debugger SHOULD be unnecessary since it should have been
       called before NOTCOMPILED would have been executed */
 #endif
-   PC->ops();
+   /* The recompiler runs the first instruction of a fresh block here, in the
+    * interpreter, so mark it as an interpreted instruction (as gencallinterp
+    * with a jump does): a branch's delay slot that raises an exception must
+    * suppress the branch through skip_jump rather than be treated as native
+    * code that the exception has already left. */
    if (r4300emu == CORE_DYNAREC)
+   {
+      dyna_interp = 1;
+      PC->ops();
+      dyna_interp = 0;
       dyna_jump();
+   }
+   else
+      PC->ops();
 }
 
 static void NOTCOMPILED2(void)

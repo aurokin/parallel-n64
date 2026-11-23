@@ -752,3 +752,129 @@ VECTOR_OPERATION VMADH(v16 vs, v16 vt)
     return;
 #endif
 }
+
+/*
+ * MPEG-oriented multiplies and rounds: VMULQ, VMACQ, VRNDP, VRNDN.
+ *
+ * Semantics follow n64-systemtest (op_vmulq.rs, op_vmacq.rs, op_vrndp.rs,
+ * op_vrndn.rs, hardware-verified), with ares as a second reference. They
+ * are rare (decoder microcode, not graphics or audio), so one lane-wise
+ * body per operation serves the SSE2 and the portable build alike.
+ */
+static INLINE i16 clamp_s16(s64 x)
+{
+    return (i16)(x < -32768 ? -32768 : x > +32767 ? +32767 : x);
+}
+
+/* The accumulator as a sign-extended 48-bit value, and back. */
+static INLINE s64 get_acc48(unsigned int i)
+{
+    const u64 raw = (u64)(u16)VACC_H[i] << 32
+                  | (u64)(u16)VACC_M[i] << 16
+                  | (u64)(u16)VACC_L[i];
+
+    return (s64)(raw << 16) >> 16;
+}
+static INLINE void set_acc48(unsigned int i, s64 acc)
+{
+    VACC_H[i] = (i16)(acc >> 32);
+    VACC_M[i] = (i16)(acc >> 16);
+    VACC_L[i] = (i16)(acc >>  0);
+}
+
+/* VMULQ: the product goes to accumulator bits 47..16, rounded towards zero
+ * by +31 when negative; vd is the clamped product / 2 with bits 3..0 clear. */
+static void do_mulq(pi16 VD, const i16 *VS, const i16 *VT)
+{
+    register unsigned int i;
+
+    for (i = 0; i < N; i++) {
+        s32 product = (s32)VS[i] * (s32)VT[i];
+
+        if (product < 0)
+            product += 31;
+        set_acc48(i, (s64)product << 16);
+        VD[i] = (i16)(clamp_s16(product >> 1) & ~0xF);
+    }
+}
+
+/* VMACQ: reads only the accumulator. Unless bit 21 is set, it moves bits
+ * 47..16 one step of 32 towards zero (values 0..31 stay); accumulator bits
+ * 15..0 are kept. vd as for VMULQ. */
+static void do_macq(pi16 VD, const i16 *VS, const i16 *VT)
+{
+    register unsigned int i;
+
+    (void)VS; (void)VT;
+    for (i = 0; i < N; i++) {
+        s32 acc = (s32)((u32)(u16)VACC_H[i] << 16 | (u16)VACC_M[i]);
+
+        if ((acc & 0x20) == 0) {
+            if (acc < 0)
+                acc += 32;
+            else if (acc >= 32)
+                acc -= 32;
+        }
+        VACC_H[i] = (i16)(acc >> 16);
+        VACC_M[i] = (i16)acc;
+        VD[i] = (i16)(clamp_s16(acc >> 1) & ~0xF);
+    }
+}
+
+/* VRNDP/VRNDN add vt[e] (shifted left by 16 when the vs field is odd) to a
+ * non-negative (P) or negative (N) accumulator, wrapping in 48 bits; vd is
+ * the clamped accumulator bits 31..16. */
+static void do_rnd(pi16 VD, const i16 *VT, int positive)
+{
+    const unsigned int shift = ((inst_word >> 11) & 1) ? 16 : 0;
+    register unsigned int i;
+
+    for (i = 0; i < N; i++) {
+        s64 acc = get_acc48(i);
+
+        if ((acc >= 0) == positive) {
+            const u64 sum = (u64)acc + ((u64)(s64)VT[i] << shift);
+
+            acc = (s64)(sum << 16) >> 16;
+        }
+        set_acc48(i, acc);
+        VD[i] = clamp_s16(acc >> 16);
+    }
+}
+static void do_rndp(pi16 VD, const i16 *VS, const i16 *VT)
+{
+    (void)VS;
+    do_rnd(VD, VT, 1);
+}
+static void do_rndn(pi16 VD, const i16 *VS, const i16 *VT)
+{
+    (void)VS;
+    do_rnd(VD, VT, 0);
+}
+
+#ifdef ARCH_MIN_SSE2
+#define LANE_WISE_OPERATION(name, body) \
+VECTOR_OPERATION name(v16 vs, v16 vt) \
+{ \
+    ALIGNED i16 VD[N], VS[N], VT[N]; \
+\
+    *(v16 *)VS = vs; \
+    *(v16 *)VT = vt; \
+    body(VD, VS, VT); \
+    return *(v16 *)VD; \
+}
+#else
+#define LANE_WISE_OPERATION(name, body) \
+VECTOR_OPERATION name(v16 vs, v16 vt) \
+{ \
+    ALIGNED i16 VD[N]; \
+\
+    body(VD, vs, vt); \
+    vector_copy(V_result, VD); \
+}
+#endif
+LANE_WISE_OPERATION(VMULQ, do_mulq)
+LANE_WISE_OPERATION(VMACQ, do_macq)
+LANE_WISE_OPERATION(VRNDP, do_rndp)
+LANE_WISE_OPERATION(VRNDN, do_rndn)
+#undef LANE_WISE_OPERATION

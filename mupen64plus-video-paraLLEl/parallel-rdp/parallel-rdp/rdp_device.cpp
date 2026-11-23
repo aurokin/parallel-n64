@@ -21,14 +21,15 @@
  */
 
 #include "rdp_device.hpp"
+#include "hidden_rdram_pack.hpp"
 #include "rdp_common.hpp"
 #include "rdp_memory_path_policy.hpp"
 #include "rdp_other_modes_policy.hpp"
 #include "rdp_rect_setup_policy.hpp"
-#include "rdp_scanout_coherency_policy.hpp"
 #include "rdp_scissor_policy.hpp"
 #include "rdp_tex_rect_policy.hpp"
 #include "rdp_triangle_setup_policy.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <string>
@@ -69,6 +70,21 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	info.domain = BufferDomain::CachedCoherentHostPreferCached;
 	info.misc = BUFFER_MISC_ZERO_INITIALIZE_BIT;
 
+	if (const char *env = getenv("PARALLEL_RDP_DUMP_PATH"))
+	{
+		dump_writer.reset(new RDPDumpWriter);
+		if (!dump_writer->init(env, rdram_size, hidden_rdram_size))
+		{
+			LOGE("Failed to init RDP dump: %s.\n", env);
+			dump_writer.reset();
+		}
+		else
+		{
+			LOGI("Dumping RDP commands to: %s.\n", env);
+			flags |= COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT;
+		}
+	}
+
 	if (rdram_ptr)
 	{
 		const auto decision = detail::decide_rdram_memory_path(
@@ -83,12 +99,15 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 		{
 			info.size = decision.imported_size;
 			rdram = device.create_imported_host_buffer(info, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, rdram_ptr);
+			if (!rdram)
+				LOGE("Failed to allocate RDRAM with VK_EXT_external_memory_host.\n");
 		}
-		else
+
+		if (!rdram)
 		{
-			LOGW("VK_EXT_external_memory_host is not supported on this device. Falling back to a slower path.\n");
-			is_host_coherent = decision.host_coherent;
-			rdram_offset = decision.effective_rdram_offset;
+			LOGW("VK_EXT_external_memory_host not supported or failed, falling back to a slower path.\n");
+			is_host_coherent = false;
+			rdram_offset = 0;
 			host_rdram = static_cast<uint8_t *>(rdram_ptr) + rdram_offset_;
 
 			BufferCreateInfo device_rdram = {};
@@ -164,11 +183,6 @@ CommandProcessor::~CommandProcessor()
 	idle();
 	drain_command_ring();
 	renderer.get_hires().log_summary();
-	// Members destruct in reverse declaration order: timeline_worker and
-	// renderer go before ring, but the ring worker thread would stay alive
-	// until ~CommandRing and its 500us idle ticker would call back into the
-	// already-destroyed renderer (SIGABRT: mutex lock on destroyed object).
-	ring.teardown_thread();
 }
 
 void CommandProcessor::begin_frame_context()
@@ -212,6 +226,8 @@ void CommandProcessor::init_renderer()
 
 	RendererOptions opts;
 	opts.upscaling_factor = factor;
+	opts.super_sampled_readback = (flags & COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT) != 0;
+	opts.super_sampled_readback_dither = (flags & COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT) != 0;
 
 	is_supported = renderer.init_renderer(opts);
 
@@ -221,7 +237,8 @@ void CommandProcessor::init_renderer()
 	vi.set_renderer(&renderer);
 
 #ifndef PARALLEL_RDP_SHADER_DIR
-	shader_bank.reset(new ShaderBank(device, [&](const char *name, const char *define) -> int {
+	Vulkan::ResourceLayout layout;
+	shader_bank.reset(new ShaderBank(device, layout, [&](const char *name, const char *define) -> int {
 		if (strncmp(name, "vi_", 3) == 0)
 			return vi.resolve_shader_define(name, define);
 		else
@@ -235,6 +252,11 @@ void CommandProcessor::init_renderer()
 bool CommandProcessor::device_is_supported() const
 {
 	return is_supported;
+}
+
+void CommandProcessor::set_validation_interface(ValidationInterface *iface)
+{
+	renderer.set_validation_interface(iface);
 }
 
 void CommandProcessor::clear_hidden_rdram()
@@ -640,7 +662,8 @@ void CommandProcessor::op_fill_rectangle(const uint32_t *words)
 {
 	auto rect = detail::decode_rectangle_coordinates(words[0], words[1]);
 	rect = detail::apply_copy_fill_y_adjust(rect, static_state.flags);
-	renderer.draw_flat_primitive(detail::build_fill_rectangle_setup(rect));
+	auto setup = detail::build_fill_rectangle_setup(rect);
+	renderer.draw_flat_primitive(setup);
 }
 
 void CommandProcessor::op_texture_rectangle(const uint32_t *words)
@@ -678,7 +701,7 @@ void CommandProcessor::op_texture_rectangle_flip(const uint32_t *words)
 	input.native_texture_lod = quirks.u.options.native_texture_lod;
 
 	auto policy = detail::build_texture_rectangle_policy(input);
-	renderer.draw_shaded_primitive(policy.setup, policy.attr);
+	renderer.draw_shaded_primitive(policy.setup, policy.attr, HiresDrawClass::TexRectFlip);
 }
 
 void CommandProcessor::op_set_prim_depth(const uint32_t *words)
@@ -724,12 +747,37 @@ OP(sync_load) OP(sync_pipe)
 OP(sync_tile)
 #undef OP
 
-void CommandProcessor::enqueue_command(unsigned num_words, const uint32_t *words)
+void CommandProcessor::enqueue_command_inner(unsigned num_words, const uint32_t *words)
 {
 	if (single_threaded_processing)
 		enqueue_command_direct(num_words, words);
 	else
 		ring.enqueue_command(num_words, words);
+}
+
+void CommandProcessor::enqueue_command(unsigned num_words, const uint32_t *words)
+{
+	if (dump_writer && !dump_in_command_list)
+	{
+		wait_for_timeline(signal_timeline());
+		dump_writer->flush_dram(begin_read_rdram(), rdram_size);
+		dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
+		dump_in_command_list = true;
+	}
+
+	enqueue_command_inner(num_words, words);
+
+	if (dump_writer)
+	{
+		uint32_t cmd_id = (words[0] >> 24) & 63;
+		if (Op(cmd_id) == Op::SyncFull)
+		{
+			dump_writer->signal_complete();
+			dump_in_command_list = false;
+		}
+		else
+			dump_writer->emit_command(cmd_id, words, num_words);
+	}
 }
 
 void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
@@ -800,7 +848,7 @@ void CommandProcessor::set_quirks(const Quirks &quirks_)
 		uint32_t(Op::MetaSetQuirks) << 24u,
 		quirks_.u.words[0],
 	};
-	enqueue_command(2, words);
+	enqueue_command_inner(2, words);
 }
 
 void CommandProcessor::set_hires_filter(unsigned mode)
@@ -821,6 +869,28 @@ void CommandProcessor::configure_hires_replacement(bool enable, const std::vecto
 void CommandProcessor::set_vi_register(VIRegister reg, uint32_t value)
 {
 	vi.set_vi_register(reg, value);
+	if (dump_writer)
+		dump_writer->set_vi_register(uint32_t(reg), value);
+}
+
+void CommandProcessor::begin_vi_register_per_scanline(VideoInterface::PerScanlineRegisterFlags vi_flags)
+{
+	vi.begin_vi_register_per_scanline(vi_flags);
+}
+
+void CommandProcessor::set_vi_register_for_scanline(VideoInterface::PerScanlineRegisterBits reg, uint32_t value)
+{
+	vi.set_vi_register_for_scanline(reg, value);
+}
+
+void CommandProcessor::latch_vi_register_for_scanline(unsigned vi_line)
+{
+	vi.latch_vi_register_for_scanline(vi_line);
+}
+
+void CommandProcessor::end_vi_register_per_scanline()
+{
+	vi.end_vi_register_per_scanline();
 }
 
 void *CommandProcessor::begin_read_rdram()
@@ -877,6 +947,153 @@ void CommandProcessor::set_noise_state(uint32_t base_primitive_index)
 	renderer.set_base_primitive_index(base_primitive_index);
 }
 
+const VIFrameState &CommandProcessor::get_vi_frame_state() const
+{
+	return vi.get_frame_state();
+}
+
+void CommandProcessor::set_vi_frame_state(const VIFrameState &state)
+{
+	vi.restore_frame_state(state);
+}
+
+void CommandProcessor::power_on()
+{
+	idle();
+	renderer.lock_command_processing();
+	scissor_state = {};
+	static_state = {};
+	depth_blend = {};
+	texture_image = {};
+
+	// The fills go on the async compute queue, where the renderer writes and
+	// the VI fetch reads these buffers, behind a barrier on everything before.
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	const bool hidden_on_host = hidden_rdram->get_allocation().is_host_allocation();
+	const bool tmem_on_host = tmem->get_allocation().is_host_allocation();
+	if (!hidden_on_host)
+		cmd->fill_buffer(*hidden_rdram, 0x03030303);
+	if (!tmem_on_host)
+		cmd->fill_buffer(*tmem, 0);
+	renderer.power_on(*cmd);
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
+	if (hidden_on_host)
+		clear_hidden_rdram();
+	if (tmem_on_host)
+		clear_tmem();
+	renderer.unlock_command_processing();
+
+	vi.restore_frame_state({});
+	hidden_cache.invalidate();
+}
+
+Vulkan::Buffer &CommandProcessor::hidden_rdram_host_view()
+{
+	if (hidden_rdram->get_allocation().is_host_allocation())
+		return *hidden_rdram;
+	if (!hidden_staging)
+	{
+		BufferCreateInfo info = {};
+		info.size = hidden_rdram->get_create_info().size;
+		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		info.domain = BufferDomain::CachedHost;
+		hidden_staging = device.create_buffer(info);
+	}
+	return *hidden_staging;
+}
+
+static uint64_t elapsed_us(std::chrono::steady_clock::time_point since)
+{
+	return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now() - since).count());
+}
+
+CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8_t *packed, size_t halfwords)
+{
+	HiddenTransferTiming timing;
+	auto started = std::chrono::steady_clock::now();
+	idle();
+	timing.drain_us = elapsed_us(started);
+	started = std::chrono::steady_clock::now();
+	halfwords = std::min<size_t>(halfwords, hidden_rdram->get_create_info().size) & ~size_t(3);
+	const uint64_t writes = renderer.get_hidden_rdram_write_count();
+	if (hidden_cache.lookup(writes, halfwords, packed))
+	{
+		timing.cpu_us = elapsed_us(started);
+		timing.cached = true;
+		return timing;
+	}
+	renderer.lock_command_processing();
+	auto &view = hidden_rdram_host_view();
+	if (&view != hidden_rdram.get())
+	{
+		// The renderer writes hidden RDRAM on the async compute queue.
+		auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+		cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+		             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+		cmd->copy_buffer(view, 0, *hidden_rdram, 0, halfwords);
+		cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+		Fence fence;
+		device.submit(cmd, &fence);
+		fence->wait();
+	}
+	timing.gpu_us = elapsed_us(started);
+	started = std::chrono::steady_clock::now();
+	auto *hidden = static_cast<const uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords));
+	detail::pack_hidden_rdram(hidden, halfwords, packed);
+	device.unmap_host_buffer(view, MEMORY_ACCESS_READ_BIT, 0, halfwords);
+	renderer.unlock_command_processing();
+	hidden_cache.store(writes, packed, halfwords / 4, halfwords / 4);
+	timing.cpu_us = elapsed_us(started);
+	return timing;
+}
+
+CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const uint8_t *packed, size_t packed_size)
+{
+	HiddenTransferTiming timing;
+	auto started = std::chrono::steady_clock::now();
+	idle();
+	timing.drain_us = elapsed_us(started);
+	renderer.lock_command_processing();
+	const size_t halfwords = hidden_rdram->get_create_info().size;
+	auto &view = hidden_rdram_host_view();
+	const bool staged = &view != hidden_rdram.get();
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	if (!packed && staged)
+		cmd->fill_buffer(*hidden_rdram, 0x03030303);
+	else
+	{
+		started = std::chrono::steady_clock::now();
+		auto *hidden = static_cast<uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_WRITE_BIT));
+		detail::unpack_hidden_rdram(packed, packed ? packed_size : 0, hidden, halfwords);
+		device.unmap_host_buffer(view, MEMORY_ACCESS_WRITE_BIT);
+		timing.cpu_us = elapsed_us(started);
+		if (staged)
+			cmd->copy_buffer(*hidden_rdram, 0, view, 0, halfwords);
+	}
+	started = std::chrono::steady_clock::now();
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
+	renderer.unlock_command_processing();
+	timing.gpu_us = elapsed_us(started);
+
+	// What was just written is the cache: the payload, 3s past it.
+	hidden_cache.store(renderer.get_hidden_rdram_write_count(), packed, packed ? packed_size : 0, halfwords / 4);
+	return timing;
+}
+
 void CommandProcessor::idle()
 {
 	flush();
@@ -888,7 +1105,7 @@ void CommandProcessor::flush()
 	const uint32_t words[1] = {
 		uint32_t(Op::MetaFlush) << 24,
 	};
-	enqueue_command(1, words);
+	enqueue_command_inner(1, words);
 }
 
 uint64_t CommandProcessor::signal_timeline()
@@ -900,7 +1117,7 @@ uint64_t CommandProcessor::signal_timeline()
 		uint32_t(timeline_value),
 		uint32_t(timeline_value >> 32),
 	};
-	enqueue_command(3, words);
+	enqueue_command_inner(3, words);
 
 	return timeline_value;
 }
@@ -920,30 +1137,39 @@ void CommandProcessor::wait_for_timeline(uint64_t index)
 	}
 }
 
-Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts)
+Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImageLayout target_layout)
 {
 	Vulkan::QueryPoolHandle start_ts, end_ts;
 	drain_command_ring();
 
+	if (dump_writer)
+	{
+		wait_for_timeline(signal_timeline());
+		dump_writer->flush_dram(begin_read_rdram(), rdram_size);
+		dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
+		dump_writer->end_frame();
+	}
+
 	// Block idle callbacks triggering while we're doing this.
 	renderer.lock_command_processing();
 	{
-		detail::run_scanout_coherency_sequence(
-				is_host_coherent,
-				[&]() {
-					renderer.flush_and_signal();
-				},
-				[&](unsigned &offset, unsigned &length) {
-					vi.scanout_memory_range(offset, length);
-				},
-				[&](unsigned offset, unsigned length) {
-					renderer.resolve_coherency_external(offset, length);
-				});
+		renderer.flush_and_signal();
+		if (!is_host_coherent)
+		{
+			unsigned offset, length;
+			vi.scanout_memory_range(offset, length);
+			renderer.resolve_coherency_external(offset, length);
+		}
 	}
 	renderer.unlock_command_processing();
 
-	auto scanout = vi.scanout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, opts, renderer.get_scaling_factor());
+	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
 	return scanout;
+}
+
+Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts)
+{
+	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 void CommandProcessor::drain_command_ring()
@@ -959,30 +1185,43 @@ void CommandProcessor::drain_command_ring()
 	}
 }
 
-void CommandProcessor::scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height)
+void CommandProcessor::scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts)
 {
-	drain_command_ring();
-	detail::run_scanout_coherency_sequence(
-			is_host_coherent,
-			[&]() {
-				renderer.flush_and_signal();
-			},
-			[&](unsigned &offset, unsigned &length) {
-				vi.scanout_memory_range(offset, length);
-			},
-			[&](unsigned offset, unsigned length) {
-				renderer.resolve_coherency_external(offset, length);
-			});
-
-	ScanoutOptions opts = {};
-	// Downscale down to 1x, always.
-	opts.downscale_steps = 32;
-	opts.blend_previous_frame = true;
-	opts.upscale_deinterlacing = false;
-
-	auto handle = vi.scanout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, opts, renderer.get_scaling_factor());
-
+	auto handle = scanout(opts, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 	if (!handle)
+	{
+		buffer.width = 0;
+		buffer.height = 0;
+		buffer.fence.reset();
+		return;
+	}
+
+	buffer.width = handle->get_width();
+	buffer.height = handle->get_height();
+
+	Vulkan::BufferCreateInfo info = {};
+	info.size = buffer.width * buffer.height * sizeof(uint32_t);
+	info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	info.domain = Vulkan::BufferDomain::CachedHost;
+	if (!buffer.buffer || buffer.buffer->get_create_info().size < info.size)
+		buffer.buffer = device.create_buffer(info);
+
+	auto cmd = device.request_command_buffer();
+	cmd->copy_image_to_buffer(*buffer.buffer, *handle, 0, {}, { buffer.width, buffer.height, 1 }, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+
+	buffer.fence.reset();
+	device.submit(cmd, &buffer.fence);
+}
+
+void CommandProcessor::scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height,
+                                    const ScanoutOptions &opts)
+{
+	VIScanoutBuffer scanout;
+	scanout_async_buffer(scanout, opts);
+
+	if (!scanout.width || !scanout.height)
 	{
 		width = 0;
 		height = 0;
@@ -990,28 +1229,14 @@ void CommandProcessor::scanout_sync(std::vector<RGBA> &colors, unsigned &width, 
 		return;
 	}
 
-	width = handle->get_width();
-	height = handle->get_height();
-
-	Vulkan::BufferCreateInfo info = {};
-	info.size = width * height * sizeof(uint32_t);
-	info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	info.domain = Vulkan::BufferDomain::CachedHost;
-	auto readback = device.create_buffer(info);
-
-	auto cmd = device.request_command_buffer();
-	cmd->copy_image_to_buffer(*readback, *handle, 0, {}, { width, height, 1 }, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
-	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-	             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-
-	Vulkan::Fence fence;
-	device.submit(cmd, &fence);
-	fence->wait();
-
+	width = scanout.width;
+	height = scanout.height;
 	colors.resize(width * height);
-	memcpy(colors.data(), device.map_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT),
+
+	scanout.fence->wait();
+	memcpy(colors.data(), device.map_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT),
 	       width * height * sizeof(uint32_t));
-	device.unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
+	device.unmap_host_buffer(*scanout.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
 }
 
 void CommandProcessor::FenceExecutor::notify_work_locked(const CoherencyOperation &work)

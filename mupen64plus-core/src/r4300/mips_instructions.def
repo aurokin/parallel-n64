@@ -49,6 +49,16 @@
 #include "../main/device.h"
 #include "fpu.h"
 
+/* Doubleword stores write two words, possibly two decoded instructions;
+ * check both (both lie in the same page for an aligned doubleword). */
+#define CHECK_MEMORY_DWORD() \
+   do { \
+      CHECK_MEMORY(); \
+      address += 4; \
+      CHECK_MEMORY(); \
+      address -= 4; \
+   } while (0)
+
 DECLARE_INSTRUCTION(NI)
 {
    DebugMessage(M64MSG_ERROR, "NI() @ 0x%" PRIX32, PCADDR);
@@ -60,7 +70,20 @@ DECLARE_INSTRUCTION(NI)
  * Valid instructions this core does not implement use NI and still halt. */
 DECLARE_INSTRUCTION(RESERVED)
 {
-   DebugMessage(M64MSG_WARNING, "reserved opcode: %" PRIX32 ":%" PRIX32, PCADDR, *fast_mem_access(PCADDR));
+   uint32_t opcode = *fast_mem_access(PCADDR);
+   DebugMessage(M64MSG_WARNING, "reserved opcode: %" PRIX32 ":%" PRIX32, PCADDR, opcode);
+   /* An encoding under COP1 that the FPU does not implement is handed to
+    * the FPU rather than rejected by the integer unit: with CU1 clear it
+    * is a coprocessor-unusable exception, otherwise a floating-point
+    * exception with the unimplemented-operation cause (FCR31 bit 17). */
+   if ((opcode >> 26) == 0x11)
+   {
+      if (check_cop1_unusable()) return;
+      FCR31 = (FCR31 & ~UINT32_C(0x0003F000)) | UINT32_C(0x00020000);
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    set_exception_cause(CP0_CAUSE_EXCCODE_RI);
    exception_general();
 }
@@ -95,9 +118,32 @@ DECLARE_JUMP(BNE,     PCADDR + (iimmediate+1)*4, irs != irt, &reg[0], 0, 0)
 DECLARE_JUMP(BLEZ,    PCADDR + (iimmediate+1)*4, irs <= 0,   &reg[0], 0, 0)
 DECLARE_JUMP(BGTZ,    PCADDR + (iimmediate+1)*4, irs > 0,    &reg[0], 0, 0)
 
+/* ADD, ADDI, SUB and their doubleword forms raise Integer Overflow when the
+ * signed result does not fit (32 bits for the word forms, which use the low
+ * words of their operands) and then leave the destination unchanged, even
+ * when it is r0 (n64-systemtest overflow_exception; ares
+ * cpu/interpreter-ipu.cpp). Compilers emit the non-trapping forms for C. */
+#define RAISE_OVERFLOW() \
+   do { \
+      set_exception_cause(CP0_CAUSE_EXCCODE_OV); \
+      exception_general(); \
+   } while (0)
+#define ADD32_OVERFLOWS(a, b, sum) (((~((a) ^ (b))) & ((a) ^ (sum))) >> 31)
+#define SUB32_OVERFLOWS(a, b, diff) ((((a) ^ (b)) & ((a) ^ (diff))) >> 31)
+#define ADD64_OVERFLOWS(a, b, sum) (((~((a) ^ (b))) & ((a) ^ (sum))) >> 63)
+#define SUB64_OVERFLOWS(a, b, diff) ((((a) ^ (b)) & ((a) ^ (diff))) >> 63)
+
 DECLARE_INSTRUCTION(ADDI)
 {
-   irt = SE32((uint32_t)irs32 + (uint32_t)iimmediate);
+   const uint32_t a = (uint32_t)irs32, b = (uint32_t)(int32_t)iimmediate;
+   const uint32_t sum = a + b;
+   if (ADD32_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&irt != &reg[0])
+      irt = SE32(sum);
    ADD_TO_PC(1);
 }
 
@@ -153,7 +199,15 @@ DECLARE_JUMP(BGTZL,   PCADDR + (iimmediate+1)*4, irs > 0,    &reg[0], 1, 0)
 
 DECLARE_INSTRUCTION(DADDI)
 {
-   irt = irs + iimmediate;
+   const uint64_t a = (uint64_t)irs, b = (uint64_t)(int64_t)iimmediate;
+   const uint64_t sum = a + b;
+   if (ADD64_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&irt != &reg[0])
+      irt = (int64_t)sum;
    ADD_TO_PC(1);
 }
 
@@ -351,7 +405,11 @@ DECLARE_INSTRUCTION(LWR)
        uint32_t old_mask = BITS_ABOVE_MASK32(((lsaddr & 3) + 1) * 8);
        /* How many bits down do we want to add the new value in? */
        int new_shift = (3 - (lsaddr & 3)) * 8;
-       *lsrtp = SE32(((uint32_t) *lsrtp & old_mask) | ((uint32_t) word >> new_shift));
+       /* A partial LWR merges into the low word and keeps bits 63:32; only
+        * the full-word case above sign-extends (n64-systemtest rdram "LWR";
+        * ares cpu/interpreter-ipu.cpp LWR). */
+       *lsrtp = (int64_t)(((uint64_t) *lsrtp & UINT64_C(0xFFFFFFFF00000000))
+             | (((uint32_t) *lsrtp & old_mask) | ((uint32_t) word >> new_shift)));
      }
    }
 }
@@ -443,7 +501,7 @@ DECLARE_INSTRUCTION(SDL)
      address = lsaddr;
      cpu_dword = *lsrtp;
      write_dword_in_memory();
-     CHECK_MEMORY();
+     CHECK_MEMORY_DWORD();
    }
    else
    {
@@ -460,7 +518,7 @@ DECLARE_INSTRUCTION(SDL)
        int new_shift = (lsaddr & 7) * 8;
        cpu_dword = (old_word & old_mask) | ((uint64_t) *lsrtp >> new_shift);
        write_dword_in_memory();
-       CHECK_MEMORY();
+       CHECK_MEMORY_DWORD();
      }
    }
 }
@@ -476,7 +534,7 @@ DECLARE_INSTRUCTION(SDR)
    {
      cpu_dword = *lsrtp;
      write_dword_in_memory();
-     CHECK_MEMORY();
+     CHECK_MEMORY_DWORD();
    }
    else
    {
@@ -492,7 +550,7 @@ DECLARE_INSTRUCTION(SDR)
        int new_shift = (7 - (lsaddr & 7)) * 8;
        cpu_dword = (old_word & old_mask) | (*lsrtp << new_shift);
        write_dword_in_memory();
-       CHECK_MEMORY();
+       CHECK_MEMORY_DWORD();
      }
    }
 }
@@ -546,6 +604,8 @@ DECLARE_INSTRUCTION(LL)
      {
     *lsrtp = SE32(*lsrtp);
     llbit = 1;
+    /* LLAddr holds bits 35:4 of the load's physical address. */
+    g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
      }
 }
 
@@ -559,7 +619,10 @@ DECLARE_INSTRUCTION(LLD)
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
    if (address)
+   {
       llbit = 1;
+      g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
+   }
 }
 
 DECLARE_INSTRUCTION(LWC1)
@@ -633,7 +696,7 @@ DECLARE_INSTRUCTION(SCD)
       address = lsaddr;
       cpu_dword = *lsrtp;
       write_dword_in_memory();
-      CHECK_MEMORY();
+      CHECK_MEMORY_DWORD();
       /* A faulting store (address cleared by the TLB miss) raised an
        * exception; the instruction did not complete, so rt is unchanged. */
       if (address)
@@ -669,7 +732,7 @@ DECLARE_INSTRUCTION(SDC1)
    address = lslfaddr;
    cpu_dword = *((uint64_t*) reg_cop1_double[lslfft]);
    write_dword_in_memory();
-   CHECK_MEMORY();
+   CHECK_MEMORY_DWORD();
 }
 
 DECLARE_INSTRUCTION(SD)
@@ -680,7 +743,7 @@ DECLARE_INSTRUCTION(SD)
    address = lsaddr;
    cpu_dword = *lsrtp;
    write_dword_in_memory();
-   CHECK_MEMORY();
+   CHECK_MEMORY_DWORD();
 }
 
 /* COP0 */
@@ -690,7 +753,7 @@ DECLARE_INSTRUCTION(MFC0)
    {
       case CP0_RANDOM_REG:
          cp0_update_count();
-         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index(g_cp0_regs);
+         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_value(g_cp0_regs);
          break;
       case CP0_COUNT_REG:
          cp0_update_count();
@@ -718,12 +781,16 @@ DECLARE_INSTRUCTION(DMFC0)
    {
       case CP0_RANDOM_REG:
          cp0_update_count();
-         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index(g_cp0_regs);
+         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_value(g_cp0_regs);
          break;
       case CP0_COUNT_REG:
          cp0_update_count();
          break;
+      /* The address registers are 64 bits wide and hold the
+       * sign-extended 32-bit address. */
+      case CP0_BADVADDR_REG:
       case CP0_EPC_REG:
+      case CP0_ERROREPC_REG:
          rrt = SE32(g_cp0_regs[rfs]);
          ADD_TO_PC(1);
          return;
@@ -741,6 +808,28 @@ DECLARE_INSTRUCTION(DMFC0)
 
    rrt = g_cp0_regs[rfs];
    ADD_TO_PC(1);
+}
+
+/* After an MTC0 to Status or Cause, an interrupt the write enabled or raised
+ * is taken at the next instruction boundary (ares checks interrupts between
+ * instructions). Outside a delay slot that is the next instruction: deliver
+ * it now with PC advanced, so EPC is that instruction. In a delay slot the
+ * boundary is after the branch: check_interrupt has queued the interrupt at
+ * the current Count and the branch's own interrupt check, run with PC at its
+ * target (or fall-through), takes it with EPC = that address and BD clear.
+ * Taking it here would set BD with EPC = the slot, and the ERET would run the
+ * MTC0 again and drop the branch. */
+static void deliver_interrupt_after_mtc0(void)
+{
+   cp0_update_count();
+   check_interrupt();
+   if (g_dev.r4300.delay_slot)
+      return;
+   ADD_TO_PC(1);
+   interrupt_unsafe_state = 1;
+   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
+   interrupt_unsafe_state = 0;
+   ADD_TO_PC(-1);
 }
 
 DECLARE_INSTRUCTION(MTC0)
@@ -769,7 +858,7 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_PAGEMASK_REG] = rrt32 & UINT32_C(0x01FFE000);
       break;
     case CP0_WIRED_REG:
-      g_cp0_regs[CP0_WIRED_REG] = rrt32;
+      g_cp0_regs[CP0_WIRED_REG] = rrt32 & UINT32_C(0x0000003F);
       g_cp0_regs[CP0_RANDOM_REG] = UINT32_C(31);
       break;
     case CP0_BADVADDR_REG:
@@ -777,10 +866,9 @@ DECLARE_INSTRUCTION(MTC0)
     case CP0_COUNT_REG:
       cp0_update_count();
       interrupt_unsafe_state = 1;
-      if (next_interrupt <= g_cp0_regs[CP0_COUNT_REG]) gen_interrupt();
+      if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
       interrupt_unsafe_state = 0;
-      translate_event_queue(rrt32);
-      g_cp0_regs[CP0_COUNT_REG] = rrt32;
+      translate_event_queue(rrt32);   /* also writes Count */
       break;
     case CP0_ENTRYHI_REG:
       g_cp0_regs[CP0_ENTRYHI_REG] = rrt32 & UINT32_C(0xFFFFE0FF);
@@ -793,27 +881,25 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_IP7;
       break;
     case CP0_STATUS_REG:
+      rrt32 &= ~(1 << 19); /* 19th bit isn't writable */
+
       if((rrt32 & CP0_STATUS_FR) != (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_FR))
       {
           shuffle_fpr_data(g_cp0_regs[CP0_STATUS_REG], rrt32);
           set_fpr_pointers(rrt32);
       }
       g_cp0_regs[CP0_STATUS_REG] = rrt32;
-      cp0_update_count();
-      ADD_TO_PC(1);
-      check_interrupt();
-      interrupt_unsafe_state = 1;
-      if (next_interrupt <= g_cp0_regs[CP0_COUNT_REG]) gen_interrupt();
-      interrupt_unsafe_state = 0;
-      ADD_TO_PC(-1);
+      deliver_interrupt_after_mtc0();
       break;
     case CP0_CAUSE_REG:
       /* Only IP0-IP1 are writable; the other IP bits follow interrupt lines. */
       g_cp0_regs[CP0_CAUSE_REG] = (g_cp0_regs[CP0_CAUSE_REG] & ~(CP0_CAUSE_IP0 | CP0_CAUSE_IP1))
          | (rrt32 & (CP0_CAUSE_IP0 | CP0_CAUSE_IP1));
-      /* Queue a check so an enabled software interrupt is delivered at the
-       * next interrupt point, in every engine. */
-      check_interrupt();
+      /* An enabled software interrupt is taken at the next instruction
+       * boundary, as after a Status write; waiting for the next branch's
+       * interrupt check would let following code mask it again
+       * (n64-systemtest exception_instructions "SoftwareInterrupt*"). */
+      deliver_interrupt_after_mtc0();
       break;
     case CP0_EPC_REG:
       g_cp0_regs[CP0_EPC_REG] = rrt32;
@@ -821,7 +907,9 @@ DECLARE_INSTRUCTION(MTC0)
     case CP0_PREVID_REG:
       break;
     case CP0_CONFIG_REG:
-      g_cp0_regs[CP0_CONFIG_REG] = rrt32;
+      /* K0, CU, BE and EP are writable; the rest is fixed. */
+      g_cp0_regs[CP0_CONFIG_REG] = (g_cp0_regs[CP0_CONFIG_REG] & ~UINT32_C(0x0F00800F))
+         | (rrt32 & UINT32_C(0x0F00800F));
       break;
     case CP0_LLADDR_REG:
       g_cp0_regs[CP0_LLADDR_REG] = rrt32;
@@ -864,6 +952,9 @@ DECLARE_INSTRUCTION(MTC0)
       stop=1;
   }
   ADD_TO_PC(1);
+  /* A VI taken by the Count, Status or Cause check above ends the frame
+   * only now that the write is complete and PC is the next instruction. */
+  take_deferred_frame_end();
 }
 
 /* COP1 */
@@ -891,11 +982,11 @@ DECLARE_INSTRUCTION(CFC1)
    if (check_cop1_unusable()) return;
    if (rfs==31)
    {
-      rrt32 = SE32(FCR31);
+      rrt = SE32(FCR31);
    }
    if (rfs==0)
    {
-      rrt32 = SE32(FCR0);
+      rrt = SE32(FCR0);
    }
    ADD_TO_PC(1);
 }
@@ -1654,10 +1745,16 @@ DECLARE_INSTRUCTION(DSRAV)
 
 DECLARE_INSTRUCTION(MULT)
 {
-   int64_t temp;
-   temp = rrs * rrt;
-   hi = temp >> 32;
-   lo = SE32(temp);
+   /* The VR4300 multiplies the whole 64-bit rs by rt sign-extended from bit
+    * 34, and LO/HI are the sign-extended low and high words of the 64-bit
+    * product. For sign-extended 32-bit operands, the only ones the
+    * architecture defines, that is the plain 32 x 32 product; otherwise it
+    * is what hardware returns (n64-systemtest arithmetic/mul.rs "MULT" and
+    * "MULT (randomized)"; ares cpu/interpreter-ipu.cpp MULT). */
+   const uint64_t rt35 = (uint64_t)((int64_t)((uint64_t)rrt << 29) >> 29);
+   const uint64_t product = (uint64_t)rrs * rt35;
+   hi = SE32(product >> 32);
+   lo = SE32(product);
    ADD_TO_PC(1);
 }
 
@@ -1819,7 +1916,15 @@ DECLARE_INSTRUCTION(DDIVU)
 
 DECLARE_INSTRUCTION(ADD)
 {
-   rrd = SE32((uint32_t) rrs32 + (uint32_t) rrt32);
+   const uint32_t a = (uint32_t)rrs32, b = (uint32_t)rrt32;
+   const uint32_t sum = a + b;
+   if (ADD32_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = SE32(sum);
    ADD_TO_PC(1);
 }
 
@@ -1831,7 +1936,15 @@ DECLARE_INSTRUCTION(ADDU)
 
 DECLARE_INSTRUCTION(SUB)
 {
-   rrd = SE32((uint32_t) rrs32 - (uint32_t) rrt32);
+   const uint32_t a = (uint32_t)rrs32, b = (uint32_t)rrt32;
+   const uint32_t diff = a - b;
+   if (SUB32_OVERFLOWS(a, b, diff))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = SE32(diff);
    ADD_TO_PC(1);
 }
 
@@ -1882,7 +1995,15 @@ DECLARE_INSTRUCTION(SLTU)
 
 DECLARE_INSTRUCTION(DADD)
 {
-   rrd = (uint64_t) rrs + (uint64_t) rrt;
+   const uint64_t a = (uint64_t)rrs, b = (uint64_t)rrt;
+   const uint64_t sum = a + b;
+   if (ADD64_OVERFLOWS(a, b, sum))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = (int64_t)sum;
    ADD_TO_PC(1);
 }
 
@@ -1894,7 +2015,15 @@ DECLARE_INSTRUCTION(DADDU)
 
 DECLARE_INSTRUCTION(DSUB)
 {
-   rrd = rrs - rrt;
+   const uint64_t a = (uint64_t)rrs, b = (uint64_t)rrt;
+   const uint64_t diff = a - b;
+   if (SUB64_OVERFLOWS(a, b, diff))
+   {
+      RAISE_OVERFLOW();
+      return;
+   }
+   if (&rrd != &reg[0])
+      rrd = (int64_t)diff;
    ADD_TO_PC(1);
 }
 
@@ -2141,10 +2270,12 @@ DECLARE_INSTRUCTION(TLBP)
 DECLARE_INSTRUCTION(ERET)
 {
    cp0_update_count();
+   /* An error exception (reset, NMI) returns through ErrorEPC and clears
+    * ERL; any other exception returns through EPC and clears EXL. */
    if (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_ERL)
    {
-     DebugMessage(M64MSG_ERROR, "error in ERET");
-     stop=1;
+     g_cp0_regs[CP0_STATUS_REG] &= ~CP0_STATUS_ERL;
+     generic_jump_to(g_cp0_regs[CP0_ERROREPC_REG]);
    }
    else
    {
@@ -2154,6 +2285,6 @@ DECLARE_INSTRUCTION(ERET)
    llbit = 0;
    check_interrupt();
    last_addr = PCADDR;
-   if (next_interrupt <= g_cp0_regs[CP0_COUNT_REG]) gen_interrupt();
+   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
 }
 

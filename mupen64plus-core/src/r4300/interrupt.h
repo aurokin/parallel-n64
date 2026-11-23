@@ -30,6 +30,18 @@ void init_interrupt(void);
 // (e.g. in the middle of an instruction)
 extern int interrupt_unsafe_state;
 
+/* The frontend gets control at a frame end (the VI) and may save or load a
+ * state there, so the core never yields to it inside an instruction. A VI
+ * taken by an interrupt check inside an instruction (interrupt_unsafe_state)
+ * or inside a branch delay slot leaves the switch pending. An instruction that
+ * may take such a check (MTC0, a store to MI_INTR_MASK) calls this when it has
+ * finished: outside a delay slot the switch happens there; in a delay slot it
+ * happens at the branch's own interrupt check, which ends the branch. */
+void take_deferred_frame_end(void);
+
+/* Drops a pending frame end left by an earlier run (power-on). */
+void clear_deferred_frame_end(void);
+
 void raise_maskable_interrupt(uint32_t cause);
 
 void gen_interrupt(void);
@@ -42,6 +54,12 @@ void add_interrupt_event(int type, unsigned int delay);
 unsigned int get_event(int type);
 int has_interrupt_event(int type);
 int get_next_event_type(void);
+
+/* The queue holds at most this many events: add_interrupt_event_count drops
+ * (and logs) one more. A saved queue is therefore at most
+ * EVENT_QUEUE_CAPACITY (type, count) pairs and the terminator. */
+#define EVENT_QUEUE_CAPACITY 16
+#define EVENT_QUEUE_SAVE_SIZE (EVENT_QUEUE_CAPACITY * 8 + 4)
 
 int save_eventqueue_infos(char *buf);
 void load_eventqueue_infos(char *buf);

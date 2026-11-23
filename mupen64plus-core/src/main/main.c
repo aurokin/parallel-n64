@@ -166,7 +166,6 @@ int main_set_core_defaults(void)
 
    /* parameters controlling the operation of the core */
    ConfigSetDefaultFloat(g_CoreConfig, "Version", (float) CONFIG_PARAM_VERSION,  "Mupen64Plus Core config parameter set version number.  Please don't change this version number.");
-   ConfigSetDefaultBool(g_CoreConfig, "OnScreenDisplay", 1, "Draw on-screen display if True, otherwise don't draw OSD");
 #if defined(DYNAREC)
    ConfigSetDefaultInt(g_CoreConfig, "R4300Emulator", 2, "Use Pure Interpreter if 0, Cached Interpreter if 1, or Dynamic Recompiler if 2 or more");
 #else
@@ -175,8 +174,6 @@ int main_set_core_defaults(void)
    ConfigSetDefaultBool(g_CoreConfig, "NoCompiledJump", 0, "Disable compiled jump commands in dynamic recompiler (should be set to False) ");
    ConfigSetDefaultBool(g_CoreConfig, "DisableExtraMem", 0, "Disable 4MB expansion RAM pack. May be necessary for some games");
    ConfigSetDefaultBool(g_CoreConfig, "EnableDebugger", 0, "Activate the R4300 debugger when ROM execution begins, if core was built with Debugger support");
-   ConfigSetDefaultInt(g_CoreConfig, "CountPerOp", 0, "Force number of cycles per emulated instruction.");
-   ConfigSetDefaultBool(g_CoreConfig, "DelaySI", 1, "Delay interrupt after DMA SI read/write");
 
    if (bSaveConfig)
       ConfigSaveSection("Core");
@@ -297,14 +294,6 @@ void new_vi(void)
    gs_apply_cheats();
 
    main_check_inputs();
-
-#if 0
-   timed_sections_refresh();
-
-   pause_loop();
-
-   apply_speed_limiter();
-#endif
 }
 
 static void dummy_save(void *user_data)
@@ -314,10 +303,15 @@ static void dummy_save(void *user_data)
 /*********************************************************************************************************
 * emulation thread - runs the core
 */
+size_t main_configured_rdram_size(void)
+{
+   return (ConfigGetParamInt(g_CoreConfig, "DisableExtraMem") || ROM_PARAMS.disableextramem)
+         ? 0x400000 : 0x800000;
+}
+
 m64p_error main_init(void)
 {
    size_t i;
-   unsigned int disable_extra_mem;
    size_t eeprom_size = eeprom_size_with_legacy_save(
          ROM_SETTINGS.savetype == EEPROM_16KB ? 0x800 :
          ROM_SETTINGS.savetype == EEPROM_4KB ? 0x200 : 0,
@@ -327,11 +321,6 @@ m64p_error main_init(void)
 
    /* set some other core parameters based on the config file values */
    no_compiled_jump = ConfigGetParamBool(g_CoreConfig, "NoCompiledJump");
-   disable_extra_mem = ConfigGetParamInt(g_CoreConfig, "DisableExtraMem")
-         || ROM_PARAMS.disableextramem;
-#if 0
-   count_per_op = ConfigGetParamInt(g_CoreConfig, "CountPerOp");
-#endif
 
    if (count_per_op <= 0)
       count_per_op = 2;
@@ -363,7 +352,7 @@ m64p_error main_init(void)
          g_rom, g_rom_size,
          NULL, dummy_save, saved_memory.flashram,
          NULL, dummy_save, saved_memory.sram,
-         g_rdram, (disable_extra_mem == 0) ? 0x800000 : 0x400000,
+         g_rdram, main_configured_rdram_size(),
          NULL,dummy_save,saved_memory.eeprom,
          eeprom_size,
          eeprom_size == 0x800 ? 0xc000 :

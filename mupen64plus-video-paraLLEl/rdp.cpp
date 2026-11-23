@@ -1,11 +1,9 @@
 #include "rdp.hpp"
 #include "rdp_command_ingest.hpp"
-#include "rdp_frame_fallback_policy.hpp"
 #include "rdp_frame_mapping.hpp"
 #include "rdp_init_policy.hpp"
-#include "rdp_retro_image_mapping.hpp"
-#include "rdp_scanout_fallback.hpp"
-#include "rdp_vulkan_glue.hpp"
+#include "savestate_timing.hpp"
+#include "timeline_trace_file.hpp"
 #include "Gfx #1.3.h"
 #include "parallel.h"
 #include "z64.h"
@@ -13,6 +11,8 @@
 #include "parallel-rdp/parallel-rdp/rdp_hires_capability_policy.hpp"
 #include <assert.h>
 #include <stdlib.h>
+#include <cstring>
+#include <chrono>
 #include <cstdio>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -32,7 +32,33 @@ static int cmd_ptr;
 static uint32_t cmd_data[0x00040000 >> 2];
 static uint64_t pending_timeline_value, timeline_value;
 
+static unique_ptr<Util::TimelineTraceFile> timeline_trace_file;
+static detail::SaveTiming save_timing;
+
+// Renderer state a load (or a power-on) gave while no renderer existed: before
+// the first context reset, or between a context destroy and the next reset.
+// The savestate hooks stay attached for the whole content session, so a save
+// in that window reports this, and the next renderer starts from it.
+static struct PendingRendererState
+{
+	bool has_noise = false;
+	uint32_t noise = 0;
+	bool has_vi = false;
+	uint8_t vi[VIFrameState::savestate_size] = {};
+	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
+} pending_state;
 static unique_ptr<CommandProcessor> frontend;
+
+static void apply_pending_renderer_state()
+{
+	if (pending_state.has_noise)
+		frontend->set_noise_state(pending_state.noise);
+	if (pending_state.has_vi)
+		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi));
+	if (!pending_state.hidden.empty())
+		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
+	pending_state = {};
+}
 static unique_ptr<Device> device;
 static unique_ptr<Context> context;
 static QueryPoolHandle begin_ts, end_ts;
@@ -45,7 +71,9 @@ unsigned upscaling = 1;
 unsigned downscaling_steps = 0;
 bool native_texture_lod = false;
 bool native_tex_rect = true;
-bool synchronous, divot_filter, gamma_dither, vi_aa, vi_scale, dither_filter, interlacing;
+bool divot_filter = true, gamma_dither = true;
+bool vi_aa = true, vi_scale = true, dither_filter = true;
+bool interlacing = true;
 bool hires_textures = false;
 unsigned hires_filter = 2;
 unsigned hires_memory_mb = 0;
@@ -231,7 +259,6 @@ void process_commands()
 
 	detail::CommandIngestHooks hooks = {};
 	hooks.frontend_available = bool(frontend);
-	hooks.synchronous = synchronous;
 
 	struct CallbackState
 	{
@@ -309,6 +336,9 @@ void begin_frame()
 
 bool init()
 {
+	const char *timing_env = getenv("PARALLEL_N64_SAVE_TIMING");
+	save_timing.enabled = timing_env && *timing_env && strcmp(timing_env, "0") != 0;
+
 	if (!detail::init_prerequisites_met(context.get(), vulkan))
 		return false;
 
@@ -345,6 +375,8 @@ bool init()
 			features.descriptor_indexing_features.descriptorBindingPartiallyBound;
 	hires_support.descriptor_binding_update_after_bind =
 			features.descriptor_indexing_features.descriptorBindingSampledImageUpdateAfterBind;
+	hires_support.descriptor_binding_update_unused_while_pending =
+			features.descriptor_indexing_features.descriptorBindingUpdateUnusedWhilePending;
 	const uint32_t max_hires_update_after_bind_sampled_images =
 			features.descriptor_indexing_properties.maxDescriptorSetUpdateAfterBindSampledImages;
 	const detail::HiresDescriptorRequirement hires_requirement =
@@ -359,13 +391,7 @@ bool init()
 	uintptr_t offset = host_mem_plan.offset;
 
 	if (!features.supports_external_memory_host)
-	{
 		log_cb(RETRO_LOG_WARN, "VK_EXT_external_memory_host is not supported by this device. Application might run slower because of this.\n");
-	}
-	else
-	{
-		// Keep current behavior: no extra logging on aligned-path success.
-	}
 
 	CommandProcessorFlags flags = 0;
 	switch (upscaling)
@@ -386,6 +412,9 @@ bool init()
 			break;
 
 		default:
+			/* Logged too, so a 1x run is visible in the log (the regression
+			 * runner checks the scale a session actually used). */
+			log_cb(RETRO_LOG_INFO, "Using 1x upscaling!\n");
 			break;
 	}
 
@@ -407,13 +436,14 @@ bool init()
 	if (hires_textures)
 	{
 		log_cb(RETRO_LOG_INFO,
-		       "Hi-res capability check: descriptor_indexing=%u runtime_descriptor_array=%u sampled_image_array_non_uniform_indexing=%u descriptor_binding_variable_descriptor_count=%u descriptor_binding_partially_bound=%u descriptor_binding_update_after_bind=%u maxDescriptorSetUpdateAfterBindSampledImages=%u cache_path=%s.\n",
+		       "Hi-res capability check: descriptor_indexing=%u runtime_descriptor_array=%u sampled_image_array_non_uniform_indexing=%u descriptor_binding_variable_descriptor_count=%u descriptor_binding_partially_bound=%u descriptor_binding_update_after_bind=%u descriptor_binding_update_unused_while_pending=%u maxDescriptorSetUpdateAfterBindSampledImages=%u cache_path=%s.\n",
 		       hires_support.descriptor_indexing ? 1u : 0u,
 		       hires_support.runtime_descriptor_array ? 1u : 0u,
 		       hires_support.sampled_image_array_non_uniform_indexing ? 1u : 0u,
 		       hires_support.descriptor_binding_variable_descriptor_count ? 1u : 0u,
 		       hires_support.descriptor_binding_partially_bound ? 1u : 0u,
 		       hires_support.descriptor_binding_update_after_bind ? 1u : 0u,
+		       hires_support.descriptor_binding_update_unused_while_pending ? 1u : 0u,
 		       max_hires_update_after_bind_sampled_images,
 		       cache_paths.empty() ? "<empty>" : cache_paths.front().c_str());
 	}
@@ -442,12 +472,21 @@ bool init()
 	pending_timeline_value = 0;
 	width = 0;
 	height = 0;
+	apply_pending_renderer_state();
 	return true;
 }
 
 void deinit()
 {
+	auto timing = save_timing.report();
+	if (!timing.empty())
+	{
+		fputs(timing.c_str(), stderr);
+		fflush(stderr);
+	}
+	save_timing.clear();
 	detail::clear_deinit_state(begin_ts, end_ts, retro_image_handles, retro_images, frontend, device, context);
+	timeline_trace_file.reset();
 }
 
 static void complete_frame_error()
@@ -478,7 +517,22 @@ static void complete_frame_error()
 	unsigned index = vulkan->get_sync_index(vulkan->handle);
 	assert(index < retro_images.size());
 
-	detail::populate_retro_image_slot(retro_images[index], image->get_image(), image->get_view().get_view());
+	retro_images[index].image_view = image->get_view().get_view();
+	retro_images[index].image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	retro_images[index].create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	retro_images[index].create_info.image = image->get_image();
+	retro_images[index].create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	retro_images[index].create_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+	retro_images[index].create_info.subresourceRange.baseMipLevel = 0;
+	retro_images[index].create_info.subresourceRange.baseArrayLayer = 0;
+	retro_images[index].create_info.subresourceRange.levelCount = 1;
+	retro_images[index].create_info.subresourceRange.layerCount = 1;
+	retro_images[index].create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	retro_images[index].create_info.components.r = VK_COMPONENT_SWIZZLE_R;
+	retro_images[index].create_info.components.g = VK_COMPONENT_SWIZZLE_G;
+	retro_images[index].create_info.components.b = VK_COMPONENT_SWIZZLE_B;
+	retro_images[index].create_info.components.a = VK_COMPONENT_SWIZZLE_A;
 
 	vulkan->set_image(vulkan->handle, &retro_images[index], 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
 	width = image->get_width();
@@ -490,16 +544,12 @@ static void complete_frame_error()
 
 void complete_frame()
 {
-	if (detail::handle_complete_frame_fallback(
-			    bool(frontend),
-			    bool(device),
-			    [&]() {
-				    complete_frame_error();
-			    },
-			    [&]() {
-				    device->next_frame_context();
-			    }))
+	if (!frontend)
+	{
+		complete_frame_error();
+		device->next_frame_context();
 		return;
+	}
 
 	timeline_value = frontend->signal_timeline();
 
@@ -510,40 +560,50 @@ void complete_frame()
 			gfx_info);
 
 	ScanoutOptions opts = detail::make_scanout_options(
-			vi_aa, vi_scale, dither_filter, divot_filter, gamma_dither, downscaling_steps, overscan);
+			vi_aa, vi_scale, dither_filter, divot_filter, gamma_dither, interlacing, downscaling_steps, overscan);
 	auto image = frontend->scanout(opts);
 	unsigned index = vulkan->get_sync_index(vulkan->handle);
 
-	image = detail::ensure_scanout_image(
-			image,
-			[&]() {
-				return device->create_image(detail::make_null_scanout_image_info());
-			},
-			[&]() {
-				return device->request_command_buffer();
-			},
-			[&](Vulkan::CommandBufferHandle &cmd, Vulkan::ImageHandle &target_image) {
-				cmd->image_barrier(*target_image,
-						VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-						VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
-						VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-			},
-			[&](Vulkan::CommandBufferHandle &cmd, Vulkan::ImageHandle &target_image) {
-				cmd->clear_image(*target_image, {});
-			},
-			[&](Vulkan::CommandBufferHandle &cmd, Vulkan::ImageHandle &target_image) {
-				cmd->image_barrier(*target_image,
-						VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-						VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-						VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-			},
-			[&](Vulkan::CommandBufferHandle &cmd) {
-				device->submit(cmd);
-			});
+	if (!image)
+	{
+		auto info = Vulkan::ImageCreateInfo::immutable_2d_image(1, 1, VK_FORMAT_R8G8B8A8_UNORM);
+		info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+			VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+		info.misc = IMAGE_MISC_MUTABLE_SRGB_BIT;
+		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+		image = device->create_image(info);
+
+		auto cmd = device->request_command_buffer();
+		cmd->image_barrier(*image,
+				VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+				VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+		cmd->clear_image(*image, {});
+		cmd->image_barrier(*image,
+				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+		device->submit(cmd);
+	}
 
 	assert(index < retro_images.size());
 
-	detail::populate_retro_image_slot(retro_images[index], image->get_image(), image->get_view().get_view());
+	retro_images[index].image_view = image->get_view().get_view();
+	retro_images[index].image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	retro_images[index].create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+	retro_images[index].create_info.image = image->get_image();
+	retro_images[index].create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+	retro_images[index].create_info.format = VK_FORMAT_R8G8B8A8_UNORM;
+	retro_images[index].create_info.subresourceRange.baseMipLevel = 0;
+	retro_images[index].create_info.subresourceRange.baseArrayLayer = 0;
+	retro_images[index].create_info.subresourceRange.levelCount = 1;
+	retro_images[index].create_info.subresourceRange.layerCount = 1;
+	retro_images[index].create_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	retro_images[index].create_info.components.r = VK_COMPONENT_SWIZZLE_R;
+	retro_images[index].create_info.components.g = VK_COMPONENT_SWIZZLE_G;
+	retro_images[index].create_info.components.b = VK_COMPONENT_SWIZZLE_B;
+	retro_images[index].create_info.components.a = VK_COMPONENT_SWIZZLE_A;
 
 	vulkan->set_image(vulkan->handle, &retro_images[index], 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
 	width = image->get_width();
@@ -571,67 +631,197 @@ bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkIns
                             const char **required_device_layers, unsigned num_required_device_layers,
                             const VkPhysicalDeviceFeatures *required_features)
 {
-	::RDP::detail::CreateDeviceHooks hooks = {};
+	if (!Vulkan::Context::init_loader(get_instance_proc_addr))
+		return false;
+
 	const bool request_bindless = ::RDP::hires_textures && !::RDP::hires_shader_disabled_by_env();
-	hooks.userdata = &::RDP::context;
-	hooks.context_creation_flags = request_bindless ? 0 : Vulkan::CONTEXT_CREATION_DISABLE_BINDLESS_BIT;
 	if (::RDP::hires_textures && log_cb)
 	{
 		log_cb(RETRO_LOG_INFO, "parallel-rdp: %s bindless Vulkan device features for hi-res textures.\n",
 		       request_bindless ? "requesting" : "not requesting");
 	}
-	hooks.init_loader = [](PFN_vkGetInstanceProcAddr proc_addr, void *) -> bool {
-		return Vulkan::Context::init_loader(proc_addr);
-	};
-	hooks.create_context = [](void *userdata) -> void * {
-		auto *ctx_holder = static_cast<std::unique_ptr<Vulkan::Context> *>(userdata);
-		ctx_holder->reset(new Vulkan::Context);
-		return ctx_holder->get();
-	};
-	hooks.init_device_from_instance = [](void *context_ptr,
-			VkInstance init_instance, VkPhysicalDevice init_gpu, VkSurfaceKHR init_surface,
-			const char **req_device_extensions, unsigned req_num_device_extensions,
-			const char **req_device_layers, unsigned req_num_device_layers,
-			const VkPhysicalDeviceFeatures *req_features,
-			uint32_t creation_flags, void *) -> bool {
-		auto *ctx = static_cast<Vulkan::Context *>(context_ptr);
-		return ctx->init_device_from_instance(
-				init_instance, init_gpu, init_surface,
-				req_device_extensions, req_num_device_extensions,
-				req_device_layers, req_num_device_layers,
-				req_features, creation_flags);
-	};
-	hooks.destroy_context = [](void *, void *userdata) {
-		auto *ctx_holder = static_cast<std::unique_ptr<Vulkan::Context> *>(userdata);
-		ctx_holder->reset();
-	};
-	hooks.populate_frontend_context = [](retro_vulkan_context *frontend, void *context_ptr, void *) {
-		auto *ctx = static_cast<Vulkan::Context *>(context_ptr);
-		::RDP::detail::populate_frontend_context_from_context(frontend, *ctx);
-	};
-	hooks.release_device = [](void *context_ptr, void *) {
-		// Frontend owns the device.
-		static_cast<Vulkan::Context *>(context_ptr)->release_device();
-	};
 
-	return ::RDP::detail::create_device_with_hooks(
-			hooks, frontend_context, instance, gpu, surface, get_instance_proc_addr,
-			required_device_extensions, num_required_device_extensions,
-			required_device_layers, num_required_device_layers, required_features);
+	::RDP::context.reset(new Vulkan::Context);
+
+	::Vulkan::Context::SystemHandles handles;
+
+	if (const char *env = getenv("PARALLEL_RDP_TIMELINE_TRACE"))
+	{
+		::RDP::timeline_trace_file.reset(new Util::TimelineTraceFile(env));
+		handles.timeline_trace_file = ::RDP::timeline_trace_file.get();
+	}
+
+	::RDP::context->set_system_handles(handles);
+
+	if (!::RDP::context->init_device_from_instance(
+				instance, gpu, surface, required_device_extensions, num_required_device_extensions,
+				required_features, request_bindless ? 0 : Vulkan::CONTEXT_CREATION_DISABLE_BINDLESS_BIT))
+	{
+		::RDP::context.reset();
+		return false;
+	}
+
+	frontend_context->gpu = ::RDP::context->get_gpu();
+	frontend_context->device = ::RDP::context->get_device();
+	frontend_context->queue = ::RDP::context->get_queue_info().queues[Vulkan::QUEUE_INDEX_GRAPHICS];
+	frontend_context->queue_family_index = ::RDP::context->get_queue_info().family_indices[Vulkan::QUEUE_INDEX_GRAPHICS];
+	frontend_context->presentation_queue = ::RDP::context->get_queue_info().queues[Vulkan::QUEUE_INDEX_GRAPHICS];
+	frontend_context->presentation_queue_family_index = ::RDP::context->get_queue_info().family_indices[Vulkan::QUEUE_INDEX_GRAPHICS];
+
+	// Frontend owns the device.
+	::RDP::context->release_device();
+	return true;
 }
+
+static const VkApplicationInfo parallel_app_info = {
+	VK_STRUCTURE_TYPE_APPLICATION_INFO,
+	nullptr,
+	"paraLLEl-RDP",
+	0,
+	"Granite",
+	0,
+	VK_API_VERSION_1_1,
+};
 
 const VkApplicationInfo *parallel_get_application_info(void)
 {
-	return ::RDP::detail::parallel_application_info();
+	return &parallel_app_info;
 }
 
 extern "C" uint32_t parallel_get_noise_state(void)
 {
-	return RDP::frontend ? RDP::frontend->get_noise_state() : 0;
+	if (RDP::frontend)
+		return RDP::frontend->get_noise_state();
+	return RDP::pending_state.has_noise ? RDP::pending_state.noise : 0;
 }
 
 extern "C" void parallel_set_noise_state(uint32_t base_primitive_index)
 {
 	if (RDP::frontend)
 		RDP::frontend->set_noise_state(base_primitive_index);
+	else
+	{
+		RDP::pending_state.has_noise = true;
+		RDP::pending_state.noise = base_primitive_index;
+	}
+}
+
+static_assert(PARALLEL_VI_STATE_SIZE == RDP::VIFrameState::savestate_size, "PRVI payload size");
+
+extern "C" void parallel_get_vi_state(unsigned char *out)
+{
+	if (RDP::frontend)
+		RDP::frontend->get_vi_frame_state().encode(out);
+	else if (RDP::pending_state.has_vi)
+		memcpy(out, RDP::pending_state.vi, sizeof(RDP::pending_state.vi));
+	else
+		RDP::VIFrameState{}.encode(out);
+}
+
+extern "C" void parallel_power_on(void)
+{
+	// A command split across DPC_END writes would otherwise continue into the
+	// next program's first command.
+	RDP::cmd_cur = 0;
+	RDP::cmd_ptr = 0;
+	if (RDP::frontend)
+		RDP::frontend->power_on();
+	else
+		RDP::pending_state = {};
+}
+
+static_assert(PARALLEL_DP_INGEST_STATE_SIZE == RDP::detail::CommandIngestSavestateSize, "PRDC payload size");
+
+static_assert(PARALLEL_SAVE_TIMING_SAVE_CALL == RDP::detail::SaveTimingSaveCall &&
+              PARALLEL_SAVE_TIMING_LOAD_CALL == RDP::detail::SaveTimingLoadCall, "timing metrics");
+
+extern "C" uint64_t parallel_save_timing_now_us(void)
+{
+	if (!RDP::save_timing.enabled)
+		return 0;
+	return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+			std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+extern "C" void parallel_save_timing_note(int metric, uint64_t started_us)
+{
+	if (RDP::save_timing.enabled)
+		RDP::save_timing.note(unsigned(metric), parallel_save_timing_now_us() - started_us);
+}
+
+extern "C" void parallel_savestate_sync(void)
+{
+	uint64_t started = parallel_save_timing_now_us();
+	if (RDP::frontend)
+		RDP::frontend->idle();
+	parallel_save_timing_note(RDP::detail::SaveTimingSync, started);
+}
+
+extern "C" int parallel_get_dp_ingest(unsigned char *out)
+{
+	RDP::detail::CommandIngestState state;
+	state.cmd_cur = RDP::cmd_cur;
+	state.cmd_ptr = RDP::cmd_ptr;
+	state.cmd_data = RDP::cmd_data;
+	return RDP::detail::encode_command_ingest(state, out);
+}
+
+extern "C" void parallel_set_dp_ingest(const unsigned char *in)
+{
+	RDP::detail::CommandIngestState state;
+	state.cmd_data = RDP::cmd_data;
+	if (in)
+		RDP::detail::decode_command_ingest(state, in);
+	RDP::cmd_cur = state.cmd_cur;
+	RDP::cmd_ptr = state.cmd_ptr;
+}
+
+extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size)
+{
+	if (RDP::frontend)
+	{
+		auto t = RDP::frontend->save_hidden_rdram(packed, packed_size * 4);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveDrain, t.drain_us);
+		if (t.cached)
+			RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveCached, t.cpu_us);
+		else
+		{
+			RDP::save_timing.note(RDP::detail::SaveTimingHiddenSaveCopy, t.gpu_us);
+			RDP::save_timing.note(RDP::detail::SaveTimingHiddenSavePack, t.cpu_us);
+		}
+	}
+	else
+	{
+		const auto &kept = RDP::pending_state.hidden;
+		size_t copied = std::min(kept.size(), packed_size);
+		memcpy(packed, kept.data(), copied);
+		memset(packed + copied, 0xff, packed_size - copied);
+	}
+}
+
+extern "C" void parallel_set_hidden_rdram(const unsigned char *packed, size_t packed_size)
+{
+	if (RDP::frontend)
+	{
+		auto t = RDP::frontend->load_hidden_rdram(packed, packed_size);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadDrain, t.drain_us);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadUnpack, t.cpu_us);
+		RDP::save_timing.note(RDP::detail::SaveTimingHiddenLoadUpload, t.gpu_us);
+	}
+	else if (packed)
+		RDP::pending_state.hidden.assign(packed, packed + packed_size);
+	else
+		RDP::pending_state.hidden.clear();
+}
+
+extern "C" void parallel_set_vi_state(const unsigned char *in)
+{
+	auto state = RDP::VIFrameState::from_savestate(in);
+	if (RDP::frontend)
+		RDP::frontend->set_vi_frame_state(state);
+	else
+	{
+		RDP::pending_state.has_vi = true;
+		state.encode(RDP::pending_state.vi);
+	}
 }

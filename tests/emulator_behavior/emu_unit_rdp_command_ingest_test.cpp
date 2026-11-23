@@ -73,11 +73,10 @@ static void cb_interrupt(void *userdata)
 	h->order.push_back(3);
 }
 
-static CommandIngestHooks make_hooks(CallbackHarness &h, bool frontend, bool synchronous)
+static CommandIngestHooks make_hooks(CallbackHarness &h, bool frontend)
 {
 	CommandIngestHooks hooks = {};
 	hooks.frontend_available = frontend;
-	hooks.synchronous = synchronous;
 	hooks.userdata = &h;
 	hooks.enqueue_command = &cb_enqueue;
 	hooks.signal_timeline = &cb_signal;
@@ -111,11 +110,11 @@ static void test_dram_path_alignment_and_enqueue()
 	uint32_t dpc_current = 0x5u;
 	uint32_t dpc_status = DP_STATUS_FREEZE;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
-	check((dpc_status & DP_STATUS_FREEZE) == 0, "DP_STATUS_FREEZE should be cleared");
+	check((dpc_status & DP_STATUS_FREEZE) != 0, "DP_STATUS_FREEZE belongs to the core and must stay set");
 	check(h.enqueue_calls == 1, "expected one enqueue call for opcode 8");
 	check(h.last_num_words == 8, "unexpected enqueue word count");
 	check(h.last_words.size() == 8, "unexpected payload length");
@@ -123,7 +122,7 @@ static void test_dram_path_alignment_and_enqueue()
 	check(h.last_words[1] == 0x11111111u, "unexpected payload word 1");
 	check(h.interrupt_calls == 0, "unexpected interrupt call");
 	check(state.cmd_cur == 0 && state.cmd_ptr == 0, "state should reset after complete parse");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset to end");
+	check(dpc_current == dpc_end, "DPC current should move to end");
 }
 
 static void test_xbus_path_alignment_and_syncfull_interrupt()
@@ -147,14 +146,45 @@ static void test_xbus_path_alignment_and_syncfull_interrupt()
 	uint32_t dpc_current = 0x9u;
 	uint32_t dpc_status = DP_STATUS_FREEZE | DP_STATUS_XBUS_DMA;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, false);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 	check(h.enqueue_calls == 0, "frontend disabled should skip enqueue");
 	check(h.interrupt_calls == 1, "SyncFull should raise one interrupt");
-	check(h.signal_calls == 0 && h.wait_calls == 0, "async mode should not signal/wait");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset to end");
+	check(h.signal_calls == 0 && h.wait_calls == 0, "frontend-disabled SyncFull should not signal/wait");
+	check(dpc_current == dpc_end, "DPC current should move to end");
+}
+
+// Hardware leaves DPC_START at the last latched START when a list ends; only
+// CURRENT follows END (n64-systemtest rdp "RDP STATUS: Flags during a run";
+// krom RDPTest CPU/RSP expect START = list start, CURRENT = END).
+static void test_list_leaves_dpc_start()
+{
+	std::vector<uint32_t> dram_words(0x2000 / 4, 0);
+	std::vector<uint32_t> dmem_words(0x1000 / 4, 0);
+	uint8_t *dram = reinterpret_cast<uint8_t *>(dram_words.data());
+	uint8_t *dmem = reinterpret_cast<uint8_t *>(dmem_words.data());
+
+	write_u32(dram, 0x1000, 0x27000000u); // SyncPipe
+	write_u32(dram, 0x1008, 0x29000000u); // SyncFull
+
+	std::array<uint32_t, 64> cmd_data = {};
+	CommandIngestState state = {};
+	state.cmd_data = cmd_data.data();
+
+	uint32_t dpc_start = 0x1000u;
+	uint32_t dpc_current = 0x1000u;
+	uint32_t dpc_end = 0x1010u;
+	uint32_t dpc_status = 0;
+	CallbackHarness h = {};
+	CommandIngestHooks hooks = make_hooks(h, false);
+
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+
+	check(h.interrupt_calls == 1, "list should reach SyncFull");
+	check(dpc_current == 0x1010u, "DPC current should move to end");
+	check(dpc_start == 0x1000u, "a list must leave DPC start alone");
 }
 
 static void test_xbus_long_command_length_decode()
@@ -183,7 +213,7 @@ static void test_xbus_long_command_length_decode()
 	uint32_t dpc_end = 0xb9u; // masked to 0xb8 => 22 qwords.
 	uint32_t dpc_status = DP_STATUS_XBUS_DMA;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -193,7 +223,7 @@ static void test_xbus_long_command_length_decode()
 	check(h.last_words[0] == 0x0f000000u, "xbus long command payload head mismatch");
 	check(h.interrupt_calls == 0, "xbus long non-SyncFull command should not interrupt");
 	check(state.cmd_cur == 0 && state.cmd_ptr == 0, "xbus long command parser state should reset");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "xbus long command DPC reset mismatch");
+	check(dpc_current == dpc_end, "xbus long command DPC reset mismatch");
 }
 
 static void test_command_buffer_overflow_guard()
@@ -216,7 +246,7 @@ static void test_command_buffer_overflow_guard()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = DP_STATUS_FREEZE;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -225,7 +255,7 @@ static void test_command_buffer_overflow_guard()
 	check(state.cmd_ptr == int(0x0003FFFF >> 3), "overflow guard should keep cmd_ptr unchanged");
 	check(state.cmd_cur == 0, "overflow guard should keep cmd_cur unchanged");
 	check(dpc_start == 0x10u && dpc_current == 0x00u, "overflow guard should not reset DPC regs");
-	check((dpc_status & DP_STATUS_FREEZE) == 0, "DP_STATUS_FREEZE should still be cleared");
+	check((dpc_status & DP_STATUS_FREEZE) != 0, "overflow guard must not touch DP_STATUS_FREEZE");
 }
 
 static void test_incomplete_command_tail_behavior()
@@ -247,14 +277,14 @@ static void test_incomplete_command_tail_behavior()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 	check(h.enqueue_calls == 0, "incomplete tail should not enqueue");
 	check(h.interrupt_calls == 0, "incomplete tail should not interrupt");
 	check(state.cmd_ptr == 1 && state.cmd_cur == 0, "incomplete tail should keep parser state pending");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "incomplete tail should set DPC start/current to end");
+	check(dpc_current == dpc_end, "incomplete tail should move DPC current to end");
 }
 
 static void test_incomplete_tail_with_complete_prefix()
@@ -289,7 +319,7 @@ static void test_incomplete_tail_with_complete_prefix()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -297,7 +327,7 @@ static void test_incomplete_tail_with_complete_prefix()
 	check(h.last_num_words == 8, "unexpected command length for complete prefix command");
 	check(state.cmd_cur == 4 && state.cmd_ptr == 6,
 	      "parser should retain pending qwords for incomplete tail command");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "incomplete tail should still clamp DPC regs to end");
+	check(dpc_current == dpc_end, "incomplete tail should still move DPC current to end");
 }
 
 static void test_incomplete_command_resume_across_calls()
@@ -325,7 +355,7 @@ static void test_incomplete_command_resume_across_calls()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	// First call: incomplete command chunk.
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
@@ -333,8 +363,6 @@ static void test_incomplete_command_resume_across_calls()
 	check(state.cmd_cur == 0 && state.cmd_ptr == 1, "first call should preserve one pending qword");
 
 	// Second call: provide remaining qwords.
-	dpc_start = dpc_end;
-	dpc_current = dpc_end;
 	dpc_end = 0x20u;
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -344,7 +372,7 @@ static void test_incomplete_command_resume_across_calls()
 	check(h.last_words[0] == 0x08000000u && h.last_words[1] == 0x11111111u,
 	      "resumed command payload mismatch at head");
 	check(state.cmd_cur == 0 && state.cmd_ptr == 0, "state should reset after resumed command is consumed");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset after resumed parse");
+	check(dpc_current == dpc_end, "DPC current should move to end after resumed parse");
 }
 
 static void test_syncfull_synchronous_ordering()
@@ -366,7 +394,7 @@ static void test_syncfull_synchronous_ordering()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -401,7 +429,7 @@ static void test_repeated_syncfull_synchronous_ordering()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -434,7 +462,7 @@ static void test_syncfull_without_frontend_still_interrupts()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, true);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -463,7 +491,7 @@ static void test_syncfull_with_missing_timeline_callbacks_still_interrupts()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, true);
+	CommandIngestHooks hooks = make_hooks(h, true);
 	hooks.signal_timeline = nullptr;
 	hooks.wait_for_timeline = nullptr;
 
@@ -495,7 +523,7 @@ static void test_commands_below_8_do_not_enqueue()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -524,7 +552,7 @@ static void test_opcode_boundary_low_and_high()
 	uint32_t dpc_current = 0x00u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, true, false);
+	CommandIngestHooks hooks = make_hooks(h, true);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
@@ -554,12 +582,12 @@ static void test_high_address_bits_are_masked_before_dram_guard()
 	uint32_t dpc_current = 0x81000000u;
 	uint32_t dpc_status = 0;
 	CallbackHarness h = {};
-	CommandIngestHooks hooks = make_hooks(h, false, false);
+	CommandIngestHooks hooks = make_hooks(h, false);
 
 	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 	check(h.interrupt_calls == 1, "high address bits should be masked, allowing command decode");
-	check(dpc_start == dpc_end && dpc_current == dpc_end, "DPC start/current should reset to end");
+	check(dpc_current == dpc_end, "DPC current should move to end");
 }
 
 static void test_deterministic_fuzz_stream_bounds()
@@ -595,14 +623,57 @@ static void test_deterministic_fuzz_stream_bounds()
 		dpc_status |= DP_STATUS_FREEZE;
 
 		CallbackHarness h = {};
-		CommandIngestHooks hooks = make_hooks(h, false, false);
+		CommandIngestHooks hooks = make_hooks(h, false);
 		process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
-		check((dpc_status & DP_STATUS_FREEZE) == 0, "fuzz: freeze bit should always clear");
+		check((dpc_status & DP_STATUS_FREEZE) != 0, "fuzz: freeze bit must never be cleared");
 		check(state.cmd_cur >= 0 && state.cmd_ptr >= 0, "fuzz: parser indices must remain non-negative");
 		check(state.cmd_cur <= state.cmd_ptr, "fuzz: cmd_cur must not exceed cmd_ptr");
 		check(state.cmd_ptr <= int(max_qwords), "fuzz: cmd_ptr should remain within copied qword range");
 	}
+}
+
+// Each END write sets PIPE_BUSY and START_GCLK, which only SyncFull clears,
+// and leaves CBUF_READY set (n64-systemtest rdp "RDP STATUS: Flags during a
+// run" waits for exactly these values; krom RDPTestCPU expects 0x80 after a
+// list ending in SyncFull).
+static void test_status_flags_follow_syncfull()
+{
+	std::vector<uint32_t> dram_words(0x2000 / 4, 0);
+	std::vector<uint32_t> dmem_words(0x1000 / 4, 0);
+	uint8_t *dram = reinterpret_cast<uint8_t *>(dram_words.data());
+	uint8_t *dmem = reinterpret_cast<uint8_t *>(dmem_words.data());
+
+	write_u32(dram, 0x1000, 0x27000000u); // SyncPipe
+	write_u32(dram, 0x1008, 0x29000000u); // SyncFull
+
+	std::array<uint32_t, 64> cmd_data = {};
+	CommandIngestState state = {};
+	state.cmd_data = cmd_data.data();
+
+	const uint32_t running = DP_STATUS_CBUF_READY | DP_STATUS_PIPE_BUSY | DP_STATUS_START_GCLK;
+	uint32_t dpc_start = 0x1000u;
+	uint32_t dpc_current = 0x1000u;
+	uint32_t dpc_end = 0x1000u;
+	uint32_t dpc_status = DP_STATUS_START_GCLK;
+	CallbackHarness h = {};
+	CommandIngestHooks hooks = make_hooks(h, false);
+
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check(dpc_status == running, "an empty list still starts the engine");
+
+	dpc_end = 0x1008u;
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check(dpc_status == running, "commands before SyncFull keep the pipe busy");
+
+	dpc_end = 0x1010u;
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check(dpc_status == DP_STATUS_CBUF_READY, "SyncFull idles the pipe and stops the clock");
+
+	dpc_status |= DP_STATUS_XBUS_DMA | DP_STATUS_FREEZE;
+	process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+	check((dpc_status & (DP_STATUS_XBUS_DMA | DP_STATUS_FREEZE)) == (DP_STATUS_XBUS_DMA | DP_STATUS_FREEZE),
+	      "the engine bits leave the core-owned bits alone");
 }
 
 static void test_full_opcode_length_lut_matrix()
@@ -643,7 +714,7 @@ static void test_full_opcode_length_lut_matrix()
 		uint32_t dpc_status = 0;
 
 		CallbackHarness h = {};
-		CommandIngestHooks hooks = make_hooks(h, true, false);
+		CommandIngestHooks hooks = make_hooks(h, true);
 		process_command_ingest(state, dram, dmem, dpc_start, dpc_end, dpc_current, dpc_status, hooks);
 
 		const bool should_enqueue = opcode >= 8;
@@ -657,9 +728,10 @@ static void test_full_opcode_length_lut_matrix()
 
 		const unsigned expected_interrupts = (opcode == 0x29u) ? 1u : 0u;
 		check(h.interrupt_calls == expected_interrupts, "opcode LUT matrix interrupt mismatch");
-		check(h.signal_calls == 0u && h.wait_calls == 0u, "opcode LUT matrix should stay async");
+		check(h.signal_calls == expected_interrupts && h.wait_calls == expected_interrupts,
+		      "opcode LUT matrix should wait only on SyncFull");
 		check(state.cmd_cur == 0 && state.cmd_ptr == 0, "opcode LUT matrix parser state should reset");
-		check(dpc_start == dpc_end && dpc_current == dpc_end, "opcode LUT matrix DPC reset mismatch");
+		check(dpc_current == dpc_end, "opcode LUT matrix DPC reset mismatch");
 	}
 }
 }
@@ -667,6 +739,7 @@ static void test_full_opcode_length_lut_matrix()
 int main()
 {
 	test_dram_path_alignment_and_enqueue();
+	test_list_leaves_dpc_start();
 	test_xbus_path_alignment_and_syncfull_interrupt();
 	test_xbus_long_command_length_decode();
 	test_command_buffer_overflow_guard();
@@ -682,6 +755,7 @@ int main()
 	test_high_address_bits_are_masked_before_dram_guard();
 	test_deterministic_fuzz_stream_bounds();
 	test_full_opcode_length_lut_matrix();
+	test_status_flags_follow_syncfull();
 	std::cout << "emu_unit_rdp_command_ingest_test: PASS" << std::endl;
 	return 0;
 }

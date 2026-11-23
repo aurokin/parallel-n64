@@ -1,0 +1,290 @@
+/* A task that yields mid-program and is resumed from the exported register
+ * file (rsp/rsp_state.h) ends exactly as the same task run without the
+ * interruption: under CXD4, under paraLLEl-RSP, and when the state moves from
+ * one RSP to the other. The program leaves values in the scalar and vector
+ * registers, all three accumulator slices, VCO/VCC/VCE and the divide latches
+ * before the yield and reads every one of them afterwards; it also polls
+ * SP_STATUS again after the resume, so a lost SP_STATUS timeout changes
+ * where it yields next. */
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "m64p_plugin.h"
+#include "plugin/plugin.h"
+#include "rsp/rsp_state.h"
+
+extern "C"
+{
+unsigned int cxd4DoRspCycles(unsigned int cycles);
+void cxd4InitiateRSP(RSP_INFO info, unsigned int *cycle_count);
+int cxd4GetState(struct rsp_arch_state *state);
+void cxd4SetState(const struct rsp_arch_state *state);
+unsigned int parallelRSPDoRspCycles(unsigned int cycles);
+void parallelRSPInitiateRSP(RSP_INFO info, unsigned int *cycle_count);
+int parallelRSPGetState(struct rsp_arch_state *state);
+void parallelRSPSetState(const struct rsp_arch_state *state);
+
+/* CXD4 links against these core symbols. */
+m64p_rom_header ROM_HEADER;
+void DebugMessage(int, const char *, ...) {}
+}
+
+/* rsp_state.c's trailer functions read the active plugin table. */
+rsp_plugin_functions rsp;
+
+struct Plugin
+{
+	const char *name;
+	unsigned int (*run)(unsigned int);
+	int (*get)(struct rsp_arch_state *);
+	void (*set)(const struct rsp_arch_state *);
+	void (*initiate)(RSP_INFO, unsigned int *);
+};
+
+static const Plugin cxd4 = { "cxd4", cxd4DoRspCycles, cxd4GetState, cxd4SetState, cxd4InitiateRSP };
+static const Plugin parallel = { "parallel", parallelRSPDoRspCycles, parallelRSPGetState, parallelRSPSetState,
+	                             parallelRSPInitiateRSP };
+static RSP_INFO info;
+
+alignas(16) static uint32_t sp_memory[0x2000 / 4];
+alignas(16) static uint32_t rdram[0x1000 / 4];
+static uint32_t regs[32];
+
+static void check_interrupts(void) {}
+
+static void fail(const char *what)
+{
+	std::fprintf(stderr, "%s\n", what);
+	std::exit(1);
+}
+
+static void initiate()
+{
+	info.RDRAM = reinterpret_cast<unsigned char *>(rdram);
+	info.DMEM = reinterpret_cast<unsigned char *>(sp_memory);
+	info.IMEM = info.DMEM + 0x1000;
+	unsigned int **slots[] = {
+		&info.SP_MEM_ADDR_REG, &info.SP_DRAM_ADDR_REG, &info.SP_RD_LEN_REG, &info.SP_WR_LEN_REG,
+		&info.SP_STATUS_REG, &info.SP_DMA_FULL_REG, &info.SP_DMA_BUSY_REG, &info.SP_SEMAPHORE_REG,
+		&info.SP_PC_REG, &info.MI_INTR_REG, &info.DPC_START_REG, &info.DPC_END_REG,
+		&info.DPC_CURRENT_REG, &info.DPC_STATUS_REG, &info.DPC_CLOCK_REG, &info.DPC_BUFBUSY_REG,
+		&info.DPC_PIPEBUSY_REG, &info.DPC_TMEM_REG,
+	};
+	for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++)
+		*slots[i] = &regs[i];
+	info.CheckInterrupts = check_interrupts;
+	cxd4InitiateRSP(info, nullptr);
+	parallelRSPInitiateRSP(info, nullptr);
+}
+
+enum { STATUS = 4, PC = 8 };
+
+static uint32_t cop2(unsigned funct, unsigned vd, unsigned vs, unsigned vt, unsigned e)
+{
+	return 0x4a000000u | (e << 21) | (vt << 16) | (vs << 11) | (vd << 6) | funct;
+}
+static uint32_t lqv(unsigned vt, unsigned offset) { return 0xc8000000u | (vt << 16) | (4u << 11) | offset; }
+static uint32_t sqv(unsigned vt, unsigned offset) { return 0xe8000000u | (vt << 16) | (4u << 11) | offset; }
+static uint32_t sw(unsigned rt, unsigned offset) { return 0xac000000u | (rt << 16) | offset; }
+static uint32_t ori(unsigned rt, unsigned rs, unsigned imm) { return 0x34000000u | (rs << 21) | (rt << 16) | imm; }
+static uint32_t addiu(unsigned rt, unsigned rs, int imm) { return 0x24000000u | (rs << 21) | (rt << 16) | uint16_t(imm); }
+static uint32_t cfc2(unsigned rt, unsigned rd) { return 0x48400000u | (rt << 16) | (rd << 11); }
+static const uint32_t MFC0_STATUS_T0 = 0x40082000u;
+
+/* The program, loaded at IMEM 0; inputs at DMEM 0x000/0x010, results from 0x100. */
+static void load(void)
+{
+	std::memset(sp_memory, 0, sizeof(sp_memory));
+	static const uint16_t a[8] = { 0x7fff, 0x8000, 0x1234, 0xfedc, 0x0001, 0xffff, 0x4000, 0x0100 };
+	static const uint16_t b[8] = { 0x7fff, 0x0002, 0x8765, 0x0123, 0xffff, 0xffff, 0xc000, 0x00ff };
+	/* DMEM holds big-endian halfwords inside host-order words. */
+	for (unsigned i = 0; i < 8; i += 2)
+	{
+		sp_memory[i / 2] = (uint32_t(a[i]) << 16) | a[i + 1];
+		sp_memory[4 + i / 2] = (uint32_t(b[i]) << 16) | b[i + 1];
+	}
+	const uint32_t program[] = {
+		lqv(1, 0), lqv(2, 1),
+		cop2(0x07, 3, 1, 2, 0),  /* VMUDH v3, v1, v2: all accumulator slices */
+		cop2(0x0f, 4, 1, 2, 0),  /* VMADH v4 */
+		cop2(0x14, 5, 1, 2, 0),  /* VADDC v5: VCO carry */
+		cop2(0x25, 6, 1, 2, 0),  /* VCH v6: VCO, VCC, VCE */
+		cop2(0x32, 7, 0, 1, 9),  /* VRCPH v7[0], v1[1]: latches div_in, arms dp */
+		ori(1, 0, 0x1234), ori(2, 0, 0x5678),
+		MFC0_STATUS_T0, MFC0_STATUS_T0, /* the second poll yields (timeout 2) */
+		/* resumed here */
+		cfc2(9, 0), cfc2(10, 1), cfc2(11, 2),
+		cop2(0x31, 8, 1, 2, 10), /* VRCPL v8[1], v2[2]: uses div_in and dp */
+		cop2(0x32, 9, 2, 2, 11), /* VRCPH v9[2], v2[3]: reads div_out */
+		cop2(0x10, 10, 1, 2, 0), /* VADD v10: VADD consumes VCO's carry */
+		cop2(0x1d, 11, 0, 0, 8), cop2(0x1d, 12, 0, 0, 9), cop2(0x1d, 13, 0, 0, 10), /* VSAR hi/md/lo */
+		sqv(3, 0x10), sqv(4, 0x11), sqv(5, 0x12), sqv(6, 0x13), sqv(7, 0x14), sqv(8, 0x15),
+		sqv(9, 0x16), sqv(10, 0x17), sqv(11, 0x18), sqv(12, 0x19), sqv(13, 0x1a),
+		sw(1, 0x200), sw(2, 0x204), sw(9, 0x208), sw(10, 0x20c), sw(11, 0x210),
+		/* 20 more polls, counted: with the timeout at 16 the task yields again
+		 * after the 16th, so a lost timeout changes the number of runs. */
+		ori(12, 0, 20),
+		MFC0_STATUS_T0,
+		addiu(13, 13, 1),
+		addiu(12, 12, -1),
+		0x1d80fffcu, /* BGTZ t4, -4 */
+		0,
+		sw(13, 0x214),
+		0x0000000du, /* BREAK */
+	};
+	std::memcpy(sp_memory + 0x1000 / 4, program, sizeof(program));
+}
+
+static uint32_t ctc2(unsigned rt, unsigned rd) { return 0x48c00000u | (rt << 16) | (rd << 11); }
+
+/* Puts different values in every register-file field than the test program
+ * leaves, so a field SetState forgets shows up as a mismatch. */
+static void clobber(const Plugin &p)
+{
+	std::memset(sp_memory, 0, sizeof(sp_memory));
+	std::memset(regs, 0, sizeof(regs));
+	for (unsigned i = 0; i < 0x200 / 4; i++)
+		sp_memory[0x300 / 4 + i] = 0x5a5a0000u + i * 0x00010203u;
+	uint32_t program[128];
+	unsigned n = 0;
+	for (unsigned r = 1; r < 32; r++)
+		program[n++] = ori(r, 0, 0xa5a0 + r);
+	for (unsigned v = 0; v < 32; v++)
+		program[n++] = 0xc8000000u | (v << 16) | (4u << 11) | (0x30 + (v & 15)); /* LQV v, 0x300+ */
+	program[n++] = cop2(0x07, 0, 1, 2, 0);  /* VMUDH: accumulator */
+	program[n++] = cop2(0x0f, 0, 3, 4, 0);  /* VMADH */
+	program[n++] = ctc2(1, 0);
+	program[n++] = ctc2(2, 1);
+	program[n++] = ctc2(3, 2);
+	program[n++] = cop2(0x32, 5, 1, 6, 9);  /* VRCPH: div_in */
+	program[n++] = cop2(0x31, 3, 0, 4, 8);  /* VRCPL: div_out, and dp ends 0 (the saved state has 1) */
+	program[n++] = 0x0000000du;
+	std::memcpy(sp_memory + 0x1000 / 4, program, n * 4);
+	p.run(1);
+	if (!(regs[STATUS] & 1))
+		fail("clobber program did not BREAK");
+}
+
+struct Result
+{
+	uint32_t dmem[0x1000 / 4];
+	rsp_arch_state state;
+	unsigned runs;
+};
+
+static void start(const Plugin &p)
+{
+	std::memset(regs, 0, sizeof(regs));
+	rsp_arch_state power_on;
+	rsp_state_power_on(&power_on);
+	power_on.status_timeout = 2;
+	p.set(&power_on);
+	load();
+}
+
+static unsigned run_to_break(const Plugin &p)
+{
+	unsigned runs = 0;
+	while (!(regs[STATUS] & 1))
+	{
+		p.run(1);
+		if (++runs > 16)
+			fail("task did not reach BREAK");
+	}
+	return runs;
+}
+
+static Result finish(const Plugin &p, unsigned runs)
+{
+	Result r = {};
+	std::memcpy(r.dmem, sp_memory, sizeof(r.dmem));
+	if (!p.get(&r.state))
+		fail("no state at BREAK");
+	r.runs = runs;
+	return r;
+}
+
+static Result uninterrupted(const Plugin &p)
+{
+	start(p);
+	return finish(p, run_to_break(p));
+}
+
+/* Runs to the first yield on `from`, moves the state to `to` (after putting
+ * `to` back to power-on, as a fresh process would be), and finishes there. */
+static Result moved(const Plugin &from, const Plugin &to)
+{
+	start(from);
+	from.run(1);
+	if (regs[STATUS] & 1)
+		fail("expected a yield");
+	rsp_arch_state saved;
+	if (!from.get(&saved))
+		fail("no state at the yield");
+	if (saved.status_timeout != 16 || saved.pending_branch)
+		fail("yield state: timeout should have dropped to 16, no pending branch");
+	uint32_t memory[0x2000 / 4], registers[32];
+	std::memcpy(memory, sp_memory, sizeof(memory));
+	std::memcpy(registers, regs, sizeof(registers));
+	/* Initiating sets the SP_STATUS timeout back to 0x7fff without SetState. */
+	to.initiate(info, nullptr);
+	clobber(to);
+	std::memcpy(sp_memory, memory, sizeof(memory));
+	std::memcpy(regs, registers, sizeof(registers));
+	/* The encoding is part of the round trip. */
+	unsigned char payload[RSP_TRAILER_PAYLOAD];
+	rsp_state_encode(&saved, 1, payload);
+	rsp_arch_state decoded = {};
+	uint32_t locked;
+	rsp_state_decode(payload, &decoded, &locked);
+	to.set(&decoded);
+	return finish(to, 1 + run_to_break(to));
+}
+
+/* Reading the state at the yield, as a save does, changes nothing. */
+static Result observed(const Plugin &p)
+{
+	start(p);
+	p.run(1);
+	rsp_arch_state ignored;
+	if (!p.get(&ignored) || !p.get(&ignored))
+		fail("no state at the yield");
+	return finish(p, 1 + run_to_break(p));
+}
+
+static void same(const char *what, const Result &x, const Result &y)
+{
+	if (std::memcmp(x.dmem, y.dmem, sizeof(x.dmem)) != 0)
+	{
+		for (unsigned i = 0; i < 0x1000 / 4; i++)
+			if (x.dmem[i] != y.dmem[i])
+				std::fprintf(stderr, "%s: DMEM 0x%03x %08x vs %08x\n", what, i * 4, x.dmem[i], y.dmem[i]);
+		fail(what);
+	}
+	if (std::memcmp(&x.state, &y.state, sizeof(x.state)) != 0)
+		fail(what);
+	if (x.runs != y.runs)
+	{
+		std::fprintf(stderr, "%s: %u runs vs %u\n", what, x.runs, y.runs);
+		fail(what);
+	}
+}
+
+int main()
+{
+	initiate();
+	const Result c = uninterrupted(cxd4);
+	const Result p = uninterrupted(parallel);
+	if (c.runs != 3)
+		fail("the program should yield twice before BREAK");
+	same("CXD4 and paraLLEl agree on the program", c, p);
+	same("saving does not perturb CXD4", c, observed(cxd4));
+	same("saving does not perturb paraLLEl", p, observed(parallel));
+	same("CXD4 resumed from its own state", c, moved(cxd4, cxd4));
+	same("paraLLEl resumed from its own state", p, moved(parallel, parallel));
+	same("CXD4 state resumed under paraLLEl", p, moved(cxd4, parallel));
+	same("paraLLEl state resumed under CXD4", c, moved(parallel, cxd4));
+	return 0;
+}

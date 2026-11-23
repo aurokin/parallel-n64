@@ -81,6 +81,7 @@ struct precomp_block
    void *riprel_table;
    int riprel_number;
    /* Host-only TLB code-page fingerprint; zero disables reuse. Not serialized. */
+   uint32_t code_frame;
    uint64_t code_hash;
 };
 

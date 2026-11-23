@@ -2200,6 +2200,7 @@ void init_block(struct precomp_block *block)
    DebugMessage(M64MSG_INFO, "init block %" PRIX32 " - %" PRIX32, block->start, block->end);
 #endif
 
+   block->code_hash = 0;
    length = get_block_length(block);
 
    if (!block->block)

@@ -191,6 +191,7 @@ static void tlb_pages_unmapping(unsigned int idx)
             invalid_code[i] = 1;
          if (!invalid_code[i])
          {
+            blocks[i]->code_frame = tlb_LUT_r[i];
             blocks[i]->code_hash = XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4], 0x1000);
             invalid_code[i] = 1;
          }
@@ -214,7 +215,7 @@ static void tlb_pages_mapped(unsigned int idx)
          continue;
       for (i = (half ? e->start_odd : e->start_even) >> 12; i <= (half ? e->end_odd : e->end_even) >> 12; i++)
       {
-         if(tlb_LUT_r[i] && blocks[i] && blocks[i]->code_hash)
+         if(tlb_LUT_r[i] && blocks[i] && blocks[i]->code_hash && blocks[i]->code_frame == tlb_LUT_r[i])
          {
             if(blocks[i]->code_hash == XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4],0x1000))
                invalid_code[i] = 0;

@@ -23,6 +23,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include "r4300/tlb.h"
 
 #include "assemble.h"
 #include "regcache.h"
@@ -842,6 +844,14 @@ static void genbgtz_test(void)
 }
 
 #ifdef __x86_64__
+/* R15 is the GPR base. Static RAM and TLB tables within displacement
+ * range need only one memory compare on the ordinary fetch path. */
+static int near_register_file(const void *address)
+{
+   int64_t distance = (int64_t)(uintptr_t)address - (int64_t)(uintptr_t)reg;
+   return distance >= INT32_MIN && distance <= INT32_MAX;
+}
+
 static void ld_register_alloc(int *pGpr1, int *pGpr2, int *pBase1, int *pBase2)
 {
    int gpr1, gpr2, base1, base2 = 0;
@@ -1058,14 +1068,6 @@ void dynarec_finish_branch_after_code_store(void)
 /* global functions */
 
 #ifdef __x86_64__
-/* R15 is the GPR base. Static RAM and TLB tables within displacement
- * range need only one memory compare on the ordinary fetch path. */
-static int near_register_file(const void *address)
-{
-   int64_t distance = (int64_t)(uintptr_t)address - (int64_t)(uintptr_t)reg;
-   return distance >= INT32_MIN && distance <= INT32_MAX;
-}
-
 static void compare_fetch_word(const uint32_t *address)
 {
    if (near_register_file(address))
@@ -1173,11 +1175,17 @@ void gencallinterp(uintptr_t addr, int jump)
 #endif
 }
 
+#ifdef __x86_64__
+static int emitting_delay_slot;
+#endif
+
 void gendelayslot(void)
 {
 #ifdef __x86_64__
    mov_m32rel_imm32((void*)(&g_dev.r4300.delay_slot), 1);
+   emitting_delay_slot = 1;
    recompile_opcode();
+   emitting_delay_slot = 0;
 
    free_all_registers();
    genupdate_count(dst->addr+4);
@@ -2594,6 +2602,62 @@ void genlwl(void)
    gencallinterp((native_type)cached_interpreter_table.LWL, 0);
 }
 
+#ifdef __x86_64__
+static void compile_generic_word_access(void)
+{
+   PC->reg_cache_infos.generic_word_access = 1;
+   dynarec_compile_entry();
+}
+
+/* Keep the lexical register cache across direct data RAM accesses. A slow
+ * access may call a device or write running code. Commit registers before
+ * retrying the same instruction with its ordinary native emitter. */
+static void gen_direct_word_access(int store)
+{
+   int base = allocate_register_32((uint32_t *)dst->f.i.rs);
+   put8(0x44); put8(0x8d); put8(0x90 + base); /* LEA R10D, [base+disp32] */
+   put32((int32_t)dst->f.i.immediate);
+   put8(0x45); put8(0x89); put8(0xd3); /* MOV R11D, R10D */
+   put8(0x41); and_reg32_imm32(3, 0xdf800003);
+   put8(0x41); cmp_reg32_imm32(3, 0x80000000);
+   unsigned int handler = 0;
+   if (store) {
+      jne_rj(0);
+      handler = code_length;
+      put8(0x45); put8(0x89); put8(0xd3);
+      put8(0x41); shr_reg32_imm8(3, 12); /* R11D = virtual page */
+      /* CMP byte [R15 + R11 + disp32], 0 */
+      put8(0x43); put8(0x80); put8(0xbc); put8(0x1f);
+      put32(rel_r15_offset(invalid_code, "store page"));
+      put8(0);
+      jne_rj(0);
+   } else {
+      je_rj(0);
+   }
+   unsigned int fast = code_length;
+   if (store)
+      patch_jump8(handler);
+   spill_dirty_registers_for_exit();
+   mov_reg64_imm64(RAX, (uintptr_t)dst);
+   mov_m64rel_xreg64((uint64_t *)&PC, RAX);
+   mov_reg64_imm64(RAX, (uintptr_t)compile_generic_word_access);
+   call_reg64(RAX);
+   patch_jump8(fast);
+
+   int offset = rel_r15_offset(g_dev.ri.rdram.dram, "direct word");
+   put8(0x41); and_reg32_imm32(2, 0x7fffff); /* AND R10D, offset mask */
+   if (store) {
+      int value = allocate_register_32((uint32_t *)dst->f.i.rt);
+      put8(0x43); /* REX.XB: base R15, index R10 */
+      mov_preg64preg64pimm32_reg32(7, 2, offset, value);
+   } else {
+      int value = allocate_register_32_w((uint32_t *)dst->f.i.rt);
+      put8(0x43);
+      mov_reg32_preg64preg64pimm32(value, 7, 2, offset);
+   }
+}
+#endif
+
 void genlw(void)
 {
 #ifdef INTERPRET_LW
@@ -2605,6 +2669,13 @@ void genlw(void)
 #endif
    int gpr1, gpr2, base1, base2 = 0;
    unsigned int misaligned = 0;
+#ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
+       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram)) {
+      gen_direct_word_access(0);
+      return;
+   }
+#endif
    free_registers_move_start();
 #ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
    base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);
@@ -3155,6 +3226,14 @@ void gensw(void)
    unsigned int base_check;
 #endif
    unsigned int misaligned = 0;
+#ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
+   if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
+       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram) &&
+       near_register_file(invalid_code)) {
+      gen_direct_word_access(1);
+      return;
+   }
+#endif
    free_registers_move_start();
 #ifdef DYNAREC_CHECK_BASE_SIGN_EXTENSION
    base_check = genbase_sign_check((unsigned int *)dst->f.i.rs);

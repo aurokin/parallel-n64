@@ -35,6 +35,7 @@ typedef struct _reg_cache_struct
    void *needed_registers[8];
    unsigned char jump_wrapper[JUMP_WRAPPER_SIZE];
    unsigned char native_entry; /* clean GPR cache at this dispatch target */
+   unsigned char generic_word_access; /* observed MMIO or possible code store */
 } reg_cache_struct;
 
 #endif /* __ASSEMBLE_STRUCT_H__ */

@@ -49,6 +49,12 @@ tools/regression/run_scenarios.py \
   program length.
 - `--resume` skips scenarios that already have a record for this condition in
   `--out`.
+- With a network-mounted `--out`, pass `--local-bundles DIR` on a local
+  filesystem. The runner keeps the FIFO, logs and other live artifacts there.
+  After each frontend exits, it publishes the bundle to `--out` and appends
+  its result. If publishing fails, the runner reports the retained local
+  directory and exits 2. Keep runtime inputs such as the ROM, core and any
+  hi-res pack local as well if the session must survive a network interruption.
 - `--record-expectations` writes observed values to
   `<out>/expectations/<id>.expect.json` for review; it never edits scenario
   files and skips runs that were not clean.

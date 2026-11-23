@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -718,8 +718,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     if getattr(args, "env", {}):
         runtime_slug += "__env-" + sha256_bytes(json.dumps(args.env, sort_keys=True).encode())
     bundle = ctx.out / "bundles" / f"{scenario.id}__{args.mode}__{runtime_slug}"
-    if bundle.exists():
-        bundle.rename(bundle.with_name(f"{bundle.name}.interrupted-{int(time.time())}"))
+    archive_bundle(bundle)
     (bundle / "logs").mkdir(parents=True)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PARALLEL_RDP_", "RDP_")) and key != "PARALLEL_N64_CPUCORE_OVERRIDE"}
@@ -821,6 +820,35 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------
 # Expectations and gates
+
+
+def archive_bundle(bundle: Path) -> None:
+    if bundle.exists():
+        bundle.rename(bundle.with_name(f"{bundle.name}.interrupted-{time.time_ns()}"))
+
+
+def run_with_local_bundle(scenario: Scenario, ctx: RunContext, local_root: Path) -> dict[str, Any]:
+    """Keep the live session local and publish its bundle before writing the result."""
+    scratch = Path(tempfile.mkdtemp(prefix="regression-", dir=local_root))
+    try:
+        record = run_scenario(scenario, replace(ctx, out=scratch))
+        if "orphan-survived" in record["log_flags"]:
+            raise OSError("a frontend process survived reaping")
+        bundle = ctx.out / record["bundle"]
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".publish-", dir=bundle.parent) as staging:
+            copy = Path(staging) / bundle.name
+            shutil.copytree(scratch / record["bundle"], copy, symlinks=True,
+                            ignore=shutil.ignore_patterns("retroarch.stdin"))
+            archive_bundle(bundle)
+            copy.rename(bundle)
+    except OSError as err:
+        raise OSError(f"{err}; local bundle retained in {scratch}") from err
+    try:
+        shutil.rmtree(scratch)
+    except OSError as err:
+        print(f"[regression] could not remove published scratch {scratch}: {err}", file=sys.stderr)
+    return record
 
 
 def load_expectation(scenario: Scenario, ctx: RunContext) -> tuple[dict[str, Any], str | None]:
@@ -1135,6 +1163,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="paraLLEl-RDP scale for every session (default: the runtime class's "
                              "-Nx suffix, else 4x); must agree with that suffix")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--local-bundles", type=Path, metavar="DIR",
+                        help="stage live bundles in local scratch DIR and publish to OUT after stop")
     parser.add_argument("--select", action="append", default=[],
                         help="id glob or tag=value[,value]; repeated filters must all match")
     parser.add_argument("--record-expectations", action="store_true",
@@ -1186,6 +1216,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--pack and --pack-map apply only to --mode on")
     if "|" in str(args.out.resolve()):
         parser.error("--out must not contain '|'")
+    if args.local_bundles is not None:
+        args.local_bundles = args.local_bundles.resolve()
+        if "|" in str(args.local_bundles):
+            parser.error("--local-bundles must not contain '|'")
+        if args.local_bundles.is_relative_to(args.out.resolve()):
+            parser.error("--local-bundles must be outside --out")
     for name in ("core", "retroarch_bin", "base_config"):
         if not getattr(args, name).is_file():
             parser.error(f"--{name.replace('_', '-')} not found: {getattr(args, name)}")
@@ -1259,8 +1295,17 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
+    if pending and args.local_bundles is not None:
+        args.local_bundles.mkdir(parents=True, exist_ok=True)
     for scenario in pending:
-        record = run_scenario(scenario, ctx)
+        if args.local_bundles is None:
+            record = run_scenario(scenario, ctx)
+        else:
+            try:
+                record = run_with_local_bundle(scenario, ctx, args.local_bundles)
+            except OSError as err:
+                print(f"[regression] {scenario.id}: {err}", file=sys.stderr)
+                return 2
         expected, source = load_expectation(scenario, ctx)
         record["expectation_source"] = source
         record["expectation_core_sha256"] = expected.get("core_sha256")

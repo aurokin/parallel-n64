@@ -45,6 +45,9 @@ def emit(line):
         out.write(line + "\n")
 
 if sub == "start":
+    if "local_root" in plan:
+        assert bundle.is_relative_to(Path(plan["local_root"])), bundle
+        os.mkfifo(bundle / "retroarch.stdin")
     (bundle / "start-options.json").write_text(json.dumps(opts))
     assert "--start-paused" in flags and opts["--mode"] in ("off", "on")
     (bundle / "session-env.json").write_text(json.dumps(dict(os.environ)))
@@ -320,6 +323,37 @@ class RegressionRunnerContract(unittest.TestCase):
         rerun, _ = self.run_runner("clean", "--expectations", str(expectations), "--resume")
         self.assertEqual(rerun.returncode, 0)
         self.assertEqual(len((self.root / "clean/results.jsonl").read_text().splitlines()), 2)
+
+    def test_local_bundle_publishes_stopped_session_and_capture_paths(self):
+        scratch = self.root / "live"
+        out = self.root / "published"
+        args = ("--select", "field-state", "--local-bundles", str(scratch))
+        result, records = self.run_runner(out.name, *args, plan={"local_root": str(scratch)})
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        record = records["field-state"]
+        bundle = out / record["bundle"]
+        self.assertIn("session exited cleanly", (bundle / "logs/regression.adapter.log").read_text())
+        self.assertTrue((out / record["checkpoints"][0]["capture_path"]).is_file())
+        self.assertFalse((bundle / "retroarch.stdin").exists())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+        resumed, _ = self.run_runner(out.name, *args, "--resume")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr + resumed.stdout)
+        self.assertIn("1 already recorded", resumed.stdout)
+        self.assertEqual(len((out / "results.jsonl").read_text().splitlines()), 1)
+
+    def test_local_bundle_survives_publication_failure(self):
+        scratch = self.root / "live"
+        out = self.root / "blocked"
+        out.mkdir()
+        (out / "bundles").write_text("occupied")
+        result, records = self.run_runner(out.name, "--select", "field-state",
+                                          "--local-bundles", str(scratch), plan={"local_root": str(scratch)})
+        self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+        self.assertEqual(records, {})
+        retained, = scratch.glob("*/bundles/*")
+        self.assertTrue((retained / "logs/regression.adapter.log").is_file())
+        self.assertIn(str(retained.parent.parent), result.stderr)
 
     def test_missing_expectations_fail_unless_allowed(self):
         for flags, rc in (((), 1), (("--allow-missing-expectations",), 0)):

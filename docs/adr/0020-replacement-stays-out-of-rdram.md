@@ -55,7 +55,7 @@ GoldenEye 007, Super Mario 64, Mario Kart 64): 261 feature-on scenarios with
 matched the earlier feature-on goldens in 255; feature-off on the same build
 passed all 262 scenarios against its goldens.
 
-October 24–25, 2026 at 1x (Mander RADV, 44 lab scenarios: Ocarina of Time,
+October 24–25, 2026 at 1x (RADV, 44 lab scenarios: Ocarina of Time,
 Majora's Mask, Super Mario 64, Paper Mario, Mario Kart 64, GoldenEye 007): before
 the amendment, four feature-on end states differed from feature-off outside RDRAM
 and 36 more differed in framebuffer and depth ranges; after it, all 44 feature-on

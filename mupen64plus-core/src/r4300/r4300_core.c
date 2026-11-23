@@ -146,6 +146,15 @@ void savestates_load_set_pc(uint32_t pc)
          * invalidation then left the running page marked invalid, so the store
          * checks (which skip invalid pages) missed stores into it there but
          * not in a run without the save (ADR-0019). */
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+        if (r4300emu == CORE_DYNAREC)
+        {
+           /* Discard the parked interpreter fallback with its native return
+            * address. The saved PC is a whole-instruction boundary. */
+           skip_jump = 0;
+           dyna_interp = 0;
+        }
+#endif
         invalidate_r4300_cached_code(0,0);
         generic_jump_to(pc);
     }

@@ -45,6 +45,9 @@
 #include "../pi/pi_controller.h"
 #include "../plugin/plugin.h"
 #include "../r4300/r4300_core.h"
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+#include "../r4300/r4300.h"
+#endif
 #include "../rdp/rdp_core.h"
 #include "../ri/ri_controller.h"
 #include "../rsp/rsp_core.h"
@@ -940,21 +943,16 @@ int savestates_save_m64p(unsigned char *data, size_t size)
    if (!savestates_write_m64p(&writer))
       return 0;
 
-   /* Resume exactly as a load of this state does: jump to the saved PC and drop
-    * recompiled code. Otherwise the saving run keeps executing blocks compiled
-    * from earlier entry points, whose cycle-count updates fall elsewhere than
-    * those of blocks recompiled from the load PC, and a fresh-process load of
-    * the state diverges in interrupt timing (dynamic recompiler only). */
-   savestates_load_set_pc(*r4300_pc());
-   *r4300_last_addr() = *r4300_pc();
-
-   /* The load rebuilds the event queue from the saved list, and with it
-    * next_interrupt (the saved next_interrupt is overwritten). Rebuild it the
-    * same way here: after an MTC0 Count the live next_interrupt is the
-    * untranslated value until the queue head changes, and a saving run that
-    * kept it would take its next event at a different Count than the load. */
+   /* The other backends retain their load-style redispatch and queue
+    * reconstruction. Hacktarux checks its native entries on fetch, and its
+    * load restores the saved queue in order. */
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+   if (get_r4300_emumode() != CORE_DYNAREC)
+#endif
    {
       char queue[1024];
+      savestates_load_set_pc(*r4300_pc());
+      *r4300_last_addr() = *r4300_pc();
       save_eventqueue_infos(queue);
       load_eventqueue_infos(queue);
    }

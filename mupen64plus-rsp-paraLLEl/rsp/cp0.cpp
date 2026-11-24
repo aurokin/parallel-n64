@@ -134,6 +134,11 @@ extern "C"
 		*rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] = dram & 0xfffff8;
 		*rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH] = (length_reg & 0xff800000u) | 0xff8;
 		*rsp->cp0.cr[CP0_REGISTER_DMA_WRITE_LENGTH] = (length_reg & 0xff800000u) | 0xff8;
+		if (rsp->budgeted)
+		{
+			*rsp->cp0.cr[CP0_REGISTER_DMA_BUSY] = 0;
+			*rsp->cp0.cr[CP0_REGISTER_SP_STATUS] &= ~SP_STATUS_DMA_BUSY;
+		}
 	}
 
 	static int rsp_dma_read(RSP::CPUState *rsp)
@@ -145,6 +150,8 @@ extern "C"
 		uint32_t bank = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0x1000;
 		uint32_t mem = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xff8;
 		uint32_t dram = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] & 0xfffff8;
+		// Only the low 8 MiB of the 24-bit SP bus address space is populated.
+		const uint32_t unmapped = rsp->budgeted ? 0x800000u : 0;
 		unsigned i, j;
 
 #ifdef INTENSE_DEBUG
@@ -158,7 +165,7 @@ extern "C"
 				dram += skip;
 			for (j = 0; j < length; j += 4)
 			{
-				uint32_t word = rsp->rdram[(dram & 0x7FFFFC) >> 2];
+				uint32_t word = (dram & unmapped) ? 0 : rsp->rdram[(dram & 0x7FFFFC) >> 2];
 				uint32_t off = mem & 0xffc;
 
 				if (bank)
@@ -193,6 +200,8 @@ extern "C"
 		uint32_t bank = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0x1000;
 		uint32_t mem = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xff8;
 		uint32_t dram = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] & 0xfffff8;
+		// Only the low 8 MiB of the 24-bit SP bus address space is populated.
+		const uint32_t unmapped = rsp->budgeted ? 0x800000u : 0;
 		unsigned i, j;
 
 #ifdef INTENSE_DEBUG
@@ -207,7 +216,8 @@ extern "C"
 			for (j = 0; j < length; j += 4)
 			{
 				uint32_t off = mem & 0xffc;
-				rsp->rdram[(dram & 0x7FFFFC) >> 2] = bank ? rsp->imem[off >> 2] : rsp->dmem[off >> 2];
+				if (!(dram & unmapped))
+					rsp->rdram[(dram & 0x7FFFFC) >> 2] = bank ? rsp->imem[off >> 2] : rsp->dmem[off >> 2];
 				mem = (mem + 4) & 0xfff;
 				dram += 4;
 			}

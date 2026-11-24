@@ -343,7 +343,7 @@ static void restore(const Plugin &engine, const Snapshot &snap)
 
 static uint32_t mtc0(unsigned rt, unsigned rd) { return 0x40800000 | rt << 16 | rd << 11; }
 
-enum class Fragment { vector, devices, overlay, branches, nested_condition, vector_latches, dma_address };
+enum class Fragment { vector, devices, overlay, branches, nested_condition, vector_latches, dma_address, unmapped_dma };
 
 static void budget_boundaries(Fragment fragment)
 {
@@ -416,6 +416,20 @@ static void budget_boundaries(Fragment fragment)
 		};
 		std::memcpy(info.IMEM, program, sizeof(program));
 	}
+	if (fragment == Fragment::unmapped_dma)
+	{
+		const uint32_t program[] = {
+			0x3c020080, ori(2, 2, 16), mtc0(0, 0), mtc0(2, 1), mtc0(0, 2),
+			mtc0(2, 1), mtc0(0, 3), 0x3c0200ff, ori(2, 2, 0xfff8),
+			mtc0(2, 1), ori(3, 0, 15), mtc0(3, 2), 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+		rdram[0] = 0x87654321;
+		rdram[4] = 0xfeedface;
+		sp_memory[2] = 0x12345678;
+		regs[STATUS] = 4;
+		regs[6] = 1;
+	}
 	const Snapshot initial = capture(cxd4);
 	for (unsigned stride : {1u, 2u, 3u, 7u, 17u, 64u})
 	{
@@ -449,6 +463,10 @@ static void budget_boundaries(Fragment fragment)
 		if (fragment == Fragment::dma_address &&
 		    (expected.back().state.sr[3] != 0x568 || expected.back().state.sr[4] != 0x234568))
 			fail("reserved DMA address bits read back before a transfer");
+		if (fragment == Fragment::unmapped_dma &&
+		    (sp_memory[0] || rdram[4] != 0xfeedface || sp_memory[4] || sp_memory[6] != rdram[0] ||
+		     (regs[STATUS] & 4) || regs[6]))
+			fail("SP DMA must ignore absent memory and wrap its 24-bit address");
 		for (bool import_each_cut : {false, true})
 		{
 			restore(parallel, initial);
@@ -532,7 +550,7 @@ int main()
 {
 	initiate();
 	for (Fragment fragment : {Fragment::vector, Fragment::devices, Fragment::overlay, Fragment::branches, Fragment::nested_condition,
-	                          Fragment::vector_latches, Fragment::dma_address})
+	                          Fragment::vector_latches, Fragment::dma_address, Fragment::unmapped_dma})
 		budget_boundaries(fragment);
 	const auto reference = yield_handoff(cxd4, cxd4_run_slice);
 	const auto candidate = yield_handoff(parallel, parallelRSPRunSlice);

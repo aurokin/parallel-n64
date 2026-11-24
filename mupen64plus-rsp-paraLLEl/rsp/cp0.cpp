@@ -287,6 +287,10 @@ extern "C"
 #endif
 			break;
 
+		case CP0_REGISTER_CMD_CLOCK:
+			*rsp->cp0.cr[CP0_REGISTER_CMD_CLOCK] = val;
+			break;
+
 		case CP0_REGISTER_CMD_STATUS:
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~(!!(val & 0x1) << 0);
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x2) << 0);
@@ -302,7 +306,6 @@ extern "C"
 		case CP0_REGISTER_DMA_FULL:
 		case CP0_REGISTER_DMA_BUSY:
 		case CP0_REGISTER_CMD_CURRENT:
-		case CP0_REGISTER_CMD_CLOCK:
 		case CP0_REGISTER_CMD_BUSY:
 		case CP0_REGISTER_CMD_PIPE_BUSY:
 		case CP0_REGISTER_CMD_TMEM_BUSY:

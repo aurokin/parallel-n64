@@ -66,6 +66,7 @@ static int update_dpc_status(struct rdp_core* dp, uint32_t w)
    {
       cp0_update_count();
       rdp_sync_clock(dp, r4300_cp0_regs()[CP0_COUNT_REG]);
+      dp->dpc_cpu_clock = 0;
       dp->dpc_regs[DPC_CLOCK_REG] = 0;
    }
 
@@ -89,6 +90,7 @@ void poweron_rdp(struct rdp_core* dp)
     memset(dp->dps_regs, 0, DPS_REGS_COUNT*sizeof(uint32_t));
     dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_START_GCLK;
 
+    dp->dpc_cpu_clock = 0;
     dp->dpc_clock_last_count = r4300_cp0_regs()[CP0_COUNT_REG];
     dp->dpc_clock_phase = 0;
     poweron_fb(&dp->fb);
@@ -104,6 +106,8 @@ int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value)
     {
         cp0_update_count();
         rdp_sync_clock(dp, r4300_cp0_regs()[CP0_COUNT_REG]);
+        *value = dp->dpc_cpu_clock;
+        return 0;
     }
     *value = (reg < DPC_REGS_COUNT) ? dp->dpc_regs[reg] : 0u;
 

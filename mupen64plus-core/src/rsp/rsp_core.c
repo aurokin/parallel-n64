@@ -389,10 +389,6 @@ void do_SP_Task(struct rsp_core* sp)
     uint32_t completion_delay = task_type == 2 ? 4000 : (task_type == 1 ? 1000 : 0);
     uint32_t sp_intr_pending = sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SP;
 
-    /* The synchronous plugin sees the RDP clock at this task's entry.
-     * A DPC_STATUS write inside the task can clear that same counter. */
-    rdp_sync_clock(sp->dp, r4300_cp0_regs()[CP0_COUNT_REG]);
-
     if (sp->mem[0xfc0/4] == 1)
     {
 	if (ROM_PARAMS.special_rom != PERFECT_DARK)

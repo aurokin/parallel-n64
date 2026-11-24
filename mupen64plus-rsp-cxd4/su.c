@@ -220,7 +220,9 @@ static void MT_CMD_STATUS(unsigned int rt)
 }
 static void MT_CMD_CLOCK(unsigned int rt)
 {
-    (void)rt; /* DPC_CLOCK is read-only. */
+    message("MTC0\nCMD_CLOCK"); /* read-only?? */
+    GET_RCP_REG(DPC_CLOCK_REG) = SR[rt];
+    return; /* Appendix says this is RW; elsewhere it says R. */
 }
 static void MT_READ_ONLY(unsigned int rt)
 {

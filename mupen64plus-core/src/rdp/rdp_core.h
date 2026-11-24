@@ -95,6 +95,9 @@ struct rdp_core
 {
     uint32_t dpc_regs[DPC_REGS_COUNT];
     uint32_t dps_regs[DPS_REGS_COUNT];
+    /* CPU MMIO uses elapsed Count. Synchronous RSP plugins still access
+     * dpc_regs directly and have no cycle clock within their tasks. */
+    uint32_t dpc_cpu_clock;
     uint32_t dpc_clock_last_count;
     uint8_t dpc_clock_phase; /* Thirds of an RCP cycle. */
 
@@ -120,7 +123,7 @@ static inline void rdp_sync_clock(struct rdp_core* dp, uint32_t count)
     const uint64_t cycles = (uint64_t)elapsed * 4 + dp->dpc_clock_phase;
     dp->dpc_clock_last_count = count;
     dp->dpc_clock_phase = cycles % 3;
-    dp->dpc_regs[DPC_CLOCK_REG] = (dp->dpc_regs[DPC_CLOCK_REG] + cycles / 3) & DPC_CLOCK_MASK;
+    dp->dpc_cpu_clock = (dp->dpc_cpu_clock + cycles / 3) & DPC_CLOCK_MASK;
 }
 
 int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value);

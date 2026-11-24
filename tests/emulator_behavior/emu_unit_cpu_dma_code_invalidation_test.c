@@ -7,6 +7,9 @@
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
+#include "main/device.h"
+#include "main/main.h"
+#include "plugin/plugin.h"
 
 #define CODE 0x00001000u
 #define ROUTINE 0x00004000u
@@ -95,8 +98,36 @@ static void check_fallthrough(void)
    cpu_harness_set_hook(NULL);
 }
 
+static void framebuffer_writeback(unsigned int address)
+{
+   cpu_harness_write_word(address, NEW_INSN);
+}
+
+static void read_dirty_fb(void)
+{
+   uint32_t value;
+   struct fb *fb = &g_dev.dp.fb;
+   fb->infos[0].addr = ROUTINE;
+   fb->infos[0].width = fb->infos[0].height = 1;
+   fb->infos[0].size = 4;
+   fb->dirty_page[ROUTINE >> 12] = 1;
+   gfx.fBRead = framebuffer_writeback;
+   read_rdram_fb(&g_dev.dp, ROUTINE, &value);
+   gfx.fBRead = NULL;
+}
+
 int main(void)
 {
+   struct mips_program fb = {0};
+   emit_li(&fb,S0,0xa0000000 | ROUTINE);
+   emit(&fb,mips_jalr(RA,S0)); emit(&fb,0);
+   emit_li(&fb,T0,CPU_HARNESS_HOOK);
+   emit(&fb,mips_sw(R0,0,T0));
+   emit(&fb,mips_jalr(RA,S0)); emit(&fb,0);
+   emit_stop(&fb);
+   cpu_harness_set_hook(read_dirty_fb);
+   check(ENGINE_CACHED,"framebuffer writeback",&fb,0x2222);
+   cpu_harness_set_hook(NULL);
    struct mips_program sp, si;
    enum cpu_engine e;
 

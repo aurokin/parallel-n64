@@ -1,6 +1,7 @@
 /* FlashRAM status and DD DMA must not reach outside their backing arrays. */
 #include "main/device.h"
 #include "memory/memory.h"
+#include "ri/rdram_detection_hack.h"
 #undef NDEBUG
 #include <assert.h>
 #include <string.h>
@@ -25,20 +26,22 @@ void invalidate_r4300_cached_code(uint32_t addr, size_t size)
     }
     ++notices;
 }
-void force_detected_rdram_size_hack(void) {}
 void dd_pi_test(void) {}
 void dd_update_bm(void* dd) { (void)dd; }
 void DebugMessage(int level, const char* fmt, ...) { (void)level; (void)fmt; }
-void dma_read_sram(struct pi_controller* pi) { (void)pi; }
-void dma_write_sram(struct pi_controller* pi) { (void)pi; }
-void init_sram(struct sram* s, void* u, void (*save)(void*), uint8_t* data)
-{ (void)s; (void)u; (void)save; (void)data; }
 void init_cart_rom(struct cart_rom* r, uint8_t* data, size_t size)
 { (void)r; (void)data; (void)size; }
 void init_dd_rom(struct dd_rom* r, uint8_t* data, size_t size)
 { (void)r; (void)data; (void)size; }
 void poweron_cart_rom(struct cart_rom* r) { (void)r; }
 void poweron_dd_rom(struct dd_rom* r) { (void)r; }
+
+static void expect_aliases(unsigned addr, unsigned bytes)
+{
+    assert(notices == 2);
+    assert(notified[0] == 0x80000000u + addr && notified[1] == 0xa0000000u + addr);
+    assert(notified_size[0] == bytes && notified_size[1] == bytes);
+}
 
 static uint32_t ram[(0x800000 + 16) / 4];
 static void flash_status(struct pi_controller* pi, uint32_t address)
@@ -66,6 +69,26 @@ int main(void)
     pi->ri->rdram.dram = ram;
     pi->ri->rdram.dram_size = 0x800000;
     memset(ram, 0x5a, sizeof(ram));
+    force_detected_rdram_size_hack();
+    expect_aliases(0x318,4);
+
+    /* Both save media wrap on the 26-bit DMA bus. Only the four backed
+     * bytes following the wrap can have been decoded by the CPU. */
+    {
+        uint8_t media[8] = {1,2,3,4,5,6,7,8};
+        pi->flashram.mode = FLASHRAM_MODE_READ;
+        pi->flashram.data = media;
+        pi->sram.data = media;
+        pi->regs[PI_WR_LEN_REG] = 7;
+        pi->regs[PI_CART_ADDR_REG] = 0x08000000;
+        pi->regs[PI_DRAM_ADDR_REG] = 0x03fffffc;
+        notices = 0;
+        dma_read_flashram(pi);
+        expect_aliases(0,4);
+        notices = 0;
+        dma_read_sram(pi);
+        expect_aliases(0,4);
+    }
     flash_status(pi, 0);
     assert(ram[0] == 0x01234567 && ram[1] == 0x89abcdef);
     flash_status(pi, 0x7ffffc);
@@ -98,10 +121,12 @@ int main(void)
             memset(ram, 0x5a, sizeof(ram));
             memset(&g_dev.dd, 0x77, sizeof(g_dev.dd));
             pi->regs[PI_CART_ADDR_REG] = c2 ? 0x05000000 : 0x05000400;
+            notices = 0;
             write_pi_regs(pi, PI_WR_LEN_REG * 4, 0xffffff, ~0u);
             pi_end_of_dma_event(pi);
             unsigned int n = addresses[a] >= 0x800000 ? 0 :
                 (addresses[a] == 0x7ffffe ? 2 : (c2 ? 0x400 : 0x100));
+            if (n && addresses[a] == 0) expect_aliases(0,n);
             if (n)
                 for (unsigned int i = 0; i < n; ++i)
                     assert(((uint8_t*)ram)[(addresses[a] + i) ^ S8] == 0x77);
@@ -122,7 +147,9 @@ int main(void)
     read_pi_regs(pi, PI_CART_ADDR_REG * 4, &observed);
     assert(observed == 0x10000000);
     write_pi_regs(pi, PI_DRAM_ADDR_REG * 4, 0, ~0u);
+    notices = 0;
     write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    expect_aliases(0,4);
     assert(((uint8_t*)ram)[0 ^ S8] == 'S');
     assert(((uint8_t*)ram)[1 ^ S8] == 'e');
     assert(((uint8_t*)ram)[2 ^ S8] == 0x5a);

@@ -83,5 +83,15 @@ int main(void)
         cheat_apply_cheats(ENTRY_VI);
         assert(bytes[target] == 0x7d);
     }
+    {
+        m64p_cheat_code halfword = {0x81000122, 0x1234};
+        notices = 0;
+        target_address = 0x120;
+        cheat_init();
+        assert(cheat_add_new("halfword", &halfword, 1));
+        cheat_apply_cheats(ENTRY_VI);
+        assert(notices == 2);
+        cheat_uninit();
+    }
     return 0;
 }

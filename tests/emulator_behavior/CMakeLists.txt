@@ -719,6 +719,8 @@ add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 
 add_executable(emu_unit_pi_dma_bounds_test
   emu_unit_pi_dma_bounds_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/sram.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_detection_hack.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")

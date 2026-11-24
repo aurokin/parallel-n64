@@ -292,6 +292,27 @@ static int compile_at_pc(void)
          dyna_stop();
       return 0;
    }
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+   if (r4300emu == CORE_DYNAREC)
+   {
+      struct precomp_block *block = blocks[PC->addr >> 12];
+      unsigned i;
+      /* A helper may read operands via the shared instruction descriptor.
+       * Do not rewrite one beneath an older lexical trace with different
+       * bytes, even if a raw writer later changes the bytes back. */
+      for (i = (PC->addr & 0xfff) / 4; i < 1024; ++i)
+      {
+         struct precomp_instr *inst = &block->block[i];
+         if (inst->ops != current_instruction_table.NOTCOMPILED &&
+             inst->ops != current_instruction_table.NOTCOMPILED2 &&
+             inst->reg_cache_infos.decoded_word != mem[i])
+         {
+            init_block(block);
+            break;
+         }
+      }
+   }
+#endif
    recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
    return 1;
 }
@@ -301,11 +322,12 @@ static int compile_at_pc(void)
  * page-end delay-slot handler still need one interpreted instruction. */
 void dynarec_compile_entry(void)
 {
-   if (PC->ops != current_instruction_table.NOTCOMPILED &&
+   if ((PC->reg_cache_infos.native_entry || PC->reg_cache_infos.generic_word_access) &&
+       PC->ops != current_instruction_table.NOTCOMPILED &&
        PC->ops != current_instruction_table.NOTCOMPILED2)
    {
-      /* A new interior target or a stale fetch. Rebuild links and keep the
-       * new entry boundary when another trace is compiled across this PC. */
+      /* An existing public entry missed its guard, or a direct access needs
+       * its generic implementation. Replace its published code and links. */
       PC->reg_cache_infos.native_entry = 1;
       invalid_code[PC->addr >> 12] = 1;
       jump_to(PC->addr);

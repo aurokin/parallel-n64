@@ -2385,6 +2385,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
          /* Lexical execution keeps its register cache. An external jump can
           * use a native entry only after compiling it from a clean cache. */
          struct precomp_instr *entry = dst;
+         entry->reg_cache_infos.decoded_word = src;
          if (entry->reg_cache_infos.native_entry)
             free_all_registers();
          unsigned int entry_offset = code_length;
@@ -2398,12 +2399,18 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
 #endif
       dst = block->block + i;
 
-      /*if ((dst+1)->ops != NOTCOMPILED && !delay_slot_compiled &&
-        i < length)
-        {
-        if (r4300emu == CORE_DYNAREC) genlink_subblock();
-        finished = 2;
-        }*/
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      /* Link a new lexical trace to a previously compiled clean successor.
+       * A delay slot still belongs to its branch until it is fully emitted. */
+      if (r4300emu == CORE_DYNAREC && !delay_slot_compiled &&
+          i + 1 < (unsigned)length && dst[1].reg_cache_infos.native_entry &&
+          dst[1].ops != current_instruction_table.NOTCOMPILED &&
+          dst[1].ops != current_instruction_table.NOTCOMPILED2)
+      {
+         ++i;
+         break;
+      }
+#endif
       if (delay_slot_compiled) 
       {
          delay_slot_compiled--;

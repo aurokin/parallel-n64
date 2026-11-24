@@ -952,10 +952,10 @@ static void deliver_interrupt_after_mtc0(void)
  * to setControlRegister for both); the decoders send both here. */
 DECLARE_INSTRUCTION(MTC0)
 {
+  int refetch = 0;
   if (check_cop0_unusable()) return;
   /* Every MTC0 updates the latch, even for nonexistent registers. */
   cp0_latch = (uint64_t)rrt;
-  int refetch = 0;
 
   switch(rfs)
   {
@@ -995,7 +995,10 @@ DECLARE_INSTRUCTION(MTC0)
     case CP0_ENTRYHI_REG:
       /* ASID 7:0, VPN2 39:13, region 63:62. */
       if (((rrt32 ^ g_cp0_regs[CP0_ENTRYHI_REG]) & 0xFF) != 0)
+      {
          tlb_switch_asid(rrt32 & UINT32_C(0xFFFFE0FF));
+         refetch = r4300emu != CORE_PURE_INTERPRETER && invalid_code[PCADDR >> 12];
+      }
       g_cp0_regs[CP0_ENTRYHI_REG] = rrt32 & UINT32_C(0xFFFFE0FF);
       g_cp0_regs_hi[CP0_ENTRYHI_REG] = (uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xC00000FF);
       break;
@@ -1091,7 +1094,7 @@ DECLARE_INSTRUCTION(MTC0)
       stop=1;
   }
   ADD_TO_PC(1);
-  /* A width change can drop the mapping of the block running MTC0. */
+  /* An ASID or width change can hide the page executing MTC0. */
   if (refetch && !skip_jump)
   {
      if (!g_dev.r4300.delay_slot && invalid_code[PCADDR >> 12])

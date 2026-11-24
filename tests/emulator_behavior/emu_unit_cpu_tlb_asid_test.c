@@ -109,11 +109,46 @@ static void run(enum cpu_engine e)
    check(e, "missed loads leave rt", cpu_harness_gpr(S3) + cpu_harness_gpr(S5), 2 * 0xDEAD);
 }
 
+/* The MTC0 itself runs in the mapping it is about to hide. Its lexical
+ * successor must execute from ASID 6, or fault precisely if it is absent. */
+static void switch_on_trace(enum cpu_engine engine, int replacement)
+{
+   struct mips_program p = {0}, handler = {0};
+   const unsigned va = 0x00400100;
+   uint32_t routine[] = {mips_mtc0(T2,10), mips_ori(S1,R0,5), mips_jr(RA), 0};
+   cpu_harness_load(0x5100,routine,4);
+   routine[1] = mips_ori(S1,R0,6);
+   cpu_harness_load(0x6100,routine,4);
+   emit(&handler,mips_mfc0(S2,8));
+   emit(&handler,mips_mfc0(S3,14));
+   emit_stop(&handler);
+   cpu_harness_load(0,handler.words,handler.count);
+   cpu_harness_load(0x180,handler.words,handler.count);
+   if (replacement) write_entry(&p,2,0x00400006,0x6000,0);
+   write_entry(&p,1,0x00400005,0x5000,0);
+   emit_li(&p,T2,6);
+   emit_li(&p,T1,va);
+   emit(&p,mips_jalr(RA,T1)); emit(&p,0);
+   emit_stop(&p);
+   if (!cpu_harness_run(engine,p.words,p.count,CODE)) {
+      ++failures;
+      return;
+   }
+   check(engine,"live ASID switch",cpu_harness_gpr(S1),replacement ? 6 : 0);
+   check(engine,"live ASID BadVAddr",cpu_harness_gpr(S2),replacement ? 0 : va+4);
+   check(engine,"live ASID EPC",cpu_harness_gpr(S3),replacement ? 0 : va+4);
+}
+
 int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
    for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
       run(e);
+   for (int replacement=0; replacement<=1; ++replacement) {
+      switch_on_trace(ENGINE_PURE,replacement);
+      switch_on_trace(ENGINE_CACHED,replacement);
+      switch_on_trace(ENGINE_DYNAREC,replacement);
+   }
    return failures ? 1 : 0;
 }

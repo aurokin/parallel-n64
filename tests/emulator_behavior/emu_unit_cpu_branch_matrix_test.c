@@ -34,6 +34,10 @@ static int run(enum cpu_engine engine, struct form f, unsigned pc, unsigned targ
    emit_li(&p, S5, target);
    emit_li(&p, T2, 0x34008001);
    emit(&p, mips_mtc0(T2,12));
+   if (f.op == 17) {
+      emit_li(&p,T2,input > 0 ? 1u << 23 : 0);
+      emit(&p,mips_i(17,6,T2,31u << 11)); /* CTC1 T2,FCSR */
+   }
    emit(&p, mips_mtc0(R0,9));
    emit(&p, mips_addiu(T2,R0,400));
    emit(&p, mips_mtc0(T2,11));

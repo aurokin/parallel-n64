@@ -1,6 +1,7 @@
 /* Compare the retired path, slot side effect and link value across engines.
  * A Compare exception terminates taken self branches without modifying code. */
 #include <stdio.h>
+#include <string.h>
 #include "support/cpu_harness.h"
 
 static const struct form { unsigned op, sub; } forms[] = {
@@ -18,6 +19,7 @@ static int run(enum cpu_engine engine, struct form f, unsigned pc, unsigned targ
    if (f.op == 0) word = mips_r(S5, 0, f.sub == 9 ? RA : 0, 0, f.sub);
    else if (f.op == 2 || f.op == 3) word = (f.op << 26) | (target >> 2 & 0x3ffffff);
    else if (f.op == 17) word = mips_i(17, 8, f.sub, displacement);
+   else if (f.op == 4 && input == 0) word = mips_beq(R0, R0, displacement);
    else word = mips_i(f.op, T0, f.sub, displacement);
    emit(&body, word);
    emit(&body, nop ? 0 : mips_ori(S1, R0, 1));
@@ -54,21 +56,28 @@ static int run(enum cpu_engine engine, struct form f, unsigned pc, unsigned targ
 
 int main(void)
 {
-   static const unsigned positions[]={0x80003000,0x80003200,0x80003ffc};
-   for (unsigned f=0; f<sizeof(forms)/sizeof(forms[0]); ++f)
-      for (unsigned k=0; k<3; ++k)
-         for (unsigned t=0; t<3; ++t)
-            for (int input=-1; input<=1; ++input) {
-               unsigned pc=positions[k], target=t==0?pc:t==1?0x80003400:0x80005000;
-               uint64_t expected[4] = {0}, got[4] = {0};
-               int nop=t==0 && input==0;
-               if (!run(ENGINE_PURE,forms[f],pc,target,input,nop,expected)) return 1;
-               for (int e=ENGINE_CACHED;e<=ENGINE_DYNAREC;++e)
-                  if (!run(e,forms[f],pc,target,input,nop,got) ||
-                      expected[0]!=got[0] || expected[1]!=got[1] || expected[2]!=got[2] || expected[3]!=got[3]) {
-                     fprintf(stderr,"op %u/%u pc %x target %x input %d engine %d expected %llu/%llu/%llx Count %llu got %llu/%llu/%llx Count %llu\n",forms[f].op,forms[f].sub,pc,target,input,e,(unsigned long long)expected[0],(unsigned long long)expected[1],(unsigned long long)expected[2],(unsigned long long)expected[3],(unsigned long long)got[0],(unsigned long long)got[1],(unsigned long long)got[2],(unsigned long long)got[3]);
+   static const unsigned positions[] = {0x80003000, 0x80003200, 0x80003ff8, 0x80003ffc};
+   for (unsigned f = 0; f < sizeof(forms)/sizeof(forms[0]); ++f)
+      for (unsigned k = 0; k < sizeof(positions)/sizeof(positions[0]); ++k) {
+         unsigned pc = positions[k];
+         unsigned targets[] = {pc, 0x80003400, 0x80002400, 0x80005000};
+         for (unsigned t = 0; t < sizeof(targets)/sizeof(targets[0]); ++t)
+            for (int input = -1; input <= 1; ++input)
+               for (int nop = 0; nop <= 1; ++nop) {
+                  uint64_t expected[4] = {0}, got[4] = {0};
+                  if (!run(ENGINE_PURE, forms[f], pc, targets[t], input, nop, expected))
                      return 1;
-                  }
-            }
+                  for (int e = ENGINE_CACHED; e <= ENGINE_DYNAREC; ++e)
+                     if (!run(e, forms[f], pc, targets[t], input, nop, got) ||
+                         memcmp(expected, got, sizeof(expected))) {
+                        fprintf(stderr, "op %u/%u pc %x target %x input %d nop %d engine %d\n",
+                                forms[f].op, forms[f].sub, pc, targets[t], input, nop, e);
+                        for (unsigned i = 0; i < 4; ++i)
+                           fprintf(stderr, "field %u expected %llx got %llx\n", i,
+                                   (unsigned long long)expected[i], (unsigned long long)got[i]);
+                        return 1;
+                     }
+               }
+      }
    return 0;
 }

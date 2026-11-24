@@ -544,13 +544,10 @@ static void RBLTZ(void)
    recomp_func = genbltz;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZ_IDLE;
-         recomp_func = genbltz_idle;
-      }
+      dst->ops = current_instruction_table.BLTZ_IDLE;
+      recomp_func = genbltz_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -566,13 +563,10 @@ static void RBGEZ(void)
    recomp_func = genbgez;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZ_IDLE;
-         recomp_func = genbgez_idle;
-      }
+      dst->ops = current_instruction_table.BGEZ_IDLE;
+      recomp_func = genbgez_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -588,13 +582,10 @@ static void RBLTZL(void)
    recomp_func = genbltzl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZL_IDLE;
-         recomp_func = genbltzl_idle;
-      }
+      dst->ops = current_instruction_table.BLTZL_IDLE;
+      recomp_func = genbltzl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -610,13 +601,10 @@ static void RBGEZL(void)
    recomp_func = genbgezl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZL_IDLE;
-         recomp_func = genbgezl_idle;
-      }
+      dst->ops = current_instruction_table.BGEZL_IDLE;
+      recomp_func = genbgezl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -674,13 +662,10 @@ static void RBLTZAL(void)
    recomp_func = genbltzal;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZAL_IDLE;
-         recomp_func = genbltzal_idle;
-      }
+      dst->ops = current_instruction_table.BLTZAL_IDLE;
+      recomp_func = genbltzal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -696,13 +681,10 @@ static void RBGEZAL(void)
    recomp_func = genbgezal;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZAL_IDLE;
-         recomp_func = genbgezal_idle;
-      }
+      dst->ops = current_instruction_table.BGEZAL_IDLE;
+      recomp_func = genbgezal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -718,13 +700,10 @@ static void RBLTZALL(void)
    recomp_func = genbltzall;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZALL_IDLE;
-         recomp_func = genbltzall_idle;
-      }
+      dst->ops = current_instruction_table.BLTZALL_IDLE;
+      recomp_func = genbltzall_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -740,13 +719,10 @@ static void RBGEZALL(void)
    recomp_func = genbgezall;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZALL_IDLE;
-         recomp_func = genbgezall_idle;
-      }
+      dst->ops = current_instruction_table.BGEZALL_IDLE;
+      recomp_func = genbgezall_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -865,13 +841,10 @@ static void RBC1F(void)
    recomp_func = genbc1f;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1F_IDLE;
-         recomp_func = genbc1f_idle;
-      }
+      dst->ops = current_instruction_table.BC1F_IDLE;
+      recomp_func = genbc1f_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -887,13 +860,10 @@ static void RBC1T(void)
    recomp_func = genbc1t;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1T_IDLE;
-         recomp_func = genbc1t_idle;
-      }
+      dst->ops = current_instruction_table.BC1T_IDLE;
+      recomp_func = genbc1t_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -909,13 +879,10 @@ static void RBC1FL(void)
    recomp_func = genbc1fl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1FL_IDLE;
-         recomp_func = genbc1fl_idle;
-      }
+      dst->ops = current_instruction_table.BC1FL_IDLE;
+      recomp_func = genbc1fl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -931,13 +898,10 @@ static void RBC1TL(void)
    recomp_func = genbc1tl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1TL_IDLE;
-         recomp_func = genbc1tl_idle;
-      }
+      dst->ops = current_instruction_table.BC1TL_IDLE;
+      recomp_func = genbc1tl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1649,13 +1613,10 @@ static void RJ(void)
    recomp_func = genj;
    recompile_standard_j_type();
    target = (dst->f.j.inst_index<<2) | (dst->addr & UINT32_C(0xF0000000));
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.J_IDLE;
-         recomp_func = genj_idle;
-      }
+      dst->ops = current_instruction_table.J_IDLE;
+      recomp_func = genj_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1671,13 +1632,10 @@ static void RJAL(void)
    recomp_func = genjal;
    recompile_standard_j_type();
    target = (dst->f.j.inst_index<<2) | (dst->addr & UINT32_C(0xF0000000));
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.JAL_IDLE;
-         recomp_func = genjal_idle;
-      }
+      dst->ops = current_instruction_table.JAL_IDLE;
+      recomp_func = genjal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1693,13 +1651,10 @@ static void RBEQ(void)
    recomp_func = genbeq;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BEQ_IDLE;
-         recomp_func = genbeq_idle;
-      }
+      dst->ops = current_instruction_table.BEQ_IDLE;
+      recomp_func = genbeq_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1715,13 +1670,10 @@ static void RBNE(void)
    recomp_func = genbne;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BNE_IDLE;
-         recomp_func = genbne_idle;
-      }
+      dst->ops = current_instruction_table.BNE_IDLE;
+      recomp_func = genbne_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1737,13 +1689,10 @@ static void RBLEZ(void)
    recomp_func = genblez;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLEZ_IDLE;
-         recomp_func = genblez_idle;
-      }
+      dst->ops = current_instruction_table.BLEZ_IDLE;
+      recomp_func = genblez_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1759,13 +1708,10 @@ static void RBGTZ(void)
    recomp_func = genbgtz;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGTZ_IDLE;
-         recomp_func = genbgtz_idle;
-      }
+      dst->ops = current_instruction_table.BGTZ_IDLE;
+      recomp_func = genbgtz_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1854,13 +1800,10 @@ static void RBEQL(void)
    recomp_func = genbeql;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BEQL_IDLE;
-         recomp_func = genbeql_idle;
-      }
+      dst->ops = current_instruction_table.BEQL_IDLE;
+      recomp_func = genbeql_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1876,13 +1819,10 @@ static void RBNEL(void)
    recomp_func = genbnel;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BNEL_IDLE;
-         recomp_func = genbnel_idle;
-      }
+      dst->ops = current_instruction_table.BNEL_IDLE;
+      recomp_func = genbnel_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1898,13 +1838,10 @@ static void RBLEZL(void)
    recomp_func = genblezl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLEZL_IDLE;
-         recomp_func = genblezl_idle;
-      }
+      dst->ops = current_instruction_table.BLEZL_IDLE;
+      recomp_func = genblezl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1920,13 +1857,10 @@ static void RBGTZL(void)
    recomp_func = genbgtzl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGTZL_IDLE;
-         recomp_func = genbgtzl_idle;
-      }
+      dst->ops = current_instruction_table.BGTZL_IDLE;
+      recomp_func = genbgtzl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {

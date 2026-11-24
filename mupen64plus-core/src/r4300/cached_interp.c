@@ -279,7 +279,12 @@ static void FIN_BLOCK(void)
 
 static int compile_at_pc(void)
 {
-   uint32_t *mem = fast_mem_access(blocks[PC->addr>>12]->start);
+   uint32_t fetch_address = PC->addr;
+   uint32_t *mem = fast_mem_access(fetch_address);
+   /* Translation can take a fetch exception. Preserve its exact BadVAddr,
+    * EPC and vector. The memory helper may return RDRAM[0] on that path. */
+   if (PC->addr != fetch_address)
+      return 0;
 #ifdef CORE_DBG
    DebugMessage(M64MSG_INFO, "NOTCOMPILED: addr = %x ops = %lx", PC->addr, (long) PC->ops);
 #endif
@@ -292,6 +297,7 @@ static int compile_at_pc(void)
          dyna_stop();
       return 0;
    }
+   mem -= (fetch_address & 0xfff) / 4;
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
    if (r4300emu == CORE_DYNAREC)
    {

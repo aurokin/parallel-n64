@@ -151,6 +151,41 @@ static int phase_is_independent(void)
            memcmp(after[0],after[1],sizeof after[0]);
 }
 
+static void withdraw_mapping(void)
+{
+   tlb_LUT_r[VA >> 12] = 0;
+}
+
+/* The post-helper miss is at an interior PC. A disappeared mapping must
+ * fault at that PC before the compiler reads or decodes any source words. */
+static int unmapped_fallthrough(void)
+{
+   struct mips_program p = {0}, handler = {0};
+   uint32_t mapped[] = {mips_sw(R0,0,S0), mips_addiu(S6,R0,9), mips_jr(RA), 0};
+   emit(&handler, mips_mfc0(S1,8));
+   emit(&handler, mips_mfc0(S2,14));
+   emit_stop(&handler);
+   cpu_harness_load(0,handler.words,handler.count);
+   cpu_harness_load(0x180,handler.words,handler.count);
+   cpu_harness_load(0x10100,mapped,4);
+   emit_li(&p,T4,0x34000000); emit(&p,mips_mtc0(T4,12));
+   emit_li(&p,T4,VA); emit(&p,mips_mtc0(T4,10));
+   emit_li(&p,T4,(0x10000>>6)|0x1f); emit(&p,mips_mtc0(T4,2));
+   emit(&p,mips_mtc0(R0,3)); emit(&p,mips_mtc0(R0,5)); emit(&p,mips_mtc0(R0,0)); emit(&p,mips_tlbwi());
+   emit_li(&p,S0,CPU_HARNESS_HOOK);
+   call(&p,VA+0x100);
+   emit_stop(&p);
+   cpu_harness_set_hook(withdraw_mapping);
+   if (!cpu_harness_run(ENGINE_DYNAREC,p.words,p.count,0x1000) ||
+       cpu_harness_gpr(S1)!=VA+0x104 || cpu_harness_gpr(S2)!=VA+0x104 || cpu_harness_gpr(S6)) {
+      fprintf(stderr,"unmapped fallthrough BadVAddr %llx EPC %llx retired %llu\n",
+              (unsigned long long)cpu_harness_gpr(S1),(unsigned long long)cpu_harness_gpr(S2),
+              (unsigned long long)cpu_harness_gpr(S6));
+      return 0;
+   }
+   return 1;
+}
+
 int main(void)
 {
    if (!phase_is_independent()) return 1;
@@ -166,5 +201,5 @@ int main(void)
          return 1;
       }
    }
-   return 0;
+   return !unmapped_fallthrough();
 }

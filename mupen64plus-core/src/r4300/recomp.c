@@ -2385,10 +2385,11 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
          /* Lexical execution keeps its register cache. An external jump can
           * use a native entry only after compiling it from a clean cache. */
          struct precomp_instr *entry = dst;
+         unsigned int entry_offset;
          entry->reg_cache_infos.decoded_word = src;
          if (entry->reg_cache_infos.native_entry)
             free_all_registers();
-         unsigned int entry_offset = code_length;
+         entry_offset = code_length;
          gencheck_fetch(SRC, is_jump() && i + 1 < (uint32_t)length);
          recomp_func();
          entry->local_addr = entry->reg_cache_infos.native_entry ? entry_offset : i * block->stub_size;

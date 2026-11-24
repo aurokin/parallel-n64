@@ -2624,13 +2624,14 @@ static void compile_generic_word_access(void)
  * retrying the same instruction with its ordinary native emitter. */
 static void gen_direct_word_access(int store)
 {
+   unsigned int handler = 0, fast;
+   int offset;
    int base = allocate_register_32((uint32_t *)dst->f.i.rs);
    put8(0x44); put8(0x8d); put8(0x90 + base); /* LEA R10D, [base+disp32] */
    put32((int32_t)dst->f.i.immediate);
    put8(0x45); put8(0x89); put8(0xd3); /* MOV R11D, R10D */
    put8(0x41); and_reg32_imm32(3, 0xdf800003);
    put8(0x41); cmp_reg32_imm32(3, 0x80000000);
-   unsigned int handler = 0;
    if (store) {
       jne_rj(0);
       handler = code_length;
@@ -2644,7 +2645,7 @@ static void gen_direct_word_access(int store)
    } else {
       je_rj(0);
    }
-   unsigned int fast = code_length;
+   fast = code_length;
    if (store)
       patch_jump8(handler);
    spill_dirty_registers_for_exit();
@@ -2654,7 +2655,7 @@ static void gen_direct_word_access(int store)
    call_reg64(RAX);
    patch_jump8(fast);
 
-   int offset = rel_r15_offset(g_dev.ri.rdram.dram, "direct word");
+   offset = rel_r15_offset(g_dev.ri.rdram.dram, "direct word");
    put8(0x41); and_reg32_imm32(2, 0x7fffff); /* AND R10D, offset mask */
    if (store) {
       int value = allocate_register_32((uint32_t *)dst->f.i.rt);

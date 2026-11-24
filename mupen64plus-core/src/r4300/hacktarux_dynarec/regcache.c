@@ -20,6 +20,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <boolean.h>
@@ -107,10 +108,13 @@ void gen_fetch_miss_jump(unsigned int stub)
    spill_dirty_registers_for_exit();
    if ((unsigned)code_length != start)
    {
-      struct fetch_exit *exit = &fetch_exits[fetch_exit_count++];
+      struct fetch_exit *exit;
+      assert(fetch_exit_count < sizeof(fetch_exits)/sizeof(fetch_exits[0]));
+      exit = &fetch_exits[fetch_exit_count++];
       exit->displacement = displacement;
       exit->stub = stub;
       exit->size = code_length - start;
+      assert(exit->size <= sizeof(exit->stores));
       memcpy(exit->stores, *inst_pointer + start, exit->size);
       code_length = start;
    }
@@ -118,12 +122,13 @@ void gen_fetch_miss_jump(unsigned int stub)
 
 void finish_fetch_exits(void)
 {
-   for (unsigned int i = 0; i < fetch_exit_count; ++i)
+   unsigned int i, j;
+   for (i = 0; i < fetch_exit_count; ++i)
    {
       const struct fetch_exit *exit = &fetch_exits[i];
       uint32_t rel = code_length - (exit->displacement + 4);
       memcpy(*inst_pointer + exit->displacement, &rel, sizeof(rel));
-      for (unsigned int j = 0; j < exit->size; ++j)
+      for (j = 0; j < exit->size; ++j)
          put8(exit->stores[j]);
       put8(0xe9);
       put32(exit->stub - (code_length + 4));

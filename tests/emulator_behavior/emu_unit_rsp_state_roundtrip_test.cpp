@@ -343,7 +343,7 @@ static void restore(const Plugin &engine, const Snapshot &snap)
 
 static uint32_t mtc0(unsigned rt, unsigned rd) { return 0x40800000 | rt << 16 | rd << 11; }
 
-enum class Fragment { vector, devices, overlay, branches, nested_condition };
+enum class Fragment { vector, devices, overlay, branches, nested_condition, vector_latches, dma_address };
 
 static void budget_boundaries(Fragment fragment)
 {
@@ -387,6 +387,35 @@ static void budget_boundaries(Fragment fragment)
 	}
 	if (fragment == Fragment::nested_condition)
 		reinterpret_cast<uint32_t *>(info.IMEM)[1] = 0x10000004; // BEQ zero,zero,6 in J's slot
+	if (fragment == Fragment::vector_latches)
+	{
+		rsp_arch_state state = {};
+		cxd4.get(&state);
+		const uint16_t hi[] = {1, 0xfffe, 0, 0xffff};
+		const uint16_t mid[] = {0x7fff, 0x8000, 0x7fff, 0x8000};
+		for (unsigned i = 0; i < 4; i++)
+		{
+			state.acc[0][i] = hi[i];
+			state.acc[1][i] = mid[i];
+			state.acc[2][i] = 0x1234;
+		}
+		state.vr[1][0] = 0x8787;
+		cxd4.set(&state);
+		const uint32_t program[] = {
+			cop2(0x0c, 2, 0, 0, 0), cop2(0x0e, 3, 0, 0, 0),
+			cop2(0x32, 4, 0, 1, 0), cop2(0x31, 5, 0, 1, 0),
+			cop2(0x30, 6, 0, 0, 0), cop2(0x34, 7, 0, 0, 0), 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+	}
+	if (fragment == Fragment::dma_address)
+	{
+		const uint32_t program[] = {
+			0x3c028123, ori(2, 2, 0x456f), mtc0(2, 0), mtc0(2, 1),
+			0x40030000, 0x40040800, 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+	}
 	const Snapshot initial = capture(cxd4);
 	for (unsigned stride : {1u, 2u, 3u, 7u, 17u, 64u})
 	{
@@ -408,6 +437,18 @@ static void budget_boundaries(Fragment fragment)
 		if (fragment == Fragment::branches && (sp_memory[0] != 19 || expected.back().state.sr[31] != 12))
 			fail("branch in a delay slot did not execute both targets");
 
+		if (fragment == Fragment::vector_latches)
+		{
+			const rsp_arch_state &end = expected.back().state;
+			const uint16_t lanes[] = {0xffff, 0, 0x1234, 0x1234};
+			if (std::memcmp(end.vr[2], lanes, sizeof(lanes)) || std::memcmp(end.vr[3], lanes, sizeof(lanes)))
+				fail("VMADL/VMADN must saturate on overflow of the entire accumulator");
+			if (end.div_in != 0x8787 || end.dp != 0)
+				fail("a completed divide must leave the high input latch intact");
+		}
+		if (fragment == Fragment::dma_address &&
+		    (expected.back().state.sr[3] != 0x568 || expected.back().state.sr[4] != 0x234568))
+			fail("reserved DMA address bits read back before a transfer");
 		for (bool import_each_cut : {false, true})
 		{
 			restore(parallel, initial);
@@ -448,7 +489,8 @@ static void patch_suspended_code()
 int main()
 {
 	initiate();
-	for (Fragment fragment : {Fragment::vector, Fragment::devices, Fragment::overlay, Fragment::branches, Fragment::nested_condition})
+	for (Fragment fragment : {Fragment::vector, Fragment::devices, Fragment::overlay, Fragment::branches, Fragment::nested_condition,
+	                          Fragment::vector_latches, Fragment::dma_address})
 		budget_boundaries(fragment);
 	patch_suspended_code();
     const Result original = sliced(false);

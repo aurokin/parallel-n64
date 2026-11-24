@@ -22,7 +22,7 @@
 #include "module.h"
 
 u32 inst_word;
-static int budgeted;
+int cxd4_budgeted;
 int cxd4_delay_pending;
 static unsigned remaining;
 
@@ -61,7 +61,7 @@ void SP_CP0_MF(unsigned int rt, unsigned int rd)
 
     SR[rt] = value;
     SR[zero] = 0x00000000;
-    if (budgeted) {
+    if (cxd4_budgeted) {
         if (rd == 7) GET_RCP_REG(SP_SEMAPHORE_REG) = 1;
         return;
     }
@@ -91,13 +91,11 @@ void SP_CP0_MF(unsigned int rt, unsigned int rd)
 
 static void MT_DMA_CACHE(unsigned int rt)
 {
-    *CR[0x0] = SR[rt] & 0xFFFFFFF8ul; /* & 0x00001FF8 */
-    return; /* Reserved upper bits are ignored during DMA R/W. */
+    *CR[0x0] = SR[rt] & (cxd4_budgeted ? 0x00001ff8u : 0xfffffff8u);
 }
 static void MT_DMA_DRAM(unsigned int rt)
 {
-    *CR[0x1] = SR[rt] & 0xFFFFFFF8ul; /* & 0x00FFFFF8 */
-    return; /* Let the reserved bits get sent, but the pointer is 24-bit. */
+    *CR[0x1] = SR[rt] & (cxd4_budgeted ? 0x00fffff8u : 0xfffffff8u);
 }
 static void MT_DMA_READ_LENGTH(unsigned int rt)
 {
@@ -148,11 +146,11 @@ static void MT_SP_STATUS(unsigned int rt)
         *MI_INTR_REG &= ~0x00000001;   /* SP interrupt */
     if (SP_WRITE_SETS(w, 0x00000008, 0x00000010)) {
         *MI_INTR_REG |=  0x00000001;
-        if (!budgeted) *SP_STATUS_REG |= 0x00000001;
+        if (!cxd4_budgeted) *SP_STATUS_REG |= 0x00000001;
     }
     if (SP_WRITE_CLEARS(w, 0x00000020, 0x00000040))
         *SP_STATUS_REG &= ~0x00000020; /* single-step status */
-    if (budgeted && SP_WRITE_SETS(w, 0x00000020, 0x00000040))
+    if (cxd4_budgeted && SP_WRITE_SETS(w, 0x00000020, 0x00000040))
         *SP_STATUS_REG |= 0x00000020;
     if (SP_WRITE_CLEARS(w, 0x00000080, 0x00000100))
         *SP_STATUS_REG &= ~0x00000040; /* interrupt on break */
@@ -202,7 +200,7 @@ static void MT_CMD_END(unsigned int rt)
         GET_RCP_REG(DPC_CURRENT_REG) = GET_RCP_REG(DPC_START_REG);
         GET_RCP_REG(DPC_STATUS_REG) &= ~DPC_STATUS_START_VALID;
     }
-    if (budgeted && (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_FREEZE))
+    if (cxd4_budgeted && (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_FREEZE))
         return;
     if (GET_RSP_INFO(ProcessRdpList) == NULL) /* zilmar GFX #1.2 */
         return;
@@ -222,7 +220,7 @@ static void MT_CMD_STATUS(unsigned int rt)
     if (SR[rt] & 0x00000004) {
         u32 was_frozen = *DPC_STATUS_REG & DPC_STATUS_FREEZE;
         *DPC_STATUS_REG &= ~DPC_STATUS_FREEZE;
-        if (budgeted && was_frozen && GET_RCP_REG(DPC_CURRENT_REG) < GET_RCP_REG(DPC_END_REG)
+        if (cxd4_budgeted && was_frozen && GET_RCP_REG(DPC_CURRENT_REG) < GET_RCP_REG(DPC_END_REG)
                 && GET_RSP_INFO(ProcessRdpList))
             GET_RSP_INFO(ProcessRdpList)();
     }
@@ -1281,7 +1279,7 @@ void cxd4_run_slice(unsigned cycles)
 {
     if (!cycles) return;
     remaining = cycles;
-    budgeted = 1;
+    cxd4_budgeted = 1;
     run_slice_task();
-    budgeted = 0;
+    cxd4_budgeted = 0;
 }

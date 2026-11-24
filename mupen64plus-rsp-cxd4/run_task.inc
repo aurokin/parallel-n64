@@ -40,7 +40,7 @@
 #endif
 #define RSP_NEXT() do { \
         const void *target_; \
-        if (budgeted && remaining-- == 0) goto RSP_halted_CPU_exit_point; \
+        if (cxd4_budgeted && remaining-- == 0) goto RSP_halted_CPU_exit_point; \
         fetched_pc = FIT_IMEM(PC); \
         inst_word = *(pi32)(IMEM + fetched_pc); \
         PC = (PC + 0x004); \
@@ -123,7 +123,7 @@ NOINLINE enum rsp_exit run_task(void)
     halted_by_mtc0 = 0;
     PC = FIT_IMEM(GET_RCP_REG(SP_PC_REG));
 #ifdef EMULATE_STATIC_PC
-    if (budgeted && cxd4_delay_pending) {
+    if (cxd4_budgeted && cxd4_delay_pending) {
         cxd4_delay_pending = 0;
         goto set_branch_delay;
     }
@@ -132,7 +132,7 @@ NOINLINE enum rsp_exit run_task(void)
 #ifdef CXD4_PREDECODE
 rsp_next_instruction:
 #endif
-        if (budgeted && remaining-- == 0) goto RSP_halted_CPU_exit_point;
+        if (cxd4_budgeted && remaining-- == 0) goto RSP_halted_CPU_exit_point;
 #if defined(CXD4_PREDECODE) || (defined(CXD4_SLICE_LOOP) && defined(EMULATE_STATIC_PC))
         fetched_pc = FIT_IMEM(PC);
 #endif
@@ -323,7 +323,7 @@ EX:
 #else
         continue;
 set_branch_delay:
-        if (budgeted && remaining-- == 0) {
+        if (cxd4_budgeted && remaining-- == 0) {
             cxd4_delay_pending = 1;
             goto RSP_halted_CPU_exit_point;
         }

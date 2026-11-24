@@ -1074,8 +1074,9 @@ enum {
 /*, SP_DIV_PRECISION_CURRENT */
 };
 
-NOINLINE static void do_div(i32 data, int sqrt, int precision)
+NOINLINE static void do_div(i32 input, int sqrt, int precision)
 {
+    i32 data = input;
     i32 addr;
     int fetch;
     int shift;
@@ -1113,12 +1114,15 @@ NOINLINE static void do_div(i32 data, int sqrt, int precision)
     shift ^= 31; /* flipping shift direction from left- to right- */
     shift >>= (sqrt == SP_DIV_SQRT_YES);
     DivOut = (0x40000000UL | ((u32)div_ROM[addr] << 14)) >> shift;
-    if (DivIn == 0) /* corner case:  overflow via division by zero */
+    /* High reciprocal instructions own the input latch. Legacy exports
+     * used the last numerator, even when the double-precision flag was clear. */
+    if (!cxd4_budgeted) DivIn = input;
+    if (input == 0) /* corner case:  overflow via division by zero */
         DivOut = +0x7FFFFFFFl;
-    else if (DivIn == -32768) /* corner case:  signed underflow barrier */
+    else if (input == -32768) /* corner case:  signed underflow barrier */
         DivOut = -0x00010000l;
     else
-        DivOut ^= (DivIn < 0) ? ~0 : 0;
+        DivOut ^= (input < 0) ? ~0 : 0;
     return;
 }
 
@@ -1129,8 +1133,7 @@ VECTOR_OPERATION VRCP(v16 vs, v16 vt)
     const int target = (inst_word >> 16) & 31;
     const unsigned int element = (inst_word >> 21) & 0x7;
 
-    DivIn = (i32)VR[target][element];
-    do_div(DivIn, SP_DIV_SQRT_NO, SP_DIV_PRECISION_SINGLE);
+    do_div((i32)VR[target][element], SP_DIV_SQRT_NO, SP_DIV_PRECISION_SINGLE);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1156,11 +1159,10 @@ VECTOR_OPERATION VRCPL(v16 vs, v16 vt)
     const int target = (inst_word >> 16) & 31;
     const unsigned int element = (inst_word >> 21) & 0x7;
 
-    if (DPH == SP_DIV_PRECISION_SINGLE)
-        DivIn  = (s32)(s16)(VR[target][element]);
-    else
-        DivIn |= (s32)(u16)(VR[target][element] & 0xFFFFu);
-    do_div(DivIn, SP_DIV_SQRT_NO, DPH);
+    i32 input = VR[target][element];
+    if (DPH != SP_DIV_PRECISION_SINGLE)
+        input = DivIn | (u16)input;
+    do_div(input, SP_DIV_SQRT_NO, DPH);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1235,8 +1237,7 @@ VECTOR_OPERATION VRSQ(v16 vs, v16 vt)
     const int target = (inst_word >> 16) & 31;
     const unsigned int element = (inst_word >> 21) & 0x7;
 
-    DivIn = (i32)VR[target][element];
-    do_div(DivIn, SP_DIV_SQRT_YES, SP_DIV_PRECISION_SINGLE);
+    do_div((i32)VR[target][element], SP_DIV_SQRT_YES, SP_DIV_PRECISION_SINGLE);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else
@@ -1262,11 +1263,10 @@ VECTOR_OPERATION VRSQL(v16 vs, v16 vt)
     const int target = (inst_word >> 16) & 31;
     const unsigned int element = (inst_word >> 21) & 0x7;
 
-    if (DPH == SP_DIV_PRECISION_SINGLE)
-        DivIn  = (s32)(s16)(VR[target][element]);
-    else
-        DivIn |= (s32)(u16)(VR[target][element] & 0xFFFFu);
-    do_div(DivIn, SP_DIV_SQRT_YES, DPH);
+    i32 input = VR[target][element];
+    if (DPH != SP_DIV_PRECISION_SINGLE)
+        input = DivIn | (u16)input;
+    do_div(input, SP_DIV_SQRT_YES, DPH);
 #ifdef ARCH_MIN_SSE2
     *(v16 *)VACC_L = vt;
 #else

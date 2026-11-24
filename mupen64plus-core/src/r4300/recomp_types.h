@@ -77,6 +77,7 @@ struct precomp_block
    unsigned int code_length;
    unsigned int max_code_length;
    unsigned int stub_size; /* bytes in one native cold-entry stub */
+   unsigned int trace_words; /* guest words emitted since page initialization */
    uint32_t first_word;    /* decoded opcode for an interpreted page-crossing slot */
    void *jumps_table;
    int jumps_number;

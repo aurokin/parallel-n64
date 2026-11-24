@@ -2134,6 +2134,7 @@ void init_block(struct precomp_block *block)
 #endif
 
    block->code_hash = 0;
+   block->trace_words = 0;
    length = get_block_length(block);
 
    if (!block->block)
@@ -2468,6 +2469,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    {
       free_all_registers();
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      block->trace_words += i - (func & 0xfff) / 4;
       finish_fetch_exits();
 #endif
       passe2(block->block, (func&0xFFF)/4, i, block);

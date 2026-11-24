@@ -23,6 +23,8 @@
 #ifndef __ASSEMBLE_STRUCT_H__
 #define __ASSEMBLE_STRUCT_H__
 
+#include <stdint.h>
+
 #ifdef __x86_64__
 #define JUMP_WRAPPER_SIZE 84
 #else

@@ -300,7 +300,12 @@ static int compile_at_pc(void)
       /* A helper may read operands via the shared instruction descriptor.
        * Do not rewrite one beneath an older lexical trace with different
        * bytes, even if a raw writer later changes the bytes back. */
-      for (i = (PC->addr & 0xfff) / 4; i < 1024; ++i)
+      /* A sequence of ascending interior targets can duplicate a long
+       * suffix quadratically. Allow two pages of emitted words before
+       * compacting. The learned clean boundaries survive init_block. */
+      if (block->trace_words >= 2 * 1024)
+         init_block(block);
+      for (i = (PC->addr & 0xfff) / 4; block->trace_words && i < 1024; ++i)
       {
          struct precomp_instr *inst = &block->block[i];
          if (inst->ops != current_instruction_table.NOTCOMPILED &&

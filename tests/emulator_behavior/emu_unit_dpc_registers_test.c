@@ -13,6 +13,10 @@ gfx_plugin_functions gfx;
 
 static struct rdp_core dp;
 static uint32_t seen_current, lists;
+static uint32_t cp0[CP0_REGS_COUNT];
+
+void cp0_update_count(void) {}
+uint32_t *r4300_cp0_regs(void) { return cp0; }
 
 void signal_rcp_interrupt(struct r4300_core *r4300, uint32_t mi_intr) { (void)r4300; (void)mi_intr; }
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t mi_intr) { (void)r4300; (void)mi_intr; }

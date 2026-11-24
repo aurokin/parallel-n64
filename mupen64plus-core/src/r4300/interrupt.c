@@ -431,6 +431,8 @@ void translate_event_queue(unsigned int base)
    /* The VI keeps the Count of its next interrupt to schedule the one after
     * and to compute VI_CURRENT; it moves with the queue. */
    g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
+   /* Count writes change the epoch, preserving elapsed time for the RDP. */
+   g_dev.dp.dpc_clock_last_count += base - g_cp0_regs[CP0_COUNT_REG];
    g_cp0_regs[CP0_COUNT_REG] = base;
    queue_wrap_marker();
    add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
@@ -603,6 +605,7 @@ static void nmi_int_handler(void)
    /* simulate the soft reset code which would run from the PIF ROM */
    pifbootrom_hle_execute(&g_dev);
    /* clear all interrupts, reset interrupt counters back to 0 */
+   g_dev.dp.dpc_clock_last_count -= g_cp0_regs[CP0_COUNT_REG];
    g_cp0_regs[CP0_COUNT_REG] = 0;
    g_gs_vi_counter = 0;
    init_interrupt();
@@ -704,6 +707,7 @@ void gen_interrupt(void)
          break;
 
       case VI_INT:
+         rdp_sync_clock(&g_dev.dp, g_cp0_regs[CP0_COUNT_REG]);
          remove_interrupt_event();
          vi_vertical_interrupt_event(&g_dev.vi);
          /* The frame ends here; the frontend gets control below, or once the

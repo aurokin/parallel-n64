@@ -425,8 +425,11 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = GETDATA(curr, uint32_t);
    curr += 4; /* Padding from old implementation. */
    g_dev.dp.dpc_regs[DPC_STATUS_REG] = GETDATA(curr, uint32_t);
-   curr += 12; // Duplicated DPC flags and padding from old implementation
-   g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t);
+   curr += 11; /* Duplicated DPC status flags. */
+   g_dev.dp.dpc_clock_phase = GETDATA(curr, uint8_t);
+   if (g_dev.dp.dpc_clock_phase >= 3)
+      g_dev.dp.dpc_clock_phase = 0;
+   g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t) & DPC_CLOCK_MASK;
    g_dev.dp.dpc_regs[DPC_BUFBUSY_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_PIPEBUSY_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_TMEM_REG] = GETDATA(curr, uint32_t);
@@ -452,6 +455,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    *r4300_llbit() = GETDATA(curr, unsigned int);
    COPYARRAY(r4300_regs(), curr, int64_t, 32);
    COPYARRAY(cp0_regs, curr, uint32_t, 32);
+   g_dev.dp.dpc_clock_last_count = cp0_regs[CP0_COUNT_REG];
    set_fpr_pointers(cp0_regs[CP0_STATUS_REG]);
    *r4300_mult_lo() = GETDATA(curr, int64_t);
    *r4300_mult_hi() = GETDATA(curr, int64_t);
@@ -761,7 +765,8 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x100) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x200) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x400) != 0);
-   WRITEDATA(writer, uint8_t, 0);
+   /* Older states write zero here, which is also a valid clock phase. */
+   WRITEDATA(writer, uint8_t, g_dev.dp.dpc_clock_phase);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_CLOCK_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_BUFBUSY_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_PIPEBUSY_REG]);
@@ -924,6 +929,7 @@ int savestates_save_m64p(unsigned char *data, size_t size)
     * state. Bringing Count up to date first gives the run without the save
     * the same total. */
    cp0_update_count();
+   rdp_sync_clock(&g_dev.dp, r4300_cp0_regs()[CP0_COUNT_REG]);
 
    if (!savestates_write_m64p(&writer))
       return 0;

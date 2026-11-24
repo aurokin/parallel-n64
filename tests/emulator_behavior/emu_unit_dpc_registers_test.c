@@ -42,6 +42,10 @@ static void cpu_write(uint32_t reg, uint32_t value)
 static void reset(void)
 {
     memset(&dp, 0, sizeof dp);
+    static struct rsp_core sp;
+    static struct r4300_core cpu;
+    dp.sp = &sp;
+    dp.r4300 = &cpu;
     gfx.processRDPList = process_list;
     seen_current = lists = 0;
 }
@@ -86,5 +90,17 @@ int main(void)
 {
     cpu_masking();
     cpu_start_valid();
+    reset();
+    dp.sp->timeslice = 1;
+    cpu_write(DPC_STATUS_REG, DPC_STATUS_SET_FREEZE);
+    cpu_write(DPC_START_REG, 0x100);
+    cpu_write(DPC_END_REG, 0x180);
+    cpu_write(DPC_END_REG, 0x200);
+    expect("frozen list held", lists, 0);
+    cpu_write(DPC_STATUS_REG, DPC_STATUS_CLR_FREEZE);
+    expect("unfreeze submits pending list", lists, 1);
+    expect("unfreeze starts at held CURRENT", seen_current, 0x100);
+    cpu_write(DPC_STATUS_REG, DPC_STATUS_CLR_FREEZE);
+    expect("no second submission", lists, 1);
     return 0;
 }

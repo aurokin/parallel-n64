@@ -72,5 +72,14 @@ int main(void)
     write(MT_CMD_END, 0x1300);
     expect("END clears START_VALID", status & 0x600, 0);
     expect("list starts at START", seen_current, 0x1238);
+    reset();
+    budgeted = 1;
+    GET_RSP_INFO(DPC_CLOCK_REG) = GET_RSP_INFO(DPC_TMEM_REG) = &bufbusy;
+    write(MT_CMD_STATUS, 8);
+    write(MT_CMD_START, 0x200);
+    write(MT_CMD_END, 0x300);
+    expect("frozen END held", seen_current, 0);
+    write(MT_CMD_STATUS, 4);
+    expect("unfreeze submits held list", seen_current, 0x200);
     return 0;
 }

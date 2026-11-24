@@ -31,6 +31,15 @@
 /* DPC_START, DPC_END and DPC_CURRENT hold a 24-bit, 8-byte-aligned address. */
 #define DPC_ADDRESS_MASK 0x00fffff8u
 
+/* FULL_SYNC in the submitted commands drives MI.DP. END alone only sets
+ * the DMA limit, which can move repeatedly while the DPC is frozen. */
+static void process_sliced_list(struct rdp_core *dp)
+{
+   gfx.processRDPList();
+   if (dp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP)
+      signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
+}
+
 static int update_dpc_status(struct rdp_core* dp, uint32_t w)
 {
    /* see do_SP_Task for more info */
@@ -43,7 +52,10 @@ static int update_dpc_status(struct rdp_core* dp, uint32_t w)
    /* clear / set freeze */
    if (w & DPC_STATUS_CLR_FREEZE)
    {
+      unsigned int was_frozen = dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE;
       dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_FREEZE;
+      if (dp->sp->timeslice && was_frozen && dp->dpc_regs[DPC_CURRENT_REG] < dp->dpc_regs[DPC_END_REG])
+         process_sliced_list(dp);
 
       /* A task deferred by the freeze runs if the RSP is not halted; BROKE
        * does not stop it (see update_sp_status). */
@@ -136,8 +148,13 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
             dp->dpc_regs[DPC_CURRENT_REG] = dp->dpc_regs[DPC_START_REG];
             dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_START_VALID;
          }
-         gfx.processRDPList();
-         signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
+         if (dp->sp->timeslice) {
+            if (!(dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE))
+               process_sliced_list(dp);
+         } else {
+            gfx.processRDPList();
+            signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
+         }
          return 0;
    }
 

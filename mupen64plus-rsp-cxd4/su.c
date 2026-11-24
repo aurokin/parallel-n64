@@ -180,6 +180,7 @@ static void MT_SP_RESERVED(unsigned int rt)
  * never shows.
  */
 #define DPC_ADDRESS_MASK        0x00FFFFF8ul
+#define DPC_STATUS_FREEZE      0x00000002ul
 #define DPC_STATUS_START_VALID  0x00000400ul
 static void MT_CMD_START(unsigned int rt)
 {
@@ -199,6 +200,8 @@ static void MT_CMD_END(unsigned int rt)
         GET_RCP_REG(DPC_CURRENT_REG) = GET_RCP_REG(DPC_START_REG);
         GET_RCP_REG(DPC_STATUS_REG) &= ~DPC_STATUS_START_VALID;
     }
+    if (budgeted && (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_FREEZE))
+        return;
     if (GET_RSP_INFO(ProcessRdpList) == NULL) /* zilmar GFX #1.2 */
         return;
     GET_RSP_INFO(ProcessRdpList)();
@@ -214,7 +217,13 @@ static void MT_CMD_STATUS(unsigned int rt)
 
     *DPC_STATUS_REG &= ~(!!(SR[rt] & 0x00000001) << 0);
     *DPC_STATUS_REG |=  (!!(SR[rt] & 0x00000002) << 0);
-    *DPC_STATUS_REG &= ~(!!(SR[rt] & 0x00000004) << 1);
+    if (SR[rt] & 0x00000004) {
+        u32 was_frozen = *DPC_STATUS_REG & DPC_STATUS_FREEZE;
+        *DPC_STATUS_REG &= ~DPC_STATUS_FREEZE;
+        if (budgeted && was_frozen && GET_RCP_REG(DPC_CURRENT_REG) < GET_RCP_REG(DPC_END_REG)
+                && GET_RSP_INFO(ProcessRdpList))
+            GET_RSP_INFO(ProcessRdpList)();
+    }
     *DPC_STATUS_REG |=  (!!(SR[rt] & 0x00000008) << 1);
     *DPC_STATUS_REG &= ~(!!(SR[rt] & 0x00000010) << 2);
     *DPC_STATUS_REG |=  (!!(SR[rt] & 0x00000020) << 2);

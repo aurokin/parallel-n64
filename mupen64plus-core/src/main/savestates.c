@@ -241,6 +241,10 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
  * `length` bytes of chunks, or NULL. Chunks with another tag, version or size
  * are skipped by their length; a length past the end ends the search, as
  * anything that is not a chunk (mupen64plus-next pads its queue) does. */
+/* The CPU clock occupies an old padding word. Keep the original clock slot
+ * for the synchronous RSP plugins that access it through the legacy ABI. */
+#define CPU_DPC_CLOCK_STATE_TAG UINT32_C(0xa5000000)
+
 static const unsigned char *find_chunk_sized(const unsigned char *chunks, size_t length,
       const char tag[4], uint32_t version, uint32_t max_payload, uint32_t *payload_size)
 {
@@ -423,13 +427,15 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dpc_regs[DPC_START_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_END_REG]   = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = GETDATA(curr, uint32_t);
-   curr += 4; /* Padding from old implementation. */
+   const uint32_t cpu_dpc_clock = GETDATA(curr, uint32_t); /* Former padding. */
    g_dev.dp.dpc_regs[DPC_STATUS_REG] = GETDATA(curr, uint32_t);
    curr += 11; /* Duplicated DPC status flags. */
    g_dev.dp.dpc_clock_phase = GETDATA(curr, uint8_t);
    if (g_dev.dp.dpc_clock_phase >= 3)
       g_dev.dp.dpc_clock_phase = 0;
-   g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t) & DPC_CLOCK_MASK;
+   g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t);
+   g_dev.dp.dpc_cpu_clock = ((cpu_dpc_clock & ~DPC_CLOCK_MASK) == CPU_DPC_CLOCK_STATE_TAG
+         ? cpu_dpc_clock : g_dev.dp.dpc_regs[DPC_CLOCK_REG]) & DPC_CLOCK_MASK;
    g_dev.dp.dpc_regs[DPC_BUFBUSY_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_PIPEBUSY_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_TMEM_REG] = GETDATA(curr, uint32_t);
@@ -752,7 +758,7 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_START_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_END_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_CURRENT_REG]);
-   WRITEDATA(writer, uint32_t, 0); /* Padding from oold implementation */
+   WRITEDATA(writer, uint32_t, CPU_DPC_CLOCK_STATE_TAG | g_dev.dp.dpc_cpu_clock);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_STATUS_REG]);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x1) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x2) != 0);

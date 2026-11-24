@@ -432,11 +432,32 @@ void CPU::init_jit_thunks()
 	}
 #endif
 
+	// The region that requested this jump already spilled its guest window.
+	// A translated target can be chained without crossing the C++ ABI.
+	jit_node_t *cached = nullptr;
+	if (state.budgeted)
+	{
+		jit_andi(JIT_REGISTER_NEXT_PC, JIT_REGISTER_NEXT_PC, 0xffc);
+		if (sizeof(Func) == 8)
+			jit_lshi(JIT_R2, JIT_REGISTER_NEXT_PC, 1);
+		else
+			jit_movr(JIT_R2, JIT_REGISTER_NEXT_PC);
+		jit_addi(JIT_REGISTER_MODE, JIT_REGISTER_STATE, offsetof(CPU, blocks));
+		jit_ldxr(JIT_REGISTER_MODE, JIT_REGISTER_MODE, JIT_R2);
+		cached = jit_bnei(JIT_REGISTER_MODE, 0);
+	}
 	jit_prepare();
 	jit_pushargr(JIT_REGISTER_STATE);
 	jit_pushargr(JIT_REGISTER_NEXT_PC);
 	jit_finishi(reinterpret_cast<jit_pointer_t>(rsp_enter));
 	jit_retval(JIT_REGISTER_NEXT_PC);
+	if (cached)
+	{
+		auto *resolved = jit_jmpi();
+		jit_patch(cached);
+		jit_movr(JIT_REGISTER_NEXT_PC, JIT_REGISTER_MODE);
+		jit_patch(resolved);
+	}
 
 	// Jump to thunk.
 

@@ -10,7 +10,7 @@ static const struct form { unsigned op, sub; } forms[] = {
 };
 
 static int run(enum cpu_engine engine, struct form f, unsigned pc, unsigned target,
-               int input, int nop, uint64_t result[3])
+               int input, int nop, uint64_t result[4])
 {
    struct mips_program p = {0}, body = {0}, hit = {0}, irq = {0};
    unsigned displacement = (target - pc - 4) >> 2;
@@ -25,6 +25,7 @@ static int run(enum cpu_engine engine, struct form f, unsigned pc, unsigned targ
    emit_stop(&body);
    emit(&hit, mips_ori(S2, R0, 3));
    emit_stop(&hit);
+   emit(&irq, mips_mfc0(S3,9));
    emit(&irq, mips_ori(S2, R0, 4));
    emit_stop(&irq);
    cpu_harness_load(0x180, irq.words, irq.count);
@@ -47,6 +48,7 @@ static int run(enum cpu_engine engine, struct form f, unsigned pc, unsigned targ
    result[0]=cpu_harness_gpr(S1);
    result[1]=cpu_harness_gpr(S2);
    result[2]=cpu_harness_gpr(RA);
+   result[3]=cpu_harness_gpr(S3);
    return result[1]>=2 && result[1]<=4;
 }
 
@@ -58,13 +60,13 @@ int main(void)
          for (unsigned t=0; t<3; ++t)
             for (int input=-1; input<=1; ++input) {
                unsigned pc=positions[k], target=t==0?pc:t==1?0x80003400:0x80005000;
-               uint64_t expected[3], got[3];
+               uint64_t expected[4] = {0}, got[4] = {0};
                int nop=t==0 && input==0;
                if (!run(ENGINE_PURE,forms[f],pc,target,input,nop,expected)) return 1;
                for (int e=ENGINE_CACHED;e<=ENGINE_DYNAREC;++e)
                   if (!run(e,forms[f],pc,target,input,nop,got) ||
-                      expected[0]!=got[0] || expected[1]!=got[1] || expected[2]!=got[2]) {
-                     fprintf(stderr,"op %u/%u pc %x target %x input %d engine %d expected %llu/%llu/%llx got %llu/%llu/%llx\n",forms[f].op,forms[f].sub,pc,target,input,e,(unsigned long long)expected[0],(unsigned long long)expected[1],(unsigned long long)expected[2],(unsigned long long)got[0],(unsigned long long)got[1],(unsigned long long)got[2]);
+                      expected[0]!=got[0] || expected[1]!=got[1] || expected[2]!=got[2] || expected[3]!=got[3]) {
+                     fprintf(stderr,"op %u/%u pc %x target %x input %d engine %d expected %llu/%llu/%llx Count %llu got %llu/%llu/%llx Count %llu\n",forms[f].op,forms[f].sub,pc,target,input,e,(unsigned long long)expected[0],(unsigned long long)expected[1],(unsigned long long)expected[2],(unsigned long long)expected[3],(unsigned long long)got[0],(unsigned long long)got[1],(unsigned long long)got[2],(unsigned long long)got[3]);
                      return 1;
                   }
             }

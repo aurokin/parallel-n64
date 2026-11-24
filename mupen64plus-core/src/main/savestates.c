@@ -168,6 +168,14 @@ static size_t hidden_payload_size(void)
    return (g_dev.ri.rdram.dram_size ? g_dev.ri.rdram.dram_size : savestate_rdram_size) / 8;
 }
 
+/* PRIQ v1 distinguishes exact queue checkpoints from legacy reinsertion.
+ * The payload is the one-bit wrap phase, or 2 for a legacy-mode writer. */
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+#define IRQ_CHUNK_SIZE 13
+#else
+#define IRQ_CHUNK_SIZE 0
+#endif
+
 static size_t hidden_chunk_size(void)
 {
    return savestate_hidden_rdram_get ? 12 + hidden_payload_size() : 0;
@@ -298,7 +306,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + RSP_TRAILER_SIZE +
-         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE;
+         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE + IRQ_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -537,8 +545,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    memset(queue, 0xFF, sizeof(queue));      /* 0xFFFFFFFF = terminator */
    memcpy(queue, curr, remaining < sizeof(queue) ? remaining : sizeof(queue));
    to_little_endian_buffer(queue, 4, 256);
-   load_eventqueue_infos(queue);
    chunks = load_rdp_trailer(curr, remaining);
+   {
+      const unsigned char *phase = chunks > remaining ? NULL :
+         find_chunk(curr + chunks, remaining - chunks, "PRIQ", 1, 1);
+      load_eventqueue_infos(queue, phase && *phase <= 1 ? *phase : -1);
+   }
 
    *r4300_last_addr() = *r4300_pc();
    /* A state with a PRSP trailer restores the RSP task lock and register file.
@@ -906,6 +918,14 @@ static int savestates_write_m64p(savestate_writer *writer)
          !write_chunk(writer, hidden_chunk_magic, HIDDEN_CHUNK_VERSION, hidden_payload_size(), fill_hidden_rdram))
       return 0;
 
+#if IRQ_CHUNK_SIZE
+   {
+      unsigned char chunk[IRQ_CHUNK_SIZE] = { 'P', 'R', 'I', 'Q', 1,0,0,0, 1,0,0,0, 2 };
+      if (writer->data && get_r4300_emumode() == CORE_DYNAREC)
+         chunk[12] = (unsigned char)interrupt_wrap_marker_serviced();
+      WRITEARRAY(writer, chunk, unsigned char, IRQ_CHUNK_SIZE);
+   }
+#endif
    return 1;
 }
 
@@ -945,7 +965,7 @@ int savestates_save_m64p(unsigned char *data, size_t size)
 
    /* The other backends retain their load-style redispatch and queue
     * reconstruction. Hacktarux checks its native entries on fetch, while the
-    * load rebuilds the queue by the legacy insertion rules. */
+    * tagged load restores its exact event order and wrap phase. */
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
    if (get_r4300_emumode() != CORE_DYNAREC)
 #endif
@@ -954,7 +974,7 @@ int savestates_save_m64p(unsigned char *data, size_t size)
       savestates_load_set_pc(*r4300_pc());
       *r4300_last_addr() = *r4300_pc();
       save_eventqueue_infos(queue);
-      load_eventqueue_infos(queue);
+      load_eventqueue_infos(queue, -1);
    }
 
    /* Deliver callback to indicate completion

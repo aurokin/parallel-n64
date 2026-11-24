@@ -457,10 +457,39 @@ int save_eventqueue_infos(char *buf)
    return len+4;
 }
 
-void load_eventqueue_infos(char *buf)
+int interrupt_wrap_marker_serviced(void)
+{
+   return SPECIAL_done;
+}
+
+void load_eventqueue_infos(char *buf, int serviced)
 {
    int len = 0;
    clear_queue(&q);
+   if (serviced >= 0)
+   {
+      struct node **tail = &q.first;
+      /* A tagged checkpoint carries the exact service order, deadline and
+       * wrap phase. Insertion would order a pending marker against the
+       * loader's previous phase and could replace the serialized deadline. */
+      SPECIAL_done = serviced;
+      while (q.pool.index < POOL_CAPACITY)
+      {
+         uint32_t type;
+         struct node *event;
+         memcpy(&type, buf + len, 4);
+         if (type == UINT32_MAX)
+            break;
+         event = alloc_node(&q.pool);
+         event->data.type = type;
+         memcpy(&event->data.count, buf + len + 4, 4);
+         *tail = event;
+         tail = &event->next;
+         len += 8;
+      }
+      *tail = NULL;
+      return;
+   }
    while (*((unsigned int*)&buf[len]) != 0xFFFFFFFF)
    {
       int type = *((unsigned int*)&buf[len]);

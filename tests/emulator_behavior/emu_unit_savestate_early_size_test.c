@@ -58,7 +58,7 @@ void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete;
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
-void load_eventqueue_infos(char* data) { (void)data; }
+void load_eventqueue_infos(char* data, int serviced) { (void)data; }
 static void vi_changed(void) {}
 static struct rsp_arch_state rsp_regs;
 static int get_rsp(struct rsp_arch_state* state) { *state = rsp_regs; return 1; }

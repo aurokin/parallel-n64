@@ -79,7 +79,7 @@ int save_eventqueue_infos(char* data)
     memcpy(data + 8 * pending, &end, 4);
     return (int)(8 * pending + 4);
 }
-void load_eventqueue_infos(char* data)
+void load_eventqueue_infos(char* data, int serviced)
 {
     loaded_events = 0;
     while (*(uint32_t*)(data + 8 * loaded_events) != 0xFFFFFFFFu && loaded_events < EVENT_QUEUE_CAPACITY)

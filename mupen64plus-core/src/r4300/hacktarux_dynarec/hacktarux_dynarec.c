@@ -1074,6 +1074,8 @@ void dynarec_finish_branch_after_code_store(void)
 /* global functions */
 
 #ifdef __x86_64__
+int emitted_helper_call;
+
 static void compare_fetch_word(const uint32_t *address)
 {
    if (near_register_file(address))
@@ -1092,12 +1094,14 @@ static void compare_fetch_word(const uint32_t *address)
 void gencheck_fetch(const uint32_t *source, int with_slot)
 {
    unsigned int stub = ((dst->addr & 0xfff) >> 2) * dst_block->stub_size;
-   if ((dst->addr & 0xc0000000u) != 0x80000000u)
+   if ((dst->reg_cache_infos.native_entry || emitted_helper_call) &&
+       (dst->addr & 0xc0000000u) != 0x80000000u)
    {
       uint32_t *mapping = &tlb_LUT_r[dst->addr >> 12];
       compare_fetch_word(mapping);
       gen_fetch_miss_jump(stub);
    }
+   emitted_helper_call = 0;
    if (with_slot)
    {
       uint64_t pair;

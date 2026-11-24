@@ -1104,8 +1104,11 @@ static INLINE void cdq(void)
    put8(0x99);
 }
 
+/* Compiler state: a returning helper may have replaced a TLB mapping. */
+extern int emitted_helper_call;
 static INLINE void call_reg64(unsigned int reg64)
 {
+   emitted_helper_call = 1;
    put8(0xFF);
    put8(0xD0+reg64);
 }

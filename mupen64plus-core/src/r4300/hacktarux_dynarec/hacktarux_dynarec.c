@@ -1059,10 +1059,16 @@ void dynarec_finish_branch_after_code_store(void)
          ? branch->addr + 4 + ((uint32_t)(int32_t)branch->f.i.immediate << 2)
          : branch->addr + 8;
 
-   jump_to(target);
-   last_addr = PC->addr;
+   last_addr = target;
    if ((int32_t)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+   {
+      fake_instr.addr = target;
+      PC = &fake_instr;
       gen_interrupt();
+      if (PC != &fake_instr)
+         return; /* The interrupt, reset or state load redirected execution. */
+   }
+   jump_to(target);
 }
 
 /* global functions */

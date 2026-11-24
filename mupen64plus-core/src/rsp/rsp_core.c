@@ -80,6 +80,7 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
         }
     }
 
+    if (bank && sp->timeslice && rsp.imemChanged) rsp.imemChanged();
     dma_sp_finish(sp, l, bank, memaddr, dramaddr);
 }
 
@@ -205,6 +206,7 @@ void poweron_rsp(struct rsp_core* sp)
     struct rsp_arch_state plugin_state;
 
     memset(sp->mem, 0, SP_MEM_SIZE);
+    if (sp->timeslice && rsp.imemChanged) rsp.imemChanged();
     memset(sp->regs, 0, SP_REGS_COUNT*sizeof(uint32_t));
     memset(sp->regs2, 0, SP_REGS2_COUNT*sizeof(uint32_t));
 
@@ -239,6 +241,7 @@ int write_rsp_mem(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 
     rsp_sync(sp);
     sp->mem[addr] = MASKED_WRITE(&sp->mem[addr], value, mask);
+    if (addr >= 0x1000 / 4 && sp->timeslice && rsp.imemChanged) rsp.imemChanged();
 
     return 0;
 }

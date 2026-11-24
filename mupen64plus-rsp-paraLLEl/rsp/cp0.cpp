@@ -32,7 +32,7 @@ extern "C"
 			rsp->sr[rt] = res;
 
 #ifdef PARALLEL_INTEGRATION
-		if (rd == CP0_REGISTER_SP_STATUS)
+		if (!rsp->budgeted && rd == CP0_REGISTER_SP_STATUS)
 		{
 			// Might be waiting for the CPU to set a signal bit on the STATUS register. Increment timeout
 			RSP::MFC0_count[rt] += 1;
@@ -59,7 +59,7 @@ extern "C"
 			 * every audio task into one slice per DMA, each resumed only
 			 * through a spurious SP interrupt. */
 			*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 1;
-			if (res != 0)
+			if (!rsp->budgeted && res != 0)
 			{
 				RSP::MFC0_count[rt] += 8;
 				if (RSP::MFC0_count[rt] >= RSP::SP_STATUS_TIMEOUT)
@@ -119,7 +119,7 @@ extern "C"
 			status &= ~SP_STATUS_BROKE;
 
 		*rsp->cp0.cr[CP0_REGISTER_SP_STATUS] = status;
-		return ((*rsp->cp0.irq & 1) || (status & SP_STATUS_HALT)) ? MODE_CHECK_FLAGS : MODE_CONTINUE;
+		return ((!rsp->budgeted && (*rsp->cp0.irq & 1)) || (status & SP_STATUS_HALT)) ? MODE_CHECK_FLAGS : MODE_CONTINUE;
 	}
 
 #ifdef PARALLEL_INTEGRATION
@@ -283,7 +283,8 @@ extern "C"
 			}
 
 #ifdef PARALLEL_INTEGRATION
-			RSP::rsp.ProcessRdpList();
+			if ((!rsp->budgeted || !(*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & 2)) && RSP::rsp.ProcessRdpList)
+				RSP::rsp.ProcessRdpList();
 #endif
 			break;
 
@@ -294,7 +295,18 @@ extern "C"
 		case CP0_REGISTER_CMD_STATUS:
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~(!!(val & 0x1) << 0);
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x2) << 0);
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~(!!(val & 0x4) << 1);
+			if (val & 0x4)
+			{
+				auto &status = *rsp->cp0.cr[CP0_REGISTER_CMD_STATUS];
+				bool was_frozen = (status & 2) != 0;
+				status &= ~2u;
+#ifdef PARALLEL_INTEGRATION
+				if (rsp->budgeted && was_frozen &&
+				    *rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] < *rsp->cp0.cr[CP0_REGISTER_CMD_END] &&
+				    RSP::rsp.ProcessRdpList)
+					RSP::rsp.ProcessRdpList();
+#endif
+			}
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x8) << 1);
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~(!!(val & 0x10) << 2);
 			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x20) << 2);

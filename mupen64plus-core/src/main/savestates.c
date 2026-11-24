@@ -438,6 +438,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
 
    COPYARRAY(g_dev.ri.rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
    COPYARRAY(g_dev.sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
+   if (g_dev.sp.timeslice && rsp.imemChanged) rsp.imemChanged();
    COPYARRAY(g_dev.si.pif.ram, curr, uint8_t, PIF_RAM_SIZE);
 
    g_dev.pi.use_flashram = GETDATA(curr, int);

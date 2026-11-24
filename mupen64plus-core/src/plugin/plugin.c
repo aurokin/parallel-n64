@@ -205,7 +205,7 @@ static m64p_error plugin_start_input(void)
 
 /* RSP. Each plugin also exposes its register file for savestates. */
 extern void cxd4_run_slice(unsigned instructions);
-#define DEFINE_RSP(X, slice) \
+#define DEFINE_RSP(X, slice, invalidate) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
@@ -219,12 +219,14 @@ extern void cxd4_run_slice(unsigned instructions);
         X##InitiateRSP, \
         X##RomClosed, \
         X##GetState, \
-        X##SetState, slice \
+        X##SetState, slice, invalidate \
     }
 
-DEFINE_RSP(cxd4, cxd4_run_slice);
+DEFINE_RSP(cxd4, cxd4_run_slice, NULL);
 #ifdef HAVE_PARALLEL_RSP
-DEFINE_RSP(parallelRSP, NULL);
+extern void parallelRSPRunSlice(unsigned instructions);
+extern void parallelRSPIMEMChanged(void);
+DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged);
 #endif
 
 rsp_plugin_functions rsp;
@@ -280,6 +282,8 @@ void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
 #ifdef HAVE_PARALLEL_RSP
       case RSP_PARALLEL:
          rsp = rsp_parallelRSP;
+         if (g_dev.sp.timeslice)
+            DebugMessage(M64MSG_INFO, "paraLLEl-RSP Count-budgeted execution enabled");
          DebugMessage(M64MSG_INFO, "Starting RSP: paraLLEl-RSP");
          break;
 #endif

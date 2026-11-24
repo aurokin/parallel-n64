@@ -1162,7 +1162,7 @@ bool retro_load_game(const struct retro_game_info *game)
    core_settings_set_defaults();
    core_settings_autoselect_rsp_plugin();
    const char *slice = getenv("PARALLEL_N64_RSP_TIMESLICE");
-   g_dev.sp.timeslice = rsp_plugin == RSP_CXD4 && slice && !strcmp(slice, "1");
+   g_dev.sp.timeslice = slice && !strcmp(slice, "1");
    attach_renderer_state(true);
    content_loaded = true;
 

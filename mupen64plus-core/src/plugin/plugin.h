@@ -96,7 +96,8 @@ typedef struct _rsp_plugin_functions
 	/* Register-file access for savestates (rsp/rsp_state.h). */
 	ptr_RspGetState         getState;
 	ptr_RspSetState         setState;
-        void (*runSlice)(unsigned instructions);
+	void (*runSlice)(unsigned instructions);
+	void (*imemChanged)(void);
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;

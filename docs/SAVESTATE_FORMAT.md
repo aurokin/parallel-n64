@@ -188,9 +188,9 @@ and how many halfwords have hidden bits other than 3), `dump-hidden` writes
 the packed `PRHR` payload to a file, and conversion to mupen64plus-next drops
 the trailers.
 
-### Experimental CXD4 slice timing
+### Experimental RSP slice timing
 
-With `PARALLEL_N64_RSP_TIMESLICE=1` and CXD4 selected, a 24-byte
+With `PARALLEL_N64_RSP_TIMESLICE=1` on either LLE RSP, a 24-byte
 `PRTS` chunk follows `PRSP`. Its little-endian version is 1 and its
 payload length is 12. The three u32 fields are elapsed Count since the
 last synchronization, unspent shared clock ticks (0–2), and a graphics

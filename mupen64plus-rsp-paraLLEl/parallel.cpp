@@ -24,6 +24,7 @@ int MFC0_count[32];
 int SP_STATUS_TIMEOUT;
 // Set by an RSP write of SET_HALT to its own SP_STATUS (rsp/cp0.cpp).
 bool halted_by_mtc0;
+static bool external_imem_changed = true;
 } // namespace RSP
 
 extern "C"
@@ -53,11 +54,40 @@ extern "C"
 	}
 #endif
 
+	EXPORT void CALL parallelRSPIMEMChanged(void)
+	{
+		RSP::external_imem_changed = true;
+		RSP::cpu.get_state().resume_entry = nullptr;
+	}
+
+	EXPORT void CALL parallelRSPRunSlice(unsigned instructions)
+	{
+		if (!instructions || (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+			return;
+		RSP::cpu.set_budgeted(true);
+		if (RSP::external_imem_changed)
+		{
+			RSP::cpu.invalidate_imem();
+			RSP::external_imem_changed = false;
+		}
+		auto &state = RSP::cpu.get_state();
+		uint32_t pc = *RSP::rsp.SP_PC_REG & 0xffc;
+		if (state.pc != pc) state.resume_entry = nullptr;
+		state.pc = pc;
+		state.remaining = instructions;
+		while (state.remaining && !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+			RSP::cpu.run();
+		*RSP::rsp.SP_PC_REG = 0x04001000 | (state.pc & 0xffc);
+	}
+
 	EXPORT unsigned int CALL parallelRSPDoRspCycles(unsigned int cycles)
 	{
 		// Only HALT keeps the RSP from running; BROKE is a status flag.
 		if (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT)
 			return 0;
+
+		RSP::external_imem_changed = true;
+		RSP::cpu.set_budgeted(false);
 
 		// We don't know if Mupen from the outside invalidated our IMEM.
 		RSP::cpu.invalidate_imem();
@@ -144,16 +174,9 @@ extern "C"
 		*RSP::rsp.SP_PC_REG = 0x00000000;
 	}
 
-	// Savestate access to the register file (rsp/rsp_state.h). Between calls
-	// the JIT has taken any branch into SP_PC: every exit path resolves a
-	// latent delay slot (rsp_jit.cpp jit_exit_dynamic). If one were still
-	// pending the state would not be architectural, so report failure and let
-	// the save be retried rather than store something inexact.
 	EXPORT int CALL parallelRSPGetState(struct rsp_arch_state *out)
 	{
 		const RSP::CPUState &state = RSP::cpu.get_state();
-		if (state.has_delay_slot)
-			return 0;
 		for (unsigned r = 0; r < 32; r++)
 			out->sr[r] = state.sr[r];
 		out->sr[0] = 0;
@@ -172,8 +195,8 @@ extern "C"
 		out->div_in = uint16_t(state.cp2.div_in);
 		out->div_out = uint16_t(state.cp2.div_out);
 		out->dp = uint8_t(state.cp2.dp_flag & 1);
-		out->pending_branch = 0;
-		out->branch_target = 0;
+		out->pending_branch = state.has_delay_slot != 0;
+		out->branch_target = state.has_delay_slot ? state.branch_target & 0xffc : 0;
 		out->status_timeout = uint32_t(RSP::SP_STATUS_TIMEOUT);
 		return 1;
 	}
@@ -199,8 +222,9 @@ extern "C"
 		state.cp2.div_in = int16_t(in->div_in);
 		state.cp2.div_out = int16_t(in->div_out);
 		state.cp2.dp_flag = int8_t(in->dp ? 1 : 0);
-		state.has_delay_slot = 0;
-		state.branch_target = 0;
+		state.resume_entry = nullptr;
+		state.has_delay_slot = in->pending_branch != 0;
+		state.branch_target = in->branch_target;
 		RSP::SP_STATUS_TIMEOUT = int(in->status_timeout);
 	}
 
@@ -212,6 +236,8 @@ extern "C"
 		if (Rsp_Info.DMEM == Rsp_Info.IMEM) /* usually dummy RSP data for testing */
 			return; /* DMA is not executed just because plugin initiates. */
 
+		RSP::external_imem_changed = true;
+		RSP::cpu.get_state().resume_entry = nullptr;
 		RSP::rsp = Rsp_Info;
 		*RSP::rsp.SP_PC_REG = 0x04001000 & 0x00000FFF; /* task init bug on Mupen64 */
 

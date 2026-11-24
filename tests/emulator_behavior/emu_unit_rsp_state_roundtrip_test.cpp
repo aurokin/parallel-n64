@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "m64p_plugin.h"
 #include "plugin/plugin.h"
@@ -19,6 +20,8 @@ extern "C"
 {
 unsigned int cxd4DoRspCycles(unsigned int cycles);
 void cxd4_run_slice(unsigned instructions);
+void parallelRSPRunSlice(unsigned instructions);
+void parallelRSPIMEMChanged(void);
 void cxd4InitiateRSP(RSP_INFO info, unsigned int *cycle_count);
 int cxd4GetState(struct rsp_arch_state *state);
 void cxd4SetState(const struct rsp_arch_state *state);
@@ -53,7 +56,9 @@ alignas(16) static uint32_t sp_memory[0x2000 / 4];
 alignas(16) static uint32_t rdram[0x1000 / 4];
 static uint32_t regs[32];
 
+static unsigned submissions;
 static void check_interrupts(void) {}
+static void submit_rdp(void) { ++submissions; }
 
 static void fail(const char *what)
 {
@@ -76,6 +81,7 @@ static void initiate()
 	for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++)
 		*slots[i] = &regs[i];
 	info.CheckInterrupts = check_interrupts;
+	info.ProcessRdpList = submit_rdp;
 	cxd4InitiateRSP(info, nullptr);
 	parallelRSPInitiateRSP(info, nullptr);
 }
@@ -304,9 +310,147 @@ static Result sliced(bool reload)
     return finish(cxd4,2);
 }
 
+struct Snapshot
+{
+	rsp_arch_state state;
+	uint32_t memory[sizeof(sp_memory) / 4];
+	uint32_t registers[sizeof(regs) / 4];
+	uint32_t ram[sizeof(rdram) / 4];
+	unsigned submits;
+};
+
+static Snapshot capture(const Plugin &engine)
+{
+	Snapshot snap = {};
+	if (!engine.get(&snap.state))
+		fail("could not export a budget exit");
+	std::memcpy(snap.memory, sp_memory, sizeof(sp_memory));
+	std::memcpy(snap.registers, regs, sizeof(regs));
+	std::memcpy(snap.ram, rdram, sizeof(rdram));
+	snap.submits = submissions;
+	return snap;
+}
+
+static void restore(const Plugin &engine, const Snapshot &snap)
+{
+	engine.set(&snap.state);
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	std::memcpy(sp_memory, snap.memory, sizeof(sp_memory));
+	std::memcpy(regs, snap.registers, sizeof(regs));
+	std::memcpy(rdram, snap.ram, sizeof(rdram));
+	submissions = snap.submits;
+}
+
+static uint32_t mtc0(unsigned rt, unsigned rd) { return 0x40800000 | rt << 16 | rd << 11; }
+
+enum class Fragment { vector, devices, overlay, branches, nested_condition };
+
+static void budget_boundaries(Fragment fragment)
+{
+	start(cxd4);
+	submissions = 0;
+	if (fragment == Fragment::devices)
+	{
+		// JR's delay slot sets a signal. Loop over a held semaphore,
+		// thaw a frozen display list, DMA into DMEM, and BREAK in a delay slot.
+		const uint32_t program[] = {
+			ori(3, 0, 20), ori(2, 0, 0x400), 0x00600008, mtc0(2, 4), 0x0000000d,
+			ori(4, 0, 4), 0x40053800, addiu(4, 4, -1), 0x1c80fffd, MFC0_STATUS_T0,
+			ori(6, 0, 8), mtc0(6, 11), mtc0(0, 8), mtc0(6, 9), ori(6, 0, 4), mtc0(6, 11),
+			mtc0(0, 0), mtc0(0, 1), mtc0(0, 2), 0x10000002, 0x0000000d, 0, 0,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+		rdram[0] = 0x89abcdef;
+		regs[STATUS] = 0x40;
+	}
+	if (fragment == Fragment::overlay)
+	{
+		// The DMA overwrites two instructions already translated into the
+		// currently executing block. Its register destination is in IMEM.
+		const uint32_t program[] = {
+			ori(2, 0, 0x1018), mtc0(2, 0), mtc0(0, 1), mtc0(0, 2),
+			ori(4, 0, 8), ori(5, 0, 16), 0x0000000d, 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+		rdram[0] = addiu(4, 4, 1);
+		rdram[1] = 0x0000000d;
+	}
+	if (fragment == Fragment::branches || fragment == Fragment::nested_condition)
+	{
+		// A taken branch in a taken branch's delay slot. Resume the
+		// second delay slot at the first branch's destination.
+		const uint32_t program[] = {
+			0x08000004, 0x0c000006, 0x0000000d, 0x0000000d,
+			ori(2, 0, 19), 0x0000000d, sw(2, 0), 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+	}
+	if (fragment == Fragment::nested_condition)
+		reinterpret_cast<uint32_t *>(info.IMEM)[1] = 0x10000004; // BEQ zero,zero,6 in J's slot
+	const Snapshot initial = capture(cxd4);
+	for (unsigned stride : {1u, 2u, 3u, 7u, 17u, 64u})
+	{
+		restore(cxd4, initial);
+		std::vector<Snapshot> expected;
+		do
+		{
+			cxd4_run_slice(stride);
+			expected.push_back(capture(cxd4));
+			if (expected.size() > 256)
+				fail("reference fragment did not complete");
+		} while (!(regs[STATUS] & 1));
+		if (fragment == Fragment::devices && (submissions != 1 || sp_memory[0] != 0x89abcdef || regs[9] != 1))
+			fail("expected one thawed submission, one DMA and a BREAK interrupt");
+		if (fragment == Fragment::overlay && expected.back().state.sr[4] != 9)
+			fail("the DMA patch did not execute");
+		if (fragment == Fragment::nested_condition && sp_memory[0] != 19)
+			fail("second branch lost its predicate");
+		if (fragment == Fragment::branches && (sp_memory[0] != 19 || expected.back().state.sr[31] != 12))
+			fail("branch in a delay slot did not execute both targets");
+
+		for (bool import_each_cut : {false, true})
+		{
+			restore(parallel, initial);
+			for (size_t i = 0; i < expected.size(); ++i)
+			{
+				if (i && import_each_cut) restore(parallel, expected[i - 1]);
+				parallelRSPRunSlice(stride);
+				const Snapshot actual = capture(parallel);
+				const Snapshot &want = expected[i];
+				if (std::memcmp(&want, &actual, sizeof(want)))
+				{
+					std::fprintf(stderr, "fragment %d budget %u cut %zu import %d PC %x/%x pending %u/%u target %x/%x\n",
+					    int(fragment), stride, i, import_each_cut, want.registers[PC], actual.registers[PC],
+					    want.state.pending_branch, actual.state.pending_branch, want.state.branch_target, actual.state.branch_target);
+					fail("the engines disagree at a slice boundary");
+				}
+			}
+		}
+	}
+}
+
+static void patch_suspended_code()
+{
+	start(parallel);
+	uint32_t *imem = reinterpret_cast<uint32_t *>(info.IMEM);
+	imem[0] = ori(1, 0, 1);
+	imem[1] = addiu(1, 1, 1);
+	imem[2] = 0x0000000d;
+	parallelRSPIMEMChanged();
+	parallelRSPRunSlice(1);
+	imem[1] = addiu(1, 1, 8);
+	parallelRSPIMEMChanged();
+	parallelRSPRunSlice(2);
+	if (capture(parallel).state.sr[1] != 9)
+		fail("continued into a stale instruction after an external IMEM write");
+}
+
 int main()
 {
 	initiate();
+	for (Fragment fragment : {Fragment::vector, Fragment::devices, Fragment::overlay, Fragment::branches, Fragment::nested_condition})
+		budget_boundaries(fragment);
+	patch_suspended_code();
     const Result original = sliced(false);
     same("CXD4 mid-slice reload", original, sliced(true));
 	const Result c = uninterrupted(cxd4);

@@ -57,18 +57,6 @@ extern int retro_return(bool just_flipping);
 
 int interrupt_unsafe_state = 0;
 
-static int SPECIAL_done;
-
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-static void synchronize_frame_clock(void)
-{
-   cp0_update_count();
-   /* The wrap marker's phase at a frontend boundary is derived identically
-    * on a live frame and on restore, including a frame near Count wrap. */
-   SPECIAL_done = g_cp0_regs[CP0_COUNT_REG] <= UINT32_C(0x80000000);
-}
-#endif
-
 /* Frame-end switch to the frontend (see take_deferred_frame_end). Pending: a
  * VI was taken where the core cannot yield. Forced: the pending switch waits
  * for the interrupt check that ends the branch whose delay slot took the VI,
@@ -100,10 +88,6 @@ static void switch_to_frontend_if_pending(void)
    if (frame_end_pending && frame_end_can_switch())
    {
       frame_end_pending = 0;
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-      if (r4300emu == CORE_DYNAREC)
-         synchronize_frame_clock();
-#endif
       retro_return(false);
    }
 }
@@ -202,6 +186,8 @@ static void clear_queue(struct interrupt_queue *_q)
    _q->first = NULL;
    clear_pool(&_q->pool);
 }
+
+static int SPECIAL_done = 0;
 
 static int before_event(unsigned int evt1, unsigned int evt2, int type2)
 {
@@ -475,31 +461,6 @@ void load_eventqueue_infos(char *buf)
 {
    int len = 0;
    clear_queue(&q);
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-   if (r4300emu == CORE_DYNAREC)
-   {
-      struct node **tail = &q.first;
-      /* The state already contains the service order and next_interrupt.
-       * Reinserting one event at a time can move events across the wrap. */
-      while (q.pool.index < POOL_CAPACITY)
-      {
-         uint32_t type;
-         struct node *event;
-         memcpy(&type, buf + len, 4);
-         if (type == UINT32_MAX)
-            break;
-         event = alloc_node(&q.pool);
-         event->data.type = type;
-         memcpy(&event->data.count, buf + len + 4, 4);
-         event->next = NULL;
-         *tail = event;
-         tail = &event->next;
-         len += 8;
-      }
-      SPECIAL_done = g_cp0_regs[CP0_COUNT_REG] <= UINT32_C(0x80000000);
-      return;
-   }
-#endif
    while (*((unsigned int*)&buf[len]) != 0xFFFFFFFF)
    {
       int type = *((unsigned int*)&buf[len]);

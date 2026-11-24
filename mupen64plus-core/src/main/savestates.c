@@ -944,8 +944,8 @@ int savestates_save_m64p(unsigned char *data, size_t size)
       return 0;
 
    /* The other backends retain their load-style redispatch and queue
-    * reconstruction. Hacktarux checks its native entries on fetch, and its
-    * load restores the saved queue in order. */
+    * reconstruction. Hacktarux checks its native entries on fetch, while the
+    * load rebuilds the queue by the legacy insertion rules. */
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
    if (get_r4300_emumode() != CORE_DYNAREC)
 #endif

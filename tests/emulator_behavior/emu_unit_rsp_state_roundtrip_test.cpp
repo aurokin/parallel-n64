@@ -470,6 +470,48 @@ static void budget_boundaries(Fragment fragment)
 	}
 }
 
+/* The CPU sets SIG0 while the microcode polls, then clears it after the
+ * RSP has sampled it. SIG1 and BREAK are separate observable boundaries.
+ * A second BREAK after the CPU's acknowledgement must assert MI.SP anew. */
+static std::vector<Snapshot> yield_handoff(const Plugin &engine, void (*run_slice)(unsigned))
+{
+	start(engine);
+	uint32_t program[] = {
+		MFC0_STATUS_T0, 0x31080080, 0x1100fffd, 0,
+		ori(1, 0, 0x1000), mtc0(1, 4), 0x0000000d,
+		ori(1, 0, 0x4000), mtc0(1, 4), 0x0000000d,
+	};
+	std::memcpy(info.IMEM, program, sizeof(program));
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	regs[STATUS] = 0x40;
+	std::vector<Snapshot> cuts;
+	auto step = [&](unsigned credits) {
+		run_slice(credits);
+		cuts.push_back(capture(engine));
+	};
+	step(4);
+	if ((regs[PC] & 0xffc) || regs[STATUS] != 0x40 || regs[9])
+		fail("polling task must still be running before the CPU requests yield");
+	regs[STATUS] |= 0x80;
+	step(3);
+	regs[STATUS] &= ~0x80u;
+	step(3);
+	if (regs[STATUS] != 0x140 || regs[9])
+		fail("microcode must publish its sampled yield before BREAK");
+	step(1);
+	if (regs[STATUS] != 0x143 || regs[9] != 1)
+		fail("first BREAK did not assert MI.SP");
+	regs[9] = 0;
+	regs[STATUS] = 0x40;
+	step(2);
+	if (regs[STATUS] != 0x240 || regs[9])
+		fail("previous acknowledgement did not separate the two completions");
+	step(1);
+	if (regs[STATUS] != 0x243 || regs[9] != 1)
+		fail("second BREAK did not independently assert MI.SP");
+	return cuts;
+}
+
 static void patch_suspended_code()
 {
 	start(parallel);
@@ -492,6 +534,11 @@ int main()
 	for (Fragment fragment : {Fragment::vector, Fragment::devices, Fragment::overlay, Fragment::branches, Fragment::nested_condition,
 	                          Fragment::vector_latches, Fragment::dma_address})
 		budget_boundaries(fragment);
+	const auto reference = yield_handoff(cxd4, cxd4_run_slice);
+	const auto candidate = yield_handoff(parallel, parallelRSPRunSlice);
+	for (size_t i = 0; i < reference.size(); i++)
+		if (std::memcmp(&reference[i], &candidate[i], sizeof(Snapshot)))
+			fail("the engines disagree at the CPU yield handoff");
 	patch_suspended_code();
     const Result original = sliced(false);
     same("CXD4 mid-slice reload", original, sliced(true));

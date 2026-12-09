@@ -2658,13 +2658,20 @@ static void compile_generic_word_access(void)
 /* Keep the lexical register cache across direct data RAM accesses. A slow
  * access may call a device or write running code. Commit registers before
  * retrying the same instruction with its ordinary native emitter. */
-static void gen_direct_word_access(int store)
+static void gen_direct_word_access(int store, int cop1)
 {
-   unsigned int handler = 0, fast;
+   unsigned int handler = 0, fast, unusable = 0;
    int offset;
-   int base = allocate_register_32((uint32_t *)dst->f.i.rs);
+   uint32_t *rs = cop1 ? (uint32_t *)&reg[dst->f.lf.base] : (uint32_t *)dst->f.i.rs;
+   int base = allocate_register_32(rs);
+   if (cop1)
+   {
+      test_m32rel_imm32(&g_cp0_regs[CP0_STATUS_REG], CP0_STATUS_CU1);
+      je_rj(0);
+      unusable = code_length;
+   }
    put8(0x44); put8(0x8d); put8(0x90 + base); /* LEA R10D, [base+disp32] */
-   put32((int32_t)dst->f.i.immediate);
+   put32(cop1 ? (int16_t)dst->f.lf.offset : (int16_t)dst->f.i.immediate);
    put8(0x45); put8(0x89); put8(0xd3); /* MOV R11D, R10D */
    put8(0x41); and_reg32_imm32(3, 0xdf800003);
    put8(0x41); cmp_reg32_imm32(3, 0x80000000);
@@ -2684,6 +2691,8 @@ static void gen_direct_word_access(int store)
    fast = code_length;
    if (store)
       patch_jump8(handler);
+   if (cop1)
+      patch_jump8(unusable);
    spill_dirty_registers_for_exit();
    mov_reg64_imm64(RAX, (uintptr_t)dst);
    mov_m64rel_xreg64((uint64_t *)&PC, RAX);
@@ -2693,6 +2702,24 @@ static void gen_direct_word_access(int store)
 
    offset = rel_r15_offset(g_dev.ri.rdram.dram, "direct word");
    put8(0x41); and_reg32_imm32(2, 0x7fffff); /* AND R10D, offset mask */
+   if (cop1)
+   {
+      /* MOV R11, FPR pointer. XMM0 transports the unchanged word bits
+       * without consuming one of the lexical GPR cache registers. */
+      put8(0x4d); put8(0x8b); put8(0x9f);
+      put32(rel_r15_offset(&reg_cop1_simple[dst->f.lf.ft], "COP1 word"));
+      if (store)
+      {
+         put8(0xf3); put8(0x41); put8(0x0f); put8(0x10); put8(0x03); /* MOVSS xmm0,[R11] */
+      }
+      put8(0xf3); put8(0x43); put8(0x0f); put8(store ? 0x11 : 0x10);
+      put8(0x84); put8(0x17); put32(offset); /* [R15+R10+disp32] */
+      if (!store)
+      {
+         put8(0xf3); put8(0x41); put8(0x0f); put8(0x11); put8(0x03);
+      }
+      return;
+   }
    if (store) {
       int value = allocate_register_32((uint32_t *)dst->f.i.rt);
       put8(0x43); /* REX.XB: base R15, index R10 */
@@ -2719,7 +2746,7 @@ void genlw(void)
 #ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
    if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
        g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram)) {
-      gen_direct_word_access(0);
+      gen_direct_word_access(0, 0);
       return;
    }
 #endif
@@ -3277,7 +3304,7 @@ void gensw(void)
    if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
        g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram) &&
        near_register_file(invalid_code)) {
-      gen_direct_word_access(1);
+      gen_direct_word_access(1, 0);
       return;
    }
 #endif
@@ -3383,6 +3410,14 @@ void genlwc1(void)
 #ifdef INTERPRET_LWC1
    gencallinterp((native_type)cached_interpreter_table.LWC1, 0);
 #else
+#if defined(__x86_64__) && !defined(DYNAREC_CHECK_BASE_SIGN_EXTENSION)
+   if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
+       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram))
+   {
+      gen_direct_word_access(0, 1);
+      return;
+   }
+#endif
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
@@ -3615,6 +3650,15 @@ void genswc1(void)
 #ifdef INTERPRET_SWC1
    gencallinterp((native_type)cached_interpreter_table.SWC1, 0);
 #else
+#if defined(__x86_64__) && !defined(DYNAREC_CHECK_BASE_SIGN_EXTENSION)
+   if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
+       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram) &&
+       near_register_file(invalid_code))
+   {
+      gen_direct_word_access(1, 1);
+      return;
+   }
+#endif
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__

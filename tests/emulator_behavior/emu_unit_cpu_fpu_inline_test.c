@@ -10,6 +10,9 @@
  * emu.unit.cpu_fpu_arith. */
 #include <stdio.h>
 #include <string.h>
+#ifdef __SSE2__
+#include <xmmintrin.h>
+#endif
 
 #include "support/cpu_harness.h"
 
@@ -19,7 +22,8 @@
 #define OPS 200
 #define BINARY_RUNS 12
 #define EDGE_OPS 16
-#define RUNS (BINARY_RUNS + EDGE_OPS * 2)
+#define SINGLE_CASES (BINARY_RUNS + EDGE_OPS * 2)
+#define RUNS (SINGLE_CASES + 6)
 
 static uint64_t state = UINT64_C(0x9E3779B97F4A7C15);
 static uint64_t next(void)
@@ -82,7 +86,30 @@ static void build(int run)
       unsigned fmt = dbl ? 17 : 16;
       uint64_t a = operand((int)dbl), b = operand((int)dbl);
       const unsigned enables = (next() % 10) < 6 ? 0 : (next() % 2) ? 0x800 : (unsigned)(next() & 0xF80);
-      if (run >= BINARY_RUNS) {
+      if (run >= SINGLE_CASES) {
+         /* Half-ulp ties in both directions, carries, exact cancellation,
+          * the 29-bit widening boundary and the normal-result boundaries. */
+         static const uint32_t pairs[][2] = {
+            {0x3f800000,0x33800000}, {0x3f800001,0x33800000},
+            {0x3f800000,0x33800001}, {0x3f800000,0x337fffff},
+            {0x3fffffff,0x33800000}, {0xbf800000,0x33000000},
+            {0x3f800000,0xbf800000}, {0xbf800001,0x3f800000},
+            {0x3f800001,0x3fc00000}, {0x3f800003,0x3fc00000},
+            {0x7f7fffff,0x40000000}, {0x00800000,0x3f000000},
+            {0x00800001,0x80800000}, {0x00800000,0x3f800000},
+            {0x3f800000,0xb17fffff}, {0x3fffffff,0xb17fffff},
+            {0x3fffffff,0x317fffff}, {0xb0ffffff,0x3f800000},
+            {0x3f800000,0x30ffffff}, {0x80000000,0x80000000},
+            {0x3f800000,0x80000000}, {0x00000001,0},
+            {0x7f800000,0}, {0x7fc00000,0x3f800000},
+            {0x7f800001,0x80000000}
+         };
+         size_t index = (i / 8) % (sizeof(pairs)/sizeof(pairs[0]));
+         fmt = 16;
+         funct = (unsigned)(run - SINGLE_CASES) % 3;
+         a = pairs[index][0];
+         b = pairs[index][1];
+      } else if (run >= BINARY_RUNS) {
          /* Two batches per op cover each input with four rounding modes
           * and enabled/disabled exceptions. The last two ops put zero
           * on opposite sides of MUL.S, including 0 * NaN and 0 * tiny. */
@@ -134,6 +161,9 @@ static void build(int run)
       fcsrs[i] = (unsigned)(next() & 3) | ((next() & 1) ? 0x1000000u : 0) | enables;
       if (run >= BINARY_RUNS)
          fcsrs[i] = (unsigned)(i & 3) | ((i & 4) ? 0xf80u : 0) | ((run - BINARY_RUNS >= EDGE_OPS) ? 0x1000000u : 0);
+      if (run >= SINGLE_CASES)
+         fcsrs[i] = (unsigned)(i & 3) | ((i & 4) ? 0xf80u : 0) |
+            (run >= SINGLE_CASES + 3 ? 0x1000000u : 0) | 0x40u;
       data[4 * i] = (uint32_t)(a >> 32);
       data[4 * i + 1] = (uint32_t)a;
       data[4 * i + 2] = (uint32_t)(b >> 32);
@@ -141,7 +171,21 @@ static void build(int run)
    }
 }
 
-static int run(enum cpu_engine e, uint32_t *out)
+#ifdef __SSE2__
+static unsigned saved_host, requested_host, observed_host, host_hooks;
+static void check_host_environment(void)
+{
+   if (host_hooks++ == 0) {
+      saved_host = _mm_getcsr();
+      _mm_setcsr(requested_host);
+   } else {
+      observed_host = _mm_getcsr();
+      _mm_setcsr(saved_host);
+   }
+}
+#endif
+
+static int run(enum cpu_engine e, uint32_t *out, int batch)
 {
    struct mips_program p, h;
    size_t i;
@@ -159,6 +203,16 @@ static int run(enum cpu_engine e, uint32_t *out)
    emit(&p, mips_mtc0(T0, 12));
    emit_li(&p, S5, 0x80000000u | DATA);
    emit_li(&p, S4, 0x80000000u | OUT);
+#ifdef __SSE2__
+   if (batch >= SINGLE_CASES && e == ENGINE_DYNAREC) {
+      requested_host = 0x1f80u | (((unsigned)batch & 3) << 13)
+         | ((batch & 1) ? 0x8040u : 0) | ((batch & 2) ? 0x11u : 0);
+      host_hooks = 0;
+      cpu_harness_set_hook(check_host_environment);
+      emit_li(&p, S3, CPU_HARNESS_HOOK);
+      emit(&p, mips_sw(R0, 0, S3));
+   }
+#endif
    for (i = 0; i < OPS; ++i) {
       emit_li(&p, T0, fcsrs[i]);
       emit(&p, mips_ctc1(T0, 31));
@@ -176,10 +230,24 @@ static int run(enum cpu_engine e, uint32_t *out)
       emit(&p, mips_addiu(S5, S5, 16));
       emit(&p, mips_addiu(S4, S4, 24));
    }
+#ifdef __SSE2__
+   if (batch >= SINGLE_CASES && e == ENGINE_DYNAREC)
+      emit(&p, mips_sw(R0, 0, S3));
+#endif
    emit_stop(&p);
    cpu_harness_set_gpr(T3, UINT64_C(0xDEADBEEFDEADBEEF));
    if (!cpu_harness_run(e, p.words, p.count, CODE))
       return 0;
+#ifdef __SSE2__
+   if (batch >= SINGLE_CASES && e == ENGINE_DYNAREC) {
+      cpu_harness_set_hook(NULL);
+      if (host_hooks != 2 || observed_host != requested_host) {
+         printf("FAIL batch %d host MXCSR %08x, want %08x, hooks %u\n",
+                batch, observed_host, requested_host, host_hooks);
+         return 0;
+      }
+   }
+#endif
    for (i = 0; i < OPS * 6; ++i)
       out[i] = cpu_harness_read_word(OUT + 4 * (uint32_t)i);
    return 1;
@@ -193,7 +261,7 @@ int main(void)
    for (r = 0; r < RUNS; ++r) {
       build(r);
       for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
-         if (!run(e, results[e][r])) {
+         if (!run(e, results[e][r], r)) {
             printf("FAIL %-18s run %d did not stop\n", cpu_engine_names[e], r);
             return 1;
          }

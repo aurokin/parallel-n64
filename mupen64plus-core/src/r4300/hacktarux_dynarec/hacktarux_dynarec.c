@@ -6422,47 +6422,129 @@ void generet(void)
 #endif
 
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-/* Multiplication by signed zero is exact for a finite normal or another
- * zero. Leave infinity, NaNs and subnormals to the existing guarded path. */
-static unsigned int gen_zero_product(void)
+/* A binary32 product has at most 48 significant bits. For addition,
+ * aligning two 24-bit significands with an exponent gap of 0..28 takes
+ * at most 52 bits plus a carry. At a gap of 29 their bits are disjoint.
+ * Both operations are then exact in binary64, under any host rounding
+ * mode, with no host exception flags raised.
+ * For a wider gap the smaller nonzero operand is below half an ulp on
+ * either side of the larger operand, including at a power of two.
+ *
+ * Use integer round-to-nearest-even to narrow the exact result. Defer
+ * other rounding modes, exceptional inputs/results and enabled inexact
+ * to the same instruction as the interpreter. */
+static inline uint64_t nearest_single(uint32_t a, uint32_t b, int multiply)
 {
-   unsigned int first_zero, nonzero, exceptional, zero, done;
-   movd_reg32_xmm(EAX, 0);
-   movd_reg32_xmm(EDX, 1);
-   mov_reg32_reg32(ECX, EAX);
-   xor_reg32_reg32(ECX, EDX);
-   and_reg32_imm32(EAX, 0x7fffffff);
-   je_rj(0);
-   first_zero = code_length;
-   test_reg32_imm32(EDX, 0x7fffffff);
-   jne_rj(0);
-   nonzero = code_length;
-   patch_jump8(first_zero);
-   or_reg64_reg64(RAX, RDX);
-   and_reg32_imm32(EAX, 0x7fffffff);
-   je_rj(0);
-   zero = code_length;
-   sub_reg64_imm32(RAX, 0x800000);
-   cmp_reg32_imm32(EAX, 0x7effffff);
-   ja_rj(0);
-   exceptional = code_length;
-   patch_jump8(zero);
-   and_reg32_imm32(ECX, 0x80000000);
-   and_m32rel_imm32(&FCR31, ~0x3f000u);
-   mov_xreg64_m64rel(RAX, (uint64_t *)&reg_cop1_fgr[dst->f.cf.fd]);
-   mov_preg64_reg32(RAX, ECX);
-   mov_preg64pimm8_imm32(RAX, 4, 0);
-   put8(0xe9); put32(0);
+   uint32_t magnitude_a = a & 0x7fffffffu, magnitude_b = b & 0x7fffffffu;
+   unsigned exp_a = magnitude_a >> 23, exp_b = magnitude_b >> 23;
+   uint32_t bits;
+   int inexact = 0;
+   if ((FCR31 & 3) || exp_a == 255 || exp_b == 255
+       || (!exp_a && magnitude_a) || (!exp_b && magnitude_b))
+      return UINT64_MAX;
+
+   if (!magnitude_a || !magnitude_b)
+   {
+      if (multiply)
+         bits = (a ^ b) & 0x80000000u;
+      else if (!magnitude_a && !magnitude_b)
+         bits = a & b;
+      else
+         bits = magnitude_a ? a : b;
+   }
+   else if (!multiply && (exp_a > exp_b + 29 || exp_b > exp_a + 29))
+   {
+      bits = exp_a > exp_b ? a : b;
+      inexact = 1;
+   }
+   else if (!multiply && (a ^ b) == 0x80000000u)
+      bits = 0;
+   else
+   {
+      double exact, double_b;
+      uint64_t wide, magnitude;
+      uint32_t sign;
+      float float_a, float_b;
+      memcpy(&float_a, &a, sizeof(float_a));
+      memcpy(&float_b, &b, sizeof(float_b));
+      /* Keep the floating operations inside the proven operand range even
+       * under -ffast-math. Subnormal operands must never reach CVTSS2SD. */
+      __asm__ volatile("cvtss2sd %1, %0" : "=x"(exact) : "x"(float_a));
+      __asm__ volatile("cvtss2sd %1, %0" : "=x"(double_b) : "x"(float_b));
+      if (multiply)
+         __asm__ volatile("mulsd %1, %0" : "+x"(exact) : "x"(double_b));
+      else
+         __asm__ volatile("addsd %1, %0" : "+x"(exact) : "x"(double_b));
+      memcpy(&wide, &exact, sizeof(wide));
+      magnitude = wide & UINT64_C(0x7fffffffffffffff);
+      /* Keep both the exact and rounded result in the normal binary32
+       * range. Values at the upper boundary use the shared overflow rule. */
+      if (magnitude < ((UINT64_C(1023) - 126) << 52) || magnitude >= ((UINT64_C(1023) + 127) << 52))
+         return UINT64_MAX;
+      sign = (uint32_t)(wide >> 32) & 0x80000000u;
+      inexact = (magnitude & ((UINT64_C(1) << 29) - 1)) != 0;
+      magnitude += ((UINT64_C(1) << 28) - 1) + ((magnitude >> 29) & 1);
+      bits = sign | ((uint32_t)(magnitude >> 29) - ((1023u - 127u) << 23));
+   }
+   if (inexact && (FCR31 & 0x80))
+      return UINT64_MAX;
+   FCR31 = (FCR31 & ~0x3f000u) | (inexact ? 0x1004u : 0);
+   return bits;
+}
+
+static uint64_t single_add(uint32_t a, uint32_t b)
+{
+   return nearest_single(a, b, 0);
+}
+
+static uint64_t single_sub(uint32_t a, uint32_t b)
+{
+   return nearest_single(a, b ^ 0x80000000u, 0);
+}
+
+static uint64_t single_mul(uint32_t a, uint32_t b)
+{
+   return nearest_single(a, b, 1);
+}
+
+/* A single result occupies the low word of the whole destination FGR.
+ * UINT64_MAX requests the shared instruction with both operands untouched. */
+static void gen_nearest_single(native_type arithmetic, native_type interp)
+{
+#ifdef _WIN32
+   const unsigned int a = RCX, b = RDX;
+#else
+   const unsigned int a = RDI, b = RSI;
+#endif
+   unsigned int slow, done;
+   gencheck_cop1_unusable();
+   mov_xreg64_m64rel(a, (uint64_t *)&reg_cop1_fs_simple[dst->f.cf.fs]);
+   mov_reg32_preg64(a, a);
+   mov_xreg64_m64rel(b, (uint64_t *)&reg_cop1_fgr[dst->f.cf.ft]);
+   mov_reg32_preg64(b, b);
+   mov_reg64_imm64(RAX, arithmetic);
+#ifdef _WIN32
+   sub_reg64_imm32(RSP, 32); /* Win64 argument home space. */
+#endif
+   call_reg64(RAX);
+#ifdef _WIN32
+   add_reg64_imm32(RSP, 32);
+#endif
+   put8(0x48); test_reg32_reg32(EAX, EAX); /* TEST RAX, RAX */
+   js_rj(0);
+   slow = code_length;
+   mov_xreg64_m64rel(RCX, (uint64_t *)&reg_cop1_fgr[dst->f.cf.fd]);
+   put8(0x48); mov_preg64_reg32(RCX, EAX); /* MOV [RCX], RAX */
+   jmp_imm_short(0);
    done = code_length;
-   patch_jump8(nonzero);
-   patch_jump8(exceptional);
-   return done;
+   patch_jump8(slow);
+   gencall_interp_flushed(RAX, interp);
+   patch_jump8(done);
 }
 
 static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_type interp)
 {
    unsigned int slow_flags, slow_subnormal, slow_nan, done;
-   unsigned int zero_done = 0;
    gencheck_cop1_unusable();
    if (is_double)
       mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
@@ -6474,8 +6556,6 @@ static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_t
       mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
       movs_xmm_preg64(is_double, 1, RAX);
    }
-   if (!is_double && sse_opcode == 0x59)
-      zero_done = gen_zero_product();
    stmxcsr_m32rel(&fpu_host_mxcsr);
    ldmxcsr_m32rel(&fpu_guest_mxcsr);
    sse_arith_xmm_xmm(is_double, sse_opcode, 0, sse_opcode == 0x51 || sse_opcode == 0x5a ? 0 : 1);
@@ -6536,12 +6616,8 @@ static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_t
    patch_jump8(slow_nan);
    gencall_interp_flushed(RAX, interp);
    patch_jump8(done);
-   if (zero_done)
-   {
-      const uint32_t displacement = code_length - zero_done;
-      memcpy(*inst_pointer + zero_done - 4, &displacement, sizeof(displacement));
-   }
 }
+
 /* Every signed word fits exactly in binary64. In binary32 the contiguous
  * interval [-2^24, 2^24] is exact under any host rounding mode. Other
  * words use the shared operation for guest rounding and exception flags. */
@@ -7259,7 +7335,7 @@ void gencvt_d_l(void)
 void genadd_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_arithmetic(0, 0x58, (native_type)cached_interpreter_table.ADD_S);
+   gen_nearest_single((native_type)single_add, (native_type)cached_interpreter_table.ADD_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.ADD_S, 0);
 #endif
@@ -7268,7 +7344,7 @@ void genadd_s(void)
 void gensub_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_arithmetic(0, 0x5C, (native_type)cached_interpreter_table.SUB_S);
+   gen_nearest_single((native_type)single_sub, (native_type)cached_interpreter_table.SUB_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.SUB_S, 0);
 #endif
@@ -7277,7 +7353,7 @@ void gensub_s(void)
 void genmul_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_arithmetic(0, 0x59, (native_type)cached_interpreter_table.MUL_S);
+   gen_nearest_single((native_type)single_mul, (native_type)cached_interpreter_table.MUL_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.MUL_S, 0);
 #endif

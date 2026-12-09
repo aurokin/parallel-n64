@@ -6422,9 +6422,47 @@ void generet(void)
 #endif
 
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
+/* Multiplication by signed zero is exact for a finite normal or another
+ * zero. Leave infinity, NaNs and subnormals to the existing guarded path. */
+static unsigned int gen_zero_product(void)
+{
+   unsigned int first_zero, nonzero, exceptional, zero, done;
+   movd_reg32_xmm(EAX, 0);
+   movd_reg32_xmm(EDX, 1);
+   mov_reg32_reg32(ECX, EAX);
+   xor_reg32_reg32(ECX, EDX);
+   and_reg32_imm32(EAX, 0x7fffffff);
+   je_rj(0);
+   first_zero = code_length;
+   test_reg32_imm32(EDX, 0x7fffffff);
+   jne_rj(0);
+   nonzero = code_length;
+   patch_jump8(first_zero);
+   or_reg64_reg64(RAX, RDX);
+   and_reg32_imm32(EAX, 0x7fffffff);
+   je_rj(0);
+   zero = code_length;
+   sub_reg64_imm32(RAX, 0x800000);
+   cmp_reg32_imm32(EAX, 0x7effffff);
+   ja_rj(0);
+   exceptional = code_length;
+   patch_jump8(zero);
+   and_reg32_imm32(ECX, 0x80000000);
+   and_m32rel_imm32(&FCR31, ~0x3f000u);
+   mov_xreg64_m64rel(RAX, (uint64_t *)&reg_cop1_fgr[dst->f.cf.fd]);
+   mov_preg64_reg32(RAX, ECX);
+   mov_preg64pimm8_imm32(RAX, 4, 0);
+   put8(0xe9); put32(0);
+   done = code_length;
+   patch_jump8(nonzero);
+   patch_jump8(exceptional);
+   return done;
+}
+
 static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_type interp)
 {
    unsigned int slow_flags, slow_subnormal, slow_nan, done;
+   unsigned int zero_done = 0;
    gencheck_cop1_unusable();
    if (is_double)
       mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_double[dst->f.cf.fs]));
@@ -6436,6 +6474,8 @@ static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_t
       mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
       movs_xmm_preg64(is_double, 1, RAX);
    }
+   if (!is_double && sse_opcode == 0x59)
+      zero_done = gen_zero_product();
    stmxcsr_m32rel(&fpu_host_mxcsr);
    ldmxcsr_m32rel(&fpu_guest_mxcsr);
    sse_arith_xmm_xmm(is_double, sse_opcode, 0, sse_opcode == 0x51 || sse_opcode == 0x5a ? 0 : 1);
@@ -6496,6 +6536,11 @@ static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_t
    patch_jump8(slow_nan);
    gencall_interp_flushed(RAX, interp);
    patch_jump8(done);
+   if (zero_done)
+   {
+      const uint32_t displacement = code_length - zero_done;
+      memcpy(*inst_pointer + zero_done - 4, &displacement, sizeof(displacement));
+   }
 }
 /* Every signed word fits exactly in binary64. In binary32 the contiguous
  * interval [-2^24, 2^24] is exact under any host rounding mode. Other

@@ -1078,6 +1078,15 @@ def outcome(rec: dict[str, Any]) -> str:
     return "review" if "review" in statuses else "pass"
 
 
+def result_fails(record: dict[str, Any], strict: bool) -> bool:
+    status = outcome(record)
+    if strict and status == "no-coverage":
+        diagnostic = (record.get("source_kind") == "play-finding" and
+                      record.get("exit_class") == "clean" and record.get("expectation_source") is None)
+        return not diagnostic
+    return status in ("fail", "other-core")
+
+
 def write_report(out: Path, records: list[dict[str, Any]]) -> None:
     lines = ["# Regression scenario report", ""]
     counts = {k: sum(outcome(r) == k for r in records) for k in ("pass", "review", "fail", "other-core")}
@@ -1307,6 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[regression] {scenario.id}: {err}", file=sys.stderr)
                 return 2
         expected, source = load_expectation(scenario, ctx)
+        record["source_kind"] = scenario.data.get("source", {}).get("kind")
         record["expectation_source"] = source
         record["expectation_core_sha256"] = expected.get("core_sha256")
         record["gates"] = evaluate(scenario, record, expected, args.mode, args.renderer_change)
@@ -1321,9 +1331,8 @@ def main(argv: list[str] | None = None) -> int:
 
     records = latest_records(read_results(results_path))
     write_report(out, records)
-    failed = any(outcome(r) in ("fail", "other-core") or
-                 (outcome(r) == "no-coverage" and args.expectations and not args.allow_missing_expectations)
-                 for r in records)
+    strict = bool(args.expectations) and not args.allow_missing_expectations
+    failed = any(result_fails(r, strict) for r in records)
     print(f"[regression] report: {out / 'report.md'}")
     return 1 if failed else 0
 

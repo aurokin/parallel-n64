@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -360,6 +361,36 @@ class RegressionRunnerContract(unittest.TestCase):
             result, records = self.run_runner("missing" + str(rc), "--expectations", str(self.root / "absent"), *flags)
             self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
             self.assertTrue(all(runner.outcome(r) == "no-coverage" for r in records.values()))
+
+    def test_settle_without_goldens_is_diagnostic_only(self):
+        for scenario_id, kind in (("field-state", "play-finding-at-flag"), ("boot-power-on", "play-finding")):
+            scenario = json.loads((self.scenarios / f"{scenario_id}.json").read_text())
+            self.write_scenario({**scenario, "source": {"kind": kind}})
+        goldens = self.record_golden()
+        (goldens / "boot-power-on.expect.json").unlink()
+        result, rows = self.run_runner("pair", "--expectations", str(goldens))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        settle = rows["boot-power-on"]
+        self.assertEqual(settle["source_kind"], "play-finding")
+        self.assertEqual(runner.outcome(settle), "no-coverage")
+        self.assertEqual(runner.outcome(rows["field-state"]), "pass")
+        for override in ({"exit_class": "error"}, {"expectation_source": "scenario"},
+                         {"source_kind": "play-finding-at-flag"},
+                         {"gates": [{"name": "load", "status": "fail"}]}):
+            self.assertTrue(runner.result_fails({**settle, **override}, True), override)
+
+    def test_black_capture_threshold_ignores_alpha(self):
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        path = self.root / "capture.png"
+        for color, pixels, expected in [(2, [1, 0, 1, 0, 1, 0], 0), (2, [0, 1, 2, 0, 0, 0], 1),
+                                        (6, [1, 1, 0, 255, 0, 0, 1, 0], 0), (6, [0, 2, 0, 0] * 2, 1)]:
+            header = struct.pack(">IIBBBBB", 2, 1, 8, color, 0, 0, 0)
+            path.write_bytes(bytes.fromhex("89504e470d0a1a0a") + chunk(b"IHDR", header) +
+                             chunk(b"IDAT", zlib.compress(bytes([0, *pixels]))) + chunk(b"IEND", b""))
+            result = subprocess.run([sys.executable, REPO / "tools/adapters/png_uniform_black.py", path])
+            self.assertEqual(result.returncode, expected, pixels)
 
     def test_failed_gate_cannot_record_expectations(self):
         result, records = self.run_runner("bad-golden", "--record-expectations", mode="on",

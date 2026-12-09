@@ -14,7 +14,7 @@ core, fixture manifests, and scenario verification.
   bundle for a compatible MoltenVK runtime.
 - `build_retroarch_agent_control_macos.sh` — build/deploy helper for
   the agent-control frontend.
-- `png_uniform_black.py` — exact black-capture detection.
+- `png_uniform_black.py` — black-capture detection (8-bit color samples at most 1, ignoring alpha).
 
 The eval-specific vision shim now belongs to the external eval harness.
 Eval exports copy it from there.

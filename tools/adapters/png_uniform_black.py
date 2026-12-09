@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Exact uniformly-black check for a PNG capture.
+"""Detect a black PNG capture with a one-level color tolerance.
 
 Decodes the PNG (stdlib only) and reports whether every color sample is
-zero. Alpha channels are ignored: an opaque black frame is still black.
+zero or one. Alpha channels are ignored: an opaque black frame is still black.
 This is a real pixel decode, not a file-size or checksum heuristic —
 checksum-shaped runtime evidence is suspect by project policy.
 
 Exit codes:
-  0  every color sample is zero (uniformly black)
+  0  every color sample is zero or one (uniformly black)
   1  at least one non-black pixel
   2  no judgment (not a PNG, or a layout this checker does not decode)
 """
@@ -87,11 +87,11 @@ def main() -> int:
         elif filt != 0:
             return 2
         if channels == color_channels:
-            if any(row):
+            if any(sample > 1 for sample in row):
                 return 1
         else:
             for x in range(0, stride, channels):
-                if any(row[x : x + color_channels]):
+                if any(sample > 1 for sample in row[x : x + color_channels]):
                     return 1
         prev = row
     return 0

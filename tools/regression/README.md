@@ -224,7 +224,10 @@ justified.
 
 Runs with no comparison expectations have outcome `no-coverage`. With
 `--expectations`, they fail the invocation unless `--allow-missing-expectations`
-is given. `--record-expectations` only records runs without failed gates.
+is given. A clean settle replay with `source.kind` equal to `play-finding`
+and no applicable expectation is diagnostic and keeps its `no-coverage`
+outcome without failing the invocation. At-flag replays still require coverage.
+`--record-expectations` only records runs without failed gates.
 Inherited `PARALLEL_RDP_*`, `RDP_*`, and `PARALLEL_N64_CPUCORE_OVERRIDE` variables
 are stripped. Repeat `--env NAME=VALUE` for explicit overrides; these are recorded
 and included in the condition identity. Loading is always synchronous.

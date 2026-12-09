@@ -133,7 +133,7 @@ The runner appends one JSON line per scenario run to `<out>/results.jsonl`:
   `end_savefile` gate against an expectation from another core also carries
   `core_mismatch {expectation_core_sha256, core_sha256}` and makes the outcome
   `other-core` when no other gate fails; `log_flags[]`,
-  `orphans[]`, `error`, `expectation_source`, `expectation_core_sha256`.
+  `orphans[]`, `error`, `source_kind`, `expectation_source`, `expectation_core_sha256`.
 
 ## Capture policy (2026-11-16)
 

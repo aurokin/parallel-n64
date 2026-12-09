@@ -1115,7 +1115,16 @@ int emitted_helper_call;
 static void compare_fetch_word(const uint32_t *address)
 {
    if (near_register_file(address))
-      cmp_m32rel_imm32((uint32_t *)address, *address);
+   {
+      if (*address == (uint32_t)(int32_t)(int8_t)*address)
+      {
+         put8(0x41); put8(0x83); put8(0xbf); /* CMP dword [R15+disp32], imm8 */
+         put32(rel_r15_offset((void *)address, "fetch word"));
+         put8((uint8_t)*address);
+      }
+      else
+         cmp_m32rel_imm32((uint32_t *)address, *address);
+   }
    else
    {
       put8(0x49); put8(0xba); put64((uintptr_t)address); /* MOV R10, address */
@@ -1142,6 +1151,16 @@ void gencheck_fetch(const uint32_t *source, int with_slot)
    {
       uint64_t pair;
       memcpy(&pair, source, sizeof(pair));
+      /* A branch with a NOP slot usually fits a sign-extended imm32.
+       * Still compare all eight bytes in a single memory access. */
+      if (near_register_file(source) && pair == (uint64_t)(int64_t)(int32_t)pair)
+      {
+         put8(0x49); put8(0x81); put8(0xbf); /* CMP qword [R15+disp32], imm32 */
+         put32(rel_r15_offset((void *)source, "fetch pair"));
+         put32((uint32_t)pair);
+         gen_fetch_miss_jump(stub);
+         return;
+      }
       put8(0x49); put8(0xbb); put64(pair); /* MOV R11, pair */
       if (near_register_file(source))
       {

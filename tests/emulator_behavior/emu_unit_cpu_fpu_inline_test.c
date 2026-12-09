@@ -1,4 +1,4 @@
-/* The recompiler's inline ADD/SUB/MUL/DIV.S/D (gen_fpu_binary) must give
+/* The recompiler's inline arithmetic and conversions must give
  * exactly what the shared implementation gives (fpu_ops.c, used as is by the
  * pure interpreter): the same fd, FCSR and exception for every operand class
  * and FCSR setting. Random operands: normal values over the whole exponent
@@ -18,7 +18,8 @@
 #define OUT 0x00300000u
 #define OPS 200
 #define BINARY_RUNS 12
-#define RUNS (BINARY_RUNS + 14)
+#define EDGE_OPS 16
+#define RUNS (BINARY_RUNS + EDGE_OPS * 2)
 
 static uint64_t state = UINT64_C(0x9E3779B97F4A7C15);
 static uint64_t next(void)
@@ -82,18 +83,57 @@ static void build(int run)
       uint64_t a = operand((int)dbl), b = operand((int)dbl);
       const unsigned enables = (next() % 10) < 6 ? 0 : (next() % 2) ? 0x800 : (unsigned)(next() & 0xF80);
       if (run >= BINARY_RUNS) {
-         /* One complete batch per emitted operation, with all rounding modes
-          * and enables. Word inputs straddle the exact binary32 interval. */
-         static const unsigned function[] = {4,4,5,5,7,7,13,13,36,36,32,33,32,33};
+         /* Two batches per op cover each input with four rounding modes
+          * and enabled/disabled exceptions. The last two ops put zero
+          * on opposite sides of MUL.S, including 0 * NaN and 0 * tiny. */
+         static const struct { unsigned format, function; } edge_ops[EDGE_OPS] = {
+            {16, 4}, {17, 4},       /* SQRT.S, SQRT.D */
+            {16, 5}, {17, 5},       /* ABS.S, ABS.D */
+            {16, 7}, {17, 7},       /* NEG.S, NEG.D */
+            {16, 13}, {17, 13},     /* TRUNC.W.S, TRUNC.W.D */
+            {16, 36}, {17, 36},     /* CVT.W.S, CVT.W.D */
+            {17, 32}, {16, 33},     /* CVT.S.D, CVT.D.S */
+            {20, 32}, {20, 33},     /* CVT.S.W, CVT.D.W */
+            {16, 2}, {16, 2}        /* MUL.S with zero in ft, then fs */
+         };
          static const int32_t words[] = {0,1,-1,16777215,-16777215,16777216,
             -16777216,16777217,-16777217,INT32_MAX,INT32_MIN};
-         unsigned op = (unsigned)(run - BINARY_RUNS);
-         fmt = op >= 12 ? 20 : op == 10 ? 17 : op == 11 ? 16 : 16 + (op & 1);
-         a = fmt == 20 ? (uint32_t)words[i % (sizeof(words)/sizeof(words[0]))] : operand(fmt == 17);
-         funct = function[op];
+         static const uint32_t singles[] = {0,0x80000000,1,0x80000001,0x007fffff,
+            0x00800000,0x7f800000,0xff800000,0x7fc00001,0x7f800001,
+            0x3f000000,0xbf000000,0x3fc00000,0xbfc00000,0x4effffff,
+            0x4f000000,0xcf000000,0xcf000001,0x7f7fffff};
+         static const uint64_t doubles[] = {0,UINT64_C(1)<<63,1,UINT64_C(0x8000000000000001),
+            UINT64_C(0x000fffffffffffff),UINT64_C(0x0010000000000000),
+            UINT64_C(0x7ff0000000000000),UINT64_C(0xfff0000000000000),
+            UINT64_C(0x7ff8000000000001),UINT64_C(0x7ff0000000000001),
+            UINT64_C(0x3fe0000000000000),UINT64_C(0xbfe0000000000000),
+            UINT64_C(0x3ff8000000000000),UINT64_C(0xbff8000000000000),
+            UINT64_C(0x41dfffffffffffff),UINT64_C(0x41e0000000000000),
+            UINT64_C(0xc1e0000000000000),UINT64_C(0xc1e0000000000001),
+            UINT64_C(0x7fefffffffffffff)};
+         unsigned op = (unsigned)(run - BINARY_RUNS) % EDGE_OPS;
+         size_t sample = (i + OPS * ((unsigned)(run - BINARY_RUNS) / EDGE_OPS)) / 8;
+         fmt = edge_ops[op].format;
+         funct = edge_ops[op].function;
+         if (fmt == 20)
+            a = (uint32_t)words[sample % (sizeof(words)/sizeof(words[0]))];
+         else if (fmt == 17)
+            a = doubles[sample % (sizeof(doubles)/sizeof(doubles[0]))];
+         else
+            a = singles[sample % (sizeof(singles)/sizeof(singles[0]))];
+         if (funct == 2) {
+            b = (sample & 1) ? 0x80000000u : 0;
+            if (op == EDGE_OPS - 1) {
+               uint64_t swap = a;
+               a = b;
+               b = swap;
+            }
+         }
       }
       ops[i] = (0x44000000u | (fmt << 21)) | (4u << 16) | (2u << 11) | (6u << 6) | funct;
       fcsrs[i] = (unsigned)(next() & 3) | ((next() & 1) ? 0x1000000u : 0) | enables;
+      if (run >= BINARY_RUNS)
+         fcsrs[i] = (unsigned)(i & 3) | ((i & 4) ? 0xf80u : 0) | ((run - BINARY_RUNS >= EDGE_OPS) ? 0x1000000u : 0);
       data[4 * i] = (uint32_t)(a >> 32);
       data[4 * i + 1] = (uint32_t)a;
       data[4 * i + 2] = (uint32_t)(b >> 32);

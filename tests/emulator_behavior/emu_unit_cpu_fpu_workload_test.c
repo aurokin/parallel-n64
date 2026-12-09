@@ -6,8 +6,8 @@
  * papermario/src/os/initialize.c). With the inline path every ADD/SUB/MUL/
  * DIV takes the shared implementation only for an operand or result outside
  * the common case, which this data never produces; the roots and conversions
- * in this workload also fit their native paths. The test checks that count and that the results match the
- * pure interpreter's, and prints the numbers. */
+ * in this workload also fit their native paths. Check the total shared call
+ * count and compare the stored results against the pure interpreter. */
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -37,7 +37,7 @@ int main(void)
    uint32_t m[16], v[COUNT * 4], ints[COUNT];
    static uint32_t out[3][COUNT * 4 + COUNT];
    uint64_t calls[3];
-   unsigned native_ops, shared_ops;
+   const unsigned total_ops = COUNT * (4 * 7 + 7 + 4 + 1 + 3);
    size_t i, loop;
    enum cpu_engine e;
    int failures = 0;
@@ -106,8 +106,6 @@ int main(void)
    emit(&p, mips_nop());
    emit_stop(&p);
 
-   native_ops = COUNT * (4 * 7 + 7 + 4 + 1 + 3);
-   shared_ops = 0;
    for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
       /* each run consumes the queued data */
       cpu_harness_load(MATRIX, m, 16);
@@ -122,25 +120,25 @@ int main(void)
       for (i = 0; i < COUNT * 4 + COUNT; ++i)
          out[e][i] = cpu_harness_read_word(RESULT + 4 * (uint32_t)i);
       printf("     %-18s %u COP1 operations, %" PRIu64 " through the shared implementation\n",
-             cpu_engine_names[e], native_ops + shared_ops, calls[e]);
+             cpu_engine_names[e], total_ops, calls[e]);
    }
    if (memcmp(out[ENGINE_DYNAREC], out[ENGINE_PURE], sizeof(out[0])) || memcmp(out[ENGINE_CACHED], out[ENGINE_PURE], sizeof(out[0]))) {
       printf("FAIL results differ between engines\n");
       failures++;
    }
-   if (calls[ENGINE_PURE] != native_ops + shared_ops) {
-      printf("FAIL the pure interpreter made %" PRIu64 " shared calls, want %u\n", calls[ENGINE_PURE], native_ops + shared_ops);
+   if (calls[ENGINE_PURE] != total_ops) {
+      printf("FAIL the pure interpreter made %" PRIu64 " shared calls, want %u\n", calls[ENGINE_PURE], total_ops);
       failures++;
    }
 #ifndef DYNAREC_FPU_INLINE
-   if (calls[ENGINE_DYNAREC] != shared_ops) {
-      printf("FAIL the recompiler made %" PRIu64 " shared calls, want %u for the ordinary operands\n",
-             calls[ENGINE_DYNAREC], shared_ops);
+   if (calls[ENGINE_DYNAREC] != 0) {
+      printf("FAIL the recompiler made %" PRIu64 " shared calls, want zero for the ordinary operands\n",
+             calls[ENGINE_DYNAREC]);
       failures++;
    }
 #endif
    if (!failures)
       printf("ok   results match; recompiler slow path: %" PRIu64 " of %u operations\n",
-             calls[ENGINE_DYNAREC], native_ops + shared_ops);
+             calls[ENGINE_DYNAREC], total_ops);
    return failures ? 1 : 0;
 }

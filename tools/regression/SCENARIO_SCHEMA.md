@@ -129,7 +129,10 @@ The runner appends one JSON line per scenario run to `<out>/results.jsonl`:
   misses, fallback_reasons, cache_load_failed, rules}`; `rules` holds the last
   `Hi-res rule counters` line as `{name: count}`, or `null` for cores that do
   not emit it;
-- `gates[{name, status: pass|fail|review|skip, detail}]`, `log_flags[]`,
+- `gates[{name, status: pass|fail|review|skip, detail}]`; a failed `end_state` or
+  `end_savefile` gate against an expectation from another core also carries
+  `core_mismatch {expectation_core_sha256, core_sha256}` and makes the outcome
+  `other-core` when no other gate fails; `log_flags[]`,
   `orphans[]`, `error`, `expectation_source`, `expectation_core_sha256`.
 
 ## Capture policy (2026-11-16)

@@ -271,7 +271,7 @@ it is presented and writes RDRAM. `submit_rasterization()` and
 `submit_depth_blend()` set `hires_replacement` whenever `caps.upscaling <= 1`,
 so a pack can change game state.
 
-Mander, installed core `14d7f317`, `linux-radv-headless-vk-1x`, 44 lab scenarios
+Installed core `14d7f317`, `linux-radv-headless-vk-1x`, 44 lab scenarios
 (17 OoT lab-play, 6 OoT lab-depth, 4 MM, 3 SM64, 6 PM lab-play, 4 PM eval, 2 MK64,
 2 GoldenEye) with each game's regression pack:
 
@@ -1072,7 +1072,7 @@ qualification should compare SM64 Reloaded's Jabo and GLideN64 releases in
 the same scenes, then OoT Kokiri, the MK64 attract demo and player select
 (strided), a GoldenEye pack and the AeroGauge DDS pack, serially at 4x.
 
-October 20 runtime check (Mander, 4x, core built from `e1ff0720`): SM64
+October 20 runtime check (4x, core built from `e1ff0720`): SM64
 Reloaded's Jabo release (2,514 records) on the two SM64 power-on scenarios and
 seven `lab-depth-sm64` segments (castle grounds through Bob-omb Battlefield)
 served Jabo hits in all nine with zero Jabo misses: 175,406 draw hits in the

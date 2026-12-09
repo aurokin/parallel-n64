@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -718,8 +718,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     if getattr(args, "env", {}):
         runtime_slug += "__env-" + sha256_bytes(json.dumps(args.env, sort_keys=True).encode())
     bundle = ctx.out / "bundles" / f"{scenario.id}__{args.mode}__{runtime_slug}"
-    if bundle.exists():
-        bundle.rename(bundle.with_name(f"{bundle.name}.interrupted-{int(time.time())}"))
+    archive_bundle(bundle)
     (bundle / "logs").mkdir(parents=True)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PARALLEL_RDP_", "RDP_")) and key != "PARALLEL_N64_CPUCORE_OVERRIDE"}
@@ -823,6 +822,35 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
 # Expectations and gates
 
 
+def archive_bundle(bundle: Path) -> None:
+    if bundle.exists():
+        bundle.rename(bundle.with_name(f"{bundle.name}.interrupted-{time.time_ns()}"))
+
+
+def run_with_local_bundle(scenario: Scenario, ctx: RunContext, local_root: Path) -> dict[str, Any]:
+    """Keep the live session local and publish its bundle before writing the result."""
+    scratch = Path(tempfile.mkdtemp(prefix="regression-", dir=local_root))
+    try:
+        record = run_scenario(scenario, replace(ctx, out=scratch))
+        if "orphan-survived" in record["log_flags"]:
+            raise OSError("a frontend process survived reaping")
+        bundle = ctx.out / record["bundle"]
+        bundle.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".publish-", dir=bundle.parent) as staging:
+            copy = Path(staging) / bundle.name
+            shutil.copytree(scratch / record["bundle"], copy, symlinks=True,
+                            ignore=shutil.ignore_patterns("retroarch.stdin"))
+            archive_bundle(bundle)
+            copy.rename(bundle)
+    except OSError as err:
+        raise OSError(f"{err}; local bundle retained in {scratch}") from err
+    try:
+        shutil.rmtree(scratch)
+    except OSError as err:
+        print(f"[regression] could not remove published scratch {scratch}: {err}", file=sys.stderr)
+    return record
+
+
 def load_expectation(scenario: Scenario, ctx: RunContext) -> tuple[dict[str, Any], str | None]:
     """Sibling expectation files (explicit golden runs) override embedded `expect`."""
     if ctx.args.expectations:
@@ -847,6 +875,21 @@ def compare(name: str, observed: str | None, expected: str | None, on_mismatch: 
     if observed == expected:
         return gate(name, "pass")
     return gate(name, on_mismatch, f"observed {observed}, expected {expected}")
+
+
+def on_core(result: dict[str, Any], expected: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """Mark a failed state gate whose expectation was recorded on another core.
+
+    State bytes are exact only on the core that recorded them (ADR-0019), so
+    such a failure says the expectation is stale for this core, not that this
+    core regressed; outcome() reports it as `other-core`.
+    """
+    recorded, running = expected.get("core_sha256"), record.get("core_sha256")
+    if result["status"] == "fail" and recorded and running and recorded != running:
+        result["core_mismatch"] = {"expectation_core_sha256": recorded, "core_sha256": running}
+        result["detail"] += (f"; expectation recorded on core {recorded}, run on core {running}: "
+                             "re-record or justify")
+    return result
 
 
 def liveness(record: dict[str, Any], expected: dict[str, Any]) -> dict[str, str]:
@@ -921,10 +964,11 @@ def evaluate(scenario: Scenario, record: dict[str, Any], expected: dict[str, Any
                 gates.append(compare(name, seen["capture_sha256"], reference, on_mismatch="review" if renderer_change else "fail"))
     if scenario.save_end:
         # Both modes are deterministic, so the end state gates in each (ADR-0019, ADR-0020).
-        gates.append(compare("end_state", record["end_state_sha256"], expected.get("end_state_sha256")))
+        gates.append(on_core(compare("end_state", record["end_state_sha256"], expected.get("end_state_sha256")),
+                             expected, record))
     if expected.get("end_savefile_sha256"):
-        gates.append(compare("end_savefile", record.get("end_savefile_sha256"),
-                             expected["end_savefile_sha256"]))
+        gates.append(on_core(compare("end_savefile", record.get("end_savefile_sha256"),
+                                     expected["end_savefile_sha256"]), expected, record))
     if mode == "on" and expected.get("pack_sha256"):
         # Goldens recorded with another pack describe different replacement content.
         gates.append(compare("pack", record["pack_sha256"], expected["pack_sha256"], on_mismatch="review"))
@@ -1023,8 +1067,10 @@ def latest_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def outcome(rec: dict[str, Any]) -> str:
     statuses = {g["status"] for g in rec["gates"]}
-    if "fail" in statuses:
-        return "fail"
+    failing = [g for g in rec["gates"] if g["status"] == "fail"]
+    if failing:
+        # Only state gates against an expectation from another core: stale, not a regression on this core.
+        return "other-core" if all(g.get("core_mismatch") for g in failing) else "fail"
     comparisons = [g for g in rec["gates"] if g["name"].startswith(("ram@", "capture@"))
                    or g["name"] in ("end_state", "end_savefile")]
     if not comparisons or all(g["status"] == "skip" for g in comparisons):
@@ -1034,9 +1080,9 @@ def outcome(rec: dict[str, Any]) -> str:
 
 def write_report(out: Path, records: list[dict[str, Any]]) -> None:
     lines = ["# Regression scenario report", ""]
-    counts = {k: sum(outcome(r) == k for r in records) for k in ("pass", "review", "fail")}
+    counts = {k: sum(outcome(r) == k for r in records) for k in ("pass", "review", "fail", "other-core")}
     lines += [f"Generated {utc_now()}. Scenarios: {len(records)}; pass {counts['pass']}, "
-              f"review {counts['review']}, fail {counts['fail']}.", ""]
+              f"review {counts['review']}, fail {counts['fail']}, other-core {counts['other-core']}.", ""]
     for rec in records[:1]:
         lines += [f"Core `{rec['core_sha256']}`, frontend `{rec['frontend_sha256']}`.", ""]
     packs = sorted({(rec["rom_sha256"], rec["pack_sha256"]) for rec in records if rec["pack_sha256"]})
@@ -1051,7 +1097,13 @@ def write_report(out: Path, records: list[dict[str, Any]]) -> None:
     failures = [(r, g) for r in records for g in r["gates"] if g["status"] == "fail"]
     lines += ["", "## Failures", ""]
     lines += [f"- `{r['scenario']}` {r['condition']} **{g['name']}**: {g['detail']} (bundle `{r['bundle']}`)"
-              for r, g in failures] or ["None."]
+              for r, g in failures if outcome(r) == "fail"] or ["None."]
+    lines += ["", "## Expectations recorded on another core", "",
+              "State gates are exact only on the recording core. Re-record these on this core, or justify keeping the old core's values.", ""]
+    lines += [f"- `{r['scenario']}` {r['condition']} **{g['name']}**: expectation recorded on core "
+              f"`{g['core_mismatch']['expectation_core_sha256']}`, run on core `{g['core_mismatch']['core_sha256']}`: "
+              f"re-record or justify (bundle `{r['bundle']}`)"
+              for r, g in failures if outcome(r) == "other-core"] or ["None."]
     lines += ["", "## Review queue", "",
               "Changed hi-res-on captures require --renderer-change to enter visual review (ADR-0004).", ""]
     reviews = []
@@ -1111,6 +1163,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="paraLLEl-RDP scale for every session (default: the runtime class's "
                              "-Nx suffix, else 4x); must agree with that suffix")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--local-bundles", type=Path, metavar="DIR",
+                        help="stage live bundles in local scratch DIR and publish to OUT after stop")
     parser.add_argument("--select", action="append", default=[],
                         help="id glob or tag=value[,value]; repeated filters must all match")
     parser.add_argument("--record-expectations", action="store_true",
@@ -1162,6 +1216,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--pack and --pack-map apply only to --mode on")
     if "|" in str(args.out.resolve()):
         parser.error("--out must not contain '|'")
+    if args.local_bundles is not None:
+        args.local_bundles = args.local_bundles.resolve()
+        if "|" in str(args.local_bundles):
+            parser.error("--local-bundles must not contain '|'")
+        if args.local_bundles.is_relative_to(args.out.resolve()):
+            parser.error("--local-bundles must be outside --out")
     for name in ("core", "retroarch_bin", "base_config"):
         if not getattr(args, name).is_file():
             parser.error(f"--{name.replace('_', '-')} not found: {getattr(args, name)}")
@@ -1235,8 +1295,17 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
+    if pending and args.local_bundles is not None:
+        args.local_bundles.mkdir(parents=True, exist_ok=True)
     for scenario in pending:
-        record = run_scenario(scenario, ctx)
+        if args.local_bundles is None:
+            record = run_scenario(scenario, ctx)
+        else:
+            try:
+                record = run_with_local_bundle(scenario, ctx, args.local_bundles)
+            except OSError as err:
+                print(f"[regression] {scenario.id}: {err}", file=sys.stderr)
+                return 2
         expected, source = load_expectation(scenario, ctx)
         record["expectation_source"] = source
         record["expectation_core_sha256"] = expected.get("core_sha256")
@@ -1252,7 +1321,7 @@ def main(argv: list[str] | None = None) -> int:
 
     records = latest_records(read_results(results_path))
     write_report(out, records)
-    failed = any(outcome(r) == "fail" or
+    failed = any(outcome(r) in ("fail", "other-core") or
                  (outcome(r) == "no-coverage" and args.expectations and not args.allow_missing_expectations)
                  for r in records)
     print(f"[regression] report: {out / 'report.md'}")

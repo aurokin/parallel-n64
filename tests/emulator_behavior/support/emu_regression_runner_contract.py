@@ -45,6 +45,9 @@ def emit(line):
         out.write(line + "\n")
 
 if sub == "start":
+    if "local_root" in plan:
+        assert bundle.is_relative_to(Path(plan["local_root"])), bundle
+        os.mkfifo(bundle / "retroarch.stdin")
     (bundle / "start-options.json").write_text(json.dumps(opts))
     assert "--start-paused" in flags and opts["--mode"] in ("off", "on")
     (bundle / "session-env.json").write_text(json.dumps(dict(os.environ)))
@@ -321,6 +324,37 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(rerun.returncode, 0)
         self.assertEqual(len((self.root / "clean/results.jsonl").read_text().splitlines()), 2)
 
+    def test_local_bundle_publishes_stopped_session_and_capture_paths(self):
+        scratch = self.root / "live"
+        out = self.root / "published"
+        args = ("--select", "field-state", "--local-bundles", str(scratch))
+        result, records = self.run_runner(out.name, *args, plan={"local_root": str(scratch)})
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        record = records["field-state"]
+        bundle = out / record["bundle"]
+        self.assertIn("session exited cleanly", (bundle / "logs/regression.adapter.log").read_text())
+        self.assertTrue((out / record["checkpoints"][0]["capture_path"]).is_file())
+        self.assertFalse((bundle / "retroarch.stdin").exists())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+        resumed, _ = self.run_runner(out.name, *args, "--resume")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr + resumed.stdout)
+        self.assertIn("1 already recorded", resumed.stdout)
+        self.assertEqual(len((out / "results.jsonl").read_text().splitlines()), 1)
+
+    def test_local_bundle_survives_publication_failure(self):
+        scratch = self.root / "live"
+        out = self.root / "blocked"
+        out.mkdir()
+        (out / "bundles").write_text("occupied")
+        result, records = self.run_runner(out.name, "--select", "field-state",
+                                          "--local-bundles", str(scratch), plan={"local_root": str(scratch)})
+        self.assertEqual(result.returncode, 2, result.stderr + result.stdout)
+        self.assertEqual(records, {})
+        retained, = scratch.glob("*/bundles/*")
+        self.assertTrue((retained / "logs/regression.adapter.log").is_file())
+        self.assertIn(str(retained.parent.parent), result.stderr)
+
     def test_missing_expectations_fail_unless_allowed(self):
         for flags, rc in (((), 1), (("--allow-missing-expectations",), 0)):
             result, records = self.run_runner("missing" + str(rc), "--expectations", str(self.root / "absent"), *flags)
@@ -527,6 +561,36 @@ class RegressionRunnerContract(unittest.TestCase):
                                           plan={"state": "drifted"}, mode="on")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(self.gates(records["field-state"])["end_state"], "fail")
+
+    def test_state_gate_from_another_core_is_reported_as_other_core(self):
+        expectations = self.record_golden()
+        path = expectations / "field-state.expect.json"
+        golden = json.loads(path.read_text())
+        # A drifted end state on the recording core is a plain failure.
+        result, records = self.run_runner("same-core", "--expectations", str(expectations), "--select", "field-state",
+                                          plan={"state": "drifted"})
+        self.assertEqual((result.returncode, runner.outcome(records["field-state"])), (1, "fail"))
+        self.assertNotIn("core_mismatch", next(g for g in records["field-state"]["gates"] if g["name"] == "end_state"))
+        # The same drift against an expectation recorded on another core names both cores.
+        other = "9" * 64
+        for entry in golden["conditions"].values():
+            entry["core_sha256"] = other
+        path.write_text(json.dumps(golden))
+        result, records = self.run_runner("other-core", "--expectations", str(expectations), "--select", "field-state",
+                                          plan={"state": "drifted"})
+        record = records["field-state"]
+        gate = next(g for g in record["gates"] if g["name"] == "end_state")
+        self.assertEqual((result.returncode, gate["status"], runner.outcome(record)), (1, "fail", "other-core"))
+        self.assertEqual(gate["core_mismatch"], {"expectation_core_sha256": other, "core_sha256": record["core_sha256"]})
+        self.assertIn(f"expectation recorded on core {other}, run on core {record['core_sha256']}: re-record or justify", gate["detail"])
+        report = (self.root / "other-core" / "report.md").read_text()
+        self.assertIn("other-core 1", report)
+        failures = report.split("## Failures")[1].split("## Expectations recorded on another core")
+        self.assertIn("None.", failures[0])
+        self.assertIn("re-record or justify", failures[1])
+        # A matching end state on another core still passes.
+        result, records = self.run_runner("other-core-same-bytes", "--expectations", str(expectations), "--select", "field-state")
+        self.assertEqual((result.returncode, runner.outcome(records["field-state"])), (0, "pass"))
 
     def test_end_savefile_mismatch_fails_both_modes(self):
         for mode in ("off", "on"):

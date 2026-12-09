@@ -17,7 +17,8 @@
 #define DATA 0x00200000u
 #define OUT 0x00300000u
 #define OPS 200
-#define RUNS 12
+#define BINARY_RUNS 12
+#define RUNS (BINARY_RUNS + 14)
 
 static uint64_t state = UINT64_C(0x9E3779B97F4A7C15);
 static uint64_t next(void)
@@ -72,14 +73,26 @@ static uint32_t ops[OPS];
 static uint32_t fcsrs[OPS];
 static uint32_t results[3][RUNS][OPS * 6];
 
-static void build(void)
+static void build(int run)
 {
    size_t i;
    for (i = 0; i < OPS; ++i) {
-      const unsigned funct = (unsigned)(next() % 4), dbl = (unsigned)(next() & 1);
-      const uint64_t a = operand((int)dbl), b = operand((int)dbl);
+      unsigned funct = (unsigned)(next() % 4), dbl = (unsigned)(next() & 1);
+      unsigned fmt = dbl ? 17 : 16;
+      uint64_t a = operand((int)dbl), b = operand((int)dbl);
       const unsigned enables = (next() % 10) < 6 ? 0 : (next() % 2) ? 0x800 : (unsigned)(next() & 0xF80);
-      ops[i] = (dbl ? 0x46200000u : 0x46000000u) | (4u << 16) | (2u << 11) | (6u << 6) | funct;
+      if (run >= BINARY_RUNS) {
+         /* One complete batch per emitted operation, with all rounding modes
+          * and enables. Word inputs straddle the exact binary32 interval. */
+         static const unsigned function[] = {4,4,5,5,7,7,13,13,36,36,32,33,32,33};
+         static const int32_t words[] = {0,1,-1,16777215,-16777215,16777216,
+            -16777216,16777217,-16777217,INT32_MAX,INT32_MIN};
+         unsigned op = (unsigned)(run - BINARY_RUNS);
+         fmt = op >= 12 ? 20 : op == 10 ? 17 : op == 11 ? 16 : 16 + (op & 1);
+         a = fmt == 20 ? (uint32_t)words[i % (sizeof(words)/sizeof(words[0]))] : operand(fmt == 17);
+         funct = function[op];
+      }
+      ops[i] = (0x44000000u | (fmt << 21)) | (4u << 16) | (2u << 11) | (6u << 6) | funct;
       fcsrs[i] = (unsigned)(next() & 3) | ((next() & 1) ? 0x1000000u : 0) | enables;
       data[4 * i] = (uint32_t)(a >> 32);
       data[4 * i + 1] = (uint32_t)a;
@@ -138,7 +151,7 @@ int main(void)
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
    for (r = 0; r < RUNS; ++r) {
-      build();
+      build(r);
       for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
          if (!run(e, results[e][r])) {
             printf("FAIL %-18s run %d did not stop\n", cpu_engine_names[e], r);

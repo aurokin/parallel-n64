@@ -6323,7 +6323,7 @@ void generet(void)
 #endif
 
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-static void gen_fpu_binary(int is_double, unsigned char sse_opcode, native_type interp)
+static void gen_fpu_arithmetic(int is_double, unsigned char sse_opcode, native_type interp)
 {
    unsigned int slow_flags, slow_subnormal, slow_nan, done;
    gencheck_cop1_unusable();
@@ -6332,11 +6332,16 @@ static void gen_fpu_binary(int is_double, unsigned char sse_opcode, native_type 
    else
       mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fs_simple[dst->f.cf.fs]));
    movs_xmm_preg64(is_double, 0, RAX);
-   mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
-   movs_xmm_preg64(is_double, 1, RAX);
+   if (sse_opcode != 0x51 && sse_opcode != 0x5a) /* SQRT and CVT have one input. */
+   {
+      mov_xreg64_m64rel(RAX, (uint64_t *)(&reg_cop1_fgr[dst->f.cf.ft]));
+      movs_xmm_preg64(is_double, 1, RAX);
+   }
    stmxcsr_m32rel(&fpu_host_mxcsr);
    ldmxcsr_m32rel(&fpu_guest_mxcsr);
-   sse_arith_xmm_xmm(is_double, sse_opcode, 0, 1);
+   sse_arith_xmm_xmm(is_double, sse_opcode, 0, sse_opcode == 0x51 || sse_opcode == 0x5a ? 0 : 1);
+   if (sse_opcode == 0x5a)
+      is_double = !is_double; /* conversion reverses the result precision */
    stmxcsr_m32rel(&fpu_mxcsr_after);
    ldmxcsr_m32rel(&fpu_host_mxcsr);
    mov_xreg32_m32rel(EAX, &fpu_mxcsr_after);
@@ -6393,12 +6398,133 @@ static void gen_fpu_binary(int is_double, unsigned char sse_opcode, native_type 
    gencall_interp_flushed(RAX, interp);
    patch_jump8(done);
 }
+/* Every signed word fits exactly in binary64. In binary32 the contiguous
+ * interval [-2^24, 2^24] is exact under any host rounding mode. Other
+ * words use the shared operation for guest rounding and exception flags. */
+static void gen_cvt_from_word(int dbl)
+{
+   unsigned int slow = 0, done;
+   gencheck_cop1_unusable();
+   mov_xreg64_m64rel(RAX, (uint64_t *)&reg_cop1_fs_simple[dst->f.cf.fs]);
+   mov_reg32_preg64(EAX, RAX);
+   if (!dbl)
+   {
+      mov_reg32_reg32(ECX, EAX);
+      add_reg32_imm32(ECX, 1u << 24);
+      cmp_reg32_imm32(ECX, 1u << 25);
+      ja_rj(0);
+      slow = code_length;
+   }
+   /* CVTSI2SS/SD xmm0, eax */
+   put8(dbl ? 0xf2 : 0xf3); put8(0x0f); put8(0x2a); put8(0xc0);
+   and_m32rel_imm32(&FCR31, ~0x3f000u);
+   mov_xreg64_m64rel(RAX, (uint64_t *)&reg_cop1_fgr[dst->f.cf.fd]);
+   movs_preg64_xmm(dbl, RAX, 0);
+   if (!dbl)
+   {
+      mov_preg64pimm8_imm32(RAX, 4, 0);
+      jmp_imm_short(0);
+      done = code_length;
+      patch_jump8(slow);
+      gencall_interp_flushed(RAX, (native_type)cached_interpreter_table.CVT_S_W);
+      patch_jump8(done);
+   }
+}
+
+/* Keep subnormal/NaN handling in the shared instruction. On normal inputs
+ * ABS/NEG are exact bit operations independent of rounding and enables. */
+static void gen_fpu_sign(int dbl, int negate, native_type interp)
+{
+   unsigned int slow, done;
+   gencheck_cop1_unusable();
+   mov_xreg64_m64rel(RAX, dbl ? (uint64_t *)&reg_cop1_double[dst->f.cf.fs] :
+                                (uint64_t *)&reg_cop1_fs_simple[dst->f.cf.fs]);
+   mov_reg32_preg64(EDX, RAX);
+   if (dbl)
+      mov_reg32_preg64pimm32(EAX, RAX, 4);
+   else
+      mov_reg32_reg32(EAX, EDX);
+   mov_reg32_reg32(ECX, EAX);
+   shr_reg32_imm8(ECX, dbl ? 20 : 23);
+   and_reg32_imm32(ECX, dbl ? 2047 : 255);
+   add_reg32_imm32(ECX, -1);
+   cmp_reg32_imm32(ECX, dbl ? 2045 : 253);
+   ja_rj(0);
+   slow = code_length;
+   if (negate)
+      xor_reg32_imm32(EAX, 0x80000000);
+   else
+      and_reg32_imm32(EAX, 0x7fffffff);
+   and_m32rel_imm32(&FCR31, ~0x3f000u);
+   mov_xreg64_m64rel(RCX, (uint64_t *)&reg_cop1_fgr[dst->f.cf.fd]);
+   mov_preg64_reg32(RCX, dbl ? EDX : EAX);
+   if (dbl)
+      mov_preg64pimm32_reg32(RCX, 4, EAX);
+   else
+      mov_preg64pimm8_imm32(RCX, 4, 0);
+   jmp_imm_short(0);
+   done = code_length;
+   patch_jump8(slow);
+   gencall_interp_flushed(RAX, interp);
+   patch_jump8(done);
+}
+
+/* CVT and TRUNC to word. x86 can round an out-of-range negative input
+ * to INT_MIN, representable on x86 but rejected by the VR4300. Recheck that
+ * sentinel in C. Subnormal inputs must trap even when x86 truncates to 0. */
+static void gen_fpu_to_word(int dbl, int truncate, native_type interp)
+{
+   unsigned int slow_input, slow_range, slow_flags, done;
+   gencheck_cop1_unusable();
+   mov_xreg64_m64rel(RAX, dbl ? (uint64_t *)&reg_cop1_double[dst->f.cf.fs] :
+                                (uint64_t *)&reg_cop1_fs_simple[dst->f.cf.fs]);
+   if (dbl)
+      mov_reg32_preg64pimm32(ECX, RAX, 4);
+   else
+      mov_reg32_preg64(ECX, RAX);
+   test_reg32_imm32(ECX, dbl ? 0x7ff00000 : 0x7f800000);
+   je_rj(0);
+   slow_input = code_length;
+   stmxcsr_m32rel(&fpu_host_mxcsr);
+   ldmxcsr_m32rel(&fpu_guest_mxcsr);
+   /* CVT[T]SS/SD2SI edx,[rax] */
+   put8(dbl ? 0xf2 : 0xf3); put8(0x0f); put8(truncate ? 0x2c : 0x2d); put8(0x10);
+   stmxcsr_m32rel(&fpu_mxcsr_after);
+   ldmxcsr_m32rel(&fpu_host_mxcsr);
+   cmp_reg32_imm32(EDX, 0x80000000);
+   je_rj(0);
+   slow_range = code_length;
+   mov_xreg32_m32rel(EAX, &fpu_mxcsr_after);
+   mov_xreg32_m32rel(ECX, &fpu_slow_mask);
+   test_reg32_reg32(EAX, ECX);
+   jne_rj(0);
+   slow_flags = code_length;
+   /* Only the inexact flag (PE) is possible on the accepted range. */
+   shr_reg32_imm8(EAX, 5);
+   and_reg32_imm32(EAX, 1);
+   put8(0x69); put8(0xc0); put32(0x1004); /* IMUL eax,eax,cause_I | flag_I */
+   mov_xreg32_m32rel(ECX, &FCR31);
+   and_reg32_imm32(ECX, ~0x3f000u);
+   or_reg64_reg64(RAX, RCX);
+   mov_m32rel_xreg32(&FCR31, EAX);
+   mov_xreg64_m64rel(RAX, (uint64_t *)&reg_cop1_fgr[dst->f.cf.fd]);
+   mov_preg64_reg32(RAX, EDX);
+   mov_preg64pimm8_imm32(RAX, 4, 0);
+   jmp_imm_short(0);
+   done = code_length;
+   patch_jump8(slow_input);
+   patch_jump8(slow_range);
+   patch_jump8(slow_flags);
+   gencall_interp_flushed(RAX, interp);
+   patch_jump8(done);
+}
+
 #endif
 
 void genadd_d(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(1, 0x58, (native_type)cached_interpreter_table.ADD_D);
+   gen_fpu_arithmetic(1, 0x58, (native_type)cached_interpreter_table.ADD_D);
 #else
    gencallinterp((native_type)cached_interpreter_table.ADD_D, 0);
 #endif
@@ -6407,7 +6533,7 @@ void genadd_d(void)
 void gensub_d(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(1, 0x5C, (native_type)cached_interpreter_table.SUB_D);
+   gen_fpu_arithmetic(1, 0x5C, (native_type)cached_interpreter_table.SUB_D);
 #else
    gencallinterp((native_type)cached_interpreter_table.SUB_D, 0);
 #endif
@@ -6416,7 +6542,7 @@ void gensub_d(void)
 void genmul_d(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(1, 0x59, (native_type)cached_interpreter_table.MUL_D);
+   gen_fpu_arithmetic(1, 0x59, (native_type)cached_interpreter_table.MUL_D);
 #else
    gencallinterp((native_type)cached_interpreter_table.MUL_D, 0);
 #endif
@@ -6425,7 +6551,7 @@ void genmul_d(void)
 void gendiv_d(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(1, 0x5E, (native_type)cached_interpreter_table.DIV_D);
+   gen_fpu_arithmetic(1, 0x5E, (native_type)cached_interpreter_table.DIV_D);
 #else
    gencallinterp((native_type)cached_interpreter_table.DIV_D, 0);
 #endif
@@ -6433,12 +6559,20 @@ void gendiv_d(void)
 
 void gensqrt_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_arithmetic(1, 0x51, (native_type)cached_interpreter_table.SQRT_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.SQRT_D, 0);
+#endif
 }
 
 void genabs_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_sign(1, 0, (native_type)cached_interpreter_table.ABS_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.ABS_D, 0);
+#endif
 }
 
 void genmov_d(void)
@@ -6467,7 +6601,11 @@ void genmov_d(void)
 
 void genneg_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_sign(1, 1, (native_type)cached_interpreter_table.NEG_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.NEG_D, 0);
+#endif
 }
 
 void genround_l_d(void)
@@ -6497,7 +6635,11 @@ void genround_w_d(void)
 
 void gentrunc_w_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_to_word(1, 1, (native_type)cached_interpreter_table.TRUNC_W_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.TRUNC_W_D, 0);
+#endif
 }
 
 void genceil_w_d(void)
@@ -6512,12 +6654,20 @@ void genfloor_w_d(void)
 
 void gencvt_s_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_arithmetic(1, 0x5a, (native_type)cached_interpreter_table.CVT_S_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.CVT_S_D, 0);
+#endif
 }
 
 void gencvt_w_d(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_to_word(1, 0, (native_type)cached_interpreter_table.CVT_W_D);
+#else
    gencallinterp((native_type)cached_interpreter_table.CVT_W_D, 0);
+#endif
 }
 
 void gencvt_l_d(void)
@@ -6965,7 +7115,7 @@ void gencvt_d_l(void)
 void genadd_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(0, 0x58, (native_type)cached_interpreter_table.ADD_S);
+   gen_fpu_arithmetic(0, 0x58, (native_type)cached_interpreter_table.ADD_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.ADD_S, 0);
 #endif
@@ -6974,7 +7124,7 @@ void genadd_s(void)
 void gensub_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(0, 0x5C, (native_type)cached_interpreter_table.SUB_S);
+   gen_fpu_arithmetic(0, 0x5C, (native_type)cached_interpreter_table.SUB_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.SUB_S, 0);
 #endif
@@ -6983,7 +7133,7 @@ void gensub_s(void)
 void genmul_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(0, 0x59, (native_type)cached_interpreter_table.MUL_S);
+   gen_fpu_arithmetic(0, 0x59, (native_type)cached_interpreter_table.MUL_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.MUL_S, 0);
 #endif
@@ -6992,7 +7142,7 @@ void genmul_s(void)
 void gendiv_s(void)
 {
 #if defined(__x86_64__) && DYNAREC_FPU_INLINE
-   gen_fpu_binary(0, 0x5E, (native_type)cached_interpreter_table.DIV_S);
+   gen_fpu_arithmetic(0, 0x5E, (native_type)cached_interpreter_table.DIV_S);
 #else
    gencallinterp((native_type)cached_interpreter_table.DIV_S, 0);
 #endif
@@ -7000,12 +7150,20 @@ void gendiv_s(void)
 
 void gensqrt_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_arithmetic(0, 0x51, (native_type)cached_interpreter_table.SQRT_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.SQRT_S, 0);
+#endif
 }
 
 void genabs_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_sign(0, 0, (native_type)cached_interpreter_table.ABS_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.ABS_S, 0);
+#endif
 }
 
 void genmov_s(void)
@@ -7033,7 +7191,11 @@ void genmov_s(void)
 
 void genneg_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_sign(0, 1, (native_type)cached_interpreter_table.NEG_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.NEG_S, 0);
+#endif
 }
 
 void genround_l_s(void)
@@ -7063,7 +7225,11 @@ void genround_w_s(void)
 
 void gentrunc_w_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_to_word(0, 1, (native_type)cached_interpreter_table.TRUNC_W_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.TRUNC_W_S, 0);
+#endif
 }
 
 void genceil_w_s(void)
@@ -7078,12 +7244,20 @@ void genfloor_w_s(void)
 
 void gencvt_d_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_arithmetic(0, 0x5a, (native_type)cached_interpreter_table.CVT_D_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.CVT_D_S, 0);
+#endif
 }
 
 void gencvt_w_s(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_fpu_to_word(0, 0, (native_type)cached_interpreter_table.CVT_W_S);
+#else
    gencallinterp((native_type)cached_interpreter_table.CVT_W_S, 0);
+#endif
 }
 
 void gencvt_l_s(void)
@@ -7463,11 +7637,19 @@ void genc_ngt_s(void)
 
 void gencvt_s_w(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_cvt_from_word(0);
+#else
    gencallinterp((native_type)cached_interpreter_table.CVT_S_W, 0);
+#endif
 }
 
 void gencvt_d_w(void)
 {
+#if defined(__x86_64__) && DYNAREC_FPU_INLINE
+   gen_cvt_from_word(1);
+#else
    gencallinterp((native_type)cached_interpreter_table.CVT_D_W, 0);
+#endif
 }
 

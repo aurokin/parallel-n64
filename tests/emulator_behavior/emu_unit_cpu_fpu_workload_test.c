@@ -5,8 +5,8 @@
  * conversion back (TRUNC.W.S), under libultra's FCSR (FS | EV,
  * papermario/src/os/initialize.c). With the inline path every ADD/SUB/MUL/
  * DIV takes the shared implementation only for an operand or result outside
- * the common case, which this data never produces; SQRT and the conversions
- * always call it. The test checks that count and that the results match the
+ * the common case, which this data never produces; the roots and conversions
+ * in this workload also fit their native paths. The test checks that count and that the results match the
  * pure interpreter's, and prints the numbers. */
 #include <inttypes.h>
 #include <stdio.h>
@@ -106,8 +106,8 @@ int main(void)
    emit(&p, mips_nop());
    emit_stop(&p);
 
-   native_ops = COUNT * (4 * 7 + 7 + 4) + COUNT * 1;    /* ADD/MUL/DIV */
-   shared_ops = COUNT * 1 + COUNT * 2;                   /* SQRT, CVT.S.W, TRUNC.W.S */
+   native_ops = COUNT * (4 * 7 + 7 + 4 + 1 + 3);
+   shared_ops = 0;
    for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
       /* each run consumes the queued data */
       cpu_harness_load(MATRIX, m, 16);
@@ -134,7 +134,7 @@ int main(void)
    }
 #ifndef DYNAREC_FPU_INLINE
    if (calls[ENGINE_DYNAREC] != shared_ops) {
-      printf("FAIL the recompiler made %" PRIu64 " shared calls, want %u (SQRT and conversions only)\n",
+      printf("FAIL the recompiler made %" PRIu64 " shared calls, want %u for the ordinary operands\n",
              calls[ENGINE_DYNAREC], shared_ops);
       failures++;
    }

@@ -2471,6 +2471,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
       block->trace_words += i - (func & 0xfff) / 4;
       finish_fetch_exits();
+      finish_cop1_exits();
 #endif
       passe2(block->block, (func&0xFFF)/4, i, block);
       block->code_length = code_length;

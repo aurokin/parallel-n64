@@ -274,12 +274,48 @@ void dyna_stop(void)
 
 /* M64P Pseudo instructions */
 
+#ifdef __x86_64__
+/* The common CU1-enabled path falls through. Each cold edge retains the
+ * precise instruction (including inlined slots) and its return offset. */
+static struct cop1_exit {
+   struct precomp_instr *instruction;
+   unsigned int resume;
+} cop1_exits[1024];
+static unsigned int cop1_exit_count;
+
+void finish_cop1_exits(void)
+{
+   unsigned int i;
+   for (i = 0; i < cop1_exit_count; ++i)
+   {
+      const unsigned int resume = cop1_exits[i].resume;
+      const uint32_t distance = code_length - resume;
+      memcpy(*inst_pointer + resume - 4, &distance, 4);
+      mov_reg64_imm64(RAX, (uintptr_t)cop1_exits[i].instruction);
+      mov_m64rel_xreg64((uint64_t *)&PC, RAX);
+      mov_reg64_imm64(RAX, (uintptr_t)check_cop1_unusable);
+      call_reg64(RAX);
+      put8(0xe9);
+      put32(resume - (code_length + 4));
+   }
+   cop1_exit_count = 0;
+}
+#endif
+
 void gencheck_cop1_unusable(void)
 {
 #ifdef __x86_64__
    free_registers_move_start();
 
    test_m32rel_imm32((unsigned int*)&g_cp0_regs[CP0_STATUS_REG], CP0_STATUS_CU1);
+   if (cop1_exit_count < sizeof(cop1_exits) / sizeof(cop1_exits[0]))
+   {
+      je_near_rj(0);
+      cop1_exits[cop1_exit_count].instruction = dst;
+      cop1_exits[cop1_exit_count++].resume = code_length;
+      emitted_helper_call = 1;
+      return;
+   }
 #else
    free_all_registers();
    simplify_access();

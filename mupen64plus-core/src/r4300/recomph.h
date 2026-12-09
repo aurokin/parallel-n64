@@ -176,6 +176,7 @@ void gensc(void);
 void genscd(void);
 void gennotcompiled(void);
 void finish_fetch_exits(void);
+void finish_cop1_exits(void);
 void gen_fetch_miss_jump(unsigned int stub);
 void gencheck_fetch(const uint32_t *source, int with_slot);
 void dynarec_compile_entry(void);

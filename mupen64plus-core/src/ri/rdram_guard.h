@@ -45,7 +45,8 @@
  *    a marked 4 KiB page.
  *  - DMA: rdram_guard_before_dma (writes) and rdram_guard_before_dma_read
  *    (reads) for PI, SI, AI, CPU-started SP DMA, both RSPs, cheats.
- *  - The frontend: the core drains at every return to it.
+ *  - The frontend: once it holds the RDRAM pointer, the core drains at every
+ *    return to it; savestates complete outstanding work themselves.
  *
  * All of this runs on the emulation thread. With nothing marked every hook
  * returns after one comparison. */

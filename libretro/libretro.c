@@ -1219,6 +1219,12 @@ void retro_unload_game(void)
     attach_renderer_state(false);
 }
 
+/* Set once retro_get_memory_data has handed out RDRAM (achievements, cheat
+ * search, network memory commands). Without the pointer the frontend sees
+ * RDRAM only through retro_serialize, which completes outstanding RDP work
+ * itself, so there is nothing to drain for at the frame boundary. */
+static bool frontend_has_rdram;
+
 void retro_run (void)
 {
    static bool updated = false;
@@ -1303,10 +1309,11 @@ void retro_run (void)
 
    } while (emu_step_render());
 
-   /* The frontend may read or write RDRAM between frames (achievement
-    * checks, memory cheats, retro_get_memory_data) without passing the RDRAM
-    * guard; complete the outstanding RDP work before handing control back. */
-   rdram_guard_drain();
+   /* A frontend holding the RDRAM pointer may read or write it between
+    * frames without passing the RDRAM guard; complete the outstanding RDP
+    * work before handing control back. */
+   if (frontend_has_rdram)
+      rdram_guard_drain();
 }
 
 void retro_reset (void)
@@ -1318,7 +1325,9 @@ void *retro_get_memory_data(unsigned type)
 {
    switch (type)
    {
-   case RETRO_MEMORY_SYSTEM_RAM: return g_rdram;
+   case RETRO_MEMORY_SYSTEM_RAM:
+      frontend_has_rdram = true;
+      return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;
    }
 

@@ -898,6 +898,20 @@ target_include_directories(emu_unit_pi_status_interrupt_test PRIVATE
 target_compile_features(emu_unit_pi_status_interrupt_test PRIVATE c_std_99)
 add_test(NAME emu.unit.pi_status_interrupt COMMAND emu_unit_pi_status_interrupt_test)
 
+add_executable(emu_unit_pi_dma_blocks_test
+  emu_unit_pi_dma_blocks_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/cart_rom.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")
+target_include_directories(emu_unit_pi_dma_blocks_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_pi_dma_blocks_test PRIVATE c_std_99)
+add_test(NAME emu.unit.pi_dma_blocks COMMAND emu_unit_pi_dma_blocks_test)
+
 add_executable(emu_unit_is_viewer_test
   emu_unit_is_viewer_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c")

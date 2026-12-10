@@ -108,9 +108,9 @@ inline void process_command_ingest(CommandIngestState &state,
 		if (command >= 8 && hooks.frontend_available && hooks.enqueue_command)
 			hooks.enqueue_command(hooks.userdata, cmd_length * 2, &state.cmd_data[2 * state.cmd_cur]);
 
-		// SyncFull (opcode 0x29). The DP interrupt follows the submitted work:
-		// the wait hook either finishes it first, or (under the RDRAM guard)
-		// records it so that any later access to its RDRAM waits for it.
+		// SyncFull (opcode 0x29). The wait hook finishes the submitted work
+		// before the DP interrupt, so RDRAM holds its output when the CPU sees
+		// the interrupt.
 		if (command == 0x29)
 		{
 			dpc_status_reg &= ~(DP_STATUS_PIPE_BUSY | DP_STATUS_CMD_BUSY | DP_STATUS_START_GCLK);

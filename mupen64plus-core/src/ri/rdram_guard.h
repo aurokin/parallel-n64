@@ -4,9 +4,8 @@
  * DPC_END write that delivers them, but its worker thread and the host GPU
  * read and write RDRAM for those commands later, at a time that depends on
  * the host. Under the Count-budgeted RSP the CPU keeps running while that work
- * is outstanding, and SyncFull no longer waits for it, so any unordered access
- * could land before or after the GPU's and the emulated result would depend on
- * host timing.
+ * is outstanding between SyncFulls, so any unordered access could land before
+ * or after the GPU's and the emulated result would depend on host timing.
  *
  * Invariant: an accepted RDP command runs at the moment it is accepted, as far
  * as anything emulated can tell. Before handing a command over, the renderer
@@ -23,8 +22,11 @@
  * late.
  *
  * Marks live in two sets. The open set collects marks since the last
- * SyncFull. SyncFull closes it under the renderer timeline value that covers
- * everything accepted so far (rdram_guard_close_epoch) without waiting. A
+ * SyncFull. The renderer integration waits at SyncFull and retires
+ * everything; alternatively SyncFull can close the open set under the
+ * renderer timeline value that covers it (rdram_guard_close_epoch) without
+ * waiting, which emu.unit.rdp_async_sync exercises but which measured slower
+ * on the hosts tried. A
  * closed set is retired once that value is reached; an access that conflicts
  * only with the closed set waits just for it; closing a second set while the
  * previous one is outstanding waits for the previous one, so the CPU runs at

@@ -379,6 +379,12 @@ int read_pi_regs(void* opaque, uint32_t address, uint32_t* value)
 
     *value                   = (reg < PI_REGS_COUNT) ? pi->regs[reg] : 0u;
 
+    /* Bit 3 reports the PI interrupt latch: DMA completion sets it and only
+     * a PI_STATUS clear-interrupt write drops it. MI_INTR already holds that
+     * latch (and is saved), so derive the bit instead of duplicating state. */
+    if (reg == PI_STATUS_REG && (pi->r4300->mi.regs[MI_INTR_REG] & MI_INTR_PI))
+        *value |= PI_STATUS_INTERRUPT;
+
     return 0;
 }
 

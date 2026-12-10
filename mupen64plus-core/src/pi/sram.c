@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "../ri/rdram_guard.h"
 #include "sram.h"
 #include "pi_controller.h"
 
@@ -78,6 +79,7 @@ void dma_read_sram(struct pi_controller* pi)
    uint32_t cart_addr = (pi->regs[PI_CART_ADDR_REG] - 0x08000000) & 0xffff;
    uint32_t dram_addr = pi->regs[PI_DRAM_ADDR_REG];
 
+   rdram_guard_before_dma(dram_addr, (uint32_t)length);
    for(i = 0; i < length; ++i)
    {
       const unsigned int sram_i = (cart_addr+i)^S8;

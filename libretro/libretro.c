@@ -20,6 +20,7 @@
 #include "main/rom.h"
 #include "dd/dd_disk.h"
 #include "pi/pi_controller.h"
+#include "ri/rdram_guard.h"
 #include "si/pif.h"
 #include "libretro_memory.h"
 
@@ -1163,6 +1164,9 @@ bool retro_load_game(const struct retro_game_info *game)
    core_settings_autoselect_rsp_plugin();
    const char *slice = getenv("PARALLEL_N64_RSP_TIMESLICE");
    g_dev.sp.timeslice = slice && !strcmp(slice, "1");
+   /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
+    * outstanding, so only it needs RDRAM writes ordered against that work. */
+   rdram_guard_set_enabled(g_dev.sp.timeslice);
    attach_renderer_state(true);
    content_loaded = true;
 
@@ -1200,6 +1204,7 @@ void retro_unload_game(void)
     CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
     emu_initialized = false;
     content_loaded = false;
+    rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }
 

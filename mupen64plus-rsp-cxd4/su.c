@@ -286,6 +286,8 @@ static void SP_DMA(u32 length_reg, int to_dram)
     for (row = 0; row < count; row++) {
         if (row != 0)
             dram += skip;
+        if (to_dram && GET_RSP_INFO(BeforeDramWrite))
+            GET_RSP_INFO(BeforeDramWrite)(dram & MAX_DRAM_DMA_ADDR, length);
         for (i = 0; i < length; i += 8) {
             const u32 offC = bank | (mem & 0x00000FF8ul);
             const u32 offD = dram & 0x00FFFFF8ul;

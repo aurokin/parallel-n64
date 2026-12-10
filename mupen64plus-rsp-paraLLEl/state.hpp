@@ -127,6 +127,8 @@ struct CPUState
 	uint32_t *dmem = nullptr;
 	uint32_t *imem = nullptr;
 	uint32_t *rdram = nullptr;
+	// Called before a DMA writes RDRAM (physical address, byte length).
+	void (*before_dram_write)(uint32_t address, uint32_t length) = nullptr;
 
 	CP2 cp2 = {};
 	CP0 cp0;

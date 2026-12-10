@@ -28,6 +28,7 @@
 #include "r4300/r4300_core.h"
 #include "../rdp/rdp_core.h"
 #include "../rsp/rsp_core.h"
+#include "../ri/rdram_guard.h"
 
 #include "../vi/vi_controller.h"
 
@@ -261,6 +262,7 @@ static m64p_error plugin_start_rsp(void)
    rsp_info.ProcessAlistList = NULL;
    rsp_info.ProcessRdpList = gfx.processRDPList;
    rsp_info.ShowCFB = gfx.showCFB;
+   rsp_info.BeforeDramWrite = rdram_guard_before_dma;
 
    /* call the RSP plugin  */
    rsp.initiateRSP(rsp_info, NULL);

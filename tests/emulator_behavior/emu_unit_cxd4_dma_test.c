@@ -21,6 +21,21 @@ static u32 cp0[16], pc, mi;
 
 void message(const char *body) { (void)body; }
 
+/* BeforeDramWrite calls: each row's span, and the DRAM word there at the
+ * call, which must still be the old one. */
+static u32 hook_address[4], hook_length[4], hook_seen[4];
+static unsigned hook_calls;
+
+static void before_dram_write(u32 address, u32 length)
+{
+    if (hook_calls < 4) {
+        hook_address[hook_calls] = address;
+        hook_length[hook_calls] = length;
+        hook_seen[hook_calls] = dram_memory[(address & 0x3ff) / 4];
+    }
+    ++hook_calls;
+}
+
 static void expect(const char *what, u32 actual, u32 expected)
 {
     if (actual != expected) {
@@ -49,6 +64,8 @@ static void reset(void)
     IMEM = DMEM + 0x1000;
     DRAM = (pu8)dram_memory;
     pc = mi = 0;
+    GET_RSP_INFO(BeforeDramWrite) = NULL;
+    hook_calls = 0;
 }
 
 static void instruction(unsigned address, u32 word)
@@ -103,5 +120,25 @@ int main(void)
     expect("written to DRAM", dram_memory[0x300 / 4], 0xdeadbeef);
     expect("IMEM bank kept", cp0[0], 0x1208);
     expect("write length after", cp0[3], 0xff8);
+
+    /* DMEM to DRAM announces each row before writing it; DRAM to DMEM
+     * announces nothing (ri/rdram_guard.h). */
+    reset();
+    GET_RSP_INFO(BeforeDramWrite) = before_dram_write;
+    sp_memory[0x100 / 4] = 0x11111111;
+    sp_memory[0x108 / 4] = 0x22222222;
+    run_dma(0x100, 0x80, 3, (8u << 20) | (1u << 12) | 7);
+    expect("hook calls", hook_calls, 2);
+    expect("row 0 span", hook_address[0], 0x80);
+    expect("row 0 length", hook_length[0], 8);
+    expect("row 0 old word", hook_seen[0], 0x01010101u * (0x80 / 4));
+    expect("row 1 span", hook_address[1], 0x90);
+    expect("row 1 old word", hook_seen[1], 0x01010101u * (0x90 / 4));
+    expect("row 1 written", dram_memory[0x90 / 4], 0x22222222);
+
+    reset();
+    GET_RSP_INFO(BeforeDramWrite) = before_dram_write;
+    run_dma(0x100, 0x80, 2, 7);
+    expect("no hook for DRAM to DMEM", hook_calls, 0);
     return 0;
 }

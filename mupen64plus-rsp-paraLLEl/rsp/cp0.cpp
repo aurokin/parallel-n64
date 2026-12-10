@@ -213,6 +213,8 @@ extern "C"
 		{
 			if (i != 0)
 				dram += skip;
+			if (rsp->before_dram_write)
+				rsp->before_dram_write(dram & 0x7ffff8, length);
 			for (j = 0; j < length; j += 4)
 			{
 				uint32_t off = mem & 0xffc;

@@ -36,6 +36,7 @@
 #include "../ai/ai_controller.h"
 #include "../pi/pi_controller.h"
 #include "../ri/ri_controller.h"
+#include "../ri/rdram_guard.h"
 #include "../si/si_controller.h"
 #include "../vi/vi_controller.h"
 #include "../dd/dd_controller.h"
@@ -1184,6 +1185,79 @@ int get_memory_type(uint32_t address)
 }
 #endif
 
+/* RDRAM banks routed through the RDP access guard (ri/rdram_guard.h). The
+ * guard installs these over a bank's kseg0 and kseg1 write handlers while it
+ * holds a mark in the bank; they check the store, then call the handlers they
+ * replaced. Interpreters, TLB-mapped stores and the recompiler's slow path all
+ * dispatch through these tables. */
+static void (*guard_saved_write[2][RDRAM_GUARD_BANKS][4])(void);
+
+void map_region_w(uint16_t region, void (*write8)(void), void (*write16)(void),
+      void (*write32)(void), void (*write64)(void));
+
+static void (**guard_saved(void))(void)
+{
+   return guard_saved_write[(address >> 29) & 1][(address >> 16) & (RDRAM_GUARD_BANKS - 1)];
+}
+
+static void write_rdram_guardedb(void)
+{
+   rdram_guard_before_cpu_store(address, 1, cpu_byte);
+   guard_saved()[0]();
+}
+
+static void write_rdram_guardedh(void)
+{
+   rdram_guard_before_cpu_store(address, 2, cpu_hword);
+   guard_saved()[1]();
+}
+
+static void write_rdram_guarded(void)
+{
+   rdram_guard_before_cpu_store(address, 4, cpu_word);
+   guard_saved()[2]();
+}
+
+static void write_rdram_guardedd(void)
+{
+   rdram_guard_before_cpu_store(address, 8, cpu_dword);
+   guard_saved()[3]();
+}
+
+static void route_rdram_bank(unsigned bank, int guarded)
+{
+   unsigned seg;
+   for (seg = 0; seg < 2; ++seg)
+   {
+      uint16_t region = (uint16_t)((seg ? 0xa000 : 0x8000) + bank);
+      void (**saved)(void) = guard_saved_write[seg][bank];
+      if (guarded)
+      {
+#ifdef DBG
+         /* Keep the breakpoint wrappers' targets, not the wrappers. */
+         if (saved_writemem[region] != NULL)
+         {
+            saved[0] = saved_writememb[region];
+            saved[1] = saved_writememh[region];
+            saved[2] = saved_writemem [region];
+            saved[3] = saved_writememd[region];
+         }
+         else
+#endif
+         {
+            saved[0] = writememb[region];
+            saved[1] = writememh[region];
+            saved[2] = writemem [region];
+            saved[3] = writememd[region];
+         }
+         map_region_w(region, write_rdram_guardedb, write_rdram_guardedh,
+               write_rdram_guarded, write_rdram_guardedd);
+      }
+      else
+         map_region_w(region, saved[0], saved[1], saved[2], saved[3]);
+   }
+}
+
 #define R(x) read_ ## x ## b, read_ ## x ## h, read_ ## x, read_ ## x ## d
 #define W(x) write_ ## x ## b, write_ ## x ## h, write_ ## x, write_ ## x ## d
 #define RW(x) R(x), W(x)
@@ -1191,6 +1265,12 @@ int get_memory_type(uint32_t address)
 void poweron_memory(void)
 {
    int i;
+
+   /* Accepted RDP work was completed by the renderer's power-on; restore any
+    * routed banks before the map is rebuilt below. */
+   rdram_guard_set_bank_router(route_rdram_bank);
+   rdram_guard_set_memory(g_dev.ri.rdram.dram);
+   rdram_guard_retire();
 
 #ifdef DBG
    memset(saved_readmem, 0, 0x10000*sizeof(saved_readmem[0]));

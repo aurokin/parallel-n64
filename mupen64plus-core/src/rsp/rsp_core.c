@@ -34,6 +34,7 @@
 #include "../rdp/rdp_core.h"
 #include "../ri/ri_controller.h"
 #include "../ri/safe_rdram.h"
+#include "../ri/rdram_guard.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -102,6 +103,7 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
          * both segments, as PI DMA does. */
         invalidate_r4300_cached_code(0x80000000 + dramaddr, length);
         invalidate_r4300_cached_code(0xa0000000 + dramaddr, length);
+        rdram_guard_before_dma(dramaddr, length);
         for(i = 0; i < length; i++)
         {
             rdram_safe_write_byte(dram, dramaddr^S8, spmem[(memaddr^S8) & 0xfffu]);

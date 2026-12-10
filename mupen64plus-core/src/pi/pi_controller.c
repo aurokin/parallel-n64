@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "../ri/rdram_guard.h"
 #include "pi_controller.h"
 
 #define M64P_CORE_PROTOTYPES 1
@@ -218,6 +219,7 @@ static void dma_pi_write(struct pi_controller *pi)
 
          dram_address = pi->regs[PI_DRAM_ADDR_REG];
          dram = (uint8_t*)pi->ri->rdram.dram;
+         rdram_guard_before_dma(dram_address, length);
 
          for (i = 0; i < length; ++i)
          {
@@ -316,6 +318,7 @@ static void dma_pi_write(struct pi_controller *pi)
       rom = pi->cart_rom.rom;
    }
 
+   rdram_guard_before_dma(dram_address, length);
    for (i = 0; i < length; ++i) {
       const unsigned int rom_i = (rom_address + i) ^ S8;
       rdram_safe_write_byte(dram, (dram_address + i) ^ S8, (rom_i < (uint32_t)g_rom_size) ? rom[rom_i] : 0);

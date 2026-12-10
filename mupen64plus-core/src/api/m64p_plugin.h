@@ -69,6 +69,11 @@ typedef struct {
     void (*ProcessAlistList)(void);
     void (*ProcessRdpList)(void);
     void (*ShowCFB)(void);
+
+    /* Called before an RSP DMA writes [address, address + length) of RDRAM
+     * (physical), so RDP work still reading it is ordered first
+     * (ri/rdram_guard.h). NULL when nothing needs ordering. */
+    void (*BeforeDramWrite)(uint32_t address, uint32_t length);
 } RSP_INFO;
 
 typedef struct {

@@ -55,6 +55,19 @@ static void fire_pi(struct pi_controller *pi)
     pi_end_of_dma_event(pi);
 }
 
+/* n64-systemtest's "Temp value decay" stores, runs N iterations of a
+ * 3-instruction loop and reads: the value must survive N = 10 and be gone at
+ * N = 110. Hold that for every CountPerOp a ROM setting can choose (1-3). */
+static void check_decay_window(void)
+{
+    unsigned cpo;
+    for (cpo = 1; cpo <= 3; ++cpo)
+    {
+        assert(PI_IO_WRITE_DURATION > (1 + 3 * 10) * cpo);
+        assert(PI_IO_WRITE_DURATION < (1 + 3 * 110) * cpo);
+    }
+}
+
 int main(void)
 {
     struct pi_controller *pi = &g_dev.pi;
@@ -66,11 +79,12 @@ int main(void)
     init_cart_rom(&pi->cart_rom, (uint8_t*)cartridge, sizeof(cartridge));
     poweron_cart_rom(&pi->cart_rom);
     g_rom_size = sizeof(cartridge);
+    check_decay_window();
 
     /* The next read returns the written value and finishes the write. */
     write_cart_rom(pi, 0x10000000, 0, ~0u);
     assert(pi->regs[PI_STATUS_REG] == PI_STATUS_IO_BUSY);
-    assert(events == 1 && event_type == PI_INT && event_delay == 0x1000);
+    assert(events == 1 && event_type == PI_INT && event_delay == PI_IO_WRITE_DURATION);
     assert(read_word(pi) == 0);
     assert(pi->regs[PI_STATUS_REG] == 0 && pending == 0 && removals == 1);
     assert(read_word(pi) == 0xfc000000);

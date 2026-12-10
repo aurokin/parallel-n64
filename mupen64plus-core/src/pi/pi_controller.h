@@ -56,6 +56,14 @@ enum pi_registers
     PI_REGS_COUNT
 };
 
+/* How long a CPU write to the PI bus (cartridge, IS-Viewer) keeps the PI
+ * IO-busy, in Count units. Inferred: n64-systemtest's hardware "Temp value
+ * decay" test sees the written value still on the bus after 10 iterations
+ * of a 3-instruction loop and gone after 110 (cut-off near 70, roughly 200
+ * CPU cycles or 100 Count); ares models 2.1 microseconds, also about
+ * 100 Count. It does not depend on the domain timing registers here. */
+enum { PI_IO_WRITE_DURATION = 100 };
+
 enum pi_status
 {
    /* PI_STATUS - read */

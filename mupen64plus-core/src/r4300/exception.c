@@ -67,18 +67,23 @@ static void update_count_before_faulting_access(void)
    }
 }
 
-void TLB_refill_exception(uint32_t address, int w)
+/* Takes an exception for an access to `vaddr` that the MMU refused: a data
+ * load (w 0), a data store (w 1) or an instruction fetch (w 2). `exccode` is
+ * TLBL/TLBS/Mod/AdEL/AdES and `vector` the offset from 0x80000000 used when
+ * no exception is being handled already (0 for a TLB refill, 0x180 for the
+ * rest). The data cases have PC one instruction past the access (every
+ * engine advances it before the access); a fetch has PC (pure interpreter) or
+ * `vaddr` at the instruction that could not be fetched. */
+static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t vector)
 {
-   int usual_handler = 0, i, exl;
+   int exl;
 
    if (w != 2) update_count_before_faulting_access();
-   set_exception_cause(w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL);
-   g_cp0_regs[CP0_BADVADDR_REG] = address;
-   g_cp0_regs[CP0_CONTEXT_REG] = (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0xFF80000F)) | ((address >> 9) & UINT32_C(0x007FFFF0));
-   g_cp0_regs[CP0_ENTRYHI_REG] = address & UINT32_C(0xFFFFE000);
-   /* A miss taken inside a handler (EXL already set) goes to the general
-    * vector and leaves EPC and BD alone, so the handler's own ERET still
-    * returns where the first exception was taken. */
+   set_exception_cause(exccode);
+   cp0_set_fault_address(vaddr);
+   /* An exception taken inside a handler (EXL already set) goes to the
+    * general vector and leaves EPC and BD alone, so the handler's own ERET
+    * still returns where the first exception was taken. */
    exl = (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL) != 0;
    if (exl)
    {
@@ -91,32 +96,14 @@ void TLB_refill_exception(uint32_t address, int w)
          if (w!=2)
             g_cp0_regs[CP0_EPC_REG] = PC->addr;
          else
-            g_cp0_regs[CP0_EPC_REG] = address;
+            g_cp0_regs[CP0_EPC_REG] = (uint32_t)vaddr;
       }
       else g_cp0_regs[CP0_EPC_REG] = PC->addr;
 
       g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_BD;
-      g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
+      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] | CP0_STATUS_EXL);
 
-      if (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
-         usual_handler = 1;
-      for (i=0; i<32; i++)
-      {
-         if (/*tlb_e[i].v_even &&*/ address >= tlb_e[i].start_even &&
-               address <= tlb_e[i].end_even)
-            usual_handler = 1;
-         if (/*tlb_e[i].v_odd &&*/ address >= tlb_e[i].start_odd &&
-               address <= tlb_e[i].end_odd)
-            usual_handler = 1;
-      }
-      if (usual_handler)
-      {
-         generic_jump_to(UINT32_C(0x80000180));
-      }
-      else
-      {
-         generic_jump_to(UINT32_C(0x80000000));
-      }
+      generic_jump_to(UINT32_C(0x80000000) + vector);
    }
    if (!exl)
    {
@@ -130,6 +117,7 @@ void TLB_refill_exception(uint32_t address, int w)
          g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_BD;
       }
       if(w != 2) g_cp0_regs[CP0_EPC_REG]-=4;
+      g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
    }
 
    last_addr = PC->addr;
@@ -154,6 +142,64 @@ void TLB_refill_exception(uint32_t address, int w)
    }
 }
 
+/* A mapped access the lookup tables refused: an entry that matches the
+ * address and ASID (or is global) but whose page is invalid gives TLBL/TLBS
+ * through the general vector, a store to a valid page that is not dirty
+ * gives Mod, and no matching entry gives a refill through vector 0 (ares
+ * cpu/tlb.cpp load/store; n64-systemtest tlb/exceptions.rs "Store inside 4k
+ * page which isn't dirty, expect Mod", "... TLBS wins over Mod"). kseg0 and
+ * kseg1 addresses reach here only for an unmapped access the recompiler
+ * forwards, and keep the general vector. */
+void TLB_refill_exception(uint32_t address, int w)
+{
+   const uint32_t asid = g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF);
+   uint32_t exccode = w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL;
+   uint32_t vector = 0;
+   int i;
+
+   /* Distinct 64-bit entries can share a truncated page. If the LUT chose
+    * a readable, clean alias, classify the miss from that mapping. */
+   if (w == 1 && tlb_LUT_r[address >> 12] && !tlb_LUT_w[address >> 12])
+   {
+      access_exception(CP0_CAUSE_EXCCODE_MOD, (uint64_t)(int64_t)(int32_t)address, w, 0x180);
+      return;
+   }
+
+   if (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
+      vector = 0x180;
+   for (i = 0; i < 32; i++)
+   {
+      const tlb *e = &tlb_e[i];
+      int valid, dirty;
+      if (!tlb_entry_visible(e, asid))
+         continue;
+      if (address >= e->start_even && address <= e->end_even)
+         valid = e->v_even, dirty = e->d_even;
+      else if (address >= e->start_odd && address <= e->end_odd)
+         valid = e->v_odd, dirty = e->d_odd;
+      else
+         continue;
+      vector = 0x180;
+      if (valid && w == 1 && !dirty)
+         exccode = CP0_CAUSE_EXCCODE_MOD;
+      break;
+   }
+   access_exception(exccode, (uint64_t)(int64_t)(int32_t)address, w, vector);
+}
+
+void address_error_exception(uint64_t vaddr, int w)
+{
+   access_exception(w == 1 ? CP0_CAUSE_EXCCODE_ADES : CP0_CAUSE_EXCCODE_ADEL, vaddr, w, 0x180);
+}
+
+int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
+{
+   if (!(vaddr & align_mask) && cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]))
+      return 0;
+   address_error_exception(vaddr, store);
+   return 1;
+}
+
 void exception_general(void)
 {
    cp0_update_count();
@@ -174,8 +220,9 @@ void exception_general(void)
       {
          g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_BD;
       }
+      g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
    }
-   g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
+   tlb_set_status(g_cp0_regs[CP0_STATUS_REG] | CP0_STATUS_EXL);
 
    generic_jump_to(UINT32_C(0x80000180));
    last_addr = PC->addr;

@@ -30,6 +30,19 @@ extern float *reg_cop1_simple[32];
 extern double *reg_cop1_double[32];
 extern uint32_t FCR0, FCR31;
 extern int64_t reg_cop1_fgr_64[32];
+extern float *reg_cop1_fs_simple[32];
+extern uint32_t fpu_guest_mxcsr, fpu_slow_mask, fpu_host_mxcsr, fpu_mxcsr_after;
+extern const uint64_t fpu_fcsr_of_mxcsr[64];
+extern int64_t *reg_cop1_fgr[32];
+
+/* Index of the low and high 32-bit word of a 64-bit FPU register. */
+#ifdef MSB_FIRST
+#define COP1_LO_WORD 1
+#define COP1_HI_WORD 0
+#else
+#define COP1_LO_WORD 0
+#define COP1_HI_WORD 1
+#endif
 extern uint32_t rounding_mode;
 
 #endif /* M64P_R4300_CP1_PRIVATE_H */

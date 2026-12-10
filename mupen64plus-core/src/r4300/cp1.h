@@ -33,7 +33,9 @@ double** r4300_cp1_regs_double(void);
 uint32_t* r4300_cp1_fcr0(void);
 uint32_t* r4300_cp1_fcr31(void);
 
+/* Savestate conversion between the FR=0 placement and the stored layout. */
 void shuffle_fpr_data(uint32_t oldStatus, uint32_t newStatus);
+void cp1_switch_fr_mode(uint32_t oldStatus, uint32_t newStatus);
 void set_fpr_pointers(uint32_t newStatus);
 
 void update_x86_rounding_mode(uint32_t FCR31);

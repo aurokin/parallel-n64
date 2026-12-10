@@ -27,6 +27,7 @@
 #include "api/config.h"
 
 #include "memory/memory.h"
+#include "r4300/r4300_core.h"
 #include "cheat.h"
 #include "main.h"
 #include "device.h"
@@ -75,12 +76,18 @@ static uint8_t read_address_8bit(unsigned int address)
 
 static void update_address_16bit(unsigned int address, unsigned short new_value)
 {
+    if (read_address_16bit(address) == new_value)
+        return;
+    invalidate_r4300_physical_range(address & 0xffffff, 2);
     *(uint16_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16))) = new_value;
 }
 
 static void update_address_8bit(unsigned int address, unsigned char new_value)
 {
-     *(uint8_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8))) = new_value;
+    if (read_address_8bit(address) == new_value)
+        return;
+    invalidate_r4300_physical_range(address & 0xffffff, 1);
+    *(uint8_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8))) = new_value;
 }
 
 static int address_equal_to_8bit(unsigned int address, unsigned char value)

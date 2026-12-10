@@ -88,10 +88,18 @@ enum dps_registers
 };
 
 
+/* DPC_CLOCK is a read-only, free-running 24-bit RCP cycle counter. */
+#define DPC_CLOCK_MASK UINT32_C(0x00ffffff)
+
 struct rdp_core
 {
     uint32_t dpc_regs[DPC_REGS_COUNT];
     uint32_t dps_regs[DPS_REGS_COUNT];
+    /* CPU MMIO uses elapsed Count. Synchronous RSP plugins still access
+     * dpc_regs directly and have no cycle clock within their tasks. */
+    uint32_t dpc_cpu_clock;
+    uint32_t dpc_clock_last_count;
+    uint8_t dpc_clock_phase; /* Thirds of an RCP cycle. */
 
     struct fb fb;
 
@@ -106,6 +114,17 @@ void init_rdp(struct rdp_core* dp,
                  struct ri_controller* ri);
 
 void poweron_rdp(struct rdp_core* dp);
+
+/* The RCP runs at 62.5 MHz while Count runs at 46.875 MHz (4:3).
+ * Sample at least once per Count wrap, including while the RDP is frozen. */
+static inline void rdp_sync_clock(struct rdp_core* dp, uint32_t count)
+{
+    const uint32_t elapsed = count - dp->dpc_clock_last_count;
+    const uint64_t cycles = (uint64_t)elapsed * 4 + dp->dpc_clock_phase;
+    dp->dpc_clock_last_count = count;
+    dp->dpc_clock_phase = cycles % 3;
+    dp->dpc_cpu_clock = (dp->dpc_cpu_clock + cycles / 3) & DPC_CLOCK_MASK;
+}
 
 int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);

@@ -20,7 +20,9 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <boolean.h>
 
 #include "regcache.h"
@@ -86,6 +88,54 @@ void simplify_access(void)
 }
 
 #if defined(__x86_64__)
+/* A decoded page has at most two fetch comparisons per instruction
+ * (mapping and opcode). Keep miss writebacks out of the hot instruction
+ * stream. Their R15-relative stores remain valid if the code buffer moves. */
+struct fetch_exit {
+   unsigned int displacement, stub, size;
+   unsigned char stores[8 * 10]; /* MOVSXD + MOV [R15+disp32], r64 per GPR */
+};
+static struct fetch_exit fetch_exits[2 * 1024];
+static unsigned int fetch_exit_count;
+
+void gen_fetch_miss_jump(unsigned int stub)
+{
+   unsigned int displacement, start;
+   put8(0x0f); put8(0x85); /* JNE rel32 to cold stub or writeback exit */
+   displacement = code_length;
+   put32(stub - (displacement + 4));
+   start = code_length;
+   spill_dirty_registers_for_exit();
+   if ((unsigned)code_length != start)
+   {
+      struct fetch_exit *exit;
+      assert(fetch_exit_count < sizeof(fetch_exits)/sizeof(fetch_exits[0]));
+      exit = &fetch_exits[fetch_exit_count++];
+      exit->displacement = displacement;
+      exit->stub = stub;
+      exit->size = code_length - start;
+      assert(exit->size <= sizeof(exit->stores));
+      memcpy(exit->stores, *inst_pointer + start, exit->size);
+      code_length = start;
+   }
+}
+
+void finish_fetch_exits(void)
+{
+   unsigned int i, j;
+   for (i = 0; i < fetch_exit_count; ++i)
+   {
+      const struct fetch_exit *exit = &fetch_exits[i];
+      uint32_t rel = code_length - (exit->displacement + 4);
+      memcpy(*inst_pointer + exit->displacement, &rel, sizeof(rel));
+      for (j = 0; j < exit->size; ++j)
+         put8(exit->stores[j]);
+      put8(0xe9);
+      put32(exit->stub - (code_length + 4));
+   }
+   fetch_exit_count = 0;
+}
+
 void free_registers_move_start(void)
 {
   /* flush all dirty registers and clear needed_registers table */

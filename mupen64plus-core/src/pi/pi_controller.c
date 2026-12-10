@@ -225,8 +225,7 @@ static void dma_pi_write(struct pi_controller *pi)
             rdram_safe_write_byte(dram, (dram_address + i) ^ S8, (rom_i < buffer_size) ? rom[rom_i] : 0u);
          }
 
-         invalidate_r4300_cached_code(0x80000000 + dram_address, length);
-         invalidate_r4300_cached_code(0xa0000000 + dram_address, length);
+         invalidate_rdram_dma(dram_address, length);
       }
       else
       {
@@ -321,8 +320,7 @@ static void dma_pi_write(struct pi_controller *pi)
       rdram_safe_write_byte(dram, (dram_address + i) ^ S8, (rom_i < (uint32_t)g_rom_size) ? rom[rom_i] : 0);
    }
 
-   invalidate_r4300_cached_code(0x80000000 + dram_address, length);
-   invalidate_r4300_cached_code(0xa0000000 + dram_address, length);
+   invalidate_rdram_dma(dram_address, length);
 
    /* HACK: monitor PI DMA to trigger RDRAM size detection
     * hack just before initial cart ROM loading. */

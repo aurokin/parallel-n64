@@ -76,11 +76,15 @@ struct precomp_block
    unsigned char *code;
    unsigned int code_length;
    unsigned int max_code_length;
+   unsigned int stub_size; /* bytes in one native cold-entry stub */
+   unsigned int trace_words; /* guest words emitted since page initialization */
+   uint32_t first_word;    /* decoded opcode for an interpreted page-crossing slot */
    void *jumps_table;
    int jumps_number;
    void *riprel_table;
    int riprel_number;
    /* Host-only TLB code-page fingerprint; zero disables reuse. Not serialized. */
+   uint32_t code_frame;
    uint64_t code_hash;
 };
 

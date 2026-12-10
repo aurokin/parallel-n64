@@ -6,6 +6,7 @@
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "plugin/plugin.h"
+#include "r4300/cp0.h"
 #include "r4300/cp1.h"
 #include "r4300/tlb.h"
 #include "rsp/rsp_state.h"
@@ -37,13 +38,16 @@ int64_t* r4300_cp1_regs(void) { return fprs; }
 uint32_t* r4300_cp1_fcr0(void) { return &fcr0; }
 uint32_t* r4300_cp1_fcr31(void) { return &fcr31; }
 void set_fpr_pointers(uint32_t status) { (void)status; }
+void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVESTATE_PAYLOAD); }
+void cp0_savestate_load(const unsigned char *payload) { (void)payload; }
+void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void cp0_update_count(void) { }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
-void load_eventqueue_infos(char* data) { assert((unsigned char)data[0] == 0xff); }
+void load_eventqueue_infos(char* data, int serviced) { assert((unsigned char)data[0] == 0xff); }
 void StateChanged(m64p_core_param param, int value)
 {
     if (param == M64CORE_STATE_LOADCOMPLETE)

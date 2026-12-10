@@ -85,6 +85,18 @@ unsigned int get_r4300_emumode(void);
 void invalidate_r4300_cached_code(uint32_t address, size_t size);
 
 
+/* Writers report physical bytes. Include both aliases and every word
+ * touched, including a final partial instruction at an unaligned end. */
+static inline void invalidate_r4300_physical_range(uint32_t address, size_t size)
+{
+    if (size != 0) {
+        size = (size + (address & 3) + 3) & ~(size_t)3;
+        address &= ~3u;
+        invalidate_r4300_cached_code(0x80000000u + address, size);
+        invalidate_r4300_cached_code(0xa0000000u + address, size);
+    }
+}
+
 /* Jump to the given address. This works for all r4300 emulator, but is slower.
  * Use this for common code which can be executed from any r4300 emulator. */
 void generic_jump_to(uint32_t address);

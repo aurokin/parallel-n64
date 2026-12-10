@@ -42,6 +42,7 @@
 #include "new_dynarec/new_dynarec.h"
 #include "pi/pi_controller.h"
 #include "r4300.h"
+#include "tlb.h"
 #include "r4300_core.h"
 #include "rdp/rdp_core.h"
 #include "recomp.h"
@@ -430,6 +431,8 @@ void translate_event_queue(unsigned int base)
    /* The VI keeps the Count of its next interrupt to schedule the one after
     * and to compute VI_CURRENT; it moves with the queue. */
    g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
+   /* Count writes change the epoch, preserving elapsed time for the RDP. */
+   g_dev.dp.dpc_clock_last_count += base - g_cp0_regs[CP0_COUNT_REG];
    g_cp0_regs[CP0_COUNT_REG] = base;
    queue_wrap_marker();
    add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
@@ -454,10 +457,39 @@ int save_eventqueue_infos(char *buf)
    return len+4;
 }
 
-void load_eventqueue_infos(char *buf)
+int interrupt_wrap_marker_serviced(void)
+{
+   return SPECIAL_done;
+}
+
+void load_eventqueue_infos(char *buf, int serviced)
 {
    int len = 0;
    clear_queue(&q);
+   if (serviced >= 0)
+   {
+      struct node **tail = &q.first;
+      /* A tagged checkpoint carries the exact service order, deadline and
+       * wrap phase. Insertion would order a pending marker against the
+       * loader's previous phase and could replace the serialized deadline. */
+      SPECIAL_done = serviced;
+      while (q.pool.index < POOL_CAPACITY)
+      {
+         uint32_t type;
+         struct node *event;
+         memcpy(&type, buf + len, 4);
+         if (type == UINT32_MAX)
+            break;
+         event = alloc_node(&q.pool);
+         event->data.type = type;
+         memcpy(&event->data.count, buf + len + 4, 4);
+         *tail = event;
+         tail = &event->next;
+         len += 8;
+      }
+      *tail = NULL;
+      return;
+   }
    while (*((unsigned int*)&buf[len]) != 0xFFFFFFFF)
    {
       int type = *((unsigned int*)&buf[len]);
@@ -517,17 +549,20 @@ void check_interrupt(void)
 
 /* Delivers an interrupt exception. A synchronous exception taken while the
  * interrupt was pending left its code in Cause, so the code is reset here
- * rather than relying on whoever raised the interrupt to clear it. CE is left
- * as it was, as before. */
+ * rather than relying on whoever raised the interrupt to clear it. CE is
+ * cleared too: every exception writes it, 0 for all but coprocessor-unusable
+ * ones (ares cpu/exceptions.cpp trigger(); n64-systemtest
+ * exception_instructions "SoftwareInterrupt*" preset CE to 2 first). */
 static void wrapped_exception_general(void)
 {
-   g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_EXCCODE_MASK;
+   g_cp0_regs[CP0_CAUSE_REG] &= ~(CP0_CAUSE_EXCCODE_MASK | CP0_CAUSE_CE_MASK);
 #ifdef NEW_DYNAREC
    if (r4300emu == CORE_DYNAREC)
    {
       g_cp0_regs[CP0_EPC_REG] = (pcaddr&~3)-(pcaddr&1)*4;
+      g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, g_cp0_regs[CP0_EPC_REG]);
       pcaddr = 0x80000180;
-      g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL;
+      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] | CP0_STATUS_EXL);
       if(pcaddr&1)
          g_cp0_regs[CP0_CAUSE_REG] |= CP0_CAUSE_BD;
       else
@@ -593,11 +628,13 @@ static void nmi_int_handler(void)
    /* Non Maskable Interrupt -- remove interrupt event from queue */
    remove_interrupt_event();
    /* setup r4300 Status flags: reset TS and SR, set BEV, ERL, and SR */
-   g_cp0_regs[CP0_STATUS_REG] = (g_cp0_regs[CP0_STATUS_REG] & ~(CP0_STATUS_SR | CP0_STATUS_TS | UINT32_C(0x00080000))) | (CP0_STATUS_ERL | CP0_STATUS_BEV | CP0_STATUS_SR);
+   tlb_set_status((g_cp0_regs[CP0_STATUS_REG] & ~(CP0_STATUS_SR | CP0_STATUS_TS | UINT32_C(0x00080000)))
+      | (CP0_STATUS_ERL | CP0_STATUS_BEV | CP0_STATUS_SR));
    g_cp0_regs[CP0_CAUSE_REG]  = 0x00000000;
    /* simulate the soft reset code which would run from the PIF ROM */
    pifbootrom_hle_execute(&g_dev);
    /* clear all interrupts, reset interrupt counters back to 0 */
+   g_dev.dp.dpc_clock_last_count -= g_cp0_regs[CP0_COUNT_REG];
    g_cp0_regs[CP0_COUNT_REG] = 0;
    g_gs_vi_counter = 0;
    init_interrupt();
@@ -621,6 +658,7 @@ static void nmi_int_handler(void)
    {
       g_cp0_regs[CP0_ERROREPC_REG]-=4;
    }
+   g_cp0_regs_hi[CP0_ERROREPC_REG] = cp0_upper_half_of(CP0_ERROREPC_REG, g_cp0_regs[CP0_ERROREPC_REG]);
    g_dev.r4300.delay_slot = 0;
    dyna_interp = 0;
    /* set next instruction address to reset vector */
@@ -631,6 +669,7 @@ static void nmi_int_handler(void)
    if (r4300emu == CORE_DYNAREC)
    {
       g_cp0_regs[CP0_ERROREPC_REG]=(pcaddr&~3)-(pcaddr&1)*4;
+      g_cp0_regs_hi[CP0_ERROREPC_REG] = cp0_upper_half_of(CP0_ERROREPC_REG, g_cp0_regs[CP0_ERROREPC_REG]);
       pcaddr = 0xa4000040;
       pending_exception = 1;
       invalidate_all_pages();
@@ -697,6 +736,7 @@ void gen_interrupt(void)
          break;
 
       case VI_INT:
+         rdp_sync_clock(&g_dev.dp, g_cp0_regs[CP0_COUNT_REG]);
          remove_interrupt_event();
          vi_vertical_interrupt_event(&g_dev.vi);
          /* The frame ends here; the frontend gets control below, or once the

@@ -23,6 +23,8 @@
 #ifndef __ASSEMBLE_STRUCT_H__
 #define __ASSEMBLE_STRUCT_H__
 
+#include <stdint.h>
+
 #ifdef __x86_64__
 #define JUMP_WRAPPER_SIZE 84
 #else
@@ -34,7 +36,9 @@ typedef struct _reg_cache_struct
    int need_map;
    void *needed_registers[8];
    unsigned char jump_wrapper[JUMP_WRAPPER_SIZE];
-   int need_cop1_check;
+   uint32_t decoded_word; /* bytes shared by overlapping native traces */
+   unsigned char native_entry; /* clean GPR cache at this dispatch target */
+   unsigned char generic_word_access; /* observed MMIO or possible code store */
 } reg_cache_struct;
 
 #endif /* __ASSEMBLE_STRUCT_H__ */

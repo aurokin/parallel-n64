@@ -544,13 +544,10 @@ static void RBLTZ(void)
    recomp_func = genbltz;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZ_IDLE;
-         recomp_func = genbltz_idle;
-      }
+      dst->ops = current_instruction_table.BLTZ_IDLE;
+      recomp_func = genbltz_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -566,13 +563,10 @@ static void RBGEZ(void)
    recomp_func = genbgez;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZ_IDLE;
-         recomp_func = genbgez_idle;
-      }
+      dst->ops = current_instruction_table.BGEZ_IDLE;
+      recomp_func = genbgez_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -588,13 +582,10 @@ static void RBLTZL(void)
    recomp_func = genbltzl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZL_IDLE;
-         recomp_func = genbltzl_idle;
-      }
+      dst->ops = current_instruction_table.BLTZL_IDLE;
+      recomp_func = genbltzl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -610,13 +601,10 @@ static void RBGEZL(void)
    recomp_func = genbgezl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZL_IDLE;
-         recomp_func = genbgezl_idle;
-      }
+      dst->ops = current_instruction_table.BGEZL_IDLE;
+      recomp_func = genbgezl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -674,13 +662,10 @@ static void RBLTZAL(void)
    recomp_func = genbltzal;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZAL_IDLE;
-         recomp_func = genbltzal_idle;
-      }
+      dst->ops = current_instruction_table.BLTZAL_IDLE;
+      recomp_func = genbltzal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -696,13 +681,10 @@ static void RBGEZAL(void)
    recomp_func = genbgezal;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZAL_IDLE;
-         recomp_func = genbgezal_idle;
-      }
+      dst->ops = current_instruction_table.BGEZAL_IDLE;
+      recomp_func = genbgezal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -718,13 +700,10 @@ static void RBLTZALL(void)
    recomp_func = genbltzall;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLTZALL_IDLE;
-         recomp_func = genbltzall_idle;
-      }
+      dst->ops = current_instruction_table.BLTZALL_IDLE;
+      recomp_func = genbltzall_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -740,13 +719,10 @@ static void RBGEZALL(void)
    recomp_func = genbgezall;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGEZALL_IDLE;
-         recomp_func = genbgezall_idle;
-      }
+      dst->ops = current_instruction_table.BGEZALL_IDLE;
+      recomp_func = genbgezall_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -821,7 +797,7 @@ static void RMFC0(void)
    recompile_standard_r_type();
    dst->f.r.rd = (int64_t*) (g_cp0_regs + ((src >> 11) & 0x1F));
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RDMFC0(void)
@@ -830,7 +806,7 @@ static void RDMFC0(void)
    recomp_func = gendmfc0;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RMTC0(void)
@@ -865,13 +841,10 @@ static void RBC1F(void)
    recomp_func = genbc1f;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1F_IDLE;
-         recomp_func = genbc1f_idle;
-      }
+      dst->ops = current_instruction_table.BC1F_IDLE;
+      recomp_func = genbc1f_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -887,13 +860,10 @@ static void RBC1T(void)
    recomp_func = genbc1t;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1T_IDLE;
-         recomp_func = genbc1t_idle;
-      }
+      dst->ops = current_instruction_table.BC1T_IDLE;
+      recomp_func = genbc1t_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -909,13 +879,10 @@ static void RBC1FL(void)
    recomp_func = genbc1fl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1FL_IDLE;
-         recomp_func = genbc1fl_idle;
-      }
+      dst->ops = current_instruction_table.BC1FL_IDLE;
+      recomp_func = genbc1fl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -931,13 +898,10 @@ static void RBC1TL(void)
    recomp_func = genbc1tl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BC1TL_IDLE;
-         recomp_func = genbc1tl_idle;
-      }
+      dst->ops = current_instruction_table.BC1TL_IDLE;
+      recomp_func = genbc1tl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1544,7 +1508,7 @@ static void RMFC1(void)
    recomp_func = genmfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RDMFC1(void)
@@ -1553,7 +1517,7 @@ static void RDMFC1(void)
    recomp_func = gendmfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RCFC1(void)
@@ -1562,7 +1526,7 @@ static void RCFC1(void)
    recomp_func = gencfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) RNOP();
+   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RMTC1(void)
@@ -1589,9 +1553,15 @@ static void RCTC1(void)
    dst->f.r.nrd = (src >> 11) & 0x1F;
 }
 
+/* BC1 with rt 4-31 is not a branch: the FPU raises an unimplemented
+ * operation (ares cpu/interpreter.cpp decoderFPU; n64-systemtest
+ * exception_instructions/reserved.rs "Reserved COP1 encodings raise FPE"). */
 static void RBC(void)
 {
-   recomp_bc[((src >> 16) & 3)]();
+   if ((src >> 16) & 0x1C)
+      RSV();
+   else
+      recomp_bc[((src >> 16) & 3)]();
 }
 
 static void RS(void)
@@ -1643,13 +1613,10 @@ static void RJ(void)
    recomp_func = genj;
    recompile_standard_j_type();
    target = (dst->f.j.inst_index<<2) | (dst->addr & UINT32_C(0xF0000000));
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.J_IDLE;
-         recomp_func = genj_idle;
-      }
+      dst->ops = current_instruction_table.J_IDLE;
+      recomp_func = genj_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1665,13 +1632,10 @@ static void RJAL(void)
    recomp_func = genjal;
    recompile_standard_j_type();
    target = (dst->f.j.inst_index<<2) | (dst->addr & UINT32_C(0xF0000000));
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.JAL_IDLE;
-         recomp_func = genjal_idle;
-      }
+      dst->ops = current_instruction_table.JAL_IDLE;
+      recomp_func = genjal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1687,13 +1651,10 @@ static void RBEQ(void)
    recomp_func = genbeq;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BEQ_IDLE;
-         recomp_func = genbeq_idle;
-      }
+      dst->ops = current_instruction_table.BEQ_IDLE;
+      recomp_func = genbeq_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1709,13 +1670,10 @@ static void RBNE(void)
    recomp_func = genbne;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BNE_IDLE;
-         recomp_func = genbne_idle;
-      }
+      dst->ops = current_instruction_table.BNE_IDLE;
+      recomp_func = genbne_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1731,13 +1689,10 @@ static void RBLEZ(void)
    recomp_func = genblez;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLEZ_IDLE;
-         recomp_func = genblez_idle;
-      }
+      dst->ops = current_instruction_table.BLEZ_IDLE;
+      recomp_func = genblez_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1753,13 +1708,10 @@ static void RBGTZ(void)
    recomp_func = genbgtz;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGTZ_IDLE;
-         recomp_func = genbgtz_idle;
-      }
+      dst->ops = current_instruction_table.BGTZ_IDLE;
+      recomp_func = genbgtz_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1848,13 +1800,10 @@ static void RBEQL(void)
    recomp_func = genbeql;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BEQL_IDLE;
-         recomp_func = genbeql_idle;
-      }
+      dst->ops = current_instruction_table.BEQL_IDLE;
+      recomp_func = genbeql_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1870,13 +1819,10 @@ static void RBNEL(void)
    recomp_func = genbnel;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BNEL_IDLE;
-         recomp_func = genbnel_idle;
-      }
+      dst->ops = current_instruction_table.BNEL_IDLE;
+      recomp_func = genbnel_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1892,13 +1838,10 @@ static void RBLEZL(void)
    recomp_func = genblezl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BLEZL_IDLE;
-         recomp_func = genblezl_idle;
-      }
+      dst->ops = current_instruction_table.BLEZL_IDLE;
+      recomp_func = genblezl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1914,13 +1857,10 @@ static void RBGTZL(void)
    recomp_func = genbgtzl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
-   if (target == dst->addr)
+   if (target == dst->addr && check_nop)
    {
-      if (check_nop)
-      {
-         dst->ops = current_instruction_table.BGTZL_IDLE;
-         recomp_func = genbgtzl_idle;
-      }
+      dst->ops = current_instruction_table.BGTZL_IDLE;
+      recomp_func = genbgtzl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
@@ -1949,7 +1889,7 @@ static void RLDL(void)
    dst->ops = current_instruction_table.LDL;
    recomp_func = genldl;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLDR(void)
@@ -1957,7 +1897,7 @@ static void RLDR(void)
    dst->ops = current_instruction_table.LDR;
    recomp_func = genldr;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLB(void)
@@ -1965,7 +1905,7 @@ static void RLB(void)
    dst->ops = current_instruction_table.LB;
    recomp_func = genlb;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLH(void)
@@ -1973,7 +1913,7 @@ static void RLH(void)
    dst->ops = current_instruction_table.LH;
    recomp_func = genlh;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWL(void)
@@ -1981,7 +1921,7 @@ static void RLWL(void)
    dst->ops = current_instruction_table.LWL;
    recomp_func = genlwl;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLW(void)
@@ -1989,7 +1929,7 @@ static void RLW(void)
    dst->ops = current_instruction_table.LW;
    recomp_func = genlw;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLBU(void)
@@ -1997,7 +1937,7 @@ static void RLBU(void)
    dst->ops = current_instruction_table.LBU;
    recomp_func = genlbu;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLHU(void)
@@ -2005,7 +1945,7 @@ static void RLHU(void)
    dst->ops = current_instruction_table.LHU;
    recomp_func = genlhu;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWR(void)
@@ -2013,7 +1953,7 @@ static void RLWR(void)
    dst->ops = current_instruction_table.LWR;
    recomp_func = genlwr;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWU(void)
@@ -2021,7 +1961,7 @@ static void RLWU(void)
    dst->ops = current_instruction_table.LWU;
    recomp_func = genlwu;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSB(void)
@@ -2077,6 +2017,7 @@ static void RCACHE(void)
 {
    recomp_func = gencache;
    dst->ops = current_instruction_table.CACHE;
+   recompile_standard_i_type();
 }
 
 static void RLL(void)
@@ -2084,7 +2025,7 @@ static void RLL(void)
    recomp_func = genll;
    dst->ops = current_instruction_table.LL;
    recompile_standard_i_type();
-   if(dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWC1(void)
@@ -2113,7 +2054,7 @@ static void RLD(void)
    dst->ops = current_instruction_table.LD;
    recomp_func = genld;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSC(void)
@@ -2121,7 +2062,7 @@ static void RSC(void)
    dst->ops = current_instruction_table.SC;
    recomp_func = gensc;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) RNOP();
+   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSWC1(void)
@@ -2187,12 +2128,13 @@ static size_t get_block_memsize(const struct precomp_block *block)
 void init_block(struct precomp_block *block)
 {
    int i, length, already_exist = 1;
-   static int init_length;
    timed_section_start(TIMED_SECTION_COMPILER);
 #ifdef CORE_DBG
    DebugMessage(M64MSG_INFO, "init block %" PRIX32 " - %" PRIX32, block->start, block->end);
 #endif
 
+   block->code_hash = 0;
+   block->trace_words = 0;
    length = get_block_length(block);
 
    if (!block->block)
@@ -2267,16 +2209,16 @@ void init_block(struct precomp_block *block)
             recomp_func();
 #endif
       }
-      init_length = code_length;
+      block->stub_size = code_length / length;
    }
    else
    {
-      code_length = init_length; /* recompile everything, overwrite old recompiled instructions */
+      code_length = block->stub_size * length; /* recompile everything, overwrite old recompiled instructions */
       for (i=0; i<length; i++)
       {
          dst = block->block + i;
          dst->reg_cache_infos.need_map = 0;
-         dst->local_addr = i * (init_length / length);
+         dst->local_addr = i * block->stub_size;
          dst->ops = current_instruction_table.NOTCOMPILED;
       }
    }
@@ -2388,6 +2330,8 @@ static void mark_code_alias(uint32_t address)
 /**********************************************************************
  ********************* recompile a block of code **********************
  **********************************************************************/
+static int is_jump(void);
+
 void recompile_block(const uint32_t *source, struct precomp_block *block, uint32_t func)
 {
    uint32_t i;
@@ -2397,6 +2341,8 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    dst_block = block;
 
    block->code_hash = 0;
+   if ((func & 0xfff) == 0)
+      block->first_word = *source;
 
 #ifdef DYNAREC
    if (r4300emu == CORE_DYNAREC)
@@ -2405,6 +2351,9 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       max_code_length = block->max_code_length;
       inst_pointer = &block->code;
       init_assembler(block->jumps_table, block->jumps_number, block->riprel_table, block->riprel_number);
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      block->block[(func & 0xfff) / 4].reg_cache_infos.native_entry = 1;
+#endif
       init_cache(block->block + (func & 0xFFF) / 4);
    }
 #endif
@@ -2423,7 +2372,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
 
       SRC = source + i;
       src = source[i];
-      check_nop = source[i+1] == 0;
+      check_nop = i + 1 < (uint32_t)length && source[i+1] == 0;
       dst = block->block + i;
       dst->addr = block->start + i*4;
       dst->reg_cache_infos.need_map = 0;
@@ -2432,16 +2381,38 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       recomp_ops[((src >> 26) & 0x3F)]();
 #ifdef DYNAREC
       if (r4300emu == CORE_DYNAREC)
+      {
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+         /* Lexical execution keeps its register cache. An external jump can
+          * use a native entry only after compiling it from a clean cache. */
+         struct precomp_instr *entry = dst;
+         unsigned int entry_offset;
+         entry->reg_cache_infos.decoded_word = src;
+         if (entry->reg_cache_infos.native_entry)
+            free_all_registers();
+         entry_offset = code_length;
+         gencheck_fetch(SRC, is_jump() && i + 1 < (uint32_t)length);
          recomp_func();
+         entry->local_addr = entry->reg_cache_infos.native_entry ? entry_offset : i * block->stub_size;
+#else
+         recomp_func();
+#endif
+      }
 #endif
       dst = block->block + i;
 
-      /*if ((dst+1)->ops != NOTCOMPILED && !delay_slot_compiled &&
-        i < length)
-        {
-        if (r4300emu == CORE_DYNAREC) genlink_subblock();
-        finished = 2;
-        }*/
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      /* Link a new lexical trace to a previously compiled clean successor.
+       * A delay slot still belongs to its branch until it is fully emitted. */
+      if (r4300emu == CORE_DYNAREC && !delay_slot_compiled &&
+          i + 1 < (unsigned)length && dst[1].reg_cache_infos.native_entry &&
+          dst[1].ops != current_instruction_table.NOTCOMPILED &&
+          dst[1].ops != current_instruction_table.NOTCOMPILED2)
+      {
+         ++i;
+         break;
+      }
+#endif
       if (delay_slot_compiled) 
       {
          delay_slot_compiled--;
@@ -2497,6 +2468,11 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    if (r4300emu == CORE_DYNAREC)
    {
       free_all_registers();
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      block->trace_words += i - (func & 0xfff) / 4;
+      finish_fetch_exits();
+      finish_cop1_exits();
+#endif
       passe2(block->block, (func&0xFFF)/4, i, block);
       block->code_length = code_length;
       block->max_code_length = max_code_length;

@@ -45,6 +45,9 @@
 #include "../pi/pi_controller.h"
 #include "../plugin/plugin.h"
 #include "../r4300/r4300_core.h"
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+#include "../r4300/r4300.h"
+#endif
 #include "../rdp/rdp_core.h"
 #include "../ri/ri_controller.h"
 #include "../rsp/rsp_core.h"
@@ -165,10 +168,23 @@ static size_t hidden_payload_size(void)
    return (g_dev.ri.rdram.dram_size ? g_dev.ri.rdram.dram_size : savestate_rdram_size) / 8;
 }
 
+/* PRIQ v1 distinguishes exact queue checkpoints from legacy reinsertion.
+ * The payload is the one-bit wrap phase, or 2 for a legacy-mode writer. */
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+#define IRQ_CHUNK_SIZE 13
+#else
+#define IRQ_CHUNK_SIZE 0
+#endif
+
 static size_t hidden_chunk_size(void)
 {
    return savestate_hidden_rdram_get ? 12 + hidden_payload_size() : 0;
 }
+
+/* Written in every state, the first chunk. */
+static const char cpu_chunk_magic[4] = { 'P', 'R', 'C', 'P' };
+#define CPU_CHUNK_VERSION 1u
+#define CPU_CHUNK_SIZE (12u + CP0_SAVESTATE_PAYLOAD)
 
 /* Trailer fields are little-endian on every host. */
 static uint32_t read_le32(const unsigned char *p)
@@ -181,11 +197,6 @@ static void write_le32(unsigned char *p, uint32_t v)
    p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
 }
 
-/* Trailers follow the event queue's terminator: first the fixed-size "PRDP"
- * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload): "PRSP", then "PRVI", "PRDC" and
- * "PRHR" when the renderer provides them. Returns the offset of the first chunk after the queue
- * that starts at `queue`. */
 static int all_zero(const unsigned char *p, size_t n)
 {
    while (n--)
@@ -194,10 +205,14 @@ static int all_zero(const unsigned char *p, size_t n)
    return 1;
 }
 
-static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
+/* Trailers follow the event queue section: first the fixed-size "PRDP"
+ * noise seed (when the renderer provides one), then self-describing chunks
+ * (tag, version, payload length, payload): "PRCP", "PRSP", then "PRVI",
+ * "PRDC" and "PRHR" when the renderer provides them. Returns the offset,
+ * from the queue section at `queue`, of its end (where PRDP would be). */
+static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
-   uint32_t version, value;
    while (offset + 4 <= remaining && memcmp(queue + offset, "\xff\xff\xff\xff", 4) != 0)
       offset += 8; /* event entries are (type, count) pairs */
    offset += 4;
@@ -207,19 +222,40 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
    if (offset < EVENT_QUEUE_SAVE_SIZE && EVENT_QUEUE_SAVE_SIZE <= remaining &&
          all_zero(queue + offset, EVENT_QUEUE_SAVE_SIZE - offset))
       offset = EVENT_QUEUE_SAVE_SIZE;
-   if (offset + RDP_TRAILER_SIZE > remaining || memcmp(queue + offset, rdp_trailer_magic, 4) != 0)
-      return offset;
-   version = read_le32(queue + offset + 4);
-   value = read_le32(queue + offset + 8);
-   if (version == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
-      savestate_rdp_noise_set(value);
-   return offset + RDP_TRAILER_SIZE;
+   return offset;
+}
+
+static int has_rdp_trailer(const unsigned char *queue, size_t remaining, size_t at)
+{
+   return at + RDP_TRAILER_SIZE <= remaining && memcmp(queue + at, rdp_trailer_magic, 4) == 0;
+}
+
+/* The offset of the first chunk after the queue section at `queue`. */
+static size_t trailer_chunks_offset(const unsigned char *queue, size_t remaining)
+{
+   const size_t end = queue_section_end(queue, remaining);
+   return has_rdp_trailer(queue, remaining, end) ? end + RDP_TRAILER_SIZE : end;
+}
+
+/* Applies the PRDP noise seed; returns trailer_chunks_offset. */
+static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
+{
+   const size_t end = queue_section_end(queue, remaining);
+   if (!has_rdp_trailer(queue, remaining, end))
+      return end;
+   if (read_le32(queue + end + 4) == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
+      savestate_rdp_noise_set(read_le32(queue + end + 8));
+   return end + RDP_TRAILER_SIZE;
 }
 
 /* The payload of the chunk with this tag, version and payload size among
  * `length` bytes of chunks, or NULL. Chunks with another tag, version or size
  * are skipped by their length; a length past the end ends the search, as
  * anything that is not a chunk (mupen64plus-next pads its queue) does. */
+/* The CPU clock occupies an old padding word. Keep the original clock slot
+ * for the synchronous RSP plugins that access it through the legacy ABI. */
+#define CPU_DPC_CLOCK_STATE_TAG UINT32_C(0xa5000000)
+
 static const unsigned char *find_chunk_sized(const unsigned char *chunks, size_t length,
       const char tag[4], uint32_t version, uint32_t max_payload, uint32_t *payload_size)
 {
@@ -270,7 +306,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + RSP_TRAILER_SIZE +
-         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size();
+         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE + IRQ_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -402,10 +438,15 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dpc_regs[DPC_START_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_END_REG]   = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = GETDATA(curr, uint32_t);
-   curr += 4; /* Padding from old implementation. */
+   const uint32_t cpu_dpc_clock = GETDATA(curr, uint32_t); /* Former padding. */
    g_dev.dp.dpc_regs[DPC_STATUS_REG] = GETDATA(curr, uint32_t);
-   curr += 12; // Duplicated DPC flags and padding from old implementation
+   curr += 11; /* Duplicated DPC status flags. */
+   g_dev.dp.dpc_clock_phase = GETDATA(curr, uint8_t);
+   if (g_dev.dp.dpc_clock_phase >= 3)
+      g_dev.dp.dpc_clock_phase = 0;
    g_dev.dp.dpc_regs[DPC_CLOCK_REG] = GETDATA(curr, uint32_t);
+   g_dev.dp.dpc_cpu_clock = ((cpu_dpc_clock & ~DPC_CLOCK_MASK) == CPU_DPC_CLOCK_STATE_TAG
+         ? cpu_dpc_clock : g_dev.dp.dpc_regs[DPC_CLOCK_REG]) & DPC_CLOCK_MASK;
    g_dev.dp.dpc_regs[DPC_BUFBUSY_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_PIPEBUSY_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_TMEM_REG] = GETDATA(curr, uint32_t);
@@ -431,6 +472,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    *r4300_llbit() = GETDATA(curr, unsigned int);
    COPYARRAY(r4300_regs(), curr, int64_t, 32);
    COPYARRAY(cp0_regs, curr, uint32_t, 32);
+   g_dev.dp.dpc_clock_last_count = cp0_regs[CP0_COUNT_REG];
    set_fpr_pointers(cp0_regs[CP0_STATUS_REG]);
    *r4300_mult_lo() = GETDATA(curr, int64_t);
    *r4300_mult_hi() = GETDATA(curr, int64_t);
@@ -474,6 +516,20 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       tlb_e[i].end_odd    = GETDATA(curr, unsigned int);
       tlb_e[i].phys_odd   = GETDATA(curr, unsigned int);
    }
+   /* The PRCP chunk holds the rest of the COP0 state and marks the TLB
+    * entries as complete. It is read here, from the trailers after the
+    * queue, because setting PC below goes through the TLB. The queue section
+    * follows PC, next_interrupt, next_vi and field (the entry gate keeps it
+    * in bounds). */
+   {
+      const unsigned char *queue_at = curr + 16;
+      const size_t left = size - (size_t)(queue_at - data);
+      const size_t at = trailer_chunks_offset(queue_at, left);
+      const unsigned char *cpu = at > left ? NULL :
+            find_chunk(queue_at + at, left - at, cpu_chunk_magic, CPU_CHUNK_VERSION, CP0_SAVESTATE_PAYLOAD);
+      cp0_savestate_load(cpu);
+      tlb_complete_loaded_entries(cpu != NULL);
+   }
 
    savestates_load_set_pc(GETDATA(curr, uint32_t));
 
@@ -489,8 +545,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    memset(queue, 0xFF, sizeof(queue));      /* 0xFFFFFFFF = terminator */
    memcpy(queue, curr, remaining < sizeof(queue) ? remaining : sizeof(queue));
    to_little_endian_buffer(queue, 4, 256);
-   load_eventqueue_infos(queue);
    chunks = load_rdp_trailer(curr, remaining);
+   {
+      const unsigned char *phase = chunks > remaining ? NULL :
+         find_chunk(curr + chunks, remaining - chunks, "PRIQ", 1, 1);
+      load_eventqueue_infos(queue, phase && *phase <= 1 ? *phase : -1);
+   }
 
    *r4300_last_addr() = *r4300_pc();
    /* A state with a PRSP trailer restores the RSP task lock and register file.
@@ -713,7 +773,7 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_START_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_END_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_CURRENT_REG]);
-   WRITEDATA(writer, uint32_t, 0); /* Padding from oold implementation */
+   WRITEDATA(writer, uint32_t, CPU_DPC_CLOCK_STATE_TAG | g_dev.dp.dpc_cpu_clock);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_STATUS_REG]);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x1) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x2) != 0);
@@ -726,7 +786,8 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x100) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x200) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x400) != 0);
-   WRITEDATA(writer, uint8_t, 0);
+   /* Older states write zero here, which is also a valid clock phase. */
+   WRITEDATA(writer, uint8_t, g_dev.dp.dpc_clock_phase);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_CLOCK_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_BUFBUSY_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_PIPEBUSY_REG]);
@@ -819,6 +880,15 @@ static int savestates_write_m64p(savestate_writer *writer)
    }
 
    {
+      unsigned char chunk[CPU_CHUNK_SIZE];
+      memcpy(chunk, cpu_chunk_magic, 4);
+      write_le32(chunk + 4, CPU_CHUNK_VERSION);
+      write_le32(chunk + 8, CP0_SAVESTATE_PAYLOAD);
+      cp0_savestate_write(chunk + 12);
+      WRITEARRAY(writer, chunk, unsigned char, CPU_CHUNK_SIZE);
+   }
+
+   {
       /* Always present, so identical moments give identical files; the
        * plugin refuses if its state is not architectural at this point. */
       unsigned char trailer[RSP_TRAILER_SIZE];
@@ -848,6 +918,14 @@ static int savestates_write_m64p(savestate_writer *writer)
          !write_chunk(writer, hidden_chunk_magic, HIDDEN_CHUNK_VERSION, hidden_payload_size(), fill_hidden_rdram))
       return 0;
 
+#if IRQ_CHUNK_SIZE
+   {
+      unsigned char chunk[IRQ_CHUNK_SIZE] = { 'P', 'R', 'I', 'Q', 1,0,0,0, 1,0,0,0, 2 };
+      if (writer->data && get_r4300_emumode() == CORE_DYNAREC)
+         chunk[12] = (unsigned char)interrupt_wrap_marker_serviced();
+      WRITEARRAY(writer, chunk, unsigned char, IRQ_CHUNK_SIZE);
+   }
+#endif
    return 1;
 }
 
@@ -880,27 +958,23 @@ int savestates_save_m64p(unsigned char *data, size_t size)
     * state. Bringing Count up to date first gives the run without the save
     * the same total. */
    cp0_update_count();
+   rdp_sync_clock(&g_dev.dp, r4300_cp0_regs()[CP0_COUNT_REG]);
 
    if (!savestates_write_m64p(&writer))
       return 0;
 
-   /* Resume exactly as a load of this state does: jump to the saved PC and drop
-    * recompiled code. Otherwise the saving run keeps executing blocks compiled
-    * from earlier entry points, whose cycle-count updates fall elsewhere than
-    * those of blocks recompiled from the load PC, and a fresh-process load of
-    * the state diverges in interrupt timing (dynamic recompiler only). */
-   savestates_load_set_pc(*r4300_pc());
-   *r4300_last_addr() = *r4300_pc();
-
-   /* The load rebuilds the event queue from the saved list, and with it
-    * next_interrupt (the saved next_interrupt is overwritten). Rebuild it the
-    * same way here: after an MTC0 Count the live next_interrupt is the
-    * untranslated value until the queue head changes, and a saving run that
-    * kept it would take its next event at a different Count than the load. */
+   /* The other backends retain their load-style redispatch and queue
+    * reconstruction. Hacktarux checks its native entries on fetch, while the
+    * tagged load restores its exact event order and wrap phase. */
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+   if (get_r4300_emumode() != CORE_DYNAREC)
+#endif
    {
       char queue[1024];
+      savestates_load_set_pc(*r4300_pc());
+      *r4300_last_addr() = *r4300_pc();
       save_eventqueue_infos(queue);
-      load_eventqueue_infos(queue);
+      load_eventqueue_infos(queue, -1);
    }
 
    /* Deliver callback to indicate completion

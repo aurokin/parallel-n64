@@ -30,8 +30,8 @@ trailer reading is bounded by the state's size, so this is safe.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently `PRSP`, then, when
-   ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
+   not know the version of, by their length. Currently `PRCP` and `PRSP`,
+   then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -50,6 +50,37 @@ when emulation starts, so both return false.
 Before a save writes RDRAM, and before a load reads it, the renderer finishes
 the commands it has taken, so the saved RDRAM holds their writes and the
 renderer trailers describe the same moment.
+
+## `PRCP` version 1: COP0 state outside the body
+
+Written in every state, the first chunk, 32 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | Context, bits 63:32 |
+| 4 | 4 | BadVAddr, bits 63:32 |
+| 8 | 4 | EntryHi, bits 63:32 (region in 31:30, VPN2 39:32 in 7:0, the rest 0) |
+| 12 | 4 | EPC, bits 63:32 |
+| 16 | 4 | XContext, bits 63:32 |
+| 20 | 4 | ErrorEPC, bits 63:32 |
+| 24 | 8 | the CP0 latch: the 64-bit source of the last MTC0/DMTC0, which MFC0/DMFC0 of the nonexistent registers 7, 21-25 and 31 read; bits 31:0, then 63:32 |
+
+The body stores bits 31:0 of every COP0 register, so these six 64-bit
+registers need their upper halves here. The body's TLB entries hold the whole
+VPN2 (39:13) and the region in a state with `PRCP`, and the load takes them as
+they are. A load reads `PRCP` before it sets PC, which goes through the TLB.
+
+A state without `PRCP` (saved before it existed) loads as such states always
+have: each upper half is what a 32-bit program leaves there given the low half
+(the sign extension, for EntryHi the region and VPN2 39:32 from bit 31, for
+XContext the region bit only), the latch keeps the loading process's value,
+and a TLB entry for 0x80000000 and up with VPN2 39:32 and the region 0 gets
+VPN2 39:32 all ones and region 3 (earlier cores kept VPN2 31:13 only and
+wrote the region as 0).
+
+The FPU needs nothing here: the state the recompiler derives from FCR31 for
+its inline arithmetic is derived again on load, and FCR31 (with its causes,
+flags and enables) is in the body.
 
 ## `PRSP` version 1: RSP state
 

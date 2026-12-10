@@ -1,0 +1,554 @@
+/* COP1 arithmetic and conversions (see fpu_ops.h).
+ *
+ * The rules follow ares (ares/n64/cpu/interpreter-fpu.cpp, cited by function)
+ * and the hardware-verified n64-systemtest tables (src/tests/cop1/mod.rs).
+ * How each case is decided:
+ *
+ * - Operand classes are read from the bits, never from host floating point:
+ *   zero, normal, infinity, subnormal, and the two NaNs. The VR4300 marks a
+ *   signaling NaN with the top mantissa bit SET; with it clear the NaN is
+ *   quiet (ares snan()). These classes decide the unimplemented-operation and
+ *   invalid-operation cases before any arithmetic is done.
+ * - For the remaining operands (zero, normal, infinity) the operation runs on
+ *   the host's SSE unit under an MXCSR set here: rounding from FCR31 (or the
+ *   conversion's own), every exception masked, flags cleared, no
+ *   flush-to-zero and no denormals-are-zero; its flags are read back right
+ *   after the one instruction, and the caller's MXCSR is restored. For such
+ *   operands the five IEEE 754 flags (invalid, divide-by-zero, overflow,
+ *   underflow, inexact) and the correctly rounded result are defined by the
+ *   standard, and SSE implements binary32/binary64 exactly in all four
+ *   rounding modes, so the flags are those of the operation; ares relies on
+ *   the same host flags (checkFPUExceptions). The one choice IEEE leaves,
+ *   detecting tininess before or after rounding, is the host's; it matters only
+ *   for results within one rounding of the smallest normal, and is the same
+ *   in ares.
+ * - Result classes are read from the bits again: a subnormal result and a NaN
+ *   result are decided here (fpuCheckOutput), not by the host.
+ * The core is built with -Ofast; nothing here relies on C floating-point
+ * semantics: values move as bits and the arithmetic is inline assembly. */
+#include <stdint.h>
+#include <string.h>
+
+#include "cp1_private.h"
+#include "fpu_ops.h"
+
+uint64_t fpu_ops_calls;
+
+/* FCR31 fields. Causes, enables and flags share the order I, U, O, Z, V. */
+enum
+{
+   FCSR_RM_MASK = 0x3,
+   FCSR_FLAG_SHIFT = 2,
+   FCSR_ENABLE_SHIFT = 7,
+   FCSR_CAUSE_SHIFT = 12,
+   FCSR_CAUSE_MASK = 0x3F000,
+   FCSR_CAUSE_E = 0x20000,
+   FCSR_FS = 0x01000000
+};
+enum { EXC_I = 1, EXC_U = 2, EXC_O = 4, EXC_Z = 8, EXC_V = 16 };
+
+enum fpu_class { CLASS_ZERO, CLASS_NORMAL, CLASS_INF, CLASS_SUBNORMAL, CLASS_QNAN, CLASS_SNAN };
+
+/* The NaN the VR4300 writes for an invalid operation (ares fpuCheckOutput). */
+#define CANONICAL_NAN_S UINT32_C(0x7FBFFFFF)
+#define CANONICAL_NAN_D UINT64_C(0x7FF7FFFFFFFFFFFF)
+
+static enum fpu_class class_s(uint32_t v)
+{
+   const uint32_t e = (v >> 23) & 0xFF, m = v & 0x7FFFFF;
+   if (e == 0)
+      return m ? CLASS_SUBNORMAL : CLASS_ZERO;
+   if (e == 0xFF)
+      return !m ? CLASS_INF : (m & 0x400000) ? CLASS_SNAN : CLASS_QNAN;
+   return CLASS_NORMAL;
+}
+
+static enum fpu_class class_d(uint64_t v)
+{
+   const uint64_t e = (v >> 52) & 0x7FF, m = v & UINT64_C(0xFFFFFFFFFFFFF);
+   if (e == 0)
+      return m ? CLASS_SUBNORMAL : CLASS_ZERO;
+   if (e == 0x7FF)
+      return !m ? CLASS_INF : (m & UINT64_C(0x8000000000000)) ? CLASS_SNAN : CLASS_QNAN;
+   return CLASS_NORMAL;
+}
+
+static int is_nan(enum fpu_class c) { return c == CLASS_QNAN || c == CLASS_SNAN; }
+
+/* fpuCheckStart: every operation starts with the causes cleared. */
+static void start(void)
+{
+   fpu_ops_calls++;
+   FCR31 &= ~(uint32_t)FCSR_CAUSE_MASK;
+}
+
+/* fpeUnimplemented: the cause has no enable bit; the exception is always taken. */
+static int unimplemented(void)
+{
+   FCR31 |= FCSR_CAUSE_E;
+   return 0;
+}
+
+/* fpeInexact & co.: each condition sets its cause; an enabled one makes the
+ * operation take an exception, a disabled one sets its sticky flag. Returns
+ * nonzero when an exception is taken. */
+static int raise(unsigned conditions)
+{
+   const unsigned enables = (FCR31 >> FCSR_ENABLE_SHIFT) & 0x1F;
+   FCR31 |= (uint32_t)conditions << FCSR_CAUSE_SHIFT;
+   FCR31 |= (uint32_t)(conditions & ~enables) << FCSR_FLAG_SHIFT;
+   return (conditions & enables) != 0;
+}
+
+static int underflow_traps(void)
+{
+   /* A tiny result can only be flushed (FS set) when neither underflow nor
+    * inexact is enabled; otherwise it is an unimplemented operation (ares
+    * checkFPUExceptions and fpuCheckOutput; systemtest test_floating_point:
+    * "Underflow is special"). */
+   return !(FCR31 & FCSR_FS) || ((FCR31 >> FCSR_ENABLE_SHIFT) & (EXC_U | EXC_I));
+}
+
+/* fpuFlushResult: the flushed value of a tiny result of sign `negative`. */
+static uint32_t flush_s(int negative)
+{
+   switch (FCR31 & FCSR_RM_MASK)
+   {
+      case 2:  return negative ? UINT32_C(0x80000000) : UINT32_C(0x00800000); /* toward +inf */
+      case 3:  return negative ? UINT32_C(0x80800000) : 0;                    /* toward -inf */
+      default: return negative ? UINT32_C(0x80000000) : 0;                    /* nearest, zero */
+   }
+}
+
+static uint64_t flush_d(int negative)
+{
+   switch (FCR31 & FCSR_RM_MASK)
+   {
+      case 2:  return negative ? UINT64_C(0x8000000000000000) : UINT64_C(0x0010000000000000);
+      case 3:  return negative ? UINT64_C(0x8010000000000000) : 0;
+      default: return negative ? UINT64_C(0x8000000000000000) : 0;
+   }
+}
+
+/* ---- Host operations ------------------------------------------------- */
+
+enum host_op { HOST_ADD, HOST_SUB, HOST_MUL, HOST_DIV, HOST_SQRT };
+
+/* MXCSR exception flags to the I, U, O, Z, V order. */
+static unsigned conditions_of(unsigned mxcsr)
+{
+   return ((mxcsr & 0x01) ? EXC_V : 0) | ((mxcsr & 0x04) ? EXC_Z : 0) | ((mxcsr & 0x08) ? EXC_O : 0)
+        | ((mxcsr & 0x10) ? EXC_U : 0) | ((mxcsr & 0x20) ? EXC_I : 0);
+}
+
+/* MIPS rounding mode (0 nearest, 1 zero, 2 +inf, 3 -inf) to an MXCSR with
+ * every exception masked, flags clear, FTZ and DAZ off. */
+static unsigned guest_mxcsr(unsigned mips_rm)
+{
+   static const unsigned rc[4] = { 0, 3, 2, 1 };
+   return 0x1F80u | (rc[mips_rm & 3] << 13);
+}
+
+#if defined(__x86_64__) || (defined(__i386__) && defined(__SSE2__))
+
+#define SSE_RUN(insn, out_constraint, out, in_constraint, in) \
+   __asm__ volatile("stmxcsr %[host]\n\tldmxcsr %[guest]\n\t" insn " %[src], %[dst]\n\t" \
+                    "stmxcsr %[after]\n\tldmxcsr %[host]" \
+                    : [dst] out_constraint (out), [host] "=m" (host), [after] "=m" (after) \
+                    : [guest] "m" (guest), [src] in_constraint (in))
+
+static unsigned host_arith_s(enum host_op op, unsigned rm, uint32_t a, uint32_t b, uint32_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   float x, y;
+   memcpy(&x, &a, 4);
+   memcpy(&y, &b, 4);
+   switch (op)
+   {
+      case HOST_ADD:  SSE_RUN("addss", "+x", x, "x", y); break;
+      case HOST_SUB:  SSE_RUN("subss", "+x", x, "x", y); break;
+      case HOST_MUL:  SSE_RUN("mulss", "+x", x, "x", y); break;
+      case HOST_DIV:  SSE_RUN("divss", "+x", x, "x", y); break;
+      case HOST_SQRT: y = x; SSE_RUN("sqrtss", "=x", x, "x", y); break;
+   }
+   memcpy(r, &x, 4);
+   return after;
+}
+
+static unsigned host_arith_d(enum host_op op, unsigned rm, uint64_t a, uint64_t b, uint64_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   double x, y;
+   memcpy(&x, &a, 8);
+   memcpy(&y, &b, 8);
+   switch (op)
+   {
+      case HOST_ADD:  SSE_RUN("addsd", "+x", x, "x", y); break;
+      case HOST_SUB:  SSE_RUN("subsd", "+x", x, "x", y); break;
+      case HOST_MUL:  SSE_RUN("mulsd", "+x", x, "x", y); break;
+      case HOST_DIV:  SSE_RUN("divsd", "+x", x, "x", y); break;
+      case HOST_SQRT: y = x; SSE_RUN("sqrtsd", "=x", x, "x", y); break;
+   }
+   memcpy(r, &x, 8);
+   return after;
+}
+
+static unsigned host_d_to_s(unsigned rm, uint64_t a, uint32_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   double y;
+   float x = 0;
+   memcpy(&y, &a, 8);
+   SSE_RUN("cvtsd2ss", "+x", x, "x", y);
+   memcpy(r, &x, 4);
+   return after;
+}
+
+static unsigned host_s_to_d(unsigned rm, uint32_t a, uint64_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   float y;
+   double x = 0;
+   memcpy(&y, &a, 4);
+   SSE_RUN("cvtss2sd", "+x", x, "x", y);
+   memcpy(r, &x, 8);
+   return after;
+}
+
+static unsigned host_int_to_s(unsigned rm, int64_t v, uint32_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   float x = 0;
+   SSE_RUN("cvtsi2ssq", "+x", x, "r", v);
+   memcpy(r, &x, 4);
+   return after;
+}
+
+static unsigned host_int_to_d(unsigned rm, int64_t v, uint64_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   double x = 0;
+   SSE_RUN("cvtsi2sdq", "+x", x, "r", v);
+   memcpy(r, &x, 8);
+   return after;
+}
+
+/* Rounds with `rm` and converts; MXCSR reports inexact and, for a value out
+ * of the integer's range, invalid. */
+static unsigned host_s_to_int(unsigned rm, int is_long, uint32_t a, int64_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   float y;
+   memcpy(&y, &a, 4);
+   if (is_long)
+   {
+      int64_t v;
+      SSE_RUN("cvtss2si", "=r", v, "x", y);
+      *r = v;
+   }
+   else
+   {
+      int32_t v;
+      SSE_RUN("cvtss2si", "=r", v, "x", y);
+      *r = v;
+   }
+   return after;
+}
+
+static unsigned host_d_to_int(unsigned rm, int is_long, uint64_t a, int64_t *r)
+{
+   unsigned guest = guest_mxcsr(rm), host, after = 0;
+   double y;
+   memcpy(&y, &a, 8);
+   if (is_long)
+   {
+      int64_t v;
+      SSE_RUN("cvtsd2si", "=r", v, "x", y);
+      *r = v;
+   }
+   else
+   {
+      int32_t v;
+      SSE_RUN("cvtsd2si", "=r", v, "x", y);
+      *r = v;
+   }
+   return after;
+}
+
+#else
+#error "fpu_ops.c needs an SSE host; a portable version (fenv, built without -ffast-math) is not written yet"
+#endif
+
+/* ---- Shared tails ---------------------------------------------------- */
+
+/* checkFPUExceptions + fpuCheckOutput for a single-precision result. `cvt`:
+ * a conversion, whose host invalid is an unimplemented operation
+ * (CHECK_FPE_CONV). */
+static int finish_s(unsigned mxcsr, uint32_t r, uint32_t *out)
+{
+   const unsigned c = conditions_of(mxcsr);
+   if ((c & EXC_U) && underflow_traps())
+      return unimplemented();
+   if (c && raise(c))
+      return 0;
+   switch (class_s(r))
+   {
+      case CLASS_SUBNORMAL:
+         if (underflow_traps())
+            return unimplemented();
+         raise(EXC_U | EXC_I);
+         r = flush_s(r >> 31);
+         break;
+      case CLASS_QNAN:
+      case CLASS_SNAN:
+         r = CANONICAL_NAN_S;
+         break;
+      default:
+         break;
+   }
+   *out = r;
+   return 1;
+}
+
+static int finish_d(unsigned mxcsr, uint64_t r, uint64_t *out)
+{
+   const unsigned c = conditions_of(mxcsr);
+   if ((c & EXC_U) && underflow_traps())
+      return unimplemented();
+   if (c && raise(c))
+      return 0;
+   switch (class_d(r))
+   {
+      case CLASS_SUBNORMAL:
+         if (underflow_traps())
+            return unimplemented();
+         raise(EXC_U | EXC_I);
+         r = flush_d((int)(r >> 63));
+         break;
+      case CLASS_QNAN:
+      case CLASS_SNAN:
+         r = CANONICAL_NAN_D;
+         break;
+      default:
+         break;
+   }
+   *out = r;
+   return 1;
+}
+
+/* fpuCheckInputs (two operands): a quiet NaN or a subnormal is unimplemented;
+ * a signaling NaN is an invalid operation whose result is the canonical NaN.
+ * Returns -1 to go on with the operation, else the operation's return. */
+static int check_inputs(enum fpu_class a, enum fpu_class b)
+{
+   if (a == CLASS_QNAN || b == CLASS_QNAN)
+      return unimplemented();
+   if (a == CLASS_SUBNORMAL || b == CLASS_SUBNORMAL)
+      return unimplemented();
+   if (a == CLASS_SNAN || b == CLASS_SNAN)
+      return raise(EXC_V) ? 0 : 1;
+   return -1;
+}
+
+/* fpuCheckInput (one operand). */
+static int check_input(enum fpu_class a)
+{
+   if (a == CLASS_SUBNORMAL || a == CLASS_QNAN)
+      return unimplemented();
+   if (a == CLASS_SNAN)
+      return raise(EXC_V) ? 0 : 1;
+   return -1;
+}
+
+static enum host_op host_op_of(enum fpu_arith op)
+{
+   switch (op)
+   {
+      case FPU_ADD: return HOST_ADD;
+      case FPU_SUB: return HOST_SUB;
+      case FPU_MUL: return HOST_MUL;
+      case FPU_DIV: return HOST_DIV;
+      default:      return HOST_SQRT;
+   }
+}
+
+/* ---- Operations -------------------------------------------------------- */
+
+/* FADD_S, FSUB_S, FMUL_S, FDIV_S, FSQRT_S, FABS_S, FNEG_S. */
+int fpu_arith_s(enum fpu_arith op, uint32_t fs, uint32_t ft, uint32_t *result)
+{
+   int checked;
+   start();
+   if (op <= FPU_DIV)
+      checked = check_inputs(class_s(fs), class_s(ft));
+   else
+      checked = check_input(class_s(fs));
+   if (checked == 1)
+      *result = CANONICAL_NAN_S;
+   if (checked >= 0)
+      return checked;
+   if (op == FPU_ABS)
+      return finish_s(0, fs & UINT32_C(0x7FFFFFFF), result);
+   if (op == FPU_NEG)
+      return finish_s(0, fs ^ UINT32_C(0x80000000), result);
+   {
+      uint32_t r;
+      const unsigned mxcsr = host_arith_s(host_op_of(op), FCR31 & FCSR_RM_MASK, fs, ft, &r);
+      return finish_s(mxcsr, r, result);
+   }
+}
+
+int fpu_arith_d(enum fpu_arith op, uint64_t fs, uint64_t ft, uint64_t *result)
+{
+   int checked;
+   start();
+   if (op <= FPU_DIV)
+      checked = check_inputs(class_d(fs), class_d(ft));
+   else
+      checked = check_input(class_d(fs));
+   if (checked == 1)
+      *result = CANONICAL_NAN_D;
+   if (checked >= 0)
+      return checked;
+   if (op == FPU_ABS)
+      return finish_d(0, fs & UINT64_C(0x7FFFFFFFFFFFFFFF), result);
+   if (op == FPU_NEG)
+      return finish_d(0, fs ^ UINT64_C(0x8000000000000000), result);
+   {
+      uint64_t r;
+      const unsigned mxcsr = host_arith_d(host_op_of(op), FCR31 & FCSR_RM_MASK, fs, ft, &r);
+      return finish_d(mxcsr, r, result);
+   }
+}
+
+/* FCVT_S_D: the input is checked like an arithmetic operand. */
+int fpu_cvt_s_d(uint64_t fs, uint32_t *result)
+{
+   int checked;
+   uint32_t r;
+   start();
+   checked = check_input(class_d(fs));
+   if (checked == 1)
+      *result = CANONICAL_NAN_S;
+   if (checked >= 0)
+      return checked;
+   const unsigned mxcsr = host_d_to_s(FCR31 & FCSR_RM_MASK, fs, &r);
+   return finish_s(mxcsr, r, result);
+}
+
+/* FCVT_D_S: exact for every accepted input. */
+int fpu_cvt_d_s(uint32_t fs, uint64_t *result)
+{
+   int checked;
+   uint64_t r;
+   start();
+   checked = check_input(class_s(fs));
+   if (checked == 1)
+      *result = CANONICAL_NAN_D;
+   if (checked >= 0)
+      return checked;
+   const unsigned mxcsr = host_s_to_d(FCR31 & FCSR_RM_MASK, fs, &r);
+   return finish_d(mxcsr, r, result);
+}
+
+/* FCVT_S_L/FCVT_D_L accept only integers in [-2^55, 2^55); outside that the
+ * conversion is unimplemented (ares FCVT_S_L: 0x0080000000000000). */
+static int long_out_of_range(int64_t v)
+{
+   return v >= INT64_C(0x0080000000000000) || v < -INT64_C(0x0080000000000000);
+}
+
+/* FCVT_S_W, FCVT_S_L. */
+int fpu_cvt_s_int(int64_t fs, int is_long, uint32_t *result)
+{
+   uint32_t r;
+   start();
+   if (!is_long)
+      fs = (int32_t)fs;
+   else if (long_out_of_range(fs))
+      return unimplemented();
+   const unsigned mxcsr = host_int_to_s(FCR31 & FCSR_RM_MASK, fs, &r);
+   return finish_s(mxcsr, r, result);
+}
+
+/* FCVT_D_W, FCVT_D_L. */
+int fpu_cvt_d_int(int64_t fs, int is_long, uint64_t *result)
+{
+   uint64_t r;
+   start();
+   if (!is_long)
+      fs = (int32_t)fs;
+   else if (long_out_of_range(fs))
+      return unimplemented();
+   const unsigned mxcsr = host_int_to_d(FCR31 & FCSR_RM_MASK, fs, &r);
+   return finish_d(mxcsr, r, result);
+}
+
+static unsigned mips_rm_of(enum fpu_round mode)
+{
+   switch (mode)
+   {
+      case FPU_ROUND_NEAREST: return 0;
+      case FPU_ROUND_ZERO:    return 1;
+      case FPU_ROUND_UP:      return 2;
+      case FPU_ROUND_DOWN:    return 3;
+      default:                return FCR31 & FCSR_RM_MASK;
+   }
+}
+
+/* The tail of a conversion to an integer: a host invalid (the rounded value
+ * is out of the integer's range) is unimplemented (CHECK_FPE_CONV); inexact
+ * is the only other condition. */
+static int finish_int(unsigned mxcsr, int64_t v, int64_t *result)
+{
+   const unsigned c = conditions_of(mxcsr);
+   if (c & EXC_V)
+      return unimplemented();
+   if (c && raise(c))
+      return 0;
+   *result = v;
+   return 1;
+}
+
+/* fpuCheckInputConv: subnormals, infinities and NaNs are unimplemented, and
+ * so are values outside [-2^31, 2^31) for W and outside (-2^53, 2^53) for L
+ * (ares fpuCheckInputConv<s32>/<s64>), before rounding. */
+int fpu_to_int_s(uint32_t fs, enum fpu_round mode, int is_long, int64_t *result)
+{
+   const enum fpu_class c = class_s(fs);
+   const unsigned magnitude_exponent = (fs >> 23) & 0xFF;     /* biased */
+   int64_t v;
+   start();
+   if (c == CLASS_SUBNORMAL || c == CLASS_INF || is_nan(c))
+      return unimplemented();
+   if (c == CLASS_NORMAL)
+   {
+      /* |fs| >= 2^31 (or 2^53) has a biased exponent of at least 127 + 31
+       * (127 + 53); -2^31 itself is accepted for W. */
+      if (!is_long && magnitude_exponent >= 127 + 31 && fs != UINT32_C(0xCF000000))
+         return unimplemented();
+      if (is_long && magnitude_exponent >= 127 + 53)
+         return unimplemented();
+   }
+   const unsigned mxcsr = host_s_to_int(mips_rm_of(mode), is_long, fs, &v);
+   return finish_int(mxcsr, v, result);
+}
+
+int fpu_to_int_d(uint64_t fs, enum fpu_round mode, int is_long, int64_t *result)
+{
+   const enum fpu_class c = class_d(fs);
+   const unsigned magnitude_exponent = (unsigned)((fs >> 52) & 0x7FF);
+   int64_t v;
+   start();
+   if (c == CLASS_SUBNORMAL || c == CLASS_INF || is_nan(c))
+      return unimplemented();
+   if (c == CLASS_NORMAL)
+   {
+      if (!is_long && magnitude_exponent >= 1023 + 31 && fs != UINT64_C(0xC1E0000000000000))
+         return unimplemented();
+      if (is_long && magnitude_exponent >= 1023 + 53)
+         return unimplemented();
+   }
+   const unsigned mxcsr = host_d_to_int(mips_rm_of(mode), is_long, fs, &v);
+   return finish_int(mxcsr, v, result);
+}

@@ -97,7 +97,8 @@ uint32_t jump_to_address;
          } \
          else if (take_jump && !skip_jump) \
          { \
-            PC=actual->block+((jump_target-actual->start)>>2); \
+            if (jump_target & 3) { jump_to(jump_target); } \
+            else PC=actual->block+((jump_target-actual->start)>>2); \
          } \
       } \
       else \
@@ -222,6 +223,10 @@ static void FIN_BLOCK(void)
    if (!g_dev.r4300.delay_slot)
    {
       jump_to((PC-1)->addr+4);
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+      if (r4300emu == CORE_DYNAREC)
+         return;  /* jump_to installed the checked native entry */
+#endif
 #if 0
 #ifdef DBG
       if (g_DebuggerActive) update_debugger(PC->addr);
@@ -249,6 +254,20 @@ static void FIN_BLOCK(void)
        * first instruction would run twice. */
       if (!skip_jump)
       {
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+         /* C executes this slot while its branch is pending, bypassing the
+          * native fetch check. Validate its decoded word before calling it. */
+         if (r4300emu == CORE_DYNAREC && PC->ops != current_instruction_table.NOTCOMPILED &&
+             PC->ops != current_instruction_table.NOTCOMPILED2)
+         {
+            uint32_t *word = fast_mem_access(PC->addr);
+            if (word == NULL || actual->first_word != *word)
+            {
+               invalid_code[PC->addr >> 12] = 1;
+               jump_to(PC->addr);
+            }
+         }
+#endif
          PC->ops();
          actual = blk;
          PC = inst+1;
@@ -258,25 +277,87 @@ static void FIN_BLOCK(void)
    }
 }
 
-static void NOTCOMPILED(void)
+static int compile_at_pc(void)
 {
-   uint32_t *mem = fast_mem_access(blocks[PC->addr>>12]->start);
+   uint32_t fetch_address = PC->addr;
+   uint32_t *mem = fast_mem_access(fetch_address);
+   /* Translation can take a fetch exception. Preserve its exact BadVAddr,
+    * EPC and vector. The memory helper may return RDRAM[0] on that path. */
+   if (PC->addr != fetch_address)
+      return 0;
 #ifdef CORE_DBG
    DebugMessage(M64MSG_INFO, "NOTCOMPILED: addr = %x ops = %lx", PC->addr, (long) PC->ops);
 #endif
 
-   if (mem != NULL)
-      recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
-   else
-      DebugMessage(M64MSG_ERROR, "not compiled exception");
+   if (mem == NULL)
+   {
+      DebugMessage(M64MSG_ERROR, "No executable memory at %08x", PC->addr);
+      stop = 1;
+      if (r4300emu == CORE_DYNAREC)
+         dyna_stop();
+      return 0;
+   }
+   mem -= (fetch_address & 0xfff) / 4;
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+   if (r4300emu == CORE_DYNAREC)
+   {
+      struct precomp_block *block = blocks[PC->addr >> 12];
+      unsigned i;
+      /* A helper may read operands via the shared instruction descriptor.
+       * Do not rewrite one beneath an older lexical trace with different
+       * bytes, even if a raw writer later changes the bytes back. */
+      /* A sequence of ascending interior targets can duplicate a long
+       * suffix quadratically. Allow two pages of emitted words before
+       * compacting. The learned clean boundaries survive init_block. */
+      if (block->trace_words >= 2 * 1024)
+         init_block(block);
+      for (i = (PC->addr & 0xfff) / 4; block->trace_words && i < 1024; ++i)
+      {
+         struct precomp_instr *inst = &block->block[i];
+         if (inst->ops != current_instruction_table.NOTCOMPILED &&
+             inst->ops != current_instruction_table.NOTCOMPILED2 &&
+             inst->reg_cache_infos.decoded_word != mem[i])
+         {
+            init_block(block);
+            break;
+         }
+      }
+   }
+#endif
+   recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
+   return 1;
+}
 
-#if 0
-#ifdef DBG
-   if (g_DebuggerActive) update_debugger(PC->addr);
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+/* A native miss resumes at the new native entry. C callers such as the
+ * page-end delay-slot handler still need one interpreted instruction. */
+void dynarec_compile_entry(void)
+{
+   if ((PC->reg_cache_infos.native_entry || PC->reg_cache_infos.generic_word_access) &&
+       PC->ops != current_instruction_table.NOTCOMPILED &&
+       PC->ops != current_instruction_table.NOTCOMPILED2)
+   {
+      /* An existing public entry missed its guard, or a direct access needs
+       * its generic implementation. Replace its published code and links. */
+      PC->reg_cache_infos.native_entry = 1;
+      invalid_code[PC->addr >> 12] = 1;
+      jump_to(PC->addr);
+      return;
+   }
+   if (compile_at_pc())
+      dyna_jump();
+}
 #endif
-   /* The preceeding update_debugger SHOULD be unnecessary since it should have been
-      called before NOTCOMPILED would have been executed */
-#endif
+
+static void NOTCOMPILED(void)
+{
+   if (!compile_at_pc())
+      return;
+#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
+   /* Only interpreted callers arrive here. A miss has the same effect on
+    * their pending branch and exception state as a decoded slot. */
+   PC->ops();
+#else
    /* The recompiler runs the first instruction of a fresh block here, in the
     * interpreter, so mark it as an interpreted instruction (as gencallinterp
     * with a jump does): a branch's delay slot that raises an exception must
@@ -291,6 +372,7 @@ static void NOTCOMPILED(void)
    }
    else
       PC->ops();
+#endif
 }
 
 static void NOTCOMPILED2(void)
@@ -625,6 +707,15 @@ void jump_to_func(void)
 {
    unsigned int paddr;
    if (skip_jump) return;
+   /* Fetching from an unaligned address (JR, JALR or ERET to one) raises an
+    * address error with EPC and BadVAddr the target (ares cpu/cpu.cpp
+    * instruction fetch; n64-systemtest address_error_exception "Unaligned
+    * jump exception"). */
+   if (addr & 3)
+   {
+      address_error_exception((uint64_t)(int64_t)(int32_t)addr, 2);
+      return;
+   }
    paddr = update_invalid_addr(addr);
    if (!paddr) return;
    actual = blocks[addr>>12];

@@ -14,6 +14,7 @@
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "plugin/plugin.h"
+#include "r4300/cp0.h"
 #include "r4300/cp1.h"
 #include "r4300/interrupt.h"
 #include "r4300/tlb.h"
@@ -45,6 +46,12 @@ int64_t* r4300_cp1_regs(void) { return fprs; }
 uint32_t* r4300_cp1_fcr0(void) { return &fcr0; }
 uint32_t* r4300_cp1_fcr31(void) { return &fcr31; }
 void set_fpr_pointers(uint32_t status) { (void)status; }
+void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVESTATE_PAYLOAD); }
+/* The PRCP payload the load found (it reads the chunk before setting PC). */
+static const unsigned char *cpu_loaded;
+static int cpu_complete;
+void cp0_savestate_load(const unsigned char *payload) { cpu_loaded = payload; }
+void tlb_complete_loaded_entries(int entries_complete) { cpu_complete = entries_complete; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void update_x86_rounding_mode(uint32_t value) { (void)value; }
@@ -72,7 +79,7 @@ int save_eventqueue_infos(char* data)
     memcpy(data + 8 * pending, &end, 4);
     return (int)(8 * pending + 4);
 }
-void load_eventqueue_infos(char* data)
+void load_eventqueue_infos(char* data, int serviced)
 {
     loaded_events = 0;
     while (*(uint32_t*)(data + 8 * loaded_events) != 0xFFFFFFFFu && loaded_events < EVENT_QUEUE_CAPACITY)
@@ -139,7 +146,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    queue_at = size - RSP_TRAILER_SIZE - EVENT_QUEUE_SAVE_SIZE;   /* no renderer: PRSP only */
+    /* no renderer: PRCP and PRSP */
+    queue_at = size - RSP_TRAILER_SIZE - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -149,16 +157,18 @@ int main(void)
     assert(memcmp(data, again, size) == 0);
     for (i = queue_at + 8 * 3 + 4; i < queue_at + EVENT_QUEUE_SAVE_SIZE; i++)
         assert(data[i] == 0);
-    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRCP", 4) == 0);
+    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 + CP0_SAVESTATE_PAYLOAD, "PRSP", 4) == 0);
     free(again);
 
-    /* It loads: three events, then PRSP after the padding (the lock comes back). */
+    /* It loads: three events, then the chunks after the padding (the lock comes back). */
     free(data);
     g_dev.sp.rsp_task_locked = 1;
     data = save_exact(&size, 0);
     g_dev.sp.rsp_task_locked = 0;
     assert(savestates_load_m64p(data, size));
     assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 1);
+    assert(cpu_loaded == data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 && cpu_complete);
 
     /* The same state in the older layout loads the same way, with and without
      * trailers. */
@@ -167,16 +177,18 @@ int main(void)
     loaded_events = 0;
     assert(savestates_load_m64p(old, old_size));
     assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 1);
+    assert(cpu_loaded == old + queue_at + 8 * 3 + 4 + 12 && cpu_complete);
     free(old);
     old = old_layout(data, size, queue_at, 3, 0, &old_size);
     g_dev.sp.rsp_task_locked = 1;
     loaded_events = 0;
     assert(savestates_load_m64p(old, old_size));
     assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 0);   /* no PRSP: lock dropped */
+    assert(cpu_loaded == NULL && !cpu_complete);                     /* no PRCP: derived */
     free(old);
     free(data);
 
-    /* A full queue: no padding, all 16 events, PRSP right after. */
+    /* A full queue: no padding, all 16 events, the chunks right after. */
     pending = EVENT_QUEUE_CAPACITY;
     g_dev.sp.rsp_task_locked = 1;
     data = save_exact(&size, 0);

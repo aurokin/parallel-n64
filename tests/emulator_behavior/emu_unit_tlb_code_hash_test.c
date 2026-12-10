@@ -5,8 +5,12 @@
 #undef NDEBUG
 #include <assert.h>
 
+#define XXH_INLINE_ALL
+#include "../../mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.h"
+
 struct device g_dev;
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
+uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 unsigned int r4300emu;
 static uint32_t test_pc = 0x80000000;
 uint32_t *r4300_pc(void) { return &test_pc; }
@@ -43,9 +47,13 @@ int main(void)
         assert(!invalid_code[0x400] && !invalid_code[0x401]);
         assert(even.code_hash > UINT32_MAX && odd.code_hash > UINT32_MAX);
 
-        /* A remap to identical physical bytes keeps both compiled pages. */
+        /* A remap to another frame needs fresh store markers even with identical bytes. */
         mapping(0x400000, 0x3000);
-        assert(!invalid_code[0x400] && !invalid_code[0x401]);
+        assert(invalid_code[0x400] && invalid_code[0x401]);
+        /* Remove the original mapping with a valid fingerprint. */
+        mapping(0x400000, 0x1000);
+        invalid_code[0x400] = invalid_code[0x401] = 0;
+        mapping(0x600000, 0x5000);
         /* The final byte of each page participates in change detection. */
         ((unsigned char *)ram)[0x1fff] = 1;
         ((unsigned char *)ram)[0x2fff] = 2;

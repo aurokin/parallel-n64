@@ -169,6 +169,7 @@ void dma_read_flashram(struct pi_controller *pi)
    switch (flashram->mode)
    {
       case FLASHRAM_MODE_STATUS:
+         invalidate_rdram_dma(pi->regs[PI_DRAM_ADDR_REG] & ~3u, 8);
          rdram_safe_write_word(dram, pi->regs[PI_DRAM_ADDR_REG], (uint32_t)(flashram->status >> 32));
          rdram_safe_write_word(dram, pi->regs[PI_DRAM_ADDR_REG] + 4, (uint32_t)flashram->status);
          break;
@@ -177,6 +178,7 @@ void dma_read_flashram(struct pi_controller *pi)
          dram_addr = pi->regs[PI_DRAM_ADDR_REG];
          cart_addr = ((pi->regs[PI_CART_ADDR_REG]-0x08000000)&0xffff)*2;
 
+         invalidate_rdram_dma(dram_addr, length);
          for (i = 0; i < length; ++i)
          {
             const unsigned int cart_i = (cart_addr+i)^S8;

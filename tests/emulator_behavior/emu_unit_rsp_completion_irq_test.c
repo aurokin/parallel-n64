@@ -25,6 +25,10 @@ rsp_plugin_functions rsp;
 gfx_plugin_functions gfx;
 void poweron_fb(struct fb *fb) { (void)fb; }
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
+unsigned int tlb_extended_entries;
+void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
+uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
+uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 struct precomp_instr *PC;
 uint32_t skip_jump, next_interrupt, last_addr;
 unsigned int dyna_interp, count_per_op = 2, r4300emu = CORE_INTERPRETER;
@@ -335,5 +339,59 @@ int main(void)
     assert(g_dev.sp.rsp_task_locked == 1);
     assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_VI);
     assert(get_event(SP_INT) == 1100);
+
+    /* Reading SP_STATUS while a finished task's SP_INT is queued: the CPU sees
+     * HALT and BROKE, so the BREAK has raised the line (on hardware in the
+     * same cycle). The queued completion is delivered on the spot. */
+    {
+        uint32_t status;
+        reset();
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(get_event(SP_INT) == 4100 && g_dev.r4300.mi.regs[MI_INTR_REG] == 0);
+        read_rsp_regs(&g_dev.sp, 0x10, &status);
+        assert(status & SP_STATUS_HALT);
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
+        assert(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_IP2);
+        assert(!has_interrupt_event(SP_INT));
+        assert(exceptions == 0); /* taken after the load, at the next check */
+    }
+
+    /* Top Gear Rally 2 / War Gods: an audio task finishes (SP_INT 4000 counts
+     * later), the game polls HALT and starts a graphics task at once. The
+     * audio completion is raised before the graphics task runs, and the
+     * graphics task's completion is the only SP_INT queued: no "two events"
+     * warning, no graphics completion ahead of the audio one. */
+    reset();
+    warnings = 0;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);   /* audio, type 2 */
+    assert(get_event(SP_INT) == 4100);
+    g_cp0_regs[CP0_COUNT_REG] = 2844;
+    g_dev.sp.mem[0xfc0 / 4] = 1;                           /* graphics */
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(warnings == 0);
+    assert(runs == 2);
+    assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
+    assert(get_event(SP_INT) == 3844);
+    remove_event(SP_INT);
+    assert(!has_interrupt_event(SP_INT));
+
+    /* A write that does not start a task (here CLR_INTR) is no observation:
+     * a completion acknowledged early still arrives later, as before. */
+    reset();
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    write_rsp_regs(&g_dev.sp, 0x10, 0x8, UINT32_MAX);
+    assert(get_event(SP_INT) == 4100 && g_dev.r4300.mi.regs[MI_INTR_REG] == 0);
+
+    /* A yielded task's SP_INT is a resume, not a completion: a status read
+     * leaves it queued. */
+    {
+        uint32_t status;
+        reset();
+        task = INCOMPLETE;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(g_dev.sp.rsp_task_locked == 1 && get_event(SP_INT) == 1100);
+        read_rsp_regs(&g_dev.sp, 0x10, &status);
+        assert(get_event(SP_INT) == 1100);
+    }
     return 0;
 }

@@ -53,6 +53,7 @@ static void pre_framebuffer_read(struct fb* fb, uint32_t address)
                     fb->dirty_page[(address & 0x7FFFFF)>>12])
             {
                 gfx.fBRead(address);
+                invalidate_r4300_physical_range(address & 0x7ff000u, 0x1000);
                 fb->dirty_page[(address & 0x7FFFFF)>>12] = 0;
             }
         }

@@ -68,6 +68,19 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
     unsigned char *spmem  = (unsigned char*)sp->mem + bank;
     unsigned char *dram   = (unsigned char*)sp->ri->rdram.dram;
 
+    /* DMA advances contiguously on the SP side, wrapping within its bank.
+     * Drop both direct CPU aliases of every overwritten instruction. */
+    unsigned int span = length * count;
+    if (span >= 0x1000) {
+        invalidate_r4300_physical_range(0x04000000 + bank, 0x1000);
+    } else {
+        unsigned int first = 0x1000 - memaddr;
+        if (first > span)
+            first = span;
+        invalidate_r4300_physical_range(0x04000000 + bank + memaddr, first);
+        invalidate_r4300_physical_range(0x04000000 + bank, span - first);
+    }
+
     for(j = 0; j < count; j++)
     {
         if (j != 0)
@@ -99,8 +112,7 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
             dramaddr += skip;
         /* RDRAM written behind the CPU's back: drop code decoded from it, in
          * both segments, as PI DMA does. */
-        invalidate_r4300_cached_code(0x80000000 + dramaddr, length);
-        invalidate_r4300_cached_code(0xa0000000 + dramaddr, length);
+        invalidate_rdram_dma(dramaddr, length);
         for(i = 0; i < length; i++)
         {
             rdram_safe_write_byte(dram, dramaddr^S8, spmem[(memaddr^S8) & 0xfffu]);
@@ -112,8 +124,39 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
     dma_sp_finish(sp, l, bank, memaddr, dramaddr);
 }
 
+/* Whether a finished task's SP_INT raises the SP line: a BREAK with
+ * INTR_BREAK set, or a task that raised SP_INTR itself and then halted. */
+static int completion_raises_interrupt(const struct rsp_core* sp);
+
+/* A finished task's interrupt waits in an SP_INT event for completion_delay
+ * counts, but the plugin ran inside the CPU's SP_STATUS store, so SP_STATUS
+ * already shows HALT (and BROKE). On hardware BREAK sets HALT, BROKE and the
+ * SP line in the same cycle (ares rsp/interpreter-ipu.cpp BREAK), so a CPU
+ * that sees the halted RSP, or starts the next task on it, has already had
+ * the interrupt raised. When the CPU reads SP_STATUS with HALT set, or clears
+ * HALT, while such a completion is queued, deliver it now. Otherwise a game
+ * that polls HALT with interrupts enabled (Top Gear Rally 2, War Gods) starts
+ * its next task first; that task's SP_INT is queued ahead of the old one
+ * ("two events of type 0x80 in interrupt queue") and the CPU takes the two
+ * completions in the wrong order. A locked (yielded) task's SP_INT resumes it
+ * and is left alone. Delivery uses the CPU-side path (signal_rcp_interrupt),
+ * so the exception is taken after the instruction, not inside it. */
+static void deliver_observed_completion(struct rsp_core* sp)
+{
+    if (sp->rsp_task_locked || !(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) ||
+        !has_interrupt_event(SP_INT))
+        return;
+    remove_event(SP_INT);
+    if (completion_raises_interrupt(sp))
+        signal_rcp_interrupt(sp->r4300, MI_INTR_SP);
+}
+
 static void update_sp_status(struct rsp_core* sp, uint32_t w)
 {
+    /* Starting a task means the CPU knows the last one finished. */
+    if ((w & 0x3) == 0x1)
+        deliver_observed_completion(sp);
+
     /* clear / set halt */
     if ((w & 0x3) == 0x1) sp->regs[SP_STATUS_REG] &= ~SP_STATUS_HALT;
     if ((w & 0x3) == 0x2) sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
@@ -244,6 +287,8 @@ int read_rsp_regs(void* opaque, uint32_t address, uint32_t* value)
 
     *value = (reg < SP_REGS_COUNT) ? sp->regs[reg] : 0u;
 
+    if (reg == SP_STATUS_REG)
+        deliver_observed_completion(sp);
     if (reg == SP_SEMAPHORE_REG)
         sp->regs[SP_SEMAPHORE_REG] = 1;
 
@@ -458,6 +503,11 @@ void rsp_interrupt_event(struct rsp_core* sp)
    /* SP_INT completes a BREAK with INTR_BREAK, a yielded task, or a task that
     * halted itself after raising SP_INTR. The last one is recognised from
     * SP_STATUS (halted, not broke), so a loaded state decides the same way. */
-   if ((sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK) != 0 || rsp_halted_itself(sp))
+   if (completion_raises_interrupt(sp))
       raise_rcp_interrupt(sp->r4300, MI_INTR_SP);
+}
+
+static int completion_raises_interrupt(const struct rsp_core* sp)
+{
+   return (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK) != 0 || rsp_halted_itself(sp);
 }

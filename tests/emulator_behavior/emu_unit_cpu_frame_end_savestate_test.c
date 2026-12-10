@@ -13,10 +13,11 @@
  * "mtc0 zero, Cause; mtc0 zero, Count", so the first VI falls inside that
  * MTC0 Count, where RetroArch's content-start load arrives. It then loops
  * over one such instruction so that most later frame ends fall inside it
- * too. The saving run saves at frame 3 and records its state two frames
- * later. A fresh process (forked) runs the same program, loads that state at
+ * too. The saving run captures a checkpoint and records its state at frame 5, two frames
+ * after the last checkpoint. Hacktarux saves at every frame and repeats the
+ * comparison from checkpoints 1, 2 and 3. A fresh process (forked) runs the same program, loads that state at
  * its first frame end (content start) or its second (during play) and
- * records its state two frames later. Required: both processes finish, the
+ * runs to the corresponding final frame. Required: both processes finish, the
  * two records are the same bytes, no frame end is inside an instruction or a
  * delay slot, and the word a delay-slot branch jumps over never runs. The
  * MTC0 Count loop also saves while next_interrupt is the untranslated value
@@ -78,6 +79,8 @@ struct shared {
 static struct shared *sh;
 static enum role role;
 static int frames, load_frame;
+static int checkpoint_frame = SAVE_FRAME;
+static int frequent;
 
 static uint32_t mips_addu(unsigned rd, unsigned rs, unsigned rt) { return mips_r(rs, rt, rd, 0, 0x21); }
 
@@ -97,7 +100,11 @@ static void frame_end(void)
 {
    ++frames;
    sh->inside[role] += interrupt_unsafe_state || g_dev.r4300.delay_slot;
-   if (role == SAVER && frames == SAVE_FRAME) {
+   if (role == SAVER && frequent && frames != checkpoint_frame && frames < SAVE_FRAME + FRAMES_AFTER) {
+      if (!savestates_save_m64p(sh->end[SAVER].bytes, STATE_MAX))
+         _exit(4);
+   }
+   if (role == SAVER && frames == checkpoint_frame) {
       sh->park_pc[SAVER] = *r4300_pc();
       sh->saved_size = savestates_get_m64p_size();
       sh->saved_ok = sh->saved_size <= STATE_MAX && savestates_save_m64p(sh->saved, STATE_MAX);
@@ -106,7 +113,7 @@ static void frame_end(void)
       sh->park_pc[LOADER] = *r4300_pc();
       sh->loaded_ok = savestates_load_m64p(sh->saved, sh->saved_size);
    }
-   if (frames == (role == LOADER ? load_frame : SAVE_FRAME) + FRAMES_AFTER) {
+   if (frames == (role == LOADER ? load_frame + SAVE_FRAME - checkpoint_frame : SAVE_FRAME) + FRAMES_AFTER) {
       record_end(&sh->end[role]);
       cpu_harness_stop();
    }
@@ -202,6 +209,8 @@ static const char *run_forked(enum cpu_engine e, const struct mips_program *p, e
       snprintf(why, sizeof(why), "killed by signal %d", WTERMSIG(status));
    else if (WEXITSTATUS(status) == 3)
       snprintf(why, sizeof(why), "hung");
+   else if (WEXITSTATUS(status) != 0)
+      snprintf(why, sizeof(why), "exit %d", WEXITSTATUS(status));
    else
       return NULL;
    return why;
@@ -218,7 +227,12 @@ int main(void)
       return 2;
 
    for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
-      for (b = 0; b < BODIES; ++b) {
+      frequent = e == ENGINE_DYNAREC;
+      /* Each fresh loader continues to the same fifth VI, from each of the
+       * first three checkpoints of a saver that has saved at every VI. */
+      for (int trial = 0; trial < BODIES * (frequent ? SAVE_FRAME : 1); ++trial) {
+         b = trial % BODIES;
+         checkpoint_frame = frequent ? 1 + trial / BODIES : SAVE_FRAME;
          const struct record *s = &sh->end[SAVER], *l = &sh->end[LOADER];
          struct mips_program p;
          const char *why;

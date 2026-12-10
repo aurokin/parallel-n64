@@ -62,7 +62,8 @@ int get_next_event_type(void);
 #define EVENT_QUEUE_SAVE_SIZE (EVENT_QUEUE_CAPACITY * 8 + 4)
 
 int save_eventqueue_infos(char *buf);
-void load_eventqueue_infos(char *buf);
+int interrupt_wrap_marker_serviced(void);
+void load_eventqueue_infos(char *buf, int serviced);
 
 #define VI_INT      0x001
 #define COMPARE_INT 0x002

@@ -48,6 +48,7 @@
 
 #include "../main/device.h"
 #include "fpu.h"
+#include "fpu_ops.h"
 
 /* Doubleword stores write two words, possibly two decoded instructions;
  * check both (both lie in the same page for an aligned doubleword). */
@@ -240,12 +241,22 @@ DECLARE_INSTRUCTION(DADDIU)
 #define BITS_BELOW_MASK64(x) ((UINT64_C(1) << (x)) - 1)
 #define BITS_ABOVE_MASK64(x) (~((UINT64_C(1) << (x)) - 1))
 
+/* A load into r0 still reads memory: it can fault, and a device register read
+ * can have side effects (n64-systemtest tlb "Read after 4k page" loads into
+ * $zero and expects TLBL). Only the value is dropped; r0 is not reset after
+ * each instruction, so a load must never write it. SC and SCD to r0 likewise
+ * store and drop their result. */
+#define LOAD_TARGET(discard) (&irt == &reg[0] ? &(discard) : &irt)
+
 DECLARE_INSTRUCTION(LDL)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 0)) return;
    if ((lsaddr & 7) == 0)
    {
      address = lsaddr;
@@ -270,10 +281,13 @@ DECLARE_INSTRUCTION(LDL)
 
 DECLARE_INSTRUCTION(LDR)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 0)) return;
    address = lsaddr & UINT32_C(0xFFFFFFF8);
    if ((lsaddr & 7) == 7)
    {
@@ -297,9 +311,12 @@ DECLARE_INSTRUCTION(LDR)
 
 DECLARE_INSTRUCTION(LB)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_byte_in_memory();
@@ -309,9 +326,12 @@ DECLARE_INSTRUCTION(LB)
 
 DECLARE_INSTRUCTION(LH)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 1, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_hword_in_memory();
@@ -321,10 +341,13 @@ DECLARE_INSTRUCTION(LH)
 
 DECLARE_INSTRUCTION(LWL)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 0)) return;
    if ((lsaddr & 3) == 0)
    {
      address = lsaddr;
@@ -351,9 +374,12 @@ DECLARE_INSTRUCTION(LWL)
 
 DECLARE_INSTRUCTION(LW)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -363,9 +389,12 @@ DECLARE_INSTRUCTION(LW)
 
 DECLARE_INSTRUCTION(LBU)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_byte_in_memory();
@@ -373,9 +402,12 @@ DECLARE_INSTRUCTION(LBU)
 
 DECLARE_INSTRUCTION(LHU)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 1, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_hword_in_memory();
@@ -383,10 +415,13 @@ DECLARE_INSTRUCTION(LHU)
 
 DECLARE_INSTRUCTION(LWR)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 0)) return;
    address = lsaddr & UINT32_C(0xFFFFFFFC);
    if ((lsaddr & 3) == 3)
    {
@@ -416,9 +451,12 @@ DECLARE_INSTRUCTION(LWR)
 
 DECLARE_INSTRUCTION(LWU)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -426,9 +464,11 @@ DECLARE_INSTRUCTION(LWU)
 
 DECLARE_INSTRUCTION(SB)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 1)) return;
    address = lsaddr;
    cpu_byte = (uint8_t) *lsrtp;
    write_byte_in_memory();
@@ -437,31 +477,48 @@ DECLARE_INSTRUCTION(SB)
 
 DECLARE_INSTRUCTION(SH)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 1, 1)) return;
    address = lsaddr;
    cpu_hword = (uint16_t) *lsrtp;
    write_hword_in_memory();
    CHECK_MEMORY();
 }
 
+/* Check store permissions before fetching bytes for a merge. The exception
+ * uses the instruction's effective address, while the memory access itself
+ * uses the containing aligned word or doubleword. */
+static uint32_t unaligned_store_address(uint32_t vaddr)
+{
+   if ((vaddr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+      return vaddr;
+   return virtual_to_physical_address(&g_dev.r4300, vaddr, 1);
+}
+
 DECLARE_INSTRUCTION(SWL)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 1)) return;
+   const uint32_t write_addr = lsaddr & ~UINT32_C(3);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(3);
    if ((lsaddr & 3) == 0)
    {
-     address = lsaddr;
      cpu_word = (uint32_t) *lsrtp;
+     address = write_addr;
      write_word_in_memory();
      CHECK_MEMORY();
    }
    else
    {
-     address = lsaddr & UINT32_C(0xFFFFFFFC);
      rdword = &old_word;
      read_word_in_memory();
      if (address)
@@ -473,6 +530,7 @@ DECLARE_INSTRUCTION(SWL)
         * of its high bits into the low bits of the memory word? */
        int new_shift = (lsaddr & 3) * 8;
        cpu_word = ((uint32_t) old_word & old_mask) | ((uint32_t) *lsrtp >> new_shift);
+       address = write_addr;
        write_word_in_memory();
        CHECK_MEMORY();
      }
@@ -481,9 +539,11 @@ DECLARE_INSTRUCTION(SWL)
 
 DECLARE_INSTRUCTION(SW)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 3, 1)) return;
    address = lsaddr;
    cpu_word = (uint32_t) *lsrtp;
    write_word_in_memory();
@@ -492,20 +552,25 @@ DECLARE_INSTRUCTION(SW)
 
 DECLARE_INSTRUCTION(SDL)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 0, 1)) return;
+   const uint32_t write_addr = lsaddr & ~UINT32_C(7);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(7);
    if ((lsaddr & 7) == 0)
    {
-     address = lsaddr;
      cpu_dword = *lsrtp;
+     address = write_addr;
      write_dword_in_memory();
      CHECK_MEMORY_DWORD();
    }
    else
    {
-     address = lsaddr & UINT32_C(0xFFFFFFF8);
      rdword = &old_word;
      read_dword_in_memory();
      if (address)
@@ -517,6 +582,7 @@ DECLARE_INSTRUCTION(SDL)
         * of its high bits into the low bits of the memory word? */
        int new_shift = (lsaddr & 7) * 8;
        cpu_dword = (old_word & old_mask) | ((uint64_t) *lsrtp >> new_shift);
+       address = write_addr;
        write_dword_in_memory();
        CHECK_MEMORY_DWORD();
      }
@@ -525,14 +591,20 @@ DECLARE_INSTRUCTION(SDL)
 
 DECLARE_INSTRUCTION(SDR)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   address = lsaddr & UINT32_C(0xFFFFFFF8);
+   if (data_address_error(lsvaddr, 0, 1)) return;
+   const uint32_t write_addr = lsaddr & ~UINT32_C(7);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(7);
    if ((lsaddr & 7) == 7)
    {
      cpu_dword = *lsrtp;
+     address = write_addr;
      write_dword_in_memory();
      CHECK_MEMORY_DWORD();
    }
@@ -548,7 +620,8 @@ DECLARE_INSTRUCTION(SDR)
        /* How many bits up do we need to shift the register to store some
         * of its low bits into the high bits of the memory word? */
        int new_shift = (7 - (lsaddr & 7)) * 8;
-       cpu_dword = (old_word & old_mask) | (*lsrtp << new_shift);
+       cpu_dword = (old_word & old_mask) | ((uint64_t) *lsrtp << new_shift);
+       address = write_addr;
        write_dword_in_memory();
        CHECK_MEMORY_DWORD();
      }
@@ -557,14 +630,20 @@ DECLARE_INSTRUCTION(SDR)
 
 DECLARE_INSTRUCTION(SWR)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   address = lsaddr & UINT32_C(0xFFFFFFFC);
+   if (data_address_error(lsvaddr, 0, 1)) return;
+   const uint32_t write_addr = lsaddr & ~UINT32_C(3);
+   const uint32_t translated = unaligned_store_address(lsaddr);
+   if (!translated) return;
+   address = translated & ~UINT32_C(3);
    if ((lsaddr & 3) == 3)
    {
      cpu_word = (uint32_t) *lsrtp;
+     address = write_addr;
      write_word_in_memory();
      CHECK_MEMORY();
    }
@@ -581,22 +660,32 @@ DECLARE_INSTRUCTION(SWR)
         * of its low bits into the high bits of the memory word? */
        int new_shift = (3 - (lsaddr & 3)) * 8;
        cpu_word = ((uint32_t) old_word & old_mask) | ((uint32_t) *lsrtp << new_shift);
+       address = write_addr;
        write_word_in_memory();
        CHECK_MEMORY();
      }
    }
 }
 
+/* The caches are not modelled, but the address of a CACHE operation is
+ * checked like a word load's (ares cpu/interpreter-ipu.cpp CACHE devirtualizes
+ * a Word read; n64-systemtest address_error_exception "Unaligned CACHE"). It
+ * is not translated through the TLB here. */
 DECLARE_INSTRUCTION(CACHE)
 {
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 3, 0)) return;
 }
 
 DECLARE_INSTRUCTION(LL)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -611,10 +700,12 @@ DECLARE_INSTRUCTION(LL)
 
 DECLARE_INSTRUCTION(LLD)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
-   int64_t *lsrtp = &irt == &reg[0] ? &discard : &irt;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 7, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
@@ -628,10 +719,12 @@ DECLARE_INSTRUCTION(LLD)
 DECLARE_INSTRUCTION(LWC1)
 {
    const unsigned char lslfft = lfft;
-   const uint32_t lslfaddr = (uint32_t) reg[lfbase] + lfoffset;
+   const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
+   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
    uint64_t temp;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
+   if (data_address_error(lslfvaddr, 3, 0)) return;
    address = lslfaddr;
    rdword = &temp;
    read_word_in_memory();
@@ -642,9 +735,11 @@ DECLARE_INSTRUCTION(LWC1)
 DECLARE_INSTRUCTION(LDC1)
 {
    const unsigned char lslfft = lfft;
-   const uint32_t lslfaddr = (uint32_t) reg[lfbase] + lfoffset;
+   const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
+   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
+   if (data_address_error(lslfvaddr, 7, 0)) return;
    address = lslfaddr;
    rdword = (uint64_t*) reg_cop1_double[lslfft];
    read_dword_in_memory();
@@ -652,9 +747,12 @@ DECLARE_INSTRUCTION(LDC1)
 
 DECLARE_INSTRUCTION(LD)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 7, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
@@ -662,11 +760,14 @@ DECLARE_INSTRUCTION(LD)
 
 DECLARE_INSTRUCTION(SC)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
-   int64_t *lsrtp = &irt;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   int64_t discard = 0;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
+      if (data_address_error(lsvaddr, 3, 1)) return;
       address = lsaddr;
       cpu_word = (uint32_t) *lsrtp;
       write_word_in_memory();
@@ -687,12 +788,14 @@ DECLARE_INSTRUCTION(SC)
 
 DECLARE_INSTRUCTION(SCD)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
-   int64_t *lsrtp = &irt == &reg[0] ? &discard : &irt;
+   int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
+      if (data_address_error(lsvaddr, 7, 1)) return;
       address = lsaddr;
       cpu_dword = *lsrtp;
       write_dword_in_memory();
@@ -714,9 +817,11 @@ DECLARE_INSTRUCTION(SCD)
 DECLARE_INSTRUCTION(SWC1)
 {
    const unsigned char lslfft = lfft;
-   const uint32_t lslfaddr = (uint32_t) reg[lfbase] + lfoffset;
+   const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
+   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
+   if (data_address_error(lslfvaddr, 3, 1)) return;
    address = lslfaddr;
    cpu_word = *((uint32_t*) reg_cop1_simple[lslfft]);
    write_word_in_memory();
@@ -726,9 +831,11 @@ DECLARE_INSTRUCTION(SWC1)
 DECLARE_INSTRUCTION(SDC1)
 {
    const unsigned char lslfft = lfft;
-   const uint32_t lslfaddr = (uint32_t) reg[lfbase] + lfoffset;
+   const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
+   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
+   if (data_address_error(lslfvaddr, 7, 1)) return;
    address = lslfaddr;
    cpu_dword = *((uint64_t*) reg_cop1_double[lslfft]);
    write_dword_in_memory();
@@ -737,9 +844,11 @@ DECLARE_INSTRUCTION(SDC1)
 
 DECLARE_INSTRUCTION(SD)
 {
-   const uint32_t lsaddr = (uint32_t)irs32 + (uint32_t)iimmediate;
+   const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
+   if (data_address_error(lsvaddr, 7, 1)) return;
    address = lsaddr;
    cpu_dword = *lsrtp;
    write_dword_in_memory();
@@ -747,9 +856,32 @@ DECLARE_INSTRUCTION(SD)
 }
 
 /* COP0 */
-DECLARE_INSTRUCTION(MFC0)
+/* Outside kernel mode (KSU user or supervisor, EXL and ERL clear) the COP0
+ * instructions need Status.CU0, else they raise a coprocessor-unusable
+ * exception naming coprocessor 0 (ares cpu/interpreter-scc.cpp MFC0, MTC0,
+ * TLBP..., ERET; n64-systemtest privilege "COP0 unusable in user mode").
+ * CACHE is not checked here, and the 64-bit DMFC0/DMTC0 are not refused in
+ * 32-bit user or supervisor mode (both need the privilege model this core
+ * lacks). */
+static int check_cop0_unusable(void)
 {
-   switch(rfs)
+   const uint32_t status = g_cp0_regs[CP0_STATUS_REG];
+   if ((status & (CP0_STATUS_EXL | CP0_STATUS_ERL | CP0_STATUS_CU0))
+         || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_K)
+      return 0;
+   set_exception_cause(CP0_CAUSE_EXCCODE_CPU);
+   exception_general();
+   return 1;
+}
+
+/* MFC0 reads bits 31:0 of the register sign-extended, DMFC0 all 64 bits
+ * (registers narrower than 64 bits read zero-extended); the nonexistent
+ * registers 7, 21-25 and 31 read the 64-bit value of the last MTC0/DMTC0
+ * (ares cpu/interpreter-scc.cpp MFC0/DMFC0, getControlRegister's default;
+ * n64-systemtest cop0 "Unused COP0 Registers"). */
+static uint64_t read_cop0_register(unsigned int index)
+{
+   switch (index)
    {
       case CP0_RANDOM_REG:
          cp0_update_count();
@@ -758,7 +890,6 @@ DECLARE_INSTRUCTION(MFC0)
       case CP0_COUNT_REG:
          cp0_update_count();
          break;
-      /* Nonexistent registers read the last MTC0 source value. */
       case 7:
       case 21:
       case 22:
@@ -766,47 +897,31 @@ DECLARE_INSTRUCTION(MFC0)
       case 24:
       case 25:
       case 31:
-         rrt = (int64_t)cp0_latch;
-         ADD_TO_PC(1);
-         return;
+         return cp0_latch;
    }
+   return cp0_reg64(g_cp0_regs, g_cp0_regs_hi, index);
+}
 
-   rrt = SE32(g_cp0_regs[rfs]);
+
+/* A move from a coprocessor into r0 still checks that the coprocessor is
+ * usable (ares cpu/interpreter-scc.cpp MFC0 and interpreter-fpu.cpp
+ * MFC1/CFC1 raise before writing rt); only the value is dropped, as for loads
+ * (LOAD_TARGET). */
+#define MOVE_TARGET(discard) (&rrt == &reg[0] ? &(discard) : &rrt)
+
+DECLARE_INSTRUCTION(MFC0)
+{
+   int64_t discard;
+   if (check_cop0_unusable()) return;
+   *MOVE_TARGET(discard) = SE32((uint32_t)read_cop0_register(rfs));
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DMFC0)
 {
-   switch(rfs)
-   {
-      case CP0_RANDOM_REG:
-         cp0_update_count();
-         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_value(g_cp0_regs);
-         break;
-      case CP0_COUNT_REG:
-         cp0_update_count();
-         break;
-      /* The address registers are 64 bits wide and hold the
-       * sign-extended 32-bit address. */
-      case CP0_BADVADDR_REG:
-      case CP0_EPC_REG:
-      case CP0_ERROREPC_REG:
-         rrt = SE32(g_cp0_regs[rfs]);
-         ADD_TO_PC(1);
-         return;
-      case 7:
-      case 21:
-      case 22:
-      case 23:
-      case 24:
-      case 25:
-      case 31:
-         rrt = (int64_t)cp0_latch;
-         ADD_TO_PC(1);
-         return;
-   }
-
-   rrt = g_cp0_regs[rfs];
+   int64_t discard;
+   if (check_cop0_unusable()) return;
+   *MOVE_TARGET(discard) = (int64_t)read_cop0_register(rfs);
    ADD_TO_PC(1);
 }
 
@@ -832,10 +947,15 @@ static void deliver_interrupt_after_mtc0(void)
    ADD_TO_PC(-1);
 }
 
+/* MTC0 and DMTC0 both transfer all 64 bits of rt (n64-systemtest cop0
+ * "Writing Context (MTC0) also transfers the upper bits"; ares passes rt.u64
+ * to setControlRegister for both); the decoders send both here. */
 DECLARE_INSTRUCTION(MTC0)
 {
+  int refetch = 0;
+  if (check_cop0_unusable()) return;
   /* Every MTC0 updates the latch, even for nonexistent registers. */
-  cp0_latch = (uint32_t)rrt32;
+  cp0_latch = (uint64_t)rrt;
 
   switch(rfs)
   {
@@ -851,8 +971,10 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_ENTRYLO1_REG] = rrt32 & UINT32_C(0x3FFFFFFF);
       break;
     case CP0_CONTEXT_REG:
+      /* PTEBase (63:23) is writable, BadVPN2 (22:4) is not. */
       g_cp0_regs[CP0_CONTEXT_REG] = (rrt32 & UINT32_C(0xFF800000))
                                   | (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0x007FFFF0));
+      g_cp0_regs_hi[CP0_CONTEXT_REG] = (uint32_t)((uint64_t)rrt >> 32);
       break;
     case CP0_PAGEMASK_REG:
       g_cp0_regs[CP0_PAGEMASK_REG] = rrt32 & UINT32_C(0x01FFE000);
@@ -871,7 +993,14 @@ DECLARE_INSTRUCTION(MTC0)
       translate_event_queue(rrt32);   /* also writes Count */
       break;
     case CP0_ENTRYHI_REG:
+      /* ASID 7:0, VPN2 39:13, region 63:62. */
+      if (((rrt32 ^ g_cp0_regs[CP0_ENTRYHI_REG]) & 0xFF) != 0)
+      {
+         tlb_switch_asid(rrt32 & UINT32_C(0xFFFFE0FF));
+         refetch = r4300emu != CORE_PURE_INTERPRETER && invalid_code[PCADDR >> 12];
+      }
       g_cp0_regs[CP0_ENTRYHI_REG] = rrt32 & UINT32_C(0xFFFFE0FF);
+      g_cp0_regs_hi[CP0_ENTRYHI_REG] = (uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xC00000FF);
       break;
     case CP0_COMPARE_REG:
       cp0_update_count();
@@ -881,16 +1010,22 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_IP7;
       break;
     case CP0_STATUS_REG:
-      rrt32 &= ~(1 << 19); /* 19th bit isn't writable */
+    {
+      /* Bit 19 is not writable. The source register is left as it is (the
+       * mask used to be applied to rt itself). */
+      const uint32_t status = (uint32_t)rrt32 & ~(UINT32_C(1) << 19);
 
-      if((rrt32 & CP0_STATUS_FR) != (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_FR))
+      if((status & CP0_STATUS_FR) != (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_FR))
       {
-          shuffle_fpr_data(g_cp0_regs[CP0_STATUS_REG], rrt32);
-          set_fpr_pointers(rrt32);
+          cp1_switch_fr_mode(g_cp0_regs[CP0_STATUS_REG], status);
+          set_fpr_pointers(status);
       }
-      g_cp0_regs[CP0_STATUS_REG] = rrt32;
+      if (tlb_set_status(status) && r4300emu != CORE_PURE_INTERPRETER
+            && invalid_code[PCADDR >> 12])
+         refetch = 1;
       deliver_interrupt_after_mtc0();
       break;
+    }
     case CP0_CAUSE_REG:
       /* Only IP0-IP1 are writable; the other IP bits follow interrupt lines. */
       g_cp0_regs[CP0_CAUSE_REG] = (g_cp0_regs[CP0_CAUSE_REG] & ~(CP0_CAUSE_IP0 | CP0_CAUSE_IP1))
@@ -903,6 +1038,7 @@ DECLARE_INSTRUCTION(MTC0)
       break;
     case CP0_EPC_REG:
       g_cp0_regs[CP0_EPC_REG] = rrt32;
+      g_cp0_regs_hi[CP0_EPC_REG] = (uint32_t)((uint64_t)rrt >> 32);
       break;
     case CP0_PREVID_REG:
       break;
@@ -921,7 +1057,10 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_WATCHHI_REG] = rrt32;
       break;
     case CP0_XCONTEXT_REG:
-      /* hardware ignores writes */
+      /* Only PTEBase (63:33) is writable; BadVPN2 and the region are set
+       * by exceptions (n64-systemtest cop0 "XContext (masking)"). */
+      g_cp0_regs_hi[CP0_XCONTEXT_REG] = (g_cp0_regs_hi[CP0_XCONTEXT_REG] & 1)
+         | ((uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xFFFFFFFE));
       break;
     case CP0_CACHEERR_REG:
       /* hardware ignores writes to the cache-error register */
@@ -930,13 +1069,16 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_PARITYERR_REG] = rrt32 & UINT32_C(0x000000FF);
       break;
     case CP0_TAGLO_REG:
-      g_cp0_regs[CP0_TAGLO_REG] = rrt32 & UINT32_C(0x0FFFFFC0);
+      /* All 32 bits read back (n64-systemtest cop0 "TagLo (masking)"; ares
+       * keeps data.bit(0,31)). */
+      g_cp0_regs[CP0_TAGLO_REG] = rrt32;
       break;
     case CP0_TAGHI_REG:
       g_cp0_regs[CP0_TAGHI_REG] = 0;
       break;
     case CP0_ERROREPC_REG:
       g_cp0_regs[CP0_ERROREPC_REG] = rrt32;
+      g_cp0_regs_hi[CP0_ERROREPC_REG] = (uint32_t)((uint64_t)rrt >> 32);
       break;
     /* Nonexistent registers only update the latch. */
     case 7:
@@ -952,6 +1094,16 @@ DECLARE_INSTRUCTION(MTC0)
       stop=1;
   }
   ADD_TO_PC(1);
+  /* An ASID or width change can hide the page executing MTC0. */
+  if (refetch && !skip_jump)
+  {
+     if (!g_dev.r4300.delay_slot && invalid_code[PCADDR >> 12])
+        generic_jump_to(PCADDR);
+#ifdef HAVE_DYNAREC_HACKTARUX
+     else if (g_dev.r4300.delay_slot && r4300emu == CORE_DYNAREC && !dyna_interp)
+        dynarec_finish_branch_after_code_store();
+#endif
+  }
   /* A VI taken by the Count, Status or Cause check above ends the frame
    * only now that the write is complete and PC is the next instruction. */
   take_deferred_frame_end();
@@ -965,28 +1117,31 @@ DECLARE_JUMP(BC1TL, PCADDR + (iimmediate+1)*4, (FCR31 & FCR31_CMP_BIT)!=0, &reg[
 
 DECLARE_INSTRUCTION(MFC1)
 {
+   int64_t discard;
    if (check_cop1_unusable()) return;
-   rrt = SE32(*((int32_t*) reg_cop1_simple[rfs]));
+   *MOVE_TARGET(discard) = SE32(*((int32_t*) reg_cop1_simple[rfs]));
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DMFC1)
 {
+   int64_t discard;
    if (check_cop1_unusable()) return;
-   rrt = *((int64_t*) reg_cop1_double[rfs]);
+   *MOVE_TARGET(discard) = *((int64_t*) reg_cop1_double[rfs]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CFC1)
-{  
+{
+   int64_t discard;
    if (check_cop1_unusable()) return;
    if (rfs==31)
    {
-      rrt = SE32(FCR31);
+      *MOVE_TARGET(discard) = SE32(FCR31);
    }
    if (rfs==0)
    {
-      rrt = SE32(FCR0);
+      *MOVE_TARGET(discard) = SE32(FCR0);
    }
    ADD_TO_PC(1);
 }
@@ -1005,627 +1160,983 @@ DECLARE_INSTRUCTION(DMTC1)
    ADD_TO_PC(1);
 }
 
+/* FCSR keeps the rounding mode (1:0), flags (6:2), enables (11:7), causes
+ * (17:12), the condition (23) and FS (24); the rest reads 0. A write that
+ * leaves a cause with its enable set, or the unimplemented-operation cause,
+ * raises a floating-point exception at the CTC1 with the value written (ares
+ * cpu/interpreter-fpu.cpp setControlRegisterFPU; n64-systemtest cop1 "CFC1 /
+ * CTC1 FCSR", "Fire exception through CTC1"). */
+#define FCR31_WRITE_MASK UINT32_C(0x0183FFFF)
+
 DECLARE_INSTRUCTION(CTC1)
 {
    if (check_cop1_unusable()) return;
    if (rfs==31)
    {
-      FCR31 = rrt32;
-      update_x86_rounding_mode(rrt32);
+      FCR31 = rrt32 & FCR31_WRITE_MASK;
+      update_x86_rounding_mode(FCR31);
+      if (((FCR31 >> 12) & (FCR31 >> 7) & 0x1F) || (FCR31 & UINT32_C(0x20000)))
+      {
+         set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+         exception_general();
+         return;
+      }
    }
-   //if ((FCR31 >> 7) & 0x1F) printf("FPU Exception enabled : %x\n",
-   //                 (int)((FCR31 >> 7) & 0x1F));
    ADD_TO_PC(1);
 }
+
+/* COP1 computational operations name their operands through the views of
+ * set_fpr_pointers (cp1.c): fs through reg_cop1_fs_simple (S, W) or
+ * reg_cop1_double (D, L), ft and fd through reg_cop1_fgr. A 32-bit result
+ * clears the upper half of fd (ares fgr_d<f32>, fgr_d<s32>; n64-systemtest
+ * cop1 "Upper bits of 32 bit operation"). */
+#define COP1_FPR_S(index) ((float*)reg_cop1_fgr[index] + COP1_LO_WORD)
+/* Arithmetic and conversions run the shared implementation (fpu_ops.c); when
+ * it reports an exception, the instruction takes FPE and fd is unchanged. */
+#define COP1_EXCEPTION() do { set_exception_cause(CP0_CAUSE_EXCCODE_FPE); exception_general(); } while (0)
+#define COP1_CLEAR_UPPER(index) (((uint32_t*)reg_cop1_fgr[index])[COP1_HI_WORD] = 0)
 
 // COP1_D
 DECLARE_INSTRUCTION(ADD_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   add_d(reg_cop1_double[cffs], reg_cop1_double[cfft], reg_cop1_double[cffd]);
+   if (!fpu_arith_d(FPU_ADD, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SUB_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   sub_d(reg_cop1_double[cffs], reg_cop1_double[cfft], reg_cop1_double[cffd]);
+   if (!fpu_arith_d(FPU_SUB, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(MUL_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   mul_d(reg_cop1_double[cffs], reg_cop1_double[cfft], reg_cop1_double[cffd]);
+   if (!fpu_arith_d(FPU_MUL, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DIV_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   if((FCR31 & UINT32_C(0x400)) && *reg_cop1_double[cfft] == 0)
+   if (!fpu_arith_d(FPU_DIV, *(const uint64_t*)reg_cop1_double[cffs], *(const uint64_t*)reg_cop1_fgr[cfft], &result))
    {
-      //FCR31 |= 0x8020;
-      /*FCR31 |= 0x8000;
-      Cause = 15 << 2;
-      exception_general();*/
-      DebugMessage(M64MSG_ERROR, "DIV_D by 0");
-      //return;
+      COP1_EXCEPTION();
+      return;
    }
-   div_d(reg_cop1_double[cffs], reg_cop1_double[cfft], reg_cop1_double[cffd]);
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SQRT_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   sqrt_d(reg_cop1_double[cffs], reg_cop1_double[cffd]);
+   if (!fpu_arith_d(FPU_SQRT, *(const uint64_t*)reg_cop1_double[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ABS_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   abs_d(reg_cop1_double[cffs], reg_cop1_double[cffd]);
+   if (!fpu_arith_d(FPU_ABS, *(const uint64_t*)reg_cop1_double[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
+/* MOV.S is MOV.D: all 64 bits of fs (the even register with FR=0) move to fd
+ * (ares cpu/interpreter-fpu.cpp FMOV_S). */
 DECLARE_INSTRUCTION(MOV_D)
 {
    if (check_cop1_unusable()) return;
-   mov_d(reg_cop1_double[cffs], reg_cop1_double[cffd]);
+   *reg_cop1_fgr[cffd] = *(const int64_t*)reg_cop1_double[cffs];
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(NEG_D)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   neg_d(reg_cop1_double[cffs], reg_cop1_double[cffd]);
+   if (!fpu_arith_d(FPU_NEG, *(const uint64_t*)reg_cop1_double[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_l_d(reg_cop1_double[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_NEAREST, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_l_d(reg_cop1_double[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_ZERO, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_l_d(reg_cop1_double[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_UP, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_l_d(reg_cop1_double[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_DOWN, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_w_d(reg_cop1_double[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_NEAREST, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_w_d(reg_cop1_double[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_ZERO, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_w_d(reg_cop1_double[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_UP, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_w_d(reg_cop1_double[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_DOWN, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_S_D)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   cvt_s_d(reg_cop1_double[cffs], reg_cop1_simple[cffd]);
+   if (!fpu_cvt_s_d(*(const uint64_t*)reg_cop1_double[cffs], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_W_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_w_d(reg_cop1_double[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_CURRENT, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_L_D)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_l_d(reg_cop1_double[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_d(*(const uint64_t*)reg_cop1_double[cffs], FPU_ROUND_CURRENT, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_F_D)
 {
    if (check_cop1_unusable()) return;
-   c_f_d();
+   if (c_f_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_UN_D)
 {
    if (check_cop1_unusable()) return;
-   c_un_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_un_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_EQ_D)
 {
    if (check_cop1_unusable()) return;
-   c_eq_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_eq_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_UEQ_D)
 {
    if (check_cop1_unusable()) return;
-   c_ueq_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_ueq_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_OLT_D)
 {
    if (check_cop1_unusable()) return;
-   c_olt_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_olt_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_ULT_D)
 {
    if (check_cop1_unusable()) return;
-   c_ult_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_ult_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_OLE_D)
 {
    if (check_cop1_unusable()) return;
-   c_ole_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_ole_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_ULE_D)
 {
    if (check_cop1_unusable()) return;
-   c_ule_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
+   if (c_ule_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_SF_D)
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (check_cop1_unusable()) return;
+   if (c_sf_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_sf_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGLE_D)
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (check_cop1_unusable()) return;
+   if (c_ngle_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_ngle_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_SEQ_D)
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (check_cop1_unusable()) return;
+   if (c_seq_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_seq_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGL_D)
 {
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (check_cop1_unusable()) return;
+   if (c_ngl_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_ngl_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_LT_D)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (c_lt_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_lt_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGE_D)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (c_nge_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_nge_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_LE_D)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (c_le_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_le_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGT_D)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_double[cffs]) || isnan(*reg_cop1_double[cfft]))
+   if (c_ngt_d(reg_cop1_double[cffs], (double*)reg_cop1_fgr[cfft]))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_ngt_d(reg_cop1_double[cffs], reg_cop1_double[cfft]);
    ADD_TO_PC(1);
 }
 
 // COP1_L
 DECLARE_INSTRUCTION(CVT_S_L)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   cvt_s_l((int64_t*) reg_cop1_double[cffs], reg_cop1_simple[cffd]);
+   if (!fpu_cvt_s_int(*(const int64_t*)reg_cop1_double[cffs], 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_D_L)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   cvt_d_l((int64_t*) reg_cop1_double[cffs], reg_cop1_double[cffd]);
+   if (!fpu_cvt_d_int(*(const int64_t*)reg_cop1_double[cffs], 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 // COP1_S
 DECLARE_INSTRUCTION(ADD_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   add_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft], reg_cop1_simple[cffd]);
+   if (!fpu_arith_s(FPU_ADD, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SUB_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   sub_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft], reg_cop1_simple[cffd]);
+   if (!fpu_arith_s(FPU_SUB, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(MUL_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   mul_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft], reg_cop1_simple[cffd]);
+   if (!fpu_arith_s(FPU_MUL, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(DIV_S)
-{  
+{
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   if((FCR31 & UINT32_C(0x400)) && *reg_cop1_simple[cfft] == 0)
+   if (!fpu_arith_s(FPU_DIV, *(const uint32_t*)reg_cop1_fs_simple[cffs], *(const uint32_t*)COP1_FPR_S(cfft), &result))
    {
-     DebugMessage(M64MSG_ERROR, "DIV_S by 0");
+      COP1_EXCEPTION();
+      return;
    }
-   div_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft], reg_cop1_simple[cffd]);
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(SQRT_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   sqrt_s(reg_cop1_simple[cffs], reg_cop1_simple[cffd]);
+   if (!fpu_arith_s(FPU_SQRT, *(const uint32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ABS_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   abs_s(reg_cop1_simple[cffs], reg_cop1_simple[cffd]);
+   if (!fpu_arith_s(FPU_ABS, *(const uint32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(MOV_S)
 {
    if (check_cop1_unusable()) return;
-   mov_s(reg_cop1_simple[cffs], reg_cop1_simple[cffd]);
+   *reg_cop1_fgr[cffd] = *(const int64_t*)reg_cop1_double[cffs];
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(NEG_S)
 {
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   neg_s(reg_cop1_simple[cffs], reg_cop1_simple[cffd]);
+   if (!fpu_arith_s(FPU_NEG, *(const uint32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_l_s(reg_cop1_simple[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_NEAREST, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_l_s(reg_cop1_simple[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_ZERO, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_l_s(reg_cop1_simple[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_UP, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_l_s(reg_cop1_simple[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_DOWN, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(ROUND_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   round_w_s(reg_cop1_simple[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_NEAREST, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(TRUNC_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   trunc_w_s(reg_cop1_simple[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_ZERO, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CEIL_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   ceil_w_s(reg_cop1_simple[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_UP, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(FLOOR_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   floor_w_s(reg_cop1_simple[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_DOWN, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_D_S)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   cvt_d_s(reg_cop1_simple[cffs], reg_cop1_double[cffd]);
+   if (!fpu_cvt_d_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_W_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_w_s(reg_cop1_simple[cffs], (int32_t*) reg_cop1_simple[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_CURRENT, 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_L_S)
 {
+   int64_t result;
    if (check_cop1_unusable()) return;
-   cvt_l_s(reg_cop1_simple[cffs], (int64_t*) reg_cop1_double[cffd]);
+   if (!fpu_to_int_s(*(const uint32_t*)reg_cop1_fs_simple[cffs], FPU_ROUND_CURRENT, 1, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_F_S)
 {
    if (check_cop1_unusable()) return;
-   c_f_s();
+   if (c_f_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_UN_S)
 {
    if (check_cop1_unusable()) return;
-   c_un_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_un_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_EQ_S)
 {
    if (check_cop1_unusable()) return;
-   c_eq_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_eq_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_UEQ_S)
 {
    if (check_cop1_unusable()) return;
-   c_ueq_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_ueq_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_OLT_S)
 {
    if (check_cop1_unusable()) return;
-   c_olt_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_olt_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_ULT_S)
 {
    if (check_cop1_unusable()) return;
-   c_ult_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_ult_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_OLE_S)
 {
    if (check_cop1_unusable()) return;
-   c_ole_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_ole_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_ULE_S)
 {
    if (check_cop1_unusable()) return;
-   c_ule_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
+   if (c_ule_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
+   {
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
+   }
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_SF_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_sf_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_sf_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGLE_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_ngle_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_ngle_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_SEQ_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_seq_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_seq_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGL_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_ngl_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_ngl_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_LT_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_lt_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_lt_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGE_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_nge_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_nge_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_LE_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_le_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_le_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(C_NGT_S)
 {
    if (check_cop1_unusable()) return;
-   if (isnan(*reg_cop1_simple[cffs]) || isnan(*reg_cop1_simple[cfft]))
+   if (c_ngt_s(reg_cop1_fs_simple[cffs], COP1_FPR_S(cfft)))
    {
-     DebugMessage(M64MSG_ERROR, "Invalid operation exception in C opcode");
-     stop=1;
+      set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+      exception_general();
+      return;
    }
-   c_ngt_s(reg_cop1_simple[cffs], reg_cop1_simple[cfft]);
    ADD_TO_PC(1);
 }
 
 // COP1_W
 DECLARE_INSTRUCTION(CVT_S_W)
-{  
+{
+   uint32_t result;
    if (check_cop1_unusable()) return;
-   cvt_s_w((int32_t*) reg_cop1_simple[cffs], reg_cop1_simple[cffd]);
+   if (!fpu_cvt_s_int(*(const int32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint32_t*)COP1_FPR_S(cffd) = result;
+   COP1_CLEAR_UPPER(cffd);
    ADD_TO_PC(1);
 }
 
 DECLARE_INSTRUCTION(CVT_D_W)
 {
+   uint64_t result;
    if (check_cop1_unusable()) return;
-   cvt_d_w((int32_t*) reg_cop1_simple[cffs], reg_cop1_double[cffd]);
+   if (!fpu_cvt_d_int(*(const int32_t*)reg_cop1_fs_simple[cffs], 0, &result))
+   {
+      COP1_EXCEPTION();
+      return;
+   }
+   *(uint64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -2101,17 +2612,24 @@ DECLARE_INSTRUCTION(DSRA32)
 }
 
 /* TLB */
-#define XXH_INLINE_ALL
-#include "../../../mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.h"
 
 DECLARE_INSTRUCTION(TLBR)
 {
+   if (check_cop0_unusable()) return;
    int index;
    index = g_cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
    if (index < 32) /* the TLB has 32 entries */
    {
+      /* EntryHi: region, VPN2 39:13 with the bits under the page mask read
+       * as 0, ASID (ares Entry::synchronize masks the virtual address;
+       * n64-systemtest tlb "EntryLo0/1/Hi after TLBWI/TLBR"). */
+      const uint64_t vpn2 = tlb_e[index].vpn2 & ~(uint32_t)(uint16_t)tlb_e[index].mask;
+      const uint64_t entryhi = ((uint64_t)(tlb_e[index].r & 3) << 62) | (vpn2 << 13) | tlb_e[index].asid;
       g_cp0_regs[CP0_PAGEMASK_REG] = tlb_e[index].mask << 13;
-      g_cp0_regs[CP0_ENTRYHI_REG] = ((tlb_e[index].vpn2 << 13) | tlb_e[index].asid);
+      if (((entryhi ^ g_cp0_regs[CP0_ENTRYHI_REG]) & 0xFF) != 0)
+         tlb_switch_asid((uint32_t)entryhi);
+      g_cp0_regs[CP0_ENTRYHI_REG] = (uint32_t)entryhi;
+      g_cp0_regs_hi[CP0_ENTRYHI_REG] = (uint32_t)(entryhi >> 32);
       g_cp0_regs[CP0_ENTRYLO0_REG] = (tlb_e[index].pfn_even << 6) | (tlb_e[index].c_even << 3)
         | (tlb_e[index].d_even << 2) | (tlb_e[index].v_even << 1)
           | tlb_e[index].g;
@@ -2124,7 +2642,7 @@ DECLARE_INSTRUCTION(TLBR)
 
 static void TLBWrite(unsigned int idx)
 {
-   struct r4300_core* r4300 = &g_dev.r4300;
+   tlb entry = {0};
    uint32_t pc_addr         = *r4300_pc();
 
  if (pc_addr >= tlb_e[idx].start_even && pc_addr < tlb_e[idx].end_even && tlb_e[idx].v_even)
@@ -2132,109 +2650,47 @@ static void TLBWrite(unsigned int idx)
      if (pc_addr >= tlb_e[idx].start_odd && pc_addr < tlb_e[idx].end_odd && tlb_e[idx].v_odd)
          return;
 
-   if (r4300emu != CORE_PURE_INTERPRETER)
-   {
-      unsigned int i;
-      if (tlb_e[idx].v_even)
-      {
-         for (i=tlb_e[idx].start_even>>12; i<=tlb_e[idx].end_even>>12; i++)
-         {
-            if(!invalid_code[i] &&(invalid_code[tlb_LUT_r[i]>>12] ||
-               invalid_code[(tlb_LUT_r[i]>>12)+0x20000]))
-               invalid_code[i] = 1;
-            if (!invalid_code[i])
-            {
-                blocks[i]->code_hash = XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4], 0x1000);
-                
-                invalid_code[i] = 1;
-            }
-            else if (blocks[i])
-            {
-               blocks[i]->code_hash = 0;
-            }
-         }
-      }
-      if (tlb_e[idx].v_odd)
-      {
-         for (i=tlb_e[idx].start_odd>>12; i<=tlb_e[idx].end_odd>>12; i++)
-         {
-            if(!invalid_code[i] &&(invalid_code[tlb_LUT_r[i]>>12] ||
-               invalid_code[(tlb_LUT_r[i]>>12)+0x20000]))
-               invalid_code[i] = 1;
-            if (!invalid_code[i])
-            {
-               blocks[i]->code_hash = XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4], 0x1000);
-                
-               invalid_code[i] = 1;
-            }
-            else if (blocks[i])
-            {
-               blocks[i]->code_hash = 0;
-            }
-         }
-      }
-   }
-
-   tlb_unmap(&tlb_e[idx]);
-
-   tlb_e[idx].g = (g_cp0_regs[CP0_ENTRYLO0_REG] & g_cp0_regs[CP0_ENTRYLO1_REG] & 1);
-   tlb_e[idx].pfn_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x3FFFFFC0)) >> 6;
-   tlb_e[idx].pfn_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x3FFFFFC0)) >> 6;
-   tlb_e[idx].c_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x38)) >> 3;
-   tlb_e[idx].c_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x38)) >> 3;
-   tlb_e[idx].d_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x4)) >> 2;
-   tlb_e[idx].d_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x4)) >> 2;
-   tlb_e[idx].v_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x2)) >> 1;
-   tlb_e[idx].v_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x2)) >> 1;
-   tlb_e[idx].asid = (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF));
-   tlb_e[idx].vpn2 = (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFFFFE000)) >> 13;
-   //tlb_e[idx].r = (g_cp0_regs[CP0_ENTRYHI_REG] & 0xC000000000000000LL) >> 62;
-   tlb_e[idx].mask = (g_cp0_regs[CP0_PAGEMASK_REG] & UINT32_C(0x1FFE000)) >> 13;
+   entry.g = (g_cp0_regs[CP0_ENTRYLO0_REG] & g_cp0_regs[CP0_ENTRYLO1_REG] & 1);
+   /* Physical addresses are 32 bits: PFN bits 35:32 (EntryLo 29:26) are not
+    * kept, and TLBR reads them as 0 (ares cpu/tlb.cpp Entry::synchronize;
+    * n64-systemtest tlb "EntryLo0/1/Hi after TLBWI/TLBR"). */
+   entry.pfn_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x03FFFFC0)) >> 6;
+   entry.pfn_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x03FFFFC0)) >> 6;
+   entry.c_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x38)) >> 3;
+   entry.c_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x38)) >> 3;
+   entry.d_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x4)) >> 2;
+   entry.d_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x4)) >> 2;
+   entry.v_even = (g_cp0_regs[CP0_ENTRYLO0_REG] & UINT32_C(0x2)) >> 1;
+   entry.v_odd = (g_cp0_regs[CP0_ENTRYLO1_REG] & UINT32_C(0x2)) >> 1;
+   entry.asid = (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF));
+   /* The whole VPN2 (39:13) and the region (63:62); address translation here
+    * uses VPN2 31:13 (start_even...), TLBP and TLBR the whole entry. */
+   entry.vpn2 = (uint32_t)(cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_ENTRYHI_REG) >> 13) & UINT32_C(0x7FFFFFF);
+   entry.r = (char)(g_cp0_regs_hi[CP0_ENTRYHI_REG] >> 30);
+   /* PageMask takes effect in bit pairs: the upper bit of each pair (14, 16,
+    * ... 24) selects it and is copied to the lower one, a lower bit alone is
+    * dropped; TLBR reads the result (ares cpu/tlb.cpp Entry::synchronize;
+    * n64-systemtest tlb "PageMask after TLBWI/TLBR"). */
+   entry.mask = (g_cp0_regs[CP0_PAGEMASK_REG] >> 13) & UINT32_C(0xAAA);
+   entry.mask |= entry.mask >> 1;
    
-   tlb_e[idx].start_even = tlb_e[idx].vpn2 << 13;
-   tlb_e[idx].end_even = tlb_e[idx].start_even+
-     (tlb_e[idx].mask << 12) + UINT32_C(0xFFF);
-   tlb_e[idx].phys_even = tlb_e[idx].pfn_even << 12;
+   entry.start_even = entry.vpn2 << 13;
+   entry.end_even = entry.start_even+
+     (entry.mask << 12) + UINT32_C(0xFFF);
+   entry.phys_even = entry.pfn_even << 12;
    
 
-   tlb_e[idx].start_odd = tlb_e[idx].end_even+1;
-   tlb_e[idx].end_odd = tlb_e[idx].start_odd+
-     (tlb_e[idx].mask << 12) + UINT32_C(0xFFF);
-   tlb_e[idx].phys_odd = tlb_e[idx].pfn_odd << 12;
+   entry.start_odd = entry.end_even+1;
+   entry.end_odd = entry.start_odd+
+     (entry.mask << 12) + UINT32_C(0xFFF);
+   entry.phys_odd = entry.pfn_odd << 12;
    
-   tlb_map(&tlb_e[idx]);
-
-   if (r4300emu != CORE_PURE_INTERPRETER)
-   {
-      unsigned int i;
-      if (tlb_e[idx].v_even)
-      {    
-         for (i=tlb_e[idx].start_even>>12; i<=tlb_e[idx].end_even>>12; i++)
-         {
-               if(blocks[i] && blocks[i]->code_hash)
-               {
-                  if(blocks[i]->code_hash == XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4],0x1000))
-                     invalid_code[i] = 0;
-               }
-         }
-      }
-
-      if (tlb_e[idx].v_odd)
-      {    
-         for (i=tlb_e[idx].start_odd>>12; i<=tlb_e[idx].end_odd>>12; i++)
-         {
-            if(blocks[i] && blocks[i]->code_hash)
-            {
-               if(blocks[i]->code_hash == XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4],0x1000))
-                  invalid_code[i] = 0;
-            }
-         }
-      }
-   }
+   tlb_write_entry(idx, &entry);
 }
 
 DECLARE_INSTRUCTION(TLBWI)
 {
+   if (check_cop0_unusable()) return;
    int index = g_cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
    if (index < 32) /* the TLB has 32 entries */
       TLBWrite(index);
@@ -2243,6 +2699,7 @@ DECLARE_INSTRUCTION(TLBWI)
 
 DECLARE_INSTRUCTION(TLBWR)
 {
+   if (check_cop0_unusable()) return;
    cp0_update_count();
    g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index(g_cp0_regs);
    TLBWrite(g_cp0_regs[CP0_RANDOM_REG]);
@@ -2251,14 +2708,22 @@ DECLARE_INSTRUCTION(TLBWR)
 
 DECLARE_INSTRUCTION(TLBP)
 {
+   if (check_cop0_unusable()) return;
+   /* An entry matches on VPN2 39:13 above its page mask, the region and the
+    * ASID unless it is global; a miss leaves Index 0x80000000, the index
+    * bits cleared (ares cpu/interpreter-scc.cpp TLBP; n64-systemtest tlb
+    * "TLB: Use and match via TLBP" expects exactly 0x80000000). */
+   const uint64_t entryhi = cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_ENTRYHI_REG);
+   const uint32_t vpn2 = (uint32_t)(entryhi >> 13) & UINT32_C(0x7FFFFFF);
+   const char region = (char)(entryhi >> 62);
    int i;
-   g_cp0_regs[CP0_INDEX_REG] |= UINT32_C(0x80000000);
+   g_cp0_regs[CP0_INDEX_REG] = UINT32_C(0x80000000);
    for (i=0; i<32; i++)
    {
-      if (((tlb_e[i].vpn2 & (~tlb_e[i].mask)) ==
-         (((g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFFFFE000)) >> 13) & (~tlb_e[i].mask))) &&
+      if ((((tlb_e[i].vpn2 ^ vpn2) & ~(uint32_t)(uint16_t)tlb_e[i].mask) == 0) &&
+        ((tlb_e[i].r & 3) == region) &&
         ((tlb_e[i].g) ||
-         (tlb_e[i].asid == (g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF)))))
+         (tlb_e[i].asid == (entryhi & UINT32_C(0xFF)))))
       {
          g_cp0_regs[CP0_INDEX_REG] = i;
          break;
@@ -2269,17 +2734,18 @@ DECLARE_INSTRUCTION(TLBP)
 
 DECLARE_INSTRUCTION(ERET)
 {
+   if (check_cop0_unusable()) return;
    cp0_update_count();
    /* An error exception (reset, NMI) returns through ErrorEPC and clears
     * ERL; any other exception returns through EPC and clears EXL. */
    if (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_ERL)
    {
-     g_cp0_regs[CP0_STATUS_REG] &= ~CP0_STATUS_ERL;
+     tlb_set_status(g_cp0_regs[CP0_STATUS_REG] & ~CP0_STATUS_ERL);
      generic_jump_to(g_cp0_regs[CP0_ERROREPC_REG]);
    }
    else
    {
-     g_cp0_regs[CP0_STATUS_REG] &= ~CP0_STATUS_EXL;
+     tlb_set_status(g_cp0_regs[CP0_STATUS_REG] & ~CP0_STATUS_EXL);
      generic_jump_to(g_cp0_regs[CP0_EPC_REG]);
    }
    llbit = 0;

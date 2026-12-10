@@ -12,6 +12,15 @@ struct device g_dev;
 m64p_rom_header ROM_HEADER;
 static uint32_t ram[0x800000 / sizeof(uint32_t)];
 
+static unsigned notices;
+static uint32_t target_address;
+void invalidate_r4300_cached_code(uint32_t address, size_t size)
+{
+    assert(size == 4);
+    assert(address == (target_address | (notices == 0 ? 0x80000000u : 0xa0000000u)));
+    ++notices;
+}
+
 int event_gameshark_active(void) { return 0; }
 
 int main(void)
@@ -35,6 +44,8 @@ int main(void)
     g_dev.ri.rdram.dram = ram;
     g_dev.ri.rdram.dram_size = sizeof(ram);
     for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i) {
+        notices = 0;
+        target_address = regions[i].target & ~3u;
         memset(ram, 0x5a, sizeof(ram));
         memset(&ROM_HEADER, 0, sizeof(ROM_HEADER));
         memcpy(ROM_HEADER.Name, "POKEMON SNAP", 12);
@@ -57,6 +68,7 @@ int main(void)
         assert(bytes[target] == 0x5a);
         cheat_apply_cheats(ENTRY_VI);
         assert(bytes[target] == 0);
+        assert(notices == 2);
         assert(bytes[target - 1] == 0x5a && bytes[target + 1] == 0x5a);
 
         bytes[target] = 0x7d;
@@ -70,6 +82,16 @@ int main(void)
         memcpy(bytes + condition, &value, sizeof(value));
         cheat_apply_cheats(ENTRY_VI);
         assert(bytes[target] == 0x7d);
+    }
+    {
+        m64p_cheat_code halfword = {0x81000122, 0x1234};
+        notices = 0;
+        target_address = 0x120;
+        cheat_init();
+        assert(cheat_add_new("halfword", &halfword, 1));
+        cheat_apply_cheats(ENTRY_VI);
+        assert(notices == 2);
+        cheat_uninit();
     }
     return 0;
 }

@@ -23,6 +23,7 @@
 
 #include "../memory/memory.h"
 #include "../plugin/plugin.h"
+#include "../r4300/cp0.h"
 #include "../r4300/r4300_core.h"
 #include "../rsp/rsp_core.h"
 
@@ -61,7 +62,13 @@ static int update_dpc_status(struct rdp_core* dp, uint32_t w)
    if (w & DPC_STATUS_CLR_TMEM_CTR)  dp->dpc_regs[DPC_TMEM_REG]     = 0;
    if (w & DPC_STATUS_CLR_PIPE_CTR)  dp->dpc_regs[DPC_PIPEBUSY_REG] = 0;
    if (w & DPC_STATUS_CLR_CMD_CTR)   dp->dpc_regs[DPC_BUFBUSY_REG]  = 0;
-   if (w & DPC_STATUS_CLR_CLOCK_CTR) dp->dpc_regs[DPC_CLOCK_REG]    = 0;
+   if (w & DPC_STATUS_CLR_CLOCK_CTR)
+   {
+      cp0_update_count();
+      rdp_sync_clock(dp, r4300_cp0_regs()[CP0_COUNT_REG]);
+      dp->dpc_cpu_clock = 0;
+      dp->dpc_regs[DPC_CLOCK_REG] = 0;
+   }
 
    return do_sp_task_on_unfreeze;
 }
@@ -83,6 +90,9 @@ void poweron_rdp(struct rdp_core* dp)
     memset(dp->dps_regs, 0, DPS_REGS_COUNT*sizeof(uint32_t));
     dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_START_GCLK;
 
+    dp->dpc_cpu_clock = 0;
+    dp->dpc_clock_last_count = r4300_cp0_regs()[CP0_COUNT_REG];
+    dp->dpc_clock_phase = 0;
     poweron_fb(&dp->fb);
 }
 
@@ -92,7 +102,14 @@ int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value)
     struct rdp_core* dp = (struct rdp_core*)opaque;
     uint32_t reg        = DPC_REG(address);
 
-    *value              = (reg < DPC_REGS_COUNT) ? dp->dpc_regs[reg] : 0u;
+    if (reg == DPC_CLOCK_REG)
+    {
+        cp0_update_count();
+        rdp_sync_clock(dp, r4300_cp0_regs()[CP0_COUNT_REG]);
+        *value = dp->dpc_cpu_clock;
+        return 0;
+    }
+    *value = (reg < DPC_REGS_COUNT) ? dp->dpc_regs[reg] : 0u;
 
     return 0;
 }

@@ -32,8 +32,6 @@
 #include "api/callbacks.h"
 #include "api/debugger.h"
 #include "api/m64p_types.h"
-/* TLBWrite requires invalid_code and blocks from cached_interp.h, but only if
- * (at run time) the active core is not the Pure Interpreter. */
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
@@ -78,6 +76,8 @@ static void InterpretOpcode(void);
         if (take_jump && !skip_jump) \
         { \
           interp_PC.addr = jump_target; \
+          if (jump_target & 3) \
+            address_error_exception((uint64_t)(int64_t)(int32_t)jump_target, 2); \
         } \
       } \
       else \
@@ -450,15 +450,13 @@ void InterpretOpcode(void)
 	case 16: /* Coprocessor 0 prefix */
 		switch ((op >> 21) & 0x1F) {
 		case 0: /* Coprocessor 0 opcode 0: MFC0 */
-			if (RT_OF(op) != 0) MFC0(op);
-			else                NOP(0);
+			MFC0(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 1: /* Coprocessor 0 opcode 1: DMFC0 */
-			if (RT_OF(op) != 0) DMFC0(op);
-			else                NOP(0);
+			DMFC0(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 4:
-		case 5: /* DMTC0 shares the low-word MTC0 write path. */
+		case 5: /* DMTC0: MTC0 writes all 64 bits already. */
 			MTC0(op); break;
 		case 16: case 17: case 18: case 19:
 		case 20: case 21: case 22: case 23:
@@ -482,21 +480,22 @@ void InterpretOpcode(void)
 	case 17: /* Coprocessor 1 prefix */
 		switch ((op >> 21) & 0x1F) {
 		case 0: /* Coprocessor 1 opcode 0: MFC1 */
-			if (RT_OF(op) != 0) MFC1(op);
-			else                NOP(0);
+			MFC1(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 1: /* Coprocessor 1 opcode 1: DMFC1 */
-			if (RT_OF(op) != 0) DMFC1(op);
-			else                NOP(0);
+			DMFC1(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 2: /* Coprocessor 1 opcode 2: CFC1 */
-			if (RT_OF(op) != 0) CFC1(op);
-			else                NOP(0);
+			CFC1(op); /* also into r0: see MOVE_TARGET */
 			break;
 		case 4: MTC1(op); break;
 		case 5: DMTC1(op); break;
 		case 6: CTC1(op); break;
 		case 8: /* Coprocessor 1 opcode 8: Branch on C1 condition... */
+			if ((op >> 16) & 0x1C) { /* rt 4-31: unimplemented (FPE) */
+				RESERVED(op);
+				break;
+			}
 			switch ((op >> 16) & 0x3) {
 			case 0: /* opcode 0: BC1F */
 				if (IS_RELATIVE_IDLE_LOOP(op, PC->addr)) BC1F_IDLE(op);
@@ -652,46 +651,16 @@ void InterpretOpcode(void)
 		if (RT_OF(op) != 0) DADDIU(op);
 		else                NOP(0);
 		break;
-	case 26: /* Major opcode 26: LDL */
-		if (RT_OF(op) != 0) LDL(op);
-		else                NOP(0);
-		break;
-	case 27: /* Major opcode 27: LDR */
-		if (RT_OF(op) != 0) LDR(op);
-		else                NOP(0);
-		break;
-	case 32: /* Major opcode 32: LB */
-		if (RT_OF(op) != 0) LB(op);
-		else                NOP(0);
-		break;
-	case 33: /* Major opcode 33: LH */
-		if (RT_OF(op) != 0) LH(op);
-		else                NOP(0);
-		break;
-	case 34: /* Major opcode 34: LWL */
-		if (RT_OF(op) != 0) LWL(op);
-		else                NOP(0);
-		break;
-	case 35: /* Major opcode 35: LW */
-		if (RT_OF(op) != 0) LW(op);
-		else                NOP(0);
-		break;
-	case 36: /* Major opcode 36: LBU */
-		if (RT_OF(op) != 0) LBU(op);
-		else                NOP(0);
-		break;
-	case 37: /* Major opcode 37: LHU */
-		if (RT_OF(op) != 0) LHU(op);
-		else                NOP(0);
-		break;
-	case 38: /* Major opcode 38: LWR */
-		if (RT_OF(op) != 0) LWR(op);
-		else                NOP(0);
-		break;
-	case 39: /* Major opcode 39: LWU */
-		if (RT_OF(op) != 0) LWU(op);
-		else                NOP(0);
-		break;
+	case 26: LDL(op); break; /* also into r0: see LOAD_TARGET */
+	case 27: LDR(op); break; /* also into r0: see LOAD_TARGET */
+	case 32: LB(op); break; /* also into r0: see LOAD_TARGET */
+	case 33: LH(op); break; /* also into r0: see LOAD_TARGET */
+	case 34: LWL(op); break; /* also into r0: see LOAD_TARGET */
+	case 35: LW(op); break; /* also into r0: see LOAD_TARGET */
+	case 36: LBU(op); break; /* also into r0: see LOAD_TARGET */
+	case 37: LHU(op); break; /* also into r0: see LOAD_TARGET */
+	case 38: LWR(op); break; /* also into r0: see LOAD_TARGET */
+	case 39: LWU(op); break; /* also into r0: see LOAD_TARGET */
 	case 40: SB(op); break;
 	case 41: SH(op); break;
 	case 42: SWL(op); break;
@@ -700,21 +669,12 @@ void InterpretOpcode(void)
 	case 45: SDR(op); break;
 	case 46: SWR(op); break;
 	case 47: CACHE(op); break;
-	case 48: /* Major opcode 48: LL */
-		if (RT_OF(op) != 0) LL(op);
-		else                NOP(0);
-		break;
+	case 48: LL(op); break; /* also into r0: see LOAD_TARGET */
 	case 49: LWC1(op); break;
 	case 52: LLD(op); break;
 	case 53: LDC1(op); break;
-	case 55: /* Major opcode 55: LD */
-		if (RT_OF(op) != 0) LD(op);
-		else                NOP(0);
-		break;
-	case 56: /* Major opcode 56: SC */
-		if (RT_OF(op) != 0) SC(op);
-		else                NOP(0);
-		break;
+	case 55: LD(op); break; /* also into r0: see LOAD_TARGET */
+	case 56: SC(op); break; /* also into r0: see LOAD_TARGET */
 	case 57: SWC1(op); break;
 	case 60: SCD(op); break;
 	case 61: SDC1(op); break;

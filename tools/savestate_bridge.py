@@ -69,6 +69,9 @@ PRVI_PAYLOAD = 12                   # main/savestates.h SAVESTATE_VI_PAYLOAD
 EVENT_QUEUE_CAPACITY = 16           # r4300/interrupt.h
 EVENT_QUEUE_SAVE_SIZE = EVENT_QUEUE_CAPACITY * 8 + 4   # the queue section's fixed size
 PRDC_PAYLOAD = 176                  # main/savestates.h SAVESTATE_DP_INGEST_PAYLOAD
+PRCP_PAYLOAD = 32                   # r4300/cp0.h CP0_SAVESTATE_PAYLOAD
+# The COP0 registers whose bits 63:32 PRCP holds, in payload order.
+PRCP_UPPER_REGS = ("context", "badvaddr", "entryhi", "epc", "xcontext", "errorepc")
 # Two-bit lanes (halfwords) per packed PRHR byte whose hidden bits are not 3.
 _NOT_FULL_LANES = bytes(sum(((b >> (2 * lane)) & 3) != 3 for lane in range(4)) for b in range(256))
 
@@ -300,7 +303,7 @@ def is_ours(version: int, body: bytes) -> bool:
     if len(body) < NEXT_BASE_SIZE + QUEUE_SIZE:
         return True
     offset = trailer_offset(body[:OURS_BASE_SIZE + QUEUE_SIZE + 8], OURS_BASE_SIZE)
-    return offset is not None and body[offset:offset + 4] in (b"PRDP", b"PRSP")
+    return offset is not None and body[offset:offset + 4] in (b"PRDP", b"PRCP", b"PRSP")
 
 
 def inspect(data: bytes) -> str:
@@ -320,6 +323,8 @@ def inspect(data: bytes) -> str:
         f"(FR={int(bool(status & CP0_STATUS_FR))})",
         "events      " + " ".join(f"{kind:#x}@{count:08x}" for kind, count in events),
         *([f"rdp noise   base primitive index {rdp_noise}"] if ours and (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
+        *([f"cpu state   cp0 bits 63:32 " + " ".join(f"{name} {cpu[name]:08x}" for name in PRCP_UPPER_REGS)
+           + f"  latch {cpu['latch']:016x}"] if ours and (cpu := cpu_trailer(body, base_size)) is not None else []),
         *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
         *([f"vi state    frame count {vi['frame_count']}  last drawn {vi['last_valid_frame_count']}  "
            f"previous blank {vi['previous_frame_blank']}"] if ours and (vi := vi_trailer(body, base_size)) is not None else []),
@@ -336,8 +341,8 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload: "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP saved
-    the state (docs/SAVESTATE_FORMAT.md).
+    payload: "PRCP", "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP
+    saved the state (docs/SAVESTATE_FORMAT.md).
     """
     offset = trailer_offset(body, queue_at)
     if offset is None:
@@ -361,6 +366,17 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 def rdp_trailer(body: bytes, queue_at: int) -> int | None:
     """The ParaLLEl-RDP noise-seed counter from a "PRDP" trailer after the event queue, if present."""
     return trailers(body, queue_at)[0]
+
+
+def cpu_trailer(body: bytes, queue_at: int) -> dict | None:
+    """The COP0 state from a version-1 "PRCP" chunk, if present: bits 63:32 of
+    the six 64-bit COP0 registers (by lower-case name) and the 64-bit latch.
+    Without it a load derives the upper halves from the low ones."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRCP" and version == 1 and len(payload) == PRCP_PAYLOAD:
+            *upper, latch_lo, latch_hi = struct.unpack_from("<8I", payload, 0)
+            return {**dict(zip(PRCP_UPPER_REGS, upper)), "latch": latch_hi << 32 | latch_lo}
+    return None
 
 
 def rsp_trailer(body: bytes, queue_at: int) -> dict | None:

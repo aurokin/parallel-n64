@@ -29,6 +29,7 @@
 #include "ai/ai_controller.h"
 #include "pi/pi_controller.h"
 #include "r4300/cp0_private.h"
+#include "r4300/tlb.h"
 #include "r4300/mi_controller.h"
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
@@ -74,7 +75,7 @@ void pifbootrom_hle_execute(struct device *dev)
       bsd_dom1_config = *(uint32_t*)dev->pi.cart_rom.rom;
     }
 
-    g_cp0_regs[CP0_STATUS_REG] = 0x34000000;
+    tlb_set_status(UINT32_C(0x34000000));
     g_cp0_regs[CP0_CONFIG_REG] = 0x7006e463;
 
     dev->sp.regs[SP_STATUS_REG] = 1;

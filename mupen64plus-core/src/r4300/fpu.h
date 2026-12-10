@@ -282,189 +282,95 @@ M64P_FPU_INLINE int fpu_unordered_d(const double *source, const double *target)
   return fpu_isnan_d(source) || fpu_isnan_d(target);
 }
 
-M64P_FPU_INLINE void c_f_s()
+#define FCR31_CAUSE_MASK     UINT32_C(0x0003F000)
+#define FCR31_CAUSE_INVALID  UINT32_C(0x00010000)
+#define FCR31_ENABLE_INVALID UINT32_C(0x00000800)
+#define FCR31_FLAG_INVALID   UINT32_C(0x00000040)
+
+/* The VR4300 marks a signaling NaN with the top mantissa bit set (bit 22 of a
+ * single, 51 of a double), the reverse of IEEE 754-2008 (ares
+ * cpu/interpreter-fpu.cpp snan; n64-systemtest cop1 labels 0x7FC00000 "qNAN"
+ * by the 2008 convention and expects it to signal). */
+M64P_FPU_INLINE int fpu_signaling_nan_s(const float *value)
 {
-  FCR31 &= ~FCR31_CMP_BIT;
+  uint32_t bits;
+  memcpy(&bits, value, sizeof(bits));
+  return (bits & UINT32_C(0x7fc00000)) == UINT32_C(0x7fc00000);
 }
-M64P_FPU_INLINE void c_un_s(const float *source,const float *target)
+M64P_FPU_INLINE int fpu_signaling_nan_d(const double *value)
 {
-  FCR31=fpu_unordered_s(source,target) ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-                          
-M64P_FPU_INLINE void c_eq_s(const float *source,const float *target)
-{
-  if (fpu_unordered_s(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ueq_s(const float *source,const float *target)
-{
-  if (fpu_unordered_s(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
+  uint64_t bits;
+  memcpy(&bits, value, sizeof(bits));
+  return (bits & UINT64_C(0x7ff8000000000000)) == UINT64_C(0x7ff8000000000000);
 }
 
-M64P_FPU_INLINE void c_olt_s(const float *source,const float *target)
+/* A compare with a NaN operand writes `condition` (true for the C.UN, C.UEQ,
+ * C.ULT, C.ULE, C.NGLE, C.NGL, C.NGE, C.NGT forms) and raises Invalid
+ * Operation when an operand is a signaling NaN, or for the signaling compares
+ * (C.SF to C.NGT) any NaN: the cause bit is set and, with Invalid enabled,
+ * the instruction takes a floating-point exception without writing the
+ * condition (returns nonzero); otherwise the flag is set too (ares
+ * cpu/interpreter-fpu.cpp XORDERED, fpeInvalidOperation; n64-systemtest
+ * cop1/compares.rs). Every compare first clears the causes, as every FPU
+ * operation does (ares fpuCheckStart). */
+M64P_FPU_INLINE int fpu_compare_unordered(int invalid, int condition)
 {
-  if (fpu_unordered_s(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ult_s(const float *source,const float *target)
-{
-  if (fpu_unordered_s(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_ole_s(const float *source,const float *target)
-{
-  if (fpu_unordered_s(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ule_s(const float *source,const float *target)
-{
-  if (fpu_unordered_s(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_sf_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  FCR31&=~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ngle_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  FCR31 = fpu_unordered_s(source,target) ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
+  if (invalid)
+  {
+    FCR31 |= FCR31_CAUSE_INVALID;
+    if (FCR31 & FCR31_ENABLE_INVALID)
+      return 1;
+    FCR31 |= FCR31_FLAG_INVALID;
+  }
+  FCR31 = condition ? FCR31 | FCR31_CMP_BIT : FCR31 & ~FCR31_CMP_BIT;
+  return 0;
 }
 
-M64P_FPU_INLINE void c_seq_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_s(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ngl_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_s(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
+#define FPU_COMPARE(name, type, fmt, signaling, unordered, ordered_result) \
+M64P_FPU_INLINE int name(const type *source, const type *target) \
+{ \
+  FCR31 &= ~FCR31_CAUSE_MASK; \
+  if (fpu_unordered_##fmt(source, target)) \
+    return fpu_compare_unordered((signaling) || fpu_signaling_nan_##fmt(source) \
+                                 || fpu_signaling_nan_##fmt(target), (unordered)); \
+  FCR31 = (ordered_result) ? FCR31 | FCR31_CMP_BIT : FCR31 & ~FCR31_CMP_BIT; \
+  return 0; \
 }
 
-M64P_FPU_INLINE void c_lt_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_s(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_nge_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_s(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
+FPU_COMPARE(c_f_s, float, s, 0, 0, 0)
+FPU_COMPARE(c_un_s, float, s, 0, 1, 0)
+FPU_COMPARE(c_eq_s, float, s, 0, 0, *source == *target)
+FPU_COMPARE(c_ueq_s, float, s, 0, 1, *source == *target)
+FPU_COMPARE(c_olt_s, float, s, 0, 0, *source < *target)
+FPU_COMPARE(c_ult_s, float, s, 0, 1, *source < *target)
+FPU_COMPARE(c_ole_s, float, s, 0, 0, *source <= *target)
+FPU_COMPARE(c_ule_s, float, s, 0, 1, *source <= *target)
+FPU_COMPARE(c_sf_s, float, s, 1, 0, 0)
+FPU_COMPARE(c_ngle_s, float, s, 1, 1, 0)
+FPU_COMPARE(c_seq_s, float, s, 1, 0, *source == *target)
+FPU_COMPARE(c_ngl_s, float, s, 1, 1, *source == *target)
+FPU_COMPARE(c_lt_s, float, s, 1, 0, *source < *target)
+FPU_COMPARE(c_nge_s, float, s, 1, 1, *source < *target)
+FPU_COMPARE(c_le_s, float, s, 1, 0, *source <= *target)
+FPU_COMPARE(c_ngt_s, float, s, 1, 1, *source <= *target)
 
-M64P_FPU_INLINE void c_le_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_s(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ngt_s(const float *source,const float *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_s(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
+FPU_COMPARE(c_f_d, double, d, 0, 0, 0)
+FPU_COMPARE(c_un_d, double, d, 0, 1, 0)
+FPU_COMPARE(c_eq_d, double, d, 0, 0, *source == *target)
+FPU_COMPARE(c_ueq_d, double, d, 0, 1, *source == *target)
+FPU_COMPARE(c_olt_d, double, d, 0, 0, *source < *target)
+FPU_COMPARE(c_ult_d, double, d, 0, 1, *source < *target)
+FPU_COMPARE(c_ole_d, double, d, 0, 0, *source <= *target)
+FPU_COMPARE(c_ule_d, double, d, 0, 1, *source <= *target)
+FPU_COMPARE(c_sf_d, double, d, 1, 0, 0)
+FPU_COMPARE(c_ngle_d, double, d, 1, 1, 0)
+FPU_COMPARE(c_seq_d, double, d, 1, 0, *source == *target)
+FPU_COMPARE(c_ngl_d, double, d, 1, 1, *source == *target)
+FPU_COMPARE(c_lt_d, double, d, 1, 0, *source < *target)
+FPU_COMPARE(c_nge_d, double, d, 1, 1, *source < *target)
+FPU_COMPARE(c_le_d, double, d, 1, 0, *source <= *target)
+FPU_COMPARE(c_ngt_d, double, d, 1, 1, *source <= *target)
 
-M64P_FPU_INLINE void c_f_d()
-{
-  FCR31 &= ~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_un_d(const double *source,const double *target)
-{
-  FCR31=fpu_unordered_d(source,target) ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-                          
-M64P_FPU_INLINE void c_eq_d(const double *source,const double *target)
-{
-  if (fpu_unordered_d(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ueq_d(const double *source,const double *target)
-{
-  if (fpu_unordered_d(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_olt_d(const double *source,const double *target)
-{
-  if (fpu_unordered_d(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ult_d(const double *source,const double *target)
-{
-  if (fpu_unordered_d(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_ole_d(const double *source,const double *target)
-{
-  if (fpu_unordered_d(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ule_d(const double *source,const double *target)
-{
-  if (fpu_unordered_d(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_sf_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  FCR31&=~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ngle_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  FCR31 = fpu_unordered_d(source,target) ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_seq_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_d(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ngl_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_d(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source==*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_lt_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_d(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_nge_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_d(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-
-M64P_FPU_INLINE void c_le_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_d(source,target)) {FCR31&=~FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
-M64P_FPU_INLINE void c_ngt_d(const double *source,const double *target)
-{
-  /* FIXME: also raise Invalid Operation on a NaN */
-  if (fpu_unordered_d(source,target)) {FCR31|=FCR31_CMP_BIT;return;}
-  FCR31 = *source<=*target ? FCR31|FCR31_CMP_BIT : FCR31&~FCR31_CMP_BIT;
-}
 
 
 M64P_FPU_INLINE void add_s(const float *source1,const float *source2,float *target)

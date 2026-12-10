@@ -530,6 +530,48 @@ static std::vector<Snapshot> yield_handoff(const Plugin &engine, void (*run_slic
 	return cuts;
 }
 
+// Read-only polling may repeat within one slice. A CPU write between cuts
+// and a loop-carried load must still change the instruction that exits.
+static std::vector<Snapshot> poll_handoff(const Plugin &engine, void (*run)(unsigned))
+{
+	start(engine);
+	submissions = 0;
+	const uint32_t program[] = {
+		0x40045000, 0x8c050000, 0x1085fffd, 0, 0x40003800, 0x40063800, 0x0000000d
+	};
+	std::memcpy(info.IMEM, program, sizeof(program));
+	sp_memory[0] = regs[12] = 0x80100000;
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	std::vector<Snapshot> cuts;
+	for (unsigned budget : {65u, 127u, 29u, 80u})
+	{
+		run(budget);
+		cuts.push_back(capture(engine));
+		if (regs[STATUS] & 1) fail("left a stable CP0 polling loop");
+	}
+	regs[12] = 0x80300000;
+	run(16);
+	cuts.push_back(capture(engine));
+	if (!(regs[STATUS] & 1) || cuts.back().state.sr[4] != regs[12] ||
+	    regs[7] != 1 || cuts.back().state.sr[6] != 1)
+		fail("lost an external DPC update or a semaphore read to zero");
+
+	// Chase DMEM pointers. The LW uses the previous iteration's result.
+	start(engine);
+	const uint32_t chase[] = {0x40045000, 0x8ca50000, 0x1485fffd, 0, 0x0000000d};
+	std::memcpy(info.IMEM, chase, sizeof(chase));
+	for (unsigned i = 0; i <= 32; ++i) sp_memory[i] = 4 * (i + 1);
+	regs[12] = 128;
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	run(99);
+	cuts.push_back(capture(engine));
+	run(64);
+	cuts.push_back(capture(engine));
+	if (!(regs[STATUS] & 1) || cuts.back().state.sr[5] != 128)
+		fail("a loop-carried DMEM load was skipped");
+	return cuts;
+}
+
 static void patch_suspended_code()
 {
 	start(parallel);
@@ -557,6 +599,11 @@ int main()
 	for (size_t i = 0; i < reference.size(); i++)
 		if (std::memcmp(&reference[i], &candidate[i], sizeof(Snapshot)))
 			fail("the engines disagree at the CPU yield handoff");
+	const auto interpreter_polls = poll_handoff(cxd4, cxd4_run_slice);
+	const auto jit_polls = poll_handoff(parallel, parallelRSPRunSlice);
+	for (size_t i = 0; i < interpreter_polls.size(); ++i)
+		if (std::memcmp(&interpreter_polls[i], &jit_polls[i], sizeof(Snapshot)))
+			fail("the engines disagree inside a CP0 polling loop");
 	patch_suspended_code();
     const Result original = sliced(false);
     same("CXD4 mid-slice reload", original, sliced(true));

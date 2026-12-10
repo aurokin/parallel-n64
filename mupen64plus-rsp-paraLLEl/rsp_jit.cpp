@@ -19,6 +19,8 @@ using namespace std;
 #define JIT_REGISTER_NEXT_PC JIT_R0
 
 #define JIT_FRAME_SIZE 256
+#define POLL_HEAD_SLOT (-JIT_FRAME_SIZE + 4 * int(sizeof(jit_word_t)))
+#define POLL_CREDIT_SLOT (-JIT_FRAME_SIZE + 5 * int(sizeof(jit_word_t)))
 
 #if __WORDSIZE == 32
 #undef jit_ldxr_ui
@@ -408,6 +410,11 @@ void CPU::init_jit_thunks()
 	if (state.budgeted)
 	{
 		if (JIT_V_NUM > 3)
+		{
+			jit_movi(JIT_REGISTER_MODE, -1);
+			jit_stxi(POLL_HEAD_SLOT, JIT_FP, JIT_REGISTER_MODE);
+		}
+		if (JIT_V_NUM > 3)
 			jit_ldxi_ui(JIT_REGISTER_CREDIT, JIT_REGISTER_STATE, offsetof(CPUState, remaining));
 		jit_ldxi(JIT_REGISTER_MODE, JIT_REGISTER_STATE, offsetof(CPUState, resume_entry));
 		auto *fresh = jit_beqi(JIT_REGISTER_MODE, 0);
@@ -662,8 +669,34 @@ void CPU::jit_handle_impossible_delay_slot(jit_state_t *_jit, const InstructionI
 		jit_patch(nobranch);
 }
 
+// A taken iteration of this single-backedge loop reproduces the same GPRs
+// next time. Its inputs are stable until the CPU regains control. Exclude
+// semaphore reads, stores, vector operations and loop-carried dependencies.
+static unsigned polling_period(const uint32_t *imem, uint32_t head, uint32_t slot)
+{
+	if (head > slot || imem[slot / 4] != 0) return 0;
+	unsigned length = (slot - head) / 4 + 1;
+	if (length < 3 || length > 16 || (length & (length - 1))) return 0;
+	unsigned condition = imem[slot / 4 - 1] >> 26;
+	if (condition != 4 && condition != 5) return 0;
+	uint32_t written = 0, inputs = 0;
+	bool polls = false;
+	for (unsigned i = head / 4; i < slot / 4 - 1; ++i)
+	{
+		uint32_t op = imem[i], rs = (op >> 21) & 31, rt = (op >> 16) & 31;
+		if (!op) continue;
+		if ((op >> 21) == (16u << 5) && ((op >> 11) & 15) != CP0_REGISTER_SP_SEMAPHORE)
+			polls = true;
+		else if ((op >> 26) == 35 || ((op >> 26) >= 12 && (op >> 26) <= 14))
+			inputs |= (1u << rs) & ~written;
+		else return 0;
+		if (rt) written |= 1u << rt;
+	}
+	return polls && !(written & inputs) ? length : 0;
+}
+
 void CPU::jit_handle_delay_slot(jit_state_t *_jit, const InstructionInfo &last_info,
-                                uint32_t base_pc, uint32_t end_pc)
+                                uint32_t base_pc, uint32_t end_pc, uint32_t slot_pc)
 {
 	unsigned scratch_cond_reg = 0;
 	if (last_info.conditional)
@@ -695,7 +728,30 @@ void CPU::jit_handle_delay_slot(jit_state_t *_jit, const InstructionInfo &last_i
 		{
 			// Patch this up later.
 			unsigned local_index = (last_info.branch_target - base_pc) >> 2;
-			local_branches.push_back({ jit_bnei(scratch_cond_reg, 0), local_index });
+			unsigned period = state.budgeted && JIT_V_NUM > 3 ?
+			        polling_period(state.imem, last_info.branch_target, slot_pc) : 0;
+			if (period)
+			{
+				// Two consecutive taken backedges in this native activation prove
+				// that one whole iteration ran. Charge all complete repeats and
+				// execute the remaining instructions at their ordinary boundaries.
+				auto *fallthrough = jit_beqi(scratch_cond_reg, 0);
+				jit_ldxi(JIT_REGISTER_MODE, JIT_FP, POLL_HEAD_SLOT);
+				auto *first = jit_bnei(JIT_REGISTER_MODE, last_info.branch_target);
+				jit_ldxi(JIT_REGISTER_MODE, JIT_FP, POLL_CREDIT_SLOT);
+				jit_subr(JIT_REGISTER_MODE, JIT_REGISTER_MODE, JIT_REGISTER_CREDIT);
+				auto *different = jit_bnei(JIT_REGISTER_MODE, period);
+				jit_andi(JIT_REGISTER_CREDIT, JIT_REGISTER_CREDIT, period - 1);
+				jit_patch(different);
+				jit_patch(first);
+				jit_movi(JIT_REGISTER_MODE, last_info.branch_target);
+				jit_stxi(POLL_HEAD_SLOT, JIT_FP, JIT_REGISTER_MODE);
+				jit_stxi(POLL_CREDIT_SLOT, JIT_FP, JIT_REGISTER_CREDIT);
+				local_branches.push_back({ jit_jmpi(), local_index });
+				jit_patch(fallthrough);
+			}
+			else
+				local_branches.push_back({ jit_bnei(scratch_cond_reg, 0), local_index });
 		}
 		else
 		{
@@ -1523,6 +1579,20 @@ void CPU::jit_instruction(jit_state_t *_jit, uint32_t pc, uint32_t instr,
 		{
 		case 000: // MFC0
 		{
+			// Under Count timing only the semaphore has a read side effect.
+			// Read the live register at this instruction without spilling the GPR window.
+			if (state.budgeted && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
+			{
+				if (rt)
+				{
+					unsigned dst = regs.modify_mips_register(_jit, rt);
+					jit_ldxi(dst, JIT_REGISTER_STATE, offsetof(CPUState, cp0) +
+					         offsetof(CP0, cr) + (rd & 15) * sizeof(uint32_t *));
+					jit_ldxi_i(dst, dst, 0);
+					regs.unlock_mips_register(rt);
+				}
+				break;
+			}
 			regs.flush_register_window(_jit);
 
 			jit_begin_call(_jit);
@@ -1986,7 +2056,7 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 		else if (!inst_info.handles_delay_slot && last_info.branch)
 		{
 			// Normal handling of the delay slot.
-			jit_handle_delay_slot(_jit, last_info, pc_word << 2, (pc_word + instruction_count) << 2);
+			jit_handle_delay_slot(_jit, last_info, pc_word << 2, (pc_word + instruction_count) << 2, (pc_word + i) << 2);
 		}
 		last_info = inst_info;
 	}

@@ -98,6 +98,11 @@ typedef struct _rsp_plugin_functions
 	ptr_RspSetState         setState;
 	void (*runSlice)(unsigned instructions);
 	void (*imemChanged)(void);
+	/* Issues up to `instructions` that no other processor can observe,
+	 * stopping before BREAK, any MTC0 or a semaphore read (a pending branch
+	 * is kept as runSlice keeps it); returns how many it issued. NULL when
+	 * the plugin cannot. */
+	unsigned (*runPrivate)(unsigned instructions);
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;

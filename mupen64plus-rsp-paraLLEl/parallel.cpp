@@ -60,10 +60,14 @@ extern "C"
 		RSP::cpu.get_state().resume_entry = nullptr;
 	}
 
-	EXPORT void CALL parallelRSPRunSlice(unsigned instructions)
+	// Issues up to `instructions` on the Count budget and returns how many
+	// ran. A private run also stops before BREAK, any MTC0 or a semaphore
+	// read, the instructions another processor can observe or that read
+	// state with a side effect (rsp_plugin_functions.runPrivate).
+	static unsigned run_slice(unsigned instructions, bool private_only)
 	{
 		if (!instructions || (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
-			return;
+			return 0;
 		RSP::cpu.set_budgeted(true);
 		if (RSP::external_imem_changed)
 		{
@@ -75,9 +79,23 @@ extern "C"
 		if (state.pc != pc) state.resume_entry = nullptr;
 		state.pc = pc;
 		state.remaining = instructions;
+		state.private_only = private_only;
 		while (state.remaining && !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
-			RSP::cpu.run();
+			if (RSP::cpu.run() == RSP::MODE_BUDGET)
+				break;
+		state.private_only = false;
 		*RSP::rsp.SP_PC_REG = 0x04001000 | (state.pc & 0xffc);
+		return instructions - state.remaining;
+	}
+
+	EXPORT unsigned CALL parallelRSPRunPrivate(unsigned instructions)
+	{
+		return run_slice(instructions, true);
+	}
+
+	EXPORT void CALL parallelRSPRunSlice(unsigned instructions)
+	{
+		run_slice(instructions, false);
 	}
 
 	EXPORT unsigned int CALL parallelRSPDoRspCycles(unsigned int cycles)

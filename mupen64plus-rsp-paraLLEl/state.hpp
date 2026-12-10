@@ -134,6 +134,9 @@ struct CPUState
 	CP0 cp0;
 	uint32_t remaining = 0;
 	bool budgeted = false;
+	// Compiled code exits before an observable instruction (BREAK, MTC0,
+	// semaphore MFC0) while set; see parallelRSPRunPrivate.
+	bool private_only = false;
 	// Host-only entry into a suspended compiled region. Its guest state
 	// has already been written back and survives discarding this pointer.
 	void *resume_entry = nullptr;

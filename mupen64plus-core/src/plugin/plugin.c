@@ -206,7 +206,7 @@ static m64p_error plugin_start_input(void)
 
 /* RSP. Each plugin also exposes its register file for savestates. */
 extern void cxd4_run_slice(unsigned instructions);
-#define DEFINE_RSP(X, slice, invalidate) \
+#define DEFINE_RSP(X, slice, invalidate, private_run) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
@@ -220,14 +220,15 @@ extern void cxd4_run_slice(unsigned instructions);
         X##InitiateRSP, \
         X##RomClosed, \
         X##GetState, \
-        X##SetState, slice, invalidate \
+        X##SetState, slice, invalidate, private_run \
     }
 
-DEFINE_RSP(cxd4, cxd4_run_slice, NULL);
+DEFINE_RSP(cxd4, cxd4_run_slice, NULL, NULL);
 #ifdef HAVE_PARALLEL_RSP
 extern void parallelRSPRunSlice(unsigned instructions);
 extern void parallelRSPIMEMChanged(void);
-DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged);
+extern unsigned parallelRSPRunPrivate(unsigned instructions);
+DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged, parallelRSPRunPrivate);
 #endif
 
 rsp_plugin_functions rsp;

@@ -1973,6 +1973,7 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 	{
 		jit_node_t *branch;
 		jit_node_t *instruction;
+		jit_node_t *barrier;
 		uint32_t pc;
 		RegisterCache cache;
 		InstructionInfo previous;
@@ -2012,8 +2013,26 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 		{
 			// The credit stays live across local and chained branches. A borrow
 			// exits before this instruction, with the previous branch still pending.
-			auto *instruction = i && JIT_V_NUM > 3 ? jit_label() : nullptr;
-			jit_node_t *empty;
+			jit_node_t *instruction = nullptr;
+			jit_node_t *empty, *barrier = nullptr;
+			// BREAK, MTC0 and the semaphore's test-and-set MFC0 are the
+			// instructions a private run must not issue.
+			const unsigned cop = instr >> 21;
+			const bool visible = (instr & 0xfc00003f) == 13 ||
+			                     cop == ((16 << 5) | 4) ||
+			                     (cop == (16 << 5) && ((instr >> 11) & 15) == 7);
+			if (visible)
+			{
+				auto reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
+				// Allocation can spill an architectural register. Resuming
+				// reconstitutes the post-spill window, so never redo that spill.
+				if (i && JIT_V_NUM > 3) instruction = jit_label();
+				jit_ldxi_uc(reg, JIT_REGISTER_STATE, offsetof(CPUState, private_only));
+				barrier = jit_bnei(reg, 0);
+				regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
+			}
+			else if (i && JIT_V_NUM > 3)
+				instruction = jit_label();
 			if (JIT_V_NUM > 3)
 				empty = jit_bosubi_u(JIT_REGISTER_CREDIT, 1);
 			else
@@ -2025,7 +2044,7 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 				jit_stxi_i(offsetof(CPUState, remaining), JIT_REGISTER_STATE, reg);
 				regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
 			}
-			exits.push_back({empty, instruction, (pc_word + i) << 2, regs, last_info});
+			exits.push_back({empty, instruction, barrier, (pc_word + i) << 2, regs, last_info});
 		}
 
 		InstructionInfo inst_info = {};
@@ -2092,6 +2111,7 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 		regs = exit.cache;
 		if (JIT_V_NUM > 3)
 			jit_movi(JIT_REGISTER_CREDIT, 0);
+		if (exit.barrier) jit_patch(exit.barrier);
 		jit_end_of_block(_jit, exit.pc, exit.previous, true, resume);
 	}
 

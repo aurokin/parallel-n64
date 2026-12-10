@@ -376,14 +376,17 @@ static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
 }
 
 /* One RSP issue clock per instruction. Four ticks per architectural
- * Count and three per issue clock; retain thirds across observation points. */
-void rsp_sync(struct rsp_core *sp)
+ * Count and three per issue clock; retain thirds across observation points.
+ * `prepaid` instructions of this budget were already issued privately
+ * (run_idle_private), which never exceeds it. */
+static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
 {
     if (!sp->active) return;
     cp0_update_count();
     uint32_t now = r4300_cp0_regs()[CP0_COUNT_REG];
     uint64_t ticks = 4ull * (uint32_t)(now - sp->last_count) + sp->phase;
-    unsigned budget = ticks / 3;
+    unsigned issued = ticks / 3;
+    unsigned budget = issued > prepaid ? issued - prepaid : 0;
     sp->phase = ticks % 3;
     sp->last_count = now;
     if (!budget) return;
@@ -400,10 +403,22 @@ void rsp_sync(struct rsp_core *sp)
     if (mi != sp->r4300->mi.regs[MI_INTR_REG]) check_interrupt();
 }
 
+void rsp_sync(struct rsp_core *sp)
+{
+    sync_after_private(sp, 0);
+}
+
+/* A periodic wake whose budget already includes `prepaid` private
+ * instructions. */
+void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid)
+{
+    sync_after_private(sp, prepaid);
+    if (sp->active) add_interrupt_event(RSP_SLICE_INT, 48);
+}
+
 void rsp_slice_event(struct rsp_core *sp)
 {
-    rsp_sync(sp);
-    if (sp->active) add_interrupt_event(RSP_SLICE_INT, 48);
+    rsp_idle_slice_event(sp, 0);
 }
 
 void do_SP_Task(struct rsp_core* sp)

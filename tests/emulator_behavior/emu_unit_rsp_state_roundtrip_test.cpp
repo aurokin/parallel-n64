@@ -21,6 +21,7 @@ extern "C"
 unsigned int cxd4DoRspCycles(unsigned int cycles);
 void cxd4_run_slice(unsigned instructions);
 void parallelRSPRunSlice(unsigned instructions);
+unsigned parallelRSPRunPrivate(unsigned instructions);
 void parallelRSPIMEMChanged(void);
 void cxd4InitiateRSP(RSP_INFO info, unsigned int *cycle_count);
 int cxd4GetState(struct rsp_arch_state *state);
@@ -572,6 +573,55 @@ static std::vector<Snapshot> poll_handoff(const Plugin &engine, void (*run)(unsi
 	return cuts;
 }
 
+// paraLLEl-RSP's private run (rsp_plugin_functions.runPrivate) stops before
+// any MTC0, a semaphore read or BREAK, including an MTC0 in a delay slot with
+// the branch still pending, and leaves exactly the state CXD4 reaches after
+// issuing the same number of instructions. Each stop is then taken as an
+// ordinary one-instruction slice on both engines.
+static void private_handoff()
+{
+	const uint32_t program[] = {
+		ori(1, 0, 5), addiu(1, 1, 1), sw(1, 0), MFC0_STATUS_T0,
+		0x10000002, mtc0(1, 0), ori(6, 0, 6),        // BEQ zero, zero, +2; MTC0 in the slot
+		ori(3, 0, 7), 0x40043800, ori(5, 0, 9), 0x0000000d,
+	};
+	struct Step { unsigned private_max, expect, ordinary; };
+	const Step steps[] = {
+		{ 3, 3, 0 },    // a short limit is honoured
+		{ 100, 2, 1 },  // stops before the delay-slot MTC0, which then runs
+		{ 100, 1, 1 },  // the branch target, then the semaphore read
+		{ 100, 1, 1 },  // up to BREAK
+	};
+	start(cxd4);
+	std::memcpy(info.IMEM, program, sizeof(program));
+	regs[STATUS] = 0x40;
+	start(parallel);
+	std::memcpy(info.IMEM, program, sizeof(program));
+	parallelRSPIMEMChanged();
+	regs[STATUS] = 0x40;
+	// Both engines share the register block and SP memory, so each step
+	// starts from the same snapshot on each.
+	Snapshot jit = capture(parallel);
+	for (const Step &step : steps)
+	{
+		const Snapshot before = jit;
+		restore(parallel, before);
+		const unsigned issued = parallelRSPRunPrivate(step.private_max);
+		if (issued != step.expect)
+			fail("the private run stopped at the wrong instruction");
+		if (step.ordinary)
+			parallelRSPRunSlice(step.ordinary);
+		jit = capture(parallel);
+		restore(cxd4, before);
+		cxd4_run_slice(issued + step.ordinary);
+		const Snapshot reference = capture(cxd4);
+		if (std::memcmp(&reference, &jit, sizeof(Snapshot)))
+			fail("a private run disagrees with CXD4");
+	}
+	if (regs[STATUS] != 0x43 || jit.state.sr[5] != 9 || jit.state.sr[6] != 0 || regs[7] != 1)
+		fail("the private-run program did not finish as written");
+}
+
 static void patch_suspended_code()
 {
 	start(parallel);
@@ -604,6 +654,7 @@ int main()
 	for (size_t i = 0; i < interpreter_polls.size(); ++i)
 		if (std::memcmp(&interpreter_polls[i], &jit_polls[i], sizeof(Snapshot)))
 			fail("the engines disagree inside a CP0 polling loop");
+	private_handoff();
 	patch_suspended_code();
     const Result original = sliced(false);
     same("CXD4 mid-slice reload", original, sliced(true));

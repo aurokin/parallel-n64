@@ -24,6 +24,8 @@
 #include <string.h>
 
 struct device g_dev;
+/* savestates.c finishes a CPU write in flight when loading a state without PRPI. */
+int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch) { (void)pi; (void)latch; return 0; }
 m64p_rom_settings ROM_SETTINGS;
 gfx_plugin_functions gfx;
 rsp_plugin_functions rsp;
@@ -139,7 +141,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    queue_at = size - RSP_TRAILER_SIZE - EVENT_QUEUE_SAVE_SIZE;   /* no renderer: PRSP only */
+    /* No renderer: PRPI and PRSP only. */
+    queue_at = size - SAVESTATE_PI_CHUNK_SIZE - RSP_TRAILER_SIZE - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -149,10 +152,12 @@ int main(void)
     assert(memcmp(data, again, size) == 0);
     for (i = queue_at + 8 * 3 + 4; i < queue_at + EVENT_QUEUE_SAVE_SIZE; i++)
         assert(data[i] == 0);
-    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRPI", 4) == 0);
+    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE + SAVESTATE_PI_CHUNK_SIZE, "PRSP", 4) == 0);
     free(again);
 
-    /* It loads: three events, then PRSP after the padding (the lock comes back). */
+    /* It loads: three events, then PRPI and PRSP after the padding (the lock
+     * comes back). */
     free(data);
     g_dev.sp.rsp_task_locked = 1;
     data = save_exact(&size, 0);
@@ -176,7 +181,7 @@ int main(void)
     free(old);
     free(data);
 
-    /* A full queue: no padding, all 16 events, PRSP right after. */
+    /* A full queue: no padding, all 16 events, the trailers right after. */
     pending = EVENT_QUEUE_CAPACITY;
     g_dev.sp.rsp_task_locked = 1;
     data = save_exact(&size, 0);

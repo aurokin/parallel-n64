@@ -205,6 +205,15 @@ def check_rdp_trailer(source):
     # Without the PRDP noise trailer the chunk is still found.
     assert "status timeout 16" in bridge.inspect(source + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload)
     assert "rdp noise" not in bridge.inspect(source)
+    # A PRPI chunk (the bus value of a cartridge write in flight) sits before
+    # PRSP; it is ours only, reported, and the chunks after it are still found.
+    with_pi = with_trailer + b"PRPI" + struct.pack("<3I", 1, 4, 0x11de5286) + with_rsp[len(with_trailer):]
+    assert bridge.to_gliden64(with_pi) == bridge.to_gliden64(source), "the PI chunk is ours only"
+    report = bridge.inspect(with_pi)
+    assert "pi bus      write in flight: 11de5286" in report
+    assert "rsp state   task locked True" in report
+    assert "write in flight: none" in bridge.inspect(source + b"PRPI" + struct.pack("<3I", 1, 4, 0))
+    assert "pi bus" not in bridge.inspect(with_rsp)
     # A PRVI chunk after PRSP (the VI frame counter) is ours only too, and reported.
     with_vi = with_rsp + b"PRVI" + struct.pack("<5I", 1, 12, 4242, 4241, 1)
     assert bridge.to_gliden64(with_vi) == bridge.to_gliden64(source), "the VI chunk is ours only"

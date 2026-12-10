@@ -85,6 +85,15 @@ bytes; goldens are replaced with a justification naming this amendment. Older
 states load with a fresh renderer's counter, which is what the scenario runner's
 fresh-process loads already had.
 
+Amendment (2026-12-10): states also carry a `PRPI` chunk, before `PRSP`, with
+the PI bus value of a CPU write to cartridge space still in flight
+([savestate trailers](../SAVESTATE_FORMAT.md)); the write's end is already in
+the event queue. A state saved during such a write (about 100 Count after
+it) continues as the saving run did. It is written in every state, so every
+end-state hash recorded before it changes; goldens are replaced with a
+justification naming this amendment. Older states load with no write in
+flight.
+
 ## Consequences
 
 - Recorded agent play becomes a durable regression corpus; future play follows the

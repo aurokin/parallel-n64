@@ -300,7 +300,7 @@ def is_ours(version: int, body: bytes) -> bool:
     if len(body) < NEXT_BASE_SIZE + QUEUE_SIZE:
         return True
     offset = trailer_offset(body[:OURS_BASE_SIZE + QUEUE_SIZE + 8], OURS_BASE_SIZE)
-    return offset is not None and body[offset:offset + 4] in (b"PRDP", b"PRSP")
+    return offset is not None and body[offset:offset + 4] in (b"PRDP", b"PRPI", b"PRSP")
 
 
 def inspect(data: bytes) -> str:
@@ -320,6 +320,8 @@ def inspect(data: bytes) -> str:
         f"(FR={int(bool(status & CP0_STATUS_FR))})",
         "events      " + " ".join(f"{kind:#x}@{count:08x}" for kind, count in events),
         *([f"rdp noise   base primitive index {rdp_noise}"] if ours and (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
+        *([f"pi bus      write in flight: {f'{pi_bus:08x}' if pi_bus else 'none'}"]
+          if ours and (pi_bus := pi_trailer(body, base_size)) is not None else []),
         *([f"rsp state   task locked {rsp['task_locked']}  status timeout {rsp['status_timeout']}"] if ours and (rsp := rsp_trailer(body, base_size)) is not None else []),
         *([f"vi state    frame count {vi['frame_count']}  last drawn {vi['last_valid_frame_count']}  "
            f"previous blank {vi['previous_frame_blank']}"] if ours and (vi := vi_trailer(body, base_size)) is not None else []),
@@ -336,7 +338,7 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload: "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP saved
+    payload: "PRPI", "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP saved
     the state (docs/SAVESTATE_FORMAT.md).
     """
     offset = trailer_offset(body, queue_at)
@@ -361,6 +363,14 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 def rdp_trailer(body: bytes, queue_at: int) -> int | None:
     """The ParaLLEl-RDP noise-seed counter from a "PRDP" trailer after the event queue, if present."""
     return trailers(body, queue_at)[0]
+
+
+def pi_trailer(body: bytes, queue_at: int) -> int | None:
+    """The PI bus value of a CPU write in flight from a version-1 "PRPI" chunk (0: none), if present."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRPI" and version == 1 and len(payload) == 4:
+            return struct.unpack("<I", payload)[0]
+    return None
 
 
 def rsp_trailer(body: bytes, queue_at: int) -> dict | None:

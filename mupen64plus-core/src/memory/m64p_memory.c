@@ -904,6 +904,41 @@ static void write_rom(void)
     writew(write_cart_rom, &g_dev.pi, address, cpu_word);
 }
 
+static void write_romb(void)
+{
+    writeb(write_cart_rom, &g_dev.pi, address, cpu_byte);
+}
+
+static void write_romh(void)
+{
+    writeh(write_cart_rom, &g_dev.pi, address, cpu_hword);
+}
+
+static void write_romd(void)
+{
+    writed(write_cart_rom, &g_dev.pi, address, cpu_dword);
+}
+
+static void read_cart_unmapped_word(void)
+{
+    readw(read_cart_unmapped, &g_dev.pi, address, rdword);
+}
+
+static void read_cart_unmappedb(void)
+{
+    readb(read_cart_unmapped, &g_dev.pi, address, rdword);
+}
+
+static void read_cart_unmappedh(void)
+{
+    readh(read_cart_unmapped, &g_dev.pi, address, rdword);
+}
+
+static void read_cart_unmappedd(void)
+{
+    readd(read_cart_unmapped, &g_dev.pi, address, rdword);
+}
+
 static void read_is_viewer_word(void)
 {
     readw(read_is_viewer, &g_dev.pi, address, rdword);
@@ -1361,16 +1396,19 @@ void poweron_memory(void)
 
    /* map cart ROM */
 
+   /* Uncached stores of any width reach the cartridge bus (pi/cart_rom.c),
+    * also past the end of the ROM. */
    for(i = 0; i < (g_dev.pi.cart_rom.rom_size >> 16); ++i)
    {
       map_region(0x9000+i, M64P_MEM_ROM, R(rom), W(nothing));
-      map_region(0xb000+i, M64P_MEM_ROM, R(rom),
-            write_nothingb, write_nothingh, write_rom, write_nothingd);
+      map_region(0xb000+i, M64P_MEM_ROM, R(rom), W(rom));
    }
    for(i = (g_dev.pi.cart_rom.rom_size >> 16); i < 0xfc0; ++i)
    {
       map_region(0x9000+i, M64P_MEM_NOTHING, RW(nothing));
-      map_region(0xb000+i, M64P_MEM_NOTHING, RW(nothing));
+      map_region(0xb000+i, M64P_MEM_NOTHING,
+            read_cart_unmappedb, read_cart_unmappedh, read_cart_unmapped_word, read_cart_unmappedd,
+            W(rom));
    }
 
    /* IS-Viewer debug output, only when asked for (see pi/is_viewer.h). */

@@ -57,6 +57,20 @@ int validate_pi_request(struct pi_controller *pi)
    return 1;
 }
 
+int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch)
+{
+   /* Legacy DMA states can have both busy bits; only a CPU write qualifies. */
+   if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY)) != PI_STATUS_IO_BUSY)
+      return 0;
+
+   /* validate_pi_request accepted the write with an empty PI queue and no
+    * DMA can start while it is pending, so the queued event is its own. */
+   *latch = pi->cart_rom.last_write;
+   pi->regs[PI_STATUS_REG] &= ~PI_STATUS_IO_BUSY;
+   remove_event(PI_INT);
+   return 1;
+}
+
 static int validate_pi_dma_request(struct pi_controller *pi)
 {
    /* Keep existing DMA overlap behavior. An IO-only event belongs to its

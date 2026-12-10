@@ -1,4 +1,6 @@
-/* Cartridge write echoes expire with IO, without a DMA completion IRQ. */
+/* Cartridge bus writes: the first write of a busy period owns the bus, the
+ * next cartridge read returns its value and finishes it, and its expiry
+ * raises no DMA completion interrupt (n64-systemtest cart-writing). */
 #include "main/device.h"
 #include "memory/memory.h"
 #undef NDEBUG
@@ -32,6 +34,20 @@ void poweron_dd_rom(struct dd_rom* r) { (void)r; }
 static uint32_t ram[64];
 static uint32_t cartridge[4] = {0xfc000000, 0x11223344, 0x55667788, 0x99aabbcc};
 
+static void start_dma(struct pi_controller *pi)
+{
+    pi->regs[PI_CART_ADDR_REG] = 0x10000000;
+    pi->regs[PI_DRAM_ADDR_REG] = 0;
+    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+}
+
+static uint32_t read_word(struct pi_controller *pi)
+{
+    uint32_t word;
+    read_cart_rom(pi, 0x10000000, &word);
+    return word;
+}
+
 static void fire_pi(struct pi_controller *pi)
 {
     assert(pending);
@@ -42,6 +58,7 @@ static void fire_pi(struct pi_controller *pi)
 int main(void)
 {
     struct pi_controller *pi = &g_dev.pi;
+    unsigned old_events, old_interrupts, old_removals;
     pi->r4300 = &g_dev.r4300;
     pi->ri = &g_dev.ri;
     pi->ri->rdram.dram = ram;
@@ -49,101 +66,94 @@ int main(void)
     init_cart_rom(&pi->cart_rom, (uint8_t*)cartridge, sizeof(cartridge));
     poweron_cart_rom(&pi->cart_rom);
     g_rom_size = sizeof(cartridge);
-    uint32_t word;
 
+    /* The next read returns the written value and finishes the write. */
     write_cart_rom(pi, 0x10000000, 0, ~0u);
     assert(pi->regs[PI_STATUS_REG] == PI_STATUS_IO_BUSY);
     assert(events == 1 && event_type == PI_INT && event_delay == 0x1000);
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0);
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0); /* The write echo lasts until IO completion. */
+    assert(read_word(pi) == 0);
+    assert(pi->regs[PI_STATUS_REG] == 0 && pending == 0 && removals == 1);
+    assert(read_word(pi) == 0xfc000000);
+    assert(interrupts == 0);
+
+    /* Only the first write of a busy period reaches the bus; a narrow write
+     * puts its own lane on it. */
+    write_cart_rom(pi, 0x10000004, 0xaabbccdd, 0xffff0000);
+    write_cart_rom(pi, 0x10000000, 0x11223344, ~0u);
+    assert(events == 2 && pending == 1);
+    assert(pi->regs[PI_STATUS_REG] == (PI_STATUS_IO_BUSY | PI_STATUS_ERROR));
+    assert(read_word(pi) == 0xaabb0000);
+    assert(read_word(pi) == 0xfc000000);
+    assert(pi->regs[PI_STATUS_REG] == PI_STATUS_ERROR && pending == 0);
+
+    /* A write that expires unread raises no interrupt and leaves ROM reads. */
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
+    write_cart_rom(pi, 0x10000000, 0x55555555, ~0u);
     fire_pi(pi);
     assert(pi->regs[PI_STATUS_REG] == 0 && interrupts == 0);
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xfc000000);
+    assert(read_word(pi) == 0xfc000000);
 
-    /* Idle reads are independent of the old bus latch. */
-    pi->cart_rom.last_write = 0;
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xfc000000);
-
-    write_cart_rom(pi, 0x10000000, 0xaabbccdd, 0xffff0000);
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xaabb0000);
+    /* A DMA cannot start while a write is pending. */
     memset(ram, 0x5a, sizeof(ram));
-    pi->regs[PI_CART_ADDR_REG] = 0x10000000;
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    write_cart_rom(pi, 0x10000000, 0, ~0u);
+    old_events = events;
+    start_dma(pi);
     assert(pi->regs[PI_STATUS_REG] == (PI_STATUS_IO_BUSY | PI_STATUS_ERROR));
-    assert(events == 2 && ram[0] == 0x5a5a5a5a);
+    assert(events == old_events && ram[0] == 0x5a5a5a5a);
     write_pi_regs(pi, PI_RD_LEN_REG * 4, 1, ~0u);
-    assert(events == 2 && cartridge[0] == 0xfc000000);
+    assert(events == old_events && cartridge[0] == 0xfc000000);
     fire_pi(pi);
     assert(interrupts == 0);
 
+    /* During a DMA, reads see the ROM and a write cannot replace its event. */
     pi->regs[PI_STATUS_REG] = 0;
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    start_dma(pi);
     assert(pi->regs[PI_STATUS_REG] & PI_STATUS_DMA_BUSY);
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xfc000000);
-    assert(events == 3);
+    old_events = events;
+    assert(read_word(pi) == 0xfc000000 && pending == 1);
     write_cart_rom(pi, 0x10000000, 0x12340000, ~0u);
     assert(pi->regs[PI_STATUS_REG] & PI_STATUS_ERROR);
-    assert(events == 3); /* A busy write cannot replace the active DMA event. */
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xfc000000);
+    assert(events == old_events);
+    assert(read_word(pi) == 0xfc000000);
     fire_pi(pi);
     assert(interrupts == 1);
     assert(!(pi->regs[PI_STATUS_REG] & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY)));
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xfc000000);
+    assert(read_word(pi) == 0xfc000000);
+
     /* Reset aborts the active operation and clears sticky request errors. */
+    old_removals = removals;
     write_cart_rom(pi, 0x10000000, 0, ~0u);
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    start_dma(pi);
     assert(pi->regs[PI_STATUS_REG] & PI_STATUS_ERROR);
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, 0);
     assert(pi->regs[PI_STATUS_REG] & PI_STATUS_IO_BUSY);
-    assert(removals == 0);
+    assert(removals == old_removals);
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET | PI_STATUS_CLR_INTR, ~0u);
-    assert(pi->regs[PI_STATUS_REG] == 0 && removals == 1 && clears == 1);
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    assert(pi->regs[PI_STATUS_REG] == 0 && removals == old_removals + 1 && clears == 1);
+    start_dma(pi);
     assert(pi->regs[PI_STATUS_REG] & PI_STATUS_DMA_BUSY);
-    assert(events == 5);
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
-    assert(pi->regs[PI_STATUS_REG] == 0 && removals == 2);
-    write_cart_rom(pi, 0x10000000, 0, ~0u);
-    assert(events == 6 && pi->regs[PI_STATUS_REG] == PI_STATUS_IO_BUSY);
-    fire_pi(pi);
-    assert(interrupts == 1 && pi->regs[PI_STATUS_REG] == 0);
-    /* A busy write still updates the bus latch, without replacing its event. */
-    write_cart_rom(pi, 0x10000000, 0x11223344, ~0u);
-    write_cart_rom(pi, 0x10000000, 0xaabbccdd, ~0u);
-    assert(events == 7);
-    assert(pi->regs[PI_STATUS_REG] == (PI_STATUS_IO_BUSY | PI_STATUS_ERROR));
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xaabbccdd);
-    fire_pi(pi);
-    assert(interrupts == 1);
-    read_cart_rom(pi, 0x10000000, &word);
-    assert(word == 0xfc000000);
+    assert(pi->regs[PI_STATUS_REG] == 0 && removals == old_removals + 2 && pending == 0);
+
     /* Legacy overlapping DMAs keep both completion interrupts. */
-    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
-    unsigned old_events = events, old_interrupts = interrupts;
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    old_events = events; old_interrupts = interrupts;
+    start_dma(pi);
+    start_dma(pi);
     assert(events == old_events + 2);
     assert(!(pi->regs[PI_STATUS_REG] & PI_STATUS_ERROR));
     fire_pi(pi);
     fire_pi(pi);
     assert(interrupts == old_interrupts + 2);
+
     /* A stale DMA completion cannot take ownership of a new CPU IO event. */
     old_events = events; old_interrupts = interrupts;
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    start_dma(pi);
+    start_dma(pi);
     fire_pi(pi);
     write_cart_rom(pi, 0x10000000, 0x12345678, ~0u);
     assert(events == old_events + 2 && pending == 1);
     assert(pi->regs[PI_STATUS_REG] == PI_STATUS_ERROR);
+    assert(read_word(pi) == 0xfc000000 && pending == 1);
     fire_pi(pi);
     assert(interrupts == old_interrupts + 2);
     write_cart_rom(pi, 0x10000000, 0xabcdef01, ~0u);
@@ -153,10 +163,10 @@ int main(void)
 
     /* Reset drains all legacy duplicate events, including the final one. */
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
-    write_pi_regs(pi, PI_WR_LEN_REG * 4, 1, ~0u);
+    start_dma(pi);
+    start_dma(pi);
     assert(pending == 2);
-    unsigned old_removals = removals;
+    old_removals = removals;
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
     assert(pending == 0 && removals == old_removals + 2);
     assert(pi->regs[PI_STATUS_REG] == 0);

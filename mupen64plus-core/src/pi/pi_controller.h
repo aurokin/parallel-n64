@@ -100,6 +100,11 @@ int write_pi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 
 int validate_pi_request(struct pi_controller* pi);
 
+/* A CPU read of the PI bus waits for a pending CPU write: if one is in
+ * flight, completes it and stores the value it put on the bus in *latch.
+ * Returns 0, leaving *latch alone, when no CPU write is pending. */
+int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch);
+
 void pi_end_of_dma_event(struct pi_controller* pi);
 
 #endif

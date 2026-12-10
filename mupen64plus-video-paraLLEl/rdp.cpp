@@ -56,6 +56,10 @@ static unique_ptr<CommandProcessor> frontend;
 // later writers wait for it (ri/rdram_guard.h). Emulation thread only.
 static detail::RdramAccessTracker rdram_access;
 
+// Set at init when hi-res keying runs on the emulation thread under the
+// guard (COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT).
+static bool hires_keying_inline;
+
 static void drain_accepted_commands()
 {
 	if (frontend)
@@ -306,7 +310,14 @@ void process_commands()
 				if (output)
 					rdram_guard_mark_output(address, length);
 				else
+				{
+					// Hi-res keying reads a load's source on this thread as soon
+					// as the command is handed over; RDP output still in flight
+					// there (a texture rendered last frame) must be complete.
+					if (hires_keying_inline)
+						rdram_guard_before_dma_read(address, length);
 					rdram_guard_mark(address, length);
+				}
 			});
 		cb->frontend->enqueue_command(num_words, words);
 	};
@@ -334,6 +345,15 @@ void process_commands()
 		gfx_info.CheckInterrupts();
 	};
 
+	// The ingest reads the command list from RDRAM (unless it comes over the
+	// XBUS from DMEM); a list in RDRAM the RDP may still be writing waits.
+	if (rdram_guard_enabled() && !(*GET_GFX_INFO(DPC_STATUS_REG) & DP_STATUS_XBUS_DMA))
+	{
+		const uint32_t current = *GET_GFX_INFO(DPC_CURRENT_REG) & 0x00fffff8;
+		const uint32_t end = *GET_GFX_INFO(DPC_END_REG) & 0x00fffff8;
+		if (end > current)
+			rdram_guard_before_dma_read(current, end - current);
+	}
 	detail::process_command_ingest(
 			state,
 			DRAM,
@@ -449,7 +469,8 @@ bool init()
 	// that read could land before or after a later CPU write; processed on the
 	// emulation thread it happens at acceptance, which the RDRAM guard orders
 	// everything else against (ADR-0020 keeps the result out of RDRAM).
-	if (hires_textures && rdram_guard_enabled())
+	hires_keying_inline = hires_textures && rdram_guard_enabled();
+	if (hires_keying_inline)
 		flags |= COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT;
 	switch (upscaling)
 	{

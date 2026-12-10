@@ -156,16 +156,12 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	}
 
 	if (const char *env = getenv("PARALLEL_RDP_SINGLE_THREADED_COMMAND"))
-	{
 		single_threaded_processing = strtol(env, nullptr, 0) > 0;
-		if (single_threaded_processing)
-			LOGI("Will use single threaded command processing.\n");
-	}
-	else if (flags & COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT)
-	{
+	// The caller's requirement wins over the environment's preference.
+	if (flags & COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT)
 		single_threaded_processing = true;
+	if (single_threaded_processing)
 		LOGI("Will use single threaded command processing.\n");
-	}
 
 	if (!single_threaded_processing)
 	{

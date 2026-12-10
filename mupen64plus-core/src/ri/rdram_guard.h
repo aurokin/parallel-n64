@@ -51,6 +51,8 @@ extern "C" {
 /* Read by recompiled stores. */
 extern uint32_t rdram_guard_fast_tag;
 extern uint8_t rdram_guard_page[RDRAM_GUARD_PAGES];
+/* Nonzero while marks are accepted (rdram_guard_set_enabled). */
+extern int rdram_guard_on;
 
 /* Routes CPU stores to a bank (0..127) through the guarded handlers or back.
  * The memory map installs this; standalone tests may install their own. */
@@ -66,7 +68,6 @@ void rdram_guard_set_drain(void (*drain)(void));
 
 /* Marking does nothing while disabled. Disabling retires any marks. */
 void rdram_guard_set_enabled(int enabled);
-int rdram_guard_enabled(void);
 
 /* Physical span the next accepted command may access. Wraps at 8 MiB, the
  * span the renderer addresses. A length of 8 MiB or more marks everything. */
@@ -103,12 +104,19 @@ struct rdram_guard_stats
    uint64_t marks;
    uint64_t drains;
    uint64_t retires;
+   uint64_t cpu_checks; /* CPU stores that reached a guarded bank handler */
+   uint64_t dma_checks; /* DMA writes made while something was marked */
 };
 void rdram_guard_get_stats(struct rdram_guard_stats *stats);
 
 static inline int rdram_guard_pending(void)
 {
    return rdram_guard_fast_tag != RDRAM_GUARD_IDLE_TAG;
+}
+
+static inline int rdram_guard_enabled(void)
+{
+   return rdram_guard_on;
 }
 
 #ifdef __cplusplus

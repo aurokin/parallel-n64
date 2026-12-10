@@ -1204,6 +1204,17 @@ void retro_unload_game(void)
     CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
     emu_initialized = false;
     content_loaded = false;
+    if (rdram_guard_enabled() && log_cb)
+    {
+       /* One line per session, so a run can show how often the guard waited. */
+       struct rdram_guard_stats stats;
+       rdram_guard_get_stats(&stats);
+       log_cb(RETRO_LOG_INFO, "RDRAM guard: %llu marks, %llu drains, %llu retires, "
+             "%llu checked CPU stores, %llu checked DMA writes.\n",
+             (unsigned long long)stats.marks, (unsigned long long)stats.drains,
+             (unsigned long long)stats.retires, (unsigned long long)stats.cpu_checks,
+             (unsigned long long)stats.dma_checks);
+    }
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }

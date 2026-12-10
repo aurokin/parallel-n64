@@ -30,7 +30,7 @@ static uint16_t marked_pages[RDRAM_GUARD_PAGES];
 static unsigned marked_page_count;
 static uint8_t bank_pages[RDRAM_GUARD_BANKS];
 
-static int enabled;
+int rdram_guard_on;
 static uint32_t generation;
 static void (*drain_callback)(void);
 static rdram_guard_bank_router bank_router;
@@ -56,12 +56,7 @@ void rdram_guard_set_enabled(int on)
 {
    if (!on)
       rdram_guard_drain();
-   enabled = on != 0;
-}
-
-int rdram_guard_enabled(void)
-{
-   return enabled;
+   rdram_guard_on = on != 0;
 }
 
 uint32_t rdram_guard_generation(void)
@@ -137,7 +132,7 @@ static int mark_run(uint32_t start, uint32_t end)
 
 void rdram_guard_mark(uint32_t address, uint32_t length)
 {
-   if (!enabled || !length)
+   if (!rdram_guard_on || !length)
       return;
    ++stats.marks;
    for_each_run(address, length, mark_run);
@@ -212,7 +207,10 @@ void rdram_guard_drain(void)
 
 void rdram_guard_before_dma(uint32_t address, uint32_t length)
 {
-   if (rdram_guard_pending() && rdram_guard_overlaps(address, length))
+   if (!rdram_guard_pending())
+      return;
+   ++stats.dma_checks;
+   if (rdram_guard_overlaps(address, length))
       rdram_guard_drain();
 }
 
@@ -226,7 +224,7 @@ static int store_changes_memory(uint32_t address, unsigned size, uint64_t value)
    case 1:
       return bytes[address ^ GUARD_S8] != (uint8_t)value;
    case 2:
-      return *(const uint16_t *)(bytes + ((address & ~1u) ^ GUARD_S16)) != (uint16_t)value;
+      return *(const uint16_t *)(bytes + (address ^ GUARD_S16)) != (uint16_t)value;
    case 4:
       return rdram_words[address >> 2] != (uint32_t)value;
    default:
@@ -237,12 +235,18 @@ static int store_changes_memory(uint32_t address, unsigned size, uint64_t value)
 
 void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t value)
 {
+   uint32_t doubleword;
    address &= RDRAM_GUARD_SIZE - 1;
    if (size == 8)
       address &= ~7u;
    else if (size == 4)
       address &= ~3u;
-   if (!rdram_guard_overlaps(address, size))
+   else if (size == 2)
+      address &= ~1u;
+   /* An aligned store stays inside one doubleword. */
+   doubleword = address >> 3;
+   ++stats.cpu_checks;
+   if (!(marked[doubleword >> 6] & (UINT64_C(1) << (doubleword & 63))))
       return;
    if (store_changes_memory(address, size, value))
       rdram_guard_drain();

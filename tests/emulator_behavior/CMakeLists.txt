@@ -435,6 +435,16 @@ target_include_directories(emu_unit_rdp_command_ingest_test PRIVATE
 target_compile_features(emu_unit_rdp_command_ingest_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_command_ingest COMMAND emu_unit_rdp_command_ingest_test)
 
+add_executable(emu_unit_rdp_rdram_access_test
+  emu_unit_rdp_rdram_access_test.cpp
+)
+target_include_directories(emu_unit_rdp_rdram_access_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl"
+)
+# C++11, as the core's Makefile builds the renderer integration.
+target_compile_features(emu_unit_rdp_rdram_access_test PRIVATE cxx_std_11)
+add_test(NAME emu.unit.rdp_rdram_access COMMAND emu_unit_rdp_rdram_access_test)
+
 add_executable(emu_unit_rdp_frame_mapping_test
   emu_unit_rdp_frame_mapping_test.cpp
   "${EMU_BEHAVIOR_SUPPORT_DIR}/rdp_memory_fixture.cpp"

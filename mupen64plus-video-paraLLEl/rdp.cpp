@@ -2,6 +2,8 @@
 #include "rdp_command_ingest.hpp"
 #include "rdp_frame_mapping.hpp"
 #include "rdp_init_policy.hpp"
+#include "rdp_rdram_access.hpp"
+#include "ri/rdram_guard.h"
 #include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
 #include "Gfx #1.3.h"
@@ -49,6 +51,16 @@ static struct PendingRendererState
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
 static unique_ptr<CommandProcessor> frontend;
+
+// RDRAM each accepted command may access, marked in the core's guard so that
+// later writers wait for it (ri/rdram_guard.h). Emulation thread only.
+static detail::RdramAccessTracker rdram_access;
+
+static void drain_accepted_commands()
+{
+	if (frontend)
+		frontend->idle();
+}
 
 static void apply_pending_renderer_state()
 {
@@ -272,6 +284,12 @@ void process_commands()
 
 	hooks.enqueue_command = [](void *userdata, unsigned num_words, const uint32_t *words) {
 		auto *cb = static_cast<CallbackState *>(userdata);
+		// Mark before handing over: from here on the renderer may access
+		// these bytes at any host time until a retire.
+		if (rdram_guard_enabled())
+			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length) {
+				rdram_guard_mark(address, length);
+			});
 		cb->frontend->enqueue_command(num_words, words);
 	};
 	hooks.signal_timeline = [](void *userdata) -> uint64_t {
@@ -281,6 +299,8 @@ void process_commands()
 	hooks.wait_for_timeline = [](void *userdata, uint64_t timeline) {
 		auto *cb = static_cast<CallbackState *>(userdata);
 		cb->frontend->wait_for_timeline(timeline);
+		// SyncFull: everything accepted so far has completed.
+		rdram_guard_retire();
 	};
 	hooks.raise_dp_interrupt = [](void *) {
 		*gfx_info.MI_INTR_REG |= DP_INTERRUPT;
@@ -299,6 +319,7 @@ void process_commands()
 
 	cmd_cur = state.cmd_cur;
 	cmd_ptr = state.cmd_ptr;
+	rdram_guard_end_ingest();
 }
 
 static QueryPoolHandle refresh_begin_ts;
@@ -476,11 +497,15 @@ bool init()
 	width = 0;
 	height = 0;
 	apply_pending_renderer_state();
+	rdram_guard_set_drain(drain_accepted_commands);
 	return true;
 }
 
 void deinit()
 {
+	// The renderer's outstanding work goes away with it.
+	rdram_guard_drain();
+	rdram_guard_set_drain(nullptr);
 	auto timing = save_timing.report();
 	if (!timing.empty())
 	{
@@ -731,6 +756,9 @@ extern "C" void parallel_power_on(void)
 		RDP::frontend->power_on();
 	else
 		RDP::pending_state = {};
+	// power_on completed the accepted work and reset the registers.
+	rdram_guard_retire();
+	RDP::rdram_access.forget();
 }
 
 static_assert(PARALLEL_DP_INGEST_STATE_SIZE == RDP::detail::CommandIngestSavestateSize, "PRDC payload size");
@@ -765,6 +793,10 @@ extern "C" void parallel_get_live_rdp(unsigned char *payload)
 
 extern "C" void parallel_set_live_rdp(const unsigned char *payload)
 {
+	if (payload)
+		RDP::rdram_access.restore(payload);
+	else
+		RDP::rdram_access.forget();
 	if (!payload)
 		RDP::pending_state.live_rdp.clear();
 	else if (RDP::frontend)
@@ -778,6 +810,7 @@ extern "C" void parallel_savestate_sync(void)
 	uint64_t started = parallel_save_timing_now_us();
 	if (RDP::frontend)
 		RDP::frontend->idle();
+	rdram_guard_retire();
 	parallel_save_timing_note(RDP::detail::SaveTimingSync, started);
 }
 

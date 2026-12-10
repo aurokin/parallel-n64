@@ -18,7 +18,12 @@ static int failures;
 struct Recorder
 {
 	std::vector<RdramSpan> spans;
-	void operator()(uint32_t address, uint32_t length) { spans.push_back(RdramSpan{ address, length }); }
+	std::vector<bool> output;
+	void operator()(uint32_t address, uint32_t length, bool written)
+	{
+		spans.push_back(RdramSpan{ address, length });
+		output.push_back(written);
+	}
 };
 
 static void feed(RdramAccessTracker &tracker, Recorder &rec, uint32_t w0, uint32_t w1, uint32_t generation = 0)
@@ -44,9 +49,10 @@ static void test_texture_loads()
 	set_texture_image(t, r, 2, 64, 0x100000);
 	CHECK(r.spans.empty());
 
-	// LoadBlock of 1024 16-bit texels: 2048 bytes from the image start.
+	// LoadBlock of 1024 16-bit texels: 2048 bytes from the image start, read only.
 	feed(t, r, op(0x33) | st(0, 0), (7u << 24) | st(1023, 0));
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x100000 && r.spans[0].length == 2048);
+	CHECK(!r.output[0]);
 
 	// LoadBlock starting at texel 16 of row 2 (block t is in rows).
 	r.spans.clear();
@@ -126,9 +132,11 @@ static void test_images()
 	set_frame(t, r, false);
 	CHECK(r.spans.empty());
 
-	// A fill rectangle marks the colour image's 240 rows, not the depth image.
+	// A fill rectangle marks the colour image's 240 rows, not the depth image,
+	// as a span the command writes.
 	feed(t, r, op(0x36), 0, 5);
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x200000 && r.spans[0].length == 320 * 2 * 240);
+	CHECK(r.output[0]);
 
 	// Further drawing in the same guard generation marks nothing new.
 	feed(t, r, op(0x08), 0, 5);
@@ -151,6 +159,12 @@ static void test_images()
 	feed(t, r, op(0x3f) | (3u << 19) | (160 - 1), 0x280000, 6);
 	feed(t, r, op(0x0a), 0, 6);
 	CHECK(r.spans.size() == 2 && r.spans[0].address == 0x280000 && r.spans[0].length == 160 * 4 * 240);
+
+	// An I4 colour image is one byte a pixel in the renderer, as I8.
+	r.spans.clear();
+	feed(t, r, op(0x3f) | (0u << 19) | (320 - 1), 0x2c0000, 6);
+	feed(t, r, op(0x0a), 0, 6);
+	CHECK(r.spans.size() == 2 && r.spans[0].address == 0x2c0000 && r.spans[0].length == 320 * 240);
 
 	// Commands that neither load nor draw mark nothing.
 	r.spans.clear();

@@ -77,9 +77,10 @@ inline RdramSpan image_span(uint32_t address, uint32_t stride, uint32_t scissor_
 	return RdramSpan{ address & ~7u, uint32_t((length + (address & 7) + 7) & ~uint64_t(7)) };
 }
 
+// paraLLEl-RDP stores an I4 colour image one byte a pixel, as I8.
 inline uint32_t color_stride(uint32_t width, uint32_t size)
 {
-	return size ? width << (size - 1) : (width + 1) >> 1;
+	return size ? width << (size - 1) : width;
 }
 
 // Follows the commands that decide which RDRAM later commands access. State
@@ -88,8 +89,9 @@ inline uint32_t color_stride(uint32_t width, uint32_t size)
 class RdramAccessTracker
 {
 public:
-	// `mark(address, length)` receives every span; `generation` is the
-	// guard's retire count, so image spans are marked again once retired.
+	// `mark(address, length, output)` receives every span, `output` set for
+	// spans the command may write; `generation` is the guard's retire count,
+	// so image spans are marked again once retired.
 	template <typename Mark>
 	void observe(const uint32_t *words, uint32_t generation, Mark &&mark)
 	{
@@ -132,12 +134,12 @@ public:
 
 		case 0x30: case 0x33: case 0x34: // LoadTLUT, LoadBlock, LoadTile
 			if (!(known & KnownTexture))
-				mark(0u, RdramAccessAll);
+				mark(0u, RdramAccessAll, false);
 			else
 			{
 				const RdramSpan span = texture_load_span(op, w0, w1, tex_addr, tex_width, tex_size);
 				if (span.length)
-					mark(span.address, span.length);
+					mark(span.address, span.length, false);
 			}
 			break;
 
@@ -198,17 +200,17 @@ private:
 		const bool depth = !(known & KnownModes) || depth_used;
 		if (!(known & KnownScissor) || !(known & KnownColor) || (depth && !(known & KnownDepth)))
 		{
-			mark(0u, RdramAccessAll);
+			mark(0u, RdramAccessAll, true);
 			return;
 		}
 		RdramSpan span = image_span(color_addr, color_stride(color_width, color_size), scissor_yhi);
 		if (span.length)
-			mark(span.address, span.length);
+			mark(span.address, span.length, true);
 		if (depth)
 		{
 			span = image_span(depth_addr, color_width * 2, scissor_yhi);
 			if (span.length)
-				mark(span.address, span.length);
+				mark(span.address, span.length, true);
 		}
 	}
 

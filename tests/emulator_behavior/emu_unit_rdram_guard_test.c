@@ -160,7 +160,6 @@ static void test_cpu_store(void)
    rdram_guard_before_cpu_store(0x200008, 4, 0xffffffff);
    rdram_guard_before_cpu_store(0x1ffffc, 4, 0xffffffff);
    CHECK(drains == 0);
-   (void)bytes;
 
    rdram_guard_before_cpu_store(0x200003, 1, 0x45); /* byte 3 holds 0x44 */
    CHECK(drains == 1 && !rdram_guard_pending());
@@ -177,6 +176,19 @@ static void test_cpu_store(void)
    rdram_guard_mark(0x200000, 8);
    rdram_guard_before_cpu_store(0xa0200000u, 4, 0);
    CHECK(drains == 4);
+
+   /* In a page holding RDP output the bytes may change under the comparison
+    * (the GPU may not have written them yet), so even a store of the current
+    * value waits, while one in an input-only page beside it does not. */
+   rdram_guard_mark_output(0x300000, 8);
+   rdram_guard_mark(0x301000, 8);
+   CHECK(rdram_guard_page[0x300] == (RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT));
+   CHECK(rdram_guard_page[0x301] == RDRAM_GUARD_PAGE_INPUT);
+   rdram_guard_before_cpu_store(0x301000, 4, 0);
+   CHECK(drains == 4);
+   rdram_guard_before_cpu_store(0x300000, 4, 0);
+   CHECK(drains == 5 && !rdram_guard_pending());
+   (void)bytes;
 }
 
 int main(void)

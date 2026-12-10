@@ -12,10 +12,13 @@
  * before handing it over (rdram_guard_mark). Until the renderer reports that
  * all accepted work has completed (rdram_guard_retire), any writer that would
  * change a marked doubleword first waits for that work (the drain callback)
- * and only then writes. A write that leaves the bytes unchanged, or that
- * touches no marked doubleword, does not wait. Waiting never changes emulated
- * state, only when the host blocks, so the result is the same whether the GPU
- * happened to be early or late.
+ * and only then writes. A write that touches no marked doubleword does not
+ * wait. A CPU store that leaves the bytes unchanged does not wait either, but
+ * only in pages holding no RDP output (rdram_guard_mark_output): there the
+ * current bytes depend on whether the GPU has written yet, so comparing them
+ * would let host timing decide. Waiting never changes emulated state, only
+ * when the host blocks, so the result is the same whether the GPU happened to
+ * be early or late.
  *
  * Writers and how each reaches the check:
  *  - CPU stores, all three engines: a 64 KiB RDRAM bank holding any marked
@@ -48,7 +51,10 @@ extern "C" {
  * makes that comparison fail for every address. */
 #define RDRAM_GUARD_IDLE_TAG   0x80000000u
 
-/* Read by recompiled stores. */
+/* Read by recompiled stores: nonzero for a page with marks
+ * (RDRAM_GUARD_PAGE_INPUT, plus RDRAM_GUARD_PAGE_OUTPUT if any is output). */
+#define RDRAM_GUARD_PAGE_INPUT  1u
+#define RDRAM_GUARD_PAGE_OUTPUT 2u
 extern uint32_t rdram_guard_fast_tag;
 extern uint8_t rdram_guard_page[RDRAM_GUARD_PAGES];
 /* Nonzero while marks are accepted (rdram_guard_set_enabled). */
@@ -69,9 +75,13 @@ void rdram_guard_set_drain(void (*drain)(void));
 /* Marking does nothing while disabled. Disabling retires any marks. */
 void rdram_guard_set_enabled(int enabled);
 
-/* Physical span the next accepted command may access. Wraps at 8 MiB, the
+/* Physical span the next accepted command may read. Wraps at 8 MiB, the
  * span the renderer addresses. A length of 8 MiB or more marks everything. */
 void rdram_guard_mark(uint32_t address, uint32_t length);
+
+/* As rdram_guard_mark, for a span the command may also write (colour and
+ * depth images). Every CPU store to a page holding such a span waits. */
+void rdram_guard_mark_output(uint32_t address, uint32_t length);
 
 /* All accepted work has completed: forget every mark. */
 void rdram_guard_retire(void);

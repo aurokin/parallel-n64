@@ -287,8 +287,11 @@ void process_commands()
 		// Mark before handing over: from here on the renderer may access
 		// these bytes at any host time until a retire.
 		if (rdram_guard_enabled())
-			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length) {
-				rdram_guard_mark(address, length);
+			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length, bool output) {
+				if (output)
+					rdram_guard_mark_output(address, length);
+				else
+					rdram_guard_mark(address, length);
 			});
 		cb->frontend->enqueue_command(num_words, words);
 	};

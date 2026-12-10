@@ -56,6 +56,8 @@ void rdram_guard_set_enabled(int on)
 {
    if (!on)
       rdram_guard_drain();
+   else if (!rdram_guard_on)
+      memset(&stats, 0, sizeof(stats)); /* a new session */
    rdram_guard_on = on != 0;
 }
 
@@ -69,12 +71,18 @@ void rdram_guard_get_stats(struct rdram_guard_stats *out)
    *out = stats;
 }
 
+/* Kind of the span being marked (RDRAM_GUARD_PAGE_*). */
+static uint8_t marking;
+
 static void mark_page(unsigned page)
 {
    unsigned bank;
    if (rdram_guard_page[page])
+   {
+      rdram_guard_page[page] |= marking;
       return;
-   rdram_guard_page[page] = 1;
+   }
+   rdram_guard_page[page] = marking;
    marked_pages[marked_page_count++] = (uint16_t)page;
    bank = page / PAGES_PER_BANK;
    if (bank_pages[bank]++ == 0 && bank_router)
@@ -130,13 +138,24 @@ static int mark_run(uint32_t start, uint32_t end)
    return 0;
 }
 
-void rdram_guard_mark(uint32_t address, uint32_t length)
+static void mark_span(uint32_t address, uint32_t length, uint8_t kind)
 {
    if (!rdram_guard_on || !length)
       return;
    ++stats.marks;
+   marking = kind;
    for_each_run(address, length, mark_run);
    rdram_guard_fast_tag = PENDING_TAG;
+}
+
+void rdram_guard_mark(uint32_t address, uint32_t length)
+{
+   mark_span(address, length, RDRAM_GUARD_PAGE_INPUT);
+}
+
+void rdram_guard_mark_output(uint32_t address, uint32_t length)
+{
+   mark_span(address, length, RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT);
 }
 
 static int run_is_marked(uint32_t start, uint32_t end)
@@ -248,7 +267,9 @@ void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t valu
    ++stats.cpu_checks;
    if (!(marked[doubleword >> 6] & (UINT64_C(1) << (doubleword & 63))))
       return;
-   if (store_changes_memory(address, size, value))
+   /* Output pages may be changing under the comparison. */
+   if ((rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
+         || store_changes_memory(address, size, value))
       rdram_guard_drain();
 }
 

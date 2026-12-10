@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "rdram_guard.h"
 #include "rdram_detection_hack.h"
 #include "ri_controller.h"
 
@@ -39,5 +40,6 @@ void force_detected_rdram_size_hack(void)
         ? 0x318
         : 0x3f0;
 
+    rdram_guard_before_dma(address, 4);
     g_dev.ri.rdram.dram[address/4] = g_dev.ri.rdram.dram_size;
 }

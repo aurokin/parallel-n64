@@ -74,19 +74,19 @@ static uint8_t read_address_8bit(unsigned int address)
     return *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
 }
 
-/* Cheats write RDRAM directly; order them like CPU stores against RDP work
- * still in flight (ri/rdram_guard.h). */
+/* Cheats write RDRAM directly; order them against RDP work still in flight
+ * (ri/rdram_guard.h) like a DMA, without the same-value shortcut. A 16-bit
+ * code at an odd address writes (a ^ 2) and the byte after it, which can
+ * reach the next word. */
 static void update_address_16bit(unsigned int address, unsigned short new_value)
 {
-    if (rdram_guard_pending())
-        rdram_guard_before_cpu_store(address, 2, new_value);
+    rdram_guard_before_dma((address & ~3u) & 0x7fffff, 8);
     *(uint16_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16))) = new_value;
 }
 
 static void update_address_8bit(unsigned int address, unsigned char new_value)
 {
-    if (rdram_guard_pending())
-        rdram_guard_before_cpu_store(address, 1, new_value);
+    rdram_guard_before_dma(address & 0x7fffff, 1);
      *(uint8_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8))) = new_value;
 }
 

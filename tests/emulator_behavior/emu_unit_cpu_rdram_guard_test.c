@@ -85,6 +85,55 @@ static void check_load(enum cpu_engine e, const char *name, unsigned op, int16_t
    gpu_address = 0;
 }
 
+static uint32_t mips_lwc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x31, base, ft, (uint16_t)off); }
+static uint32_t mips_mtc1(unsigned rt, unsigned fs) { return (0x11u << 26) | (4u << 21) | (rt << 16) | (fs << 11); }
+static uint32_t mips_mfc1(unsigned rt, unsigned fs) { return (0x11u << 26) | (rt << 16) | (fs << 11); }
+
+/* LWC1 of pending RDP output waits like LW and writes only its register. In
+ * FR=0 mode f0 and f1 are the two halves of one 64-bit register; the load
+ * into f0 must leave f1 as it was. Stores f0 to DATA + 0x40, f1 to + 0x44. */
+static void check_lwc1(enum cpu_engine e)
+{
+   struct mips_program p;
+   int ran, ok;
+   p.count = 0;
+   emit(&p, mips_nop());
+   emit(&p, mips_mfc0(T0, 12));               /* Status: CU1 on, FR off */
+   emit_li(&p, T1, ~0x04000000u);
+   emit(&p, mips_r(T0, T1, T0, 0, 0x24));     /* AND */
+   emit(&p, mips_lui(T1, 0x2000));
+   emit(&p, mips_or(T0, T0, T1));
+   emit(&p, mips_mtc0(T0, 12));
+   emit(&p, mips_nop());
+   emit_li(&p, T2, 0x3fe6db6du);
+   emit(&p, mips_mtc1(T2, 1));
+   emit_li(&p, S1, 0x80000000u | DATA);
+   emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+   emit(&p, mips_sw(R0, 0, K1));
+   emit(&p, mips_lwc1(0, 0, S1));
+   emit(&p, mips_mfc1(T4, 0));
+   emit(&p, mips_sw(T4, 0x40, S1));
+   emit(&p, mips_mfc1(T5, 1));
+   emit(&p, mips_sw(T5, 0x44, S1));
+   emit_stop(&p);
+   drains = 0;
+   watch = DATA;
+   mark_address = DATA;
+   mark_length = 8;
+   mark_as_output = 1;
+   gpu_address = DATA;
+   gpu_value = 0x8badf00du;
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   ok = ran && drains == 1 && cpu_harness_read_word(DATA + 0x40) == 0x8badf00du
+      && cpu_harness_read_word(DATA + 0x44) == 0x3fe6db6du;
+   printf("%s %-18s LWC1 of RDP output: drains=%u f0=0x%08x f1=0x%08x\n", ok ? "ok  " : "FAIL",
+         cpu_engine_names[e], drains, cpu_harness_read_word(DATA + 0x40), cpu_harness_read_word(DATA + 0x44));
+   failures += !ok;
+   rdram_guard_retire();
+   mark_as_output = 0;
+   gpu_address = 0;
+}
+
 /* A DMA reading RDRAM: SP (RDRAM to DMEM, then loaded back), SI (RDRAM to
  * PIF RAM) and PI (RDRAM to the cartridge side) wait for output in their source span. */
 static void check_dma_read(enum cpu_engine e, const char *name, int kind, uint32_t source, unsigned want_drains)
@@ -217,6 +266,7 @@ int main(void)
       check_load(e, "LHU of RDP output", 0x25, 2, 1, 1, 0xf00du);
       check_load(e, "LD of RDP output", 0x37, 0, 1, 1, 0x8badf00du);
       check_load(e, "LWL of RDP output", 0x22, 0, 1, 1, 0x8badf00du);
+      check_lwc1(e);
       check_load(e, "LW of RDP input", 0x23, 0, 0, 0, 0);
       check_load(e, "LW beside RDP output", 0x23, 8, 1, 0, 0);
       check_dma_read(e, "SP DMA from RDP output", 0, DATA, 1);

@@ -3195,11 +3195,29 @@ void genswr(void)
    gencallinterp((native_type)cached_interpreter_table.SWR, 0);
 }
 
+/* LWC1's slow path. The read handlers store a zero-extended 64-bit value
+ * through rdword, so rdword must not point at the 32-bit FPR slot: the upper
+ * half would overwrite the neighbouring single register (FR=0) or the upper
+ * half of a double (FR=1). As the interpreter does, read into a temporary and
+ * leave the register alone when the access raised an exception. */
+static float *lwc1_target;
+
+static void lwc1_slow(void)
+{
+   uint64_t value;
+   rdword = &value;
+   readmem[address >> 16]();
+   if (address)
+      *(uint32_t *)lwc1_target = (uint32_t)value;
+}
+
 void genlwc1(void)
 {
 #ifdef INTERPRET_LWC1
    gencallinterp((native_type)cached_interpreter_table.LWC1, 0);
 #else
+   unsigned int inline_load, done;
+
    gencheck_cop1_unusable();
 
 #ifdef __x86_64__
@@ -3218,23 +3236,26 @@ void genlwc1(void)
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
    }
-   je_rj(49);
+   je_rj(0);
+   inline_load = code_length;
 
-   mov_reg64_imm64(RAX, (uint64_t) (dst+1)); // 10
-   mov_m64rel_xreg64((uint64_t *)(&PC), RAX); // 7
-   mov_m32rel_xreg32((unsigned int *)(&address), EBX); // 7
-   mov_xreg64_m64rel(RDX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft])); // 7
-   mov_m64rel_xreg64((uint64_t *)(&rdword), RDX); // 7
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg64_preg64x8preg64(RBX, RBX, RSI);  // 4
-   call_reg64(RBX); // 2
-   jmp_imm_short(28); // 2
+   mov_reg64_imm64(RAX, (uint64_t) (dst+1));
+   mov_m64rel_xreg64((uint64_t *)(&PC), RAX);
+   mov_m32rel_xreg32((unsigned int *)(&address), EBX);
+   mov_xreg64_m64rel(RDX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft]));
+   mov_m64rel_xreg64((uint64_t *)(&lwc1_target), RDX);
+   mov_reg64_imm64(RAX, (uint64_t) lwc1_slow);
+   call_reg64(RAX);
+   jmp_imm_short(0);
+   done = code_length;
 
-   mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram); // 10
-   and_reg32_imm32(EBX, 0x7FFFFF); // 6
-   mov_reg32_preg64preg64(EAX, RBX, RSI); // 3
-   mov_xreg64_m64rel(RBX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft])); // 7
-   mov_preg64_reg32(RBX, EAX); // 2
+   patch_jump8(inline_load);
+   mov_reg64_imm64(RSI, (uint64_t) g_dev.ri.rdram.dram);
+   and_reg32_imm32(EBX, 0x7FFFFF);
+   mov_reg32_preg64preg64(EAX, RBX, RSI);
+   mov_xreg64_m64rel(RBX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft]));
+   mov_preg64_reg32(RBX, EAX);
+   patch_jump8(done);
 #else
    mov_eax_memoffs32((unsigned int *)(&reg[dst->f.lf.base]));
    add_eax_imm32((int)dst->f.lf.offset);
@@ -3249,21 +3270,24 @@ void genlwc1(void)
       mov_reg32_preg32x4pimm32(EAX, EAX, (unsigned int)readmem);
       cmp_reg32_imm32(EAX, (unsigned int)read_rdram);
    }
-   je_rj(42);
+   je_rj(0);
+   inline_load = code_length;
 
-   mov_m32_imm32((unsigned int *)(&PC), (unsigned int)(dst+1)); // 10
-   mov_m32_reg32((unsigned int *)(&address), EBX); // 6
-   mov_reg32_m32(EDX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft])); // 6
-   mov_m32_reg32((unsigned int *)(&rdword), EDX); // 6
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg32_preg32x4pimm32(EBX, EBX, (unsigned int)readmem); // 7
-   call_reg32(EBX); // 2
-   jmp_imm_short(20); // 2
+   mov_m32_imm32((unsigned int *)(&PC), (unsigned int)(dst+1));
+   mov_m32_reg32((unsigned int *)(&address), EBX);
+   mov_reg32_m32(EDX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft]));
+   mov_m32_reg32((unsigned int *)(&lwc1_target), EDX);
+   mov_reg32_imm32(EAX, (unsigned int)lwc1_slow);
+   call_reg32(EAX);
+   jmp_imm_short(0);
+   done = code_length;
 
-   and_reg32_imm32(EBX, 0x7FFFFF); // 6
-   mov_reg32_preg32pimm32(EAX, EBX, (unsigned int)g_dev.ri.rdram.dram); // 6
-   mov_reg32_m32(EBX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft])); // 6
-   mov_preg32_reg32(EBX, EAX); // 2
+   patch_jump8(inline_load);
+   and_reg32_imm32(EBX, 0x7FFFFF);
+   mov_reg32_preg32pimm32(EAX, EBX, (unsigned int)g_dev.ri.rdram.dram);
+   mov_reg32_m32(EBX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft]));
+   mov_preg32_reg32(EBX, EAX);
+   patch_jump8(done);
 #endif
 #endif
 }

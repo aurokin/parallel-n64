@@ -709,6 +709,7 @@ add_test(NAME emu.unit.xkphys_alias COMMAND emu_unit_xkphys_alias_test)
 add_executable(emu_unit_snap_cheat_gating_test
   emu_unit_snap_cheat_gating_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/cheat.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
 )
 target_include_directories(emu_unit_snap_cheat_gating_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"

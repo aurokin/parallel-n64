@@ -3,6 +3,7 @@
 #include "main/device.h"
 #include "main/rom.h"
 #include "memory/memory.h"
+#include "ri/rdram_guard.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -13,6 +14,14 @@ m64p_rom_header ROM_HEADER;
 static uint32_t ram[0x800000 / sizeof(uint32_t)];
 
 int event_gameshark_active(void) { return 0; }
+
+/* A cheat write into RDRAM the renderer may still read waits for it first
+ * (ri/rdram_guard.h): the drain sees the old byte. */
+static const uint8_t *drain_bytes;
+static uint32_t drain_offset;
+static unsigned drains;
+static uint8_t drain_seen;
+static void drain(void) { ++drains; drain_seen = drain_bytes[drain_offset]; }
 
 int main(void)
 {
@@ -55,7 +64,16 @@ int main(void)
         memcpy(bytes + condition, &value, sizeof(value));
         cheat_apply_cheats(ENTRY_BOOT);
         assert(bytes[target] == 0x5a);
+        rdram_guard_set_enabled(1);
+        rdram_guard_set_memory(ram);
+        rdram_guard_set_drain(drain);
+        rdram_guard_mark(regions[i].target & ~7u, 8);
+        drain_bytes = bytes;
+        drain_offset = target;
+        drains = 0;
         cheat_apply_cheats(ENTRY_VI);
+        assert(drains == 1 && drain_seen == 0x5a && !rdram_guard_pending());
+        rdram_guard_set_enabled(0);
         assert(bytes[target] == 0);
         assert(bytes[target - 1] == 0x5a && bytes[target + 1] == 0x5a);
 

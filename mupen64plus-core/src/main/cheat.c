@@ -22,6 +22,7 @@
 
 // gameshark and xploder64 reference: http://doc.kodewerx.net/hacking_n64.html 
 
+#include "../ri/rdram_guard.h"
 #include "api/m64p_types.h"
 #include "api/callbacks.h"
 #include "api/config.h"
@@ -73,13 +74,19 @@ static uint8_t read_address_8bit(unsigned int address)
     return *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
 }
 
+/* Cheats write RDRAM directly; order them like CPU stores against RDP work
+ * still in flight (ri/rdram_guard.h). */
 static void update_address_16bit(unsigned int address, unsigned short new_value)
 {
+    if (rdram_guard_pending())
+        rdram_guard_before_cpu_store(address, 2, new_value);
     *(uint16_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16))) = new_value;
 }
 
 static void update_address_8bit(unsigned int address, unsigned char new_value)
 {
+    if (rdram_guard_pending())
+        rdram_guard_before_cpu_store(address, 1, new_value);
      *(uint8_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8))) = new_value;
 }
 

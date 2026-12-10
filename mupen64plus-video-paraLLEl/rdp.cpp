@@ -316,9 +316,18 @@ void process_commands()
 	};
 	hooks.wait_for_timeline = [](void *userdata, uint64_t timeline) {
 		auto *cb = static_cast<CallbackState *>(userdata);
-		cb->frontend->wait_for_timeline(timeline);
-		// SyncFull: everything accepted so far has completed.
-		rdram_guard_retire();
+		// SyncFull. Under the guard the DP interrupt is raised at once and the
+		// CPU keeps running; RDRAM accesses that meet the outstanding work wait
+		// for it (ri/rdram_guard.h), so nothing emulated can tell the work
+		// finished later. Otherwise wait here, as the hardware's completion
+		// is modelled to be instant.
+		if (rdram_guard_enabled())
+			rdram_guard_close_epoch(timeline);
+		else
+		{
+			cb->frontend->wait_for_timeline(timeline);
+			rdram_guard_retire();
+		}
 	};
 	hooks.raise_dp_interrupt = [](void *) {
 		*gfx_info.MI_INTR_REG |= DP_INTERRUPT;
@@ -436,6 +445,12 @@ bool init()
 		log_cb(RETRO_LOG_WARN, "VK_EXT_external_memory_host is not supported by this device. Application might run slower because of this.\n");
 
 	CommandProcessorFlags flags = 0;
+	// Hi-res keying reads RDRAM while processing a draw. On the worker thread
+	// that read could land before or after a later CPU write; processed on the
+	// emulation thread it happens at acceptance, which the RDRAM guard orders
+	// everything else against (ADR-0020 keeps the result out of RDRAM).
+	if (hires_textures && rdram_guard_enabled())
+		flags |= COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT;
 	switch (upscaling)
 	{
 		case 2:

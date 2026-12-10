@@ -1209,11 +1209,11 @@ void retro_unload_game(void)
        /* One line per session, so a run can show how often the guard waited. */
        struct rdram_guard_stats stats;
        rdram_guard_get_stats(&stats);
-       log_cb(RETRO_LOG_INFO, "RDRAM guard: %llu marks, %llu drains, %llu retires, "
-             "%llu checked CPU stores, %llu checked DMA writes.\n",
+       log_cb(RETRO_LOG_INFO, "RDRAM guard: %llu marks, %llu drains, %llu epoch waits, %llu retires, "
+             "%llu checked CPU accesses, %llu checked DMA accesses.\n",
              (unsigned long long)stats.marks, (unsigned long long)stats.drains,
-             (unsigned long long)stats.retires, (unsigned long long)stats.cpu_checks,
-             (unsigned long long)stats.dma_checks);
+             (unsigned long long)stats.epoch_waits, (unsigned long long)stats.retires,
+             (unsigned long long)stats.cpu_checks, (unsigned long long)stats.dma_checks);
     }
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
@@ -1302,6 +1302,11 @@ void retro_run (void)
 #endif
 
    } while (emu_step_render());
+
+   /* The frontend may read or write RDRAM between frames (achievement
+    * checks, memory cheats, retro_get_memory_data) without passing the RDRAM
+    * guard; complete the outstanding RDP work before handing control back. */
+   rdram_guard_drain();
 }
 
 void retro_reset (void)

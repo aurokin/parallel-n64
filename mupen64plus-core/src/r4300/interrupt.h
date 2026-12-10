@@ -50,6 +50,7 @@ void check_interrupt(void);
 void translate_event_queue(unsigned int base);
 void remove_event(int type);
 void add_interrupt_event_count(int type, unsigned int count);
+void add_unique_interrupt_event(int type, unsigned int delay);
 void add_interrupt_event(int type, unsigned int delay);
 unsigned int get_event(int type);
 int has_interrupt_event(int type);

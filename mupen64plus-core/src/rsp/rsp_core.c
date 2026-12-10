@@ -413,7 +413,8 @@ void rsp_sync(struct rsp_core *sp)
 void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid)
 {
     sync_after_private(sp, prepaid);
-    if (sp->active) add_interrupt_event(RSP_SLICE_INT, 48);
+    /* gen_interrupt has just dequeued this wake, so it is the only one. */
+    if (sp->active) add_unique_interrupt_event(RSP_SLICE_INT, 48);
 }
 
 void rsp_slice_event(struct rsp_core *sp)

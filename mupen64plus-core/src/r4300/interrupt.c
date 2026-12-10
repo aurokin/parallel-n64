@@ -226,7 +226,22 @@ void add_interrupt_event(int type, unsigned int delay)
    add_interrupt_event_count(type, g_cp0_regs[CP0_COUNT_REG] + delay);
 }
 
+static void queue_event(int type, unsigned int count, int check_duplicate);
+
 void add_interrupt_event_count(int type, unsigned int count)
+{
+   queue_event(type, count, 1);
+}
+
+/* For an event whose only queued instance the caller has just taken off the
+ * queue (the Count-budgeted RSP's periodic wake): skips the duplicate scan,
+ * whose only effect is a warning. The placement is add_interrupt_event's. */
+void add_unique_interrupt_event(int type, unsigned int delay)
+{
+   queue_event(type, g_cp0_regs[CP0_COUNT_REG] + delay, 0);
+}
+
+static void queue_event(int type, unsigned int count, int check_duplicate)
 {
    struct node* event;
    struct node* e;
@@ -236,7 +251,7 @@ void add_interrupt_event_count(int type, unsigned int count)
 
    if(g_cp0_regs[CP0_COUNT_REG] > UINT32_C(0x80000000)) SPECIAL_done = 0;
 
-   if (get_event(type))
+   if (check_duplicate && get_event(type))
    {
       DebugMessage(M64MSG_WARNING, "two events of type 0x%x in interrupt queue", type);
    }

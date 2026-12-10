@@ -50,6 +50,18 @@ int64_t *reg_cop1_fgr[32];
  * using 32-bit stores. */
 uint32_t rounding_mode = UINT32_C(0x33F);
 
+#define FPU_MXCSR_IE 0x01u
+#define FPU_MXCSR_DE 0x02u
+#define FPU_MXCSR_ZE 0x04u
+#define FPU_MXCSR_OE 0x08u
+#define FPU_MXCSR_UE 0x10u
+#define FPU_MXCSR_PE 0x20u
+/* MXCSR flags that always send an inline operation to the shared
+ * implementation, whatever FCR31 enables. */
+#define FPU_ALWAYS_SLOW (FPU_MXCSR_IE | FPU_MXCSR_DE | FPU_MXCSR_ZE | FPU_MXCSR_UE)
+/* MXCSR flags that fpu_fcsr_of_mxcsr has no FCR31 translation for. */
+#define FPU_TABLE_UNMAPPED (FPU_MXCSR_IE | FPU_MXCSR_DE | FPU_MXCSR_ZE | FPU_MXCSR_UE)
+
 /* XXX: This shouldn't really be here, but rounding_mode is used by the
  * Hacktarux JIT and updated by CTC1 and saved states. Figure out a better
  * place for this. */
@@ -60,7 +72,7 @@ uint32_t rounding_mode = UINT32_C(0x33F);
  * underflow always; overflow and inexact when enabled), and FCR31's cause and
  * flag bits for each combination of MXCSR flags. Derived from FCR31 wherever
  * its control bits change (CTC1, power-on, savestate load). */
-uint32_t fpu_guest_mxcsr = 0x1F80, fpu_slow_mask = 0x17;
+uint32_t fpu_guest_mxcsr = 0x1F80, fpu_slow_mask = FPU_ALWAYS_SLOW;
 uint32_t fpu_host_mxcsr, fpu_mxcsr_after;
 /* The inline arithmetic path has already rejected IE, DE, ZE and UE.
  * Only OE and PE can remain. The causes and sticky flag positions are
@@ -68,13 +80,19 @@ uint32_t fpu_host_mxcsr, fpu_mxcsr_after;
 const uint64_t fpu_fcsr_of_mxcsr[64] = {
    [0x08] = 0x4010, [0x20] = 0x1004, [0x28] = 0x5014
 };
+/* An unmapped flag that reached the fast path would lose its FCR31 cause and
+ * sticky flag, so every unmapped flag must always be slow. Compile-time check
+ * in a form older MSVC C compilers also accept. */
+typedef char fpu_fcsr_table_unmapped_flags_must_be_slow[
+   (FPU_ALWAYS_SLOW & FPU_TABLE_UNMAPPED) == FPU_TABLE_UNMAPPED ? 1 : -1];
 
 static void update_fpu_inline_state(uint32_t fcr31)
 {
    static const uint32_t rc[4] = { 0, 3, 2, 1 };
    fpu_guest_mxcsr = 0x1F80u | (rc[fcr31 & 3] << 13);
-   fpu_slow_mask = 0x17u | ((fcr31 & 0x200) ? 0x08u : 0) | ((fcr31 & 0x080) ? 0x20u : 0);
-
+   fpu_slow_mask = FPU_ALWAYS_SLOW
+      | ((fcr31 & 0x200) ? FPU_MXCSR_OE : 0)
+      | ((fcr31 & 0x080) ? FPU_MXCSR_PE : 0);
 }
 
 void update_x86_rounding_mode(uint32_t FCR31)

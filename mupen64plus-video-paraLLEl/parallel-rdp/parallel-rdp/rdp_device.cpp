@@ -161,6 +161,11 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 		if (single_threaded_processing)
 			LOGI("Will use single threaded command processing.\n");
 	}
+	else if (flags & COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT)
+	{
+		single_threaded_processing = true;
+		LOGI("Will use single threaded command processing.\n");
+	}
 
 	if (!single_threaded_processing)
 	{
@@ -1238,6 +1243,13 @@ uint64_t CommandProcessor::signal_timeline()
 	enqueue_command_inner(3, words);
 
 	return timeline_value;
+}
+
+bool CommandProcessor::timeline_reached(uint64_t index)
+{
+	return timeline_worker.poll([this, index]() -> bool {
+		return thread_timeline_value >= index;
+	});
 }
 
 void CommandProcessor::wait_for_timeline(uint64_t index)

@@ -81,6 +81,7 @@ static void flashram_command(struct pi_controller *pi, uint32_t command)
                break;
             case FLASHRAM_MODE_WRITE:
                {
+                  rdram_guard_before_dma_read(flashram->write_pointer, 128);
                   for(i = 0; i < 128; ++i)
                   {
                      const unsigned int flash_i = (flashram->erase_offset+i)^S8;

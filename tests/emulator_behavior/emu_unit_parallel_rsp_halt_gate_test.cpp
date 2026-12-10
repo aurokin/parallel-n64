@@ -40,6 +40,17 @@ static void check_interrupts(void) { ++interrupt_checks; }
 static uint32_t hook_address[4], hook_length[4], hook_seen[4];
 static unsigned hook_calls;
 
+static uint32_t read_address[4];
+static unsigned read_calls;
+
+static void before_dram_read(uint32_t address, uint32_t length)
+{
+	(void)length;
+	if (read_calls < 4)
+		read_address[read_calls] = address;
+	++read_calls;
+}
+
 static void before_dram_write(uint32_t address, uint32_t length)
 {
 	if (hook_calls < 4)
@@ -87,6 +98,7 @@ static void initiate(void)
 	info.DPC_TMEM_REG = &regs[23];
 	info.CheckInterrupts = check_interrupts;
 	info.BeforeDramWrite = before_dram_write;
+	info.BeforeDramRead = before_dram_read;
 	parallelRSPInitiateRSP(info, nullptr);
 }
 
@@ -231,5 +243,25 @@ int main()
 	expect("row 1 span", hook_address[1], 0x90);
 	expect("row 1 old word", hook_seen[1], 0x0b0b0b0b);
 	expect("row 1 written", rdram[0x90 / 4], 0x22222222);
+	expect("no read hook for DMEM to RDRAM", read_calls, 0);
+
+	/* And back: RDRAM to DMEM announces each row before reading it. */
+	reset(0);
+	read_calls = 0;
+	hook_calls = 0;
+	instruction(0, 0x34010200);  /* ORI at, zero, 0x200 */
+	instruction(4, 0x40810000);  /* MTC0 at, SP_MEM_ADDR */
+	instruction(8, 0x34010080);  /* ORI at, zero, 0x80 */
+	instruction(12, 0x40810800); /* MTC0 at, SP_DRAM_ADDR */
+	instruction(16, 0x3c010080); /* LUI at, 0x80: skip 8 */
+	instruction(20, 0x34211007); /* ORI at, at, 0x1007: two rows of 8 */
+	instruction(24, 0x40811000); /* MTC0 at, SP_RD_LEN */
+	instruction(28, 0x0000000d);
+	parallelRSPDoRspCycles(100);
+	expect("read hook calls", read_calls, 2);
+	expect("read row 0", read_address[0], 0x80);
+	expect("read row 1", read_address[1], 0x90);
+	expect("no write hook for RDRAM to DMEM", hook_calls, 0);
+	expect("row read", sp_memory[0x208 / 4], 0x22222222);
 	return 0;
 }

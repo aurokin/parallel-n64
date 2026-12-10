@@ -163,6 +163,8 @@ extern "C"
 		{
 			if (i != 0)
 				dram += skip;
+			if (rsp->before_dram_read)
+				rsp->before_dram_read(dram & 0x7ffff8, length);
 			for (j = 0; j < length; j += 4)
 			{
 				uint32_t word = (dram & unmapped) ? 0 : rsp->rdram[(dram & 0x7FFFFC) >> 2];

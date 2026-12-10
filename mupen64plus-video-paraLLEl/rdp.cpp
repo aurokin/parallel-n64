@@ -62,6 +62,21 @@ static void drain_accepted_commands()
 		frontend->idle();
 }
 
+static int accepted_commands_reached(uint64_t timeline)
+{
+	return !frontend || frontend->timeline_reached(timeline);
+}
+
+static void wait_accepted_commands(uint64_t timeline)
+{
+	if (frontend)
+		frontend->wait_for_timeline(timeline);
+}
+
+static const rdram_guard_renderer guard_renderer = {
+	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands,
+};
+
 static void apply_pending_renderer_state()
 {
 	if (pending_state.has_noise)
@@ -500,7 +515,7 @@ bool init()
 	width = 0;
 	height = 0;
 	apply_pending_renderer_state();
-	rdram_guard_set_drain(drain_accepted_commands);
+	rdram_guard_set_renderer(&guard_renderer);
 	return true;
 }
 
@@ -508,7 +523,7 @@ void deinit()
 {
 	// The renderer's outstanding work goes away with it.
 	rdram_guard_drain();
-	rdram_guard_set_drain(nullptr);
+	rdram_guard_set_renderer(nullptr);
 	auto timing = save_timing.report();
 	if (!timing.empty())
 	{

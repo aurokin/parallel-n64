@@ -15,6 +15,13 @@
 #define CODE 0x00001000u
 #define DATA 0x00110000u
 
+/* Loads: an output mark stands for RDP work that will write the doubleword.
+ * The scripted drain plays the GPU finishing it by writing `gpu_value`; a load
+ * that waits sees that value, one that does not still sees zero. */
+static uint32_t gpu_address, gpu_value;
+static int mark_as_output;
+
+
 static int failures;
 static unsigned drains;
 static uint32_t watch, seen;
@@ -24,11 +31,117 @@ static void drain(void)
 {
    ++drains;
    seen = cpu_harness_read_word(watch);
+   if (gpu_address)
+      cpu_harness_write_word(gpu_address, gpu_value);
 }
+
+static int reached(uint64_t timeline) { (void)timeline; return 0; }
+static void wait_for(uint64_t timeline) { (void)timeline; drain(); }
+static const struct rdram_guard_renderer renderer = { drain, reached, wait_for };
 
 static void mark(void)
 {
-   rdram_guard_mark(mark_address, mark_length);
+   if (mark_as_output)
+      rdram_guard_mark_output(mark_address, mark_length);
+   else
+      rdram_guard_mark(mark_address, mark_length);
+}
+
+static uint32_t mips_load(unsigned op, unsigned rt, int16_t off, unsigned base)
+{
+   return mips_i(op, base, rt, (uint16_t)off);
+}
+
+/* Marks DATA..DATA+8 as RDP output (or input), loads with `op` into t4 and
+ * stores t4 to DATA + 0x40, whose final value tells what the load saw. */
+static void check_load(enum cpu_engine e, const char *name, unsigned op, int16_t offset,
+      int output, unsigned want_drains, uint32_t want)
+{
+   struct mips_program p;
+   int ran, ok;
+   p.count = 0;
+   emit(&p, mips_nop());
+   emit_li(&p, S1, 0x80000000u | DATA);
+   emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+   emit(&p, mips_sw(R0, 0, K1));
+   emit(&p, mips_load(op, T4, offset, S1));
+   emit(&p, mips_sw(T4, 0x40, S1));
+   emit_stop(&p);
+   drains = 0;
+   watch = DATA;
+   mark_address = DATA;
+   mark_length = 8;
+   mark_as_output = output;
+   /* SW keeps the low word of a doubleword load: let the RDP write that one. */
+   gpu_address = op == 0x37 ? DATA + 4 : DATA;
+   gpu_value = 0x8badf00du;
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   ok = ran && drains == want_drains && cpu_harness_read_word(DATA + 0x40) == want;
+   printf("%s %-18s %s: drains=%u loaded=0x%08x\n", ok ? "ok  " : "FAIL",
+         cpu_engine_names[e], name, drains, cpu_harness_read_word(DATA + 0x40));
+   failures += !ok;
+   rdram_guard_retire();
+   mark_as_output = 0;
+   gpu_address = 0;
+}
+
+/* A DMA reading RDRAM: SP (RDRAM to DMEM, then loaded back), SI (RDRAM to
+ * PIF RAM) and PI (RDRAM to the cartridge side) wait for output in their source span. */
+static void check_dma_read(enum cpu_engine e, const char *name, int kind, uint32_t source, unsigned want_drains)
+{
+   struct mips_program p;
+   int ran, ok;
+   p.count = 0;
+   emit(&p, mips_nop());
+   emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+   emit(&p, mips_sw(R0, 0, K1));
+   if (kind == 0)
+   {
+      emit_li(&p, T0, 0xA4040000u);
+      emit(&p, mips_sw(R0, 0, T0));          /* SP_MEM_ADDR = DMEM 0 */
+      emit_li(&p, T4, source);
+      emit(&p, mips_sw(T4, 4, T0));          /* SP_DRAM_ADDR */
+      emit_li(&p, T4, 7);
+      emit(&p, mips_sw(T4, 8, T0));          /* SP_RD_LEN: 8 bytes RDRAM -> DMEM */
+      emit_li(&p, T0, 0xA4000000u);
+      emit(&p, mips_lw(T4, 0, T0));
+      emit_li(&p, S1, 0x80000000u | DATA);
+      emit(&p, mips_sw(T4, 0x40, S1));
+   }
+   else if (kind == 1)
+   {
+      emit_li(&p, T0, 0xA4800000u);
+      emit_li(&p, T4, source);
+      emit(&p, mips_sw(T4, 0, T0));          /* SI_DRAM_ADDR */
+      emit_li(&p, T4, 0x1FC007C0u);
+      emit(&p, mips_sw(T4, 0x10, T0));       /* SI_PIF_ADDR_WR64B: RDRAM -> PIF */
+   }
+   else
+   {
+      emit_li(&p, T0, 0xA4600000u);
+      emit_li(&p, T4, source);
+      emit(&p, mips_sw(T4, 0, T0));          /* PI_DRAM_ADDR */
+      emit_li(&p, T4, 0x05000400u);
+      emit(&p, mips_sw(T4, 4, T0));          /* PI_CART_ADDR: 64DD sector buffer */
+      emit_li(&p, T4, 7);
+      emit(&p, mips_sw(T4, 8, T0));          /* PI_RD_LEN: RDRAM -> cartridge */
+   }
+   emit_stop(&p);
+   drains = 0;
+   watch = DATA;
+   mark_address = DATA;
+   mark_length = 8;
+   mark_as_output = 1;
+   gpu_address = DATA;
+   gpu_value = 0x8badf00du;
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   ok = ran && drains == want_drains
+      && (kind != 0 || cpu_harness_read_word(DATA + 0x40) == (want_drains ? gpu_value : 0));
+   printf("%s %-18s %s: drains=%u\n", ok ? "ok  " : "FAIL", cpu_engine_names[e], name, drains);
+   failures += !ok;
+   rdram_guard_retire();
+   mark_as_output = 0;
+   gpu_address = 0;
 }
 
 struct expect
@@ -89,11 +202,28 @@ int main(void)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    rdram_guard_set_enabled(1);
-   rdram_guard_set_drain(drain);
+   rdram_guard_set_renderer(&renderer);
    cpu_harness_set_hook(mark);
 
    for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
    {
+      /* Loads of pending RDP output wait and see the RDP's result; loads of
+       * RDP input, or beside the output, do not wait. */
+      check_load(e, "LW of RDP output", 0x23, 0, 1, 1, 0x8badf00du);
+      check_load(e, "LWU of RDP output", 0x27, 0, 1, 1, 0x8badf00du);
+      check_load(e, "LB of RDP output", 0x20, 0, 1, 1, 0xffffff8bu);
+      check_load(e, "LBU of RDP output", 0x24, 3, 1, 1, 0x0du);
+      check_load(e, "LH of RDP output", 0x21, 0, 1, 1, 0xffff8badu);
+      check_load(e, "LHU of RDP output", 0x25, 2, 1, 1, 0xf00du);
+      check_load(e, "LD of RDP output", 0x37, 0, 1, 1, 0x8badf00du);
+      check_load(e, "LWL of RDP output", 0x22, 0, 1, 1, 0x8badf00du);
+      check_load(e, "LW of RDP input", 0x23, 0, 0, 0, 0);
+      check_load(e, "LW beside RDP output", 0x23, 8, 1, 0, 0);
+      check_dma_read(e, "SP DMA from RDP output", 0, DATA, 1);
+      check_dma_read(e, "SP DMA beside RDP output", 0, DATA + 8, 0);
+      check_dma_read(e, "SI DMA from RDP output", 1, DATA, 1);
+      check_dma_read(e, "PI DMA from RDP output", 2, DATA, 1);
+
       begin(&p, 1);
       emit(&p, mips_sw(T2, 0, S1));
       emit_stop(&p);

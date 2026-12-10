@@ -73,6 +73,7 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
     {
         if (j != 0)
             dramaddr += skip;
+        rdram_guard_before_dma_read(dramaddr, length);
         for(i = 0; i < length; i++)
         {
             spmem[(memaddr^S8) & 0xfffu] = rdram_safe_read_byte(dram, dramaddr^S8);

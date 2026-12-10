@@ -66,11 +66,13 @@ static LIST_HEAD(active_cheats);
 /* Private functions */
 static uint16_t read_address_16bit(unsigned int address)
 {
+    rdram_guard_before_dma_read((address & ~3u) & 0x7fffff, 8);
     return *(uint16_t*)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16)));
 }
 
 static uint8_t read_address_8bit(unsigned int address)
 {
+    rdram_guard_before_dma_read(address & 0x7fffff, 1);
     return *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
 }
 
@@ -93,6 +95,7 @@ static void update_address_8bit(unsigned int address, unsigned char new_value)
 static int address_equal_to_8bit(unsigned int address, unsigned char value)
 {
     unsigned char value_read;
+    rdram_guard_before_dma_read(address & 0x7fffff, 1);
     value_read = *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
     return value_read == value;
 }
@@ -100,6 +103,7 @@ static int address_equal_to_8bit(unsigned int address, unsigned char value)
 static int address_equal_to_16bit(unsigned int address, unsigned short value)
 {
     unsigned short value_read;
+    rdram_guard_before_dma_read((address & ~3u) & 0x7fffff, 8);
     value_read = *(unsigned short *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16)));
     return value_read == value;
 }

@@ -1012,23 +1012,24 @@ static void gencheck_code_store(void)
    patch_jump8(not_code_page);
 }
 
-/* RDRAM test before an inline store, with the guest address in EAX and EBX.
- * ZF selects the inline store: a kseg0/kseg1 RDRAM address while the RDP
- * access guard holds no marks (one compare with rdram_guard_fast_tag, the
+/* RDRAM test before an inline access, with the guest address in EAX and EBX.
+ * ZF selects the inline access: a kseg0/kseg1 RDRAM address while `tag`
+ * shows nothing relevant marked by the RDP access guard (one compare, the
  * same cost as the plain test against 0x80000000), or such an address in a
- * 4 KiB page without marks. Otherwise the store calls the bank handler, which
- * the guard has routed through its check (ri/rdram_guard.h). The caller's
- * hand-counted jumps start after this sequence. Clobbers EAX and, on x86-64,
- * RDI; every register is free here. */
-static void gencheck_rdram_store(void)
+ * 4 KiB page whose byte in `pages` is zero. Otherwise the access calls the
+ * bank handler, which the guard has routed through its check
+ * (ri/rdram_guard.h). Stores pass the any-mark tag and pages, loads the
+ * output ones. The caller's hand-counted jumps start after this sequence.
+ * Clobbers EAX and, on x86-64, RDI; every register is free here. */
+static void gencheck_rdram_access(const uint32_t *tag, const uint8_t *pages)
 {
    unsigned int unguarded, not_rdram;
 
    and_eax_imm32(0xDF800000);
 #ifdef __x86_64__
-   cmp_xreg32_m32rel(EAX, (unsigned int *)&rdram_guard_fast_tag);
+   cmp_xreg32_m32rel(EAX, (unsigned int *)tag);
 #else
-   cmp_reg32_m32(EAX, (unsigned int *)&rdram_guard_fast_tag);
+   cmp_reg32_m32(EAX, (unsigned int *)tag);
 #endif
    je_rj(0);
    unguarded = code_length;
@@ -1041,14 +1042,54 @@ static void gencheck_rdram_store(void)
    shr_reg32_imm8(EAX, RDRAM_GUARD_PAGE_SHIFT);
    and_eax_imm32(RDRAM_GUARD_PAGES - 1);
 #ifdef __x86_64__
-   mov_reg64_imm64(RDI, (uint64_t) rdram_guard_page);
+   mov_reg64_imm64(RDI, (uint64_t) pages);
    cmp_preg64preg64_imm8(RAX, RDI, 0);
 #else
-   cmp_preg32pimm32_imm8(EAX, (unsigned int) rdram_guard_page, 0);
+   cmp_preg32pimm32_imm8(EAX, (unsigned int) pages, 0);
 #endif
    patch_jump8(not_rdram);
    patch_jump8(unguarded);
 }
+
+static void gencheck_rdram_store(void)
+{
+   gencheck_rdram_access(&rdram_guard_fast_tag, rdram_guard_page);
+}
+
+static void gencheck_rdram_load(void)
+{
+   gencheck_rdram_access(&rdram_guard_read_tag, rdram_guard_read_page);
+}
+
+#ifdef __x86_64__
+/* The same test for the x86-64 LB/LH/LW/LBU/LHU/LWU forms, which keep the
+ * address in allocated registers: gpr1 (scratch, address copy), gpr2 (the
+ * address, preserved) and base1 (the read table, restored before the jump
+ * that follows). ZF selects the inline load. Registers are 0-7 and base1 is
+ * never RSP or RBP (lru_base_register), so the SIB form below is valid. */
+static void gencheck_rdram_load_reg(int gpr1, int gpr2, int base1, void (**table)(void))
+{
+   unsigned int unguarded, not_rdram;
+
+   and_reg32_imm32(gpr1, 0xDF800000);
+   cmp_xreg32_m32rel(gpr1, (unsigned int *)&rdram_guard_read_tag);
+   je_rj(0);
+   unguarded = code_length;
+
+   cmp_reg32_imm32(gpr1, 0x80000000);
+   jne_rj(0);
+   not_rdram = code_length;
+
+   mov_reg32_reg32(gpr1, gpr2);
+   shr_reg32_imm8(gpr1, RDRAM_GUARD_PAGE_SHIFT);
+   and_reg32_imm32(gpr1, RDRAM_GUARD_PAGES - 1);
+   mov_reg64_imm64(base1, (uint64_t) rdram_guard_read_page);
+   cmp_preg64preg64_imm8(gpr1, base1, 0);
+   mov_reg64_imm64(base1, (uint64_t) table); /* MOV leaves the flags */
+   patch_jump8(not_rdram);
+   patch_jump8(unguarded);
+}
+#endif
 
 /* SD and SDC1 write two words: check the second as well. The first check
  * clobbers EAX, so the address goes through code_store_address. */
@@ -2362,8 +2403,7 @@ void genldl(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -2413,8 +2453,7 @@ void genlb(void)
    mov_reg64_imm64(base1, (uint64_t) readmemb);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemb);
    }
    else
    {
@@ -2452,8 +2491,7 @@ void genlb(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -2495,8 +2533,7 @@ void genlh(void)
    mov_reg64_imm64(base1, (uint64_t) readmemh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemh);
    }
    else
    {
@@ -2534,8 +2571,7 @@ void genlh(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -2582,8 +2618,7 @@ void genlw(void)
    mov_reg64_imm64(base1, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmem);
    }
    else
    {
@@ -2621,8 +2656,7 @@ void genlw(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -2663,8 +2697,7 @@ void genlbu(void)
    mov_reg64_imm64(base1, (uint64_t) readmemb);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemb);
    }
    else
    {
@@ -2703,8 +2736,7 @@ void genlbu(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -2748,8 +2780,7 @@ void genlhu(void)
    mov_reg64_imm64(base1, (uint64_t) readmemh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemh);
    }
    else
    {
@@ -2788,8 +2819,7 @@ void genlhu(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -2838,8 +2868,7 @@ void genlwu(void)
    mov_reg64_imm64(base1, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmem);
    }
    else
    {
@@ -2876,8 +2905,7 @@ void genlwu(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -3181,8 +3209,7 @@ void genlwc1(void)
    mov_reg64_imm64(RSI, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -3214,8 +3241,7 @@ void genlwc1(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -3256,8 +3282,7 @@ void genldc1(void)
    mov_reg64_imm64(RSI, (uint64_t) readmemd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -3291,8 +3316,7 @@ void genldc1(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {
@@ -3334,8 +3358,7 @@ void genld(void)
    mov_reg64_imm64(RSI, (uint64_t) readmemd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load();
    }
    else
    {

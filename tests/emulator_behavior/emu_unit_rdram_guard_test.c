@@ -1,7 +1,9 @@
 /* The RDRAM guard (ri/rdram_guard.h) on its own: marking, the exact
- * doubleword overlap test, the no-pending fast path, wrap at 8 MiB, bank
- * routing, retire, and the CPU and DMA checks that drain only for a write
- * that overlaps a mark (and, for the CPU, changes the bytes). */
+ * doubleword overlap test, the no-pending fast path, wrap at 8 MiB, store and
+ * load bank routing, retire, the CPU and DMA checks that wait only for a write
+ * that overlaps a mark (and, for the CPU, changes the bytes or lies in an
+ * output page) or a read that overlaps an output mark, and the two epoch sets
+ * SyncFull closes without waiting. */
 #include <stdio.h>
 #include <string.h>
 
@@ -9,21 +11,37 @@
 
 static int failures;
 static uint32_t ram[RDRAM_GUARD_SIZE / 4];
-static unsigned drains;
-static unsigned routed[RDRAM_GUARD_BANKS];
+static unsigned drains, waits;
+static uint64_t waited_for, completed;
+static unsigned routed[2][RDRAM_GUARD_BANKS];
 static unsigned route_calls;
 
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); ++failures; } } while (0)
 
+/* A scripted renderer: work up to `completed` has finished. */
 static void drain(void)
 {
    ++drains;
 }
 
-static void router(unsigned bank, int guarded)
+static int reached(uint64_t timeline)
+{
+   return completed >= timeline;
+}
+
+static void wait_for(uint64_t timeline)
+{
+   ++waits;
+   waited_for = timeline;
+   completed = timeline;
+}
+
+static const struct rdram_guard_renderer renderer = { drain, reached, wait_for };
+
+static void router(unsigned bank, int loads, int guarded)
 {
    ++route_calls;
-   routed[bank] = guarded != 0;
+   routed[loads != 0][bank] = guarded != 0;
 }
 
 static void reset(void)
@@ -31,17 +49,23 @@ static void reset(void)
    rdram_guard_set_enabled(0);
    rdram_guard_retire();
    rdram_guard_set_enabled(1);
-   drains = 0;
+   drains = waits = 0;
+   waited_for = completed = 0;
    route_calls = 0;
    memset(routed, 0, sizeof(routed));
 }
 
-static unsigned routed_banks(void)
+static unsigned routed_for(int loads)
 {
    unsigned i, n = 0;
    for (i = 0; i < RDRAM_GUARD_BANKS; ++i)
-      n += routed[i];
+      n += routed[loads][i];
    return n;
+}
+
+static unsigned routed_banks(void)
+{
+   return routed_for(0);
 }
 
 static void test_idle(void)
@@ -71,7 +95,7 @@ static void test_exact_overlap(void)
    CHECK(rdram_guard_pending());
    CHECK(rdram_guard_fast_tag != RDRAM_GUARD_IDLE_TAG);
    CHECK(rdram_guard_page[0x12] && !rdram_guard_page[0x11] && !rdram_guard_page[0x13]);
-   CHECK(routed[1] && routed_banks() == 1 && route_calls == 1);
+   CHECK(routed[0][1] && routed_banks() == 1 && route_calls == 1 && !routed_for(1));
    CHECK(!rdram_guard_overlaps(0x12338, 8));
    CHECK(rdram_guard_overlaps(0x12338, 9));
    CHECK(rdram_guard_overlaps(0x12340, 1));
@@ -85,7 +109,7 @@ static void test_exact_overlap(void)
    CHECK(rdram_guard_overlaps(0x1f004, 4));
    /* Another bank is routed separately. */
    rdram_guard_mark(0x7fff00, 8);
-   CHECK(routed[0x7f] && routed_banks() == 2);
+   CHECK(routed[0][0x7f] && routed_banks() == 2);
 }
 
 static void test_wrap_and_all(void)
@@ -142,6 +166,72 @@ static void test_dma(void)
    CHECK(drains == 1);
 }
 
+static void test_reads(void)
+{
+   reset();
+   /* Input marks do not hold up readers and route no loads. */
+   rdram_guard_mark(0x100000, 0x100);
+   CHECK(rdram_guard_read_tag == RDRAM_GUARD_IDLE_TAG && !routed_for(1));
+   rdram_guard_before_cpu_load(0x100000, 4);
+   rdram_guard_before_dma_read(0x100000, 0x100);
+   CHECK(drains == 0);
+
+   /* An output mark routes loads for its bank only and sets the read tag. */
+   rdram_guard_mark_output(0x210000, 0x1000);
+   CHECK(rdram_guard_read_tag != RDRAM_GUARD_IDLE_TAG);
+   CHECK(routed[1][0x21] && routed_for(1) == 1);
+   CHECK(rdram_guard_read_page[0x210] && !rdram_guard_read_page[0x100]);
+   rdram_guard_before_cpu_load(0x211000, 8);   /* just past it */
+   rdram_guard_before_dma_read(0x20f000, 0x1000);
+   CHECK(drains == 0);
+   rdram_guard_before_cpu_load(0x210ffe, 2);
+   CHECK(drains == 1 && !rdram_guard_pending());
+   CHECK(rdram_guard_read_tag == RDRAM_GUARD_IDLE_TAG && !routed_for(1) && !routed_for(0));
+
+   rdram_guard_mark_output(0x210000, 8);
+   rdram_guard_before_dma_read(0x20fff8, 9);
+   CHECK(drains == 2);
+}
+
+/* SyncFull closes the open set without waiting; later conflicts with it wait
+ * only for its timeline value, or not at all once it has been reached. */
+static void test_epochs(void)
+{
+   uint32_t generation;
+   reset();
+   rdram_guard_mark_output(0x200000, 0x1000);    /* frame 1 framebuffer */
+   generation = rdram_guard_generation();
+   rdram_guard_close_epoch(10);
+   CHECK(drains == 0 && waits == 0 && rdram_guard_pending());
+   CHECK(rdram_guard_generation() != generation);
+   rdram_guard_mark(0x300000, 8);                /* frame 2 texture */
+
+   /* A read of frame 1 output waits for frame 1 only. */
+   rdram_guard_before_cpu_load(0x200000, 4);
+   CHECK(drains == 0 && waits == 1 && waited_for == 10);
+   CHECK(!rdram_guard_overlaps(0x200000, 0x1000) && rdram_guard_overlaps(0x300000, 8));
+
+   /* Frame 2 closes; a third close while frame 2 is outstanding waits for it. */
+   rdram_guard_close_epoch(20);
+   rdram_guard_mark(0x400000, 8);
+   rdram_guard_close_epoch(30);
+   CHECK(waits == 2 && waited_for == 20 && !rdram_guard_overlaps(0x300000, 8));
+
+   /* A closed set whose work has completed is forgotten without waiting. */
+   completed = 30;
+   rdram_guard_mark(0x500000, 8);
+   CHECK(!rdram_guard_overlaps(0x400000, 8) && waits == 2 && drains == 0);
+
+   /* A write into the open set waits for everything. */
+   rdram_guard_before_dma(0x500000, 8);
+   CHECK(drains == 1 && !rdram_guard_pending());
+
+   /* With nothing open, closing just moves the generation on. */
+   generation = rdram_guard_generation();
+   rdram_guard_close_epoch(40);
+   CHECK(rdram_guard_generation() != generation && !rdram_guard_pending() && waits == 2);
+}
+
 static void test_cpu_store(void)
 {
    uint8_t *bytes = (uint8_t *)ram;
@@ -194,7 +284,7 @@ static void test_cpu_store(void)
 int main(void)
 {
    rdram_guard_set_bank_router(router);
-   rdram_guard_set_drain(drain);
+   rdram_guard_set_renderer(&renderer);
    rdram_guard_set_memory(ram);
 
    test_idle();
@@ -203,6 +293,8 @@ int main(void)
    test_retire();
    test_dma();
    test_cpu_store();
+   test_reads();
+   test_epochs();
 
    printf("%s\n", failures ? "FAILED" : "ok");
    return failures ? 1 : 0;

@@ -79,6 +79,9 @@ static void dma_pi_read(struct pi_controller *pi)
    if (!validate_pi_dma_request(pi))
       return;
 
+   /* Every RDRAM-to-cartridge path below reads at most this span. */
+   rdram_guard_before_dma_read(pi->regs[PI_DRAM_ADDR_REG], (pi->regs[PI_RD_LEN_REG] & 0xFFFFFF) + 1);
+
    /* XXX: end of domain is wrong ? */
    if (pi->regs[PI_CART_ADDR_REG] >= 0x05000000 && pi->regs[PI_CART_ADDR_REG] < 0x06000000)
    {

@@ -728,7 +728,8 @@ add_test(NAME emu.unit.cp0_random COMMAND emu_unit_cp0_random_test)
 
 add_executable(emu_unit_ai_dma_bounds_test
   emu_unit_ai_dma_bounds_test.c
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c")
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
 target_include_directories(emu_unit_ai_dma_bounds_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
   "${CMAKE_SOURCE_DIR}/libretro-common/include"

@@ -1,4 +1,4 @@
-/* RDRAM write ordering against RDP work in flight; see rdram_guard.h. */
+/* RDRAM ordering against RDP work in flight; see rdram_guard.h. */
 #include "rdram_guard.h"
 
 #include <string.h>
@@ -17,22 +17,40 @@
 
 #define DOUBLEWORDS     (RDRAM_GUARD_SIZE >> 3)
 #define BITMAP_WORDS    (DOUBLEWORDS / 64)
-#define WORDS_PER_PAGE  ((1u << RDRAM_GUARD_PAGE_SHIFT) / 8 / 64)
+#define DW_PER_PAGE     (1u << (RDRAM_GUARD_PAGE_SHIFT - 3))
+#define WORDS_PER_PAGE  (DW_PER_PAGE / 64)
 #define PAGES_PER_BANK  (RDRAM_GUARD_PAGES / RDRAM_GUARD_BANKS)
 
 uint32_t rdram_guard_fast_tag = RDRAM_GUARD_IDLE_TAG;
+uint32_t rdram_guard_read_tag = RDRAM_GUARD_IDLE_TAG;
 uint8_t rdram_guard_page[RDRAM_GUARD_PAGES];
-
-/* One bit per RDRAM doubleword that accepted RDP work may access. Only the
- * words of pages listed in marked_pages can be nonzero. */
-static uint64_t marked[BITMAP_WORDS];
-static uint16_t marked_pages[RDRAM_GUARD_PAGES];
-static unsigned marked_page_count;
-static uint8_t bank_pages[RDRAM_GUARD_BANKS];
-
+uint8_t rdram_guard_read_page[RDRAM_GUARD_PAGES];
 int rdram_guard_on;
+
+/* One set of marks: a bit per doubleword the RDP may access (`any`) and may
+ * write (`out`), with the pages it touches. Only the words of listed pages
+ * can be nonzero. */
+struct mark_set
+{
+   uint64_t any[BITMAP_WORDS];
+   uint64_t out[BITMAP_WORDS];
+   uint8_t page[RDRAM_GUARD_PAGES];
+   uint16_t list[RDRAM_GUARD_PAGES];
+   unsigned count;
+   uint64_t timeline;  /* for the closed set: complete once reached */
+};
+
+static struct mark_set sets[2];
+static unsigned open_set;
+#define OPEN (&sets[open_set])
+#define CLOSED (&sets[open_set ^ 1])
+
+/* Union bookkeeping over both sets, for routing and the tags. */
+static uint8_t bank_any[RDRAM_GUARD_BANKS], bank_out[RDRAM_GUARD_BANKS];
+static unsigned output_pages;
+
 static uint32_t generation;
-static void (*drain_callback)(void);
+static const struct rdram_guard_renderer *renderer;
 static rdram_guard_bank_router bank_router;
 static const uint32_t *rdram_words;
 static struct rdram_guard_stats stats;
@@ -42,9 +60,9 @@ void rdram_guard_set_bank_router(rdram_guard_bank_router router)
    bank_router = router;
 }
 
-void rdram_guard_set_drain(void (*drain)(void))
+void rdram_guard_set_renderer(const struct rdram_guard_renderer *r)
 {
-   drain_callback = drain;
+   renderer = r;
 }
 
 void rdram_guard_set_memory(const uint32_t *dram)
@@ -71,45 +89,157 @@ void rdram_guard_get_stats(struct rdram_guard_stats *out)
    *out = stats;
 }
 
-/* Kind of the span being marked (RDRAM_GUARD_PAGE_*). */
-static uint8_t marking;
+static void route(unsigned bank, int loads, int guarded)
+{
+   if (bank_router)
+      bank_router(bank, loads, guarded);
+}
+
+/* Brings the union page flags, bank routing and output count in line with
+ * both sets for one page. */
+static void update_union(unsigned page)
+{
+   const uint8_t old = rdram_guard_page[page];
+   const uint8_t now = sets[0].page[page] | sets[1].page[page];
+   const unsigned bank = page / PAGES_PER_BANK;
+   if (old == now)
+      return;
+   rdram_guard_page[page] = now;
+   rdram_guard_read_page[page] = (now & RDRAM_GUARD_PAGE_OUTPUT) != 0;
+   if (!old && now)
+   {
+      if (bank_any[bank]++ == 0)
+         route(bank, 0, 1);
+   }
+   else if (old && !now)
+   {
+      if (--bank_any[bank] == 0)
+         route(bank, 0, 0);
+   }
+   if (!(old & RDRAM_GUARD_PAGE_OUTPUT) && (now & RDRAM_GUARD_PAGE_OUTPUT))
+   {
+      ++output_pages;
+      if (bank_out[bank]++ == 0)
+         route(bank, 1, 1);
+   }
+   else if ((old & RDRAM_GUARD_PAGE_OUTPUT) && !(now & RDRAM_GUARD_PAGE_OUTPUT))
+   {
+      --output_pages;
+      if (--bank_out[bank] == 0)
+         route(bank, 1, 0);
+   }
+}
+
+static void update_tags(void)
+{
+   rdram_guard_fast_tag = (sets[0].count || sets[1].count) ? PENDING_TAG : RDRAM_GUARD_IDLE_TAG;
+   rdram_guard_read_tag = output_pages ? PENDING_TAG : RDRAM_GUARD_IDLE_TAG;
+}
+
+static void retire_set(struct mark_set *s)
+{
+   unsigned i;
+   if (!s->count)
+      return;
+   ++stats.retires;
+   for (i = 0; i < s->count; ++i)
+   {
+      const unsigned page = s->list[i];
+      memset(&s->any[page * WORDS_PER_PAGE], 0, WORDS_PER_PAGE * sizeof(uint64_t));
+      memset(&s->out[page * WORDS_PER_PAGE], 0, WORDS_PER_PAGE * sizeof(uint64_t));
+      s->page[page] = 0;
+      update_union(page);
+   }
+   s->count = 0;
+   update_tags();
+}
+
+static int reached(uint64_t timeline)
+{
+   return !renderer || renderer->reached(timeline);
+}
+
+/* Waits for the closed set's work, then forgets it. */
+static void complete_closed(void)
+{
+   struct mark_set *closed = CLOSED;
+   if (!closed->count)
+      return;
+   if (!reached(closed->timeline))
+   {
+      ++stats.epoch_waits;
+      renderer->wait(closed->timeline);
+   }
+   retire_set(closed);
+}
+
+/* Forgets the closed set if its work has already completed; never waits.
+ * When this happens depends on the host, but it only decides whether a later
+ * access waits, never what it reads or writes. */
+static void poll_closed(void)
+{
+   struct mark_set *closed = CLOSED;
+   if (closed->count && reached(closed->timeline))
+      retire_set(closed);
+}
+
+void rdram_guard_retire(void)
+{
+   retire_set(&sets[0]);
+   retire_set(&sets[1]);
+   ++generation;
+}
+
+void rdram_guard_drain(void)
+{
+   if (!rdram_guard_pending())
+      return;
+   ++stats.drains;
+   if (renderer)
+      renderer->drain();
+   rdram_guard_retire();
+}
+
+void rdram_guard_close_epoch(uint64_t timeline)
+{
+   complete_closed();
+   if (OPEN->count)
+   {
+      OPEN->timeline = timeline;
+      open_set ^= 1;
+   }
+   ++generation;
+}
+
+/* ---- marking ---- */
+
+static struct mark_set *marking_set;
+static uint8_t marking_kind;
 
 static void mark_page(unsigned page)
 {
-   unsigned bank;
-   if (rdram_guard_page[page])
-   {
-      rdram_guard_page[page] |= marking;
-      return;
-   }
-   rdram_guard_page[page] = marking;
-   marked_pages[marked_page_count++] = (uint16_t)page;
-   bank = page / PAGES_PER_BANK;
-   if (bank_pages[bank]++ == 0 && bank_router)
-      bank_router(bank, 1);
+   struct mark_set *s = marking_set;
+   if (!s->page[page])
+      s->list[s->count++] = (uint16_t)page;
+   s->page[page] |= marking_kind;
+   update_union(page);
 }
 
-/* [start, end) in doublewords, within one 8 MiB period, end > start. */
-static void mark_doublewords(uint32_t start, uint32_t end)
+static void set_bits(uint64_t *bits, uint32_t start, uint32_t end)
 {
-   uint32_t page, last_page = (end - 1) >> (RDRAM_GUARD_PAGE_SHIFT - 3);
    uint32_t first = start >> 6, last = (end - 1) >> 6;
    uint64_t head = ~UINT64_C(0) << (start & 63);
    uint64_t tail = ~UINT64_C(0) >> (63 - ((end - 1) & 63));
-
    if (first == last)
-      marked[first] |= head & tail;
+      bits[first] |= head & tail;
    else
    {
       uint32_t i;
-      marked[first] |= head;
+      bits[first] |= head;
       for (i = first + 1; i < last; ++i)
-         marked[i] = ~UINT64_C(0);
-      marked[last] |= tail;
+         bits[i] = ~UINT64_C(0);
+      bits[last] |= tail;
    }
-
-   for (page = start >> (RDRAM_GUARD_PAGE_SHIFT - 3); page <= last_page; ++page)
-      mark_page(page);
 }
 
 /* Calls fn for the doubleword runs covering [address, address + length)
@@ -134,7 +264,12 @@ static int for_each_run(uint32_t address, uint32_t length,
 
 static int mark_run(uint32_t start, uint32_t end)
 {
-   mark_doublewords(start, end);
+   uint32_t page;
+   set_bits(marking_set->any, start, end);
+   if (marking_kind & RDRAM_GUARD_PAGE_OUTPUT)
+      set_bits(marking_set->out, start, end);
+   for (page = start / DW_PER_PAGE; page <= (end - 1) / DW_PER_PAGE; ++page)
+      mark_page(page);
    return 0;
 }
 
@@ -143,9 +278,11 @@ static void mark_span(uint32_t address, uint32_t length, uint8_t kind)
    if (!rdram_guard_on || !length)
       return;
    ++stats.marks;
-   marking = kind;
+   poll_closed();
+   marking_set = OPEN;
+   marking_kind = kind;
    for_each_run(address, length, mark_run);
-   rdram_guard_fast_tag = PENDING_TAG;
+   update_tags();
 }
 
 void rdram_guard_mark(uint32_t address, uint32_t length)
@@ -158,80 +295,87 @@ void rdram_guard_mark_output(uint32_t address, uint32_t length)
    mark_span(address, length, RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT);
 }
 
+/* ---- queries ---- */
+
+static const struct mark_set *query_set;
+static int query_output;
+
 static int run_is_marked(uint32_t start, uint32_t end)
 {
-   const uint32_t per_page = 1u << (RDRAM_GUARD_PAGE_SHIFT - 3);
+   const struct mark_set *s = query_set;
+   const uint64_t *bits = query_output ? s->out : s->any;
    uint32_t page;
-   for (page = start / per_page; page <= (end - 1) / per_page; ++page)
+   for (page = start / DW_PER_PAGE; page <= (end - 1) / DW_PER_PAGE; ++page)
    {
       uint32_t lo, hi, word;
-      if (!rdram_guard_page[page])
+      if (!s->page[page])
          continue;
-      lo = page * per_page > start ? page * per_page : start;
-      hi = (page + 1) * per_page < end ? (page + 1) * per_page : end;
+      lo = page * DW_PER_PAGE > start ? page * DW_PER_PAGE : start;
+      hi = (page + 1) * DW_PER_PAGE < end ? (page + 1) * DW_PER_PAGE : end;
       for (word = lo >> 6; word <= (hi - 1) >> 6; ++word)
       {
-         uint64_t bits = marked[word];
+         uint64_t w = bits[word];
          if (word == lo >> 6)
-            bits &= ~UINT64_C(0) << (lo & 63);
+            w &= ~UINT64_C(0) << (lo & 63);
          if (word == (hi - 1) >> 6)
-            bits &= ~UINT64_C(0) >> (63 - ((hi - 1) & 63));
-         if (bits)
+            w &= ~UINT64_C(0) >> (63 - ((hi - 1) & 63));
+         if (w)
             return 1;
       }
    }
    return 0;
 }
 
-int rdram_guard_overlaps(uint32_t address, uint32_t length)
+static int set_overlaps(const struct mark_set *s, int output, uint32_t address, uint32_t length)
 {
-   if (!rdram_guard_pending())
+   if (!s->count)
       return 0;
+   query_set = s;
+   query_output = output;
    return for_each_run(address, length, run_is_marked);
 }
 
-void rdram_guard_retire(void)
+int rdram_guard_overlaps(uint32_t address, uint32_t length)
 {
-   unsigned i;
-   for (i = 0; i < marked_page_count; ++i)
-   {
-      unsigned page = marked_pages[i];
-      memset(&marked[page * WORDS_PER_PAGE], 0, WORDS_PER_PAGE * sizeof(marked[0]));
-      rdram_guard_page[page] = 0;
-   }
-   marked_page_count = 0;
-   for (i = 0; i < RDRAM_GUARD_BANKS; ++i)
-   {
-      if (!bank_pages[i])
-         continue;
-      bank_pages[i] = 0;
-      if (bank_router)
-         bank_router(i, 0);
-   }
-   if (rdram_guard_pending())
-      ++stats.retires;
-   rdram_guard_fast_tag = RDRAM_GUARD_IDLE_TAG;
-   ++generation;
+   return set_overlaps(&sets[0], 0, address, length) || set_overlaps(&sets[1], 0, address, length);
 }
 
-void rdram_guard_drain(void)
+int rdram_guard_overlaps_output(uint32_t address, uint32_t length)
 {
-   if (!rdram_guard_pending())
-      return;
-   ++stats.drains;
-   if (drain_callback)
-      drain_callback();
-   rdram_guard_retire();
+   return set_overlaps(&sets[0], 1, address, length) || set_overlaps(&sets[1], 1, address, length);
 }
+
+/* An access conflicts with marks in the open set and/or the closed set: wait
+ * for as little as covers them. */
+static void resolve(int in_open, int in_closed)
+{
+   if (in_open)
+      rdram_guard_drain();
+   else if (in_closed)
+      complete_closed();
+}
+
+/* ---- DMA and other direct accesses ---- */
 
 void rdram_guard_before_dma(uint32_t address, uint32_t length)
 {
    if (!rdram_guard_pending())
       return;
    ++stats.dma_checks;
-   if (rdram_guard_overlaps(address, length))
-      rdram_guard_drain();
+   poll_closed();
+   resolve(set_overlaps(OPEN, 0, address, length), set_overlaps(CLOSED, 0, address, length));
 }
+
+void rdram_guard_before_dma_read(uint32_t address, uint32_t length)
+{
+   if (!output_pages)
+      return;
+   ++stats.dma_checks;
+   poll_closed();
+   resolve(set_overlaps(OPEN, 1, address, length), set_overlaps(CLOSED, 1, address, length));
+}
+
+/* ---- CPU accesses (from the guarded bank handlers) ---- */
 
 static int store_changes_memory(uint32_t address, unsigned size, uint64_t value)
 {
@@ -252,25 +396,44 @@ static int store_changes_memory(uint32_t address, unsigned size, uint64_t value)
    }
 }
 
+/* An aligned access of 1, 2, 4 or 8 bytes stays inside one doubleword. */
+static uint32_t aligned_address(uint32_t address, unsigned size)
+{
+   return (address & (RDRAM_GUARD_SIZE - 1)) & ~(uint32_t)(size - 1);
+}
+
 void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t value)
 {
-   uint32_t doubleword;
-   address &= RDRAM_GUARD_SIZE - 1;
-   if (size == 8)
-      address &= ~7u;
-   else if (size == 4)
-      address &= ~3u;
-   else if (size == 2)
-      address &= ~1u;
-   /* An aligned store stays inside one doubleword. */
-   doubleword = address >> 3;
+   uint32_t dw, word;
+   uint64_t bit;
+   address = aligned_address(address, size);
+   dw = address >> 3;
+   word = dw >> 6;
+   bit = UINT64_C(1) << (dw & 63);
    ++stats.cpu_checks;
-   if (!(marked[doubleword >> 6] & (UINT64_C(1) << (doubleword & 63))))
+   if (!((OPEN->any[word] | CLOSED->any[word]) & bit))
       return;
    /* Output pages may be changing under the comparison. */
-   if ((rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
-         || store_changes_memory(address, size, value))
-      rdram_guard_drain();
+   if (!(rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
+         && !store_changes_memory(address, size, value))
+      return;
+   poll_closed();
+   resolve((OPEN->any[word] & bit) != 0, (CLOSED->any[word] & bit) != 0);
+}
+
+void rdram_guard_before_cpu_load(uint32_t address, unsigned size)
+{
+   uint32_t dw, word;
+   uint64_t bit;
+   address = aligned_address(address, size);
+   dw = address >> 3;
+   word = dw >> 6;
+   bit = UINT64_C(1) << (dw & 63);
+   ++stats.cpu_checks;
+   if (!((OPEN->out[word] | CLOSED->out[word]) & bit))
+      return;
+   poll_closed();
+   resolve((OPEN->out[word] & bit) != 0, (CLOSED->out[word] & bit) != 0);
 }
 
 #ifdef NEW_DYNAREC
@@ -280,7 +443,7 @@ extern int r4300emu;
 void rdram_guard_end_ingest(void)
 {
 #ifdef NEW_DYNAREC
-   /* The ARM recompilers store to RDRAM inline without consulting the bank
+   /* The ARM recompilers access RDRAM inline without consulting the bank
     * handlers, so complete the accepted work before the CPU resumes. */
    if (r4300emu == 2 /* CORE_DYNAREC */)
       rdram_guard_drain();

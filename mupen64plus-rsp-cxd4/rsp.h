@@ -116,6 +116,7 @@ typedef struct {
     /* Called before an SP DMA writes [address, address + length) of RDRAM;
      * NULL when nothing needs ordering (matches the core's RSP_INFO). */
     void (*BeforeDramWrite)(u32 address, u32 length);
+    void (*BeforeDramRead)(u32 address, u32 length);
 } RSP_INFO;
 #endif
 

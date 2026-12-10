@@ -104,6 +104,7 @@ typedef unsigned int RCPREG; /* ANSI approximation of 32-bit size */
 
 		// Called before an SP DMA writes RDRAM (matches the core's RSP_INFO).
 		void (*BeforeDramWrite)(uint32_t address, uint32_t length);
+		void (*BeforeDramRead)(uint32_t address, uint32_t length);
 	} RSP_INFO;
 #endif
 

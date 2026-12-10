@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "../ri/rdram_guard.h"
 #include "ai_controller.h"
 
 #include "api/audio_backend.h"
@@ -195,6 +196,7 @@ static void ai_push_span(struct ai_controller* ai, unsigned int diff, unsigned i
    if (length == 0)
       return;
 
+   rdram_guard_before_dma_read(start + diff, length);
    ai->push_audio_samples(&ai->backend,
          (unsigned char*)ai->ri->rdram.dram + start + diff, length);
 }

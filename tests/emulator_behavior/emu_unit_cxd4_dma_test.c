@@ -26,6 +26,18 @@ void message(const char *body) { (void)body; }
 static u32 hook_address[4], hook_length[4], hook_seen[4];
 static unsigned hook_calls;
 
+static u32 read_address[4], read_length[4];
+static unsigned read_calls;
+
+static void before_dram_read(u32 address, u32 length)
+{
+    if (read_calls < 4) {
+        read_address[read_calls] = address;
+        read_length[read_calls] = length;
+    }
+    ++read_calls;
+}
+
 static void before_dram_write(u32 address, u32 length)
 {
     if (hook_calls < 4) {
@@ -65,7 +77,9 @@ static void reset(void)
     DRAM = (pu8)dram_memory;
     pc = mi = 0;
     GET_RSP_INFO(BeforeDramWrite) = NULL;
+    GET_RSP_INFO(BeforeDramRead) = NULL;
     hook_calls = 0;
+    read_calls = 0;
 }
 
 static void instruction(unsigned address, u32 word)
@@ -138,7 +152,17 @@ int main(void)
 
     reset();
     GET_RSP_INFO(BeforeDramWrite) = before_dram_write;
-    run_dma(0x100, 0x80, 2, 7);
-    expect("no hook for DRAM to DMEM", hook_calls, 0);
+    GET_RSP_INFO(BeforeDramRead) = before_dram_read;
+    run_dma(0x100, 0x80, 2, (8u << 20) | (1u << 12) | 7);
+    expect("no write hook for DRAM to DMEM", hook_calls, 0);
+    expect("read hook per row", read_calls, 2);
+    expect("read row 0", read_address[0], 0x80);
+    expect("read row 0 length", read_length[0], 8);
+    expect("read row 1", read_address[1], 0x90);
+
+    reset();
+    GET_RSP_INFO(BeforeDramRead) = before_dram_read;
+    run_dma(0x100, 0x80, 3, 7);
+    expect("no read hook for DMEM to DRAM", read_calls, 0);
     return 0;
 }

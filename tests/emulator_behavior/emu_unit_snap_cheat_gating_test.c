@@ -22,6 +22,9 @@ static uint32_t drain_offset;
 static unsigned drains;
 static uint8_t drain_seen;
 static void drain(void) { ++drains; drain_seen = drain_bytes[drain_offset]; }
+static int reached(uint64_t timeline) { (void)timeline; return 0; }
+static void wait_for(uint64_t timeline) { (void)timeline; drain(); }
+static const struct rdram_guard_renderer renderer = { drain, reached, wait_for };
 
 int main(void)
 {
@@ -66,7 +69,7 @@ int main(void)
         assert(bytes[target] == 0x5a);
         rdram_guard_set_enabled(1);
         rdram_guard_set_memory(ram);
-        rdram_guard_set_drain(drain);
+        rdram_guard_set_renderer(&renderer);
         rdram_guard_mark(regions[i].target & ~7u, 8);
         drain_bytes = bytes;
         drain_offset = target;

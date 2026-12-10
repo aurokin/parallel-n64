@@ -53,7 +53,9 @@ enum CommandProcessorFlagBits
 	COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT = 1 << 3,
 	COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT = 1 << 4,
 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT = 1 << 5,
-	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6
+	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6,
+	// Process commands on the caller's thread, as PARALLEL_RDP_SINGLE_THREADED_COMMAND does.
+	COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT = 1 << 7
 };
 using CommandProcessorFlags = uint32_t;
 
@@ -133,6 +135,8 @@ public:
 	void flush();
 	uint64_t signal_timeline();
 	void wait_for_timeline(uint64_t index);
+	// True once the work signalled up to `index` has completed; never blocks.
+	bool timeline_reached(uint64_t index);
 	void idle();
 	// Both drain the command ring first so the renderer thread is quiescent.
 	uint32_t get_noise_state();

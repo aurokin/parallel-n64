@@ -22,16 +22,14 @@
  * late.
  *
  * Marks live in two sets. The open set collects marks since the last
- * SyncFull. The renderer integration waits at SyncFull and retires
- * everything; alternatively SyncFull can close the open set under the
- * renderer timeline value that covers it (rdram_guard_close_epoch) without
- * waiting, which emu.unit.rdp_async_sync exercises but which measured slower
- * on the hosts tried. A
- * closed set is retired once that value is reached; an access that conflicts
- * only with the closed set waits just for it; closing a second set while the
- * previous one is outstanding waits for the previous one, so the CPU runs at
- * most one SyncFull ahead of the GPU. A conflict with the open set waits for
- * everything (the renderer's drain).
+ * SyncFull. At SyncFull the renderer integration raises the DP interrupt
+ * without waiting and closes the open set under the renderer timeline value
+ * that covers it (rdram_guard_close_epoch). An access that conflicts only
+ * with the closed set waits for that value unless it has been reached, then
+ * retires the set; one that conflicts with the open set waits for
+ * everything (the renderer's drain). Closing a set while the previous one is
+ * outstanding first completes the previous one, so the CPU runs at most one
+ * SyncFull ahead of the GPU. Nothing polls the GPU otherwise.
  *
  * Who reaches the checks:
  *  - CPU stores and loads, all three engines: a 64 KiB bank holding a mark
@@ -112,7 +110,7 @@ void rdram_guard_mark(uint32_t address, uint32_t length);
 void rdram_guard_mark_output(uint32_t address, uint32_t length);
 
 /* SyncFull: everything accepted so far completes at `timeline`. Closes the
- * open set without waiting (waiting only for an older closed set). */
+ * open set without waiting (completing an older closed set first). */
 void rdram_guard_close_epoch(uint64_t timeline);
 
 /* All accepted work has completed: forget every mark. */

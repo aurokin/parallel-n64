@@ -193,8 +193,8 @@ static void test_reads(void)
    CHECK(drains == 2);
 }
 
-/* SyncFull closes the open set without waiting; later conflicts with it wait
- * only for its timeline value, or not at all once it has been reached. */
+/* SyncFull closes the open set without waiting; a later conflict with it
+ * waits only for its timeline value, or not at all once that is reached. */
 static void test_epochs(void)
 {
    uint32_t generation;
@@ -217,9 +217,12 @@ static void test_epochs(void)
    rdram_guard_close_epoch(30);
    CHECK(waits == 2 && waited_for == 20 && !rdram_guard_overlaps(0x300000, 8));
 
-   /* A closed set whose work has completed is forgotten without waiting. */
+   /* Nothing polls: a completed closed set stays until an access conflicts
+    * with it, which then retires it without waiting. */
    completed = 30;
    rdram_guard_mark(0x500000, 8);
+   CHECK(rdram_guard_overlaps(0x400000, 8));
+   rdram_guard_before_cpu_store(0x400000, 4, 1);
    CHECK(!rdram_guard_overlaps(0x400000, 8) && waits == 2 && drains == 0);
 
    /* A write into the open set waits for everything. */

@@ -159,7 +159,9 @@ static int reached(uint64_t timeline)
    return !renderer || renderer->reached(timeline);
 }
 
-/* Waits for the closed set's work, then forgets it. */
+/* Waits for the closed set's work unless it has already completed, then
+ * forgets it. Whether the wait happens depends on the host; what is read or
+ * written afterwards does not. */
 static void complete_closed(void)
 {
    struct mark_set *closed = CLOSED;
@@ -171,16 +173,6 @@ static void complete_closed(void)
       renderer->wait(closed->timeline);
    }
    retire_set(closed);
-}
-
-/* Forgets the closed set if its work has already completed; never waits.
- * When this happens depends on the host, but it only decides whether a later
- * access waits, never what it reads or writes. */
-static void poll_closed(void)
-{
-   struct mark_set *closed = CLOSED;
-   if (closed->count && reached(closed->timeline))
-      retire_set(closed);
 }
 
 void rdram_guard_retire(void)
@@ -278,7 +270,6 @@ static void mark_span(uint32_t address, uint32_t length, uint8_t kind)
    if (!rdram_guard_on || !length)
       return;
    ++stats.marks;
-   poll_closed();
    marking_set = OPEN;
    marking_kind = kind;
    for_each_run(address, length, mark_run);
@@ -362,7 +353,6 @@ void rdram_guard_before_dma(uint32_t address, uint32_t length)
    if (!rdram_guard_pending())
       return;
    ++stats.dma_checks;
-   poll_closed();
    resolve(set_overlaps(OPEN, 0, address, length), set_overlaps(CLOSED, 0, address, length));
 }
 
@@ -371,7 +361,6 @@ void rdram_guard_before_dma_read(uint32_t address, uint32_t length)
    if (!output_pages)
       return;
    ++stats.dma_checks;
-   poll_closed();
    resolve(set_overlaps(OPEN, 1, address, length), set_overlaps(CLOSED, 1, address, length));
 }
 
@@ -417,7 +406,6 @@ void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t valu
    if (!(rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
          && !store_changes_memory(address, size, value))
       return;
-   poll_closed();
    resolve((OPEN->any[word] & bit) != 0, (CLOSED->any[word] & bit) != 0);
 }
 
@@ -432,7 +420,6 @@ void rdram_guard_before_cpu_load(uint32_t address, unsigned size)
    ++stats.cpu_checks;
    if (!((OPEN->out[word] | CLOSED->out[word]) & bit))
       return;
-   poll_closed();
    resolve((OPEN->out[word] & bit) != 0, (CLOSED->out[word] & bit) != 0);
 }
 

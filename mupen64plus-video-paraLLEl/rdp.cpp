@@ -327,13 +327,17 @@ void process_commands()
 	};
 	hooks.wait_for_timeline = [](void *userdata, uint64_t timeline) {
 		auto *cb = static_cast<CallbackState *>(userdata);
-		// SyncFull: finish the accepted work before the DP interrupt. Raising
-		// it at once and leaving the work to the RDRAM guard's epochs
-		// (rdram_guard_close_epoch) is equally deterministic, but measured
-		// 1-6% slower on headless Intel ANV, where nothing overlaps with it
-		// (REPORT Round 6).
-		cb->frontend->wait_for_timeline(timeline);
-		rdram_guard_retire();
+		// SyncFull. Under the RDRAM guard the DP interrupt is raised without
+		// waiting: the guard orders every later access to the accepted work's
+		// RDRAM against it (rdram_guard_close_epoch). Without the guard
+		// nothing would, so finish the work first.
+		if (rdram_guard_enabled())
+			rdram_guard_close_epoch(timeline);
+		else
+		{
+			cb->frontend->wait_for_timeline(timeline);
+			rdram_guard_retire();
+		}
 	};
 	hooks.raise_dp_interrupt = [](void *) {
 		*gfx_info.MI_INTR_REG |= DP_INTERRUPT;

@@ -57,6 +57,20 @@ int validate_pi_request(struct pi_controller *pi)
    return 1;
 }
 
+int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch)
+{
+   /* Legacy DMA states can have both busy bits; only a CPU write qualifies. */
+   if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY)) != PI_STATUS_IO_BUSY)
+      return 0;
+
+   /* validate_pi_request accepted the write with an empty PI queue and no
+    * DMA can start while it is pending, so the queued event is its own. */
+   *latch = pi->cart_rom.last_write;
+   pi->regs[PI_STATUS_REG] &= ~PI_STATUS_IO_BUSY;
+   remove_event(PI_INT);
+   return 1;
+}
+
 static int validate_pi_dma_request(struct pi_controller *pi)
 {
    /* Keep existing DMA overlap behavior. An IO-only event belongs to its
@@ -143,6 +157,113 @@ static void dma_pi_read(struct pi_controller *pi)
 
    cp0_update_count();
    add_interrupt_event(PI_INT, /*pi->regs[PI_WR_LEN_REG]*/0x1000); /* XXX: 0x1000 ??? */
+}
+
+/* Duration of a ROM-to-RDRAM DMA, in Count units. This is the length the
+ * core has always used (the requested length clipped to the ROM and to
+ * 8 MiB of RDRAM, one Count per 8 bytes); it does not model PI bus timing. */
+static uint32_t legacy_rom_dma_duration(const struct pi_controller *pi,
+      size_t rom_size, uint32_t rom_base, uint32_t offset_mask)
+{
+   uint32_t length = (pi->regs[PI_WR_LEN_REG] & 0xFFFFFE) + 2;
+   uint32_t i      = (pi->regs[PI_CART_ADDR_REG] - rom_base) & offset_mask;
+
+   length = (i + length) > rom_size ? (uint32_t)(rom_size - i) : length;
+   length = (pi->regs[PI_DRAM_ADDR_REG] + length) > 0x7FFFFF ?
+      (0x7FFFFF - pi->regs[PI_DRAM_ADDR_REG]) : length;
+   return length / 8;
+}
+
+static void invalidate_rdram_span(uint32_t start, uint32_t end)
+{
+   if (start >= 0x800000 || end <= start)
+      return;
+   if (end > 0x800000)
+      end = 0x800000;
+   /* Whole words at both aliases: a misaligned first block starts inside one. */
+   invalidate_r4300_physical_range(start, end - start);
+}
+
+/* Copies ROM (cartridge or 64DD IPL) into RDRAM as the PI does.
+ *
+ * The PI reads the cartridge a halfword at a time into a 128-byte buffer and
+ * writes RDRAM a block at a time. A block is at most 128 bytes counted from
+ * the 8-byte-aligned RDRAM address below its start, and never crosses a
+ * 2 KiB RDRAM row. With a misaligned start (m = RDRAM address & 7) the first
+ * block reads its full length from the cartridge but writes m bytes fewer,
+ * dropping the last m bytes it read. A first block shorter than 127 - m
+ * writes exactly the requested bytes; every other block writes whole
+ * halfwords. After each block the RDRAM address rounds up to 8. If the row
+ * end cut the first block below 8 bytes, the second block is also m bytes
+ * short. PI_CART_ADDR and PI_DRAM_ADDR end up after the last block.
+ *
+ * These rules reproduce n64-systemtest's hardware-checked cart_memory DMA
+ * results. Bytes whose source lies outside the ROM are not written, as
+ * before. */
+static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
+      size_t rom_size, uint32_t rom_base, uint32_t offset_mask)
+{
+   const uint32_t start_cart = pi->regs[PI_CART_ADDR_REG];
+   const uint32_t start_dram = pi->regs[PI_DRAM_ADDR_REG] & 0xFFFFFF;
+   const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);
+   uint8_t *dram             = (uint8_t*)pi->ri->rdram.dram;
+   uint32_t cart             = start_cart;
+   uint32_t dram_address     = start_dram;
+   uint32_t remaining        = (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) + 1;
+   uint32_t max_block        = 128;
+   uint32_t written_end      = start_dram;  /* past the last byte written; not wrapped */
+   int first_block           = 1;
+
+   while (remaining > 0)
+   {
+      const uint32_t misalign = dram_address & 7;
+      const uint32_t row_left = 0x800 - (dram_address & 0x7FF);
+      const uint32_t block    = (max_block - misalign) < row_left ? (max_block - misalign) : row_left;
+      const uint32_t chunk    = remaining < block ? remaining : block;
+      const uint32_t read     = (chunk + 1) & ~UINT32_C(1);
+      uint32_t written = 0;
+      uint32_t i;
+
+      if (chunk > misalign)
+         written = (first_block && chunk < 127 - misalign) ?
+            chunk - misalign : ((chunk - misalign + 1) & ~UINT32_C(1));
+
+      for (i = 0; i < written; ++i)
+      {
+         const uint32_t rom_index = ((cart + i - rom_base) & offset_mask) ^ S8;
+         if (rom != NULL && rom_index < rom_size)
+            rdram_safe_write_byte(dram, ((dram_address + i) & 0xFFFFFF) ^ S8, rom[rom_index]);
+      }
+      if (written)
+         written_end = dram_address + written;
+
+      cart         += read;
+      remaining     = read < remaining ? remaining - read : 0;
+      dram_address  = (dram_address + written + 7) & ~UINT32_C(7);
+      max_block     = row_left < 8 ? 128 - misalign : 128;
+      first_block   = 0;
+   }
+
+   /* Only the bytes written, not the padding the address register also
+    * skips. written_end is not wrapped: a span past 16 MiB continued at 0. */
+   invalidate_rdram_span(start_dram, written_end < 0x1000000 ? written_end : 0x1000000);
+   if (written_end > 0x1000000)
+      invalidate_rdram_span(0, written_end - 0x1000000);
+
+   /* HACK: monitor PI DMA to trigger RDRAM size detection
+    * hack just before initial cart ROM loading. */
+   if (start_cart == 0x10001000 || start_cart == 0x06001000)
+      force_detected_rdram_size_hack();
+
+   pi->regs[PI_CART_ADDR_REG] = cart;
+   pi->regs[PI_DRAM_ADDR_REG] = dram_address & 0xFFFFFF;
+
+   /* mark both DMA and IO as busy */
+   pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
+
+   /* schedule end of dma interrupt event */
+   cp0_update_count();
+   add_interrupt_event(PI_INT, duration);
 }
 
 /* Copies data from the PI into RDRAM. */
@@ -263,79 +384,9 @@ static void dma_pi_write(struct pi_controller *pi)
    }
 
    if (pi->regs[PI_CART_ADDR_REG] >= 0x06000000 && pi->regs[PI_CART_ADDR_REG] < 0x08000000)
-   {
-      /* 64DD IPL */
-      length = (pi->regs[PI_WR_LEN_REG] & 0xFFFFFE) + 2;
-      i = (pi->regs[PI_CART_ADDR_REG] - 0x06000000) & 0x1FFFFFF;
-      length = (i + length) > pi->dd_rom.rom_size ?
-         (pi->dd_rom.rom_size - i) : length;
-      length = (pi->regs[PI_DRAM_ADDR_REG] + length) > 0x7FFFFF ?
-         (0x7FFFFF - pi->regs[PI_DRAM_ADDR_REG]) : length;
-
-      if (i > pi->dd_rom.rom_size || pi->regs[PI_DRAM_ADDR_REG] > 0x7FFFFF)
-      {
-         pi->regs[PI_STATUS_REG] |= 3;
-         cp0_update_count();
-         add_interrupt_event(PI_INT, length / 8);
-
-         return;
-      }
-
-      dram_address = pi->regs[PI_DRAM_ADDR_REG];
-      rom_address = (pi->regs[PI_CART_ADDR_REG] - 0x06000000) & 0x3fffff;
-      dram = (uint8_t*)pi->ri->rdram.dram;
-      rom = pi->dd_rom.rom;
-   }
+      rom_to_rdram_dma(pi, pi->dd_rom.rom, pi->dd_rom.rom_size, 0x06000000, 0x1FFFFFF);
    else
-   {
-      /* CART ROM */
-      length = (pi->regs[PI_WR_LEN_REG] &  0xFFFFFE) + 2;
-      i = (pi->regs[PI_CART_ADDR_REG] - 0x10000000) & 0x3FFFFFF;
-      length = (i + length) > pi->cart_rom.rom_size ?
-         (pi->cart_rom.rom_size - i) : length;
-      length = (pi->regs[PI_DRAM_ADDR_REG] + length) > 0x7FFFFF ?
-         (0x7FFFFF - pi->regs[PI_DRAM_ADDR_REG]) : length;
-
-      if (i > pi->cart_rom.rom_size || pi->regs[PI_DRAM_ADDR_REG] > 0x7FFFFF)
-      {
-         /* mark both DMA and IO as busy */
-         pi->regs[PI_STATUS_REG] |=
-            PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
-
-         /* schedule end of dma interrupt event */
-         cp0_update_count();
-         add_interrupt_event(PI_INT, length / 8);
-
-         return;
-      }
-
-      dram_address = pi->regs[PI_DRAM_ADDR_REG];
-      rom_address = (pi->regs[PI_CART_ADDR_REG] - 0x10000000) & 0x3ffffff;
-      dram = (uint8_t*)pi->ri->rdram.dram;
-      rom = pi->cart_rom.rom;
-   }
-
-   for (i = 0; i < length; ++i) {
-      const unsigned int rom_i = (rom_address + i) ^ S8;
-      rdram_safe_write_byte(dram, (dram_address + i) ^ S8, (rom_i < (uint32_t)g_rom_size) ? rom[rom_i] : 0);
-   }
-
-   invalidate_rdram_dma(dram_address, length);
-
-   /* HACK: monitor PI DMA to trigger RDRAM size detection
-    * hack just before initial cart ROM loading. */
-   if (pi->regs[PI_CART_ADDR_REG] == 0x10001000 || pi->regs[PI_CART_ADDR_REG] == 0x06001000)
-   {
-      force_detected_rdram_size_hack();
-   }
-
-   /* mark both DMA and IO as busy */
-   pi->regs[PI_STATUS_REG] |=
-      PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
-
-   /* schedule end of dma interrupt event */
-   cp0_update_count();
-   add_interrupt_event(PI_INT, length / 8);
+      rom_to_rdram_dma(pi, pi->cart_rom.rom, pi->cart_rom.rom_size, 0x10000000, 0x3FFFFFF);
 }
 
 void init_pi(struct pi_controller* pi,
@@ -376,6 +427,12 @@ int read_pi_regs(void* opaque, uint32_t address, uint32_t* value)
     uint32_t reg             = PI_REG(address);
 
     *value                   = (reg < PI_REGS_COUNT) ? pi->regs[reg] : 0u;
+
+    /* Bit 3 reports the PI interrupt latch: DMA completion sets it and only
+     * a PI_STATUS clear-interrupt write drops it. MI_INTR already holds that
+     * latch (and is saved), so derive the bit instead of duplicating state. */
+    if (reg == PI_STATUS_REG && (pi->r4300->mi.regs[MI_INTR_REG] & MI_INTR_PI))
+        *value |= PI_STATUS_INTERRUPT;
 
     return 0;
 }

@@ -37,35 +37,50 @@ void poweron_cart_rom(struct cart_rom* cart_rom)
 }
 
 
+/* Cartridge bus writes (n64-systemtest cart-writing tests, checked on
+ * hardware): a write puts its word on the PI bus and keeps the PI IO-busy
+ * for a short while. Further writes while it is busy are dropped, so the
+ * first write's value stays on the bus. The next read from the cartridge
+ * waits for the write to finish and returns that bus value instead of ROM
+ * data; reads after it see the ROM again. */
 int read_cart_rom(void* opaque, uint32_t address, uint32_t* value)
 {
     struct pi_controller* pi    = (struct pi_controller*)opaque;
     uint32_t addr               = ROM_ADDR(address);
 
-    /* Legacy DMA states can have both busy bits; only CPU IO echoes. */
-    if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY)) == PI_STATUS_IO_BUSY)
-    {
-        *value                   = pi->cart_rom.last_write;
-    }
-    else
-    {
+    if (!pi_finish_io_write(pi, value))
         *value = *(uint32_t*)(pi->cart_rom.rom + addr);
-    }
 
     return 0;
 }
 
+/* Reads from cartridge space past the end of the ROM, which have always
+ * returned 0 here, still complete a pending write. */
+int read_cart_unmapped(void* opaque, uint32_t address, uint32_t* value)
+{
+    struct pi_controller* pi = (struct pi_controller*)opaque;
+    (void)address;
+
+    if (!pi_finish_io_write(pi, value))
+        *value = 0;
+
+    return 0;
+}
+
+/* Any width of CPU store reaches here as its 32-bit bus lane: bytes and
+ * halfwords zero-extended in place, doublewords as two words, of which the
+ * second is dropped as the first is still pending. */
 int write_cart_rom(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 {
-    struct pi_controller* pi     = (struct pi_controller*)opaque;
-    /* Match upstream's bus-latch update even when busy rejects the operation. */
-    pi->cart_rom.last_write      = value & mask;
+    struct pi_controller* pi = (struct pi_controller*)opaque;
+    (void)address;
+
     if (!validate_pi_request(pi))
         return 0;
 
-    /* The cartridge echoes a CPU bus write only while that IO is pending. */
+    pi->cart_rom.last_write  = value & mask;
     pi->regs[PI_STATUS_REG] |= PI_STATUS_IO_BUSY;
     cp0_update_count();
-    add_interrupt_event(PI_INT, 0x1000);
+    add_interrupt_event(PI_INT, PI_IO_WRITE_DURATION);
     return 0;
 }

@@ -95,6 +95,15 @@ before it changes by the inserted 44 bytes; goldens are replaced with a
 justification naming this amendment. Older states load as before (upper halves
 derived from the low halves, latch kept).
 
+Amendment (2026-12-10): states also carry a `PRPI` chunk, before `PRSP`, with
+the PI bus value of a CPU write to cartridge space still in flight
+([savestate trailers](../SAVESTATE_FORMAT.md)); the write's end is already in
+the event queue. A state saved during such a write (about 100 Count after
+it) continues as the saving run did. It is written in every state, so every
+end-state hash recorded before it changes; goldens are replaced with a
+justification naming this amendment. Older states load with no write in
+flight.
+
 Amendment (2026-12-11): [ADR-0025](0025-tiered-verification-and-state-relations.md)
 changes how decisions 2 and 3 apply to the end-state hash. It stays an exact
 gate between runs of one build and, for a change declared state-neutral,

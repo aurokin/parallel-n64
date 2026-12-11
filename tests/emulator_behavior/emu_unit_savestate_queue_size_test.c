@@ -25,6 +25,8 @@
 #include <string.h>
 
 struct device g_dev;
+/* savestates.c finishes a CPU write in flight when loading a state without PRPI. */
+int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch) { (void)pi; (void)latch; return 0; }
 m64p_rom_settings ROM_SETTINGS;
 gfx_plugin_functions gfx;
 rsp_plugin_functions rsp;
@@ -146,8 +148,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    /* no renderer: PRCP and PRSP */
-    queue_at = size - RSP_TRAILER_SIZE - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
+    /* no renderer: PRCP, PRPI and PRSP */
+    queue_at = size - RSP_TRAILER_SIZE - SAVESTATE_PI_CHUNK_SIZE - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -158,7 +160,8 @@ int main(void)
     for (i = queue_at + 8 * 3 + 4; i < queue_at + EVENT_QUEUE_SAVE_SIZE; i++)
         assert(data[i] == 0);
     assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRCP", 4) == 0);
-    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 + CP0_SAVESTATE_PAYLOAD, "PRSP", 4) == 0);
+    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 + CP0_SAVESTATE_PAYLOAD, "PRPI", 4) == 0);
+    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 + CP0_SAVESTATE_PAYLOAD + SAVESTATE_PI_CHUNK_SIZE, "PRSP", 4) == 0);
     free(again);
 
     /* It loads: three events, then the chunks after the padding (the lock comes back). */

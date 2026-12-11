@@ -28,12 +28,21 @@ void DebugMessage(int level, const char *message, ...)
 void cp0_update_count(void) {}
 void add_interrupt_event(int type, unsigned int delay)
 {
-    assert(type == PI_INT && delay == 0x1000);
+    assert(type == PI_INT && delay == PI_IO_WRITE_DURATION);
     ++io_events;
 }
 int validate_pi_request(struct pi_controller *pi)
 {
     return !(pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY));
+}
+/* pi_controller.c's completion of a pending CPU write, without its queue. */
+int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch)
+{
+    if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY)) != PI_STATUS_IO_BUSY)
+        return 0;
+    *latch = pi->cart_rom.last_write;
+    pi->regs[PI_STATUS_REG] &= ~PI_STATUS_IO_BUSY;
+    return 1;
 }
 
 static struct pi_controller pi;
@@ -81,12 +90,15 @@ int main(void)
     store(IS_VIEWER_ADDR + IS_VIEWER_TEXT, 0x12345678);
     read_is_viewer(&pi, IS_VIEWER_ADDR + IS_VIEWER_TEXT, &word);
     assert(word == 0x12345678);
-    /* While the write is in flight the bus echoes it, as for cartridge ROM. */
+    /* A read during the write returns its bus value and finishes it, as for
+     * cartridge ROM; the next read sees the buffer. */
     write_is_viewer(&pi, IS_VIEWER_ADDR + IS_VIEWER_TEXT + 4, 0xcafef00d, ~0u);
     pi.cart_rom.last_write = 0x0badf00d;
     read_is_viewer(&pi, IS_VIEWER_ADDR + IS_VIEWER_TEXT + 4, &word);
     assert(word == 0x0badf00d);
-    pi.regs[PI_STATUS_REG] = 0;
+    assert(pi.regs[PI_STATUS_REG] == 0);
+    read_is_viewer(&pi, IS_VIEWER_ADDR + IS_VIEWER_TEXT + 4, &word);
+    assert(word == 0xcafef00d);
     assert(log_count == 0);
 
     /* A line may arrive in several prints; it is logged at its newline. */

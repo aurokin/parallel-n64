@@ -42,6 +42,14 @@ int savestates_save_m64p(unsigned char *data, size_t size);
 extern uint32_t (*savestate_rdp_noise_get)(void);
 extern void (*savestate_rdp_noise_set)(uint32_t);
 
+/* "PRPI" chunk, always written, after the event queue (and "PRDP") and
+ * before "PRSP": the PI bus value of a CPU write to cartridge space still in
+ * flight (PI_STATUS IO-busy without DMA-busy), 0 when none, little-endian.
+ * The write's deadline is its PI_INT event in the queue. A state without the
+ * chunk loads with no write in flight. */
+#define SAVESTATE_PI_PAYLOAD 4u
+#define SAVESTATE_PI_CHUNK_SIZE (12u + SAVESTATE_PI_PAYLOAD)
+
 /* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
  * frame counter that seeds gamma-dither noise, and the blank-frame history),
  * SAVESTATE_VI_PAYLOAD bytes whose layout the renderer defines. Set while

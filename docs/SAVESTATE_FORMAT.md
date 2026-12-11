@@ -30,8 +30,8 @@ trailer reading is bounded by the state's size, so this is safe.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently `PRCP` and `PRSP`,
-   then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
+   not know the version of, by their length. Currently `PRCP`, `PRPI` and
+   `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -81,6 +81,24 @@ wrote the region as 0).
 The FPU needs nothing here: the state the recompiler derives from FCR31 for
 its inline arithmetic is derived again on load, and FCR31 (with its causes,
 flags and enables) is in the body.
+
+## `PRPI` version 1: PI bus write in flight
+
+Written in every state, 4 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | the value a CPU write to cartridge space (or the IS-Viewer) put on the PI bus, while that write is in flight (PI_STATUS IO-busy without DMA-busy); 0 otherwise |
+
+A CPU write keeps the PI IO-busy for a short while (about 100 Count); the next
+cartridge read during it returns this value and finishes the write
+(`pi/cart_rom.c`). The write's end is its PI event, stored in the event queue
+section. Outside a write the value cannot be observed, so it is written as 0
+and equal machine states give equal bytes.
+
+A state without `PRPI` (saved before it existed), or with a version this
+core does not know, loads with no write in flight: IO-busy is cleared and the
+write's PI event is dropped, since the value it would return is unknown.
 
 ## `PRSP` version 1: RSP state
 

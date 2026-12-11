@@ -70,10 +70,9 @@ int read_is_viewer(void* opaque, uint32_t address, uint32_t* value)
 {
    struct pi_controller* pi = (struct pi_controller*)opaque;
 
-   /* While a CPU write is in flight the PI bus echoes it, as for the ROM. */
-   if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY)) == PI_STATUS_IO_BUSY)
-      *value = pi->cart_rom.last_write;
-   else
+   /* A read waits for a CPU write in flight and returns its bus value, as
+    * for the ROM. */
+   if (!pi_finish_io_write(pi, value))
       *value = pi->is_viewer.buffer[(address & (IS_VIEWER_SIZE - 1)) >> 2];
 
    return 0;
@@ -85,14 +84,14 @@ int write_is_viewer(void* opaque, uint32_t address, uint32_t value, uint32_t mas
    struct is_viewer* viewer = &pi->is_viewer;
    uint32_t offset          = address & (IS_VIEWER_SIZE - 1) & ~UINT32_C(3);
 
-   pi->cart_rom.last_write = value & mask;
    if (!validate_pi_request(pi))
       return 0;
+   pi->cart_rom.last_write = value & mask;
 
    /* The same IO timing as a cartridge ROM write, so PI polling behaves alike. */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_IO_BUSY;
    cp0_update_count();
-   add_interrupt_event(PI_INT, 0x1000);
+   add_interrupt_event(PI_INT, PI_IO_WRITE_DURATION);
 
    if (offset == IS_VIEWER_LENGTH_REG)
    {

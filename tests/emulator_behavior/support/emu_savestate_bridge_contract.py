@@ -213,6 +213,18 @@ def check_rdp_trailer(source):
             "xcontext aaaaaaaa errorepc 76543210  latch 1122334455667788") in report
     assert "rsp state   task locked True  status timeout 16" in report
     assert "cpu state" not in bridge.inspect(with_rsp)
+    # A PRMC chunk (the master clock) between PRCP and PRSP, as the core
+    # writes it: ours only, reported with each event's distance from now, and
+    # PRSP is still found after it.
+    clock = (struct.pack("<2qI", 4 * 0x5000 + 1, -8, 2) + struct.pack("<Iq", 0x001, 4 * 0x5000 + 6001)
+             + struct.pack("<Iq", 0x020, 4 * (1 << 32) - 8)).ljust(bridge.PRMC_PAYLOAD, b"\0")
+    cut = len(with_cpu) - len(with_rsp) + len(with_trailer)
+    with_clock = with_cpu[:cut] + b"PRMC" + struct.pack("<2I", 1, len(clock)) + clock + with_cpu[cut:]
+    assert bridge.to_gliden64(with_clock) == bridge.to_gliden64(source), "the clock chunk is ours only"
+    report = bridge.inspect(with_clock)
+    assert "master time 81921  count zero at -8  due in 0x1+6000 0x20+17179787255" in report
+    assert "rsp state   task locked True  status timeout 16" in report
+    assert "master time" not in bridge.inspect(with_cpu)
     # Without the PRDP noise trailer the chunk is still found.
     assert "status timeout 16" in bridge.inspect(source + b"PRSP" + struct.pack("<2I", 1, len(payload)) + payload)
     assert "rdp noise" not in bridge.inspect(source)

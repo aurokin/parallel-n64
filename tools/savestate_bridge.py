@@ -70,6 +70,7 @@ EVENT_QUEUE_CAPACITY = 16           # r4300/interrupt.h
 EVENT_QUEUE_SAVE_SIZE = EVENT_QUEUE_CAPACITY * 8 + 4   # the queue section's fixed size
 PRDC_PAYLOAD = 176                  # main/savestates.h SAVESTATE_DP_INGEST_PAYLOAD
 PRCP_PAYLOAD = 32                   # r4300/cp0.h CP0_SAVESTATE_PAYLOAD
+PRMC_PAYLOAD = 20 + 12 * EVENT_QUEUE_CAPACITY          # main/scheduler.h SCHEDULER_SAVE_SIZE
 # The COP0 registers whose bits 63:32 PRCP holds, in payload order.
 PRCP_UPPER_REGS = ("context", "badvaddr", "entryhi", "epc", "xcontext", "errorepc")
 # Two-bit lanes (halfwords) per packed PRHR byte whose hidden bits are not 3.
@@ -322,6 +323,9 @@ def inspect(data: bytes) -> str:
         f"rsp halted  {bool(u32(raw, SP_STATUS) & SP_STATUS_HALT)}  cp0 status {status:08x} "
         f"(FR={int(bool(status & CP0_STATUS_FR))})",
         "events      " + " ".join(f"{kind:#x}@{count:08x}" for kind, count in events),
+        *([f"master time {clock['now']}  count zero at {clock['count_base']}  due in "
+           + " ".join(f"{kind:#x}{time - clock['now']:+d}" for kind, time in clock["events"])]
+          if ours and (clock := clock_trailer(body, base_size)) is not None else []),
         *([f"rdp noise   base primitive index {rdp_noise}"] if ours and (rdp_noise := rdp_trailer(body, base_size)) is not None else []),
         *([f"cpu state   cp0 bits 63:32 " + " ".join(f"{name} {cpu[name]:08x}" for name in PRCP_UPPER_REGS)
            + f"  latch {cpu['latch']:016x}"] if ours and (cpu := cpu_trailer(body, base_size)) is not None else []),
@@ -341,8 +345,8 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload: "PRCP", "PRSP", then "PRVI", "PRDC" and "PRHR" when ParaLLEl-RDP
-    saved the state (docs/SAVESTATE_FORMAT.md).
+    payload: "PRCP", "PRMC", "PRSP", then "PRVI", "PRDC" and "PRHR" when
+    ParaLLEl-RDP saved the state (docs/SAVESTATE_FORMAT.md).
     """
     offset = trailer_offset(body, queue_at)
     if offset is None:
@@ -415,6 +419,20 @@ def hidden_rdram_payload(body: bytes, queue_at: int) -> bytes | None:
     for tag, version, payload in trailers(body, queue_at)[1]:
         if tag == b"PRHR" and version == 1 and payload:
             return payload
+    return None
+
+
+def clock_trailer(body: bytes, queue_at: int) -> dict | None:
+    """The master clock from a version-1 "PRMC" chunk, if present: master time
+    now, the master time at which Count read zero, and each pending event's
+    type and master time, in queue order (187.5 MHz units, four per Count
+    tick). Without it a load takes the clock and the times from Count."""
+    for tag, version, payload in trailers(body, queue_at)[1]:
+        if tag == b"PRMC" and version == 1 and len(payload) == PRMC_PAYLOAD:
+            now, count_base, pending = struct.unpack_from("<2qI", payload, 0)
+            events = [struct.unpack_from("<Iq", payload, 20 + 12 * index)
+                      for index in range(min(pending, EVENT_QUEUE_CAPACITY))]
+            return {"now": now, "count_base": count_base, "events": events}
     return None
 
 

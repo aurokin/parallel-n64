@@ -2,6 +2,7 @@
  * libretro frontend, plugins and input glue are replaced by inert stubs. */
 #include "cpu_harness.h"
 
+#include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -81,6 +82,12 @@ static uint32_t seeded_cp0_mask;
 static int stopped;
 static void (*harness_hook)(void);
 static void (*frame_hook)(void);
+static void (*prepare_hook)(void);
+static int fault_recovery;
+static sigjmp_buf fault_jump;
+
+void cpu_harness_set_prepare_hook(void (*hook)(void)) { prepare_hook = hook; }
+void cpu_harness_set_fault_recovery(int enabled) { fault_recovery = enabled; }
 
 void cpu_harness_set_frame_hook(void (*hook)(void)) { frame_hook = hook; }
 
@@ -130,8 +137,34 @@ static void hang_handler(int sig)
 {
    (void)sig;
    static const char msg[] = "cpu_harness: program did not stop (hang)\n";
+   if (fault_recovery)
+      siglongjmp(fault_jump, 1);
    if (write(2, msg, sizeof(msg) - 1)) {}
    _exit(3);
+}
+
+static void fault_handler(int sig)
+{
+   (void)sig;
+   siglongjmp(fault_jump, 1);
+}
+
+/* The handlers run on their own stack so that a stack overflow is caught too. */
+static void install_fault_handlers(int enabled)
+{
+   static const int signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
+   static char stack[64 * 1024];
+   struct sigaction action;
+   stack_t alternate = { stack, 0, sizeof(stack) };
+   size_t i;
+   memset(&action, 0, sizeof(action));
+   sigemptyset(&action.sa_mask);
+   action.sa_handler = enabled ? fault_handler : SIG_DFL;
+   action.sa_flags = enabled ? SA_ONSTACK | SA_NODEFER : 0;
+   if (enabled)
+      sigaltstack(&alternate, NULL);
+   for (i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
+      sigaction(signals[i], &action, NULL);
 }
 
 void cpu_harness_set_gpr(unsigned index, uint64_t value) { seeded_gpr[index] = (int64_t)value; }
@@ -227,9 +260,22 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    }
    memset(seeded_gpr, 0, sizeof(seeded_gpr));
    seeded_cp0_mask = 0;
+   if (prepare_hook)
+      prepare_hook();
 
    stopped = 0;
    signal(SIGALRM, hang_handler);
+   if (fault_recovery)
+   {
+      install_fault_handlers(1);
+      if (sigsetjmp(fault_jump, 1))
+      {
+         alarm(0);
+         install_fault_handlers(0);
+         stop = 1;
+         return CPU_HARNESS_FAULT;
+      }
+   }
    alarm(5);
    r4300_init();
    if (engine != ENGINE_DYNAREC)
@@ -239,6 +285,8 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    if (engine == ENGINE_CACHED && !stop)
       free_blocks();
    alarm(0);
+   if (fault_recovery)
+      install_fault_handlers(0);
    return stopped;
 }
 

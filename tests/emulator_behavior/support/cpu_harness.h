@@ -61,6 +61,18 @@ void cpu_harness_set_hook(void (*hook)(void));
  * NULL disables it). */
 void cpu_harness_set_frame_hook(void (*hook)(void));
 
+/* Function run once the machine is powered on, loaded and seeded, just before
+ * the engine starts (kept across runs; NULL disables it). It may set any core
+ * state the seeding calls below do not reach. */
+void cpu_harness_set_prepare_hook(void (*hook)(void));
+
+/* With recovery on, a host fault (SIGSEGV, SIGBUS, SIGFPE, SIGILL) or a hang
+ * inside a run ends that run instead of the process, and the run returns
+ * CPU_HARNESS_FAULT. For generated programs, where the reference engine may
+ * itself fault (a fetch from an address with no memory behind it). */
+#define CPU_HARNESS_FAULT (-1)
+void cpu_harness_set_fault_recovery(int enabled);
+
 /* Registers seeded before the run (cleared by every cpu_harness_run). */
 void cpu_harness_set_gpr(unsigned index, uint64_t value);
 uint64_t cpu_harness_gpr(unsigned index);

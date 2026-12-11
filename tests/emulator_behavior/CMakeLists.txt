@@ -1037,4 +1037,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
     set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
   endforeach()
+
+  # Differential fuzzer: random machine states and instruction streams, an
+  # engine against the pure interpreter. Longer runs and other engines:
+  #   emu_unit_cpu_engine_fuzz_test --engine NAME --seed N --count N
+  add_executable(emu_unit_cpu_engine_fuzz_test emu_unit_cpu_engine_fuzz_test.c)
+  target_link_libraries(emu_unit_cpu_engine_fuzz_test PRIVATE emu_cpu_harness)
+  # The reference against itself: a case must be deterministic for a
+  # comparison with another engine to mean anything.
+  add_test(NAME emu.unit.cpu_engine_fuzz_reference
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine pure_interpreter --count 400)
+  set_tests_properties(emu.unit.cpu_engine_fuzz_reference PROPERTIES TIMEOUT 120)
 endif()

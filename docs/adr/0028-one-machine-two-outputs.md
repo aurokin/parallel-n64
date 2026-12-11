@@ -222,19 +222,20 @@ and the epoch lands with it on x86-64.
 
 If this record is accepted:
 
-- **[ADR-0026](0026-device-time-from-hardware-state.md)** (proposed). Its
-  decisions 2 to 5 and 8 stand: durations from emulated state, the PI and SI
-  formulas, no new per-cartridge entry, value-only fixes outside epochs.
-  Decision 1 is replaced by decision 2 here: CPU time is counted in PClocks,
-  half a Count, and RSP time in RCP clocks, three quarters of a Count, so
-  exact ordering needs a unit in which all three are integers. Decision 6 is
-  replaced by decision 6 here: one epoch, because RSP time, cartridge DMA
-  time and RSP stalls proved to be one system and every epoch replaces every
-  expectation. Decision 7 is replaced by decision 3 here: the cache-tag model
-  is chosen now and the diagnostic model calibrates it. That record's own
-  evidence, a cache miss or uncached access costing 32 to 103 CPU cycles
-  against 1, and the 211 CountPerOp overrides are why a flat charge cannot
-  delete the table.
+- **[ADR-0026](0026-device-time-from-hardware-state.md)** (proposed) was
+  revised before acceptance to agree with this record. Its decisions 2 to 5
+  and 8 stand as first drafted: durations from emulated state, the PI and SI
+  formulas, no new per-cartridge entry, value-only fixes outside epochs. Its
+  decision 1 now takes the time base of decision 2 here: CPU time is counted
+  in PClocks, half a Count, and RSP time in RCP clocks, three quarters of a
+  Count, so exact ordering needs a unit in which all three are integers. Its
+  decision 6 now takes the single epoch of decision 6 here, because RSP time,
+  cartridge DMA time and RSP stalls proved to be one system and every epoch
+  replaces every expectation. Its decision 7 now takes decision 3 here: the
+  cache-tag model is chosen now and the diagnostic model calibrates it. That
+  record's own evidence, a cache miss or uncached access costing 32 to 103
+  CPU cycles against 1, and the 211 CountPerOp overrides are why a flat
+  charge cannot delete the table.
 - **[ADR-0025](0025-tiered-verification-and-state-relations.md)** gates
   every item here. The epoch is a state-moving landing under its decision 3
   and a release under its decision 6, so the performance anchor resets there.

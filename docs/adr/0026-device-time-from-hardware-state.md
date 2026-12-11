@@ -1,7 +1,11 @@
-# ADR-0026: Device time comes from hardware state and changes in epochs
+# ADR-0026: Device time comes from hardware state and changes in one epoch
 
 - Status: Proposed
 - Date: 2026-12-11
+- Revised 2026-12-11, before acceptance: decisions 1, 6 and 7 follow decisions
+  2, 6 and 3 of [ADR-0028](0028-one-machine-two-outputs.md). The first draft
+  kept the event queue in Count, planned two epochs and left the CPU charge
+  flat until a measurement.
 
 ## Context
 
@@ -31,11 +35,12 @@ takes more than a day of serial runs.
 
 ## Decision
 
-1. **Timebase.** The event queue stays in Count (46.875 MHz). A device
-   duration is computed in the device's own clock and converted exactly: 3
-   Count per 4 RCP cycles (62.5 MHz), and the video clock by its ratio to
-   Count. A one-shot duration rounds up to a whole Count. A periodic source
-   (VI lines, AI samples, the DPC clock) carries its remainder as saved state,
+1. **Timebase.** The event queue is kept in the master unit of ADR-0028
+   decision 2: 187.5 MHz, in which a CPU PClock is 2 units, an RCP cycle
+   (62.5 MHz) 3 and a Count (46.875 MHz) 4. Count is derived from it. A
+   duration counted in RCP cycles or PClocks is a whole number of units, so
+   nothing rounds. A source on the video or audio clock converts by that
+   clock's ratio to the master unit and carries its remainder as saved state,
    so it does not drift and a loaded state continues as the saving run did.
 2. **Durations are functions of emulated state only**: device registers, the
    transfer length, the PIF command block, the attached devices. They never
@@ -56,24 +61,30 @@ takes more than a day of serial runs.
    a named title. A change that models the behaviour deletes the entries it
    replaces in the same landing. An entry that must survive is recorded with
    the reason it could not go.
-6. **Epochs.** Changes that move event times land together as an epoch, not
-   one by one. Each member is built and unit-tested alone behind a diagnostic
-   switch, so one binary can show which member moved a title. The switches are
-   deleted before the epoch lands; the landed core has one model. The first
-   epoch covers the RCP devices (PI, SI, AI, VI). The second covers execution
-   time (the CPU charge, RSP task duration, RDP busy time).
+6. **One epoch.** Changes that move event times land together as one epoch
+   (ADR-0028 decision 6), not one by one and not in stages. It covers the RCP
+   devices (PI, SI, AI, VI) and execution time (the CPU charge, RSP time, RDP
+   busy time): giving the RSP real time exposed the cartridge DMA duration,
+   then RSP stalls, then a PI status bit, so they are one system, and every
+   epoch replaces every expectation and desynchronises recorded play. Each
+   member is built and unit-tested alone behind a diagnostic switch on the
+   integration branch, so one binary can show which member moved a title. The
+   switches are deleted before the epoch lands; the landed core has one
+   model. Before the epoch the main line takes a timing mechanism only
+   switched off and state-identical.
 7. **CPU time.** No engine models the pipeline cycle by cycle, and all engines
-   share one timing model. The per-instruction charge stays flat until a
-   diagnostic cache-timing model, built into the pure interpreter and shipped
-   in no build, has measured how much cycles per instruction vary within a
-   title. A cache-timing model enters the shipping engines only if that
-   variation is large and its measured host cost fits the landing budget.
+   share one timing model: a static cost per instruction, an exact model of
+   the cache tags, and bus latency (ADR-0028 decision 3). Cache contents are
+   not modelled. A diagnostic model, built into the pure interpreter and
+   shipped in no build, calibrates and validates the tag model; it does not
+   decide whether there is one. The per-cartridge CountPerOp table goes with
+   the epoch.
 8. **Value-only fixes** (register contents, bus behaviour, exception state)
    are outside epochs and keep landing as they are ready.
 
 ## Consequences
 
-- Each epoch replaces every golden, with a justification naming the epoch.
+- The epoch replaces every golden, with a justification naming it.
   Recorded play that crosses a load is re-recorded or retimed. The number of
   scenarios that keep their RAM cues on the candidate is counted and reported
   before the epoch lands.
@@ -105,4 +116,4 @@ takes more than a day of serial runs.
 
 Nothing was run for this record. The SI read fit, the cost of an absent
 controller, the behaviour of a PI reset while busy and the survival rate of
-recorded play under the first epoch are not established.
+recorded play under the epoch are not established.

@@ -249,6 +249,13 @@ class LedgerCommands(unittest.TestCase):
         self.assertEqual(status, 2, output)  # no scenario shares a condition
         status, output = self.call("diff", default, other, "--effect", "neutral", "--key", "scenario")
         self.assertEqual(status, 0, output)
+        # A relation that must cover its whole lane fails on a scenario the base never ran.
+        wider = self.run_dir("cxd4-wider", {"a": MOVED, "b": MOVED}, condition="off:fake-1x:env-1234")
+        relation = ("diff", default, wider, "--effect", "neutral", "--key", "scenario")
+        self.assertEqual(self.call(*relation)[0], 0)
+        status, output = self.call(*relation, "--require-base")
+        self.assertEqual(status, 1, output)
+        self.assertIn("1 candidate scenarios have no base entry: b", output)
 
     def test_a_body_that_does_not_match_its_record_is_refused(self):
         run = self.run_dir("tampered", {"a": BASE})

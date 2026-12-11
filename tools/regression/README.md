@@ -294,7 +294,8 @@ tools/regression/state_ledger.py diff RUN_A RUN_B --effect neutral --key scenari
 - Either side of `diff` is a ledger or a run directory. Entries pair by
   scenario and condition; `--key scenario` pairs lanes whose conditions
   differ. A scenario only in the candidate is `new`; one only in the base is
-  listed as absent. Neither fails.
+  listed as absent. Neither fails, unless `--require-base` makes a `new`
+  scenario a failure so that a relation covers its whole lane.
 - `diff` compares the whole body: `header`, `registers` (bytes before
   RDRAM), `rdram` (words, by address), `devices` (bytes from RDRAM's end to
   the CPU registers), `llbit`, `gpr`, `cp0`, `mult`, `fpr`, `fcr`, `tlb`

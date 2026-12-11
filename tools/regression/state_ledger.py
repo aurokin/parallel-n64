@@ -688,6 +688,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     cmp.add_argument("--classes", type=Path, help="declared difference classes (required for --effect moving)")
     cmp.add_argument("--key", choices=("scenario+condition", "scenario"), default="scenario+condition",
                      help="what pairs a base entry with a candidate entry (default scenario+condition)")
+    cmp.add_argument("--require-base", action="store_true",
+                     help="fail when a candidate scenario has no base entry, so a relation covers its whole lane")
     cmp.add_argument("--report", type=Path, help="write the full differential as JSON")
     args = parser.parse_args(argv)
     if args.command == "diff":
@@ -719,6 +721,10 @@ def main(argv: list[str] | None = None) -> int:
     if not report["counts"]["equal"] + report["counts"]["classified"] + report["counts"]["residue"]:
         print("[state] nothing to compare: no scenario is on both sides", file=sys.stderr)
         return 2
+    if args.require_base and report["counts"]["new"]:
+        missing = [row["scenario"] for row in report["scenarios"] if row["status"] == "new"]
+        print(f"[state] FAIL: {len(missing)} candidate scenarios have no base entry: {', '.join(missing)}")
+        return 1
     return 1 if report["unexplained"] else 0
 
 

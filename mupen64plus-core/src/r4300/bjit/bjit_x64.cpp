@@ -1,19 +1,26 @@
 /* Block JIT: x86-64 backend, on asmjit's raw assembler.
  *
  * Register convention inside a block:
- *   rbx   the general registers (bjit_env.reg); the rest of the machine
- *         state is addressed from it by a 32-bit displacement
+ *   rbx   &reg[16] (bjit_env.reg + 16); the rest of the machine state is
+ *         addressed from it by a 32-bit displacement
  *   r15   RDRAM
  *   r14   where a block jumps to leave
  *   r12d  a branch's condition, r13d a register jump's target: both must
  *         survive the delay slot, which may call the interpreter
- *   rax, rcx, rdx and the argument registers are scratch.
+ *   rax, rcx, rdx are scratch; rsi, rdi and r8-r11 hold the register
+ *   cache (on Windows the trampoline saves rsi and rdi).
  * A block that reaches the end of a branch without having called C since
  * its last check may jump to the next block instead of leaving: the chain
  * table (bjit_chain_entry) gives the block for a PC.
- * A guest register lives in memory between instructions: every instruction
- * loads what it reads and stores what it writes. A register cache is the
- * next step and changes nothing outside this file.
+ * Guest registers: memory (reg[]) is always current. Every result is stored
+ * when it is produced (write-through), so exits, calls and exceptions need
+ * no flush. Within a block, copies of guest registers are kept in the
+ * registers listed in kCache: a copy is made when a register is first read
+ * or written and dropped at every call into the interpreter, which may
+ * change any register. A slow path, which calls the interpreter and then
+ * resumes inline code, reloads every copy the inline code expects at the
+ * resume point. r0 is never copied: it reads as zero and is never written.
+ * rbx points at reg[16], so every register is an 8-bit displacement away.
  *
  * A block is entered by a jump with the stack aligned for a call, so it
  * needs no frame, and it leaves by `jmp r14`. */
@@ -36,6 +43,21 @@ const x86::Gp kArg0 = x86::ecx, kArg1 = x86::edx, kArg0Wide = x86::rcx;
 #else
 const x86::Gp kArg0 = x86::edi, kArg1 = x86::esi, kArg0Wide = x86::rdi;
 #endif
+
+/* Host registers that hold copies of guest registers. Nothing relies on
+ * them across a call, and the argument registers among them are written
+ * only right before one. */
+const x86::Gp kCache[] = { x86::rsi, x86::rdi, x86::r8, x86::r9, x86::r10, x86::r11 };
+constexpr int kCacheSize = (int)(sizeof(kCache) / sizeof(kCache[0]));
+/* rbx points this many registers into reg[]. */
+constexpr int kBaseReg = 16;
+
+/* The guest register each cache register holds; 0 for none (r0 is never
+ * held). */
+struct CacheMap
+{
+   uint8_t guest[kCacheSize] = {};
+};
 
 /* Records that the assembler refused something; the block is then dropped
  * and runs through the interpreter. */
@@ -137,6 +159,7 @@ private:
       Label entry, resume;
       bool in_slot;
       bool pc_is_current;   /* PC already names this instruction */
+      CacheMap resume_map;  /* the copies the inline code holds at `resume` */
    };
 
    /* What is known about a branch where its tail is emitted. */
@@ -165,19 +188,99 @@ private:
    bool pc_known = false;
    uint32_t pc_value = 0;
 
-   x86::Mem gpr(unsigned r) const { return x86::qword_ptr(x86::rbx, (int32_t)r * 8); }
-   x86::Mem gpr32(unsigned r) const { return x86::dword_ptr(x86::rbx, (int32_t)r * 8); }
+   /* The register cache at this point of the block, and when each entry
+    * was last used (the least recent is replaced first). */
+   CacheMap cache;
+   uint32_t last_use[kCacheSize] = {};
+   uint32_t use_clock = 0;
+
+   x86::Mem gpr(unsigned r) const { return x86::qword_ptr(x86::rbx, ((int32_t)r - kBaseReg) * 8); }
    x86::Mem pc() const { return x86::dword_ptr(x86::rbx, be.pc); }
    x86::Mem state32(int32_t displacement) const { return x86::dword_ptr(x86::rbx, displacement); }
 
+   int cached(unsigned r) const
+   {
+      for (int i = 0; i < kCacheSize; ++i)
+         if (cache.guest[i] == r)
+            return i;
+      return -1;
+   }
+
+   /* The cache register for guest r, which it may not hold yet: r's own,
+    * else a free one, else the least recently used. An instruction reads
+    * all its sources before it produces anything, and a source just read
+    * is never the least recent, so no source is replaced while needed. */
+   int claim(unsigned r)
+   {
+      int slot = cached(r);
+      if (slot < 0)
+      {
+         slot = 0;
+         for (int i = 0; i < kCacheSize; ++i)
+         {
+            if (!cache.guest[i]) { slot = i; break; }
+            if (last_use[i] < last_use[slot]) slot = i;
+         }
+         cache.guest[slot] = (uint8_t)r;
+      }
+      last_use[slot] = ++use_clock;
+      return slot;
+   }
+
+   /* Guest r (not r0) in a host register. It is the cache's copy: read it,
+    * never write it. */
+   x86::Gp src(unsigned r)
+   {
+      const bool hit = cached(r) >= 0;
+      const int slot = claim(r);
+      if (!hit)
+         a.mov(kCache[slot], gpr(r));
+      return kCache[slot];
+   }
+   x86::Gp src32(unsigned r) { return src(r).r32(); }
+
+   /* Copies guest r into dst, a scratch register, at dst's width (a 32-bit
+    * copy clears the upper half). */
    void load(const x86::Gp &dst, unsigned r)
    {
       if (r == 0)
          a.xor_(dst.r32(), dst.r32());
-      else if (dst.size() == 8)
-         a.mov(dst, gpr(r));
       else
-         a.mov(dst, gpr32(r));
+         a.mov(dst, dst.size() == 8 ? src(r) : src32(r));
+   }
+
+   /* An instruction's result for guest r: stored to memory and kept as r's
+    * copy. Nothing for r0. Neither move changes the flags. */
+   void commit(unsigned r, const x86::Gp &value)
+   {
+      if (r == 0)
+         return;
+      a.mov(gpr(r), value);
+      a.mov(kCache[claim(r)], value);
+   }
+
+   /* The same for a constant, a sign-extended 32-bit value. */
+   void commit(unsigned r, int32_t value)
+   {
+      if (r == 0)
+         return;
+      a.mov(gpr(r), value);
+      a.mov(kCache[claim(r)], (int64_t)value);
+   }
+
+   /* After a call into the interpreter, which may have changed any guest
+    * register and every caller-saved host register. */
+   void forget_cache()
+   {
+      cache = CacheMap();
+   }
+
+   /* Makes the cache registers hold what `map` says, from memory. */
+   void reload(const CacheMap &map)
+   {
+      for (int i = 0; i < kCacheSize; ++i)
+         if (map.guest[i])
+            a.mov(kCache[i], gpr(map.guest[i]));
    }
 
    void set_pc(uint32_t value)
@@ -201,6 +304,7 @@ private:
       a.mov(kArg0, insn.addr + 4);
       call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
       pc_known = false;
+      forget_cache();
    }
 
    /* An instruction that is neither a branch nor the interpreter's. In a
@@ -231,13 +335,14 @@ private:
       return slow;
    }
 
-   void end_slow_path(const SlowPath &slow)
+   void end_slow_path(SlowPath slow)
    {
       if (!slow.in_slot)
       {
          a.bind(slow.resume);
          pc_known = false;   /* the two paths leave PC different */
       }
+      slow.resume_map = cache;
       slow_paths.push_back(slow);
    }
 
@@ -262,15 +367,15 @@ private:
       else if (!rt)
          a.add(value, 0);   /* cannot overflow; sets the flag the test reads */
       else if (subtract)
-         a.sub(value, wide ? gpr(rt) : gpr32(rt));
+         a.sub(value, wide ? src(rt) : src32(rt));
       else
-         a.add(value, wide ? gpr(rt) : gpr32(rt));
+         a.add(value, wide ? src(rt) : src32(rt));
       a.jo(slow.entry);
       if (result)
       {
          if (!wide)
             a.movsxd(x86::rax, x86::eax);
-         a.mov(gpr(result), x86::rax);
+         commit(result, x86::rax);
       }
       end_slow_path(slow);
    }
@@ -290,45 +395,45 @@ private:
             load(eax, rs);
             if (rt)
             {
-               if (insn.kind == BJ_ADDU) a.add(eax, gpr32(rt));
-               else                      a.sub(eax, gpr32(rt));
+               if (insn.kind == BJ_ADDU) a.add(eax, src32(rt));
+               else                      a.sub(eax, src32(rt));
             }
             a.movsxd(rax, eax);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_AND: case BJ_OR: case BJ_XOR: case BJ_NOR:
             load(rax, rs);
             if (insn.kind == BJ_AND)
             {
-               if (rt) a.and_(rax, gpr(rt));
+               if (rt) a.and_(rax, src(rt));
                else    a.xor_(eax, eax);
             }
             else if (rt)
             {
-               if (insn.kind == BJ_XOR) a.xor_(rax, gpr(rt));
-               else                     a.or_(rax, gpr(rt));
+               if (insn.kind == BJ_XOR) a.xor_(rax, src(rt));
+               else                     a.or_(rax, src(rt));
             }
             if (insn.kind == BJ_NOR)
                a.not_(rax);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_SLT: case BJ_SLTU:
             load(rax, rs);
-            if (rt) a.cmp(rax, gpr(rt));
+            if (rt) a.cmp(rax, src(rt));
             else    a.cmp(rax, 0);
             if (insn.kind == BJ_SLT) a.setl(x86::al);
             else                     a.setb(x86::al);
             a.movzx(eax, x86::al);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_DADDU: case BJ_DSUBU:
             load(rax, rs);
             if (rt)
             {
-               if (insn.kind == BJ_DADDU) a.add(rax, gpr(rt));
-               else                       a.sub(rax, gpr(rt));
+               if (insn.kind == BJ_DADDU) a.add(rax, src(rt));
+               else                       a.sub(rax, src(rt));
             }
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
 
          case BJ_ADDIU:
@@ -336,7 +441,7 @@ private:
             if (simm_of(op))
                a.add(eax, simm_of(op));
             a.movsxd(rax, eax);
-            a.mov(gpr(rt), rax);
+            commit(rt, rax);
             return;
          case BJ_SLTI: case BJ_SLTIU:
             /* SLTIU compares with the sign-extended immediate, unsigned. */
@@ -345,12 +450,12 @@ private:
             if (insn.kind == BJ_SLTI) a.setl(x86::al);
             else                      a.setb(x86::al);
             a.movzx(eax, x86::al);
-            a.mov(gpr(rt), rax);
+            commit(rt, rax);
             return;
          case BJ_ANDI:
             load(eax, rs);
             a.and_(eax, uimm_of(op));
-            a.mov(gpr(rt), rax);
+            commit(rt, rax);
             return;
          case BJ_ORI: case BJ_XORI:
             load(rax, rs);
@@ -359,16 +464,16 @@ private:
                if (insn.kind == BJ_ORI) a.or_(rax, uimm_of(op));
                else                     a.xor_(rax, uimm_of(op));
             }
-            a.mov(gpr(rt), rax);
+            commit(rt, rax);
             return;
          case BJ_LUI:
-            a.mov(gpr(rt), (int32_t)(uimm_of(op) << 16));
+            commit(rt, (int32_t)(uimm_of(op) << 16));
             return;
          case BJ_DADDIU:
             load(rax, rs);
             if (simm_of(op))
                a.add(rax, simm_of(op));
-            a.mov(gpr(rt), rax);
+            commit(rt, rax);
             return;
 
          case BJ_SLL: case BJ_SRL:
@@ -379,7 +484,7 @@ private:
                else                     a.shr(eax, sa);
             }
             a.movsxd(rax, eax);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_SRA:
             /* The VR4300 shifts all 64 bits and keeps the low word. */
@@ -387,7 +492,7 @@ private:
             if (sa)
                a.sar(rax, sa);
             a.movsxd(rax, eax);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_SLLV: case BJ_SRLV:
             load(ecx, rs);
@@ -395,7 +500,7 @@ private:
             if (insn.kind == BJ_SLLV) a.shl(eax, x86::cl);   /* a 32-bit shift uses cl & 31 */
             else                      a.shr(eax, x86::cl);
             a.movsxd(rax, eax);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_SRAV:
             load(ecx, rs);
@@ -403,7 +508,7 @@ private:
             load(rax, rt);
             a.sar(rax, x86::cl);
             a.movsxd(rax, eax);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_DSLL: case BJ_DSRL: case BJ_DSRA:
          case BJ_DSLL32: case BJ_DSRL32: case BJ_DSRA32:
@@ -416,7 +521,7 @@ private:
                else if (insn.kind == BJ_DSRL || insn.kind == BJ_DSRL32) a.shr(rax, amount);
                else                                                     a.sar(rax, amount);
             }
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          }
          case BJ_DSLLV: case BJ_DSRLV: case BJ_DSRAV:
@@ -425,12 +530,12 @@ private:
             if (insn.kind == BJ_DSLLV)      a.shl(rax, x86::cl);   /* a 64-bit shift uses cl & 63 */
             else if (insn.kind == BJ_DSRLV) a.shr(rax, x86::cl);
             else                            a.sar(rax, x86::cl);
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
 
          case BJ_MFHI: case BJ_MFLO:
             a.mov(rax, x86::qword_ptr(x86::rbx, insn.kind == BJ_MFHI ? be.hi : be.lo));
-            a.mov(gpr(rd), rax);
+            commit(rd, rax);
             return;
          case BJ_MTHI: case BJ_MTLO:
             load(rax, rs);
@@ -457,7 +562,7 @@ private:
 
       load(x86::rax, rs_of(op));
       if (immediate)  a.cmp(x86::rax, simm_of(op));
-      else if (rt)    a.cmp(x86::rax, gpr(rt));
+      else if (rt)    a.cmp(x86::rax, src(rt));
       else            a.cmp(x86::rax, 0);
       a.j(taken[insn.kind - (immediate ? BJ_TGEI : BJ_TGE)], slow.entry);
       end_slow_path(slow);
@@ -715,7 +820,7 @@ private:
             break;
       }
       if (!store && rt)
-         a.mov(gpr(rt), rax);
+         commit(rt, rax);
       end_slow_path(slow);
    }
 
@@ -736,6 +841,8 @@ private:
          call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
          a.test(x86::eax, x86::eax);
          a.jnz(leave);
+         /* The interpreter ran the instruction and the block goes on. */
+         reload(slow.resume_map);
       }
       a.jmp(slow.resume);
    }
@@ -759,7 +866,7 @@ private:
       {
          case BJ_BEQ: case BJ_BNE:
             load(rax, rs);
-            if (rt) a.cmp(rax, gpr(rt));
+            if (rt) a.cmp(rax, src(rt));
             else    a.test(rax, rax);
             condition = insn.kind == BJ_BEQ ? x86::CondCode::kEqual : x86::CondCode::kNotEqual;
             break;
@@ -778,7 +885,7 @@ private:
             break;
       }
       if (insn.link)
-         a.mov(gpr(insn.link), (int32_t)(insn.addr + 8));   /* the flags stay */
+         commit(insn.link, (int32_t)(insn.addr + 8));   /* the flags stay */
       if (conditional && insn.likely)
       {
          skipped = a.new_label();
@@ -967,7 +1074,7 @@ bool build_trampoline(Backend &b)
    for (int i = 0; i < count; ++i)
       a.push(saved[i]);
    a.sub(x86::rsp, frame);
-   a.mov(x86::rbx, (uint64_t)(uintptr_t)b.env.reg);
+   a.mov(x86::rbx, (uint64_t)(uintptr_t)(b.env.reg + kBaseReg));
    a.mov(x86::r15, (uint64_t)(uintptr_t)b.env.rdram);
    a.lea(x86::r14, x86::ptr(leave));
    a.jmp(kArg0Wide);
@@ -988,27 +1095,27 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
    if (!ok)
       return 0;
    b->env = *env;
-   ok = displacement(env->reg, env->hi, &b->hi)
-     && displacement(env->reg, env->lo, &b->lo)
-     && displacement(env->reg, env->pc, &b->pc)
-     && displacement(env->reg, env->delay_slot, &b->delay_slot)
-     && displacement(env->reg, env->code_page, &b->code_page)
-     && displacement(env->reg, env->count, &b->count)
-     && displacement(env->reg, env->last_addr, &b->last_addr)
-     && displacement(env->reg, env->next_interrupt, &b->next_interrupt)
-     && displacement(env->reg, env->skip_jump, &b->skip_jump)
-     && displacement(env->reg, env->count_per_op, &b->count_per_op);
+   ok = displacement(env->reg + kBaseReg, env->hi, &b->hi)
+     && displacement(env->reg + kBaseReg, env->lo, &b->lo)
+     && displacement(env->reg + kBaseReg, env->pc, &b->pc)
+     && displacement(env->reg + kBaseReg, env->delay_slot, &b->delay_slot)
+     && displacement(env->reg + kBaseReg, env->code_page, &b->code_page)
+     && displacement(env->reg + kBaseReg, env->count, &b->count)
+     && displacement(env->reg + kBaseReg, env->last_addr, &b->last_addr)
+     && displacement(env->reg + kBaseReg, env->next_interrupt, &b->next_interrupt)
+     && displacement(env->reg + kBaseReg, env->skip_jump, &b->skip_jump)
+     && displacement(env->reg + kBaseReg, env->count_per_op, &b->count_per_op);
    b->chain = 0;
    if (ok && env->chain)
    {
       /* The whole table has to be in reach. */
       int32_t last;
-      ok = displacement(env->reg, env->chain, &b->chain)
-        && displacement(env->reg, env->chain + (1u << BJIT_CHAIN_BITS), &last);
+      ok = displacement(env->reg + kBaseReg, env->chain, &b->chain)
+        && displacement(env->reg + kBaseReg, env->chain + (1u << BJIT_CHAIN_BITS), &last);
    }
    for (int i = 0; i < 4 && ok; ++i)
-      ok = displacement(env->reg, env->readmem[i], &b->readmem[i])
-        && displacement(env->reg, env->writemem[i], &b->writemem[i]);
+      ok = displacement(env->reg + kBaseReg, env->readmem[i], &b->readmem[i])
+        && displacement(env->reg + kBaseReg, env->writemem[i], &b->writemem[i]);
    if (!ok || !build_trampoline(*b))
    {
       delete b;

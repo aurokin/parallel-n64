@@ -75,6 +75,7 @@ void DebugMessage(int level, const char *message, ...) { (void)level; (void)mess
 void pifbootrom_hle_execute(struct device *dev) { (void)dev; }
 void vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
+void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
 void rsp_sync(struct rsp_core *sp) { (void)sp; }

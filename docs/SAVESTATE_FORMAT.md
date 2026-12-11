@@ -48,9 +48,9 @@ trailer reading is bounded by the state's size, so this is safe.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`
-   and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and
-   `PRHR`.
+   not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
+   `PRSI` and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC`
+   and `PRHR`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -159,6 +159,34 @@ and equal machine states give equal bytes.
 A state without `PRPI` (saved before it existed), or with a version this
 core does not know, loads with no write in flight: IO-busy is cleared and the
 write's PI event is dropped, since the value it would return is unknown.
+
+## Device time chunks
+
+`PRSI` and the chunks after it up to `PRSP` hold the state of device time, a
+development switch (`mupen64plus-core/src/main/device_time.h`) that goes when
+the timing epoch lands. They are written in either setting, so every state
+has the same size; a device without device time leaves its fields at their
+idle values. A state belongs to the setting it was made under.
+
+## `PRSI` version 1: SI transfer in flight
+
+Written in every state, 4 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet |
+| 1 | 1 | 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame |
+| 2 | 2 | 0 |
+
+A DMA from the PIF samples the controllers and answers the joybus frame when
+it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then
+is) when it completes. Its completion is its SI event, stored in the event
+queue section; SI_STATUS's busy bits are in the body.
+
+A state without `PRSI`, or with a version this core does not know, loads with
+no read in flight and PIF RAM taken as a joybus frame. Cores that did not
+write the chunk copied a read's bytes to RDRAM at the request, so their
+states have nothing left to deliver.
 
 ## `PRSP` version 1: RSP state
 

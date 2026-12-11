@@ -672,6 +672,8 @@ static void nmi_int_handler(void)
    g_dev.vi.delay = g_dev.vi.next_vi = 5000;
    add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
 
+   /* The SI transfer in flight went with the event queue. */
+   si_drop_transfer(&g_dev.si);
    /* clear the audio status register so that subsequent write_ai() calls will work properly */
    g_dev.ai.regs[AI_STATUS_REG] = 0;
    /* set ErrorEPC with the last instruction address */

@@ -51,6 +51,14 @@ struct si_controller
 
     struct pif pif;
 
+    /* A DMA from the PIF is in flight: PIF RAM already holds the answers,
+     * and RDRAM receives them when the transfer's SI event fires. */
+    uint8_t read_pending;
+
+    /* Development switch (main/device_time.h): transfers take a console's
+     * time and a read delivers at its end. */
+    unsigned int device_time;
+
     struct r4300_core* r4300;
     struct ri_controller *ri;
 };
@@ -71,8 +79,18 @@ void init_si(struct si_controller* si,
 
 void poweron_si(struct si_controller* si);
 
+/* Forgets the transfer in flight, for a reset that has emptied the event
+ * queue: its completion will not come. */
+void si_drop_transfer(struct si_controller* si);
+
 int read_si_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_si_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
+
+/* A CPU store reached PIF RAM: the SI is busy for the word's transfer and
+ * raises its interrupt at the end. A store made while the SI is busy still
+ * reaches PIF RAM here (what a console does with it is not established) and
+ * adds no time. */
+void si_pif_ram_written(struct si_controller* si);
 
 void si_end_of_dma_event(struct si_controller* si);
 

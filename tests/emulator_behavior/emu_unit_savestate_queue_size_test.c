@@ -160,8 +160,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    /* no renderer: PRCP, PRMC, PRPI and PRSP */
-    queue_at = size - RSP_TRAILER_SIZE - SAVESTATE_PI_CHUNK_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
+    /* no renderer: PRCP, PRMC, PRPI, the device chunks and PRSP */
+    queue_at = size - RSP_TRAILER_SIZE - SAVESTATE_DEVICE_CHUNKS_SIZE - SAVESTATE_PI_CHUNK_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -175,7 +175,9 @@ int main(void)
     assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRCP", 4) == 0);
     assert(memcmp(data + clock_at, "PRMC\1\0\0\0", 8) == 0);
     assert(memcmp(data + clock_at + CLOCK_CHUNK, "PRPI", 4) == 0);
-    assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE, "PRSI", 4) == 0);
+    assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE + SAVESTATE_DEVICE_CHUNKS_SIZE, "PRSP", 4) == 0);
+    assert(clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE + SAVESTATE_DEVICE_CHUNKS_SIZE == size - RSP_TRAILER_SIZE);
     free(again);
 
     /* It loads: three events, then the chunks after the padding (the lock comes back). */

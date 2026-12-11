@@ -1155,6 +1155,7 @@ static void apply_device_time_switch(void)
    const unsigned int members = device_time_members(getenv("PARALLEL_N64_DEVICE_TIME"));
 
    g_dev.pi.device_time = (members & DEVICE_TIME_PI) != 0;
+   g_dev.si.device_time = (members & DEVICE_TIME_SI) != 0;
    if (members && log_cb)
       log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n", members);
 }

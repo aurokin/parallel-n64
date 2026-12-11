@@ -53,6 +53,15 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 #define SAVESTATE_PI_PAYLOAD 4u
 #define SAVESTATE_PI_CHUNK_SIZE (12u + SAVESTATE_PI_PAYLOAD)
 
+/* "PRSI" chunk, always written, after "PRPI": whether a DMA from the PIF is
+ * in flight (its 64 bytes not yet in RDRAM) and whether PIF RAM holds a CIC
+ * challenge's response. A state without the chunk loads with neither. */
+#define SAVESTATE_SI_PAYLOAD 4u
+#define SAVESTATE_SI_CHUNK_SIZE (12u + SAVESTATE_SI_PAYLOAD)
+
+/* The device-state chunks written between "PRPI" and "PRSP". */
+#define SAVESTATE_DEVICE_CHUNKS_SIZE (SAVESTATE_SI_CHUNK_SIZE)
+
 /* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
  * frame counter that seeds gamma-dither noise, and the blank-frame history),
  * SAVESTATE_VI_PAYLOAD bytes whose layout the renderer defines. Set while

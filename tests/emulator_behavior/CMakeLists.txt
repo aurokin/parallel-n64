@@ -1011,6 +1011,19 @@ target_include_directories(emu_unit_pi_cart_io_test PRIVATE
 target_compile_features(emu_unit_pi_cart_io_test PRIVATE c_std_99)
 add_test(NAME emu.unit.pi_cart_io COMMAND emu_unit_pi_cart_io_test)
 
+add_executable(emu_unit_si_transfer_time_test
+  emu_unit_si_transfer_time_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/si_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/pif.c")
+target_include_directories(emu_unit_si_transfer_time_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_definitions(emu_unit_si_transfer_time_test PRIVATE M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__)
+target_compile_features(emu_unit_si_transfer_time_test PRIVATE c_std_99)
+add_test(NAME emu.unit.si_transfer_time COMMAND emu_unit_si_transfer_time_test)
+
 add_executable(emu_unit_pi_dma_time_test
   emu_unit_pi_dma_time_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
@@ -1279,7 +1292,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
   endif()
   foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
-    reset_code frontend_rdram_code)
+    reset_code frontend_rdram_code device_time_savestate)
     if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
       continue()
     endif()

@@ -83,7 +83,7 @@ static void hide_pi_chunk(unsigned char *state, size_t size)
 {
    size_t i;
    for (i = 0; i + 4 <= size; ++i)
-      if (memcmp(state + i, "PRPI", 4) == 0 && memcmp(state + i + 16, "PRSP", 4) == 0) {
+      if (memcmp(state + i, "PRPI", 4) == 0 && memcmp(state + i + 16, "PRSI", 4) == 0) {
          memcpy(state + i, "ZZZZ", 4);
          return;
       }

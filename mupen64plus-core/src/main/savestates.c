@@ -150,6 +150,9 @@ static int pi_write_pending(void)
    return (g_dev.pi.regs[PI_STATUS_REG] & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY)) == PI_STATUS_IO_BUSY;
 }
 
+static const char si_chunk_magic[4] = { 'P', 'R', 'S', 'I' };
+#define SI_CHUNK_VERSION 1u
+
 void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
 void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
 
@@ -234,10 +237,10 @@ static int all_zero(const unsigned char *p, size_t n)
 
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSP",
- * then "PRTS" and "PRRG" with the RSP time slice on, then "PRVI", "PRDC" and
- * "PRHR" when the renderer provides them. Returns the offset, from the queue
- * section at `queue`, of its end (where PRDP would be). */
+ * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
+ * "PRSP", then "PRTS" and "PRRG" with the RSP time slice on, then "PRVI",
+ * "PRDC" and "PRHR" when the renderer provides them. Returns the offset, from
+ * the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
@@ -333,7 +336,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * hardcoded constant so it tracks the format. */
    {
       size_t full = savestates_get_m64p_size();
-      size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE + RSP_TRAILER_SIZE +
+      size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
+         SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE +
          IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
@@ -612,6 +616,15 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       if (!pi_bus)
          pi_finish_io_write(&g_dev.pi, &unknown);
    }
+   /* Without the chunk no read is in flight: cores that did not write it
+    * put a read's bytes in RDRAM when it was requested. */
+   {
+      const unsigned char *si_state = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, si_chunk_magic,
+               SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD);
+      g_dev.si.read_pending = si_state ? si_state[0] & 1 : 0;
+      g_dev.si.pif.cic_challenge = si_state ? si_state[1] & 1 : 0;
+   }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
     * has: the lock is dropped and the live RSP registers are kept. */
@@ -696,6 +709,14 @@ static int write_chunk(savestate_writer *writer, const char tag[4], uint32_t ver
    write_le32(at + 4, version);
    write_le32(at + 8, (uint32_t)payload);
    return fill(at + 12, payload);
+}
+
+static int fill_si_state(unsigned char *payload, size_t size)
+{
+   memset(payload, 0, size);
+   payload[0] = g_dev.si.read_pending != 0;
+   payload[1] = g_dev.si.pif.cic_challenge != 0;
+   return 1;
 }
 
 static int fill_dp_ingest(unsigned char *payload, size_t size)
@@ -990,6 +1011,9 @@ static int savestates_write_m64p(savestate_writer *writer)
       write_le32(chunk + 12, writer->data && pi_write_pending() ? g_dev.pi.cart_rom.last_write : 0);
       WRITEARRAY(writer, chunk, unsigned char, SAVESTATE_PI_CHUNK_SIZE);
    }
+
+   if (!write_chunk(writer, si_chunk_magic, SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD, fill_si_state))
+      return 0;
 
    {
       /* Always present, so identical moments give identical files; the

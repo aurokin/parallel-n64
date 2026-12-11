@@ -1,0 +1,119 @@
+# ADR-0029: Presented-pass work never stalls the frame
+
+- Status: Proposed (draft for review; nothing here is implemented)
+- Date: 2026-12-11
+
+## Context
+
+Two kinds of work that only serve the presented image run on the render
+thread and block it.
+
+**Replacement loads.** The first use of a replacement reads its payload,
+inflates it, converts it to RGBA8, builds the mip chain and uploads it, all
+inside the draw that needs it ([ADR-0023](0023-hires-residency-budget-and-descriptor-retirement.md):
+"Hi-res loading stays synchronous"). The residency summary already measures
+this. Over the 140-scenario pack-on lab lane at 4x (six games, December 2026)
+the worst frame of a scenario spent a median 37.7 ms loading, 62.4 ms at the
+90th percentile and 130.9 ms at most; 139 of 140 scenarios loaded something.
+The worst frame is usually the first-use burst after a state load, which in
+play corresponds to entering an area. Larger packs scale this with texture
+size.
+
+**Pipeline probes.** For each new static raster state the rasterizer asks the
+driver for a specialized pipeline with
+`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`, and falls back to
+the generic variant while a worker compiles the specialized one. The probe is
+meant to be free. It is not: retained session logs hold 826 "Stalled compile
+(… mode: fail-on-compile-required …)" warnings from two Mesa drivers, 5 to
+73 ms each with a median of 11.6 ms, and 40 of them returned "compile
+required" after stalling. The stall is the driver call, whether or not it
+finds the pipeline. No `VkPipelineCache` exists in this build either: the
+vendored `Device::init_pipeline_cache()` is compiled out without Granite's
+filesystem, so every lookup goes to the driver's own cache.
+
+Neither kind of work can change emulation state: replacements are sampled
+only by the presented pass ([ADR-0020](0020-replacement-stays-out-of-rdram.md)),
+and the generic and specialized rasterizer variants compute the same pixels.
+
+## Decision
+
+1. **Replacement payloads are decoded off the render thread.** A draw that
+   resolves a replacement which is not resident reserves its slot and bytes
+   (admission stays as in ADR-0023, before decode), queues a decode job and
+   renders that draw with the game's own texture. A worker reads, inflates,
+   converts, clears RGB under zero alpha and builds the mip chain. The render
+   thread uploads finished images at the frame boundary, after the command
+   ring has drained, within a per-frame byte budget, and only then points a
+   descriptor at them.
+2. **One loader, two wait policies.** `async` (the default) never waits.
+   `sync` queues the same job and waits for it inside the draw, so the draw
+   samples the replacement in the frame that first needs it, as today.
+   Regression on-mode runs pin `sync`; their capture references stay valid and
+   gate the shared machinery. The residency summary's `mode=` field, fixed at
+   `sync` today, reports the policy.
+3. **Resolution does not depend on residency or timing.** A pending binding
+   keeps the identity it resolved to and binds when its image becomes
+   resident, without re-keying. Which asset serves a draw is the same under
+   both policies; only the frame in which it first appears differs.
+4. **Decode jobs own their inputs.** A job carries the record, the native
+   format a Jabo decode needs and, for indexed records, a copy of the palette
+   taken at the draw ([ADR-0021](0021-indexed-replacements-resolve-against-live-palette.md)).
+   It never reads RDRAM, TMEM or a TLUT shadow, so it is independent of how
+   the RDP is scheduled against the CPU.
+5. **Reservations are bounded and released.** A reserved slot is not evictable
+   and never reaches a descriptor. Decoded bytes waiting for upload have a
+   fixed cap; beyond it new requests are refused for that frame and retried.
+   A failed decode releases its reservation and suppresses retries as today.
+   Detaching or replacing the provider drains the worker first.
+6. **The render thread does not ask the driver for a specialized rasterizer
+   pipeline.** If the program does not already hold the pipeline, the state is
+   queued for the worker and the draw uses the generic variant. This is the
+   path the renderer already takes on devices without pipeline-creation cache
+   control and on the NVIDIA proprietary driver, where the vendored Vulkan
+   layer disables the probe.
+7. **No ahead-of-time warm-up list and no Fossilize replay.** With decision 6
+   nothing waits on a specialized pipeline, so a recorded per-game state list
+   would only shorten the time spent on the generic variant.
+8. **A persistent `VkPipelineCache` is allowed, not required.** The frontend
+   glue may load and save one size-capped blob through the vendored
+   `Device::init_pipeline_cache(data, size)` and
+   `get_pipeline_cache_data()`; the MIT renderer gains no file access. It is
+   adopted only if a run with the driver's disk cache disabled shows a lower
+   first-boot compile total; drivers that persist their own cache gain
+   nothing from it.
+
+This supersedes the first sentence of ADR-0023's decision when accepted. The
+rest of ADR-0023 (budget, eviction after eight unused frames, descriptor
+retirement) is unchanged.
+
+## Consequences
+
+- Under `async`, a replacement can appear one or more frames after its first
+  draw. Presented output is then timing-dependent; emulation state is not.
+- The fixed pipelines (binning, depth blend, VI and the generic rasterizer)
+  still compile synchronously at first use. On a cold driver cache that is a
+  start-up cost, measured at about 0.2 s and 1.7 s on the two drivers
+  observed.
+- Raw package compression no longer costs render-thread time and can become
+  the converter's default.
+- No PHRB change and no new dependency. The worker reuses the renderer's
+  existing `WorkerThread`.
+
+## Verification
+
+- Unit: reservation, upload and release accounting with a fake decoder;
+  refusal at the pending-bytes cap; a pending slot is never evicted or bound;
+  provider change with jobs in flight; the two policies resolve the same
+  record for the same request sequence.
+- `sync` lane: every existing on-mode capture reference and strict
+  feature-off state parity reproduce unchanged.
+- `async` lane: strict feature-off state parity on the same scenarios;
+  render-thread load time per frame stays within the upload budget; after the
+  queue empties the capture equals the `sync` capture of the same frame on a
+  paused, settled panel; visual review of area transitions for pop-in.
+- Pipelines: feature-off and on-mode captures and end states are unchanged;
+  logs hold no `fail-on-compile-required` stall; paired throughput is within
+  noise.
+- A long pack-on session at 4x under the automatic budget, with periodic
+  residency summaries and process memory sampling, before `async` becomes the
+  default.

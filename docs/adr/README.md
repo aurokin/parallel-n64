@@ -55,6 +55,7 @@ Status values:
 | [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted; runtime qualification pending |
 | [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted; tooling pending |
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in epochs | Proposed |
+| [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Proposed |
 
 ## Reading Map
 
@@ -67,7 +68,7 @@ Read the records for the area being changed.
 | Emulation accuracy and timing | [0026](0026-device-time-from-hardware-state.md) |
 | Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md) |
 | Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md) |
-| Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md) |
+| Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md), [0029](0029-presented-pass-work-never-stalls-the-frame.md) |
 | GlideN64 as a reference | [0005](0005-gliden64-oracle-policy.md), [0012](0012-gliden64-reference-rig-and-txdump.md) |
 | Frontend control and tooling boundaries | [0009](0009-interactive-adapter-and-deterministic-play.md), [0017](0017-lab-repo-split.md), [0008](0008-fixture-and-evidence-authority.md) |
 | Background | [0001](0001-reboot-and-prior-attempt-closure.md) |

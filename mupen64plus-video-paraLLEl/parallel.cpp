@@ -237,6 +237,11 @@ void parallel_set_hires_memory(unsigned mb)
 	RDP::hires_memory_mb = mb;
 }
 
+void parallel_set_commands_on_emulation_thread(bool enable)
+{
+	RDP::commands_on_emulation_thread = enable;
+}
+
 void parallel_set_hires_cache_path(const char *path)
 {
 	RDP::hires_cache_path = path ? path : "";

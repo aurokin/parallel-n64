@@ -111,6 +111,7 @@ bool interlacing = true;
 bool hires_textures = false;
 unsigned hires_filter = 2;
 unsigned hires_memory_mb = 0;
+bool commands_on_emulation_thread = false;
 string hires_cache_path;
 string hires_ident, hires_gliden_name;
 static detail::HiresPackageSelection hires_selection;
@@ -464,13 +465,18 @@ bool init()
 		log_cb(RETRO_LOG_WARN, "VK_EXT_external_memory_host is not supported by this device. Application might run slower because of this.\n");
 
 	CommandProcessorFlags flags = 0;
-	// Hi-res keying reads RDRAM while processing a draw. On the worker thread
-	// that read could land before or after a later CPU write; processed on the
-	// emulation thread it happens at acceptance, which the RDRAM guard orders
-	// everything else against (ADR-0020 keeps the result out of RDRAM).
+	// Hi-res keying reads RDRAM while processing a draw; under the RDRAM guard
+	// it must do so on the emulation thread (ADR-0020 keeps the result out of
+	// RDRAM). Otherwise the core option chooses. PARALLEL_RDP_SINGLE_THREADED_COMMAND
+	// can still ask the command processor for the emulation thread.
 	hires_keying_inline = hires_textures && rdram_guard_enabled();
-	if (hires_keying_inline)
+	const detail::CommandThreadChoice command_thread =
+			detail::choose_command_thread(commands_on_emulation_thread, hires_keying_inline);
+	if (command_thread.thread == detail::CommandThread::Emulation)
+	{
 		flags |= COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT;
+		log_cb(RETRO_LOG_INFO, "Processing RDP commands on the emulation thread (%s).\n", command_thread.reason);
+	}
 	switch (upscaling)
 	{
 		case 2:

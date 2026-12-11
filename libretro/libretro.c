@@ -290,6 +290,8 @@ static void setup_variables(void)
          "(ParaLLEl-RDP) Hi-res texture filtering; trilinear|linear|nearest" },
       { "parallel-n64-parallel-rdp-hirestex-memory",
          "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
+      { "parallel-n64-parallel-rdp-commands",
+         "(ParaLLEl-RDP) Process RDP commands on (restart); worker|emulation" },
 #endif
       /* The label says what "auto" (RSP_PLUGIN_AUTO) selects in this build. */
       { "parallel-n64-rspplugin",
@@ -928,6 +930,11 @@ void update_variables(bool startup)
    }
    else
        parallel_set_hires_memory(0);
+
+   var.key = "parallel-n64-parallel-rdp-commands";
+   var.value = NULL;
+   parallel_set_commands_on_emulation_thread(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "emulation"));
 
    var.key = "parallel-n64-parallel-rdp-hirestex-filter";
    var.value = NULL;

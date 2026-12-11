@@ -65,6 +65,7 @@ void parallel_set_native_tex_rect(bool enable);
 void parallel_set_hires_textures(bool enable);
 void parallel_set_hires_filter(unsigned filter);
 void parallel_set_hires_memory(unsigned mb);
+void parallel_set_commands_on_emulation_thread(bool enable);
 void parallel_set_hires_cache_path(const char *path);
 /* Reads a canonical 64-byte ROM header before frontend name normalization. */
 void parallel_set_hires_rom_header(const uint8_t *header64);

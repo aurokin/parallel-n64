@@ -14,6 +14,36 @@ struct SyncFrameCounts
 	unsigned num_sync_frames = 0;
 };
 
+// Which thread processes accepted RDP commands. The worker thread overlaps
+// command processing with emulation, but a group of commands that finds it
+// asleep pays a thread wake; on the emulation thread they are processed
+// inside the DPC_END write that delivers them. Either way the RDRAM results
+// are the same; only the host's timing differs.
+enum class CommandThread
+{
+	Worker,
+	Emulation
+};
+
+struct CommandThreadChoice
+{
+	CommandThread thread;
+	const char *reason; // why the emulation thread, for the log; null for the worker
+};
+
+// `emulation_requested` is the core option. Hi-res keying under the RDRAM
+// guard must run on the emulation thread whatever the option says: it reads
+// RDRAM while processing a draw, and only there does that read happen at
+// acceptance, which the guard orders every other access against.
+inline CommandThreadChoice choose_command_thread(bool emulation_requested, bool hires_keying_inline)
+{
+	if (hires_keying_inline)
+		return { CommandThread::Emulation, "hi-res keying under the RDRAM guard" };
+	if (emulation_requested)
+		return { CommandThread::Emulation, "the RDP command processing option" };
+	return { CommandThread::Worker, nullptr };
+}
+
 inline bool init_prerequisites_met(const void *context_ptr, const void *vulkan_ptr)
 {
 	return context_ptr != nullptr && vulkan_ptr != nullptr;

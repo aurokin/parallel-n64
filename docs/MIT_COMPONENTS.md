@@ -62,8 +62,8 @@ includes of GPL repository headers, including Mupen64Plus headers. Renderer
 logging goes through `util/logging.hpp`, which has no frontend dependency.
 
 The renderer uses zlib for PHRB decompression. It does not use a PNG decoder;
-PNG/JPEG/BMP input decoding is performed offline by the converter. The retained
-zlib and libpng sources outside the renderer keep their own notices. Optional
+PNG/JPEG/BMP input decoding is performed offline by the converter. No zlib or
+libpng source is vendored; zlib is the system library. Optional
 Granite/SDK includes and caller-configured volk headers are dependencies of
 the configurations that enable them; this source scan does not validate every
 external build configuration.

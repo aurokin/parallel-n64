@@ -28,8 +28,7 @@ the [MIT file inventory](docs/MIT_COMPONENTS.md) and
 | volk | MIT, Arseny Kapoulkine; full notice in [`volk.h`](mupen64plus-video-paraLLEl/parallel-rdp/volk/volk.h) |
 | libretro-common and libretro API | Primarily MIT, with per-file declarations in [`libretro-common/`](libretro-common/); the [`libretro.h`](libretro-common/include/libretro.h) API header is MIT |
 | libco | Public domain, as declared in [`libco.c`](libretro-common/libco/libco.c) and its implementation files |
-| zlib | zlib license; notices in [`custom/dependencies/libzlib/zlib.h`](custom/dependencies/libzlib/zlib.h) and [`libretro-common/include/compat/zlib.h`](libretro-common/include/compat/zlib.h); renderer compression requires zlib |
-| libpng (retained source) | libpng license and contributing-author notices in [`custom/dependencies/libpng/png.h`](custom/dependencies/libpng/png.h); not used by the PHRB-only renderer or Python converter |
+| zlib (system library, linked for PHRB decompression) | zlib license; not vendored. The unused compatibility header [`libretro-common/include/compat/zlib.h`](libretro-common/include/compat/zlib.h) carries the notice |
 | Mupen64Plus bundled MD5 and CIC helpers | zlib-style and BSD-style terms respectively; see [`md5.c`](mupen64plus-core/src/main/md5.c) and [`n64_cic_nus_6105.c`](mupen64plus-core/src/si/n64_cic_nus_6105.c) |
 | Python and Pillow (external converter dependencies) | Python/PSF terms and Pillow's MIT-CMU license respectively; not vendored. Redistributed interpreters, Pillow builds and their codecs retain their own notices |
 | NASM build tool | BSD-2-Clause; [`LICENSE.nasm`](libretro/msvc/msvc-2013/LICENSE.nasm), with provenance below |

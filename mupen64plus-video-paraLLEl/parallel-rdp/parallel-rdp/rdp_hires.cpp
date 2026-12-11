@@ -367,6 +367,16 @@ static bool should_apply_hires_propagated_binding(const TileMeta &source_meta, c
 }
 }
 
+HiresReplacement::HiresReplacement(TileInfo (&tiles_)[Limits::MaxNumTiles])
+	: tiles(tiles_),
+	  hires_loader(hires_residency_status,
+	               { [this](uint32_t slot) { evict_hires_slot(slot); },
+	                 [this](uint32_t slot) { bind_hires_slot(slot); },
+	                 [this](uint32_t slot) { drop_hires_slot(slot); } },
+	               [this](uint32_t slot, HiresDecodedImage &decoded) { return upload_hires_slot(slot, decoded); })
+{
+}
+
 void HiresReplacement::init(Vulkan::Device *device_, bool descriptor_indexing, std::function<void()> flush_and_signal_)
 {
 	device = device_;
@@ -406,6 +416,9 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 {
 	if (detail::hires_provider_changed(replacement_provider, provider))
 	{
+		// Decode jobs read the outgoing provider; the caller may clear or
+		// reload it as soon as this returns.
+		hires_loader.reset(0, 0, hires_load_policy);
 		clear_hires_images();
 		// Shaders already declare set 3. Retain its fallback binding even if
 		// allocating the next pack's pool (or the one-slot pool) fails.
@@ -482,7 +495,19 @@ void HiresReplacement::begin_frame()
 	{
 		hires_frame++;
 		hires_residency_status.load_ms_frame = 0;
+		const uint64_t start = Util::get_current_time_nsecs();
+		hires_loader.pump(hires_frame, hires_upload_bytes_per_frame);
+		account_hires_load_time(start);
 	}
+}
+
+void HiresReplacement::account_hires_load_time(uint64_t start_ns)
+{
+	auto &status = hires_residency_status;
+	const double elapsed = double(Util::get_current_time_nsecs() - start_ns) * 1e-6;
+	status.load_ms_total += elapsed;
+	status.load_ms_frame += elapsed;
+	status.load_ms_max_frame = std::max(status.load_ms_max_frame, status.load_ms_frame);
 }
 
 void HiresReplacement::bind(Vulkan::CommandBuffer &cmd) const
@@ -506,41 +531,77 @@ void HiresReplacement::set_filter(unsigned mode)
 	LOGI("Hi-res replacement filter mode: %u (0=nearest, 1=bilinear, 2=trilinear).\n", mode);
 }
 
-Vulkan::ImageHandle HiresReplacement::create_hires_replacement_image_with_mips(const ReplacementImage &replacement)
+// Worker side of a load: clears RGB under zero alpha and builds the mip chain.
+// Level 0 reuses the decoded payload; lower levels use the alpha-weighted
+// reduce so cutout mips stay halo-free.
+bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded)
 {
-	const unsigned width = replacement.meta.repl_w;
-	const unsigned height = replacement.meta.repl_h;
-	const unsigned levels = hires_replacement_mip_levels(width, height);
+	decoded.width = replacement.meta.repl_w;
+	decoded.height = replacement.meta.repl_h;
+	if (replacement.rgba8.size() != size_t(decoded.width) * decoded.height * 4u || replacement.rgba8.empty())
+		return false;
+	decoded.transparent_rgb_zeroed = zero_transparent_replacement_rgb(replacement.rgba8);
 
-	// Level 0 reuses the decoded payload; lower levels are generated with
-	// the alpha-weighted reduce so cutout mips stay halo-free.
-	std::vector<std::vector<uint8_t>> mips(levels - 1);
-	std::vector<Vulkan::ImageInitialData> initial(levels);
-	initial[0].data = replacement.rgba8.data();
-	initial[0].row_length = width;
-	initial[0].image_height = height;
-
-	const std::vector<uint8_t> *prev = &replacement.rgba8;
-	unsigned prev_w = width, prev_h = height;
+	const unsigned levels = hires_replacement_mip_levels(decoded.width, decoded.height);
+	decoded.levels.resize(levels);
+	decoded.levels[0] = std::move(replacement.rgba8);
+	unsigned prev_w = decoded.width, prev_h = decoded.height;
 	for (unsigned level = 1; level < levels; level++)
 	{
-		unsigned mip_w = std::max(prev_w >> 1, 1u);
-		unsigned mip_h = std::max(prev_h >> 1, 1u);
-		downsample_replacement_rgba8_alpha_weighted(*prev, prev_w, prev_h, mips[level - 1], mip_w, mip_h);
-		initial[level].data = mips[level - 1].data();
-		initial[level].row_length = mip_w;
-		initial[level].image_height = mip_h;
-		prev = &mips[level - 1];
+		const unsigned mip_w = std::max(prev_w >> 1, 1u);
+		const unsigned mip_h = std::max(prev_h >> 1, 1u);
+		downsample_replacement_rgba8_alpha_weighted(decoded.levels[level - 1], prev_w, prev_h,
+		                                            decoded.levels[level], mip_w, mip_h);
 		prev_w = mip_w;
 		prev_h = mip_h;
 	}
+	return true;
+}
 
-	auto info = Vulkan::ImageCreateInfo::immutable_2d_image(width, height, VK_FORMAT_R8G8B8A8_UNORM, false);
-	info.levels = levels;
+// Drawing-thread side of a load: the staging copy and the descriptor write.
+bool HiresReplacement::upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded)
+{
+	if (decoded.transparent_rgb_zeroed)
+		rule_counters.transparent_rgb_zeroed_textures++;
+
+	std::vector<Vulkan::ImageInitialData> initial(decoded.levels.size());
+	unsigned level_w = decoded.width, level_h = decoded.height;
+	for (size_t level = 0; level < decoded.levels.size(); level++)
+	{
+		initial[level].data = decoded.levels[level].data();
+		initial[level].row_length = level_w;
+		initial[level].image_height = level_h;
+		level_w = std::max(level_w >> 1, 1u);
+		level_h = std::max(level_h >> 1, 1u);
+	}
+
+	auto info = Vulkan::ImageCreateInfo::immutable_2d_image(decoded.width, decoded.height, VK_FORMAT_R8G8B8A8_UNORM, false);
+	info.levels = unsigned(decoded.levels.size());
 	// The RDP samples on AsyncCompute; sharing also makes Granite wait for the upload and layout transition.
 	info.misc |= Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_GRAPHICS_BIT |
 	             Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_ASYNC_COMPUTE_BIT;
-	return device->create_image(info, initial.data());
+	auto image = device->create_image(info, initial.data());
+	if (!image)
+		return false;
+	hires_resources.bindless_pool->set_texture(slot, image->get_view());
+	hires_resources.images[slot].image = std::move(image);
+	return true;
+}
+
+void HiresReplacement::configure_loading()
+{
+	hires_load_policy = detail::parse_hires_load_policy(getenv("PARALLEL_RDP_HIRES_LOAD"), detail::HiresDefaultLoadPolicy);
+	hires_upload_bytes_per_frame = detail::HiresUploadBytesPerFrame;
+	if (const char *env = getenv("PARALLEL_RDP_HIRES_UPLOAD_BUDGET_MB"))
+	{
+		char *end = nullptr;
+		const auto mb = strtoull(env, &end, 0);
+		if (*env && *env != '-' && end && !*end && mb && mb <= UINT64_MAX / (1024 * 1024))
+			hires_upload_bytes_per_frame = mb * 1024 * 1024;
+	}
+	LOGI("Hi-res loading: policy=%s upload_bytes_per_frame=%llu pending_bytes_cap=%llu.\n",
+	     detail::hires_load_policy_name(hires_load_policy),
+	     (unsigned long long)hires_upload_bytes_per_frame, (unsigned long long)detail::HiresPendingBytesCap);
 }
 
 void HiresReplacement::configure_gpu_budget(unsigned option_mb)
@@ -627,14 +688,20 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 		vkGetPhysicalDeviceMemoryProperties2(device->get_physical_device(), &props);
 	}
 	const auto &r = hires_residency_status;
-	LOGI("Hi-res residency summary%s: mode=sync budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu.\n",
-	     label, (unsigned long long)r.budget, hires_resources.residency.resident_count,
-	     (unsigned long long)hires_resources.residency.resident_bytes, (unsigned long long)r.high_water_bytes,
+	const auto &residency = hires_loader.residency_policy();
+	// resident_bytes includes reservations; `pending` counts them. Fields after
+	// heap_budget were added with the loader's wait policies (ADR-0029).
+	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f.\n",
+	     label, detail::hires_load_policy_name(hires_loader.load_policy()),
+	     (unsigned long long)r.budget, residency.resident_count,
+	     (unsigned long long)residency.resident_bytes, (unsigned long long)r.high_water_bytes,
 	     (unsigned long long)r.uploads, (unsigned long long)r.upload_bytes, (unsigned long long)r.evictions,
 	     (unsigned long long)r.refused_saturated, (unsigned long long)r.refused_too_large, (unsigned long long)r.refused_no_slot,
 	     (unsigned long long)r.decode_failures, (unsigned long long)r.upload_failures,
 	     r.load_ms_total, r.load_ms_max_frame,
-	     (unsigned long long)heap.heapUsage[hires_heap_index], (unsigned long long)heap.heapBudget[hires_heap_index]);
+	     (unsigned long long)heap.heapUsage[hires_heap_index], (unsigned long long)heap.heapBudget[hires_heap_index],
+	     residency.reserved_count, (unsigned long long)r.refused_deferred,
+	     (unsigned long long)r.pending_frames_max, r.load_ms_worker);
 	uint64_t strong_computations = 0, strong_memo_hits = 0;
 	for (const auto &memo : hires_strong_memo)
 	{
@@ -1430,7 +1497,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 				rule_counters.view_exceeds_key_draws++;
 				clear_hires_tile_binding(t);
 			}
-			else if (detail::hires_descriptor_index_valid(tiles[t].replacement.repl_desc_index) &&
+			else if (detail::hires_descriptor_index_valid(hires_tile_slot(t)) &&
 			         detail::hires_compat_binding_needs_source_layout(display_view,
 			             repl_state.key_w, repl_state.key_h,
 			             TextureSize(repl_state.formatsize >> 8), tiles[t].meta.stride))
@@ -1538,7 +1605,7 @@ void HiresReplacement::touch_bound_tiles()
 	for (unsigned i = 0; i < 8; i++)
 	{
 		if (replacement_provider && detail::hires_descriptor_index_valid(tiles[i].replacement.repl_desc_index))
-			hires_resources.residency.touch(tiles[i].replacement.repl_desc_index, hires_frame);
+			hires_loader.touch(tiles[i].replacement.repl_desc_index, hires_frame);
 	}
 }
 
@@ -1568,11 +1635,12 @@ bool HiresReplacement::init_hires_resources(unsigned requested_capacity)
 		return false;
 
 	pool->set_texture(0, fallback->get_view());
-	// Replace the live resources only after all allocations succeed.
+	// Replace the live resources only after all allocations succeed. The
+	// loader goes first: it drops reservations against the outgoing slots.
+	hires_loader.reset(requested_capacity, hires_residency_status.budget, hires_load_policy);
 	clear_hires_images();
 	hires_resources = {};
 	hires_resources.capacity = requested_capacity;
-	hires_resources.residency.reset(requested_capacity, hires_residency_status.budget);
 	hires_resources.images.resize(requested_capacity);
 	hires_resources.fallback_image = std::move(fallback);
 	hires_resources.bindless_pool = std::move(pool);
@@ -1581,15 +1649,16 @@ bool HiresReplacement::init_hires_resources(unsigned requested_capacity)
 
 void HiresReplacement::clear_hires_images()
 {
-	if (hires_resources.resident_images.empty())
+	const bool any = std::any_of(hires_resources.images.begin(), hires_resources.images.end(),
+	                             [](const HiresSlotImage &slot) { return bool(slot.image); });
+	if (!any)
 		return;
 	// Provider and pool replacement can precede normal retirement.
 	// Finish GPU readers before rewriting their UPDATE_AFTER_BIND descriptors.
 	flush_and_signal();
 	device->wait_idle();
-	for (const auto &entry : hires_resources.resident_images)
-		detail::clear_hires_resident_image(entry.second, hires_resources);
-	hires_resources.resident_images.clear();
+	for (uint32_t slot = 0; slot < hires_resources.images.size(); slot++)
+		detail::clear_hires_resident_image(slot, hires_resources);
 }
 
 void HiresReplacement::evict_hires_slot(uint32_t slot)
@@ -1599,94 +1668,76 @@ void HiresReplacement::evict_hires_slot(uint32_t slot)
 	// can still read this UPDATE_AFTER_BIND slot. Rewrite only at retirement,
 	// not when selecting an eviction victim: earlier writes could change an
 	// in-flight draw. The fallback avoids descriptors naming destroyed views.
-	auto &resident = hires_resources.images[slot];
-	hires_resources.resident_images.erase(resident.key);
 	detail::clear_hires_resident_image(slot, hires_resources);
 	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
 		detail::clear_hires_evicted_binding(slot, replacement_tiles[i], tiles[i].replacement);
 	hires_residency_status.evictions++;
 }
 
+// The slot's image is uploaded and its descriptor written: the tiles that
+// resolved to it while it was loading start sampling it with their next draw.
+void HiresReplacement::bind_hires_slot(uint32_t slot)
+{
+	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+	{
+		if (pending_bindings[i].repl_desc_index == slot)
+		{
+			tiles[i].replacement = pending_bindings[i];
+			pending_bindings[i] = {};
+		}
+	}
+}
+
+// The slot's load failed or was abandoned before any descriptor named it.
+void HiresReplacement::drop_hires_slot(uint32_t slot)
+{
+	hires_resources.images[slot] = {};
+	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+		detail::clear_hires_evicted_binding(slot, replacement_tiles[i], pending_bindings[i]);
+}
+
+uint32_t HiresReplacement::hires_tile_slot(unsigned tile) const
+{
+	const uint32_t bound = tiles[tile].replacement.repl_desc_index;
+	return detail::hires_descriptor_index_valid(bound) ? bound : pending_bindings[tile].repl_desc_index;
+}
+
 // Metadata is already selected by the resolver; pressure must not re-key it.
+// `decode` runs on the loader's worker and must own what it reads. Returns
+// true with meta.vk_image_index set when the key holds a slot, resident or
+// still loading; apply_hires_tile_binding() tells the two apart.
 template <typename Decode>
 bool HiresReplacement::load_hires_descriptor(const HiresKey &key, ReplacementMeta &meta, Decode decode)
 {
-	auto itr = hires_resources.resident_images.find(key);
-	if (itr != hires_resources.resident_images.end())
-	{
-		const auto &resident = hires_resources.images[itr->second];
-		hires_resources.residency.touch(itr->second, hires_frame);
-		meta.vk_image_index = itr->second;
-		meta.repl_w = resident.repl_w;
-		meta.repl_h = resident.repl_h;
-		return true;
-	}
-	if (!hires_resources.bindless_pool || hires_resources.failed.count(key))
+	if (!hires_resources.bindless_pool)
 		return false;
-	const auto max_dimension = device->get_gpu_properties().limits.maxImageDimension2D;
-	if (!meta.repl_w || !meta.repl_h || meta.repl_w > max_dimension || meta.repl_h > max_dimension)
+	uint32_t slot = hires_loader.find(key, hires_frame);
+	if (!detail::hires_descriptor_index_valid(slot))
 	{
-		hires_residency_status.refused_too_large++;
-		hires_resources.failed.insert(key);
-		return false;
+		const auto max_dimension = device->get_gpu_properties().limits.maxImageDimension2D;
+		const bool loadable = meta.repl_w && meta.repl_h && meta.repl_w <= max_dimension && meta.repl_h <= max_dimension;
+		// Zero bytes refuses the key as too large, before any decode.
+		const uint64_t bytes = loadable ? hires_replacement_mip_chain_bytes(meta.repl_w, meta.repl_h) : 0;
+		const uint32_t repl_w = meta.repl_w, repl_h = meta.repl_h;
+		const uint64_t start = Util::get_current_time_nsecs();
+		const auto request = hires_loader.request(key, bytes, hires_frame,
+			[decode, repl_w, repl_h](HiresDecodedImage &decoded) {
+				ReplacementImage replacement = {};
+				return decode(replacement) &&
+				       replacement.meta.repl_w == repl_w && replacement.meta.repl_h == repl_h &&
+				       build_hires_decoded_image(replacement, decoded);
+			});
+		account_hires_load_time(start);
+		slot = request.slot;
+		if (!detail::hires_descriptor_index_valid(slot))
+			return false;
+		hires_resources.images[slot].repl_w = uint16_t(repl_w);
+		hires_resources.images[slot].repl_h = uint16_t(repl_h);
 	}
-	const uint64_t bytes = hires_replacement_mip_chain_bytes(meta.repl_w, meta.repl_h);
-	const uint64_t start = Util::get_current_time_nsecs();
-	auto result = hires_resources.residency.admit_and_load(bytes, hires_frame,
-		[this](uint32_t slot) { evict_hires_slot(slot); },
-		[&](uint32_t slot) {
-			ReplacementImage replacement = {};
-			if (!decode(replacement) || replacement.rgba8.empty() ||
-			    replacement.meta.repl_w != meta.repl_w || replacement.meta.repl_h != meta.repl_h)
-			{
-				hires_residency_status.decode_failures++;
-				return false;
-			}
-			if (zero_transparent_replacement_rgb(replacement.rgba8))
-				rule_counters.transparent_rgb_zeroed_textures++;
-			auto image = create_hires_replacement_image_with_mips(replacement);
-			if (!image)
-			{
-				hires_residency_status.upload_failures++;
-				return false;
-			}
-			hires_resources.bindless_pool->set_texture(slot, image->get_view());
-			auto &resident = hires_resources.images[slot];
-			resident.image = std::move(image);
-			resident.key = key;
-			resident.repl_w = meta.repl_w;
-			resident.repl_h = meta.repl_h;
-			hires_resources.resident_images.emplace(key, slot);
-			return true;
-		});
-	auto &status = hires_residency_status;
-	const double elapsed = double(Util::get_current_time_nsecs() - start) * 1e-6;
-	status.load_ms_total += elapsed;
-	status.load_ms_frame += elapsed;
-	status.load_ms_max_frame = std::max(status.load_ms_max_frame, status.load_ms_frame);
-	switch (result.reason)
-	{
-	case detail::HiresAdmission::Admitted:
-		status.uploads++;
-		status.upload_bytes += bytes;
-		status.high_water_bytes = std::max(status.high_water_bytes, hires_resources.residency.resident_bytes);
-		meta.vk_image_index = result.slot;
-		return true;
-	case detail::HiresAdmission::TooLarge:
-		status.refused_too_large++;
-		hires_resources.failed.insert(key);
-		break;
-	case detail::HiresAdmission::Saturated:
-		status.refused_saturated += hires_resources.refused_saturated.insert(key).second;
-		break;
-	case detail::HiresAdmission::NoSlot:
-		status.refused_no_slot += hires_resources.refused_no_slot.insert(key).second;
-		break;
-	case detail::HiresAdmission::LoadFailed:
-		hires_resources.failed.insert(key);
-		break;
-	}
-	return false;
+	meta.vk_image_index = slot;
+	meta.repl_w = hires_resources.images[slot].repl_w;
+	meta.repl_h = hires_resources.images[slot].repl_h;
+	return true;
 }
 
 bool HiresReplacement::resolve_hires_compat_replacement_descriptor(uint64_t checksum64, uint16_t formatsize, ReplacementMeta &meta)
@@ -1725,8 +1776,9 @@ bool HiresReplacement::resolve_hires_sampled_replacement_descriptor(uint32_t sam
 	key.sampled_height = sampled_height;
 	key.sampled_low32 = sampled_low32;
 	key.sampled_palette_crc = palette_crc;
-	if (!load_hires_descriptor(key, meta, [&](ReplacementImage &replacement) {
-		return replacement_provider->decode_sampled_rgba8_with_selector(
+	const ReplacementProvider *provider = replacement_provider;
+	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+		return provider->decode_sampled_rgba8_with_selector(
 			sampled_fmt, sampled_siz, sampled_tex_offset, sampled_stride, sampled_width, sampled_height,
 			sampled_low32, palette_crc, formatsize, selector_checksum64, &replacement);
 	}))
@@ -1763,8 +1815,9 @@ bool HiresReplacement::resolve_hires_native_checksum_replacement_descriptor(uint
 	key.formatsize = formatsize;
 	key.selector_checksum64 = selector_checksum64;
 	key.source = HiresKeySource::NativeChecksum;
-	if (!load_hires_descriptor(key, meta, [&](ReplacementImage &replacement) {
-		return replacement_provider->decode_rgba8_native_with_selector(checksum64, formatsize, selector_checksum64, &replacement);
+	const ReplacementProvider *provider = replacement_provider;
+	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+		return provider->decode_rgba8_native_with_selector(checksum64, formatsize, selector_checksum64, &replacement);
 	}))
 		return false;
 	record_native_checksum_detail();
@@ -1900,8 +1953,14 @@ bool HiresReplacement::resolve_hires_compat_replacement_descriptor(uint64_t chec
 	key.selector_checksum64 = selector_checksum64;
 	key.source = HiresKeySource::Compat;
 	key.indexed_palette_hash = palette ? palette->hash() : 0;
-	if (!load_hires_descriptor(key, meta, [&](ReplacementImage &replacement) {
-		return replacement_provider->decode_rgba8_compat_with_selector(checksum64, formatsize, selector_checksum64, &replacement, palette);
+	// The job colours an indexed record with the palette of this draw, not
+	// with whatever the TLUT holds when the worker gets to it.
+	const ReplacementProvider *provider = replacement_provider;
+	const bool indexed = palette != nullptr;
+	const ReplacementPalette draw_palette = indexed ? *palette : ReplacementPalette();
+	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+		return provider->decode_rgba8_compat_with_selector(checksum64, formatsize, selector_checksum64, &replacement,
+		                                                   indexed ? &draw_palette : nullptr);
 	}))
 		return false;
 	hires_descriptor_compat_resolutions++;
@@ -1922,8 +1981,9 @@ bool HiresReplacement::resolve_hires_jabo_replacement_descriptor(uint64_t key_lo
 	// One MD5 can be drawn as I or a format with independent alpha.
 	// Keep their decoded mip chains and resident descriptors distinct.
 	key.formatsize = formatsize;
-	if (!load_hires_descriptor(key, meta, [&](ReplacementImage &replacement) {
-		return replacement_provider->decode_rgba8_jabo(key_lo, key_hi, formatsize & 0xffu, &replacement);
+	const ReplacementProvider *provider = replacement_provider;
+	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+		return provider->decode_rgba8_jabo(key_lo, key_hi, formatsize & 0xffu, &replacement);
 	}))
 		return false;
 
@@ -2006,6 +2066,7 @@ void HiresReplacement::power_on()
 void HiresReplacement::clear_hires_tile_binding(unsigned tile)
 {
 	tiles[tile].replacement = {};
+	pending_bindings[tile] = {};
 }
 
 void HiresReplacement::apply_hires_tile_binding(unsigned tile, const ReplacementTileState &state)
@@ -2017,12 +2078,18 @@ void HiresReplacement::apply_hires_tile_binding(unsigned tile, const Replacement
 		return;
 	}
 
-	hires_resources.residency.touch(state.vk_image_index, hires_frame);
-	tiles[tile].replacement.repl_orig_w = state.orig_w;
-	tiles[tile].replacement.repl_orig_h = state.orig_h;
-	tiles[tile].replacement.repl_w = state.repl_w;
-	tiles[tile].replacement.repl_h = state.repl_h;
-	tiles[tile].replacement.repl_desc_index = state.vk_image_index;
+	hires_loader.touch(state.vk_image_index, hires_frame);
+	TileReplacementMeta binding;
+	binding.repl_orig_w = state.orig_w;
+	binding.repl_orig_h = state.orig_h;
+	binding.repl_w = state.repl_w;
+	binding.repl_h = state.repl_h;
+	binding.repl_desc_index = state.vk_image_index;
+	// Only a resident image may reach the rasterizer. Until then the binding
+	// waits here and the tile draws with the game's texture.
+	const bool resident = hires_loader.resident(state.vk_image_index);
+	tiles[tile].replacement = resident ? binding : TileReplacementMeta();
+	pending_bindings[tile] = resident ? TileReplacementMeta() : binding;
 }
 
 
@@ -2039,6 +2106,7 @@ HiresPackStatus configure_hires_packages(Renderer &renderer, ReplacementProvider
 	{
 		status.state = HiresPackState::NotFound;
 		renderer.get_hires().configure_gpu_budget(budget_mb);
+		renderer.get_hires().configure_loading();
 	}
 	renderer.get_hires().set_gliden64_compat_crc(false);
 

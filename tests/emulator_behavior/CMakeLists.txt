@@ -352,6 +352,14 @@ target_include_directories(emu_unit_hires_residency_test PRIVATE "${CMAKE_SOURCE
 target_compile_features(emu_unit_hires_residency_test PRIVATE cxx_std_11)
 add_test(NAME emu.unit.hires_residency COMMAND emu_unit_hires_residency_test)
 
+add_executable(emu_unit_hires_loader_test
+  emu_unit_hires_loader_test.cpp
+)
+target_include_directories(emu_unit_hires_loader_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_hires_loader_test PRIVATE cxx_std_11)
+target_link_libraries(emu_unit_hires_loader_test PRIVATE pthread)
+add_test(NAME emu.unit.hires_loader COMMAND emu_unit_hires_loader_test)
+
 add_executable(emu_unit_hires_mip_filter_test
   emu_unit_hires_mip_filter_test.cpp
 )

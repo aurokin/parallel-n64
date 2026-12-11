@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -480,9 +481,10 @@ private:
 	std::unordered_map<SampledFamilyLookupKey, SampledFamilySelectors, SampledFamilyLookupKeyHash> sampled_family_index_;
 	std::unordered_map<JaboKey, size_t, JaboKeyHash> jabo_index_;
 	std::unordered_set<SampledLookupKey, SampledLookupKeyHash> sampled_duplicate_reordered_;
-	// Decode-time rule counters. Decodes run on the renderer thread only.
-	mutable uint64_t jabo_intensity_alpha_decodes_ = 0;
-	mutable uint64_t compat_ci_live_palette_decodes_ = 0;
+	// Decode-time rule counters. Decodes run on the hi-res loader's worker
+	// thread while the drawing thread resolves records.
+	mutable std::atomic<uint64_t> jabo_intensity_alpha_decodes_{0};
+	mutable std::atomic<uint64_t> compat_ci_live_palette_decodes_{0};
 	ReplacementLoadStatus load_error_ = ReplacementLoadStatus::NotFound;
 	std::string rejected_path_, rejected_reason_, loaded_path_;
 };

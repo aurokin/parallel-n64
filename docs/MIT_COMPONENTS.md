@@ -29,6 +29,7 @@ files that contain local modifications.
 | `parallel-rdp/rdp_hires_compat_view.hpp` | `9f134ee2` |
 | `parallel-rdp/rdp_hires_jabo_key.hpp` | `6820a4b1` |
 | `parallel-rdp/rdp_hires_load_origin_policy.hpp` | `9e866127` |
+| `parallel-rdp/rdp_hires_loader.hpp` | Replacement loader with wait policies (2026-12-11; ADR-0029) |
 | `parallel-rdp/rdp_hires_pass_policy.hpp` | `553e4a27` |
 | `parallel-rdp/rdp_hires_residency_policy.hpp` | Phase 1 residency replacement (2026-10-30; original MIT policy `2aece304`) |
 | `parallel-rdp/rdp_hires_runtime_policy.hpp` | `94dd3e86` |

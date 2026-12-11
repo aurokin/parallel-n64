@@ -1,7 +1,7 @@
 # ADR-0023: Hi-res residency budget and descriptor retirement
 
-- Status: Accepted (implementation; runtime pressure qualification pending)
-- Date: 2026-10-30
+- Status: Accepted, amended (implementation; runtime pressure qualification pending)
+- Date: 2026-10-30; loading amendment 2026-12-11
 
 ## Decision
 
@@ -25,6 +25,15 @@ eviction clears any of the eight tile bindings still naming the slot.
 At retirement (or after GPU completion during resource clearing), rewrite each
 released image's descriptor to the existing fallback before destruction to avoid
 dangling views and GPU-assisted validation crashes.
+
+Amendment (2026-12-11): [ADR-0029](0029-presented-pass-work-never-stalls-the-frame.md)
+supersedes "Hi-res loading stays synchronous". Decode runs on a worker; `sync`
+is one of two wait policies of the same loader and the one regression on-mode
+runs pin. Admission is unchanged, but it now reserves a slot and its bytes
+before the decode and commits them at upload. A reserved slot counts toward
+the budget, is never evicted and is in no descriptor; the eight unused frames
+of a loaded image count from its upload. Below, "no background loader" no
+longer holds.
 
 Auto memory is half of the largest device-local heap for discrete GPUs
 (512 MiB–4 GiB), one quarter for shared GPUs (256 MiB–2 GiB), or one quarter

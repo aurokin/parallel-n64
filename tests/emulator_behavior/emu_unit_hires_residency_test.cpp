@@ -61,20 +61,27 @@ int main()
 	HiresResidencyPolicy descriptors;
 	descriptors.reset(3, 60);
 	auto retire = [&](uint32_t slot) { clear_hires_resident_image(slot, resources); };
-	descriptors.admit(30, 0, retire);
-	descriptors.admit(30, 0, retire);
-	check(descriptors.admit(31, 7, retire).reason == HiresAdmission::Saturated && destroyed == 0 &&
+	for (unsigned i = 0; i < 2; i++)
+		descriptors.commit(descriptors.reserve(30, 0, retire).slot, 0);
+	check(descriptors.reserve(31, 7, retire).reason == HiresAdmission::Saturated && destroyed == 0 &&
 	      pool.descriptors[1] == 20 && pool.descriptors[2] == 30,
 	      "descriptors stay unchanged until eight unused frames");
-	check(descriptors.admit_and_load(31, 8, retire, [](uint32_t) { return false; }).reason == HiresAdmission::LoadFailed,
-	      "failed reload after multi-slot retirement");
+	// The reload that retired them fails: its reservation is dropped.
+	descriptors.release(descriptors.reserve(31, 8, retire).slot);
 	check(destroyed == 2 && pool.descriptors[1] == fallback.get_view() && pool.descriptors[2] == fallback.get_view(),
 	      "all retired descriptors point at the fallback even when the new upload fails");
+	check(descriptors.resident_bytes == 0 && descriptors.resident_count == 0 && descriptors.reserved_count == 0,
+	      "a failed reload after multi-slot retirement owns nothing");
 
 	HiresResidencyPolicy policy;
 	std::vector<uint32_t> evicted;
 	auto evict = [&](uint32_t slot) { evicted.push_back(slot); };
-	auto admit = [&](uint64_t bytes, uint64_t frame) { return policy.admit(bytes, frame, evict); };
+	// A load that finishes in the frame it was admitted in, as the sync policy does.
+	auto admit = [&](uint64_t bytes, uint64_t frame) {
+		auto result = policy.reserve(bytes, frame, evict);
+		policy.commit(result.slot, frame);
+		return result;
+	};
 
 	// N64-14: one incoming texture requires multiple victims. Releasing both
 	// the new reservation and the survivor must leave no stale byte accounting.
@@ -141,22 +148,41 @@ int main()
 	check(admit(30, 1).reason == HiresAdmission::NoSlot, "each slot can be allocated only once");
 
 	policy.reset(3, 100);
-	unsigned decodes = 0, uploads = 0;
-	auto load = [&](uint32_t) { decodes++; uploads++; return true; };
-	check(policy.admit_and_load(100, 0, evict, load).reason == HiresAdmission::Admitted, "initial load");
-	check(policy.admit_and_load(1, 0, evict, load).reason == HiresAdmission::Saturated,
-	      "budget refusal before decode");
-	check(policy.admit_and_load(101, 0, evict, load).reason == HiresAdmission::TooLarge,
-	      "oversized refusal before decode");
-	check(decodes == 1 && uploads == 1, "refusals cost no decode or upload");
+	check(admit(100, 0).reason == HiresAdmission::Admitted, "initial load");
+	check(admit(1, 0).reason == HiresAdmission::Saturated, "budget refusal before decode");
+	check(admit(101, 0).reason == HiresAdmission::TooLarge, "oversized refusal before decode");
 	policy.reset(3, 100);
-	check(policy.admit_and_load(70, 0, evict, [&](uint32_t) {
-		decodes++; uploads++; return false;
-	}).reason == HiresAdmission::LoadFailed, "failed upload reports failure");
-	check(policy.resident_bytes == 0 && policy.resident_count == 0, "failed upload releases reservation");
-	check(policy.admit_and_load(100, 0, evict, load).slot == 1, "failed upload returns its slot immediately");
+	policy.release(policy.reserve(70, 0, evict).slot);
+	check(policy.resident_bytes == 0 && policy.resident_count == 0 && policy.reserved_count == 0,
+	      "a dropped reservation releases its bytes");
+	check(admit(100, 0).slot == 1, "a dropped reservation returns its slot immediately");
+
+	// A reservation owns bytes and a slot while its image loads, but is not a
+	// resident image: it has no place in the LRU until it is committed.
+	policy.reset(4, 100);
+	evicted.clear();
+	check(admit(40, 0).slot == 1, "resident image before the reservation");
+	const auto loading = policy.reserve(40, 0, evict);
+	check(loading.slot == 2 && policy.reserved(2) && !policy.reserved(1) &&
+	      policy.resident_bytes == 80 && policy.resident_count == 1 && policy.reserved_count == 1,
+	      "a reservation counts toward the budget, not toward resident images");
+	policy.touch(2, 5);
+	check(admit(40, 20).slot == 1 && evicted == std::vector<uint32_t>({1}),
+	      "admission retires resident images and steps over a reservation");
+	check(policy.reserve(40, 21, evict).reason == HiresAdmission::Saturated && evicted == std::vector<uint32_t>({1}),
+	      "a reservation is not a victim however long it has waited");
+	policy.commit(2, 40);
+	check(!policy.reserved(2) && policy.resident_count == 2 && policy.reserved_count == 0,
+	      "commit makes the reservation resident");
+	policy.touch(1, 45);
+	check(policy.reserve(40, 47, evict).reason == HiresAdmission::Saturated,
+	      "a committed image is protected for eight frames from its commit, not from its reservation");
+	check(admit(40, 48).slot == 2 && evicted == std::vector<uint32_t>({1, 2}),
+	      "a committed image retires eight frames after its commit");
+	policy.commit(2, 60);
+	check(policy.resident_count == 2, "committing a resident slot changes nothing");
 	policy.reset(3, 100);
-	check(policy.resident_bytes == 0 && policy.resident_count == 0, "clear resets accounting");
+	check(policy.resident_bytes == 0 && policy.resident_count == 0 && policy.reserved_count == 0, "clear resets accounting");
 
 	check(hires_slot_capacity(51211, 4096) == 4096 && hires_slot_capacity(UINT64_MAX, UINT32_MAX) == 65536,
 	      "capacity fits both device and shader limits without entry-count overflow");

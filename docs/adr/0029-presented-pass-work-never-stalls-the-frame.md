@@ -1,6 +1,7 @@
 # ADR-0029: Presented-pass work never stalls the frame
 
-- Status: Proposed (draft for review; nothing here is implemented)
+- Status: Accepted; runtime qualification pending (`sync` stays the default
+  wait policy until it passes)
 - Date: 2026-12-11
 
 ## Context
@@ -45,26 +46,31 @@ and the generic and specialized rasterizer variants compute the same pixels.
    thread uploads finished images at the frame boundary, after the command
    ring has drained, within a per-frame byte budget, and only then points a
    descriptor at them.
-2. **One loader, two wait policies.** `async` (the default) never waits.
-   `sync` queues the same job and waits for it inside the draw, so the draw
-   samples the replacement in the frame that first needs it, as today.
+2. **One loader, two wait policies.** `async` never waits. `sync` queues the
+   same job and waits for it inside the draw, so the draw samples the
+   replacement in the frame that first needs it, as before this decision.
    Regression on-mode runs pin `sync`; their capture references stay valid and
-   gate the shared machinery. The residency summary's `mode=` field, fixed at
-   `sync` today, reports the policy.
+   gate the shared machinery. The residency summary's `mode=` field reports
+   the policy. `async` becomes the default once the long session under
+   Verification has run; until then `sync` is, and
+   `PARALLEL_RDP_HIRES_LOAD=async` selects the other.
 3. **Resolution does not depend on residency or timing.** A pending binding
    keeps the identity it resolved to and binds when its image becomes
    resident, without re-keying. Which asset serves a draw is the same under
    both policies; only the frame in which it first appears differs.
-4. **Decode jobs own their inputs.** A job carries the record, the native
-   format a Jabo decode needs and, for indexed records, a copy of the palette
-   taken at the draw ([ADR-0021](0021-indexed-replacements-resolve-against-live-palette.md)).
-   It never reads RDRAM, TMEM or a TLUT shadow, so it is independent of how
-   the RDP is scheduled against the CPU.
+4. **Decode jobs own their inputs.** A job carries the key that names its
+   record in the attached provider, the native format a Jabo decode needs
+   and, for indexed records, a copy of the palette taken at the draw
+   ([ADR-0021](0021-indexed-replacements-resolve-against-live-palette.md)).
+   The provider does not change while it is attached. A job never reads
+   RDRAM, TMEM or a TLUT shadow, so it is independent of how the RDP is
+   scheduled against the CPU.
 5. **Reservations are bounded and released.** A reserved slot is not evictable
-   and never reaches a descriptor. Decoded bytes waiting for upload have a
-   fixed cap; beyond it new requests are refused for that frame and retried.
-   A failed decode releases its reservation and suppresses retries as today.
-   Detaching or replacing the provider drains the worker first.
+   and never reaches a descriptor. Bytes reserved but not yet uploaded have a
+   fixed cap under `async`; beyond it a request reserves nothing and the next
+   draw that resolves the key asks again. A failed decode or upload releases
+   its reservation and suppresses retries for that key until the provider
+   changes. Detaching or replacing the provider waits for the worker first.
 6. **The render thread does not ask the driver for a specialized rasterizer
    pipeline.** If the program does not already hold the pipeline, the state is
    queued for the worker and the draw uses the generic variant. This is the
@@ -82,9 +88,31 @@ and the generic and specialized rasterizer variants compute the same pixels.
    first-boot compile total; drivers that persist their own cache gain
    nothing from it.
 
-This supersedes the first sentence of ADR-0023's decision when accepted. The
-rest of ADR-0023 (budget, eviction after eight unused frames, descriptor
-retirement) is unchanged.
+This supersedes the first sentence of ADR-0023's decision. The rest of
+ADR-0023 (budget, eviction after eight unused frames, descriptor retirement)
+is unchanged; the eight frames of a loaded image count from its upload.
+
+## What is deterministic
+
+- **Emulation state, always.** A binding changes only what the presented pass
+  samples ([ADR-0020](0020-replacement-stays-out-of-rdram.md)), so RDRAM, save
+  states and save files are the same with packs off, under `sync` and under
+  `async` at any worker speed. Strict state parity gates both policies.
+- **Presented output under `sync`.** Every replacement is resident at the draw
+  that first uses it. A capture is a function of the scenario, as it was
+  before the loader, and gates against its reference.
+- **Presented output under `async`, once settled.** While `pending` in the
+  residency summary is not zero a frame may show the game's texture where a
+  replacement is loading, and which frames do depends on the host. That is
+  not gated. When nothing is pending, a paused panel shows what `sync` shows.
+- **Not deterministic under `async`:** the counters of draws that sampled a
+  replacement (alpha kill, texrect snap lift, cutout), the frame in which a
+  decode failure is known, and, when the budget is saturated, admission
+  itself: a reservation cannot be evicted, so a slow load can refuse a
+  request that a finished one would have made room for. None of these reach
+  emulation state. Lookup hit counts match `sync` unless a load fails or the
+  budget saturates: a key counts as a hit when it resolves to a slot,
+  reserved or resident.
 
 ## Consequences
 
@@ -98,6 +126,11 @@ retirement) is unchanged.
   the converter's default.
 - No PHRB change and no new dependency. The worker reuses the renderer's
   existing `WorkerThread`.
+- `sync` now hands each load to the worker and waits for it, so both policies
+  run the same decode, reservation and upload code.
+- A frame uploads at least one finished image whatever its size, so one image
+  larger than the per-frame budget still costs its whole staging copy in one
+  frame.
 
 ## Verification
 
@@ -117,3 +150,26 @@ retirement) is unchanged.
 - A long pack-on session at 4x under the automatic budget, with periodic
   residency summaries and process memory sampling, before `async` becomes the
   default.
+
+## Implementation status (2026-12-11)
+
+Decisions 1 to 6 are implemented. Decision 7 declines work. Decision 8 is not
+implemented.
+
+- The loader is `parallel-rdp/rdp_hires_loader.hpp`, free of Vulkan so that
+  `emu.unit.hires_loader` covers its state machine and both wait policies.
+  [ADR-0023](0023-hires-residency-budget-and-descriptor-retirement.md)'s
+  policy now reserves and commits in two steps.
+- The frame-boundary upload runs where the frame context advances, with the
+  command ring drained. With a threaded ring that is the emulation thread,
+  while the ring's thread is idle.
+- Fixed values: 256 MiB of reserved bytes may wait for upload; a frame uploads
+  8 MiB of mip-chain bytes. `PARALLEL_RDP_HIRES_UPLOAD_BUDGET_MB` overrides
+  the second for measurement.
+- The residency summary appends `pending`, `refused_deferred`,
+  `pending_frames_max` and `load_ms_worker` after `heap_budget`.
+  `load_ms_total` and `load_ms_max_frame` remain the drawing thread's time,
+  which under `sync` includes waiting for the worker.
+- Verified: the unit items above, also under thread and address sanitizers,
+  and the regression runner's contract for the pinned policy. Nothing under
+  Verification that needs a running core has been run.

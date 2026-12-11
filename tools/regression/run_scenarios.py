@@ -724,6 +724,10 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
            if not key.startswith(("PARALLEL_RDP_", "RDP_")) and key != "PARALLEL_N64_CPUCORE_OVERRIDE"}
     if args.mode == "on":
         env["PARALLEL_RDP_HIRES_GPU_BUDGET_MB"] = str(args.hires_budget_mb)
+        # Gating captures need each replacement resident at the draw that
+        # first uses it, whatever the core's default wait policy is. An async
+        # run is an explicit --env override and so its own condition.
+        env["PARALLEL_RDP_HIRES_LOAD"] = "sync"
     pack = ctx.pack_for(scenario)
     pack_sha = ctx.pack_sha(pack) if pack else None
     if pack:

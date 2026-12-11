@@ -9,8 +9,8 @@ live in the root documentation; chronology lives in Git history.
 - Do not rewrite an accepted record. Add a dated amendment to it, or write a
   new ADR that names what it supersedes, and update the status here and in the
   record.
-- A new ADR takes the next free number. Reserved for drafts in progress:
-  **0027** (RDP effects and threading) and **0028** (project strategy).
+- A new ADR takes the next free number. Reserved for a draft in progress:
+  **0027** (RDP effects and threading).
 - A decision that is no longer in force stays in the index with its status, so
   links and history keep working.
 
@@ -55,6 +55,7 @@ Status values:
 | [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted; runtime qualification pending |
 | [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted; tooling pending |
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in epochs | Proposed |
+| [0028](0028-one-machine-two-outputs.md) | One machine, two outputs: technical strategy and order of work | Proposed |
 | [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Proposed |
 
 ## Reading Map
@@ -63,6 +64,7 @@ Read the records for the area being changed.
 
 | Area | Records |
 |------|---------|
+| Strategy and order of work | [0028](0028-one-machine-two-outputs.md) |
 | What must never regress | [0002](0002-protected-feature-off-property.md), [0020](0020-replacement-stays-out-of-rdram.md), [0003](0003-architecture-boundaries.md) |
 | Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
 | Emulation accuracy and timing | [0026](0026-device-time-from-hardware-state.md) |

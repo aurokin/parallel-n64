@@ -10,6 +10,7 @@
 #include "bjit.h"
 #include "bjit_emit.h"
 
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -656,12 +657,29 @@ void bjit_execute(void)
    }
 }
 
+/* Run switches for measuring the engine in the emulator, where the
+ * frontend offers no options for it:
+ *   PARALLEL_N64_BJIT_VERIFY=0|1   compare each block's source with memory
+ *                                  before it runs (bjit_config.verify)
+ *   PARALLEL_N64_BJIT_INLINE=MASK  BJIT_INLINE_* bits (bjit_config.inline_mask)
+ * Unset, the configuration is left as it is. */
+static void read_run_switches(void)
+{
+   const char *verify = getenv("PARALLEL_N64_BJIT_VERIFY");
+   const char *mask = getenv("PARALLEL_N64_BJIT_INLINE");
+   if (verify && *verify)
+      bjit_config.verify = strtol(verify, NULL, 0) != 0;
+   if (mask && *mask)
+      bjit_config.inline_mask = (unsigned)strtoul(mask, NULL, 0) & BJIT_INLINE_ALL;
+}
+
 void bjit_init(void)
 {
    struct bjit_env env;
    size_t i;
 
    bjit_shutdown();
+   read_run_switches();
    pc_addr = &PC->addr;
    rdram_words = g_dev.ri.rdram.dram;
 
@@ -710,6 +728,15 @@ void bjit_shutdown(void)
 {
    if (!pc_addr)
       return;
+   /* Counts since the process started. "found stale" is the number of
+    * blocks whose source changed without a report (only with verify on):
+    * a writer that does not call invalidate_r4300_cached_code. */
+   DebugMessage(M64MSG_INFO, "Block JIT: verify %d, inline 0x%x; %" PRIu64 " blocks compiled, %" PRIu64
+         " run, %" PRIu64 " dropped, %" PRIu64 " instructions outside blocks, %" PRIu64
+         " without host code, %" PRIu64 " found stale",
+         bjit_config.verify, bjit_config.inline_mask, bjit_stats.blocks_compiled, bjit_stats.blocks_run,
+         bjit_stats.blocks_invalidated, bjit_stats.interpreter_steps, bjit_stats.native_failures,
+         bjit_stats.verify_failures);
    invalidate_everything();
    release_dead_blocks();
    if (native)

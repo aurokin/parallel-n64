@@ -83,6 +83,13 @@ int main(void)
     g_rom_size = sizeof(rom);
     g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT;
 
+    /* The development switch names devices; anything else leaves all four
+     * on the main line's timing. */
+    assert(device_time_members(NULL) == 0 && device_time_members("0") == 0);
+    assert(device_time_members("1") == DEVICE_TIME_ALL && device_time_members("all") == DEVICE_TIME_ALL);
+    assert(device_time_members("pi,vi") == (DEVICE_TIME_PI | DEVICE_TIME_VI));
+    assert(device_time_members("si") == DEVICE_TIME_SI && device_time_members("ai,pix") == DEVICE_TIME_AI);
+
     /* The console's four rows, and the model's exact value for each. */
     pi->device_time = 1;
     set_domain(1, 0x40, 0x12, 0x07, 0x03);

@@ -37,7 +37,9 @@
 #include "exception.h"
 #include "main/main.h"
 #include "main/device.h"
+#include "main/master_clock.h"
 #include "main/savestates.h"
+#include "main/scheduler.h"
 #include "mi_controller.h"
 #include "new_dynarec/new_dynarec.h"
 #include "pi/pi_controller.h"
@@ -115,84 +117,91 @@ void clear_deferred_frame_end(void)
    frame_end_forced = 0;
 }
 
-struct interrupt_event
-{
-   int type;
-   unsigned int count;
-};
-
-
 /***************************************************************************
- * Pool of Single Linked List Nodes
- **************************************************************************/
-#define POOL_CAPACITY EVENT_QUEUE_CAPACITY
-
-struct node
-{
-   struct interrupt_event data;
-   struct node *next;
-};
-
-struct pool
-{
-   struct node nodes[POOL_CAPACITY];
-   struct node* stack[POOL_CAPACITY];
-   size_t index;
-};
-
-/* node allocation/deallocation on a given pool */
-static struct node* alloc_node(struct pool* p)
-{
-   /* return NULL if pool is too small */
-   if (p->index >= POOL_CAPACITY)
-      return NULL;
-
-   return p->stack[p->index++];
-}
-
-static void free_node(struct pool* p, struct node* node)
-{
-   if (p->index == 0 || node == NULL)
-      return;
-
-   p->stack[--p->index] = node;
-}
-
-/* release all nodes */
-static void clear_pool(struct pool* p)
-{
-   size_t i;
-
-   for(i = 0; i < POOL_CAPACITY; ++i)
-      p->stack[i] = &p->nodes[i];
-
-   p->index = 0;
-}
-
-/***************************************************************************
- * Interrupt Queue
+ * Machine time
+ *
+ * Events are held at their master time (main/scheduler.h) and the clock is
+ * main/master_clock.h. The engines see neither: they advance the COP0 Count
+ * word and call gen_interrupt once (int)(Count - next_interrupt) >= 0, so
+ * this file keeps next_interrupt at the Count where the next event is due.
  **************************************************************************/
 
-struct interrupt_queue
-{
-   struct pool pool;
-   struct node* first;
-};
+static struct master_clock master_clock;
+static struct scheduler q;
 
-static struct interrupt_queue q;
-
-static void clear_queue(struct interrupt_queue *_q)
+/* Credits the clock with what the engine has run and returns the time. */
+static mclock_t fold_clock(void)
 {
-   _q->first = NULL;
-   clear_pool(&_q->pool);
+   mclock_fold(&master_clock, g_cp0_regs[CP0_COUNT_REG]);
+   return master_clock.now;
 }
+
+mclock_t master_clock_now(void)
+{
+   return fold_clock();
+}
+
+void master_clock_poweron(void)
+{
+   mclock_poweron(&master_clock, g_cp0_regs[CP0_COUNT_REG]);
+}
+
+/* A write of `count` to COP0 Count: the register moves against the clock. */
+static void write_count(uint32_t count)
+{
+   fold_clock();
+   mclock_set_count(&master_clock, count);
+   g_cp0_regs[CP0_COUNT_REG] = count;
+}
+
+/* Count ticks since Count's base, as of the last fold. */
+static int64_t count_ticks(void)
+{
+   return (master_clock.now - master_clock.count_base) >> 2;
+}
+
+/* The first time, from tick `from` on, at which Count reads `count`. */
+static mclock_t next_time_of_count(uint32_t count, int64_t from)
+{
+   return master_clock.count_base + (from + (uint32_t)(count - (uint32_t)from)) * MCLOCK_PER_COUNT;
+}
+
+/* The time meant by an event given as a Count value. Compare matches the
+ * next time Count gets there, now included; anything else is taken as the
+ * nearest such time, which may be behind (an event already due). */
+static mclock_t time_of_count(int type, uint32_t count)
+{
+   fold_clock();
+   return type == COMPARE_INT
+      ? next_time_of_count(count, count_ticks())
+      : mclock_time_of_count(&master_clock, count);
+}
+
+/* The Count at which an event is due. */
+static uint32_t count_of(const struct scheduler_event *event)
+{
+   return mclock_count_due(&master_clock, event->time);
+}
+
+/***************************************************************************
+ * The order of the Count-based queue
+ *
+ * Until the machine-time epoch the queue keeps, exactly, the order the
+ * Count-based queue gave, because that order is emulated behaviour: it
+ * decides which event an interrupt check takes. It is taken from each
+ * event's Count and the current Count modulo 2^32, and so is not master
+ * order where an event is half the Count range or more away, where Count
+ * wraps (the SPECIAL_INT marker at Count 0), and for an interrupt check
+ * (CHECK_INT goes first whatever is overdue). An event is taken when it is
+ * first in this order and the engine's check fires, not by its time.
+ **************************************************************************/
 
 static int SPECIAL_done = 0;
 
-static int before_event(unsigned int evt1, unsigned int evt2, int type2)
+/* Whether an event at Count evt1 goes before one of type2 at Count evt2,
+ * seen from Count `count`. */
+static int before_event(unsigned int evt1, unsigned int evt2, int type2, uint32_t count)
 {
-   uint32_t count = g_cp0_regs[CP0_COUNT_REG];
-
    if(evt1 - count < UINT32_C(0x80000000))
    {
       if(evt2 - count < UINT32_C(0x80000000))
@@ -222,126 +231,123 @@ static int before_event(unsigned int evt1, unsigned int evt2, int type2)
    else return 0;
 }
 
-void add_interrupt_event(int type, unsigned int delay)
+/* Queues an event due at `time`, ordered as seen from Count `count_now`
+ * (the current Count, except where Compare is queued again from its own
+ * handler). */
+static void queue_event(int type, mclock_t time, uint32_t count_now)
 {
-   add_interrupt_event_count(type, g_cp0_regs[CP0_COUNT_REG] + delay);
-}
+   const uint32_t count = mclock_count_due(&master_clock, time);
+   const int special = (type == SPECIAL_INT);
+   unsigned int position;
 
-void add_interrupt_event_count(int type, unsigned int count)
-{
-   struct node* event;
-   struct node* e;
-   int special;
-
-   special = (type == SPECIAL_INT);
-
-   if(g_cp0_regs[CP0_COUNT_REG] > UINT32_C(0x80000000)) SPECIAL_done = 0;
+   if(count_now > UINT32_C(0x80000000)) SPECIAL_done = 0;
 
    if (get_event(type))
    {
       DebugMessage(M64MSG_WARNING, "two events of type 0x%x in interrupt queue", type);
    }
 
-   event = alloc_node(&q.pool);
-   if (event == NULL)
+   if (q.count >= SCHEDULER_CAPACITY)
    {
       DebugMessage(M64MSG_ERROR, "Failed to allocate node for new interrupt event");
       return;
    }
 
-   event->data.count = count;
-   event->data.type = type;
+   /* Ahead of the first event that it goes before, so behind any already
+    * queued for the same Count; the wrap marker always goes last. */
+   position = 0;
+   while (position < q.count &&
+         (special || !before_event(count, count_of(&q.events[position]), q.events[position].type, count_now)))
+      position++;
 
-   if (q.first == NULL)
-   {
-      q.first = event;
-      event->next = NULL;
-      next_interrupt = q.first->data.count;
-   }
-   else if (before_event(count, q.first->data.count, q.first->data.type) && !special)
-   {
-      event->next = q.first;
-      q.first = event;
-      next_interrupt = q.first->data.count;
-   }
-   else
-   {
-      for(e = q.first;
-            e->next != NULL &&
-            (!before_event(count, e->next->data.count, e->next->data.type) || special);
-            e = e->next);
+   if (position == 0)
+      next_interrupt = count;
 
-      if (e->next == NULL)
-      {
-         e->next = event;
-         event->next = NULL;
-      }
-      else
-      {
-         if (!special)
-            for(; e->next != NULL && e->next->data.count == count; e = e->next);
+   scheduler_insert_at(&q, position, type, time, 0);
+}
 
-         event->next = e->next;
-         e->next = event;
-      }
-   }
+void schedule_event(int type, mclock_t delay)
+{
+   const mclock_t now = fold_clock();
+
+   if (delay < 0)
+      delay = 0;
+   else if (delay > SCHEDULE_DELAY_MAX)
+      delay = SCHEDULE_DELAY_MAX;
+   queue_event(type, now + delay, g_cp0_regs[CP0_COUNT_REG]);
+}
+
+void schedule_event_at(int type, mclock_t time)
+{
+   const mclock_t now = fold_clock();
+
+   schedule_event(type, time < now ? 0 : time - now);
+}
+
+int scheduled_event_time(int type, mclock_t *time)
+{
+   const int position = scheduler_find(&q, type);
+
+   if (position < 0)
+      return 0;
+   *time = q.events[position].time;
+   return 1;
+}
+
+/* Any 32-bit delay, as the Count-based queue took it: half the Count range
+ * or more ahead is an event already due. */
+void add_interrupt_event(int type, unsigned int delay)
+{
+   const mclock_t now = fold_clock();
+   queue_event(type, now + mclock_from_count(delay), g_cp0_regs[CP0_COUNT_REG]);
+}
+
+void add_interrupt_event_count(int type, unsigned int count)
+{
+   const mclock_t time = time_of_count(type, count);
+   queue_event(type, time, g_cp0_regs[CP0_COUNT_REG]);
 }
 
 /* next_interrupt for the current queue head: its Count, or 0 when the head
  * is more than half the Count range behind (the wrap marker's case). */
 static void set_next_interrupt_from_queue(void)
 {
-   uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   const uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   const uint32_t head = q.count != 0 ? count_of(&q.events[0]) : 0;
 
-   next_interrupt = (q.first != NULL
-         && (q.first->data.count >count 
-            || (count - q.first->data.count) < UINT32_C(0x80000000)))
-      ? q.first->data.count
+   next_interrupt = (q.count != 0
+         && (head > count
+            || (count - head) < UINT32_C(0x80000000)))
+      ? head
       : 0;
 }
 
 static void remove_interrupt_event(void)
 {
-   struct node* e = q.first;
-
-   q.first = e->next;
-
-   free_node(&q.pool, e);
+   scheduler_remove_at(&q, 0);
 
    set_next_interrupt_from_queue();
 }
 
 unsigned int get_event(int type)
 {
-   struct node* e = q.first;
+   const int position = scheduler_find(&q, type);
 
-   if (e == NULL)
-      return 0;
-
-   if (e->data.type == type)
-      return e->data.count;
-
-   for(; e->next != NULL && e->next->data.type != type; e = e->next);
-
-   return (e->next != NULL)
-      ? e->next->data.count
+   return position >= 0
+      ? count_of(&q.events[position])
       : 0;
 }
 
 int has_interrupt_event(int type)
 {
-   struct node* event;
-   for (event = q.first; event != NULL; event = event->next)
-      if (event->data.type == type)
-         return 1;
-   return 0;
+   return scheduler_find(&q, type) >= 0;
 }
 
 int get_next_event_type(void)
 {
-   return (q.first == NULL)
+   return (q.count == 0)
       ? 0
-      : q.first->data.type;
+      : q.events[0].type;
 }
 
 /* Drops the first event of this type. Dropping the head moves the next
@@ -349,91 +355,70 @@ int get_next_event_type(void)
  * dropped event's Count and take whatever is first then, early. */
 void remove_event(int type)
 {
-   struct node* to_del;
-   struct node* e = q.first;
+   const int position = scheduler_find(&q, type);
 
-   if (e == NULL)
+   if (position < 0)
       return;
 
-   if (e->data.type == type)
-   {
-      q.first = e->next;
-      free_node(&q.pool, e);
+   scheduler_remove_at(&q, (unsigned int)position);
+   if (position == 0)
       set_next_interrupt_from_queue();
-   }
-   else
-   {
-      for(; e->next != NULL && e->next->data.type != type; e = e->next);
-
-      if (e->next != NULL)
-      {
-         to_del = e->next;
-         e->next = to_del->next;
-         free_node(&q.pool, to_del);
-      }
-   }
 }
 
 /* Queues the wrap marker (SPECIAL_INT at Count 0) where Count 0 falls for
- * the current Count. add_interrupt_event_count always appends it, which is
- * right only while the wrap is more than half the Count range away: below
- * 0x80000000 the marker goes last and counts as passed (SPECIAL_done), above
- * it every event due after the wrap must come after the marker. */
+ * the current Count. queue_event always appends it, which is right only
+ * while the wrap is more than half the Count range away: below 0x80000000
+ * the marker goes last and counts as passed (SPECIAL_done), above it every
+ * event due after the wrap must come after the marker. */
 static void queue_wrap_marker(void)
 {
-   uint32_t count = g_cp0_regs[CP0_COUNT_REG];
-   struct node **link = &q.first;
-   struct node *marker = alloc_node(&q.pool);
+   const uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   unsigned int position = 0;
 
-   if (marker == NULL)
+   if (q.count >= SCHEDULER_CAPACITY)
    {
       DebugMessage(M64MSG_ERROR, "Failed to allocate node for new interrupt event");
       return;
    }
-   marker->data.type = SPECIAL_INT;
-   marker->data.count = 0;
    SPECIAL_done = count <= UINT32_C(0x80000000);
 
    if (count > UINT32_C(0x80000000))
-      for (; *link != NULL; link = &(*link)->next)
+      for (; position < q.count; position++)
       {
-         uint32_t distance = (*link)->data.count - count;
+         uint32_t distance = count_of(&q.events[position]) - count;
          if (distance < UINT32_C(0x80000000) && distance >= 0u - count)
             break;
       }
    else
-      while (*link != NULL)
-         link = &(*link)->next;
+      position = q.count;
 
-   marker->next = *link;
-   *link = marker;
+   fold_clock();
+   scheduler_insert_at(&q, position, SPECIAL_INT, mclock_next_count_wrap(&master_clock), 0);
 }
 
-/* A write of base to Count. Count is the only thing it changes: every event
- * keeps its distance in Count from now (VI, AI, PI, SI, SP and DP run on
- * their own clocks), Compare fires when the new Count reaches it, and the
- * wrap marker goes back to Count 0. The VI's own next_vi moves with the
- * queue. The new Count is in place before those
- * two are queued, since the queue order is taken relative to Count; the wrap
+/* A write of base to Count. Count is the only thing it changes: the clock
+ * and every event stay where they are in master time (VI, AI, PI, SI, SP and
+ * DP run on their own clocks), so each keeps its distance from now. What is
+ * tied to Count's value moves: Compare fires when the new Count reaches it,
+ * the wrap marker goes back to Count 0, and the two devices that still keep
+ * a time as a Count (the VI's next_vi, the RDP clock's last reading) are
+ * shifted with it. The new Count is in place before Compare and the marker
+ * are queued, since the queue order is taken relative to Count; the wrap
  * marker goes in first so that a Compare already passed waits behind it for
  * the next match; and next_interrupt follows the new head. */
 void translate_event_queue(unsigned int base)
 {
-   struct node* e;
+   const uint32_t count = g_cp0_regs[CP0_COUNT_REG];
 
    remove_event(COMPARE_INT);
    remove_event(SPECIAL_INT);
 
-   for(e = q.first; e != NULL; e = e->next)
-   {
-      e->data.count = (e->data.count - g_cp0_regs[CP0_COUNT_REG]) + base;
-   }
    /* The VI keeps the Count of its next interrupt to schedule the one after
-    * and to compute VI_CURRENT; it moves with the queue. */
-   g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
+    * and to compute VI_CURRENT; it moves with the register. */
+   g_dev.vi.next_vi = (g_dev.vi.next_vi - count) + base;
    /* Count writes change the epoch, preserving elapsed time for the RDP. */
-   g_dev.dp.dpc_clock_last_count += base - g_cp0_regs[CP0_COUNT_REG];
-   g_cp0_regs[CP0_COUNT_REG] = base;
+   g_dev.dp.dpc_clock_last_count += base - count;
+   write_count(base);
    queue_wrap_marker();
    add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
    set_next_interrupt_from_queue();
@@ -441,20 +426,27 @@ void translate_event_queue(unsigned int base)
 
 int save_eventqueue_infos(char *buf)
 {
-   int len;
-   struct node* e;
+   const uint32_t end = UINT32_MAX;
+   unsigned int i;
+   int len = 0;
 
-   len = 0;
-
-   for(e = q.first; e != NULL; e = e->next)
+   for (i = 0; i < q.count; i++)
    {
-      memcpy(buf + len    , &e->data.type , 4);
-      memcpy(buf + len + 4, &e->data.count, 4);
+      const uint32_t type = (uint32_t)q.events[i].type;
+      const uint32_t count = count_of(&q.events[i]);
+      memcpy(buf + len    , &type , 4);
+      memcpy(buf + len + 4, &count, 4);
       len += 8;
    }
 
-   *((unsigned int*)&buf[len]) = 0xFFFFFFFF;
+   memcpy(buf + len, &end, 4);
    return len+4;
+}
+
+void save_master_clock(unsigned char *payload)
+{
+   fold_clock();
+   scheduler_save(&master_clock, &q, payload);
 }
 
 int interrupt_wrap_marker_serviced(void)
@@ -462,40 +454,71 @@ int interrupt_wrap_marker_serviced(void)
    return SPECIAL_done;
 }
 
-void load_eventqueue_infos(char *buf, int serviced)
+void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_clock)
 {
+   const uint32_t count_now = g_cp0_regs[CP0_COUNT_REG];
+   struct scheduler saved;
+   unsigned int index;
    int len = 0;
-   clear_queue(&q);
-   if (serviced >= 0)
+
+   /* The clock, and with it each event's whole time. It must agree with the
+    * Count the state holds. A state from before the master clock has only
+    * Counts: it gets the clock of a machine that has run since power-on
+    * without a write to Count, and each event the time its Count stands
+    * for (time_of_count). The wrap marker of a checkpoint whose wrap has
+    * been serviced stands for the next one. */
+   scheduler_clear(&saved);
+   if (saved_clock != NULL)
    {
-      struct node **tail = &q.first;
-      /* A tagged checkpoint carries the exact service order, deadline and
-       * wrap phase. Insertion would order a pending marker against the
-       * loader's previous phase and could replace the serialized deadline. */
-      SPECIAL_done = serviced;
-      while (q.pool.index < POOL_CAPACITY)
+      struct master_clock loaded = master_clock;
+      if (scheduler_load(&loaded, &saved, saved_clock)
+            && mclock_count_at(&loaded, loaded.now) == count_now)
       {
-         uint32_t type;
-         struct node *event;
-         memcpy(&type, buf + len, 4);
-         if (type == UINT32_MAX)
-            break;
-         event = alloc_node(&q.pool);
-         event->data.type = type;
-         memcpy(&event->data.count, buf + len + 4, 4);
-         *tail = event;
-         tail = &event->next;
-         len += 8;
+         loaded.window = count_now;
+         master_clock = loaded;
       }
-      *tail = NULL;
-      return;
+      else
+      {
+         scheduler_clear(&saved);
+         saved_clock = NULL;
+      }
    }
-   while (*((unsigned int*)&buf[len]) != 0xFFFFFFFF)
+   if (saved_clock == NULL)
+      mclock_poweron(&master_clock, count_now);
+
+   /* The queue section says what is pending and in which order. A tagged
+    * checkpoint (serviced >= 0) carries the exact service order, deadline
+    * and wrap phase: insertion would order a pending marker against the
+    * loader's previous phase and could replace the serialized deadline.
+    * Otherwise the events are queued again one by one, as they always
+    * were. */
+   scheduler_clear(&q);
+   if (serviced >= 0)
+      SPECIAL_done = serviced;
+   for (index = 0; index < SCHEDULER_CAPACITY; index++)
    {
-      int type = *((unsigned int*)&buf[len]);
-      unsigned int count = *((unsigned int*)&buf[len+4]);
-      add_interrupt_event_count(type, count);
+      uint32_t type, count;
+      mclock_t time;
+
+      memcpy(&type, buf + len, 4);
+      if (type == UINT32_MAX)
+         break;
+      memcpy(&count, buf + len + 4, 4);
       len += 8;
+
+      if (index < saved.count
+            && saved.events[index].type == (int32_t)type
+            && count_of(&saved.events[index]) == count)
+         time = saved.events[index].time;
+      else if (type == SPECIAL_INT && count == 0 && serviced == 1)
+         time = mclock_next_count_wrap(&master_clock);
+      else
+         time = time_of_count((int)type, count);
+
+      if (serviced >= 0)
+         scheduler_insert_at(&q, q.count, (int)type, time, 0);
+      else
+         queue_event((int)type, time, count_now);
    }
 }
 
@@ -507,14 +530,12 @@ void init_interrupt(void)
    frame_end_forced = 0;
 
 
-   clear_queue(&q);
+   scheduler_clear(&q);
    add_interrupt_event_count(SPECIAL_INT, 0);
 }
 
 void check_interrupt(void)
 {
-   struct node* event;
-
    if (g_dev.r4300.mi.regs[MI_INTR_REG] & g_dev.r4300.mi.regs[MI_INTR_MASK_REG])
       g_cp0_regs[CP0_CAUSE_REG] |= CP0_CAUSE_IP2;
    else
@@ -522,28 +543,15 @@ void check_interrupt(void)
    if ((g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_IE | CP0_STATUS_EXL | CP0_STATUS_ERL)) != CP0_STATUS_IE) return;
    if (g_cp0_regs[CP0_STATUS_REG] & g_cp0_regs[CP0_CAUSE_REG] & UINT32_C(0xFF00))
    {
-      event = alloc_node(&q.pool);
-
-      if (event == NULL)
+      if (q.count >= SCHEDULER_CAPACITY)
       {
          DebugMessage(M64MSG_ERROR, "Failed to allocate node for new interrupt event");
          return;
       }
 
-      event->data.count = next_interrupt = g_cp0_regs[CP0_COUNT_REG];
-      event->data.type = CHECK_INT;
-
-      if (q.first == NULL)
-      {
-         q.first = event;
-         event->next = NULL;
-      }
-      else
-      {
-         event->next = q.first;
-         q.first = event;
-
-      }
+      /* Due now and first, ahead of anything overdue. */
+      next_interrupt = g_cp0_regs[CP0_COUNT_REG];
+      scheduler_insert_at(&q, 0, CHECK_INT, fold_clock(), 0);
    }
 }
 
@@ -599,15 +607,18 @@ static void special_int_handler(void)
 
    SPECIAL_done = 1;
    remove_interrupt_event();
-   add_interrupt_event_count(SPECIAL_INT, 0);
+   /* This wrap is done; the marker goes back for the next one. */
+   queue_event(SPECIAL_INT, mclock_next_count_wrap(&master_clock), g_cp0_regs[CP0_COUNT_REG]);
 }
 
 static void compare_int_handler(void)
 {
    remove_interrupt_event();
-   g_cp0_regs[CP0_COUNT_REG]+=count_per_op;
-   add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
-   g_cp0_regs[CP0_COUNT_REG]-=count_per_op;
+   /* The next match, looked for and ordered from one instruction past now:
+    * the match being handled, with Count still at Compare, is not it. */
+   queue_event(COMPARE_INT,
+         next_time_of_count(g_cp0_regs[CP0_COMPARE_REG], count_ticks() + count_per_op),
+         g_cp0_regs[CP0_COUNT_REG] + count_per_op);
 
    raise_maskable_interrupt(CP0_CAUSE_IP7);
 }
@@ -635,7 +646,7 @@ static void nmi_int_handler(void)
    pifbootrom_hle_execute(&g_dev);
    /* clear all interrupts, reset interrupt counters back to 0 */
    g_dev.dp.dpc_clock_last_count -= g_cp0_regs[CP0_COUNT_REG];
-   g_cp0_regs[CP0_COUNT_REG] = 0;
+   write_count(0);
    g_gs_vi_counter = 0;
    init_interrupt();
 
@@ -680,6 +691,8 @@ static void nmi_int_handler(void)
 
 void gen_interrupt(void)
 {
+   fold_clock();
+
    if (stop == 1)
    {
       g_gs_vi_counter = 0; /* debug */
@@ -715,13 +728,9 @@ void gen_interrupt(void)
    if (skip_jump)
    {
       uint32_t dest  = skip_jump;
-      uint32_t count = g_cp0_regs[CP0_COUNT_REG];
       skip_jump = 0;
 
-      next_interrupt = (q.first->data.count > count 
-            || (count - q.first->data.count) < UINT32_C(0x80000000))
-         ? q.first->data.count
-         : 0;
+      set_next_interrupt_from_queue();
 
       last_addr = dest;
       generic_jump_to(dest);
@@ -729,7 +738,14 @@ void gen_interrupt(void)
       return;
    } 
 
-   switch(q.first->data.type)
+   if (q.count == 0)
+   {
+      /* Nothing to take (the queue always holds the next VI). */
+      set_next_interrupt_from_queue();
+      return;
+   }
+
+   switch(q.events[0].type)
    {
       case SPECIAL_INT:
          special_int_handler();
@@ -803,7 +819,7 @@ void gen_interrupt(void)
          break;
 
       default:
-         DebugMessage(M64MSG_ERROR, "Unknown interrupt queue event type %.8X.", q.first->data.type);
+         DebugMessage(M64MSG_ERROR, "Unknown interrupt queue event type %.8X.", q.events[0].type);
          remove_interrupt_event();
          wrapped_exception_general();
          break;

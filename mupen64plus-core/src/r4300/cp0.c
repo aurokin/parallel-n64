@@ -157,6 +157,8 @@ void poweron_cp0(void)
    g_cp0_regs[CP0_ERROREPC_REG] = UINT32_C(0xFFFFFFFF);
    cp0_derive_upper_halves();
 
+   /* Count is set: the clock starts from it, then the queue. */
+   master_clock_poweron();
    init_interrupt();
 
    poweron_tlb();

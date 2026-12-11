@@ -9,7 +9,8 @@
  * be the same for all and equal to the bytes written; a save over a dirty
  * buffer must give the same bytes as over a clean one; a state with a full
  * queue loads (all 16 events, then its trailers); and states in the older
- * layout (trailers, or nothing, right after the terminator) still load. */
+ * layouts (trailers, or nothing, right after the terminator; no master clock
+ * chunk) still load. */
 #include "main/device.h"
 #include "main/rom.h"
 #include "main/savestates.h"
@@ -63,6 +64,8 @@ static struct rsp_arch_state rsp_regs;
 static int get_rsp(struct rsp_arch_state* state) { *state = rsp_regs; return 1; }
 static void set_rsp(const struct rsp_arch_state* state) { (void)state; }
 
+#define CLOCK_CHUNK (12 + SCHEDULER_SAVE_SIZE)
+
 /* The stub queue: `pending` events of distinct types, in the core's layout. */
 static unsigned pending;
 static unsigned loaded_events;
@@ -79,8 +82,13 @@ int save_eventqueue_infos(char* data)
     memcpy(data + 8 * pending, &end, 4);
     return (int)(8 * pending + 4);
 }
-void load_eventqueue_infos(char* data, int serviced)
+void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+/* The PRMC payload the load handed to the queue, or NULL for none. */
+static const unsigned char *clock_loaded;
+void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock)
 {
+    (void)serviced;
+    clock_loaded = saved_clock;
     loaded_events = 0;
     while (*(uint32_t*)(data + 8 * loaded_events) != 0xFFFFFFFFu && loaded_events < EVENT_QUEUE_CAPACITY)
     {
@@ -123,7 +131,7 @@ static unsigned char* old_layout(const unsigned char* data, size_t size, size_t 
 int main(void)
 {
     static const unsigned lengths[3] = { 0, 3, EVENT_QUEUE_CAPACITY };
-    size_t sizes[3], size, queue_at, old_size, i;
+    size_t sizes[3], size, queue_at, clock_at, old_size, i;
     unsigned char *data, *again, *old;
     unsigned k;
 
@@ -146,8 +154,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    /* no renderer: PRCP and PRSP */
-    queue_at = size - RSP_TRAILER_SIZE - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
+    /* no renderer: PRCP, PRMC and PRSP */
+    queue_at = size - RSP_TRAILER_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -155,10 +163,12 @@ int main(void)
     data = save_exact(&size, 0);
     again = save_exact(&size, 1);
     assert(memcmp(data, again, size) == 0);
+    clock_at = queue_at + EVENT_QUEUE_SAVE_SIZE + 12 + CP0_SAVESTATE_PAYLOAD;
     for (i = queue_at + 8 * 3 + 4; i < queue_at + EVENT_QUEUE_SAVE_SIZE; i++)
         assert(data[i] == 0);
     assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRCP", 4) == 0);
-    assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 + CP0_SAVESTATE_PAYLOAD, "PRSP", 4) == 0);
+    assert(memcmp(data + clock_at, "PRMC\1\0\0\0", 8) == 0);
+    assert(memcmp(data + clock_at + CLOCK_CHUNK, "PRSP", 4) == 0);
     free(again);
 
     /* It loads: three events, then the chunks after the padding (the lock comes back). */
@@ -169,6 +179,18 @@ int main(void)
     assert(savestates_load_m64p(data, size));
     assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 1);
     assert(cpu_loaded == data + queue_at + EVENT_QUEUE_SAVE_SIZE + 12 && cpu_complete);
+    assert(clock_loaded == data + clock_at + 12);
+
+    /* A state saved before the master clock has no PRMC: it loads, and the
+     * queue is told to derive its clock. */
+    old = malloc(size - CLOCK_CHUNK);
+    memcpy(old, data, clock_at);
+    memcpy(old + clock_at, data + clock_at + CLOCK_CHUNK, size - clock_at - CLOCK_CHUNK);
+    g_dev.sp.rsp_task_locked = 0;
+    loaded_events = 0;
+    assert(savestates_load_m64p(old, size - CLOCK_CHUNK));
+    assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 1 && clock_loaded == NULL);
+    free(old);
 
     /* The same state in the older layout loads the same way, with and without
      * trailers. */
@@ -178,6 +200,7 @@ int main(void)
     assert(savestates_load_m64p(old, old_size));
     assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 1);
     assert(cpu_loaded == old + queue_at + 8 * 3 + 4 + 12 && cpu_complete);
+    assert(clock_loaded == old + queue_at + 8 * 3 + 4 + 12 + CP0_SAVESTATE_PAYLOAD + 12);
     free(old);
     old = old_layout(data, size, queue_at, 3, 0, &old_size);
     g_dev.sp.rsp_task_locked = 1;
@@ -185,6 +208,7 @@ int main(void)
     assert(savestates_load_m64p(old, old_size));
     assert(loaded_events == 3 && g_dev.sp.rsp_task_locked == 0);   /* no PRSP: lock dropped */
     assert(cpu_loaded == NULL && !cpu_complete);                     /* no PRCP: derived */
+    assert(clock_loaded == NULL);
     free(old);
     free(data);
 

@@ -13,6 +13,7 @@
 #include "main/device.h"
 #include "main/rom.h"
 #include "main/savestates.h"
+#include "main/scheduler.h"
 #include "plugin/plugin.h"
 #include "r4300/cp0.h"
 #include "r4300/cp1.h"
@@ -54,7 +55,8 @@ void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
-void load_eventqueue_infos(char* data, int serviced) { (void)data; }
+void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 static void vi_changed(void) {}
 static struct rsp_arch_state rsp_regs;

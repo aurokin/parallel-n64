@@ -14,6 +14,11 @@ older states. All trailer fields are little-endian on every host.
 lost, as it always was), so 16 pairs and the terminator fill it exactly. The
 trailers start at its end.
 
+The events are in the order they will be taken, and `count` is the COP0 Count
+at which each is due. The core keeps each event at a 64-bit master time, of
+which Count is a 32-bit view; the whole times are in the `PRMC` chunk. This
+section stays the authority on what is pending and in which order.
+
 States saved before the section had a fixed size end the queue at its
 terminator and start the trailers (or end) right after it. A reader tells the
 two apart by what follows the terminator: zeros up to the 132nd byte mean the
@@ -30,8 +35,8 @@ trailer reading is bounded by the state's size, so this is safe.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently `PRCP` and `PRSP`,
-   then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
+   not know the version of, by their length. Currently `PRCP`, `PRMC` and
+   `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -81,6 +86,47 @@ wrote the region as 0).
 The FPU needs nothing here: the state the recompiler derives from FCR31 for
 its inline arithmetic is derived again on load, and FCR31 (with its causes,
 flags and enables) is in the body.
+
+## `PRMC` version 1: the master clock
+
+Written in every state, after `PRCP`, 212 payload bytes
+(`SCHEDULER_SAVE_SIZE`):
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 8 | `now`: master time, a signed count of 187.5 MHz units (2 per CPU pipeline clock, 3 per RCP clock, 4 per COP0 Count tick) |
+| 8 | 8 | `count_base`: the master time at which Count read zero; Count is `(now - count_base) / 4`, truncated to 32 bits |
+| 16 | 4 | number of pending events, at most 16 |
+| 20 | 192 | 16 entries of 12 bytes, in the order of the queue section: type (4), master time at which the event is due (8, signed); unused entries are zero |
+
+Master time zero is the instant at which Count would have read zero at
+power-on. A write to Count moves `count_base` and nothing else. An event is
+taken at the first Count tick at or after its time, which is the `count` the
+queue section lists it at; a time need not fall on a tick.
+
+A load takes what is pending, and its order, from the queue section, and the
+clock and each event's time from this chunk. The chunk is used only if it is
+well formed and its clock reads as the Count in the body; an entry is used
+only if it has the type and falls on the Count that the queue section gives
+at the same position. Anything else is converted from Count, as below, so a
+tool that edits the queue section need not edit the chunk.
+
+A state without `PRMC` (saved before it existed) loads as the same machine
+with the clock of one whose Count was never written: `now` is four times
+Count and `count_base` is zero. Each event gets the time nearest to now at
+which Count reads its `count` (up to half the Count range behind or ahead),
+with two exceptions. The Compare event gets the next time at or after now.
+The Count wrap marker (the `SPECIAL_INT` at Count 0) gets the next wrap ahead
+when the state says the last wrap has been serviced, which only the dynamic
+recompiler's exact checkpoints record (`PRIQ`, phase 1). In any other state
+the marker gets the nearest zero like every event; while Count is in its
+lower half that is the wrap behind, where a state from an engine that
+rebuilds its queue on load may have meant the wrap ahead, which the state
+does not say. Every event is then due at the Count it was saved with, and its
+order is unchanged, so the state continues exactly as it would have on the
+core that saved it. A master time that conversion could not recover shows
+only in the `PRMC` chunks of later saves, until the event is taken or queued
+again.
 
 ## `PRSP` version 1: RSP state
 

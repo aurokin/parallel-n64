@@ -17,6 +17,7 @@ struct precomp_instr *PC;
 unsigned int llbit;
 int64_t reg[32];
 void init_interrupt(void) {}
+void master_clock_poweron(void) {}
 /* The aligned loads here never take an address error. */
 int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
 { (void)vaddr; (void)align_mask; (void)store; abort(); }

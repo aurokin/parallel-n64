@@ -24,6 +24,9 @@
 
 #include <stdint.h>
 
+#include "main/master_clock.h"
+#include "main/scheduler.h"
+
 void init_interrupt(void);
 
 // set to avoid savestates/reset if state may be inconsistent
@@ -44,26 +47,75 @@ void clear_deferred_frame_end(void);
 
 void raise_maskable_interrupt(uint32_t cause);
 
+/* What a CPU engine owes the clock. It adds the Count ticks of what it has
+ * run to the COP0 Count word before anything can read Count or schedule an
+ * event (cp0_update_count, or its own cycle counter written back), and calls
+ * gen_interrupt once (int)(Count - next_interrupt) >= 0, which takes the
+ * first pending event. It writes the word for no other reason: a write to
+ * Count goes through translate_event_queue. */
 void gen_interrupt(void);
 void check_interrupt(void);
 
-void translate_event_queue(unsigned int base);
+/* Machine time (main/master_clock.h): the one clock every event is scheduled
+ * on. Like a read of Count, it is exact once the engine has credited the
+ * instructions it has run (cp0_update_count). */
+mclock_t master_clock_now(void);
+
+/* Starts the clock for a machine powered on with COP0 Count already set. */
+void master_clock_poweron(void);
+
+/* Schedules an event `delay` from now, or at `time`. Durations are built
+ * with the mclock_from_* conversions, so a device states them in its own
+ * clock: schedule_event(PI_INT, mclock_from_rcp(cycles)). An engine stops on
+ * Count ticks, so the event is taken at the first tick at or after its time;
+ * a periodic source keeps the time of its last event and schedules the next
+ * a period after that (schedule_event_at), not a period from now.
+ *
+ * A time already passed is due now, and one further ahead than
+ * SCHEDULE_DELAY_MAX (22.9 s) is brought back to it: the queue orders events
+ * by Count until the machine-time epoch, and Count cannot tell an event more
+ * than half its range ahead from one overdue. */
+#define SCHEDULE_DELAY_MAX (INT64_C(0x40000000) * MCLOCK_PER_COUNT)
+void schedule_event(int type, mclock_t delay);
+void schedule_event_at(int type, mclock_t time);
+
+/* When the first pending event of this type is due; 0 if there is none. */
+int scheduled_event_time(int type, mclock_t *time);
+
 void remove_event(int type);
-void add_interrupt_event_count(int type, unsigned int count);
-void add_interrupt_event(int type, unsigned int delay);
-unsigned int get_event(int type);
 int has_interrupt_event(int type);
 int get_next_event_type(void);
 
-/* The queue holds at most this many events: add_interrupt_event_count drops
- * (and logs) one more. A saved queue is therefore at most
- * EVENT_QUEUE_CAPACITY (type, count) pairs and the terminator. */
-#define EVENT_QUEUE_CAPACITY 16
+/* The same in COP0 Count, for device code that has not moved to master time:
+ * a delay in Count ticks, the Count at which an event is due, and for
+ * get_event the Count of the first pending event of a type (0 if there is
+ * none, or if it is due at Count 0). This is where Count becomes master
+ * time; a device leaves these when its timing is modelled. */
+void add_interrupt_event(int type, unsigned int delay);
+void add_interrupt_event_count(int type, unsigned int count);
+unsigned int get_event(int type);
+
+/* A write of `base` to COP0 Count. */
+void translate_event_queue(unsigned int base);
+
+/* The queue holds at most this many events: one more is dropped (and
+ * logged). A saved queue is therefore at most EVENT_QUEUE_CAPACITY
+ * (type, count) pairs and the terminator. */
+#define EVENT_QUEUE_CAPACITY SCHEDULER_CAPACITY
 #define EVENT_QUEUE_SAVE_SIZE (EVENT_QUEUE_CAPACITY * 8 + 4)
 
+/* Savestates. The queue section lists the pending events in order as
+ * (type, Count) pairs; the master clock payload (SCHEDULER_SAVE_SIZE bytes)
+ * holds the clock and the same events at their master times. A load takes
+ * what is pending and its order from the queue section, and the clock and
+ * each event's time from the payload; with `saved_clock` NULL (a state from
+ * before the master clock) both are derived from Count. `serviced` is the
+ * saved wrap phase of an exact checkpoint, or -1 to queue the events again
+ * one by one. */
 int save_eventqueue_infos(char *buf);
+void save_master_clock(unsigned char *payload);
 int interrupt_wrap_marker_serviced(void);
-void load_eventqueue_infos(char *buf, int serviced);
+void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_clock);
 
 #define VI_INT      0x001
 #define COMPARE_INT 0x002

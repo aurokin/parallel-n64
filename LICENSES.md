@@ -31,7 +31,6 @@ the [MIT file inventory](docs/MIT_COMPONENTS.md) and
 | zlib (system library, linked for PHRB decompression) | zlib license; not vendored. The unused compatibility header [`libretro-common/include/compat/zlib.h`](libretro-common/include/compat/zlib.h) carries the notice |
 | Mupen64Plus bundled MD5 and CIC helpers | zlib-style and BSD-style terms respectively; see [`md5.c`](mupen64plus-core/src/main/md5.c) and [`n64_cic_nus_6105.c`](mupen64plus-core/src/si/n64_cic_nus_6105.c) |
 | Python and Pillow (external converter dependencies) | Python/PSF terms and Pillow's MIT-CMU license respectively; not vendored. Redistributed interpreters, Pillow builds and their codecs retain their own notices |
-| NASM build tool | BSD-2-Clause; [`LICENSE.nasm`](libretro/msvc/msvc-2013/LICENSE.nasm), with provenance below |
 
 The fork lineage is
 [libretro/parallel-n64](https://github.com/libretro/parallel-n64) followed by
@@ -51,16 +50,6 @@ every optional build, including Apache-2.0 material and GNU Lightning's LGPLv3
 or GPLv3 terms.
 
 ## Retained build payloads
-
-`libretro/msvc/msvc-2013/nasm.exe` is NASM 2.12.01 for Windows x64. Its
-SHA-256 is `699fd438f0bacf284d47eadc87a2370e86159089283ed8f86b03041457dea61f`,
-identical to `nasm-2.12.01/nasm.exe` in the
-[official release archive](https://www.nasm.us/pub/nasm/releasebuilds/2.12.01/win64/nasm-2.12.01-win64.zip).
-The archive SHA-256 is
-`1c8f4d5aeb48f68f89f5f7dc7673862f78868787e89cf7688ec7ac0e1941dd42`.
-Its upstream BSD-2-Clause notice is retained in
-[`LICENSE.nasm`](libretro/msvc/msvc-2013/LICENSE.nasm), with only line endings
-and trailing whitespace normalized. Provenance was checked September 28, 2026.
 
 `mupen64plus-core/tools/m64p_helper_scripts.tar.gz` contains six shell helpers
 for fetching, building, installing, testing, updating and uninstalling the

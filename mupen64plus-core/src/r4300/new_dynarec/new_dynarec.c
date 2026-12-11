@@ -72,9 +72,7 @@ extern "C" {
 #include <sys/mman.h>
 #endif
 
-#if NEW_DYNAREC == NEW_DYNAREC_X86
-#include "x86/assem_x86.h"
-#elif NEW_DYNAREC == NEW_DYNAREC_ARM
+#if NEW_DYNAREC == NEW_DYNAREC_ARM
 #include "arm/arm_cpu_features.h"
 #include "arm/assem_arm.h"
 #else
@@ -1045,9 +1043,7 @@ static uint64_t ldr_merge(uint64_t original,uint64_t loaded,u_int bits)
   return original;
 }
 
-#if NEW_DYNAREC == NEW_DYNAREC_X86
-#include "x86/assem_x86.c"
-#elif NEW_DYNAREC == NEW_DYNAREC_ARM
+#if NEW_DYNAREC == NEW_DYNAREC_ARM
 #include "arm/assem_arm.c"
 #else
 #error Unsupported dynarec architecture
@@ -2173,9 +2169,6 @@ static void memdebug(int i)
     //DebugMessage(M64MSG_VERBOSE, "TRACE: count=%d next=%d (checksum %x) Status=%x",g_cp0_regs[CP0_COUNT_REG],next_interrupt,mchecksum(),g_cp0_regs[CP0_STATUS_REG]);
     //DebugMessage(M64MSG_VERBOSE, "TRACE: count=%d next=%d (checksum %x) hi=%8x%8x",g_cp0_regs[CP0_COUNT_REG],next_interrupt,mchecksum(),(int)(reg[HIREG]>>32),(int)reg[HIREG]);
     rlist();
-    #if NEW_DYNAREC == NEW_DYNAREC_X86
-    DebugMessage(M64MSG_VERBOSE, "TRACE: %x",(&i)[-1]);
-    #endif
     #if NEW_DYNAREC == NEW_DYNAREC_ARM
     int j;
     DebugMessage(M64MSG_VERBOSE, "TRACE: %x ",(&j)[10]);
@@ -3107,13 +3100,6 @@ static void load_assemble(int i,struct regstat *i_regs)
     //emit_pusha();
     save_regs(0x100f);
         emit_readword((int)&last_count,ECX);
-        #if NEW_DYNAREC == NEW_DYNAREC_X86
-        if(get_reg(i_regs->regmap,CCREG)<0)
-          emit_loadreg(CCREG,HOST_CCREG);
-        emit_add(HOST_CCREG,ECX,HOST_CCREG);
-        emit_addimm(HOST_CCREG,2*ccadj[i],HOST_CCREG);
-        emit_writeword(HOST_CCREG,(int)&g_cp0_regs[CP0_COUNT_REG]);
-        #endif
         #if NEW_DYNAREC == NEW_DYNAREC_ARM
         if(get_reg(i_regs->regmap,CCREG)<0)
           emit_loadreg(CCREG,0);
@@ -3292,20 +3278,10 @@ static void store_assemble(int i,struct regstat *i_regs)
 /*
   if(opcode[i]==0x2B || opcode[i]==0x28 || opcode[i]==0x29 || opcode[i]==0x3F)
   {
-    #if NEW_DYNAREC == NEW_DYNAREC_X86
-    emit_pusha();
-    #endif
     #if NEW_DYNAREC == NEW_DYNAREC_ARM
     save_regs(0x100f);
     #endif
         emit_readword((int)&last_count,ECX);
-        #if NEW_DYNAREC == NEW_DYNAREC_X86
-        if(get_reg(i_regs->regmap,CCREG)<0)
-          emit_loadreg(CCREG,HOST_CCREG);
-        emit_add(HOST_CCREG,ECX,HOST_CCREG);
-        emit_addimm(HOST_CCREG,2*ccadj[i],HOST_CCREG);
-        emit_writeword(HOST_CCREG,(int)&g_cp0_regs[CP0_COUNT_REG]);
-        #endif
         #if NEW_DYNAREC == NEW_DYNAREC_ARM
         if(get_reg(i_regs->regmap,CCREG)<0)
           emit_loadreg(CCREG,0);
@@ -3316,9 +3292,6 @@ static void store_assemble(int i,struct regstat *i_regs)
         emit_writeword(0,(int)&g_cp0_regs[CP0_COUNT_REG]);
         #endif
     emit_call((int)memdebug);
-    #if NEW_DYNAREC == NEW_DYNAREC_X86
-    emit_popa();
-    #endif
     #if NEW_DYNAREC == NEW_DYNAREC_ARM
     restore_regs(0x100f);
     #endif
@@ -10604,9 +10577,6 @@ int new_recompile_block(int addr)
         else DebugMessage(M64MSG_VERBOSE, " r%d",r);
       }
     }
-    #if NEW_DYNAREC == NEW_DYNAREC_X86
-    DebugMessage(M64MSG_VERBOSE, "pre: eax=%d ecx=%d edx=%d ebx=%d ebp=%d esi=%d edi=%d",regmap_pre[i][0],regmap_pre[i][1],regmap_pre[i][2],regmap_pre[i][3],regmap_pre[i][5],regmap_pre[i][6],regmap_pre[i][7]);
-    #endif
     #if NEW_DYNAREC == NEW_DYNAREC_ARM
     DebugMessage(M64MSG_VERBOSE, "pre: r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d",regmap_pre[i][0],regmap_pre[i][1],regmap_pre[i][2],regmap_pre[i][3],regmap_pre[i][4],regmap_pre[i][5],regmap_pre[i][6],regmap_pre[i][7],regmap_pre[i][8],regmap_pre[i][9],regmap_pre[i][10],regmap_pre[i][12]);
     #endif
@@ -10639,17 +10609,6 @@ int new_recompile_block(int addr)
       }
     }
     if(pr32[i]!=requires_32bit[i]) DebugMessage(M64MSG_ERROR, " OOPS");*/
-    #if NEW_DYNAREC == NEW_DYNAREC_X86
-    DebugMessage(M64MSG_VERBOSE, "entry: eax=%d ecx=%d edx=%d ebx=%d ebp=%d esi=%d edi=%d",regs[i].regmap_entry[0],regs[i].regmap_entry[1],regs[i].regmap_entry[2],regs[i].regmap_entry[3],regs[i].regmap_entry[5],regs[i].regmap_entry[6],regs[i].regmap_entry[7]);
-    DebugMessage(M64MSG_VERBOSE, "dirty: ");
-    if(regs[i].wasdirty&1) DebugMessage(M64MSG_VERBOSE, "eax ");
-    if((regs[i].wasdirty>>1)&1) DebugMessage(M64MSG_VERBOSE, "ecx ");
-    if((regs[i].wasdirty>>2)&1) DebugMessage(M64MSG_VERBOSE, "edx ");
-    if((regs[i].wasdirty>>3)&1) DebugMessage(M64MSG_VERBOSE, "ebx ");
-    if((regs[i].wasdirty>>5)&1) DebugMessage(M64MSG_VERBOSE, "ebp ");
-    if((regs[i].wasdirty>>6)&1) DebugMessage(M64MSG_VERBOSE, "esi ");
-    if((regs[i].wasdirty>>7)&1) DebugMessage(M64MSG_VERBOSE, "edi ");
-    #endif
     #if NEW_DYNAREC == NEW_DYNAREC_ARM
     DebugMessage(M64MSG_VERBOSE, "entry: r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d",regs[i].regmap_entry[0],regs[i].regmap_entry[1],regs[i].regmap_entry[2],regs[i].regmap_entry[3],regs[i].regmap_entry[4],regs[i].regmap_entry[5],regs[i].regmap_entry[6],regs[i].regmap_entry[7],regs[i].regmap_entry[8],regs[i].regmap_entry[9],regs[i].regmap_entry[10],regs[i].regmap_entry[12]);
     DebugMessage(M64MSG_VERBOSE, "dirty: ");
@@ -10668,16 +10627,6 @@ int new_recompile_block(int addr)
     #endif
     disassemble_inst(i);
     //printf ("ccadj[%d] = %d",i,ccadj[i]);
-    #if NEW_DYNAREC == NEW_DYNAREC_X86
-    DebugMessage(M64MSG_VERBOSE, "eax=%d ecx=%d edx=%d ebx=%d ebp=%d esi=%d edi=%d dirty: ",regs[i].regmap[0],regs[i].regmap[1],regs[i].regmap[2],regs[i].regmap[3],regs[i].regmap[5],regs[i].regmap[6],regs[i].regmap[7]);
-    if(regs[i].dirty&1) DebugMessage(M64MSG_VERBOSE, "eax ");
-    if((regs[i].dirty>>1)&1) DebugMessage(M64MSG_VERBOSE, "ecx ");
-    if((regs[i].dirty>>2)&1) DebugMessage(M64MSG_VERBOSE, "edx ");
-    if((regs[i].dirty>>3)&1) DebugMessage(M64MSG_VERBOSE, "ebx ");
-    if((regs[i].dirty>>5)&1) DebugMessage(M64MSG_VERBOSE, "ebp ");
-    if((regs[i].dirty>>6)&1) DebugMessage(M64MSG_VERBOSE, "esi ");
-    if((regs[i].dirty>>7)&1) DebugMessage(M64MSG_VERBOSE, "edi ");
-    #endif
     #if NEW_DYNAREC == NEW_DYNAREC_ARM
     DebugMessage(M64MSG_VERBOSE, "r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d dirty: ",regs[i].regmap[0],regs[i].regmap[1],regs[i].regmap[2],regs[i].regmap[3],regs[i].regmap[4],regs[i].regmap[5],regs[i].regmap[6],regs[i].regmap[7],regs[i].regmap[8],regs[i].regmap[9],regs[i].regmap[10],regs[i].regmap[12]);
     if(regs[i].dirty&1) DebugMessage(M64MSG_VERBOSE, "r0 ");
@@ -10695,15 +10644,6 @@ int new_recompile_block(int addr)
     #endif
     if(regs[i].isconst) {
       DebugMessage(M64MSG_VERBOSE, "constants: ");
-      #if NEW_DYNAREC == NEW_DYNAREC_X86
-      if(regs[i].isconst&1) DebugMessage(M64MSG_VERBOSE, "eax=%x ",(int)constmap[i][0]);
-      if((regs[i].isconst>>1)&1) DebugMessage(M64MSG_VERBOSE, "ecx=%x ",(int)constmap[i][1]);
-      if((regs[i].isconst>>2)&1) DebugMessage(M64MSG_VERBOSE, "edx=%x ",(int)constmap[i][2]);
-      if((regs[i].isconst>>3)&1) DebugMessage(M64MSG_VERBOSE, "ebx=%x ",(int)constmap[i][3]);
-      if((regs[i].isconst>>5)&1) DebugMessage(M64MSG_VERBOSE, "ebp=%x ",(int)constmap[i][5]);
-      if((regs[i].isconst>>6)&1) DebugMessage(M64MSG_VERBOSE, "esi=%x ",(int)constmap[i][6]);
-      if((regs[i].isconst>>7)&1) DebugMessage(M64MSG_VERBOSE, "edi=%x ",(int)constmap[i][7]);
-      #endif
       #if NEW_DYNAREC == NEW_DYNAREC_ARM
       if(regs[i].isconst&1) DebugMessage(M64MSG_VERBOSE, "r0=%x ",(int)constmap[i][0]);
       if((regs[i].isconst>>1)&1) DebugMessage(M64MSG_VERBOSE, "r1=%x ",(int)constmap[i][1]);
@@ -10739,16 +10679,6 @@ int new_recompile_block(int addr)
     }
     if(p32[i]!=regs[i].is32) DebugMessage(M64MSG_VERBOSE, " NO MATCH");*/
     if(itype[i]==RJUMP||itype[i]==UJUMP||itype[i]==CJUMP||itype[i]==SJUMP||itype[i]==FJUMP) {
-      #if NEW_DYNAREC == NEW_DYNAREC_X86
-      DebugMessage(M64MSG_VERBOSE, "branch(%d): eax=%d ecx=%d edx=%d ebx=%d ebp=%d esi=%d edi=%d dirty: ",i,branch_regs[i].regmap[0],branch_regs[i].regmap[1],branch_regs[i].regmap[2],branch_regs[i].regmap[3],branch_regs[i].regmap[5],branch_regs[i].regmap[6],branch_regs[i].regmap[7]);
-      if(branch_regs[i].dirty&1) DebugMessage(M64MSG_VERBOSE, "eax ");
-      if((branch_regs[i].dirty>>1)&1) DebugMessage(M64MSG_VERBOSE, "ecx ");
-      if((branch_regs[i].dirty>>2)&1) DebugMessage(M64MSG_VERBOSE, "edx ");
-      if((branch_regs[i].dirty>>3)&1) DebugMessage(M64MSG_VERBOSE, "ebx ");
-      if((branch_regs[i].dirty>>5)&1) DebugMessage(M64MSG_VERBOSE, "ebp ");
-      if((branch_regs[i].dirty>>6)&1) DebugMessage(M64MSG_VERBOSE, "esi ");
-      if((branch_regs[i].dirty>>7)&1) DebugMessage(M64MSG_VERBOSE, "edi ");
-      #endif
       #if NEW_DYNAREC == NEW_DYNAREC_ARM
       DebugMessage(M64MSG_VERBOSE, "branch(%d): r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d dirty: ",i,branch_regs[i].regmap[0],branch_regs[i].regmap[1],branch_regs[i].regmap[2],branch_regs[i].regmap[3],branch_regs[i].regmap[4],branch_regs[i].regmap[5],branch_regs[i].regmap[6],branch_regs[i].regmap[7],branch_regs[i].regmap[8],branch_regs[i].regmap[9],branch_regs[i].regmap[10],branch_regs[i].regmap[12]);
       if(branch_regs[i].dirty&1) DebugMessage(M64MSG_VERBOSE, "r0 ");

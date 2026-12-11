@@ -25,8 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NEW_DYNAREC_X86 1
-#define NEW_DYNAREC_AMD64 2
+/* 1 and 2 were the x86 and x86-64 backends; x86-64 hosts use hacktarux_dynarec. */
 #define NEW_DYNAREC_ARM 3
 #define NEW_DYNAREC_ARM64 4
 

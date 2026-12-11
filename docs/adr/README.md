@@ -51,11 +51,11 @@ Status values:
 | [0020](0020-replacement-stays-out-of-rdram.md) | Replacement stays out of RDRAM render targets | Accepted |
 | [0021](0021-indexed-replacements-resolve-against-live-palette.md) | Indexed replacements resolve against the live palette | Accepted |
 | [0022](0022-strong-hash-lookup-after-rice-miss.md) | Strong-hash lookup after a Rice miss | Accepted |
-| [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted; runtime qualification pending |
+| [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted, amended; runtime qualification pending |
 | [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted; runtime qualification pending |
 | [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted; tooling pending |
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in epochs | Proposed |
-| [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Proposed |
+| [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Accepted; runtime qualification pending |
 
 ## Reading Map
 

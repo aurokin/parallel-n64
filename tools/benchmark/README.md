@@ -61,10 +61,16 @@ and shaders. Fast-forward is never toggled. Vulkan headless rendering still
 waits for GPU work; it omits normal presentation. `--video-context` can select
 another context, but record that difference when comparing results.
 
-The runner selects CXD4 RSP and synchronous paraLLEl-RDP, retaining native
-texrect and native texture LOD. Core-option entries select the engine and
-upscale. Each run must exit normally, report the requested engine and successful
-state autoload in its core/frontend log, and confirm upscaling above 1x. Pack
+The runner selects paraLLEl-RSP, the RSP the core's `auto` setting starts,
+unless `--rsp cxd4` asks for CXD4 (a core built without paraLLEl-RSP needs
+that). It keeps synchronous paraLLEl-RDP, native texrect and native texture
+LOD. Core-option entries select the engine, RSP and upscale. Each run must exit
+normally, report the requested engine and RSP and successful state autoload in
+its core/frontend log, and confirm upscaling above 1x. Every sample and cell
+records its `rsp`; summaries before schema 2 always measured CXD4 and compare
+as such. `--core-option parallel-n64-KEY=VALUE` (repeatable) adds a core option
+to every run and is recorded in the summary's `core_options`; it cannot
+replace an option the runner sets itself. Pack
 cells require a hi-res summary without a cache-load failure; counters are
 retained so a zero-hit pack is visible. Pack-on does not guarantee useful
 replacements. Ambient `PARALLEL_*`, `RETROARCH_*`, `VK_*` and `MESA_*` overrides

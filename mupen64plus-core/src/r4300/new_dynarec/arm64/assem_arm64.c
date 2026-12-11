@@ -4735,15 +4735,6 @@ static void load_assemble_arm64(int i,struct regstat *i_regs)
     //emit_pusha();
     save_regs(0x100f);
         emit_readword((intptr_t)&last_count,ECX);
-        #if NEW_DYNAREC == NEW_DYNAREC_ARM
-        if(get_reg(i_regs->regmap,CCREG)<0)
-          emit_loadreg(CCREG,0);
-        else
-          emit_mov(HOST_CCREG,0);
-        emit_add(0,ECX,0);
-        emit_addimm(0,2*ccadj[i],0);
-        emit_writeword(0,(intptr_t)&g_cp0_regs[CP0_COUNT_REG]);
-        #endif
     emit_call((intptr_t)memdebug);
     //emit_popa();
     restore_regs(0x100f);
@@ -5061,23 +5052,8 @@ static void store_assemble_arm64(int i,struct regstat *i_regs)
 /*
   if(opcode[i]==0x2B || opcode[i]==0x28 || opcode[i]==0x29 || opcode[i]==0x3F)
   {
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    save_regs(0x100f);
-    #endif
         emit_readword((intptr_t)&last_count,ECX);
-        #if NEW_DYNAREC == NEW_DYNAREC_ARM
-        if(get_reg(i_regs->regmap,CCREG)<0)
-          emit_loadreg(CCREG,0);
-        else
-          emit_mov(HOST_CCREG,0);
-        emit_add(0,ECX,0);
-        emit_addimm(0,2*ccadj[i],0);
-        emit_writeword(0,(intptr_t)&g_cp0_regs[CP0_COUNT_REG]);
-        #endif
     emit_call((intptr_t)memdebug);
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    restore_regs(0x100f);
-    #endif
   }
 */
 }

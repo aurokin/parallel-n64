@@ -56,8 +56,6 @@ WITH_DYNAREC = $(ARCH)
 
 ifeq ($(ARCH), $(filter $(ARCH), i386 i686))
    WITH_DYNAREC = x86
-else ifeq ($(ARCH), $(filter $(ARCH), arm))
-   WITH_DYNAREC = arm
 else ifeq ($(ARCH), $(filter $(ARCH), aarch64))
    WITH_DYNAREC = aarch64
 endif
@@ -158,10 +156,6 @@ ifneq ($(HAVE_PARALLEL),1)
 endif
 
 include Makefile.common
-
-ifeq ($(HAVE_NEON), 1)
-   COREFLAGS += -DHAVE_NEON
-endif
 
 
 COREFLAGS += -D__LIBRETRO__ -DM64P_PLUGIN_API -DM64P_CORE_PROTOTYPES -D_ENDUSER_RELEASE -DSINC_LOWER_QUALITY

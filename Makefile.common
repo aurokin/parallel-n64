@@ -98,10 +98,6 @@ endif
 ### DYNAREC ###
 ifdef WITH_DYNAREC
 	DYNAFLAGS += -DDYNAREC
-	ifeq ($(WITH_DYNAREC), arm)
-		DYNAFLAGS += -DNEW_DYNAREC=3
-	endif
-
 	ifeq ($(WITH_DYNAREC), aarch64)
 		DYNAFLAGS += -DNEW_DYNAREC=4
 	endif
@@ -117,14 +113,6 @@ ifdef WITH_DYNAREC
 		CFLAGS += -DARCH_MIN_SSE2
 		CXXFLAGS += -DARCH_MIN_SSE2
 	endif
-
-ifeq ($(WITH_DYNAREC), arm)
-		SOURCES_C += $(CORE_DIR)/src/r4300/new_dynarec/new_dynarec.c \
-						 $(CORE_DIR)/src/r4300/new_dynarec/arm/arm_cpu_features.c
-
-		SOURCES_ASM += \
-			$(CORE_DIR)/src/r4300/new_dynarec/arm/linkage_$(WITH_DYNAREC).S
-endif
 
 ifeq ($(WITH_DYNAREC), aarch64)
 		SOURCES_C += $(CORE_DIR)/src/r4300/new_dynarec/new_dynarec_64.c
@@ -186,11 +174,6 @@ else
    SOURCES_C += $(LIBRETRO_DIR)/libretro_crc.c
 endif
 
-ifeq ($(HAVE_NEON),1)
-	SOURCES_ASM	+= $(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16_neon.S \
-						$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float_neon.S \
-						$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler_neon.S
-endif
 
 
 ifeq ($(HAVE_PARALLEL),1)

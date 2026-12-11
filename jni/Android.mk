@@ -10,7 +10,6 @@ INCFLAGS      :=
 CFLAGS        :=
 CXXFLAGS      :=
 DYNAFLAGS     :=
-HAVE_NEON     := 0
 WITH_DYNAREC  :=
 
 HAVE_PARALLEL := 1
@@ -20,9 +19,6 @@ HAVE_PARALLEL_RSP := 0
 
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
   WITH_DYNAREC := aarch64
-else ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
-  WITH_DYNAREC := arm
-  HAVE_NEON := 1
 else ifeq ($(TARGET_ARCH_ABI),x86)
   # X86 dynarec isn't position independent, so it will not run on api 23+
   # This core uses vulkan which is api 24+, so dynarec cannot be used

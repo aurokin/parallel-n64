@@ -55,14 +55,7 @@
 #endif // HAVE_LIBNX
 #endif
 
-#if NEW_DYNAREC == NEW_DYNAREC_ARM
-#include "arm/arm_cpu_features.h"
-#include "arm/assem_arm.h"
-#elif NEW_DYNAREC == NEW_DYNAREC_ARM64
 #include "arm64/assem_arm64.h"
-#else
-#error Unsupported dynarec architecture
-#endif
 
 // Uncomment this line to debug cycle count:
 //#define DEBUG_CYCLE_COUNT 1
@@ -1065,13 +1058,7 @@ static uint64_t ldr_merge(uint64_t original,uint64_t loaded,u_int bits)
   return original;
 }
 
-#if NEW_DYNAREC == NEW_DYNAREC_ARM
-#include "arm/assem_arm.c"
-#elif NEW_DYNAREC == NEW_DYNAREC_ARM64
 #include "arm64/assem_arm64.c"
-#else
-#error Unsupported dynarec architecture
-#endif
 
 // Add virtual address mapping to linked list
 static void ll_add(struct ll_entry **head,int vaddr,void *addr)
@@ -1207,12 +1194,7 @@ static void ll_kill_pointers(struct ll_entry *head,intptr_t addr,int shift)
     {
       inv_debug("EXP: Kill pointer at %x (%x)\n",(intptr_t)head->addr,head->vaddr);
       uintptr_t host_addr=(intptr_t)kill_pointer(head->addr);
-      #if NEW_DYNAREC >= NEW_DYNAREC_ARM
         needs_clear_cache[(host_addr-(uintptr_t)base_addr)>>17]|=1<<(((host_addr-(uintptr_t)base_addr)>>12)&31);
-      #else
-        /* avoid unused variable warning */
-        (void)host_addr;
-      #endif
     }
     head=head->next;
   }
@@ -1237,12 +1219,7 @@ static void invalidate_page(u_int page)
   while(head!=NULL) {
     inv_debug("INVALIDATE: kill pointer to %x (%x)\n",head->vaddr,(intptr_t)head->addr);
       uintptr_t host_addr=(intptr_t)kill_pointer(head->addr);
-    #if NEW_DYNAREC >= NEW_DYNAREC_ARM
       needs_clear_cache[(host_addr-(uintptr_t)base_addr)>>17]|=1<<(((host_addr-(uintptr_t)base_addr)>>12)&31);
-    #else
-      /* avoid unused variable warning */
-      (void)host_addr;
-    #endif
     next=head->next;
     free(head);
     head=next;
@@ -1289,9 +1266,7 @@ void invalidate_block(u_int block)
   for(first=page+1;first<last;first++) {
     invalidate_page(first);
   }
-  #if NEW_DYNAREC >= NEW_DYNAREC_ARM
     do_clear_cache();
-  #endif
   
   // Don't trap writes
   invalid_code[block]=1;
@@ -1331,12 +1306,10 @@ void invalidate_cached_code_new_dynarec(uint32_t addr, size_t size)
         invalidate_block(i);
 }
 
-#if NEW_DYNAREC >= NEW_DYNAREC_ARM
 static void invalidate_addr(u_int addr)
 {
   invalidate_block(addr>>12);
 }
-#endif
 
 // This is called when loading a save state.
 // Anything could have changed, so invalidate everything.
@@ -1352,10 +1325,8 @@ void invalidate_all_pages(void)
       restore_candidate[((page&2047)>>3)+256]|=1<<(page&7);
     }
   }
-  #if NEW_DYNAREC >= NEW_DYNAREC_ARM
   __clear_cache((char *)base_addr,(char *)base_addr+(1<<TARGET_SIZE_2));
   //cacheflush((void *)base_addr,(void *)base_addr+(1<<TARGET_SIZE_2),0);
-  #endif
   #ifdef USE_MINI_HT
   memset(mini_ht,-1,sizeof(mini_ht));
   #endif
@@ -2179,11 +2150,6 @@ static void memdebug(int i)
     //DebugMessage(M64MSG_VERBOSE, "TRACE: count=%d next=%d (checksum %x) Status=%x",g_cp0_regs[CP0_COUNT_REG],next_interrupt,mchecksum(),g_cp0_regs[CP0_STATUS_REG]);
     //DebugMessage(M64MSG_VERBOSE, "TRACE: count=%d next=%d (checksum %x) hi=%8x%8x",g_cp0_regs[CP0_COUNT_REG],next_interrupt,mchecksum(),(int)(reg[HIREG]>>32),(int)reg[HIREG]);
     rlist();
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    int j;
-    DebugMessage(M64MSG_VERBOSE, "TRACE: %x ",(&j)[10]);
-    DebugMessage(M64MSG_VERBOSE, "TRACE: %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x",(&j)[1],(&j)[2],(&j)[3],(&j)[4],(&j)[5],(&j)[6],(&j)[7],(&j)[8],(&j)[9],(&j)[10],(&j)[11],(&j)[12],(&j)[13],(&j)[14],(&j)[15],(&j)[16],(&j)[17],(&j)[18],(&j)[19],(&j)[20]);
-    #endif
     //fflush(stdout);
   }
   //DebugMessage(M64MSG_VERBOSE, "TRACE: %x",(&i)[-1]);
@@ -3112,15 +3078,6 @@ static void load_assemble(int i,struct regstat *i_regs)
     //emit_pusha();
     save_regs(0x100f);
         emit_readword((intptr_t)&last_count,ECX);
-        #if NEW_DYNAREC == NEW_DYNAREC_ARM
-        if(get_reg(i_regs->regmap,CCREG)<0)
-          emit_loadreg(CCREG,0);
-        else
-          emit_mov(HOST_CCREG,0);
-        emit_add(0,ECX,0);
-        emit_addimm(0,2*ccadj[i],0);
-        emit_writeword(0,(intptr_t)&g_cp0_regs[CP0_COUNT_REG]);
-        #endif
     emit_call((intptr_t)memdebug);
     //emit_popa();
     restore_regs(0x100f);
@@ -3296,23 +3253,8 @@ static void store_assemble(int i,struct regstat *i_regs)
 /*
   if(opcode[i]==0x2B || opcode[i]==0x28 || opcode[i]==0x29 || opcode[i]==0x3F)
   {
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    save_regs(0x100f);
-    #endif
         emit_readword((intptr_t)&last_count,ECX);
-        #if NEW_DYNAREC == NEW_DYNAREC_ARM
-        if(get_reg(i_regs->regmap,CCREG)<0)
-          emit_loadreg(CCREG,0);
-        else
-          emit_mov(HOST_CCREG,0);
-        emit_add(0,ECX,0);
-        emit_addimm(0,2*ccadj[i],0);
-        emit_writeword(0,(intptr_t)&g_cp0_regs[CP0_COUNT_REG]);
-        #endif
     emit_call((intptr_t)memdebug);
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    restore_regs(0x100f);
-    #endif
   }
 */
 }
@@ -4082,22 +4024,14 @@ static void address_generation(int i,struct regstat *i_regs,signed char entry[])
             if (opcode[i]==0x22||opcode[i]==0x26) { // LWL/LWR
               #ifdef RAM_OFFSET
               if((signed int)constmap[i][rs]+offset<(signed int)0x80800000) {
-                #if NEW_DYNAREC==NEW_DYNAREC_ARM64
                 emit_movimm(((constmap[i][rs]+offset)&0xFFFFFFFC),ra);
-                #else
-                emit_movimm(((constmap[i][rs]+offset)&0xFFFFFFFC)+(intptr_t)g_dev.ri.rdram.dram-0x80000000,ra);
-                #endif
               }else
               #endif
               emit_movimm((constmap[i][rs]+offset)&0xFFFFFFFC,ra);
             }else if (opcode[i]==0x1a||opcode[i]==0x1b) { // LDL/LDR
               #ifdef RAM_OFFSET
               if((signed int)constmap[i][rs] + offset<(signed int)0x80800000) {
-                #if NEW_DYNAREC==NEW_DYNAREC_ARM64
                 emit_movimm(((constmap[i][rs]+offset)&0xFFFFFFF8),ra);
-                #else
-                emit_movimm(((constmap[i][rs]+offset)&0xFFFFFFF8)+(intptr_t)g_dev.ri.rdram.dram-0x80000000,ra);
-                #endif
               }else
               #endif
               emit_movimm((constmap[i][rs]+offset)&0xFFFFFFF8,ra);
@@ -4108,11 +4042,7 @@ static void address_generation(int i,struct regstat *i_regs,signed char entry[])
               #endif
               #ifdef RAM_OFFSET
               if((itype[i]==LOAD||opcode[i]==0x31||opcode[i]==0x35)&&(signed int)constmap[i][rs]+offset<(signed int)0x80800000) {
-                #if NEW_DYNAREC==NEW_DYNAREC_ARM64
                 emit_movimm(constmap[i][rs]+offset,ra);
-                #else
-                emit_movimm(constmap[i][rs]+offset+(intptr_t)g_dev.ri.rdram.dram-0x80000000,ra);
-                #endif
               }else
               #endif
               emit_movimm(constmap[i][rs]+offset,ra);
@@ -4168,22 +4098,14 @@ static void address_generation(int i,struct regstat *i_regs,signed char entry[])
         if (opcode[i+1]==0x22||opcode[i+1]==0x26) { // LWL/LWR
           #ifdef RAM_OFFSET
           if((signed int)constmap[i+1][rs]+offset<(signed int)0x80800000) {
-            #if NEW_DYNAREC==NEW_DYNAREC_ARM64
             emit_movimm(((constmap[i+1][rs]+offset)&0xFFFFFFFC),ra);
-            #else
-            emit_movimm(((constmap[i+1][rs]+offset)&0xFFFFFFFC)+(intptr_t)g_dev.ri.rdram.dram-0x80000000,ra);
-            #endif
           }else
           #endif
           emit_movimm((constmap[i+1][rs]+offset)&0xFFFFFFFC,ra);
         }else if (opcode[i+1]==0x1a||opcode[i+1]==0x1b) { // LDL/LDR
           #ifdef RAM_OFFSET
           if((signed int)constmap[i+1][rs]+offset<(signed int)0x80800000) {
-            #if NEW_DYNAREC==NEW_DYNAREC_ARM64
             emit_movimm(((constmap[i+1][rs]+offset)&0xFFFFFFF8),ra);
-            #else
-            emit_movimm(((constmap[i+1][rs]+offset)&0xFFFFFFF8)+(intptr_t)g_dev.ri.rdram.dram-0x80000000,ra);
-            #endif
           }else
           #endif
           emit_movimm((constmap[i+1][rs]+offset)&0xFFFFFFF8,ra);
@@ -4194,11 +4116,7 @@ static void address_generation(int i,struct regstat *i_regs,signed char entry[])
           #endif
           #ifdef RAM_OFFSET
           if((itype[i+1]==LOAD||opcode[i+1]==0x31||opcode[i+1]==0x35)&&(signed int)constmap[i+1][rs]+offset<(signed int)0x80800000) {
-            #if NEW_DYNAREC==NEW_DYNAREC_ARM64
             emit_movimm(constmap[i+1][rs]+offset,ra);
-            #else
-            emit_movimm(constmap[i+1][rs]+offset+(intptr_t)g_dev.ri.rdram.dram-0x80000000,ra);
-            #endif
           }else
           #endif
           emit_movimm(constmap[i+1][rs]+offset,ra);
@@ -4242,11 +4160,7 @@ static int get_final_value(int hr, int i, int *value)
           #endif
           #ifdef RAM_OFFSET
           if((signed int)constmap[i][hr]+imm[i+2]<(signed int)0x80800000) {
-            #if NEW_DYNAREC==NEW_DYNAREC_ARM64
             *value=constmap[i][hr]+imm[i+2];
-            #else
-            *value=constmap[i][hr]+imm[i+2]+(intptr_t)g_dev.ri.rdram.dram-0x80000000;
-            #endif
           }else
           #endif
           // Precompute load address
@@ -4261,11 +4175,7 @@ static int get_final_value(int hr, int i, int *value)
         #endif
         #ifdef RAM_OFFSET
         if((signed int)constmap[i][hr]+imm[i+1]<(signed int)0x80800000) {
-          #if NEW_DYNAREC==NEW_DYNAREC_ARM64
           *value=constmap[i][hr]+imm[i+1];
-          #else
-          *value=constmap[i][hr]+imm[i+1]+(intptr_t)g_dev.ri.rdram.dram-0x80000000;
-          #endif
         }else
         #endif
         // Precompute load address
@@ -7740,21 +7650,10 @@ void new_dynarec_init(void)
 #endif
 #ifndef PROFILER
   DebugMessage(M64MSG_INFO, "Init new dynarec");
-#if NEW_DYNAREC >= NEW_DYNAREC_ARM
   if ((base_addr = mmap ((u_char *)BASE_ADDR, 1<<TARGET_SIZE_2,
             PROT_READ | PROT_WRITE | PROT_EXEC,
             MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS,
             -1, 0)) <= 0) {DebugMessage(M64MSG_ERROR, "mmap() failed");}
-#else
-#if defined(WIN32)
-  base_addr = VirtualAlloc(NULL, 1<<TARGET_SIZE_2, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-#else
-  if ((base_addr = mmap (NULL, 1<<TARGET_SIZE_2,
-            PROT_READ | PROT_WRITE | PROT_EXEC,
-            MAP_PRIVATE | MAP_ANONYMOUS,
-            -1, 0)) <= 0) {DebugMessage(M64MSG_ERROR, "mmap() failed");}
-#endif
-#endif
 #endif
   out=(u_char *)base_addr;
 
@@ -10570,9 +10469,6 @@ int new_recompile_block(int addr)
         else DebugMessage(M64MSG_VERBOSE, " r%d",r);
       }
     }
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    DebugMessage(M64MSG_VERBOSE, "pre: r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d",regmap_pre[i][0],regmap_pre[i][1],regmap_pre[i][2],regmap_pre[i][3],regmap_pre[i][4],regmap_pre[i][5],regmap_pre[i][6],regmap_pre[i][7],regmap_pre[i][8],regmap_pre[i][9],regmap_pre[i][10],regmap_pre[i][12]);
-    #endif
     DebugMessage(M64MSG_VERBOSE, "needs: ");
     if(needed_reg[i]&1) DebugMessage(M64MSG_VERBOSE, "eax ");
     if((needed_reg[i]>>1)&1) DebugMessage(M64MSG_VERBOSE, "ecx ");
@@ -10602,55 +10498,10 @@ int new_recompile_block(int addr)
       }
     }
     if(pr32[i]!=requires_32bit[i]) DebugMessage(M64MSG_ERROR, " OOPS");*/
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    DebugMessage(M64MSG_VERBOSE, "entry: r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d",regs[i].regmap_entry[0],regs[i].regmap_entry[1],regs[i].regmap_entry[2],regs[i].regmap_entry[3],regs[i].regmap_entry[4],regs[i].regmap_entry[5],regs[i].regmap_entry[6],regs[i].regmap_entry[7],regs[i].regmap_entry[8],regs[i].regmap_entry[9],regs[i].regmap_entry[10],regs[i].regmap_entry[12]);
-    DebugMessage(M64MSG_VERBOSE, "dirty: ");
-    if(regs[i].wasdirty&1) DebugMessage(M64MSG_VERBOSE, "r0 ");
-    if((regs[i].wasdirty>>1)&1) DebugMessage(M64MSG_VERBOSE, "r1 ");
-    if((regs[i].wasdirty>>2)&1) DebugMessage(M64MSG_VERBOSE, "r2 ");
-    if((regs[i].wasdirty>>3)&1) DebugMessage(M64MSG_VERBOSE, "r3 ");
-    if((regs[i].wasdirty>>4)&1) DebugMessage(M64MSG_VERBOSE, "r4 ");
-    if((regs[i].wasdirty>>5)&1) DebugMessage(M64MSG_VERBOSE, "r5 ");
-    if((regs[i].wasdirty>>6)&1) DebugMessage(M64MSG_VERBOSE, "r6 ");
-    if((regs[i].wasdirty>>7)&1) DebugMessage(M64MSG_VERBOSE, "r7 ");
-    if((regs[i].wasdirty>>8)&1) DebugMessage(M64MSG_VERBOSE, "r8 ");
-    if((regs[i].wasdirty>>9)&1) DebugMessage(M64MSG_VERBOSE, "r9 ");
-    if((regs[i].wasdirty>>10)&1) DebugMessage(M64MSG_VERBOSE, "r10 ");
-    if((regs[i].wasdirty>>12)&1) DebugMessage(M64MSG_VERBOSE, "r12 ");
-    #endif
     disassemble_inst(i);
     //printf ("ccadj[%d] = %d",i,ccadj[i]);
-    #if NEW_DYNAREC == NEW_DYNAREC_ARM
-    DebugMessage(M64MSG_VERBOSE, "r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d dirty: ",regs[i].regmap[0],regs[i].regmap[1],regs[i].regmap[2],regs[i].regmap[3],regs[i].regmap[4],regs[i].regmap[5],regs[i].regmap[6],regs[i].regmap[7],regs[i].regmap[8],regs[i].regmap[9],regs[i].regmap[10],regs[i].regmap[12]);
-    if(regs[i].dirty&1) DebugMessage(M64MSG_VERBOSE, "r0 ");
-    if((regs[i].dirty>>1)&1) DebugMessage(M64MSG_VERBOSE, "r1 ");
-    if((regs[i].dirty>>2)&1) DebugMessage(M64MSG_VERBOSE, "r2 ");
-    if((regs[i].dirty>>3)&1) DebugMessage(M64MSG_VERBOSE, "r3 ");
-    if((regs[i].dirty>>4)&1) DebugMessage(M64MSG_VERBOSE, "r4 ");
-    if((regs[i].dirty>>5)&1) DebugMessage(M64MSG_VERBOSE, "r5 ");
-    if((regs[i].dirty>>6)&1) DebugMessage(M64MSG_VERBOSE, "r6 ");
-    if((regs[i].dirty>>7)&1) DebugMessage(M64MSG_VERBOSE, "r7 ");
-    if((regs[i].dirty>>8)&1) DebugMessage(M64MSG_VERBOSE, "r8 ");
-    if((regs[i].dirty>>9)&1) DebugMessage(M64MSG_VERBOSE, "r9 ");
-    if((regs[i].dirty>>10)&1) DebugMessage(M64MSG_VERBOSE, "r10 ");
-    if((regs[i].dirty>>12)&1) DebugMessage(M64MSG_VERBOSE, "r12 ");
-    #endif
     if(regs[i].isconst) {
       DebugMessage(M64MSG_VERBOSE, "constants: ");
-      #if NEW_DYNAREC == NEW_DYNAREC_ARM
-      if(regs[i].isconst&1) DebugMessage(M64MSG_VERBOSE, "r0=%x ",(int)constmap[i][0]);
-      if((regs[i].isconst>>1)&1) DebugMessage(M64MSG_VERBOSE, "r1=%x ",(int)constmap[i][1]);
-      if((regs[i].isconst>>2)&1) DebugMessage(M64MSG_VERBOSE, "r2=%x ",(int)constmap[i][2]);
-      if((regs[i].isconst>>3)&1) DebugMessage(M64MSG_VERBOSE, "r3=%x ",(int)constmap[i][3]);
-      if((regs[i].isconst>>4)&1) DebugMessage(M64MSG_VERBOSE, "r4=%x ",(int)constmap[i][4]);
-      if((regs[i].isconst>>5)&1) DebugMessage(M64MSG_VERBOSE, "r5=%x ",(int)constmap[i][5]);
-      if((regs[i].isconst>>6)&1) DebugMessage(M64MSG_VERBOSE, "r6=%x ",(int)constmap[i][6]);
-      if((regs[i].isconst>>7)&1) DebugMessage(M64MSG_VERBOSE, "r7=%x ",(int)constmap[i][7]);
-      if((regs[i].isconst>>8)&1) DebugMessage(M64MSG_VERBOSE, "r8=%x ",(int)constmap[i][8]);
-      if((regs[i].isconst>>9)&1) DebugMessage(M64MSG_VERBOSE, "r9=%x ",(int)constmap[i][9]);
-      if((regs[i].isconst>>10)&1) DebugMessage(M64MSG_VERBOSE, "r10=%x ",(int)constmap[i][10]);
-      if((regs[i].isconst>>12)&1) DebugMessage(M64MSG_VERBOSE, "r12=%x ",(int)constmap[i][12]);
-      #endif
     }
     DebugMessage(M64MSG_VERBOSE, " 32:");
     for(r=0;r<=CCREG;r++) {
@@ -10672,21 +10523,6 @@ int new_recompile_block(int addr)
     }
     if(p32[i]!=regs[i].is32) DebugMessage(M64MSG_VERBOSE, " NO MATCH");*/
     if(itype[i]==RJUMP||itype[i]==UJUMP||itype[i]==CJUMP||itype[i]==SJUMP||itype[i]==FJUMP) {
-      #if NEW_DYNAREC == NEW_DYNAREC_ARM
-      DebugMessage(M64MSG_VERBOSE, "branch(%d): r0=%d r1=%d r2=%d r3=%d r4=%d r5=%d r6=%d r7=%d r8=%d r9=%d r10=%d r12=%d dirty: ",i,branch_regs[i].regmap[0],branch_regs[i].regmap[1],branch_regs[i].regmap[2],branch_regs[i].regmap[3],branch_regs[i].regmap[4],branch_regs[i].regmap[5],branch_regs[i].regmap[6],branch_regs[i].regmap[7],branch_regs[i].regmap[8],branch_regs[i].regmap[9],branch_regs[i].regmap[10],branch_regs[i].regmap[12]);
-      if(branch_regs[i].dirty&1) DebugMessage(M64MSG_VERBOSE, "r0 ");
-      if((branch_regs[i].dirty>>1)&1) DebugMessage(M64MSG_VERBOSE, "r1 ");
-      if((branch_regs[i].dirty>>2)&1) DebugMessage(M64MSG_VERBOSE, "r2 ");
-      if((branch_regs[i].dirty>>3)&1) DebugMessage(M64MSG_VERBOSE, "r3 ");
-      if((branch_regs[i].dirty>>4)&1) DebugMessage(M64MSG_VERBOSE, "r4 ");
-      if((branch_regs[i].dirty>>5)&1) DebugMessage(M64MSG_VERBOSE, "r5 ");
-      if((branch_regs[i].dirty>>6)&1) DebugMessage(M64MSG_VERBOSE, "r6 ");
-      if((branch_regs[i].dirty>>7)&1) DebugMessage(M64MSG_VERBOSE, "r7 ");
-      if((branch_regs[i].dirty>>8)&1) DebugMessage(M64MSG_VERBOSE, "r8 ");
-      if((branch_regs[i].dirty>>9)&1) DebugMessage(M64MSG_VERBOSE, "r9 ");
-      if((branch_regs[i].dirty>>10)&1) DebugMessage(M64MSG_VERBOSE, "r10 ");
-      if((branch_regs[i].dirty>>12)&1) DebugMessage(M64MSG_VERBOSE, "r12 ");
-      #endif
       DebugMessage(M64MSG_VERBOSE, " 32:");
       for(r=0;r<=CCREG;r++) {
         if((branch_regs[i].is32>>r)&1) {
@@ -10932,13 +10768,9 @@ int new_recompile_block(int addr)
       void *stub=out;
       void *addr=check_addr(link_addr[i][1]);
       emit_extjump(link_addr[i][0],link_addr[i][1]);
-#if NEW_DYNAREC==NEW_DYNAREC_ARM64
       //TOBEDONE: Avoid disabling link between blocks for conditional branches
       u_char *ptr=(u_char *)link_addr[i][0];
       if(addr&&((ptr[3]&0xfc)==0x14)) {
-#else
-      if(addr) {
-#endif
         set_jump_target(link_addr[i][0],(intptr_t)addr);
         add_link(link_addr[i][1],stub);
       }
@@ -11027,10 +10859,8 @@ int new_recompile_block(int addr)
   memcpy(copy,(char*)source,slen*4);
   copy+=slen*4;
 
-  #if NEW_DYNAREC >= NEW_DYNAREC_ARM
   __clear_cache((void *)beginning,out);
   //cacheflush((void *)beginning,out,0);
-  #endif
 
   // If we're within 256K of the end of the buffer,
   // start over from the beginning. (Is 256K enough?)
@@ -11092,10 +10922,8 @@ int new_recompile_block(int addr)
         break;
       case 3:
         // Clear jump_out
-        #if NEW_DYNAREC >= NEW_DYNAREC_ARM
         if((expirep&2047)==0) 
           do_clear_cache();
-        #endif
         ll_remove_matching_addrs(jump_out+(expirep&2047),base,shift);
         ll_remove_matching_addrs(jump_out+2048+(expirep&2047),base,shift);
         break;

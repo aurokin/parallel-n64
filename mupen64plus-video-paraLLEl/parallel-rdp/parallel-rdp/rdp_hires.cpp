@@ -383,7 +383,7 @@ void HiresReplacement::init(Vulkan::Device *device_, bool descriptor_indexing, s
 
 	// Loads and evictions rewrite pool slots that no pending command buffer
 	// reads while earlier frames still execute with the same set.
-	if (shader_enabled && !device->get_device_features().descriptor_indexing_features.descriptorBindingUpdateUnusedWhilePending)
+	if (shader_enabled && !device->get_device_features().vk12_features.descriptorBindingUpdateUnusedWhilePending)
 	{
 		LOGW("Disabling hi-res replacement shader path: descriptorBindingUpdateUnusedWhilePending is unsupported.\n");
 		shader_enabled = false;
@@ -459,7 +459,7 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 			// The bindless layout holds at most VULKAN_NUM_BINDINGS_BINDLESS_VARYING
 			// images (clamped to the device limit in DescriptorSetAllocator).
 			const auto limit = std::min<uint32_t>(
-					device->get_device_features().descriptor_indexing_properties.maxDescriptorSetUpdateAfterBindSampledImages,
+					device->get_device_features().vk12_props.maxDescriptorSetUpdateAfterBindSampledImages,
 					Vulkan::VULKAN_NUM_BINDINGS_BINDLESS_VARYING);
 			ready = init_hires_resources(detail::hires_slot_capacity(provider->entry_count(), limit));
 		}
@@ -1498,6 +1498,23 @@ void HiresDrawBinding::mark_tex_rect(TriangleSetup &queued_setup) const
 		queued_setup.tile |= TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT;
 }
 
+void HiresBindlessSet::set_texture(uint32_t slot, const Vulkan::ImageView &view)
+{
+	VkDescriptorImageInfo info = {
+		VK_NULL_HANDLE,
+		view.get_float_view(),
+		view.get_image().get_layout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+	};
+
+	VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+	write.dstSet = pool->get_descriptor_set();
+	write.dstArrayElement = slot;
+	write.descriptorCount = 1;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+	write.pImageInfo = &info;
+	device.get_device_table().vkUpdateDescriptorSets(device.get_device(), 1, &write, 0, nullptr);
+}
+
 // See detail::lift_hires_tex_rect_snap for the rule and why it leaves the
 // native pass alone. The bits are only consumed GPU-side, so patching the
 // queued setup here, after the draw-time CRC fallback has resolved, stays
@@ -1544,15 +1561,16 @@ void HiresReplacement::touch_bound_tiles()
 
 bool HiresReplacement::init_hires_resources(unsigned requested_capacity)
 {
-	if (!device || requested_capacity == 0 || !device->get_device_features().supports_descriptor_indexing)
+	if (!device || requested_capacity == 0 || !device->get_device_features().vk12_features.descriptorIndexing)
 		return false;
 
 	if (hires_resources.bindless_pool && hires_resources.capacity >= requested_capacity)
 		return true;
 
-	auto pool = device->create_bindless_descriptor_pool(Vulkan::BindlessResourceType::ImageFP, 1, requested_capacity);
-	if (!pool || !pool->allocate_descriptors(requested_capacity))
+	auto pool_handle = device->create_bindless_descriptor_pool(Vulkan::BindlessResourceType::Image, 1, requested_capacity);
+	if (!pool_handle || !pool_handle->allocate_descriptors(requested_capacity))
 		return false;
+	auto pool = std::unique_ptr<HiresBindlessSet>(new HiresBindlessSet(*device, std::move(pool_handle)));
 
 	const uint8_t white_pixel[] = { 255, 255, 255, 255 };
 	Vulkan::ImageInitialData initial = {};

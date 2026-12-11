@@ -24,6 +24,7 @@
 #include "descriptor_set.hpp"
 #include "device.hpp"
 #include <vector>
+#include <algorithm>
 
 using namespace Util;
 
@@ -66,6 +67,11 @@ DescriptorSetAllocator::DescriptorSetAllocator(Hash hash, Device *device_, const
 		binding_flags = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT_EXT |
 		                VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT_EXT |
 		                VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT_EXT;
+		// UPDATE_AFTER_BIND covers updates until submission only; rewriting
+		// descriptors that pending command buffers do not use (the next
+		// frame's slots while this one executes) needs this flag.
+		if (device->get_device_features().vk12_features.descriptorBindingUpdateUnusedWhilePending)
+			binding_flags |= VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT_EXT;
 	}
 
 	for (unsigned i = 0; i < VULKAN_NUM_BINDINGS; i++)
@@ -79,6 +85,10 @@ DescriptorSetAllocator::DescriptorSetAllocator(Hash hash, Device *device_, const
 		if (array_size == DescriptorSetLayout::UNSIZED_ARRAY)
 		{
 			array_size = VULKAN_NUM_BINDINGS_BINDLESS_VARYING;
+			// Variable sampled-image layouts must fit the physical-device limit,
+			// even when the allocated descriptor set uses fewer entries.
+			if (layout.separate_image_mask & (1u << i))
+				array_size = std::min(array_size, device->get_device_features().vk12_props.maxDescriptorSetUpdateAfterBindSampledImages);
 			pool_array_size = array_size;
 		}
 		else

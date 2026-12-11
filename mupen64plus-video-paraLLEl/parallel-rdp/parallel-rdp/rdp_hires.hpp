@@ -23,6 +23,7 @@
 #include <array>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -134,6 +135,29 @@ struct HiresRuleCounters
 	// Draws with an upload miss on a sampled tile that skipped the compat lane
 	// only because no loaded pack has compat or Jabo entries.
 	uint64_t compat_gate_skipped_misses = 0;
+};
+
+// The hi-res bindless set. The backend's BindlessDescriptorPool only writes a
+// set's descriptors in order from slot 0 (push_texture()/update()); residency
+// reuses individual slots, so this writes one slot at a time.
+class HiresBindlessSet
+{
+public:
+	HiresBindlessSet(Vulkan::Device &device, Vulkan::BindlessDescriptorPoolHandle pool)
+		: device(device), pool(std::move(pool))
+	{
+	}
+
+	VkDescriptorSet get_descriptor_set() const
+	{
+		return pool->get_descriptor_set();
+	}
+
+	void set_texture(uint32_t slot, const Vulkan::ImageView &view);
+
+private:
+	Vulkan::Device &device;
+	Vulkan::BindlessDescriptorPoolHandle pool;
 };
 
 // What a draw's replacement bindings ask of the renderer.
@@ -420,7 +444,7 @@ private:
 
 	struct HiresResources
 	{
-		Vulkan::BindlessDescriptorPoolHandle bindless_pool;
+		std::unique_ptr<HiresBindlessSet> bindless_pool;
 		Vulkan::ImageHandle fallback_image;
 		std::unordered_map<HiresKey, uint32_t, HiresKeyHasher> resident_images;
 		std::vector<HiresResidentImage> images;

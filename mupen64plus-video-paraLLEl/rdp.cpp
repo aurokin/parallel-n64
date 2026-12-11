@@ -61,6 +61,9 @@ static void apply_pending_renderer_state()
 }
 static unique_ptr<Device> device;
 static unique_ptr<Context> context;
+// The device came from libretro negotiation v1, on which the backend enables
+// no Vulkan 1.2 features (descriptor indexing included).
+static bool legacy_negotiation;
 static QueryPoolHandle begin_ts, end_ts;
 
 static vector<retro_vulkan_image> retro_images;
@@ -243,13 +246,6 @@ static void show_hires_status()
 	}
 }
 
-static bool hires_shader_disabled_by_env()
-{
-	if (const char *env = getenv("PARALLEL_RDP_DISABLE_HIRES_SHADER"))
-		return strtol(env, nullptr, 0) != 0;
-	return false;
-}
-
 void process_commands()
 {
 	detail::CommandIngestState state = {};
@@ -365,20 +361,20 @@ bool init()
 			features.host_memory_properties.minImportedHostPointerAlignment);
 
 	detail::HiresDescriptorFeatureSupport hires_support = {};
-	hires_support.descriptor_indexing = features.supports_descriptor_indexing;
-	hires_support.runtime_descriptor_array = features.descriptor_indexing_features.runtimeDescriptorArray;
+	hires_support.descriptor_indexing = features.vk12_features.descriptorIndexing;
+	hires_support.runtime_descriptor_array = features.vk12_features.runtimeDescriptorArray;
 	hires_support.sampled_image_array_non_uniform_indexing =
-			features.descriptor_indexing_features.shaderSampledImageArrayNonUniformIndexing;
+			features.vk12_features.shaderSampledImageArrayNonUniformIndexing;
 	hires_support.descriptor_binding_variable_descriptor_count =
-			features.descriptor_indexing_features.descriptorBindingVariableDescriptorCount;
+			features.vk12_features.descriptorBindingVariableDescriptorCount;
 	hires_support.descriptor_binding_partially_bound =
-			features.descriptor_indexing_features.descriptorBindingPartiallyBound;
+			features.vk12_features.descriptorBindingPartiallyBound;
 	hires_support.descriptor_binding_update_after_bind =
-			features.descriptor_indexing_features.descriptorBindingSampledImageUpdateAfterBind;
+			features.vk12_features.descriptorBindingSampledImageUpdateAfterBind;
 	hires_support.descriptor_binding_update_unused_while_pending =
-			features.descriptor_indexing_features.descriptorBindingUpdateUnusedWhilePending;
+			features.vk12_features.descriptorBindingUpdateUnusedWhilePending;
 	const uint32_t max_hires_update_after_bind_sampled_images =
-			features.descriptor_indexing_properties.maxDescriptorSetUpdateAfterBindSampledImages;
+			features.vk12_props.maxDescriptorSetUpdateAfterBindSampledImages;
 	const detail::HiresDescriptorRequirement hires_requirement =
 			detail::validate_hires_descriptor_support(
 					hires_support,
@@ -450,7 +446,9 @@ bool init()
 
 	if (hires_textures && !hires_capabilities_ok)
 	{
-		hires_message_once(GPUUnsupported, "Hi-res textures unavailable: this GPU lacks descriptor indexing");
+		hires_message_once(GPUUnsupported, legacy_negotiation ?
+		                   "Hi-res textures unavailable: the frontend lacks Vulkan context negotiation v2" :
+		                   "Hi-res textures unavailable: this GPU lacks descriptor indexing");
 		log_cb(RETRO_LOG_WARN,
 		       "Hi-res textures requested, but disabled: %s (maxDescriptorSetUpdateAfterBindSampledImages=%u, required>=%u).\n",
 		       detail::describe_hires_descriptor_requirement(hires_requirement),
@@ -625,21 +623,11 @@ void complete_frame()
 }
 }
 
-bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkInstance instance, VkPhysicalDevice gpu,
-                            VkSurfaceKHR surface, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
-                            const char **required_device_extensions, unsigned num_required_device_extensions,
-                            const char **required_device_layers, unsigned num_required_device_layers,
-                            const VkPhysicalDeviceFeatures *required_features)
+// Creates the Context every negotiation path starts from.
+static bool create_context(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
 {
 	if (!Vulkan::Context::init_loader(get_instance_proc_addr))
 		return false;
-
-	const bool request_bindless = ::RDP::hires_textures && !::RDP::hires_shader_disabled_by_env();
-	if (::RDP::hires_textures && log_cb)
-	{
-		log_cb(RETRO_LOG_INFO, "parallel-rdp: %s bindless Vulkan device features for hi-res textures.\n",
-		       request_bindless ? "requesting" : "not requesting");
-	}
 
 	::RDP::context.reset(new Vulkan::Context);
 
@@ -652,15 +640,11 @@ bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkIns
 	}
 
 	::RDP::context->set_system_handles(handles);
+	return true;
+}
 
-	if (!::RDP::context->init_device_from_instance(
-				instance, gpu, surface, required_device_extensions, num_required_device_extensions,
-				required_features, request_bindless ? 0 : Vulkan::CONTEXT_CREATION_DISABLE_BINDLESS_BIT))
-	{
-		::RDP::context.reset();
-		return false;
-	}
-
+static void hand_device_to_frontend(struct retro_vulkan_context *frontend_context)
+{
 	frontend_context->gpu = ::RDP::context->get_gpu();
 	frontend_context->device = ::RDP::context->get_device();
 	frontend_context->queue = ::RDP::context->get_queue_info().queues[Vulkan::QUEUE_INDEX_GRAPHICS];
@@ -670,6 +654,106 @@ bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkIns
 
 	// Frontend owns the device.
 	::RDP::context->release_device();
+}
+
+// Negotiation v1: the frontend created the instance itself, so the backend
+// can only assume Vulkan 1.1 core and enables no Vulkan 1.2/1.3 features.
+bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkInstance instance, VkPhysicalDevice gpu,
+                            VkSurfaceKHR surface, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+                            const char **required_device_extensions, unsigned num_required_device_extensions,
+                            const char **required_device_layers, unsigned num_required_device_layers,
+                            const VkPhysicalDeviceFeatures *required_features)
+{
+	if (!create_context(get_instance_proc_addr))
+		return false;
+
+	if (!::RDP::context->init_device_from_instance(
+				instance, gpu, surface, required_device_extensions, num_required_device_extensions,
+				required_features))
+	{
+		::RDP::context.reset();
+		return false;
+	}
+
+	::RDP::legacy_negotiation = true;
+	hand_device_to_frontend(frontend_context);
+	return true;
+}
+
+// Negotiation v2: the backend creates the instance and device through the
+// frontend's wrappers, which add what the frontend needs, so it knows the
+// instance version and enables the device's Vulkan 1.2/1.3 features.
+VkInstance parallel_create_instance(PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+                                    const VkApplicationInfo *app,
+                                    retro_vulkan_create_instance_wrapper_t create_instance_wrapper,
+                                    void *opaque)
+{
+	if (!create_context(get_instance_proc_addr))
+		return VK_NULL_HANDLE;
+
+	struct Factory final : Vulkan::InstanceFactory
+	{
+		VkInstance create_instance(const VkInstanceCreateInfo *info) override
+		{
+			return wrapper(opaque, info);
+		}
+
+		retro_vulkan_create_instance_wrapper_t wrapper = nullptr;
+		void *opaque = nullptr;
+	} factory;
+
+	factory.wrapper = create_instance_wrapper;
+	factory.opaque = opaque;
+
+	::RDP::context->set_application_info(app);
+	::RDP::context->set_instance_factory(&factory);
+	bool created = ::RDP::context->init_instance(nullptr, 0);
+	::RDP::context->set_instance_factory(nullptr);
+
+	if (!created)
+	{
+		::RDP::context.reset();
+		return VK_NULL_HANDLE;
+	}
+
+	// Frontend owns the instance.
+	::RDP::context->release_instance();
+	return ::RDP::context->get_instance();
+}
+
+bool parallel_create_device2(struct retro_vulkan_context *frontend_context, VkInstance instance, VkPhysicalDevice gpu,
+                             VkSurfaceKHR surface, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+                             retro_vulkan_create_device_wrapper_t create_device_wrapper, void *opaque)
+{
+	// The frontend calls create_instance first. A failed call keeps the
+	// context: the frontend may retry with gpu == VK_NULL_HANDLE.
+	if (!::RDP::context || ::RDP::context->get_instance() != instance ||
+	    Vulkan::Context::get_instance_proc_addr() != get_instance_proc_addr)
+		return false;
+
+	struct Factory final : Vulkan::DeviceFactory
+	{
+		VkDevice create_device(VkPhysicalDevice physical_device, const VkDeviceCreateInfo *info) override
+		{
+			return wrapper(physical_device, opaque, info);
+		}
+
+		retro_vulkan_create_device_wrapper_t wrapper = nullptr;
+		void *opaque = nullptr;
+	} factory;
+
+	factory.wrapper = create_device_wrapper;
+	factory.opaque = opaque;
+
+	::RDP::context->set_device_factory(&factory);
+	bool created = ::RDP::context->init_device(gpu, surface, nullptr, 0);
+	::RDP::context->set_device_factory(nullptr);
+
+	if (!created)
+		return false;
+
+	::RDP::legacy_negotiation = false;
+	hand_device_to_frontend(frontend_context);
 	return true;
 }
 

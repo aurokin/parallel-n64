@@ -1911,17 +1911,22 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		                                   (state.texture_fmt << 16u));
 		cmd.set_specialization_constant_mask(0xff);
 
-		if (!caps.force_sync && !cmd.flush_pipeline_state_without_blocking())
+		if (!caps.force_sync)
 		{
+			// Only the program's own map says whether the specialized variant
+			// exists. Asking the driver (fail-on-compile-required) stalls this
+			// thread for milliseconds whether or not it has the pipeline
+			// (ADR-0029 decision 6), so an absent one goes to the worker and
+			// this draw uses the generic variant.
 			Vulkan::DeferredPipelineCompile compile;
 			cmd.extract_pipeline_state(compile);
-			if (pending_async_pipelines.count(compile.hash) == 0)
+			if (compile.program->get_pipeline(compile.hash).pipeline == VK_NULL_HANDLE)
 			{
-				pending_async_pipelines.insert(compile.hash);
-				pipeline_worker->push(std::move(compile));
+				if (pending_async_pipelines.insert(compile.hash).second)
+					pipeline_worker->push(std::move(compile));
+				cmd.set_specialization_constant_mask(7);
+				cmd.set_specialization_constant(2, scale_log2_bit);
 			}
-			cmd.set_specialization_constant_mask(7);
-			cmd.set_specialization_constant(2, scale_log2_bit);
 		}
 
 		cmd.dispatch_indirect(*indirect_dispatch_buffer, 4 * sizeof(uint32_t) * i);

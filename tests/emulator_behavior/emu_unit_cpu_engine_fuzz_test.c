@@ -34,6 +34,7 @@
 
 #include "main/device.h"
 #include "main/main.h"
+#include "main/rom.h"
 #include "memory/memory.h"
 #include "r4300/bjit/bjit.h"
 #include "r4300/cp0_private.h"
@@ -42,11 +43,24 @@
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
 #include "r4300/tlb.h"
+#include "vi/vi_controller.h"
 
 /* ---- layout (physical) -------------------------------------------------- */
 #define PROLOGUE_PHYS 0x00001000u
 #define CODE_PHYS     0x00010000u   /* four pages; the body starts in the first */
 #define CODE_SIZE     0x00004000u
+/* The last two code pages hold a variant of the first two: the same words
+ * with some arithmetic replaced. Remapping the code alias onto them gives
+ * one virtual address two different instruction streams. */
+#define VARIANT_PHYS  (CODE_PHYS + 0x2000u)
+#define VARIANT_SIZE  0x00002000u
+/* A short subroutine at this offset in the body's pages and another in the
+ * variant's, past any body. The body calls it through the alias with
+ * `jalr STUB_LINK`, so one alias address runs both before and after the
+ * alias is remapped. */
+#define STUB_OFFSET   0x1E00u
+#define STUB_LINK     T9
+#define STUB_WORDS    10
 #define DATA_PHYS     0x00100000u   /* four pages of random bytes */
 #define DATA_SIZE     0x00004000u
 #define LOG_PHYS      0x00200000u   /* exception count, then 16-byte records */
@@ -55,6 +69,8 @@
 #define MAPPED_CODE   0x00800000u   /* TLB view of the code pages */
 
 #define MAX_BODY 320
+
+enum { TLB_G = 1, TLB_V = 2, TLB_D = 4 };
 
 /* ---- random numbers ----------------------------------------------------- */
 static uint64_t rng_state;
@@ -76,12 +92,12 @@ enum item_class
    ITEM_ALU, ITEM_ALU_IMM, ITEM_SHIFT, ITEM_MULDIV, ITEM_LOAD, ITEM_STORE,
    ITEM_BRANCH, ITEM_JUMP, ITEM_TRAP, ITEM_COP0, ITEM_TLB, ITEM_FPU_ARITH,
    ITEM_FPU_MOVE, ITEM_FPU_MEM, ITEM_POINTER, ITEM_CODE_STORE, ITEM_MISC,
-   ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_CLASSES
+   ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_ALIAS_JUMP, ITEM_REMAP, ITEM_FRAME_END, ITEM_CLASSES
 };
 static const char *const item_names[ITEM_CLASSES] = {
    "alu", "alu_imm", "shift", "muldiv", "load", "store", "branch", "jump",
    "trap", "cop0", "tlb", "fpu_arith", "fpu_move", "fpu_mem", "pointer",
-   "code_store", "misc", "eret", "idle_loop", "wide"
+   "code_store", "misc", "eret", "idle_loop", "wide", "alias_jump", "remap", "frame_end"
 };
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
@@ -98,11 +114,17 @@ struct fuzz_case
    uint32_t prologue[96];
    unsigned prologue_count;
    uint32_t data[DATA_SIZE / 4];
+   uint32_t variant[VARIANT_SIZE / 4];
+   uint32_t stub[2][STUB_WORDS];   /* in the body's pages, in the variant's */
    uint64_t gpr[32], hi, lo, fpr[32];
    uint64_t cop2, cp0_latch_value;
    uint32_t fcr31, llbit_value;
    uint32_t watchdog;            /* Count ticks until the HW2 event that ends the case */
    uint32_t exception_limit;     /* exceptions after which the handler ends the case */
+   /* Nonzero: a VI every vi_period Count ticks, the first after vi_first.
+    * Zero: the power-on VI timing (one VI in most cases). */
+   uint32_t vi_period, vi_first, vi_sync;
+   unsigned frame_limit;         /* frames after which the frame watchdog ends the case */
 };
 
 static struct fuzz_case current;
@@ -110,7 +132,10 @@ static struct fuzz_case current;
 /* Branches and code stores name a body index that may lie past the end until
  * the body is complete; they are patched then. */
 struct fixup { unsigned word; int target; int kind; };
-enum { FIX_BRANCH, FIX_JUMP, FIX_LUI, FIX_ORI, FIX_DATA_LUI, FIX_DATA_ORI };
+/* The _ALIAS forms load the address of the target through the other view of
+ * the code pages: the TLB alias for a body in kseg0 or kseg1, kseg0 for a
+ * body in the alias. */
+enum { FIX_BRANCH, FIX_JUMP, FIX_LUI, FIX_ORI, FIX_ALIAS_LUI, FIX_ALIAS_ORI, FIX_DATA_LUI, FIX_DATA_ORI };
 static struct fixup fixups[MAX_BODY * 2];
 static unsigned fixup_count;
 
@@ -567,6 +592,108 @@ static void gen_jump(void)
    }
 }
 
+/* A call to the subroutine at STUB_OFFSET through the code alias. Which
+ * of the two subroutines runs depends on how entry 2 maps the alias now. */
+static void gen_stub_call(void)
+{
+   const uint32_t stub = MAPPED_CODE + STUB_OFFSET;
+   put(mips_lui(T8, (uint16_t)(stub >> 16)));
+   put(mips_ori(T8, T8, (uint16_t)stub));
+   put(mips_jalr(STUB_LINK, T8));
+   put(mips_nop());
+   wrote(T8);
+   wrote(STUB_LINK);
+}
+
+/* A register jump into the other view of the code (see FIX_ALIAS_LUI), so
+ * that the same instructions run under a mapped and an unmapped address,
+ * and blocks exist for the alias when gen_remap changes what it means. */
+static void gen_alias_jump(void)
+{
+   const int target = (int)current.body_count + 3 + branch_delta();
+   const unsigned r = rnd(31) + 1;
+   item_counts[ITEM_ALIAS_JUMP]++;
+   if (chance(50))
+   {
+      gen_stub_call();
+      return;
+   }
+   add_fixup(target, FIX_ALIAS_LUI);
+   put(mips_lui(r, 0));
+   add_fixup(target, FIX_ALIAS_ORI);
+   put(mips_ori(r, r, 0));
+   wrote(r);
+   put(mips_jr(r));
+   put(gen_slot());
+}
+
+/* Rewrites TLB entry 2, the even and odd pages at the start of the code
+ * alias, to the variant pages or back to the body's pages, keeping the
+ * current address space. A block made for an alias address before the write
+ * must not run for it after. When the alias is where this runs, the next
+ * instruction already comes from the new pages. */
+static void gen_remap(void)
+{
+   const uint32_t phys = chance(50) ? VARIANT_PHYS : CODE_PHYS;
+   const unsigned flags = TLB_G | TLB_V | TLB_D;
+   const unsigned r = rnd(30) + 2;
+   item_counts[ITEM_REMAP]++;
+   put(mips_mfc0(r, CP0_ENTRYHI_REG));
+   put(mips_i(0x0C, r, r, 0xFF));                 /* andi: the ASID */
+   put(mips_lui(AT, MAPPED_CODE >> 16));
+   put(mips_or(AT, AT, r));
+   put(mips_mtc0(AT, CP0_ENTRYHI_REG));
+   emit_address(AT, ((phys >> 12) << 6) | flags);
+   put(mips_mtc0(AT, CP0_ENTRYLO0_REG));
+   emit_address(AT, (((phys + 0x1000) >> 12) << 6) | flags);
+   put(mips_mtc0(AT, CP0_ENTRYLO1_REG));
+   put(mips_mtc0(R0, CP0_PAGEMASK_REG));
+   put(mips_addiu(AT, R0, 2));
+   put(mips_mtc0(AT, CP0_INDEX_REG));
+   put(mips_tlbwi());
+   wrote(AT);
+   wrote(r);
+   if (chance(60))
+      gen_stub_call();
+}
+
+/* An instruction that always raises, for a delay slot. */
+static uint32_t gen_raising(void)
+{
+   switch (rnd(4))
+   {
+      case 0: return mips_r(0, 0, 0, 0, 0x34);                         /* teq r0, r0 */
+      case 1: return mips_r(0, 0, 0, 0, 0x0C);                         /* syscall */
+      case 2: return mips_r(0, 0, 0, 0, 0x0D);                         /* break */
+      default: return mips_lw(any_reg(), (int16_t)(rnd(0x400) << 2), R0);   /* no TLB entry */
+   }
+}
+
+/* A frame end the core cannot take where the VI arrives: MTC0 to Count in
+ * a delay slot takes the VI inside an instruction and in a slot, so the
+ * switch to the frontend is held for a later interrupt check
+ * (interrupt.c, force_interrupt_check). A delay slot that raises while it
+ * is held leaves skip_jump set past the end of its branch, and the next
+ * branch that would be taken is not. The calm instructions before the MTC0
+ * widen the window in which the VI can come due; cases with a fast VI
+ * (vi_period) make that likely. */
+static void gen_frame_end(void)
+{
+   unsigned n = rnd(24);
+   item_counts[ITEM_FRAME_END]++;
+   put(mips_mfc0(AT, CP0_COUNT_REG));
+   while (n--)
+      put(gen_simple(1));
+   put(mips_beq(R0, R0, 1));
+   put(mips_mtc0(AT, CP0_COUNT_REG));
+   wrote(AT);
+   if (chance(80))
+   {
+      put(mips_beq(R0, R0, 1));
+      put(gen_raising());
+   }
+}
+
 /* Overwrites an instruction near the store, including the one right after
  * it, with another valid instruction. */
 static void gen_code_store(void)
@@ -633,6 +760,9 @@ static void gen_item(void)
    else if (pick < 221) gen_idle_loop();
    else if (pick < 224) gen_eret();
    else if (pick < 264) gen_wide();
+   else if (pick < 279) gen_alias_jump();
+   else if (pick < 286) gen_remap();
+   else if (pick < 298) gen_frame_end();
    else put(gen_simple(0));
 }
 
@@ -652,6 +782,14 @@ static uint32_t body_address(int index, int code)
    while (code && is_register_jump(current.body[index]))
       ++index;
    return current.body_vaddr + 4u * (unsigned)index;
+}
+
+/* The same body word seen through the other view of the code pages. */
+static uint32_t other_view(uint32_t address)
+{
+   if ((address & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+      return MAPPED_CODE + ((address & UINT32_C(0x1FFFFFFF)) - CODE_PHYS);
+   return UINT32_C(0x80000000) + CODE_PHYS + (address - MAPPED_CODE);
 }
 
 static void apply_fixups(void)
@@ -674,6 +812,12 @@ static void apply_fixups(void)
             break;
          case FIX_ORI: case FIX_DATA_ORI:
             *word = (*word & 0xFFFF0000u) | (target & 0xFFFF);
+            break;
+         case FIX_ALIAS_LUI:
+            *word = (*word & 0xFFFF0000u) | (other_view(target) >> 16);
+            break;
+         case FIX_ALIAS_ORI:
+            *word = (*word & 0xFFFF0000u) | (other_view(target) & 0xFFFF);
             break;
       }
    }
@@ -719,8 +863,6 @@ static uint32_t random_status(void)
    if (chance(4)) status |= rnd(16) << 20;                    /* DS bits */
    return status;
 }
-
-enum { TLB_G = 1, TLB_V = 2, TLB_D = 4 };
 
 static void build_prologue(void)
 {
@@ -829,6 +971,39 @@ static void generate(uint64_t seed)
    put(mips_nop());
    apply_fixups();
 
+   /* The two subroutines: a few register operations that leave the link
+    * register alone, then the return. */
+   for (target = 0; target < 2; ++target)
+   {
+      for (i = 0; i < STUB_WORDS - 2; ++i)
+      {
+         unsigned rd = any_reg();
+         if (rd == STUB_LINK) rd = V0;
+         current.stub[target][i] = chance(25) ? 0
+            : mips_r(any_reg(), any_reg(), rd, rnd(32), chance(30) ? rnd(8) & ~1u : 0x21 + 2 * rnd(4));
+      }
+      current.stub[target][STUB_WORDS - 2] = mips_jr(STUB_LINK);
+      current.stub[target][STUB_WORDS - 1] = mips_nop();
+   }
+
+   /* The variant pages: the code pages as loaded, with about one in eight
+    * arithmetic instructions replaced. Words that build addresses (LUI,
+    * ORI) and control transfers are kept, so the variant runs like the
+    * body but leaves different registers behind. */
+   for (i = 0; i < VARIANT_SIZE / 4; ++i)
+   {
+      const uint32_t at = CODE_PHYS + 4 * i;
+      uint32_t word = 0x0000000D;
+      if (at >= current.body_phys && at < current.body_phys + 4 * current.body_count)
+      {
+         word = current.body[(at - current.body_phys) / 4];
+         if (((word >> 26 == 0 && (word & 0x3F) >= 0x20 && (word & 0x3F) <= 0x2F)
+               || (word >> 26 >= 8 && word >> 26 <= 12)) && chance(12))
+            word = mips_r(any_reg(), any_reg(), any_reg(), 0, 0x20 + rnd(16));
+      }
+      current.variant[i] = word;
+   }
+
    for (i = 0; i < DATA_SIZE / 4; ++i)
       current.data[i] = (uint32_t)rnd64();
    /* Some of the data is addresses, so loaded values make useful bases. */
@@ -850,10 +1025,20 @@ static void generate(uint64_t seed)
    if (chance(60)) current.fcr31 &= ~UINT32_C(0x00000F80);
    current.watchdog = chance(15) ? 60 + rnd(400) : 400 + rnd(24000);
    current.exception_limit = chance(25) ? 4 + rnd(20) : 40 + rnd(160);
+   current.frame_limit = 3;
+   if (chance(30))
+   {
+      /* A VI every 16 to 512 Count ticks: (V_SYNC + 1) lines of vi_rate. */
+      current.vi_sync = 1 + rnd(7);
+      current.vi_period = (current.vi_sync + 1) * (8 + rnd(57));
+      current.vi_first = 20 + rnd(400);
+      current.frame_limit = 3 + 1500000 / current.vi_period;
+   }
    build_prologue();
 }
 
 static uint32_t start_count;
+static int default_vi_rate, default_vi_rate_saved;
 
 /* Runs between power-on and the first instruction. */
 static void prepare(void)
@@ -865,6 +1050,9 @@ static void prepare(void)
    for (i = 0; i < CODE_SIZE / 4; ++i)
       rdram[CODE_PHYS / 4 + i] = 0x0000000D;              /* BREAK around the body */
    memcpy(&rdram[current.body_phys / 4], current.body, 4 * current.body_count);
+   memcpy(&rdram[VARIANT_PHYS / 4], current.variant, sizeof(current.variant));
+   memcpy(&rdram[(CODE_PHYS + STUB_OFFSET) / 4], current.stub[0], sizeof(current.stub[0]));
+   memcpy(&rdram[(VARIANT_PHYS + STUB_OFFSET) / 4], current.stub[1], sizeof(current.stub[1]));
    memcpy(&rdram[DATA_PHYS / 4], current.data, sizeof(current.data));
    rdram[0x000 / 4] = mips_j(0x80000180); rdram[0x004 / 4] = 0;
    rdram[0x080 / 4] = mips_j(0x80000180); rdram[0x084 / 4] = 0;
@@ -881,16 +1069,35 @@ static void prepare(void)
    cp0_latch = current.cp0_latch_value;
    llbit = current.llbit_value;
    add_interrupt_event(HW2_INT, current.watchdog);
+
+   /* The VI period is (V_SYNC + 1) * g_vi_refresh_rate while the ROM does
+    * not ask for video-clock timing (vi_count_per_scanline). */
+   if (!default_vi_rate_saved)
+   {
+      default_vi_rate = g_vi_refresh_rate;
+      default_vi_rate_saved = 1;
+   }
+   g_vi_refresh_rate = default_vi_rate;
+   if (current.vi_period)
+   {
+      g_vi_refresh_rate = (int)(current.vi_period / (current.vi_sync + 1));
+      g_dev.vi.regs[VI_V_SYNC_REG] = current.vi_sync;
+      g_dev.vi.delay = current.vi_period;
+      g_dev.vi.next_vi = g_cp0_regs[CP0_COUNT_REG] + current.vi_first;
+      remove_event(VI_INT);
+      add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
+   }
    start_count = g_cp0_regs[CP0_COUNT_REG];
 }
 
 /* A second line of defence against a case that never stops (its handler
- * overwritten, say): end it at the third frame. */
+ * overwritten, say): end it at the third frame, or after as many Count
+ * ticks in a case with a fast VI. */
 static unsigned frames, reference_frames;
 static int trace_cases;
 static void frame_watchdog(void)
 {
-   if (++frames >= 3)
+   if (++frames >= current.frame_limit)
       cpu_harness_stop();
 }
 

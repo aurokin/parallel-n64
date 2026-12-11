@@ -15,9 +15,7 @@ INCFLAGS += \
 	-I$(LIBRETRO_DIR)
 
 # libco
-ifneq ($(platform), emscripten)
 SOURCES_C += $(LIBRETRO_COMM_DIR)/libco/libco.c
-endif
 
 SOURCES_C += $(CXD4DIR)/rsp.c
 
@@ -98,17 +96,9 @@ ifeq ($(PLATFORM_EXT), win32)
 DYNAFLAGS += -DWIN32
 endif
 
-ifeq ($(PLATFORM_EXT), win64)
-DYNAFLAGS += -DWIN64
-endif
-
 ### DYNAREC ###
 ifdef WITH_DYNAREC
 	DYNAFLAGS += -DDYNAREC
-	ifeq ($(WITH_DYNAREC), arm)
-		DYNAFLAGS += -DNEW_DYNAREC=3
-	endif
-
 	ifeq ($(WITH_DYNAREC), aarch64)
 		DYNAFLAGS += -DNEW_DYNAREC=4
 	endif
@@ -123,28 +113,7 @@ ifdef WITH_DYNAREC
 		DYNAFLAGS += -D_M_X64
 		CFLAGS += -DARCH_MIN_SSE2
 		CXXFLAGS += -DARCH_MIN_SSE2
-
-ifneq (,$(findstring msvc,$(platform)))
-ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), x86_64 x64))
-	SOURCES_ASM += $(CORE_DIR)/src/r4300/hacktarux_dynarec/dyna_start_nasm_x64.S
-else ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), i386 i686))
-	SOURCES_ASM += $(CORE_DIR)/src/r4300/hacktarux_dynarec/dyna_start_nasm_x86.S
-endif
-endif
-
-#ifneq (,$(findstring msvc,$(platform)))
-#	SOURCES_ASM += $(CORE_DIR)/src/r4300/hacktarux_dynarec/dyna_start.S
-#endif
-
-endif
-
-ifeq ($(WITH_DYNAREC), arm)
-		SOURCES_C += $(CORE_DIR)/src/r4300/new_dynarec/new_dynarec.c \
-						 $(CORE_DIR)/src/r4300/new_dynarec/arm/arm_cpu_features.c
-
-		SOURCES_ASM += \
-			$(CORE_DIR)/src/r4300/new_dynarec/arm/linkage_$(WITH_DYNAREC).S
-endif
+	endif
 
 ifeq ($(WITH_DYNAREC), aarch64)
 		SOURCES_C += $(CORE_DIR)/src/r4300/new_dynarec/new_dynarec_64.c
@@ -155,11 +124,7 @@ endif
 
 ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), i386 i686 x86 x86_64 x64))
 		DYNAFLAGS += -DHAVE_DYNAREC_HACKTARUX
-ifneq ($(NOSSE), 1)
-ifeq (,$(findstring msvc,$(platform)))
 		CPUFLAGS += -msse -msse2
-endif
-endif
 		SOURCES_C += $(CORE_DIR)/src/r4300/hacktarux_dynarec/assemble.c \
 						 $(CORE_DIR)/src/r4300/hacktarux_dynarec/regcache.c \
 						 $(CORE_DIR)/src/r4300/hacktarux_dynarec/hacktarux_dynarec.c
@@ -182,10 +147,6 @@ SOURCES_C += $(LIBRETRO_DIR)/libretro.c \
 				 $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
 				 $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
 				 $(AUDIO_LIBRETRO_DIR)/audio_backend_libretro.c \
-
-ifeq ($(STATIC_LINKING),1)
-else
-SOURCES_C += \
 				 $(LIBRETRO_COMM_DIR)/file/config_file.c \
 				 $(LIBRETRO_COMM_DIR)/file/config_file_userdata.c \
 				 $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \
@@ -201,18 +162,12 @@ SOURCES_C += \
 				 $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
 				 $(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16.c \
 				 $(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float.c \
-				 $(LIBRETRO_COMM_DIR)/features/features_cpu.c
-endif
-
-ifeq ($(STATIC_LINKING),1)
-else
-SOURCES_C += $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
+				 $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+				 $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
 				 $(LIBRETRO_COMM_DIR)/hash/rhash.c \
 				 $(LIBRETRO_COMM_DIR)/lists/string_list.c \
 				 $(LIBRETRO_COMM_DIR)/string/stdstring.c \
 				 $(LIBRETRO_COMM_DIR)/file/file_path.c
-
-endif
 
 ifeq ($(WITH_CRC),brumme)
    SOURCES_C += $(LIBRETRO_DIR)/brumme_crc.c
@@ -220,11 +175,6 @@ else
    SOURCES_C += $(LIBRETRO_DIR)/libretro_crc.c
 endif
 
-ifeq ($(HAVE_NEON),1)
-	SOURCES_ASM	+= $(LIBRETRO_COMM_DIR)/audio/conversion/float_to_s16_neon.S \
-						$(LIBRETRO_COMM_DIR)/audio/conversion/s16_to_float_neon.S \
-						$(LIBRETRO_COMM_DIR)/audio/resampler/drivers/sinc_resampler_neon.S
-endif
 
 
 ifeq ($(HAVE_PARALLEL),1)

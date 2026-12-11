@@ -25,8 +25,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define NEW_DYNAREC_X86 1
-#define NEW_DYNAREC_AMD64 2
+/* Values of NEW_DYNAREC. 1 to 3 were the x86, x86-64 and 32-bit ARM backends;
+ * shared code still writes "NEW_DYNAREC < NEW_DYNAREC_ARM" for "no new_dynarec". */
 #define NEW_DYNAREC_ARM 3
 #define NEW_DYNAREC_ARM64 4
 

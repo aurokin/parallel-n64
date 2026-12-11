@@ -1,7 +1,9 @@
 # Release Checklist
 
-ParaLLEish binaries are built with `RELEASE=1` (for example
-`make platform=win64 RELEASE=1`).
+The Makefile builds three platforms: `unix` (the default on Linux; x86-64 is
+the tested configuration), `osx` and `win` (MinGW, for example
+`make platform=win64`). Android builds with `ndk-build` from `jni/`. There is
+no separate release mode; `DEBUG=0` is the default.
 
 paraLLEl-RSP, which bundles GNU Lightning (LGPLv3 or later), is in every
 default x86-64 Linux build (`HAVE_PARALLEL_RSP` resolves to 1 there) and in any

@@ -295,6 +295,17 @@ target_compile_definitions(emu_unit_cp0_exception_cause_test PRIVATE M64P_CORE_P
 target_compile_features(emu_unit_cp0_exception_cause_test PRIVATE c_std_99)
 add_test(NAME emu.unit.cp0_exception_cause COMMAND emu_unit_cp0_exception_cause_test)
 
+# The master clock's arithmetic and the event queue on their own.
+add_executable(emu_unit_scheduler_test
+  emu_unit_scheduler_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
+)
+target_include_directories(emu_unit_scheduler_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+)
+target_compile_features(emu_unit_scheduler_test PRIVATE c_std_99)
+add_test(NAME emu.unit.scheduler COMMAND emu_unit_scheduler_test)
+
 # The same sources configured as the ARM/AArch64 new_dynarec builds compile
 # them, which takes interrupt.c's new_dynarec delivery branch.
 add_executable(emu_unit_cp0_exception_cause_new_dynarec_test

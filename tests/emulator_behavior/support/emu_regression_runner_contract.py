@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -21,9 +22,12 @@ sys.modules[spec.name] = runner
 spec.loader.exec_module(runner)
 
 # Mimics the interactive adapter's CLI and outputs. FAKE_ADAPTER_PLAN selects
-# a fault: ram/capture overrides, or fail=step|load|orphan.
+# a fault: ram/capture overrides, or fail=step|load|orphan. With "frontend" in
+# the plan, start also launches a stand-in frontend that answers the session
+# FIFO through the log, as RetroArch does for the direct transport; its
+# "frontend" value selects a fault: overshoot or die-on-step.
 FAKE_ADAPTER = r'''#!/usr/bin/env python3
-import json, os, shutil, struct, subprocess, sys, zlib
+import contextlib, json, os, shutil, signal, struct, subprocess, sys, zlib
 from pathlib import Path
 
 plan = json.loads(os.environ.get("FAKE_ADAPTER_PLAN", "{}"))
@@ -40,10 +44,43 @@ if sub == "doctor":
 bundle = Path(opts["--bundle-dir"])
 state_file, log = bundle / "fake.json", bundle / "logs/retroarch.log"
 core_states = bundle / "states/ParaLLEish"
+fifo = bundle / "retroarch.stdin"
 
 def emit(line):
     with log.open("a") as out:
         out.write(line + "\n")
+
+def memory(address, size, frame):
+    return bytes.fromhex(plan["ram"]) if "ram" in plan else bytes(
+        (int(address, 16) + frame + k) & 0xFF for k in range(size))
+
+if sub == "frontend":
+    # State is written before the reply, so an adapter call that follows an
+    # acknowledged command sees its effect.
+    while True:
+        with fifo.open() as commands:
+            for command in commands:
+                command = command.strip()
+                st = json.loads(state_file.read_text())
+                verb, *args = command.split()
+                if verb == "QUIT":
+                    raise SystemExit(0)
+                if verb != "GET_STATUS":
+                    with (bundle / "commands.log").open("a") as out:
+                        out.write(command + "\n")
+                if verb == "GET_STATUS":
+                    emit(f"[INFO] GET_STATUS PAUSED n64,{st['stem']},crc32=1,frame={st['frame']}")
+                    continue
+                if verb == "STEP_FRAME":
+                    if plan["frontend"] == "die-on-step" and st["body"] is not None:
+                        raise SystemExit(1)
+                    st["frame"] += int(args[0]) + (plan["frontend"] == "overshoot" and st["body"] is not None)
+                elif verb == "READ_CORE_MEMORY":
+                    command = f"READ_CORE_MEMORY {args[0]} " + memory(args[0], int(args[1]), st["frame"]).hex(" ")
+                else:
+                    st["inputs"].append(command)
+                state_file.write_text(json.dumps(st))
+                emit("[INFO] " + command)
 
 if sub == "start":
     if "local_root" in plan:
@@ -75,6 +112,12 @@ if sub == "start":
         shutil.copyfile(opts["--savefile-source"], savefiles / (Path(opts["--rom"]).stem + ".srm"))
     st = {"mode": opts["--mode"], "frame": 0, "stem": Path(opts["--rom"]).stem, "body": None, "inputs": []}
     state_file.write_text(json.dumps(st))
+    (bundle / "extra-append-config.cfg").write_text(config)
+    if "frontend" in plan:
+        os.mkfifo(fifo)
+        frontend = subprocess.Popen([sys.executable, __file__, "frontend", "--bundle-dir", str(bundle)],
+                                    start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (bundle / "session.pid").write_text(f"{frontend.pid}\n")
     print("[interactive] session ready")
     raise SystemExit(0)
 
@@ -98,10 +141,7 @@ elif sub == "send":
             path.write_bytes(bytes.fromhex(plan["savefile"]) if "savefile" in plan else path.read_bytes())
         print("[SRAM] Saved successfully to savefile")
     elif verb == "READ_CORE_MEMORY":
-        size = int(args[1])
-        data = bytes.fromhex(plan["ram"]) if "ram" in plan else bytes(
-            (int(args[0], 16) + st["frame"] + k) & 0xFF for k in range(size))
-        print(f"READ_CORE_MEMORY {args[0]} " + data.hex(" "))
+        print(f"READ_CORE_MEMORY {args[0]} " + memory(args[0], int(args[1]), st["frame"]).hex(" "))
     else:
         st["inputs"].append(command)
         print(command)
@@ -134,6 +174,10 @@ elif sub == "save-slot":
     (core_states / f"{st['stem']}.state{opts['--slot']}").write_bytes(
         b"#RZIPv\x01#" + struct.pack("<IQ", 1 << 17, len(body)) + struct.pack("<I", len(packed)) + packed)
 elif sub == "stop":
+    if "frontend" in plan:
+        with contextlib.suppress(OSError, ValueError):
+            os.killpg(int((bundle / "session.pid").read_text()), signal.SIGTERM)
+        fifo.unlink(missing_ok=True)
     if st["mode"] == "on":
         emit("[INFO] Hi-res residency summary: " + plan.get("residency",
              "mode=sync budget=8589934592 resident=3 resident_bytes=128 high_water_bytes=128 "
@@ -212,7 +256,11 @@ class RegressionRunnerContract(unittest.TestCase):
     def write_scenario(self, scenario):
         (self.scenarios / f"{scenario['id']}.json").write_text(json.dumps(scenario, indent=2))
 
-    def run_runner(self, out, *extra, plan=None, mode="off", packs=None):
+    def run_runner(self, out, *extra, plan=None, mode="off", packs=None, transport="adapter"):
+        # The direct transport needs the plan's stand-in frontend.
+        if transport == "direct":
+            plan = {"frontend": "ok", **(plan or {})}
+        extra = ("--transport", transport, *extra)
         argv = [sys.executable, str(RUNNER), "--scenarios", str(self.scenarios),
                 "--blobs", str(self.root / "blobs"), "--core", str(self.root / "core.so"),
                 "--retroarch-bin", str(self.root / "retroarch"), "--base-config", str(self.root / "base.cfg"),
@@ -294,6 +342,95 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn("selection matched zero scenarios", result.stderr)
         self.assertEqual(records, {})
+
+    def test_direct_transport_matches_the_adapter_transport(self):
+        observed = ("exit_class", "load", "frames_run", "end_state_sha256", "end_savefile_sha256", "log_flags")
+        runs = {}
+        for transport in ("adapter", "direct"):
+            result, records = self.run_runner(f"via-{transport}", "--record-expectations", transport=transport)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            runs[transport] = records
+            for record in records.values():
+                self.assertEqual(record["transport"], transport)
+        for scenario, direct in runs["direct"].items():
+            adapter = runs["adapter"][scenario]
+            self.assertEqual({key: direct[key] for key in observed}, {key: adapter[key] for key in observed})
+            self.assertEqual([{k: cp[k] for k in ("after_frames", "ram", "ram_errors", "capture_sha256")}
+                              for cp in direct["checkpoints"]],
+                             [{k: cp[k] for k in ("after_frames", "ram", "ram_errors", "capture_sha256")}
+                              for cp in adapter["checkpoints"]])
+            # The frontend receives the same program either way.
+            programs = [(self.root / f"via-{transport}" / runs[transport][scenario]["bundle"] / "commands.log")
+                        .read_text() for transport in ("adapter", "direct")]
+            self.assertEqual(programs[0], programs[1])
+        # Expectations recorded through one transport gate the other.
+        result, records = self.run_runner("cross", "--expectations", str(self.root / "via-adapter/expectations"),
+                                          transport="direct")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual({runner.outcome(record) for record in records.values()}, {"pass"})
+
+    def test_direct_transport_disables_audio_sync_and_shortens_adapter_polls(self):
+        for transport, audio_off, poll in (("adapter", False, None), ("direct", True, "0.02")):
+            with self.subTest(transport=transport):
+                result, records = self.run_runner(f"config-{transport}", "--select", "boot-power-on",
+                                                  transport=transport)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                bundle = self.root / f"config-{transport}" / records["boot-power-on"]["bundle"]
+                config = (bundle / "extra-append-config.cfg").read_text()
+                self.assertEqual('audio_sync = "false"' in config, audio_off)
+                session_env = json.loads((bundle / "session-env.json").read_text())
+                self.assertEqual(session_env.get("RETROARCH_SESSION_POLL_SECONDS"), poll)
+
+    def test_direct_transport_rejects_a_step_past_its_target(self):
+        result, records = self.run_runner("overshoot", "--select", "field-state",
+                                          plan={"frontend": "overshoot"}, transport="direct")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        record = records["field-state"]
+        self.assertEqual(record["exit_class"], "step-timeout")
+        self.assertIn("stepped past frame", record["error"])
+
+    def test_direct_transport_reports_a_frontend_that_exits_mid_step(self):
+        started = time.monotonic()
+        result, records = self.run_runner("died", "--select", "field-state",
+                                          plan={"frontend": "die-on-step"}, transport="direct")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        record = records["field-state"]
+        self.assertEqual(record["exit_class"], "nonzero")
+        self.assertIn("session ended", record["error"])
+        self.assertLess(time.monotonic() - started, 30)  # not the step's own timeout
+
+    def test_direct_transport_refuses_commands_while_a_step_is_in_flight(self):
+        bundle = self.root / "bundle"
+        (bundle / "logs").mkdir(parents=True)
+        log = bundle / "logs/retroarch.log"
+        log.touch()
+        os.mkfifo(bundle / "retroarch.stdin")
+        (bundle / "session.pid").write_text(f"{os.getpgrp()}\n")
+        status = ["PLAYING", 7]
+
+        def frontend():
+            while status:
+                with (bundle / "retroarch.stdin").open() as commands:
+                    for command in commands:
+                        reply = (f"GET_STATUS {status[0]} n64,rom,crc32=1,frame={status[1]}"
+                                 if command.startswith("GET_STATUS") else command.strip())
+                        with log.open("a") as out:
+                            out.write(f"[INFO] {reply}\n")
+
+        thread = threading.Thread(target=frontend, daemon=True)
+        thread.start()
+        session = runner.DirectSession(self.adapter, bundle, dict(os.environ))
+        (bundle / "session.step-target").write_text("20\n")
+        with self.assertRaisesRegex(runner.RunFailure, "still in flight"):
+            session.send("SET_INPUT_PORT 0 0x100")
+        self.assertNotIn("SET_INPUT_PORT", log.read_text())
+        # Once the earlier step has paused at its target, the stale marker is cleared.
+        status[:] = ["PAUSED", 20]
+        reply = session.send("SET_INPUT_PORT 0 0x100")
+        self.assertTrue(reply.ok, reply.describe())
+        self.assertEqual(reply.stdout, "SET_INPUT_PORT 0 0x100\n")
+        self.assertFalse((bundle / "session.step-target").exists())
+        self.assertEqual(session.status(), ("PAUSED", 20))
 
     def test_records_expectations_then_passes_clean_run(self):
         before = {p.name: p.read_bytes() for p in self.scenarios.iterdir()}

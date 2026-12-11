@@ -45,6 +45,15 @@ tools/regression/run_scenarios.py \
   `--resume` still succeeds.
 - `--step-chunk N` (default 120) bounds every `STEP_FRAME`; steps also split
   at checkpoint frames.
+- `--transport direct` (the default) writes inputs, steps, status queries and
+  RAM reads straight to the session FIFO and reads their replies from the
+  frontend log, under the adapter's bundle send lock and step-target file. It
+  also turns frontend audio sync off and shortens the adapter's remaining
+  wait polls (`RETROARCH_SESSION_POLL_SECONDS=0.02`). The frontend receives
+  the same program, so results are the same; each record carries its
+  `transport`, which is not part of the condition. `--transport adapter`
+  starts one adapter process per command, as before. Starts, loads, captures,
+  saves and stops go through the adapter in both.
 - `--ttl SEC` overrides the per-session TTL, which otherwise scales with the
   program length.
 - `--resume` skips scenarios that already have a record for this condition in
@@ -83,7 +92,8 @@ failed, 2 for invalid scenarios, an empty selection or a busy host.
    waits for `WAIT_LOAD_STATE DONE` and checks the load log
    ([IL-19](../../docs/ISSUE_LOG.md#il-19-complete-load-slot-with-wait_load_state)).
 3. Send the program. Each `STEP_FRAME` is followed by `GET_STATUS` polling
-   until the session is `PAUSED` at exactly the expected frame.
+   until the session is `PAUSED` at exactly the expected frame. A step past
+   the frame fails the run in either transport.
 4. At checkpoints, read RAM cues with `READ_CORE_MEMORY` and capture.
 5. Save slot 2 and hash the unwrapped M64+SAVE body
    (`tools/savestate_bridge.unwrap`).

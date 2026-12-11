@@ -274,6 +274,16 @@ PY
   fi
 }
 
+# Interval of the log-acknowledgement and paused-frame waits. A driver that
+# sends many commands per session (the regression runner's direct transport)
+# shortens it. The waits only poll: the frontend receives the same inputs and
+# steps, and status queries more often.
+SESSION_POLL_SECONDS="${RETROARCH_SESSION_POLL_SECONDS:-0.2}"
+if ! [[ "$SESSION_POLL_SECONDS" =~ ^(0\.[0-9]*[1-9][0-9]*|[1-9][0-9]*(\.[0-9]+)?)$ ]]; then
+  echo "RETROARCH_SESSION_POLL_SECONDS must be a positive number of seconds: $SESSION_POLL_SECONDS" >&2
+  exit 2
+fi
+
 # Whether the log holds a literal pattern past start_bytes. rg -q exits at the
 # first match; fed through a pipe under pipefail, the tail still writing
 # behind it (more than a pipe buffer of later output, e.g. a chatty core)
@@ -294,7 +304,7 @@ wait_for_log_pattern_after() {
     if log_after_contains "$start_bytes" "$pattern"; then
       return 0
     fi
-    sleep 0.2
+    sleep "$SESSION_POLL_SECONDS"
   done
   return 1
 }
@@ -1003,7 +1013,7 @@ wait_for_paused_frame() {
         return 0
       fi
     fi
-    sleep 0.2
+    sleep "$SESSION_POLL_SECONDS"
   done
   return 1
 }

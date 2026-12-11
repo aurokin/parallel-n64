@@ -17,6 +17,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import errno
+import fcntl
 import fnmatch
 import gzip
 import hashlib
@@ -75,6 +77,17 @@ UPSCALING_RE = re.compile(r"Using (\d+)x upscaling!")
 RDP_INIT_LINE = "sync frames for parallel-RDP."
 RUNTIME_CLASS_SCALE_RE = re.compile(r"-(\d+x)$")
 STATE_LOAD_FAILED = "[State] Failed to load state"
+# Session transports. `direct` writes inputs, steps, status and RAM reads to
+# the session FIFO itself; `adapter` starts the adapter once per command.
+TRANSPORTS = ("direct", "adapter")
+# The adapter's wait loops read this; unset, they keep their 0.2 s interval.
+ADAPTER_POLL_ENV = "RETROARCH_SESSION_POLL_SECONDS"
+DIRECT_ADAPTER_POLL_SECONDS = "0.02"
+# Frontend replies arrive within one paused poll (about 16 ms), but a log
+# write can stall for seconds behind a large synced write on the same disk.
+DIRECT_ACK_SECONDS = 60.0
+DIRECT_LOCK_SECONDS = 25.0
+DIRECT_VERBS = frozenset({"SET_INPUT_PORT", "CLEAR_INPUT_PORT", "READ_CORE_MEMORY"})
 
 
 class ScenarioError(ValueError):
@@ -261,6 +274,8 @@ class Reply:
 class Session:
     """One bundle's adapter calls; every call is logged into the bundle."""
 
+    transport = "adapter"
+
     def __init__(self, adapter: Path, bundle: Path, env: dict[str, str]) -> None:
         self.adapter = adapter
         self.bundle = bundle
@@ -342,6 +357,167 @@ class Session:
             raise RunFailure("step-timeout", f"not PAUSED at frame {expected_frame} (last status {observed})")
         if observed[1] != expected_frame:
             raise RunFailure("step-timeout", f"stepped past frame {expected_frame} to {observed[1]}")
+
+
+class DirectSession(Session):
+    """Sends inputs, steps, status and RAM reads straight to the session FIFO.
+
+    The frontend receives the same command sequence as through the adapter,
+    so emulation is unchanged; what goes is one adapter process and its poll
+    sleeps per command. Starts, loads, captures, saves, savefile flushes and
+    stops stay with the adapter. Every direct command holds the adapter's
+    bundle send lock, and a step keeps the adapter's step-target file, so
+    direct commands and adapter invocations exclude each other exactly as two
+    adapter invocations do.
+    """
+
+    transport = "direct"
+
+    def __init__(self, adapter: Path, bundle: Path, env: dict[str, str]) -> None:
+        super().__init__(adapter, bundle, {**env, ADAPTER_POLL_ENV: DIRECT_ADAPTER_POLL_SECONDS})
+        self.fifo = bundle / "retroarch.stdin"
+        self.frontend_log = bundle / "logs" / "retroarch.log"
+        self.step_target = bundle / "session.step-target"
+
+    @contextlib.contextmanager
+    def send_lock(self):
+        with (self.bundle / "logs" / "send.lock").open("a") as lock:
+            deadline = time.monotonic() + DIRECT_LOCK_SECONDS
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise RunFailure("timeout", "timed out waiting for the bundle send lock") from None
+                    time.sleep(0.01)
+            yield
+
+    def exchange(self, command: str, timeout: float = DIRECT_ACK_SECONDS) -> Reply:
+        """Write one command and return the log line that acknowledges it.
+
+        Callers hold the send lock, so the first acknowledgement of this verb
+        after the write is this command's.
+        """
+        ack = command.split()[0] + " "
+        deadline = time.monotonic() + timeout
+        try:
+            source = self.frontend_log.open("r", errors="replace")
+        except OSError as err:
+            return Reply(1, "", f"session not running: {err}")
+        with source:
+            source.seek(0, os.SEEK_END)
+            while True:
+                try:
+                    descriptor = os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK)
+                    break
+                except OSError as err:
+                    # ENXIO: no reader yet; ENOENT: the session removed its FIFO.
+                    if err.errno not in (errno.ENXIO, errno.ENOENT):
+                        raise
+                    if self.session_ended():
+                        return Reply(1, "", "session not running")
+                    if time.monotonic() >= deadline:
+                        return Reply(1, "", f"FIFO open timed out: {command}", timed_out=True)
+                    time.sleep(0.005)
+            payload = (command + "\n").encode()
+            try:
+                written = os.write(descriptor, payload)
+            except (BrokenPipeError, BlockingIOError) as err:
+                return Reply(1, "", f"FIFO write failed: {err}")
+            finally:
+                os.close(descriptor)
+            if written != len(payload):
+                return Reply(1, "", f"short FIFO write: {command}")
+            with (self.bundle / "logs" / "interactive.commands.log").open("a") as transcript:
+                transcript.write(command + "\n")
+            pending = ""
+            checked = time.monotonic()
+            while True:
+                pending += source.read()
+                *lines, pending = pending.split("\n")
+                for line in lines:
+                    at = line.find(ack)
+                    if at >= 0:
+                        return Reply(0, line[at:].rstrip("\r") + "\n", "")
+                now = time.monotonic()
+                if now - checked >= 0.5:
+                    checked = now
+                    if self.session_ended():
+                        return Reply(1, "", "session not running")
+                if now >= deadline:
+                    return Reply(1, "", f"no ack for {command}", timed_out=True)
+                time.sleep(0.003)
+
+    def logged(self, command: str, timeout: float = DIRECT_ACK_SECONDS) -> Reply:
+        reply = self.exchange(command, timeout)
+        with self.log_path.open("a") as log:
+            log.write(f"{utc_now()} direct {command} -> {reply.describe()}\n")
+        return reply
+
+    def refuse_if_step_in_flight(self, what: str) -> None:
+        """The adapter's rule: nothing lands while an earlier STEP_FRAME may still run frames."""
+        try:
+            target = self.step_target.read_text().strip()
+        except FileNotFoundError:
+            return
+        reply = self.exchange("GET_STATUS", timeout=5)
+        match = STATUS_RE.search(reply.stdout)
+        finished = bool(match) and (match[1] == "PAUSED" or (target.isdigit() and int(match[2]) >= int(target)))
+        if not finished:
+            raise RunFailure("step-timeout", f"refusing {what}: a STEP_FRAME toward frame {target} is still in flight")
+        self.step_target.unlink(missing_ok=True)
+
+    def send(self, command: str, timeout: float = 30.0) -> Reply:
+        verb = command.split()[0]
+        if verb not in DIRECT_VERBS:
+            return super().send(command, timeout)
+        with self.send_lock():
+            self.refuse_if_step_in_flight(verb)
+            return self.logged(command)
+
+    def status(self) -> tuple[str, int] | None:
+        with self.send_lock():
+            reply = self.logged("GET_STATUS")
+        if not reply.ok and "not running" in reply.stderr:
+            raise self.fail(reply, "nonzero", "GET_STATUS")
+        match = STATUS_RE.search(reply.stdout)
+        return (match[1], int(match[2])) if match else None
+
+    def step(self, frames: int, expected_frame: int) -> None:
+        started = time.monotonic()
+        command = f"STEP_FRAME {frames}"
+        with self.send_lock():
+            self.refuse_if_step_in_flight("STEP_FRAME")
+            self.step_target.write_text(f"{expected_frame}\n")
+            reply = self.logged(command)
+            if not reply.ok:
+                raise self.fail(reply, "step-timeout", command)
+            # STEP_FRAME acknowledges acceptance; completion is PAUSED at the target.
+            deadline = time.monotonic() + frames / MIN_FPS + 30
+            observed: tuple[str, int] | None = None
+            while time.monotonic() < deadline:
+                status = self.exchange("GET_STATUS", timeout=5)
+                if not status.ok and self.session_ended():
+                    raise self.fail(status, "step-timeout", command)
+                match = STATUS_RE.search(status.stdout)
+                if match:
+                    observed = (match[1], int(match[2]))
+                    if observed[0] == "PAUSED" and observed[1] >= expected_frame:
+                        break
+                time.sleep(0.01)
+            self.step_seconds += time.monotonic() - started
+            if not observed or observed[0] != "PAUSED" or observed[1] < expected_frame:
+                # The target file stays, so later commands are refused as after an adapter step timeout.
+                raise RunFailure("step-timeout", f"not PAUSED at frame {expected_frame} (last status {observed})")
+            self.step_target.unlink(missing_ok=True)
+            with self.log_path.open("a") as log:
+                log.write(f"{utc_now()} direct GET_STATUS -> {observed[0]} frame={observed[1]}\n")
+            if observed[1] != expected_frame:
+                raise RunFailure("step-timeout", f"stepped past frame {expected_frame} to {observed[1]}")
+
+
+SESSIONS: dict[str, type[Session]] = {"adapter": Session, "direct": DirectSession}
 
 
 # --------------------------------------------------------------------------
@@ -653,7 +829,9 @@ def execute(scenario: Scenario, ctx: RunContext, session: Session, record: dict[
     # Frontend notifications must not contaminate captures in either mode.
     extra_config = stage_dir / "capture.cfg"
     extra_config.write_text((args.extra_append_config.read_text() if args.extra_append_config else "")
-                            + '\nvideo_font_enable = "false"\nmenu_enable_widgets = "false"\n')
+                            + '\nvideo_font_enable = "false"\nmenu_enable_widgets = "false"\n'
+                            # Frames are stepped, so audio sync only throttles the session.
+                            + ('audio_sync = "false"\n' if session.transport == "direct" else ""))
     start += ["--extra-append-config", str(extra_config)]
     if inputs.state:
         # The adapter copies a "ParaLLEish" source into the core's sorted
@@ -743,10 +921,13 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     if requested_scale:
         env[UPSCALING_ENV] = requested_scale
     env.update(getattr(args, "env", {}))
-    session = Session(ctx.adapter, bundle, env)
+    # Callers that build their own namespace (conformance, sweep, benchmark)
+    # keep the adapter transport unless they ask for another.
+    session = SESSIONS[getattr(args, "transport", "adapter")](ctx.adapter, bundle, env)
 
     record: dict[str, Any] = {
         "scenario": scenario.id, "condition": ctx.condition, "mode": args.mode,
+        "transport": session.transport,
         "env": getattr(args, "env", {}),
         "renderer_change": getattr(args, "renderer_change", False),
         "runtime_class": args.runtime_class, **ctx.identities, "pack_sha256": pack_sha,
@@ -1188,6 +1369,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="explicit session environment override (repeatable)")
     parser.add_argument("--expectations", type=Path, help="directory of <id>.expect.json files to gate against")
     parser.add_argument("--step-chunk", type=int, default=120, help="largest single STEP_FRAME (default 120)")
+    parser.add_argument("--transport", choices=TRANSPORTS, default="direct",
+                        help="direct (default): inputs, steps, status and RAM reads go straight to the "
+                             "session FIFO, with audio sync off; adapter: one adapter process per command")
     parser.add_argument("--ttl", type=int, help="session TTL seconds (default scales with program length)")
     parser.add_argument("--resume", action="store_true", help="skip scenarios already recorded in OUT")
     parser.add_argument("--adapter", type=Path, default=DEFAULT_ADAPTER, help=argparse.SUPPRESS)

@@ -58,6 +58,9 @@ void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void remove_event(int type) { (void)type; }
+int has_interrupt_event(int type) { (void)type; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 static void vi_changed(void) {}
@@ -100,8 +103,14 @@ static void hidden_set(const unsigned char* packed, size_t size)
     hidden_loaded_size = size;
 }
 
+static const unsigned char *live_loaded;
+static void live_get(unsigned char *bytes) { memset(bytes, 0x75, SAVESTATE_LIVE_RDP_PAYLOAD); }
+static void live_set(const unsigned char *bytes) { live_loaded = bytes; }
+
 static void attach(int on)
 {
+    savestate_live_rdp_get = on ? live_get : NULL;
+    savestate_live_rdp_set = on ? live_set : NULL;
     savestate_renderer_sync = on ? sync : NULL;
     savestate_rdp_noise_get = on ? noise_get : NULL;
     savestate_rdp_noise_set = on ? noise_set : NULL;
@@ -211,6 +220,13 @@ int main(void)
     assert(size4 == size - (4u << 20) / 8);
     assert(savestates_load_m64p(data, size));
     assert(hidden_loaded_size == (8u << 20) / 8);
+    free(data);
+
+    g_dev.sp.timeslice = 1;
+    data = save_exact(&size);
+    assert(size == size4 + 24 + 12 + SAVESTATE_LIVE_RDP_PAYLOAD);
+    assert(savestates_load_m64p(data, size));
+    assert(live_loaded && live_loaded[0] == 0x75 && live_loaded[SAVESTATE_LIVE_RDP_PAYLOAD - 1] == 0x75);
     free(data);
     return 0;
 }

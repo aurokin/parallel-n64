@@ -577,6 +577,28 @@ int main(void)
     expect("taken branch delay slot", SR[1], 7);
     expect("branch BREAK PC", pc, 0x04001014);
 
+    /* Slice after a taken branch, then sample the CPU's yield request in
+     * the delay slot. The microcode writes its completion signal later. */
+    reset();
+    instruction(0, 0x10000003); /* BEQ zero,zero,16 */
+    instruction(4, 0x40012000); /* MFC0 r1,SP_STATUS */
+    instruction(16,0x34024000); /* ORI r2,zero,SET_SIG2 */
+    instruction(20,0x40822000); /* MTC0 r2,SP_STATUS */
+    instruction(24,0x0000000d);
+    cxd4_run_slice(1);
+    expect("HALT clear while active",cp0[4],0);
+    expect("next PC is the delay slot",pc & 0xfff,4);
+    cp0[4] = SP_STATUS_SIG0;
+    cxd4_run_slice(1);
+    expect("yield sampled by running code",SR[1],SP_STATUS_SIG0);
+    expect("resume taken target",pc & 0xfff,16);
+    cxd4_run_slice(1);
+    cp0[4] &= ~SP_STATUS_SIG2;
+    cxd4_run_slice(1);
+    expect("later microcode SET wins",cp0[4],SP_STATUS_SIG0 | SP_STATUS_SIG2);
+    cxd4_run_slice(1);
+    expect("BREAK halts",cp0[4] & 3,3);
+
     /* CXD4 executes the first target as the second jump's delay slot. */
     reset();
     instruction(0, 0x08000004); /* J 16 */

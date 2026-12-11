@@ -53,7 +53,9 @@ enum CommandProcessorFlagBits
 	COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT = 1 << 3,
 	COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT = 1 << 4,
 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT = 1 << 5,
-	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6
+	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6,
+	// Process commands on the caller's thread, as PARALLEL_RDP_SINGLE_THREADED_COMMAND does.
+	COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT = 1 << 7
 };
 using CommandProcessorFlags = uint32_t;
 
@@ -129,10 +131,21 @@ public:
 
 	bool device_is_supported() const;
 
+	// Statistics for diagnostics: render passes with work, queue submissions,
+	// commands that woke the worker thread from an empty ring, and the
+	// worker's idle timeouts (zero when commands run on the caller's thread).
+	struct Statistics
+	{
+		uint64_t render_passes, queue_submits, worker_wakes, worker_idle_timeouts;
+	};
+	Statistics get_statistics() const;
+
 	// Synchronization.
 	void flush();
 	uint64_t signal_timeline();
 	void wait_for_timeline(uint64_t index);
+	// True once the work signalled up to `index` has completed; never blocks.
+	bool timeline_reached(uint64_t index);
 	void idle();
 	// Both drain the command ring first so the renderer thread is quiescent.
 	uint32_t get_noise_state();
@@ -180,6 +193,10 @@ public:
 	void end_write_hidden_rdram();
 	size_t get_rdram_size() const;
 	size_t get_hidden_rdram_size() const;
+	// A slice may stop between any two RDP commands, including textured draws.
+	static constexpr size_t live_state_size = 1024 + 4096;
+	void save_live_state(uint8_t *payload);
+	void load_live_state(const uint8_t *payload);
 	void *get_tmem();
 
 	// Sets VI register
@@ -259,6 +276,8 @@ private:
 	Vulkan::Buffer &hidden_rdram_host_view();
 
 	void clear_hidden_rdram();
+	Vulkan::BufferHandle tmem_staging;
+	void transfer_live_state(uint8_t *output, const uint8_t *input);
 	void clear_tmem();
 	void clear_buffer(Vulkan::Buffer &buffer, uint32_t value);
 	void init_renderer();

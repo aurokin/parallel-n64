@@ -71,6 +71,14 @@ public:
 		to_main_cond.wait(holder, std::forward<Cond>(cond));
 	}
 
+	// Evaluates the condition under the same lock, without waiting.
+	template <typename Cond>
+	bool poll(Cond &&cond)
+	{
+		std::lock_guard<std::mutex> holder{to_main_mutex};
+		return cond();
+	}
+
 	void push(T &&t)
 	{
 		std::lock_guard<std::mutex> holder{to_thread_mutex};

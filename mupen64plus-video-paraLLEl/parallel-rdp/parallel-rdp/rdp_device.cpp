@@ -156,11 +156,12 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	}
 
 	if (const char *env = getenv("PARALLEL_RDP_SINGLE_THREADED_COMMAND"))
-	{
 		single_threaded_processing = strtol(env, nullptr, 0) > 0;
-		if (single_threaded_processing)
-			LOGI("Will use single threaded command processing.\n");
-	}
+	// The caller's requirement wins over the environment's preference.
+	if (flags & COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT)
+		single_threaded_processing = true;
+	if (single_threaded_processing)
+		LOGI("Will use single threaded command processing.\n");
 
 	if (!single_threaded_processing)
 	{
@@ -935,6 +936,124 @@ void *CommandProcessor::get_tmem()
 	return device.map_host_buffer(*tmem, MEMORY_ACCESS_READ_BIT);
 }
 
+// Canonical u32 slots avoid serializing host padding, shader caches or handles.
+class RegisterFields
+{
+public:
+	RegisterFields(uint8_t *output_, const uint8_t *input_) : output(output_), input(input_) {}
+	template <typename T> void field(T &value)
+	{
+		if (input)
+		{
+			uint32_t word = uint32_t(input[0]) | uint32_t(input[1]) << 8 |
+			                uint32_t(input[2]) << 16 | uint32_t(input[3]) << 24;
+			value = static_cast<T>(word);
+			input += 4;
+		}
+		else
+		{
+			uint32_t word = static_cast<uint32_t>(value);
+			for (unsigned i = 0; i < 4; i++)
+				*output++ = uint8_t(word >> (8 * i));
+		}
+	}
+	void fields() {}
+	template <typename T, typename... Tail> void fields(T &first, Tail &...tail)
+	{
+		field(first);
+		fields(tail...);
+	}
+private:
+	uint8_t *output;
+	const uint8_t *input;
+};
+
+void CommandProcessor::save_live_state(uint8_t *payload)
+{
+	memset(payload, 0, live_state_size);
+	transfer_live_state(payload, nullptr);
+}
+
+void CommandProcessor::load_live_state(const uint8_t *payload)
+{
+	transfer_live_state(nullptr, payload);
+}
+
+void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input)
+{
+	idle();
+	renderer.lock_command_processing();
+	RegisterFields io(output, input);
+	io.fields(scissor_state.xlo, scissor_state.ylo, scissor_state.xhi, scissor_state.yhi);
+	for (auto &c : static_state.combiner)
+	{
+		io.fields(c.rgb.muladd, c.rgb.mulsub, c.rgb.mul, c.rgb.add);
+		io.fields(c.alpha.muladd, c.alpha.mulsub, c.alpha.mul, c.alpha.add);
+	}
+	io.fields(static_state.flags, static_state.dither, static_state.texture_size, static_state.texture_fmt);
+	for (auto &b : depth_blend.blend_cycles)
+		io.fields(b.blend_1a, b.blend_1b, b.blend_2a, b.blend_2b);
+	io.fields(depth_blend.flags, depth_blend.coverage_mode, depth_blend.z_mode);
+	io.fields(texture_image.addr, texture_image.width, texture_image.fmt, texture_image.size);
+	auto &fb = renderer.fb;
+	io.fields(fb.addr, fb.depth_addr, fb.width, fb.deduced_height, fb.fmt);
+	auto &c = renderer.constants;
+	io.fields(c.blend_color, c.fog_color, c.env_color, c.primitive_color, c.fill_color);
+	io.fields(c.min_level, c.prim_lod_frac, c.prim_depth, c.prim_dz, c.use_prim_depth);
+	for (auto &v : c.convert) io.field(v);
+	for (unsigned i = 0; i < 3; ++i) io.fields(c.key_width[i], c.key_center[i], c.key_scale[i]);
+	for (auto &tile : renderer.tiles)
+	{
+		auto &s = tile.size;
+		auto &m = tile.meta;
+		io.fields(s.slo, s.shi, s.tlo, s.thi);
+		io.fields(m.offset, m.stride, m.fmt, m.size, m.palette, m.mask_s, m.shift_s, m.mask_t, m.shift_t, m.flags);
+	}
+	if (input)
+	{
+		renderer.set_scissor_state(scissor_state);
+		renderer.set_static_rasterization_state(static_state);
+		renderer.set_depth_blend_state(depth_blend);
+	}
+
+	// The TMEM storage buffer is normally device-local. Transfer on the same
+	// compute queue as the renderer and fence before reusing the staging buffer.
+	if (!tmem_staging)
+	{
+		BufferCreateInfo info = {};
+		info.domain = BufferDomain::CachedCoherentHostPreferCoherent;
+		info.size = 4096;
+		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		tmem_staging = device.create_buffer(info);
+	}
+	if (input)
+	{
+		void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
+		memcpy(mapped, input + 1024, 4096);
+		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
+	}
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+	if (input)
+		cmd->copy_buffer(*tmem, 0, *tmem_staging, 0, 4096);
+	else
+		cmd->copy_buffer(*tmem_staging, 0, *tmem, 0, 4096);
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             input ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_HOST_BIT,
+	             input ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : VK_ACCESS_HOST_READ_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
+	if (output)
+	{
+		const void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_READ_BIT);
+		memcpy(output + 1024, mapped, 4096);
+		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_READ_BIT);
+	}
+	renderer.unlock_command_processing();
+}
+
 uint32_t CommandProcessor::get_noise_state()
 {
 	idle();
@@ -1108,6 +1227,19 @@ void CommandProcessor::flush()
 	enqueue_command_inner(1, words);
 }
 
+CommandProcessor::Statistics CommandProcessor::get_statistics() const
+{
+	Statistics stats = {};
+	stats.render_passes = renderer.get_hidden_rdram_write_count();
+	stats.queue_submits = renderer.get_queue_submit_count();
+	if (!single_threaded_processing)
+	{
+		stats.worker_wakes = ring.get_wakes();
+		stats.worker_idle_timeouts = ring.get_idle_timeouts();
+	}
+	return stats;
+}
+
 uint64_t CommandProcessor::signal_timeline()
 {
 	timeline_value++;
@@ -1120,6 +1252,13 @@ uint64_t CommandProcessor::signal_timeline()
 	enqueue_command_inner(3, words);
 
 	return timeline_value;
+}
+
+bool CommandProcessor::timeline_reached(uint64_t index)
+{
+	return timeline_worker.poll([this, index]() -> bool {
+		return thread_timeline_value >= index;
+	});
 }
 
 void CommandProcessor::wait_for_timeline(uint64_t index)

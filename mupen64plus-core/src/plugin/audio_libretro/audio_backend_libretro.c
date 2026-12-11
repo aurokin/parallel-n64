@@ -63,10 +63,19 @@ void (*audio_convert_s16_to_float_arm)(float *out,
 void (*audio_convert_float_to_s16_arm)(int16_t *out,
       const float *in, size_t samples);
 
+/* Optional session totals at the libretro boundary. The frontend owns
+ * device-buffer underrun reporting. */
+static int count_delivery;
+static uint64_t offered, accepted, batches, short_writes;
+
 void deinit_audio_libretro(void)
 {
    if (resampler && resampler_audio_data)
    {
+      if (count_delivery)
+         fprintf(stderr, "audio-delivery batches=%llu offered=%llu accepted=%llu short=%llu\n",
+            (unsigned long long)batches, (unsigned long long)offered,
+            (unsigned long long)accepted, (unsigned long long)short_writes);
       resampler->free(resampler_audio_data);
       resampler = NULL;
       resampler_audio_data = NULL;
@@ -78,6 +87,8 @@ void deinit_audio_libretro(void)
 
 void init_audio_libretro(unsigned max_audio_frames)
 {
+   count_delivery = getenv("PARALLEL_N64_AUDIO_TOTALS") != NULL;
+   offered = accepted = batches = short_writes = 0;
    retro_resampler_realloc(&resampler_audio_data, &resampler, "sinc", RESAMPLER_QUALITY_DONTCARE, 1.0);
 
    MAX_AUDIO_FRAMES = max_audio_frames;
@@ -164,9 +175,11 @@ audio_batch:
 
    out                    = audio_out_buffer_s16;
 
+   if (count_delivery) { offered += data.output_frames; ++batches; }
    while (data.output_frames)
    {
       size_t ret          = audio_batch_cb(out, data.output_frames);
+      if (count_delivery) { accepted += ret; short_writes += (ret < data.output_frames); }
       data.output_frames -= ret;
       out                += ret * 2;
    }

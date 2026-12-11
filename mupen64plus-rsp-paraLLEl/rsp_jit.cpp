@@ -13,11 +13,14 @@ using namespace std;
 #define JIT_REGISTER_STATE JIT_V0
 #define JIT_REGISTER_DMEM JIT_V1
 #define JIT_REGISTER_INDIRECT_PC JIT_V2
+#define JIT_REGISTER_CREDIT JIT_V(JIT_V_NUM - 1)
 
 #define JIT_REGISTER_MODE JIT_R1
 #define JIT_REGISTER_NEXT_PC JIT_R0
 
 #define JIT_FRAME_SIZE 256
+#define POLL_HEAD_SLOT (-JIT_FRAME_SIZE + 4 * int(sizeof(jit_word_t)))
+#define POLL_CREDIT_SLOT (-JIT_FRAME_SIZE + 5 * int(sizeof(jit_word_t)))
 
 #if __WORDSIZE == 32
 #undef jit_ldxr_ui
@@ -34,11 +37,29 @@ CPU::CPU()
 {
 	init_jit("RSP");
 	init_jit_thunks();
+	legacy_thunks = thunks;
 }
 
 CPU::~CPU()
 {
 	finish_jit();
+}
+
+void CPU::set_budgeted(bool enabled)
+{
+	if (enabled != state.budgeted)
+	{
+		state.resume_entry = nullptr;
+		state.budgeted = enabled;
+		regs.reserve_credit_register(enabled && JIT_V_NUM > 3);
+		if (enabled && !sliced_thunks.enter_frame)
+		{
+			init_jit_thunks();
+			sliced_thunks = thunks;
+		}
+		thunks = enabled ? sliced_thunks : legacy_thunks;
+		memset(blocks, 0, sizeof(blocks));
+	}
 }
 
 void CPU::invalidate_imem()
@@ -74,7 +95,7 @@ uint64_t CPU::hash_imem(unsigned pc, unsigned count) const
 	const auto *data = state.imem + pc;
 	uint64_t h = 0xcbf29ce484222325ull;
 	h = (h * 0x100000001b3ull) ^ pc;
-	h = (h * 0x100000001b3ull) ^ count;
+	h = (h * 0x100000001b3ull) ^ (count | (unsigned(state.budgeted) << 16));
 	for (size_t i = 0; i < size; i++)
 		h = (h * 0x100000001b3ull) ^ data[i];
 	return h;
@@ -379,12 +400,30 @@ void CPU::init_jit_thunks()
 
 	// Saves registers from C++ code.
 	jit_frame(JIT_FRAME_SIZE);
-	auto *state = jit_arg();
+	auto *state_arg = jit_arg();
 
 	// These registers remain fixed and all called thunks will poke into these registers as necessary.
-	jit_getarg(JIT_REGISTER_STATE, state);
+	jit_getarg(JIT_REGISTER_STATE, state_arg);
 	jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, pc));
 	jit_ldxi(JIT_REGISTER_DMEM, JIT_REGISTER_STATE, offsetof(CPUState, dmem));
+
+	if (state.budgeted)
+	{
+		if (JIT_V_NUM > 3)
+		{
+			jit_movi(JIT_REGISTER_MODE, -1);
+			jit_stxi(POLL_HEAD_SLOT, JIT_FP, JIT_REGISTER_MODE);
+		}
+		if (JIT_V_NUM > 3)
+			jit_ldxi_ui(JIT_REGISTER_CREDIT, JIT_REGISTER_STATE, offsetof(CPUState, remaining));
+		jit_ldxi(JIT_REGISTER_MODE, JIT_REGISTER_STATE, offsetof(CPUState, resume_entry));
+		auto *fresh = jit_beqi(JIT_REGISTER_MODE, 0);
+		jit_movi(JIT_REGISTER_NEXT_PC, 0);
+		jit_stxi(offsetof(CPUState, resume_entry), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
+		jit_stxi_i(offsetof(CPUState, has_delay_slot), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
+		jit_jmpr(JIT_REGISTER_MODE);
+		jit_patch(fresh);
+	}
 
 	// When thunks need non-local goto, they jump here.
 	auto *entry_label = jit_indirect();
@@ -400,11 +439,32 @@ void CPU::init_jit_thunks()
 	}
 #endif
 
+	// The region that requested this jump already spilled its guest window.
+	// A translated target can be chained without crossing the C++ ABI.
+	jit_node_t *cached = nullptr;
+	if (state.budgeted)
+	{
+		jit_andi(JIT_REGISTER_NEXT_PC, JIT_REGISTER_NEXT_PC, 0xffc);
+		if (sizeof(Func) == 8)
+			jit_lshi(JIT_R2, JIT_REGISTER_NEXT_PC, 1);
+		else
+			jit_movr(JIT_R2, JIT_REGISTER_NEXT_PC);
+		jit_addi(JIT_REGISTER_MODE, JIT_REGISTER_STATE, offsetof(CPU, blocks));
+		jit_ldxr(JIT_REGISTER_MODE, JIT_REGISTER_MODE, JIT_R2);
+		cached = jit_bnei(JIT_REGISTER_MODE, 0);
+	}
 	jit_prepare();
 	jit_pushargr(JIT_REGISTER_STATE);
 	jit_pushargr(JIT_REGISTER_NEXT_PC);
 	jit_finishi(reinterpret_cast<jit_pointer_t>(rsp_enter));
 	jit_retval(JIT_REGISTER_NEXT_PC);
+	if (cached)
+	{
+		auto *resolved = jit_jmpi();
+		jit_patch(cached);
+		jit_movr(JIT_REGISTER_NEXT_PC, JIT_REGISTER_MODE);
+		jit_patch(resolved);
+	}
 
 	// Jump to thunk.
 
@@ -419,6 +479,9 @@ void CPU::init_jit_thunks()
 
 	// Save PC.
 	jit_stxi_i(offsetof(CPUState, pc), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
+
+	if (state.budgeted && JIT_V_NUM > 3)
+		jit_stxi_i(offsetof(CPUState, remaining), JIT_REGISTER_STATE, JIT_REGISTER_CREDIT);
 
 	// Return status. This register is considered common for all thunks.
 	jit_retr(JIT_REGISTER_MODE);
@@ -493,7 +556,7 @@ RSP_JIT_ENTER_NOINLINE int CPU::enter(uint32_t pc)
 	return ret;
 }
 
-void CPU::jit_end_of_block(jit_state_t *_jit, uint32_t pc, const CPU::InstructionInfo &last_info)
+void CPU::jit_end_of_block(jit_state_t *_jit, uint32_t pc, const CPU::InstructionInfo &last_info, bool suspend, jit_node_t *resume)
 {
 	// If we run off the end of a block with a pending delay slot, we need to move it to CPUState.
 	// We always branch to the next PC, and the delay slot will be handled after the first instruction in next block.
@@ -525,8 +588,19 @@ void CPU::jit_end_of_block(jit_state_t *_jit, uint32_t pc, const CPU::Instructio
 
 	if (forward)
 		jit_patch(forward);
-	jit_movi(JIT_REGISTER_NEXT_PC, pc);
-	jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
+	if (resume)
+	{
+		jit_patch_at(jit_movi(JIT_REGISTER_NEXT_PC, 0), resume);
+		jit_stxi(offsetof(CPUState, resume_entry), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
+	}
+	jit_movi(JIT_REGISTER_NEXT_PC, pc & 0xffc);
+	if (suspend)
+	{
+		jit_movi(JIT_REGISTER_MODE, MODE_BUDGET);
+		jit_patch_abs(jit_jmpi(), thunks.return_thunk);
+	}
+	else
+		jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
 }
 
 void CPU::jit_handle_impossible_delay_slot(jit_state_t *_jit, const InstructionInfo &info,
@@ -567,7 +641,8 @@ void CPU::jit_handle_impossible_delay_slot(jit_state_t *_jit, const InstructionI
 		nobranch = jit_beqi(illegal_cond_reg, 0);
 	}
 	else
-		jit_clear_illegal_cond_branch_taken(_jit, cond_branch_reg);
+		// At a slice boundary the second branch's predicate is architectural.
+		jit_clear_illegal_cond_branch_taken(_jit, state.budgeted ? scratch_reg : cond_branch_reg);
 
 	// ... But do we have a delay slot to take care of?
 	if (!info.conditional)
@@ -594,8 +669,34 @@ void CPU::jit_handle_impossible_delay_slot(jit_state_t *_jit, const InstructionI
 		jit_patch(nobranch);
 }
 
+// A taken iteration of this single-backedge loop reproduces the same GPRs
+// next time. Its inputs are stable until the CPU regains control. Exclude
+// semaphore reads, stores, vector operations and loop-carried dependencies.
+static unsigned polling_period(const uint32_t *imem, uint32_t head, uint32_t slot)
+{
+	if (head > slot || imem[slot / 4] != 0) return 0;
+	unsigned length = (slot - head) / 4 + 1;
+	if (length < 3 || length > 16 || (length & (length - 1))) return 0;
+	unsigned condition = imem[slot / 4 - 1] >> 26;
+	if (condition != 4 && condition != 5) return 0;
+	uint32_t written = 0, inputs = 0;
+	bool polls = false;
+	for (unsigned i = head / 4; i < slot / 4 - 1; ++i)
+	{
+		uint32_t op = imem[i], rs = (op >> 21) & 31, rt = (op >> 16) & 31;
+		if (!op) continue;
+		if ((op >> 21) == (16u << 5) && ((op >> 11) & 15) != CP0_REGISTER_SP_SEMAPHORE)
+			polls = true;
+		else if ((op >> 26) == 35 || ((op >> 26) >= 12 && (op >> 26) <= 14))
+			inputs |= (1u << rs) & ~written;
+		else return 0;
+		if (rt) written |= 1u << rt;
+	}
+	return polls && !(written & inputs) ? length : 0;
+}
+
 void CPU::jit_handle_delay_slot(jit_state_t *_jit, const InstructionInfo &last_info,
-                                uint32_t base_pc, uint32_t end_pc)
+                                uint32_t base_pc, uint32_t end_pc, uint32_t slot_pc)
 {
 	unsigned scratch_cond_reg = 0;
 	if (last_info.conditional)
@@ -627,7 +728,30 @@ void CPU::jit_handle_delay_slot(jit_state_t *_jit, const InstructionInfo &last_i
 		{
 			// Patch this up later.
 			unsigned local_index = (last_info.branch_target - base_pc) >> 2;
-			local_branches.push_back({ jit_bnei(scratch_cond_reg, 0), local_index });
+			unsigned period = state.budgeted && JIT_V_NUM > 3 ?
+			        polling_period(state.imem, last_info.branch_target, slot_pc) : 0;
+			if (period)
+			{
+				// Two consecutive taken backedges in this native activation prove
+				// that one whole iteration ran. Charge all complete repeats and
+				// execute the remaining instructions at their ordinary boundaries.
+				auto *fallthrough = jit_beqi(scratch_cond_reg, 0);
+				jit_ldxi(JIT_REGISTER_MODE, JIT_FP, POLL_HEAD_SLOT);
+				auto *first = jit_bnei(JIT_REGISTER_MODE, last_info.branch_target);
+				jit_ldxi(JIT_REGISTER_MODE, JIT_FP, POLL_CREDIT_SLOT);
+				jit_subr(JIT_REGISTER_MODE, JIT_REGISTER_MODE, JIT_REGISTER_CREDIT);
+				auto *different = jit_bnei(JIT_REGISTER_MODE, period);
+				jit_andi(JIT_REGISTER_CREDIT, JIT_REGISTER_CREDIT, period - 1);
+				jit_patch(different);
+				jit_patch(first);
+				jit_movi(JIT_REGISTER_MODE, last_info.branch_target);
+				jit_stxi(POLL_HEAD_SLOT, JIT_FP, JIT_REGISTER_MODE);
+				jit_stxi(POLL_CREDIT_SLOT, JIT_FP, JIT_REGISTER_CREDIT);
+				local_branches.push_back({ jit_jmpi(), local_index });
+				jit_patch(fallthrough);
+			}
+			else
+				local_branches.push_back({ jit_bnei(scratch_cond_reg, 0), local_index });
 		}
 		else
 		{
@@ -1455,6 +1579,20 @@ void CPU::jit_instruction(jit_state_t *_jit, uint32_t pc, uint32_t instr,
 		{
 		case 000: // MFC0
 		{
+			// Under Count timing only the semaphore has a read side effect.
+			// Read the live register at this instruction without spilling the GPR window.
+			if (state.budgeted && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
+			{
+				if (rt)
+				{
+					unsigned dst = regs.modify_mips_register(_jit, rt);
+					jit_ldxi(dst, JIT_REGISTER_STATE, offsetof(CPUState, cp0) +
+					         offsetof(CP0, cr) + (rd & 15) * sizeof(uint32_t *));
+					jit_ldxi_i(dst, dst, 0);
+					regs.unlock_mips_register(rt);
+				}
+				break;
+			}
 			regs.flush_register_window(_jit);
 
 			jit_begin_call(_jit);
@@ -1831,6 +1969,16 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 
 	InstructionInfo last_info = {};
 	InstructionInfo first_info = {};
+	struct BudgetExit
+	{
+		jit_node_t *branch;
+		jit_node_t *instruction;
+		jit_node_t *barrier;
+		uint32_t pc;
+		RegisterCache cache;
+		InstructionInfo previous;
+	};
+	std::vector<BudgetExit> exits;
 
 	for (unsigned i = 0; i < instruction_count; i++)
 	{
@@ -1861,6 +2009,44 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 		mips_disasm += "\n";
 #endif
 
+		if (state.budgeted)
+		{
+			// The credit stays live across local and chained branches. A borrow
+			// exits before this instruction, with the previous branch still pending.
+			jit_node_t *instruction = nullptr;
+			jit_node_t *empty, *barrier = nullptr;
+			// BREAK, MTC0 and the semaphore's test-and-set MFC0 are the
+			// instructions a private run must not issue.
+			const unsigned cop = instr >> 21;
+			const bool visible = (instr & 0xfc00003f) == 13 ||
+			                     cop == ((16 << 5) | 4) ||
+			                     (cop == (16 << 5) && ((instr >> 11) & 15) == 7);
+			if (visible)
+			{
+				auto reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
+				// Allocation can spill an architectural register. Resuming
+				// reconstitutes the post-spill window, so never redo that spill.
+				if (i && JIT_V_NUM > 3) instruction = jit_label();
+				jit_ldxi_uc(reg, JIT_REGISTER_STATE, offsetof(CPUState, private_only));
+				barrier = jit_bnei(reg, 0);
+				regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
+			}
+			else if (i && JIT_V_NUM > 3)
+				instruction = jit_label();
+			if (JIT_V_NUM > 3)
+				empty = jit_bosubi_u(JIT_REGISTER_CREDIT, 1);
+			else
+			{
+				auto reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
+				jit_ldxi_ui(reg, JIT_REGISTER_STATE, offsetof(CPUState, remaining));
+				empty = jit_beqi(reg, 0);
+				jit_subi(reg, reg, 1);
+				jit_stxi_i(offsetof(CPUState, remaining), JIT_REGISTER_STATE, reg);
+				regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
+			}
+			exits.push_back({empty, instruction, barrier, (pc_word + i) << 2, regs, last_info});
+		}
+
 		InstructionInfo inst_info = {};
 		jit_instruction(_jit, (pc_word + i) << 2, instr, inst_info, last_info, i == 0,
 		                (i + 1 < instruction_count) && block_entry[i + 1]);
@@ -1889,7 +2075,7 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 		else if (!inst_info.handles_delay_slot && last_info.branch)
 		{
 			// Normal handling of the delay slot.
-			jit_handle_delay_slot(_jit, last_info, pc_word << 2, (pc_word + instruction_count) << 2);
+			jit_handle_delay_slot(_jit, last_info, pc_word << 2, (pc_word + instruction_count) << 2, (pc_word + i) << 2);
 		}
 		last_info = inst_info;
 	}
@@ -1904,6 +2090,29 @@ Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count
 	{
 		jit_patch(latent_delay_slot);
 		jit_handle_latent_delay_slot(_jit, first_info);
+	}
+
+	for (const auto &exit : exits)
+	{
+		jit_node_t *resume = nullptr;
+		if (exit.instruction)
+		{
+			// Resume in the original chain to avoid compiling overlapping
+			// regions for every possible interior PC. An imported state
+			// instead enters a fresh block through the ordinary dispatcher.
+			resume = jit_indirect();
+			if (exit.previous.indirect)
+				jit_ldxi_ui(JIT_REGISTER_INDIRECT_PC, JIT_REGISTER_STATE, offsetof(CPUState, branch_target));
+			regs = exit.cache;
+			regs.reload_window(_jit);
+			jit_patch_at(jit_jmpi(), exit.instruction);
+		}
+		jit_patch(exit.branch);
+		regs = exit.cache;
+		if (JIT_V_NUM > 3)
+			jit_movi(JIT_REGISTER_CREDIT, 0);
+		if (exit.barrier) jit_patch(exit.barrier);
+		jit_end_of_block(_jit, exit.pc, exit.previous, true, resume);
 	}
 
 	for (auto &b : local_branches)
@@ -1950,6 +2159,7 @@ ReturnMode CPU::run()
 #endif
 			return MODE_BREAK;
 
+		case MODE_BUDGET:
 		case MODE_CHECK_FLAGS:
 		case MODE_DMA_READ:
 			return static_cast<ReturnMode>(ret);
@@ -2012,7 +2222,7 @@ RegisterCache::CacheEntry *RegisterCache::find_live_mips_register(unsigned mips_
 RegisterCache::CacheEntry *RegisterCache::find_free_register()
 {
 	for (auto &entry : entries)
-		if (!entry.is_live)
+		if (!entry.is_live && (!reserved || &entry != entries + NumFreeRegisters - 1))
 			return &entry;
 	return nullptr;
 }
@@ -2263,6 +2473,21 @@ void RegisterCache::flush_caller_save_registers(jit_state_t *_jit)
 			assert(!entry.num_locks);
 			entry = {};
 		}
+	}
+}
+
+void RegisterCache::reload_window(jit_state_t *_jit)
+{
+	for (const auto &entry : entries)
+	{
+		if (!entry.is_live || entry.mips_register > COND_BRANCH_TAKEN)
+			continue;
+		auto reg = entry_to_jit_register(entry);
+		auto offset = offsetof(CPUState, sr) + 4 * entry.mips_register;
+		if (entry.sign == SExt)
+			jit_ldxi_i(reg, JIT_REGISTER_STATE, offset);
+		else
+			jit_ldxi_ui(reg, JIT_REGISTER_STATE, offset);
 	}
 }
 

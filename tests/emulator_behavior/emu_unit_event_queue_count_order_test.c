@@ -12,7 +12,8 @@
  * copied with its state renamed (and its unaligned reads of a saved queue
  * made portable), working on its own Count, Compare and next_interrupt. Random sequences of everything the core does to the queue
  * (time passing, events added, removed and taken, interrupt checks, Count
- * and Compare writes, soft reset, states saved and loaded in each form) are
+ * and Compare writes, soft reset, states saved and loaded in each form, and
+ * the time-sliced RSP's wake, which queues itself again from its handler) are
  * applied to both, and after every step the two must agree on everything
  * the rest of the core can see: next_interrupt, the pending events and their
  * order as the savestate's queue section lists them, the wrap phase and
@@ -78,6 +79,20 @@ void vi_vertical_interrupt_event(struct vi_controller *vi)
 
 #define COUNT   g_cp0_regs[CP0_COUNT_REG]
 #define COMPARE g_cp0_regs[CP0_COMPARE_REG]
+
+/* The time-sliced RSP's wake, as far as the queue goes. The handler first
+ * credits Count with what the engine has run since the check (and, in an
+ * idle loop, with the wakes it runs ahead of): `slice_wake_ran` ticks that
+ * the clock has not seen. The RSP is brought up to that Count and, while its
+ * task runs, asks for the next wake. */
+static uint32_t slice_wake_ran;
+void rsp_slice_event(struct rsp_core *sp)
+{
+   COUNT += slice_wake_ran;
+   sp->last_count = COUNT;
+   if (sp->active)
+      add_unique_interrupt_event(RSP_SLICE_INT, 48);
+}
 
 static const char *step_name = "start";
 static unsigned long step_number;
@@ -441,6 +456,9 @@ static void test_state_conversion(void)
 static struct
 {
    uint32_t count, compare, next_interrupt, next_vi, vi_delay, dpc_last;
+   /* The time-sliced RSP: a task is running, and the Count it was last
+    * brought up to. */
+   uint32_t slice_active, slice_last;
 } ref;
 
 struct interrupt_event
@@ -716,6 +734,7 @@ static void ref_translate_event_queue(unsigned int base)
    {
       e->data.count = (e->data.count - ref.count) + base;
    }
+   if (ref.slice_active) ref.slice_last += base - ref.count;
    ref.next_vi = (ref.next_vi - ref.count) + base;
    ref.dpc_last += base - ref.count;
    ref.count = base;
@@ -831,6 +850,7 @@ static void ref_compare_int_handler(void)
 static void ref_nmi_int_handler(void)
 {
    ref_remove_interrupt_event();
+   ref.slice_active = 0;
    ref.dpc_last -= ref.count;
    ref.count = 0;
    ref_init_interrupt();
@@ -874,6 +894,14 @@ static void ref_gen_interrupt(int skipping_jump)
          ref_nmi_int_handler();
          break;
 
+      case RSP_SLICE_INT:
+         ref_remove_interrupt_event();
+         ref.count += slice_wake_ran;
+         ref.slice_last = ref.count;
+         if (ref.slice_active)
+            ref_add_interrupt_event(RSP_SLICE_INT, 48);
+         break;
+
       default:
          ref_remove_interrupt_event();
          break;
@@ -884,9 +912,10 @@ static void ref_gen_interrupt(int skipping_jump)
  * Both queues, step by step
  **************************************************************************/
 
-static const int all_types[12] = {
+#define ALL_TYPES 13
+static const int all_types[ALL_TYPES] = {
    VI_INT, COMPARE_INT, CHECK_INT, SI_INT, PI_INT, SPECIAL_INT,
-   AI_INT, SP_INT, DP_INT, HW2_INT, NMI_INT, CART_INT
+   AI_INT, SP_INT, DP_INT, HW2_INT, NMI_INT, CART_INT, RSP_SLICE_INT
 };
 /* What a device schedules and withdraws. */
 static const int device_types[8] = { SI_INT, PI_INT, AI_INT, SP_INT, DP_INT, HW2_INT, CART_INT, NMI_INT };
@@ -908,7 +937,8 @@ static uint32_t below(uint32_t bound) { return (uint32_t)(rng() % bound); }
 static struct
 {
    unsigned long taken, wraps, marker_waits, compare_matches, checks, full, soft_resets,
-      count_writes, exact_loads, reinserted_loads, converted_loads, master_durations, reorders;
+      count_writes, exact_loads, reinserted_loads, converted_loads, master_durations, reorders,
+      slice_wakes, slice_count_writes, slice_loads;
 } reached;
 
 /* Nothing but a load may set the clock; time otherwise only passes. */
@@ -929,13 +959,15 @@ static void agree(void)
    CHECK(memcmp(ours, theirs, (size_t)length) == 0);
    CHECK(interrupt_wrap_marker_serviced() == ref_SPECIAL_done);
    CHECK(get_next_event_type() == ref_get_next_event_type());
-   for (i = 0; i < 12; i++)
+   for (i = 0; i < ALL_TYPES; i++)
    {
       CHECK(get_event(all_types[i]) == ref_get_event(all_types[i]));
       CHECK(has_interrupt_event(all_types[i]) == ref_has_interrupt_event(all_types[i]));
    }
    CHECK(g_dev.vi.next_vi == ref.next_vi && g_dev.vi.delay == ref.vi_delay);
    CHECK(g_dev.dp.dpc_clock_last_count == ref.dpc_last);
+   CHECK(g_dev.sp.active == ref.slice_active);
+   CHECK(!ref.slice_active || g_dev.sp.last_count == ref.slice_last);
 
    /* The clock reads as Count, on a tick; the saved clock lists the same
     * events, each at a time that is due at the Count the queue section
@@ -979,14 +1011,15 @@ static void both_advance(uint32_t ticks)
    ref.count += ticks;
 }
 
-/* One interrupt check that fires, as every engine makes it. */
-static void both_gen_interrupt(void)
+/* One interrupt check that fires, as every engine makes it. Returns the
+ * Count ticks its handler credited. */
+static uint32_t both_gen_interrupt(void)
 {
    const int type = ref_get_next_event_type();
    const uint32_t count = ref.count;
 
    if (ref_q.first == NULL)
-      return;
+      return 0;
 
    reached.taken++;
    if (type == SPECIAL_INT)
@@ -997,9 +1030,17 @@ static void both_gen_interrupt(void)
       reached.compare_matches++;
    else if (type == NMI_INT)
       reached.soft_resets++;
+   else if (type == RSP_SLICE_INT && ref.slice_active)
+      reached.slice_wakes++;
 
+   /* A wake credits a few instructions, or a run of idle-loop wakes. */
+   slice_wake_ran = below(4) == 0 ? (48 + 2 * count_per_op) * below(65) : count_per_op * below(3);
    gen_interrupt();
    ref_gen_interrupt(0);
+   /* The next wake is 48 Count from where the handler left Count. */
+   if (type == RSP_SLICE_INT && ref.slice_active)
+      CHECK(time_of(RSP_SLICE_INT) == master_clock_now() + INT64_C(4) * 48);
+   return type == RSP_SLICE_INT ? slice_wake_ran : 0;
 }
 
 static void both_take_due(void)
@@ -1121,9 +1162,9 @@ static void both_write_compare(uint32_t value)
 static void both_write_count(uint32_t value)
 {
    const mclock_t earlier = master_clock_now();
-   const uint32_t ran = count_per_op * below(40);
-   mclock_t before[12], after;
-   int pending[12];
+   uint32_t ran = count_per_op * below(40);
+   mclock_t before[ALL_TYPES], after;
+   int pending[ALL_TYPES];
    unsigned int i;
 
    /* MTC0 Count: the instructions run so far are credited and what is due
@@ -1132,20 +1173,21 @@ static void both_write_count(uint32_t value)
    both_advance(ran);
    if ((int)(COUNT - next_interrupt) >= 0)
    {
-      both_gen_interrupt();
+      ran += both_gen_interrupt();
       agree();
    }
-   for (i = 0; i < 12; i++)
+   for (i = 0; i < ALL_TYPES; i++)
       pending[i] = scheduled_event_time(all_types[i], &before[i]);
 
    translate_event_queue(value);
    ref_translate_event_queue(value);
    reached.count_writes++;
+   if (ref.slice_active) reached.slice_count_writes++;
 
    /* The write took no time, and moved no event but the two tied to
     * Count's value. */
    CHECK(master_clock_now() == earlier + INT64_C(4) * ran);
-   for (i = 0; i < 12; i++)
+   for (i = 0; i < ALL_TYPES; i++)
    {
       if (all_types[i] == COMPARE_INT || all_types[i] == SPECIAL_INT)
          continue;
@@ -1154,11 +1196,32 @@ static void both_write_count(uint32_t value)
    }
 }
 
+/* The RSP gets a task (do_SP_Task with the time slice on), or its task
+ * halts: the wake is queued, or withdrawn. */
+static void both_slice_start_or_halt(void)
+{
+   both_run_unread();
+   if (!ref.slice_active)
+   {
+      g_dev.sp.last_count = ref.slice_last = COUNT;
+      g_dev.sp.active = ref.slice_active = 1;
+      add_interrupt_event(RSP_SLICE_INT, 48);
+      ref_add_interrupt_event(RSP_SLICE_INT, 48);
+   }
+   else
+   {
+      g_dev.sp.active = ref.slice_active = 0;
+      remove_event(RSP_SLICE_INT);
+      ref_remove_event(RSP_SLICE_INT);
+   }
+}
+
 /* A savestate: the registers and device times the fixed part of a state
- * holds, the queue section, the wrap phase and the clock chunk. */
+ * holds, the queue section, the wrap phase, the clock chunk and the time
+ * slice's chunk (a task is live, and the Count since it was brought up). */
 struct saved_state
 {
-   uint32_t count, compare, next_interrupt, next_vi, vi_delay, dpc_last;
+   uint32_t count, compare, next_interrupt, next_vi, vi_delay, dpc_last, slice_active, slice_elapsed;
    int phase;
    char queue[EVENT_QUEUE_SAVE_SIZE + 8];
    unsigned char clock[SCHEDULER_SAVE_SIZE];
@@ -1176,6 +1239,8 @@ static void both_save(struct saved_state *state)
    state->next_vi = g_dev.vi.next_vi;
    state->vi_delay = g_dev.vi.delay;
    state->dpc_last = g_dev.dp.dpc_clock_last_count;
+   state->slice_active = g_dev.sp.active;
+   state->slice_elapsed = COUNT - g_dev.sp.last_count;
    state->phase = interrupt_wrap_marker_serviced();
    length = save_eventqueue_infos(state->queue);
    save_master_clock(state->clock);
@@ -1203,6 +1268,11 @@ static void both_load(const struct saved_state *state, int exact, int with_clock
    memcpy(queue, state->queue, sizeof(queue));
    ref_load_eventqueue_infos(queue, exact ? state->phase : -1);
    clock_was_set = 1;
+   /* As a load does: a task is live only with its wake in the queue. */
+   g_dev.sp.active = state->slice_active && has_interrupt_event(RSP_SLICE_INT);
+   ref.slice_active = state->slice_active && ref_has_interrupt_event(RSP_SLICE_INT);
+   g_dev.sp.last_count = ref.slice_last = state->count - state->slice_elapsed;
+   if (ref.slice_active) reached.slice_loads++;
 
    if (exact) reached.exact_loads++; else reached.reinserted_loads++;
    if (!with_clock) reached.converted_loads++;
@@ -1250,11 +1320,16 @@ static void walk(uint64_t seed, unsigned long steps)
             both_advance(count_per_op * below(8));
          both_take_due();
       }
-      else if (choice < 42)
+      else if (choice < 40)
       {
          step_name = "run";
          both_advance(wild && below(4) == 0 ? below(0x30000000) : below(3000));
          both_take_due();
+      }
+      else if (choice < 42)
+      {
+         step_name = "RSP task starts or halts";
+         both_slice_start_or_halt();
       }
       else if (choice < 54)
       {
@@ -1377,10 +1452,12 @@ int main(void)
 
    if (getenv("EVENT_QUEUE_TEST_REPORT"))
       fprintf(stderr, "taken %lu wraps %lu marker_waits %lu compare_matches %lu checks %lu full %lu soft_resets %lu\n"
-            "count_writes %lu exact_loads %lu reinserted_loads %lu converted_loads %lu master_durations %lu reorders %lu\n",
+            "count_writes %lu exact_loads %lu reinserted_loads %lu converted_loads %lu master_durations %lu reorders %lu\n"
+            "slice_wakes %lu slice_count_writes %lu slice_loads %lu\n",
             reached.taken, reached.wraps, reached.marker_waits, reached.compare_matches, reached.checks,
             reached.full, reached.soft_resets, reached.count_writes, reached.exact_loads,
-            reached.reinserted_loads, reached.converted_loads, reached.master_durations, reached.reorders);
+            reached.reinserted_loads, reached.converted_loads, reached.master_durations, reached.reorders,
+            reached.slice_wakes, reached.slice_count_writes, reached.slice_loads);
 
    step_name = "coverage";
    CHECK(reached.taken > 100000 && reached.wraps > 100 && reached.marker_waits > 100);
@@ -1388,5 +1465,6 @@ int main(void)
    CHECK(reached.count_writes > 1000 && reached.full > 10 && reached.master_durations > 1000);
    CHECK(reached.exact_loads > 100 && reached.reinserted_loads > 100 && reached.converted_loads > 100);
    CHECK(reached.reorders > 10);
+   CHECK(reached.slice_wakes > 10000 && reached.slice_count_writes > 1000 && reached.slice_loads > 1000);
    return 0;
 }

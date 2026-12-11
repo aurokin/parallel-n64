@@ -95,6 +95,11 @@ void add_interrupt_event(int type, unsigned int delay);
 void add_interrupt_event_count(int type, unsigned int count);
 unsigned int get_event(int type);
 
+/* add_interrupt_event for a caller that knows no event of this type is
+ * queued (the time-sliced RSP's wake, queued again from its own handler):
+ * the same time and place in the queue, without the check for one. */
+void add_unique_interrupt_event(int type, unsigned int delay);
+
 /* A write of `base` to COP0 Count. */
 void translate_event_queue(unsigned int base);
 
@@ -128,6 +133,7 @@ void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_c
 #define DP_INT      0x100
 #define HW2_INT     0x200
 #define NMI_INT     0x400
+#define RSP_SLICE_INT 0x1000
 #define CART_INT    0x800
 
 #endif /* M64P_R4300_INTERUPT_H */

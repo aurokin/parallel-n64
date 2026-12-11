@@ -135,9 +135,8 @@ int rsp_trailer_apply(struct rsp_core* sp, const unsigned char* chunks, size_t l
 
          memset(&state, 0, sizeof(state));
          rsp_state_decode(payload, &state, &task_locked);
-         /* Writers never store a pending branch (both plugins resolve it into
-          * SP_PC before returning); a chunk that has one is not understood. */
-         if (state.pending_branch)
+         /* Only the budgeted loop supports suspension before a delay slot. */
+         if (state.pending_branch && !sp->timeslice)
             return 0;
          sp->rsp_task_locked = task_locked;
          rsp.setState(&state);

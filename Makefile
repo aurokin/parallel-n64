@@ -68,7 +68,10 @@ endif
 
 CC_AS ?= $(CC)
 
-GIT_VERSION ?= " $(shell git rev-parse --short HEAD || echo unknown)"
+# Eight characters, not git's default: the default grows with the number of
+# objects in the clone, which made the same commit build different binaries
+# on different checkouts.
+GIT_VERSION ?= " $(shell git rev-parse --short=8 HEAD || echo unknown)"
 ifneq ($(GIT_VERSION)," unknown")
    COREFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
 endif

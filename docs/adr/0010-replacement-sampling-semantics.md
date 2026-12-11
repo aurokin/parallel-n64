@@ -1,6 +1,6 @@
 # ADR-0010: Replacement sampling: sub-texel fp5, direct sampling, CPU mips, trilinear
 
-- Status: Accepted, amended (latest 2026-11-02)
+- Status: Accepted, amended (latest 2026-12-11)
 - Date: 2026-06-10 (sequence of commits, each falsification-backed)
 
 ## Context
@@ -140,3 +140,12 @@ possible without modernizing the Vulkan backend.
 - Commits cb46b7d2, 3da623f5, e647e357, 9c0d6ae3, a020212b;
   artifacts/experiments/sampler-falsification-062900, mips-trilinear-195816,
   trilinear-default-204024.
+
+## Amendment (2026-12-11)
+
+The supporting toolchain decision follows the vendored snapshot to
+paraLLEl-RDP `1cecd042`. The shader bank is now regenerated with the slangmosh
+of Granite `b8cc8335` built without the SPIR-V optimizer, which reproduces
+upstream's `1cecd042` bank byte for byte; for `65f4f4da` it was Granite
+`194abc80`. The regeneration command drops `--vk11`, which that tool no
+longer has. See `tools/parallel-rdp-toolchain-patches/`.

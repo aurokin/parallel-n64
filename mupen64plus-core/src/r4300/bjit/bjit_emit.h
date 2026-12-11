@@ -37,9 +37,12 @@ enum bjit_kind
     * the same six with an immediate (TGEI ... TNEI). */
    BJ_TGE, BJ_TGEU, BJ_TLT, BJ_TLTU, BJ_TEQ, BJ_TNE,
    BJ_TGEI, BJ_TGEIU, BJ_TLTI, BJ_TLTIU, BJ_TEQI, BJ_TNEI,
+   /* COP1 transfers: inline when Status.CU1 is set, through the register
+    * view tables (bjit_env.fpr_*), which follow Status.FR. */
+   BJ_MFC1, BJ_DMFC1, BJ_MTC1, BJ_DMTC1, BJ_MOV_S, BJ_MOV_D,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
-   BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
-   BJ_SB, BJ_SH, BJ_SW, BJ_SD,
+   BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD, BJ_LWC1, BJ_LDC1,
+   BJ_SB, BJ_SH, BJ_SW, BJ_SD, BJ_SWC1, BJ_SDC1,
 
    /* Branches: followed in the plan by their delay slot, which ends the
     * block. `target` is the destination, except for BJ_JR (register rs). */
@@ -59,8 +62,12 @@ struct bjit_insn
 
 #define BJIT_IS_BRANCH(kind) ((kind) >= BJ_BEQ)
 #define BJIT_IS_TRAPPING(kind) ((kind) >= BJ_ADD && (kind) <= BJ_DADDI)
-#define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LD)
-#define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SD)
+#define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LDC1)
+#define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SDC1)
+#define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
+/* The memory and transfer kinds that test Status.CU1 first. */
+#define BJIT_IS_COP1(kind)   (BJIT_IS_FPU_MOVE(kind) || (kind) == BJ_LWC1 || (kind) == BJ_LDC1 \
+                              || (kind) == BJ_SWC1 || (kind) == BJ_SDC1)
 #define BJIT_IS_INTERP(kind) ((kind) <= BJ_INTERP_END)
 #define BJIT_IS_MULDIV(kind) ((kind) >= BJ_MULT && (kind) <= BJ_DDIVU)
 #define BJIT_IS_TRAP(kind)   ((kind) >= BJ_TGE && (kind) <= BJ_TNEI)
@@ -89,6 +96,12 @@ struct bjit_env
    unsigned int *delay_slot;
    uint8_t *rdram;               /* host-endian 32-bit words */
    uint8_t *code_page;           /* one byte per 4 KiB of RDRAM: nonzero if a block reads it */
+   uint32_t *cp0_status;
+   /* The COP1 register views, 32 pointers each (cp1.c, set_fpr_pointers):
+    * 32-bit transfers, 64-bit transfers and the fs of MOV, the register
+    * itself (fd of MOV). They change with Status.FR, so code reads the
+    * pointer at run time and never holds a pointee's address. */
+   void **fpr_simple, **fpr_double, **fpr_full;
 
    /* Handler tables indexed by address >> 16, and the handlers that mean
     * "plain RDRAM", by access size: byte, half, word, doubleword. */

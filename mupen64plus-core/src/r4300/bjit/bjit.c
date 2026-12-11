@@ -21,6 +21,7 @@
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "r4300/cp0_private.h"
+#include "r4300/cp1_private.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
 #include "r4300/pure_interp.h"
@@ -200,6 +201,27 @@ static uint8_t decode_plain(uint32_t op)
           * or Status, the TLB writes, ERET) or take an interrupt, so the
           * block ends and the dispatcher looks again. */
          return RS(op) <= 1 ? BJ_INTERP : BJ_INTERP_END;
+
+      case 17:
+         /* COP1: the transfers and MOV. CFC1 and CTC1 (FCR31, the rounding
+          * mode, and a CTC1 can raise) and the arithmetic stay with the
+          * interpreter. */
+         if (!(mask & BJIT_INLINE_FPU_MOVE))
+            return BJ_INTERP;
+         switch (RS(op))
+         {
+            case 0: return BJ_MFC1;
+            case 1: return BJ_DMFC1;
+            case 4: return BJ_MTC1;
+            case 5: return BJ_DMTC1;
+            case 16: return (op & 0x3F) == 6 ? BJ_MOV_S : BJ_INTERP;
+            case 17: return (op & 0x3F) == 6 ? BJ_MOV_D : BJ_INTERP;
+            default: return BJ_INTERP;
+         }
+      case 49: return (mask & BJIT_INLINE_FPU_MOVE) ? BJ_LWC1 : BJ_INTERP;
+      case 53: return (mask & BJIT_INLINE_FPU_MOVE) ? BJ_LDC1 : BJ_INTERP;
+      case 57: return (mask & BJIT_INLINE_FPU_MOVE) ? BJ_SWC1 : BJ_INTERP;
+      case 61: return (mask & BJIT_INLINE_FPU_MOVE) ? BJ_SDC1 : BJ_INTERP;
 
       case 32: return (mask & BJIT_INLINE_LOAD) ? BJ_LB : BJ_INTERP;
       case 33: return (mask & BJIT_INLINE_LOAD) ? BJ_LH : BJ_INTERP;
@@ -705,6 +727,10 @@ void bjit_init(void)
    env.delay_slot = &g_dev.r4300.delay_slot;
    env.rdram = (uint8_t *)g_dev.ri.rdram.dram;
    env.code_page = code_page;
+   env.cp0_status = &g_cp0_regs[CP0_STATUS_REG];
+   env.fpr_simple = (void **)reg_cop1_simple;
+   env.fpr_double = (void **)reg_cop1_double;
+   env.fpr_full = (void **)reg_cop1_fgr;
    env.readmem[0] = readmemb;   env.readmem[1] = readmemh;
    env.readmem[2] = readmem;    env.readmem[3] = readmemd;
    env.writemem[0] = writememb; env.writemem[1] = writememh;

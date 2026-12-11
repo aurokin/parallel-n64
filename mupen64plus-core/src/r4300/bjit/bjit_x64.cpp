@@ -75,6 +75,7 @@ struct Backend
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
+   int32_t cp0_status, fpr_simple, fpr_double, fpr_full;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain;
 };
 
@@ -312,7 +313,9 @@ private:
     * interpreter has run it. */
    void plain(const bjit_insn &insn, bool in_slot, const Label &slot_join)
    {
-      if (BJIT_IS_LOAD(insn.kind) || BJIT_IS_STORE(insn.kind))
+      if (BJIT_IS_FPU_MOVE(insn.kind))
+         fpu_move(insn, in_slot, slot_join);
+      else if (BJIT_IS_LOAD(insn.kind) || BJIT_IS_STORE(insn.kind))
          memory(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAPPING(insn.kind))
          trapping(insn, in_slot, slot_join);
@@ -546,6 +549,69 @@ private:
       }
    }
 
+   /* Every COP1 instruction starts with check_cop1_unusable(): with
+    * Status.CU1 clear it raises. The test has no side effect, so the slow
+    * path is the whole instruction. */
+   void cu1_guard(const SlowPath &slow)
+   {
+      a.test(x86::dword_ptr(x86::rbx, be.cp0_status), 0x20000000);   /* CP0_STATUS_CU1 */
+      a.jz(slow.entry);
+   }
+
+   /* The pointer for FPU register `index` in one of the view tables. */
+   void fpr_pointer(const x86::Gp &dst, int32_t table, unsigned index)
+   {
+      a.mov(dst, x86::qword_ptr(x86::rbx, table + (int32_t)index * 8));
+   }
+
+   /* MFC1, DMFC1, MTC1, DMTC1, MOV.S, MOV.D (mips_instructions.def). The
+    * 32-bit transfers go through the 32-bit view and touch nothing else of
+    * the register; MFC1 sign-extends; into r0 only the CU1 test remains.
+    * MOV.S is MOV.D: all 64 bits of fs's 64-bit view to fd itself. */
+   void fpu_move(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op;
+      const unsigned rt = rt_of(op), fs = rd_of(op), fd = sa_of(op);
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      cu1_guard(slow);
+      switch (insn.kind)
+      {
+         case BJ_MFC1:
+            if (rt)
+            {
+               fpr_pointer(x86::rax, be.fpr_simple, fs);
+               a.movsxd(x86::rax, x86::dword_ptr(x86::rax));
+               commit(rt, x86::rax);
+            }
+            break;
+         case BJ_DMFC1:
+            if (rt)
+            {
+               fpr_pointer(x86::rax, be.fpr_double, fs);
+               a.mov(x86::rax, x86::qword_ptr(x86::rax));
+               commit(rt, x86::rax);
+            }
+            break;
+         case BJ_MTC1:
+            load(x86::edx, rt);
+            fpr_pointer(x86::rax, be.fpr_simple, fs);
+            a.mov(x86::dword_ptr(x86::rax), x86::edx);
+            break;
+         case BJ_DMTC1:
+            load(x86::rdx, rt);
+            fpr_pointer(x86::rax, be.fpr_double, fs);
+            a.mov(x86::qword_ptr(x86::rax), x86::rdx);
+            break;
+         default:   /* BJ_MOV_S, BJ_MOV_D */
+            fpr_pointer(x86::rax, be.fpr_double, fs);
+            a.mov(x86::rdx, x86::qword_ptr(x86::rax));
+            fpr_pointer(x86::rax, be.fpr_full, fd);
+            a.mov(x86::qword_ptr(x86::rax), x86::rdx);
+            break;
+      }
+      end_slow_path(slow);
+   }
+
    /* TGE ... TNEI (DECLARE_TRAP): a 64-bit compare of rs with rt or with
     * the sign-extended immediate, unsigned for the U forms. A taken trap is
     * raised by the interpreter's instruction; an untaken one does nothing. */
@@ -731,9 +797,11 @@ private:
       {
          case BJ_LB: case BJ_LBU: case BJ_SB: size = 0; break;
          case BJ_LH: case BJ_LHU: case BJ_SH: size = 1; break;
-         case BJ_LD: case BJ_SD: size = 3; break;
+         case BJ_LD: case BJ_SD: case BJ_LDC1: case BJ_SDC1: size = 3; break;
          default: size = 2; break;
       }
+      if (BJIT_IS_COP1(insn.kind))
+         cu1_guard(slow);
 
       load(rax, rs);
       if (simm_of(op))
@@ -796,6 +864,21 @@ private:
                a.or_(rax, rdx);
             }
             break;
+         /* The FPU forms write through the register views: LWC1 32 bits
+          * and nothing else, LDC1 64. */
+         case BJ_LWC1:
+            a.mov(eax, x86::dword_ptr(x86::r15, rax));
+            fpr_pointer(rcx, be.fpr_simple, rt);
+            a.mov(x86::dword_ptr(rcx), eax);
+            break;
+         case BJ_LDC1:
+            a.mov(edx, x86::dword_ptr(x86::r15, rax, 0, 4));
+            a.mov(eax, x86::dword_ptr(x86::r15, rax));
+            a.shl(rax, 32);
+            a.or_(rax, rdx);
+            fpr_pointer(rcx, be.fpr_double, rt);
+            a.mov(x86::qword_ptr(rcx), rax);
+            break;
          case BJ_SB:
             a.xor_(eax, 3);
             load(edx, rt);
@@ -810,8 +893,19 @@ private:
             load(edx, rt);
             a.mov(x86::dword_ptr(x86::r15, rax), edx);
             break;
-         case BJ_SD:
-            load(rdx, rt);
+         case BJ_SWC1:
+            fpr_pointer(rdx, be.fpr_simple, rt);
+            a.mov(edx, x86::dword_ptr(rdx));
+            a.mov(x86::dword_ptr(x86::r15, rax), edx);
+            break;
+         case BJ_SDC1: case BJ_SD:
+            if (insn.kind == BJ_SDC1)
+            {
+               fpr_pointer(rdx, be.fpr_double, rt);
+               a.mov(rdx, x86::qword_ptr(rdx));
+            }
+            else
+               load(rdx, rt);
             a.mov(x86::dword_ptr(x86::r15, rax, 0, 4), edx);
             a.shr(rdx, 32);
             a.mov(x86::dword_ptr(x86::r15, rax), edx);
@@ -819,7 +913,7 @@ private:
          default:
             break;
       }
-      if (!store && rt)
+      if (!store && rt && !BJIT_IS_COP1(insn.kind))
          commit(rt, rax);
       end_slow_path(slow);
    }
@@ -1104,7 +1198,11 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->last_addr, &b->last_addr)
      && displacement(env->reg + kBaseReg, env->next_interrupt, &b->next_interrupt)
      && displacement(env->reg + kBaseReg, env->skip_jump, &b->skip_jump)
-     && displacement(env->reg + kBaseReg, env->count_per_op, &b->count_per_op);
+     && displacement(env->reg + kBaseReg, env->count_per_op, &b->count_per_op)
+     && displacement(env->reg + kBaseReg, env->cp0_status, &b->cp0_status)
+     && displacement(env->reg + kBaseReg, env->fpr_simple, &b->fpr_simple)
+     && displacement(env->reg + kBaseReg, env->fpr_double, &b->fpr_double)
+     && displacement(env->reg + kBaseReg, env->fpr_full, &b->fpr_full);
    b->chain = 0;
    if (ok && env->chain)
    {

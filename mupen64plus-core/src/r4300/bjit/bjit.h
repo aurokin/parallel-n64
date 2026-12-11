@@ -47,7 +47,8 @@ enum
    BJIT_INLINE_CHAIN  = 1 << 6,   /* blocks jump to their successors */
    BJIT_INLINE_MULDIV = 1 << 7,   /* multiply and divide, to HI and LO */
    BJIT_INLINE_CTRAP  = 1 << 8,   /* TGE ... TNE and TGEI ... TNEI, up to the trap */
-   BJIT_INLINE_ALL    = 0x1FF
+   BJIT_INLINE_FPU_MOVE = 1 << 9, /* MFC1 DMFC1 MTC1 DMTC1 MOV.S MOV.D LWC1 LDC1 SWC1 SDC1 */
+   BJIT_INLINE_ALL    = 0x3FF
 };
 
 struct bjit_config

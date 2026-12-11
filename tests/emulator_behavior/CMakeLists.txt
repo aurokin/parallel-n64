@@ -184,37 +184,31 @@ target_compile_features(emu_unit_cxd4_dma_test PRIVATE c_std_99)
 add_test(NAME emu.unit.cxd4_dma COMMAND emu_unit_cxd4_dma_test)
 set_tests_properties(emu.unit.cxd4_dma PROPERTIES TIMEOUT 10)
 
-# paraLLEl-RSP's JIT (GNU Lightning) is built for x86_64 only.
+# paraLLEl-RSP's JIT (asmjit) is built here for x86_64 only.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
   set(parallel_rsp_dir "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-paraLLEl")
   file(GLOB parallel_rsp_core_sources "${parallel_rsp_dir}/rsp/*.cpp")
-  add_executable(emu_unit_parallel_rsp_halt_gate_test
-    emu_unit_parallel_rsp_halt_gate_test.cpp
+  set(parallel_rsp_sources
     "${parallel_rsp_dir}/parallel.cpp"
     "${parallel_rsp_dir}/rsp_disasm.cpp"
     "${parallel_rsp_dir}/rsp_jit.cpp"
-    "${parallel_rsp_dir}/jit_allocator.cpp"
+    "${parallel_rsp_dir}/rsp_jit_vu.cpp"
     "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
-    ${parallel_rsp_core_sources}
-    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
-    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+    ${parallel_rsp_core_sources})
+  add_executable(emu_unit_parallel_rsp_halt_gate_test
+    emu_unit_parallel_rsp_halt_gate_test.cpp
+    ${parallel_rsp_sources})
   target_include_directories(emu_unit_parallel_rsp_halt_gate_test PRIVATE
     "${parallel_rsp_dir}"
     "${parallel_rsp_dir}/arch/simd/rsp"
-    "${parallel_rsp_dir}/arch/x86_64/rsp"
-    "${parallel_rsp_dir}/lightning/include"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
     "${CMAKE_SOURCE_DIR}/libretro-common/include")
   target_compile_definitions(emu_unit_parallel_rsp_halt_gate_test PRIVATE
     PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2)
   target_compile_options(emu_unit_parallel_rsp_halt_gate_test PRIVATE -msse2 -fcommon)
-  target_link_libraries(emu_unit_parallel_rsp_halt_gate_test PRIVATE pthread)
+  target_link_libraries(emu_unit_parallel_rsp_halt_gate_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.parallel_rsp_halt_gate COMMAND emu_unit_parallel_rsp_halt_gate_test)
   set_tests_properties(emu.unit.parallel_rsp_halt_gate PROPERTIES TIMEOUT 10)
 
@@ -223,24 +217,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     emu_unit_rsp_state_roundtrip_test.cpp
     "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
-    "${parallel_rsp_dir}/parallel.cpp"
-    "${parallel_rsp_dir}/rsp_disasm.cpp"
-    "${parallel_rsp_dir}/rsp_jit.cpp"
-    "${parallel_rsp_dir}/jit_allocator.cpp"
-    "${parallel_rsp_dir}/arch/simd/rsp/rsp_core.cpp"
-    ${parallel_rsp_core_sources}
-    "${parallel_rsp_dir}/lightning/lib/jit_disasm.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_memory.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_names.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_note.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_print.c"
-    "${parallel_rsp_dir}/lightning/lib/jit_size.c"
-    "${parallel_rsp_dir}/lightning/lib/lightning.c")
+    ${parallel_rsp_sources})
   target_include_directories(emu_unit_rsp_state_roundtrip_test PRIVATE
     "${parallel_rsp_dir}"
     "${parallel_rsp_dir}/arch/simd/rsp"
-    "${parallel_rsp_dir}/arch/x86_64/rsp"
-    "${parallel_rsp_dir}/lightning/include"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
     "${CMAKE_SOURCE_DIR}/libretro-common/include"
@@ -248,7 +228,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   target_compile_definitions(emu_unit_rsp_state_roundtrip_test PRIVATE
     PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
   target_compile_options(emu_unit_rsp_state_roundtrip_test PRIVATE -msse2 -fcommon)
-  target_link_libraries(emu_unit_rsp_state_roundtrip_test PRIVATE pthread)
+  target_link_libraries(emu_unit_rsp_state_roundtrip_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_state_roundtrip COMMAND emu_unit_rsp_state_roundtrip_test)
   set_tests_properties(emu.unit.rsp_state_roundtrip PROPERTIES TIMEOUT 10)
 endif()

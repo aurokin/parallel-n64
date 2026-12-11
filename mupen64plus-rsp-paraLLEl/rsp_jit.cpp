@@ -1,123 +1,224 @@
+// The RSP recompiler: region discovery, the block cache and dispatcher, and
+// code generation for control flow and the scalar unit. The vector unit is in
+// rsp_jit_vu.cpp.
+//
+// Region shape, delay slot handling and the scalar semantics follow the
+// previous GNU Lightning backend of paraLLEl-RSP (Hans-Kristian Arntzen, MIT),
+// which this file replaces; the code generator is new and emits through
+// asmjit's portable ujit layer.
+
 #include "rsp_jit.hpp"
 #include "rsp_disasm.hpp"
-#include <utility>
-#include <assert.h>
+#include "rsp_jit_compiler.hpp"
 
-using namespace std;
+#include <algorithm>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unordered_map>
 
-//#define TRACE
-//#define TRACE_ENTER
-//#define TRACE_DISASM
-
-// We're only guaranteed 3 V registers (x86).
-#define JIT_REGISTER_STATE JIT_V0
-#define JIT_REGISTER_DMEM JIT_V1
-#define JIT_REGISTER_INDIRECT_PC JIT_V2
-
-#define JIT_REGISTER_MODE JIT_R1
-#define JIT_REGISTER_NEXT_PC JIT_R0
-
-#define JIT_FRAME_SIZE 256
-
-#if __WORDSIZE == 32
-#undef jit_ldxr_ui
-#define jit_ldxr_ui jit_ldxr_i
-#undef jit_ldxi_ui
-#define jit_ldxi_ui jit_ldxi_i
-#endif
+using namespace asmjit;
+using namespace asmjit::ujit;
 
 namespace RSP
 {
 namespace JIT
 {
-CPU::CPU()
+static_assert(offsetof(Context, state) == 0, "Generated code and the C helpers share the state pointer.");
+
+// Compiled code is dropped wholesale when it grows past this. Regions are
+// keyed by their contents, so a title recompiles only what it still runs.
+static const size_t CODE_CACHE_LIMIT = 64u * 1024u * 1024u;
+
+// ------------------------------------------------------------ code generation levels
+
+static std::vector<CodegenLevel> build_levels()
 {
-	init_jit("RSP");
-	init_jit_thunks();
+	std::vector<CodegenLevel> table;
+	const CpuFeatures &host = CpuInfo::host().features();
+
+#if defined(ASMJIT_UJIT_X86)
+	// Fixed feature sets, so one level generates the same code on every host
+	// that has it. AVX-512 is never used: it changes nothing for 128-bit
+	// integer lanes that the differential test would not have to cover again.
+	auto subset = [&host](std::initializer_list<uint32_t> ids) {
+		CpuFeatures features;
+		for (uint32_t id : ids)
+			if (host.has(id))
+				features.add(id);
+		return features;
+	};
+	using X86 = CpuFeatures::X86;
+
+	CpuFeatures sse2 = subset({ X86::kSSE, X86::kSSE2 });
+	CpuFeatures sse41 = subset({ X86::kSSE, X86::kSSE2, X86::kSSE3, X86::kSSSE3, X86::kSSE4_1 });
+	CpuFeatures avx2 = subset({ X86::kSSE, X86::kSSE2, X86::kSSE3, X86::kSSSE3, X86::kSSE4_1, X86::kSSE4_2, X86::kPOPCNT,
+	                            X86::kAVX, X86::kAVX2, X86::kBMI, X86::kBMI2, X86::kLZCNT, X86::kMOVBE });
+
+	table.push_back({ "reference", false, sse2 });
+	table.push_back({ "sse2", true, sse2 });
+	if (host.has(X86::kSSSE3) && host.has(X86::kSSE4_1))
+		table.push_back({ "sse4.1", true, sse41 });
+	if (host.has(X86::kAVX2))
+		table.push_back({ "avx2", true, avx2 });
+#else
+	table.push_back({ "reference", false, host });
+	table.push_back({ "asimd", true, host });
+#endif
+	return table;
 }
 
-CPU::~CPU()
+static const std::vector<CodegenLevel> &levels()
 {
-	finish_jit();
+	static const std::vector<CodegenLevel> table = build_levels();
+	return table;
 }
 
-void CPU::invalidate_imem()
-{
-	for (unsigned i = 0; i < CODE_BLOCKS; i++)
-		if (memcmp(cached_imem + i * CODE_BLOCK_WORDS, state.imem + i * CODE_BLOCK_WORDS, CODE_BLOCK_SIZE))
-			state.dirty_blocks |= (0x3 << i) >> 1;
-}
+// ------------------------------------------------------------------- block cache
 
-void CPU::invalidate_code()
+struct FatalErrors : public ErrorHandler
 {
-	if (!state.dirty_blocks)
-		return;
-
-	for (unsigned i = 0; i < CODE_BLOCKS; i++)
+	void handle_error(Error, const char *message, BaseEmitter *) override
 	{
-		if (state.dirty_blocks & (1 << i))
+		// A failed emit leaves no code to fall back to; the previous backend
+		// aborted on its allocation failures in the same way.
+		fprintf(stderr, "paraLLEl-RSP: code generation failed: %s\n", message);
+		abort();
+	}
+};
+
+struct CPU::Impl
+{
+	Context ctx;
+
+	// Entry points by instruction word; cleared for a code block when its IMEM
+	// words change.
+	BlockFn blocks[IMEM_WORDS] = {};
+	alignas(64) uint32_t cached_imem[IMEM_WORDS] = {};
+
+	// Every region compiled so far, by entry word and content hash, so
+	// microcode that is reloaded finds its code again. A machine-time stage
+	// that compiles per pipeline entry state extends this key (and `blocks`)
+	// with that state.
+	std::unordered_map<uint64_t, BlockFn> cached_blocks[IMEM_WORDS];
+
+	JitRuntime runtime;
+	size_t code_bytes = 0;
+	unsigned level = 0;
+
+	Impl()
+	{
+		level = unsigned(levels().size()) - 1;
+
+		static const uint8_t lane[16][8] = {
+			{ 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 1, 2, 3, 4, 5, 6, 7 }, { 0, 0, 2, 2, 4, 4, 6, 6 }, { 1, 1, 3, 3, 5, 5, 7, 7 },
+			{ 0, 0, 0, 0, 4, 4, 4, 4 }, { 1, 1, 1, 1, 5, 5, 5, 5 }, { 2, 2, 2, 2, 6, 6, 6, 6 }, { 3, 3, 3, 3, 7, 7, 7, 7 },
+			{ 0, 0, 0, 0, 0, 0, 0, 0 }, { 1, 1, 1, 1, 1, 1, 1, 1 }, { 2, 2, 2, 2, 2, 2, 2, 2 }, { 3, 3, 3, 3, 3, 3, 3, 3 },
+			{ 4, 4, 4, 4, 4, 4, 4, 4 }, { 5, 5, 5, 5, 5, 5, 5, 5 }, { 6, 6, 6, 6, 6, 6, 6, 6 }, { 7, 7, 7, 7, 7, 7, 7, 7 },
+		};
+		for (unsigned e = 0; e < 16; e++)
 		{
-			memset(blocks + i * CODE_BLOCK_WORDS, 0, CODE_BLOCK_WORDS * sizeof(blocks[0]));
-			memcpy(cached_imem + i * CODE_BLOCK_WORDS, state.imem + i * CODE_BLOCK_WORDS, CODE_BLOCK_SIZE);
+			for (unsigned i = 0; i < 8; i++)
+			{
+				ctx.k.element_key[e][2 * i] = uint8_t(2 * lane[e][i]);
+				ctx.k.element_key[e][2 * i + 1] = uint8_t(2 * lane[e][i] + 1);
+			}
 		}
+		for (unsigned i = 0; i < 8; i++)
+			ctx.k.lane_bit[i] = uint16_t(1u << i);
+		for (unsigned n = 0; n <= 8; n++)
+			for (unsigned i = 0; i < 8; i++)
+				ctx.k.lane_mask[n][i] = i < n ? 0xffff : 0;
 	}
 
-	state.dirty_blocks = 0;
-}
+	void flush_code()
+	{
+		memset(blocks, 0, sizeof(blocks));
+		for (auto &map : cached_blocks)
+			map.clear();
+		// A hard reset: asmjit 1.25.0's soft reset re-inserts the block it
+		// keeps with stale tree links, and the next allocation crashes.
+		runtime.reset(ResetPolicy::kHard);
+		code_bytes = 0;
+	}
 
-// Need super-fast hash here.
-uint64_t CPU::hash_imem(unsigned pc, unsigned count) const
+	void invalidate_code()
+	{
+		CPUState &state = ctx.state;
+		if (!state.dirty_blocks)
+			return;
+
+		for (unsigned i = 0; i < CODE_BLOCKS; i++)
+		{
+			if (state.dirty_blocks & (1 << i))
+			{
+				memset(blocks + i * CODE_BLOCK_WORDS, 0, CODE_BLOCK_WORDS * sizeof(blocks[0]));
+				memcpy(cached_imem + i * CODE_BLOCK_WORDS, state.imem + i * CODE_BLOCK_WORDS, CODE_BLOCK_SIZE);
+			}
+		}
+
+		state.dirty_blocks = 0;
+	}
+
+	// FNV-1 over the region's words, its position and its length.
+	uint64_t hash_imem(unsigned pc, unsigned count) const
+	{
+		const uint32_t *data = ctx.state.imem + pc;
+		uint64_t h = 0xcbf29ce484222325ull;
+		h = (h * 0x100000001b3ull) ^ pc;
+		h = (h * 0x100000001b3ull) ^ count;
+		for (unsigned i = 0; i < count; i++)
+			h = (h * 0x100000001b3ull) ^ data[i];
+		return h;
+	}
+
+	unsigned analyze_static_end(unsigned pc, unsigned end) const;
+	BlockFn compile(unsigned word_pc, unsigned count);
+
+	BlockFn get_block(uint32_t pc)
+	{
+		pc &= IMEM_SIZE - 1;
+		uint32_t word_pc = pc >> 2;
+		BlockFn &block = blocks[word_pc];
+
+		if (!block)
+		{
+			// A region runs to the end of the next code block at most, and
+			// stops where straight-line execution must end.
+			unsigned end = (pc + (CODE_BLOCK_SIZE * 2)) >> CODE_BLOCK_SIZE_LOG2;
+			end <<= CODE_BLOCK_SIZE_LOG2 - 2;
+			end = std::min(end, unsigned(IMEM_SIZE >> 2));
+			end = analyze_static_end(word_pc, end);
+
+			uint64_t hash = hash_imem(word_pc, end - word_pc);
+			auto itr = cached_blocks[word_pc].find(hash);
+			if (itr != cached_blocks[word_pc].end())
+				block = itr->second;
+			else
+			{
+				// Only between blocks, so no compiled code is on the stack.
+				if (code_bytes > CODE_CACHE_LIMIT)
+					flush_code();
+				block = compile(word_pc, end - word_pc);
+				cached_blocks[word_pc][hash] = block;
+			}
+		}
+		return block;
+	}
+};
+
+// Scans IMEM for the logical end of the instruction stream that starts at
+// `pc`: where execution must stop, unless a forward branch inside the region
+// jumps past that point. Never goes beyond `end`.
+unsigned CPU::Impl::analyze_static_end(unsigned pc, unsigned end) const
 {
-	size_t size = count;
-
-	// FNV-1.
-	const auto *data = state.imem + pc;
-	uint64_t h = 0xcbf29ce484222325ull;
-	h = (h * 0x100000001b3ull) ^ pc;
-	h = (h * 0x100000001b3ull) ^ count;
-	for (size_t i = 0; i < size; i++)
-		h = (h * 0x100000001b3ull) ^ data[i];
-	return h;
-}
-
-#ifdef TRACE
-static uint64_t hash_registers(const CPUState *rsp)
-{
-	const auto *data = rsp->sr;
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (size_t i = 1; i < 32; i++)
-		h = (h * 0x100000001b3ull) ^ data[i];
-
-	data = reinterpret_cast<const uint32_t *>(&rsp->cp2);
-	unsigned words = sizeof(rsp->cp2) >> 2;
-	for (size_t i = 0; i < words; i++)
-		h = (h * 0x100000001b3ull) ^ data[i];
-
-	return h;
-}
-
-static uint64_t hash_dmem(const CPUState *rsp)
-{
-	const auto *data = rsp->dmem;
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (size_t i = 0; i < 1024; i++)
-		h = (h * 0x100000001b3ull) ^ data[i];
-	return h;
-}
-#endif
-
-unsigned CPU::analyze_static_end(unsigned pc, unsigned end)
-{
-	// Scans through IMEM and finds the logical "end" of the instruction stream.
-	// A logical end of the instruction stream is where execution must terminate.
-	// If we have forward branches into this block, i.e. gotos, they extend the execution stream.
-	// However, we cannot execute beyond end.
+	const uint32_t *imem = ctx.state.imem;
 	unsigned max_static_pc = pc;
 	unsigned count = end - pc;
 
 	for (unsigned i = 0; i < count; i++)
 	{
-		uint32_t instr = state.imem[pc + i];
+		uint32_t instr = imem[pc + i];
 		uint32_t type = instr >> 26;
 		uint32_t target;
 
@@ -130,7 +231,7 @@ unsigned CPU::analyze_static_end(unsigned pc, unsigned end)
 		else
 			forward_goto = true;
 
-		// VU
+		// Vector unit.
 		if ((instr >> 25) == 0x25)
 			continue;
 
@@ -141,22 +242,16 @@ unsigned CPU::analyze_static_end(unsigned pc, unsigned end)
 			{
 			case 010:
 			case 011:
-				// JR and JALR always terminate execution of the block.
-				// We execute the next instruction via delay slot and exit.
-				// Unless we can branch past the JR
-				// (max_static_pc will be higher than expected),
-				// this will be the static end.
+				// JR and JALR end the region after their delay slot, unless a
+				// branch goes past them.
 				if (!forward_goto)
-				{
-					max_static_pc = max(pc + i + 2, max_static_pc);
-					goto end;
-				}
+					return std::min(std::max(pc + i + 2, max_static_pc), end);
 				break;
 
 			case 015:
 				// BREAK always terminates.
 				if (!forward_goto)
-					goto end;
+					return std::min(max_static_pc, end);
 				break;
 
 			default:
@@ -171,10 +266,9 @@ unsigned CPU::analyze_static_end(unsigned pc, unsigned end)
 			case 001: // BGEZ
 			case 021: // BGEZAL
 			case 020: // BLTZAL
-				// TODO/Optimization: Handle static branch case where $0 is used.
 				target = (pc + i + 1 + instr) & 0x3ff;
-				if (target >= pc && target < end) // goto
-					max_static_pc = max(max_static_pc, target + 1);
+				if (target >= pc && target < end)
+					max_static_pc = std::max(max_static_pc, target + 1);
 				break;
 
 			default:
@@ -184,1577 +278,17 @@ unsigned CPU::analyze_static_end(unsigned pc, unsigned end)
 
 		case 002: // J
 		case 003: // JAL
-			// Where we choose to end the block here is critical for performance, since otherwise
-			// we end up hashing a lot of garbage as it turns out ...
-
-			// J is resolved by goto. Same with JAL if call target happens to be inside the block.
+			// Where a region ends decides how much gets hashed and compiled:
+			// a jump nothing branches past ends it after the delay slot.
 			target = instr & 0x3ff;
-			if (target >= pc && target < end) // goto
+			if (target >= pc && target < end)
 			{
-				// J is a static jump, so if we aren't branching
-				// past this instruction and we're branching backwards,
-				// we can end the block here.
 				if (!forward_goto)
-				{
-					max_static_pc = max(pc + i + 2, max_static_pc);
-					goto end;
-				}
-				else
-					max_static_pc = max(max_static_pc, target + 1);
+					return std::min(std::max(pc + i + 2, max_static_pc), end);
+				max_static_pc = std::max(max_static_pc, target + 1);
 			}
 			else if (!forward_goto)
-			{
-				// If we have static branch outside our block,
-				// we terminate the block.
-				max_static_pc = max(pc + i + 2, max_static_pc);
-				goto end;
-			}
-			break;
-
-		case 004: // BEQ
-		case 005: // BNE
-		case 006: // BLEZ
-		case 007: // BGTZ
-			// TODO/Optimization: Handle static branch case where $0 is used.
-			target = (pc + i + 1 + instr) & 0x3ff;
-			if (target >= pc && target < end) // goto
-				max_static_pc = max(max_static_pc, target + 1);
-			break;
-
-		default:
-			break;
-		}
-	}
-
-end:
-	unsigned ret = min(max_static_pc, end);
-	return ret;
-}
-
-extern "C"
-{
-#define BYTE_ENDIAN_FIXUP(x, off) ((((x) + (off)) ^ 3) & 0xfffu)
-	static Func rsp_enter(void *cpu, unsigned pc)
-	{
-		return static_cast<CPU *>(cpu)->get_jit_block(pc);
-	}
-
-	static jit_word_t rsp_unaligned_lh(const uint8_t *dram, jit_word_t addr)
-	{
-		auto off0 = BYTE_ENDIAN_FIXUP(addr, 0);
-		auto off1 = BYTE_ENDIAN_FIXUP(addr, 1);
-		return jit_word_t(int16_t((dram[off0] << 8) |
-		                          (dram[off1] << 0)));
-	}
-
-	static jit_word_t rsp_unaligned_lw(const uint8_t *dram, jit_word_t addr)
-	{
-		auto off0 = BYTE_ENDIAN_FIXUP(addr, 0);
-		auto off1 = BYTE_ENDIAN_FIXUP(addr, 1);
-		auto off2 = BYTE_ENDIAN_FIXUP(addr, 2);
-		auto off3 = BYTE_ENDIAN_FIXUP(addr, 3);
-
-		// To sign extend, or not to sign extend, hm ...
-		return jit_word_t((int32_t(dram[off0]) << 24) |
-		                  (int32_t(dram[off1]) << 16) |
-		                  (int32_t(dram[off2]) << 8) |
-		                  (int32_t(dram[off3]) << 0));
-	}
-
-	static jit_uword_t rsp_unaligned_lhu(const uint8_t *dram, jit_word_t addr)
-	{
-		auto off0 = BYTE_ENDIAN_FIXUP(addr, 0);
-		auto off1 = BYTE_ENDIAN_FIXUP(addr, 1);
-		return jit_word_t(uint16_t((dram[off0] << 8) |
-		                          (dram[off1] << 0)));
-	}
-
-	static void rsp_unaligned_sh(uint8_t *dram, jit_word_t addr, jit_word_t data)
-	{
-		auto off0 = BYTE_ENDIAN_FIXUP(addr, 0);
-		auto off1 = BYTE_ENDIAN_FIXUP(addr, 1);
-		dram[off0] = (data >> 8) & 0xff;
-		dram[off1] = (data >> 0) & 0xff;
-	}
-
-	static void rsp_unaligned_sw(uint8_t *dram, jit_word_t addr, jit_word_t data)
-	{
-		auto off0 = BYTE_ENDIAN_FIXUP(addr, 0);
-		auto off1 = BYTE_ENDIAN_FIXUP(addr, 1);
-		auto off2 = BYTE_ENDIAN_FIXUP(addr, 2);
-		auto off3 = BYTE_ENDIAN_FIXUP(addr, 3);
-
-		dram[off0] = (data >> 24) & 0xff;
-		dram[off1] = (data >> 16) & 0xff;
-		dram[off2] = (data >> 8) & 0xff;
-		dram[off3] = (data >> 0) & 0xff;
-	}
-
-#ifdef TRACE
-	static void rsp_report_pc(const CPUState *state, jit_uword_t pc, jit_uword_t instr)
-	{
-		auto disasm = disassemble(pc, instr);
-		disasm += " (" + std::to_string(hash_registers(state)) + ") (" + std::to_string(hash_dmem(state)) + ")";
-		puts(disasm.c_str());
-	}
-#endif
-
-#ifdef TRACE_ENTER
-	static void rsp_report_enter(jit_uword_t pc)
-	{
-		printf("  ... Enter 0x%03x ...  ", unsigned(pc & 0xffcu));
-	}
-#endif
-}
-
-void CPU::jit_save_indirect_register(jit_state_t *_jit, unsigned mips_register)
-{
-	unsigned jit_reg = regs.load_mips_register_noext(_jit, mips_register);
-	jit_movr(JIT_REGISTER_INDIRECT_PC, jit_reg);
-	regs.unlock_mips_register(mips_register);
-}
-
-void CPU::jit_save_illegal_indirect_register(jit_state_t *_jit)
-{
-	jit_stxi(-JIT_FRAME_SIZE + 3 * sizeof(jit_word_t), JIT_FP, JIT_REGISTER_INDIRECT_PC);
-}
-
-void CPU::jit_load_indirect_register(jit_state_t *_jit, unsigned jit_reg)
-{
-	jit_movr(jit_reg, JIT_REGISTER_INDIRECT_PC);
-}
-
-void CPU::jit_load_illegal_indirect_register(jit_state_t *_jit, unsigned jit_reg)
-{
-	jit_ldxi(jit_reg, JIT_FP, -JIT_FRAME_SIZE + 3 * sizeof(jit_word_t));
-}
-
-void CPU::jit_begin_call(jit_state_t *_jit)
-{
-	// Workarounds weird Lightning behavior around register usage.
-	// It has been observed that EBX (V0) is clobbered on x86 Linux when
-	// calling out to C code.
-	jit_live(JIT_REGISTER_STATE);
-	jit_live(JIT_REGISTER_DMEM);
-	jit_live(JIT_REGISTER_INDIRECT_PC);
-
-	jit_prepare();
-}
-
-void CPU::jit_end_call(jit_state_t *_jit, jit_pointer_t ptr)
-{
-	jit_finishi(ptr);
-
-	// Workarounds weird Lightning behavior around register usage.
-	// It has been observed that EBX (V0) is clobbered on x86 Linux when
-	// calling out to C code.
-	jit_live(JIT_REGISTER_STATE);
-	jit_live(JIT_REGISTER_DMEM);
-	jit_live(JIT_REGISTER_INDIRECT_PC);
-}
-
-void CPU::jit_save_illegal_cond_branch_taken(jit_state_t *_jit)
-{
-	unsigned cond_reg = regs.load_mips_register_noext(_jit, RegisterCache::COND_BRANCH_TAKEN);
-	jit_stxi(-JIT_FRAME_SIZE + sizeof(jit_word_t), JIT_FP, cond_reg);
-	regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-}
-
-void CPU::jit_restore_illegal_cond_branch_taken(jit_state_t *_jit, unsigned reg)
-{
-	jit_ldxi(reg, JIT_FP, -JIT_FRAME_SIZE + sizeof(jit_word_t));
-}
-
-void CPU::jit_clear_illegal_cond_branch_taken(jit_state_t *_jit, unsigned tmp_reg)
-{
-	jit_movi(tmp_reg, 0);
-	jit_stxi(-JIT_FRAME_SIZE + sizeof(jit_word_t), JIT_FP, tmp_reg);
-}
-
-void CPU::init_jit_thunks()
-{
-	jit_state_t *_jit = jit_new_state();
-
-	jit_prolog();
-
-	// Saves registers from C++ code.
-	jit_frame(JIT_FRAME_SIZE);
-	auto *state = jit_arg();
-
-	// These registers remain fixed and all called thunks will poke into these registers as necessary.
-	jit_getarg(JIT_REGISTER_STATE, state);
-	jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, pc));
-	jit_ldxi(JIT_REGISTER_DMEM, JIT_REGISTER_STATE, offsetof(CPUState, dmem));
-
-	// When thunks need non-local goto, they jump here.
-	auto *entry_label = jit_indirect();
-
-#ifdef TRACE_ENTER
-	{
-		// Save PC.
-		jit_stxi_i(offsetof(CPUState, pc), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
-		jit_prepare();
-		jit_pushargr(JIT_REGISTER_NEXT_PC);
-		jit_finishi(reinterpret_cast<jit_pointer_t>(rsp_report_enter));
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, pc));
-	}
-#endif
-
-	jit_prepare();
-	jit_pushargr(JIT_REGISTER_STATE);
-	jit_pushargr(JIT_REGISTER_NEXT_PC);
-	jit_finishi(reinterpret_cast<jit_pointer_t>(rsp_enter));
-	jit_retval(JIT_REGISTER_NEXT_PC);
-
-	// Jump to thunk.
-
-	// Clear out branch delay slots.
-	jit_clear_illegal_cond_branch_taken(_jit, JIT_REGISTER_MODE);
-	jit_stxi_i(offsetof(CPUState, sr) + RegisterCache::COND_BRANCH_TAKEN * 4, JIT_REGISTER_STATE, JIT_REGISTER_MODE);
-
-	jit_jmpr(JIT_REGISTER_NEXT_PC);
-
-	// When we want to return, JIT thunks will jump here.
-	auto *return_label = jit_indirect();
-
-	// Save PC.
-	jit_stxi_i(offsetof(CPUState, pc), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
-
-	// Return status. This register is considered common for all thunks.
-	jit_retr(JIT_REGISTER_MODE);
-
-	jit_realize();
-	jit_word_t code_size;
-	jit_get_code(&code_size);
-	void *thunk_code = allocator.allocate_code(code_size);
-	if (!thunk_code)
-		abort();
-	jit_set_code(thunk_code, code_size);
-
-	thunks.enter_frame = reinterpret_cast<int (*)(void *)>(jit_emit());
-	thunks.enter_thunk = jit_address(entry_label);
-	thunks.return_thunk = jit_address(return_label);
-
-	//printf(" === DISASM ===\n");
-	//jit_disassemble();
-	jit_clear_state();
-	//printf(" === END DISASM ===\n");
-	jit_destroy_state();
-
-	if (!Allocator::commit_code(thunk_code, code_size))
-		abort();
-}
-
-Func CPU::get_jit_block(uint32_t pc)
-{
-	pc &= IMEM_SIZE - 1;
-	uint32_t word_pc = pc >> 2;
-	auto &block = blocks[word_pc];
-
-	if (!block)
-	{
-		unsigned end = (pc + (CODE_BLOCK_SIZE * 2)) >> CODE_BLOCK_SIZE_LOG2;
-		end <<= CODE_BLOCK_SIZE_LOG2 - 2;
-		end = min(end, unsigned(IMEM_SIZE >> 2));
-		end = analyze_static_end(word_pc, end);
-
-		uint64_t hash = hash_imem(word_pc, end - word_pc);
-		auto &ptr = cached_blocks[word_pc][hash];
-		if (ptr)
-			block = ptr;
-		else
-			block = ptr = jit_region(hash, word_pc, end - word_pc);
-	}
-	return block;
-}
-
-/* On Win64 the generated entry frame saves and restores xmm6-xmm15 as
- * doubles, which zeroes their upper halves.  Declaring them clobbered here
- * makes this frame save and restore them in full for its callers. */
-#if defined(__GNUC__) && defined(__x86_64__) && (defined(_WIN32) || defined(__CYGWIN__))
-#define RSP_JIT_ENTER_NOINLINE __attribute__((noinline))
-#define RSP_JIT_ENTER_CLOBBER_XMM() \
-	__asm__ __volatile__("" ::: "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", \
-	                     "xmm11", "xmm12", "xmm13", "xmm14", "xmm15")
-#else
-#define RSP_JIT_ENTER_NOINLINE
-#define RSP_JIT_ENTER_CLOBBER_XMM() ((void)0)
-#endif
-
-RSP_JIT_ENTER_NOINLINE int CPU::enter(uint32_t pc)
-{
-	int ret;
-
-	// Top level enter.
-	state.pc = pc;
-	static_assert(offsetof(CPU, state) == 0, "CPU state must lie on first byte.");
-	ret = thunks.enter_frame(this);
-	RSP_JIT_ENTER_CLOBBER_XMM();
-	return ret;
-}
-
-void CPU::jit_end_of_block(jit_state_t *_jit, uint32_t pc, const CPU::InstructionInfo &last_info)
-{
-	// If we run off the end of a block with a pending delay slot, we need to move it to CPUState.
-	// We always branch to the next PC, and the delay slot will be handled after the first instruction in next block.
-
-	unsigned cond_branch_reg = 0;
-	if (last_info.branch && last_info.conditional)
-	{
-		cond_branch_reg = regs.load_mips_register_noext(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-	}
-	unsigned scratch_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-	regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-	regs.flush_register_window(_jit);
-
-	jit_node_t *forward = nullptr;
-	if (last_info.branch)
-	{
-		if (last_info.conditional)
-			forward = jit_beqi(cond_branch_reg, 0);
-
-		if (last_info.indirect)
-			jit_load_indirect_register(_jit, scratch_reg);
-		else
-			jit_movi(scratch_reg, last_info.branch_target);
-		jit_stxi_i(offsetof(CPUState, branch_target), JIT_REGISTER_STATE, scratch_reg);
-		jit_movi(scratch_reg, 1);
-		jit_stxi_i(offsetof(CPUState, has_delay_slot), JIT_REGISTER_STATE, scratch_reg);
-	}
-
-	if (forward)
-		jit_patch(forward);
-	jit_movi(JIT_REGISTER_NEXT_PC, pc);
-	jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
-}
-
-void CPU::jit_handle_impossible_delay_slot(jit_state_t *_jit, const InstructionInfo &info,
-                                           const InstructionInfo &last_info, uint32_t base_pc,
-                                           uint32_t end_pc)
-{
-	unsigned cond_branch_reg = regs.load_mips_register_noext(_jit, RegisterCache::COND_BRANCH_TAKEN);
-	unsigned scratch_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-	unsigned illegal_cond_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER1);
-
-	regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-	regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-	regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER1);
-	regs.flush_register_window(_jit);
-	// We can still use the registers after flushing,
-	// but we cannot call on the register cache any more until we resolve the branch.
-
-	// A case here would be:
-	// beq r0, r1, somewhere
-	// beq r1, r2, somewhere
-	// <-- we are here ...
-	// add r0, r1, r2
-
-	// This case should normally never happen, but you never know what happens on a fixed platform ...
-	// Cond branch information for the first branch is found in JIT_FP[-JIT_FRAME_SIZE].
-	// Cond branch information for the second branch is found in COND_BRANCH_TAKEN.
-
-	// If the first branch was taken, we will transfer control, but we will never use a local goto here
-	// since we potentially need to set the has_delay_slot argument.
-	// If the first branch is not taken, we will defer any control transfer until the next instruction, nothing happens,
-	// except that FP[0] is cleared.
-
-	jit_node_t *nobranch = nullptr;
-	if (last_info.conditional)
-	{
-		jit_restore_illegal_cond_branch_taken(_jit, illegal_cond_reg);
-		jit_clear_illegal_cond_branch_taken(_jit, scratch_reg);
-		nobranch = jit_beqi(illegal_cond_reg, 0);
-	}
-	else
-		jit_clear_illegal_cond_branch_taken(_jit, cond_branch_reg);
-
-	// ... But do we have a delay slot to take care of?
-	if (!info.conditional)
-		jit_movi(cond_branch_reg, 1);
-	jit_stxi_i(offsetof(CPUState, has_delay_slot), JIT_REGISTER_STATE, cond_branch_reg);
-
-	if (info.indirect)
-		jit_load_indirect_register(_jit, cond_branch_reg);
-	else
-		jit_movi(cond_branch_reg, info.branch_target);
-	jit_stxi_i(offsetof(CPUState, branch_target), JIT_REGISTER_STATE, cond_branch_reg);
-
-	// We are done with register use.
-
-	// Here we *will* take the branch.
-	if (last_info.indirect)
-		jit_load_illegal_indirect_register(_jit, JIT_REGISTER_NEXT_PC);
-	else
-		jit_movi(JIT_REGISTER_NEXT_PC, last_info.branch_target);
-
-	jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
-
-	if (nobranch)
-		jit_patch(nobranch);
-}
-
-void CPU::jit_handle_delay_slot(jit_state_t *_jit, const InstructionInfo &last_info,
-                                uint32_t base_pc, uint32_t end_pc)
-{
-	unsigned scratch_cond_reg = 0;
-	if (last_info.conditional)
-	{
-		regs.load_mips_register_noext(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		unsigned cond_branch_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-
-		scratch_cond_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-
-		// Clear out branch state.
-		jit_movr(scratch_cond_reg, cond_branch_reg);
-		jit_movi(cond_branch_reg, 0);
-
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-	}
-	else
-	{
-		unsigned cond_branch_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		jit_movi(cond_branch_reg, 0);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-	}
-	regs.flush_register_window(_jit);
-
-	if (last_info.conditional)
-	{
-		if (!last_info.indirect && last_info.branch_target >= base_pc && last_info.branch_target < end_pc)
-		{
-			// Patch this up later.
-			unsigned local_index = (last_info.branch_target - base_pc) >> 2;
-			local_branches.push_back({ jit_bnei(scratch_cond_reg, 0), local_index });
-		}
-		else
-		{
-			auto *no_branch = jit_beqi(scratch_cond_reg, 0);
-			if (last_info.indirect)
-				jit_load_indirect_register(_jit, JIT_REGISTER_NEXT_PC);
-			else
-				jit_movi(JIT_REGISTER_NEXT_PC, last_info.branch_target);
-			jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
-			jit_patch(no_branch);
-		}
-	}
-	else
-	{
-		if (!last_info.indirect && last_info.branch_target >= base_pc && last_info.branch_target < end_pc)
-		{
-			// Patch this up later.
-			unsigned local_index = (last_info.branch_target - base_pc) >> 2;
-			local_branches.push_back({ jit_jmpi(), local_index });
-		}
-		else
-		{
-			if (last_info.indirect)
-				jit_load_indirect_register(_jit, JIT_REGISTER_NEXT_PC);
-			else
-				jit_movi(JIT_REGISTER_NEXT_PC, last_info.branch_target);
-			jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
-		}
-	}
-}
-
-void CPU::jit_exit(jit_state_t *_jit, uint32_t pc, const InstructionInfo &last_info,
-                   ReturnMode mode, bool first_instruction)
-{
-	regs.flush_register_window(_jit);
-	jit_movi(JIT_REGISTER_MODE, mode);
-	jit_exit_dynamic(_jit, pc, last_info, first_instruction);
-}
-
-void CPU::jit_exit_dynamic(jit_state_t *_jit, uint32_t pc, const InstructionInfo &last_info, bool first_instruction)
-{
-	// We must not touch REGISTER_MODE / TMP1 here, fortunately we don't need to.
-	if (first_instruction)
-	{
-		// Need to consider that we need to move delay slot to PC.
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, has_delay_slot));
-
-		auto *latent_delay_slot = jit_bnei(JIT_REGISTER_NEXT_PC, 0);
-
-		// Common case.
-		// Immediately exit.
-		jit_movi(JIT_REGISTER_NEXT_PC, (pc + 4) & 0xffcu);
-		jit_patch_abs(jit_jmpi(), thunks.return_thunk);
-
-		// If we had a latent delay slot, we handle it here.
-		jit_patch(latent_delay_slot);
-
-		// jit_exit is never called from a branch instruction, so we do not have to handle double branch delay slots here.
-		jit_movi(JIT_REGISTER_NEXT_PC, 0);
-		jit_stxi_i(offsetof(CPUState, has_delay_slot), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, branch_target));
-	}
-	else if (!last_info.branch)
-	{
-		// Immediately exit.
-		jit_movi(JIT_REGISTER_NEXT_PC, (pc + 4) & 0xffcu);
-	}
-	else if (!last_info.indirect && !last_info.conditional)
-	{
-		// Redirect PC to whatever value we were supposed to branch to.
-		jit_movi(JIT_REGISTER_NEXT_PC, last_info.branch_target);
-	}
-	else if (!last_info.conditional)
-	{
-		// We have an indirect branch, load that register into PC.
-		jit_load_indirect_register(_jit, JIT_REGISTER_NEXT_PC);
-	}
-	else if (last_info.indirect)
-	{
-		// Indirect conditional branch.
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE,
-		           offsetof(CPUState, sr) + RegisterCache::COND_BRANCH_TAKEN * 4);
-		auto *node = jit_beqi(JIT_REGISTER_NEXT_PC, 0);
-		jit_load_indirect_register(_jit, JIT_REGISTER_NEXT_PC);
-		auto *to_end = jit_jmpi();
-		jit_patch(node);
-		jit_movi(JIT_REGISTER_NEXT_PC, (pc + 4) & 0xffcu);
-		jit_patch(to_end);
-	}
-	else
-	{
-		// Direct conditional branch.
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE,
-		           offsetof(CPUState, sr) + RegisterCache::COND_BRANCH_TAKEN * 4);
-		auto *node = jit_beqi(JIT_REGISTER_NEXT_PC, 0);
-		jit_movi(JIT_REGISTER_NEXT_PC, last_info.branch_target);
-		auto *to_end = jit_jmpi();
-		jit_patch(node);
-		jit_movi(JIT_REGISTER_NEXT_PC, (pc + 4) & 0xffcu);
-		jit_patch(to_end);
-	}
-
-	jit_patch_abs(jit_jmpi(), thunks.return_thunk);
-}
-
-void CPU::jit_emit_store_operation(jit_state_t *_jit,
-                                   uint32_t pc, uint32_t instr,
-                                   void (*jit_emitter)(jit_state_t *jit, unsigned, unsigned, unsigned), const char *asmop,
-                                   jit_pointer_t rsp_unaligned_op,
-                                   uint32_t endian_flip,
-                                   const InstructionInfo &last_info)
-{
-	uint32_t align_mask = 3 - endian_flip;
-	unsigned rt = (instr >> 16) & 31;
-	int16_t simm = int16_t(instr);
-	unsigned rs = (instr >> 21) & 31;
-	unsigned rt_reg = regs.load_mips_register_noext(_jit, rt);
-	unsigned rs_reg = regs.load_mips_register_noext(_jit, rs);
-	unsigned rs_tmp_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-	jit_addi(rs_tmp_reg, rs_reg, simm);
-	jit_andi(rs_tmp_reg, rs_tmp_reg, 0xfffu);
-
-	// If we are unaligned, it gets very messy to JIT, so just thunk it out to C code.
-	jit_node_t *unaligned = nullptr;
-	if (align_mask)
-	{
-		regs.unlock_mips_register(rt);
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-		// We're going to call, so need to save caller-save register we care about.
-		regs.flush_caller_save_registers(_jit);
-
-		unaligned = jit_bmsi(rs_tmp_reg, align_mask);
-	}
-
-	// The MIPS is big endian, but the words are swapped per word in integration, so it's kinda little-endian,
-	// except we need to XOR the address for byte and half-word accesses.
-	if (endian_flip != 0)
-		jit_xori(rs_tmp_reg, rs_tmp_reg, endian_flip);
-
-	jit_emitter(_jit, rs_tmp_reg, JIT_REGISTER_DMEM, rt_reg);
-
-	jit_node_t *aligned = nullptr;
-	if (align_mask)
-	{
-		aligned = jit_jmpi();
-		jit_patch(unaligned);
-		jit_begin_call(_jit);
-		jit_pushargr(JIT_REGISTER_DMEM);
-		jit_pushargr(rs_tmp_reg);
-		jit_pushargr(rt_reg);
-		jit_end_call(_jit, rsp_unaligned_op);
-		jit_patch(aligned);
-	}
-	else
-	{
-		regs.unlock_mips_register(rt);
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-	}
-}
-
-// The RSP may or may not have a load-delay slot, but it doesn't seem to matter in practice, so just emulate without
-// a load-delay slot.
-
-void CPU::jit_emit_load_operation(jit_state_t *_jit,
-                                  uint32_t pc, uint32_t instr,
-                                  void (*jit_emitter)(jit_state_t *jit, unsigned, unsigned, unsigned), const char *asmop,
-                                  jit_pointer_t rsp_unaligned_op,
-                                  uint32_t endian_flip,
-                                  const InstructionInfo &last_info)
-{
-	uint32_t align_mask = endian_flip ^ 3;
-	unsigned rt = (instr >> 16) & 31;
-	if (rt == 0)
-		return;
-
-	int16_t simm = int16_t(instr);
-	unsigned rs = (instr >> 21) & 31;
-	unsigned rs_reg = regs.load_mips_register_noext(_jit, rs);
-	unsigned rs_tmp_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-	jit_addi(rs_tmp_reg, rs_reg, simm);
-	jit_andi(rs_tmp_reg, rs_tmp_reg, 0xfffu);
-
-	unsigned ret_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER1);
-
-	// If we are unaligned, it gets very messy to JIT, so just thunk it out to C code.
-	jit_node_t *unaligned = nullptr;
-	if (align_mask)
-	{
-		// Flush the register cache here since we might call.
-		// We will still use rs_reg/rt_reg, but they only live for this short burst only.
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER1);
-
-		regs.flush_caller_save_registers(_jit);
-		unaligned = jit_bmsi(rs_tmp_reg, align_mask);
-	}
-
-	// The MIPS is big endian, but the words are swapped per word in integration, so it's kinda little-endian,
-	// except we need to XOR the address for byte and half-word accesses.
-	if (endian_flip != 0)
-		jit_xori(rs_tmp_reg, rs_tmp_reg, endian_flip);
-
-	jit_emitter(_jit, ret_reg, JIT_REGISTER_DMEM, rs_tmp_reg);
-
-	jit_node_t *aligned = nullptr;
-	if (align_mask)
-	{
-		aligned = jit_jmpi();
-		jit_patch(unaligned);
-	}
-
-	if (align_mask)
-	{
-		// We're going to call, so need to save caller-save register we care about.
-		jit_begin_call(_jit);
-		jit_pushargr(JIT_REGISTER_DMEM);
-		jit_pushargr(rs_tmp_reg);
-		jit_end_call(_jit, rsp_unaligned_op);
-		jit_retval(ret_reg);
-		jit_patch(aligned);
-	}
-	else
-	{
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-		regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER1);
-	}
-
-	unsigned rt_reg = regs.modify_mips_register(_jit, rt);
-	jit_movr(rt_reg, ret_reg);
-	regs.unlock_mips_register(rt);
-}
-
-void CPU::jit_instruction(jit_state_t *_jit, uint32_t pc, uint32_t instr,
-                          InstructionInfo &info, const InstructionInfo &last_info,
-                          bool first_instruction, bool next_instruction_is_branch_target)
-{
-#ifdef TRACE
-	regs.flush_register_window(_jit);
-	jit_begin_call(_jit);
-	jit_pushargr(JIT_REGISTER_STATE);
-	jit_pushargi(pc);
-	jit_pushargi(instr);
-	jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(rsp_report_pc));
-#endif
-
-	// VU
-	if ((instr >> 25) == 0x25)
-	{
-		// VU instruction. COP2, and high bit of opcode is set.
-		uint32_t op = instr & 63;
-		uint32_t vd = (instr >> 6) & 31;
-		uint32_t vs = (instr >> 11) & 31;
-		uint32_t vt = (instr >> 16) & 31;
-		uint32_t e = (instr >> 21) & 15;
-
-		using VUOp = void (*)(RSP::CPUState *, unsigned vd, unsigned vs, unsigned vt, unsigned e);
-
-		static const VUOp ops[64] = {
-			RSP_VMULF, RSP_VMULU, RSP_VRNDP, RSP_VMULQ, RSP_VMUDL, RSP_VMUDM, RSP_VMUDN, RSP_VMUDH, RSP_VMACF, RSP_VMACU, RSP_VRNDN,
-			RSP_VMACQ, RSP_VMADL, RSP_VMADM, RSP_VMADN, RSP_VMADH, RSP_VADD, RSP_VSUB, nullptr, RSP_VABS, RSP_VADDC, RSP_VSUBC,
-			nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, RSP_VSAR, nullptr, nullptr, RSP_VLT,
-			RSP_VEQ, RSP_VNE, RSP_VGE, RSP_VCL, RSP_VCH, RSP_VCR, RSP_VMRG, RSP_VAND, RSP_VNAND, RSP_VOR, RSP_VNOR,
-			RSP_VXOR, RSP_VNXOR, nullptr, nullptr, RSP_VRCP, RSP_VRCPL, RSP_VRCPH, RSP_VMOV, RSP_VRSQ, RSP_VRSQL, RSP_VRSQH,
-			RSP_VNOP, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, RSP_VNOP
-		};
-
-		auto *vuop = ops[op];
-		if (!vuop)
-			vuop = RSP_RESERVED;
-
-		regs.flush_caller_save_registers(_jit);
-		jit_begin_call(_jit);
-		jit_pushargr(JIT_REGISTER_STATE);
-		jit_pushargi(vd);
-		jit_pushargi(vs);
-		jit_pushargi(vt);
-		jit_pushargi(e);
-		jit_end_call(_jit ,reinterpret_cast<jit_pointer_t>(vuop));
-		return;
-	}
-
-	// TODO: Meaningful register allocation.
-	// For now, always flush register state to memory after an instruction for simplicity.
-	// Should be red-hot in L1 cache, so probably won't be that bad.
-	// On x86 and x64, we unfortunately have an anemic register bank to work with in Lightning.
-
-	uint32_t type = instr >> 26;
-
-#define NOP_IF_RD_ZERO() if (rd == 0) { break; }
-#define NOP_IF_RT_ZERO() if (rt == 0) { break; }
-
-	switch (type)
-	{
-	case 000:
-	{
-		auto rd = (instr >> 11) & 31;
-		auto rt = (instr >> 16) & 31;
-		auto shift = (instr >> 6) & 31;
-		auto rs = (instr >> 21) & 31;
-
-		switch (instr & 63)
-		{
-		case 000: // SLL
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_noext(_jit, rt);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_lshi(rd_reg, rt_reg, shift);
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rd);
-			break;
-		}
-
-		case 002: // SRL
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_zext(_jit, rt);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_rshi_u(rd_reg, rt_reg, shift);
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rd);
-			break;
-		}
-
-		case 003: // SRA
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_sext(_jit, rt);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_rshi(rd_reg, rt_reg, shift);
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rd);
-			break;
-		}
-
-		case 004: // SLLV
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_noext(_jit, rt);
-			unsigned rs_reg = regs.load_mips_register_noext(_jit, rs);
-			unsigned rs_tmp_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-			jit_andi(rs_tmp_reg, rs_reg, 31);
-			regs.unlock_mips_register(rs);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_lshr(rd_reg, rt_reg, rs_tmp_reg);
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rd);
-			regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-			break;
-		}
-
-		case 006: // SRLV
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_zext(_jit, rt);
-			unsigned rs_reg = regs.load_mips_register_noext(_jit, rs);
-			unsigned rs_tmp_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-			jit_andi(rs_tmp_reg, rs_reg, 31);
-			regs.unlock_mips_register(rs);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_rshr_u(rd_reg, rt_reg, rs_tmp_reg);
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rd);
-			regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-			break;
-		}
-
-		case 007: // SRAV
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_sext(_jit, rt);
-			unsigned rs_reg = regs.load_mips_register_noext(_jit, rs);
-			unsigned rs_tmp_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-			jit_andi(rs_tmp_reg, rs_reg, 31);
-			regs.unlock_mips_register(rs);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_rshr(rd_reg, rt_reg, rs_tmp_reg);
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rd);
-			regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-			break;
-		}
-
-		// If the last instruction is also a branch instruction, we will need to do some funky handling
-		// so make sure we save the old branch taken register.
-#define FLUSH_IMPOSSIBLE_DELAY_SLOT() do { \
-	if (last_info.branch && last_info.conditional) \
-		jit_save_illegal_cond_branch_taken(_jit); \
-	if (last_info.branch && last_info.indirect) \
-		jit_save_illegal_indirect_register(_jit); \
-	} while(0)
-
-		case 010: // JR
-		{
-			FLUSH_IMPOSSIBLE_DELAY_SLOT();
-			info.branch = true;
-			info.indirect = true;
-			jit_save_indirect_register(_jit, rs);
-
-			// If someone can branch to the delay slot, we have to turn this into a conditional branch.
-			if (next_instruction_is_branch_target)
-			{
-				info.conditional = true;
-				regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 1);
-			}
-			else
-				regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 0);
-
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-			break;
-		}
-
-		case 011: // JALR
-		{
-			FLUSH_IMPOSSIBLE_DELAY_SLOT();
-			jit_save_indirect_register(_jit, rs);
-			if (rd != 0)
-			{
-				regs.immediate_mips_register(_jit, rd, (pc + 8) & 0xffcu);
-				regs.unlock_mips_register(rd);
-			}
-
-			info.branch = true;
-			info.indirect = true;
-			// If someone can branch to the delay slot, we have to turn this into a conditional branch.
-			if (next_instruction_is_branch_target)
-			{
-				info.conditional = true;
-				regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 1);
-			}
-			else
-				regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 0);
-
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-			break;
-		}
-
-		case 015: // BREAK
-		{
-			jit_exit(_jit, pc, last_info, MODE_BREAK, first_instruction);
-			info.handles_delay_slot = true;
-			break;
-		}
-
-#define THREE_REG_OP(op, ext) \
-	NOP_IF_RD_ZERO(); \
-	unsigned rs_reg = regs.load_mips_register_##ext(_jit, rs); \
-	unsigned rt_reg = regs.load_mips_register_##ext(_jit, rt); \
-	unsigned rd_reg = regs.modify_mips_register(_jit, rd); \
-	jit_##op(rd_reg, rs_reg, rt_reg); \
-	regs.unlock_mips_register(rs); \
-	regs.unlock_mips_register(rt); \
-	regs.unlock_mips_register(rd)
-
-		case 040: // ADD
-		case 041: // ADDU
-		{
-			THREE_REG_OP(addr, noext);
-			break;
-		}
-
-		case 042: // SUB
-		case 043: // SUBU
-		{
-			THREE_REG_OP(subr, noext);
-			break;
-		}
-
-		case 044: // AND
-		{
-			THREE_REG_OP(andr, noext);
-			break;
-		}
-
-		case 045: // OR
-		{
-			THREE_REG_OP(orr, noext);
-			break;
-		}
-
-		case 046: // XOR
-		{
-			THREE_REG_OP(xorr, noext);
-			break;
-		}
-
-		case 047: // NOR
-		{
-			NOP_IF_RD_ZERO();
-			unsigned rt_reg = regs.load_mips_register_noext(_jit, rt);
-			unsigned rs_reg = regs.load_mips_register_noext(_jit, rs);
-			unsigned rd_reg = regs.modify_mips_register(_jit, rd);
-			jit_orr(rd_reg, rt_reg, rs_reg);
-			jit_xori(rd_reg, rd_reg, jit_word_t(-1));
-			regs.unlock_mips_register(rt);
-			regs.unlock_mips_register(rs);
-			regs.unlock_mips_register(rd);
-			break;
-		}
-
-		case 052: // SLT
-		{
-			THREE_REG_OP(ltr, sext);
-			break;
-		}
-
-		case 053: // SLTU
-		{
-			THREE_REG_OP(ltr_u, zext);
-			break;
-		}
-
-		default:
-			break;
-		}
-		break;
-	}
-
-	case 001: // REGIMM
-	{
-		unsigned rt = (instr >> 16) & 31;
-
-		switch (rt)
-		{
-		case 020: // BLTZAL
-		{
-			FLUSH_IMPOSSIBLE_DELAY_SLOT();
-			unsigned rs = (instr >> 21) & 31;
-			uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-			unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-			unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-			jit_lti(cond_reg, rs_reg, 0);
-
-			regs.unlock_mips_register(rs);
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-
-			// Link register is written after condition.
-			regs.immediate_mips_register(_jit, 31, (pc + 8) & 0xffcu);
-			regs.unlock_mips_register(31);
-
-			info.branch = true;
-			info.conditional = true;
-			info.branch_target = target_pc;
-			break;
-		}
-
-		case 000: // BLTZ
-		{
-			FLUSH_IMPOSSIBLE_DELAY_SLOT();
-			unsigned rs = (instr >> 21) & 31;
-			uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-
-			unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-			unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-			jit_lti(cond_reg, rs_reg, 0);
-
-			regs.unlock_mips_register(rs);
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-
-			info.branch = true;
-			info.conditional = true;
-			info.branch_target = target_pc;
-			break;
-		}
-
-		case 021: // BGEZAL
-		{
-			FLUSH_IMPOSSIBLE_DELAY_SLOT();
-			unsigned rs = (instr >> 21) & 31;
-			uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-			unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-			unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-			jit_gei(cond_reg, rs_reg, 0);
-
-			regs.unlock_mips_register(rs);
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-
-			// Link register is written after condition.
-			regs.immediate_mips_register(_jit, 31, (pc + 8) & 0xffcu);
-			regs.unlock_mips_register(31);
-
-			info.branch = true;
-			info.conditional = true;
-			info.branch_target = target_pc;
-			break;
-		}
-
-		case 001: // BGEZ
-		{
-			FLUSH_IMPOSSIBLE_DELAY_SLOT();
-			unsigned rs = (instr >> 21) & 31;
-			uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-			unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-			unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-			jit_gei(cond_reg, rs_reg, 0);
-
-			regs.unlock_mips_register(rs);
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-
-			info.branch = true;
-			info.conditional = true;
-			info.branch_target = target_pc;
-			break;
-		}
-
-		default:
-			break;
-		}
-		break;
-	}
-
-	case 003: // JAL
-	{
-		FLUSH_IMPOSSIBLE_DELAY_SLOT();
-		uint32_t target_pc = (instr & 0x3ffu) << 2;
-		regs.immediate_mips_register(_jit, 31, (pc + 8) & 0xffcu);
-
-		info.branch = true;
-		info.branch_target = target_pc;
-		if (next_instruction_is_branch_target)
-		{
-			info.conditional = true;
-			regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 1);
-		}
-		else
-			regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 0);
-
-		regs.unlock_mips_register(31);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-		break;
-	}
-
-	case 002: // J
-	{
-		FLUSH_IMPOSSIBLE_DELAY_SLOT();
-		uint32_t target_pc = (instr & 0x3ffu) << 2;
-
-		info.branch = true;
-		info.branch_target = target_pc;
-		if (next_instruction_is_branch_target)
-		{
-			info.conditional = true;
-			regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 1);
-		}
-		else
-			regs.immediate_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN, 0);
-
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-		break;
-	}
-
-	case 004: // BEQ
-	{
-		FLUSH_IMPOSSIBLE_DELAY_SLOT();
-		unsigned rs = (instr >> 21) & 31;
-		unsigned rt = (instr >> 16) & 31;
-		uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-		unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-		unsigned rt_reg = regs.load_mips_register_sext(_jit, rt);
-		unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		jit_eqr(cond_reg, rs_reg, rt_reg);
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(rt);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-		info.branch = true;
-		info.conditional = true;
-		info.branch_target = target_pc;
-		break;
-	}
-
-	case 005: // BNE
-	{
-		FLUSH_IMPOSSIBLE_DELAY_SLOT();
-		unsigned rs = (instr >> 21) & 31;
-		unsigned rt = (instr >> 16) & 31;
-		uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-		unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-		unsigned rt_reg = regs.load_mips_register_sext(_jit, rt);
-		unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		jit_ner(cond_reg, rs_reg, rt_reg);
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(rt);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-		info.branch = true;
-		info.conditional = true;
-		info.branch_target = target_pc;
-		break;
-	}
-
-	case 006: // BLEZ
-	{
-		FLUSH_IMPOSSIBLE_DELAY_SLOT();
-		unsigned rs = (instr >> 21) & 31;
-		uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-
-		// If using $0, it's an unconditional branch.
-		if (rs != 0)
-		{
-			unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-			unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-			jit_lei(cond_reg, rs_reg, 0);
-			regs.unlock_mips_register(rs);
-			regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-			info.conditional = true;
-		}
-
-		info.branch = true;
-		info.branch_target = target_pc;
-		break;
-	}
-
-	case 007: // BGTZ
-	{
-		FLUSH_IMPOSSIBLE_DELAY_SLOT();
-		unsigned rs = (instr >> 21) & 31;
-
-		// Meaningless
-		if (rs == 0)
-			break;
-
-		uint32_t target_pc = (pc + 4 + (instr << 2)) & 0xffc;
-		unsigned rs_reg = regs.load_mips_register_sext(_jit, rs);
-		unsigned cond_reg = regs.modify_mips_register(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		jit_gti(cond_reg, rs_reg, 0);
-		regs.unlock_mips_register(rs);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
-
-		info.branch = true;
-		info.conditional = true;
-		info.branch_target = target_pc;
-		break;
-	}
-
-#define TWO_REG_RS_IS_ZERO() (((instr >> 21) & 31) == 0)
-
-#define TWO_REG_IMM_OP(op, immtype, ext) \
-	unsigned rt = (instr >> 16) & 31; \
-	NOP_IF_RT_ZERO(); \
-	unsigned rs = (instr >> 21) & 31; \
-	unsigned rs_reg = regs.load_mips_register_##ext(_jit, rs); \
-	unsigned rt_reg = regs.modify_mips_register(_jit, rt); \
-	jit_##op(rt_reg, rs_reg, immtype(instr)); \
-	regs.unlock_mips_register(rs); \
-	regs.unlock_mips_register(rt)
-
-	case 010: // ADDI
-	case 011:
-	{
-		if (TWO_REG_RS_IS_ZERO())
-		{
-			unsigned rt = (instr >> 16) & 31;
-			NOP_IF_RT_ZERO();
-			regs.immediate_mips_register(_jit, rt, int16_t(instr));
-			regs.unlock_mips_register(rt);
-		}
-		else
-		{
-			TWO_REG_IMM_OP(addi, int16_t, noext);
-		}
-		break;
-	}
-
-	case 012: // SLTI
-	{
-		TWO_REG_IMM_OP(lti, int16_t, sext);
-		break;
-	}
-
-	case 013: // SLTIU
-	{
-		// SLTIU sign extends the immediate to 32 bit but then does an unsigned comparison
-		TWO_REG_IMM_OP(lti_u, int16_t, sext);
-		break;
-	}
-
-	case 014: // ANDI
-	{
-		TWO_REG_IMM_OP(andi, uint16_t, noext);
-		break;
-	}
-
-	case 015: // ORI
-	{
-		if (TWO_REG_RS_IS_ZERO())
-		{
-			unsigned rt = (instr >> 16) & 31;
-			NOP_IF_RT_ZERO();
-			regs.immediate_mips_register(_jit, rt, uint16_t(instr));
-			regs.unlock_mips_register(rt);
-		}
-		else
-		{
-			TWO_REG_IMM_OP(ori, uint16_t, noext);
-		}
-		break;
-	}
-
-	case 016: // XORI
-	{
-		TWO_REG_IMM_OP(xori, uint16_t, noext);
-		break;
-	}
-
-	case 017: // LUI
-	{
-		unsigned rt = (instr >> 16) & 31;
-		NOP_IF_RT_ZERO();
-		int16_t imm = int16_t(instr);
-		regs.immediate_mips_register(_jit, rt, uint16_t(imm) << 16);
-		regs.unlock_mips_register(rt);
-		break;
-	}
-
-	case 020: // COP0
-	{
-		unsigned rd = (instr >> 11) & 31;
-		unsigned rs = (instr >> 21) & 31;
-		unsigned rt = (instr >> 16) & 31;
-
-		switch (rs)
-		{
-		case 000: // MFC0
-		{
-			regs.flush_register_window(_jit);
-
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(rd);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(RSP_MFC0));
-			jit_retval(JIT_REGISTER_MODE);
-
-			jit_node_t *noexit = jit_beqi(JIT_REGISTER_MODE, MODE_CONTINUE);
-			jit_exit_dynamic(_jit, pc, last_info, first_instruction);
-			jit_patch(noexit);
-
-			break;
-		}
-
-		case 004: // MTC0
-		{
-			regs.flush_register_window(_jit);
-
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rd);
-			jit_pushargi(rt);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(RSP_MTC0));
-			jit_retval(JIT_REGISTER_MODE);
-
-			jit_node_t *noexit = jit_beqi(JIT_REGISTER_MODE, MODE_CONTINUE);
-			jit_exit_dynamic(_jit, pc, last_info, first_instruction);
-			jit_patch(noexit);
-
-			break;
-		}
-
-		default:
-			break;
-		}
-		break;
-	}
-
-	case 022: // COP2
-	{
-		unsigned rd = (instr >> 11) & 31;
-		unsigned rs = (instr >> 21) & 31;
-		unsigned rt = (instr >> 16) & 31;
-		unsigned imm = (instr >> 7) & 15;
-
-		switch (rs)
-		{
-		case 000: // MFC2
-		{
-			regs.flush_caller_save_registers(_jit);
-			regs.flush_mips_register(_jit, rt);
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(rd);
-			jit_pushargi(imm);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(RSP_MFC2));
-			break;
-		}
-
-		case 002: // CFC2
-		{
-			regs.flush_caller_save_registers(_jit);
-			regs.flush_mips_register(_jit, rt);
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(rd);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(RSP_CFC2));
-			break;
-		}
-
-		case 004: // MTC2
-		{
-			regs.flush_caller_save_registers(_jit);
-			regs.flush_mips_register(_jit, rt);
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(rd);
-			jit_pushargi(imm);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(RSP_MTC2));
-			break;
-		}
-
-		case 006: // CTC2
-		{
-			regs.flush_caller_save_registers(_jit);
-			regs.flush_mips_register(_jit, rt);
-
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(rd);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(RSP_CTC2));
-			break;
-		}
-
-		default:
-			break;
-		}
-		break;
-	}
-
-	case 040: // LB
-	{
-		jit_emit_load_operation(_jit, pc, instr,
-		                        [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_ldxr_c(a, b, c); },
-		                        "lb",
-		                        nullptr,
-		                        3, last_info);
-		break;
-	}
-
-	case 041: // LH
-	{
-		jit_emit_load_operation(_jit, pc, instr,
-		                        [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_ldxr_s(a, b, c); },
-		                        "lh",
-		                        reinterpret_cast<jit_pointer_t>(rsp_unaligned_lh),
-		                        2, last_info);
-		break;
-	}
-
-	case 043: // LW
-	case 047: // LWU
-	{
-		jit_emit_load_operation(_jit, pc, instr,
-		                        [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_ldxr_i(a, b, c); },
-		                        "lw",
-		                        reinterpret_cast<jit_pointer_t>(rsp_unaligned_lw),
-		                        0, last_info);
-		break;
-	}
-
-	case 044: // LBU
-	{
-		jit_emit_load_operation(_jit, pc, instr,
-		                        [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_ldxr_uc(a, b, c); },
-		                        "lbu",
-		                        nullptr,
-		                        3, last_info);
-		break;
-	}
-
-	case 045: // LHU
-	{
-		jit_emit_load_operation(_jit, pc, instr,
-		                        [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_ldxr_us(a, b, c); },
-		                        "lhu",
-		                        reinterpret_cast<jit_pointer_t>(rsp_unaligned_lhu),
-		                        2, last_info);
-		break;
-	}
-
-	case 050: // SB
-	{
-		jit_emit_store_operation(_jit, pc, instr,
-		                         [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_stxr_c(a, b, c); },
-		                         "sb",
-		                         nullptr,
-		                         3, last_info);
-		break;
-	}
-
-	case 051: // SH
-	{
-		jit_emit_store_operation(_jit, pc, instr,
-		                         [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_stxr_s(a, b, c); },
-		                         "sh",
-		                         reinterpret_cast<jit_pointer_t>(rsp_unaligned_sh),
-		                         2, last_info);
-		break;
-	}
-
-	case 053: // SW
-	{
-		jit_emit_store_operation(_jit, pc, instr,
-		                         [](jit_state_t *_jit, unsigned a, unsigned b, unsigned c) { jit_stxr_i(a, b, c); },
-		                         "sh",
-		                         reinterpret_cast<jit_pointer_t>(rsp_unaligned_sw),
-		                         0, last_info);
-		break;
-	}
-
-	case 062: // LWC2
-	{
-		unsigned rt = (instr >> 16) & 31;
-		int16_t simm = instr;
-		// Sign-extend.
-		simm <<= 9;
-		simm >>= 9;
-		unsigned rs = (instr >> 21) & 31;
-		unsigned rd = (instr >> 11) & 31;
-		unsigned imm = (instr >> 7) & 15;
-
-		using LWC2Op = void (*)(RSP::CPUState *, unsigned rt, unsigned imm, int simm, unsigned rs);
-		static const LWC2Op ops[32] = {
-			RSP_LBV, RSP_LSV, RSP_LLV, RSP_LDV, RSP_LQV, RSP_LRV, RSP_LPV, RSP_LUV, RSP_LHV, RSP_LFV, nullptr, RSP_LTV,
-		};
-
-		auto *op = ops[rd];
-		if (op)
-		{
-			regs.flush_caller_save_registers(_jit);
-			regs.flush_mips_register(_jit, rs);
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(imm);
-			jit_pushargi(simm);
-			jit_pushargi(rs);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(op));
-		}
-		break;
-	}
-
-	case 072: // SWC2
-	{
-		unsigned rt = (instr >> 16) & 31;
-		int16_t simm = instr;
-		// Sign-extend.
-		simm <<= 9;
-		simm >>= 9;
-		unsigned rs = (instr >> 21) & 31;
-		unsigned rd = (instr >> 11) & 31;
-		unsigned imm = (instr >> 7) & 15;
-
-		using SWC2Op = void (*)(RSP::CPUState *, unsigned rt, unsigned imm, int simm, unsigned rs);
-		static const SWC2Op ops[32] = {
-			RSP_SBV, RSP_SSV, RSP_SLV, RSP_SDV, RSP_SQV, RSP_SRV, RSP_SPV, RSP_SUV, RSP_SHV, RSP_SFV, RSP_SWV, RSP_STV,
-		};
-
-		auto *op = ops[rd];
-		if (op)
-		{
-			regs.flush_caller_save_registers(_jit);
-			regs.flush_mips_register(_jit, rs);
-			jit_begin_call(_jit);
-			jit_pushargr(JIT_REGISTER_STATE);
-			jit_pushargi(rt);
-			jit_pushargi(imm);
-			jit_pushargi(simm);
-			jit_pushargi(rs);
-			jit_end_call(_jit, reinterpret_cast<jit_pointer_t>(op));
-		}
-		break;
-	}
-
-	default:
-		break;
-	}
-}
-
-void CPU::jit_mark_block_entries(uint32_t pc, uint32_t end, bool *block_entries)
-{
-	unsigned count = end - pc;
-
-	// Find all places where we need to insert a label.
-	// This also affects codegen for static branches.
-	// If the delay slot for a static branch is a block entry,
-	// it is not actually a static branch, but a conditional one because
-	// some other instruction might have branches into the delay slot.
-	for (unsigned i = 0; i < count; i++)
-	{
-		uint32_t instr = state.imem[pc + i];
-		uint32_t type = instr >> 26;
-		uint32_t target;
-
-		// VU
-		if ((instr >> 25) == 0x25)
-			continue;
-
-		switch (type)
-		{
-		case 001: // REGIMM
-			switch ((instr >> 16) & 31)
-			{
-			case 000: // BLTZ
-			case 001: // BGEZ
-			case 021: // BGEZAL
-			case 020: // BLTZAL
-				target = (pc + i + 1 + instr) & 0x3ff;
-				if (target >= pc && target < end) // goto
-					block_entries[target - pc] = true;
-				break;
-
-			default:
-				break;
-			}
-			break;
-
-		case 002:
-		case 003:
-			// J is resolved by goto. Same with JAL.
-			target = instr & 0x3ff;
-			if (target >= pc && target < end) // goto
-				block_entries[target - pc] = true;
+				return std::min(std::max(pc + i + 2, max_static_pc), end);
 			break;
 
 		case 004: // BEQ
@@ -1762,189 +296,105 @@ void CPU::jit_mark_block_entries(uint32_t pc, uint32_t end, bool *block_entries)
 		case 006: // BLEZ
 		case 007: // BGTZ
 			target = (pc + i + 1 + instr) & 0x3ff;
-			if (target >= pc && target < end) // goto
-				block_entries[target - pc] = true;
+			if (target >= pc && target < end)
+				max_static_pc = std::max(max_static_pc, target + 1);
 			break;
 
 		default:
 			break;
 		}
 	}
+
+	return std::min(max_static_pc, end);
 }
 
-void CPU::jit_handle_latent_delay_slot(jit_state_t *_jit, const InstructionInfo &last_info)
+BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count)
 {
-	unsigned cond_branch_reg = JIT_REGISTER_NEXT_PC;
-	if (last_info.branch && last_info.conditional)
+	const CodegenLevel &lv = levels()[level];
+
+	CodeHolder code;
+	FatalErrors errors;
+	code.init(runtime.environment(), lv.features);
+	code.set_error_handler(&errors);
+
+	BackendCompiler cc(&code);
+	UniCompiler uc(&cc, lv.features, runtime.cpu_hints());
+	uc.init_vec_width(VecWidth::k128);
+
+	FuncNode *func = uc.add_func(FuncSignature::build<uint32_t, void *>());
+	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count);
+	compiler.emit();
+	uc.end_func();
+	uc.finalize();
+
+	BlockFn fn = nullptr;
+	Error err = runtime.add(&fn, &code);
+	if (err != Error::kOk || !fn)
 	{
-		cond_branch_reg = regs.load_mips_register_noext(_jit, RegisterCache::COND_BRANCH_TAKEN);
-		regs.unlock_mips_register(RegisterCache::COND_BRANCH_TAKEN);
+		fprintf(stderr, "paraLLEl-RSP: could not map generated code: %s\n", asmjit::stringify_error(err));
+		abort();
 	}
-	regs.flush_register_window(_jit);
 
-	if (last_info.branch)
-	{
-		// Well then ... two branches in a row just happened. Try to do something sensible.
-		if (!last_info.conditional)
-			jit_movi(cond_branch_reg, 1);
-		jit_stxi_i(offsetof(CPUState, has_delay_slot), JIT_REGISTER_STATE, cond_branch_reg);
-
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, branch_target));
-
-		if (last_info.indirect)
-			jit_load_indirect_register(_jit, JIT_REGISTER_MODE);
-		else
-			jit_movi(JIT_REGISTER_MODE, last_info.branch_target);
-
-		jit_stxi_i(offsetof(CPUState, branch_target), JIT_REGISTER_STATE, JIT_REGISTER_MODE);
-		jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
-	}
-	else
-	{
-		jit_movi(JIT_REGISTER_NEXT_PC, 0);
-		jit_stxi_i(offsetof(CPUState, has_delay_slot), JIT_REGISTER_STATE, JIT_REGISTER_NEXT_PC);
-		jit_ldxi_i(JIT_REGISTER_NEXT_PC, JIT_REGISTER_STATE, offsetof(CPUState, branch_target));
-		jit_patch_abs(jit_jmpi(), thunks.enter_thunk);
-	}
+	code_bytes += code.code_size();
+	return fn;
 }
 
-Func CPU::jit_region(uint64_t hash, unsigned pc_word, unsigned instruction_count)
+// --------------------------------------------------------------------------- CPU
+
+CPU::CPU()
 {
-	regs.reset();
+	impl = new Impl;
+	state = &impl->ctx.state;
+}
 
-	mips_disasm.clear();
-	jit_state_t *_jit = jit_new_state();
+CPU::~CPU()
+{
+	delete impl;
+}
 
-	jit_prolog();
-	jit_tramp(JIT_FRAME_SIZE);
+unsigned CPU::codegen_level_count()
+{
+	return unsigned(levels().size());
+}
 
-	jit_node_t *branch_targets[CODE_BLOCK_WORDS * 2];
-	jit_node_t *latent_delay_slot = nullptr;
-	local_branches.clear();
+const char *CPU::codegen_level_name(unsigned level)
+{
+	return level < levels().size() ? levels()[level].name : "";
+}
 
-	assert(instruction_count <= (CODE_BLOCK_WORDS * 2));
+unsigned CPU::codegen_level() const
+{
+	return impl->level;
+}
 
-	// Mark which instructions can be branched to via local goto.
-	bool block_entry[CODE_BLOCK_WORDS * 2];
-	memset(block_entry, 0, instruction_count * sizeof(bool));
-	jit_mark_block_entries(pc_word, pc_word + instruction_count, block_entry);
+void CPU::set_codegen_level(unsigned level)
+{
+	if (level >= levels().size() || level == impl->level)
+		return;
+	impl->level = level;
+	impl->flush_code();
+}
 
-	InstructionInfo last_info = {};
-	InstructionInfo first_info = {};
-
-	for (unsigned i = 0; i < instruction_count; i++)
-	{
-		if (block_entry[i])
-		{
-			// Before we enter into a new block, we have to flush register window since someone can branch here.
-			regs.flush_register_window(_jit);
-			regs.reset();
-			branch_targets[i] = jit_label();
-		}
-
-		uint32_t instr = state.imem[pc_word + i];
-
-#ifdef TRACE_DISASM
-		mips_disasm += disassemble((pc_word + i) << 2, instr);
-		if (last_info.branch)
-		{
-			mips_disasm += "  [branch]";
-			if (last_info.conditional)
-				mips_disasm += "  [cond]";
-			if (last_info.indirect)
-				mips_disasm += "  [indirect]";
-			if (last_info.handles_delay_slot)
-				mips_disasm += "  [handles delay slot]";
-		}
-		if (block_entry[i])
-			mips_disasm += "  [block entry]";
-		mips_disasm += "\n";
-#endif
-
-		InstructionInfo inst_info = {};
-		jit_instruction(_jit, (pc_word + i) << 2, instr, inst_info, last_info, i == 0,
-		                (i + 1 < instruction_count) && block_entry[i + 1]);
-
-		// Handle all the fun cases with branch delay slots.
-		// Not sure if we really need to handle them, but IIRC CXD4 does it and the LLVM RSP as well.
-
-		if (i == 0 && !inst_info.handles_delay_slot)
-		{
-			unsigned scratch_reg = regs.modify_mips_register(_jit, RegisterCache::SCRATCH_REGISTER0);
-			jit_ldxi_i(scratch_reg, JIT_REGISTER_STATE, offsetof(CPUState, has_delay_slot));
-			regs.unlock_mips_register(RegisterCache::SCRATCH_REGISTER0);
-			regs.flush_register_window(_jit);
-
-			// After the first instruction, we might need to resolve a latent delay slot.
-			latent_delay_slot = jit_bnei(scratch_reg, 0);
-			first_info = inst_info;
-		}
-		else if (inst_info.branch && last_info.branch)
-		{
-			// "Impossible" handling of the delay slot.
-			// Happens if we have two branch instructions in a row.
-			// Weird magic happens here!
-			jit_handle_impossible_delay_slot(_jit, inst_info, last_info, pc_word << 2, (pc_word + instruction_count) << 2);
-		}
-		else if (!inst_info.handles_delay_slot && last_info.branch)
-		{
-			// Normal handling of the delay slot.
-			jit_handle_delay_slot(_jit, last_info, pc_word << 2, (pc_word + instruction_count) << 2);
-		}
-		last_info = inst_info;
-	}
-
-	regs.flush_register_window(_jit);
-
-	// Jump to another block.
-	jit_end_of_block(_jit, (pc_word + instruction_count) << 2, last_info);
-
-	// If we had a latent delay slot, we handle it here.
-	if (latent_delay_slot)
-	{
-		jit_patch(latent_delay_slot);
-		jit_handle_latent_delay_slot(_jit, first_info);
-	}
-
-	for (auto &b : local_branches)
-		jit_patch_at(b.node, branch_targets[b.local_index]);
-
-	jit_realize();
-	jit_word_t code_size;
-	jit_get_code(&code_size);
-	auto *block_code = allocator.allocate_code(code_size);
-	if (!block_code)
-		abort();
-	jit_set_code(block_code, code_size);
-
-	auto ret = reinterpret_cast<Func>(jit_emit());
-
-#ifdef TRACE_DISASM
-	printf(" === DISASM ===\n");
-	printf("%s\n", mips_disasm.c_str());
-	jit_disassemble();
-	printf(" === DISASM END ===\n\n");
-#endif
-	jit_clear_state();
-	jit_destroy_state();
-
-	if (!Allocator::commit_code(block_code, code_size))
-		abort();
-	return ret;
+void CPU::invalidate_imem()
+{
+	for (unsigned i = 0; i < CODE_BLOCKS; i++)
+		if (memcmp(impl->cached_imem + i * CODE_BLOCK_WORDS, state->imem + i * CODE_BLOCK_WORDS, CODE_BLOCK_SIZE))
+			state->dirty_blocks |= (0x3 << i) >> 1;
 }
 
 ReturnMode CPU::run()
 {
-	invalidate_code();
+	impl->invalidate_code();
 	for (;;)
 	{
-		int ret = enter(state.pc);
+		BlockFn block = impl->get_block(state->pc);
+		uint32_t ret = block(&impl->ctx);
 		switch (ret)
 		{
 		case MODE_BREAK:
-			*state.cp0.cr[CP0_REGISTER_SP_STATUS] |= SP_STATUS_BROKE | SP_STATUS_HALT;
-			if (*state.cp0.cr[CP0_REGISTER_SP_STATUS] & SP_STATUS_INTR_BREAK)
-				*state.cp0.irq |= 1;
+			*state->cp0.cr[CP0_REGISTER_SP_STATUS] |= SP_STATUS_BROKE | SP_STATUS_HALT;
+			if (*state->cp0.cr[CP0_REGISTER_SP_STATUS] & SP_STATUS_INTR_BREAK)
+				*state->cp0.irq |= 1;
 #ifndef PARALLEL_INTEGRATION
 			print_registers();
 #endif
@@ -1964,15 +414,15 @@ void CPU::print_registers()
 {
 #define DUMP_FILE stdout
 	fprintf(DUMP_FILE, "RSP state:\n");
-	fprintf(DUMP_FILE, "  PC: 0x%03x\n", state.pc);
+	fprintf(DUMP_FILE, "  PC: 0x%03x\n", state->pc);
 	for (unsigned i = 1; i < 32; i++)
-		fprintf(DUMP_FILE, "  SR[%s] = 0x%08x\n", register_name(i), state.sr[i]);
+		fprintf(DUMP_FILE, "  SR[%s] = 0x%08x\n", register_name(i), state->sr[i]);
 	fprintf(DUMP_FILE, "\n");
 	for (unsigned i = 0; i < 32; i++)
 	{
 		fprintf(DUMP_FILE, "  VR[%02u] = { 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x }\n", i,
-		        state.cp2.regs[i].e[0], state.cp2.regs[i].e[1], state.cp2.regs[i].e[2], state.cp2.regs[i].e[3],
-		        state.cp2.regs[i].e[4], state.cp2.regs[i].e[5], state.cp2.regs[i].e[6], state.cp2.regs[i].e[7]);
+		        state->cp2.regs[i].e[0], state->cp2.regs[i].e[1], state->cp2.regs[i].e[2], state->cp2.regs[i].e[3],
+		        state->cp2.regs[i].e[4], state->cp2.regs[i].e[5], state->cp2.regs[i].e[6], state->cp2.regs[i].e[7]);
 	}
 
 	fprintf(DUMP_FILE, "\n");
@@ -1981,9 +431,9 @@ void CPU::print_registers()
 	{
 		static const char *strings[] = { "ACC_HI", "ACC_MD", "ACC_LO" };
 		fprintf(DUMP_FILE, "  %s = { 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x, 0x%04x }\n", strings[i],
-		        state.cp2.acc.e[8 * i + 0], state.cp2.acc.e[8 * i + 1], state.cp2.acc.e[8 * i + 2],
-		        state.cp2.acc.e[8 * i + 3], state.cp2.acc.e[8 * i + 4], state.cp2.acc.e[8 * i + 5],
-		        state.cp2.acc.e[8 * i + 6], state.cp2.acc.e[8 * i + 7]);
+		        state->cp2.acc.e[8 * i + 0], state->cp2.acc.e[8 * i + 1], state->cp2.acc.e[8 * i + 2],
+		        state->cp2.acc.e[8 * i + 3], state->cp2.acc.e[8 * i + 4], state->cp2.acc.e[8 * i + 5],
+		        state->cp2.acc.e[8 * i + 6], state->cp2.acc.e[8 * i + 7]);
 	}
 
 	fprintf(DUMP_FILE, "\n");
@@ -1991,316 +441,1226 @@ void CPU::print_registers()
 	for (unsigned i = 0; i < 3; i++)
 	{
 		static const char *strings[] = { "VCO", "VCC", "VCE" };
-		uint16_t flags = rsp_get_flags(state.cp2.flags[i].e);
+		uint16_t flags = rsp_get_flags(state->cp2.flags[i].e);
 		fprintf(DUMP_FILE, "  %s = 0x%04x\n", strings[i], flags);
 	}
 
 	fprintf(DUMP_FILE, "\n");
-	fprintf(DUMP_FILE, "  Div Out = 0x%04x\n", state.cp2.div_out);
-	fprintf(DUMP_FILE, "  Div In  = 0x%04x\n", state.cp2.div_in);
-	fprintf(DUMP_FILE, "  DP flag = 0x%04x\n", state.cp2.dp_flag);
+	fprintf(DUMP_FILE, "  Div Out = 0x%04x\n", state->cp2.div_out);
+	fprintf(DUMP_FILE, "  Div In  = 0x%04x\n", state->cp2.div_in);
+	fprintf(DUMP_FILE, "  DP flag = 0x%04x\n", state->cp2.dp_flag);
+#undef DUMP_FILE
 }
 
-RegisterCache::CacheEntry *RegisterCache::find_live_mips_register(unsigned mips_reg)
+// ----------------------------------------------------------------- BlockCompiler
+
+static inline int32_t sr_offset(unsigned r)
 {
-	for (auto &entry : entries)
-		if (entry.is_live && entry.mips_register == mips_reg)
-			return &entry;
-	return nullptr;
+	return int32_t(offsetof(CPUState, sr) + 4 * r);
 }
 
-RegisterCache::CacheEntry *RegisterCache::find_free_register()
+#define STATE_OFFSET(field) int32_t(offsetof(CPUState, field))
+
+BlockCompiler::BlockCompiler(UniCompiler &uc_, FuncNode *func_, const CodegenLevel &level_, const uint32_t *imem,
+                             unsigned base_word_, unsigned count_)
+    : uc(uc_), func(func_), level(level_), base_word(base_word_), count(count_)
 {
-	for (auto &entry : entries)
-		if (!entry.is_live)
-			return &entry;
-	return nullptr;
-}
+	if (count == 0 || count > MAX_REGION)
+		abort();
+	memcpy(words, imem + base_word, count * sizeof(uint32_t));
+	base_pc = base_word << 2;
+	end_pc = (base_word + count) << 2;
 
-RegisterCache::CacheEntry *RegisterCache::find_oldest_unlocked_register()
-{
-	CacheEntry *best = nullptr;
-	for (auto &entry : entries)
-	{
-		if (entry.is_live && !entry.num_locks)
-		{
-			if (!best || entry.timestamp < best->timestamp)
-				best = &entry;
-		}
-	}
-	return best;
-}
-
-RegisterCache::CacheEntry &RegisterCache::find_register(unsigned mips_reg)
-{
-	auto *reg = find_live_mips_register(mips_reg);
-	if (!reg)
-		reg = find_free_register();
-	if (!reg)
-		reg = find_oldest_unlocked_register();
-	assert(reg);
-	return *reg;
-}
-
-void RegisterCache::writeback_register(jit_state_t *_jit, CacheEntry &entry)
-{
-	// The scratch registers are never flushed out to memory.
-	assert(entry.mips_register != 0);
-	if (entry.mips_register <= COND_BRANCH_TAKEN)
-		jit_stxi_i(offsetof(CPUState, sr) + 4 * entry.mips_register, JIT_REGISTER_STATE, entry_to_jit_register(entry));
-	entry.modified = false;
-}
-
-unsigned RegisterCache::immediate_mips_register(jit_state_t *_jit, unsigned mips_reg, jit_word_t value)
-{
-	unsigned jit_reg = modify_mips_register(_jit, mips_reg);
-	jit_movi(jit_reg, value);
-	entries[jit_register_to_index(jit_reg)].sign = SExt;
-	return jit_reg;
-}
-
-unsigned RegisterCache::load_mips_register_noext(jit_state_t *_jit, unsigned mips_reg)
-{
-	auto &reg = find_register(mips_reg);
-	unsigned jit_reg = entry_to_jit_register(reg);
-	assert(mips_reg <= COND_BRANCH_TAKEN);
-
-	if (reg.is_live && reg.mips_register != mips_reg)
-	{
-		if (reg.modified)
-			writeback_register(_jit, reg);
-		reg.mips_register = mips_reg;
-
-		if (mips_reg)
-			jit_ldxi_i(jit_reg, JIT_REGISTER_STATE, offsetof(CPUState, sr) + 4 * mips_reg);
-		else
-			jit_movi(jit_reg, 0);
-		reg.modified = false;
-
-		// We know that the input is sign-extended so future opcodes which rely on
-		// sign-ness will be able to assume so.
-		reg.sign = SExt;
-	}
-	else if (!reg.is_live)
-	{
-		reg.mips_register = mips_reg;
-
-		if (mips_reg)
-			jit_ldxi_i(jit_reg, JIT_REGISTER_STATE, offsetof(CPUState, sr) + 4 * mips_reg);
-		else
-			jit_movi(jit_reg, 0);
-
-		reg.sign = SExt;
-		reg.is_live = true;
-		reg.modified = false;
-	}
-
-	// If the register is already live and well, we just need to update the timestamp.
-
-	reg.timestamp = ++timestamp;
-	reg.num_locks++;
-	return jit_reg;
-}
-
-unsigned RegisterCache::modify_mips_register(jit_state_t *_jit, unsigned mips_reg)
-{
-	auto &reg = find_register(mips_reg);
-	unsigned jit_reg = entry_to_jit_register(reg);
-
-	if (reg.is_live && reg.mips_register != mips_reg)
-	{
-		if (reg.modified)
-			writeback_register(_jit, reg);
-		reg.mips_register = mips_reg;
-	}
-	else if (!reg.is_live)
-	{
-		reg.mips_register = mips_reg;
-		reg.is_live = true;
-	}
-
-	// If the register is already live and well, we just need to update the timestamp.
-
-	reg.sign = Unknown;
-	reg.timestamp = ++timestamp;
-	reg.num_locks++;
-	reg.modified = true;
-	return jit_reg;
-}
-
-unsigned RegisterCache::load_mips_register_sext(jit_state_t *_jit, unsigned mips_reg)
-{
-	auto &reg = find_register(mips_reg);
-	unsigned jit_reg = entry_to_jit_register(reg);
-	assert(mips_reg <= COND_BRANCH_TAKEN);
-
-	if (reg.is_live && reg.mips_register != mips_reg)
-	{
-		if (reg.modified)
-			writeback_register(_jit, reg);
-		reg.mips_register = mips_reg;
-
-		if (mips_reg)
-			jit_ldxi_i(jit_reg, JIT_REGISTER_STATE, offsetof(CPUState, sr) + 4 * mips_reg);
-		else
-			jit_movi(jit_reg, 0);
-
-		reg.modified = false;
-		reg.sign = SExt;
-	}
-	else if (!reg.is_live)
-	{
-		reg.mips_register = mips_reg;
-
-		if (mips_reg)
-			jit_ldxi_i(jit_reg, JIT_REGISTER_STATE, offsetof(CPUState, sr) + 4 * mips_reg);
-		else
-			jit_movi(jit_reg, 0);
-
-		reg.sign = SExt;
-		reg.is_live = true;
-		reg.modified = false;
-	}
-	else if (reg.sign != SExt)
-	{
-#if __WORDSIZE > 32
-		if (mips_reg)
-		{
-			// Have to sign-extend if we're not sure.
-			jit_extr_i(jit_reg, jit_reg);
-		}
+#if defined(ASMJIT_UJIT_X86)
+	// Leave host registers for temporaries; what does not fit stays in the
+	// state, not in spill slots.
+	vcap = 10;
+	has_byte_shuffle = uc.has_ssse3();
+#else
+	vcap = 22;
+	has_byte_shuffle = true;
 #endif
-		reg.sign = SExt;
-	}
-
-	reg.num_locks++;
-	reg.timestamp = ++timestamp;
-	return jit_reg;
 }
 
-unsigned RegisterCache::load_mips_register_zext(jit_state_t *_jit, unsigned mips_reg)
+// Fills `info` and `entry`. An entry is an instruction some branch in the
+// region targets; it gets a label, and it turns an unconditional branch
+// before it into a conditional one, because control can also arrive in the
+// delay slot from elsewhere.
+void BlockCompiler::decode()
 {
-	auto &reg = find_register(mips_reg);
-	unsigned jit_reg = entry_to_jit_register(reg);
-	assert(mips_reg <= COND_BRANCH_TAKEN);
-
-	if (reg.is_live && reg.mips_register != mips_reg)
+	for (unsigned i = 0; i < count; i++)
 	{
-		if (reg.modified)
-			writeback_register(_jit, reg);
-		reg.mips_register = mips_reg;
+		uint32_t instr = words[i];
+		uint32_t target;
+		if ((instr >> 25) == 0x25)
+			continue;
 
-		if (mips_reg)
-			jit_ldxi_ui(jit_reg, JIT_REGISTER_STATE, offsetof(CPUState, sr) + 4 * mips_reg);
+		switch (instr >> 26)
+		{
+		case 001:
+			switch ((instr >> 16) & 31)
+			{
+			case 000:
+			case 001:
+			case 020:
+			case 021:
+				target = (base_word + i + 1 + instr) & 0x3ff;
+				if (target >= base_word && target < base_word + count)
+					entry[target - base_word] = true;
+				break;
+
+			default:
+				break;
+			}
+			break;
+
+		case 002:
+		case 003:
+			target = instr & 0x3ff;
+			if (target >= base_word && target < base_word + count)
+				entry[target - base_word] = true;
+			break;
+
+		case 004:
+		case 005:
+		case 006:
+		case 007:
+			target = (base_word + i + 1 + instr) & 0x3ff;
+			if (target >= base_word && target < base_word + count)
+				entry[target - base_word] = true;
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	for (unsigned i = 0; i < count; i++)
+	{
+		uint32_t instr = words[i];
+		uint32_t pc = (base_word + i) << 2;
+		Info &inf = info[i];
+		bool next_is_entry = i + 1 < count && entry[i + 1];
+		uint32_t relative = (pc + 4 + (instr << 2)) & 0xffc;
+		unsigned rs = (instr >> 21) & 31;
+
+		if ((instr >> 25) == 0x25)
+			continue;
+
+		switch (instr >> 26)
+		{
+		case 000:
+			switch (instr & 63)
+			{
+			case 010: // JR
+			case 011: // JALR
+				inf.branch = true;
+				inf.indirect = true;
+				inf.conditional = next_is_entry;
+				break;
+
+			case 015: // BREAK
+				inf.exits = true;
+				break;
+
+			default:
+				break;
+			}
+			break;
+
+		case 001:
+			switch ((instr >> 16) & 31)
+			{
+			case 000: // BLTZ
+			case 001: // BGEZ
+			case 020: // BLTZAL
+			case 021: // BGEZAL
+				inf.branch = true;
+				inf.conditional = true;
+				inf.target = relative;
+				break;
+
+			default:
+				break;
+			}
+			break;
+
+		case 002: // J
+		case 003: // JAL
+			inf.branch = true;
+			inf.target = (instr & 0x3ff) << 2;
+			inf.conditional = next_is_entry;
+			break;
+
+		case 004: // BEQ
+		case 005: // BNE
+			inf.branch = true;
+			inf.conditional = true;
+			inf.target = relative;
+			break;
+
+		case 006: // BLEZ; always taken on $0
+			// Like a jump, an always-taken branch whose delay slot is a block
+			// entry needs the dynamic flag: control that enters at the delay
+			// slot has no branch pending. Without it "blez $0" to its own
+			// delay slot never leaves the slot.
+			inf.branch = true;
+			inf.conditional = rs != 0 || next_is_entry;
+			inf.target = relative;
+			break;
+
+		case 007: // BGTZ; never taken on $0
+			if (rs != 0)
+			{
+				inf.branch = true;
+				inf.conditional = true;
+				inf.target = relative;
+			}
+			break;
+
+		default:
+			break;
+		}
+	}
+}
+
+bool BlockCompiler::is_local(const Info &branch) const
+{
+	return !branch.indirect && branch.target >= base_pc && branch.target < end_pc;
+}
+
+BlockCompiler::Flow BlockCompiler::flow_after(unsigned i) const
+{
+	Flow flow;
+	const Info &inf = info[i];
+	const Info last = i ? info[i - 1] : Info();
+	uint32_t instr = words[i];
+
+	if (inf.exits)
+	{
+		flow.leaves = true;
+		return flow;
+	}
+
+	flow.falls = true;
+	if (i == 0)
+	{
+		// A delay slot pending from the previous region resolves here.
+		flow.leaves = true;
+	}
+	else if (inf.branch && last.branch)
+	{
+		// Branch in a delay slot: leaves if the first branch is taken.
+		flow.leaves = true;
+		flow.falls = last.conditional;
+	}
+	else if (last.branch)
+	{
+		flow.falls = last.conditional;
+		if (is_local(last))
+		{
+			flow.jumps = true;
+			flow.target = (last.target - base_pc) >> 2;
+		}
 		else
-			jit_movi(jit_reg, 0);
-
-		reg.modified = false;
-		reg.sign = ZExt;
+			flow.leaves = true;
 	}
-	else if (!reg.is_live)
-	{
-		reg.mips_register = mips_reg;
 
-		if (mips_reg)
-			jit_ldxi_ui(jit_reg, JIT_REGISTER_STATE, offsetof(CPUState, sr) + 4 * mips_reg);
+	// MFC0 and MTC0 can end the time slice.
+	if ((instr >> 25) != 0x25 && (instr >> 26) == 020 && (((instr >> 21) & 31) == 0 || ((instr >> 21) & 31) == 4))
+		flow.leaves = true;
+
+	// Running off the end chains to the next region.
+	if (flow.falls && i + 1 == count)
+		flow.leaves = true;
+
+	return flow;
+}
+
+// Reachability from the region's entry, and liveness of the vector units.
+// A path that leaves the region reads everything, since the state must be
+// complete in memory there.
+void BlockCompiler::analyze()
+{
+	std::vector<unsigned> work;
+	reach[0] = true;
+	work.push_back(0);
+	while (!work.empty())
+	{
+		unsigned i = work.back();
+		work.pop_back();
+		Flow flow = flow_after(i);
+		if (flow.falls && i + 1 < count && !reach[i + 1])
+		{
+			reach[i + 1] = true;
+			work.push_back(i + 1);
+		}
+		if (flow.jumps && !reach[flow.target])
+		{
+			reach[flow.target] = true;
+			work.push_back(flow.target);
+		}
+	}
+
+	for (unsigned i = 0; i < count; i++)
+		effect[i] = unit_effect(words[i]);
+
+	bool changed = true;
+	while (changed)
+	{
+		changed = false;
+		for (unsigned n = count; n-- > 0;)
+		{
+			if (!reach[n])
+				continue;
+
+			Flow flow = flow_after(n);
+			UnitMask out = flow.leaves ? UNIT_ALL : 0;
+			if (flow.falls && n + 1 < count)
+				out |= live_in[n + 1];
+			if (flow.jumps)
+				out |= live_in[flow.target];
+
+			UnitMask in = effect[n].use | (out & ~effect[n].kill);
+			if (out != live_out[n] || in != live_in[n])
+			{
+				live_out[n] = out;
+				live_in[n] = in;
+				changed = true;
+			}
+		}
+	}
+}
+
+// Where a machine-time schedule charges clocks. Every path that leaves the
+// straight-line run of instructions [first, last] passes through here once,
+// before it stores state or transfers control, with the state pointer live;
+// a static cost for the run (rsp_timing_cost over these instructions from the
+// region's entry pipeline state) is added to the task's clock at this point.
+// Under the legacy schedule the RSP is not charged per instruction, so this
+// emits nothing.
+void BlockCompiler::charge_run(unsigned, unsigned)
+{
+}
+
+BlockCompiler::SyncSet BlockCompiler::capture(UnitMask live) const
+{
+	SyncSet set;
+	set.scalars = sdirty;
+	for (unsigned u = 0; u < UNIT_COUNT; u++)
+	{
+		if (vslot[u].valid && vslot[u].dirty && (live & unit_bit(u)))
+		{
+			set.units |= unit_bit(u);
+			set.regs[u] = vslot[u].reg;
+		}
+	}
+	return set;
+}
+
+void BlockCompiler::emit_sync(const SyncSet &set)
+{
+	for (unsigned r = 1; r < 32; r++)
+		if (set.scalars & (1u << r))
+			uc.store_u32(mem_ptr(st, sr_offset(r)), sreg[r]);
+
+	for (unsigned u = 0; u < UNIT_COUNT; u++)
+		if (set.units & unit_bit(u))
+			uc.v_storea128(mem_ptr(st, unit_offset(u)), set.regs[u]);
+}
+
+// Stores everything dirty on the path being emitted and keeps the cache.
+void BlockCompiler::flush_all()
+{
+	emit_sync(capture(UNIT_ALL));
+	sdirty = 0;
+	for (auto &slot : vslot)
+		slot.dirty = false;
+}
+
+void BlockCompiler::invalidate_all()
+{
+	svalid = 0;
+	sdirty = 0;
+	for (auto &slot : vslot)
+		slot = {};
+	vcount = 0;
+}
+
+// A C helper reads and writes the vector state in memory, and host vector
+// registers do not survive the call: store what the helper or later code
+// reads, then forget the vector cache. Scalar registers stay cached; the
+// callers store and invalidate the ones their helper touches.
+void BlockCompiler::before_helper(unsigned i)
+{
+	SyncSet set = capture(live_in[i]);
+	set.scalars = 0;
+	emit_sync(set);
+	for (auto &slot : vslot)
+		slot = {};
+	vcount = 0;
+}
+
+// Calls go through a register: generated code can be mapped further from the
+// helpers than a direct call reaches.
+InvokeNode *BlockCompiler::invoke(const void *fn, const FuncSignature &signature)
+{
+	Gp target = uc.new_gpz("helper");
+	uc.mov(target, Imm(uint64_t(uintptr_t(fn))));
+	InvokeNode *node = nullptr;
+	uc.cc->invoke(Out(node), target, signature);
+	return node;
+}
+
+Gp BlockCompiler::sr_read(unsigned r)
+{
+	if (r == 0)
+	{
+		Gp zero = uc.new_gp32("zero");
+		uc.mov(zero, Imm(0));
+		return zero;
+	}
+
+	if (!(svalid & (1u << r)))
+	{
+		if (!sreg[r].is_valid())
+			sreg[r] = uc.new_gp32("r%u", r);
+		uc.load_u32(sreg[r], mem_ptr(st, sr_offset(r)));
+		svalid |= 1u << r;
+	}
+	return sreg[r];
+}
+
+// The register to assign a new value of `r` to. Read the instruction's
+// sources first: this marks `r` valid without loading it.
+Gp BlockCompiler::sr_write(unsigned r)
+{
+	if (!sreg[r].is_valid())
+		sreg[r] = uc.new_gp32("r%u", r);
+	svalid |= 1u << r;
+	sdirty |= 1u << r;
+	return sreg[r];
+}
+
+void BlockCompiler::sr_store(unsigned r)
+{
+	if (sdirty & (1u << r))
+	{
+		uc.store_u32(mem_ptr(st, sr_offset(r)), sreg[r]);
+		sdirty &= ~(1u << r);
+	}
+}
+
+void BlockCompiler::set_bool(const Gp &dst, const UniCondition &condition)
+{
+	Gp one = uc.new_gp32("one");
+	Gp zero = uc.new_gp32("zero");
+	uc.mov(one, Imm(1));
+	uc.mov(zero, Imm(0));
+	uc.select(dst, one, zero, condition);
+}
+
+void BlockCompiler::emit_chain(const Gp &pc)
+{
+	uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), pc);
+	Gp mode = uc.new_gp32("mode");
+	uc.mov(mode, Imm(MODE_ENTER));
+	uc.ret(mode);
+}
+
+void BlockCompiler::emit_chain(uint32_t pc)
+{
+	Gp next = uc.new_gp32("next");
+	uc.mov(next, Imm(pc));
+	emit_chain(next);
+}
+
+void BlockCompiler::emit()
+{
+	decode();
+	analyze();
+
+	st = uc.new_gpz("state");
+	func->set_arg(0, st);
+	dmem = uc.new_gpz("dmem");
+	uc.load(dmem, mem_ptr(st, STATE_OFFSET(dmem)));
+
+	cond = uc.new_gp32("cond");
+	indirect = uc.new_gp32("indirect");
+	ill_cond = uc.new_gp32("ill_cond");
+	ill_indirect = uc.new_gp32("ill_indirect");
+	uc.mov(cond, Imm(0));
+	uc.mov(indirect, Imm(0));
+	uc.mov(ill_cond, Imm(0));
+	uc.mov(ill_indirect, Imm(0));
+
+	for (unsigned i = 0; i < count; i++)
+		if (entry[i] && reach[i])
+			labels[i] = uc.new_label();
+
+	// Whether the emission point can be reached by falling through.
+	bool open = true;
+
+	for (unsigned i = 0; i < count; i++)
+	{
+		if (!reach[i])
+		{
+			open = false;
+			continue;
+		}
+
+		if (entry[i])
+		{
+			// Paths merge at a label, so the caches start empty there and
+			// whatever the code after it reads must be in memory.
+			if (open)
+			{
+				charge_run(run_start, i - 1);
+				emit_sync(capture(live_in[i]));
+			}
+			invalidate_all();
+			uc.bind(labels[i]);
+			run_start = i;
+		}
+		open = true;
+
+		cur = i;
+		emit_instruction(i);
+
+		const Info &inf = info[i];
+		const Info last = i ? info[i - 1] : Info();
+		if (!inf.exits)
+		{
+			if (i == 0)
+				emit_latent_check();
+			else if (inf.branch && last.branch)
+				emit_impossible_delay_slot(i);
+			else if (last.branch)
+				emit_delay_slot(i);
+		}
+
+		open = flow_after(i).falls;
+		if (!open)
+			invalidate_all();
+	}
+
+	if (open)
+		emit_end_of_block();
+
+	// Cold paths go after the region's body.
+	for (size_t n = 0; n < deferred.size(); n++)
+		deferred[n]();
+}
+
+// After the first instruction: if the previous region ended on a branch whose
+// delay slot this instruction was, the branch resolves now.
+void BlockCompiler::emit_latent_check()
+{
+	Gp pending = uc.new_gp32("pending");
+	uc.load_u32(pending, mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+	Label latent = uc.new_label();
+	uc.j(latent, test_nz(pending));
+
+	SyncSet set = capture(UNIT_ALL);
+	Info first = info[0];
+	deferred.push_back([this, latent, set, first] {
+		uc.bind(latent);
+		charge_run(0, 0);
+		emit_sync(set);
+
+		Gp next = uc.new_gp32("next");
+		Gp value = uc.new_gp32("value");
+		if (first.branch)
+		{
+			// Two branches in a row across a region boundary: this one's
+			// delay slot is the first instruction at the pending target.
+			if (first.conditional)
+				uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), cond);
+			else
+			{
+				uc.mov(value, Imm(1));
+				uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
+			}
+
+			uc.load_u32(next, mem_ptr(st, STATE_OFFSET(branch_target)));
+			if (first.indirect)
+				uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), indirect);
+			else
+			{
+				uc.mov(value, Imm(first.target));
+				uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), value);
+			}
+		}
 		else
-			jit_movi(jit_reg, 0);
-
-		reg.sign = ZExt;
-		reg.is_live = true;
-		reg.modified = false;
-	}
-	else if (reg.sign != ZExt)
-	{
-#if __WORDSIZE > 32
-		if (mips_reg)
 		{
-			// Have to zero-extend if we're not sure.
-			jit_extr_ui(jit_reg, jit_reg);
+			uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+			uc.load_u32(next, mem_ptr(st, STATE_OFFSET(branch_target)));
 		}
-#endif
-		reg.sign = ZExt;
-	}
-
-	reg.num_locks++;
-	reg.timestamp = ++timestamp;
-	return jit_reg;
+		emit_chain(next);
+	});
 }
 
-void RegisterCache::unlock_mips_register(unsigned mips_reg)
+// Instruction `i` was the delay slot of the branch before it.
+void BlockCompiler::emit_delay_slot(unsigned i)
 {
-	auto *live_reg = find_live_mips_register(mips_reg);
-	assert(live_reg);
-	assert(live_reg->num_locks > 0);
-	live_reg->num_locks--;
-}
+	const Info &last = info[i - 1];
+	bool local = is_local(last);
+	unsigned target = local ? (last.target - base_pc) >> 2 : 0;
 
-void RegisterCache::flush_register_window(jit_state_t *_jit)
-{
-	for (auto &entry : entries)
+	Label skip;
+	if (last.conditional)
 	{
-		if (entry.is_live)
-		{
-			if (entry.modified)
-				writeback_register(_jit, entry);
-			assert(!entry.num_locks);
-			entry = {};
-		}
+		skip = uc.new_label();
+		uc.j(skip, test_z(cond));
 	}
-	timestamp = 0;
-}
 
-void RegisterCache::flush_caller_save_registers(jit_state_t *_jit)
-{
-	for (unsigned i = 0; i < JIT_R_NUM; i++)
+	// The branch is taken.
+	charge_run(run_start, i);
+	uc.mov(cond, Imm(0));
+	if (local)
 	{
-		auto &entry = entries[jit_register_to_index(JIT_R(i))];
-		if (entry.is_live)
-		{
-			if (entry.modified)
-				writeback_register(_jit, entry);
-			assert(!entry.num_locks);
-			entry = {};
-		}
+		emit_sync(capture(live_in[target]));
+		uc.j(labels[target]);
 	}
-}
-
-void RegisterCache::reset()
-{
-	for (auto &entry : entries)
-		entry = {};
-}
-
-void RegisterCache::flush_mips_register(jit_state_t *_jit, unsigned mips_reg)
-{
-	auto *live_reg = find_live_mips_register(mips_reg);
-	if (live_reg)
-	{
-		if (live_reg->modified)
-			writeback_register(_jit, *live_reg);
-		assert(!live_reg->num_locks);
-		live_reg->is_live = false;
-		*live_reg = {};
-	}
-}
-
-unsigned RegisterCache::jit_register_to_index(unsigned jit_reg)
-{
-	if (jit_reg >= JIT_R0 && jit_reg < JIT_R(JIT_R_NUM))
-		return jit_reg - JIT_R0;
 	else
-		return JIT_R_NUM + (jit_reg - JIT_V(3));
+	{
+		emit_sync(capture(UNIT_ALL));
+		if (last.indirect)
+			emit_chain(indirect);
+		else
+			emit_chain(last.target);
+	}
+
+	if (last.conditional)
+		uc.bind(skip);
 }
 
-unsigned RegisterCache::entry_to_jit_register(const CacheEntry &entry)
+// Instruction `i` is a branch in the delay slot of the branch before it. If
+// the first branch is taken, control goes to its target with this branch
+// pending there; if not, this branch is handled after its own delay slot.
+void BlockCompiler::emit_impossible_delay_slot(unsigned i)
 {
-	auto index = unsigned(&entry - entries);
-	if (index < JIT_R_NUM)
-		return JIT_R(index);
+	const Info &inf = info[i];
+	const Info &last = info[i - 1];
+
+	Label skip;
+	if (last.conditional)
+	{
+		skip = uc.new_label();
+		uc.j(skip, test_z(ill_cond));
+	}
+
+	charge_run(run_start, i);
+	emit_sync(capture(UNIT_ALL));
+
+	// Whether the second branch is pending. An unconditional first branch
+	// with a conditional second one drops it, as the previous backend did.
+	Gp value = uc.new_gp32("value");
+	if (!inf.conditional)
+	{
+		uc.mov(value, Imm(1));
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
+	}
+	else if (last.conditional)
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), cond);
 	else
-		return JIT_V(3 + (index - JIT_R_NUM));
+		uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+
+	if (inf.indirect)
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), indirect);
+	else
+	{
+		uc.mov(value, Imm(inf.target));
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), value);
+	}
+
+	if (last.indirect)
+		emit_chain(ill_indirect);
+	else
+		emit_chain(last.target);
+
+	if (last.conditional)
+		uc.bind(skip);
 }
 
+// Running off the region: a branch in the last instruction stays pending for
+// the first instruction of the next region.
+void BlockCompiler::emit_end_of_block()
+{
+	const Info &last = info[count - 1];
+
+	charge_run(run_start, count - 1);
+	emit_sync(capture(UNIT_ALL));
+
+	if (last.branch)
+	{
+		Label skip;
+		if (last.conditional)
+		{
+			skip = uc.new_label();
+			uc.j(skip, test_z(cond));
+		}
+
+		Gp value = uc.new_gp32("value");
+		if (last.indirect)
+			uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), indirect);
+		else
+		{
+			uc.mov(value, Imm(last.target));
+			uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), value);
+		}
+		uc.mov(value, Imm(1));
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
+
+		if (last.conditional)
+			uc.bind(skip);
+	}
+
+	emit_chain(end_pc);
+}
+
+// Leaves the region from inside instruction `i` (BREAK, or a COP0 access that
+// ends the time slice), with all state stored. The PC to resume at depends on
+// whether `i` was a delay slot.
+void BlockCompiler::emit_exit_dynamic(unsigned i, const Gp &mode)
+{
+	uint32_t next_pc = (((base_word + i) << 2) + 4) & 0xffc;
+	Gp next = uc.new_gp32("next");
+
+	charge_run(run_start, i);
+
+	if (i == 0)
+	{
+		Gp pending = uc.new_gp32("pending");
+		Label done = uc.new_label();
+		uc.mov(next, Imm(next_pc));
+		uc.load_u32(pending, mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+		uc.j(done, test_z(pending));
+		uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+		uc.load_u32(next, mem_ptr(st, STATE_OFFSET(branch_target)));
+		uc.bind(done);
+	}
+	else
+	{
+		const Info &last = info[i - 1];
+		if (!last.branch)
+			uc.mov(next, Imm(next_pc));
+		else
+		{
+			if (last.indirect)
+				uc.mov(next, indirect);
+			else
+				uc.mov(next, Imm(last.target));
+
+			if (last.conditional)
+			{
+				Gp fall = uc.new_gp32("fall");
+				uc.mov(fall, Imm(next_pc));
+				uc.select(next, next, fall, test_nz(cond));
+			}
+		}
+	}
+
+	uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), next);
+	uc.ret(mode);
+}
+
+// Before a branch instruction overwrites `cond` and `indirect`: keep the
+// pending branch's values if this instruction is its delay slot.
+void BlockCompiler::save_impossible_delay_slot(unsigned i)
+{
+	if (i == 0)
+		return;
+	const Info &last = info[i - 1];
+	if (last.branch && last.conditional)
+		uc.mov(ill_cond, cond);
+	if (last.branch && last.indirect)
+		uc.mov(ill_indirect, indirect);
+}
+
+Gp BlockCompiler::dmem_address(const Gp &base, int32_t offset)
+{
+	Gp address = uc.new_gp32("address");
+	uc.add(address, base, Imm(offset));
+	uc.and_(address, address, Imm(0xfff));
+	return address;
+}
+
+Mem BlockCompiler::dmem_ptr(const Gp &address)
+{
+	return mem_ptr(dmem, address.r64());
+}
+
+// DMEM holds big-endian words in host order, so a byte lives at address ^ 3
+// and an aligned halfword at address ^ 2. Accesses that straddle a word, or
+// wrap at the end of DMEM, go byte by byte on a cold path.
+void BlockCompiler::emit_load(uint32_t instr, unsigned size, bool sign)
+{
+	unsigned rt = (instr >> 16) & 31;
+	unsigned rs = (instr >> 21) & 31;
+	if (rt == 0)
+		return;
+
+	Gp address = dmem_address(sr_read(rs), int16_t(instr));
+	Gp value = uc.new_gp32("value");
+
+	if (size == 1)
+	{
+		uc.xor_(address, address, Imm(3));
+		if (sign)
+			uc.load_i8(value, dmem_ptr(address));
+		else
+			uc.load_u8(value, dmem_ptr(address));
+	}
+	else
+	{
+		Label unaligned = uc.new_label();
+		Label done = uc.new_label();
+		uc.j(unaligned, test_nz(address, Imm(size - 1)));
+		if (size == 2)
+		{
+			Gp flipped = uc.new_gp32("flipped");
+			uc.xor_(flipped, address, Imm(2));
+			if (sign)
+				uc.load_i16(value, dmem_ptr(flipped));
+			else
+				uc.load_u16(value, dmem_ptr(flipped));
+		}
+		else
+			uc.load_u32(value, dmem_ptr(address));
+		uc.bind(done);
+
+		deferred.push_back([this, unaligned, done, address, value, size, sign] {
+			uc.bind(unaligned);
+			Gp at = uc.new_gp32("at");
+			Gp byte = uc.new_gp32("byte");
+			for (unsigned n = 0; n < size; n++)
+			{
+				uc.add(at, address, Imm(n));
+				uc.xor_(at, at, Imm(3));
+				uc.and_(at, at, Imm(0xfff));
+				if (n == 0)
+				{
+					if (sign)
+						uc.load_i8(value, dmem_ptr(at));
+					else
+						uc.load_u8(value, dmem_ptr(at));
+				}
+				else
+				{
+					uc.load_u8(byte, dmem_ptr(at));
+					uc.shl(value, value, Imm(8));
+					uc.or_(value, value, byte);
+				}
+			}
+			uc.j(done);
+		});
+	}
+
+	Gp dst = sr_write(rt);
+	uc.mov(dst, value);
+}
+
+void BlockCompiler::emit_store(uint32_t instr, unsigned size)
+{
+	unsigned rt = (instr >> 16) & 31;
+	unsigned rs = (instr >> 21) & 31;
+
+	Gp value = sr_read(rt);
+	Gp address = dmem_address(sr_read(rs), int16_t(instr));
+
+	if (size == 1)
+	{
+		uc.xor_(address, address, Imm(3));
+		uc.store_u8(dmem_ptr(address), value);
+		return;
+	}
+
+	Label unaligned = uc.new_label();
+	Label done = uc.new_label();
+	uc.j(unaligned, test_nz(address, Imm(size - 1)));
+	if (size == 2)
+	{
+		Gp flipped = uc.new_gp32("flipped");
+		uc.xor_(flipped, address, Imm(2));
+		uc.store_u16(dmem_ptr(flipped), value);
+	}
+	else
+		uc.store_u32(dmem_ptr(address), value);
+	uc.bind(done);
+
+	deferred.push_back([this, unaligned, done, address, value, size] {
+		uc.bind(unaligned);
+		Gp at = uc.new_gp32("at");
+		Gp byte = uc.new_gp32("byte");
+		for (unsigned n = 0; n < size; n++)
+		{
+			uc.add(at, address, Imm(n));
+			uc.xor_(at, at, Imm(3));
+			uc.and_(at, at, Imm(0xfff));
+			uc.shr(byte, value, Imm(8 * (size - 1 - n)));
+			uc.store_u8(dmem_ptr(at), byte);
+		}
+		uc.j(done);
+	});
+}
+
+// MFC0 and MTC0 reach the rest of the machine (status, semaphore, DMA, the
+// RDP command list) and can end the time slice, so they run in C with the
+// complete state in memory.
+void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
+{
+	unsigned rd = (instr >> 11) & 31;
+	unsigned rs = (instr >> 21) & 31;
+	unsigned rt = (instr >> 16) & 31;
+	if (rs != 000 && rs != 004)
+		return;
+
+	flush_all();
+	before_helper(i);
+
+	Gp mode = uc.new_gp32("mode");
+	InvokeNode *node;
+	if (rs == 000)
+	{
+		node = invoke(reinterpret_cast<const void *>(RSP_MFC0), FuncSignature::build<int, CPUState *, unsigned, unsigned>());
+		node->set_arg(0, st);
+		node->set_arg(1, Imm(rt));
+		node->set_arg(2, Imm(rd));
+		// The helper wrote sr[rt].
+		svalid &= ~(1u << rt);
+	}
+	else
+	{
+		node = invoke(reinterpret_cast<const void *>(RSP_MTC0), FuncSignature::build<int, CPUState *, unsigned, unsigned>());
+		node->set_arg(0, st);
+		node->set_arg(1, Imm(rd));
+		node->set_arg(2, Imm(rt));
+	}
+	node->set_ret(0, mode);
+
+	Label leave = uc.new_label();
+	uc.j(leave, cmp_ne(mode, Imm(MODE_CONTINUE)));
+	deferred.push_back([this, leave, mode, i] {
+		uc.bind(leave);
+		emit_exit_dynamic(i, mode);
+	});
+}
+
+void BlockCompiler::emit_special(unsigned i, uint32_t instr)
+{
+	unsigned rd = (instr >> 11) & 31;
+	unsigned rt = (instr >> 16) & 31;
+	unsigned rs = (instr >> 21) & 31;
+	unsigned shift = (instr >> 6) & 31;
+	uint32_t pc = (base_word + i) << 2;
+
+	switch (instr & 63)
+	{
+	case 000: // SLL
+	case 002: // SRL
+	case 003: // SRA
+	{
+		if (rd == 0)
+			break;
+		Gp src = sr_read(rt);
+		Gp dst = sr_write(rd);
+		switch (instr & 63)
+		{
+		case 000:
+			uc.shl(dst, src, Imm(shift));
+			break;
+		case 002:
+			uc.shr(dst, src, Imm(shift));
+			break;
+		default:
+			uc.sar(dst, src, Imm(shift));
+			break;
+		}
+		break;
+	}
+
+	case 004: // SLLV
+	case 006: // SRLV
+	case 007: // SRAV
+	{
+		if (rd == 0)
+			break;
+		Gp src = sr_read(rt);
+		Gp amount = uc.new_gp32("amount");
+		uc.and_(amount, sr_read(rs), Imm(31));
+		Gp dst = sr_write(rd);
+		switch (instr & 63)
+		{
+		case 004:
+			uc.shl(dst, src, amount);
+			break;
+		case 006:
+			uc.shr(dst, src, amount);
+			break;
+		default:
+			uc.sar(dst, src, amount);
+			break;
+		}
+		break;
+	}
+
+	case 010: // JR
+		save_impossible_delay_slot(i);
+		uc.mov(indirect, sr_read(rs));
+		uc.mov(cond, Imm(info[i].conditional ? 1 : 0));
+		break;
+
+	case 011: // JALR
+		save_impossible_delay_slot(i);
+		uc.mov(indirect, sr_read(rs));
+		if (rd != 0)
+			uc.mov(sr_write(rd), Imm((pc + 8) & 0xffc));
+		uc.mov(cond, Imm(info[i].conditional ? 1 : 0));
+		break;
+
+	case 015: // BREAK
+	{
+		flush_all();
+		Gp mode = uc.new_gp32("mode");
+		uc.mov(mode, Imm(MODE_BREAK));
+		emit_exit_dynamic(i, mode);
+		break;
+	}
+
+	case 040: // ADD
+	case 041: // ADDU
+	case 042: // SUB
+	case 043: // SUBU
+	case 044: // AND
+	case 045: // OR
+	case 046: // XOR
+	case 047: // NOR
+	case 052: // SLT
+	case 053: // SLTU
+	{
+		if (rd == 0)
+			break;
+		Gp a = sr_read(rs);
+		Gp b = sr_read(rt);
+		Gp dst = sr_write(rd);
+		switch (instr & 63)
+		{
+		case 040:
+		case 041:
+			uc.add(dst, a, b);
+			break;
+		case 042:
+		case 043:
+			uc.sub(dst, a, b);
+			break;
+		case 044:
+			uc.and_(dst, a, b);
+			break;
+		case 045:
+			uc.or_(dst, a, b);
+			break;
+		case 046:
+			uc.xor_(dst, a, b);
+			break;
+		case 047:
+			uc.or_(dst, a, b);
+			uc.not_(dst, dst);
+			break;
+		case 052:
+			set_bool(dst, scmp_lt(a, b));
+			break;
+		default:
+			set_bool(dst, ucmp_lt(a, b));
+			break;
+		}
+		break;
+	}
+
+	default:
+		break;
+	}
+}
+
+void BlockCompiler::emit_instruction(unsigned i)
+{
+	uint32_t instr = words[i];
+	uint32_t pc = (base_word + i) << 2;
+	unsigned rt = (instr >> 16) & 31;
+	unsigned rs = (instr >> 21) & 31;
+	int32_t simm = int16_t(instr);
+	uint32_t zimm = uint16_t(instr);
+	uint32_t link = (pc + 8) & 0xffc;
+
+	if ((instr >> 25) == 0x25)
+	{
+		emit_vu(i, instr);
+		return;
+	}
+
+	switch (instr >> 26)
+	{
+	case 000:
+		emit_special(i, instr);
+		break;
+
+	case 001: // REGIMM
+		switch (rt)
+		{
+		case 000: // BLTZ
+		case 020: // BLTZAL
+			save_impossible_delay_slot(i);
+			set_bool(cond, scmp_lt(sr_read(rs), Imm(0)));
+			// The link register is written after the condition is read.
+			if (rt == 020)
+				uc.mov(sr_write(31), Imm(link));
+			break;
+
+		case 001: // BGEZ
+		case 021: // BGEZAL
+			save_impossible_delay_slot(i);
+			set_bool(cond, scmp_ge(sr_read(rs), Imm(0)));
+			if (rt == 021)
+				uc.mov(sr_write(31), Imm(link));
+			break;
+
+		default:
+			break;
+		}
+		break;
+
+	case 002: // J
+		save_impossible_delay_slot(i);
+		uc.mov(cond, Imm(info[i].conditional ? 1 : 0));
+		break;
+
+	case 003: // JAL
+		save_impossible_delay_slot(i);
+		uc.mov(sr_write(31), Imm(link));
+		uc.mov(cond, Imm(info[i].conditional ? 1 : 0));
+		break;
+
+	case 004: // BEQ
+	case 005: // BNE
+	{
+		save_impossible_delay_slot(i);
+		Gp a = sr_read(rs);
+		Gp b = sr_read(rt);
+		set_bool(cond, (instr >> 26) == 004 ? cmp_eq(a, b) : cmp_ne(a, b));
+		break;
+	}
+
+	case 006: // BLEZ
+		save_impossible_delay_slot(i);
+		if (rs != 0)
+			set_bool(cond, scmp_le(sr_read(rs), Imm(0)));
+		else
+			uc.mov(cond, Imm(info[i].conditional ? 1 : 0));
+		break;
+
+	case 007: // BGTZ
+		save_impossible_delay_slot(i);
+		if (rs != 0)
+			set_bool(cond, scmp_gt(sr_read(rs), Imm(0)));
+		break;
+
+	case 010: // ADDI
+	case 011: // ADDIU
+		if (rt == 0)
+			break;
+		if (rs == 0)
+			uc.mov(sr_write(rt), Imm(simm));
+		else
+		{
+			Gp src = sr_read(rs);
+			uc.add(sr_write(rt), src, Imm(simm));
+		}
+		break;
+
+	case 012: // SLTI
+	case 013: // SLTIU; the immediate is sign-extended, the comparison unsigned
+	{
+		if (rt == 0)
+			break;
+		Gp src = sr_read(rs);
+		Gp dst = sr_write(rt);
+		set_bool(dst, (instr >> 26) == 012 ? scmp_lt(src, Imm(simm)) : ucmp_lt(src, Imm(simm)));
+		break;
+	}
+
+	case 014: // ANDI
+	case 015: // ORI
+	case 016: // XORI
+	{
+		if (rt == 0)
+			break;
+		Gp src = sr_read(rs);
+		Gp dst = sr_write(rt);
+		switch (instr >> 26)
+		{
+		case 014:
+			uc.and_(dst, src, Imm(zimm));
+			break;
+		case 015:
+			uc.or_(dst, src, Imm(zimm));
+			break;
+		default:
+			uc.xor_(dst, src, Imm(zimm));
+			break;
+		}
+		break;
+	}
+
+	case 017: // LUI
+		if (rt != 0)
+			uc.mov(sr_write(rt), Imm(int32_t(zimm << 16)));
+		break;
+
+	case 020: // COP0
+		emit_cop0(i, instr);
+		break;
+
+	case 022: // COP2
+		emit_cop2(i, instr);
+		break;
+
+	case 040: // LB
+		emit_load(instr, 1, true);
+		break;
+	case 041: // LH
+		emit_load(instr, 2, true);
+		break;
+	case 043: // LW
+	case 047: // LWU
+		emit_load(instr, 4, false);
+		break;
+	case 044: // LBU
+		emit_load(instr, 1, false);
+		break;
+	case 045: // LHU
+		emit_load(instr, 2, false);
+		break;
+
+	case 050: // SB
+		emit_store(instr, 1);
+		break;
+	case 051: // SH
+		emit_store(instr, 2);
+		break;
+	case 053: // SW
+		emit_store(instr, 4);
+		break;
+
+	case 062: // LWC2
+		emit_lwc2(i, instr);
+		break;
+	case 072: // SWC2
+		emit_swc2(i, instr);
+		break;
+
+	default:
+		break;
+	}
+}
 } // namespace JIT
 } // namespace RSP

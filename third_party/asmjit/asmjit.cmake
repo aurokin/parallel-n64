@@ -12,6 +12,9 @@ if(NOT TARGET emu_asmjit)
   target_include_directories(emu_asmjit PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
   target_compile_definitions(emu_asmjit PUBLIC ASMJIT_STATIC ASMJIT_NO_FOREIGN)
   target_compile_features(emu_asmjit PUBLIC cxx_std_20)
+  # The unit tests are configured without a build type; an unoptimized asmjit
+  # makes every test that generates code several times slower.
+  target_compile_options(emu_asmjit PRIVATE -O2)
   if(UNIX AND NOT APPLE)
     target_link_libraries(emu_asmjit PUBLIC rt)
   endif()

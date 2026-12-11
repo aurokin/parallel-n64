@@ -4,6 +4,8 @@
 #include "rsp_jit.hpp"
 #endif
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "m64p_plugin.h"
 #include "rsp_1.1.h"
@@ -243,4 +245,16 @@ extern "C"
 		RSP::cpu.set_imem(reinterpret_cast<uint32_t *>(Rsp_Info.IMEM));
 		RSP::cpu.set_rdram(reinterpret_cast<uint32_t *>(Rsp_Info.RDRAM));
 	}
+
+#ifndef DEBUG_JIT
+	// Selects the recompiler's code generation level (RSP::JIT::CPU) when
+	// `level` is one, and returns how many levels this host has. Level 0 is
+	// the reference mode. Not part of the plugin API: the differential test
+	// compares the levels through it.
+	EXPORT unsigned int CALL parallelRSPSetCodegenLevel(unsigned int level)
+	{
+		RSP::cpu.set_codegen_level(level);
+		return RSP::JIT::CPU::codegen_level_count();
+	}
+#endif
 }

@@ -24,5 +24,9 @@
 
 void pure_interpreter_init(void);
 void pure_interpreter(void);
+/* Executes the instruction at PC (a branch together with its delay slot), as
+ * one iteration of pure_interpreter() does. For the block JIT, which runs
+ * through it whatever it does not compile. */
+void pure_interpreter_step(void);
 
 #endif /* M64P_R4300_PURE_INTERP_H */

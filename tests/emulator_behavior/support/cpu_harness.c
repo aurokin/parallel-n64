@@ -25,7 +25,7 @@
 #include "plugin/plugin.h"
 #include "pifbootrom/pifbootrom.h"
 
-const char *const cpu_engine_names[3] = { "pure_interpreter", "cached_interpreter", "dynamic_recompiler" };
+const char *const cpu_engine_names[5] = { "pure_interpreter", "cached_interpreter", "dynamic_recompiler", NULL, "block_jit" };
 
 /* ---- frontend and plugin stubs ---------------------------------------- */
 /* The core's option lookups go through the frontend's environment callback;
@@ -217,6 +217,11 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    rsp_state_power_on(&harness_rsp_registers);
    rsp.getState = harness_rsp_get_state;
    rsp.setState = harness_rsp_set_state;
+   /* The block JIT must do everything the pure interpreter does, so every
+    * test of the interpreter is also a test of it: with this variable set,
+    * runs that ask for the interpreter get the block JIT. */
+   if (engine == ENGINE_PURE && getenv("CPU_HARNESS_PURE_AS_BLOCK_JIT"))
+      engine = ENGINE_BLOCK_JIT;
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
          harness_rom, sizeof(harness_rom),

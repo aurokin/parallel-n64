@@ -960,10 +960,11 @@ else()
     SKIP_REGULAR_EXPRESSION "^SKIP:")
 endif()
 
-# Three-engine CPU harness (support/cpu_harness.h): the core's r4300, memory
-# and device sources run short MIPS programs on the pure interpreter, the
-# cached interpreter and the Hacktarux recompiler, with frontend and plugins
-# stubbed. The recompiler's entry glue is GNU inline assembly for x86-64.
+# CPU engine harness (support/cpu_harness.h): the core's r4300, memory and
+# device sources run short MIPS programs on the pure interpreter, the cached
+# interpreter, the Hacktarux recompiler and the block JIT, with frontend and
+# plugins stubbed. The recompiler's entry glue is GNU inline assembly for
+# x86-64, and the block JIT's host backend is the x86-64 one.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
    AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
    AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -997,6 +998,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
     ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
     ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c
+    ${CPU_HARNESS_CORE}/r4300/bjit/bjit.c ${CPU_HARNESS_CORE}/r4300/bjit/bjit_x64.cpp
     ${CPU_HARNESS_CORE}/dd/dd_controller.c ${CPU_HARNESS_CORE}/dd/dd_rom.c
     ${CPU_HARNESS_CORE}/dd/dd_disk.c
     ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
@@ -1029,13 +1031,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   if(NOT EMU_DYNAREC_FPU_INLINE)
     target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_FPU_INLINE=0)
   endif()
-  target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
+  include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
+  target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m z pthread dl)
 
   foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock)
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
     set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
+    # The block JIT must do everything the pure interpreter does, so each of
+    # these tests runs a second time with the interpreter's runs given to it.
+    add_test(NAME emu.unit.cpu_${cpu_test}.block_jit COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test}.block_jit PROPERTIES TIMEOUT 60
+      ENVIRONMENT "CPU_HARNESS_PURE_AS_BLOCK_JIT=1")
   endforeach()
 
   # Differential fuzzer: random machine states and instruction streams, an
@@ -1045,7 +1053,23 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   target_link_libraries(emu_unit_cpu_engine_fuzz_test PRIVATE emu_cpu_harness)
   # The reference against itself: a case must be deterministic for a
   # comparison with another engine to mean anything.
+  # Not a test: times the engines on one integer workload.
+  add_executable(emu_bench_cpu_engines emu_bench_cpu_engines.c)
+  target_link_libraries(emu_bench_cpu_engines PRIVATE emu_cpu_harness)
+
   add_test(NAME emu.unit.cpu_engine_fuzz_reference
     COMMAND emu_unit_cpu_engine_fuzz_test --engine pure_interpreter --count 400)
-  set_tests_properties(emu.unit.cpu_engine_fuzz_reference PROPERTIES TIMEOUT 120)
+  # The commit gate of the block JIT: host code with everything inline; the
+  # same without the per-run source check, so that invalidation alone keeps
+  # blocks current; and blocks run through the interpreter, which checks
+  # block formation and the dispatcher apart from the host backend.
+  add_test(NAME emu.unit.cpu_engine_fuzz_block_jit
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --count 2000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_unverified
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --seed 100001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_threaded
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
+  set_tests_properties(emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
+    emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
+    PROPERTIES TIMEOUT 300)
 endif()

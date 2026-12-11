@@ -23,6 +23,7 @@
 
 #include "r4300_core.h"
 
+#include "bjit/bjit.h"
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
@@ -33,7 +34,10 @@
 
 void init_r4300(struct r4300_core* r4300, unsigned int emumode, unsigned int count_per_op, int special_rom)
 {
-    r4300emu = emumode;
+    /* The block JIT runs on the pure interpreter's state model, so every
+     * site that tests r4300emu treats it as the interpreter. */
+    r4300_block_jit = emumode == R4300_EMUMODE_BLOCK_JIT;
+    r4300emu = r4300_block_jit ? CORE_PURE_INTERPRETER : emumode;
 
     init_cp0(count_per_op);
 
@@ -116,6 +120,8 @@ unsigned int get_r4300_emumode(void)
 
 void invalidate_r4300_cached_code(uint32_t address, size_t size)
 {
+   if (r4300_block_jit)
+      bjit_invalidate(address, size);
    if (r4300emu == CORE_PURE_INTERPRETER)
       return;
 

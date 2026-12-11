@@ -1,5 +1,6 @@
 /* Headless harness that runs short MIPS programs on the real r4300 engines
- * (pure interpreter, cached interpreter, Hacktarux dynamic recompiler) with
+ * (pure interpreter, cached interpreter, Hacktarux dynamic recompiler, block
+ * JIT) with
  * the real memory map, TLB and exception code, but without plugins, ROM boot
  * or a frontend. A program is loaded into RDRAM and entered through a jump
  * placed at the boot address 0xA4000040; it ends by storing to CPU_HARNESS_STOP
@@ -11,14 +12,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum cpu_engine { ENGINE_PURE = 0, ENGINE_CACHED = 1, ENGINE_DYNAREC = 2 };
+/* The values are the core's R4300Emulator modes. The first three are
+ * consecutive, so the tests that loop over them keep working; the block JIT
+ * is addressed by name. */
+enum cpu_engine { ENGINE_PURE = 0, ENGINE_CACHED = 1, ENGINE_DYNAREC = 2, ENGINE_BLOCK_JIT = 4 };
 
 #define CPU_HARNESS_STOP UINT32_C(0xBFF00000)
 /* A store to this kseg1 address calls the hook set by cpu_harness_set_hook. */
 #define CPU_HARNESS_HOOK UINT32_C(0xBFE00000)
 #define CPU_HARNESS_RDRAM_SIZE 0x800000
 
-extern const char *const cpu_engine_names[3];
+/* Indexed by enum cpu_engine; NULL where no engine has that value. */
+extern const char *const cpu_engine_names[5];
 
 /* Resets the machine, copies `count` words to physical `load_address` and
  * runs from its kseg0 alias until the program stores to CPU_HARNESS_STOP or

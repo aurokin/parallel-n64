@@ -688,6 +688,11 @@ void InterpretOpcode(void)
 
 int retro_stop_stepping(void);
 
+void pure_interpreter_step(void)
+{
+   InterpretOpcode();
+}
+
 void pure_interpreter_init(void)
 {
    stop = 0;

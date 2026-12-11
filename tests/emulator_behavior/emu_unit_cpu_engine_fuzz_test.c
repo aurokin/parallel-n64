@@ -17,6 +17,13 @@
  *
  *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N]
  *                                 [--shrink] [--dump] [--trace] [--keep-going]
+ *
+ * For the block JIT: --bjit-threaded runs its blocks through the interpreter
+ * (no host code), --bjit-inline MASK limits what a block does inline
+ * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
+ * --bjit-no-verify stops it re-checking a block's source before each run,
+ * so that only its invalidation keeps blocks current. With the check on, a
+ * block found stale is a failure too: something wrote code unreported.
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -28,6 +35,7 @@
 #include "main/device.h"
 #include "main/main.h"
 #include "memory/memory.h"
+#include "r4300/bjit/bjit.h"
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
 #include "r4300/interrupt.h"
@@ -68,12 +76,12 @@ enum item_class
    ITEM_ALU, ITEM_ALU_IMM, ITEM_SHIFT, ITEM_MULDIV, ITEM_LOAD, ITEM_STORE,
    ITEM_BRANCH, ITEM_JUMP, ITEM_TRAP, ITEM_COP0, ITEM_TLB, ITEM_FPU_ARITH,
    ITEM_FPU_MOVE, ITEM_FPU_MEM, ITEM_POINTER, ITEM_CODE_STORE, ITEM_MISC,
-   ITEM_ERET, ITEM_IDLE, ITEM_CLASSES
+   ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_CLASSES
 };
 static const char *const item_names[ITEM_CLASSES] = {
    "alu", "alu_imm", "shift", "muldiv", "load", "store", "branch", "jump",
    "trap", "cop0", "tlb", "fpu_arith", "fpu_move", "fpu_mem", "pointer",
-   "code_store", "misc", "eret", "idle_loop"
+   "code_store", "misc", "eret", "idle_loop", "wide"
 };
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
@@ -165,8 +173,10 @@ static uint32_t random_address(void)
 
 static uint64_t random_value(void)
 {
-   switch (rnd(14))
+   switch (rnd(17))
    {
+      case 14: case 15: return rnd64();
+      case 16: return ((uint64_t)(1 + rnd(0xFFFF)) << 32) | (uint32_t)rnd64();
       case 0: return 0;
       case 1: return 1;
       case 2: return UINT64_MAX;
@@ -600,6 +610,19 @@ static void gen_eret(void)
    put(mips_eret());
 }
 
+/* Gives a register a value that is not a sign-extended word. Most
+ * instructions produce sign-extended words, and the 32-bit ones are defined
+ * on the others too (SRA shifts all 64 bits; ADDU adds the low words), so
+ * those inputs have to be kept in supply. */
+static void gen_wide(void)
+{
+   const unsigned r = any_reg();
+   item_counts[ITEM_WIDE]++;
+   put(mips_r(0, any_reg(), r, rnd(32), 0x3C));        /* dsll32 */
+   put(mips_r(r, any_reg(), r, 0, chance(50) ? 0x25 : 0x26));   /* or, xor */
+   wrote(r);
+}
+
 static void gen_item(void)
 {
    const unsigned pick = rnd(1000);
@@ -609,6 +632,7 @@ static void gen_item(void)
    else if (pick < 215) gen_code_store();
    else if (pick < 221) gen_idle_loop();
    else if (pick < 224) gen_eret();
+   else if (pick < 264) gen_wide();
    else put(gen_simple(0));
 }
 
@@ -956,7 +980,8 @@ static void capture(struct snapshot *s, int result, int with_pc)
 }
 
 /* Every engine must agree with the interpreter on the architectural state.
- * An engine that shares the interpreter's bookkeeping must also agree on the program counter, on Count as stored and on the lazy
+ * An engine that shares the interpreter's bookkeeping (the block JIT) must
+ * also agree on the program counter, on Count as stored and on the lazy
  * Count base; the older engines keep those differently, and what a program
  * can see of them reaches the comparison through the exception log. */
 static int strict_bookkeeping;
@@ -1032,14 +1057,14 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
 }
 
 /* ---- running ------------------------------------------------------------------ */
-static enum cpu_engine engine = ENGINE_CACHED;
+static enum cpu_engine engine = ENGINE_BLOCK_JIT;
 
 static int run_one(enum cpu_engine which, struct snapshot *s)
 {
    int result;
    frames = 0;
    result = cpu_harness_run(which, current.prologue, current.prologue_count, PROLOGUE_PHYS);
-   capture(s, result, which == ENGINE_PURE);
+   capture(s, result, which == ENGINE_PURE || which == ENGINE_BLOCK_JIT);
    return result;
 }
 
@@ -1129,14 +1154,17 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--dump")) do_dump = 1;
       else if (!strcmp(argv[a], "--keep-going")) keep_going = 1;
       else if (!strcmp(argv[a], "--trace")) trace_cases = 1;
+      else if (!strcmp(argv[a], "--bjit-threaded")) bjit_config.native = 0;
+      else if (!strcmp(argv[a], "--bjit-no-verify")) bjit_config.verify = 0;
+      else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--engine") && a + 1 < argc)
       {
          unsigned e;
          ++a;
-         for (e = 0; e < 3; ++e)
-            if (!strcmp(argv[a], cpu_engine_names[e]))
+         for (e = 0; e < 5; ++e)
+            if (cpu_engine_names[e] && !strcmp(argv[a], cpu_engine_names[e]))
                break;
-         if (e == 3)
+         if (e == 5)
          {
             fprintf(stderr, "unknown engine %s\n", argv[a]);
             return 2;
@@ -1151,7 +1179,7 @@ int main(int argc, char **argv)
    }
 
    /* The interpreter against itself checks that a case is deterministic. */
-   strict_bookkeeping = engine == ENGINE_PURE;
+   strict_bookkeeping = engine == ENGINE_PURE || engine == ENGINE_BLOCK_JIT;
    reference_rdram = malloc(CPU_HARNESS_RDRAM_SIZE);
    if (!reference_rdram)
       return 2;
@@ -1198,5 +1226,14 @@ int main(int argc, char **argv)
       if (exception_counts[a])
          printf(", exccode %d x%" PRIu64, a, exception_counts[a]);
    printf("\n");
+   if (engine == ENGINE_BLOCK_JIT)
+   {
+      printf("  block JIT: %" PRIu64 " blocks compiled, %" PRIu64 " run, %" PRIu64 " dropped, %" PRIu64
+            " instructions outside blocks, %" PRIu64 " without host code, %" PRIu64 " found stale\n",
+            bjit_stats.blocks_compiled, bjit_stats.blocks_run, bjit_stats.blocks_invalidated,
+            bjit_stats.interpreter_steps, bjit_stats.native_failures, bjit_stats.verify_failures);
+      if (bjit_stats.verify_failures || (bjit_config.native && bjit_stats.native_failures))
+         failed = 1;
+   }
    return failed ? 1 : 0;
 }

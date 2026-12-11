@@ -1,0 +1,67 @@
+/* Block JIT for the VR4300: public interface.
+ *
+ * The engine shares the pure interpreter's machine state and its rules. A
+ * block is a straight run of instructions on one 4 KiB page of RDRAM. What a
+ * block does inline it does exactly as the interpreter's instruction would;
+ * everything else it does by calling the interpreter's own instruction. The
+ * interpreter is therefore the definition of this engine's behaviour, and
+ * the differential fuzzer (tests/emulator_behavior,
+ * emu_unit_cpu_engine_fuzz_test.c) holds it to that.
+ *
+ * Time is the legacy model for now: Count advances at branch tails and at
+ * the instructions that read it, from the distance PC has moved. */
+#ifndef M64P_R4300_BJIT_H
+#define M64P_R4300_BJIT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The R4300Emulator value (and init_r4300 mode) that selects this engine. */
+#define R4300_EMUMODE_BLOCK_JIT 4
+
+/* Nonzero while the block JIT is the selected engine. r4300emu stays
+ * CORE_PURE_INTERPRETER, so every site that asks which state model is in use
+ * gets the interpreter's answer. */
+extern int r4300_block_jit;
+
+void bjit_init(void);
+void bjit_shutdown(void);
+
+/* Runs until `stop` is set (or the frontend asks for the frame to end). */
+void bjit_execute(void);
+
+/* Something other than the running program wrote `size` bytes at virtual
+ * address `address` (size 0: anything may have changed). */
+void bjit_invalidate(uint32_t address, size_t size);
+
+/* Instruction classes a block may run inline rather than through the
+ * interpreter. Clearing bits bisects a mismatch to a class. */
+enum
+{
+   BJIT_INLINE_ALU    = 1 << 0,   /* arithmetic, logic, shifts, HI/LO moves */
+   BJIT_INLINE_LOAD   = 1 << 1,
+   BJIT_INLINE_STORE  = 1 << 2,
+   BJIT_INLINE_BRANCH = 1 << 3,
+   BJIT_INLINE_ALL    = 0xF
+};
+
+struct bjit_config
+{
+   int native;             /* 0: blocks are run by a C loop over interpreter steps */
+   unsigned inline_mask;   /* BJIT_INLINE_* */
+   int verify;             /* compare a block's source with memory before each run */
+};
+extern struct bjit_config bjit_config;
+
+struct bjit_stats
+{
+   uint64_t blocks_compiled;
+   uint64_t blocks_run;
+   uint64_t blocks_invalidated;
+   uint64_t interpreter_steps;    /* instructions run outside any block */
+   uint64_t verify_failures;      /* a block's source had changed unreported */
+   uint64_t native_failures;      /* blocks the backend could not compile */
+};
+extern struct bjit_stats bjit_stats;
+
+#endif /* M64P_R4300_BJIT_H */

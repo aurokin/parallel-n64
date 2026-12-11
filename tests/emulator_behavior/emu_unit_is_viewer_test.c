@@ -28,7 +28,7 @@ void DebugMessage(int level, const char *message, ...)
 void cp0_update_count(void) {}
 void add_interrupt_event(int type, unsigned int delay)
 {
-    assert(type == PI_INT && delay == PI_IO_WRITE_DURATION);
+    assert(type == PI_INT && delay == 0x1000);
     ++io_events;
 }
 int validate_pi_request(struct pi_controller *pi)

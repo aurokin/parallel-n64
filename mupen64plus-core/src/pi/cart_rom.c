@@ -81,6 +81,6 @@ int write_cart_rom(void* opaque, uint32_t address, uint32_t value, uint32_t mask
     pi->cart_rom.last_write  = value & mask;
     pi->regs[PI_STATUS_REG] |= PI_STATUS_IO_BUSY;
     cp0_update_count();
-    add_interrupt_event(PI_INT, PI_IO_WRITE_DURATION);
+    add_interrupt_event(PI_INT, 0x1000);
     return 0;
 }

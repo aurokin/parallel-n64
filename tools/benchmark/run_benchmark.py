@@ -227,13 +227,26 @@ def prepare_scene(scene, args, root):
             "rom_content_sha256": regression.sha256_file(rom)}
 
 
-def options(engine, scale, pack, rsp):
-    return {"parallel-n64-cpucore": engine,
-            "parallel-n64-rspplugin": rsp,
-            "parallel-n64-parallel-rdp-upscaling": scale,
-            "parallel-n64-parallel-rdp-hirestex": "enabled" if pack else "disabled",
-            "parallel-n64-parallel-rdp-native-tex-rect": "enabled",
-            "parallel-n64-parallel-rdp-native-texture-lod": "enabled"}
+def options(engine, scale, pack, rsp, extra=()):
+    chosen = {"parallel-n64-cpucore": engine,
+              "parallel-n64-rspplugin": rsp,
+              "parallel-n64-parallel-rdp-upscaling": scale,
+              "parallel-n64-parallel-rdp-hirestex": "enabled" if pack else "disabled",
+              "parallel-n64-parallel-rdp-native-tex-rect": "enabled",
+              "parallel-n64-parallel-rdp-native-texture-lod": "enabled"}
+    for key, value in extra:
+        if key in chosen:
+            raise ValueError(f"--core-option {key} is set by the runner; use its own option")
+        chosen[key] = value
+    return chosen
+
+
+def core_option(text):
+    """KEY=VALUE for --core-option."""
+    key, sep, value = text.partition("=")
+    if not sep or not key.startswith("parallel-n64-"):
+        raise argparse.ArgumentTypeError("expected parallel-n64-KEY=VALUE")
+    return key, value
 
 
 def setup_run(out, inputs):
@@ -259,7 +272,7 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
                video_window_auto_height_max="960", video_scale="4.0", aspect_ratio_index="22",
                video_force_aspect="true", custom_viewport_width="1280", custom_viewport_height="960",
                custom_viewport_x="0", custom_viewport_y="0")
-    (out / "core-options.opt").write_text(config_text(options(engine, scale, pack, args.rsp)))
+    (out / "core-options.opt").write_text(config_text(options(engine, scale, pack, args.rsp, args.core_option)))
     (out / "append.cfg").write_text(config_text(cfg))
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PARALLEL_", "RETROARCH_", "VK_", "MESA_"))}
@@ -350,7 +363,7 @@ class Android:
         cfg.update(network_cmd_enable="true", network_cmd_port=str(self.args.status_port),
                    video_driver="vulkan", input_overlay_enable="false", log_to_file="true",
                    log_to_file_timestamp="false", video_gpu_screenshot="false")
-        opts = options(engine, scale, pack, self.args.rsp)
+        opts = options(engine, scale, pack, self.args.rsp, self.args.core_option)
         if pack:
             # The core searches this documented system-directory layout on Android.
             with inputs["rom"].open("rb") as rom_file:
@@ -424,6 +437,8 @@ def parser():
     p.add_argument("--engines", nargs="+", choices=ENGINES, default=["dynamic_recompiler"])
     p.add_argument("--rsp", choices=RSPS, default="parallel",
                    help="RSP plugin; default paraLLEl-RSP, which the core's auto setting selects")
+    p.add_argument("--core-option", type=core_option, action="append", default=[], metavar="KEY=VALUE",
+                   help="extra core option for every run (repeatable); recorded in the summary")
     p.add_argument("--scales", nargs="+", choices=["1x", "2x", "4x", "8x"], default=["1x"])
     p.add_argument("--pack-map", type=Path, help="JSON: ROM SHA-256 -> local .phrb; includes off and on cells")
     p.add_argument("--repetitions", type=int, default=3)
@@ -499,7 +514,8 @@ def main(argv=None):
                     "created": regression.utc_now(), "platform": platform.platform(),
                     "manifest_sha256": regression.sha256_file(args.manifest),
                     "base_config_sha256": regression.sha256_file(args.base_config),
-                    "rsp": args.rsp, "short_frames": args.short_frames, "long_frames": args.long_frames,
+                    "rsp": args.rsp, "core_options": dict(args.core_option),
+                    "short_frames": args.short_frames, "long_frames": args.long_frames,
                     "warmup_seconds": args.warmup_seconds, "window_seconds": args.window_seconds,
                     "core_sha256": android.shell("run-as", args.android_package, "sha256sum", str(args.core)).split()[0]
                     if android else regression.sha256_file(args.core),

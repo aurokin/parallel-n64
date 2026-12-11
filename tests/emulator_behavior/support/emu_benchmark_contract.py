@@ -160,6 +160,15 @@ class BenchmarkContracts(unittest.TestCase):
         self.assertEqual(bench.options("dynamic_recompiler", "1x", None, args.rsp)["parallel-n64-rspplugin"], "parallel")
         self.assertEqual(bench.options("dynamic_recompiler", "1x", None, "cxd4")["parallel-n64-rspplugin"], "cxd4")
 
+    def test_extra_core_options_reach_the_core_and_cannot_override_the_runner(self):
+        args = bench.parser().parse_args(["--core-option", "parallel-n64-foo=bar"])
+        self.assertEqual(bench.options("dynamic_recompiler", "1x", None, "parallel", args.core_option)
+                         ["parallel-n64-foo"], "bar")
+        with self.assertRaises(ValueError):
+            bench.options("dynamic_recompiler", "1x", None, "parallel", [("parallel-n64-rspplugin", "cxd4")])
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            bench.parser().parse_args(["--core-option", "video_vsync=true"])
+
     def test_cells_record_the_rsp_and_schema_1_reads_as_cxd4(self):
         cells = bench.summarize([sample(100), sample(200) | {"rsp": "cxd4"}])
         self.assertEqual(sorted(c["rsp"] for c in cells), ["cxd4", "parallel"])

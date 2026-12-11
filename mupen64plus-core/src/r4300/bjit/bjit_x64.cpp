@@ -214,6 +214,8 @@ private:
          trapping(insn, in_slot, slot_join);
       else if (BJIT_IS_MULDIV(insn.kind))
          muldiv(insn);
+      else if (BJIT_IS_TRAP(insn.kind))
+         trap(insn, in_slot, slot_join);
       else
          alu(insn);
    }
@@ -437,6 +439,28 @@ private:
          default:
             return;
       }
+   }
+
+   /* TGE ... TNEI (DECLARE_TRAP): a 64-bit compare of rs with rt or with
+    * the sign-extended immediate, unsigned for the U forms. A taken trap is
+    * raised by the interpreter's instruction; an untaken one does nothing. */
+   void trap(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      static const x86::CondCode taken[6] = {
+         x86::CondCode::kSignedGE, x86::CondCode::kUnsignedGE, x86::CondCode::kSignedLT,
+         x86::CondCode::kUnsignedLT, x86::CondCode::kEqual, x86::CondCode::kNotEqual
+      };
+      const uint32_t op = insn.op;
+      const bool immediate = insn.kind >= BJ_TGEI;
+      const unsigned rt = rt_of(op);
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+
+      load(x86::rax, rs_of(op));
+      if (immediate)  a.cmp(x86::rax, simm_of(op));
+      else if (rt)    a.cmp(x86::rax, gpr(rt));
+      else            a.cmp(x86::rax, 0);
+      a.j(taken[insn.kind - (immediate ? BJ_TGEI : BJ_TGE)], slow.entry);
+      end_slow_path(slow);
    }
 
    /* Multiply and divide, as mips_instructions.def computes them. None can

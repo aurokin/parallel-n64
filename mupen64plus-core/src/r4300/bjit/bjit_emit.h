@@ -33,6 +33,10 @@ enum bjit_kind
    /* Inline until they would raise an exception; then the interpreter's
     * instruction raises it. */
    BJ_ADD, BJ_SUB, BJ_DADD, BJ_DSUB, BJ_ADDI, BJ_DADDI,                  /* overflow */
+   /* The conditional traps: TGE TGEU TLT TLTU TEQ TNE with a register, then
+    * the same six with an immediate (TGEI ... TNEI). */
+   BJ_TGE, BJ_TGEU, BJ_TLT, BJ_TLTU, BJ_TEQ, BJ_TNE,
+   BJ_TGEI, BJ_TGEIU, BJ_TLTI, BJ_TLTIU, BJ_TEQI, BJ_TNEI,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
    BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
    BJ_SB, BJ_SH, BJ_SW, BJ_SD,
@@ -59,6 +63,7 @@ struct bjit_insn
 #define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SD)
 #define BJIT_IS_INTERP(kind) ((kind) <= BJ_INTERP_END)
 #define BJIT_IS_MULDIV(kind) ((kind) >= BJ_MULT && (kind) <= BJ_DDIVU)
+#define BJIT_IS_TRAP(kind)   ((kind) >= BJ_TGE && (kind) <= BJ_TNEI)
 
 /* One slot of the chain table: the host code of the block at `vaddr`. A
  * block that ends without having called C looks the next PC up here and

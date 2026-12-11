@@ -46,7 +46,8 @@ enum
    BJIT_INLINE_TAIL   = 1 << 5,   /* the end of a branch: Count, the event test */
    BJIT_INLINE_CHAIN  = 1 << 6,   /* blocks jump to their successors */
    BJIT_INLINE_MULDIV = 1 << 7,   /* multiply and divide, to HI and LO */
-   BJIT_INLINE_ALL    = 0xFF
+   BJIT_INLINE_CTRAP  = 1 << 8,   /* TGE ... TNE and TGEI ... TNEI, up to the trap */
+   BJIT_INLINE_ALL    = 0x1FF
 };
 
 struct bjit_config

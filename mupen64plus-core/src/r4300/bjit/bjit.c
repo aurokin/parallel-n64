@@ -169,9 +169,20 @@ static uint8_t decode_plain(uint32_t op)
             case 34: return (mask & BJIT_INLINE_TRAP) ? BJ_SUB : BJ_INTERP;
             case 44: return (mask & BJIT_INLINE_TRAP) ? BJ_DADD : BJ_INTERP;
             case 46: return (mask & BJIT_INLINE_TRAP) ? BJ_DSUB : BJ_INTERP;
-            default: return BJ_INTERP;                  /* traps, SYSCALL, BREAK, reserved */
+            /* Conditional traps; the code field (rd, sa) is ignored. */
+            case 48: case 49: case 50: case 51: case 52: case 54:
+               return (mask & BJIT_INLINE_CTRAP) ? (uint8_t)(BJ_TGE + ((op & 0x3F) == 54 ? 5 : (op & 7))) : BJ_INTERP;
+            default: return BJ_INTERP;                  /* SYSCALL, BREAK, reserved */
          }
          break;
+      case 1:
+         /* REGIMM without a delay slot: the immediate traps, or reserved. */
+         switch (RT(op))
+         {
+            case 8: case 9: case 10: case 11: case 12: case 14:
+               return (mask & BJIT_INLINE_CTRAP) ? (uint8_t)(BJ_TGEI + (RT(op) == 14 ? 5 : RT(op) - 8)) : BJ_INTERP;
+            default: return BJ_INTERP;
+         }
       case 8: return (mask & BJIT_INLINE_TRAP) ? BJ_ADDI : BJ_INTERP;
       case 24: return (mask & BJIT_INLINE_TRAP) ? BJ_DADDI : BJ_INTERP;
       case 9: kind = BJ_ADDIU; target = RT(op); break;

@@ -2,7 +2,7 @@
 
 ParaLLEish is a libretro N64 core based on Mupen64Plus and paraLLEl-RDP, with
 GlideN64-compatible high-resolution texture replacement, replacement-aware
-scaling, deterministic fixture tooling, and renderer-focused conformance tests.
+scaling, deterministic regression tooling, and conformance tests.
 
 The renderer is the correctness authority. External orchestration may supply
 paths and launch parameters, but this repository remains buildable and testable
@@ -39,16 +39,16 @@ No package manager is used.
 ./run-tests.sh --profile emu-required
 ```
 
-The required profile is display-free. The runtime profile launches RetroArch,
-occupies a display or headless Vulkan device, and requires locally staged
-copyrighted inputs:
+The required profile is display-free. Runtime qualification launches
+RetroArch, occupies a display or headless Vulkan device, and needs locally
+staged inputs: the public conformance ROMs
+(`./run-tests.sh --profile emu-conformance-roms`) and the
+[regression scenario runner](tools/regression/README.md).
 
-```sh
-./run-tests.sh --profile emu-runtime-conformance
-```
-
-Run runtime tests serially. See [Emulator Testing](docs/EMU_TESTING.md) for
-profiles, prerequisites, and skip policy.
+Run emulator-facing tests one at a time. See
+[Emulator Testing](docs/EMU_TESTING.md) for profiles and prerequisites, and
+[ADR-0025](docs/adr/0025-tiered-verification-and-state-relations.md) for what
+gates a change.
 
 ## Existing Saves And States
 
@@ -81,7 +81,7 @@ checkout roots as product defaults.
 
 RetroArch is discovered on `PATH` unless explicitly selected. Deterministic
 scenarios require `RETROARCH_BASE_CONFIG`; they do not use a personal desktop
-configuration. See [scenario configuration](tools/scenarios/README.md#portable-inputs).
+configuration. See the [regression runner](tools/regression/README.md#usage).
 
 Pack source and conversion provenance lives in
 [Texture Pack Tracking](assets/TEXTURE_PACKS.md). Generated output belongs under
@@ -92,18 +92,19 @@ Pack source and conversion provenance lives in
 - [ParaLLEl video implementation](mupen64plus-video-paraLLEl/)
 - [Libretro integration](libretro/libretro.c)
 - [Renderer behavior tests](tests/emulator_behavior/)
-- [Scenario runners](tools/scenarios/)
+- [Regression scenario runner](tools/regression/)
+- [Conformance test ROMs](tools/conformance/)
 - [RetroArch adapters](tools/adapters/)
 - [Architecture decisions](docs/adr/README.md)
-- [Open technical issues](docs/ISSUE_LOG.md)
+- [Technical issues](docs/ISSUE_LOG.md)
 
 The [documentation index](docs/README.md) is the shortest route to deeper
 material. Agent-specific commands and invariants are in [AGENTS.md](AGENTS.md).
 
 ## Project Boundaries
 
-- This repository owns renderer/core behavior, fixture contracts, portable
-  adapters, and renderer evidence.
+- This repository owns core and renderer behavior, the gate implementations,
+  portable adapters, and renderer evidence.
 - RetroArch owns generic frontend control, capture, state, and replay transport.
 - Eval scoring, private fleet scheduling, and gameplay/TAS research belong to
   their respective external systems.

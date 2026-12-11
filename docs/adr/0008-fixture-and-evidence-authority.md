@@ -1,7 +1,7 @@
 # ADR-0008: Fixture And Evidence Authority
 
-- Status: Accepted
-- Date: 2026-06-10
+- Status: Partially superseded 2026-11-16 (fixture YAML, authority graph and remints); the bundle and input-identity rules remain accepted
+- Date: 2026-06-10; retirement amendment 2026-11-16
 
 ## Context
 
@@ -39,3 +39,6 @@ hit/fallback evidence, and available semantic traces.
 
 The legacy YAML authority graph and remint scripts are retired. Runtime
 qualification now uses the regression runner pre-merge lanes and explicit blobs.
+Scenario identity is defined by
+[ADR-0019](0019-deterministic-emulation-state-gates.md) and gating by
+[ADR-0025](0025-tiered-verification-and-state-relations.md).

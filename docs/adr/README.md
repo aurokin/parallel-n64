@@ -1,31 +1,42 @@
 # Architecture Decision Records
 
-ADRs contain durable renderer, validation, and tooling decisions. Current
-commands and status live in the root documentation; experimental chronology
-lives in Git history and evidence bundles.
+An ADR holds one durable decision about the core, the renderer, verification
+or tooling, with the evidence that justified it. Commands and current status
+live in the root documentation; chronology lives in Git history.
+
+## Changing a decision
+
+- Do not rewrite an accepted record. Add a dated amendment to it, or write a
+  new ADR that names what it supersedes, and update the status here and in the
+  record.
+- A new ADR takes the next free number. Reserved for drafts in progress:
+  **0027** (RDP effects and threading) and **0028** (project strategy).
+- A decision that is no longer in force stays in the index with its status, so
+  links and history keep working.
 
 Status values:
 
-- **Accepted** — currently in force.
-- **Accepted, amended** — in force with a later correction in the same record.
-- **Partially superseded** — a named decision is historical; the rest of the
-  record remains in force.
-- **Historical** — explains the present architecture but no longer sequences
-  work.
 - **Proposed** — drafted for a decision; not yet in force.
+- **Accepted** — in force.
+- **Accepted, amended** — in force with a later dated amendment in the same
+  record; the amendment wins where the two differ.
+- **Partially superseded** — a named part is no longer in force; the rest is.
+- **Superseded** — replaced by the named ADR.
+- **Historical** — explains the present architecture but no longer directs
+  work.
 
 ## Index
 
 | ADR | Decision | Status |
 |-----|----------|--------|
 | [0001](0001-reboot-and-prior-attempt-closure.md) | Close failed attempts and restart from explicit invariants | Historical |
-| [0002](0002-protected-feature-off-property.md) | Feature-off remains upstream-grade | Accepted |
+| [0002](0002-protected-feature-off-property.md) | Feature-off remains upstream-grade | Accepted, amended |
 | [0003](0003-architecture-boundaries.md) | Renderer and repository boundaries | Accepted, amended |
-| [0004](0004-hires-on-validation-methodology.md) | Hi-res-on validation methodology | Accepted |
+| [0004](0004-hires-on-validation-methodology.md) | Hi-res-on validation methodology | Accepted, amended |
 | [0005](0005-gliden64-oracle-policy.md) | GlideN64 oracle policy | Accepted |
 | [0006](0006-replacement-identity.md) | Rice-compatible draw-time identity | Accepted |
 | [0007](0007-pack-pipeline-phrb-only.md) | PHRB-only runtime pack pipeline | Accepted, amended |
-| [0008](0008-fixture-and-evidence-authority.md) | Fixture and evidence authority | Accepted |
+| [0008](0008-fixture-and-evidence-authority.md) | Fixture and evidence authority | Partially superseded |
 | [0009](0009-interactive-adapter-and-deterministic-play.md) | Bounded stdin control and paused stepping | Accepted, amended |
 | [0010](0010-replacement-sampling-semantics.md) | Replacement sampling semantics | Accepted, amended |
 | [0011](0011-texrect-rasterization-policy.md) | Replacement-aware texrect policy | Accepted |
@@ -39,18 +50,24 @@ Status values:
 | [0019](0019-deterministic-emulation-state-gates.md) | Deterministic emulation-state gates | Accepted, amended |
 | [0020](0020-replacement-stays-out-of-rdram.md) | Replacement stays out of RDRAM render targets | Accepted |
 | [0021](0021-indexed-replacements-resolve-against-live-palette.md) | Indexed replacements resolve against the live palette | Accepted |
-
 | [0022](0022-strong-hash-lookup-after-rice-miss.md) | Strong-hash lookup after a Rice miss | Accepted |
-| [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted |
-| [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted |
-| [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted |
+| [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted; runtime qualification pending |
+| [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted; runtime qualification pending |
+| [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted; tooling pending |
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in epochs | Proposed |
 
-## Decision Spine
+## Reading Map
 
-Read [0002](0002-protected-feature-off-property.md),
-[0003](0003-architecture-boundaries.md),
-[0005](0005-gliden64-oracle-policy.md),
-[0006](0006-replacement-identity.md), and
-[0004](0004-hires-on-validation-methodology.md) first. Consult the remaining
-records for the subsystem being changed.
+Read the records for the area being changed.
+
+| Area | Records |
+|------|---------|
+| What must never regress | [0002](0002-protected-feature-off-property.md), [0020](0020-replacement-stays-out-of-rdram.md), [0003](0003-architecture-boundaries.md) |
+| Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
+| Emulation accuracy and timing | [0026](0026-device-time-from-hardware-state.md) |
+| Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md) |
+| Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md) |
+| Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md) |
+| GlideN64 as a reference | [0005](0005-gliden64-oracle-policy.md), [0012](0012-gliden64-reference-rig-and-txdump.md) |
+| Frontend control and tooling boundaries | [0009](0009-interactive-adapter-and-deterministic-play.md), [0017](0017-lab-repo-split.md), [0008](0008-fixture-and-evidence-authority.md) |
+| Background | [0001](0001-reboot-and-prior-attempt-closure.md) |

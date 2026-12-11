@@ -59,7 +59,10 @@ inline uint64_t hires_default_budget(HiresDeviceClass device_class, uint64_t hea
 	                                  (device_class == HiresDeviceClass::Mobile ? 1024 : 2048) * MiB));
 }
 
-enum class HiresAdmission { Admitted, TooLarge, Saturated, NoSlot, LoadFailed };
+// Deferred: the loader already holds its cap of reserved bytes that are not
+// uploaded yet. Nothing is reserved; the next draw that resolves the key asks
+// again.
+enum class HiresAdmission { Admitted, TooLarge, Saturated, NoSlot, LoadFailed, Deferred };
 
 struct HiresAdmissionResult
 {
@@ -68,7 +71,9 @@ struct HiresAdmissionResult
 	HiresAdmission reason;
 };
 
-// Slot zero is the fallback. All other slots are either free or in the LRU.
+// Slot zero is the fallback. Every other slot is free, reserved or resident.
+// A reserved slot owns its bytes while its image is decoded and uploaded: it is
+// outside the LRU, so it cannot be evicted, and commit() makes it resident.
 // Preflight the whole eviction set so a refusal never disturbs resident images.
 class HiresResidencyPolicy
 {
@@ -79,14 +84,16 @@ public:
 		budget_bytes = budget;
 		resident_bytes = 0;
 		resident_count = 0;
+		reserved_count = 0;
 		head = tail = 0;
 		free_head = capacity > 1 ? 1 : 0;
 		for (uint32_t i = 1; i < capacity; i++)
 			slots[i].next_free = i + 1 < capacity ? i + 1 : 0;
 	}
 
+	// Admission runs before decode, on the full mip-chain size.
 	template <typename Evict>
-	HiresAdmissionResult admit(uint64_t bytes, uint64_t frame, Evict evict)
+	HiresAdmissionResult reserve(uint64_t bytes, uint64_t frame, Evict evict)
 	{
 		if (bytes == 0 || (budget_bytes && bytes > budget_bytes))
 			return { HiresInvalidSlot, HiresAdmission::TooLarge };
@@ -114,29 +121,36 @@ public:
 			return { HiresInvalidSlot, HiresAdmission::NoSlot };
 		free_head = slots[slot].next_free;
 		slots[slot].bytes = bytes;
-		slots[slot].last_used_frame = frame;
-		append(slot);
+		slots[slot].reserved = true;
 		resident_bytes += bytes;
-		resident_count++;
+		reserved_count++;
 		return { slot, HiresAdmission::Admitted };
 	}
 
-	// Decode/upload runs only after admission. A failed load owns no reservation.
-	template <typename Evict, typename Load>
-	HiresAdmissionResult admit_and_load(uint64_t bytes, uint64_t frame, Evict evict, Load load)
+	// The image is uploaded: the slot joins the LRU as used in `frame`.
+	void commit(uint32_t slot, uint64_t frame)
 	{
-		auto result = admit(bytes, frame, evict);
-		if (result.reason == HiresAdmission::Admitted && !load(result.slot))
-		{
-			release(result.slot);
-			return { HiresInvalidSlot, HiresAdmission::LoadFailed };
-		}
-		return result;
+		if (!reserved(slot)) return;
+		slots[slot].reserved = false;
+		slots[slot].last_used_frame = frame;
+		append(slot);
+		reserved_count--;
+		resident_count++;
+	}
+
+	bool reserved(uint32_t slot) const
+	{
+		return slot != 0 && slot < slots.size() && slots[slot].reserved;
+	}
+
+	uint64_t bytes(uint32_t slot) const
+	{
+		return slot < slots.size() ? slots[slot].bytes : 0;
 	}
 
 	void touch(uint32_t slot, uint64_t frame)
 	{
-		if (slot == 0 || slot >= slots.size() || !slots[slot].bytes) return;
+		if (slot == 0 || slot >= slots.size() || !slots[slot].bytes || slots[slot].reserved) return;
 		if (slots[slot].last_used_frame == frame)
 			return;
 		slots[slot].last_used_frame = frame;
@@ -144,26 +158,35 @@ public:
 		append(slot);
 	}
 
+	// Frees a resident slot or drops a reservation.
 	void release(uint32_t slot)
 	{
 		if (slot == 0 || slot >= slots.size() || !slots[slot].bytes) return;
 		resident_bytes -= slots[slot].bytes;
-		resident_count--;
-		unlink(slot);
+		if (slots[slot].reserved)
+			reserved_count--;
+		else
+		{
+			resident_count--;
+			unlink(slot);
+		}
 		slots[slot] = {};
 		slots[slot].next_free = free_head;
 		free_head = slot;
 	}
 
+	// Bytes of resident images and reservations together; the budget bounds both.
 	uint64_t resident_bytes = 0;
 	uint64_t budget_bytes = 0;
 	uint32_t resident_count = 0;
+	uint32_t reserved_count = 0;
 
 private:
 	struct Slot
 	{
 		uint64_t bytes = 0, last_used_frame = 0;
 		uint32_t prev = 0, next = 0, next_free = 0;
+		bool reserved = false;
 	};
 	std::vector<Slot> slots;
 	uint32_t head = 0, tail = 0, free_head = 0;
@@ -193,6 +216,11 @@ struct HiresResidencyStatus
 	uint64_t budget = 0, high_water_bytes = 0, uploads = 0, upload_bytes = 0;
 	uint64_t evictions = 0, refused_saturated = 0, refused_too_large = 0, refused_no_slot = 0;
 	uint64_t decode_failures = 0, upload_failures = 0;
-	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0;
+	// Requests turned away at the loader's pending-bytes cap, and the longest a
+	// reservation waited for its image, in frames (both zero when loads wait).
+	uint64_t refused_deferred = 0, pending_frames_max = 0;
+	// Time the drawing thread spent loading: the whole load when it waits,
+	// reservation and upload otherwise. load_ms_worker is the worker's decode time.
+	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0, load_ms_worker = 0;
 };
 }

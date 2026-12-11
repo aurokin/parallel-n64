@@ -10,12 +10,17 @@
 // images resident in a bindless pool, and writes the GPU-visible part of a
 // binding into the renderer's TileInfo::replacement so the rasterizer can
 // sample it. Everything else about a binding stays here.
+//
+// Images are decoded by the loader's worker thread (rdp_hires_loader.hpp). A
+// tile whose image is still on its way keeps its resolved identity here and
+// renders with the game's texture until the image is resident.
 
 #include "rdp_common.hpp"
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_ci_binding_policy.hpp"
 #include "rdp_hires_compat_view.hpp"
 #include "rdp_hires_jabo_key.hpp"
+#include "rdp_hires_loader.hpp"
 #include "rdp_hires_residency_policy.hpp"
 #include "rdp_hires_strong_hash.hpp"
 #include "texture_replacement.hpp"
@@ -164,10 +169,7 @@ struct HiresDrawBinding
 class HiresReplacement
 {
 public:
-	explicit HiresReplacement(TileInfo (&tiles)[Limits::MaxNumTiles])
-		: tiles(tiles)
-	{
-	}
+	explicit HiresReplacement(TileInfo (&tiles)[Limits::MaxNumTiles]);
 
 	// Lifetime. init() decides whether the replacement shader path exists at all
 	// (descriptor indexing, PARALLEL_RDP_DISABLE_HIRES_SHADER) and allocates the
@@ -181,10 +183,15 @@ public:
 	bool attach(const ReplacementProvider *provider);
 	bool attached() const { return replacement_provider != nullptr; }
 	bool shader_path() const { return shader_enabled; }
+	// Frame boundary, with no draw buffered. Uploads the images the worker has
+	// finished, within the per-frame budget, and binds the tiles waiting on them.
 	void begin_frame();
 
 	// Configuration. These survive attach().
 	void configure_gpu_budget(unsigned option_mb);
+	// Selects the loader's wait policy for the next attach: the built-in
+	// default, or PARALLEL_RDP_HIRES_LOAD=sync|async.
+	void configure_loading();
 	const HiresResidencyStatus &residency_status() const { return hires_residency_status; }
 	void set_gliden64_compat_crc(bool enable);
 	void set_filter(unsigned mode);
@@ -241,9 +248,25 @@ private:
 	struct HiresKey;
 	template <typename Decode>
 	bool load_hires_descriptor(const HiresKey &key, ReplacementMeta &meta, Decode decode);
+	// A decoded replacement: RGBA8 mip levels, level 0 first. Built by the
+	// worker; the drawing thread only uploads it.
+	struct HiresDecodedImage
+	{
+		unsigned width = 0, height = 0;
+		std::vector<std::vector<uint8_t>> levels;
+		// A zero-alpha texel carried RGB, which decoding cleared.
+		bool transparent_rgb_zeroed = false;
+	};
+	static bool build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded);
+	// Loader callbacks, on the drawing thread.
+	bool upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded);
 	void evict_hires_slot(uint32_t slot);
+	void bind_hires_slot(uint32_t slot);
+	void drop_hires_slot(uint32_t slot);
+	void account_hires_load_time(uint64_t start_ns);
+	// The slot a tile is bound to or waiting on, else the invalid index.
+	uint32_t hires_tile_slot(unsigned tile) const;
 	void clear_hires_images();
-	Vulkan::ImageHandle create_hires_replacement_image_with_mips(const ReplacementImage &replacement);
 	bool resolve_hires_compat_replacement_descriptor(uint64_t checksum64, uint16_t formatsize, ReplacementMeta &meta);
 	bool resolve_hires_compat_replacement_descriptor(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64, ReplacementMeta &meta, const ReplacementPalette *palette = nullptr);
 	bool resolve_hires_jabo_replacement_descriptor(uint64_t key_lo, uint64_t key_hi, uint16_t formatsize, ReplacementMeta &meta);
@@ -316,6 +339,10 @@ private:
 		bool hit = false;
 	};
 	ReplacementTileState replacement_tiles[Limits::MaxNumTiles] = {};
+	// What TileInfo::replacement will hold once the tile's image is resident.
+	// At most one of the two is set for a tile; under the sync policy this one
+	// never is.
+	TileReplacementMeta pending_bindings[Limits::MaxNumTiles] = {};
 	uint32_t hires_rdram_load_addr[Limits::MaxNumTiles] = {};
 	detail::HiresLoadTileSource hires_load_tile_source[Limits::MaxNumTiles] = {};
 	uint8_t tlut_shadow[512] = {};
@@ -410,10 +437,11 @@ private:
 		}
 	};
 
-	struct HiresResidentImage
+	// Per slot. The dimensions are known from reservation; the image is set
+	// while the slot is resident.
+	struct HiresSlotImage
 	{
 		Vulkan::ImageHandle image;
-		HiresKey key;
 		uint16_t repl_w = 0;
 		uint16_t repl_h = 0;
 	};
@@ -422,19 +450,20 @@ private:
 	{
 		Vulkan::BindlessDescriptorPoolHandle bindless_pool;
 		Vulkan::ImageHandle fallback_image;
-		std::unordered_map<HiresKey, uint32_t, HiresKeyHasher> resident_images;
-		std::vector<HiresResidentImage> images;
-		std::unordered_set<HiresKey, HiresKeyHasher> failed;
-		std::unordered_set<HiresKey, HiresKeyHasher> refused_saturated, refused_no_slot;
-		detail::HiresResidencyPolicy residency;
+		std::vector<HiresSlotImage> images;
 		unsigned capacity = 0;
 	} hires_resources;
 	// Configuration survives provider/cache resets.
 	HiresResidencyStatus hires_residency_status;
+	detail::HiresLoadPolicy hires_load_policy = detail::HiresDefaultLoadPolicy;
+	uint64_t hires_upload_bytes_per_frame = detail::HiresUploadBytesPerFrame;
 	uint64_t hires_frame = 0;
 	unsigned hires_heap_index = 0;
 	bool hires_memory_budget_supported = false;
-
+	// Owns the slot table, the residency accounting and the decode worker.
+	// Declared last: its destructor waits for the worker, whose jobs read the
+	// provider but nothing else of this object.
+	detail::HiresLoader<HiresKey, HiresKeyHasher, HiresDecodedImage> hires_loader;
 };
 
 HiresPackStatus configure_hires_packages(Renderer &renderer, ReplacementProvider &provider, bool enable,

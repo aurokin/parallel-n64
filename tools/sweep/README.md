@@ -43,6 +43,12 @@ zip member. Other `run.py` options:
 - `--input`, `--input-overrides DIR` (see [Input](#input)).
 - `--retry VERDICT` reruns complete runs that have that verdict.
 - `--limit N` runs at most N ROMs, for smoke tests.
+- `--reference DIR` names the result directory of an earlier sweep. A run
+  that would pass is `stalled` when it stops changing scene well before that
+  sweep's passing run of the same ROM and input pattern
+  ([Verdicts](#verdicts)).
+- `--transport direct|adapter` selects the session transport
+  ([regression README](../regression/README.md)); the default is `adapter`.
 - `--base-config` defaults to a generated `OUT/base.cfg` that turns off
   `config_save_on_exit`.
 
@@ -112,6 +118,7 @@ reached every planned frame and has every planned capture.
 |---|---|---|
 | `pass` | Complete, clean exit, not blank, not frozen. | |
 | `frozen` | Complete and clean, and either the last `frozen_min_captures` captures (default 5 of 8, so frames 2400–4800) are byte-identical, or every capture shows the last capture's picture apart from local motion (16x12 grayscale thumbnails within a mean difference of 4 levels). `static_from_frame` is where the identical tail starts. | `static-from-start` (every capture identical), `advanced-then-static` or `near-static` (one picture throughout, with something small still moving) |
+| `stalled` | Only with `--reference`. Complete, clean and otherwise a pass, but the reference run changed scene at least three more times after this run's last scene change. Consecutive captures show different scenes when their thumbnails differ by a mean of more than 6 levels. The record lists `scene_change_frames` and `missed_scene_change_frames`. | `behind-reference` |
 | `blank` | Complete and clean, and every capture is blank (at most three colours, or at least 99.5% of pixels with max RGB ≤ 8), or at least `frozen_min_captures` captures are blank and the last one is. | none, or `mostly-blank` |
 | `quit-fail` | Complete, but the frontend did not quit cleanly. `screen` keeps the visual class (`pass`, `frozen`, `blank`). | `quit-timeout`, `stop-failed` or `orphan-reaped` |
 | `hang` | The session stopped making progress before completing. | `step` (stepping stopped), `unresponsive` (another command timed out while the frontend was alive) or `ttl` (session TTL expired) |
@@ -129,6 +136,19 @@ moving water for the whole run, and BattleTanx: Global Assault black apart from
 an intro card at two captures. In that sweep's 220 runs no other run met
 either rule. A run that changes screens and then waits at a menu with
 something moving (a cursor, a background swirl) is still a `pass`.
+
+`stalled` exists because a pass says only that pictures kept changing. On
+December 11 a Conker's Bad Fur Day intro stopped for good at frame 1,420
+behind a scene that kept flickering, and passed. Against the previous sweep
+it misses five scene changes. In 226 other comparisons from the same runs the
+rule changes no verdict; two runs that both reach play differ by at most two
+scene changes. Without a reference there is nothing to compare, so a first
+sweep of a title cannot be `stalled`. A reference run that itself did not
+pass is ignored.
+
+`check_progress.py --reference REFERENCE_DIR RUN_DIR` applies the same rule
+to retained records and starts no session. It exits 1 when a passing run in
+`RUN_DIR` stalled and 2 when nothing could be compared.
 
 ## Input
 

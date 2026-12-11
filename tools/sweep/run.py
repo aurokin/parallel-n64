@@ -264,6 +264,26 @@ def observe(record: dict[str, Any], run_dir: Path) -> dict[str, Any]:
             "load_failure_logged": verdicts.load_failure_logged(log_text)}
 
 
+def passing_runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """Passing runs of an earlier sweep, by (ROM sha256, input hash); the latest of each wins.
+
+    Only a complete pass is evidence of how far a title gets, and only under
+    the same input pattern, which fixes the capture frames and the presses.
+    """
+    runs: dict[tuple[str, str], dict[str, Any]] = {}
+    for path in sorted(directory.glob("runs/*/record.json")):
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError):
+            continue
+        if record.get("verdict") != "pass" or not record.get("complete"):
+            continue
+        key = (record["rom_sha256"], record["input_hash"])
+        if key not in runs or record["ended"] > runs[key]["ended"]:
+            runs[key] = record
+    return runs
+
+
 def write_contact(run_dir: Path, title: str, plan: dict[str, Any], captures: list[dict[str, Any]]) -> None:
     by_frame = {c["frame"]: run_dir / c["path"] for c in captures}
     sheets.save(sheets.run_row(title, [(f, by_frame.get(f)) for f in plan["captures"]]), run_dir / "contact.jpg")
@@ -300,7 +320,8 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
         record = rs.run_scenario(scenario, ctx)
 
     observation = observe(record, run_dir)
-    result = verdicts.classify(observation, plan)
+    reference = sweep["reference"].get((identity["sha256"], input_pattern.digest(pattern)))
+    result = verdicts.classify(observation, plan, reference["captures"] if reference else None)
     written_back = parse_option_file(options_path.read_text()) if options_path.is_file() else {}
     full = {
         "schema": RECORD_SCHEMA, "key": run_dir.name,
@@ -324,6 +345,8 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
         "timings": {"stage_seconds": round(stage_seconds, 3), "session_seconds": record["wall_seconds"],
                     "fps": record["fps"], "wall_seconds": round(time.monotonic() - started, 3)},
         "started": record["started"], "ended": record["ended"], "bundle": record["bundle"],
+        "transport": record["transport"],
+        "reference": {"key": reference["key"], "core_sha256": reference["core_sha256"]} if reference else None,
     }
     title = f"{sweep['profile']} | {rom.name} | {result['verdict']}" + (
         f" ({result['sub_class']})" if result["sub_class"] else "")
@@ -358,6 +381,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--retry", action="append", default=[], choices=verdicts.VERDICTS,
                         help="rerun complete runs with this verdict (repeatable)")
     parser.add_argument("--limit", type=int, help="run at most N ROMs that need a run")
+    parser.add_argument("--reference", type=Path, metavar="DIR",
+                        help="result directory of an earlier sweep; a run that would pass is `stalled` when "
+                             "it stops changing scene well before that sweep's passing run of the same ROM")
+    parser.add_argument("--transport", choices=rs.TRANSPORTS, default="adapter",
+                        help="session transport (see tools/regression/README.md); default adapter")
     parser.add_argument("--no-option-check", action="store_true",
                         help="do not query the core's declared options (effective options then unknown)")
     parser.add_argument("--adapter", type=Path, default=rs.DEFAULT_ADAPTER, help=argparse.SUPPRESS)
@@ -401,6 +429,9 @@ def main(argv: list[str] | None = None) -> int:
         roms = list_roms(args.roms)
         if not roms:
             raise SetupError(f"no ROMs found in {args.roms}")
+        if args.reference is not None and not (args.reference / "runs").is_dir():
+            raise SetupError(f"--reference has no runs/ directory: {args.reference}")
+        reference = passing_runs(args.reference) if args.reference is not None else {}
     except (SetupError, input_pattern.PatternError, OSError, ValueError) as err:
         print(f"[sweep] {err}", file=sys.stderr)
         return 2
@@ -426,12 +457,16 @@ def main(argv: list[str] | None = None) -> int:
         core=args.core.resolve(), retroarch_bin=args.retroarch_bin.resolve(), base_config=base_config.resolve(),
         env=dict(frontend["env"]), extra_append_config=None, mode="off", pack=None, pack_map=None, rom=None,
         rom_map=None, blobs=None, ttl=None, step_chunk=STEP_CHUNK, orphan_grace=3.0, hires_summary_interval=600,
-        hires_budget_mb=8192, runtime_class=args.runtime_class, renderer_change=False)
+        hires_budget_mb=8192, runtime_class=args.runtime_class, renderer_change=False,
+        transport=args.transport)
     ctx = rs.RunContext(args=runner_args, adapter=adapter, out=out, condition=f"off:{args.runtime_class}",
                         identities={"core_sha256": core_sha, "frontend_sha256": frontend_sha})
     sweep = {"profile": args.profile, "requested": requested, "declared": declared,
              "effective": effective_options(requested, declared) if declared is not None else None,
-             "library": library, "frontend": frontend_settings, "config_hash": config_hash}
+             "library": library, "frontend": frontend_settings, "config_hash": config_hash,
+             "reference": reference}
+    if args.reference is not None:
+        print(f"[sweep] progress reference: {len(reference)} passing runs in {args.reference}")
     print(f"[sweep] {len(roms)} ROMs; profile {args.profile}; core {core_sha[:12]}; config {config_hash[:12]}")
 
     index_path = out / "rom-index.json"

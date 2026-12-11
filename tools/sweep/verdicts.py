@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-VERDICTS = ("pass", "frozen", "blank", "quit-fail", "hang", "crash", "load-fail", "error")
+VERDICTS = ("pass", "frozen", "stalled", "blank", "quit-fail", "hang", "crash", "load-fail", "error")
 
 # run_scenarios exit classes that mean the harness, not the core, failed.
 HARNESS_FAILURES = {"artifact-failed", "not-run", "capture-failed", "savefile-failed"}
@@ -68,6 +68,46 @@ def near_static(captures: list[dict[str, Any]]) -> bool:
     return all(thumbnail_distance(t, thumbs[-1]) <= NEAR_STATIC_MAD for t in thumbs)
 
 
+# Progress against a reference run of the same ROM and input pattern. Consecutive
+# captures whose thumbnails differ by more than SCENE_CHANGE_MAD show different
+# scenes. A run has stalled when the reference went on to change scene at least
+# MIN_MISSED_SCENE_CHANGES times after this run's last change. Measured on the
+# December 11 hard-title runs (8 captures each): a Conker intro that stopped for
+# good at frame 1,420 behind a flickering scene misses 5 changes on both RSPs
+# and was a mechanical pass. In 226 other comparisons from those runs no
+# verdict changes; the largest miss between two runs that reach play is 2
+# (Turok 2, one scene fewer after a timing change).
+SCENE_CHANGE_MAD = 6.0
+MIN_MISSED_SCENE_CHANGES = 3
+
+
+def scene_change_frames(captures: list[dict[str, Any]]) -> list[int] | None:
+    """Frames of the captures that show a new scene, or None without thumbnails."""
+    thumbs = [c.get("thumb") for c in captures]
+    if not thumbs or not all(thumbs):
+        return None
+    return [captures[i + 1]["frame"] for i in range(len(captures) - 1)
+            if thumbnail_distance(thumbs[i], thumbs[i + 1]) > SCENE_CHANGE_MAD]
+
+
+def progress(captures: list[dict[str, Any]], reference: list[dict[str, Any]]) -> dict[str, Any]:
+    """Whether a complete run kept changing scene for as long as its reference did.
+
+    `reference` is the capture list of a passing run of the same ROM and
+    input pattern. The result is `unknown` when the two series cannot be
+    compared: different capture frames, or a capture without a thumbnail.
+    """
+    changes, expected = scene_change_frames(captures), scene_change_frames(reference)
+    result: dict[str, Any] = {"progress": "unknown", "scene_change_frames": changes,
+                              "reference_scene_change_frames": expected, "missed_scene_change_frames": None}
+    if changes is None or expected is None or [c["frame"] for c in captures] != [c["frame"] for c in reference]:
+        return result
+    last = changes[-1] if changes else captures[0]["frame"]
+    missed = [frame for frame in expected if frame > last]
+    stalled = len(missed) >= MIN_MISSED_SCENE_CHANGES
+    return {**result, "progress": "stalled" if stalled else "advancing", "missed_scene_change_frames": missed}
+
+
 def screen_class(captures: list[dict[str, Any]], frozen_min_captures: int) -> dict[str, Any]:
     """Visual class of a complete capture series: blank, frozen or pass.
 
@@ -92,12 +132,15 @@ def screen_class(captures: list[dict[str, Any]], frozen_min_captures: int) -> di
     return {**result, "screen": "pass", "screen_sub": None}
 
 
-def classify(observation: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+def classify(observation: dict[str, Any], plan: dict[str, Any],
+             reference: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Verdict, sub-class and supporting fields for one run.
 
     `observation`: exit_class, log_flags, frames_run, load_failure_logged and
     captures [{frame, sha256, blank}]. `plan`: frames, captures (frame list)
-    and frozen_min_captures.
+    and frozen_min_captures. `reference`: the captures of a passing run of
+    the same ROM and input pattern; with it, a run that would pass is
+    `stalled` when it stopped changing scene well before the reference did.
     """
     exit_class = observation["exit_class"]
     flags = set(observation.get("log_flags") or [])
@@ -107,6 +150,10 @@ def classify(observation: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
     screen = screen_class(captures, plan["frozen_min_captures"]) if complete else {
         "screen": None, "screen_sub": None, "static_from_frame": None,
         "static_captures": 0, "first_nonblank_frame": None}
+    advance = (progress(captures, reference) if complete and reference is not None else
+               {"progress": None, "scene_change_frames": scene_change_frames(captures) if complete else None,
+                "reference_scene_change_frames": None, "missed_scene_change_frames": None})
+    screen = {**screen, **advance}
 
     def verdict(name: str, sub: str | None, reason: str) -> dict[str, Any]:
         return {"verdict": name, "sub_class": sub, "reason": reason, "complete": complete, **screen}
@@ -116,6 +163,12 @@ def classify(observation: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any
     if exit_class in HARNESS_FAILURES:
         return verdict("error", exit_class, observation.get("error") or exit_class)
     if complete:
+        if exit_class == "clean" and screen["screen"] == "pass" and advance["progress"] == "stalled":
+            changes, missed = advance["scene_change_frames"], advance["missed_scene_change_frames"]
+            return verdict("stalled", "behind-reference",
+                           (f"no scene change after frame {changes[-1]}" if changes else "no scene change at all")
+                           + f"; the reference changed scene {len(missed)} more times (frames "
+                           + ", ".join(map(str, missed)) + ")")
         if exit_class == "clean":
             return verdict(screen["screen"], screen["screen_sub"], {
                 "blank": "every capture is blank" if screen["screen_sub"] is None

@@ -12,6 +12,7 @@ import zipfile
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools/sweep"))
+import check_progress  # noqa: E402
 import report  # noqa: E402
 import run  # noqa: E402
 
@@ -60,10 +61,15 @@ elif sub == "send":
     print(command)
 elif sub == "screenshot":
     shade = {"static": 90, "black": 0}.get(plan.get("image"), st["frame"] * 5 % 200)
+    stalled = plan.get("image") == "stall" and st["frame"] > 20
+    if stalled:
+        shade = 90
     image = Image.new("RGB", (64, 48), (0, 0, 0))
     if plan.get("image") != "black":
         for i in range(4):
             image.paste((40 + shade, 60 * i, 200 - 40 * i), (16 * i, 0, 16 * i + 16, 48))
+    if stalled:  # one scene that keeps flickering in a corner
+        image.paste((st["frame"] * 3 % 256,) * 3, (0, 0, 4, 4))
     capture = bundle / "captures" / f"shot-{st['frame']:06d}.png"
     image.save(capture)
     if plan.get("image") == "corrupt":
@@ -146,6 +152,31 @@ class SweepRun(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(report.main([str(self.out), "--out", str(self.root / "report")]), 0)
         self.assertIn("| out | paralleish |", (self.root / "report/summary.md").read_text())
+
+    def test_reference_sweep_turns_a_stalled_pass_into_stalled(self):
+        self.pattern.write_text(json.dumps({**PATTERN, "frames": 70, "captures": [10, 20, 30, 40, 50, 60, 70]}))
+        candidate, self.out = self.out, self.root / "reference"
+        self.assertEqual(self.sweep()[0], 0)
+        self.assertEqual({r["verdict"] for r in self.records().values()}, {"pass"})
+        reference, self.out = self.out, candidate
+        # Without a reference the flickering scene is a mechanical pass.
+        self.assertEqual(self.sweep(plan={"image": "stall"})[0], 0)
+        alpha = self.records()["Alpha (USA).z64"]
+        self.assertEqual((alpha["verdict"], alpha["progress"], alpha["reference"]), ("pass", None, None))
+        # The rule over those retained records, with no session.
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            self.assertEqual(check_progress.main([str(self.out), "--reference", str(reference)]), 1)
+            self.assertEqual(check_progress.main([str(reference), "--reference", str(reference)]), 0)
+        self.assertIn("stalled: Alpha (USA).z64: last scene change at frame 20", listing.getvalue())
+        self.assertIn("2 compared, 2 stalled", listing.getvalue())
+        status, output = self.sweep("--reference", str(reference), "--retry", "pass", plan={"image": "stall"})
+        self.assertEqual(status, 0, output)
+        # The retried run keeps its key; the earlier record moved aside with its directory.
+        alpha = json.loads((self.out / "runs" / alpha["key"] / "record.json").read_text())
+        self.assertEqual((alpha["verdict"], alpha["sub_class"]), ("stalled", "behind-reference"))
+        self.assertEqual(alpha["scene_change_frames"], [20])
+        self.assertEqual(alpha["missed_scene_change_frames"], [30, 40, 50, 60, 70])
+        self.assertEqual(alpha["reference"]["core_sha256"], alpha["core_sha256"])
 
     def test_rerun_skips_complete_runs_and_restarts_incomplete_ones(self):
         self.assertEqual(self.sweep()[0], 0)

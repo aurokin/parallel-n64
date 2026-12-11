@@ -93,6 +93,35 @@ class SyntheticRuns(unittest.TestCase):
         menus = [thumb(10), thumb(200), thumb(60)] + water[3:]
         self.assertEqual(self.classify(synthetic(list("abcdefgh"), thumbs=menus))["verdict"], "pass")
 
+    def test_a_run_that_stops_changing_scene_before_its_reference_is_stalled(self):
+        def thumb(level, flicker=0):
+            return bytes([level] * 180 + [(level + flicker) % 256] * 12).hex()
+
+        def captures(thumbs):
+            return synthetic(list("abcdefgh"), thumbs=thumbs)["captures"]
+
+        intro = [thumb(level) for level in (10, 60, 110, 160, 210, 30, 80, 130)]
+        reference = captures(intro)
+        # Conker on December 11: the intro stops at its third scene, which keeps flickering.
+        stuck = synthetic(list("ijklmnop"), thumbs=intro[:3] + [thumb(110, f) for f in (20, 40, 10, 30, 50)])
+        self.assertEqual(self.classify(stuck)["verdict"], "pass")  # without a reference nothing is wrong
+        result = verdicts.classify(stuck, PLAN, reference)
+        self.assertEqual((result["verdict"], result["sub_class"]), ("stalled", "behind-reference"))
+        self.assertEqual(result["scene_change_frames"], [1200, 1800])
+        self.assertEqual(result["missed_scene_change_frames"], [2400, 3000, 3600, 4200, 4800])
+        self.assertIn("after frame 1800", result["reason"])
+        # Two scenes short of the reference is within the variation between builds that reach play.
+        short = synthetic(list("ijklmnop"), thumbs=intro[:6] + [thumb(30, 20), thumb(30, 40)])
+        self.assertEqual(verdicts.classify(short, PLAN, reference)["verdict"], "pass")
+        # A reference that waits at the same menu shows no missed change.
+        waiting = captures(intro[:3] + [thumb(110, f) for f in (5, 25, 45, 15, 35)])
+        self.assertEqual(verdicts.classify(stuck, PLAN, waiting)["progress"], "advancing")
+        # A stall never replaces a stronger mechanical class or an incomparable series.
+        frozen = synthetic(["a", "b", "c", "x", "x", "x", "x", "x"], thumbs=intro[:3] + [thumb(110)] * 5)
+        self.assertEqual(verdicts.classify(frozen, PLAN, reference)["verdict"], "frozen")
+        unknown = verdicts.classify(stuck, PLAN, [{**c, "thumb": None} for c in reference])
+        self.assertEqual((unknown["verdict"], unknown["progress"]), ("pass", "unknown"))
+
     def test_thumbnails_follow_the_picture(self):
         from PIL import Image
 

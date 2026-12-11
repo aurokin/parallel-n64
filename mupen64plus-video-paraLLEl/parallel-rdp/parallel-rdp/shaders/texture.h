@@ -778,7 +778,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 	st.y = clamp_and_shift_coord((tile.flags & TILE_INFO_CLAMP_T_BIT) != 0, st.y, int(tile.tlo), int(tile.thi), int(tile.shift_t));
 
 	ivec2 frac;
-	if (sample_quad)
+	if (sample_quad || tlut)
 		frac = st & 31;
 	else
 		frac = ivec2(0);
@@ -799,6 +799,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 	i16x4 t_base, t10, t01, t11;
 	bool mid_texel = all(bvec4(mid_texel_state, bilerp, equal(frac, ivec2(0x10))));
 
+	bool upper_lut = sum_frac >= 0x20;
 	if (mid_texel)
 	{
 		// Ensure we sample all 4 texels.
@@ -853,11 +854,12 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 		// replacement resolution; running the N64 quad filter on top
 		// re-samples that signal at native-texel spacing and aliases into
 		// dashes under minification. Direct-sample for TLUT draws too:
-		// zero frac AND sum_frac so the N64 3-point combine below reduces
-		// exactly to t_base (sum_frac >= 32 would otherwise blend the
-		// unsampled t10/t01 at full weight).
+		// the TLUT bilinear footprint path (sample_quad || tlut) below
+		// would combine the unsampled t10/t01, so clear tlut as well and
+		// zero frac AND sum_frac; the result is exactly t_base.
 		sample_quad = false;
 		mid_texel = false;
+		tlut = false;
 		frac = ivec2(0);
 		sum_frac = 0;
 	}
@@ -865,6 +867,15 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 #endif
 	if (tlut)
 	{
+		if (!sample_quad)
+		{
+			// Weird mode where we sample a bilinear footprint with the 4 banks of TLUT instead.
+			// Force the footprint to be sampled, but adjust the input coordinates instead.
+			base_st = ivec2(s0, t0);
+			s1 = s0;
+			t1 = t0;
+		}
+
 		switch (int(tile.fmt))
 		{
 		case TEXTURE_FORMAT_RGBA:
@@ -875,13 +886,13 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			// For TLUT, entries in the LUT are duplicated and we must make sure that we sample 3 different banks
 			// when we look up the TLUT entry. In normal situations, this is irrelevant, but we're trying to be accurate here.
 			bool upper = sum_frac >= 0x20;
-			uint addr_xor = upper ? 2 : 1;
+			uint addr_xor = upper_lut ? 2 : 1;
 
 			switch (int(tile.size))
 			{
 			case 0:
 				t_base = sample_texel_ci4_tlut(tile, tmem_instance, base_st, tile.palette, upper ? 3 : 0, addr_xor, tlut_type);
-				if (sample_quad)
+				if (bilerp)
 				{
 					t10 = sample_texel_ci4_tlut(tile, tmem_instance, ivec2(s1, t0), tile.palette, 1, addr_xor,
 					                            tlut_type);
@@ -897,7 +908,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 
 			case 1:
 				t_base = sample_texel_ci8_tlut(tile, tmem_instance, base_st, upper ? 3 : 0, addr_xor, tlut_type);
-				if (sample_quad)
+				if (bilerp)
 				{
 					t10 = sample_texel_ci8_tlut(tile, tmem_instance, ivec2(s1, t0), 1, addr_xor, tlut_type);
 					t01 = sample_texel_ci8_tlut(tile, tmem_instance, ivec2(s0, t1), 2, addr_xor, tlut_type);
@@ -908,7 +919,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 
 			default:
 				t_base = sample_texel_ci32_tlut(tile, tmem_instance, base_st, upper ? 3 : 0, addr_xor, tlut_type);
-				if (sample_quad)
+				if (bilerp)
 				{
 					t10 = sample_texel_ci32_tlut(tile, tmem_instance, ivec2(s1, t0), 1, addr_xor, tlut_type);
 					t01 = sample_texel_ci32_tlut(tile, tmem_instance, ivec2(s0, t1), 2, addr_xor, tlut_type);
@@ -1219,7 +1230,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 	{
 		accum = (t_base + t01 + t10 + t11 + I16_C(2)) >> I16_C(2);
 	}
-	else if (bilerp && sample_quad)
+	else if (bilerp && (sample_quad || tlut))
 	{
 		i16x2 flip_frac = i16x2(sum_frac >= 32 ? (32 - frac.yx) : frac);
 		accum = (t10 - t_base) * flip_frac.x;

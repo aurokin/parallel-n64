@@ -1091,4 +1091,47 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
     set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
   endforeach()
+
+  # Diagnostic VR4300 timing instrument (docs/CPU_TIMING_INSTRUMENT.md): the
+  # same harness built with CPU_TIMING_INSTRUMENT, which no shipping build
+  # defines. The model test restates the console's measured cycle counts; the
+  # parity test runs one workload on both harness builds and requires the
+  # same emulated Count and machine state from each.
+  add_library(emu_cpu_harness_timing STATIC ${CPU_HARNESS_SOURCES}
+    ${CPU_HARNESS_CORE}/r4300/cpu_timing_instrument.c)
+  get_target_property(CPU_HARNESS_INCLUDES emu_cpu_harness INTERFACE_INCLUDE_DIRECTORIES)
+  get_target_property(CPU_HARNESS_DEFINITIONS emu_cpu_harness INTERFACE_COMPILE_DEFINITIONS)
+  get_target_property(CPU_HARNESS_OPTIONS emu_cpu_harness INTERFACE_COMPILE_OPTIONS)
+  get_target_property(CPU_HARNESS_LIBRARIES emu_cpu_harness INTERFACE_LINK_LIBRARIES)
+  target_include_directories(emu_cpu_harness_timing PUBLIC ${CPU_HARNESS_INCLUDES})
+  target_compile_definitions(emu_cpu_harness_timing PUBLIC
+    ${CPU_HARNESS_DEFINITIONS} CPU_TIMING_INSTRUMENT)
+  target_compile_options(emu_cpu_harness_timing PUBLIC ${CPU_HARNESS_OPTIONS})
+  target_link_libraries(emu_cpu_harness_timing PUBLIC ${CPU_HARNESS_LIBRARIES})
+
+  add_executable(emu_unit_cpu_timing_model_test emu_unit_cpu_timing_model_test.c)
+  target_link_libraries(emu_unit_cpu_timing_model_test PRIVATE emu_cpu_harness_timing)
+  add_test(NAME emu.unit.cpu_timing_model COMMAND emu_unit_cpu_timing_model_test)
+  set_tests_properties(emu.unit.cpu_timing_model PROPERTIES TIMEOUT 60)
+
+  add_executable(emu_unit_cpu_timing_count_trace_off emu_unit_cpu_timing_count_trace.c)
+  target_link_libraries(emu_unit_cpu_timing_count_trace_off PRIVATE emu_cpu_harness)
+  add_executable(emu_unit_cpu_timing_count_trace_on emu_unit_cpu_timing_count_trace.c)
+  target_link_libraries(emu_unit_cpu_timing_count_trace_on PRIVATE emu_cpu_harness_timing)
+  add_test(NAME emu.unit.cpu_timing_count_parity
+    COMMAND "${CMAKE_COMMAND}"
+      -DTRACE_OFF=$<TARGET_FILE:emu_unit_cpu_timing_count_trace_off>
+      -DTRACE_ON=$<TARGET_FILE:emu_unit_cpu_timing_count_trace_on>
+      -DINSTRUMENT_OUT=${CMAKE_CURRENT_BINARY_DIR}/cpu_timing_count_trace.jsonl
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/support/cpu_timing_count_parity.cmake")
+  set_tests_properties(emu.unit.cpu_timing_count_parity PROPERTIES TIMEOUT 120
+    FIXTURES_SETUP cpu_timing_instrument_output)
+
+  # The decision rule on synthetic windows, and the analyzer reading what the
+  # instrumented trace above actually wrote.
+  add_test(NAME emu.unit.cpu_timing_analysis
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_cpu_timing_analysis_contract.py")
+  set_tests_properties(emu.unit.cpu_timing_analysis PROPERTIES TIMEOUT 60
+    FIXTURES_REQUIRED cpu_timing_instrument_output
+    ENVIRONMENT "CPU_TIMING_INSTRUMENT_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/cpu_timing_count_trace.jsonl")
 endif()

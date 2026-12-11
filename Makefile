@@ -160,6 +160,13 @@ endif
 
 include Makefile.common
 
+# Diagnostic VR4300 timing instrument (docs/CPU_TIMING_INSTRUMENT.md). Never
+# set for a build that ships. Objects are built in the tree, so clean when
+# switching it on or off.
+ifeq ($(CPU_TIMING_INSTRUMENT), 1)
+   COREFLAGS += -DCPU_TIMING_INSTRUMENT
+   SOURCES_C += $(CORE_DIR)/src/r4300/cpu_timing_instrument.c
+endif
 
 COREFLAGS += -D__LIBRETRO__ -DM64P_PLUGIN_API -DM64P_CORE_PROTOTYPES -D_ENDUSER_RELEASE -DSINC_LOWER_QUALITY
 

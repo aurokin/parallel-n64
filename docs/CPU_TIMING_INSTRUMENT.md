@@ -1,0 +1,242 @@
+# CPU timing instrument
+
+A diagnostic model of where a VR4300 spends its cycles, built into the pure
+interpreter by `CPU_TIMING_INSTRUMENT=1`. It answers one question: how far does
+the real cost per instruction move, within a title, from the flat
+`count_per_op` charge the core uses? It is a measuring tool. No shipping build
+defines the flag.
+
+The instrument only observes. It reads the instruction and the register and
+TLB state the interpreter is about to use, keeps its own cache tags and model
+clock, and never writes emulator state. Emulated Count, interrupts and memory
+are the same with the flag off and on; `emu.unit.cpu_timing_count_parity` runs
+one workload on both builds and on all three engines and requires identical
+traces. Without the flag the hooks expand to nothing and the object code of the
+three hooked files is unchanged.
+
+Because it does not drive Count, a timing test ROM cannot pass or fail on it.
+The hardware numbers it restates are checked against its own cycle counts in
+`emu.unit.cpu_timing_model` instead.
+
+## What is modelled
+
+Evidence classes: **hw** — measured on a console by a public test;
+**doc** — stated by the manufacturer's documentation; **model** — taken from
+another emulator's model, not independently measured; **inferred** — derived
+here, reasoning given.
+
+Sources:
+
+- *systemtest*: [n64-systemtest](https://github.com/lemmy-64/n64-systemtest)
+  timing build, `src/tests/timing/mod.rs` and `cache.rs`; the same rows are in
+  [`tools/conformance/expectations/systemtest.timing.json`](../tools/conformance/expectations/systemtest.timing.json).
+- *systembench*: [n64-systembench](https://github.com/rasky/n64-systembench)
+  `src/main.c`, expected console results.
+- *manual*: NEC, *VR4300, VR4305, VR4310 User's Manual*, document U10504EJ7V0UM00.
+- *n64brew*: the [VR4300 page](https://n64brew.dev/wiki/VR4300) of the N64brew wiki.
+- *ares*: [ares](https://github.com/ares-emulator/ares) `ares/n64/cpu`, read for
+  its constants only; no code is taken from it.
+
+### Caches
+
+| Property | Value | Evidence |
+|---|---|---|
+| Instruction cache | 16 KiB, direct mapped, 32-byte lines (512), index = virtual address bits 13:5 | doc: manual 11.2.1 |
+| Data cache | 8 KiB, direct mapped, 16-byte lines (512), index = virtual address bits 12:4, write-back | doc: manual 11.2.2 and 11.3.1; hw: systemtest "Data cache Size" |
+| Tag | physical address bits 31:12 plus a valid bit; the data cache adds a dirty bit | doc: manual 11.2.1, 11.2.2 and 5.4.8 |
+| kseg0 | cached unless Config.K0 = 2 | doc: manual 5.4.6 |
+| kseg1 | never cached | doc: manual 5.2.4 |
+| Mapped pages | cached unless EntryLo.C = 2 | doc: manual 5.4.3 |
+| State at start | every line invalid | inferred: a saved state carries no cache contents, so the first window is discarded |
+
+Only tags are kept. Cache *contents* are not modelled, so stale data after a
+missing flush cannot be reproduced; that is outside the question asked.
+
+`CACHE` operations update the tags as documented (manual 4.6.8 and the `CACHE`
+entry of chapter 16): Index_Invalidate, Index_Load_Tag, Index_Store_Tag
+(from TagLo), Hit_Invalidate, Fill and Hit_Write_Back for the instruction
+cache; Index_Write_Back_Invalidate, Index_Load_Tag, Index_Store_Tag,
+Create_Dirty_Exclusive, Hit_Invalidate, Hit_Write_Back_Invalidate and
+Hit_Write_Back for the data cache. A write-back of a dirty line goes to the
+write buffer.
+
+### Cycle costs
+
+One PClock per instruction, plus:
+
+| Stall | Extra PClock | Evidence |
+|---|---:|---|
+| Data cache miss (line fill) | 40 | hw: systemtest "Load Miss", median 41 to 42 total, accepted range 38 to 103 |
+| Instruction cache miss (line fill) | 48 | model: ares. doc-consistent: manual Tables 11-1 and 11-2 put an instruction miss a few cycles above a data miss, 46 to 49 on this scale. No console test measures it |
+| Dirty line replaced or written back | 0 for the pipeline; the line occupies the bus for 40 | doc: manual 4.9 and 11.3.2, the line moves to the write buffer and the pipeline continues. Bus time: model (ares charges 40 per write-back) |
+| Uncached RDRAM read | 31; 34 for a doubleword | hw: systemtest "Load from uncached", median 32 total; systembench 34 and 37 against 3 cached |
+| RCP register read | 21 | hw: systembench, 24 against 3 |
+| Cartridge (PI bus) read | 216 | hw: systembench, 144 RCP cycles |
+| PIF (SI) read | 2961 | hw: systembench, 1974 RCP cycles |
+| Uncached store | 0 while one of four write-buffer entries is free | hw: systemtest "4 element write-buffer for uncached memory"; doc: manual 4.9 |
+| Buffered store on the bus | 31 each, in order | inferred: the same bus transaction as an uncached RDRAM read |
+| Write buffer full | wait for the oldest entry | doc: manual 4.9 |
+| Read or line fill with writes pending | wait for all of them | doc: manual 4.9 |
+| Instruction micro-TLB miss (two entries, least recently used replaced) | 3 | doc: manual 4.6.2 |
+| Load followed by a use of its target | 1 | hw: systemtest "CPU register dependency"; doc: manual 4.6.5, n64brew |
+| Store followed by a data-cache access | 1 | doc: manual 4.6.7. Not measured by a console test |
+| MULT, MULTU | 4 | hw: systemtest "Individual instructions (CPU)"; doc: manual Table 3-12 |
+| DMULT, DMULTU | 7 | as above |
+| DIV, DIVU | 36 | as above |
+| DDIV, DDIVU | 68 | as above |
+| MTC0, DMTC0 | 1 | hw: systemtest "Individual instructions (CPU)" |
+| CACHE | 5 | hw for Index_Load_Tag on the data cache (systemtest); inferred for the other operations |
+| ADD, SUB (S, D) | 2 | hw: systemtest "COP1 instruction"; doc: manual Table 7-14 |
+| MUL.S / MUL.D | 4 / 7 | as above |
+| DIV, SQRT (S / D) | 28 / 57 | as above |
+| ROUND, TRUNC, CEIL, FLOOR, CVT.W, CVT.L, CVT from W or L | 4 | as above |
+| CVT.S from D | 1 | as above |
+| CVT.D from S, MOV, ABS, NEG, compares | 0 | as above |
+| A multi-cycle operation on zero, infinity, NaN or a denormal; MUL by a power of two; SQRT of a negative; CVT of integer zero | 1 instead of the full latency | hw: systemtest "COP1 instruction" |
+| Use of the previous instruction's floating-point result | 1 | hw: systemtest "COP1 register dependency" |
+| Not-taken likely branch | 1, for the nullified delay slot | hw: systemtest "Likely branch has to count the skipped instruction" |
+| Taken branch or jump | 0 | hw: systemtest "Individual instructions (CPU)" |
+| SYSCALL, BREAK exception entry | 4 | hw: systemtest "Exceptions" |
+| Other exception entry | 5 | hw: systemtest "Exceptions" |
+| Interrupt entry | 5 | inferred: same pipeline flush as the other exceptions |
+
+The load interlock follows the measured rule, which is wider than "uses the
+loaded value": the previous load's target is compared with the `rs` and `rt`
+*fields* of the next instruction whether or not it reads them. J and JAL are
+exempt; floating-point moves compare `rt` only; floating-point loads and
+stores compare the base only. MFC0 and DMFC0 behave as loads. A load into r0
+never interlocks.
+
+### Not modelled
+
+- The RSP and RDP, which take no emulated time in this core.
+- Bus contention with the RCP (VI, AI, PI and SI DMA). The hardware ranges
+  above are wide for this reason; the model uses the medians.
+- Half-cycle effects and the exact phase of interrupts.
+- GoldenEye's `0x7F000000` code block: the core serves it straight from the
+  cartridge, so the game's own TLB-miss handler, which pages that code in on a
+  console, does not run and is not counted.
+- Idle loops the interpreter skips. Their Count is reported separately
+  (`idle_count`) and is not part of the cost per instruction.
+
+## Output
+
+Set `PARALLEISH_CPU_TIMING_OUT` to a file. The instrument writes JSON Lines:
+a header (format `paralleish-cpu-timing/1`, `count_per_op`, cache geometry and
+every cost constant), then one record per window of
+`PARALLEISH_CPU_TIMING_WINDOW_VIS` vertical interrupts (default 60). The last,
+partial window is written with `"complete": false` when the core unloads.
+
+Each window has:
+
+- `instructions`, `nullified`, `pclock`, and the emulated `count_delta` and
+  `idle_count` over the same span, for comparison with the flat charge;
+- `buckets`: PClock by cause (base, each stall above); they sum to `pclock`;
+- `events`: counts of cache lookups and misses, uncached accesses by bus,
+  interlocks, write-buffer waits, exceptions;
+- `classes`: per instruction class (ALU, branch, load, store, multiply,
+  divide, four floating-point groups, CP0, CACHE, trap), the instruction count
+  and the PClock spent executing them, fetch stalls excluded;
+- `block_cpi_hist`: a histogram of the cost per instruction of consecutive
+  4096-instruction blocks, in steps of 0.125 from 1.0, for the distribution
+  inside the window.
+
+Only the pure interpreter records. The other engines run unchanged.
+
+## Analysis
+
+[`tools/cpu_timing/analyze.py`](../tools/cpu_timing/analyze.py) reads one file
+per scene:
+
+```sh
+python3 tools/cpu_timing/analyze.py oot=out/oot.jsonl sm64=out/sm64.jsonl \
+  --json out/summary.json > out/summary.md
+```
+
+Scenes of the same title share the part before `/`
+(`oot/forest=…  oot/field=…`) and are judged together. It prints, per scene,
+the cost per instruction (CPI) overall, per window and per 600-VI stretch, the
+block distribution, cache miss rates, the share of each stall and the per-class
+costs, and beside them the flat charge: `count_per_op` Count is
+`2 × count_per_op` PClock per charged instruction, and the fixed-point charge
+that would match the measurement is `CPI / 2 × 256` in 1/256ths of a Count. A
+charged instruction is an executed one or a nullified delay slot, which the
+core also charges.
+
+## Decision rule
+
+Fixed before any scene was measured. The constants are at the top of
+`analyze.py`; changing one after seeing data invalidates the decision.
+
+1. **Data.** Per scene, windows of 60 VIs. Window 0 is discarded (caches start
+   empty). At least two whole 600-VI stretches must follow; a partial stretch
+   at the end is dropped.
+2. **Reference.** For each title, `CPI_t` = total PClock ÷ total charged
+   instructions over all retained windows of all its scenes. This is the flat
+   charge that would be chosen for the title.
+3. **Deviation.** For a span of windows, `|CPI_span ÷ CPI_t − 1|`. For each
+   title, `D_t` is the larger of
+   - the largest deviation of any 600-VI stretch, and
+   - the 95th percentile (nearest rank) of the 60-VI window deviations.
+4. **Class**, for one table of cost constants:
+   - **flat** if `D_t ≤ 0.10` for every title;
+   - **prototype** if `D_t > 0.25` for any title;
+   - **between** otherwise.
+5. **Sensitivity.** The class is computed three times: with the constants
+   above (*nominal*), with *low* costs (instruction fill 46, data fill 38,
+   no write-buffer waits, no store-busy cycle) and with *high* costs
+   (instruction fill 52, data fill 42, every dirty-line write-back stalling
+   the pipeline for its 40 PClock). If the three disagree, the decision is
+   **between**: a result that depends on an unmeasured constant is not allowed
+   to choose either end.
+6. **Outcome.** *flat*: keep a flat charge, make it fixed-point, regenerate the
+   per-title table from `CPI_t`. *prototype*: prototype tag-only cache timing in
+   all three engines, adopted only at no more than 3% median and 5% worst-case
+   loss of 1× speed on the benchmark scenes. *between*: flat charge now,
+   revisit with RSP timing.
+
+Differences *between* titles do not count as deviation: a flat charge is
+per title already.
+
+Read the result with two limits in mind. The benchmark scenes are stationary
+anchors, one per title, run without input, so they bound the variation inside
+one scene and say nothing about variation across the scenes of a title; add
+scenes of the same title to measure that. And a low deviation in the
+instrument does not show the flat charge is *right*, only that it is steady.
+
+## Running it on game scenes
+
+Build an instrumented core from a clean tree, and clean again afterwards so
+that no later build links instrumented objects:
+
+```sh
+make clean
+nice -n 19 make -j4 CPU_TIMING_INSTRUMENT=1
+cp paralleish_libretro.so /path/to/instrumented/
+make clean
+```
+
+Run each scene once on the pure interpreter with the
+[throughput benchmark runner](../tools/benchmark/), which resolves the pinned
+ROM and state, confirms the engine and the state load in the log, and holds
+the host's RetroArch lock. One invocation per scene, so that each has its own
+output file; the runner's 16-frame processes overwrite the file first and the
+long process, which runs last, leaves the one that is analysed:
+
+```sh
+for scene in oot mm sm64 mk64 bk conker pm goldeneye pd; do
+  PARALLEISH_CPU_TIMING_OUT="$OUT/$scene.jsonl" \
+  python3 tools/benchmark/run_benchmark.py \
+    --core /path/to/instrumented/paralleish_libretro.so \
+    --retroarch-bin /path/to/retroarch --base-config /path/to/base.cfg \
+    --manifest /path/to/scenes.json --rom-map /path/to/rom-map.json --blobs /path/to/blobs \
+    --engines pure_interpreter --scales 1x --repetitions 1 \
+    --short-frames 16 --long-frames 3690 --timeout 3600 \
+    --scenes "$scene" --vulkan-icd /path/to/icd.json --out "$OUT/run-$scene"
+done
+```
+
+3690 frames give the discarded window, sixty 60-VI windows (six 600-VI
+stretches) and half a window of slack. `analyze.py` refuses a file with fewer
+than 21 complete windows, so the output of a 16-frame process cannot be
+analysed by mistake. The frame rates the runner reports are meaningless here.

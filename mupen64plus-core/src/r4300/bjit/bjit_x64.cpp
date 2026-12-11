@@ -8,6 +8,9 @@
  *   r12d  a branch's condition, r13d a register jump's target: both must
  *         survive the delay slot, which may call the interpreter
  *   rax, rcx, rdx and the argument registers are scratch.
+ * A block that reaches the end of a branch without having called C since
+ * its last check may jump to the next block instead of leaving: the chain
+ * table (bjit_chain_entry) gives the block for a PC.
  * A guest register lives in memory between instructions: every instruction
  * loads what it reads and stores what it writes. A register cache is the
  * next step and changes nothing outside this file.
@@ -17,6 +20,7 @@
 #include <asmjit/core.h>
 #include <asmjit/x86.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <new>
 #include <vector>
@@ -49,6 +53,7 @@ struct Backend
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
+   int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain;
 };
 
 Backend *backend;
@@ -77,6 +82,7 @@ public:
       const uint32_t end = insns[count - 1].addr + 4;
       bool falls_through = true;
       leave = a.new_label();
+      event = a.new_label();
       pc_known = true;
       pc_value = insns[0].addr;
 
@@ -101,10 +107,8 @@ public:
             pc_known = true;
             pc_value = insn.addr + 4;
          }
-         else if (BJIT_IS_LOAD(insn.kind) || BJIT_IS_STORE(insn.kind))
-            memory(insn, false, Label());
          else
-            alu(insn);
+            plain(insn, false, Label());
       }
       if (falls_through)
          set_pc(end);
@@ -113,11 +117,20 @@ public:
 
       for (const SlowPath &slow : slow_paths)
          slow_path(slow);
+      for (const CTail &tail : c_tails)
+         c_tail(tail);
+      if (event_used)
+      {
+         a.bind(event);
+         call((const void *)be.env.interrupt);
+         a.jmp(x86::r14);
+      }
    }
 
 private:
-   /* An inline memory access that turned out not to be plain RDRAM: the
-    * interpreter's instruction does it instead. */
+   /* An inline instruction that met the case it does not handle (memory
+    * that is not plain RDRAM, an overflow): the interpreter's instruction
+    * runs instead, out of line. */
    struct SlowPath
    {
       const bjit_insn *insn;
@@ -126,10 +139,26 @@ private:
       bool pc_is_current;   /* PC already names this instruction */
    };
 
+   /* What is known about a branch where its tail is emitted. */
+   enum class Taken { kNo, kYes, kByFlag /* r12d */ };
+
+   /* The end of a branch through bjit_env.branch_tail. `set_pc` is for a
+    * slot that ran inline, `entry` for one the interpreter ran, which has
+    * set PC itself (to an exception vector, if the slot raised one). */
+   struct CTail
+   {
+      const bjit_insn *insn;
+      Label set_pc, entry;
+      uint32_t after;
+      Taken taken;
+   };
+
    x86::Assembler &a;
    const Backend &be;
-   Label leave;
+   Label leave, event;
+   bool event_used = false;
    std::vector<SlowPath> slow_paths;
+   std::vector<CTail> c_tails;
    /* What PC holds at this point of the block, when that is known. PC is
     * written only where C code can see it: before an interpreter call and
     * when the block leaves. */
@@ -139,6 +168,7 @@ private:
    x86::Mem gpr(unsigned r) const { return x86::qword_ptr(x86::rbx, (int32_t)r * 8); }
    x86::Mem gpr32(unsigned r) const { return x86::dword_ptr(x86::rbx, (int32_t)r * 8); }
    x86::Mem pc() const { return x86::dword_ptr(x86::rbx, be.pc); }
+   x86::Mem state32(int32_t displacement) const { return x86::dword_ptr(x86::rbx, displacement); }
 
    void load(const x86::Gp &dst, unsigned r)
    {
@@ -171,6 +201,74 @@ private:
       a.mov(kArg0, insn.addr + 4);
       call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
       pc_known = false;
+   }
+
+   /* An instruction that is neither a branch nor the interpreter's. In a
+    * delay slot, one that gives up continues at `slot_join` once the
+    * interpreter has run it. */
+   void plain(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      if (BJIT_IS_LOAD(insn.kind) || BJIT_IS_STORE(insn.kind))
+         memory(insn, in_slot, slot_join);
+      else if (BJIT_IS_TRAPPING(insn.kind))
+         trapping(insn, in_slot, slot_join);
+      else
+         alu(insn);
+   }
+
+   SlowPath begin_slow_path(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      SlowPath slow;
+      slow.insn = &insn;
+      slow.entry = a.new_label();
+      slow.resume = in_slot ? slot_join : a.new_label();
+      slow.in_slot = in_slot;
+      slow.pc_is_current = pc_known && pc_value == insn.addr;
+      return slow;
+   }
+
+   void end_slow_path(const SlowPath &slow)
+   {
+      if (!slow.in_slot)
+      {
+         a.bind(slow.resume);
+         pc_known = false;   /* the two paths leave PC different */
+      }
+      slow_paths.push_back(slow);
+   }
+
+   /* ADD, SUB, ADDI and their 64-bit forms: the host's overflow flag is the
+    * interpreter's overflow test, and on overflow the interpreter's
+    * instruction raises the exception. The trap does not depend on the
+    * result register, so r0 as the result only drops the write. */
+   void trapping(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op;
+      const unsigned rs = rs_of(op), rt = rt_of(op);
+      const bool wide = insn.kind == BJ_DADD || insn.kind == BJ_DSUB || insn.kind == BJ_DADDI;
+      const bool immediate = insn.kind == BJ_ADDI || insn.kind == BJ_DADDI;
+      const bool subtract = insn.kind == BJ_SUB || insn.kind == BJ_DSUB;
+      const unsigned result = immediate ? rt : rd_of(op);
+      const x86::Gp value = wide ? x86::rax : x86::eax;
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+
+      load(value, rs);
+      if (immediate)
+         a.add(value, simm_of(op));
+      else if (!rt)
+         a.add(value, 0);   /* cannot overflow; sets the flag the test reads */
+      else if (subtract)
+         a.sub(value, wide ? gpr(rt) : gpr32(rt));
+      else
+         a.add(value, wide ? gpr(rt) : gpr32(rt));
+      a.jo(slow.entry);
+      if (result)
+      {
+         if (!wide)
+            a.movsxd(x86::rax, x86::eax);
+         a.mov(gpr(result), x86::rax);
+      }
+      end_slow_path(slow);
    }
 
    void alu(const bjit_insn &insn)
@@ -356,7 +454,7 @@ private:
       const x86::Gp rax = x86::rax, eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx,
                     rdx = x86::rdx, edx = x86::edx;
       unsigned size;   /* log2 of the access size */
-      SlowPath slow;
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
 
       switch (insn.kind)
       {
@@ -365,11 +463,6 @@ private:
          case BJ_LD: case BJ_SD: size = 3; break;
          default: size = 2; break;
       }
-      slow.insn = &insn;
-      slow.entry = a.new_label();
-      slow.resume = in_slot ? slot_join : a.new_label();
-      slow.in_slot = in_slot;
-      slow.pc_is_current = pc_known && pc_value == insn.addr;
 
       load(rax, rs);
       if (simm_of(op))
@@ -457,13 +550,7 @@ private:
       }
       if (!store && rt)
          a.mov(gpr(rt), rax);
-
-      if (!in_slot)
-      {
-         a.bind(slow.resume);
-         pc_known = false;   /* the two paths leave PC different */
-      }
-      slow_paths.push_back(slow);
+      end_slow_path(slow);
    }
 
    void slow_path(const SlowPath &slow)
@@ -494,8 +581,12 @@ private:
    {
       const uint32_t op = insn.op;
       const unsigned rs = rs_of(op), rt = rt_of(op);
-      const x86::Gp rax = x86::rax, taken = x86::r12d;
-      const Label join = a.new_label();
+      const uint32_t after = slot.addr + 4;
+      const bool conditional = insn.kind != BJ_J && insn.kind != BJ_JR;
+      /* A likely branch runs its slot only when taken. */
+      const Taken slot_taken = conditional && !insn.likely ? Taken::kByFlag : Taken::kYes;
+      const x86::Gp rax = x86::rax;
+      x86::CondCode condition = x86::CondCode::kEqual;
       Label skipped;
 
       switch (insn.kind)
@@ -504,67 +595,185 @@ private:
             load(rax, rs);
             if (rt) a.cmp(rax, gpr(rt));
             else    a.test(rax, rax);
-            if (insn.kind == BJ_BEQ) a.sete(x86::r12b);
-            else                     a.setne(x86::r12b);
-            a.movzx(taken, x86::r12b);
+            condition = insn.kind == BJ_BEQ ? x86::CondCode::kEqual : x86::CondCode::kNotEqual;
             break;
          case BJ_BLEZ: case BJ_BGTZ: case BJ_BLTZ: case BJ_BGEZ:
             load(rax, rs);
             a.cmp(rax, 0);
-            if (insn.kind == BJ_BLEZ)      a.setle(x86::r12b);
-            else if (insn.kind == BJ_BGTZ) a.setg(x86::r12b);
-            else if (insn.kind == BJ_BLTZ) a.setl(x86::r12b);
-            else                           a.setge(x86::r12b);
-            a.movzx(taken, x86::r12b);
+            condition = insn.kind == BJ_BLEZ ? x86::CondCode::kSignedLE
+                      : insn.kind == BJ_BGTZ ? x86::CondCode::kSignedGT
+                      : insn.kind == BJ_BLTZ ? x86::CondCode::kSignedLT
+                      :                        x86::CondCode::kSignedGE;
             break;
          case BJ_JR:
             load(x86::r13d, rs);
-            a.mov(taken, 1);
             break;
          default:   /* BJ_J */
-            a.mov(taken, 1);
             break;
       }
       if (insn.link)
-         a.mov(gpr(insn.link), (int32_t)(insn.addr + 8));
-      if (insn.likely)
+         a.mov(gpr(insn.link), (int32_t)(insn.addr + 8));   /* the flags stay */
+      if (conditional && insn.likely)
       {
          skipped = a.new_label();
-         a.test(taken, taken);
-         a.jz(skipped);
+         a.j(x86::negate_cond(condition), skipped);
+      }
+      else if (conditional)
+      {
+         a.set(condition, x86::r12b);
+         a.movzx(x86::r12d, x86::r12b);
       }
 
       if (slot.kind == BJ_INTERP)
       {
          set_pc(slot.addr);
-         a.mov(x86::dword_ptr(x86::rbx, be.delay_slot), 1);
+         a.mov(state32(be.delay_slot), 1);
          call(slot.may_store ? (const void *)be.env.slot_store : (const void *)be.env.slot);
+         c_tail_call(insn, slot_taken);
       }
       else
       {
-         if (BJIT_IS_LOAD(slot.kind) || BJIT_IS_STORE(slot.kind))
-            memory(slot, true, join);
+         CTail tail;
+         tail.insn = &insn;
+         tail.set_pc = a.new_label();
+         tail.entry = a.new_label();
+         tail.after = after;
+         tail.taken = slot_taken;
+         plain(slot, true, tail.entry);
+         if (be.env.inline_tail)
+         {
+            inline_tail(insn, after, slot_taken, tail.set_pc);
+            c_tails.push_back(tail);
+         }
          else
-            alu(slot);
-         a.mov(pc(), slot.addr + 4);
+            c_tail(tail);
       }
-      a.bind(join);
-      a.mov(kArg0, taken);
-      if (insn.kind == BJ_JR) a.mov(kArg1, x86::r13d);
-      else                    a.mov(kArg1, insn.target);
-      call((const void *)be.env.branch_tail);
 
       if (insn.likely)
       {
-         /* Not taken: the slot is skipped, and the tail does the rest. */
-         a.jmp(leave);
+         /* Not taken: the slot is skipped. */
          a.bind(skipped);
-         a.mov(pc(), slot.addr + 4);
-         a.xor_(kArg0, kArg0);
-         a.xor_(kArg1, kArg1);
-         call((const void *)be.env.branch_tail);
+         if (be.env.inline_tail)
+            inline_tail(insn, after, Taken::kNo, Label());
+         else
+         {
+            a.mov(pc(), after);
+            c_tail_call(insn, Taken::kNo);
+         }
       }
       pc_known = false;
+   }
+
+   void c_tail(const CTail &tail)
+   {
+      a.bind(tail.set_pc);
+      a.mov(pc(), tail.after);
+      a.bind(tail.entry);
+      c_tail_call(*tail.insn, tail.taken);
+   }
+
+   void c_tail_call(const bjit_insn &insn, Taken taken)
+   {
+      if (taken == Taken::kByFlag) a.mov(kArg0, x86::r12d);
+      else                         a.mov(kArg0, taken == Taken::kYes ? 1 : 0);
+      if (insn.kind == BJ_JR) a.mov(kArg1, x86::r13d);
+      else                    a.mov(kArg1, insn.target);
+      call((const void *)be.env.branch_tail);
+      a.jmp(x86::r14);
+   }
+
+   /* The end of a branch whose slot ran inline (or was skipped), without a
+    * call: what bjit_branch_tail does, for the cases that need no exception.
+    * Those go to `general`, before anything is changed: a branch that an
+    * exception in an earlier delay slot still holds back (skip_jump), and a
+    * register jump to an unaligned address.
+    *
+    * Count advances by the instructions since last_addr, PC and last_addr
+    * become the next address, and a due event is taken through the
+    * interpreter's function. Otherwise the next block is entered directly
+    * if the chain table has it. Nothing can have dropped a block or asked
+    * to stop since this block last checked, because no C code ran. */
+   void inline_tail(const bjit_insn &insn, uint32_t after, Taken taken, const Label &general)
+   {
+      const x86::Gp eax = x86::eax;
+
+      if (taken != Taken::kNo)
+      {
+         a.cmp(state32(be.skip_jump), 0);
+         a.jne(general);
+         if (insn.kind == BJ_JR)
+         {
+            a.test(x86::r13d, 3);
+            a.jnz(general);
+         }
+      }
+      a.mov(eax, after);
+      a.sub(eax, state32(be.last_addr));
+      a.shr(eax, 2);
+      a.imul(eax, state32(be.count_per_op));
+      a.add(eax, state32(be.count));
+      a.mov(state32(be.count), eax);
+
+      if (taken == Taken::kByFlag)
+      {
+         const Label not_taken = a.new_label();
+         a.test(x86::r12d, x86::r12d);
+         a.jz(not_taken);
+         go_to(insn.target);
+         a.bind(not_taken);
+         go_to(after);
+      }
+      else if (taken == Taken::kNo)
+         go_to(after);
+      else if (insn.kind == BJ_JR)
+         go_to_register();
+      else
+         go_to(insn.target);
+   }
+
+   /* The last part of the inline tail, for a next address known now.
+    * eax: Count. */
+   void go_to(uint32_t next)
+   {
+      a.mov(pc(), next);
+      a.mov(state32(be.last_addr), next);
+      a.sub(x86::eax, state32(be.next_interrupt));
+      a.jns(event);   /* (int)(Count - next_interrupt) >= 0 */
+      event_used = true;
+      if (be.env.chain && (next & UINT32_C(0xc0000000)) == UINT32_C(0x80000000))
+      {
+         const int32_t entry = be.chain
+            + (int32_t)(((next >> 2) & ((1u << BJIT_CHAIN_BITS) - 1)) * sizeof(bjit_chain_entry));
+         a.cmp(state32(entry + (int32_t)offsetof(bjit_chain_entry, vaddr)), (int32_t)next);
+         a.jne(leave);
+         a.jmp(x86::qword_ptr(x86::rbx, entry + (int32_t)offsetof(bjit_chain_entry, code)));
+      }
+      else
+         a.jmp(x86::r14);
+   }
+
+   /* The same for the address in r13d. */
+   void go_to_register()
+   {
+      a.mov(pc(), x86::r13d);
+      a.mov(state32(be.last_addr), x86::r13d);
+      a.sub(x86::eax, state32(be.next_interrupt));
+      a.jns(event);
+      event_used = true;
+      if (be.env.chain)
+      {
+         /* ((pc >> 2) & mask) entries of 16 bytes: (pc & (mask << 2)) * 4. */
+         static_assert(sizeof(bjit_chain_entry) == 16, "the chain lookup scales by 16");
+         a.mov(x86::eax, x86::r13d);
+         a.and_(x86::eax, ((1u << BJIT_CHAIN_BITS) - 1) << 2);
+         a.cmp(x86::r13d, x86::dword_ptr(x86::rbx, x86::rax, 2,
+                  be.chain + (int32_t)offsetof(bjit_chain_entry, vaddr)));
+         a.jne(leave);
+         a.jmp(x86::qword_ptr(x86::rbx, x86::rax, 2,
+                  be.chain + (int32_t)offsetof(bjit_chain_entry, code)));
+      }
+      else
+         a.jmp(x86::r14);
    }
 };
 
@@ -617,7 +826,20 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg, env->lo, &b->lo)
      && displacement(env->reg, env->pc, &b->pc)
      && displacement(env->reg, env->delay_slot, &b->delay_slot)
-     && displacement(env->reg, env->code_page, &b->code_page);
+     && displacement(env->reg, env->code_page, &b->code_page)
+     && displacement(env->reg, env->count, &b->count)
+     && displacement(env->reg, env->last_addr, &b->last_addr)
+     && displacement(env->reg, env->next_interrupt, &b->next_interrupt)
+     && displacement(env->reg, env->skip_jump, &b->skip_jump)
+     && displacement(env->reg, env->count_per_op, &b->count_per_op);
+   b->chain = 0;
+   if (ok && env->chain)
+   {
+      /* The whole table has to be in reach. */
+      int32_t last;
+      ok = displacement(env->reg, env->chain, &b->chain)
+        && displacement(env->reg, env->chain + (1u << BJIT_CHAIN_BITS), &last);
+   }
    for (int i = 0; i < 4 && ok; ++i)
       ok = displacement(env->reg, env->readmem[i], &b->readmem[i])
         && displacement(env->reg, env->writemem[i], &b->writemem[i]);

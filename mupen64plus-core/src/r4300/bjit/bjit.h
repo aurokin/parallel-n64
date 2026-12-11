@@ -42,7 +42,10 @@ enum
    BJIT_INLINE_LOAD   = 1 << 1,
    BJIT_INLINE_STORE  = 1 << 2,
    BJIT_INLINE_BRANCH = 1 << 3,
-   BJIT_INLINE_ALL    = 0xF
+   BJIT_INLINE_TRAP   = 1 << 4,   /* ADD, ADDI and the like, up to the overflow */
+   BJIT_INLINE_TAIL   = 1 << 5,   /* the end of a branch: Count, the event test */
+   BJIT_INLINE_CHAIN  = 1 << 6,   /* blocks jump to their successors */
+   BJIT_INLINE_ALL    = 0x7F
 };
 
 struct bjit_config
@@ -56,7 +59,7 @@ extern struct bjit_config bjit_config;
 struct bjit_stats
 {
    uint64_t blocks_compiled;
-   uint64_t blocks_run;
+   uint64_t blocks_run;           /* entered from the dispatcher; chained entries are not counted */
    uint64_t blocks_invalidated;
    uint64_t interpreter_steps;    /* instructions run outside any block */
    uint64_t verify_failures;      /* a block's source had changed unreported */

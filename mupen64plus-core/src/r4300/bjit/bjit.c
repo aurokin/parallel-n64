@@ -70,6 +70,12 @@ static int exit_request;
 static uint32_t *pc_addr;
 static const uint32_t *rdram_words;
 static int native;
+static struct bjit_chain_entry chain_table[1u << BJIT_CHAIN_BITS];
+
+static struct bjit_chain_entry *chain_slot(uint32_t vaddr)
+{
+   return &chain_table[(vaddr >> 2) & ((1u << BJIT_CHAIN_BITS) - 1)];
+}
 
 /* ---- decoding ------------------------------------------------------------ */
 #define RS(op) (((op) >> 21) & 31)
@@ -154,9 +160,16 @@ static uint8_t decode_plain(uint32_t op)
             case 60: kind = BJ_DSLL32; break;
             case 62: kind = BJ_DSRL32; break;
             case 63: kind = BJ_DSRA32; break;
-            default: return BJ_INTERP;                  /* multiply, divide, trapping, reserved */
+            /* These trap on overflow whatever the result register. */
+            case 32: return (mask & BJIT_INLINE_TRAP) ? BJ_ADD : BJ_INTERP;
+            case 34: return (mask & BJIT_INLINE_TRAP) ? BJ_SUB : BJ_INTERP;
+            case 44: return (mask & BJIT_INLINE_TRAP) ? BJ_DADD : BJ_INTERP;
+            case 46: return (mask & BJIT_INLINE_TRAP) ? BJ_DSUB : BJ_INTERP;
+            default: return BJ_INTERP;                  /* multiply, divide, traps, reserved */
          }
          break;
+      case 8: return (mask & BJIT_INLINE_TRAP) ? BJ_ADDI : BJ_INTERP;
+      case 24: return (mask & BJIT_INLINE_TRAP) ? BJ_DADDI : BJ_INTERP;
       case 9: kind = BJ_ADDIU; target = RT(op); break;
       case 10: kind = BJ_SLTI; target = RT(op); break;
       case 11: kind = BJ_SLTIU; target = RT(op); break;
@@ -336,6 +349,11 @@ static void drop_block(struct bjit_block *block)
       }
    if (!page_blocks[block->paddr >> PAGE_SHIFT])
       code_page[block->paddr >> PAGE_SHIFT] = 0;
+   if (block->code && chain_slot(block->vaddr)->code == block->code)
+   {
+      chain_slot(block->vaddr)->vaddr = BJIT_CHAIN_EMPTY;
+      chain_slot(block->vaddr)->code = NULL;
+   }
    block->hash_next = dead_blocks;
    dead_blocks = block;
    exit_request = 1;
@@ -490,6 +508,19 @@ static int source_unchanged(const struct bjit_block *block)
    return 1;
 }
 
+/* Lets other blocks jump to this one. Not while each run is to be checked
+ * against memory first, which only the dispatcher does; and only for an
+ * address that the TLB cannot make mean other memory. */
+static void offer_chain(const struct bjit_block *block)
+{
+   if (block->code && !bjit_config.verify && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)
+         && (block->vaddr & UINT32_C(0xc0000000)) == UINT32_C(0x80000000))
+   {
+      chain_slot(block->vaddr)->vaddr = block->vaddr;
+      chain_slot(block->vaddr)->code = block->code;
+   }
+}
+
 static struct bjit_block *find_block(uint32_t pc)
 {
    struct bjit_block *block;
@@ -499,14 +530,22 @@ static struct bjit_block *find_block(uint32_t pc)
    for (block = hash_table[hash_index(pc)]; block; block = block->hash_next)
       if (block->vaddr == pc && block->paddr == paddr)
       {
-         if (!bjit_config.verify || source_unchanged(block))
+         if (!bjit_config.verify)
+         {
+            offer_chain(block);   /* its slot may have gone to another block */
+            return block;
+         }
+         if (source_unchanged(block))
             return block;
          /* Something wrote this code without reporting it. */
          ++bjit_stats.verify_failures;
          drop_block(block);
          break;
       }
-   return compile_block(pc, paddr);
+   block = compile_block(pc, paddr);
+   if (block)
+      offer_chain(block);
+   return block;
 }
 
 /* ---- what generated code calls --------------------------------------------- */
@@ -620,6 +659,7 @@ void bjit_execute(void)
 void bjit_init(void)
 {
    struct bjit_env env;
+   size_t i;
 
    bjit_shutdown();
    pc_addr = &PC->addr;
@@ -646,6 +686,20 @@ void bjit_init(void)
    env.slot = bjit_slot;
    env.slot_store = bjit_slot_store;
    env.branch_tail = bjit_branch_tail;
+   env.inline_tail = (bjit_config.inline_mask & BJIT_INLINE_TAIL) != 0;
+   env.count = &g_cp0_regs[CP0_COUNT_REG];
+   env.last_addr = &last_addr;
+   env.next_interrupt = &next_interrupt;
+   env.skip_jump = &skip_jump;
+   env.count_per_op = &count_per_op;
+   env.interrupt = gen_interrupt;
+   env.chain = (env.inline_tail && !bjit_config.verify && (bjit_config.inline_mask & BJIT_INLINE_CHAIN))
+      ? chain_table : NULL;
+   for (i = 0; i < sizeof(chain_table) / sizeof(chain_table[0]); ++i)
+   {
+      chain_table[i].vaddr = BJIT_CHAIN_EMPTY;
+      chain_table[i].code = NULL;
+   }
 
    native = bjit_config.native && bjit_backend_init(&env);
    if (bjit_config.native && !native)

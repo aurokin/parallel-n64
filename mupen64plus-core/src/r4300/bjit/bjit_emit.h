@@ -27,7 +27,10 @@ enum bjit_kind
    BJ_DSLL, BJ_DSRL, BJ_DSRA, BJ_DSLL32, BJ_DSRL32, BJ_DSRA32, BJ_DSLLV, BJ_DSRLV, BJ_DSRAV,
    BJ_MFHI, BJ_MFLO, BJ_MTHI, BJ_MTLO,
 
-   /* Memory: inline for RDRAM through kseg0 or kseg1, else the interpreter. */
+   /* Inline until they would raise an exception; then the interpreter's
+    * instruction raises it. */
+   BJ_ADD, BJ_SUB, BJ_DADD, BJ_DSUB, BJ_ADDI, BJ_DADDI,                  /* overflow */
+   /* Memory: inline for RDRAM through kseg0 or kseg1. */
    BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
    BJ_SB, BJ_SH, BJ_SW, BJ_SD,
 
@@ -48,9 +51,24 @@ struct bjit_insn
 };
 
 #define BJIT_IS_BRANCH(kind) ((kind) >= BJ_BEQ)
+#define BJIT_IS_TRAPPING(kind) ((kind) >= BJ_ADD && (kind) <= BJ_DADDI)
 #define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LD)
 #define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SD)
 #define BJIT_IS_INTERP(kind) ((kind) <= BJ_INTERP_END)
+
+/* One slot of the chain table: the host code of the block at `vaddr`. A
+ * block that ends without having called C looks the next PC up here and
+ * jumps straight to its block. Only blocks whose virtual address always
+ * means the same memory (kseg0, kseg1) are entered. An empty slot holds an
+ * address no aligned PC equals. */
+struct bjit_chain_entry
+{
+   uint32_t vaddr;
+   uint32_t unused;
+   void *code;
+};
+#define BJIT_CHAIN_BITS  14
+#define BJIT_CHAIN_EMPTY 1u
 
 /* Where the machine state lives and what generated code may call. Calls go
  * through these pointers, never to a fixed distance from the code. */
@@ -80,6 +98,16 @@ struct bjit_env
    void (*slot_store)(void);
    /* The end of a branch, after its delay slot. */
    void (*branch_tail)(uint32_t taken, uint32_t target);
+
+   /* For the end of a branch done inline (inline_tail nonzero): Count and
+    * its lazy base, the next event, the delay-slot exception marker, the
+    * Count units per instruction, and the function that takes an event. */
+   int inline_tail;
+   uint32_t *count, *last_addr, *next_interrupt, *skip_jump;
+   const unsigned *count_per_op;
+   void (*interrupt)(void);
+   /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
+   struct bjit_chain_entry *chain;
 };
 
 /* Nonzero when this build has a backend for the host and it started. */

@@ -212,6 +212,8 @@ private:
          memory(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAPPING(insn.kind))
          trapping(insn, in_slot, slot_join);
+      else if (BJIT_IS_MULDIV(insn.kind))
+         muldiv(insn);
       else
          alu(insn);
    }
@@ -435,6 +437,146 @@ private:
          default:
             return;
       }
+   }
+
+   /* Multiply and divide, as mips_instructions.def computes them. None can
+    * raise. The host division faults on a zero divisor and on the minimum
+    * value divided by -1, so the divisor is tested first, in the
+    * interpreter's order, and those cases never reach it.
+    *   MULT   all 64 bits of rs times rt sign-extended from bit 34; HI and LO
+    *          are the sign-extended words of the low 64 bits of the product
+    *   MULTU  the low words, unsigned; both halves sign-extended
+    *   DIV    the low words; -1: LO = -rs, HI = 0; 0: LO = rs < 0 ? 1 : -1,
+    *          HI = rs; otherwise the truncated quotient and remainder
+    *   DIVU   the low words, unsigned; 0: LO = -1, HI = rs; the results are
+    *          sign-extended
+    *   DDIV, DDIVU  the same on 64 bits
+    *   DMULT, DMULTU  the full 128-bit product, HI the upper half */
+   void muldiv(const bjit_insn &insn)
+   {
+      const uint32_t op = insn.op;
+      const unsigned rs = rs_of(op), rt = rt_of(op);
+      const x86::Gp rax = x86::rax, eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx,
+                    rdx = x86::rdx, edx = x86::edx;
+      const x86::Mem mhi = x86::qword_ptr(x86::rbx, be.hi), mlo = x86::qword_ptr(x86::rbx, be.lo);
+      const Label done = a.new_label();
+
+      switch (insn.kind)
+      {
+         case BJ_MULT: case BJ_MULTU:
+            if (insn.kind == BJ_MULT)
+            {
+               load(rax, rt);
+               a.shl(rax, 29);
+               a.sar(rax, 29);
+               load(rcx, rs);
+            }
+            else
+            {
+               load(eax, rt);   /* 32-bit loads zero-extend */
+               load(ecx, rs);
+            }
+            a.imul(rax, rcx);   /* the low 64 bits */
+            a.mov(rdx, rax);
+            a.sar(rdx, 32);
+            a.movsxd(rax, eax);
+            break;
+         case BJ_DMULT: case BJ_DMULTU:
+            load(rax, rs);
+            load(rcx, rt);
+            if (insn.kind == BJ_DMULT) a.imul(rdx, rax, rcx);
+            else                       a.mul(rdx, rax, rcx);
+            break;
+         case BJ_DIV: case BJ_DIVU:
+         {
+            const Label quotient = a.new_label();
+            load(eax, rs);
+            load(ecx, rt);
+            if (insn.kind == BJ_DIV)
+            {
+               const Label not_minus_one = a.new_label();
+               a.cmp(ecx, -1);
+               a.jne(not_minus_one);
+               a.neg(eax);
+               a.movsxd(rax, eax);
+               a.xor_(edx, edx);
+               a.jmp(done);
+               a.bind(not_minus_one);
+            }
+            a.test(ecx, ecx);
+            a.jnz(quotient);
+            a.movsxd(rdx, eax);
+            if (insn.kind == BJ_DIV)
+            {
+               a.sar(eax, 31);   /* -1 if rs < 0, else 0 */
+               a.not_(eax);
+               a.or_(eax, 1);
+               a.movsxd(rax, eax);
+            }
+            else
+               a.mov(rax, -1);
+            a.jmp(done);
+            a.bind(quotient);
+            if (insn.kind == BJ_DIV)
+            {
+               a.cdq(edx, eax);
+               a.idiv(edx, eax, ecx);
+            }
+            else
+            {
+               a.xor_(edx, edx);
+               a.div(edx, eax, ecx);
+            }
+            a.movsxd(rax, eax);
+            a.movsxd(rdx, edx);
+            break;
+         }
+         case BJ_DDIV: case BJ_DDIVU:
+         {
+            const Label quotient = a.new_label();
+            load(rax, rs);
+            load(rcx, rt);
+            if (insn.kind == BJ_DDIV)
+            {
+               const Label not_minus_one = a.new_label();
+               a.cmp(rcx, -1);
+               a.jne(not_minus_one);
+               a.neg(rax);
+               a.xor_(edx, edx);
+               a.jmp(done);
+               a.bind(not_minus_one);
+            }
+            a.test(rcx, rcx);
+            a.jnz(quotient);
+            a.mov(rdx, rax);
+            if (insn.kind == BJ_DDIV)
+            {
+               a.sar(rax, 63);
+               a.not_(rax);
+               a.or_(rax, 1);
+            }
+            else
+               a.mov(rax, -1);
+            a.jmp(done);
+            a.bind(quotient);
+            if (insn.kind == BJ_DDIV)
+            {
+               a.cqo(rdx, rax);
+               a.idiv(rdx, rax, rcx);
+            }
+            else
+            {
+               a.xor_(edx, edx);
+               a.div(rdx, rax, rcx);
+            }
+            break;
+         }
+         default:
+            return;
+      }
+      a.bind(done);
+      a.mov(mhi, rdx);
+      a.mov(mlo, rax);
    }
 
    /* A load or store. The inline path is taken when the interpreter's

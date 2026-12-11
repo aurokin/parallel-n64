@@ -325,6 +325,43 @@ static uint32_t gen_muldiv(void)
    return mips_r(any_reg(), any_reg(), rd, 0, f);
 }
 
+/* A multiply or divide whose operands were just set to the values where
+ * the host instructions differ from the VR4300 or fault: the minimum value
+ * divided by -1, division by zero, operands that are not sign-extended
+ * words. The operands may be the same register. */
+static void gen_muldiv_edge(void)
+{
+   const unsigned rs = rnd(31) + 1, rt = chance(15) ? rs : rnd(31) + 1;
+   unsigned i;
+   if (rs != rt && chance(40))
+   {
+      /* The pair the host division faults on, for DIV or DDIV. */
+      const int wide = chance(50);
+      put(mips_lui(rs, 0x8000));
+      if (wide) put(mips_r(0, rs, rs, 0, 0x3C));
+      put(mips_addiu(rt, R0, -1));
+      wrote(rs);
+      wrote(rt);
+      put(mips_r(rs, rt, 0, 0, wide ? 0x1E : 0x1A));
+      return;
+   }
+   for (i = 0; i < 2; ++i)
+   {
+      const unsigned r = i ? rt : rs;
+      switch (rnd(6))
+      {
+         case 0: put(mips_lui(r, 0x8000)); break;                                  /* INT32_MIN */
+         case 1: put(mips_lui(r, 0x8000)); put(mips_r(0, r, r, 0, 0x3C)); break;   /* INT64_MIN */
+         case 2: put(mips_addiu(r, R0, -1)); break;
+         case 3: put(mips_or(r, R0, R0)); break;
+         case 4: put(mips_addiu(r, R0, (int16_t)((int)rnd(9) - 4))); break;
+         default: put(mips_r(0, r, r, rnd(32), 0x3C)); break;                      /* dsll32: not a word */
+      }
+      wrote(r);
+   }
+   put(mips_r(rs, rt, 0, 0, 0x18 + rnd(8)));
+}
+
 static uint16_t memory_offset(unsigned size)
 {
    int off = ((int)rnd(33) - 16) * (int)size;
@@ -763,6 +800,7 @@ static void gen_item(void)
    else if (pick < 279) gen_alias_jump();
    else if (pick < 286) gen_remap();
    else if (pick < 298) gen_frame_end();
+   else if (pick < 310) { item_counts[ITEM_MULDIV]++; gen_muldiv_edge(); }
    else put(gen_simple(0));
 }
 

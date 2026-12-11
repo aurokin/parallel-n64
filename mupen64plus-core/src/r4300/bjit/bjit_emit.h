@@ -26,6 +26,9 @@ enum bjit_kind
    BJ_SLL, BJ_SRL, BJ_SRA, BJ_SLLV, BJ_SRLV, BJ_SRAV,
    BJ_DSLL, BJ_DSRL, BJ_DSRA, BJ_DSLL32, BJ_DSRL32, BJ_DSRA32, BJ_DSLLV, BJ_DSRLV, BJ_DSRAV,
    BJ_MFHI, BJ_MFLO, BJ_MTHI, BJ_MTLO,
+   /* HI and LO only; the rd field is ignored. In the order of their function
+    * codes, 24 to 31. */
+   BJ_MULT, BJ_MULTU, BJ_DIV, BJ_DIVU, BJ_DMULT, BJ_DMULTU, BJ_DDIV, BJ_DDIVU,
 
    /* Inline until they would raise an exception; then the interpreter's
     * instruction raises it. */
@@ -55,6 +58,7 @@ struct bjit_insn
 #define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LD)
 #define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SD)
 #define BJIT_IS_INTERP(kind) ((kind) <= BJ_INTERP_END)
+#define BJIT_IS_MULDIV(kind) ((kind) >= BJ_MULT && (kind) <= BJ_DDIVU)
 
 /* One slot of the chain table: the host code of the block at `vaddr`. A
  * block that ends without having called C looks the next PC up here and

@@ -161,12 +161,15 @@ static uint8_t decode_plain(uint32_t op)
             case 60: kind = BJ_DSLL32; break;
             case 62: kind = BJ_DSRL32; break;
             case 63: kind = BJ_DSRA32; break;
+            /* These write HI and LO whatever rd is. */
+            case 24: case 25: case 26: case 27: case 28: case 29: case 30: case 31:
+               return (mask & BJIT_INLINE_MULDIV) ? (uint8_t)(BJ_MULT + (op & 7)) : BJ_INTERP;
             /* These trap on overflow whatever the result register. */
             case 32: return (mask & BJIT_INLINE_TRAP) ? BJ_ADD : BJ_INTERP;
             case 34: return (mask & BJIT_INLINE_TRAP) ? BJ_SUB : BJ_INTERP;
             case 44: return (mask & BJIT_INLINE_TRAP) ? BJ_DADD : BJ_INTERP;
             case 46: return (mask & BJIT_INLINE_TRAP) ? BJ_DSUB : BJ_INTERP;
-            default: return BJ_INTERP;                  /* multiply, divide, traps, reserved */
+            default: return BJ_INTERP;                  /* traps, SYSCALL, BREAK, reserved */
          }
          break;
       case 8: return (mask & BJIT_INLINE_TRAP) ? BJ_ADDI : BJ_INTERP;

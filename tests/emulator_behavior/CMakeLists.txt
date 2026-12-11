@@ -838,6 +838,16 @@ target_include_directories(emu_unit_ai_dma_bounds_test PRIVATE
 target_compile_features(emu_unit_ai_dma_bounds_test PRIVATE c_std_99)
 add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 
+add_executable(emu_unit_ai_device_time_test
+  emu_unit_ai_device_time_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c")
+target_include_directories(emu_unit_ai_device_time_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_ai_device_time_test PRIVATE c_std_99)
+add_test(NAME emu.unit.ai_device_time COMMAND emu_unit_ai_device_time_test)
+
 add_executable(emu_unit_pi_dma_bounds_test
   emu_unit_pi_dma_bounds_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/sram.c"

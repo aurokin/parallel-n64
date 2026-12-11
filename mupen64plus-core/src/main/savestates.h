@@ -67,8 +67,15 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 #define SAVESTATE_VI_TIMING_PAYLOAD 16u
 #define SAVESTATE_VI_TIMING_CHUNK_SIZE (12u + SAVESTATE_VI_TIMING_PAYLOAD)
 
+/* "PRAI" chunk, always written, after "PRVT": the AI's two buffer addresses,
+ * the scheduler time the buffer in progress ends at, the carried fraction of
+ * a tick and the address carry owed to the next buffer. */
+#define SAVESTATE_AI_PAYLOAD 20u
+#define SAVESTATE_AI_CHUNK_SIZE (12u + SAVESTATE_AI_PAYLOAD)
+
 /* The device-state chunks written between "PRPI" and "PRSP". */
-#define SAVESTATE_DEVICE_CHUNKS_SIZE (SAVESTATE_SI_CHUNK_SIZE + SAVESTATE_VI_TIMING_CHUNK_SIZE)
+#define SAVESTATE_DEVICE_CHUNKS_SIZE \
+   (SAVESTATE_SI_CHUNK_SIZE + SAVESTATE_VI_TIMING_CHUNK_SIZE + SAVESTATE_AI_CHUNK_SIZE)
 
 /* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
  * frame counter that seeds gamma-dither noise, and the blank-frame history),

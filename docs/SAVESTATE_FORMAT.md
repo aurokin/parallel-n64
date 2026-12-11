@@ -49,8 +49,8 @@ trailer reading is bounded by the state's size, so this is safe.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
-   `PRSI`, `PRVT` and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`,
-   `PRDC` and `PRHR`.
+   `PRSI`, `PRVT`, `PRAI` and `PRSP`, then, when ParaLLEl-RDP is the renderer,
+   `PRVI`, `PRDC` and `PRHR`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -206,6 +206,26 @@ end or an interrupt line), or at once when a frame is owed.
 
 A state without `PRVT`, or with a version this core does not know, starts a
 field at its pending VI event. (`PRVI` is the renderer's scanout state.)
+
+## `PRAI` version 1: AI buffers
+
+Written in every state, 20 payload bytes, little-endian:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | RDRAM address of the buffer in progress |
+| 4 | 4 | RDRAM address of the buffer waiting behind it |
+| 8 | 4 | Scheduler time (Count) the buffer in progress ends at |
+| 12 | 4 | Fraction of a tick carried from one buffer's duration to the next, in 1/video-clock ticks |
+| 16 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on |
+
+The body holds the two buffers' lengths and durations and AI_STATUS's busy
+and full bits. It has no slot for their addresses: a core without device
+time reloads both from AI_DRAM_ADDR, as it always has, and ignores the two
+in this chunk.
+
+A state without `PRAI`, or with a version this core does not know, loads
+with the addresses from AI_DRAM_ADDR and no carry.
 
 ## `PRSP` version 1: RSP state
 

@@ -154,6 +154,8 @@ static const char si_chunk_magic[4] = { 'P', 'R', 'S', 'I' };
 #define SI_CHUNK_VERSION 1u
 static const char vi_timing_chunk_magic[4] = { 'P', 'R', 'V', 'T' };
 #define VI_TIMING_CHUNK_VERSION 1u
+static const char ai_chunk_magic[4] = { 'P', 'R', 'A', 'I' };
+#define AI_CHUNK_VERSION 1u
 
 void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
 void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
@@ -240,8 +242,8 @@ static int all_zero(const unsigned char *p, size_t n)
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
- * "PRVT", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on, then
- * "PRVI", "PRDC" and "PRHR" when the renderer provides them. Returns the
+ * "PRVT", "PRAI", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
+ * then "PRVI", "PRDC" and "PRHR" when the renderer provides them. Returns the
  * offset, from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
@@ -640,6 +642,21 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.vi.field_ended       = flags & 1;
       g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
    }
+   /* The body restores both buffer addresses from AI_DRAM_ADDR, as the main
+    * line does; device time needs the buffers' own. */
+   {
+      const unsigned char *ai = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, ai_chunk_magic,
+               AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD);
+      if (ai && g_dev.ai.device_time)
+      {
+         g_dev.ai.fifo[0].address = read_le32(ai);
+         g_dev.ai.fifo[1].address = read_le32(ai + 4);
+      }
+      g_dev.ai.dma_end   = ai ? read_le32(ai + 8) : 0;
+      g_dev.ai.remainder = ai ? read_le32(ai + 12) : 0;
+      g_dev.ai.carry     = ai ? read_le32(ai + 16) & 1 : 0;
+   }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
     * has: the lock is dropped and the live RSP registers are kept. */
@@ -741,6 +758,17 @@ static int fill_vi_timing(unsigned char *payload, size_t size)
    write_le32(payload + 4, g_dev.vi.raster.line_start);
    write_le32(payload + 8, g_dev.vi.raster.remainder);
    write_le32(payload + 12, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8));
+   return 1;
+}
+
+static int fill_ai_state(unsigned char *payload, size_t size)
+{
+   (void)size;
+   write_le32(payload, g_dev.ai.fifo[0].address);
+   write_le32(payload + 4, g_dev.ai.fifo[1].address);
+   write_le32(payload + 8, g_dev.ai.dma_end);
+   write_le32(payload + 12, g_dev.ai.remainder);
+   write_le32(payload + 16, g_dev.ai.carry != 0);
    return 1;
 }
 
@@ -1041,6 +1069,8 @@ static int savestates_write_m64p(savestate_writer *writer)
       return 0;
    if (!write_chunk(writer, vi_timing_chunk_magic, VI_TIMING_CHUNK_VERSION, SAVESTATE_VI_TIMING_PAYLOAD,
             fill_vi_timing))
+      return 0;
+   if (!write_chunk(writer, ai_chunk_magic, AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD, fill_ai_state))
       return 0;
 
    {

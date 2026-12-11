@@ -1,10 +1,11 @@
 /* A state saved while device transfers are in flight continues as the saving
  * run does (ADR-0019), on each CPU engine.
  *
- * The program switches the VI on and keeps the SI busy: it sends a joybus
- * frame to the PIF, reads it back, and on every pass folds SI_STATUS, the
- * VI's line and the read buffer into a running hash, then clears the buffer.
- * When the 64 bytes arrive, when busy clears and where the raster is all
+ * The program switches the VI on and keeps the SI and the AI busy: it keeps
+ * two audio buffers queued, sends a joybus frame to the PIF, reads it back,
+ * and on every pass folds AI_STATUS, SI_STATUS, the VI's line and the read
+ * buffer into a running hash, then clears the buffer. When a buffer ends,
+ * when the 64 bytes arrive, when busy clears and where the raster is all
  * change what it computes.
  *
  * The saving run saves at the first frame end from SAVE_FRAME on where a DMA
@@ -31,6 +32,7 @@
 #define STATE_MAX (24u << 20)
 #define SI_BASE 0xA4800000u
 #define VI_BASE 0xA4400000u
+#define AI_BASE 0xA4500000u
 #define SCRATCH 0x80002000u
 #define FRAME_OUT 0x00003000u
 #define FRAME_IN 0x00003100u
@@ -130,7 +132,19 @@ static void build(struct mips_program *p)
    emit(p, mips_sw(T0, 0x0c, T4));                /* VI_V_INTR */
    emit(p, mips_sw(T0, 0x00, T4));                /* VI_CTRL: on */
 
+   emit(p, mips_lui(T9, AI_BASE >> 16));
+   emit_li(p, T0, 1101);
+   emit(p, mips_sw(T0, 0x10, T9));                /* AI_DACRATE: 44.2 kHz */
+   emit_li(p, S5, 0x4000);
+   emit_li(p, S6, 0x200);
+
    loop = p->count;
+   emit(p, mips_lw(T7, 0x0c, T9));                /* AI_STATUS: keep both of its buffers queued */
+   emit(p, mips_addu(S1, S1, T7));
+   emit(p, mips_i(0x01, T7, 0, 3));               /* bltz: full */
+   emit(p, mips_nop());
+   emit(p, mips_sw(S5, 0x00, T9));                /* AI_DRAM_ADDR */
+   emit(p, mips_sw(S6, 0x04, T9));                /* AI_LEN */
    emit(p, mips_lw(T0, 0x18, T5));                /* SI_STATUS */
    emit(p, mips_sll(T8, S1, 5));                  /* hash = hash * 33 + ...: nothing it saw is lost */
    emit(p, mips_addu(S1, S1, T8));
@@ -174,7 +188,7 @@ static const char *run_forked(enum cpu_engine e, const struct mips_program *p, e
    if (pid == 0) {
       role = r;
       frames = 0;
-      g_dev.pi.device_time = g_dev.si.device_time = g_dev.vi.device_time = 1;
+      g_dev.pi.device_time = g_dev.si.device_time = g_dev.vi.device_time = g_dev.ai.device_time = 1;
       cpu_harness_set_frame_hook(frame_end);
       _exit(cpu_harness_run_boot(e, p->words, p->count) ? 0 : 3);
    }

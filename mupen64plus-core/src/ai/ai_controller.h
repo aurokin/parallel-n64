@@ -74,6 +74,19 @@ struct ai_controller
    uint32_t fixed_audio_pos;
    uint32_t audio_pos;
    uint32_t last_read;
+
+   /* Development switch (main/device_time.h): the rest is its state. */
+   unsigned int device_time;
+   /* Scheduler time the DMA in progress ends at, kept apart from its event
+    * so that the next buffer starts where this one ends, not where the
+    * event was handled. */
+   unsigned int dma_end;
+   /* Fraction of a tick carried from one buffer's duration to the next, in
+    * 1/video-clock ticks. */
+   unsigned int remainder;
+   /* The last buffer ended on an 8 KiB boundary: the next one starts 8 KiB
+    * further on (the address counter's carry arrives a sample late). */
+   unsigned int carry;
 };
 
 

@@ -1163,6 +1163,7 @@ static void apply_device_time_switch(void)
    g_dev.pi.device_time = (members & DEVICE_TIME_PI) != 0;
    g_dev.si.device_time = (members & DEVICE_TIME_SI) != 0;
    g_dev.vi.device_time = (members & DEVICE_TIME_VI) != 0;
+   g_dev.ai.device_time = (members & DEVICE_TIME_AI) != 0;
    if (members && log_cb)
       log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n", members);
 }

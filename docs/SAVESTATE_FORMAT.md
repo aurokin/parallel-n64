@@ -6,6 +6,14 @@ A ParaLLEish savestate is the Mupen64Plus `M64+SAVE` layout (version
 the trailers. Readers that do not know a trailer ignore it, so newer cores load
 older states. All trailer fields are little-endian on every host.
 
+## Body
+
+The body's layout is Mupen64Plus's and is not described here, with one
+exception. The PI's four domain 2 timing registers follow the four of domain 1.
+States saved before the writer was fixed hold domain 1's values in the
+domain 2 slots; they load, and domain 2 (save memory, the 64DD) uses the
+cartridge's timing until the game writes its registers again.
+
 ## Event queue section
 
 132 bytes: the pending events as `(type, count)` pairs, the terminator

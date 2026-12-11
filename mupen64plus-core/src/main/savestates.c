@@ -715,10 +715,10 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_PWD_REG]);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_PGS_REG]);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_RLS_REG]);
-   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_LAT_REG]);
-   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_PWD_REG]);
-   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_PGS_REG]);
-   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_RLS_REG]);
+   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM2_LAT_REG]);
+   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM2_PWD_REG]);
+   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM2_PGS_REG]);
+   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM2_RLS_REG]);
 
    WRITEDATA(writer, uint32_t, g_dev.sp.regs[SP_MEM_ADDR_REG]);
    WRITEDATA(writer, uint32_t, g_dev.sp.regs[SP_DRAM_ADDR_REG]);

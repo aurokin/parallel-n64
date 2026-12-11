@@ -820,6 +820,19 @@ target_include_directories(emu_unit_savestate_queue_size_test PRIVATE
 target_compile_features(emu_unit_savestate_queue_size_test PRIVATE c_std_99)
 add_test(NAME emu.unit.savestate_queue_size COMMAND emu_unit_savestate_queue_size_test)
 
+add_executable(emu_unit_savestate_device_state_test
+  emu_unit_savestate_device_state_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
+target_include_directories(emu_unit_savestate_device_state_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_savestate_device_state_test PRIVATE c_std_99)
+add_test(NAME emu.unit.savestate_device_state COMMAND emu_unit_savestate_device_state_test)
+
 add_executable(emu_unit_savestate_early_size_test
   emu_unit_savestate_early_size_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"

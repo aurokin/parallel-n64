@@ -230,3 +230,17 @@ endif
 	CFLAGS += -DHAVE_PARALLEL_RSP -DPARALLEL_INTEGRATION -I$(RSPDIR_PARALLEL)/lightning/include
 	CXXFLAGS += -DHAVE_PARALLEL_RSP -DPARALLEL_INTEGRATION
 endif
+
+# asmjit is the code emitter of the generated-code engines; see
+# third_party/asmjit/UPSTREAM.md. An engine that needs it sets HAVE_ASMJIT := 1
+# and lists its sources that include an asmjit header in
+# ASMJIT_USER_SOURCES_CXX, which the Makefile compiles as C++20.
+ifeq ($(HAVE_ASMJIT), 1)
+	include $(ROOT_DIR)/third_party/asmjit/asmjit.mk
+	SOURCES_CXX += $(ASMJIT_SOURCES_CXX)
+	INCFLAGS += $(ASMJIT_INCFLAGS)
+	CXXFLAGS += $(ASMJIT_DEFINES)
+ifneq (,$(findstring unix,$(platform)))
+	LDFLAGS += -lrt
+endif
+endif

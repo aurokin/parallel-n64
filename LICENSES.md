@@ -20,6 +20,7 @@ the [MIT file inventory](docs/MIT_COMPONENTS.md) and
 | CXD4 RSP | [`mupen64plus-rsp-cxd4/COPYING`](mupen64plus-rsp-cxd4/COPYING): CC0 1.0 Universal |
 | ParaLLEl RSP | [`mupen64plus-rsp-paraLLEl/LICENSE`](mupen64plus-rsp-paraLLEl/LICENSE): dual MIT or LGPLv3 |
 | GNU Lightning bundled with ParaLLEl RSP | [`lightning/COPYING`](mupen64plus-rsp-paraLLEl/lightning/COPYING) and [`lightning/COPYING.LESSER`](mupen64plus-rsp-paraLLEl/lightning/COPYING.LESSER): GPLv3 or LGPLv3 as described by the component |
+| asmjit 1.25.0 (code emitter of the generated-code engines) | [`third_party/asmjit/LICENSE.md`](third_party/asmjit/LICENSE.md): Zlib, Petr Kobalicek; pin and import notes in [`UPSTREAM.md`](third_party/asmjit/UPSTREAM.md). Compiled only when an engine sets `HAVE_ASMJIT` |
 | Vendored paraLLEl-RDP project-owned code | [`mupen64plus-video-paraLLEl/parallel-rdp/LICENSE`](mupen64plus-video-paraLLEl/parallel-rdp/LICENSE): MIT; imported headers and third-party code retain their own notices, including Apache-2.0 Vulkan material and MIT-licensed volk |
 | Hi-res pack converter and PHRB format | [`tools/LICENSE-hires-converter`](tools/LICENSE-hires-converter): MIT; covered files are listed in [`tools/README.md`](tools/README.md#license) |
 | Granite runtime/util imports in paraLLEl-RDP | MIT; copyright and permission notices retained in [`util/`](mupen64plus-video-paraLLEl/parallel-rdp/util/) and [`vulkan/`](mupen64plus-video-paraLLEl/parallel-rdp/vulkan/) |

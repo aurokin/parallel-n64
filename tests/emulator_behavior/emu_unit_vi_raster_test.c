@@ -1,0 +1,213 @@
+/* With device time the VI is a line counter clocked by the video clock.
+ *
+ * A line is H_TOTAL + 1 cycles, a field V_TOTAL + 1 half-lines, the field's
+ * second line takes the leap length its pattern bit picks, and the interrupt
+ * comes when the half-line counter reaches V_INTR under the progressive and
+ * interlaced rules. Every expected time is computed from video clock cycles
+ * through the scheduler's tick rate, so none drifts and none depends on the
+ * unit the scheduler counts in. */
+#include <stdint.h>
+#include <string.h>
+#undef NDEBUG
+#include <assert.h>
+
+#include "main/device_time.h"
+#include "plugin/plugin.h"
+#include "r4300/cp0.h"
+#include "r4300/mi_controller.h"
+#include "vi/vi_controller.h"
+
+enum { NTSC_CLOCK = 48681812, PAL_CLOCK = 49656530, VI_BASE = 0x04400000, KEPT = 8 };
+
+int g_vi_refresh_rate;
+unsigned alternate_vi_timing, g_vi_clock_timing;
+
+static struct vi_controller vi;
+static uint32_t cp0[32], scheduled_count, start;
+static unsigned pending, schedules, interrupts, frames;
+static uint32_t irq_time[KEPT], irq_half_line[KEPT], frame_time[KEPT];
+
+static void CALL frame(void) { ++frames; }
+static void CALL noop(void) {}
+gfx_plugin_functions gfx = { .updateScreen = frame, .viStatusChanged = noop, .viWidthChanged = noop };
+void new_vi(void) {}
+void cp0_update_count(void) {}
+uint32_t *r4300_cp0_regs(void) { return cp0; }
+void add_interrupt_event_count(int type, unsigned int count)
+{
+    assert(type == VI_INT && !pending);
+    pending = 1;
+    ++schedules;
+    scheduled_count = count;
+}
+int has_interrupt_event(int type) { (void)type; return pending != 0; }
+void remove_event(int type) { (void)type; pending = 0; }
+void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; assert(bits == MI_INTR_VI); ++interrupts; }
+void clear_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; (void)bits; }
+
+static void write_reg(unsigned reg, uint32_t value) { write_vi_regs(&vi, VI_BASE + reg * 4, value, ~0u); }
+static uint32_t v_current(void)
+{
+    uint32_t value;
+    read_vi_regs(&vi, VI_BASE + VI_CURRENT_REG * 4, &value);
+    return value;
+}
+
+/* The scheduler time `cycles` video clock cycles after the VI was switched on. */
+static uint32_t at(uint64_t cycles) { return start + (uint32_t)(cycles * DEVICE_TICK_RATE / vi.clock); }
+
+/* Delivers the VI's events up to scheduler time `target`, noting the first
+ * few interrupts (with the half-line each came at) and field ends. */
+static void run_to(uint32_t target)
+{
+    while (pending && (int32_t)(target - scheduled_count) >= 0)
+    {
+        const unsigned before = interrupts;
+        cp0[CP0_COUNT_REG] = scheduled_count;
+        pending = 0;
+        if (vi_vertical_interrupt_event(&vi))
+        {
+            assert(frames > 0);
+            if (frames <= KEPT)
+                frame_time[frames - 1] = cp0[CP0_COUNT_REG];
+        }
+        if (interrupts != before && interrupts <= KEPT)
+        {
+            irq_time[interrupts - 1] = cp0[CP0_COUNT_REG];
+            irq_half_line[interrupts - 1] = v_current();
+        }
+        assert(pending);
+    }
+    cp0[CP0_COUNT_REG] = target;
+}
+
+/* Powers the VI on at time 0 and, when `type` is not 0, switches it on at
+ * time 1000 with the given raster. */
+static void power_on(unsigned clock, unsigned refresh, uint32_t v_sync, uint32_t h_sync, uint32_t leap,
+        uint32_t v_intr, uint32_t type)
+{
+    memset(&vi, 0, sizeof(vi));
+    memset(cp0, 0, sizeof(cp0));
+    pending = schedules = interrupts = frames = 0;
+    vi.device_time = 1;
+    init_vi(&vi, clock, refresh, NULL);
+    poweron_vi(&vi);
+    vi_restart(&vi);
+    write_reg(VI_V_SYNC_REG, v_sync);
+    write_reg(VI_H_SYNC_REG, h_sync);
+    write_reg(VI_LEAP_REG, leap);
+    write_reg(VI_V_INTR_REG, v_intr);
+    start = 1000;
+    run_to(start);
+    assert(interrupts == 0 && frames == 0);
+    write_reg(VI_STATUS_REG, type);
+}
+
+static void ntsc(uint32_t v_sync, uint32_t v_intr) { power_on(NTSC_CLOCK, 60, v_sync, 3093, 0x0C150C15, v_intr, 2); }
+
+int main(void)
+{
+    enum { LINE = 3094, FIELD = 263 * LINE };
+    unsigned i, before;
+
+    /* NTSC progressive, as libultra programs it: 263 lines of 3094 cycles,
+     * the interrupt at half-line 2. Ten seconds of fields land on the cycle,
+     * so the fraction of a tick is carried and nothing drifts. */
+    ntsc(525, 2);
+    run_to(at(600 * (uint64_t)FIELD));
+    assert(interrupts == 600 && frames == 600);
+    assert(irq_time[0] == at(LINE) && irq_half_line[0] == 2);
+    assert(irq_time[7] == at(LINE + 7 * (uint64_t)FIELD) && irq_half_line[7] == 2);
+    assert(frame_time[0] == at(FIELD) && frame_time[7] == at(8 * (uint64_t)FIELD));
+    run_to(at(700 * (uint64_t)FIELD) - 1);
+    assert(frames == 699);
+    run_to(at(700 * (uint64_t)FIELD));
+    assert(frames == 700);
+
+    /* V_CURRENT is the half-line the raster is on, read without moving it. */
+    ntsc(525, 2);
+    run_to(at(100 * LINE) - 1);
+    assert(v_current() == 99 * 2 && v_current() == 99 * 2);
+    run_to(at(100 * LINE));
+    assert(v_current() == 100 * 2);
+    run_to(at(FIELD) - 1);
+    assert(v_current() == 262 * 2);
+    run_to(at(FIELD));
+    assert(v_current() == 0);
+
+    /* Rewriting a register with the value it holds, as libultra does every
+     * retrace, leaves the schedule alone; a new V_INTR moves the interrupt,
+     * here to later in the field already under way. */
+    before = schedules;
+    write_reg(VI_V_INTR_REG, 2);
+    write_reg(VI_H_SYNC_REG, 3093);
+    assert(schedules == before);
+    run_to(at(FIELD + 100 * LINE) + 5);
+    assert(interrupts == 2);
+    write_reg(VI_V_INTR_REG, 400);
+    run_to(at(2 * (uint64_t)FIELD));
+    assert(interrupts == 3 && irq_time[2] == at(FIELD + 200 * LINE) && irq_half_line[2] == 400);
+
+    /* Interlaced (V_TOTAL even): field 0 has 263 lines, field 1 262, and the
+     * field bit alternates. With V_INTR even the interrupt comes at that
+     * half-line in field 0 and one line earlier in field 1. */
+    ntsc(524, 2);
+    run_to(at(2 * 525 * LINE));
+    assert(interrupts == 4 && frames == 4);
+    assert(irq_time[0] == at(LINE) && irq_half_line[0] == 2);
+    assert(irq_time[1] == at(263 * LINE) && irq_half_line[1] == 1);
+    assert(irq_time[2] == at(526 * LINE) && irq_half_line[2] == 2);
+    assert(irq_time[3] == at(788 * LINE) && irq_half_line[3] == 1);
+    assert(frame_time[0] == at(263 * LINE) && frame_time[1] == at(525 * LINE));
+
+    /* With V_INTR odd it comes on the same line of both fields. */
+    ntsc(524, 3);
+    run_to(at(2 * 525 * LINE));
+    assert(interrupts == 4);
+    for (i = 0; i < 4; ++i)
+        assert(irq_half_line[i] == (2 | (i & 1)));
+    assert(irq_time[1] == at(264 * LINE));
+
+    /* With V_INTR 0 field 0 interrupts on its first and its last line and
+     * field 1 not at all. */
+    ntsc(524, 0);
+    run_to(at(2 * 525 * LINE) - 1);
+    assert(interrupts == 3);
+    assert(irq_time[0] == at(262 * LINE) && irq_half_line[0] == 524);
+    assert(irq_time[1] == at(525 * LINE) && irq_half_line[1] == 0);
+    assert(irq_time[2] == at(787 * LINE) && irq_half_line[2] == 524);
+
+    /* PAL, as libultra programs it: 313 lines of 3178 cycles, and the second
+     * line of each field stretched by the leap length its pattern bit picks
+     * (0x15: B, A, B, A, B; B is 5 cycles more and A 6). */
+    {
+        enum { PAL_LINE = 3178, PAL_FIELD = 313 * PAL_LINE };
+        static const unsigned extra[5] = { 5, 6, 5, 6, 5 };
+        uint64_t cycles = 0;
+
+        power_on(PAL_CLOCK, 50, 625, 0x00150C69, 0x0C6F0C6E, 2, 2);
+        run_to(at(2 * PAL_LINE + extra[0]) - 1);
+        assert(v_current() == 2);
+        run_to(at(2 * PAL_LINE + extra[0]));
+        assert(v_current() == 4);
+        for (i = 0; i < 7; ++i)
+        {
+            cycles += PAL_FIELD + extra[i % 5];
+            run_to(at(cycles));
+            assert(frames == i + 1 && frame_time[i] == at(cycles));
+        }
+    }
+
+    /* Switched off, the counter does not run (line 0, no interrupt), and
+     * frames still end at the TV standard's rate. */
+    power_on(NTSC_CLOCK, 60, 525, 3093, 0x0C150C15, 2, 0);
+    start = 0;
+    run_to(at(3 * (uint64_t)FIELD));
+    assert(frames == 3 && interrupts == 0 && v_current() == 0);
+    assert(frame_time[0] == at(FIELD) && frame_time[2] == at(3 * (uint64_t)FIELD));
+
+    /* The frontend is told the rate the video clock gives. */
+    assert(vi_field_rate_from_tv_standard(SYSTEM_NTSC) > 59.82 && vi_field_rate_from_tv_standard(SYSTEM_NTSC) < 59.83);
+    assert(vi_field_rate_from_tv_standard(SYSTEM_PAL) > 49.91 && vi_field_rate_from_tv_standard(SYSTEM_PAL) < 49.93);
+    return 0;
+}

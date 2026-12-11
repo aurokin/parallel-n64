@@ -434,6 +434,8 @@ void translate_event_queue(unsigned int base)
     * Count the time-sliced RSP was last brought up to. */
    g_dev.vi.next_vi = (g_dev.vi.next_vi - count) + base;
    if (g_dev.sp.active) g_dev.sp.last_count += base - count;
+   if (g_dev.vi.device_time)
+      g_dev.vi.raster.line_start = (g_dev.vi.raster.line_start - count) + base;
    /* Count writes change the epoch, preserving elapsed time for the RDP. */
    g_dev.dp.dpc_clock_last_count += base - count;
    write_count(base);
@@ -669,8 +671,7 @@ static void nmi_int_handler(void)
    g_gs_vi_counter = 0;
    init_interrupt();
 
-   g_dev.vi.delay = g_dev.vi.next_vi = 5000;
-   add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
+   vi_restart(&g_dev.vi);
 
    /* The SI transfer in flight went with the event queue. */
    si_drop_transfer(&g_dev.si);
@@ -855,10 +856,12 @@ void gen_interrupt(void)
       case VI_INT:
          rdp_sync_clock(&g_dev.dp, g_cp0_regs[CP0_COUNT_REG]);
          remove_interrupt_event();
-         vi_vertical_interrupt_event(&g_dev.vi);
-         /* The frame ends here; the frontend gets control below, or once the
-          * instruction (or branch) running this check has finished. */
-         frame_end_pending = 1;
+         /* When a field ends the frame ends: the frontend gets control
+          * below, or once the instruction (or branch) running this check has
+          * finished. With device time the VI's other event, an interrupt
+          * line, ends nothing. */
+         if (vi_vertical_interrupt_event(&g_dev.vi))
+            frame_end_pending = 1;
          break;
 
       case COMPARE_INT:

@@ -23,6 +23,7 @@
 #include "ai_controller.h"
 
 #include "api/audio_backend.h"
+#include "main/device_time.h"
 #include "memory/memory.h"
 #include "r4300/r4300_core.h"
 #include "ri/ri_controller.h"
@@ -88,7 +89,9 @@ static unsigned int get_dma_duration(struct ai_controller* ai)
 {
    unsigned int samples_per_sec = ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
    unsigned int bytes_per_sample = 4; /* XXX: assume 16bit stereo - should depends on bitrate instead */
-   unsigned int cpu_counts_per_sec = ai->vi->delay * ai->vi->expected_refresh_rate; /* estimate cpu counts/sec using VI */
+   /* estimate cpu counts/sec using VI; the VI's raster keeps no period */
+   unsigned int cpu_counts_per_sec = ai->vi->device_time ? DEVICE_TICK_RATE
+      : ai->vi->delay * ai->vi->expected_refresh_rate;
 
    uint64_t bytes_per_sec = (uint64_t)bytes_per_sample * samples_per_sec;
 

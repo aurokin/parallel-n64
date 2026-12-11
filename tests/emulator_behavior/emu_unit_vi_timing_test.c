@@ -27,6 +27,8 @@ void add_interrupt_event_count(int type, unsigned int count)
     scheduled_type = type;
     scheduled_count = count;
 }
+int has_interrupt_event(int type) { (void)type; return 0; }
+void remove_event(int type) { (void)type; }
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t bits)
 {
     (void)r4300;

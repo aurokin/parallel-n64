@@ -64,7 +64,8 @@ void free_blocks(void) {}
 void reset_hard(void) {}
 int retro_return(bool flipping) { (void)flipping; return 0; }
 void pifbootrom_hle_execute(struct device *dev) { (void)dev; }
-void vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; }
+int vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; return 1; }
+void vi_restart(struct vi_controller *vi) { (void)vi; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }

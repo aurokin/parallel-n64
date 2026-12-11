@@ -106,4 +106,12 @@ static inline uint64_t clock_cycles_to_ticks(uint64_t cycles, uint32_t hz, uint6
    return scaled / hz;
 }
 
+/* The whole cycles of a clock running at `hz` that fit in `ticks` ticks from
+ * a moment whose carried fraction is `remainder`: the inverse of
+ * clock_cycles_to_ticks. */
+static inline uint64_t ticks_to_clock_cycles(uint64_t ticks, uint32_t hz, uint64_t remainder)
+{
+   return ((ticks + 1) * hz - remainder - 1) / DEVICE_TICK_RATE;
+}
+
 #endif

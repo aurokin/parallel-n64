@@ -49,8 +49,8 @@ trailer reading is bounded by the state's size, so this is safe.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
-   `PRSI` and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC`
-   and `PRHR`.
+   `PRSI`, `PRVT` and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`,
+   `PRDC` and `PRHR`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -187,6 +187,25 @@ A state without `PRSI`, or with a version this core does not know, loads with
 no read in flight and PIF RAM taken as a joybus frame. Cores that did not
 write the chunk copied a read's bytes to RDRAM at the request, so their
 states have nothing left to deliver.
+
+## `PRVT` version 1: VI raster
+
+Written in every state, 16 payload bytes, little-endian:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | Line of the field the raster is on, from 0 |
+| 4 | 4 | Scheduler time (Count) that line began at |
+| 8 | 4 | Fraction of a tick carried from the video clock division, in 1/clock ticks |
+| 12 | 4 | Bit 0: a field has ended and its frame is still owed to the frontend. Bits 10:8: the field's place in the five-field leap pattern |
+
+The field bit and the time of the next VI event are in the body, as before;
+the body's VI period slot is the main line's and unused with device time.
+The VI event in the queue section fires at the next raster event (a field's
+end or an interrupt line), or at once when a frame is owed.
+
+A state without `PRVT`, or with a version this core does not know, starts a
+field at its pending VI event. (`PRVI` is the renderer's scanout state.)
 
 ## `PRSP` version 1: RSP state
 

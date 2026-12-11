@@ -59,8 +59,16 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 #define SAVESTATE_SI_PAYLOAD 4u
 #define SAVESTATE_SI_CHUNK_SIZE (12u + SAVESTATE_SI_PAYLOAD)
 
+/* "PRVT" chunk, always written, after "PRSI": the VI raster's position (the
+ * line, the scheduler time it began at, the carried fraction of a tick),
+ * whether a field's end is still owed to the frontend and the field's place
+ * in the leap pattern. ("PRVI" is the renderer's.) A state without the chunk
+ * starts a field at its pending VI event. */
+#define SAVESTATE_VI_TIMING_PAYLOAD 16u
+#define SAVESTATE_VI_TIMING_CHUNK_SIZE (12u + SAVESTATE_VI_TIMING_PAYLOAD)
+
 /* The device-state chunks written between "PRPI" and "PRSP". */
-#define SAVESTATE_DEVICE_CHUNKS_SIZE (SAVESTATE_SI_CHUNK_SIZE)
+#define SAVESTATE_DEVICE_CHUNKS_SIZE (SAVESTATE_SI_CHUNK_SIZE + SAVESTATE_VI_TIMING_CHUNK_SIZE)
 
 /* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
  * frame counter that seeds gamma-dither noise, and the blank-frame history),

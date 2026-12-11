@@ -726,6 +726,12 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
     * system type, which the VI is initialised from, because the VI itself
     * is not initialised yet when the frontend asks after loading. */
    info->timing.fps = vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
+   /* With device time the VI runs off the video clock, so frames come at
+    * the console's rate: 59.83 fields a second on NTSC, not 60. The frontend
+    * asks before the game has programmed the VI, so this is the TV standard's
+    * progressive raster; an interlaced mode's fields are 0.2% shorter. */
+   if (g_dev.vi.device_time)
+      info->timing.fps = vi_field_rate_from_tv_standard(ROM_PARAMS.systemtype);
    info->timing.sample_rate = 44100.0;
 }
 
@@ -1156,6 +1162,7 @@ static void apply_device_time_switch(void)
 
    g_dev.pi.device_time = (members & DEVICE_TIME_PI) != 0;
    g_dev.si.device_time = (members & DEVICE_TIME_SI) != 0;
+   g_dev.vi.device_time = (members & DEVICE_TIME_VI) != 0;
    if (members && log_cb)
       log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n", members);
 }

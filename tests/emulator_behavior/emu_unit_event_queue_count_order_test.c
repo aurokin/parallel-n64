@@ -71,10 +71,18 @@ void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
 void rsp_interrupt_event(struct rsp_core *sp) { (void)sp; }
 void rdp_interrupt_event(struct rdp_core *dp) { (void)dp; }
-/* The VI schedules its next interrupt from the Count of this one. */
-void vi_vertical_interrupt_event(struct vi_controller *vi)
+/* The VI schedules its next interrupt from the Count of this one, and every
+ * one ends a frame. */
+int vi_vertical_interrupt_event(struct vi_controller *vi)
 {
    vi->next_vi += vi->delay;
+   add_interrupt_event_count(VI_INT, vi->next_vi);
+   return 1;
+}
+/* A soft reset starts the VI again 5000 Count from the cleared Count. */
+void vi_restart(struct vi_controller *vi)
+{
+   vi->delay = vi->next_vi = 5000;
    add_interrupt_event_count(VI_INT, vi->next_vi);
 }
 

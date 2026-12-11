@@ -152,6 +152,8 @@ static int pi_write_pending(void)
 
 static const char si_chunk_magic[4] = { 'P', 'R', 'S', 'I' };
 #define SI_CHUNK_VERSION 1u
+static const char vi_timing_chunk_magic[4] = { 'P', 'R', 'V', 'T' };
+#define VI_TIMING_CHUNK_VERSION 1u
 
 void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
 void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
@@ -238,9 +240,9 @@ static int all_zero(const unsigned char *p, size_t n)
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
- * "PRSP", then "PRTS" and "PRRG" with the RSP time slice on, then "PRVI",
- * "PRDC" and "PRHR" when the renderer provides them. Returns the offset, from
- * the queue section at `queue`, of its end (where PRDP would be). */
+ * "PRVT", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on, then
+ * "PRVI", "PRDC" and "PRHR" when the renderer provides them. Returns the
+ * offset, from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
@@ -581,7 +583,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
 
    *r4300_next_interrupt() = GETDATA(curr, unsigned int);
    g_dev.vi.next_vi  = GETDATA(curr, unsigned int);
-   g_dev.vi.field    = GETDATA(curr, unsigned int);
+   g_dev.vi.raster.field = GETDATA(curr, unsigned int);
 
    /* The event queue is the final, variable-length section of the
     * serialized state (terminator included); a fixed 1024-byte copy
@@ -624,6 +626,19 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
                SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD);
       g_dev.si.read_pending = si_state ? si_state[0] & 1 : 0;
       g_dev.si.pif.cic_challenge = si_state ? si_state[1] & 1 : 0;
+   }
+   /* Without the chunk the state's pending VI event is the vertical
+    * interrupt of a core that had no raster: a field starts there. */
+   {
+      const unsigned char *raster = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, vi_timing_chunk_magic,
+               VI_TIMING_CHUNK_VERSION, SAVESTATE_VI_TIMING_PAYLOAD);
+      const uint32_t flags = raster ? read_le32(raster + 12) : 0;
+      g_dev.vi.raster.line       = raster ? read_le32(raster) : 0;
+      g_dev.vi.raster.line_start = raster ? read_le32(raster + 4) : g_dev.vi.next_vi;
+      g_dev.vi.raster.remainder  = raster ? read_le32(raster + 8) : 0;
+      g_dev.vi.field_ended       = flags & 1;
+      g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
    }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
@@ -716,6 +731,16 @@ static int fill_si_state(unsigned char *payload, size_t size)
    memset(payload, 0, size);
    payload[0] = g_dev.si.read_pending != 0;
    payload[1] = g_dev.si.pif.cic_challenge != 0;
+   return 1;
+}
+
+static int fill_vi_timing(unsigned char *payload, size_t size)
+{
+   (void)size;
+   write_le32(payload, g_dev.vi.raster.line);
+   write_le32(payload + 4, g_dev.vi.raster.line_start);
+   write_le32(payload + 8, g_dev.vi.raster.remainder);
+   write_le32(payload + 12, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8));
    return 1;
 }
 
@@ -958,7 +983,7 @@ static int savestates_write_m64p(savestate_writer *writer)
 
    WRITEDATA(writer, unsigned int, *r4300_next_interrupt());
    WRITEDATA(writer, unsigned int, g_dev.vi.next_vi);
-   WRITEDATA(writer, unsigned int, g_dev.vi.field);
+   WRITEDATA(writer, unsigned int, g_dev.vi.raster.field);
 
    /* A fixed-size section, so every state of a configuration has the same
     * size (retro_serialize_size is asked once for rewind and netplay buffers)
@@ -1013,6 +1038,9 @@ static int savestates_write_m64p(savestate_writer *writer)
    }
 
    if (!write_chunk(writer, si_chunk_magic, SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD, fill_si_state))
+      return 0;
+   if (!write_chunk(writer, vi_timing_chunk_magic, VI_TIMING_CHUNK_VERSION, SAVESTATE_VI_TIMING_PAYLOAD,
+            fill_vi_timing))
       return 0;
 
    {

@@ -1,10 +1,11 @@
 /* A state saved while device transfers are in flight continues as the saving
  * run does (ADR-0019), on each CPU engine.
  *
- * The program keeps the SI busy: it sends a joybus frame to the PIF, reads it
- * back, and on every pass folds SI_STATUS and the read buffer into a running
- * hash, then clears the buffer. When the 64 bytes arrive and when busy clears
- * both change what it computes.
+ * The program switches the VI on and keeps the SI busy: it sends a joybus
+ * frame to the PIF, reads it back, and on every pass folds SI_STATUS, the
+ * VI's line and the read buffer into a running hash, then clears the buffer.
+ * When the 64 bytes arrive, when busy clears and where the raster is all
+ * change what it computes.
  *
  * The saving run saves at the first frame end from SAVE_FRAME on where a DMA
  * from the PIF is in flight (its bytes not yet in RDRAM) and records its state
@@ -29,6 +30,7 @@
 #define FRAMES_AFTER 2
 #define STATE_MAX (24u << 20)
 #define SI_BASE 0xA4800000u
+#define VI_BASE 0xA4400000u
 #define SCRATCH 0x80002000u
 #define FRAME_OUT 0x00003000u
 #define FRAME_IN 0x00003100u
@@ -117,11 +119,24 @@ static void build(struct mips_program *p)
    emit_li(p, T0, 1);                             /* command byte: run the frame */
    emit(p, mips_sw(T0, 60, S3));
 
+   emit(p, mips_lui(T4, VI_BASE >> 16));          /* NTSC progressive, interrupt at half-line 2 */
+   emit_li(p, T0, 525);
+   emit(p, mips_sw(T0, 0x18, T4));                /* VI_V_SYNC */
+   emit_li(p, T0, 3093);
+   emit(p, mips_sw(T0, 0x1c, T4));                /* VI_H_SYNC */
+   emit_li(p, T0, 0x0C150C15u);
+   emit(p, mips_sw(T0, 0x20, T4));                /* VI_LEAP */
+   emit_li(p, T0, 2);
+   emit(p, mips_sw(T0, 0x0c, T4));                /* VI_V_INTR */
+   emit(p, mips_sw(T0, 0x00, T4));                /* VI_CTRL: on */
+
    loop = p->count;
    emit(p, mips_lw(T0, 0x18, T5));                /* SI_STATUS */
    emit(p, mips_sll(T8, S1, 5));                  /* hash = hash * 33 + ...: nothing it saw is lost */
    emit(p, mips_addu(S1, S1, T8));
    emit(p, mips_addu(S1, S1, T0));
+   emit(p, mips_lw(T6, 0x10, T4));                /* VI_V_CURRENT: the line the raster is on */
+   emit(p, mips_addu(S1, S1, T6));
    emit(p, mips_andi(T1, T0, 3));
    to_busy = emit(p, mips_bne(T1, R0, 0));        /* patched below */
    emit(p, mips_nop());
@@ -159,7 +174,7 @@ static const char *run_forked(enum cpu_engine e, const struct mips_program *p, e
    if (pid == 0) {
       role = r;
       frames = 0;
-      g_dev.pi.device_time = g_dev.si.device_time = 1;
+      g_dev.pi.device_time = g_dev.si.device_time = g_dev.vi.device_time = 1;
       cpu_harness_set_frame_hook(frame_end);
       _exit(cpu_harness_run_boot(e, p->words, p->count) ? 0 : 3);
    }

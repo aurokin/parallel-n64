@@ -32,7 +32,7 @@ Status values:
 | [0013](0013-compat-keying-refinements.md) | Compat keying refinements | Partially superseded |
 | [0014](0014-orig-dims-display-view-rebase.md) | Display-view original dimensions | Accepted |
 | [0015](0015-pack-content-curation-boundary.md) | Miss taxonomy and pack-curation boundary | Accepted, amended |
-| [0016](0016-test-surface-trim.md) | Behavior-backed test surface | Accepted |
+| [0016](0016-test-surface-trim.md) | Behavior-backed test surface | Accepted, amended |
 | [0017](0017-lab-repo-split.md) | Experimental session tooling stays external | Accepted, amended |
 | [0018](0018-hires-composition-pack-contract.md) | HLE pack composition contract | Accepted |
 | [0019](0019-deterministic-emulation-state-gates.md) | Deterministic emulation-state gates | Accepted, amended |
@@ -42,6 +42,7 @@ Status values:
 | [0022](0022-strong-hash-lookup-after-rice-miss.md) | Strong-hash lookup after a Rice miss | Accepted |
 | [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted |
 | [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted |
+| [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted |
 
 ## Decision Spine
 

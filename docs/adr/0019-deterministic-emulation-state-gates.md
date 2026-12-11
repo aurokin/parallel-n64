@@ -95,6 +95,15 @@ before it changes by the inserted 44 bytes; goldens are replaced with a
 justification naming this amendment. Older states load as before (upper halves
 derived from the low halves, latch kept).
 
+Amendment (2026-12-11): [ADR-0025](0025-tiered-verification-and-state-relations.md)
+changes how decisions 2 and 3 apply to the end-state hash. It stays an exact
+gate between runs of one build and, for a change declared state-neutral,
+against the previous landing's recorded states. A state-moving landing is
+accepted by a classified differential that names the commit behind each
+difference, instead of a per-scenario justification. RAM cues, save files and
+captures keep decision 3 as written. This takes effect when the state ledger
+and the differential tool land; until then the rules above apply unchanged.
+
 ## Consequences
 
 - Recorded agent play becomes a durable regression corpus; future play follows the

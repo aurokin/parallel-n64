@@ -1227,6 +1227,19 @@ void CommandProcessor::flush()
 	enqueue_command_inner(1, words);
 }
 
+CommandProcessor::Statistics CommandProcessor::get_statistics() const
+{
+	Statistics stats = {};
+	stats.render_passes = renderer.get_hidden_rdram_write_count();
+	stats.queue_submits = renderer.get_queue_submit_count();
+	if (!single_threaded_processing)
+	{
+		stats.worker_wakes = ring.get_wakes();
+		stats.worker_idle_timeouts = ring.get_idle_timeouts();
+	}
+	return stats;
+}
+
 uint64_t CommandProcessor::signal_timeline()
 {
 	timeline_value++;

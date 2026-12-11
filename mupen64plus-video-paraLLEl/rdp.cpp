@@ -556,6 +556,14 @@ bool init()
 
 void deinit()
 {
+	if (frontend && log_cb)
+	{
+		const auto stats = frontend->get_statistics();
+		log_cb(RETRO_LOG_INFO, "RDP: %llu render passes, %llu queue submissions, %llu worker wakes, "
+		       "%llu worker idle timeouts.\n",
+		       (unsigned long long)stats.render_passes, (unsigned long long)stats.queue_submits,
+		       (unsigned long long)stats.worker_wakes, (unsigned long long)stats.worker_idle_timeouts);
+	}
 	// The renderer's outstanding work goes away with it.
 	rdram_guard_drain();
 	rdram_guard_set_renderer(nullptr);

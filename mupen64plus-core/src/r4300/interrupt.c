@@ -723,6 +723,12 @@ static unsigned run_idle_private(void)
               (first_barrier - initial_ticks + 4 * stride - 1) / (4 * stride);
    }
    g_cp0_regs[CP0_COUNT_REG] = now + stride * steps;
+   if (consumed)
+   {
+      ++rsp_slice_stats.idle_batches;
+      rsp_slice_stats.idle_skipped += steps;
+      rsp_slice_stats.idle_issued += consumed;
+   }
    return consumed;
 }
 #endif

@@ -1167,6 +1167,7 @@ bool retro_load_game(const struct retro_game_info *game)
    /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
     * outstanding, so only it needs RDRAM writes ordered against that work. */
    rdram_guard_set_enabled(g_dev.sp.timeslice);
+   memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
    attach_renderer_state(true);
    content_loaded = true;
 
@@ -1214,7 +1215,21 @@ void retro_unload_game(void)
              (unsigned long long)stats.marks, (unsigned long long)stats.drains,
              (unsigned long long)stats.epoch_waits, (unsigned long long)stats.retires,
              (unsigned long long)stats.cpu_checks, (unsigned long long)stats.dma_checks);
+       log_cb(RETRO_LOG_INFO, "RDRAM guard waits: %llu input write, %llu output write, %llu output read, "
+             "%llu epoch limit, %llu frontend, %llu other.\n",
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_INPUT_WRITE],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_OUTPUT_WRITE],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_OUTPUT_READ],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_EPOCH_LIMIT],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_FRONTEND],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_OTHER]);
     }
+    if (g_dev.sp.timeslice && log_cb)
+       log_cb(RETRO_LOG_INFO, "RSP slice: %llu wakes, %llu syncs, %llu idle batches skipping %llu wakes "
+             "and issuing %llu instructions ahead.\n",
+             (unsigned long long)rsp_slice_stats.wakes, (unsigned long long)rsp_slice_stats.syncs,
+             (unsigned long long)rsp_slice_stats.idle_batches, (unsigned long long)rsp_slice_stats.idle_skipped,
+             (unsigned long long)rsp_slice_stats.idle_issued);
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }
@@ -1313,7 +1328,7 @@ void retro_run (void)
     * frames without passing the RDRAM guard; complete the outstanding RDP
     * work before handing control back. */
    if (frontend_has_rdram)
-      rdram_guard_drain();
+      rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
 }
 
 void retro_reset (void)

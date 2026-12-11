@@ -116,8 +116,21 @@ void rdram_guard_close_epoch(uint64_t timeline);
 /* All accepted work has completed: forget every mark. */
 void rdram_guard_retire(void);
 
+/* Why the CPU waited for the renderer, for the statistics. */
+enum rdram_guard_cause
+{
+   RDRAM_GUARD_CAUSE_INPUT_WRITE,  /* a write into RDP input */
+   RDRAM_GUARD_CAUSE_OUTPUT_WRITE, /* a write into RDP output */
+   RDRAM_GUARD_CAUSE_OUTPUT_READ,  /* a read of RDP output */
+   RDRAM_GUARD_CAUSE_EPOCH_LIMIT,  /* SyncFull with the previous set outstanding */
+   RDRAM_GUARD_CAUSE_FRONTEND,     /* return to a frontend holding RDRAM */
+   RDRAM_GUARD_CAUSE_OTHER,        /* savestate, teardown, ARM ingest, ... */
+   RDRAM_GUARD_CAUSES
+};
+
 /* Waits for accepted work if anything is marked, then retires. */
 void rdram_guard_drain(void);
+void rdram_guard_drain_for(enum rdram_guard_cause cause);
 
 /* Incremented whenever the open set is closed or retired, so a client knows
  * to mark again what it marked once per set. */
@@ -160,6 +173,7 @@ struct rdram_guard_stats
    uint64_t retires;
    uint64_t cpu_checks;   /* CPU stores and loads that reached a guarded handler */
    uint64_t dma_checks;   /* DMA accesses made while something was marked */
+   uint64_t waits[RDRAM_GUARD_CAUSES]; /* drains and epoch waits that blocked, by cause */
 };
 void rdram_guard_get_stats(struct rdram_guard_stats *stats);
 

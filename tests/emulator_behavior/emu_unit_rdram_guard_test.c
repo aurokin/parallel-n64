@@ -284,6 +284,44 @@ static void test_cpu_store(void)
    (void)bytes;
 }
 
+/* Every wait that blocks is counted under the access that caused it. */
+static void test_wait_causes(void)
+{
+   struct rdram_guard_stats before, after;
+   uint64_t d[RDRAM_GUARD_CAUSES];
+   unsigned i;
+   reset();
+   memset(ram, 0, sizeof(ram));
+   rdram_guard_get_stats(&before);
+
+   rdram_guard_mark(0x100000, 8);
+   rdram_guard_before_cpu_store(0x100000, 4, 1);          /* input write, CPU */
+   rdram_guard_mark(0x100000, 8);
+   rdram_guard_before_dma(0x100000, 8);                    /* input write, DMA */
+   rdram_guard_mark_output(0x200000, 8);
+   rdram_guard_before_cpu_store(0x200000, 4, 0);          /* output write */
+   rdram_guard_mark_output(0x200000, 8);
+   rdram_guard_before_cpu_load(0x200000, 4);              /* output read, CPU */
+   rdram_guard_mark_output(0x200000, 8);
+   rdram_guard_before_dma_read(0x200000, 8);              /* output read, DMA */
+   rdram_guard_mark(0x300000, 8);
+   rdram_guard_close_epoch(50);                           /* closes, no wait */
+   rdram_guard_mark(0x300008, 8);
+   rdram_guard_close_epoch(60);                           /* epoch limit: waits for 50 */
+   rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);     /* frontend */
+   rdram_guard_drain();                                    /* nothing pending: no wait */
+
+   rdram_guard_get_stats(&after);
+   for (i = 0; i < RDRAM_GUARD_CAUSES; ++i)
+      d[i] = after.waits[i] - before.waits[i];
+   CHECK(d[RDRAM_GUARD_CAUSE_INPUT_WRITE] == 2);
+   CHECK(d[RDRAM_GUARD_CAUSE_OUTPUT_WRITE] == 1);
+   CHECK(d[RDRAM_GUARD_CAUSE_OUTPUT_READ] == 2);
+   CHECK(d[RDRAM_GUARD_CAUSE_EPOCH_LIMIT] == 1);
+   CHECK(d[RDRAM_GUARD_CAUSE_FRONTEND] == 1);
+   CHECK(d[RDRAM_GUARD_CAUSE_OTHER] == 0);
+}
+
 int main(void)
 {
    rdram_guard_set_bank_router(router);
@@ -298,6 +336,7 @@ int main(void)
    test_cpu_store();
    test_reads();
    test_epochs();
+   test_wait_causes();
 
    printf("%s\n", failures ? "FAILED" : "ok");
    return failures ? 1 : 0;

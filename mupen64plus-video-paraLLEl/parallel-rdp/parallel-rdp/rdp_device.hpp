@@ -131,6 +131,15 @@ public:
 
 	bool device_is_supported() const;
 
+	// Statistics for diagnostics: render passes with work, queue submissions,
+	// commands that woke the worker thread from an empty ring, and the
+	// worker's idle timeouts (zero when commands run on the caller's thread).
+	struct Statistics
+	{
+		uint64_t render_passes, queue_submits, worker_wakes, worker_idle_timeouts;
+	};
+	Statistics get_statistics() const;
+
 	// Synchronization.
 	void flush();
 	uint64_t signal_timeline();

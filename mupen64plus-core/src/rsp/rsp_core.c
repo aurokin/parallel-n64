@@ -404,8 +404,11 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
     if (mi != sp->r4300->mi.regs[MI_INTR_REG]) check_interrupt();
 }
 
+struct rsp_slice_stats rsp_slice_stats;
+
 void rsp_sync(struct rsp_core *sp)
 {
+    ++rsp_slice_stats.syncs;
     sync_after_private(sp, 0);
 }
 
@@ -413,6 +416,7 @@ void rsp_sync(struct rsp_core *sp)
  * instructions. */
 void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid)
 {
+    ++rsp_slice_stats.wakes;
     sync_after_private(sp, prepaid);
     /* gen_interrupt has just dequeued this wake, so it is the only one. */
     if (sp->active) add_unique_interrupt_event(RSP_SLICE_INT, 48);

@@ -162,7 +162,7 @@ static int reached(uint64_t timeline)
 /* Waits for the closed set's work unless it has already completed, then
  * forgets it. Whether the wait happens depends on the host; what is read or
  * written afterwards does not. */
-static void complete_closed(void)
+static void complete_closed(enum rdram_guard_cause cause)
 {
    struct mark_set *closed = CLOSED;
    if (!closed->count)
@@ -170,6 +170,7 @@ static void complete_closed(void)
    if (!reached(closed->timeline))
    {
       ++stats.epoch_waits;
+      ++stats.waits[cause];
       renderer->wait(closed->timeline);
    }
    retire_set(closed);
@@ -184,9 +185,15 @@ void rdram_guard_retire(void)
 
 void rdram_guard_drain(void)
 {
+   rdram_guard_drain_for(RDRAM_GUARD_CAUSE_OTHER);
+}
+
+void rdram_guard_drain_for(enum rdram_guard_cause cause)
+{
    if (!rdram_guard_pending())
       return;
    ++stats.drains;
+   ++stats.waits[cause];
    if (renderer)
       renderer->drain();
    rdram_guard_retire();
@@ -194,7 +201,7 @@ void rdram_guard_drain(void)
 
 void rdram_guard_close_epoch(uint64_t timeline)
 {
-   complete_closed();
+   complete_closed(RDRAM_GUARD_CAUSE_EPOCH_LIMIT);
    if (OPEN->count)
    {
       OPEN->timeline = timeline;
@@ -352,12 +359,20 @@ int rdram_guard_overlaps_output(uint32_t address, uint32_t length)
 
 /* An access conflicts with marks in the open set and/or the closed set: wait
  * for as little as covers them. */
-static void resolve(int in_open, int in_closed)
+static void resolve(int in_open, int in_closed, enum rdram_guard_cause cause)
 {
    if (in_open)
-      rdram_guard_drain();
+      rdram_guard_drain_for(cause);
    else if (in_closed)
-      complete_closed();
+      complete_closed(cause);
+}
+
+/* A write conflicts with a mark: was it RDP output? Only asked on a
+ * conflict, for the statistics. */
+static enum rdram_guard_cause write_cause(uint32_t address, uint32_t length)
+{
+   return rdram_guard_overlaps_output(address, length) ?
+      RDRAM_GUARD_CAUSE_OUTPUT_WRITE : RDRAM_GUARD_CAUSE_INPUT_WRITE;
 }
 
 /* ---- DMA and other direct accesses ---- */
@@ -367,7 +382,12 @@ void rdram_guard_before_dma(uint32_t address, uint32_t length)
    if (!rdram_guard_pending())
       return;
    ++stats.dma_checks;
-   resolve(set_overlaps(OPEN, 0, address, length), set_overlaps(CLOSED, 0, address, length));
+   {
+      const int in_open = set_overlaps(OPEN, 0, address, length);
+      const int in_closed = set_overlaps(CLOSED, 0, address, length);
+      if (in_open || in_closed)
+         resolve(in_open, in_closed, write_cause(address, length));
+   }
 }
 
 void rdram_guard_before_dma_read(uint32_t address, uint32_t length)
@@ -375,7 +395,8 @@ void rdram_guard_before_dma_read(uint32_t address, uint32_t length)
    if (!output_pages)
       return;
    ++stats.dma_checks;
-   resolve(set_overlaps(OPEN, 1, address, length), set_overlaps(CLOSED, 1, address, length));
+   resolve(set_overlaps(OPEN, 1, address, length), set_overlaps(CLOSED, 1, address, length),
+         RDRAM_GUARD_CAUSE_OUTPUT_READ);
 }
 
 /* ---- CPU accesses (from the guarded bank handlers) ---- */
@@ -420,7 +441,9 @@ void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t valu
    if (!(rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
          && !store_changes_memory(address, size, value))
       return;
-   resolve((OPEN->any[word] & bit) != 0, (CLOSED->any[word] & bit) != 0);
+   resolve((OPEN->any[word] & bit) != 0, (CLOSED->any[word] & bit) != 0,
+         ((OPEN->out[word] | CLOSED->out[word]) & bit) ?
+         RDRAM_GUARD_CAUSE_OUTPUT_WRITE : RDRAM_GUARD_CAUSE_INPUT_WRITE);
 }
 
 void rdram_guard_before_cpu_load(uint32_t address, unsigned size)
@@ -434,7 +457,8 @@ void rdram_guard_before_cpu_load(uint32_t address, unsigned size)
    ++stats.cpu_checks;
    if (!((OPEN->out[word] | CLOSED->out[word]) & bit))
       return;
-   resolve((OPEN->out[word] & bit) != 0, (CLOSED->out[word] & bit) != 0);
+   resolve((OPEN->out[word] & bit) != 0, (CLOSED->out[word] & bit) != 0,
+         RDRAM_GUARD_CAUSE_OUTPUT_READ);
 }
 
 #ifdef NEW_DYNAREC

@@ -5,6 +5,7 @@
 #include "main/device.h"
 #include "main/rom.h"
 #include "main/savestates.h"
+#include "main/scheduler.h"
 #include "plugin/plugin.h"
 #include "r4300/cp0.h"
 #include "r4300/cp1.h"
@@ -49,7 +50,8 @@ void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void cp0_update_count(void) { }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
-void load_eventqueue_infos(char* data, int serviced) { assert((unsigned char)data[0] == 0xff); }
+void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { assert((unsigned char)data[0] == 0xff); }
 void StateChanged(m64p_core_param param, int value)
 {
     if (param == M64CORE_STATE_LOADCOMPLETE)

@@ -289,6 +289,7 @@ add_executable(emu_unit_cp0_exception_cause_test
   emu_unit_cp0_exception_cause_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/exception.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
 )
 target_include_directories(emu_unit_cp0_exception_cause_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -300,12 +301,40 @@ target_compile_definitions(emu_unit_cp0_exception_cause_test PRIVATE M64P_CORE_P
 target_compile_features(emu_unit_cp0_exception_cause_test PRIVATE c_std_99)
 add_test(NAME emu.unit.cp0_exception_cause COMMAND emu_unit_cp0_exception_cause_test)
 
+# The master clock's arithmetic and the event queue on their own.
+add_executable(emu_unit_scheduler_test
+  emu_unit_scheduler_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
+)
+target_include_directories(emu_unit_scheduler_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+)
+target_compile_features(emu_unit_scheduler_test PRIVATE c_std_99)
+add_test(NAME emu.unit.scheduler COMMAND emu_unit_scheduler_test)
+
+# The queue in interrupt.c against the Count-based queue it replaced.
+add_executable(emu_unit_event_queue_count_order_test
+  emu_unit_event_queue_count_order_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
+)
+target_include_directories(emu_unit_event_queue_count_order_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+)
+target_compile_definitions(emu_unit_event_queue_count_order_test PRIVATE M64P_CORE_PROTOTYPES)
+target_compile_features(emu_unit_event_queue_count_order_test PRIVATE c_std_99)
+add_test(NAME emu.unit.event_queue_count_order COMMAND emu_unit_event_queue_count_order_test)
+
 # The same sources configured as the ARM/AArch64 new_dynarec builds compile
 # them, which takes interrupt.c's new_dynarec delivery branch.
 add_executable(emu_unit_cp0_exception_cause_new_dynarec_test
   emu_unit_cp0_exception_cause_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/exception.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
 )
 target_include_directories(emu_unit_cp0_exception_cause_new_dynarec_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -875,6 +904,7 @@ add_executable(emu_unit_rsp_completion_irq_test
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
 target_include_directories(emu_unit_rsp_completion_irq_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1029,6 +1059,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/main/main.c ${CPU_HARNESS_CORE}/main/device.c
     ${CPU_HARNESS_CORE}/main/profile.c ${CPU_HARNESS_CORE}/main/md5.c
     ${CPU_HARNESS_CORE}/main/rom.c ${CPU_HARNESS_CORE}/main/savestates.c
+    ${CPU_HARNESS_CORE}/main/scheduler.c
     ${CPU_HARNESS_CORE}/main/util.c ${CPU_HARNESS_CORE}/memory/m64p_memory.c
     ${CPU_HARNESS_CORE}/gb/gb_cart.c ${CPU_HARNESS_CORE}/si/n64_cic_nus_6105.c
     ${CPU_HARNESS_CORE}/si/pif.c ${CPU_HARNESS_CORE}/si/af_rtc.c
@@ -1085,7 +1116,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   endif()
   target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
 
-  foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate)
+  foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state)
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)

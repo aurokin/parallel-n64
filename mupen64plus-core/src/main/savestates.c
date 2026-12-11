@@ -190,6 +190,13 @@ static size_t hidden_chunk_size(void)
    return savestate_hidden_rdram_get ? 12 + hidden_payload_size() : 0;
 }
 
+/* "PRMC": the master clock and each pending event's master time, written in
+ * every state after "PRCP". The queue section before the trailers keeps
+ * listing the events in order as (type, Count). */
+static const char clock_chunk_magic[4] = { 'P', 'R', 'M', 'C' };
+#define CLOCK_CHUNK_VERSION 1u
+#define CLOCK_CHUNK_SIZE (12u + SCHEDULER_SAVE_SIZE)
+
 /* Written in every state, the first chunk. */
 static const char cpu_chunk_magic[4] = { 'P', 'R', 'C', 'P' };
 #define CPU_CHUNK_VERSION 1u
@@ -216,8 +223,8 @@ static int all_zero(const unsigned char *p, size_t n)
 
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload): "PRCP", "PRPI", "PRSP", then "PRVI",
- * "PRDC" and "PRHR" when the renderer provides them. Returns the offset,
+ * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSP",
+ * then "PRVI", "PRDC" and "PRHR" when the renderer provides them. Returns the offset,
  * from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
@@ -315,7 +322,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE + RSP_TRAILER_SIZE +
-         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE + IRQ_CHUNK_SIZE;
+         vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE + IRQ_CHUNK_SIZE +
+         CLOCK_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
    }
@@ -558,7 +566,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       const unsigned char *phase = chunks > remaining ? NULL :
          find_chunk(curr + chunks, remaining - chunks, "PRIQ", 1, 1);
-      load_eventqueue_infos(queue, phase && *phase <= 1 ? *phase : -1);
+      /* A state without PRMC (saved before the master clock) gets its clock
+       * and event times from Count. */
+      const unsigned char *clock = chunks > remaining ? NULL :
+         find_chunk(curr + chunks, remaining - chunks, clock_chunk_magic,
+            CLOCK_CHUNK_VERSION, SCHEDULER_SAVE_SIZE);
+      load_eventqueue_infos(queue, phase && *phase <= 1 ? *phase : -1, clock);
    }
 
    *r4300_last_addr() = *r4300_pc();
@@ -910,6 +923,19 @@ static int savestates_write_m64p(savestate_writer *writer)
    }
 
    {
+      unsigned char chunk[CLOCK_CHUNK_SIZE];
+      memcpy(chunk, clock_chunk_magic, 4);
+      write_le32(chunk + 4, CLOCK_CHUNK_VERSION);
+      write_le32(chunk + 8, SCHEDULER_SAVE_SIZE);
+      /* Measuring needs only the size and reads no machine state. */
+      if (writer->data)
+         save_master_clock(chunk + 12);
+      else
+         memset(chunk + 12, 0, SCHEDULER_SAVE_SIZE);
+      WRITEARRAY(writer, chunk, unsigned char, CLOCK_CHUNK_SIZE);
+   }
+
+   {
       /* Always present, and 0 without a write in flight (the latch is not
        * observable then), so identical moments give identical files. */
       unsigned char chunk[SAVESTATE_PI_CHUNK_SIZE];
@@ -1003,10 +1029,12 @@ int savestates_save_m64p(unsigned char *data, size_t size)
 #endif
    {
       char queue[1024];
+      unsigned char clock[SCHEDULER_SAVE_SIZE];
       savestates_load_set_pc(*r4300_pc());
       *r4300_last_addr() = *r4300_pc();
       save_eventqueue_infos(queue);
-      load_eventqueue_infos(queue, -1);
+      save_master_clock(clock);
+      load_eventqueue_infos(queue, -1, clock);
    }
 
    /* Deliver callback to indicate completion

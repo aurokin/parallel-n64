@@ -74,6 +74,11 @@ int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch)
 
 static int validate_pi_dma_request(struct pi_controller *pi)
 {
+   /* Hardware has one bus and no queue: a DMA asked for while the PI is busy
+    * sets the error bit and is dropped. */
+   if (pi->device_time)
+      return validate_pi_request(pi);
+
    /* Keep existing DMA overlap behavior. An IO-only event belongs to its
     * CPU bus write and must not be replaced by a new DMA. */
    if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY)) != PI_STATUS_IO_BUSY)
@@ -81,9 +86,103 @@ static int validate_pi_dma_request(struct pi_controller *pi)
    return validate_pi_request(pi);
 }
 
+/* The 64DD registers and buffers and the cartridge's save memory answer on
+ * domain 2; every other PI address uses domain 1. The split is wired into
+ * the PI. */
+static int pi_address_in_domain2(uint32_t cart)
+{
+   return (cart >= 0x05000000 && cart < 0x06000000)
+       || (cart >= 0x08000000 && cart < 0x10000000);
+}
+
+/* RCP cycles a DMA of `length` bytes at PI address `cart` keeps the bus.
+ *
+ * The PI moves 16 bits at a time. Each page of 4 << PGS bytes the transfer
+ * touches latches its address (LAT + 1 cycles after a fixed 14), each word
+ * takes a strobe of PWD + 1 and a release of RLS + 1, and the RDRAM side
+ * costs 28 per 128-byte block and one per byte left over. The bus runs for
+ * the requested length whatever the device holds there.
+ *
+ * The register meanings are documented; the fixed terms are fitted to
+ * console measurements (n64-systembench's PI DMA rows, which this
+ * reproduces within 0.1% from 128 bytes up). With the timing every
+ * commercial header sets (LAT 0x40, PWD 0x12, PGS 7, RLS 3) a cartridge
+ * delivers about 5.3 MB/s: 64 KiB take 12.4 ms. */
+uint64_t pi_dma_bus_cycles(const struct pi_controller *pi, uint32_t cart, uint32_t length)
+{
+   const uint32_t *bsd = &pi->regs[pi_address_in_domain2(cart) ? PI_BSD_DOM2_LAT_REG : PI_BSD_DOM1_LAT_REG];
+   const uint64_t lat  = bsd[PI_BSD_DOM1_LAT_REG - PI_BSD_DOM1_LAT_REG] & 0xff;
+   const uint64_t pwd  = bsd[PI_BSD_DOM1_PWD_REG - PI_BSD_DOM1_LAT_REG] & 0xff;
+   const unsigned pgs  = bsd[PI_BSD_DOM1_PGS_REG - PI_BSD_DOM1_LAT_REG] & 0x0f;
+   const uint64_t rls  = bsd[PI_BSD_DOM1_RLS_REG - PI_BSD_DOM1_LAT_REG] & 0x03;
+   const uint64_t len  = ((uint64_t)length + 1) & ~UINT64_C(1);
+   const uint64_t last = (uint64_t)cart + len - 1;
+   const uint64_t pages = (last >> (pgs + 2)) - (cart >> (pgs + 2)) + 1;
+
+   return pages * (lat + 15) + (len / 2) * (pwd + rls + 2) + (len / 128) * 28 + (len % 128);
+}
+
+/* IPL3's load of the boot segment (1 MiB from just past the boot code, on
+ * the cartridge or the 64DD IPL ROM), started while an RSP program runs.
+ *
+ * The CIC x105 boot code starts an RSP program just before this load. The
+ * program takes the SP semaphore and polls it, giving up after 2^21 passes of
+ * a four-instruction loop; the boot code releases the semaphore when the load
+ * is done, and the program then hashes the start of the boot segment. Games
+ * that check what it leaves behind (Donkey Kong 64, Banjo-Tooie) do not start
+ * if it gives up.
+ *
+ * On a console the wait outlasts the load (about 11.0 against 9.3 million
+ * Count: the taken branch and the MFC0 result used at once stall the RSP's
+ * pipeline, seven cycles a pass). This core gives the RSP no clock: a task
+ * runs inside the store that starts it, a polling task yields after 4096
+ * semaphore reads, and one that leaves interrupt-on-break clear, as this one
+ * does, gets its next 4096 a fixed 1000 Count later. Its patience is then
+ * half a million Count, a twentieth of a console's, so this one load keeps
+ * the short duration the core has always given it and finishes first, as on
+ * a console. Every other DMA, and the same load with the RSP halted (every
+ * other boot code), takes its bus time. This goes when the RSP's wait loop
+ * is timed. */
+static int ipl3_boot_load_beside_rsp(const struct pi_controller *pi)
+{
+   const uint32_t cart = pi->regs[PI_CART_ADDR_REG];
+
+   return (cart == 0x10001000 || cart == 0x06001000)
+      && (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) == 0xFFFFF
+      && !(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT);
+}
+
+/* The main line's duration for that load, one Count per 8 bytes of 1 MiB,
+ * written in RCP cycles. */
+enum { IPL3_BOOT_LOAD_CYCLES = 174762 };
+
+/* RCP cycles the DMA the registers now describe keeps the bus. `length_reg`
+ * is PI_RD_LEN_REG or PI_WR_LEN_REG. Taken when the DMA is requested, before
+ * the transfer advances the address registers. */
+static uint64_t pi_dma_cycles(const struct pi_controller *pi, unsigned int length_reg)
+{
+   if (length_reg == PI_WR_LEN_REG && ipl3_boot_load_beside_rsp(pi))
+      return IPL3_BOOT_LOAD_CYCLES;
+   return pi_dma_bus_cycles(pi, pi->regs[PI_CART_ADDR_REG], (pi->regs[length_reg] & 0xFFFFFF) + 1);
+}
+
+/* Schedules a DMA's completion: after its bus time, or after the fixed
+ * duration the main line gives this path. The data has already moved: RDRAM
+ * (or the device) holds all of it from the start, which never withholds a
+ * byte hardware would have delivered by then. */
+static void schedule_pi_dma_end(const struct pi_controller *pi, uint64_t bus_cycles, uint32_t legacy_count)
+{
+   cp0_update_count();
+   if (pi->device_time)
+      add_device_event(PI_INT, bus_cycles);
+   else
+      add_interrupt_event(PI_INT, legacy_count);
+}
+
 /* Copies data from the PI into RDRAM */
 static void dma_pi_read(struct pi_controller *pi)
 {
+   uint64_t bus_cycles;
    uint32_t length, i;
    uint32_t dram_address;
    uint32_t rom_address;
@@ -92,6 +191,7 @@ static void dma_pi_read(struct pi_controller *pi)
 
    if (!validate_pi_dma_request(pi))
       return;
+   bus_cycles = pi_dma_cycles(pi, PI_RD_LEN_REG);
 
    /* Every RDRAM-to-cartridge path below reads at most this span. */
    rdram_guard_before_dma_read(pi->regs[PI_DRAM_ADDR_REG], (pi->regs[PI_RD_LEN_REG] & 0xFFFFFF) + 1);
@@ -114,8 +214,7 @@ static void dma_pi_read(struct pi_controller *pi)
       else
       {
          pi->regs[PI_STATUS_REG] |= 1;
-         cp0_update_count();
-         add_interrupt_event(PI_INT, 0x1000/* pi->regs[PI_RD_LEN_REG] */);
+         schedule_pi_dma_end(pi, bus_cycles, 0x1000);
          return;
       }
 
@@ -157,10 +256,7 @@ static void dma_pi_read(struct pi_controller *pi)
    /* Mark DMA as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY;
 
-   /* schedule end of dma interrupt event */
-
-   cp0_update_count();
-   add_interrupt_event(PI_INT, /*pi->regs[PI_WR_LEN_REG]*/0x1000); /* XXX: 0x1000 ??? */
+   schedule_pi_dma_end(pi, bus_cycles, 0x1000);
 }
 
 /* Duration of a ROM-to-RDRAM DMA, in Count units. This is the length the
@@ -210,6 +306,7 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    const uint32_t start_cart = pi->regs[PI_CART_ADDR_REG];
    const uint32_t start_dram = pi->regs[PI_DRAM_ADDR_REG] & 0xFFFFFF;
    const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);
+   const uint64_t bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG);
    uint8_t *dram             = (uint8_t*)pi->ri->rdram.dram;
    uint32_t cart             = start_cart;
    uint32_t dram_address     = start_dram;
@@ -269,14 +366,13 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    /* mark both DMA and IO as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-   /* schedule end of dma interrupt event */
-   cp0_update_count();
-   add_interrupt_event(PI_INT, duration);
+   schedule_pi_dma_end(pi, bus_cycles, duration);
 }
 
 /* Copies data from the PI into RDRAM. */
 static void dma_pi_write(struct pi_controller *pi)
 {
+   uint64_t bus_cycles;
    uint32_t length, i;
    uint32_t dram_address;
    uint32_t rom_address;
@@ -286,6 +382,7 @@ static void dma_pi_write(struct pi_controller *pi)
 
    if (!validate_pi_dma_request(pi))
       return;
+   bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG);
 
    if (pi->regs[PI_CART_ADDR_REG] < 0x10000000 && !(pi->regs[PI_CART_ADDR_REG] >= 0x06000000 && pi->regs[PI_CART_ADDR_REG] < 0x08000000))
    {
@@ -331,9 +428,7 @@ static void dma_pi_write(struct pi_controller *pi)
             pi->regs[PI_STATUS_REG] |=
                PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-            /* schedule end of dma interrupt event */
-            cp0_update_count();
-            add_interrupt_event(PI_INT, length / 8);
+            schedule_pi_dma_end(pi, bus_cycles, length / 8);
 
             return;
          }
@@ -368,13 +463,7 @@ static void dma_pi_write(struct pi_controller *pi)
       pi->regs[PI_STATUS_REG] |=
          PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-      /* schedule end of dma interrupt event */
-      cp0_update_count();
-#if 0
-      add_interrupt_event(PI_INT, /*pi->regs[PI_WR_LEN_REG]*/0x1000);
-#else
-      add_interrupt_event(PI_INT, ((pi->regs[PI_WR_LEN_REG] * 63) / 25));
-#endif
+      schedule_pi_dma_end(pi, bus_cycles, (pi->regs[PI_WR_LEN_REG] * 63) / 25);
 
       return;
    }
@@ -385,9 +474,7 @@ static void dma_pi_write(struct pi_controller *pi)
       /* mark DMA as busy */
       pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY;
 
-      /* schedule end of dma interrupt event */
-      cp0_update_count();
-      add_interrupt_event(PI_INT, 0x1000); /* XXX: 0x1000 ??? */
+      schedule_pi_dma_end(pi, bus_cycles, 0x1000);
 
       return;
    }

@@ -15,6 +15,7 @@
 #include "memory/memory.h"
 #include "main/main.h"
 #include "main/device.h"
+#include "main/device_time.h"
 #include "main/cheat.h"
 #include "main/version.h"
 #include "main/savestates.h"
@@ -1148,6 +1149,16 @@ static void format_saved_memory(void)
    format_disk(saved_memory.disk);
 }
 
+/* Development switch for device time; see main/device_time.h. */
+static void apply_device_time_switch(void)
+{
+   const unsigned int members = device_time_members(getenv("PARALLEL_N64_DEVICE_TIME"));
+
+   g_dev.pi.device_time = (members & DEVICE_TIME_PI) != 0;
+   if (members && log_cb)
+      log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n", members);
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
    format_saved_memory();
@@ -1194,6 +1205,7 @@ bool retro_load_game(const struct retro_game_info *game)
     * outstanding, so only it needs RDRAM writes ordered against that work. */
    rdram_guard_set_enabled(g_dev.sp.timeslice);
    memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
+   apply_device_time_switch();
    attach_renderer_state(true);
    content_loaded = true;
 

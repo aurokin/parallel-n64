@@ -91,7 +91,7 @@ int write_is_viewer(void* opaque, uint32_t address, uint32_t value, uint32_t mas
    /* The same IO timing as a cartridge ROM write, so PI polling behaves alike. */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_IO_BUSY;
    cp0_update_count();
-   add_interrupt_event(PI_INT, 0x1000);
+   pi_schedule_io_write_end(pi);
 
    if (offset == IS_VIEWER_LENGTH_REG)
    {

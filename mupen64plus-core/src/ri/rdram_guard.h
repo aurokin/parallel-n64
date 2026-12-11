@@ -143,6 +143,14 @@ void rdram_guard_before_cpu_load(uint32_t address, unsigned size);
  * work instead, so the invariant still holds. */
 void rdram_guard_end_ingest(void);
 
+/* For differential tests: with `on`, every bank's CPU loads and stores go
+ * through the guarded handlers and every page fails the recompiler's inline
+ * test, while nothing is marked. Every RDRAM access then takes its slow path
+ * and finds nothing to wait for, so results must equal an unguarded run. Call
+ * right after the memory map is built and while nothing is marked; it does
+ * not survive a map rebuild. */
+void rdram_guard_route_all(int on);
+
 /* Statistics for tests and diagnostics. */
 struct rdram_guard_stats
 {

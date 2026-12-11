@@ -203,6 +203,20 @@ void rdram_guard_close_epoch(uint64_t timeline)
    ++generation;
 }
 
+void rdram_guard_route_all(int on)
+{
+   unsigned bank;
+   for (bank = 0; bank < RDRAM_GUARD_BANKS; ++bank)
+   {
+      route(bank, 0, on);
+      route(bank, 1, on);
+   }
+   memset(rdram_guard_page, on ? RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT : 0,
+         sizeof(rdram_guard_page));
+   memset(rdram_guard_read_page, on ? 1 : 0, sizeof(rdram_guard_read_page));
+   rdram_guard_fast_tag = rdram_guard_read_tag = on ? PENDING_TAG : RDRAM_GUARD_IDLE_TAG;
+}
+
 /* ---- marking ---- */
 
 static struct mark_set *marking_set;

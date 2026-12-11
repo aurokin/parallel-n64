@@ -1,6 +1,7 @@
 /* See cpu_harness.h. Links the core's CPU, memory and device sources; the
  * libretro frontend, plugins and input glue are replaced by inert stubs. */
 #include "cpu_harness.h"
+#include "ri/rdram_guard.h"
 
 #include <signal.h>
 #include <stdbool.h>
@@ -143,8 +144,19 @@ void cpu_harness_set_cp0(unsigned index, uint32_t value) { seeded_cp0[index] = v
 uint32_t cpu_harness_read_word(uint32_t physical_address) { return harness_rdram[(physical_address & 0x7FFFFF) / 4]; }
 void cpu_harness_write_word(uint32_t physical_address, uint32_t value) { harness_rdram[(physical_address & 0x7FFFFF) / 4] = value; }
 
+/* EMU_CPU_HARNESS_GUARD_ALL=1 runs every program with all RDRAM routed
+ * through the RDRAM guard's slow paths (rdram_guard_route_all): the CTest
+ * variants named *.all_guarded expect the same results as the plain run. */
+static void route_all_if_requested(void)
+{
+   const char *env = getenv("EMU_CPU_HARNESS_GUARD_ALL");
+   if (env && *env == '1')
+      rdram_guard_route_all(1);
+}
+
 void cpu_harness_install_handlers(void)
 {
+   route_all_if_requested();
    writemem[CPU_HARNESS_STOP >> 16] = stop_handler;
    writemem[CPU_HARNESS_HOOK >> 16] = hook_handler;
    writememb[CPU_HARNESS_STOP >> 16] = stop_handler;

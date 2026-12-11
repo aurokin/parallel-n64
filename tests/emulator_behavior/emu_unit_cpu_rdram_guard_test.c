@@ -19,6 +19,7 @@
  * The scripted drain plays the GPU finishing it by writing `gpu_value`; a load
  * that waits sees that value, one that does not still sees zero. */
 static uint32_t gpu_address, gpu_value;
+static uint32_t gpu_address2, gpu_value2; /* a second word, for doubleword output */
 static int mark_as_output;
 
 
@@ -33,6 +34,8 @@ static void drain(void)
    seen = cpu_harness_read_word(watch);
    if (gpu_address)
       cpu_harness_write_word(gpu_address, gpu_value);
+   if (gpu_address2)
+      cpu_harness_write_word(gpu_address2, gpu_value2);
 }
 
 static int reached(uint64_t timeline) { (void)timeline; return 0; }
@@ -85,6 +88,10 @@ static void check_load(enum cpu_engine e, const char *name, unsigned op, int16_t
    gpu_address = 0;
 }
 
+/* After a store case: the drain ran before the store, so it saw the old
+ * (zero) word. */
+#define CHECK_SEEN(e, what) do { if (seen != 0) { printf("FAIL %-18s %s: drain saw %08x\n", cpu_engine_names[e], what, seen); ++failures; } } while (0)
+
 static uint32_t mips_lwc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x31, base, ft, (uint16_t)off); }
 static uint32_t mips_mtc1(unsigned rt, unsigned fs) { return (0x11u << 26) | (4u << 21) | (rt << 16) | (fs << 11); }
 static uint32_t mips_mfc1(unsigned rt, unsigned fs) { return (0x11u << 26) | (rt << 16) | (fs << 11); }
@@ -132,6 +139,203 @@ static void check_lwc1(enum cpu_engine e)
    rdram_guard_retire();
    mark_as_output = 0;
    gpu_address = 0;
+}
+
+/* ---- FPU loads and stores ----
+ * The recompiler's LWC1, LDC1, SWC1 and SDC1 each have a slow path that,
+ * before the guard, ran only outside RDRAM; the guard sends accesses to
+ * marked pages through it. Each case runs in FR=0 (singles pair up as halves
+ * of a 64-bit register) and, where the instruction differs, FR=1. */
+static uint32_t mips_ldc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x35, base, ft, (uint16_t)off); }
+static uint32_t mips_swc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x39, base, ft, (uint16_t)off); }
+static uint32_t mips_sdc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x3D, base, ft, (uint16_t)off); }
+static uint32_t mips_dmtc1(unsigned rt, unsigned fs) { return (0x11u << 26) | (5u << 21) | (rt << 16) | (fs << 11); }
+static uint32_t mips_dmfc1(unsigned rt, unsigned fs) { return (0x11u << 26) | (1u << 21) | (rt << 16) | (fs << 11); }
+static uint32_t mips_dsll32(unsigned rd, unsigned rt, unsigned sa) { return mips_r(0, rt, rd, sa, 0x3C); }
+
+#define STATUS_CU1 0x20000000u
+#define STATUS_FR  0x04000000u
+#define HI 0x8badf00du
+#define LO 0x12345678u
+#define SENTINEL 0x3fe6db6du
+
+/* Kernel mode, interrupts off, CU1 on, FR as given. */
+static void emit_fpu_mode(struct mips_program *p, int fr)
+{
+   emit_li(p, T0, 0x10000000u | STATUS_CU1 | (fr ? STATUS_FR : 0));
+   emit(p, mips_mtc0(T0, 12));
+   emit(p, mips_nop());
+   emit(p, mips_nop());
+}
+
+/* Puts HI:LO in GPR `rd` as a 64-bit value (clobbers T3). */
+static void emit_li64(struct mips_program *p, unsigned rd)
+{
+   emit_li(p, rd, HI);
+   emit(p, mips_dsll32(rd, rd, 0));
+   emit_li(p, T3, LO);
+   emit(p, mips_dsll32(T3, T3, 0));
+   emit(p, mips_r(0, T3, T3, 0, 0x3E)); /* DSRL32: zero-extend LO */
+   emit(p, mips_or(rd, rd, T3));
+}
+
+static int run_fpu(enum cpu_engine e, const char *name, struct mips_program *p, int output,
+      unsigned want_drains, const uint32_t *want, unsigned nwant)
+{
+   int ran, ok;
+   unsigned i;
+   drains = 0;
+   watch = DATA;
+   mark_address = DATA;
+   mark_length = 8;
+   mark_as_output = output;
+   ran = cpu_harness_run(e, p->words, p->count, CODE);
+   ok = ran && drains == want_drains;
+   for (i = 0; i < nwant; ++i)
+      ok = ok && cpu_harness_read_word(DATA + 0x40 + 4 * i) == want[i];
+   printf("%s %-18s %s: drains=%u", ok ? "ok  " : "FAIL", cpu_engine_names[e], name, drains);
+   for (i = 0; i < nwant; ++i)
+      printf(" %08x", cpu_harness_read_word(DATA + 0x40 + 4 * i));
+   printf("\n");
+   failures += !ok;
+   rdram_guard_retire();
+   mark_as_output = 0;
+   gpu_address = gpu_address2 = 0;
+   return ok;
+}
+
+static void check_fpu(enum cpu_engine e)
+{
+   struct mips_program p;
+   int fr;
+
+   /* LDC1 of pending output waits and loads the RDP's doubleword; the next
+    * register (the next pair in FR=0) keeps its value. Results: f2's high and
+    * low words, then the neighbour's low word. */
+   for (fr = 0; fr < 2; ++fr)
+   {
+      const uint32_t want[3] = { HI, LO, SENTINEL };
+      p.count = 0;
+      emit(&p, mips_nop());
+      emit_fpu_mode(&p, fr);
+      emit_li(&p, T2, SENTINEL);
+      emit(&p, mips_mtc1(T2, fr ? 3 : 4));
+      emit_li(&p, S1, 0x80000000u | DATA);
+      emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+      emit(&p, mips_sw(R0, 0, K1));
+      emit(&p, mips_ldc1(2, 0, S1));
+      emit(&p, mips_dmfc1(T4, 2));
+      emit(&p, mips_sd(T4, 0x40, S1));
+      emit(&p, mips_mfc1(T5, fr ? 3 : 4));
+      emit(&p, mips_sw(T5, 0x48, S1));
+      emit_stop(&p);
+      gpu_address = DATA; gpu_value = HI;
+      gpu_address2 = DATA + 4; gpu_value2 = LO;
+      if (fr)
+         run_fpu(e, "LDC1 of RDP output, FR=1", &p, 1, 1, want, 3);
+      else
+      {
+         /* In FR=0, DMFC1 of an even register reads the pair. */
+         run_fpu(e, "LDC1 of RDP output, FR=0", &p, 1, 1, want, 3);
+      }
+   }
+
+   /* SWC1 into a mark waits first; in FR=0 the odd register is the upper
+    * half of the even one's 64 bits. Results: the stored word. */
+   for (fr = 0; fr < 2; ++fr)
+   {
+      const uint32_t want[1] = { SENTINEL };
+      p.count = 0;
+      emit(&p, mips_nop());
+      emit_fpu_mode(&p, fr);
+      emit_li(&p, T2, SENTINEL);
+      emit(&p, mips_mtc1(T2, 1));
+      emit_li(&p, S1, 0x80000000u | DATA);
+      emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+      emit(&p, mips_sw(R0, 0, K1));
+      emit(&p, mips_swc1(1, 0, S1));
+      emit(&p, mips_lw(T4, 0, S1));
+      emit(&p, mips_sw(T4, 0x40, S1));
+      emit_stop(&p);
+      run_fpu(e, fr ? "SWC1 into a mark, FR=1" : "SWC1 of an odd register into a mark, FR=0",
+            &p, 0, 1, want, 1);
+      CHECK_SEEN(e, "SWC1 waited before writing");
+   }
+
+   /* SDC1 into a mark waits first and stores the register's 64 bits, high
+    * word first. In FR=0 the pair is set with two MTC1s. */
+   for (fr = 0; fr < 2; ++fr)
+   {
+      const uint32_t want[2] = { HI, LO };
+      p.count = 0;
+      emit(&p, mips_nop());
+      emit_fpu_mode(&p, fr);
+      if (fr)
+      {
+         emit_li64(&p, T2);
+         emit(&p, mips_dmtc1(T2, 2));
+      }
+      else
+      {
+         emit_li(&p, T2, LO);
+         emit(&p, mips_mtc1(T2, 2));
+         emit_li(&p, T2, HI);
+         emit(&p, mips_mtc1(T2, 3));
+      }
+      emit_li(&p, S1, 0x80000000u | DATA);
+      emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+      emit(&p, mips_sw(R0, 0, K1));
+      emit(&p, mips_sdc1(2, 0, S1));
+      emit(&p, mips_ld(T4, 0, S1));
+      emit(&p, mips_sd(T4, 0x40, S1));
+      emit_stop(&p);
+      run_fpu(e, fr ? "SDC1 into a mark, FR=1" : "SDC1 into a mark, FR=0", &p, 0, 1, want, 2);
+      CHECK_SEEN(e, "SDC1 waited before writing");
+   }
+}
+
+/* An FPU load or store that raises a TLB refill exception changes neither its
+ * register (nor, in FR=0, the other half) nor memory. A handler at the refill
+ * vector counts the exception in T9 and returns past the instruction.
+ * Results: f0, f1, f2, f3 and the exception count. */
+static void check_fpu_exceptions(enum cpu_engine e)
+{
+   static const uint32_t handler[] = {
+      0x401a7000u, /* mfc0 k0, EPC */
+      0x275a0004u, /* addiu k0, k0, 4 */
+      0x409a7000u, /* mtc0 k0, EPC */
+      0x27390001u, /* addiu t9, t9, 1 */
+      0x00000000u,
+      0x42000018u, /* eret */
+   };
+   const uint32_t want[5] = { SENTINEL, SENTINEL + 1, SENTINEL + 2, SENTINEL + 3, 4 };
+   struct mips_program p;
+   unsigned f;
+   p.count = 0;
+   emit(&p, mips_nop());
+   emit_fpu_mode(&p, 0);
+   for (f = 0; f < 4; ++f)
+   {
+      emit_li(&p, T2, SENTINEL + f);
+      emit(&p, mips_mtc1(T2, f));
+   }
+   emit(&p, mips_or(T9, R0, R0));
+   emit_li(&p, S3, 0x00400000u); /* kuseg, no TLB entry */
+   emit(&p, mips_lwc1(0, 0, S3));
+   emit(&p, mips_ldc1(2, 0, S3));
+   emit(&p, mips_swc1(0, 0, S3));
+   emit(&p, mips_sdc1(2, 0, S3));
+   emit_li(&p, S1, 0x80000000u | DATA);
+   for (f = 0; f < 4; ++f)
+   {
+      emit(&p, mips_mfc1(T4, f));
+      emit(&p, mips_sw(T4, (int16_t)(0x40 + 4 * f), S1));
+   }
+   emit(&p, mips_sw(T9, 0x50, S1));
+   emit_stop(&p);
+   cpu_harness_load(0, handler, sizeof(handler) / sizeof(handler[0]));
+   cpu_harness_load(0x180, handler, sizeof(handler) / sizeof(handler[0]));
+   run_fpu(e, "FPU loads and stores that raise TLB refill", &p, 0, 0, want, 5);
 }
 
 /* A DMA reading RDRAM: SP (RDRAM to DMEM, then loaded back), SI (RDRAM to
@@ -267,6 +471,8 @@ int main(void)
       check_load(e, "LD of RDP output", 0x37, 0, 1, 1, 0x8badf00du);
       check_load(e, "LWL of RDP output", 0x22, 0, 1, 1, 0x8badf00du);
       check_lwc1(e);
+      check_fpu(e);
+      check_fpu_exceptions(e);
       check_load(e, "LW of RDP input", 0x23, 0, 0, 0, 0);
       check_load(e, "LW beside RDP output", 0x23, 8, 1, 0, 0);
       check_dma_read(e, "SP DMA from RDP output", 0, DATA, 1);

@@ -1059,5 +1059,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
     set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
+    # The same program with every RDRAM access on the RDRAM guard's slow
+    # paths (rdram_guard_route_all): the guard turns rarely used slow paths
+    # into hot ones, so they must agree with the inline paths. The guard's
+    # own test manages the routing itself.
+    if(NOT cpu_test STREQUAL "rdram_guard")
+      add_test(NAME emu.unit.cpu_${cpu_test}.all_guarded COMMAND emu_unit_cpu_${cpu_test}_test)
+      set_tests_properties(emu.unit.cpu_${cpu_test}.all_guarded PROPERTIES
+        TIMEOUT 60 ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=1")
+    endif()
   endforeach()
 endif()

@@ -38,6 +38,8 @@ const int TRIANGLE_SETUP_FILL_COPY_RASTER_BIT = 1 << 7;
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 // Bit 7 of TriangleSetup::tile; see rdp_data_structures.hpp.
 const uint TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT = 1u << 7u;
+// InstanceIndices::hires_flags, the fourth byte of static_depth_tmem.
+const uint INSTANCE_HIRES_ALPHA_KILL_BIT = 1u << 0u;
 #endif
 // Bit 6 of TriangleSetup::tile, read by span setup; see rdp_data_structures.hpp.
 const int TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT = 1 << 6;
@@ -67,7 +69,6 @@ const int RASTERIZATION_USES_PIPELINED_TEXEL1_BIT = 1 << 21;
 const int RASTERIZATION_CONVERT_ONE_BIT = 1 << 22;
 const int RASTERIZATION_BILERP_0_BIT = 1 << 23;
 const int RASTERIZATION_BILERP_1_BIT = 1 << 24;
-const int RASTERIZATION_HIRES_ALPHA_KILL_BIT = 1 << 25;
 const int RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET = 26;
 const int RASTERIZATION_NEED_NOISE_BIT = 1 << 28;
 const int RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT = 1 << 29;

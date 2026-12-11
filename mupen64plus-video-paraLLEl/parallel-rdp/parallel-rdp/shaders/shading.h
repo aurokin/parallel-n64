@@ -448,7 +448,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	}
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-	// HLE-alpha-kill (RASTERIZATION_HIRES_ALPHA_KILL_BIT): this draw samples
+	// HLE-alpha-kill (INSTANCE_HIRES_ALPHA_KILL_BIT): this draw samples
 	// a replacement and its final blend cycle is a src-alpha-over-memory
 	// mode. HLE renderers, which packs are authored against, blend such
 	// pixels away when combined alpha is ~0; the faithful blender would
@@ -456,7 +456,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	// pixels), materializing effect quads choreographed to be invisible
 	// through shade alpha. The < 8 threshold absorbs alpha dither; an HLE
 	// renderer leaves under 3% contribution for such pixels anyway.
-	if ((static_state_flags & RASTERIZATION_HIRES_ALPHA_KILL_BIT) != 0 &&
+	if ((states.w & INSTANCE_HIRES_ALPHA_KILL_BIT) != 0u &&
 	    global_constants.fb_info.hires_replacement != 0u && combined.a < U8_C(8))
 		return false;
 #endif

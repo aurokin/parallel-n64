@@ -1545,9 +1545,13 @@ StaticRasterizationFlags HiresDrawBinding::raster_flags(const StaticRasterizatio
 		if (rule_counters && samples_replacement)
 			rule_counters->cutout_surface_draws++;
 	}
-	if (alpha_kill)
-		flags |= RASTERIZATION_HIRES_ALPHA_KILL_BIT;
 	return flags;
+}
+
+// alpha_kill implies a bound replacement, so draws without one keep zero.
+uint8_t HiresDrawBinding::instance_flags() const
+{
+	return alpha_kill ? INSTANCE_HIRES_ALPHA_KILL_BIT : uint8_t(0);
 }
 
 void HiresReplacement::touch_bound_tiles()

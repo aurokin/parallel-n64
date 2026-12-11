@@ -1607,6 +1607,7 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
 
 	indices.static_index = stream.static_raster_state_cache.add(normalized_static_state);
+	indices.hires_flags = hires_draw.instance_flags();
 	indices.depth_blend_index = stream.depth_blend_state_cache.add(stream.depth_blend_state);
 	indices.tile_instance_index = uint8_t(stream.tmem_upload_infos.size());
 	for (unsigned i = 0; i < 8; i++)

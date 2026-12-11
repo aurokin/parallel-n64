@@ -1,6 +1,6 @@
 # ADR-0018: Replaced-draw composition follows the HLE pack contract (cutout kill, alpha kill, view-keyed serving)
 
-- Status: Accepted
+- Status: Accepted, amended (latest 2026-12-11)
 - Date: 2026-06-13
 
 ## Context
@@ -148,3 +148,14 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
   about *why* glide looked clean required combine-level forensics; the
   final mechanism (draw-time view keying) was invisible to checksum
   reasoning alone.
+
+## Amendment (2026-12-11)
+
+Rule 2's eligibility mark moves from `RASTERIZATION_HIRES_ALPHA_KILL_BIT`
+(static raster flag bit 25) to `INSTANCE_HIRES_ALPHA_KILL_BIT` in
+`InstanceIndices::hires_flags`, a per-draw byte the shading stage already
+loads. paraLLEl-RDP `1cecd042` assigns bit 25 to
+`RASTERIZATION_NEED_NOISE_DUAL_BIT`, after which no static raster flag and no
+`TriangleSetup::tile` bit is free. Eligibility, the alpha threshold and the
+triangle-lane scope are unchanged, and the byte stays zero unless a
+replacement is bound.

@@ -263,6 +263,69 @@ being dropped. The runner sets the scale for every session and records
 scale line is 1x, as cores before that line logged nothing at 1x). The
 `upscaling` gate fails the row when the two differ or the core reported none.
 
+## State ledger and differential
+
+End-state bytes are exact within one build and move with every CPU-visible
+accuracy fix, so they are compared as relations, not goldens
+([ADR-0025](../../docs/adr/0025-tiered-verification-and-state-relations.md)).
+`state_ledger.py` needs no emulator: it reads run directories whose bundles
+still hold their end-slot states.
+
+```sh
+# After a landing: keep its end states as the one retained generation.
+tools/regression/state_ledger.py record --ledger "$LEDGER" --build "$COMMIT" RUN_DIR...
+
+# The next landing, declared state-neutral: every hash must equal the ledger.
+tools/regression/state_ledger.py diff "$LEDGER" RUN_DIR --effect neutral
+
+# Declared state-moving: every differing unit must fall in a declared class.
+tools/regression/state_ledger.py diff "$LEDGER" RUN_DIR --effect moving \
+  --classes classes.json --report differential.json
+
+# A relation inside one build (another RSP, another scale, a repeat).
+tools/regression/state_ledger.py diff RUN_A RUN_B --effect neutral --key scenario
+```
+
+- A ledger is `index.json` (build, entries by scenario and condition) and
+  `bodies/<sha256>.state.gz`. `record` verifies each body against its
+  record, writes the new generation beside the old one and then removes the
+  old one. It refuses a directory that is not a ledger and a run with no
+  clean end state.
+- Either side of `diff` is a ledger or a run directory. Entries pair by
+  scenario and condition; `--key scenario` pairs lanes whose conditions
+  differ. A scenario only in the candidate is `new`; one only in the base is
+  listed as absent. Neither fails.
+- `diff` compares the whole body: `header`, `registers` (bytes before
+  RDRAM), `rdram` (words, by address), `devices` (bytes from RDRAM's end to
+  the CPU registers), `llbit`, `gpr`, `cp0`, `mult`, `fpr`, `fcr`, `tlb`
+  (bytes, reported as `<entry>.<field>`), `schedule` (PC, next interrupt,
+  next VI, VI field), `queue` and `trailers` (by tag). A difference it
+  cannot place is `layout`.
+- Exit status: 0 with no unexplained difference, 1 with one, 2 for unusable
+  inputs or nothing to compare.
+
+A class file is `{"schema": "n64-state-classes/1", "classes": [...]}`. Each
+class has a `name`, a `cause` naming the commit, a `kind`, and `section` or
+`sections` where the kind does not fix them. Optional `scenarios` globs limit
+it. The first matching class takes a difference.
+
+| Kind | Matches | Fields |
+|---|---|---|
+| `xor` | the two values differ by exactly `xor` | optional `old_set`, `old_clear` (bits of the base value), `index` |
+| `bits` | the values differ only inside `mask` | optional `below` (both values are smaller), `index` |
+| `value` | exactly `old` became `new` | optional `index` |
+| `index` | any change at the listed offsets, addresses or registers | `index` |
+| `double_high_word` | an RDRAM word at an 8-aligned address whose next word is unchanged, zero on one side | `present`: `base` or `candidate`, the side that holds a value |
+| `hidden_odd_fpr` | an odd FPR slot while Status.FR is clear in both bodies | |
+| `tlb_field` | a change inside the named fields of any TLB entry | `fields` |
+| `trailer` | a trailer was `added`, `removed` or `changed` | `tags`, `change` |
+| `attributed` | every difference in the listed `scenarios` (and `sections`) | residue bisected to `cause` |
+
+A class is a predicate on bits, so it can hide an unrelated change to the same
+bits; the observable gates and the residue rule bound that. Keep predicates
+narrow: `double_high_word` requires a zero side because two non-zero values
+with an equal low word also describe an ordinary change to a packed value.
+
 ## Capture policy (2026-11-16)
 
 Hi-res-on captures must match the expectation's reference capture hash by

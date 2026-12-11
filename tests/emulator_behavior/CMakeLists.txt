@@ -34,6 +34,11 @@ add_test(
 )
 
 add_test(
+  NAME emu.support.regression_state_ledger_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_state_ledger_contract.py"
+)
+
+add_test(
   NAME emu.support.conformance_roms_contract
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_conformance_roms_contract.py"
 )

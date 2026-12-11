@@ -12,6 +12,7 @@ Status values:
   record remains in force.
 - **Historical** — explains the present architecture but no longer sequences
   work.
+- **Proposed** — drafted for a decision; not yet in force.
 
 ## Index
 
@@ -43,6 +44,7 @@ Status values:
 | [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted |
 | [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted |
 | [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted |
+| [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in epochs | Proposed |
 
 ## Decision Spine
 

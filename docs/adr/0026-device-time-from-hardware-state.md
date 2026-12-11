@@ -1,0 +1,108 @@
+# ADR-0026: Device time comes from hardware state and changes in epochs
+
+- Status: Proposed
+- Date: 2026-12-11
+
+## Context
+
+The core schedules device completions with constants. A cartridge DMA takes
+`length / 8` Count, an SI DMA `0x900` Count, a VI half-line 1,500 Count, and an
+RSP task completes 1,000 or 4,000 Count after it starts. Where a constant broke
+a title, a per-cartridge table overrides it: CountPerOp, SI delay and duration,
+and the VI period.
+
+On hardware these durations are functions of device registers, and public
+measurements exist for several of them:
+
+- The PI domain registers (latch, pulse width, page size, release) count RCP
+  cycles per bus phase. Every official ROM header sets 64, 18, 7 and 3.
+- A console moves 64 KiB from the cartridge in 777,807 RCP cycles (12.4 ms).
+  The core charges 8,192 Count, which is 10,923 RCP cycles: 71 times shorter.
+- A console's SI DMA to the PIF takes 4,065 RCP cycles. A DMA from the PIF
+  takes 15,030 with an empty command block and 97,890 when four controllers
+  are polled, because the PIF runs the joybus exchange first. The core charges
+  2,304 Count (3,072 RCP cycles) for all of them.
+
+Any change to when an event fires moves the end state of every scenario
+([ADR-0019](0019-deterministic-emulation-state-gates.md)). Recorded play is
+indexed by frame, so a segment that crosses a load is also replayed against
+different frames and stops matching its inputs. Qualifying one candidate core
+takes more than a day of serial runs.
+
+## Decision
+
+1. **Timebase.** The event queue stays in Count (46.875 MHz). A device
+   duration is computed in the device's own clock and converted exactly: 3
+   Count per 4 RCP cycles (62.5 MHz), and the video clock by its ratio to
+   Count. A one-shot duration rounds up to a whole Count. A periodic source
+   (VI lines, AI samples, the DPC clock) carries its remainder as saved state,
+   so it does not drift and a loaded state continues as the saving run did.
+2. **Durations are functions of emulated state only**: device registers, the
+   transfer length, the PIF command block, the attached devices. They never
+   depend on host time, on a random value or on the cartridge's identity.
+3. **PI.** A DMA of `len` bytes (rounded up to even) in a domain lasts, in RCP
+   cycles: `(14 + LAT + 1)` per page touched, `(PWD + 1 + RLS + 1)` per 16-bit
+   word, 28 per full 128-byte block and 1 per byte of a partial block. A page
+   is `2^(PGS + 2)` bytes. Addresses `0x05000000-0x05FFFFFF` and
+   `0x08000000-0x0FFFFFFF` use domain 2; all others use domain 1. A request
+   made while the PI is busy sets the error bit and is ignored.
+4. **SI.** A DMA to the PIF lasts 4,065 RCP cycles. A DMA from the PIF lasts
+   a base plus a cost per command-block entry, fitted to the public console
+   measurements. Its joybus exchange runs, and host input is sampled, when the
+   DMA starts; RDRAM receives the 64 bytes when it ends. A CPU write to PIF
+   RAM is busy for 2,158 RCP cycles and then raises the SI interrupt. An
+   overlapping request sets the DMA error bit and is ignored.
+5. **No new per-cartridge timing entry.** Each existing entry is a defect with
+   a named title. A change that models the behaviour deletes the entries it
+   replaces in the same landing. An entry that must survive is recorded with
+   the reason it could not go.
+6. **Epochs.** Changes that move event times land together as an epoch, not
+   one by one. Each member is built and unit-tested alone behind a diagnostic
+   switch, so one binary can show which member moved a title. The switches are
+   deleted before the epoch lands; the landed core has one model. The first
+   epoch covers the RCP devices (PI, SI, AI, VI). The second covers execution
+   time (the CPU charge, RSP task duration, RDP busy time).
+7. **CPU time.** No engine models the pipeline cycle by cycle, and all engines
+   share one timing model. The per-instruction charge stays flat until a
+   diagnostic cache-timing model, built into the pure interpreter and shipped
+   in no build, has measured how much cycles per instruction vary within a
+   title. A cache-timing model enters the shipping engines only if that
+   variation is large and its measured host cost fits the landing budget.
+8. **Value-only fixes** (register contents, bus behaviour, exception state)
+   are outside epochs and keep landing as they are ready.
+
+## Consequences
+
+- Each epoch replaces every golden, with a justification naming the epoch.
+  Recorded play that crosses a load is re-recorded or retimed. The number of
+  scenarios that keep their RAM cues on the candidate is counted and reported
+  before the epoch lands.
+- Loading takes console time: about 12 ms per 64 KiB and 0.2 s per MiB. Faster
+  loading can only return as a labelled, default-off enhancement.
+- Savestates gain the remainders of periodic sources. Older states load with a
+  zero remainder.
+- With the real clocks an NTSC title produces 59.83 fields per second. The
+  frontend timing the core reports changes in the same landing.
+- Device durations add no host cost: each is one calculation per transfer.
+- Per-cartridge entries tuned against instant DMAs may become wrong. Those
+  titles are the first to check.
+
+## Evidence
+
+- n64brew wiki, Peripheral Interface, Serial Interface and Audio Interface
+  pages: the meaning and units of the domain registers, the header values, the
+  PIF read sequence and the SI status bits.
+- `rasky/n64-systembench` (`src/main.c`): console durations for PI DMA (193,
+  1,591, 12,168 and 777,807 RCP cycles for 8, 128, 1,024 and 65,536 bytes), PI
+  and SI direct access, SI DMA and twelve joybus command blocks.
+- ares `ares/n64/pi/dma.cpp` (`dmaDuration`): the PI formula. It gives 179,
+  1,579, 11,990 and 777,944 for the four console rows; charging 28 for every
+  128-byte block, as decision 3 does, gives 12,158 for the third.
+- ares `ares/n64/pif/hle.cpp` and upstream mupen64plus-core
+  `src/device/rcp/si/si_controller.c`: both deliver SI read data at completion.
+- n64-systemtest timing features: cache-miss and uncached-access costs of 32
+  to 103 CPU cycles against 1 for a cached access.
+
+Nothing was run for this record. The SI read fit, the cost of an absent
+controller, the behaviour of a PI reset while busy and the survival rate of
+recorded play under the first epoch are not established.

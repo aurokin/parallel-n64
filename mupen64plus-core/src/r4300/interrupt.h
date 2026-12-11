@@ -50,6 +50,7 @@ void check_interrupt(void);
 void translate_event_queue(unsigned int base);
 void remove_event(int type);
 void add_interrupt_event_count(int type, unsigned int count);
+void add_unique_interrupt_event(int type, unsigned int delay);
 void add_interrupt_event(int type, unsigned int delay);
 unsigned int get_event(int type);
 int has_interrupt_event(int type);
@@ -76,6 +77,7 @@ void load_eventqueue_infos(char *buf, int serviced);
 #define DP_INT      0x100
 #define HW2_INT     0x200
 #define NMI_INT     0x400
+#define RSP_SLICE_INT 0x1000
 #define CART_INT    0x800
 
 #endif /* M64P_R4300_INTERUPT_H */

@@ -22,6 +22,7 @@
 
 // gameshark and xploder64 reference: http://doc.kodewerx.net/hacking_n64.html 
 
+#include "../ri/rdram_guard.h"
 #include "api/m64p_types.h"
 #include "api/callbacks.h"
 #include "api/config.h"
@@ -66,18 +67,25 @@ static LIST_HEAD(active_cheats);
 /* Private functions */
 static uint16_t read_address_16bit(unsigned int address)
 {
+    rdram_guard_before_dma_read((address & ~3u) & 0x7fffff, 8);
     return *(uint16_t*)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16)));
 }
 
 static uint8_t read_address_8bit(unsigned int address)
 {
+    rdram_guard_before_dma_read(address & 0x7fffff, 1);
     return *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
 }
 
+/* Cheats write RDRAM directly; order them against RDP work still in flight
+ * (ri/rdram_guard.h) like a DMA. The equal-value test reads through the
+ * guard, so it compares settled bytes. A 16-bit code at an odd address
+ * writes (a ^ 2) and the byte after it, which can reach the next word. */
 static void update_address_16bit(unsigned int address, unsigned short new_value)
 {
     if (read_address_16bit(address) == new_value)
         return;
+    rdram_guard_before_dma((address & ~3u) & 0x7fffff, 8);
     invalidate_r4300_physical_range(address & 0xffffff, 2);
     *(uint16_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16))) = new_value;
 }
@@ -86,6 +94,7 @@ static void update_address_8bit(unsigned int address, unsigned char new_value)
 {
     if (read_address_8bit(address) == new_value)
         return;
+    rdram_guard_before_dma(address & 0x7fffff, 1);
     invalidate_r4300_physical_range(address & 0xffffff, 1);
     *(uint8_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8))) = new_value;
 }
@@ -93,6 +102,7 @@ static void update_address_8bit(unsigned int address, unsigned char new_value)
 static int address_equal_to_8bit(unsigned int address, unsigned char value)
 {
     unsigned char value_read;
+    rdram_guard_before_dma_read(address & 0x7fffff, 1);
     value_read = *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
     return value_read == value;
 }
@@ -100,6 +110,7 @@ static int address_equal_to_8bit(unsigned int address, unsigned char value)
 static int address_equal_to_16bit(unsigned int address, unsigned short value)
 {
     unsigned short value_read;
+    rdram_guard_before_dma_read((address & ~3u) & 0x7fffff, 8);
     value_read = *(unsigned short *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16)));
     return value_read == value;
 }

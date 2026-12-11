@@ -77,6 +77,8 @@ void vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
+void rsp_sync(struct rsp_core *sp) { (void)sp; }
+void rsp_slice_event(struct rsp_core *sp) { (void)sp; }
 void rsp_interrupt_event(struct rsp_core *sp) { (void)sp; }
 void rdp_interrupt_event(struct rdp_core *dp) { (void)dp; }
 

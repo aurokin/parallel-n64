@@ -244,3 +244,30 @@ Off by default; it changes nothing else.
 and how many halfwords have hidden bits other than 3), `dump-hidden` writes
 the packed `PRHR` payload to a file, and conversion to mupen64plus-next drops
 the trailers.
+
+### Experimental RSP slice timing
+
+With `PARALLEL_N64_RSP_TIMESLICE=1` on either LLE RSP, a 24-byte
+`PRTS` chunk follows `PRSP`. Its little-endian version is 1 and its
+payload length is 12. The three u32 fields are elapsed Count since the
+last synchronization, unspent shared clock ticks (0–2), and a graphics
+task flag. Idle states write three zeros. A live task has event type
+0x1000 in the existing queue, at the Count of its next slice. Its PC,
+register file and any pending delay-slot target are in the existing
+fixed layout and PRSP. Legacy mode cannot resume a live slice. A
+legacy polling yield imported into slice mode resumes at its saved PC.
+With slice mode disabled the writer emits the previous format.
+
+With ParaLLEl-RDP, a sliced state also carries `PRRG` v1 immediately after
+`PRTS`. Once a task can span a save, the remaining commands can consume
+registers and textures set before that save. Its 5,120-byte payload has
+1,024 bytes of register slots, followed by the 4,096 bytes of TMEM read
+back after draining the renderer. Each used slot is a little-endian u32.
+In order, the fields are scissor (4 slots), combiner inputs (16), raster
+flags/dither/texture size/format (4), two blend cycles (8), blend flags
+and coverage/Z modes (3), texture image (4), framebuffer (5), color and
+depth constants (10), conversion factors (6), RGB key components (9),
+and eight tile size/metadata records (14 slots per tile). Unused slots are
+zero. Renderer streams and Vulkan resource handles are reconstructed or
+derived. This chunk adds 5,132 bytes including its header. With ParaLLEl-RDP
+the total increase for the model is 5,156 bytes.

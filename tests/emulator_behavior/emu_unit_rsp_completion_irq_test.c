@@ -89,6 +89,8 @@ static unsigned int CALL run_task(unsigned int cycles)
     return 0;
 }
 
+static void run_slice(unsigned budget) { run_task(budget); }
+
 /* The plugin's register file, as the savestate and power-on hooks see it. */
 static struct rsp_arch_state plugin_state;
 static unsigned plugin_resets;
@@ -114,6 +116,7 @@ static void reset(void)
     g_dev.sp.mem[0xfc0 / 4] = 2;
     g_dev.r4300.mi.regs[MI_INTR_MASK_REG] = MI_INTR_SP;
     rsp.doRspCycles = run_task;
+    rsp.runSlice = run_slice;
     task = COMPLETE;
 }
 
@@ -392,6 +395,24 @@ int main(void)
         assert(g_dev.sp.rsp_task_locked == 1 && get_event(SP_INT) == 1100);
         read_rsp_regs(&g_dev.sp, 0x10, &status);
         assert(get_event(SP_INT) == 1100);
+    }
+
+    /* Run two consecutive tasks on independent slice events. Both BREAKs
+     * are observed and acknowledged before the next task is issued. */
+    reset();
+    g_dev.sp.timeslice = 1;
+    for (unsigned i = 0; i < 2; ++i) {
+        uint32_t status;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        read_rsp_regs(&g_dev.sp, 0x10, &status);
+        assert(!(status & SP_STATUS_HALT) && runs == i);
+        g_cp0_regs[CP0_COUNT_REG] = get_event(RSP_SLICE_INT);
+        gen_interrupt();
+        assert(runs == i + 1 && (g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_BROKE));
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_SP);
+        write_rsp_regs(&g_dev.sp, 0x10, 8, UINT32_MAX);
+        assert(!(g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_SP));
+        assert(!has_interrupt_event(SP_INT) && !has_interrupt_event(RSP_SLICE_INT));
     }
     return 0;
 }

@@ -5,7 +5,9 @@
  * (n64-systemtest rsp/op_break.rs and rsp/registers.rs; ares rsp.cpp).
  * MFC0 of SP_SEMAPHORE is a test-and-set; a free lock is acquired without
  * stopping the task, and only a lock held elsewhere makes the task yield
- * (ares rsp/io.cpp SP_SEMAPHORE). */
+ * (ares rsp/io.cpp SP_SEMAPHORE).
+ * A DMEM-to-RDRAM DMA announces each row through BeforeDramWrite before
+ * writing it, so the RDRAM guard can order it (ri/rdram_guard.h). */
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +36,31 @@ static uint32_t regs[32];
 static unsigned interrupt_checks;
 
 static void check_interrupts(void) { ++interrupt_checks; }
+
+static uint32_t hook_address[4], hook_length[4], hook_seen[4];
+static unsigned hook_calls;
+
+static uint32_t read_address[4];
+static unsigned read_calls;
+
+static void before_dram_read(uint32_t address, uint32_t length)
+{
+	(void)length;
+	if (read_calls < 4)
+		read_address[read_calls] = address;
+	++read_calls;
+}
+
+static void before_dram_write(uint32_t address, uint32_t length)
+{
+	if (hook_calls < 4)
+	{
+		hook_address[hook_calls] = address;
+		hook_length[hook_calls] = length;
+		hook_seen[hook_calls] = rdram[(address & 0xfff) / 4];
+	}
+	++hook_calls;
+}
 
 static void expect(const char *what, uint32_t actual, uint32_t expected)
 {
@@ -70,6 +97,8 @@ static void initiate(void)
 	info.DPC_PIPEBUSY_REG = &regs[22];
 	info.DPC_TMEM_REG = &regs[23];
 	info.CheckInterrupts = check_interrupts;
+	info.BeforeDramWrite = before_dram_write;
+	info.BeforeDramRead = before_dram_read;
 	parallelRSPInitiateRSP(info, nullptr);
 }
 
@@ -189,5 +218,50 @@ int main()
 	expect("acquired after release", sp_memory[0], 1);
 	expect("lock held by the task", regs[7], 1);
 	expect("finished", regs[4], BROKE | HALT);
+
+	/* Two 8-byte rows from DMEM 0x100 to RDRAM 0x80 and 0x90 (skip 8). */
+	reset(0);
+	hook_calls = 0;
+	std::memset(rdram, 0, sizeof(rdram));
+	rdram[0x80 / 4] = 0x0a0a0a0a;
+	rdram[0x90 / 4] = 0x0b0b0b0b;
+	sp_memory[0x100 / 4] = 0x11111111;
+	sp_memory[0x108 / 4] = 0x22222222;
+	instruction(0, 0x34010100);  /* ORI at, zero, 0x100 */
+	instruction(4, 0x40810000);  /* MTC0 at, SP_MEM_ADDR */
+	instruction(8, 0x34010080);  /* ORI at, zero, 0x80 */
+	instruction(12, 0x40810800); /* MTC0 at, SP_DRAM_ADDR */
+	instruction(16, 0x3c010080); /* LUI at, 0x80: skip 8 */
+	instruction(20, 0x34211007); /* ORI at, at, 0x1007: two rows of 8 */
+	instruction(24, 0x40811800); /* MTC0 at, SP_WR_LEN */
+	instruction(28, 0x0000000d);
+	parallelRSPDoRspCycles(100);
+	expect("hook calls", hook_calls, 2);
+	expect("row 0 span", hook_address[0], 0x80);
+	expect("row 0 length", hook_length[0], 8);
+	expect("row 0 old word", hook_seen[0], 0x0a0a0a0a);
+	expect("row 1 span", hook_address[1], 0x90);
+	expect("row 1 old word", hook_seen[1], 0x0b0b0b0b);
+	expect("row 1 written", rdram[0x90 / 4], 0x22222222);
+	expect("no read hook for DMEM to RDRAM", read_calls, 0);
+
+	/* And back: RDRAM to DMEM announces each row before reading it. */
+	reset(0);
+	read_calls = 0;
+	hook_calls = 0;
+	instruction(0, 0x34010200);  /* ORI at, zero, 0x200 */
+	instruction(4, 0x40810000);  /* MTC0 at, SP_MEM_ADDR */
+	instruction(8, 0x34010080);  /* ORI at, zero, 0x80 */
+	instruction(12, 0x40810800); /* MTC0 at, SP_DRAM_ADDR */
+	instruction(16, 0x3c010080); /* LUI at, 0x80: skip 8 */
+	instruction(20, 0x34211007); /* ORI at, at, 0x1007: two rows of 8 */
+	instruction(24, 0x40811000); /* MTC0 at, SP_RD_LEN */
+	instruction(28, 0x0000000d);
+	parallelRSPDoRspCycles(100);
+	expect("read hook calls", read_calls, 2);
+	expect("read row 0", read_address[0], 0x80);
+	expect("read row 1", read_address[1], 0x90);
+	expect("no write hook for RDRAM to DMEM", hook_calls, 0);
+	expect("row read", sp_memory[0x208 / 4], 0x22222222);
 	return 0;
 }

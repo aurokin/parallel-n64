@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 #include "m64p_plugin.h"
 #include "plugin/plugin.h"
@@ -18,6 +19,10 @@
 extern "C"
 {
 unsigned int cxd4DoRspCycles(unsigned int cycles);
+void cxd4_run_slice(unsigned instructions);
+void parallelRSPRunSlice(unsigned instructions);
+unsigned parallelRSPRunPrivate(unsigned instructions);
+void parallelRSPIMEMChanged(void);
 void cxd4InitiateRSP(RSP_INFO info, unsigned int *cycle_count);
 int cxd4GetState(struct rsp_arch_state *state);
 void cxd4SetState(const struct rsp_arch_state *state);
@@ -52,7 +57,9 @@ alignas(16) static uint32_t sp_memory[0x2000 / 4];
 alignas(16) static uint32_t rdram[0x1000 / 4];
 static uint32_t regs[32];
 
+static unsigned submissions;
 static void check_interrupts(void) {}
+static void submit_rdp(void) { ++submissions; }
 
 static void fail(const char *what)
 {
@@ -75,6 +82,7 @@ static void initiate()
 	for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++)
 		*slots[i] = &regs[i];
 	info.CheckInterrupts = check_interrupts;
+	info.ProcessRdpList = submit_rdp;
 	cxd4InitiateRSP(info, nullptr);
 	parallelRSPInitiateRSP(info, nullptr);
 }
@@ -272,9 +280,384 @@ static void same(const char *what, const Result &x, const Result &y)
 	}
 }
 
+/* Save exactly before a taken branch's delay slot. The straight-line path
+ * overwrites r2, so losing the target changes both DMEM and the final state. */
+static Result sliced(bool reload)
+{
+    start(cxd4);
+    uint32_t program[] = {
+        ori(2,0,7), 0x10000002, addiu(2,2,1), ori(2,0,13), sw(2,0), 0x0000000d
+    };
+    std::memcpy(sp_memory + 0x1000 / 4, program, sizeof(program));
+    cxd4_run_slice(2);
+    if (reload) {
+        rsp_arch_state saved = {}, decoded = {};
+        if (!cxd4.get(&saved) || !saved.pending_branch)
+            fail("expected to save before the delay slot");
+        uint32_t memory[0x2000 / 4], registers[32], lock;
+        std::memcpy(memory, sp_memory, sizeof(memory));
+        std::memcpy(registers, regs, sizeof(registers));
+        clobber(cxd4);
+        unsigned char payload[RSP_TRAILER_PAYLOAD];
+        rsp_state_encode(&saved,0,payload);
+        rsp_state_decode(payload,&decoded,&lock);
+        std::memcpy(sp_memory,memory,sizeof(memory));
+        std::memcpy(regs,registers,sizeof(registers));
+        cxd4.set(&decoded);
+    }
+    cxd4_run_slice(3);
+    if (sp_memory[0] != 8 || !(regs[STATUS] & 1))
+        fail("sliced task did not execute its delay slot and finish");
+    return finish(cxd4,2);
+}
+
+struct Snapshot
+{
+	rsp_arch_state state;
+	uint32_t memory[sizeof(sp_memory) / 4];
+	uint32_t registers[sizeof(regs) / 4];
+	uint32_t ram[sizeof(rdram) / 4];
+	unsigned submits;
+};
+
+static Snapshot capture(const Plugin &engine)
+{
+	Snapshot snap = {};
+	if (!engine.get(&snap.state))
+		fail("could not export a budget exit");
+	std::memcpy(snap.memory, sp_memory, sizeof(sp_memory));
+	std::memcpy(snap.registers, regs, sizeof(regs));
+	std::memcpy(snap.ram, rdram, sizeof(rdram));
+	snap.submits = submissions;
+	return snap;
+}
+
+static void restore(const Plugin &engine, const Snapshot &snap)
+{
+	engine.set(&snap.state);
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	std::memcpy(sp_memory, snap.memory, sizeof(sp_memory));
+	std::memcpy(regs, snap.registers, sizeof(regs));
+	std::memcpy(rdram, snap.ram, sizeof(rdram));
+	submissions = snap.submits;
+}
+
+static uint32_t mtc0(unsigned rt, unsigned rd) { return 0x40800000 | rt << 16 | rd << 11; }
+
+enum class Fragment { vector, devices, overlay, branches, nested_condition, vector_latches, dma_address, unmapped_dma };
+
+static void budget_boundaries(Fragment fragment)
+{
+	start(cxd4);
+	submissions = 0;
+	if (fragment == Fragment::devices)
+	{
+		// JR's delay slot sets a signal. Loop over a held semaphore,
+		// thaw a frozen display list, DMA into DMEM, and BREAK in a delay slot.
+		const uint32_t program[] = {
+			ori(3, 0, 20), ori(2, 0, 0x400), 0x00600008, mtc0(2, 4), 0x0000000d,
+			ori(4, 0, 4), 0x40053800, addiu(4, 4, -1), 0x1c80fffd, MFC0_STATUS_T0,
+			ori(6, 0, 8), mtc0(6, 11), mtc0(0, 8), mtc0(6, 9), ori(6, 0, 4), mtc0(6, 11),
+			mtc0(0, 0), mtc0(0, 1), mtc0(0, 2), 0x10000002, 0x0000000d, 0, 0,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+		rdram[0] = 0x89abcdef;
+		regs[STATUS] = 0x40;
+	}
+	if (fragment == Fragment::overlay)
+	{
+		// The DMA overwrites two instructions already translated into the
+		// currently executing block. Its register destination is in IMEM.
+		const uint32_t program[] = {
+			ori(2, 0, 0x1018), mtc0(2, 0), mtc0(0, 1), mtc0(0, 2),
+			ori(4, 0, 8), ori(5, 0, 16), 0x0000000d, 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+		rdram[0] = addiu(4, 4, 1);
+		rdram[1] = 0x0000000d;
+	}
+	if (fragment == Fragment::branches || fragment == Fragment::nested_condition)
+	{
+		// A taken branch in a taken branch's delay slot. Resume the
+		// second delay slot at the first branch's destination.
+		const uint32_t program[] = {
+			0x08000004, 0x0c000006, 0x0000000d, 0x0000000d,
+			ori(2, 0, 19), 0x0000000d, sw(2, 0), 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+	}
+	if (fragment == Fragment::nested_condition)
+		reinterpret_cast<uint32_t *>(info.IMEM)[1] = 0x10000004; // BEQ zero,zero,6 in J's slot
+	if (fragment == Fragment::vector_latches)
+	{
+		rsp_arch_state state = {};
+		cxd4.get(&state);
+		const uint16_t hi[] = {1, 0xfffe, 0, 0xffff};
+		const uint16_t mid[] = {0x7fff, 0x8000, 0x7fff, 0x8000};
+		for (unsigned i = 0; i < 4; i++)
+		{
+			state.acc[0][i] = hi[i];
+			state.acc[1][i] = mid[i];
+			state.acc[2][i] = 0x1234;
+		}
+		state.vr[1][0] = 0x8787;
+		cxd4.set(&state);
+		const uint32_t program[] = {
+			cop2(0x0c, 2, 0, 0, 0), cop2(0x0e, 3, 0, 0, 0),
+			cop2(0x32, 4, 0, 1, 0), cop2(0x31, 5, 0, 1, 0),
+			cop2(0x30, 6, 0, 0, 0), cop2(0x34, 7, 0, 0, 0), 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+	}
+	if (fragment == Fragment::dma_address)
+	{
+		const uint32_t program[] = {
+			0x3c028123, ori(2, 2, 0x456f), mtc0(2, 0), mtc0(2, 1),
+			0x40030000, 0x40040800, 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+	}
+	if (fragment == Fragment::unmapped_dma)
+	{
+		const uint32_t program[] = {
+			0x3c020080, ori(2, 2, 16), mtc0(0, 0), mtc0(2, 1), mtc0(0, 2),
+			mtc0(2, 1), mtc0(0, 3), 0x3c0200ff, ori(2, 2, 0xfff8),
+			mtc0(2, 1), ori(3, 0, 15), mtc0(3, 2), 0x0000000d,
+		};
+		std::memcpy(info.IMEM, program, sizeof(program));
+		rdram[0] = 0x87654321;
+		rdram[4] = 0xfeedface;
+		sp_memory[2] = 0x12345678;
+		regs[STATUS] = 4;
+		regs[6] = 1;
+	}
+	const Snapshot initial = capture(cxd4);
+	for (unsigned stride : {1u, 2u, 3u, 7u, 17u, 64u})
+	{
+		restore(cxd4, initial);
+		std::vector<Snapshot> expected;
+		do
+		{
+			cxd4_run_slice(stride);
+			expected.push_back(capture(cxd4));
+			if (expected.size() > 256)
+				fail("reference fragment did not complete");
+		} while (!(regs[STATUS] & 1));
+		if (fragment == Fragment::devices && (submissions != 1 || sp_memory[0] != 0x89abcdef || regs[9] != 1))
+			fail("expected one thawed submission, one DMA and a BREAK interrupt");
+		if (fragment == Fragment::overlay && expected.back().state.sr[4] != 9)
+			fail("the DMA patch did not execute");
+		if (fragment == Fragment::nested_condition && sp_memory[0] != 19)
+			fail("second branch lost its predicate");
+		if (fragment == Fragment::branches && (sp_memory[0] != 19 || expected.back().state.sr[31] != 12))
+			fail("branch in a delay slot did not execute both targets");
+
+		if (fragment == Fragment::vector_latches)
+		{
+			const rsp_arch_state &end = expected.back().state;
+			const uint16_t lanes[] = {0xffff, 0, 0x1234, 0x1234};
+			if (std::memcmp(end.vr[2], lanes, sizeof(lanes)) || std::memcmp(end.vr[3], lanes, sizeof(lanes)))
+				fail("VMADL/VMADN must saturate on overflow of the entire accumulator");
+			if (end.div_in != 0x8787 || end.dp != 0)
+				fail("a completed divide must leave the high input latch intact");
+		}
+		if (fragment == Fragment::dma_address &&
+		    (expected.back().state.sr[3] != 0x568 || expected.back().state.sr[4] != 0x234568))
+			fail("reserved DMA address bits read back before a transfer");
+		if (fragment == Fragment::unmapped_dma &&
+		    (sp_memory[0] || rdram[4] != 0xfeedface || sp_memory[4] || sp_memory[6] != rdram[0] ||
+		     (regs[STATUS] & 4) || regs[6]))
+			fail("SP DMA must ignore absent memory and wrap its 24-bit address");
+		for (bool import_each_cut : {false, true})
+		{
+			restore(parallel, initial);
+			for (size_t i = 0; i < expected.size(); ++i)
+			{
+				if (i && import_each_cut) restore(parallel, expected[i - 1]);
+				parallelRSPRunSlice(stride);
+				const Snapshot actual = capture(parallel);
+				const Snapshot &want = expected[i];
+				if (std::memcmp(&want, &actual, sizeof(want)))
+				{
+					std::fprintf(stderr, "fragment %d budget %u cut %zu import %d PC %x/%x pending %u/%u target %x/%x\n",
+					    int(fragment), stride, i, import_each_cut, want.registers[PC], actual.registers[PC],
+					    want.state.pending_branch, actual.state.pending_branch, want.state.branch_target, actual.state.branch_target);
+					fail("the engines disagree at a slice boundary");
+				}
+			}
+		}
+	}
+}
+
+/* The CPU sets SIG0 while the microcode polls, then clears it after the
+ * RSP has sampled it. SIG1 and BREAK are separate observable boundaries.
+ * A second BREAK after the CPU's acknowledgement must assert MI.SP anew. */
+static std::vector<Snapshot> yield_handoff(const Plugin &engine, void (*run_slice)(unsigned))
+{
+	start(engine);
+	uint32_t program[] = {
+		MFC0_STATUS_T0, 0x31080080, 0x1100fffd, 0,
+		ori(1, 0, 0x1000), mtc0(1, 4), 0x0000000d,
+		ori(1, 0, 0x4000), mtc0(1, 4), 0x0000000d,
+	};
+	std::memcpy(info.IMEM, program, sizeof(program));
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	regs[STATUS] = 0x40;
+	std::vector<Snapshot> cuts;
+	auto step = [&](unsigned credits) {
+		run_slice(credits);
+		cuts.push_back(capture(engine));
+	};
+	step(4);
+	if ((regs[PC] & 0xffc) || regs[STATUS] != 0x40 || regs[9])
+		fail("polling task must still be running before the CPU requests yield");
+	regs[STATUS] |= 0x80;
+	step(3);
+	regs[STATUS] &= ~0x80u;
+	step(3);
+	if (regs[STATUS] != 0x140 || regs[9])
+		fail("microcode must publish its sampled yield before BREAK");
+	step(1);
+	if (regs[STATUS] != 0x143 || regs[9] != 1)
+		fail("first BREAK did not assert MI.SP");
+	regs[9] = 0;
+	regs[STATUS] = 0x40;
+	step(2);
+	if (regs[STATUS] != 0x240 || regs[9])
+		fail("previous acknowledgement did not separate the two completions");
+	step(1);
+	if (regs[STATUS] != 0x243 || regs[9] != 1)
+		fail("second BREAK did not independently assert MI.SP");
+	return cuts;
+}
+
+// Read-only polling may repeat within one slice. A CPU write between cuts
+// and a loop-carried load must still change the instruction that exits.
+static std::vector<Snapshot> poll_handoff(const Plugin &engine, void (*run)(unsigned))
+{
+	start(engine);
+	submissions = 0;
+	const uint32_t program[] = {
+		0x40045000, 0x8c050000, 0x1085fffd, 0, 0x40003800, 0x40063800, 0x0000000d
+	};
+	std::memcpy(info.IMEM, program, sizeof(program));
+	sp_memory[0] = regs[12] = 0x80100000;
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	std::vector<Snapshot> cuts;
+	for (unsigned budget : {65u, 127u, 29u, 80u})
+	{
+		run(budget);
+		cuts.push_back(capture(engine));
+		if (regs[STATUS] & 1) fail("left a stable CP0 polling loop");
+	}
+	regs[12] = 0x80300000;
+	run(16);
+	cuts.push_back(capture(engine));
+	if (!(regs[STATUS] & 1) || cuts.back().state.sr[4] != regs[12] ||
+	    regs[7] != 1 || cuts.back().state.sr[6] != 1)
+		fail("lost an external DPC update or a semaphore read to zero");
+
+	// Chase DMEM pointers. The LW uses the previous iteration's result.
+	start(engine);
+	const uint32_t chase[] = {0x40045000, 0x8ca50000, 0x1485fffd, 0, 0x0000000d};
+	std::memcpy(info.IMEM, chase, sizeof(chase));
+	for (unsigned i = 0; i <= 32; ++i) sp_memory[i] = 4 * (i + 1);
+	regs[12] = 128;
+	if (&engine == &parallel) parallelRSPIMEMChanged();
+	run(99);
+	cuts.push_back(capture(engine));
+	run(64);
+	cuts.push_back(capture(engine));
+	if (!(regs[STATUS] & 1) || cuts.back().state.sr[5] != 128)
+		fail("a loop-carried DMEM load was skipped");
+	return cuts;
+}
+
+// paraLLEl-RSP's private run (rsp_plugin_functions.runPrivate) stops before
+// any MTC0, a semaphore read or BREAK, including an MTC0 in a delay slot with
+// the branch still pending, and leaves exactly the state CXD4 reaches after
+// issuing the same number of instructions. Each stop is then taken as an
+// ordinary one-instruction slice on both engines.
+static void private_handoff()
+{
+	const uint32_t program[] = {
+		ori(1, 0, 5), addiu(1, 1, 1), sw(1, 0), MFC0_STATUS_T0,
+		0x10000002, mtc0(1, 0), ori(6, 0, 6),        // BEQ zero, zero, +2; MTC0 in the slot
+		ori(3, 0, 7), 0x40043800, ori(5, 0, 9), 0x0000000d,
+	};
+	struct Step { unsigned private_max, expect, ordinary; };
+	const Step steps[] = {
+		{ 3, 3, 0 },    // a short limit is honoured
+		{ 100, 2, 1 },  // stops before the delay-slot MTC0, which then runs
+		{ 100, 1, 1 },  // the branch target, then the semaphore read
+		{ 100, 1, 1 },  // up to BREAK
+	};
+	start(cxd4);
+	std::memcpy(info.IMEM, program, sizeof(program));
+	regs[STATUS] = 0x40;
+	start(parallel);
+	std::memcpy(info.IMEM, program, sizeof(program));
+	parallelRSPIMEMChanged();
+	regs[STATUS] = 0x40;
+	// Both engines share the register block and SP memory, so each step
+	// starts from the same snapshot on each.
+	Snapshot jit = capture(parallel);
+	for (const Step &step : steps)
+	{
+		const Snapshot before = jit;
+		restore(parallel, before);
+		const unsigned issued = parallelRSPRunPrivate(step.private_max);
+		if (issued != step.expect)
+			fail("the private run stopped at the wrong instruction");
+		if (step.ordinary)
+			parallelRSPRunSlice(step.ordinary);
+		jit = capture(parallel);
+		restore(cxd4, before);
+		cxd4_run_slice(issued + step.ordinary);
+		const Snapshot reference = capture(cxd4);
+		if (std::memcmp(&reference, &jit, sizeof(Snapshot)))
+			fail("a private run disagrees with CXD4");
+	}
+	if (regs[STATUS] != 0x43 || jit.state.sr[5] != 9 || jit.state.sr[6] != 0 || regs[7] != 1)
+		fail("the private-run program did not finish as written");
+}
+
+static void patch_suspended_code()
+{
+	start(parallel);
+	uint32_t *imem = reinterpret_cast<uint32_t *>(info.IMEM);
+	imem[0] = ori(1, 0, 1);
+	imem[1] = addiu(1, 1, 1);
+	imem[2] = 0x0000000d;
+	parallelRSPIMEMChanged();
+	parallelRSPRunSlice(1);
+	imem[1] = addiu(1, 1, 8);
+	parallelRSPIMEMChanged();
+	parallelRSPRunSlice(2);
+	if (capture(parallel).state.sr[1] != 9)
+		fail("continued into a stale instruction after an external IMEM write");
+}
+
 int main()
 {
 	initiate();
+	for (Fragment fragment : {Fragment::vector, Fragment::devices, Fragment::overlay, Fragment::branches, Fragment::nested_condition,
+	                          Fragment::vector_latches, Fragment::dma_address, Fragment::unmapped_dma})
+		budget_boundaries(fragment);
+	const auto reference = yield_handoff(cxd4, cxd4_run_slice);
+	const auto candidate = yield_handoff(parallel, parallelRSPRunSlice);
+	for (size_t i = 0; i < reference.size(); i++)
+		if (std::memcmp(&reference[i], &candidate[i], sizeof(Snapshot)))
+			fail("the engines disagree at the CPU yield handoff");
+	const auto interpreter_polls = poll_handoff(cxd4, cxd4_run_slice);
+	const auto jit_polls = poll_handoff(parallel, parallelRSPRunSlice);
+	for (size_t i = 0; i < interpreter_polls.size(); ++i)
+		if (std::memcmp(&interpreter_polls[i], &jit_polls[i], sizeof(Snapshot)))
+			fail("the engines disagree inside a CP0 polling loop");
+	private_handoff();
+	patch_suspended_code();
+    const Result original = sliced(false);
+    same("CXD4 mid-slice reload", original, sliced(true));
 	const Result c = uninterrupted(cxd4);
 	const Result p = uninterrupted(parallel);
 	if (c.runs != 3)

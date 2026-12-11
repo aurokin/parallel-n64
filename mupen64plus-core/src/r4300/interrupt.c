@@ -227,7 +227,22 @@ void add_interrupt_event(int type, unsigned int delay)
    add_interrupt_event_count(type, g_cp0_regs[CP0_COUNT_REG] + delay);
 }
 
+static void queue_event(int type, unsigned int count, int check_duplicate);
+
 void add_interrupt_event_count(int type, unsigned int count)
+{
+   queue_event(type, count, 1);
+}
+
+/* For an event whose only queued instance the caller has just taken off the
+ * queue (the Count-budgeted RSP's periodic wake): skips the duplicate scan,
+ * whose only effect is a warning. The placement is add_interrupt_event's. */
+void add_unique_interrupt_event(int type, unsigned int delay)
+{
+   queue_event(type, g_cp0_regs[CP0_COUNT_REG] + delay, 0);
+}
+
+static void queue_event(int type, unsigned int count, int check_duplicate)
 {
    struct node* event;
    struct node* e;
@@ -237,7 +252,7 @@ void add_interrupt_event_count(int type, unsigned int count)
 
    if(g_cp0_regs[CP0_COUNT_REG] > UINT32_C(0x80000000)) SPECIAL_done = 0;
 
-   if (get_event(type))
+   if (check_duplicate && get_event(type))
    {
       DebugMessage(M64MSG_WARNING, "two events of type 0x%x in interrupt queue", type);
    }
@@ -430,6 +445,7 @@ void translate_event_queue(unsigned int base)
    }
    /* The VI keeps the Count of its next interrupt to schedule the one after
     * and to compute VI_CURRENT; it moves with the queue. */
+   if (g_dev.sp.active) g_dev.sp.last_count += base - g_cp0_regs[CP0_COUNT_REG];
    g_dev.vi.next_vi = (g_dev.vi.next_vi - g_cp0_regs[CP0_COUNT_REG]) + base;
    /* Count writes change the epoch, preserving elapsed time for the RDP. */
    g_dev.dp.dpc_clock_last_count += base - g_cp0_regs[CP0_COUNT_REG];
@@ -633,6 +649,7 @@ static void nmi_int_handler(void)
    g_cp0_regs[CP0_CAUSE_REG]  = 0x00000000;
    /* simulate the soft reset code which would run from the PIF ROM */
    pifbootrom_hle_execute(&g_dev);
+   g_dev.sp.active = 0;
    /* clear all interrupts, reset interrupt counters back to 0 */
    g_dev.dp.dpc_clock_last_count -= g_cp0_regs[CP0_COUNT_REG];
    g_cp0_regs[CP0_COUNT_REG] = 0;
@@ -677,6 +694,83 @@ static void nmi_int_handler(void)
 #endif
 }
 
+
+#if defined(__x86_64__) && defined(DYNAREC) && !defined(NEW_DYNAREC)
+#define RSP_IDLE_BATCHING 1
+#include "plugin/plugin.h"
+
+/* Count-budgeted RSP work across idle CPU wakes.
+ *
+ * The regular schedule wakes the RSP every 48 Count (rsp_slice_event). While
+ * the x86-64 recompiler sits in an idle self-branch (BEQ zero, zero or J to
+ * itself, NOP slot) those wakes are evenly spaced: each dispatch comes
+ * 48 + 2 * CountPerOp Count after the last, the 48 the wake asks for plus the
+ * branch and its slot. The loop touches no memory, so until the next queued
+ * event nothing can observe the RSP. Its private instructions (everything but
+ * BREAK, MTC0 and a semaphore read; rsp_plugin_functions.runPrivate stops
+ * before one) can therefore run ahead across those wakes, and Count can jump
+ * to the wake at which the regular schedule would issue the first
+ * instruction that is not private, or to the last wake before the next event.
+ * rsp_idle_slice_event then performs that wake as usual. The RSP, CPU and
+ * queue state afterwards are those of the regular schedule.
+ *
+ * Returns the instructions issued ahead (0 when the conditions do not hold:
+ * another engine or RSP plugin, a pending frame end or delay slot, a branch
+ * that is not the idle form, or a wake that is not recent). */
+static unsigned run_idle_private(void)
+{
+   struct rsp_core *sp = &g_dev.sp;
+   uint32_t now = g_cp0_regs[CP0_COUNT_REG];
+   uint32_t pc, *op, initial_ticks;
+   unsigned stride, steps, maximum, consumed;
+
+   if (!sp->active || !rsp.runPrivate ||
+       r4300emu != CORE_DYNAREC || frame_end_pending || frame_end_forced ||
+       g_dev.r4300.delay_slot || interrupt_unsafe_state || dyna_interp ||
+       no_compiled_jump || stop || !PC || PC->addr != last_addr ||
+       !(PC->ops == current_instruction_table.BEQ_IDLE ||
+         PC->ops == current_instruction_table.J_IDLE))
+      return 0;
+   pc = PC->addr;
+   if ((pc & 0xc0000000) != 0x80000000 || (pc & 0x1fffffffu) >= 0x7ffffc ||
+       (pc & 0xfff) == 0xffc || invalid_code[pc >> 12] ||
+       !q.first || !next_interrupt || next_interrupt <= now ||
+       next_interrupt - now > 0x40000000 || now - sp->last_count > 1024 ||
+       count_per_op == 0 || count_per_op > 16)
+      return 0;
+   /* The words themselves, not just the decoded op: BEQ zero, zero, -1 or
+    * J to itself, then a NOP. */
+   op = g_dev.ri.rdram.dram + ((pc & 0x7fffff) >> 2);
+   if (op[1] || (op[0] != 0x1000ffff && op[0] != (0x08000000 | ((pc >> 2) & 0x3ffffff))))
+      return 0;
+
+   stride = 48 + 2 * count_per_op;
+   steps = (next_interrupt - now - 1) / stride;
+   if (steps > 64)
+      steps = 64;
+   if (!steps)
+      return 0;
+   /* Budget the regular schedule grants by the last of those wakes. */
+   initial_ticks = 4 * (now - sp->last_count) + sp->phase;
+   maximum = (initial_ticks + 4 * stride * steps) / 3;
+   consumed = rsp.runPrivate(maximum);
+   if (consumed != maximum)
+   {
+      /* The first wake whose budget reaches the stopping instruction. */
+      unsigned first_barrier = 3 * (consumed + 1);
+      steps = first_barrier <= initial_ticks ? 0 :
+              (first_barrier - initial_ticks + 4 * stride - 1) / (4 * stride);
+   }
+   g_cp0_regs[CP0_COUNT_REG] = now + stride * steps;
+   if (consumed)
+   {
+      ++rsp_slice_stats.idle_batches;
+      rsp_slice_stats.idle_skipped += steps;
+      rsp_slice_stats.idle_issued += consumed;
+   }
+   return consumed;
+}
+#endif
 
 void gen_interrupt(void)
 {
@@ -768,6 +862,15 @@ void gen_interrupt(void)
       case AI_INT:
          remove_interrupt_event();
          ai_end_of_dma_event(&g_dev.ai);
+         break;
+
+      case RSP_SLICE_INT:
+         remove_interrupt_event();
+#ifdef RSP_IDLE_BATCHING
+         rsp_idle_slice_event(&g_dev.sp, run_idle_private());
+#else
+         rsp_slice_event(&g_dev.sp);
+#endif
          break;
 
       case SP_INT:

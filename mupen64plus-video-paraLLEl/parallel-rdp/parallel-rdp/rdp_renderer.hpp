@@ -107,6 +107,7 @@ enum class HiresDrawClass : uint8_t
 
 class Renderer : public Vulkan::DebugChannelInterface
 {
+	friend class CommandProcessor; // save/restore the architectural registers after draining the ring
 public:
 	explicit Renderer(CommandProcessor &processor);
 	~Renderer();
@@ -152,6 +153,8 @@ public:
 	// Counts the submissions that can write native hidden RDRAM (every flush
 	// that renders); a savestate reuses its last readback while it is unchanged.
 	uint64_t get_hidden_rdram_write_count() const { return hidden_rdram_writes.load(); }
+	// Statistics: command buffers submitted to the GPU queue.
+	uint64_t get_queue_submit_count() const { return queue_submits.load(std::memory_order_relaxed); }
 	HiresReplacement &get_hires() { return hires; }
 	const HiresReplacement &get_hires() const { return hires; }
 
@@ -349,6 +352,7 @@ private:
 	unsigned buffer_instance = 0;
 	uint32_t base_primitive_index = 0;
 	std::atomic<uint64_t> hidden_rdram_writes{0};
+	std::atomic<uint64_t> queue_submits{0};
 	unsigned pending_render_passes = 0;
 	unsigned pending_render_passes_upscaled = 0;
 	unsigned pending_primitives = 0;

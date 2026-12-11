@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "../ri/rdram_guard.h"
 #include "flashram.h"
 #include "pi_controller.h"
 
@@ -80,6 +81,7 @@ static void flashram_command(struct pi_controller *pi, uint32_t command)
                break;
             case FLASHRAM_MODE_WRITE:
                {
+                  rdram_guard_before_dma_read(flashram->write_pointer, 128);
                   for(i = 0; i < 128; ++i)
                   {
                      const unsigned int flash_i = (flashram->erase_offset+i)^S8;
@@ -169,6 +171,7 @@ void dma_read_flashram(struct pi_controller *pi)
    switch (flashram->mode)
    {
       case FLASHRAM_MODE_STATUS:
+         rdram_guard_before_dma(pi->regs[PI_DRAM_ADDR_REG], 8);
          invalidate_rdram_dma(pi->regs[PI_DRAM_ADDR_REG] & ~3u, 8);
          rdram_safe_write_word(dram, pi->regs[PI_DRAM_ADDR_REG], (uint32_t)(flashram->status >> 32));
          rdram_safe_write_word(dram, pi->regs[PI_DRAM_ADDR_REG] + 4, (uint32_t)flashram->status);
@@ -177,6 +180,7 @@ void dma_read_flashram(struct pi_controller *pi)
          length = (pi->regs[PI_WR_LEN_REG] & 0xffffff) + 1;
          dram_addr = pi->regs[PI_DRAM_ADDR_REG];
          cart_addr = ((pi->regs[PI_CART_ADDR_REG]-0x08000000)&0xffff)*2;
+         rdram_guard_before_dma(dram_addr, length);
 
          invalidate_rdram_dma(dram_addr, length);
          for (i = 0; i < length; ++i)

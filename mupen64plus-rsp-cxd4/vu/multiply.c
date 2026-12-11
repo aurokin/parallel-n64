@@ -26,6 +26,16 @@
 #define _mm_mullo_epu16(dst, src) \
     _mm_mullo_epi16(dst, src)
 
+/* A low slice is valid only if HI is the sign extension of MID.
+ * Comparing MID with its saturated value misses overflow when MID
+ * itself is 0x7fff or 0x8000. */
+static INLINE v16 clamp_acc_low(v16 hi, v16 mid, v16 lo)
+{
+    v16 valid = _mm_cmpeq_epi16(hi, _mm_srai_epi16(mid, 15));
+    v16 positive = _mm_cmpeq_epi16(_mm_srai_epi16(hi, 15), _mm_setzero_si128());
+    return _mm_or_si128(_mm_and_si128(valid, lo), _mm_andnot_si128(valid, positive));
+}
+
 static INLINE void SIGNED_CLAMP_AM(pi16 VD)
 { /* typical sign-clamp of accumulator-mid (bits 31:16) */
     v16 dst, src;
@@ -89,7 +99,7 @@ static INLINE void SIGNED_CLAMP_AL(pi16 VD)
 
     SIGNED_CLAMP_AM(temp); /* no direct map in SSE, but closely based on this */
     for (i = 0; i < N; i++)
-        cond[i] = (temp[i] != VACC_M[i]); /* result_clamped != result_raw ? */
+        cond[i] = cxd4_budgeted ? VACC_H[i] != (VACC_M[i] >> 15) : temp[i] != VACC_M[i]; /* result_clamped != result_raw ? */
     for (i = 0; i < N; i++)
         temp[i] ^= 0x8000; /* clamps 0x0000:0xFFFF instead of -0x8000:+0x7FFF */
     for (i = 0; i < N; i++)
@@ -511,6 +521,9 @@ VECTOR_OPERATION VMADL(v16 vs, v16 vt)
     acc_hi = _mm_sub_epi16(acc_hi, overflow);
     *(v16 *)VACC_H = acc_hi;
 
+    if (cxd4_budgeted)
+        return clamp_acc_low(acc_hi, acc_md, acc_lo);
+
 /*
  * Do a signed clamp...sort of (VM?DM, VM?DH:  middle; VM?DL, VM?DN:  low).
  *     if (acc_47..16 < -32768) result = -32768 ^ 0x8000;      # 0000
@@ -654,6 +667,9 @@ VECTOR_OPERATION VMADN(v16 vs, v16 vt)
     acc_hi = _mm_add_epi16(acc_hi, prod_hi);
     acc_hi = _mm_sub_epi16(acc_hi, overflow);
     *(v16 *)VACC_H = acc_hi;
+
+    if (cxd4_budgeted)
+        return clamp_acc_low(acc_hi, acc_md, acc_lo);
 
 /*
  * Do a signed clamp...sort of (VM?DM, VM?DH:  middle; VM?DL, VM?DN:  low).

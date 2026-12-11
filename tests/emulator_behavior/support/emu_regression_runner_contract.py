@@ -62,7 +62,7 @@ if sub == "start":
     assert 'video_font_enable = "false"' in config
     if opts["--mode"] == "on":
         assert os.environ["PARALLEL_RDP_HIRES_GPU_BUDGET_MB"] == str(plan.get("budget_mb", 8192))
-        assert "PARALLEL_RDP_HIRES_LOAD" not in os.environ
+        assert os.environ["PARALLEL_RDP_HIRES_LOAD"] == plan.get("hires_load", "sync")
         config = Path(opts["--extra-append-config"]).read_text()
         assert 'video_font_enable = "false"' in config
     (bundle / "captures").mkdir(parents=True, exist_ok=True)
@@ -138,7 +138,8 @@ elif sub == "stop":
         emit("[INFO] Hi-res residency summary: " + plan.get("residency",
              "mode=sync budget=8589934592 resident=3 resident_bytes=128 high_water_bytes=128 "
              "uploads=3 upload_bytes=128 evictions=0 refused_saturated=0 refused_too_large=0 "
-             "decode_failures=0 load_ms_total=1.500 load_ms_max_frame=0.750 heap_usage=0 heap_budget=0."))
+             "decode_failures=0 load_ms_total=1.500 load_ms_max_frame=0.750 heap_usage=0 heap_budget=0 "
+             "pending=0 refused_deferred=0 pending_frames_max=0 load_ms_worker=1.250."))
         counts = plan.get("lookups", "lookups=5 hits=4 misses=1")
         draw_hits = plan.get("draw_hits", 3)
         emit(f"[INFO] Hi-res keying summary: {counts} "
@@ -402,13 +403,24 @@ class RegressionRunnerContract(unittest.TestCase):
         _, records = self.run_runner("isolated", "--select", "field-state")
         rec = records["field-state"]
         env = json.loads((self.root / "isolated" / rec["bundle"] / "session-env.json").read_text())
-        for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "RDP_INHERITED", "PARALLEL_N64_CPUCORE_OVERRIDE"):
+        for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "PARALLEL_RDP_HIRES_LOAD", "RDP_INHERITED",
+                     "PARALLEL_N64_CPUCORE_OVERRIDE"):
             self.assertNotIn(name, env)
         _, records = self.run_runner("explicit", "--select", "field-state", "--env", "RDP_TEST=hello")
         rec = records["field-state"]
         env = json.loads((self.root / "explicit" / rec["bundle"] / "session-env.json").read_text())
         self.assertEqual(env["RDP_TEST"], "hello")
         self.assertEqual(rec["env"], {"RDP_TEST": "hello"})
+        self.assertIn(":env-", rec["condition"])
+
+    def test_async_hires_loading_is_an_explicit_override_of_the_pinned_policy(self):
+        # Every on-mode session is checked for the pinned sync policy by the
+        # fake adapter; here it expects the override instead.
+        _, records = self.run_runner("async-lane", "--select", "boot-power-on", "--env",
+                                     "PARALLEL_RDP_HIRES_LOAD=async", mode="on", plan={"hires_load": "async"})
+        rec = records["boot-power-on"]
+        self.assertEqual(rec["exit_class"], "clean", rec["error"])
+        self.assertEqual(rec["env"], {"PARALLEL_RDP_HIRES_LOAD": "async"})
         self.assertIn(":env-", rec["condition"])
 
     def test_requested_scale_reaches_the_session_and_is_checked(self):

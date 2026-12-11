@@ -187,6 +187,17 @@ separate qualification checks. They are not yet pre-deploy golden coverage.
   The last residency summary is stored in `hires.residency`; timing fields are
   diagnostic only. Frontend notifications are disabled in the appended capture
   config, since Vulkan viewport screenshots can include them.
+- On-mode runs pin `PARALLEL_RDP_HIRES_LOAD=sync`: a replacement is resident at
+  the draw that first uses it, so a capture does not depend on how fast the
+  loader's worker ran
+  ([ADR-0029](../../docs/adr/0029-presented-pass-work-never-stalls-the-frame.md)).
+  `--env PARALLEL_RDP_HIRES_LOAD=async` runs the other wait policy as its own
+  condition. Its RAM and state comparisons gate as usual, because replacement
+  loading never reaches emulated state. Its captures can legitimately show the
+  game's texture where a replacement was still loading, and its hit counts
+  include replacements that were, so never record expectations from an async
+  run; pass `--renderer-change` to review its capture differences instead of
+  failing on them.
 - Sessions stay paused and advance only by explicit frame steps
   ([ADR-0009](../../docs/adr/0009-interactive-adapter-and-deterministic-play.md)).
   Each bundle records its inputs and logs

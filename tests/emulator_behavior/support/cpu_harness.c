@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "api/m64p_types.h"
@@ -74,7 +75,27 @@ static void harness_rsp_set_state(const struct rsp_arch_state *state) { harness_
 
 /* ---- machine ----------------------------------------------------------- */
 static uint32_t harness_rdram[CPU_HARNESS_RDRAM_SIZE / 4];
-static uint8_t harness_rom[0x2000];
+/* The cartridge is 8 KB, followed by inaccessible address space up to the end
+ * of the cartridge window. fast_mem_access does not bound cartridge reads, so
+ * a program that jumps far into the window would otherwise execute whatever
+ * host memory lies there; a generated case can do that, and what it ran
+ * would depend on earlier cases. Now such a fetch faults, every time. */
+#define HARNESS_ROM_SIZE 0x2000
+#define HARNESS_ROM_WINDOW 0x10000000
+static uint8_t *harness_rom;
+static void reserve_rom(void)
+{
+   void *window;
+   if (harness_rom)
+      return;
+   window = mmap(NULL, HARNESS_ROM_WINDOW, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+   if (window == MAP_FAILED || mprotect(window, HARNESS_ROM_SIZE, PROT_READ | PROT_WRITE))
+   {
+      perror("cpu_harness: cartridge window");
+      abort();
+   }
+   harness_rom = (uint8_t *)window;
+}
 static uint8_t harness_eeprom[0x200], harness_sram[0x8000], harness_flash[0x20000];
 static int64_t seeded_gpr[32];
 static uint32_t seeded_cp0[32];
@@ -194,6 +215,7 @@ void cpu_harness_stop(void)
 void cpu_harness_set_boot(const uint32_t *words, size_t count)
 {
    size_t i;
+   reserve_rom();
    memset(harness_rom + 0x40, 0, 0x1000 - 0x40);
    for (i = 0; i < count && 0x40 + 4 * i < 0x1000; ++i)
       ((uint32_t *)harness_rom)[0x40 / 4 + i] = words[i];
@@ -206,7 +228,8 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    uint32_t entry = UINT32_C(0x80000000) | load_address;
 
    memset(harness_rdram, 0, sizeof(harness_rdram));
-   memset(harness_rom, 0, sizeof(harness_rom));
+   reserve_rom();
+   memset(harness_rom, 0, HARNESS_ROM_SIZE);
    harness_rom[0] = 0x80; harness_rom[1] = 0x37; harness_rom[2] = 0x12; harness_rom[3] = 0x40;
    for (i = 0; i < boot_count && 0x40 + 4 * i < 0x1000; ++i)
       ((uint32_t *)harness_rom)[0x40 / 4 + i] = boot_words[i];
@@ -224,7 +247,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
       engine = ENGINE_BLOCK_JIT;
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
-         harness_rom, sizeof(harness_rom),
+         harness_rom, HARNESS_ROM_SIZE,
          NULL, NULL, harness_flash, NULL, NULL, harness_sram,
          harness_rdram, CPU_HARNESS_RDRAM_SIZE,
          NULL, NULL, harness_eeprom, sizeof(harness_eeprom), 0x8000,

@@ -31,6 +31,7 @@
 #include "sram.h"
 #include "../dd/dd_rom.h"
 #include "../main/device_time.h"
+#include "../r4300/interrupt.h"
 
 #ifndef PI_REG
 #define PI_REG(a) ((a & 0xffff) >> 2)
@@ -130,7 +131,7 @@ uint64_t pi_dma_bus_cycles(const struct pi_controller* pi, uint32_t cart, uint32
 static inline void pi_schedule_io_write_end(const struct pi_controller* pi)
 {
    if (pi->device_time)
-      add_device_event(PI_INT, PI_IO_WRITE_CYCLES);
+      schedule_event(PI_INT, mclock_from_rcp(PI_IO_WRITE_CYCLES));
    else
       add_interrupt_event(PI_INT, PI_IO_WRITE_LEGACY_COUNT);
 }

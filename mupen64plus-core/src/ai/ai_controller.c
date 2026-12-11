@@ -25,6 +25,7 @@
 #include "api/audio_backend.h"
 #include "main/device_time.h"
 #include "memory/memory.h"
+#include "r4300/interrupt.h"
 #include "r4300/r4300_core.h"
 #include "ri/ri_controller.h"
 #include "vi/vi_controller.h"
@@ -75,6 +76,20 @@ static uint32_t get_remaining_dma_length(struct ai_controller* ai)
       return 0;
 
    cp0_update_count();
+
+   /* With device time the buffer's duration and what is left of it are in
+    * master units. */
+   if (ai->device_time)
+   {
+      const mclock_t now = master_clock_now();
+      mclock_t end;
+
+      if (!scheduled_event_time(AI_INT, &end) || end <= now)
+         return 0;
+      dma_length = (uint64_t)(end - now) * ai->fifo[0].length / ai->fifo[0].duration;
+      return dma_length & ~7;
+   }
+
    next_ai_event          = get_event(AI_INT);
 
    if (next_ai_event == 0)
@@ -96,7 +111,7 @@ static unsigned int get_dma_duration(struct ai_controller* ai)
    unsigned int samples_per_sec = ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
    unsigned int bytes_per_sample = 4; /* XXX: assume 16bit stereo - should depends on bitrate instead */
    /* estimate cpu counts/sec using VI; the VI's raster keeps no period */
-   unsigned int cpu_counts_per_sec = ai->vi->device_time ? DEVICE_TICK_RATE
+   unsigned int cpu_counts_per_sec = ai->vi->device_time ? (unsigned int)(MCLOCK_HZ / MCLOCK_PER_COUNT)
       : ai->vi->delay * ai->vi->expected_refresh_rate;
 
    uint64_t bytes_per_sec = (uint64_t)bytes_per_sample * samples_per_sec;
@@ -146,8 +161,10 @@ static void do_dma(struct ai_controller* ai, const struct ai_dma* dma)
  * the AI idle, and when the buffer waiting behind the one in progress takes
  * over. Nothing is raised when the last buffer runs out. Back-to-back
  * buffers are timed from one another's ends and carry the fraction of a
- * scheduler tick, so audio neither drifts nor depends on when the event was
+ * master unit, so audio neither drifts nor depends on when the event was
  * handled. A zero-length DMA raises its interrupt and ends a sample later.
+ * The longest buffer (65,534 samples at the slowest DAC rate, 22.1 s) is
+ * inside what the body's 32-bit duration and the scheduler hold.
  *
  * Not modelled: AI_CONTROL's DMA enable holding a buffer back (the bit is
  * only reported in AI_STATUS), and a DACRATE change within a buffer. */
@@ -157,7 +174,7 @@ static void start_dma(struct ai_controller* ai, int from_idle)
    const uint64_t cycles  = (samples != 0 ? samples : 1)
       * (uint64_t)(1 + (ai->regs[AI_DACRATE_REG] & AI_DACRATE_MASK));
    uint64_t remainder;
-   unsigned int now;
+   mclock_t duration;
 
    if (ai->carry)
       ai->fifo[0].address = (ai->fifo[0].address + 0x2000) & UINT32_C(0x00fffff8);
@@ -181,20 +198,20 @@ static void start_dma(struct ai_controller* ai, int from_idle)
    ai->last_read = ai->fifo[0].length;
 
    cp0_update_count();
-   now = r4300_cp0_regs()[CP0_COUNT_REG];
    if (from_idle)
    {
-      ai->dma_end   = now;
+      ai->dma_end   = master_clock_now();
       ai->remainder = 0;
    }
    remainder = ai->remainder;
-   ai->fifo[0].duration = (unsigned int)clock_cycles_to_ticks(cycles, ai->vi->clock, &remainder);
+   duration  = mclock_from_clock(cycles, ai->vi->clock, &remainder);
+   ai->fifo[0].duration = (unsigned int)duration;
    ai->remainder = (unsigned int)remainder;
-   ai->dma_end  += ai->fifo[0].duration;
+   ai->dma_end  += duration;
 
-   /* The queue cannot hold a time already past (the event that ended the
-    * last buffer ran late and this one is short). */
-   add_interrupt_event_count(AI_INT, (int32_t)(ai->dma_end - now) > 0 ? ai->dma_end : now);
+   /* An end already past (the event that ended the last buffer ran late and
+    * this one is short) is due now. */
+   schedule_event_at(AI_INT, ai->dma_end);
 }
 
 /* A length write with device time: the length register holds 18 bits. */

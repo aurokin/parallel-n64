@@ -174,7 +174,7 @@ static void schedule_pi_dma_end(const struct pi_controller *pi, uint64_t bus_cyc
 {
    cp0_update_count();
    if (pi->device_time)
-      add_device_event(PI_INT, bus_cycles);
+      schedule_event(PI_INT, mclock_from_rcp(bus_cycles));
    else
       add_interrupt_event(PI_INT, legacy_count);
 }

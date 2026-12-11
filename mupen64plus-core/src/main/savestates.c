@@ -231,6 +231,18 @@ static void write_le32(unsigned char *p, uint32_t v)
    p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
 }
 
+/* A machine time (main/master_clock.h), as a little-endian i64. */
+static mclock_t read_le_time(const unsigned char *p)
+{
+   return (mclock_t)((uint64_t)read_le32(p) | ((uint64_t)read_le32(p + 4) << 32));
+}
+
+static void write_le_time(unsigned char *p, mclock_t time)
+{
+   write_le32(p, (uint32_t)(uint64_t)time);
+   write_le32(p + 4, (uint32_t)((uint64_t)time >> 32));
+}
+
 static int all_zero(const unsigned char *p, size_t n)
 {
    while (n--)
@@ -629,16 +641,28 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.si.read_pending = si_state ? si_state[0] & 1 : 0;
       g_dev.si.pif.cic_challenge = si_state ? si_state[1] & 1 : 0;
    }
-   /* Without the chunk the state's pending VI event is the vertical
-    * interrupt of a core that had no raster: a field starts there. */
+   /* A state made without device time has no raster (no chunk, or one at its
+    * idle values: a raster's next event is never at time zero) and one
+    * pending VI event, the vertical interrupt of a machine that had none.
+    * With device time a field starts there. */
    {
       const unsigned char *raster = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, vi_timing_chunk_magic,
                VI_TIMING_CHUNK_VERSION, SAVESTATE_VI_TIMING_PAYLOAD);
-      const uint32_t flags = raster ? read_le32(raster + 12) : 0;
+      mclock_t field_start = 0;
+      uint32_t flags;
+
+      if (g_dev.vi.device_time && (!raster || read_le_time(raster + 16) == 0))
+      {
+         raster = NULL;
+         if (!scheduled_event_time(VI_INT, &field_start))
+            field_start = 0;
+      }
+      flags = raster ? read_le32(raster + 24) : 0;
       g_dev.vi.raster.line       = raster ? read_le32(raster) : 0;
-      g_dev.vi.raster.line_start = raster ? read_le32(raster + 4) : g_dev.vi.next_vi;
-      g_dev.vi.raster.remainder  = raster ? read_le32(raster + 8) : 0;
+      g_dev.vi.raster.remainder  = raster ? read_le32(raster + 4) : 0;
+      g_dev.vi.raster.line_start = raster ? read_le_time(raster + 8) : field_start;
+      g_dev.vi.next_event        = raster ? read_le_time(raster + 16) : field_start;
       g_dev.vi.field_ended       = flags & 1;
       g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
    }
@@ -648,14 +672,26 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       const unsigned char *ai = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, ai_chunk_magic,
                AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD);
+      mclock_t end;
+
       if (ai && g_dev.ai.device_time)
       {
          g_dev.ai.fifo[0].address = read_le32(ai);
          g_dev.ai.fifo[1].address = read_le32(ai + 4);
       }
-      g_dev.ai.dma_end   = ai ? read_le32(ai + 8) : 0;
-      g_dev.ai.remainder = ai ? read_le32(ai + 12) : 0;
-      g_dev.ai.carry     = ai ? read_le32(ai + 16) & 1 : 0;
+      g_dev.ai.dma_end   = ai ? read_le_time(ai + 8) : 0;
+      g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
+      g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;
+
+      /* A buffer in flight in a state made without device time (no end
+       * time) ends at its AI event, and the body's duration for it is in
+       * Count: the buffers behind it are timed from that end. */
+      if (g_dev.ai.device_time && g_dev.ai.dma_end == 0 && scheduled_event_time(AI_INT, &end))
+      {
+         const uint64_t duration = (uint64_t)mclock_from_count(g_dev.ai.fifo[0].duration);
+         g_dev.ai.dma_end = end;
+         g_dev.ai.fifo[0].duration = duration < UINT32_MAX ? (uint32_t)duration : UINT32_MAX;
+      }
    }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
@@ -755,9 +791,10 @@ static int fill_vi_timing(unsigned char *payload, size_t size)
 {
    (void)size;
    write_le32(payload, g_dev.vi.raster.line);
-   write_le32(payload + 4, g_dev.vi.raster.line_start);
-   write_le32(payload + 8, g_dev.vi.raster.remainder);
-   write_le32(payload + 12, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8));
+   write_le32(payload + 4, g_dev.vi.raster.remainder);
+   write_le_time(payload + 8, g_dev.vi.raster.line_start);
+   write_le_time(payload + 16, g_dev.vi.next_event);
+   write_le32(payload + 24, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8));
    return 1;
 }
 
@@ -766,9 +803,9 @@ static int fill_ai_state(unsigned char *payload, size_t size)
    (void)size;
    write_le32(payload, g_dev.ai.fifo[0].address);
    write_le32(payload + 4, g_dev.ai.fifo[1].address);
-   write_le32(payload + 8, g_dev.ai.dma_end);
-   write_le32(payload + 12, g_dev.ai.remainder);
-   write_le32(payload + 16, g_dev.ai.carry != 0);
+   write_le_time(payload + 8, g_dev.ai.dma_end);
+   write_le32(payload + 16, g_dev.ai.remainder);
+   write_le32(payload + 20, g_dev.ai.carry != 0);
    return 1;
 }
 

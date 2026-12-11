@@ -88,6 +88,7 @@ void poweron_vi(struct vi_controller* vi)
 
    memset(&vi->raster, 0, sizeof(vi->raster));
    vi->field_ended = 0;
+   vi->next_event = 0;
    vi->delay = vi->next_vi = 5000;
 }
 
@@ -108,12 +109,15 @@ void poweron_vi(struct vi_controller* vi)
  * PAL gains its extra half chroma period a field. The interrupt is raised
  * when the counter reaches the half-line V_INTR names (interrupt_lines()).
  *
- * The emulated raster is a position (line, the scheduler time it began at,
- * and the fraction of a tick carried so that lines do not drift) that moves
- * only when a raster event is handled; a V_CURRENT read computes the line
- * from it without moving it. Raster events are the start of line 0, where
- * the field ends and the frontend takes the frame, and the start of an
- * interrupt line. They are precomputed one at a time in next_vi.
+ * The emulated raster is a position (line, the machine time it began at,
+ * and the fraction of a master unit carried so that lines do not drift) that
+ * moves only when a raster event is handled; a V_CURRENT read computes the
+ * line from it without moving it. Raster events are the start of line 0,
+ * where the field ends and the frontend takes the frame, and the start of an
+ * interrupt line. They are precomputed one at a time in next_event. A line
+ * starts at a time that need not be a Count tick; its event is taken at the
+ * first tick at or after it, and the next line is timed from the line's
+ * start, not from when the event was taken.
  *
  * While the VI is off (VI_CTRL's TYPE is 0, or the raster the registers
  * describe is no television's) the hardware counter does not run: V_CURRENT
@@ -258,30 +262,30 @@ static int interrupt_at(const struct vi_controller* vi, unsigned int field, unsi
    return 0;
 }
 
-/* Moves the raster to the line that scheduler time `target` falls in. */
-static void raster_advance(const struct vi_controller* vi, struct vi_raster* raster, unsigned int target)
+/* Moves the raster to the line that machine time `target` falls in. */
+static void raster_advance(const struct vi_controller* vi, struct vi_raster* raster, mclock_t target)
 {
    for (;;)
    {
-      const uint32_t elapsed = target - raster->line_start;
+      const mclock_t elapsed = target - raster->line_start;
       uint64_t remainder     = raster->remainder;
       struct vi_geometry g;
       unsigned int in_field, line;
       uint64_t cycles, to_end;
 
-      if ((int32_t)elapsed < 0)
+      if (elapsed < 0)
          return;
 
       vi_geometry(vi, raster->leap, &g);
       in_field = lines_in_field(g.v_total, raster->field);
-      cycles   = ticks_to_clock_cycles(elapsed, vi->clock, remainder);
+      cycles   = mclock_to_clock(elapsed, vi->clock, remainder);
       /* A line past the field's end (V_SYNC was lowered under it) is the
        * field's last. */
       to_end   = raster->line < in_field ? cycles_between_lines(&g, raster->line, in_field) : g.line_cycles;
 
       if (cycles >= to_end)
       {
-         raster->line_start += (unsigned int)clock_cycles_to_ticks(to_end, vi->clock, &remainder);
+         raster->line_start += mclock_from_clock(to_end, vi->clock, &remainder);
          raster->remainder   = (unsigned int)remainder;
          raster->line        = 0;
          raster->field      ^= !(g.v_total & 1);
@@ -290,7 +294,7 @@ static void raster_advance(const struct vi_controller* vi, struct vi_raster* ras
       }
 
       line = line_after_cycles(&g, raster->line, cycles);
-      raster->line_start += (unsigned int)clock_cycles_to_ticks(
+      raster->line_start += mclock_from_clock(
             cycles_between_lines(&g, raster->line, line), vi->clock, &remainder);
       raster->remainder   = (unsigned int)remainder;
       raster->line        = line;
@@ -298,7 +302,7 @@ static void raster_advance(const struct vi_controller* vi, struct vi_raster* ras
    }
 }
 
-/* Sets next_vi to the next raster event after the raster's line: the next
+/* Sets next_event to the next raster event after the raster's line: the next
  * interrupt line still ahead in this field, else the next field. */
 static void vi_schedule(struct vi_controller* vi)
 {
@@ -306,7 +310,8 @@ static void vi_schedule(struct vi_controller* vi)
    uint64_t remainder = raster->remainder;
    struct vi_geometry g;
    unsigned int lines[2];
-   unsigned int count, in_field, to, ticks;
+   unsigned int count, in_field, to;
+   mclock_t ahead;
 
    vi_geometry(vi, raster->leap, &g);
    in_field = lines_in_field(g.v_total, raster->field);
@@ -317,20 +322,20 @@ static void vi_schedule(struct vi_controller* vi)
       if (lines[count] > raster->line && lines[count] < to)
          to = lines[count];
 
-   ticks = (unsigned int)clock_cycles_to_ticks(cycles_between_lines(&g, raster->line, to), vi->clock, &remainder);
-   vi->next_vi = raster->line_start + (ticks != 0 ? ticks : 1);
+   ahead = mclock_from_clock(cycles_between_lines(&g, raster->line, to), vi->clock, &remainder);
+   vi->next_event = raster->line_start + (ahead != 0 ? ahead : 1);
 }
 
-/* Handles every raster event up to scheduler time `now`: usually none or one. */
-static void vi_catch_up(struct vi_controller* vi, unsigned int now)
+/* Handles every raster event up to machine time `now`: usually none or one. */
+static void vi_catch_up(struct vi_controller* vi, mclock_t now)
 {
-   while ((int32_t)(now - vi->next_vi) >= 0)
+   while (now >= vi->next_event)
    {
-      raster_advance(vi, &vi->raster, vi->next_vi);
+      raster_advance(vi, &vi->raster, vi->next_event);
 
-      /* A state from before the raster existed has one event that is not at
-       * a line's start; it only starts the schedule. */
-      if (vi->raster.line_start == vi->next_vi)
+      /* next_event is the start of the line the raster then stands on. A
+       * loaded state that says otherwise only restarts the schedule. */
+      if (vi->raster.line_start == vi->next_event)
       {
          if (vi->raster.line == 0)
             vi->field_ended = 1;
@@ -341,16 +346,17 @@ static void vi_catch_up(struct vi_controller* vi, unsigned int now)
    }
 }
 
-/* Queues the VI event: at next_vi, or at once when a field's end is waiting
- * to be handed to the frontend. */
+/* Queues the VI event: at next_event, or at once when a field's end is
+ * waiting to be handed to the frontend. The caller has brought Count up to
+ * date. */
 static void vi_queue_event(struct vi_controller* vi)
 {
-   const unsigned int now = r4300_cp0_regs()[CP0_COUNT_REG];
-
    if (has_interrupt_event(VI_INT))
       remove_event(VI_INT);
-   add_interrupt_event_count(VI_INT,
-         (vi->field_ended || (int32_t)(now - vi->next_vi) >= 0) ? now : vi->next_vi);
+   if (vi->field_ended)
+      schedule_event(VI_INT, 0);
+   else
+      schedule_event_at(VI_INT, vi->next_event);
 }
 
 void vi_restart(struct vi_controller* vi)
@@ -364,7 +370,7 @@ void vi_restart(struct vi_controller* vi)
 
    /* Frames end whether or not the game has switched the VI on. */
    vi->raster.line       = 0;
-   vi->raster.line_start = r4300_cp0_regs()[CP0_COUNT_REG];
+   vi->raster.line_start = master_clock_now();
    vi->raster.remainder  = 0;
    vi->field_ended       = 0;
    vi_schedule(vi);
@@ -377,7 +383,7 @@ void vi_restart(struct vi_controller* vi)
 static void vi_set_raster_reg(struct vi_controller* vi, uint32_t reg, uint32_t value)
 {
    int was_clocking;
-   unsigned int now;
+   mclock_t now;
 
    if (!vi->device_time)
    {
@@ -387,7 +393,7 @@ static void vi_set_raster_reg(struct vi_controller* vi, uint32_t reg, uint32_t v
 
    was_clocking = vi_clocking(vi);
    cp0_update_count();
-   now = r4300_cp0_regs()[CP0_COUNT_REG];
+   now = master_clock_now();
    vi_catch_up(vi, now);
    raster_advance(vi, &vi->raster, now);
 
@@ -429,7 +435,7 @@ int read_vi_regs(void* opaque, uint32_t address, uint32_t *word)
         struct vi_raster raster = vi->raster;
 
         cp0_update_count();
-        raster_advance(vi, &raster, cp0_regs[CP0_COUNT_REG]);
+        raster_advance(vi, &raster, master_clock_now());
         /* The renderer takes the field from this register at each frame, so
          * it changes only here, as it always has. */
         vi->regs[VI_CURRENT_REG] = (vi_clocking(vi) ? (raster.line << 1) & VI_V_MASK : 0) | raster.field;
@@ -501,7 +507,7 @@ int vi_vertical_interrupt_event(struct vi_controller* vi)
    {
       int field_ended;
 
-      vi_catch_up(vi, r4300_cp0_regs()[CP0_COUNT_REG]);
+      vi_catch_up(vi, master_clock_now());
       field_ended     = vi->field_ended;
       vi->field_ended = 0;
 

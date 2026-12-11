@@ -3,9 +3,10 @@
  * A line is H_TOTAL + 1 cycles, a field V_TOTAL + 1 half-lines, the field's
  * second line takes the leap length its pattern bit picks, and the interrupt
  * comes when the half-line counter reaches V_INTR under the progressive and
- * interlaced rules. Every expected time is computed from video clock cycles
- * through the scheduler's tick rate, so none drifts and none depends on the
- * unit the scheduler counts in. */
+ * interlaced rules. Every expected time is a machine time computed from video
+ * clock cycles, so none drifts. The engines take an event at the first Count
+ * tick at or after its time; here each is delivered a few master units late,
+ * and the raster's times must not move with that. */
 #include <stdint.h>
 #include <string.h>
 #undef NDEBUG
@@ -14,18 +15,21 @@
 #include "main/device_time.h"
 #include "plugin/plugin.h"
 #include "r4300/cp0.h"
+#include "r4300/interrupt.h"
 #include "r4300/mi_controller.h"
 #include "vi/vi_controller.h"
 
-enum { NTSC_CLOCK = 48681812, PAL_CLOCK = 49656530, VI_BASE = 0x04400000, KEPT = 8 };
+enum { NTSC_CLOCK = 48681812, PAL_CLOCK = 49656530, VI_BASE = 0x04400000, KEPT = 8, LATE = 3 };
 
 int g_vi_refresh_rate;
 unsigned alternate_vi_timing, g_vi_clock_timing;
 
 static struct vi_controller vi;
-static uint32_t cp0[32], scheduled_count, start;
+static uint32_t cp0[32];
+static mclock_t now, scheduled, start;
 static unsigned pending, schedules, interrupts, frames;
-static uint32_t irq_time[KEPT], irq_half_line[KEPT], frame_time[KEPT];
+static mclock_t irq_time[KEPT], frame_time[KEPT];
+static uint32_t irq_half_line[KEPT];
 
 static void CALL frame(void) { ++frames; }
 static void CALL noop(void) {}
@@ -33,13 +37,18 @@ gfx_plugin_functions gfx = { .updateScreen = frame, .viStatusChanged = noop, .vi
 void new_vi(void) {}
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return cp0; }
-void add_interrupt_event_count(int type, unsigned int count)
+mclock_t master_clock_now(void) { return now; }
+/* As the queue does: a time already passed is due now. */
+void schedule_event_at(int type, mclock_t time)
 {
     assert(type == VI_INT && !pending);
     pending = 1;
     ++schedules;
-    scheduled_count = count;
+    scheduled = time > now ? time : now;
 }
+void schedule_event(int type, mclock_t delay) { schedule_event_at(type, now + delay); }
+/* The main line's call. */
+void add_interrupt_event_count(int type, unsigned int count) { (void)type; (void)count; assert(!"device time is on"); }
 int has_interrupt_event(int type) { (void)type; return pending != 0; }
 void remove_event(int type) { (void)type; pending = 0; }
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; assert(bits == MI_INTR_VI); ++interrupts; }
@@ -53,41 +62,44 @@ static uint32_t v_current(void)
     return value;
 }
 
-/* The scheduler time `cycles` video clock cycles after the VI was switched on. */
-static uint32_t at(uint64_t cycles) { return start + (uint32_t)(cycles * DEVICE_TICK_RATE / vi.clock); }
+/* The machine time `cycles` video clock cycles after the VI was switched on. */
+static mclock_t at(uint64_t cycles) { return start + (mclock_t)(cycles * (uint64_t)MCLOCK_HZ / vi.clock); }
 
-/* Delivers the VI's events up to scheduler time `target`, noting the first
- * few interrupts (with the half-line each came at) and field ends. */
-static void run_to(uint32_t target)
+/* Delivers the VI's events due up to machine time `target`, each LATE units
+ * after its time where `target` allows, noting when the first few interrupts
+ * (with the half-line each came at) and field ends were due. */
+static void run_to(mclock_t target)
 {
-    while (pending && (int32_t)(target - scheduled_count) >= 0)
+    while (pending && scheduled <= target)
     {
         const unsigned before = interrupts;
-        cp0[CP0_COUNT_REG] = scheduled_count;
+        const mclock_t due = scheduled;
+        now = due + LATE <= target ? due + LATE : target;
         pending = 0;
         if (vi_vertical_interrupt_event(&vi))
         {
             assert(frames > 0);
             if (frames <= KEPT)
-                frame_time[frames - 1] = cp0[CP0_COUNT_REG];
+                frame_time[frames - 1] = due;
         }
         if (interrupts != before && interrupts <= KEPT)
         {
-            irq_time[interrupts - 1] = cp0[CP0_COUNT_REG];
+            irq_time[interrupts - 1] = due;
             irq_half_line[interrupts - 1] = v_current();
         }
         assert(pending);
     }
-    cp0[CP0_COUNT_REG] = target;
+    now = target;
 }
 
 /* Powers the VI on at time 0 and, when `type` is not 0, switches it on at
- * time 1000 with the given raster. */
+ * Count 1000 with the given raster. */
 static void power_on(unsigned clock, unsigned refresh, uint32_t v_sync, uint32_t h_sync, uint32_t leap,
         uint32_t v_intr, uint32_t type)
 {
     memset(&vi, 0, sizeof(vi));
     memset(cp0, 0, sizeof(cp0));
+    now = 0;
     pending = schedules = interrupts = frames = 0;
     vi.device_time = 1;
     init_vi(&vi, clock, refresh, NULL);
@@ -97,7 +109,7 @@ static void power_on(unsigned clock, unsigned refresh, uint32_t v_sync, uint32_t
     write_reg(VI_H_SYNC_REG, h_sync);
     write_reg(VI_LEAP_REG, leap);
     write_reg(VI_V_INTR_REG, v_intr);
-    start = 1000;
+    start = mclock_from_count(1000);
     run_to(start);
     assert(interrupts == 0 && frames == 0);
     write_reg(VI_STATUS_REG, type);
@@ -112,7 +124,7 @@ int main(void)
 
     /* NTSC progressive, as libultra programs it: 263 lines of 3094 cycles,
      * the interrupt at half-line 2. Ten seconds of fields land on the cycle,
-     * so the fraction of a tick is carried and nothing drifts. */
+     * so the fraction of a master unit is carried and nothing drifts. */
     ntsc(525, 2);
     run_to(at(600 * (uint64_t)FIELD));
     assert(interrupts == 600 && frames == 600);

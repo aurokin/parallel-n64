@@ -190,42 +190,49 @@ states have nothing left to deliver.
 
 ## `PRVT` version 1: VI raster
 
-Written in every state, 16 payload bytes, little-endian:
+Written in every state, 28 payload bytes, little-endian. Times are machine
+times: signed 64-bit counts of 187.5 MHz units, as in `PRMC`.
 
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | Line of the field the raster is on, from 0 |
-| 4 | 4 | Scheduler time (Count) that line began at |
-| 8 | 4 | Fraction of a tick carried from the video clock division, in 1/clock ticks |
-| 12 | 4 | Bit 0: a field has ended and its frame is still owed to the frontend. Bits 10:8: the field's place in the five-field leap pattern |
+| 4 | 4 | Fraction of a master unit carried from the video clock division, in 1/clock units |
+| 8 | 8 | Time that line began at |
+| 16 | 8 | Time of the next raster event (a field's end or an interrupt line); 0 when the state has no raster |
+| 24 | 4 | Bit 0: a field has ended and its frame is still owed to the frontend. Bits 10:8: the field's place in the five-field leap pattern |
 
-The field bit and the time of the next VI event are in the body, as before;
-the body's VI period slot is the main line's and unused with device time.
-The VI event in the queue section fires at the next raster event (a field's
-end or an interrupt line), or at once when a frame is owed.
+The field bit is in the body, as before; the body's next-VI and VI period
+slots are the main line's and unused with device time. The VI event in the
+queue section fires at the next raster event, or at once when a frame is
+owed. A write to Count moves none of these times.
 
-A state without `PRVT`, or with a version this core does not know, starts a
-field at its pending VI event. (`PRVI` is the renderer's scanout state.)
+A state without a raster (no `PRVT`, a version this core does not know, or a
+next raster event at time 0, which is what a core without device time
+writes) loaded with device time starts a field at its pending VI event.
+(`PRVI` is the renderer's scanout state.)
 
 ## `PRAI` version 1: AI buffers
 
-Written in every state, 20 payload bytes, little-endian:
+Written in every state, 24 payload bytes, little-endian:
 
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 4 | RDRAM address of the buffer in progress |
 | 4 | 4 | RDRAM address of the buffer waiting behind it |
-| 8 | 4 | Scheduler time (Count) the buffer in progress ends at |
-| 12 | 4 | Fraction of a tick carried from one buffer's duration to the next, in 1/video-clock ticks |
-| 16 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on |
+| 8 | 8 | Machine time the buffer in progress ends at; 0 when no buffer has run with device time |
+| 16 | 4 | Fraction of a master unit carried from one buffer's duration to the next, in 1/video-clock units |
+| 20 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on |
 
 The body holds the two buffers' lengths and durations and AI_STATUS's busy
-and full bits. It has no slot for their addresses: a core without device
-time reloads both from AI_DRAM_ADDR, as it always has, and ignores the two
-in this chunk.
+and full bits. With device time the duration of the buffer in progress is in
+master units; without, both are in Count. The body has no slot for the
+addresses: a core without device time reloads both from AI_DRAM_ADDR, as it
+always has, and ignores the two in this chunk.
 
 A state without `PRAI`, or with a version this core does not know, loads
-with the addresses from AI_DRAM_ADDR and no carry.
+with the addresses from AI_DRAM_ADDR and no carry. A buffer in flight in a
+state with no end time (made without device time) loaded with device time
+ends at its pending AI event, and its duration is converted from Count.
 
 ## `PRSP` version 1: RSP state
 

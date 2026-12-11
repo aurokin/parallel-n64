@@ -65,6 +65,7 @@ void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SA
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
+int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; }
 static void vi_changed(void) {}
 static struct rsp_arch_state rsp_regs;

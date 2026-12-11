@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "api/m64p_types.h"
+#include "main/master_clock.h"
 
 #ifndef VI_REG
 #define VI_REG(a) ((a & 0xFFFF) >> 2)
@@ -57,8 +58,8 @@ struct vi_raster
     unsigned int line;        /* line of the field, from 0 */
     unsigned int field;       /* VI_V_CURRENT bit 0 */
     unsigned int leap;        /* the field's place in the five-field leap pattern */
-    unsigned int line_start;  /* scheduler time the line began at */
-    unsigned int remainder;   /* fraction of a tick carried, in 1/clock ticks */
+    mclock_t line_start;      /* machine time the line began at */
+    unsigned int remainder;   /* fraction of a master unit carried, in 1/clock units */
 };
 
 struct vi_controller
@@ -69,10 +70,13 @@ struct vi_controller
     unsigned int clock;
     unsigned int expected_refresh_rate;
 
-    /* The main line's field period in Count; unused with device time. */
+    /* The main line's field period and the Count of its next VI event;
+     * unused with device time. */
     unsigned int delay;
-    /* Scheduler time of the next VI event. */
     unsigned int next_vi;
+    /* Device time: machine time of the next raster event. Zero until a
+     * raster has been started. */
+    mclock_t next_event;
     /* A field has ended and the frontend has not been given its frame. */
     unsigned int field_ended;
 

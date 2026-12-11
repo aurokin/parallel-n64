@@ -23,6 +23,7 @@
 #define M64P_AI_AI_CONTROLLER_H
 
 #include "../api/m64p_types.h"
+#include "../main/master_clock.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -77,12 +78,12 @@ struct ai_controller
 
    /* Development switch (main/device_time.h): the rest is its state. */
    unsigned int device_time;
-   /* Scheduler time the DMA in progress ends at, kept apart from its event
+   /* Machine time the DMA in progress ends at, kept apart from its event
     * so that the next buffer starts where this one ends, not where the
     * event was handled. */
-   unsigned int dma_end;
-   /* Fraction of a tick carried from one buffer's duration to the next, in
-    * 1/video-clock ticks. */
+   mclock_t dma_end;
+   /* Fraction of a master unit carried from one buffer's duration to the
+    * next, in 1/video-clock units. */
    unsigned int remainder;
    /* The last buffer ended on an 8 KiB boundary: the next one starts 8 KiB
     * further on (the address counter's carry arrives a sample late). */

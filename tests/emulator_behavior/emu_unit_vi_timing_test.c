@@ -29,6 +29,10 @@ void add_interrupt_event_count(int type, unsigned int count)
 }
 int has_interrupt_event(int type) { (void)type; return 0; }
 void remove_event(int type) { (void)type; }
+/* Device time's calls; it is off here. */
+mclock_t master_clock_now(void) { abort(); }
+void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; abort(); }
+void schedule_event_at(int type, mclock_t time) { (void)type; (void)time; abort(); }
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t bits)
 {
     (void)r4300;

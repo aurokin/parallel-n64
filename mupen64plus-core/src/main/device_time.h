@@ -20,10 +20,7 @@
 #ifndef M64P_MAIN_DEVICE_TIME_H
 #define M64P_MAIN_DEVICE_TIME_H
 
-#include <stdint.h>
 #include <string.h>
-
-#include "../r4300/interrupt.h"
 
 /* Device time: how long the PI, SI, AI and VI take, from hardware state.
  *
@@ -38,13 +35,14 @@
  *
  * With the flag set, a duration is computed in the device's own clock from
  * emulated state only (its registers, the transfer, what is attached) and
- * leaves hardware units in this header and nowhere else. The scheduler counts
- * in Count today (46.875 MHz, half the CPU clock): four RCP cycles are three
- * ticks, and a one-shot duration rounds up to a whole tick. When the
- * scheduler moves to the master clock only DEVICE_TICK_RATE and the two
- * conversions below change. A periodic source (VI lines, AI samples) carries
- * its division's remainder as saved state, so it neither drifts nor depends
- * on where a state was saved. */
+ * becomes machine time at the master clock's conversions and nowhere else
+ * (main/master_clock.h): RCP cycles exactly (mclock_from_rcp), video clock
+ * cycles with the fraction of a unit carried (mclock_from_clock). A periodic
+ * source (VI lines, AI samples) keeps that fraction and the time of its last
+ * event as saved state, so it neither drifts nor depends on where a state
+ * was saved. Its events are scheduled in machine time (schedule_event and
+ * schedule_event_at in r4300/interrupt.h); the flag-clear paths stay on the
+ * Count calls. */
 enum
 {
    DEVICE_TIME_PI  = 1,
@@ -75,43 +73,6 @@ static inline unsigned int device_time_members(const char *setting)
          setting++;
    }
    return members;
-}
-
-/* Scheduler ticks per second. */
-enum { DEVICE_TICK_RATE = 46875000 };
-
-/* The event queue orders events less than half its range ahead. */
-#define DEVICE_DURATION_MAX UINT32_C(0x40000000)
-
-static inline uint32_t rcp_cycles_to_ticks(uint64_t cycles)
-{
-   uint64_t ticks = (cycles * 3 + 3) / 4;
-   return ticks < DEVICE_DURATION_MAX ? (uint32_t)ticks : DEVICE_DURATION_MAX;
-}
-
-/* Schedules `type` to fire `rcp_cycles` RCP cycles (62.5 MHz) from now. The
- * caller has brought Count up to date. */
-static inline void add_device_event(int type, uint64_t rcp_cycles)
-{
-   add_interrupt_event(type, rcp_cycles_to_ticks(rcp_cycles));
-}
-
-/* Whole ticks in `cycles` of a clock running at `hz`. *remainder holds the
- * fraction of a tick left over, in units of 1/hz tick, and is carried into
- * the next call. */
-static inline uint64_t clock_cycles_to_ticks(uint64_t cycles, uint32_t hz, uint64_t *remainder)
-{
-   const uint64_t scaled = cycles * DEVICE_TICK_RATE + *remainder;
-   *remainder = scaled % hz;
-   return scaled / hz;
-}
-
-/* The whole cycles of a clock running at `hz` that fit in `ticks` ticks from
- * a moment whose carried fraction is `remainder`: the inverse of
- * clock_cycles_to_ticks. */
-static inline uint64_t ticks_to_clock_cycles(uint64_t ticks, uint32_t hz, uint64_t remainder)
-{
-   return ((ticks + 1) * hz - remainder - 1) / DEVICE_TICK_RATE;
 }
 
 #endif

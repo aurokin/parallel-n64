@@ -63,6 +63,7 @@ int has_interrupt_event(int type) { return type == RSP_SLICE_INT && slice_due; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { uint32_t type; memcpy(&type, data, 4);
     slice_due = 0;
     if (type == RSP_SLICE_INT) memcpy(&slice_due, data + 4, 4); }
+int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
 void StateChanged(m64p_core_param param, int value)
 {
     if (param == M64CORE_STATE_LOADCOMPLETE)

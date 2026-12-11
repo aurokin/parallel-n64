@@ -28,6 +28,7 @@
 #include "../main/main.h"
 #include "../main/rom.h"
 #include "../memory/memory.h"
+#include "../r4300/interrupt.h"
 #include "../r4300/r4300_core.h"
 #include "../ri/ri_controller.h"
 #include "../ri/safe_rdram.h"
@@ -68,7 +69,7 @@ static void start_si_transfer(struct si_controller* si, uint32_t busy, uint32_t 
 {
    si->regs[SI_STATUS_REG] |= busy;
    cp0_update_count();
-   add_device_event(SI_INT, cycles);
+   schedule_event(SI_INT, mclock_from_rcp(cycles));
 }
 
 static void dma_si_write(struct si_controller* si)

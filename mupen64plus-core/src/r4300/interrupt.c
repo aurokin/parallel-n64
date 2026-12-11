@@ -434,10 +434,6 @@ void translate_event_queue(unsigned int base)
     * Count the time-sliced RSP was last brought up to. */
    g_dev.vi.next_vi = (g_dev.vi.next_vi - count) + base;
    if (g_dev.sp.active) g_dev.sp.last_count += base - count;
-   if (g_dev.vi.device_time)
-      g_dev.vi.raster.line_start = (g_dev.vi.raster.line_start - count) + base;
-   if (g_dev.ai.device_time)
-      g_dev.ai.dma_end = (g_dev.ai.dma_end - count) + base;
    /* Count writes change the epoch, preserving elapsed time for the RDP. */
    g_dev.dp.dpc_clock_last_count += base - count;
    write_count(base);

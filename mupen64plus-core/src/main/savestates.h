@@ -60,17 +60,18 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 #define SAVESTATE_SI_CHUNK_SIZE (12u + SAVESTATE_SI_PAYLOAD)
 
 /* "PRVT" chunk, always written, after "PRSI": the VI raster's position (the
- * line, the scheduler time it began at, the carried fraction of a tick),
- * whether a field's end is still owed to the frontend and the field's place
- * in the leap pattern. ("PRVI" is the renderer's.) A state without the chunk
- * starts a field at its pending VI event. */
-#define SAVESTATE_VI_TIMING_PAYLOAD 16u
+ * line, the machine time it began at, the carried fraction of a master
+ * unit), the time of the next raster event, whether a field's end is still
+ * owed to the frontend and the field's place in the leap pattern. ("PRVI" is
+ * the renderer's.) A state without a raster starts a field at its pending VI
+ * event. */
+#define SAVESTATE_VI_TIMING_PAYLOAD 28u
 #define SAVESTATE_VI_TIMING_CHUNK_SIZE (12u + SAVESTATE_VI_TIMING_PAYLOAD)
 
 /* "PRAI" chunk, always written, after "PRVT": the AI's two buffer addresses,
- * the scheduler time the buffer in progress ends at, the carried fraction of
- * a tick and the address carry owed to the next buffer. */
-#define SAVESTATE_AI_PAYLOAD 20u
+ * the machine time the buffer in progress ends at, the carried fraction of
+ * a master unit and the address carry owed to the next buffer. */
+#define SAVESTATE_AI_PAYLOAD 24u
 #define SAVESTATE_AI_CHUNK_SIZE (12u + SAVESTATE_AI_PAYLOAD)
 
 /* The device-state chunks written between "PRPI" and "PRSP". */

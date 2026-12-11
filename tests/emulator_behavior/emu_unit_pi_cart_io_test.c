@@ -14,6 +14,8 @@ static unsigned events, interrupts, removals, clears, pending;
 static int event_type;
 static unsigned event_delay;
 void add_interrupt_event(int type, unsigned int delay) { ++events; ++pending; event_type=type; event_delay=delay; }
+/* Device time's call; it is off here. */
+void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; assert(!"device time is off"); }
 void remove_event(int type) { assert(type == PI_INT && pending); --pending; ++removals; }
 int has_interrupt_event(int type) { assert(type == PI_INT); return pending != 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; assert(intr == MI_INTR_PI); ++interrupts; }
@@ -61,12 +63,12 @@ static void fire_pi(struct pi_controller *pi)
  * CountPerOp a ROM setting can choose (1-3). */
 static void check_decay_window(void)
 {
-    const unsigned ticks = rcp_cycles_to_ticks(PI_IO_WRITE_CYCLES);
+    const mclock_t busy = mclock_from_rcp(PI_IO_WRITE_CYCLES);
     unsigned cpo;
     for (cpo = 1; cpo <= 3; ++cpo)
     {
-        assert(ticks > (1 + 3 * 10) * cpo);
-        assert(ticks < (1 + 3 * 110) * cpo);
+        assert(busy > mclock_from_count((1 + 3 * 10) * cpo));
+        assert(busy < mclock_from_count((1 + 3 * 110) * cpo));
     }
 }
 

@@ -9,7 +9,7 @@
  *
  * The frames and the console figures are n64-systembench's "SI DMA W RAM",
  * "SI IO W" and twelve "JOY" rows (measured with one controller, in port 1).
- * Durations are checked in RCP cycles, through the scheduler's conversion. */
+ * Durations are checked in RCP cycles, through the master clock's conversion. */
 #include "main/device.h"
 #include "main/device_time.h"
 #include "main/main.h"
@@ -27,9 +27,11 @@ save_memory_data saved_memory;
 m64p_rom_settings ROM_SETTINGS;
 int g_delay_si;
 
-static unsigned pending, event_delay, polls;
+static unsigned pending, polls;
+static mclock_t event_delay;
 void cp0_update_count(void) {}
-void add_interrupt_event(int type, unsigned int delay) { assert(type == SI_INT); ++pending; event_delay = delay; }
+void add_interrupt_event(int type, unsigned int delay) { assert(type == SI_INT); ++pending; event_delay = mclock_from_count(delay); }
+void schedule_event(int type, mclock_t delay) { assert(type == SI_INT); ++pending; event_delay = delay; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { cpu->mi.regs[MI_INTR_REG] |= intr; }
 void signal_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { cpu->mi.regs[MI_INTR_REG] |= intr; }
 void clear_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { cpu->mi.regs[MI_INTR_REG] &= ~intr; }
@@ -95,17 +97,18 @@ static void finish(void)
 }
 
 /* Sends a frame of eight big-endian doublewords to the PIF and reads it back;
- * returns the ticks the read was busy for. */
-static unsigned run_frame(const uint64_t frame[8])
+ * returns the time the read was busy for. */
+static mclock_t run_frame(const uint64_t frame[8])
 {
     const unsigned polls_before = polls;
-    unsigned i, read_time;
+    mclock_t read_time;
+    unsigned i;
 
     for (i = 0; i < 64; ++i)
         *ram_byte(OUT + i) = (uint8_t)(frame[i / 8] >> (56 - 8 * (i % 8)));
     write_reg(SI_DRAM_ADDR_REG, OUT);
     write_reg(SI_PIF_ADDR_WR64B_REG, PIF_RAM_BASE);
-    assert(status() == DMA_BUSY && event_delay == rcp_cycles_to_ticks(4065));
+    assert(status() == DMA_BUSY && event_delay == mclock_from_rcp(4065));
     assert(polls == polls_before);
     finish();
     assert(status() == INTERRUPT);
@@ -162,9 +165,9 @@ int main(void)
     /* Every console row within 0.1%. */
     for (i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i)
     {
-        const double console = rows[i].console_rcp_cycles * 0.75;
-        const unsigned count = run_frame(rows[i].frame);
-        assert(count >= console * 0.999 && count <= console * 1.001);
+        const double console = (double)mclock_from_rcp(rows[i].console_rcp_cycles);
+        const mclock_t busy = run_frame(rows[i].frame);
+        assert(busy >= console * 0.999 && busy <= console * 1.001);
     }
 
     /* The four-controller read answered port 1 and no other. */
@@ -190,7 +193,7 @@ int main(void)
     /* A CPU store to PIF RAM: both busy bits, then the interrupt. A second
      * store during it reaches PIF RAM and adds no time. */
     write_pif_ram(si, PIF_RAM_BASE + 0x3c, 0x00000008, ~0u);
-    assert(status() == (DMA_BUSY | IO_BUSY) && pending == 1 && event_delay == rcp_cycles_to_ticks(2158));
+    assert(status() == (DMA_BUSY | IO_BUSY) && pending == 1 && event_delay == mclock_from_rcp(2158));
     write_pif_ram(si, PIF_RAM_BASE, 0x11223344, ~0u);
     assert(pending == 1 && memcmp(si->pif.ram, "\x11\x22\x33\x44", 4) == 0);
     write_pif_ram(si, PIF_RAM_BASE, 0x0000ab00, 0x0000ff00);

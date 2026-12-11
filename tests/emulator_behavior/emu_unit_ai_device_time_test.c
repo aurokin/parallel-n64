@@ -4,12 +4,12 @@
  * A buffer of N stereo samples lasts N x (DACRATE + 1) video clock cycles.
  * The interrupt comes at the length write that finds the AI idle and when a
  * waiting buffer takes over, never when the last one runs out. Expected
- * times are computed from video clock cycles through the scheduler's tick
- * rate. */
+ * times are machine times computed from video clock cycles. */
 #include "ai/ai_controller.h"
 #include "main/device_time.h"
 #include "ri/ri_controller.h"
 #include "vi/vi_controller.h"
+#include "r4300/interrupt.h"
 #include "r4300/r4300_core.h"
 #undef NDEBUG
 #include <assert.h>
@@ -20,12 +20,17 @@ enum { BUSY = 0x40000000, FULL = 0x80000000u, ONES = 0x01100000, ENABLED = 0x020
 
 static uint32_t cp0_regs[CP0_REGS_COUNT];
 static unsigned int event_count, events, interrupts;
+static mclock_t now, event_time;
 void cp0_update_count(void) {}
 uint32_t* r4300_cp0_regs(void) { return cp0_regs; }
+mclock_t master_clock_now(void) { return now; }
+/* As the queue does: a time already passed is due now. */
+void schedule_event_at(int type, mclock_t time) { assert(type == AI_INT); event_time = time > now ? time : now; ++events; }
+int scheduled_event_time(int type, mclock_t* time) { assert(type == AI_INT); *time = event_time; return 1; }
+/* The main line's calls, in Count. */
 unsigned int get_event(int type) { (void)type; return event_count; }
 void add_interrupt_event(int type, unsigned int delay)
 { (void)type; event_count = cp0_regs[CP0_COUNT_REG] + delay; ++events; }
-void add_interrupt_event_count(int type, unsigned int count) { (void)type; event_count = count; ++events; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; assert(intr == MI_INTR_AI); ++interrupts; }
 void signal_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; assert(intr == MI_INTR_AI); ++interrupts; }
 void clear_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
@@ -49,14 +54,16 @@ static void queue(uint32_t address, uint32_t length)
     write_reg(AI_DRAM_ADDR_REG, address);
     write_reg(AI_LEN_REG, length);
 }
-/* The scheduler time `samples` sample periods after `from`. */
-static uint32_t after(uint32_t from, uint64_t samples)
+/* The machine time `samples` sample periods after `from`. */
+static mclock_t after(mclock_t from, uint64_t samples)
 {
-    return from + (uint32_t)(samples * PERIOD * DEVICE_TICK_RATE / CLOCK);
+    return from + (mclock_t)(samples * PERIOD * (uint64_t)MCLOCK_HZ / CLOCK);
 }
-/* Delivers the pending AI event `late` ticks after it was due. */
+/* Delivers the pending AI event `late` master units (Count ticks on the main
+ * line) after it was due. */
 static void finish(unsigned late)
 {
+    now = event_time + late;
     cp0_regs[CP0_COUNT_REG] = event_count + late;
     ai_end_of_dma_event(&ai);
 }
@@ -75,6 +82,7 @@ static void power_on(unsigned device_time)
     ai.device_time = device_time;
     write_reg(AI_DACRATE_REG, DACRATE);
     cp0_regs[CP0_COUNT_REG] = 5000;
+    now = mclock_from_count(5000);
 }
 
 int main(void)
@@ -85,7 +93,7 @@ int main(void)
      * The write-only registers read as the length left. */
     assert(read_reg(AI_STATUS_REG) == ONES);
     queue(0x100, 0x400);
-    assert(interrupts == 1 && events == 1 && event_count == after(5000, 0x100));
+    assert(interrupts == 1 && events == 1 && event_time == after(mclock_from_count(5000), 0x100));
     assert(read_reg(AI_STATUS_REG) == (BUSY | ONES));
     assert(read_reg(AI_LEN_REG) == 0x400 && read_reg(AI_DRAM_ADDR_REG) == 0x400);
 
@@ -98,10 +106,10 @@ int main(void)
     assert(read_reg(AI_STATUS_REG) == (FULL | BUSY | ONES | ENABLED | 1));
 
     /* When the first ends the second takes over and raises the interrupt.
-     * It is timed from the first one's end, with the fraction of a tick
-     * carried, however late the event was handled. */
+     * It is timed from the first one's end, with the fraction of a master
+     * unit carried, however late the event was handled. */
     finish(37);
-    assert(interrupts == 2 && events == 2 && event_count == after(5000, 0x100 + 0x400));
+    assert(interrupts == 2 && events == 2 && event_time == after(mclock_from_count(5000), 0x100 + 0x400));
     assert(ai.fifo[0].address == 0x800 && read_reg(AI_STATUS_REG) == (BUSY | ONES | ENABLED));
 
     /* The last buffer runs out without an interrupt. */
@@ -128,7 +136,7 @@ int main(void)
     /* A zero-length DMA raises its interrupt and ends a sample later. */
     interrupts = 0;
     queue(0x100, 0);
-    assert(interrupts == 1 && event_count == after(cp0_regs[CP0_COUNT_REG], 1));
+    assert(interrupts == 1 && event_time == after(now, 1));
     assert(read_reg(AI_STATUS_REG) & BUSY);
     finish(0);
     assert(interrupts == 1 && !(read_reg(AI_STATUS_REG) & BUSY));

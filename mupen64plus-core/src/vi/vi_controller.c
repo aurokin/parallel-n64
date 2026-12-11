@@ -25,6 +25,7 @@
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "plugin/plugin.h"
+#include "r4300/cpu_timing_instrument.h"
 #include "r4300/r4300_core.h"
 #include "r4300/interrupt.h"
 
@@ -163,6 +164,8 @@ int write_vi_regs(void* opaque, uint32_t address,
 void vi_vertical_interrupt_event(struct vi_controller* vi)
 {
    gfx.updateScreen();
+
+   CPU_TIMING_VI();
 
    /* allow main module to do things on VI event */
    new_vi();

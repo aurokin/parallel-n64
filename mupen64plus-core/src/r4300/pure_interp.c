@@ -35,6 +35,7 @@
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
+#include "cpu_timing_instrument.h"
 #include "exception.h"
 #include "interrupt.h"
 #include "main/main.h"
@@ -97,7 +98,11 @@ static void InterpretOpcode(void);
       { \
          cp0_update_count(); \
          skip = next_interrupt - g_cp0_regs[CP0_COUNT_REG]; \
-         if (skip > 3) g_cp0_regs[CP0_COUNT_REG] += (skip & UINT32_C(0xFFFFFFFC)); \
+         if (skip > 3) \
+         { \
+            g_cp0_regs[CP0_COUNT_REG] += (skip & UINT32_C(0xFFFFFFFC)); \
+            CPU_TIMING_IDLE_SKIP(skip & UINT32_C(0xFFFFFFFC)); \
+         } \
          else name(op); \
       } \
       else name(op); \
@@ -189,6 +194,7 @@ void InterpretOpcode(void)
 	if (PC->addr != fetch_address)
 		return;
 	op = *word;
+	CPU_TIMING_INSTRUCTION(fetch_address, op);
 	switch ((op >> 26) & 0x3F) {
 	case 0: /* SPECIAL prefix */
 		switch (op & 0x3F) {

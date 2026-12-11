@@ -29,6 +29,8 @@
 - [Regression scenario runner](../tools/regression/)
 - [Throughput benchmark](../tools/benchmark/)
 - [Conformance test ROMs](../tools/conformance/)
+- [CPU timing instrument](CPU_TIMING_INSTRUMENT.md) — diagnostic cache and
+  stall model in the pure interpreter, its evidence and decision rule.
 - [Library boot sweep](../tools/sweep/)
 - [GlideN64 txDump patch](../tools/gliden64-txdump-patch/)
 - [Savestate bridge to mupen64plus-next](../tools/savestate_bridge.py) and

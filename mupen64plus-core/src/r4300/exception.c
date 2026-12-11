@@ -22,6 +22,7 @@
 #include "api/callbacks.h"
 #include "api/m64p_types.h"
 #include "cp0_private.h"
+#include "cpu_timing_instrument.h"
 #include "exception.h"
 #include "main/main.h"
 #include "main/device.h"
@@ -80,6 +81,7 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
 
    if (w != 2) update_count_before_faulting_access();
    set_exception_cause(exccode);
+   CPU_TIMING_EXCEPTION();
    cp0_set_fault_address(vaddr);
    /* An exception taken inside a handler (EXL already set) goes to the
     * general vector and leaves EPC and BD alone, so the handler's own ERET
@@ -203,6 +205,7 @@ int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
 void exception_general(void)
 {
    cp0_update_count();
+   CPU_TIMING_EXCEPTION();
 
    /* An exception taken inside a handler (EXL already set) keeps the
     * handler's EPC and BD, so its own ERET still returns where the first

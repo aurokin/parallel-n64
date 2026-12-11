@@ -21,7 +21,7 @@ import sample_memory as memory
 
 
 def sample(fps, cpu=100, rss=200):
-    return {"scene": "sm64", "engine": "dynamic_recompiler", "scale": "1x", "pack_sha256": None,
+    return {"scene": "sm64", "engine": "dynamic_recompiler", "rsp": "parallel", "scale": "1x", "pack_sha256": None,
                 "state_sha256": "state", "rom_content_sha256": "rom", "fps": fps,
                 "cpu_percent": cpu, "max_rss_kib": rss}
 
@@ -141,14 +141,36 @@ class BenchmarkContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             bench.parse_time(text.replace("Elapsed", "Missing"))
 
-    def test_log_qualification_rejects_engine_and_failed_autoload(self):
-        text = 'Starting R4300 emulator: Dynamic Recompiler\nAuto-loading savestate succeeded\nEnabling upscaling: 4x\n'
-        self.assertTrue(bench.qualify_log(text, "dynamic_recompiler", "4x", None)["autoload_confirmed"])
-        for candidate, engine, scale in ((text, "pure_interpreter", "4x"),
-                                    (text.replace("succeeded", "failed"), "dynamic_recompiler", "4x"),
-                                    (text, "dynamic_recompiler", "2x")):
+    def test_log_qualification_rejects_engine_rsp_and_failed_autoload(self):
+        text = ('Starting R4300 emulator: Dynamic Recompiler\nStarting RSP: paraLLEl-RSP\n'
+                'Auto-loading savestate succeeded\nEnabling upscaling: 4x\n')
+        result = bench.qualify_log(text, "dynamic_recompiler", "4x", None, "parallel")
+        self.assertTrue(result["autoload_confirmed"] and result["rsp_confirmed"])
+        for candidate, engine, scale, rsp in ((text, "pure_interpreter", "4x", "parallel"),
+                                              (text.replace("succeeded", "failed"), "dynamic_recompiler", "4x", "parallel"),
+                                              (text, "dynamic_recompiler", "2x", "parallel"),
+                                              (text, "dynamic_recompiler", "4x", "cxd4"),
+                                              (text.replace("Starting RSP: paraLLEl-RSP\n", ""), "dynamic_recompiler", "4x", "parallel")):
             with self.assertRaises(ValueError):
-                bench.qualify_log(candidate, engine, scale, None)
+                bench.qualify_log(candidate, engine, scale, None, rsp)
+
+    def test_default_rsp_is_parallel_and_reaches_the_core_options(self):
+        args = bench.parser().parse_args([])
+        self.assertEqual(args.rsp, "parallel")
+        self.assertEqual(bench.options("dynamic_recompiler", "1x", None, args.rsp)["parallel-n64-rspplugin"], "parallel")
+        self.assertEqual(bench.options("dynamic_recompiler", "1x", None, "cxd4")["parallel-n64-rspplugin"], "cxd4")
+
+    def test_cells_record_the_rsp_and_schema_1_reads_as_cxd4(self):
+        cells = bench.summarize([sample(100), sample(200) | {"rsp": "cxd4"}])
+        self.assertEqual(sorted(c["rsp"] for c in cells), ["cxd4", "parallel"])
+        old = summary([100])
+        old["schema"] = "paralleish-benchmark/1"
+        for cell in old["cells"]:
+            del cell["rsp"]
+        cxd4 = summary([110])
+        cxd4["cells"][0]["rsp"] = "cxd4"
+        self.assertEqual(bench.compare(old, cxd4)[0]["status"], "matched")
+        self.assertEqual({r["status"] for r in bench.compare(old, summary([110]))}, {"added", "removed"})
 
     def test_android_midpoint_and_rejects_paused_or_reset_counter(self):
         start = bench.parse_status('GET_STATUS PLAYING game frame=600\n', 10, 10.2)
@@ -184,7 +206,7 @@ class BenchmarkContracts(unittest.TestCase):
             args = bench.parser().parse_args(["--android", "fake", "--out", str(root / "result"),
                                              "--base-config", str(base)])
             calls = []
-            log = 'Starting R4300 emulator: Dynamic Recompiler\nAuto-loading state succeeded\n'
+            log = 'Starting R4300 emulator: Dynamic Recompiler\nStarting RSP: paraLLEl-RSP\nAuto-loading state succeeded\n'
             class FakeAndroid(bench.Android):
                 def shell(self, *argv, check=True):
                     calls.append(argv)

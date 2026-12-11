@@ -31,7 +31,15 @@ ENGINES = {
     "cached_interpreter": "Cached Interpreter",
     "pure_interpreter": "Pure Interpreter",
 }
-SCHEMA = "paralleish-benchmark/1"
+# RSP plugin option value -> the name the core logs when it starts that RSP.
+RSPS = {
+    "parallel": "paraLLEl-RSP",
+    "cxd4": "CXD4",
+}
+# Schema 2 records the RSP per cell; schema 1 runs always used CXD4.
+SCHEMA = "paralleish-benchmark/2"
+SCHEMAS = ("paralleish-benchmark/1", SCHEMA)
+CELL_FIELDS = ("scene", "engine", "rsp", "scale", "pack_sha256")
 # Explicit normal-playback controls: never toggle fast-forward or STEP_FRAME.
 CONTROLS = {
     "video_vsync": "false", "video_adaptive_vsync": "false", "video_threaded": "false",
@@ -88,7 +96,7 @@ def paired(short, long):
 
 
 def cell_key(row):
-    return tuple(row[k] for k in ("scene", "engine", "scale", "pack_sha256"))
+    return tuple(row.get(k, "cxd4") if k == "rsp" else row[k] for k in CELL_FIELDS)
 
 
 def summarize(samples):
@@ -98,7 +106,7 @@ def summarize(samples):
     cells = []
     for rows in groups.values():
         fps = [r["fps"] for r in rows]
-        cell = {k: rows[0][k] for k in ("scene", "engine", "scale", "pack_sha256")}
+        cell = dict(zip(CELL_FIELDS, cell_key(rows[0])))
         cell.update(savefile_sha256=rows[0].get("savefile_sha256"), state_sha256=rows[0]["state_sha256"],
                     rom_content_sha256=rows[0]["rom_content_sha256"], repetitions=len(rows), median_fps=statistics.median(fps),
                     min_fps=min(fps), max_fps=max(fps))
@@ -111,7 +119,7 @@ def summarize(samples):
 
 def compare(a, b):
     """Disjoint observed ranges flag changes; this is not a significance test."""
-    if a["schema"] != SCHEMA or b["schema"] != SCHEMA:
+    if a["schema"] not in SCHEMAS or b["schema"] not in SCHEMAS:
         raise ValueError("unsupported summary schema")
     if a["method"] != b["method"]:
         raise ValueError("cannot compare Linux paired and Android window measurements")
@@ -123,7 +131,7 @@ def compare(a, b):
     result = []
     for key in sorted(left.keys() | right.keys(), key=str):
         old, new = left.get(key), right.get(key)
-        row = dict(zip(("scene", "engine", "scale", "pack_sha256"), key))
+        row = dict(zip(CELL_FIELDS, key))
         if old is None or new is None:
             row["status"] = "added" if old is None else "removed"
         else:
@@ -155,10 +163,14 @@ def parse_time(text):
             "max_rss_kib": number(r"Maximum resident set size \(kbytes\): (\d+)")}
 
 
-def qualify_log(text, engine, scale, pack):
+def qualify_log(text, engine, scale, pack, rsp):
     selected = re.findall(r"Starting R4300 emulator: ([^\r\n]+)", text)
     if not selected or any(s.strip() != ENGINES[engine] for s in selected):
         raise ValueError(f"requested engine {engine} not confirmed in core log")
+    started = re.findall(r"Starting RSP: ([^\r\n]+)", text)
+    if not started or any(s.strip() != RSPS[rsp] for s in started):
+        raise ValueError(f"requested RSP {rsp} not confirmed in core log (started: {started or 'none'}); "
+                         "a core built without paraLLEl-RSP needs --rsp cxd4")
     if not any("Auto-loading" in line and "succeeded" in line for line in text.splitlines()):
         raise ValueError("state autoload not confirmed")
     if scale != "1x" and f"Enabling upscaling: {scale}" not in text:
@@ -166,7 +178,7 @@ def qualify_log(text, engine, scale, pack):
     hires = regression.parse_hires(text)
     if pack and (hires["cache_load_failed"] or not hires["summary_count"]):
         raise ValueError("pack loading not confirmed")
-    return {"engine_confirmed": True, "autoload_confirmed": True, "hires": hires}
+    return {"engine_confirmed": True, "rsp_confirmed": True, "autoload_confirmed": True, "hires": hires}
 
 
 def parse_status(reply, sent, received):
@@ -215,9 +227,9 @@ def prepare_scene(scene, args, root):
             "rom_content_sha256": regression.sha256_file(rom)}
 
 
-def options(engine, scale, pack):
+def options(engine, scale, pack, rsp):
     return {"parallel-n64-cpucore": engine,
-            "parallel-n64-rspplugin": "cxd4",
+            "parallel-n64-rspplugin": rsp,
             "parallel-n64-parallel-rdp-upscaling": scale,
             "parallel-n64-parallel-rdp-hirestex": "enabled" if pack else "disabled",
             "parallel-n64-parallel-rdp-native-tex-rect": "enabled",
@@ -247,7 +259,7 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
                video_window_auto_height_max="960", video_scale="4.0", aspect_ratio_index="22",
                video_force_aspect="true", custom_viewport_width="1280", custom_viewport_height="960",
                custom_viewport_x="0", custom_viewport_y="0")
-    (out / "core-options.opt").write_text(config_text(options(engine, scale, pack)))
+    (out / "core-options.opt").write_text(config_text(options(engine, scale, pack, args.rsp)))
     (out / "append.cfg").write_text(config_text(cfg))
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PARALLEL_", "RETROARCH_", "VK_", "MESA_"))}
@@ -278,7 +290,7 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
     write_json(out / "result.json", result)
     if rc:
         raise ValueError(f"RetroArch exited {rc}; see {out}")
-    result.update(qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack))
+    result.update(qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack, args.rsp))
     write_json(out / "result.json", result)
     return result
 
@@ -338,7 +350,7 @@ class Android:
         cfg.update(network_cmd_enable="true", network_cmd_port=str(self.args.status_port),
                    video_driver="vulkan", input_overlay_enable="false", log_to_file="true",
                    log_to_file_timestamp="false", video_gpu_screenshot="false")
-        opts = options(engine, scale, pack)
+        opts = options(engine, scale, pack, self.args.rsp)
         if pack:
             # The core searches this documented system-directory layout on Android.
             with inputs["rom"].open("rb") as rom_file:
@@ -387,7 +399,8 @@ class Android:
                       resources_start=before, resources_end=after, ticks_per_second=ticks_per_second)
         self.shell("am", "force-stop", self.args.android_package)
         self.adb("pull", remote + "/logs/retroarch.log", str(out / "retroarch.log"))
-        result.update(qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack))
+        result.update(qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack,
+                                  self.args.rsp))
         write_json(out / "result.json", result)
         return result
 
@@ -409,6 +422,8 @@ def parser():
     p.add_argument("--manifest", type=Path, default=Path(__file__).with_name("scenes.json"))
     p.add_argument("--scenes", nargs="+", help="scene IDs; default all")
     p.add_argument("--engines", nargs="+", choices=ENGINES, default=["dynamic_recompiler"])
+    p.add_argument("--rsp", choices=RSPS, default="parallel",
+                   help="RSP plugin; default paraLLEl-RSP, which the core's auto setting selects")
     p.add_argument("--scales", nargs="+", choices=["1x", "2x", "4x", "8x"], default=["1x"])
     p.add_argument("--pack-map", type=Path, help="JSON: ROM SHA-256 -> local .phrb; includes off and on cells")
     p.add_argument("--repetitions", type=int, default=3)
@@ -484,7 +499,7 @@ def main(argv=None):
                     "created": regression.utc_now(), "platform": platform.platform(),
                     "manifest_sha256": regression.sha256_file(args.manifest),
                     "base_config_sha256": regression.sha256_file(args.base_config),
-                    "short_frames": args.short_frames, "long_frames": args.long_frames,
+                    "rsp": args.rsp, "short_frames": args.short_frames, "long_frames": args.long_frames,
                     "warmup_seconds": args.warmup_seconds, "window_seconds": args.window_seconds,
                     "core_sha256": android.shell("run-as", args.android_package, "sha256sum", str(args.core)).split()[0]
                     if android else regression.sha256_file(args.core),
@@ -501,11 +516,11 @@ def main(argv=None):
                 pack = packs.get(scene["rom_sha256"])
                 pack_sha = regression.sha256_file(pack) if pack else None
                 for engine, scale, selected_pack in itertools.product(args.engines, args.scales, [None, pack] if pack else [None]):
-                    identity = {"scene": scene["scene"], "engine": engine, "scale": scale,
+                    identity = {"scene": scene["scene"], "engine": engine, "rsp": args.rsp, "scale": scale,
                                 "pack_sha256": pack_sha if selected_pack else None,
                                 "rom_content_sha256": inputs["rom_content_sha256"],
                                 "state_sha256": scene["state_sha256"], "savefile_sha256": scene.get("savefile_sha256")}
-                    tag = f'{scene["scene"]}-{engine}-{scale}-' + (pack_sha[:12] if selected_pack else "off")
+                    tag = f'{scene["scene"]}-{engine}-{args.rsp}-{scale}-' + (pack_sha[:12] if selected_pack else "off")
                     if not android:
                         warm = linux_run(args, inputs, engine, scale, selected_pack, args.short_frames,
                                          args.out / "runs" / (tag + "-warmup"))

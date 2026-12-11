@@ -17,6 +17,22 @@
 extern "C" {
 #endif
 
+/* The RSP pipeline's recent issue history (rsp/rsp_timing.h): what decides
+ * how long the next instructions wait. Index 0 is the previous clock. Only
+ * a register's newest write is recorded. All zero is an idle pipeline. */
+struct rsp_pipeline_state
+{
+   uint32_t gpr_write[2];   /* scalar registers loaded one and two clocks ago */
+   uint32_t vr_write[3];    /* vector registers written one to three clocks ago */
+   uint8_t  load[2];        /* a load-class instruction issued one, two clocks ago */
+   uint8_t  single_issue;   /* the next instruction issues alone */
+   uint8_t  bubble;         /* a taken branch's extra clock has yet to pass */
+   uint8_t  paired;         /* the instruction at SP_PC issued with the one before it */
+   /* Zero. Makes the state four 64-bit words, which the timing model
+    * compares and copies whole on every instruction. */
+   uint8_t  reserved[7];
+};
+
 /* RSP state the fixed savestate layout lacks, in a form both RSP plugins
  * (CXD4 and paraLLEl-RSP) can produce and consume, so a state saved under
  * one loads under the other. SP_PC, SP_STATUS, DMEM and IMEM are already in
@@ -37,6 +53,9 @@ struct rsp_arch_state
     * Both plugins start at RSP_STATE_STATUS_TIMEOUT and drop to 16 after the
     * first yield they cannot explain; it is emulator state, not hardware. */
    uint32_t status_timeout;
+   /* Only meaningful with stall timing; otherwise zero. It is saved with the
+    * slice state (PRTS version 2), not in the PRSP trailer. */
+   struct rsp_pipeline_state pipeline;
 };
 
 #define RSP_STATE_STATUS_TIMEOUT 0x7fff

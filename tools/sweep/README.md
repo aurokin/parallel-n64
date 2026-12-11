@@ -47,6 +47,10 @@ zip member. Other `run.py` options:
   that would pass is `stalled` when it stops changing scene well before that
   sweep's passing run of the same ROM and input pattern
   ([Verdicts](#verdicts)).
+- `--gate` makes the sweep a gate: it exits 1 unless every listed ROM's
+  verdict is `pass` or, with `--reference`, the verdict that ROM had there
+  (a title that waits at a menu is `frozen` in both). Complete runs that are
+  skipped count with their recorded verdict.
 - `--transport direct|adapter` selects the session transport
   ([regression README](../regression/README.md)); the default is `adapter`.
 - `--base-config` defaults to a generated `OUT/base.cfg` that turns off

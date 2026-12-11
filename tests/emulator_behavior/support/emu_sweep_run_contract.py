@@ -177,6 +177,11 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(alpha["scene_change_frames"], [20])
         self.assertEqual(alpha["missed_scene_change_frames"], [30, 40, 50, 60, 70])
         self.assertEqual(alpha["reference"]["core_sha256"], alpha["core_sha256"])
+        # As a gate, a stall fails the sweep; a verdict the reference also had does not.
+        status, output = self.sweep("--reference", str(reference), "--gate", plan={"image": "stall"})
+        self.assertEqual(status, 1, output)
+        self.assertIn("gate: Alpha (USA).z64: stalled", output)
+        self.assertEqual(self.sweep("--reference", str(self.out), "--gate", plan={"image": "stall"})[0], 0)
 
     def test_rerun_skips_complete_runs_and_restarts_incomplete_ones(self):
         self.assertEqual(self.sweep()[0], 0)

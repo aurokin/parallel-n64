@@ -51,13 +51,6 @@ or GPLv3 terms.
 
 ## Retained build payloads
 
-`mupen64plus-core/tools/m64p_helper_scripts.tar.gz` contains six shell helpers
-for fetching, building, installing, testing, updating and uninstalling the
-upstream core. Each declares Copyright 2009 Richard Goedeken and
-GPL-2.0-or-later in its header. It is source tooling, not a game-asset archive;
-the existing component license is at
-[`mupen64plus-core/LICENSES`](mupen64plus-core/LICENSES).
-
 Generated shader source is tracked in `slangmosh.hpp`; its size alone does not
 make it a game asset. ROMs, texture packs, save states and runtime captures are
 operator-supplied inputs and are not part of the source-only build.

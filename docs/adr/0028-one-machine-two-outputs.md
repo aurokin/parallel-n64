@@ -244,7 +244,8 @@ If this record is accepted:
   of decision 7, agreement with the pure interpreter over whole scenarios is
   an exact relation; its decision 4 keeps that a tracked count, which remains
   right for the engines being retired.
-- **The draft reserved as 0027** (RDP effects and threading) keeps its
+- **[ADR-0027](0027-rdp-effects-at-acceptance.md)** (RDP effects and
+  threading) keeps its
   architecture: effects at acceptance, the memory guard, the feed and Sync
   Full work. Not adopted from it: enabling the RSP time slice per game, and
   the fixed wake interval, which decision 4 replaces.

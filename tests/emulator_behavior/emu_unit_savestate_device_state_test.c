@@ -56,7 +56,8 @@ static struct rsp_arch_state rsp_regs;
 static int get_rsp(struct rsp_arch_state* state) { *state = rsp_regs; return 1; }
 static void set_rsp(const struct rsp_arch_state* state) { (void)state; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
-void load_eventqueue_infos(char* data, int serviced) { (void)data; (void)serviced; }
+void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; (void)serviced; (void)saved_clock; }
 
 static unsigned char* save(size_t* size)
 {

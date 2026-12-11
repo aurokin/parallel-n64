@@ -100,6 +100,67 @@ void rsp_state_decode(const unsigned char payload[RSP_TRAILER_PAYLOAD], struct r
          state->acc[r][i] = get16(payload + OFF_ACC + 16 * r + 2 * i);
 }
 
+/* Little-endian: the two scalar masks, the three vector masks, then one
+ * byte each for load[0], load[1], single_issue, bubble and paired, and
+ * three bytes of zero. */
+void rsp_pipeline_encode(const struct rsp_pipeline_state* pipeline,
+      unsigned char payload[RSP_PIPELINE_PAYLOAD])
+{
+   memset(payload, 0, RSP_PIPELINE_PAYLOAD);
+   put32(payload + 0, pipeline->gpr_write[0]);
+   put32(payload + 4, pipeline->gpr_write[1]);
+   put32(payload + 8, pipeline->vr_write[0]);
+   put32(payload + 12, pipeline->vr_write[1]);
+   put32(payload + 16, pipeline->vr_write[2]);
+   payload[20] = pipeline->load[0];
+   payload[21] = pipeline->load[1];
+   payload[22] = pipeline->single_issue;
+   payload[23] = pipeline->bubble;
+   payload[24] = pipeline->paired;
+}
+
+void rsp_pipeline_decode(const unsigned char payload[RSP_PIPELINE_PAYLOAD],
+      struct rsp_pipeline_state* pipeline)
+{
+   memset(pipeline, 0, sizeof(*pipeline));
+   /* r0 is never loaded. */
+   pipeline->gpr_write[0] = get32(payload + 0) & ~1u;
+   pipeline->gpr_write[1] = get32(payload + 4) & ~1u;
+   pipeline->vr_write[0] = get32(payload + 8);
+   pipeline->vr_write[1] = get32(payload + 12);
+   pipeline->vr_write[2] = get32(payload + 16);
+   pipeline->load[0] = payload[20] != 0;
+   pipeline->load[1] = payload[21] != 0;
+   pipeline->single_issue = payload[22] != 0;
+   pipeline->bubble = payload[23] != 0;
+   pipeline->paired = payload[24] != 0;
+}
+
+int rsp_pipeline_write(unsigned char payload[RSP_PIPELINE_PAYLOAD])
+{
+   struct rsp_arch_state state;
+
+   memset(&state, 0, sizeof(state));
+   if (!rsp.getState(&state))
+      return 0;
+   rsp_pipeline_encode(&state.pipeline, payload);
+   return 1;
+}
+
+void rsp_pipeline_apply(const unsigned char* payload)
+{
+   struct rsp_arch_state state;
+
+   memset(&state, 0, sizeof(state));
+   if (!rsp.getState(&state))
+      return;
+   if (payload)
+      rsp_pipeline_decode(payload, &state.pipeline);
+   else
+      memset(&state.pipeline, 0, sizeof(state.pipeline));
+   rsp.setState(&state);
+}
+
 int rsp_trailer_write(const struct rsp_core* sp, unsigned char out[RSP_TRAILER_SIZE])
 {
    struct rsp_arch_state state;

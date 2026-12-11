@@ -384,6 +384,20 @@ fixed layout and PRSP. Legacy mode cannot resume a live slice. A
 legacy polling yield imported into slice mode resumes at its saved PC.
 With slice mode disabled the writer emits the previous format.
 
+With RSP pipeline stall timing (on with the time slice unless
+`PARALLEL_N64_RSP_STALLS=0`) the chunk is 52 bytes: version 2, payload
+length 40. The same three fields are followed by the 28-byte pipeline
+history that decides how long the next RSP instructions wait: two u32
+masks of the scalar registers loaded one and two RSP clocks before the
+state, three u32 masks of the vector registers written one, two and three
+clocks before it, then one byte each for a load-class instruction issued
+one clock before, one issued two clocks before, the next instruction
+issuing alone, a taken branch's extra clock still to pass, and the
+instruction at the saved PC having issued together with the one before it;
+three zero bytes follow. A halted RSP writes the history it stopped with.
+Version 1 chunks load with an idle pipeline. Without stall timing a version
+2 chunk loads by its first three fields.
+
 With ParaLLEl-RDP, a sliced state also carries `PRRG` v1 immediately after
 `PRTS`. Once a task can span a save, the remaining commands can consume
 registers and textures set before that save. Its 5,120-byte payload has
@@ -396,4 +410,5 @@ depth constants (10), conversion factors (6), RGB key components (9),
 and eight tile size/metadata records (14 slots per tile). Unused slots are
 zero. Renderer streams and Vulkan resource handles are reconstructed or
 derived. This chunk adds 5,132 bytes including its header. With ParaLLEl-RDP
-the total increase for the model is 5,156 bytes.
+the total increase is 5,156 bytes with version 1 of `PRTS` and 5,184 bytes
+with version 2.

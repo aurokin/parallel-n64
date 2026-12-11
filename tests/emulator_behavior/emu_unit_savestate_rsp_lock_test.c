@@ -200,8 +200,43 @@ int main(void)
     again = save(&size2);
     assert(size == size2 && memcmp(again,data,size) == 0);
     free(again);
+
+    /* With stall timing the state also carries the RSP's pipeline history,
+     * which decides how many clocks the next instructions wait. */
+    g_dev.sp.stalls = 1;
+    plugin.pipeline.gpr_write[0] = 1u << 8;
+    plugin.pipeline.gpr_write[1] = 1u << 31;
+    plugin.pipeline.vr_write[0] = 1u << 0;
+    plugin.pipeline.vr_write[1] = 0x80000001u;
+    plugin.pipeline.vr_write[2] = 1u << 17;
+    plugin.pipeline.load[1] = 1;
+    plugin.pipeline.single_issue = plugin.pipeline.bubble = 1;
+    old = save(&size2);
+    assert(size2 == size + RSP_PIPELINE_PAYLOAD);
+    memset(&loaded, 0, sizeof(loaded));
+    g_dev.sp.active = g_dev.sp.phase = g_dev.sp.last_count = slice_due = 0;
+    assert(savestates_load_m64p(old, size2));
+    assert(g_dev.sp.active && g_dev.sp.last_count == 0x12344f && g_dev.sp.phase == 2);
+    assert(memcmp(&loaded.pipeline, &plugin.pipeline, sizeof(plugin.pipeline)) == 0);
+    assert(loaded.pending_branch && loaded.sr[5] == plugin.sr[5]);
+    again = save(&size);
+    assert(size == size2 && memcmp(again, old, size) == 0);
+    free(again);
+    /* A state saved without it resumes with an idle pipeline. */
+    assert(savestates_load_m64p(data, size2 - RSP_PIPELINE_PAYLOAD));
+    assert(g_dev.sp.active && g_dev.sp.phase == 2 && loaded.pending_branch);
+    for (i = 0; i < sizeof(loaded.pipeline); i++)
+        assert(((const unsigned char*)&loaded.pipeline)[i] == 0);
+    /* One clock per instruction has no use for the history and resumes the
+     * same task without it. */
+    g_dev.sp.stalls = 0;
+    g_dev.sp.active = g_dev.sp.phase = 0;
+    assert(savestates_load_m64p(old, size2));
+    assert(g_dev.sp.active && g_dev.sp.last_count == 0x12344f && g_dev.sp.phase == 2);
+    free(old);
+
     g_dev.sp.timeslice = 0;
-    assert(!savestates_load_m64p(data, size));
+    assert(!savestates_load_m64p(data, size - RSP_PIPELINE_PAYLOAD));
     free(data);
     return 0;
 }

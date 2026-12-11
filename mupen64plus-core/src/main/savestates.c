@@ -126,8 +126,10 @@ static const char rdp_trailer_magic[4] = { 'P', 'R', 'D', 'P' };
 #define RDP_TRAILER_SIZE 12u
 
 /* The queue already contains the next slice deadline. PRTS preserves the
- * position within that interval and the fractional issue clock. */
-#define SLICE_CHUNK_SIZE 24u
+ * position within that interval and the fractional issue clock, and with
+ * stall timing (version 2) the RSP's pipeline history. */
+#define SLICE_PAYLOAD 12u
+#define SLICE_CHUNK_SIZE (12u + SLICE_PAYLOAD + (g_dev.sp.stalls ? RSP_PIPELINE_PAYLOAD : 0u))
 void (*savestate_live_rdp_get)(unsigned char *) = NULL;
 void (*savestate_live_rdp_set)(const unsigned char *) = NULL;
 static size_t slice_chunk_size(void)
@@ -700,8 +702,14 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.sp.rsp_task_locked = 0;
    g_dev.sp.active = 0;
    if (g_dev.sp.timeslice) {
+      /* Either version's first three fields are the same. Version 1 has no
+       * pipeline history; the RSP then resumes with an idle pipeline. */
       const unsigned char *slice = chunks > remaining ? NULL :
-         find_chunk(curr + chunks, remaining - chunks, "PRTS", 1, 12);
+         find_chunk(curr + chunks, remaining - chunks, "PRTS", 2, SLICE_PAYLOAD + RSP_PIPELINE_PAYLOAD);
+      if (g_dev.sp.stalls)
+         rsp_pipeline_apply(slice ? slice + SLICE_PAYLOAD : NULL);
+      if (!slice && chunks <= remaining)
+         slice = find_chunk(curr + chunks, remaining - chunks, "PRTS", 1, SLICE_PAYLOAD);
       if (slice && has_interrupt_event(RSP_SLICE_INT)) {
          g_dev.sp.active = 1;
          g_dev.sp.last_count = cp0_regs[CP0_COUNT_REG] - read_le32(slice);
@@ -1120,14 +1128,17 @@ static int savestates_write_m64p(savestate_writer *writer)
    }
 
    if (g_dev.sp.timeslice) {
-      unsigned char chunk[SLICE_CHUNK_SIZE] = { 'P', 'R', 'T', 'S' };
-      write_le32(chunk + 4, 1);
-      write_le32(chunk + 8, 12);
+      unsigned char chunk[12u + SLICE_PAYLOAD + RSP_PIPELINE_PAYLOAD] = { 'P', 'R', 'T', 'S' };
+      write_le32(chunk + 4, g_dev.sp.stalls ? 2 : 1);
+      write_le32(chunk + 8, SLICE_CHUNK_SIZE - 12u);
       if (writer->data && g_dev.sp.active) {
          write_le32(chunk + 12, r4300_cp0_regs()[CP0_COUNT_REG] - g_dev.sp.last_count);
          write_le32(chunk + 16, g_dev.sp.phase);
          write_le32(chunk + 20, g_dev.sp.graphics);
       }
+      /* A halted RSP keeps its history too: it resumes from it. */
+      if (writer->data && g_dev.sp.stalls && !rsp_pipeline_write(chunk + 12 + SLICE_PAYLOAD))
+         return 0;
       WRITEARRAY(writer, chunk, unsigned char, SLICE_CHUNK_SIZE);
       if (savestate_live_rdp_get) {
          unsigned char render[12u + SAVESTATE_LIVE_RDP_PAYLOAD] = { 'P', 'R', 'R', 'G' };

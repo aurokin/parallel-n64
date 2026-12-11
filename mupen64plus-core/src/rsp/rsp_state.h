@@ -83,6 +83,20 @@ int rsp_trailer_write(const struct rsp_core* sp, unsigned char out[RSP_TRAILER_S
  * applies it. Returns 1 if it was applied, 0 if absent or not understood. */
 int rsp_trailer_apply(struct rsp_core* sp, const unsigned char* chunks, size_t length);
 
+/* The pipeline history as the slice chunk carries it. */
+#define RSP_PIPELINE_PAYLOAD 28u
+void rsp_pipeline_encode(const struct rsp_pipeline_state* pipeline,
+      unsigned char payload[RSP_PIPELINE_PAYLOAD]);
+void rsp_pipeline_decode(const unsigned char payload[RSP_PIPELINE_PAYLOAD],
+      struct rsp_pipeline_state* pipeline);
+
+/* Writes the plugin's current pipeline history; 0 if it cannot say. */
+int rsp_pipeline_write(unsigned char payload[RSP_PIPELINE_PAYLOAD]);
+
+/* Gives the plugin that history, or an idle pipeline for NULL, leaving the
+ * rest of its state as it is. */
+void rsp_pipeline_apply(const unsigned char* payload);
+
 /* Encoding helpers, exposed for tests and tools. */
 void rsp_state_encode(const struct rsp_arch_state* state, uint32_t task_locked,
       unsigned char payload[RSP_TRAILER_PAYLOAD]);

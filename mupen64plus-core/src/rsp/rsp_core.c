@@ -436,9 +436,11 @@ static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
           (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
 }
 
-/* One RSP issue clock per instruction. Four ticks per architectural
- * Count and three per issue clock; retain thirds across observation points.
- * `prepaid` instructions of this budget were already issued privately
+/* Grants the RSP the clocks that have passed. Four ticks per architectural
+ * Count and three per RSP clock; retain thirds across observation points.
+ * An instruction takes one clock, or with sp->stalls as many as its
+ * pipeline needs (rsp/rsp_timing.h); the plugin keeps a wait that a budget
+ * interrupts. `prepaid` clocks of this budget were already spent privately
  * (run_idle_private), which never exceeds it. */
 static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
 {

@@ -100,9 +100,14 @@ typedef struct _rsp_plugin_functions
 	void (*imemChanged)(void);
 	/* Issues up to `instructions` that no other processor can observe,
 	 * stopping before BREAK, any MTC0 or a semaphore read (a pending branch
-	 * is kept as runSlice keeps it); returns how many it issued. NULL when
+	 * is kept as runSlice keeps it); returns how many it issued. With stall
+	 * timing both numbers are RSP clocks, and the clocks the stopping
+	 * instruction waits are spent, so it issues on the next one. NULL when
 	 * the plugin cannot. */
 	unsigned (*runPrivate)(unsigned instructions);
+	/* Chooses what runSlice and runPrivate count: RSP clocks under the
+	 * pipeline model of rsp/rsp_timing.h, or one per instruction. */
+	void (*setStallTiming)(int enabled);
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;

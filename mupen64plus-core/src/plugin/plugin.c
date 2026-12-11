@@ -206,7 +206,8 @@ static m64p_error plugin_start_input(void)
 
 /* RSP. Each plugin also exposes its register file for savestates. */
 extern void cxd4_run_slice(unsigned instructions);
-#define DEFINE_RSP(X, slice, invalidate, private_run) \
+extern void cxd4_set_stall_timing(int enabled);
+#define DEFINE_RSP(X, slice, invalidate, private_run, stall_timing) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
@@ -220,15 +221,17 @@ extern void cxd4_run_slice(unsigned instructions);
         X##InitiateRSP, \
         X##RomClosed, \
         X##GetState, \
-        X##SetState, slice, invalidate, private_run \
+        X##SetState, slice, invalidate, private_run, stall_timing \
     }
 
-DEFINE_RSP(cxd4, cxd4_run_slice, NULL, NULL);
+DEFINE_RSP(cxd4, cxd4_run_slice, NULL, NULL, cxd4_set_stall_timing);
 #ifdef HAVE_PARALLEL_RSP
 extern void parallelRSPRunSlice(unsigned instructions);
 extern void parallelRSPIMEMChanged(void);
 extern unsigned parallelRSPRunPrivate(unsigned instructions);
-DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged, parallelRSPRunPrivate);
+extern void parallelRSPSetStallTiming(int enabled);
+DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged, parallelRSPRunPrivate,
+      parallelRSPSetStallTiming);
 #endif
 
 rsp_plugin_functions rsp;
@@ -298,6 +301,9 @@ void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
          DebugMessage(M64MSG_INFO, "Starting RSP: CXD4");
          break;
    }
+   rsp.setStallTiming(g_dev.sp.timeslice && g_dev.sp.stalls);
+   if (g_dev.sp.timeslice && g_dev.sp.stalls)
+      DebugMessage(M64MSG_INFO, "RSP pipeline stall timing enabled");
 
    plugin_start_gfx();
    plugin_start_input();

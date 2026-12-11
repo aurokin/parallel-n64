@@ -770,7 +770,9 @@ static unsigned run_idle_private(void)
    consumed = rsp.runPrivate(maximum);
    if (consumed != maximum)
    {
-      /* The first wake whose budget reaches the stopping instruction. */
+      /* The first wake whose budget reaches the stopping instruction. With
+       * stall timing the private run has already spent the clocks that
+       * instruction waits, so it is one clock away there too. */
       unsigned first_barrier = 3 * (consumed + 1);
       steps = first_barrier <= initial_ticks ? 0 :
               (first_barrier - initial_ticks + 4 * stride - 1) / (4 * stride);

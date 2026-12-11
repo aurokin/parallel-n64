@@ -2,8 +2,8 @@
 
 ## Architecture
 
-- [Architecture decisions](adr/README.md) — durable renderer and validation
-  policy. Read the decision spine first.
+- [Architecture decisions](adr/README.md) — durable decisions with their
+  status, and a reading map by area.
 - [Texture pack tracking](../assets/TEXTURE_PACKS.md) — source, format, and
   conversion provenance.
 - [Component provenance](COMPONENT_PROVENANCE.md) — recovered import notices
@@ -13,16 +13,18 @@
 
 ## Verification
 
-- [Emulator testing](EMU_TESTING.md) — profiles, runtime prerequisites, and
-  skip policy.
-- [Open technical issues](ISSUE_LOG.md) — verified or bounded owner-repository
-  follow-ups only.
-- [Evidence retention](EVIDENCE_RETENTION.md) — compact reproducible cases,
-  temporary recording closure and explicit coverage limits.
+- [Emulator testing](EMU_TESTING.md) — test profiles and runtime
+  prerequisites.
+- [Verification tiers](adr/0025-tiered-verification-and-state-relations.md) —
+  what gates a commit, a landing and a release candidate.
+- [Technical issues](ISSUE_LOG.md) — open issues first, then resolved root
+  causes that the ADRs link to.
+- [Evidence retention](EVIDENCE_RETENTION.md) — what a reproducible renderer
+  case keeps, and what to delete.
 
 ## Operational Components
 
-- [Scenarios](../tools/scenarios/)
+- [Reference capture tools](../tools/scenarios/)
 - [Adapters](../tools/adapters/)
 - [Regression scenario runner](../tools/regression/)
 - [Throughput benchmark](../tools/benchmark/)
@@ -34,6 +36,6 @@
 - [Shader toolchain](../tools/parallel-rdp-toolchain-patches/)
 - [Generated artifacts](../artifacts/)
 
-Completed plans, experiment notebooks, eval design, private topology, and
-generated evidence are intentionally not active documentation. Git history
-retains prior decision context; ADRs retain the conclusions still in force.
+Completed plans, experiment notebooks, private topology and generated
+evidence are not documentation here. Git history keeps the chronology; ADRs
+keep the conclusions still in force.

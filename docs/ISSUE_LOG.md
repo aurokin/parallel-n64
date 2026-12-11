@@ -1,10 +1,30 @@
-# Open Technical Issues
+# Technical Issues
 
 This register holds technical details owned by `parallel-n64`.
 Scheduling, priority, fleet rollout, eval operation, and gameplay research are
 tracked by their owning systems.
 
-## Public conformance ROMs expose CPU, boot and RSP failures
+Open entries come first. Resolved entries stay because they record root causes
+that ADRs and tool documentation link to; they are not work to do.
+
+## Open
+
+| Issue | Status |
+|-------|--------|
+| [Public conformance ROMs expose CPU, boot and RSP failures](#public-conformance-roms-expose-cpu-boot-and-rsp-failures) | Open, October 25, 2026. |
+| [Gauntlet Legends RSP special case never applies](#gauntlet-legends-rsp-special-case-never-applies) | Open, November 20, 2026; needs an emulator check. |
+| [IL-3: Load-settle input pathology](#il-3-load-settle-input-pathology) | Unconfirmed historical report; needs a minimal reproduction before fix work. |
+| [Hi-res pack selection identity and silent layering](#hi-res-pack-selection-identity-and-silent-layering) | Phase 1 implemented October 30, 2026; offline checks only. |
+| [Hi-res replacement admission budget](#hi-res-replacement-admission-budget) | Bounded residency implemented October 30, 2026; runtime pressure unqualified. |
+| [Prologue shadow and Bowser sprite observations](#prologue-shadow-and-bowser-sprite-observations) | Bounded current replay reviewed October 11, 2026; historical cause unresolved. |
+| [Jabo MD5 keys await runtime qualification](#jabo-md5-keys-await-runtime-qualification) | Implemented in source October 19, 2026; first runtime check October 20, 2026 (SM64 only). |
+| [Save-slot lands in the wrong slot](#save-slot-lands-in-the-wrong-slot) | Mitigated in the interactive adapter October 19, 2026; display-free contract only. The root cause in the frontend is not confirmed. |
+| [Android hi-res summaries go to the Granite logger](#android-hi-res-summaries-go-to-the-granite-logger) | Open, October 29, 2026. |
+| [Super Mario 64 attract frame 3 looks native with hi-res on (Android)](#super-mario-64-attract-frame-3-looks-native-with-hi-res-on-android) | Open, October 29, 2026; cause unknown. |
+| [Android startup timeout with a lost log](#android-startup-timeout-with-a-lost-log) | Open, October 29, 2026; cause unknown, not reproduced. |
+| [Apple arm64 CXD4 shuffles are unqualified](#apple-arm64-cxd4-shuffles-are-unqualified) | Open, October 30, 2026; untested, not a known defect. |
+
+### Public conformance ROMs expose CPU, boot and RSP failures
 
 Status: open, October 25, 2026.
 
@@ -78,7 +98,7 @@ decoder correction. `emu.support.conformance_roms_contract` passes without
 a display. The boot failure still prevents verification of individual
 systemtest cases.
 
-## Gauntlet Legends RSP special case never applies
+### Gauntlet Legends RSP special case never applies
 
 Status: open, November 20, 2026; needs an emulator check.
 
@@ -100,7 +120,263 @@ name list, Gauntlet Legends included, that sets `CFG_HLE_GFX = 0`
 configuration first, so the list sets a value that is already 0 for every
 game.
 
-## Exceptions dropped pending interrupts (Conker deadlock)
+### IL-3: Load-settle input pathology
+
+Status: unconfirmed historical report; needs a minimal reproduction before fix work.
+
+Input injected during the three-frame settle after a state load has shown
+suspect behavior. The fault boundary may be core state restoration, frontend
+task completion, or adapter sequencing. Do not change renderer/core behavior
+until a minimal fixture identifies the layer. The completed load barrier and
+bounded control checks do not reproduce this report or establish that it is
+fixed. Do not treat it as a prerequisite for ordinary emulator development;
+retain it as a reproduction lead if post-load input fails again.
+
+Acceptance:
+
+- a deterministic minimal reproduction;
+- classification to core, RetroArch, or adapter;
+- a focused regression test in the owning layer.
+
+### Hi-res pack selection identity and silent layering
+
+Status: Phase 1 implemented October 30, 2026; offline checks only.
+
+[ADR-0024](adr/0024-pack-selection-identity.md) fixes header-name punctuation,
+first-NUL handling, ASCII case matching and the CP2J/CPSJ shared-name collision.
+Unusable Names fall back to the game code. Punctuation near misses are reported,
+never loaded; patched `FZEROX` is not aliased to retail. Selection and directory
+reads run only with hi-res enabled, and the explicit harness cache-path override
+still bypasses discovery. Package ordering and later-wins lookup are unchanged.
+
+The existing memory notification path now reports pack count, ident and textures
+with its budget suffix, plus prioritized missing-pack explanations and one
+mostly-hidden warning per content load. Per-package unique-key and hidden-key
+counts keep Rice and Jabo separate. These diagnostics do not compare cross-lane
+Rice-first/Jabo-second competition.
+
+The shared JSON ident fixture, pure listing tests and synthetic PHRB overlap
+tests cover Phase 1 offline. Converter installation checks are Phase 2; no
+converter or format change is included. Corpus proof, live notifications and
+feature-off capture goldens remain unverified in this task (no emulator launch).
+
+### Hi-res replacement admission budget
+
+Status: bounded residency implemented October 30, 2026; runtime pressure unqualified.
+
+[ADR-0023](adr/0023-hires-residency-budget-and-descriptor-retirement.md) replaces
+admission-only accounting with LRU eviction after eight unused frames. Binding
+and draw-state touches, a drained frame boundary, the frame-context limit, and
+clearing evicted tile bindings protect descriptor reuse. Admission preflights
+multiple victims and checks computed mip bytes before decode; failed loads
+release their reservation and oversized device dimensions fail before allocation.
+The dead provider budget setter is removed. Auto defaults, one memory option,
+environment precedence, once-per-content notifications and residency telemetry
+make fallback visible. Pool capacity and the variable sampled-image descriptor
+layout now fit the device limit rather than accepting 4,096-capable devices and
+then declaring or allocating more descriptors than they support.
+
+`emu.unit.hires_residency` covers the N64-14 multi-eviction acceptance and stale
+accounting after release, recent-use protection, unchanged state on refusal,
+deterministic LRU/free-slot order, capacity clamps, budget-before-decode,
+failed-upload rollback and the auto-budget table. The provider and regression
+runner contracts cover pack rejection status, pinned synchronous 8 GiB runs,
+notification suppression and telemetry gates. These are offline checks; they
+do not qualify GPU pressure rendering. The bound is computed resident bytes,
+not a physical VRAM ceiling: staging and deferred driver allocations can outlive
+an eviction. Long-session memory/teardown checks, wrong-texture inspection,
+validation-layer checks, RDRAM/capture parity and throughput remain pending.
+Zero environment budget is unlimited for tooling; auto is now the user default.
+
+An October 11 isolated 4x title probe with a 4 MiB admission limit completed
+load, step, capture and shutdown with coherent mixed native/replacement output.
+Its strict hi-res fixture rejected the missing compatible draw hits; it is a
+fallback observation, not a passing replacement qualification or a measured
+physical-memory bound. Broader pressure behavior remains unverified.
+
+### Prologue shadow and Bowser sprite observations
+
+Status: bounded current replay reviewed October 11, 2026; historical cause unresolved.
+
+Existing Paper Mario evidence contains a rectangular dark floor region during
+Peach/Bowser's castle confrontation, coarse native-looking jaw/chest regions in
+an otherwise replaced Bowser closeup, and a later Star Rod frame with separated
+torso/leg regions. These are distinct phase-specific observations, not one
+established renderer mechanism. The ordinary eval ends at intro-battle start;
+third-turn Star Rod use is later. The intro-attract closeup is another scene.
+
+The published confrontation has a strong approximate match to historical
+human-controlled emulator footage, whose effective configuration is incomplete.
+It is not hardware ground truth or a controlled current-core comparison.
+Retained October Linux pre-Peach and confrontation states, original actions,
+configs and captures supply nearer replay candidates; current compatibility
+has not been tested. Older first-menu states need separate loading/actionability
+qualification before a transformation continuation.
+
+A terminal capture's frontend-frame tag agrees with G4 RAM while the image
+still depicts the preceding dialogue. Capture freshness and transition
+presentation must be established separately before assigning a renderer fault.
+A stale reused-slot index entry was also found; immutable copied state bytes
+and their corroborated phase evidence take precedence over that slot receipt.
+
+The older balloon-star stale TEXEL1 binding fix (`b3d9be57`) is in current source.
+Prior black-hole and tint-loss accusations were overturned by authored content
+and unmatched effect phases; they do not close these new observations. Several
+historical Bowser filenames identify other scenes, so labels alone are unsafe.
+
+The subsequent serial 4x Linux canary loads the castle dialogue, intro-attract
+closeup and old first battle command menu. A literal archived continuation
+reaches third-turn Star Rod use and the historical laugh caption with connected
+Bowser parts. Matched dense native/replacement phases show cast rays, flare
+rings, cyclic colors, expanding glow and dialogue fades in both conditions;
+no replacement-only segmentation or opaque chest patch is reproduced there.
+A new cold process reloads those starts and the protected pre-cast checkpoint,
+then reaches the effect and recovery without a new playthrough.
+
+The earlier arrival route also completes with matching native/replacement input
+steps and final GameStatus bytes. Reviewed smash, arrival, dialogue and walking
+phases show connected Bowser parts and actor-associated shadows in both; no
+isolated floor slab is reproduced in those samples. These negative
+observations are limited to the recorded core/pack/RADV/4x/trilinear condition;
+the old Mac core/pack and exact website extraction phase are not reconstructed.
+No specific historical renderer cause or prologue GPU fix is established.
+Follow ADR-0004/0005; do not match GlideN64 geometry or add scene-specific policy.
+
+The subsequent cold replay reproduced the separate Peach hair transition and
+traced its cause to the CI4 palette-bank substitution below. The replacement
+pack itself contains flat yellow hair; a color difference alone did not prove
+this fault. Actual draw roles and binding provenance supply the diagnosis.
+
+### Jabo MD5 keys await runtime qualification
+
+Status: implemented in source October 19, 2026; first runtime check October
+20, 2026 (SM64 only).
+
+The Jabo key (see [Jabo packs](../assets/TEXTURE_PACKS.md#jabo-packs)) was
+derived offline from ROM data against real SM64, OoT, MK64 and GoldenEye
+pack names. `emu.unit.hires_jabo_key` checks the runtime decoder against that
+reference for every format on strided views and against one real SM64 name.
+Six packs (SM64 Reloaded 2.6.0 Jabo HD, KMan's OoT Hi-Rez, Kerber2k's MK64
+1.2, the AeroGauge DDS pack, a DKR pack and Road Rash 64 Remastered with
+JPEGs) convert, inspect as version 8 and decode identically through the C++
+provider.
+
+A wrong key is a silent miss. Unverified cases:
+
+- LoadTile strided sub-rectangles, views where the mask differs from the
+  tile size, 4-bit transport loads, split RGBA32 loads and LoadBlock views;
+- CI4 with a nonzero palette bank, CI with an IA16 TLUT, and the TMEM palette
+  mirror's byte order, which was read from the load path rather than observed;
+- views whose Rice texture CRC is zero (rows under four bytes), which the
+  compat lane skips before the Jabo key is tried.
+
+Jabo keys are computed only by the draw-time compat lane, so a compat CRC
+override that disables that lane disables Jabo lookups too. Runtime
+qualification should compare SM64 Reloaded's Jabo and GLideN64 releases in
+the same scenes, then OoT Kokiri, the MK64 attract demo and player select
+(strided), a GoldenEye pack and the AeroGauge DDS pack, serially at 4x.
+
+October 20 runtime check (4x, core built from `e1ff0720`): SM64
+Reloaded's Jabo release (2,514 records) on the two SM64 power-on scenarios and
+seven `lab-depth-sm64` segments (castle grounds through Bob-omb Battlefield)
+served Jabo hits in all nine with zero Jabo misses: 175,406 draw hits in the
+90 s attract scenario, against 171,066 for the same pack's GLideN64 `.hts`
+release in the pack sweep. MD5s were computed 16–218 times per scenario; the
+memo served the rest. Every end state matched its feature-off golden. The
+runner's `hires.served` gate counted only Rice hits and failed these sessions;
+it now adds the Jabo summary's hits. OoT, MK64, GoldenEye and AeroGauge Jabo
+packs remain unchecked at runtime.
+
+### Save-slot lands in the wrong slot
+
+Status: mitigated in the interactive adapter October 19, 2026; display-free
+contract only. The root cause in the frontend is not confirmed.
+
+`save-slot` moves RetroArch's slot cursor with silent `STATE_SLOT_PLUS`/`MINUS`
+keybind events and tracks the slot locally. During the October 19 on-mode
+golden run, one save landed a slot short ("Save landed in an unexpected slot"),
+so one slot command never took effect. The adapter verified the slot only after
+saving, by which point the misdirected save had overwritten another
+checkpoint. Before each save, it now copies the state files for the slots a lost
+command could leave the cursor on. If the log names another slot, the adapter
+restores that slot's previous file, or removes it if it did not exist, and
+records the slot actually reached. It then retries with wider command spacing,
+up to three attempts. A save that lands outside the backed-up range still
+fails without retrying. An explicit save-to-slot frontend command would remove
+the race and is not implemented.
+
+`emu.support.interactive_lifecycle_contract` drops one slot command in a fake
+frontend and checks that the overwritten slot is restored and the retry lands
+in the requested slot. The previous adapter failed it.
+
+### Android hi-res summaries go to the Granite logger
+
+Status: open, October 29, 2026.
+
+On Android, `util/logging.hpp` sends the renderer's `LOGI`/`LOGW`/`LOGE` to
+`__android_log_print` with the tag `Granite`. The optional `HAVE_LIBRETRO` path,
+which would use the libretro log callback, is not enabled by the build. The
+`Hi-res keying summary` lines therefore never reach RetroArch's log.
+
+In an October 29 Android run at 4x with hi-res on and a Super Mario 64 PHRB
+package, RetroArch's log showed the package loaded and the hi-res path enabled,
+but had no summary lines. The logcat captures kept from that run did not show
+them either; why is not established. As a result, replacement use on Android
+cannot be confirmed from logs, and on-mode checks there had to rely on visual
+review.
+
+### Super Mario 64 attract frame 3 looks native with hi-res on (Android)
+
+Status: open, October 29, 2026; cause unknown.
+
+On Android arm64 at 4x with hi-res on and the uncompressed Super Mario 64 PHRB
+package (core `89b1936e`), five checkpoints after state loads were compared
+with a hi-res-off control: courtyard frames 150, 220 and 343, and attract frames
+3 and 60. Full guest state matched at all five. Replacement art (Mario portrait,
+camera HUD, camera lens) was visible in four frames. Attract frame 3 looked
+native across the whole frame.
+
+It is not known whether this is a fallback, replacements not yet resident three
+frames after the load, or a frame with no replaced textures. Logs could not
+answer it (see the Granite logger entry). The same checkpoint was not compared
+on Linux.
+
+### Android startup timeout with a lost log
+
+Status: open, October 29, 2026; cause unknown, not reproduced.
+
+The first 4x launch of the `89b1936e` arm64 build in an October 29 Android test
+(hi-res off, dynamic recompiler, CXD4, synchronous paraLLEl-RDP, Vulkan, null
+audio) did not reach PLAYING within the test harness's 25-second deadline. The
+activity started and the app's processes were present at every sample, but
+eleven status queries over RetroArch's network command interface returned empty
+replies.
+
+The frontend log was not kept. The external test harness's timeout handler
+raised its own error before copying it; that defect is in the harness, not in
+this repository. No logcat, tombstone or native stack was retained. Later
+controlled launches on the same device started normally. If a startup stall
+recurs, keep the frontend log and logcat before diagnosing.
+
+### Apple arm64 CXD4 shuffles are unqualified
+
+Status: open, October 30, 2026; untested, not a known defect.
+
+`mupen64plus-rsp-cxd4/su.c` picks its vector shuffle code with
+`__ARM_NEON__`, which Apple's clang defines but the Android NDK and Linux
+AArch64 compilers do not (they define `__ARM_NEON`). Android and Linux arm64
+builds therefore run the SSE2 shuffles through sse2neon, which is the path the
+October 28 tablet measurements covered (byte-identical, faster). iOS and macOS
+arm64 builds run the hand-written NEON shuffles instead. A source trace finds
+them equivalent, but they have never run on AArch64.
+
+Accepting both spellings in `su.c`, as `rsp.c` already does, would move the
+measured Android path onto the unmeasured one, so it was not merged. Qualify
+one path on Apple hardware, then make both platforms use it.
+
+## Resolved
+
+### Exceptions dropped pending interrupts (Conker deadlock)
 
 Status: resolved, October 20, 2026.
 
@@ -185,7 +461,7 @@ which the fix above covers.
 A queued `CHECK_INT` also does not recheck IE and EXL when it fires; that is
 unchanged.
 
-## Savestate load does not reproduce the saving run
+### Savestate load does not reproduce the saving run
 
 Status: resolved, October 19, 2026, for states saved by cores with both fixes
 below; states saved earlier keep the gap.
@@ -260,7 +536,7 @@ qualified individually: a scenario that does not reproduce its recording on the
 recording core is excluded from gating
 ([ADR-0019](adr/0019-deterministic-emulation-state-gates.md)).
 
-## Replacement reaches RDRAM at the default 1x
+### Replacement reaches RDRAM at the default 1x
 
 Status: resolved, October 25, 2026, by the 1x presented pass
 ([ADR-0020](adr/0020-replacement-stays-out-of-rdram.md), decision 2).
@@ -291,7 +567,7 @@ byte for byte (`compare_modes.py --strict-rdram`), presented captures still show
 pack art (43 of 44 scenarios differ from feature-off), and summed scenario time
 changed by +0.2%.
 
-## Replacement changes the native RDRAM render targets
+### Replacement changes the native RDRAM render targets
 
 Status: resolved, October 18, 2026, by
 [ADR-0020](adr/0020-replacement-stays-out-of-rdram.md): `native` is the default;
@@ -337,7 +613,7 @@ from CPU-read framebuffers would show native art), or keeping current behavior
 and gating CPU invariance per game. Evidence: lab regression `lab-play-oot` and the October 18
 multi-game regression receipt in the private workspace.
 
-## Replacement decal alpha removes shaded geometry
+### Replacement decal alpha removes shaded geometry
 
 Status: corrected in source October 11, 2026; isolated live candidate qualified.
 Installed-runtime rollout remains separate.
@@ -372,7 +648,7 @@ copy. Other combiner classes, all opacity phases and other backends remain
 unqualified in that validation; the October 31 generalization below supersedes
 the original shape exclusions.
 
-## Opaque intensity replacement punches holes in a colored surface
+### Opaque intensity replacement punches holes in a colored surface
 
 Status: corrected in source October 31, 2026; isolated candidate qualified.
 No deployment is included.
@@ -405,7 +681,7 @@ empty-texel reduction and alpha dependency propagation. The original validation
 above applies to the enumerated implementation. Other GPU backends have not
 been qualified for this change.
 
-## Full negative analog diagonal loses input
+### Full negative analog diagonal loses input
 
 Status: corrected in source October 11, 2026; bounded live candidate qualification passed. Installed-runtime rollout remains separate.
 
@@ -431,25 +707,7 @@ and position probes were independently reviewed. This qualifies that bounded
 controller behavior, not whole-game or other-backend correctness; the installed
 runtime was unchanged.
 
-## IL-3: Load-settle input pathology
-
-Status: unconfirmed historical report; needs a minimal reproduction before fix work.
-
-Input injected during the three-frame settle after a state load has shown
-suspect behavior. The fault boundary may be core state restoration, frontend
-task completion, or adapter sequencing. Do not change renderer/core behavior
-until a minimal fixture identifies the layer. The completed load barrier and
-bounded control checks do not reproduce this report or establish that it is
-fixed. Do not treat it as a prerequisite for ordinary emulator development;
-retain it as a reproduction lead if post-load input fails again.
-
-Acceptance:
-
-- a deterministic minimal reproduction;
-- classification to core, RetroArch, or adapter;
-- a focused regression test in the owning layer.
-
-## IL-19: Complete `load-slot` with `WAIT_LOAD_STATE`
+### IL-19: Complete `load-slot` with `WAIT_LOAD_STATE`
 
 Status: implemented; frontend rollout must pass capability preflight.
 
@@ -485,7 +743,7 @@ Rollback keeps the preceding adapter and its matching frontend together; do not
 substitute this adapter into an unqualified frozen runtime. No renderer/core
 behavior or benchmark scoring changed.
 
-## Batch adapter macOS metadata and early-exit cleanup
+### Batch adapter macOS metadata and early-exit cleanup
 
 Status: fixed October 3, 2026.
 
@@ -503,7 +761,7 @@ Linux and macOS. The macOS title scenario subsequently completed command
 execution and clean teardown. Its native sampled-entry failure exposed a stale
 fixture requirement, corrected under ADR-0006 as described below.
 
-## Paper Mario fixture identity gates
+### Paper Mario fixture identity gates
 
 Status: aligned with ADR-0006 October 3, 2026.
 
@@ -523,63 +781,7 @@ Display-free contracts accept compatibility-only evidence and reject missing,
 zero or malformed draw activity, including independent wrapper reuse checks.
 Dormant converter enrichment input validation remains separate and unchanged.
 
-## Hi-res pack selection identity and silent layering
-
-Status: Phase 1 implemented October 30, 2026; offline checks only.
-
-[ADR-0024](adr/0024-pack-selection-identity.md) fixes header-name punctuation,
-first-NUL handling, ASCII case matching and the CP2J/CPSJ shared-name collision.
-Unusable Names fall back to the game code. Punctuation near misses are reported,
-never loaded; patched `FZEROX` is not aliased to retail. Selection and directory
-reads run only with hi-res enabled, and the explicit harness cache-path override
-still bypasses discovery. Package ordering and later-wins lookup are unchanged.
-
-The existing memory notification path now reports pack count, ident and textures
-with its budget suffix, plus prioritized missing-pack explanations and one
-mostly-hidden warning per content load. Per-package unique-key and hidden-key
-counts keep Rice and Jabo separate. These diagnostics do not compare cross-lane
-Rice-first/Jabo-second competition.
-
-The shared JSON ident fixture, pure listing tests and synthetic PHRB overlap
-tests cover Phase 1 offline. Converter installation checks are Phase 2; no
-converter or format change is included. Corpus proof, live notifications and
-feature-off capture goldens remain unverified in this task (no emulator launch).
-
-## Hi-res replacement admission budget
-
-Status: bounded residency implemented October 30, 2026; runtime pressure unqualified.
-
-[ADR-0023](adr/0023-hires-residency-budget-and-descriptor-retirement.md) replaces
-admission-only accounting with LRU eviction after eight unused frames. Binding
-and draw-state touches, a drained frame boundary, the frame-context limit, and
-clearing evicted tile bindings protect descriptor reuse. Admission preflights
-multiple victims and checks computed mip bytes before decode; failed loads
-release their reservation and oversized device dimensions fail before allocation.
-The dead provider budget setter is removed. Auto defaults, one memory option,
-environment precedence, once-per-content notifications and residency telemetry
-make fallback visible. Pool capacity and the variable sampled-image descriptor
-layout now fit the device limit rather than accepting 4,096-capable devices and
-then declaring or allocating more descriptors than they support.
-
-`emu.unit.hires_residency` covers the N64-14 multi-eviction acceptance and stale
-accounting after release, recent-use protection, unchanged state on refusal,
-deterministic LRU/free-slot order, capacity clamps, budget-before-decode,
-failed-upload rollback and the auto-budget table. The provider and regression
-runner contracts cover pack rejection status, pinned synchronous 8 GiB runs,
-notification suppression and telemetry gates. These are offline checks; they
-do not qualify GPU pressure rendering. The bound is computed resident bytes,
-not a physical VRAM ceiling: staging and deferred driver allocations can outlive
-an eviction. Long-session memory/teardown checks, wrong-texture inspection,
-validation-layer checks, RDRAM/capture parity and throughput remain pending.
-Zero environment budget is unlimited for tooling; auto is now the user default.
-
-An October 11 isolated 4x title probe with a 4 MiB admission limit completed
-load, step, capture and shutdown with coherent mixed native/replacement output.
-Its strict hi-res fixture rejected the missing compatible draw hits; it is a
-fallback observation, not a passing replacement qualification or a measured
-physical-memory bound. Broader pressure behavior remains unverified.
-
-## Trilinear replacement cutout fringes
+### Trilinear replacement cutout fringes
 
 Status: alpha-weighted interpolation across mip levels fixed October 11, 2026.
 
@@ -604,7 +806,7 @@ byte-identical on the same current frontend/configuration; both differ from the 
 headless baseline. That baseline mismatch is retained, not reminted by this
 correction. Full GPU fractional-LOD cutout and macOS checks remain outstanding.
 
-## CI32 diagnostic palette bounds
+### CI32 diagnostic palette bounds
 
 Status: out-of-range diagnostic groups rejected October 11, 2026.
 
@@ -618,7 +820,7 @@ The CI palette unit test covers the last valid group, first and highest
 unavailable groups, and mixed valid/unavailable usage. AddressSanitizer exposed
 the prior read and passes the corrected cases.
 
-## Input override cleanup after a failed hold
+### Input override cleanup after a failed hold
 
 Status: bounded release on failure/interruption added October 11, 2026.
 
@@ -635,7 +837,7 @@ stalled frame wait or timed hold through the real FIFO/log path. Timed holds
 release promptly on interruption and reap their sleeping child. This does not
 reproduce or close IL-3, whose historical fault boundary remains unconfirmed.
 
-## Paper Mario fixture capture and scene admission
+### Paper Mario fixture capture and scene admission
 
 Status: invalid captures and wrong named world scenes rejected October 11, 2026;
 kmr03 authority retargeted to `kmr_03 ENTRY_2` October 15, 2026, pending its
@@ -678,60 +880,7 @@ digest until the first runtime remint reports one. The display-free contracts
 check the new scene, including rejection of the retired decode. They do not show
 that the imported bytes load or render correctly in this core.
 
-## Prologue shadow and Bowser sprite observations
-
-Status: bounded current replay reviewed October 11, 2026; historical cause unresolved.
-
-Existing Paper Mario evidence contains a rectangular dark floor region during
-Peach/Bowser's castle confrontation, coarse native-looking jaw/chest regions in
-an otherwise replaced Bowser closeup, and a later Star Rod frame with separated
-torso/leg regions. These are distinct phase-specific observations, not one
-established renderer mechanism. The ordinary eval ends at intro-battle start;
-third-turn Star Rod use is later. The intro-attract closeup is another scene.
-
-The published confrontation has a strong approximate match to historical
-human-controlled emulator footage, whose effective configuration is incomplete.
-It is not hardware ground truth or a controlled current-core comparison.
-Retained October Linux pre-Peach and confrontation states, original actions,
-configs and captures supply nearer replay candidates; current compatibility
-has not been tested. Older first-menu states need separate loading/actionability
-qualification before a transformation continuation.
-
-A terminal capture's frontend-frame tag agrees with G4 RAM while the image
-still depicts the preceding dialogue. Capture freshness and transition
-presentation must be established separately before assigning a renderer fault.
-A stale reused-slot index entry was also found; immutable copied state bytes
-and their corroborated phase evidence take precedence over that slot receipt.
-
-The older balloon-star stale TEXEL1 binding fix (`b3d9be57`) is in current source.
-Prior black-hole and tint-loss accusations were overturned by authored content
-and unmatched effect phases; they do not close these new observations. Several
-historical Bowser filenames identify other scenes, so labels alone are unsafe.
-
-The subsequent serial 4x Linux canary loads the castle dialogue, intro-attract
-closeup and old first battle command menu. A literal archived continuation
-reaches third-turn Star Rod use and the historical laugh caption with connected
-Bowser parts. Matched dense native/replacement phases show cast rays, flare
-rings, cyclic colors, expanding glow and dialogue fades in both conditions;
-no replacement-only segmentation or opaque chest patch is reproduced there.
-A new cold process reloads those starts and the protected pre-cast checkpoint,
-then reaches the effect and recovery without a new playthrough.
-
-The earlier arrival route also completes with matching native/replacement input
-steps and final GameStatus bytes. Reviewed smash, arrival, dialogue and walking
-phases show connected Bowser parts and actor-associated shadows in both; no
-isolated floor slab is reproduced in those samples. These negative
-observations are limited to the recorded core/pack/RADV/4x/trilinear condition;
-the old Mac core/pack and exact website extraction phase are not reconstructed.
-No specific historical renderer cause or prologue GPU fix is established.
-Follow ADR-0004/0005; do not match GlideN64 geometry or add scene-specific policy.
-
-The subsequent cold replay reproduced the separate Peach hair transition and
-traced its cause to the CI4 palette-bank substitution below. The replacement
-pack itself contains flat yellow hair; a color difference alone did not prove
-this fault. Actual draw roles and binding provenance supply the diagnosis.
-
-## CI4 palette-bank replacement provenance
+### CI4 palette-bank replacement provenance
 
 Status: reproduced and corrected October 11, 2026; cold/arrival art recovery,
 Star Rod control and feature-off parity pass; the required gate passes 54/54.
@@ -808,7 +957,7 @@ game's explicit defeat-blur sequence. These bounded observations justify no
 additional renderer patch or fixture-authority promotion. The website's original
 runtime and exact-frame cause remain unqualified.
 
-## Paper Mario native RDRAM semantic decoding
+### Paper Mario native RDRAM semantic decoding
 
 Status: native word mapping corrected and bounded runtime decoding checked October 11, 2026.
 
@@ -861,7 +1010,7 @@ Its former reliance on a cached `passed:true` verdict could bypass the corrected
 consumer. Focused wrapper-policy checks reject legacy/malformed/truthy verdicts
 and retain callback-only title/file-select admission.
 
-## Authority remint publication
+### Authority remint publication
 
 Status: kmr03 helper verifies staged bytes before atomic publication October 11, 2026;
 import staging added October 15, 2026.
@@ -889,7 +1038,7 @@ the helper reports the observed digest and exits 3 without publishing.
 container identity, pending digest, wrong scene, relaxed override pins and the
 earlier publication cases through the real helper, shell library and unwrapper.
 
-## LoadTile source layout in compatibility draw keys
+### LoadTile source layout in compatibility draw keys
 
 Status: corrected and qualified in bounded October 11, 2026 regression checks.
 
@@ -940,7 +1089,7 @@ Static closing review reported no actionable finding. Normal MK64 gameplay HUD,
 every intervening frame, patched MK64DX and other graphics backends remain
 unqualified. Installed runtimes were preserved.
 
-## CI4 LoadTile transport padding drops a valid replacement
+### CI4 LoadTile transport padding drops a valid replacement
 
 Status: corrected in source October 12, 2026; isolated Linux 4x candidate qualified.
 Installed-runtime rollout remains separate.
@@ -973,7 +1122,7 @@ native control. The selected package payload and game source establish the art;
 a same-style GLide screenshot is not qualified for this scene. These checks do
 not establish every palette, animation frame, game or graphics backend.
 
-## Replacement addressing in native texel space
+### Replacement addressing in native texel space
 
 Status: corrected in source October 15, 2026; isolated Linux 4x candidate qualified.
 Installed-runtime rollout remains separate.
@@ -1014,7 +1163,7 @@ logo keeps a weaker strip seam that the candidate no longer has. The gameplay
 castle phases themselves, other games and other backends remain unqualified in
 GLideN64.
 
-## 4-bit intensity LoadTile transport drops the first replaced draw
+### 4-bit intensity LoadTile transport drops the first replaced draw
 
 Status: corrected in source October 15, 2026; isolated Linux 4x candidate qualified.
 Installed-runtime rollout remains separate.
@@ -1043,47 +1192,7 @@ the texture-only key (ADR-0010 rule 7), the form packs carry for non-CI art, so
 both reach the same entries. Only palette-qualified I/IA pack entries would
 differ; none is known.
 
-## Jabo MD5 keys await runtime qualification
-
-Status: implemented in source October 19, 2026; first runtime check October
-20, 2026 (SM64 only).
-
-The Jabo key (see [Jabo packs](../assets/TEXTURE_PACKS.md#jabo-packs)) was
-derived offline from ROM data against real SM64, OoT, MK64 and GoldenEye
-pack names. `emu.unit.hires_jabo_key` checks the runtime decoder against that
-reference for every format on strided views and against one real SM64 name.
-Six packs (SM64 Reloaded 2.6.0 Jabo HD, KMan's OoT Hi-Rez, Kerber2k's MK64
-1.2, the AeroGauge DDS pack, a DKR pack and Road Rash 64 Remastered with
-JPEGs) convert, inspect as version 8 and decode identically through the C++
-provider.
-
-A wrong key is a silent miss. Unverified cases:
-
-- LoadTile strided sub-rectangles, views where the mask differs from the
-  tile size, 4-bit transport loads, split RGBA32 loads and LoadBlock views;
-- CI4 with a nonzero palette bank, CI with an IA16 TLUT, and the TMEM palette
-  mirror's byte order, which was read from the load path rather than observed;
-- views whose Rice texture CRC is zero (rows under four bytes), which the
-  compat lane skips before the Jabo key is tried.
-
-Jabo keys are computed only by the draw-time compat lane, so a compat CRC
-override that disables that lane disables Jabo lookups too. Runtime
-qualification should compare SM64 Reloaded's Jabo and GLideN64 releases in
-the same scenes, then OoT Kokiri, the MK64 attract demo and player select
-(strided), a GoldenEye pack and the AeroGauge DDS pack, serially at 4x.
-
-October 20 runtime check (4x, core built from `e1ff0720`): SM64
-Reloaded's Jabo release (2,514 records) on the two SM64 power-on scenarios and
-seven `lab-depth-sm64` segments (castle grounds through Bob-omb Battlefield)
-served Jabo hits in all nine with zero Jabo misses: 175,406 draw hits in the
-90 s attract scenario, against 171,066 for the same pack's GLideN64 `.hts`
-release in the pack sweep. MD5s were computed 16–218 times per scenario; the
-memo served the rest. Every end state matched its feature-off golden. The
-runner's `hires.served` gate counted only Rice hits and failed these sessions;
-it now adds the Jabo summary's hits. OoT, MK64, GoldenEye and AeroGauge Jabo
-packs remain unchecked at runtime.
-
-## Interactive stop leaves RetroArch running after a QUIT timeout
+### Interactive stop leaves RetroArch running after a QUIT timeout
 
 Status: corrected in source October 15, 2026; display-free contracts only.
 
@@ -1114,7 +1223,7 @@ batch escalation. Against the previous adapters, the frontend survived `stop`
 and TTL expiry, and the batch adapter hung. The contracts ran on Linux only; the
 `setsid`-less macOS launch path received the same change but was not exercised.
 
-## Interactive commands overlapping a running step
+### Interactive commands overlapping a running step
 
 Status: enforced in the interactive adapter October 15, 2026; display-free
 contract only.
@@ -1138,29 +1247,7 @@ the frontend. After the step finishes, input lands at the target frame. A
 concurrent `input --frames` waits for a running step instead of overwriting it.
 Against the previous adapter, that overlap stalled the first step's waiter.
 
-## Save-slot lands in the wrong slot
-
-Status: mitigated in the interactive adapter October 19, 2026; display-free
-contract only. The root cause in the frontend is not confirmed.
-
-`save-slot` moves RetroArch's slot cursor with silent `STATE_SLOT_PLUS`/`MINUS`
-keybind events and tracks the slot locally. During the October 19 on-mode
-golden run, one save landed a slot short ("Save landed in an unexpected slot"),
-so one slot command never took effect. The adapter verified the slot only after
-saving, by which point the misdirected save had overwritten another
-checkpoint. Before each save, it now copies the state files for the slots a lost
-command could leave the cursor on. If the log names another slot, the adapter
-restores that slot's previous file, or removes it if it did not exist, and
-records the slot actually reached. It then retries with wider command spacing,
-up to three attempts. A save that lands outside the backed-up range still
-fails without retrying. An explicit save-to-slot frontend command would remove
-the race and is not implemented.
-
-`emu.support.interactive_lifecycle_contract` drops one slot command in a fake
-frontend and checks that the overwritten slot is restored and the retry lands
-in the requested slot. The previous adapter failed it.
-
-## Savestate bridge to mupen64plus-next
+### Savestate bridge to mupen64plus-next
 
 Status: tool added October 15, 2026; three Paper Mario states qualified in both
 directions on a Linux 4x candidate.
@@ -1201,7 +1288,7 @@ mid-flash-operation, and long-run drift are unqualified. Separately, this core's
 writer stores the PI domain-1 timing registers in the domain-2 slots; the
 bridge carries them unchanged.
 
-## Gamma-dither screenshots differ after a state load
+### Gamma-dither screenshots differ after a state load
 
 Status: fixed in source, November 21, 2026, for states saved by cores with the
 `PRVI` chunk; runtime confirmation of the fix is pending. States saved earlier
@@ -1241,68 +1328,3 @@ Acceptance:
 - a reproduction on one platform with gamma dithering on;
 - confirmation or rejection of the frame-counter cause;
 - if confirmed, deterministic post-load dither with a focused test.
-
-## Android hi-res summaries go to the Granite logger
-
-Status: open, October 29, 2026.
-
-On Android, `util/logging.hpp` sends the renderer's `LOGI`/`LOGW`/`LOGE` to
-`__android_log_print` with the tag `Granite`. The optional `HAVE_LIBRETRO` path,
-which would use the libretro log callback, is not enabled by the build. The
-`Hi-res keying summary` lines therefore never reach RetroArch's log.
-
-In an October 29 Android run at 4x with hi-res on and a Super Mario 64 PHRB
-package, RetroArch's log showed the package loaded and the hi-res path enabled,
-but had no summary lines. The logcat captures kept from that run did not show
-them either; why is not established. As a result, replacement use on Android
-cannot be confirmed from logs, and on-mode checks there had to rely on visual
-review.
-
-## Super Mario 64 attract frame 3 looks native with hi-res on (Android)
-
-Status: open, October 29, 2026; cause unknown.
-
-On Android arm64 at 4x with hi-res on and the uncompressed Super Mario 64 PHRB
-package (core `89b1936e`), five checkpoints after state loads were compared
-with a hi-res-off control: courtyard frames 150, 220 and 343, and attract frames
-3 and 60. Full guest state matched at all five. Replacement art (Mario portrait,
-camera HUD, camera lens) was visible in four frames. Attract frame 3 looked
-native across the whole frame.
-
-It is not known whether this is a fallback, replacements not yet resident three
-frames after the load, or a frame with no replaced textures. Logs could not
-answer it (see the Granite logger entry). The same checkpoint was not compared
-on Linux.
-
-## Android startup timeout with a lost log
-
-Status: open, October 29, 2026; cause unknown, not reproduced.
-
-The first 4x launch of the `89b1936e` arm64 build in an October 29 Android test
-(hi-res off, dynamic recompiler, CXD4, synchronous paraLLEl-RDP, Vulkan, null
-audio) did not reach PLAYING within the test harness's 25-second deadline. The
-activity started and the app's processes were present at every sample, but
-eleven status queries over RetroArch's network command interface returned empty
-replies.
-
-The frontend log was not kept. The external test harness's timeout handler
-raised its own error before copying it; that defect is in the harness, not in
-this repository. No logcat, tombstone or native stack was retained. Later
-controlled launches on the same device started normally. If a startup stall
-recurs, keep the frontend log and logcat before diagnosing.
-
-## Apple arm64 CXD4 shuffles are unqualified
-
-Status: open, October 30, 2026; untested, not a known defect.
-
-`mupen64plus-rsp-cxd4/su.c` picks its vector shuffle code with
-`__ARM_NEON__`, which Apple's clang defines but the Android NDK and Linux
-AArch64 compilers do not (they define `__ARM_NEON`). Android and Linux arm64
-builds therefore run the SSE2 shuffles through sse2neon, which is the path the
-October 28 tablet measurements covered (byte-identical, faster). iOS and macOS
-arm64 builds run the hand-written NEON shuffles instead. A source trace finds
-them equivalent, but they have never run on AArch64.
-
-Accepting both spellings in `su.c`, as `rsp.c` already does, would move the
-measured Android path onto the unmeasured one, so it was not merged. Qualify
-one path on Apple hardware, then make both platforms use it.

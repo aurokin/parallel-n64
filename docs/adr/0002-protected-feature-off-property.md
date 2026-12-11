@@ -1,7 +1,7 @@
 # ADR-0002: Feature-Off Remains Upstream-Grade
 
-- Status: Accepted
-- Date: reaffirmed 2026-06-10
+- Status: Accepted, amended
+- Date: reaffirmed 2026-06-10; gate-scope amendment 2026-12-11
 
 ## Context
 
@@ -21,6 +21,15 @@ Screenshot digest equality is a valid gate only for:
 
 Fixture manifests own the expected identities. Hi-res-on behavior follows
 [ADR-0004](0004-hires-on-validation-methodology.md).
+
+Amendment (2026-12-11): the protected property is unchanged. The list of
+valid equality gates above is no longer complete. Authority remints are
+retired ([ADR-0008](0008-fixture-and-evidence-authority.md)). Exact gates now
+also cover emulation state and RAM cues
+([ADR-0019](0019-deterministic-emulation-state-gates.md)) and hi-res-on
+regression capture hashes ([ADR-0004](0004-hires-on-validation-methodology.md)
+amendment), organised by
+[ADR-0025](0025-tiered-verification-and-state-relations.md).
 
 ## Consequences
 

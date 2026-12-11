@@ -1,7 +1,7 @@
 # ADR-0004: Validate Hi-Res-On Semantically And Visually
 
-- Status: Accepted
-- Date: 2026-06-10; reviewer-hint amendment 2026-06-12; temporal review amendment 2026-10-11
+- Status: Accepted, amended
+- Date: 2026-06-10; reviewer-hint amendment 2026-06-12; temporal review amendment 2026-10-11; capture-hash amendment 2026-11-16
 
 ## Context
 
@@ -89,3 +89,6 @@ Regression captures in hi-res-on mode now fail on reference hash changes by
 default. `--renderer-change` declares expected replacement-output changes and
 downgrades those differences to visual review. GLideN64 output and similarity
 metrics remain excluded from gates.
+
+This replaces the digest half of the first consequence above. Exact
+replacement-hit counts still never gate.

@@ -869,18 +869,26 @@ static void pro_li(unsigned r, uint32_t value)
    pro(mips_ori(r, r, (uint16_t)value));
 }
 
-static void pro_tlb_entry(unsigned index, uint32_t vaddr, uint32_t phys, unsigned flags0, unsigned flags1, unsigned asid)
+/* An entry for the two pages at vaddr: the even one to phys, the odd one to
+ * odd_phys. */
+static void pro_tlb_pair(unsigned index, uint32_t vaddr, uint32_t phys, uint32_t odd_phys,
+                         unsigned flags0, unsigned flags1, unsigned asid)
 {
    pro_li(K0, (vaddr & 0xFFFFE000u) | asid);
    pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
    pro_li(K0, ((phys >> 12) << 6) | flags0);
    pro(mips_mtc0(K0, CP0_ENTRYLO0_REG));
-   pro_li(K0, (((phys + 0x1000) >> 12) << 6) | flags1);
+   pro_li(K0, ((odd_phys >> 12) << 6) | flags1);
    pro(mips_mtc0(K0, CP0_ENTRYLO1_REG));
    pro(mips_mtc0(R0, CP0_PAGEMASK_REG));
    pro(mips_addiu(K0, R0, (int16_t)index));
    pro(mips_mtc0(K0, CP0_INDEX_REG));
    pro(mips_tlbwi());
+}
+
+static void pro_tlb_entry(unsigned index, uint32_t vaddr, uint32_t phys, unsigned flags0, unsigned flags1, unsigned asid)
+{
+   pro_tlb_pair(index, vaddr, phys, phys + 0x1000, flags0, flags1, asid);
 }
 
 static uint32_t random_status(void)
@@ -907,9 +915,12 @@ static void build_prologue(void)
    const unsigned asid = chance(70) ? 0 : rnd(4);
    current.prologue_count = 0;
    /* Data: a writable page, a read-only page, an invalid page, a writable
-    * page. The second entry is sometimes private to one address space. */
+    * page. The second entry is sometimes private to one address space, and
+    * its last page is sometimes SP memory instead of RDRAM, so that a
+    * mapped access reaches a device. */
    pro_tlb_entry(0, MAPPED_DATA, DATA_PHYS, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V, 0);
-   pro_tlb_entry(1, MAPPED_DATA + 0x2000, DATA_PHYS + 0x2000,
+   pro_tlb_pair(1, MAPPED_DATA + 0x2000, DATA_PHYS + 0x2000,
+         chance(15) ? UINT32_C(0x04000000) : DATA_PHYS + 0x3000,
          (chance(75) ? TLB_G : 0), (chance(75) ? TLB_G : 0) | TLB_V | TLB_D, asid);
    pro_tlb_entry(2, MAPPED_CODE, CODE_PHYS, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V | TLB_D, 0);
    pro_tlb_entry(3, MAPPED_CODE + 0x2000, CODE_PHYS + 0x2000, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V | TLB_D, 0);

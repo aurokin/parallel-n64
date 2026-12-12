@@ -51,7 +51,8 @@ enum
    BJIT_INLINE_FPU_ARITH = 1 << 10, /* ADD SUB MUL DIV SQRT ABS NEG, .S and .D: direct calls */
    BJIT_INLINE_FPU_OTHER = 1 << 11, /* conversions and compares (direct calls), BC1F BC1T BC1FL BC1TL */
    BJIT_INLINE_UNALIGNED = 1 << 12, /* LWL LWR LDL LDR SWL SWR SDL SDR */
-   BJIT_INLINE_ALL    = 0x1FFF
+   BJIT_INLINE_MAPPED = 1 << 13,  /* loads and stores through a present TLB entry */
+   BJIT_INLINE_ALL    = 0x3FFF
 };
 
 struct bjit_config

@@ -98,6 +98,17 @@ void write_rdramb(void);
 void write_rdramh(void);
 void write_rdramd(void);
 
+/* The handlers of pages that translate through the TLB; the block JIT
+ * recognises such pages by them. */
+void read_nomem(void);
+void read_nomemb(void);
+void read_nomemh(void);
+void read_nomemd(void);
+void write_nomem(void);
+void write_nomemb(void);
+void write_nomemh(void);
+void write_nomemd(void);
+
 void read_rdramFB(void);
 void read_rdramFBb(void);
 void read_rdramFBh(void);

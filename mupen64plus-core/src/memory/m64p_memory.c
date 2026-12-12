@@ -204,35 +204,35 @@ static void write_nothingd(void)
 {
 }
 
-static void read_nomem(void)
+void read_nomem(void)
 {
     address = virtual_to_physical_address(&g_dev.r4300, address,0);
     if (address == 0x00000000) return;
     read_word_in_memory();
 }
 
-static void read_nomemb(void)
+void read_nomemb(void)
 {
     address = virtual_to_physical_address(&g_dev.r4300, address,0);
     if (address == 0x00000000) return;
     read_byte_in_memory();
 }
 
-static void read_nomemh(void)
+void read_nomemh(void)
 {
     address = virtual_to_physical_address(&g_dev.r4300, address,0);
     if (address == 0x00000000) return;
     read_hword_in_memory();
 }
 
-static void read_nomemd(void)
+void read_nomemd(void)
 {
     address = virtual_to_physical_address(&g_dev.r4300, address,0);
     if (address == 0x00000000) return;
     read_dword_in_memory();
 }
 
-static void write_nomem(void)
+void write_nomem(void)
 {
     invalidate_r4300_cached_code(address, 4);
     address = virtual_to_physical_address(&g_dev.r4300, address,1);
@@ -240,7 +240,7 @@ static void write_nomem(void)
     write_word_in_memory();
 }
 
-static void write_nomemb(void)
+void write_nomemb(void)
 {
     invalidate_r4300_cached_code(address, 1);
     address = virtual_to_physical_address(&g_dev.r4300, address,1);
@@ -248,7 +248,7 @@ static void write_nomemb(void)
     write_byte_in_memory();
 }
 
-static void write_nomemh(void)
+void write_nomemh(void)
 {
     invalidate_r4300_cached_code(address, 2);
     address = virtual_to_physical_address(&g_dev.r4300, address,1);
@@ -256,7 +256,7 @@ static void write_nomemh(void)
     write_hword_in_memory();
 }
 
-static void write_nomemd(void)
+void write_nomemd(void)
 {
     invalidate_r4300_cached_code(address, 8);
     address = virtual_to_physical_address(&g_dev.r4300, address,1);

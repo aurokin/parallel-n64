@@ -876,6 +876,13 @@ void bjit_init(void)
    env.read_rdram[2] = read_rdram;    env.read_rdram[3] = read_rdramd;
    env.write_rdram[0] = write_rdramb; env.write_rdram[1] = write_rdramh;
    env.write_rdram[2] = write_rdram;  env.write_rdram[3] = write_rdramd;
+   env.inline_mapped = (bjit_config.inline_mask & BJIT_INLINE_MAPPED) != 0;
+   env.read_nomem[0] = read_nomemb;   env.read_nomem[1] = read_nomemh;
+   env.read_nomem[2] = read_nomem;    env.read_nomem[3] = read_nomemd;
+   env.write_nomem[0] = write_nomemb; env.write_nomem[1] = write_nomemh;
+   env.write_nomem[2] = write_nomem;  env.write_nomem[3] = write_nomemd;
+   env.tlb_lut_r = tlb_LUT_r;
+   env.tlb_lut_w = tlb_LUT_w;
    env.step = bjit_step;
    env.step_store = bjit_step_store;
    env.slot = bjit_slot;

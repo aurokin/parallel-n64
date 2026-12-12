@@ -78,6 +78,7 @@ struct Backend
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
    int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
+   int32_t tlb_lut_r, tlb_lut_w;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain;
 };
 
@@ -946,14 +947,16 @@ private:
       }
       a.mov(ecx, eax);
       a.shr(ecx, 16);
-      a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_rdram[size] : be.env.read_rdram[size]));
-      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
-      a.jne(slow.entry);
-      if (store && unaligned)   /* a partial store reads the word first */
+      if (!be.env.inline_mapped)
+         rdram_handlers(store, unaligned, size, slow.entry);
+      else
       {
-         a.mov(rdx, (uint64_t)(uintptr_t)be.env.read_rdram[size]);
-         a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, be.readmem[size]), rdx);
-         a.jne(slow.entry);
+         Label mapped = a.new_label(), join = a.new_label();
+         rdram_handlers(store, unaligned, size, mapped);
+         a.jmp(join);
+         a.bind(mapped);
+         translate(store, unaligned, size, slow.entry);
+         a.bind(join);
       }
       a.and_(eax, 0x7FFFFF);
 
@@ -1059,6 +1062,54 @@ private:
       if (!store && rt && !BJIT_IS_COP1(insn.kind))
          commit(rt, rax);
       end_slow_path(slow);
+   }
+
+   /* With ecx the page index (address >> 16): go to `otherwise` unless the
+    * handlers the interpreter would call for this access are plain RDRAM.
+    * A partial store reads the word first, so it needs both. */
+   void rdram_handlers(bool store, bool unaligned, unsigned size, const Label &otherwise)
+   {
+      const x86::Gp rcx = x86::rcx, rdx = x86::rdx;
+      a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_rdram[size] : be.env.read_rdram[size]));
+      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
+      a.jne(otherwise);
+      if (store && unaligned)
+      {
+         a.mov(rdx, (uint64_t)(uintptr_t)be.env.read_rdram[size]);
+         a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, be.readmem[size]), rdx);
+         a.jne(otherwise);
+      }
+   }
+
+   /* An access the interpreter sends through read_nomem / write_nomem
+    * (eax the virtual address, ecx its page index): virtual_to_physical_
+    * address, done inline only where it cannot fail or take its GoldenEye
+    * path. Outside kseg0/kseg1 and the range 0x7F000000-0x7FFFFFFF, a
+    * present entry of tlb_LUT_r (loads) or tlb_LUT_w (stores, also the
+    * read of a partial store) gives the physical page; the access then
+    * continues as the kseg0 one at that address would, if that page is
+    * plain RDRAM. Everything else goes to `slow` with nothing changed.
+    * Leaves the physical address, kseg0 form, in eax. */
+   void translate(bool store, bool unaligned, unsigned size, const Label &slow)
+   {
+      const x86::Gp eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx, rdx = x86::rdx, edx = x86::edx;
+      a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_nomem[size] : be.env.read_nomem[size]));
+      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
+      a.jne(slow);
+      a.lea(ecx, x86::ptr(x86::rax, -0x7F000000));
+      a.cmp(ecx, 0x41000000);   /* 0x7F000000 up to 0xBFFFFFFF */
+      a.jb(slow);
+      a.mov(ecx, eax);
+      a.shr(ecx, 12);
+      a.mov(edx, x86::dword_ptr(x86::rbx, rcx, 2, store ? be.tlb_lut_w : be.tlb_lut_r));
+      a.test(edx, edx);
+      a.jz(slow);
+      a.and_(edx, -4096);   /* 0xFFFFF000 */
+      a.and_(eax, 0xFFF);
+      a.or_(eax, edx);
+      a.mov(ecx, eax);
+      a.shr(ecx, 16);
+      rdram_handlers(store, unaligned, size, slow);
    }
 
    /* LWL LWR LDL LDR (mips_instructions.def), with rax the RDRAM offset of
@@ -1502,7 +1553,9 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->fpr_full, &b->fpr_full)
      && displacement(env->reg + kBaseReg, env->fpr_fs_simple, &b->fpr_fs_simple)
      && displacement(env->reg + kBaseReg, env->fpu_result, &b->fpu_result)
-     && displacement(env->reg + kBaseReg, env->fcr31, &b->fcr31);
+     && displacement(env->reg + kBaseReg, env->fcr31, &b->fcr31)
+     && displacement(env->reg + kBaseReg, env->tlb_lut_r, &b->tlb_lut_r)
+     && displacement(env->reg + kBaseReg, env->tlb_lut_w, &b->tlb_lut_w);
    b->chain = 0;
    if (ok && env->chain)
    {

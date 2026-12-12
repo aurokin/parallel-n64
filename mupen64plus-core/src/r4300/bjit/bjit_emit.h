@@ -170,6 +170,13 @@ struct bjit_env
    void (*interrupt)(void);
    /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
    struct bjit_chain_entry *chain;
+
+   /* With check_source nonzero, a block compares the words it was made
+    * from with RDRAM whenever it is entered, from the dispatcher or from
+    * another block. If they differ it sets *source_changed and leaves
+    * before running anything, with PC still its own address. */
+   int check_source;
+   int *source_changed;
 };
 
 /* Nonzero when this build has a backend for the host and it started. */
@@ -177,8 +184,9 @@ int bjit_backend_init(const struct bjit_env *env);
 void bjit_backend_shutdown(void);
 
 /* Host code for `count` instructions, or NULL. A block that ends in a branch
- * has the branch and its slot as its last two instructions. */
-void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count);
+ * has the branch and its slot as its last two instructions. `paddr` is the
+ * RDRAM address of the first, where the source check reads. */
+void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count, uint32_t paddr);
 void bjit_backend_release(void *code);
 
 /* Runs a block; returns when it leaves. PC is the block's address on entry

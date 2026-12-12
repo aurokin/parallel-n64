@@ -1072,7 +1072,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     set(CPU_FUZZ_TIMEOUT 300)
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
   endif()
-  foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock)
+  foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock unreported_code_write)
     if(NOT CPU_HARNESS_HOST STREQUAL "x64" AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
       continue()
     endif()

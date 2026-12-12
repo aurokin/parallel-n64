@@ -560,7 +560,7 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr)
    block->code = NULL;
    if (native)
    {
-      block->code = bjit_backend_compile(block->insns, count);
+      block->code = bjit_backend_compile(block->insns, count, paddr);
       if (!block->code)
          ++bjit_stats.native_failures;
    }
@@ -583,12 +583,12 @@ static int source_unchanged(const struct bjit_block *block)
    return 1;
 }
 
-/* Lets other blocks jump to this one. Not while each run is to be checked
- * against memory first, which only the dispatcher does; and only for an
+/* Lets other blocks jump to this one: only blocks with host code, which
+ * check their own source on entry when verify is on, and only for an
  * address that the TLB cannot make mean other memory. */
 static void offer_chain(const struct bjit_block *block)
 {
-   if (block->code && !bjit_config.verify && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)
+   if (block->code && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)
          && (block->vaddr & UINT32_C(0xc0000000)) == UINT32_C(0x80000000))
    {
       chain_slot(block->vaddr)->vaddr = block->vaddr;
@@ -596,26 +596,32 @@ static void offer_chain(const struct bjit_block *block)
    }
 }
 
+/* With verify on, host code compares its own source each time it is
+ * entered (bjit_env.check_source) and sets this when it differed, leaving
+ * with PC at its address; the dispatcher then compares that block, and
+ * every block without host code. */
+static int source_changed;
+
 static struct bjit_block *find_block(uint32_t pc)
 {
    struct bjit_block *block;
    uint32_t paddr;
+   const int recheck = source_changed;
+   source_changed = 0;
    if (!code_address(pc, &paddr))
       return NULL;
    for (block = hash_table[hash_index(pc)]; block; block = block->hash_next)
       if (block->vaddr == pc && block->paddr == paddr)
       {
-         if (!bjit_config.verify)
+         if (bjit_config.verify && (recheck || !block->code) && !source_unchanged(block))
          {
-            offer_chain(block);   /* its slot may have gone to another block */
-            return block;
+            /* Something wrote this code without reporting it. */
+            ++bjit_stats.verify_failures;
+            drop_block(block);
+            break;
          }
-         if (source_unchanged(block))
-            return block;
-         /* Something wrote this code without reporting it. */
-         ++bjit_stats.verify_failures;
-         drop_block(block);
-         break;
+         offer_chain(block);   /* its slot may have gone to another block */
+         return block;
       }
    block = compile_block(pc, paddr);
    if (block)
@@ -846,6 +852,7 @@ void bjit_init(void)
    bjit_shutdown();
    read_run_switches();
    pc_addr = &PC->addr;
+   source_changed = 0;
    rdram_words = g_dev.ri.rdram.dram;
 
    memset(&env, 0, sizeof(env));
@@ -895,8 +902,9 @@ void bjit_init(void)
    env.skip_jump = &skip_jump;
    env.count_per_op = &count_per_op;
    env.interrupt = gen_interrupt;
-   env.chain = (env.inline_tail && !bjit_config.verify && (bjit_config.inline_mask & BJIT_INLINE_CHAIN))
-      ? chain_table : NULL;
+   env.chain = (env.inline_tail && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)) ? chain_table : NULL;
+   env.check_source = bjit_config.verify;
+   env.source_changed = &source_changed;
    for (i = 0; i < sizeof(chain_table) / sizeof(chain_table[0]); ++i)
    {
       chain_table[i].vaddr = BJIT_CHAIN_EMPTY;

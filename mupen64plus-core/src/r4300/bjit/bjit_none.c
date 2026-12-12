@@ -14,10 +14,11 @@ void bjit_backend_shutdown(void)
 {
 }
 
-void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count)
+void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count, uint32_t paddr)
 {
    (void)insns;
    (void)count;
+   (void)paddr;
    return NULL;
 }
 

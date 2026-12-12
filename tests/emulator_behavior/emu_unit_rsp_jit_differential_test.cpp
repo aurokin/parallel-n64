@@ -44,7 +44,17 @@
  *                    every unrestricted case, at level RSP_FUZZ_LEVEL
  *                    (default: the highest). Two builds of the JIT agree on a
  *                    seed range when their dumps are equal.
+ *   RSP_FUZZ_BENCH   compare nothing: time the generated code. Builds this
+ *                    many cases (loops, a vector-heavy mix, no COP0), and
+ *                    per round and level compiles them once and times
+ *                    RSP_FUZZ_REPS (default 20) runs of each; the rounds
+ *                    (RSP_FUZZ_ROUNDS, default 5) alternate the levels.
+ *                    Prints the time per case of each level and its ratio
+ *                    to level 0 within each round. Only the run loop is
+ *                    timed, not the setup of a case.
  */
+#include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
@@ -208,8 +218,9 @@ const uint32_t BREAK = 0x0000000du;
 /* What a pass may generate. */
 enum Profile
 {
-	AGREED,      /* what CXD4 and the JIT both implement the same way */
-	UNRESTRICTED /* every instruction, and branches in delay slots */
+	AGREED,       /* what CXD4 and the JIT both implement the same way */
+	UNRESTRICTED, /* every instruction, and branches in delay slots */
+	BENCH         /* loops and a vector-heavy mix, for timing */
 };
 
 struct Options
@@ -594,12 +605,34 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 		length = 8 + r.below(120);
 		break;
 	}
+	if (profile == BENCH)
+	{
+		/* Shaped like microcode work: long, looping, mostly vector, and no
+		 * COP0 (whose C calls would be timed too). No extra draws, so the
+		 * other profiles' sequences stay as they are. */
+		opt.loops = true;
+		opt.cop0 = false;
+		opt.imem_dma = false;
+		opt.branch_in_delay_slot = false;
+		opt.reserved_vector_ops = false;
+		opt.vector_weight = (length & 1) ? 95 : 85;
+		length = 200 + length % 600;
+	}
 	Program p;
 	p.origin = r.chance(1, 3) ? r.below(IMEM_WORDS) : 0;
 	if (r.chance(1, 16))
 		p.origin = IMEM_WORDS - 1 - r.below(length + 1 < IMEM_WORDS ? length + 1 : 1); /* runs off the end of IMEM */
 	Generator g = { r, opt, p };
 	g.generate(length);
+	if (profile == BENCH)
+	{
+		/* BLEZ r0 becomes BEQ r0,r0 (also always taken): the Lightning JIT
+		 * hangs on some BLEZ r0 whose delay slot is a branch target, and
+		 * the bench must run on it too. */
+		for (uint32_t &word : p.code)
+			if ((word >> 26) == 006 && ((word >> 21) & 31) == 0)
+				word = (004u << 26) | (word & 0xffff);
+	}
 
 	for (unsigned i = 0; i < IMEM_BASE; i++)
 		c.sp[i] = r.chance(1, 3) ? operand32(r) : r.next();
@@ -644,6 +677,8 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 	for (unsigned i = 1; i < 32; i++)
 		c.state.sr[i] = operand32(r);
 	c.state.sr[LOOP_COUNTER] = opt.loops ? r.below(7) : 0;
+	if (profile == BENCH)
+		c.state.sr[LOOP_COUNTER] = 1024; /* total backward transfers */
 	for (unsigned v = 0; v < 32; v++)
 		for (unsigned i = 0; i < 8; i++)
 			c.state.vr[v][i] = operand16(r);
@@ -701,6 +736,68 @@ void run_case(const Plugin &plugin, const Case &c, Result &out)
 	out.have_state = plugin.get(&out.state);
 	out.runs = runs;
 	out.rdp_lists = rdp_lists;
+}
+
+/* run_case's run loop alone, timed. */
+double timed_run(const Plugin &plugin, const Case &c)
+{
+	std::memcpy(sp_memory, c.sp, sizeof(sp_memory));
+	std::memcpy(rdram, c.ram.data(), RDRAM_USED * 4);
+	std::memcpy(regs, c.regs, sizeof(regs));
+	rdp_lists = interrupt_checks = 0;
+	plugin.set(&c.state);
+
+	auto start = std::chrono::steady_clock::now();
+	unsigned runs = 0;
+	while (!(regs[REG_STATUS] & 1) && runs < MAX_RUNS)
+	{
+		plugin.run(1);
+		runs++;
+		regs[REG_MI_INTR] &= ~1u;
+	}
+	return std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count();
+}
+
+void bench(unsigned count, unsigned reps, unsigned rounds, uint64_t first, unsigned levels)
+{
+	std::vector<Case> cases(count);
+	for (unsigned i = 0; i < count; i++)
+		build_case(first + i, BENCH, cases[i]);
+
+	/* ns[round][level]: time per case. */
+	std::vector<std::vector<double>> ns(rounds, std::vector<double>(levels));
+	for (unsigned round = 0; round < rounds; round++)
+	{
+		for (unsigned n = 0; n < levels; n++)
+		{
+			/* Alternate the order so drift does not favour one level. */
+			unsigned level = (round & 1) ? levels - 1 - n : n;
+			parallelRSPSetCodegenLevel(level);
+			for (const Case &c : cases)
+				timed_run(parallel, c); /* compiles */
+			double total = 0;
+			for (unsigned rep = 0; rep < reps; rep++)
+				for (const Case &c : cases)
+					total += timed_run(parallel, c);
+			ns[round][level] = total / (double(reps) * count);
+		}
+	}
+
+	std::printf("%u cases from seed %" PRIu64 ", %u runs each per round, %u rounds\n", count, first, reps, rounds);
+	std::printf("level  ns/case (median)  ratio to level 0 (median, min, max over rounds)\n");
+	for (unsigned level = 0; level < levels; level++)
+	{
+		std::vector<double> t, ratio;
+		for (unsigned round = 0; round < rounds; round++)
+		{
+			t.push_back(ns[round][level]);
+			ratio.push_back(ns[round][level] / ns[round][0]);
+		}
+		std::sort(t.begin(), t.end());
+		std::sort(ratio.begin(), ratio.end());
+		std::printf("%5u  %16.0f  %.3f  %.3f  %.3f\n", level, t[rounds / 2], ratio[rounds / 2], ratio.front(),
+		            ratio.back());
+	}
 }
 
 /* Returns an empty string when the results agree, else the first difference. */
@@ -885,6 +982,17 @@ int main()
 			uint32_t word = c.sp[IMEM_BASE + index];
 			std::printf("%03x: %08x  %s\n", index * 4, word, RSP::disassemble(index * 4, word).c_str());
 		}
+		return 0;
+	}
+
+	if (std::getenv("RSP_FUZZ_BENCH"))
+	{
+		unsigned count = unsigned(std::strtoul(std::getenv("RSP_FUZZ_BENCH"), nullptr, 0));
+		env = std::getenv("RSP_FUZZ_REPS");
+		unsigned reps = env ? unsigned(std::strtoul(env, nullptr, 0)) : 20;
+		env = std::getenv("RSP_FUZZ_ROUNDS");
+		unsigned rounds = env ? unsigned(std::strtoul(env, nullptr, 0)) : 5;
+		bench(count ? count : 200, reps ? reps : 1, rounds ? rounds : 1, first, levels);
 		return 0;
 	}
 

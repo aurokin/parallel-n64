@@ -325,6 +325,25 @@ class KromImageContract(unittest.TestCase):
         with self.assertRaisesRegex(decoders.DecodeError, "whole multiple"):
             decoders.decode_krom_image(body, png(self.W + 1, self.H, lambda x, y: (0, 0, 0)))
 
+    def grabbed_reference(self, scene, repeated_row):
+        """A picture that shows `repeated_row` twice and loses the last row, as the 2014 grabber did."""
+        return png(self.W, self.H, lambda x, y: tuple(map(expand5, scene(x, y if y <= repeated_row else y - 1))))
+
+    def test_duplicated_scanline_reference_passes_only_when_marked(self):
+        body, reference = image_body(self.W, self.H, self.scene), self.grabbed_reference(self.scene, 2)
+        self.assertEqual(decoders.decode_krom_image(body, reference).status, "fail")
+        verdict = decoders.decode_krom_image(body, reference, duplicated_scanlines=True)
+        self.assertEqual(verdict.status, "pass", verdict.detail)
+        self.assertEqual(verdict.observed["duplicated_reference_rows"], [3])
+
+    def test_aligned_rows_are_still_compared_exactly(self):
+        changed = lambda x, y: (1, 2, 3) if (x, y) == (6, 1) else self.scene(x, y)  # noqa: E731
+        verdict = decoders.decode_krom_image(image_body(self.W, self.H, changed),
+                                             self.grabbed_reference(self.scene, 2), duplicated_scanlines=True)
+        self.assertEqual(verdict.status, "fail")
+        self.assertEqual(verdict.observed["differing_pixels"], 1)
+        self.assertEqual(verdict.observed["difference_box"], [6, 1, 6, 1])
+
     def test_blank_vi_is_incomplete(self):
         body = Body()
         body.vi(FB, 320)
@@ -438,6 +457,7 @@ class ManifestContract(unittest.TestCase):
             if suites[test["suite"]]["decoder"] == "krom_image":
                 self.assertRegex(test["reference"]["sha256"], r"^[0-9a-f]{64}$", test["id"])
                 self.assertEqual(Path(test["reference"]["path"]).parent, Path(test["path"]).parent, test["id"])
+                self.assertIn(test["reference"].get("duplicated_scanlines", False), (False, True), test["id"])
             if suites[test["suite"]]["decoder"] == "repeater64":
                 self.assertEqual(test["sha256"], suites[test["suite"]]["fetch"]["sha256"], test["id"])
                 self.assertGreaterEqual(test["menu_index"], 1, test["id"])

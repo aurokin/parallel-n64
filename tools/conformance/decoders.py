@@ -294,6 +294,8 @@ PNG_CHANNELS = {2: 3, 6: 4}      # 8-bit RGB and RGBA; the references use nothin
 # (LIB/N64_GFX.INC ScreenNTSC: Y_SCALE = 0x100 * height / 60).
 NTSC_FIELD_LINES = 240
 MAX_REPORTED_DIFFS = 8
+# The 2014-2015 grabber pictures repeat three or four scanlines in 240; twice that bounds the search.
+MAX_DUPLICATED_SCANLINES = 8
 
 
 def read_png(data: bytes) -> tuple[int, int, list[bytes]]:
@@ -412,12 +414,55 @@ def downscale_reference(rows: list[bytes], width: int, height: int, fb_width: in
     return out
 
 
-def decode_krom_image(body: bytes, reference: bytes) -> Verdict:
+def _row_mismatches(got: bytes, want: bytes, width: int) -> int:
+    if got == want:
+        return 0
+    return sum(got[x * 3:x * 3 + 3] != want[x * 3:x * 3 + 3] for x in range(width))
+
+
+def align_duplicated_scanlines(actual: list[bytes], expected: list[bytes], width: int,
+                               max_duplicates: int = MAX_DUPLICATED_SCANLINES) -> list[int]:
+    """The framebuffer row each reference row shows, for a reference with duplicated scanlines.
+
+    The 2014-2015 krom RDP pictures were taken with a screen grabber that
+    repeated a few scanlines (upstream commit e53fc60f re-shot the CPU and RSP
+    pictures for this reason; the RDP ones were never re-shot), so reference
+    row y shows framebuffer row y - d(y), where d starts at 0, never falls and
+    grows by at most one per row. Returns the mapping with the fewest
+    mismatching pixels, preferring fewer duplicated rows on ties. Each row is
+    still compared exactly; only the row correspondence is searched.
+    """
+    rows = min(len(actual), len(expected))
+    # cost[d]: fewest mismatches over the rows so far with reference row y showing framebuffer row y - d.
+    cost, back = [0] + [None] * max_duplicates, []
+    for y in range(rows):
+        step, choice = [None] * (max_duplicates + 1), [0] * (max_duplicates + 1)
+        for d in range(min(y, max_duplicates) + 1):
+            stay, grow = cost[d], cost[d - 1] if d else None
+            if stay is None and grow is None:
+                continue
+            before, came = (stay, d) if grow is None or (stay is not None and stay <= grow) else (grow, d - 1)
+            step[d] = before + _row_mismatches(actual[y - d], expected[y], width)
+            choice[d] = came
+        cost = step
+        back.append(choice)
+    d = min((c, d) for d, c in enumerate(cost) if c is not None)[1]
+    mapping = []
+    for y in range(rows - 1, -1, -1):
+        mapping.append(y - d)
+        d = back[y][d]
+    return mapping[::-1]
+
+
+def decode_krom_image(body: bytes, reference: bytes, duplicated_scanlines: bool = False) -> Verdict:
     """Pass when every displayed pixel equals the reference picture exactly.
 
     RGBA5551 pixels are compared after expanding each 5-bit channel by bit
     replication, the form every 16-bit reference uses, so a reference pixel
     that is not such an expansion can never match: there is no tolerance.
+    `duplicated_scanlines` marks a reference taken with the scanline-repeating
+    grabber (`align_duplicated_scanlines`); its rows are matched to framebuffer
+    rows first, and the pixels are then compared exactly.
     """
     origin, width, height, pixel = vi_image(body)
     if not pixel or not width or not height:
@@ -428,8 +473,12 @@ def decode_krom_image(body: bytes, reference: bytes) -> Verdict:
     if origin + width * height * pixel > RDRAM_SIZE:
         return Verdict("incomplete", f"colour image at 0x{origin:06x} runs past RDRAM")
     actual = framebuffer_rgb(rdram(body), origin, width, height, pixel)
+    mapping = list(range(height))
+    if duplicated_scanlines:
+        mapping = align_duplicated_scanlines(actual, expected, width)
     diffs, first, box = 0, [], None
-    for y, (got, want) in enumerate(zip(actual, expected)):
+    for y, want in enumerate(expected):
+        got = actual[mapping[y]]
         if got == want:
             continue
         for x in range(width):
@@ -442,9 +491,14 @@ def decode_krom_image(body: bytes, reference: bytes) -> Verdict:
     observed = {"origin": f"0x{origin:06x}", "width": width, "height": height, "bpp": pixel * 8,
                 "reference_size": [ref_width, ref_height], "differing_pixels": diffs, "first_differences": first,
                 "difference_box": list(box) if box else None}
+    aligned = ""
+    if duplicated_scanlines:
+        repeated = [y for y in range(1, height) if mapping[y] == mapping[y - 1]]
+        observed["duplicated_reference_rows"] = repeated
+        aligned = f" after aligning {len(repeated)} duplicated reference scanlines"
     if not diffs:
-        return Verdict("pass", f"{width}x{height} {pixel * 8}bpp image equals the reference", observed)
-    return Verdict("fail", f"{diffs} of {width * height} pixels differ from the reference, within "
+        return Verdict("pass", f"{width}x{height} {pixel * 8}bpp image equals the reference{aligned}", observed)
+    return Verdict("fail", f"{diffs} of {width * height} pixels differ from the reference{aligned}, within "
                            f"({box[0]},{box[1]})-({box[2]},{box[3]})", observed)
 
 
@@ -514,7 +568,7 @@ def decode(kind: str, body: bytes, test: dict, log_text: str | None = None,
     if kind == "krom_image":
         if reference is None:
             raise DecodeError(f"{test['id']}: no reference picture staged")
-        return decode_krom_image(body, reference)
+        return decode_krom_image(body, reference, test["reference"].get("duplicated_scanlines", False))
     if kind == "repeater64":
         return decode_repeater64(body, test["check"])
     if kind == "dillon":

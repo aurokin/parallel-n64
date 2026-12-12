@@ -59,7 +59,16 @@ How each suite reports, and what the decoder reads
   expanding each 5-bit channel by bit replication, the form every 16-bit
   reference uses; alpha and coverage are not displayed and not compared. A
   reference that is a larger picture of the screen (640x480 or 2:1) is reduced
-  only when each block is one colour; otherwise the run is an error. There is
+  only when each block is one colour; otherwise the run is an error. The
+  references committed in 2014-2015 (`"duplicated_scanlines": true`) were
+  taken with a screen grabber that repeats a few scanlines (upstream commit
+  `e53fc60f` re-shot krom's CPU and RSP pictures for this reason, not the RDP
+  ones), so for them the decoder first finds which framebuffer row each
+  reference row shows (rows may repeat, never skip, at most 8 in all) and
+  then compares pixels exactly. Those references cannot check a primitive's
+  vertical extent to the row. Most of them also predate a later change to
+  their ROM (for example the 2017 "Fix Combine Mode" commit), so a remaining
+  difference there is not evidence by itself. There is
   no tolerance: "never gate on image similarity" holds, and the suite reports
   only, because nobody has established whether those pictures come from a
   console or an emulator. It stays report-only until a hardware replay of the

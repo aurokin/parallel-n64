@@ -275,8 +275,164 @@ static unsigned host_d_to_int(unsigned rm, int is_long, uint64_t a, int64_t *r)
    return after;
 }
 
+#elif defined(__aarch64__)
+
+/* The same operations on AArch64: FPCR set for the one instruction (the
+ * rounding mode in RMode, bits 23:22: nearest 0, +inf 1, -inf 2, zero 3;
+ * flush-to-zero, default NaN and every trap off), FPSR's cumulative flags
+ * cleared before and read after, both restored. The flags are returned in
+ * MXCSR's layout for conditions_of. As on x86, only zero, normal and
+ * infinite operands get here. AArch64 detects tininess before rounding where
+ * SSE detects it after (see the header comment). */
+static uint64_t guest_fpcr(unsigned mips_rm)
+{
+   static const uint64_t rmode[4] = { 0, 3, 1, 2 };
+   return rmode[mips_rm & 3] << 22;
+}
+
+/* FPSR IOC, DZC, OFC, UFC, IXC (bits 0-4) to MXCSR IE, ZE, OE, UE, PE. */
+static unsigned mxcsr_of(uint64_t fpsr)
+{
+   return ((fpsr & 0x01) ? 0x01u : 0) | ((fpsr & 0x02) ? 0x04u : 0) | ((fpsr & 0x04) ? 0x08u : 0)
+        | ((fpsr & 0x08) ? 0x10u : 0) | ((fpsr & 0x10) ? 0x20u : 0);
+}
+
+#define A64_RUN(insn, out_constraint, out, in_constraint, in) \
+   __asm__ volatile("mrs %[host], fpcr\n\tmsr fpcr, %[guest]\n\tmrs %[host_sr], fpsr\n\tmsr fpsr, xzr\n\t" \
+                    insn "\n\tmrs %[after], fpsr\n\tmsr fpsr, %[host_sr]\n\tmsr fpcr, %[host]" \
+                    : [dst] out_constraint (out), [host] "=&r" (host), [host_sr] "=&r" (host_sr), \
+                      [after] "=&r" (after) \
+                    : [guest] "r" (guest), [src] in_constraint (in))
+
+static unsigned host_arith_s(enum host_op op, unsigned rm, uint32_t a, uint32_t b, uint32_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   float x, y;
+   memcpy(&x, &a, 4);
+   memcpy(&y, &b, 4);
+   switch (op)
+   {
+      case HOST_ADD:  A64_RUN("fadd %s[dst], %s[dst], %s[src]", "+w", x, "w", y); break;
+      case HOST_SUB:  A64_RUN("fsub %s[dst], %s[dst], %s[src]", "+w", x, "w", y); break;
+      case HOST_MUL:  A64_RUN("fmul %s[dst], %s[dst], %s[src]", "+w", x, "w", y); break;
+      case HOST_DIV:  A64_RUN("fdiv %s[dst], %s[dst], %s[src]", "+w", x, "w", y); break;
+      case HOST_SQRT: y = x; A64_RUN("fsqrt %s[dst], %s[src]", "=w", x, "w", y); break;
+   }
+   memcpy(r, &x, 4);
+   return mxcsr_of(after);
+}
+
+static unsigned host_arith_d(enum host_op op, unsigned rm, uint64_t a, uint64_t b, uint64_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   double x, y;
+   memcpy(&x, &a, 8);
+   memcpy(&y, &b, 8);
+   switch (op)
+   {
+      case HOST_ADD:  A64_RUN("fadd %d[dst], %d[dst], %d[src]", "+w", x, "w", y); break;
+      case HOST_SUB:  A64_RUN("fsub %d[dst], %d[dst], %d[src]", "+w", x, "w", y); break;
+      case HOST_MUL:  A64_RUN("fmul %d[dst], %d[dst], %d[src]", "+w", x, "w", y); break;
+      case HOST_DIV:  A64_RUN("fdiv %d[dst], %d[dst], %d[src]", "+w", x, "w", y); break;
+      case HOST_SQRT: y = x; A64_RUN("fsqrt %d[dst], %d[src]", "=w", x, "w", y); break;
+   }
+   memcpy(r, &x, 8);
+   return mxcsr_of(after);
+}
+
+static unsigned host_d_to_s(unsigned rm, uint64_t a, uint32_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   double y;
+   float x = 0;
+   memcpy(&y, &a, 8);
+   A64_RUN("fcvt %s[dst], %d[src]", "=w", x, "w", y);
+   memcpy(r, &x, 4);
+   return mxcsr_of(after);
+}
+
+static unsigned host_s_to_d(unsigned rm, uint32_t a, uint64_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   float y;
+   double x = 0;
+   memcpy(&y, &a, 4);
+   A64_RUN("fcvt %d[dst], %s[src]", "=w", x, "w", y);
+   memcpy(r, &x, 8);
+   return mxcsr_of(after);
+}
+
+static unsigned host_int_to_s(unsigned rm, int64_t v, uint32_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   float x = 0;
+   A64_RUN("scvtf %s[dst], %x[src]", "=w", x, "r", v);
+   memcpy(r, &x, 4);
+   return mxcsr_of(after);
+}
+
+static unsigned host_int_to_d(unsigned rm, int64_t v, uint64_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   double x = 0;
+   A64_RUN("scvtf %d[dst], %x[src]", "=w", x, "r", v);
+   memcpy(r, &x, 8);
+   return mxcsr_of(after);
+}
+
+/* Rounds with `rm` (FRINTX, which reports inexact) and converts the integral
+ * value (FCVTZS, which reports invalid when it is out of the integer's
+ * range), as cvtss2si does in one instruction. */
+static unsigned host_s_to_int(unsigned rm, int is_long, uint32_t a, int64_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   float y;
+   memcpy(&y, &a, 4);
+   if (is_long)
+   {
+      int64_t v;
+      A64_RUN("frintx %s[src], %s[src]\n\tfcvtzs %x[dst], %s[src]", "=r", v, "w", y);
+      *r = v;
+   }
+   else
+   {
+      int32_t v;
+      A64_RUN("frintx %s[src], %s[src]\n\tfcvtzs %w[dst], %s[src]", "=r", v, "w", y);
+      *r = v;
+   }
+   return mxcsr_of(after);
+}
+
+static unsigned host_d_to_int(unsigned rm, int is_long, uint64_t a, int64_t *r)
+{
+   const uint64_t guest = guest_fpcr(rm);
+   uint64_t host, host_sr, after = 0;
+   double y;
+   memcpy(&y, &a, 8);
+   if (is_long)
+   {
+      int64_t v;
+      A64_RUN("frintx %d[src], %d[src]\n\tfcvtzs %x[dst], %d[src]", "=r", v, "w", y);
+      *r = v;
+   }
+   else
+   {
+      int32_t v;
+      A64_RUN("frintx %d[src], %d[src]\n\tfcvtzs %w[dst], %d[src]", "=r", v, "w", y);
+      *r = v;
+   }
+   return mxcsr_of(after);
+}
+
 #else
-#error "fpu_ops.c needs an SSE host; a portable version (fenv, built without -ffast-math) is not written yet"
+#error "fpu_ops.c needs an SSE or AArch64 host; a portable version (fenv, built without -ffast-math) is not written yet"
 #endif
 
 /* ---- Shared tails ---------------------------------------------------- */

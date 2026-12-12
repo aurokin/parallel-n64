@@ -96,6 +96,7 @@ int write_mi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
         {
             clear_rcp_interrupt(r4300, MI_INTR_DP);
         }
+        mi_repeat_mode_changed(r4300);
         break;
     case MI_INTR_MASK_REG:
         update_mi_intr_mask(&r4300->mi.regs[MI_INTR_MASK_REG], value & mask);

@@ -46,6 +46,14 @@ enum mi_intr
     MI_INTR_DP = 0x20
 };
 
+/* MI_MODE (MI_INIT_MODE_REG) as read back: bits 6:0 hold the repeat count,
+ * bit 7 repeat mode ("init mode" in older documents). */
+enum
+{
+    MI_MODE_REPEAT_COUNT = 0x7f,
+    MI_MODE_REPEAT = 0x80
+};
+
 struct mi_controller
 {
     uint32_t regs[MI_REGS_COUNT];
@@ -57,6 +65,11 @@ static uint32_t mi_reg(uint32_t address)
 }
 
 void poweron_mi(struct mi_controller* mi);
+
+/* Re-derives what follows MI_MODE's repeat bit (the x86-64 recompiler's
+ * inline RDRAM store gates) after anything sets MI_INIT_MODE_REG. Defined
+ * with the RDRAM handlers it gates (m64p_memory.c). */
+void mi_repeat_mode_changed(struct r4300_core* r4300);
 
 int read_mi_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_mi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);

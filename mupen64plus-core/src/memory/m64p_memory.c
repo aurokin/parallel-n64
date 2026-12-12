@@ -168,6 +168,116 @@ static int writed(writefn write_word, void *opaque, uint32_t address, uint64_t v
    return result;
 }
 
+/* MI repeat mode (MI_MODE bit 7, count in bits 6:0; n64brew "MIPS
+ * Interface", MI_MODE; libdragon's mi_memset.S and its start-up check in
+ * n64sys.c; the nemu64-test "MI Repeat" sub-tests, which fix the details).
+ * While it is set, the next uncached CPU store to RDRAM is repeated by the
+ * RCP:
+ * - it fills the bytes from the store's address up to its 8-byte aligned
+ *   doubleword plus the repeat count plus one, so a store that starts at or
+ *   past that end writes nothing at all;
+ * - every byte takes the lane of the store's bus data that its address
+ *   selects: the doubleword of an SD or SDC1, else the 32-bit bus word,
+ *   which holds the source register shifted so the stored bytes sit in their
+ *   lanes (an SB or SH carries the register's other low bytes in the other
+ *   lanes);
+ * - the address wraps within its 2 KiB RDRAM row;
+ * - repeat mode then clears itself, whatever was written ("after a single
+ *   Rambus write"), so a write to the RDRAM registers clears it too (without
+ *   repeating, which is not modelled).
+ * Only uncached stores reach the bus as single writes. This core has no data
+ * cache, so a cached (kseg0 or TLB-mapped) store writes just its own bytes
+ * and leaves repeat mode set, as a store into the cache does on hardware;
+ * line write-backs, which would take it, do not exist here. DMA does not
+ * act on it. */
+static int mi_repeat_pending(uint32_t address)
+{
+   return (g_dev.r4300.mi.regs[MI_INIT_MODE_REG] & MI_MODE_REPEAT)
+      && (address & UINT32_C(0xE0000000)) == UINT32_C(0xA0000000);
+}
+
+/* While repeat mode is set the x86-64 recompiler must not take its inline
+ * RDRAM store path for kseg1 addresses. The inline path tests the address
+ * against a mask it reads from memory, so these masks are the gate: with
+ * repeat mode clear they accept kseg0 and kseg1 RDRAM (bit 29 masked out),
+ * with it set they keep bit 29 and kseg1 stores reach the handlers below.
+ * No block is recompiled, and the inactive case runs the same instructions
+ * as the immediate mask did. With fast_memory off the inline path instead
+ * compares the handler table entry with these handlers, and NULL fails every
+ * compare. Indexed by log2 of the access size; the low bits of each mask
+ * refuse misaligned addresses. */
+void mi_repeat_mode_changed(struct r4300_core* r4300)
+{
+   static void (*const handlers[4])(void) =
+      { write_rdramb, write_rdramh, write_rdram, write_rdramd };
+   const int armed = (r4300->mi.regs[MI_INIT_MODE_REG] & MI_MODE_REPEAT) != 0;
+   const uint32_t segment = armed ? UINT32_C(0xFF800000) : UINT32_C(0xDF800000);
+   unsigned int size;
+
+   for (size = 0; size < 4; ++size)
+   {
+      r4300->recomp.rdram_store_mask[size] = segment | ((1u << size) - 1);
+      r4300->recomp.rdram_store_handler[size] = armed ? NULL : handlers[size];
+   }
+}
+
+static void mi_repeat_clear(void)
+{
+   g_dev.r4300.mi.regs[MI_INIT_MODE_REG] &= ~(uint32_t)MI_MODE_REPEAT;
+   mi_repeat_mode_changed(&g_dev.r4300);
+}
+
+/* `even` and `odd` are the bus words for the first and second word of each
+ * doubleword. */
+static void write_rdram_repeat(writefn write_word, void *opaque, uint32_t address,
+                               uint32_t even, uint32_t odd)
+{
+   const uint32_t row = address & ~UINT32_C(0x7FF);
+   const uint32_t end = (address & ~UINT32_C(7))
+      + (g_dev.r4300.mi.regs[MI_INIT_MODE_REG] & MI_MODE_REPEAT_COUNT) + 1;
+   uint32_t pos = address & 0x7FF;
+   uint32_t left = end > address ? end - address : 0;
+
+   mi_repeat_clear();
+
+   if (left)
+   {
+      const uint32_t first = left < 0x800 - pos ? left : 0x800 - pos;
+      invalidate_r4300_physical_range(address & UINT32_C(0x1FFFFFFF), first);
+      if (left > first)
+         invalidate_r4300_physical_range(row & UINT32_C(0x1FFFFFFF), left - first);
+   }
+
+   while (left)
+   {
+      const unsigned int lane = pos & 3;
+      const unsigned int span = left < 4 - lane ? left : 4 - lane;
+      uint32_t mask = UINT32_C(0xFFFFFFFF) >> (8 * lane);
+      if (lane + span < 4)
+         mask &= ~(UINT32_C(0xFFFFFFFF) >> (8 * (lane + span)));
+      write_word(opaque, row | pos, (pos & 4) ? odd : even, mask);
+      pos = (pos + span) & 0x7FF;
+      left -= span;
+   }
+}
+
+/* The 32-bit bus word of an SB or SH: cpu_word holds the source register's
+ * low word (the interpreter and the recompilers' store stubs set it), shifted
+ * like the stored bytes; the stored bytes themselves come from cpu_byte or
+ * cpu_hword, so a caller that sets only those still writes its own bytes. */
+static uint32_t repeat_bus_word(uint32_t address, unsigned int size)
+{
+   if (size == 1)
+   {
+      const unsigned int shift = BSHIFT(address);
+      return ((cpu_word << shift) & ~(UINT32_C(0xFF) << shift)) | ((uint32_t)cpu_byte << shift);
+   }
+   {
+      const unsigned int shift = HSHIFT(address);
+      return ((cpu_word << shift) & ~(UINT32_C(0xFFFF) << shift)) | ((uint32_t)cpu_hword << shift);
+   }
+}
+
 static void read_nothing(void)
 {
     *rdword = 0;
@@ -287,22 +397,41 @@ void read_rdramd(void)
 
 void write_rdram(void)
 {
-    writew(write_rdram_dram, &g_dev.ri, address, cpu_word);
+    if (mi_repeat_pending(address))
+        write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, cpu_word, cpu_word);
+    else
+        writew(write_rdram_dram, &g_dev.ri, address, cpu_word);
 }
 
 void write_rdramb(void)
 {
-    writeb(write_rdram_dram, &g_dev.ri, address, cpu_byte);
+    if (mi_repeat_pending(address))
+    {
+        const uint32_t w = repeat_bus_word(address, 1);
+        write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, w, w);
+    }
+    else
+        writeb(write_rdram_dram, &g_dev.ri, address, cpu_byte);
 }
 
 void write_rdramh(void)
 {
-    writeh(write_rdram_dram, &g_dev.ri, address, cpu_hword);
+    if (mi_repeat_pending(address))
+    {
+        const uint32_t w = repeat_bus_word(address, 2);
+        write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, w, w);
+    }
+    else
+        writeh(write_rdram_dram, &g_dev.ri, address, cpu_hword);
 }
 
 void write_rdramd(void)
 {
-    writed(write_rdram_dram, &g_dev.ri, address, cpu_dword);
+    if (mi_repeat_pending(address))
+        write_rdram_repeat(write_rdram_dram, &g_dev.ri, address,
+              (uint32_t)(cpu_dword >> 32), (uint32_t)cpu_dword);
+    else
+        writed(write_rdram_dram, &g_dev.ri, address, cpu_dword);
 }
 
 
@@ -328,22 +457,41 @@ void read_rdramFBd(void)
 
 void write_rdramFB(void)
 {
-    writew(write_rdram_fb, &g_dev.dp, address, cpu_word);
+    if (mi_repeat_pending(address))
+        write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, cpu_word, cpu_word);
+    else
+        writew(write_rdram_fb, &g_dev.dp, address, cpu_word);
 }
 
 void write_rdramFBb(void)
 {
-    writeb(write_rdram_fb, &g_dev.dp, address, cpu_byte);
+    if (mi_repeat_pending(address))
+    {
+        const uint32_t w = repeat_bus_word(address, 1);
+        write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, w, w);
+    }
+    else
+        writeb(write_rdram_fb, &g_dev.dp, address, cpu_byte);
 }
 
 void write_rdramFBh(void)
 {
-    writeh(write_rdram_fb, &g_dev.dp, address, cpu_hword);
+    if (mi_repeat_pending(address))
+    {
+        const uint32_t w = repeat_bus_word(address, 2);
+        write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, w, w);
+    }
+    else
+        writeh(write_rdram_fb, &g_dev.dp, address, cpu_hword);
 }
 
 void write_rdramFBd(void)
 {
-    writed(write_rdram_fb, &g_dev.dp, address, cpu_dword);
+    if (mi_repeat_pending(address))
+        write_rdram_repeat(write_rdram_fb, &g_dev.dp, address,
+              (uint32_t)(cpu_dword >> 32), (uint32_t)cpu_dword);
+    else
+        writed(write_rdram_fb, &g_dev.dp, address, cpu_dword);
 }
 
 
@@ -369,21 +517,29 @@ static void read_rdramregd(void)
 
 static void write_rdramreg(void)
 {
+    if (mi_repeat_pending(address))
+        mi_repeat_clear();
     writew(write_rdram_regs, &g_dev.ri, address, cpu_word);
 }
 
 static void write_rdramregb(void)
 {
+    if (mi_repeat_pending(address))
+        mi_repeat_clear();
     writeb(write_rdram_regs, &g_dev.ri, address, cpu_byte);
 }
 
 static void write_rdramregh(void)
 {
+    if (mi_repeat_pending(address))
+        mi_repeat_clear();
     writeh(write_rdram_regs, &g_dev.ri, address, cpu_hword);
 }
 
 static void write_rdramregd(void)
 {
+    if (mi_repeat_pending(address))
+        mi_repeat_clear();
     writed(write_rdram_regs, &g_dev.ri, address, cpu_dword);
 }
 

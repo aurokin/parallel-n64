@@ -4057,6 +4057,10 @@ static void do_writestub(int n)
   emit_writeword(rs,(intptr_t)&address);
   //emit_shrimm(rs,16,rs);
   //emit_movmem_indexedx4(ftable,rs,rs);
+  /* An SB or SH also passes the register's low word: in MI repeat mode its
+   * other bytes fill the other lanes of the bus word (m64p_memory.c). */
+  if(type==STOREB_STUB||type==STOREH_STUB)
+    emit_writeword(rt,(intptr_t)&cpu_word);
   if(type==STOREB_STUB)
     emit_writebyte(rt,(intptr_t)&cpu_byte);
   if(type==STOREH_STUB)
@@ -4124,6 +4128,10 @@ static void inline_writestub(int type, int i, u_int addr, signed char regmap[], 
   emit_writeword(rs,(intptr_t)&address);
   //emit_shrimm(rs,16,rs);
   //emit_movmem_indexedx4(ftable,rs,rs);
+  /* An SB or SH also passes the register's low word: in MI repeat mode its
+   * other bytes fill the other lanes of the bus word (m64p_memory.c). */
+  if(type==STOREB_STUB||type==STOREH_STUB)
+    emit_writeword(rt,(intptr_t)&cpu_word);
   if(type==STOREB_STUB)
     emit_writebyte(rt,(intptr_t)&cpu_byte);
   if(type==STOREH_STUB)

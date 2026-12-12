@@ -11,13 +11,19 @@
  *   w22   a branch's condition, w23 a register jump's target: both must
  *         survive the delay slot, which may call the interpreter
  *   x0-x5 scratch (and the arguments and result of calls)
+ *   x6-x14 the register cache
  *   x15   immediates that no instruction encodes
  *   x16   the address of a called function
  *   x17   the address of machine state not in reach of x19, and of tables
- * x19-x23 are callee-saved, so calls into C keep them. Guest registers live
- * in memory only: every result is stored when it is produced, and every
- * source is loaded when it is read. (The x86-64 backend's register cache is
- * not ported yet.)
+ * x19-x23 are callee-saved, so calls into C keep them.
+ * Guest registers: as in the x86-64 backend, memory (reg[]) is always
+ * current: every result is stored when it is produced (write-through).
+ * Within a block, copies of guest registers are kept in x6-x14: a copy is
+ * made when a register is first read or written, the least recently used
+ * copy is replaced, and every copy is dropped at a call, which may change
+ * any guest register and clobbers x6-x14. A slow path that resumes inline
+ * code reloads every copy the inline code expects there. r0 is never
+ * copied.
  *
  * A block is entered by `br` from the trampoline, with sp 16-byte aligned,
  * so it needs no frame. Its calls overwrite x30, which it does not need: it
@@ -43,6 +49,17 @@ using arm::CondCode;
 const Gp kReg = a64::x19, kRam = a64::x20, kLeave = a64::x21;
 const Gp kCond = a64::w22, kTarget = a64::w23;
 const Gp kImm = a64::x15, kCall = a64::x16, kAddr = a64::x17;
+
+/* Host registers that hold copies of guest registers: caller-saved, so
+ * nothing relies on them across a call. */
+const Gp kCache[] = { a64::x6, a64::x7, a64::x8, a64::x9, a64::x10, a64::x11, a64::x12, a64::x13, a64::x14 };
+constexpr int kCacheSize = (int)(sizeof(kCache) / sizeof(kCache[0]));
+
+/* The guest register each cache register holds; 0 for none. */
+struct CacheMap
+{
+   uint8_t guest[kCacheSize] = {};
+};
 
 /* Records that the assembler refused something; the block is then dropped
  * and runs through the interpreter. */
@@ -134,6 +151,7 @@ private:
       Label entry, resume;
       bool in_slot;
       bool pc_is_current;
+      CacheMap resume_map;  /* the copies the inline code holds at `resume` */
    };
 
    enum class Taken { kNo, kYes, kByFlag /* w22 */ };
@@ -170,6 +188,12 @@ private:
    bool pc_known = false;
    uint32_t pc_value = 0;
 
+   /* The register cache at this point of the block, and when each entry
+    * was last used (the least recent is replaced first). */
+   CacheMap cache;
+   uint32_t last_use[kCacheSize] = {};
+   uint32_t use_clock = 0;
+
    Mem gpr(unsigned r) const { return a64::ptr(kReg, (int32_t)(r * 8)); }
 
    /* An operand for the machine state at `p`, `size` bytes wide: from x19
@@ -205,20 +229,77 @@ private:
          a.mov(dst, src);
    }
 
-   /* Copies guest r into dst at dst's width; a 32-bit load clears the upper
+   int cached(unsigned r) const
+   {
+      for (int i = 0; i < kCacheSize; ++i)
+         if (cache.guest[i] == r)
+            return i;
+      return -1;
+   }
+
+   /* The cache register for guest r, which it may not hold yet: r's own,
+    * else a free one, else the least recently used. An instruction reads
+    * all its sources before it produces anything, and a source just read
+    * is never the least recent, so no source is replaced while needed. */
+   int claim(unsigned r)
+   {
+      int slot = cached(r);
+      if (slot < 0)
+      {
+         slot = 0;
+         for (int i = 0; i < kCacheSize; ++i)
+         {
+            if (!cache.guest[i]) { slot = i; break; }
+            if (last_use[i] < last_use[slot]) slot = i;
+         }
+         cache.guest[slot] = (uint8_t)r;
+      }
+      last_use[slot] = ++use_clock;
+      return slot;
+   }
+
+   /* Guest r (not r0) in a host register: the cache's copy. Read it, never
+    * write it. */
+   Gp src(unsigned r)
+   {
+      const bool hit = cached(r) >= 0;
+      const int slot = claim(r);
+      if (!hit)
+         a.ldr(kCache[slot], gpr(r));
+      return kCache[slot];
+   }
+
+   /* Guest r as an operand at the width of `zero`: the cache's copy, or for
+    * r0 `zero` set to 0. */
+   Gp in(unsigned r, const Gp &zero)
+   {
+      if (r == 0)
+      {
+         a.mov(zero, 0);
+         return zero;
+      }
+      const Gp copy = src(r);
+      return zero.is_gp64() ? copy : copy.r32();
+   }
+
+   /* Copies guest r into dst at dst's width; a 32-bit copy clears the upper
     * half. */
    void load(const Gp &dst, unsigned r)
    {
       if (r == 0)
          a.mov(dst, 0);
       else
-         a.ldr(dst, gpr(r));
+         a.mov(dst, dst.is_gp64() ? src(r) : src(r).r32());
    }
 
+   /* An instruction's result for guest r: stored to memory and kept as r's
+    * copy. Nothing for r0. Neither instruction changes the flags. */
    void commit(unsigned r, const Gp &value)
    {
-      if (r)
-         a.str(value.r64(), gpr(r));
+      if (!r)
+         return;
+      a.str(value.r64(), gpr(r));
+      a.mov(kCache[claim(r)], value.r64());
    }
 
    void commit(unsigned r, int32_t value)
@@ -226,7 +307,22 @@ private:
       if (!r)
          return;
       a.mov(kImm, (uint64_t)(int64_t)value);
-      a.str(kImm, gpr(r));
+      commit(r, kImm);
+   }
+
+   /* After a call, which may have changed any guest register and clobbers
+    * the cache registers. */
+   void forget_cache()
+   {
+      cache = CacheMap();
+   }
+
+   /* Makes the cache registers hold what `map` says, from memory. */
+   void reload(const CacheMap &map)
+   {
+      for (int i = 0; i < kCacheSize; ++i)
+         if (map.guest[i])
+            a.ldr(kCache[i], gpr(map.guest[i]));
    }
 
    void store_imm32(const void *p, uint32_t value)
@@ -255,6 +351,7 @@ private:
       a.mov(a64::w0, insn.addr + 4);
       call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
       pc_known = false;
+      forget_cache();
    }
 
    void plain(const bjit_insn &insn, bool in_slot, const Label &slot_join)
@@ -288,13 +385,14 @@ private:
       return slow;
    }
 
-   void end_slow_path(const SlowPath &slow)
+   void end_slow_path(SlowPath slow)
    {
       if (!slow.in_slot)
       {
          a.bind(slow.resume);
-         pc_known = false;
+         pc_known = false;   /* the two paths leave PC different */
       }
+      slow.resume_map = cache;
       slow_paths.push_back(slow);
    }
 
@@ -340,87 +438,93 @@ private:
             return;
 
          case BJ_ADDU: case BJ_SUBU:
-            load(w0, rs);
-            load(w1, rt);
-            if (insn.kind == BJ_ADDU) a.add(w0, w0, w1);
-            else                      a.sub(w0, w0, w1);
+         {
+            const Gp s = in(rs, w0), t = in(rt, w1);
+            if (insn.kind == BJ_ADDU) a.add(w0, s, t);
+            else                      a.sub(w0, s, t);
             a.sxtw(x0, w0);
             commit(rd, x0);
             return;
+         }
          case BJ_AND: case BJ_OR: case BJ_XOR: case BJ_NOR:
-            load(x0, rs);
-            load(x1, rt);
-            if (insn.kind == BJ_AND)      a.and_(x0, x0, x1);
-            else if (insn.kind == BJ_XOR) a.eor(x0, x0, x1);
-            else                          a.orr(x0, x0, x1);
+         {
+            const Gp s = in(rs, x0), t = in(rt, x1);
+            if (insn.kind == BJ_AND)      a.and_(x0, s, t);
+            else if (insn.kind == BJ_XOR) a.eor(x0, s, t);
+            else                          a.orr(x0, s, t);
             if (insn.kind == BJ_NOR)
                a.mvn(x0, x0);
             commit(rd, x0);
             return;
+         }
          case BJ_SLT: case BJ_SLTU:
-            load(x0, rs);
-            load(x1, rt);
-            a.cmp(x0, x1);
+         {
+            const Gp s = in(rs, x0), t = in(rt, x1);
+            a.cmp(s, t);
             a.cset(w0, insn.kind == BJ_SLT ? CondCode::kLT : CondCode::kLO);
             commit(rd, x0);
             return;
+         }
          case BJ_DADDU: case BJ_DSUBU:
-            load(x0, rs);
-            load(x1, rt);
-            if (insn.kind == BJ_DADDU) a.add(x0, x0, x1);
-            else                       a.sub(x0, x0, x1);
+         {
+            const Gp s = in(rs, x0), t = in(rt, x1);
+            if (insn.kind == BJ_DADDU) a.add(x0, s, t);
+            else                       a.sub(x0, s, t);
             commit(rd, x0);
             return;
+         }
 
          case BJ_ADDIU:
-            load(w0, rs);
-            add_imm(w0, w0, simm_of(op));
+            add_imm(w0, in(rs, w0), simm_of(op));
             a.sxtw(x0, w0);
             commit(rt, x0);
             return;
          case BJ_SLTI: case BJ_SLTIU:
+         {
             /* SLTIU compares with the sign-extended immediate, unsigned. */
-            load(x0, rs);
+            const Gp s = in(rs, x0);
             a.mov(x1, (uint64_t)(int64_t)simm_of(op));
-            a.cmp(x0, x1);
+            a.cmp(s, x1);
             a.cset(w0, insn.kind == BJ_SLTI ? CondCode::kLT : CondCode::kLO);
             commit(rt, x0);
             return;
+         }
          case BJ_ANDI: case BJ_ORI: case BJ_XORI:
-            load(x0, rs);
+         {
+            const Gp s = in(rs, x0);
             a.mov(x1, uimm_of(op));
-            if (insn.kind == BJ_ANDI)     a.and_(x0, x0, x1);
-            else if (insn.kind == BJ_ORI) a.orr(x0, x0, x1);
-            else                          a.eor(x0, x0, x1);
+            if (insn.kind == BJ_ANDI)     a.and_(x0, s, x1);
+            else if (insn.kind == BJ_ORI) a.orr(x0, s, x1);
+            else                          a.eor(x0, s, x1);
             commit(rt, x0);
             return;
+         }
          case BJ_LUI:
             commit(rt, (int32_t)(uimm_of(op) << 16));
             return;
          case BJ_DADDIU:
-            load(x0, rs);
-            add_imm(x0, x0, simm_of(op));
+            add_imm(x0, in(rs, x0), simm_of(op));
             commit(rt, x0);
             return;
 
          case BJ_SLL: case BJ_SRL:
-            load(w0, rt);
-            if (sa)
-            {
-               if (insn.kind == BJ_SLL) a.lsl(w0, w0, sa);
-               else                     a.lsr(w0, w0, sa);
-            }
+         {
+            const Gp t = in(rt, w0);
+            if (insn.kind == BJ_SLL) a.lsl(w0, t, sa);
+            else                     a.lsr(w0, t, sa);
             a.sxtw(x0, w0);
             commit(rd, x0);
             return;
+         }
          case BJ_SRA:
+         {
             /* The VR4300 shifts all 64 bits and keeps the low word. */
-            load(x0, rt);
-            if (sa)
-               a.asr(x0, x0, sa);
+            const Gp t = in(rt, x0);
+            a.asr(x0, t, sa);
             a.sxtw(x0, w0);
             commit(rd, x0);
             return;
+         }
          case BJ_SLLV: case BJ_SRLV:
             load(w1, rs);
             load(w0, rt);
@@ -441,13 +545,10 @@ private:
          case BJ_DSLL32: case BJ_DSRL32: case BJ_DSRA32:
          {
             const unsigned amount = sa + (insn.kind >= BJ_DSLL32 ? 32 : 0);
-            load(x0, rt);
-            if (amount)
-            {
-               if (insn.kind == BJ_DSLL || insn.kind == BJ_DSLL32)      a.lsl(x0, x0, amount);
-               else if (insn.kind == BJ_DSRL || insn.kind == BJ_DSRL32) a.lsr(x0, x0, amount);
-               else                                                     a.asr(x0, x0, amount);
-            }
+            const Gp t = in(rt, x0);
+            if (insn.kind == BJ_DSLL || insn.kind == BJ_DSLL32)      a.lsl(x0, t, amount);
+            else if (insn.kind == BJ_DSRL || insn.kind == BJ_DSRL32) a.lsr(x0, t, amount);
+            else                                                     a.asr(x0, t, amount);
             commit(rd, x0);
             return;
          }
@@ -576,6 +677,7 @@ private:
       cu1_guard(slow);
       a.mov(a64::w0, insn.op);
       call(insn.kind == BJ_FCONVERT ? (const void *)be.env.fpu_convert : (const void *)be.env.fpu_compare);
+      forget_cache();
       cop1_failure_test(insn, in_slot, slot_join);
       end_slow_path(slow);
    }
@@ -602,6 +704,7 @@ private:
       a.mov(a64::w0, function == 7 ? 6u : function);
       a.mov(a64::x3, (uint64_t)(uintptr_t)be.env.fpu_result);
       call(single ? (const void *)be.env.fpu_arith_s : (const void *)be.env.fpu_arith_d);
+      forget_cache();   /* the call clobbered the cache registers */
       cop1_failure_test(insn, in_slot, slot_join);
       if (single) a.ldr(a64::w0, state32(be.env.fpu_result));   /* upper word 0 */
       else        a.ldr(x0, state64(be.env.fpu_result));
@@ -764,8 +867,7 @@ private:
       if (BJIT_IS_COP1(insn.kind))
          cu1_guard(slow);
 
-      load(x0, rs);
-      add_imm(x0, x0, simm_of(op));
+      add_imm(x0, in(rs, x0), simm_of(op));
       a.sxtw(x1, w0);
       a.cmp(x1, x0);
       a.b_ne(slow.entry);
@@ -1074,6 +1176,8 @@ private:
          a.mov(a64::w0, insn.addr + 4);
          call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
          a.cbnz(a64::w0, leave);
+         /* The interpreter ran the instruction and the block goes on. */
+         reload(slow.resume_map);
       }
       a.b(slow.resume);
    }
@@ -1094,14 +1198,14 @@ private:
       switch (insn.kind)
       {
          case BJ_BEQ: case BJ_BNE:
-            load(a64::x0, rs);
-            load(a64::x1, rt);
-            a.cmp(a64::x0, a64::x1);
+         {
+            const Gp s = in(rs, a64::x0), t = in(rt, a64::x1);
+            a.cmp(s, t);
             condition = insn.kind == BJ_BEQ ? CondCode::kEQ : CondCode::kNE;
             break;
+         }
          case BJ_BLEZ: case BJ_BGTZ: case BJ_BLTZ: case BJ_BGEZ:
-            load(a64::x0, rs);
-            a.cmp(a64::x0, 0);
+            a.cmp(in(rs, a64::x0), 0);
             condition = insn.kind == BJ_BLEZ ? CondCode::kLE
                       : insn.kind == BJ_BGTZ ? CondCode::kGT
                       : insn.kind == BJ_BLTZ ? CondCode::kLT

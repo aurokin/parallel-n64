@@ -10,7 +10,7 @@
 #   EMU_CONFORMANCE_ROMS               staged ROMs (default assets/conformance-roms;
 #                                      stage with tools/conformance/fetch_test_roms.py)
 #   EMU_CONFORMANCE_CORE               core (default ./paralleish_libretro.so)
-#   EMU_CONFORMANCE_CPUCORES           engines (default: all three)
+#   EMU_CONFORMANCE_CPUCORES           engines (default: all three; krom_rdp: cached_interpreter)
 #   EMU_CONFORMANCE_RSPS               RSPs (default: every RSP the core contains:
 #                                      cxd4 and parallel in a default x86-64 Linux
 #                                      build, cxd4 in a HAVE_PARALLEL_RSP=0 build)
@@ -32,6 +32,14 @@ ROMS="${EMU_CONFORMANCE_ROMS:-$REPO_ROOT/assets/conformance-roms}"
 CORE_PATH="${EMU_CONFORMANCE_CORE:-$REPO_ROOT/paralleish_libretro.so}"
 CPUCORES="${EMU_CONFORMANCE_CPUCORES:-dynamic_recompiler cached_interpreter pure_interpreter}"
 RSPS="${EMU_CONFORMANCE_RSPS:-}"
+# krom_rdp checks RDP output, which neither the CPU engine nor the RSP changes,
+# so one condition is enough: the one its gating baseline was recorded on.
+if [[ "$SUITE" == krom_rdp ]]; then
+  CPUCORES="${EMU_CONFORMANCE_CPUCORES:-cached_interpreter}"
+  if [[ -z "$RSPS" ]] && grep -qa parallelRSPDoRspCycles "$CORE_PATH" 2>/dev/null; then
+    RSPS="parallel"
+  fi
+fi
 RUNTIME_CLASS="${EMU_CONFORMANCE_RUNTIME_CLASS:-local-4x}"
 OUT_ROOT="${EMU_CONFORMANCE_OUT:-$REPO_ROOT/artifacts/conformance-roms}"
 RETROARCH_BIN="${RETROARCH_BIN:-$(command -v retroarch || true)}"

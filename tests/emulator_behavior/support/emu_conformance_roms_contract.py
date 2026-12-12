@@ -460,6 +460,10 @@ class ManifestContract(unittest.TestCase):
             self.assertRegex(test["sha256"], r"^[0-9a-f]{64}$")
             self.assertIn(test["suite"], suites)
             self.assertFalse(Path(test["path"]).is_absolute() or ".." in Path(test["path"]).parts)
+            if "gating" in test:
+                # A test's own flag only promotes it out of a report-only suite.
+                self.assertIs(test["gating"], True, test["id"])
+                self.assertIs(suites[test["suite"]].get("gating", True), False, test["id"])
             if "build_features" in test:
                 self.assertEqual(suites[test["suite"]]["fetch"]["kind"], "build", test["id"])
             if suites[test["suite"]]["decoder"] == "krom":
@@ -649,6 +653,19 @@ class RunnerContract(unittest.TestCase):
         _, on_cxd4 = self.run_runner("kc", "dillon.known", rsp="cxd4")
         self.assertEqual((on_parallel["dillon.known"]["outcome"], on_cxd4["dillon.known"]["outcome"]),
                          ("known-fail", "fail"))
+
+    def test_gating_test_in_report_only_suite_fails_the_run(self):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["suites"]["dillon"]["gating"] = False
+        self.manifest.write_text(json.dumps(manifest))
+        result, records = self.run_runner("reported", "dillon.bad")
+        self.assertEqual((result.returncode, records["dillon.bad"]["outcome"]), (0, "reported"),
+                         result.stdout + result.stderr)
+        next(t for t in manifest["tests"] if t["id"] == "dillon.bad")["gating"] = True
+        self.manifest.write_text(json.dumps(manifest))
+        result, records = self.run_runner("gated", "dillon.bad")
+        self.assertEqual((result.returncode, records["dillon.bad"]["outcome"]), (1, "fail"),
+                         result.stdout + result.stderr)
 
     def test_rsp_the_core_lacks_is_refused(self):
         # A core without paraLLEl-RSP would run CXD4 under a paraLLEl label.

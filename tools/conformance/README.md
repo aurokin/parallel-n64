@@ -19,7 +19,7 @@ run it serially on a host with no other RetroArch process.
 | `dillon` | [Dillonb/n64-tests](https://github.com/Dillonb/n64-tests) release `latest` (2024-10-13) | none declared; ROMs embed Nintendo's IPL3 | fetched by sha256, not committed |
 | `systemtest` | [thelemmy/nemu64-test](https://github.com/thelemmy/nemu64-test) `9a8b9f7d` (n64-systemtest 3.0.0, base features) | MIT; libdragon's open-source IPL3 | built reproducibly from source, not committed |
 | `systemtest_timing` | the same source, built once per feature set: `timing`, `cycle`, `cop0hazard` | as `systemtest` | built reproducibly from source, not committed; not gating |
-| `krom_rdp` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e`, the `RDP/` tests with a reference picture | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; not gating |
+| `krom_rdp` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e`, the `RDP/` tests with a reference picture | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; 37 tests gating, the rest report only |
 | `repeater64` | [HailToDodongo/repeater64](https://github.com/HailToDodongo/repeater64) release `v2` (`repeat64.z64`) | none declared for the repository (sources carry an MIT header); libdragon's open-source IPL3 | fetched by sha256, never redistributed; not gating |
 
 [`test_roms.json`](test_roms.json) pins every ROM by sha256 and records each
@@ -122,10 +122,18 @@ each is still compared with its sub-test expectation and reported (recorded
 so far for `dynamic_recompiler/parallel` and `pure_interpreter/parallel`
 only; other conditions report "does not cover"). It is not part of
 `--profile emu-conformance-roms`; run it with
-`run_test_roms.py --rsp <rsp> --select suite=systemtest_timing`. `krom_rdp` and
-`repeater64` are not part of the profile either: they report RDP output, which
-does not depend on the CPU engine, so one condition is enough (`--select
-suite=krom_rdp`, `--select suite=repeater64`). The `timing` build gets
+`run_test_roms.py --rsp <rsp> --select suite=systemtest_timing`.
+
+`krom_rdp` is in the profile but runs one condition by default
+(`cached_interpreter`, and `parallel` RSP when the core has it): RDP output does
+not depend on the CPU engine or the RSP. Who made its reference pictures is
+not known, so the suite is report-only, except for the 37 tests marked
+`"gating": true` in the manifest. Our renderer already matches those pictures
+exactly (RADV at 1x, anv at 1x and 4x), so they gate as a regression baseline. A
+test's own `"gating"` flag overrides its suite's, and may only promote a test
+out of a report-only suite. The other 52 report and never gate; they are not
+known failures, since their references are unconfirmed. `repeater64` is not
+part of the profile; run it with `--select suite=repeater64`. The `timing` build gets
 45,000 frames (about 10 minutes headless): on this core "Compare (signalling
 2)" sets Compare behind Count for its small offsets and waits a full Count
 wrap, about 5,400 frames, for each.
@@ -140,7 +148,7 @@ EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-4x \
 ```
 
 The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
-`_dillon` and `_systemtest`, each in every condition: the three CPU engines
+`_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the three CPU engines
 times the RSPs the core contains (`cxd4` always, and `parallel` in the default
 x86-64 Linux build; a `HAVE_PARALLEL_RSP=0` build runs the `cxd4` conditions
 only). `EMU_CONFORMANCE_CPUCORES` and

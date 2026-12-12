@@ -684,7 +684,7 @@ set_tests_properties(emu.conformance.runtime_smoke_lavapipe PROPERTIES SKIP_RETU
 # Public conformance test ROMs (tools/conformance), one test per suite. Opt-in
 # runtime lanes: they skip unless EMU_ENABLE_RUNTIME_CONFORMANCE=1 and the
 # suite's ROMs are staged, and run every CPU engine serially.
-foreach(suite krom dillon systemtest)
+foreach(suite krom dillon systemtest krom_rdp)
   add_test(
     NAME emu.conformance.test_roms_${suite}
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_conformance_test_roms.sh" ${suite}

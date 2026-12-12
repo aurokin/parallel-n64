@@ -19,7 +19,7 @@ Every session runs one condition, a CPU engine and an RSP (`--cpucore`,
   improved         (sub-test ROMs) an expected sub-test failure now passes
                    (stale: update the expectation)
   message-changed  (sub-test ROMs) expected failures fail with other messages (stale)
-  reported         a failure in a suite marked "gating": false, which measures
+  reported         a failure in a test or suite marked "gating": false, which measures
                    behaviour the core does not claim to model (never gating)
   captured         the ROM shows its result only on screen: the capture is kept
                    for a person to judge (never gating)
@@ -83,6 +83,15 @@ def load_manifest(path: Path) -> dict[str, Any]:
     if manifest.get("schema") != MANIFEST_SCHEMA:
         raise ValueError(f"{path}: schema must be {MANIFEST_SCHEMA!r}")
     return manifest
+
+
+def gating(test: dict[str, Any], suite: dict[str, Any]) -> bool:
+    """Whether a test's failure fails the run: its own "gating" flag, else its suite's.
+
+    A report-only suite can gate the tests it already passes exactly, so they
+    stay a regression baseline while the rest only report.
+    """
+    return test.get("gating", suite.get("gating", True))
 
 
 def known_failure(manifest: dict[str, Any], test_id: str, cond: str) -> dict[str, Any] | None:
@@ -282,7 +291,7 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
         result["expectation"] = comparison
     else:
         result["outcome"] = classify(result["verdict"], known, result["observed"])
-    if result["outcome"] == "fail" and not suite.get("gating", True):
+    if result["outcome"] == "fail" and not gating(test, suite):
         result["outcome"] = "reported"
     if known and suite["decoder"] not in SUBTEST_DECODERS:
         result["known_failure"] = known["reason"]
@@ -465,7 +474,8 @@ def main(argv: list[str] | None = None) -> int:
     # expectation is not a failure, but the run is not clean until it is updated.
     if aborted or partial or any(r["outcome"] in GATING_FAILURES for r in results):
         return 1
-    stale = [r for r in results if r["outcome"] in STALE and suites[r["suite"]].get("gating", True)]
+    tests_by_id = {t["id"]: t for t, _ in present}
+    stale = [r for r in results if r["outcome"] in STALE and gating(tests_by_id[r["test"]], suites[r["suite"]])]
     if stale:
         print("[conformance] stale expectations (update them with a reason): "
               + ", ".join(f"{r['test']} [{r['condition']}] {r['outcome']}" for r in stale), file=sys.stderr)

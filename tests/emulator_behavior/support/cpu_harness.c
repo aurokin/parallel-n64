@@ -121,6 +121,18 @@ void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count)
    }
 }
 
+static struct { uint32_t offset; uint32_t word; } queued_rom[64];
+static size_t queued_rom_count;
+
+void cpu_harness_load_rom(uint32_t offset, const uint32_t *words, size_t count)
+{
+   size_t i;
+   for (i = 0; i < count && queued_rom_count < sizeof(queued_rom) / sizeof(queued_rom[0]); ++i) {
+      queued_rom[queued_rom_count].offset = offset + 4 * (uint32_t)i;
+      queued_rom[queued_rom_count++].word = words[i];
+   }
+}
+
 static void stop_handler(void)
 {
    stopped = 1;
@@ -196,6 +208,10 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    harness_rom[0] = 0x80; harness_rom[1] = 0x37; harness_rom[2] = 0x12; harness_rom[3] = 0x40;
    for (i = 0; i < boot_count && 0x40 + 4 * i < 0x1000; ++i)
       ((uint32_t *)harness_rom)[0x40 / 4 + i] = boot_words[i];
+   for (i = 0; i < queued_rom_count; ++i)
+      if (queued_rom[i].offset < sizeof(harness_rom))
+         ((uint32_t *)harness_rom)[queued_rom[i].offset / 4] = queued_rom[i].word;
+   queued_rom_count = 0;
 
    stub_plugin_table(&gfx, sizeof(gfx));
    stub_plugin_table(&rsp, sizeof(rsp));

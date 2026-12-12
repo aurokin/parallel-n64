@@ -1518,6 +1518,7 @@ static void route_rdram_bank(unsigned bank, int loads, int guarded)
 void poweron_memory(void)
 {
    int i;
+   int rom_regions;
 
    /* Accepted RDP work was completed by the renderer's power-on; restore any
     * routed banks before the map is rebuilt below. */
@@ -1694,14 +1695,20 @@ void poweron_memory(void)
 
    /* map cart ROM */
 
-   /* Uncached stores of any width reach the cartridge bus (pi/cart_rom.c),
-    * also past the end of the ROM. */
-   for(i = 0; i < (g_dev.pi.cart_rom.rom_size >> 16); ++i)
+   /* Every 64 KiB region holding any ROM byte is ROM, including a last one
+    * the ROM only partly fills (libdragon places its filesystem at the end of
+    * the ROM and reads it directly); read_cart_rom bounds the read to the
+    * ROM. Uncached stores of any width reach the cartridge bus
+    * (pi/cart_rom.c), also past the end of the ROM. */
+   rom_regions = (int)((g_dev.pi.cart_rom.rom_size + 0xffff) >> 16);
+   if (rom_regions > 0xfc0)
+      rom_regions = 0xfc0;
+   for(i = 0; i < rom_regions; ++i)
    {
       map_region(0x9000+i, M64P_MEM_ROM, R(rom), W(nothing));
       map_region(0xb000+i, M64P_MEM_ROM, R(rom), W(rom));
    }
-   for(i = (g_dev.pi.cart_rom.rom_size >> 16); i < 0xfc0; ++i)
+   for(i = rom_regions; i < 0xfc0; ++i)
    {
       map_region(0x9000+i, M64P_MEM_NOTHING, RW(nothing));
       map_region(0xb000+i, M64P_MEM_NOTHING,

@@ -53,6 +53,11 @@ void cpu_harness_stop(void);
  * cpu_harness_run after it clears memory (exception handlers, mapped pages). */
 void cpu_harness_load(uint32_t address, const uint32_t *words, size_t count);
 
+/* Queues `count` words for cartridge ROM byte `offset`, copied into the
+ * harness's 8 KiB ROM (host word order, as the core keeps it) by the next run
+ * after it clears the ROM. */
+void cpu_harness_load_rom(uint32_t offset, const uint32_t *words, size_t count);
+
 /* Function run by a word store to CPU_HARNESS_HOOK (kept across runs; NULL
  * makes the store a no-op). It runs inside the store, as the frontend's
  * savestate calls run inside the CPU. */

@@ -1197,6 +1197,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     endif()
   endforeach()
 
+  # Cartridge ROM reads in a partly filled last 64 KiB region.
+  add_executable(emu_unit_cpu_cart_rom_tail_test emu_unit_cpu_cart_rom_tail_test.c)
+  target_link_libraries(emu_unit_cpu_cart_rom_tail_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cpu_cart_rom_tail COMMAND emu_unit_cpu_cart_rom_tail_test)
+  set_tests_properties(emu.unit.cpu_cart_rom_tail PROPERTIES TIMEOUT 60)
+
   # Diagnostic VR4300 timing instrument (docs/CPU_TIMING_INSTRUMENT.md): the
   # same harness built with CPU_TIMING_INSTRUMENT, which no shipping build
   # defines. The model test restates the console's measured cycle counts; the

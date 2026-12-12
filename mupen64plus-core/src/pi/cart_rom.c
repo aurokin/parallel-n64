@@ -49,7 +49,14 @@ int read_cart_rom(void* opaque, uint32_t address, uint32_t* value)
     uint32_t addr               = ROM_ADDR(address);
 
     if (!pi_finish_io_write(pi, value))
-        *value = *(uint32_t*)(pi->cart_rom.rom + addr);
+    {
+        /* The last ROM region may be only partly filled: a word past the
+         * end of the ROM reads 0, as unmapped cartridge space does. */
+        if ((size_t)addr + 4 <= pi->cart_rom.rom_size)
+            *value = *(uint32_t*)(pi->cart_rom.rom + addr);
+        else
+            *value = 0;
+    }
 
     return 0;
 }

@@ -59,6 +59,7 @@ int main(void)
 {
     struct pi_controller *pi = &g_dev.pi;
     unsigned old_events, old_interrupts, old_removals;
+    uint32_t word;
     pi->r4300 = &g_dev.r4300;
     pi->ri = &g_dev.ri;
     pi->ri->rdram.dram = ram;
@@ -170,5 +171,17 @@ int main(void)
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
     assert(pending == 0 && removals == old_removals + 2);
     assert(pi->regs[PI_STATUS_REG] == 0);
+
+    /* The memory map hands the whole 64 KiB region holding the ROM's last
+     * byte to these reads, so a word past the end of the ROM reads 0, not
+     * whatever follows the ROM buffer. */
+    init_cart_rom(&pi->cart_rom, (uint8_t*)cartridge, 8);
+    assert(read_word(pi) == 0xfc000000);
+    read_cart_rom(pi, 0x10000004, &word);
+    assert(word == 0x11223344);
+    read_cart_rom(pi, 0x10000008, &word);
+    assert(word == 0);
+    read_cart_rom(pi, 0x1000fffc, &word);
+    assert(word == 0);
     return 0;
 }

@@ -1062,6 +1062,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   set(CPU_TESTS_RECOMPILER_ONLY
     code_store_interrupt opaque_resume interior_entry compile_history
     dma_code_invalidation fpu_workload)
+  # Under an emulator (the AArch64 harness under qemu-user) everything runs
+  # several times slower, and code generation slower still: longer limits.
+  if(CMAKE_CROSSCOMPILING_EMULATOR)
+    set(CPU_TEST_TIMEOUT 600)
+    set(CPU_FUZZ_TIMEOUT 1800)
+    set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
+  else()
+    set(CPU_TEST_TIMEOUT 60)
+    set(CPU_FUZZ_TIMEOUT 300)
+    set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
+  endif()
   foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock)
     if(NOT CPU_HARNESS_HOST STREQUAL "x64" AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
       continue()
@@ -1069,12 +1080,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
-    set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
+    set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+      ENVIRONMENT "${CPU_TEST_ENV}")
     # The block JIT must do everything the pure interpreter does, so each of
     # these tests runs a second time with the interpreter's runs given to it.
     add_test(NAME emu.unit.cpu_${cpu_test}.block_jit COMMAND emu_unit_cpu_${cpu_test}_test)
-    set_tests_properties(emu.unit.cpu_${cpu_test}.block_jit PROPERTIES TIMEOUT 60
-      ENVIRONMENT "CPU_HARNESS_PURE_AS_BLOCK_JIT=1")
+    set_tests_properties(emu.unit.cpu_${cpu_test}.block_jit PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+      ENVIRONMENT "CPU_HARNESS_PURE_AS_BLOCK_JIT=1;${CPU_TEST_ENV}")
   endforeach()
 
   # Differential fuzzer: random machine states and instruction streams, an
@@ -1102,5 +1114,5 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
   set_tests_properties(emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
-    PROPERTIES TIMEOUT 300)
+    PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
 endif()

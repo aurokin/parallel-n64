@@ -171,6 +171,16 @@ static void fault_handler(int sig)
 }
 
 /* The handlers run on their own stack so that a stack overflow is caught too. */
+/* Seconds a run may take before it counts as a hang: 5, or
+ * CPU_HARNESS_ALARM, for hosts that run the harness slowly (an emulator
+ * such as qemu-user). */
+static unsigned run_alarm_seconds(void)
+{
+   const char *text = getenv("CPU_HARNESS_ALARM");
+   const unsigned long seconds = text ? strtoul(text, NULL, 10) : 0;
+   return seconds ? (unsigned)seconds : 5;
+}
+
 static void install_fault_handlers(int enabled)
 {
    static const int signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
@@ -316,7 +326,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
          return CPU_HARNESS_FAULT;
       }
    }
-   alarm(5);
+   alarm(run_alarm_seconds());
    r4300_init();
    if (engine != ENGINE_DYNAREC)
       r4300_execute();

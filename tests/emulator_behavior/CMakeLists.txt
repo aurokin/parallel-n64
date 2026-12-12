@@ -965,15 +965,14 @@ endif()
 # interpreter, the Hacktarux recompiler and the block JIT, with frontend and
 # plugins stubbed. The recompiler's entry glue is GNU inline assembly for
 # x86-64, so it is in the x86-64 harness only; the block JIT's backend is the
-# host's (bjit_none.c, where there is none, runs blocks through the
-# interpreter). The AArch64 harness is for a cross build run under an
-# emulator such as qemu-user.
+# host's (x86-64 or AArch64). The AArch64 harness is for a cross build run
+# under an emulator such as qemu-user.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set(CPU_HARNESS_HOST x64)
   set(CPU_HARNESS_BJIT_BACKEND bjit_x64.cpp)
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   set(CPU_HARNESS_HOST a64)
-  set(CPU_HARNESS_BJIT_BACKEND bjit_none.c)
+  set(CPU_HARNESS_BJIT_BACKEND bjit_a64.cpp)
 else()
   set(CPU_HARNESS_HOST "")
 endif()

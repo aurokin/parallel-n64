@@ -18,6 +18,22 @@
  *     other level. No instruction is excluded, so the inline SIMD is held to
  *     the reference mode on the cases CXD4 cannot judge.
  *
+ * A third pass, "slices", covers the instruction budget (parallelRSPRunSlice,
+ * parallelRSPRunPrivate), under which a task is issued a few instructions at
+ * a time and may stop before any of them. Where the slices end must not
+ * change anything:
+ *   - the reference is the JIT's reference mode issuing one instruction per
+ *     slice, so it stops and resumes before every instruction;
+ *   - the JIT at every level then runs the same case under generated slice
+ *     lengths, some of them private runs, and at some boundaries the register
+ *     file is saved and loaded back, which makes the JIT continue in a newly
+ *     dispatched region instead of the one it stopped in;
+ *   - the two must agree on the complete state at every boundary of the
+ *     second run, and at the halt;
+ *   - a program without COP0 and without a branch in a delay slot must also
+ *     halt in the state the unbudgeted JIT leaves (the budget changes what
+ *     some COP0 accesses do, and how two branches in a row resolve).
+ *
  * The generator keeps every program finite without limiting what the
  * instructions compute:
  *   - branches and jumps go forward, except the loop tail
@@ -43,7 +59,10 @@
  *   RSP_FUZZ_DUMP    compare nothing: print a hash of the JIT's result for
  *                    every unrestricted case, at level RSP_FUZZ_LEVEL
  *                    (default: the highest). Two builds of the JIT agree on a
- *                    seed range when their dumps are equal.
+ *                    seed range when their dumps are equal. With
+ *                    RSP_FUZZ_SLICED set the cases run under the instruction
+ *                    budget, in generated slices, and the hash also covers
+ *                    the state at every slice boundary.
  *   RSP_FUZZ_BENCH   compare nothing: time the generated code. Builds this
  *                    many cases (loops, a vector-heavy mix, no COP0), and
  *                    per round and level compiles them once and times
@@ -77,6 +96,9 @@ unsigned int parallelRSPDoRspCycles(unsigned int cycles);
 void parallelRSPInitiateRSP(RSP_INFO info, unsigned int *cycle_count);
 int parallelRSPGetState(struct rsp_arch_state *state);
 void parallelRSPSetState(const struct rsp_arch_state *state);
+void parallelRSPRunSlice(unsigned instructions);
+unsigned parallelRSPRunPrivate(unsigned instructions);
+void parallelRSPIMEMChanged(void);
 /* Selects the JIT's code generation level when `level` is one, and returns
  * how many the host has. Level 0 is the reference mode. */
 unsigned parallelRSPSetCodegenLevel(unsigned level);
@@ -120,6 +142,8 @@ enum
 	REG_PC = 8,
 	REG_MI_INTR = 9,
 	MAX_RUNS = 400,
+	/* No generated program issues this many instructions. */
+	MAX_ISSUED = 1 << 20,
 	LOOP_COUNTER = 30,
 	TARGET_REGISTER = 29,
 	VALUE_REGISTER = 28,
@@ -573,6 +597,8 @@ struct Case
 	rsp_arch_state state;
 	unsigned origin, length;
 	Profile profile;
+	/* Neither COP0 nor a branch in a delay slot. */
+	bool plain;
 };
 
 void build_case(uint64_t seed, Profile profile, Case &c)
@@ -582,6 +608,7 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 		r.next();
 
 	c.profile = profile;
+	c.plain = false;
 	Options opt = {};
 	opt.agreed = profile == AGREED;
 	opt.loops = r.chance(1, 2);
@@ -618,6 +645,7 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 		opt.vector_weight = (length & 1) ? 95 : 85;
 		length = 200 + length % 600;
 	}
+	c.plain = !opt.cop0 && !opt.branch_in_delay_slot;
 	Program p;
 	p.origin = r.chance(1, 3) ? r.below(IMEM_WORDS) : 0;
 	if (r.chance(1, 16))
@@ -735,6 +763,109 @@ void run_case(const Plugin &plugin, const Case &c, Result &out)
 	std::memset(&out.state, 0, sizeof(out.state));
 	out.have_state = plugin.get(&out.state);
 	out.runs = runs;
+	out.rdp_lists = rdp_lists;
+}
+
+/* Everything a savestate or the CPU could read between two slices. */
+uint64_t boundary_hash()
+{
+	rsp_arch_state state;
+	std::memset(&state, 0, sizeof(state));
+	parallelRSPGetState(&state);
+
+	uint64_t h = 0xcbf29ce484222325ull;
+	auto mix = [&h](const uint32_t *words, size_t count) {
+		for (size_t i = 0; i < count; i++)
+			h = (h ^ words[i]) * 0x100000001b3ull;
+	};
+	uint32_t packed[sizeof(state) / 4 + 1] = {};
+	std::memcpy(packed, &state, sizeof(state));
+	mix(packed, sizeof(packed) / 4);
+	mix(regs, 32);
+	mix(sp_memory, SP_WORDS);
+	return h;
+}
+
+/* One sliced run of a case. With `schedule` null every slice issues one
+ * instruction and `boundaries` receives the state hash after each. Otherwise
+ * the slice lengths come from `schedule`, and `boundaries` receives, per
+ * boundary, the number of instructions issued so far and the hash there. */
+void run_sliced(const Case &c, Rng *schedule, Result &out, std::vector<uint64_t> &boundaries)
+{
+	std::memcpy(sp_memory, c.sp, sizeof(sp_memory));
+	std::memcpy(rdram, c.ram.data(), RDRAM_USED * 4);
+	std::memcpy(regs, c.regs, sizeof(regs));
+	rdp_lists = interrupt_checks = 0;
+	parallelRSPSetState(&c.state);
+	parallelRSPIMEMChanged();
+
+	boundaries.clear();
+	uint64_t issued = 0;
+	bool blocked = false; /* the last private run stopped before an instruction */
+	while (!(regs[REG_STATUS] & 1) && issued < MAX_ISSUED)
+	{
+		if (!schedule)
+		{
+			parallelRSPRunSlice(1);
+			issued++;
+			if (!(regs[REG_STATUS] & 1))
+				boundaries.push_back(boundary_hash());
+			continue;
+		}
+
+		unsigned length;
+		switch (schedule->below(8))
+		{
+		case 0:
+			length = 1;
+			break;
+		case 1:
+			length = 1 + schedule->below(400);
+			break;
+		case 2:
+			length = schedule->chance(1, 4) ? unsigned(MAX_ISSUED) : 64;
+			break;
+		default:
+			length = 1 + schedule->below(24);
+			break;
+		}
+		if (!blocked && schedule->chance(1, 4))
+		{
+			unsigned done = parallelRSPRunPrivate(length);
+			blocked = done != length;
+			issued += done;
+		}
+		else
+		{
+			parallelRSPRunSlice(length);
+			blocked = false;
+			issued += length;
+		}
+		if (regs[REG_STATUS] & 1)
+			break;
+
+		if (schedule->chance(1, 4))
+		{
+			/* As a savestate does: the JIT loses its place in the region. */
+			rsp_arch_state state;
+			std::memset(&state, 0, sizeof(state));
+			parallelRSPGetState(&state);
+			parallelRSPSetState(&state);
+		}
+		boundaries.push_back(issued);
+		boundaries.push_back(boundary_hash());
+	}
+
+	/* As run_case reports a task that halts in its first run. */
+	out.runs = 1;
+	out.interrupts = (regs[REG_MI_INTR] & 1) + 1;
+	regs[REG_MI_INTR] &= ~1u;
+	out.finished = (regs[REG_STATUS] & 1) != 0;
+	std::memcpy(out.sp, sp_memory, sizeof(sp_memory));
+	out.ram.assign(rdram, rdram + RDRAM_USED);
+	std::memcpy(out.regs, regs, sizeof(regs));
+	std::memset(&out.state, 0, sizeof(out.state));
+	out.have_state = parallelRSPGetState(&out.state);
 	out.rdp_lists = rdp_lists;
 }
 
@@ -896,6 +1027,48 @@ std::string difference(const Case &c, unsigned level)
 	return compare(reference, jit, levels);
 }
 
+/* The slices pass: `level` under generated slices against the reference mode
+ * stopping before every instruction, and both against the unbudgeted JIT
+ * where the budget changes nothing. */
+std::string slice_difference(const Case &c, uint64_t seed, unsigned level)
+{
+	static Result reference, jit, unbudgeted;
+	static std::vector<uint64_t> every, cuts;
+	char text[160];
+
+	parallelRSPSetCodegenLevel(0);
+	run_sliced(c, nullptr, reference, every);
+	if (!reference.finished)
+		return "generator: the program did not halt under the instruction budget";
+
+	if (c.plain)
+	{
+		run_case(parallel, c, unbudgeted);
+		std::string d = compare(unbudgeted, reference, true);
+		if (!d.empty())
+			return "budgeted against unbudgeted: " + d;
+	}
+
+	parallelRSPSetCodegenLevel(level);
+	Rng schedule = { (seed + 1) * 0xd1342543de82ef95ull + level };
+	run_sliced(c, &schedule, jit, cuts);
+	for (size_t i = 0; i < cuts.size(); i += 2)
+	{
+		uint64_t issued = cuts[i];
+		if (issued == 0)
+			continue; /* a private run that could not start */
+		if (issued > every.size())
+			return "the sliced run outlasted the reference";
+		if (every[issued - 1] != cuts[i + 1])
+		{
+			std::snprintf(text, sizeof(text), "state after %" PRIu64 " instructions, at slice boundary %zu", issued,
+			              i / 2);
+			return text;
+		}
+	}
+	return compare(reference, jit, true);
+}
+
 /* FNV-1a over everything compare() looks at. */
 uint64_t result_hash(const Result &x)
 {
@@ -931,8 +1104,11 @@ bool is_structural(uint32_t word)
 
 /* Replaces instructions by NOP while the case still fails, so the report is
  * the part of the program that matters. */
-void reduce_and_print(Case c, unsigned level)
+void reduce_and_print(Case c, unsigned level, uint64_t seed = 0, bool slices = false)
 {
+	auto difference = [seed, slices](const Case &candidate, unsigned at) {
+		return slices ? slice_difference(candidate, seed, at) : ::difference(candidate, at);
+	};
 	for (unsigned pass = 0; pass < 2; pass++)
 		for (unsigned i = c.length; i-- > 0;)
 		{
@@ -1000,12 +1176,27 @@ int main()
 	{
 		env = std::getenv("RSP_FUZZ_LEVEL");
 		parallelRSPSetCodegenLevel(env ? unsigned(std::strtoul(env, nullptr, 0)) : levels - 1);
+		bool sliced = std::getenv("RSP_FUZZ_SLICED") != nullptr;
 		static Result result;
+		static std::vector<uint64_t> cuts;
 		for (uint64_t i = 0; i < cases; i++)
 		{
 			build_case(first + i, UNRESTRICTED, c);
-			run_case(parallel, c, result);
-			std::printf("%" PRIu64 " %016" PRIx64 "\n", first + i, result_hash(result));
+			uint64_t hash;
+			if (sliced)
+			{
+				Rng schedule = { (first + i + 1) * 0xd1342543de82ef95ull };
+				run_sliced(c, &schedule, result, cuts);
+				hash = result_hash(result);
+				for (uint64_t cut : cuts)
+					hash = (hash ^ cut) * 0x100000001b3ull;
+			}
+			else
+			{
+				run_case(parallel, c, result);
+				hash = result_hash(result);
+			}
+			std::printf("%" PRIu64 " %016" PRIx64 "\n", first + i, hash);
 		}
 		return 0;
 	}
@@ -1036,13 +1227,28 @@ int main()
 			}
 		}
 	}
+	for (uint64_t i = 0; i < cases && failures < max_failures; i++)
+	{
+		build_case(first + i, UNRESTRICTED, c);
+		for (unsigned level = 0; level < levels; level++)
+		{
+			std::string d = slice_difference(c, first + i, level);
+			if (d.empty())
+				continue;
+			failures++;
+			std::fprintf(stderr, "slices seed %" PRIu64 " level %u: %s\n", first + i, level, d.c_str());
+			if (verbose && d.compare(0, 10, "generator:") != 0)
+				reduce_and_print(c, level, first + i, true);
+			break;
+		}
+	}
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failing case(s)\n", failures);
 		return 1;
 	}
 	std::printf("%" PRIu64 " cases per pass from seed %" PRIu64 ": the JIT agrees with CXD4 at %u level(s), and its "
-	            "inline levels with its reference mode\n",
+	            "inline levels with its reference mode, also when sliced\n",
 	            cases, first, levels);
 	return 0;
 }

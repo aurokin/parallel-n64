@@ -245,9 +245,10 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   add_test(NAME emu.unit.rsp_state_roundtrip COMMAND emu_unit_rsp_state_roundtrip_test)
   set_tests_properties(emu.unit.rsp_state_roundtrip PROPERTIES TIMEOUT 10)
 
-  # Generated RSP programs: the JIT against CXD4, and the JIT's code
-  # generation levels against each other. Optimized, because the number of
-  # cases a run covers is what the test is worth.
+  # Generated RSP programs: the JIT against CXD4, the JIT's code generation
+  # levels against each other, and the JIT under the instruction budget
+  # against itself with the slices cut elsewhere. Optimized, because the
+  # number of cases a run covers is what the test is worth.
   add_executable(emu_unit_rsp_jit_differential_test
     emu_unit_rsp_jit_differential_test.cpp
     "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"

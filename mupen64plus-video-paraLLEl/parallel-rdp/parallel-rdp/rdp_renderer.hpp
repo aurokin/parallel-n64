@@ -24,6 +24,7 @@
 
 #include "rdp_data_structures.hpp"
 #include "rdp_hires.hpp"
+#include "rdp_hires_pass_policy.hpp"
 #include "device.hpp"
 #include "rdp_common.hpp"
 #include "worker_thread.hpp"
@@ -218,6 +219,7 @@ private:
 	Vulkan::Buffer *hidden_rdram = nullptr;
 	Vulkan::Buffer *tmem = nullptr;
 	const ShaderBank *shader_bank = nullptr;
+	Vulkan::Program *hires_rasterizer = nullptr;
 
 	bool init_caps();
 	void init_blender_lut();
@@ -244,6 +246,7 @@ private:
 		DepthBlendState depth_blend_state = {};
 
 		StateCache<StaticRasterizationState, Limits::MaxStaticRasterizationStates> static_raster_state_cache;
+		detail::HiresRasterBatches hires_batches;
 		StateCache<DepthBlendState, Limits::MaxDepthBlendStates> depth_blend_state_cache;
 		StateCache<TileInfo, Limits::MaxTileInfoStates> tile_info_state_cache;
 

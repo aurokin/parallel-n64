@@ -488,4 +488,24 @@ private:
 	ReplacementLoadStatus load_error_ = ReplacementLoadStatus::NotFound;
 	std::string rejected_path_, rejected_reason_, loaded_path_;
 };
+
+enum class HiresPackState { Disabled, NotFound, Rejected, Loaded, Unsupported };
+
+struct HiresPackStatus
+{
+	HiresPackState state = HiresPackState::Disabled;
+	ReplacementLoadStatus load_error = ReplacementLoadStatus::NotFound;
+	std::string loaded_path, rejected_path;
+	size_t entries = 0;
+	std::vector<ReplacementPackageStats> packages;
+};
+
+// A complete, unattached package index. Safe to prepare without the device.
+struct HiresPackages
+{
+	std::unique_ptr<ReplacementProvider> provider;
+	HiresPackStatus status;
+};
+
+HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths);
 }

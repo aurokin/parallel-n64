@@ -2,6 +2,10 @@
 
 #pragma once
 
+#include "rdp_data_structures.hpp"
+#include "rdp_hires_runtime_policy.hpp"
+#include <bitset>
+
 // Which rasterization passes sample hi-res replacements (ADR-0020).
 //
 // The native-resolution pass writes color and depth to RDRAM, where the CPU can
@@ -28,5 +32,62 @@ inline bool pass_samples_replacements(bool presented_pass, bool has_presented_pa
 {
 	return presented_pass || !has_presented_pass;
 }
+
+// Mirror tile_uses_hires_replacement and shade_pixel on the final tile snapshot.
+// prepare_draw's lookup pair alone misses pipelined reads of tile0 and mip levels.
+inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags,
+                                   const TileInfo (&tiles)[Limits::MaxNumTiles])
+{
+	auto bound = [&](unsigned index) {
+		const auto &r = tiles[index & 7].replacement;
+		return hires_descriptor_index_valid(r.repl_desc_index) &&
+		       r.repl_orig_w && r.repl_orig_h && r.repl_w && r.repl_h;
+	};
+	if (flags & RASTERIZATION_FILL_BIT)
+		return false;
+	if (flags & RASTERIZATION_COPY_BIT)
+		return bound(tile);
+
+	const bool first = flags & (RASTERIZATION_USES_TEXEL0_BIT | RASTERIZATION_USES_PIPELINED_TEXEL1_BIT);
+	// The conversion cycle consumes the first sample directly.
+	const bool second = (flags & RASTERIZATION_USES_TEXEL1_BIT) &&
+	                    (!(flags & RASTERIZATION_CONVERT_ONE_BIT) || (flags & RASTERIZATION_BILERP_1_BIT));
+	if (!(flags & RASTERIZATION_TEX_LOD_ENABLE_BIT))
+		return (first && bound(tile)) || (second && bound(tile + 1));
+
+	// compute_lod_2cycle can collapse both reads onto the distant level.
+	// Detail mode advances up to one level beyond max_level. The precise
+	// level depends on per-pixel derivatives unavailable at binning time.
+	if (!first && !second)
+		return false;
+	const unsigned last = ((tile >> 3) & 7) + ((flags & RASTERIZATION_DETAIL_LOD_ENABLE_BIT) ? 1u : 0u);
+	for (unsigned level = 0; level <= last; level++)
+		if (bound(tile + level))
+			return true;
+	return false;
+}
+
+// One indirect dispatch consumes every primitive sharing a static state.
+// Preserve the cache keys, flush boundaries and primitive order.
+class HiresRasterBatches
+{
+public:
+	void reset() { hits.reset(); }
+
+	void record(unsigned index, unsigned tile, StaticRasterizationFlags flags,
+	            const TileInfo (&tiles)[Limits::MaxNumTiles], bool alpha_kill)
+	{
+		if (!hits[index] && (alpha_kill || draw_needs_replacement(tile, flags, tiles)))
+			hits.set(index);
+	}
+
+	bool use_replacement(unsigned index, bool presented_pass) const
+	{
+		return presented_pass && hits[index];
+	}
+
+private:
+	std::bitset<Limits::MaxStaticRasterizationStates> hits;
+};
 }
 }

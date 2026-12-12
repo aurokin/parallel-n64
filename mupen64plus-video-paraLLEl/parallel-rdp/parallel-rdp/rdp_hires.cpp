@@ -377,32 +377,25 @@ HiresReplacement::HiresReplacement(TileInfo (&tiles_)[Limits::MaxNumTiles])
 {
 }
 
-void HiresReplacement::init(Vulkan::Device *device_, bool descriptor_indexing, std::function<void()> flush_and_signal_)
+void HiresReplacement::init(Vulkan::Device *device_, bool descriptor_indexing)
 {
 	device = device_;
-	flush_and_signal_callback = std::move(flush_and_signal_);
-	shader_enabled = descriptor_indexing;
+	shader_supported = descriptor_indexing;
 	if (const char *env = getenv("PARALLEL_RDP_DISABLE_HIRES_SHADER"))
 	{
 		if (strtol(env, nullptr, 0) != 0)
 		{
 			LOGW("Disabling hi-res replacement shader path due to PARALLEL_RDP_DISABLE_HIRES_SHADER.\n");
-			shader_enabled = false;
+			shader_supported = false;
 		}
 	}
 
 	// Loads and evictions rewrite pool slots that no pending command buffer
 	// reads while earlier frames still execute with the same set.
-	if (shader_enabled && !device->get_device_features().vk12_features.descriptorBindingUpdateUnusedWhilePending)
+	if (shader_supported && !device->get_device_features().vk12_features.descriptorBindingUpdateUnusedWhilePending)
 	{
 		LOGW("Disabling hi-res replacement shader path: descriptorBindingUpdateUnusedWhilePending is unsupported.\n");
-		shader_enabled = false;
-	}
-
-	if (shader_enabled && !init_hires_resources(1))
-	{
-		LOGW("Failed to initialize hi-res bindless resources. Hi-res shader path will stay disabled.\n");
-		shader_enabled = false;
+		shader_supported = false;
 	}
 }
 
@@ -419,13 +412,10 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 		// Decode jobs read the outgoing provider; the caller may clear or
 		// reload it as soon as this returns.
 		hires_loader.reset(0, 0, hires_load_policy);
-		clear_hires_images();
-		// Shaders already declare set 3. Retain its fallback binding even if
-		// allocating the next pack's pool (or the one-slot pool) fails.
-		auto previous = std::move(hires_resources);
+		// The command ring has submitted the outgoing batches. Retire the
+		// entire pool and its images through Granite's frame context. No
+		// descriptor is rewritten, so in-flight readers need no idle wait.
 		hires_resources = {};
-		hires_resources.bindless_pool = std::move(previous.bindless_pool);
-		hires_resources.fallback_image = std::move(previous.fallback_image);
 	}
 
 	replacement_provider = provider;
@@ -465,7 +455,7 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 	{
 		// A constant guard keeps residency deterministic across hosts. Refuse
 		// unsupported frontend configurations rather than shortening GPU retirement.
-		ready = shader_enabled && device->get_num_frame_contexts() + 1 <= detail::HiresRetirementFrames;
+		ready = shader_supported && device->get_num_frame_contexts() + 1 <= detail::HiresRetirementFrames;
 		if (ready)
 		{
 			assert(device->get_num_frame_contexts() + 1 <= detail::HiresRetirementFrames);
@@ -480,11 +470,8 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 		{
 			LOGW("Hi-res resources unavailable (descriptor pool or frame-context limit).\n");
 			replacement_provider = nullptr;
-			init_hires_resources(1);
 		}
 	}
-	else if (shader_enabled)
-		init_hires_resources(1);
 
 	return ready;
 }
@@ -512,7 +499,7 @@ void HiresReplacement::account_hires_load_time(uint64_t start_ns)
 
 void HiresReplacement::bind(Vulkan::CommandBuffer &cmd) const
 {
-	if (shader_enabled && hires_resources.bindless_pool)
+	if (shader_supported && hires_resources.bindless_pool)
 		cmd.set_bindless(3, hires_resources.bindless_pool->get_descriptor_set());
 }
 
@@ -1660,27 +1647,12 @@ bool HiresReplacement::init_hires_resources(unsigned requested_capacity)
 	// Replace the live resources only after all allocations succeed. The
 	// loader goes first: it drops reservations against the outgoing slots.
 	hires_loader.reset(requested_capacity, hires_residency_status.budget, hires_load_policy);
-	clear_hires_images();
 	hires_resources = {};
 	hires_resources.capacity = requested_capacity;
 	hires_resources.images.resize(requested_capacity);
 	hires_resources.fallback_image = std::move(fallback);
 	hires_resources.bindless_pool = std::move(pool);
 	return true;
-}
-
-void HiresReplacement::clear_hires_images()
-{
-	const bool any = std::any_of(hires_resources.images.begin(), hires_resources.images.end(),
-	                             [](const HiresSlotImage &slot) { return bool(slot.image); });
-	if (!any)
-		return;
-	// Provider and pool replacement can precede normal retirement.
-	// Finish GPU readers before rewriting their UPDATE_AFTER_BIND descriptors.
-	flush_and_signal();
-	device->wait_idle();
-	for (uint32_t slot = 0; slot < hires_resources.images.size(); slot++)
-		detail::clear_hires_resident_image(slot, hires_resources);
 }
 
 void HiresReplacement::evict_hires_slot(uint32_t slot)
@@ -1782,7 +1754,7 @@ bool HiresReplacement::resolve_hires_sampled_replacement_descriptor(uint32_t sam
 {
 	meta.vk_image_index = detail::hires_invalid_descriptor_index();
 
-	if (!replacement_provider || !shader_enabled)
+	if (!replacement_provider || !shader_supported)
 		return false;
 
 	HiresKey key = {};
@@ -1813,7 +1785,7 @@ bool HiresReplacement::resolve_hires_native_checksum_replacement_descriptor(uint
 {
 	meta.vk_image_index = detail::hires_invalid_descriptor_index();
 
-	if (!replacement_provider || !shader_enabled)
+	if (!replacement_provider || !shader_supported)
 		return false;
 
 	auto record_native_checksum_detail = [&]() {
@@ -1858,7 +1830,7 @@ bool HiresReplacement::resolve_hires_provider_resolution_descriptor(const ::RDP:
 	if (resolved_selector_checksum64)
 		*resolved_selector_checksum64 = resolution.resolved_selector_checksum64;
 
-	if (!replacement_provider || !shader_enabled || !resolution.available)
+	if (!replacement_provider || !shader_supported || !resolution.available)
 		return false;
 
 	// Indexed assets must be coloured with the rendering tile, never the load tile.
@@ -1966,7 +1938,7 @@ bool HiresReplacement::resolve_hires_compat_replacement_descriptor(uint64_t chec
 {
 	meta.vk_image_index = detail::hires_invalid_descriptor_index();
 
-	if (!replacement_provider || !shader_enabled)
+	if (!replacement_provider || !shader_supported)
 		return false;
 
 	HiresKey key = {};
@@ -1993,7 +1965,7 @@ bool HiresReplacement::resolve_hires_jabo_replacement_descriptor(uint64_t key_lo
 {
 	meta.vk_image_index = detail::hires_invalid_descriptor_index();
 
-	if (!replacement_provider || !shader_enabled)
+	if (!replacement_provider || !shader_supported)
 		return false;
 
 	HiresKey key = {};
@@ -2112,77 +2084,5 @@ void HiresReplacement::apply_hires_tile_binding(unsigned tile, const Replacement
 	const bool resident = hires_loader.resident(state.vk_image_index);
 	tiles[tile].replacement = resident ? binding : TileReplacementMeta();
 	pending_bindings[tile] = resident ? TileReplacementMeta() : binding;
-}
-
-
-// Loads the configured packages into provider and attaches it to the renderer.
-// The caller has drained all queued RDP work.
-HiresPackStatus configure_hires_packages(Renderer &renderer, ReplacementProvider &provider, bool enable,
-                                         const std::vector<std::string> &cache_paths, unsigned budget_mb)
-{
-	HiresPackStatus status;
-	renderer.set_replacement_provider(nullptr);
-	provider.clear();
-	provider.set_enabled(enable);
-	if (enable)
-	{
-		status.state = HiresPackState::NotFound;
-		renderer.get_hires().configure_gpu_budget(budget_mb);
-		renderer.get_hires().configure_loading();
-	}
-	renderer.get_hires().set_gliden64_compat_crc(false);
-
-	const char *first_path = cache_paths.empty() ? nullptr : cache_paths.front().c_str();
-	auto outcome = detail::classify_hires_configure_outcome(enable, first_path, false);
-	if (outcome == detail::HiresConfigureOutcome::Disabled)
-		return status;
-
-	if (outcome == detail::HiresConfigureOutcome::MissingPath)
-	{
-		LOGW("Hi-res replacement enabled, but cache path is empty.\n");
-		return status;
-	}
-
-	for (const auto &path : cache_paths)
-	{
-		const auto previous_entries = provider.entry_count();
-		if (provider.load_cache_dir(path, true))
-			LOGI("Hi-res replacement cache loaded: %zu entries from %s\n",
-			     provider.entry_count() - previous_entries, path.c_str());
-		else if (!provider.rejected_path().empty())
-			LOGW("Hi-res replacement cache load failed for path: %s\n", path.c_str());
-	}
-	status.packages = provider.package_stats();
-	for (const auto &pack : status.packages)
-		LOGI("Hi-res package: path=%s records=%zu hidden_by_later=%zu.\n",
-		     pack.path.c_str(), pack.records, pack.hidden_by_later);
-	status.loaded_path = provider.loaded_path();
-	status.rejected_path = provider.rejected_path();
-	status.load_error = provider.load_error();
-	if (!status.rejected_path.empty())
-		status.state = HiresPackState::Rejected;
-	outcome = detail::classify_hires_configure_outcome(enable, first_path,
-	                                                provider.entry_count() != 0);
-	if (outcome == detail::HiresConfigureOutcome::LoadFailed)
-	{
-		LOGI("Hi-res replacement disabled: no entries in checked paths.\n");
-		return status;
-	}
-	if (detail::should_attach_hires_provider(outcome))
-	{
-		if (!renderer.set_replacement_provider(&provider))
-		{
-			status.state = HiresPackState::Unsupported;
-			return status;
-		}
-		status.state = HiresPackState::Loaded;
-		status.entries = provider.entry_count();
-	}
-
-	// The draw-time compat lane runs only for compat- or Jabo-bearing PHRB payloads;
-	// Jabo MD5 lookups run inside it, after its Rice key misses.
-	renderer.get_hires().set_gliden64_compat_crc(
-		provider.has_phrb_compat_entries() || provider.has_jabo_entries());
-	return status;
 }
 }

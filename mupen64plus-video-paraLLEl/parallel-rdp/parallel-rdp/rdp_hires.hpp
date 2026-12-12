@@ -27,7 +27,6 @@
 #include "device.hpp"
 #include <array>
 #include <cstdlib>
-#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -37,18 +36,6 @@
 namespace RDP
 {
 struct LoadTileInfo;
-class Renderer;
-
-enum class HiresPackState { Disabled, NotFound, Rejected, Loaded, Unsupported };
-
-struct HiresPackStatus
-{
-	HiresPackState state = HiresPackState::Disabled;
-	ReplacementLoadStatus load_error = ReplacementLoadStatus::NotFound;
-	std::string loaded_path, rejected_path;
-	size_t entries = 0;
-	std::vector<ReplacementPackageStats> packages;
-};
 
 namespace detail
 {
@@ -197,18 +184,14 @@ class HiresReplacement
 public:
 	explicit HiresReplacement(TileInfo (&tiles)[Limits::MaxNumTiles]);
 
-	// Lifetime. init() decides whether the replacement shader path exists at all
-	// (descriptor indexing, PARALLEL_RDP_DISABLE_HIRES_SHADER) and allocates the
-	// one-slot fallback pool the shaders bind as set 3. flush_and_signal must
-	// submit all renderer work; it runs before resident descriptors are rewritten.
-	void init(Vulkan::Device *device, bool descriptor_indexing, std::function<void()> flush_and_signal);
+	// Device support is fixed at initialization. Only a provider needs set 3.
+	void init(Vulkan::Device *device, bool descriptor_indexing);
 	void set_rdram(const uint8_t *host_rdram, size_t size);
 	// Attaching (or detaching, with nullptr) resets all bindings and counters.
 	// Returns false when resources for the provider are unavailable; the
 	// provider is then left detached.
 	bool attach(const ReplacementProvider *provider);
 	bool attached() const { return replacement_provider != nullptr; }
-	bool shader_path() const { return shader_enabled; }
 	// Frame boundary, with no draw buffered. Uploads the images the worker has
 	// finished, within the per-frame budget, and binds the tiles waiting on them.
 	void begin_frame();
@@ -261,7 +244,6 @@ public:
 private:
 	struct ReplacementTileState;
 	void emit_hires_summary(const char *label, bool include_duplicate_diagnostics) const;
-	void flush_and_signal() { flush_and_signal_callback(); }
 	void touch_bound_tiles();
 
 	bool init_hires_resources(unsigned requested_capacity);
@@ -292,7 +274,6 @@ private:
 	void account_hires_load_time(uint64_t start_ns);
 	// The slot a tile is bound to or waiting on, else the invalid index.
 	uint32_t hires_tile_slot(unsigned tile) const;
-	void clear_hires_images();
 	bool resolve_hires_compat_replacement_descriptor(uint64_t checksum64, uint16_t formatsize, ReplacementMeta &meta);
 	bool resolve_hires_compat_replacement_descriptor(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64, ReplacementMeta &meta, const ReplacementPalette *palette = nullptr);
 	bool resolve_hires_jabo_replacement_descriptor(uint64_t key_lo, uint64_t key_hi, uint16_t formatsize, ReplacementMeta &meta);
@@ -325,10 +306,9 @@ private:
 
 	TileInfo (&tiles)[Limits::MaxNumTiles];
 	Vulkan::Device *device = nullptr;
-	std::function<void()> flush_and_signal_callback;
 	const uint8_t *cpu_rdram = nullptr;
 	size_t rdram_size = 0;
-	bool shader_enabled = false;
+	bool shader_supported = false;
 	const ReplacementProvider *replacement_provider = nullptr;
 	bool hires_gliden64_compat_crc_enabled = false;
 	unsigned hires_filter_mode = 2;
@@ -491,7 +471,4 @@ private:
 	// provider but nothing else of this object.
 	detail::HiresLoader<HiresKey, HiresKeyHasher, HiresDecodedImage> hires_loader;
 };
-
-HiresPackStatus configure_hires_packages(Renderer &renderer, ReplacementProvider &provider, bool enable,
-                                         const std::vector<std::string> &cache_paths, unsigned budget_mb);
 }

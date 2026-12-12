@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <cstring>
 #include <chrono>
+#include <future>
 #include <cstdio>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -108,7 +109,8 @@ static void hires_message_once(HiresMessage event, const char *text)
 
 // Only inspect immediate files of game-named directories. The root is listed
 // once, and all matching and ordering decisions remain in the MIT policy.
-static void read_hires_listing(const string &root, vector<detail::HiresListingEntry> &listing)
+static void read_hires_listing(const string &root, const string &ident, const string &gliden_name,
+                               vector<detail::HiresListingEntry> &listing)
 {
 	DIR *dir = opendir(root.c_str());
 	if (!dir)
@@ -126,7 +128,7 @@ static void read_hires_listing(const string &root, vector<detail::HiresListingEn
 		item.directory = S_ISDIR(info.st_mode);
 		const auto name = detail::hires_ascii_fold(entry->d_name);
 		if (item.directory &&
-		    (name == detail::hires_ascii_fold(hires_ident) || name == detail::hires_ascii_fold(hires_gliden_name)))
+		    (name == detail::hires_ascii_fold(ident) || name == detail::hires_ascii_fold(gliden_name)))
 		{
 			if (DIR *children = opendir(path.c_str()))
 			{
@@ -146,31 +148,49 @@ static void read_hires_listing(const string &root, vector<detail::HiresListingEn
 	closedir(dir);
 }
 
-static vector<string> find_hires_packages()
+struct PackageSearch
 {
-	const char *override_path = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
-	hires_selection = detail::resolve_hires_cache_path(hires_textures, hires_cache_path, hires_ident,
-	                                                   hires_gliden_name, override_path, {});
-	if (!hires_selection.paths.empty() || !hires_textures || hires_cache_path.empty() || hires_ident.empty())
-		return hires_selection.paths;
-	vector<detail::HiresListingEntry> listing;
-	read_hires_listing(hires_cache_path + "/parallel-n64/hires", listing);
-	hires_selection = detail::resolve_hires_cache_path(hires_textures, hires_cache_path, hires_ident,
-	                                                   hires_gliden_name, override_path, listing);
-	for (const auto &source : detail::hires_legacy_sources(hires_cache_path, hires_gliden_name))
+	detail::HiresPackageSelection selection;
+	HiresPackages packages;
+};
+
+static PackageSearch find_hires_packages(string system_dir, string ident, string gliden_name, string override_path)
+{
+	PackageSearch result;
+	auto &selection = result.selection;
+	selection = detail::resolve_hires_cache_path(true, system_dir, ident,
+	                                             gliden_name, override_path.c_str(), {});
+	if (selection.paths.empty() && !system_dir.empty() && !ident.empty())
 	{
-		struct stat info;
-		if (stat(source.path.c_str(), &info) == 0 &&
-		    (source.directory ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode)))
-			hires_selection.unconverted.push_back(source.path);
+		vector<detail::HiresListingEntry> listing;
+		read_hires_listing(system_dir + "/parallel-n64/hires", ident, gliden_name, listing);
+		selection = detail::resolve_hires_cache_path(true, system_dir, ident,
+		                                             gliden_name, override_path.c_str(), listing);
+		for (const auto &source : detail::hires_legacy_sources(system_dir, gliden_name))
+		{
+			struct stat info;
+			if (stat(source.path.c_str(), &info) == 0 &&
+			    (source.directory ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode)))
+				selection.unconverted.push_back(source.path);
+		}
 	}
+	result.packages = load_hires_packages(selection.paths);
+	return result;
+}
+
+static void apply_hires_search(PackageSearch result)
+{
+	hires_selection = std::move(result.selection);
 	for (const auto &path : hires_selection.different_game)
 		log_cb(RETRO_LOG_WARN, "Hi-res pack for a different game (not loaded): %s; expected ident=%s.\n", path.c_str(), hires_ident.c_str());
 	for (const auto &path : hires_selection.near_misses)
 		log_cb(RETRO_LOG_WARN, "Hi-res near miss (not loaded): %s; expected ident=%s.\n", path.c_str(), hires_ident.c_str());
 	for (const auto &path : hires_selection.unconverted)
 		log_cb(RETRO_LOG_INFO, "Hi-res unconverted pack: %s.\n", path.c_str());
-	return hires_selection.paths;
+	frontend->apply_hires_packages(std::move(result.packages), hires_memory_mb);
+	if (frontend->get_hires_pack_status().state == HiresPackState::Loaded)
+		log_cb(RETRO_LOG_INFO, "Hi-res textures enabled (path=%s, filter=%u).\n",
+		       hires_selection.paths.front().c_str(), hires_filter);
 }
 
 static void show_hires_status()
@@ -330,6 +350,78 @@ void begin_frame()
 	//pending_timeline_value = timeline_value;
 }
 
+static bool configured_hires_textures;
+
+// A mid-game search owns its inputs and never touches the renderer. Keep at
+// most one in flight, even if the option changes again before it completes.
+static future<PackageSearch> pending_search;
+
+static void configure_hires(bool startup)
+{
+	configured_hires_textures = hires_textures;
+	const auto &features = device->get_device_features();
+	detail::HiresDescriptorFeatureSupport hires_support = {};
+	hires_support.descriptor_indexing = features.vk12_features.descriptorIndexing;
+	hires_support.runtime_descriptor_array = features.vk12_features.runtimeDescriptorArray;
+	hires_support.sampled_image_array_non_uniform_indexing =
+			features.vk12_features.shaderSampledImageArrayNonUniformIndexing;
+	hires_support.descriptor_binding_variable_descriptor_count =
+			features.vk12_features.descriptorBindingVariableDescriptorCount;
+	hires_support.descriptor_binding_partially_bound =
+			features.vk12_features.descriptorBindingPartiallyBound;
+	hires_support.descriptor_binding_update_after_bind =
+			features.vk12_features.descriptorBindingSampledImageUpdateAfterBind;
+	hires_support.descriptor_binding_update_unused_while_pending =
+			features.vk12_features.descriptorBindingUpdateUnusedWhilePending;
+	const uint32_t max_hires_update_after_bind_sampled_images =
+			features.vk12_props.maxDescriptorSetUpdateAfterBindSampledImages;
+	const detail::HiresDescriptorRequirement hires_requirement =
+			detail::validate_hires_descriptor_support(
+					hires_support,
+					max_hires_update_after_bind_sampled_images);
+	const bool hires_capabilities_ok = detail::should_enable_hires_after_capability_check(
+			hires_textures,
+			hires_requirement);
+
+	const char *override_path = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
+	if (hires_textures)
+	{
+		log_cb(RETRO_LOG_INFO,
+		       "Hi-res capability check: descriptor_indexing=%u runtime_descriptor_array=%u sampled_image_array_non_uniform_indexing=%u descriptor_binding_variable_descriptor_count=%u descriptor_binding_partially_bound=%u descriptor_binding_update_after_bind=%u descriptor_binding_update_unused_while_pending=%u maxDescriptorSetUpdateAfterBindSampledImages=%u cache_path=%s.\n",
+		       hires_support.descriptor_indexing ? 1u : 0u,
+		       hires_support.runtime_descriptor_array ? 1u : 0u,
+		       hires_support.sampled_image_array_non_uniform_indexing ? 1u : 0u,
+		       hires_support.descriptor_binding_variable_descriptor_count ? 1u : 0u,
+		       hires_support.descriptor_binding_partially_bound ? 1u : 0u,
+		       hires_support.descriptor_binding_update_after_bind ? 1u : 0u,
+		       hires_support.descriptor_binding_update_unused_while_pending ? 1u : 0u,
+		       max_hires_update_after_bind_sampled_images,
+		       override_path ? override_path : "<auto>");
+	}
+
+	if (hires_textures && !hires_capabilities_ok)
+	{
+		hires_message_once(GPUUnsupported, legacy_negotiation ?
+		                   "Hi-res textures unavailable: the frontend lacks Vulkan context negotiation v2" :
+		                   "Hi-res textures unavailable: this GPU lacks descriptor indexing");
+		log_cb(RETRO_LOG_WARN,
+		       "Hi-res textures requested, but disabled: %s (maxDescriptorSetUpdateAfterBindSampledImages=%u, required>=%u).\n",
+		       detail::describe_hires_descriptor_requirement(hires_requirement),
+		       max_hires_update_after_bind_sampled_images,
+		       detail::hires_min_update_after_bind_sampled_images());
+	}
+
+	if (!hires_capabilities_ok)
+		frontend->apply_hires_packages({}, hires_memory_mb);
+	else if (startup)
+		apply_hires_search(find_hires_packages(hires_cache_path, hires_ident, hires_gliden_name,
+		                                      override_path ? override_path : ""));
+	else if (!pending_search.valid())
+		pending_search = std::async(std::launch::async, find_hires_packages, hires_cache_path,
+		                            hires_ident, hires_gliden_name, string(override_path ? override_path : ""));
+	frontend->set_hires_filter(hires_filter);
+}
+
 bool init()
 {
 	const char *timing_env = getenv("PARALLEL_N64_SAVE_TIMING");
@@ -359,29 +451,6 @@ bool init()
 			reinterpret_cast<uintptr_t>(gfx_info.RDRAM),
 			features.supports_external_memory_host,
 			features.host_memory_properties.minImportedHostPointerAlignment);
-
-	detail::HiresDescriptorFeatureSupport hires_support = {};
-	hires_support.descriptor_indexing = features.vk12_features.descriptorIndexing;
-	hires_support.runtime_descriptor_array = features.vk12_features.runtimeDescriptorArray;
-	hires_support.sampled_image_array_non_uniform_indexing =
-			features.vk12_features.shaderSampledImageArrayNonUniformIndexing;
-	hires_support.descriptor_binding_variable_descriptor_count =
-			features.vk12_features.descriptorBindingVariableDescriptorCount;
-	hires_support.descriptor_binding_partially_bound =
-			features.vk12_features.descriptorBindingPartiallyBound;
-	hires_support.descriptor_binding_update_after_bind =
-			features.vk12_features.descriptorBindingSampledImageUpdateAfterBind;
-	hires_support.descriptor_binding_update_unused_while_pending =
-			features.vk12_features.descriptorBindingUpdateUnusedWhilePending;
-	const uint32_t max_hires_update_after_bind_sampled_images =
-			features.vk12_props.maxDescriptorSetUpdateAfterBindSampledImages;
-	const detail::HiresDescriptorRequirement hires_requirement =
-			detail::validate_hires_descriptor_support(
-					hires_support,
-					max_hires_update_after_bind_sampled_images);
-	const bool hires_capabilities_ok = detail::should_enable_hires_after_capability_check(
-			hires_textures,
-			hires_requirement);
 
 	uintptr_t aligned_rdram = host_mem_plan.aligned_rdram;
 	uintptr_t offset = host_mem_plan.offset;
@@ -428,43 +497,8 @@ bool init()
 	quirks.set_native_resolution_tex_rect(native_tex_rect);
 	frontend->set_quirks(quirks);
 
-	const auto cache_paths = find_hires_packages();
-	if (hires_textures)
-	{
-		log_cb(RETRO_LOG_INFO,
-		       "Hi-res capability check: descriptor_indexing=%u runtime_descriptor_array=%u sampled_image_array_non_uniform_indexing=%u descriptor_binding_variable_descriptor_count=%u descriptor_binding_partially_bound=%u descriptor_binding_update_after_bind=%u descriptor_binding_update_unused_while_pending=%u maxDescriptorSetUpdateAfterBindSampledImages=%u cache_path=%s.\n",
-		       hires_support.descriptor_indexing ? 1u : 0u,
-		       hires_support.runtime_descriptor_array ? 1u : 0u,
-		       hires_support.sampled_image_array_non_uniform_indexing ? 1u : 0u,
-		       hires_support.descriptor_binding_variable_descriptor_count ? 1u : 0u,
-		       hires_support.descriptor_binding_partially_bound ? 1u : 0u,
-		       hires_support.descriptor_binding_update_after_bind ? 1u : 0u,
-		       hires_support.descriptor_binding_update_unused_while_pending ? 1u : 0u,
-		       max_hires_update_after_bind_sampled_images,
-		       cache_paths.empty() ? "<empty>" : cache_paths.front().c_str());
-	}
-
-	if (hires_textures && !hires_capabilities_ok)
-	{
-		hires_message_once(GPUUnsupported, legacy_negotiation ?
-		                   "Hi-res textures unavailable: the frontend lacks Vulkan context negotiation v2" :
-		                   "Hi-res textures unavailable: this GPU lacks descriptor indexing");
-		log_cb(RETRO_LOG_WARN,
-		       "Hi-res textures requested, but disabled: %s (maxDescriptorSetUpdateAfterBindSampledImages=%u, required>=%u).\n",
-		       detail::describe_hires_descriptor_requirement(hires_requirement),
-		       max_hires_update_after_bind_sampled_images,
-		       detail::hires_min_update_after_bind_sampled_images());
-	}
-
-	frontend->configure_hires_replacement(hires_capabilities_ok, cache_paths, hires_memory_mb);
-	if (frontend->get_hires_pack_status().state == HiresPackState::Loaded)
-	{
-		log_cb(RETRO_LOG_INFO,
-		       "Hi-res textures enabled (path=%s, filter=%u).\n",
-		       cache_paths.empty() ? "<empty>" : cache_paths.front().c_str(), hires_filter);
-	}
+	configure_hires(true);
 	show_hires_status();
-	frontend->set_hires_filter(hires_filter);
 
 	timeline_value = 0;
 	pending_timeline_value = 0;
@@ -476,6 +510,7 @@ bool init()
 
 void deinit()
 {
+	pending_search = {};
 	auto timing = save_timing.report();
 	if (!timing.empty())
 	{
@@ -619,6 +654,17 @@ void complete_frame()
 	frontend->set_quirks(quirks);
 
 	frontend->begin_frame_context();
+
+	// Apply an option transition at a frame boundary. The command processor
+	// drains queued work before changing providers on the existing device.
+	if (configured_hires_textures != hires_textures)
+		configure_hires(false);
+	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) == future_status::ready)
+	{
+		auto result = pending_search.get();
+		if (hires_textures)
+			apply_hires_search(std::move(result));
+	}
 	show_hires_status();
 }
 }
@@ -641,19 +687,6 @@ static bool create_context(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
 
 	::RDP::context->set_system_handles(handles);
 	return true;
-}
-
-// Only hi-res replacement samples bindless textures, so the device gets the
-// bindless features only when it is on, as before the port to the 2024
-// backend. With descriptor indexing enabled the renderer selects its hi-res
-// replacement shader path for every draw, which costs frame time with no pack
-// loaded (about 12 to 18% at 1x and far more at 4x on the benchmark scenes).
-// With a pack the shader path is needed and the cost is paid, as it was before.
-// The option is read when the device is created, so turning replacement on
-// later takes effect at the next device creation.
-static Vulkan::ContextCreationFlags device_creation_flags()
-{
-	return ::RDP::hires_textures ? 0 : Vulkan::CONTEXT_CREATION_DISABLE_BINDLESS_BIT;
 }
 
 static void hand_device_to_frontend(struct retro_vulkan_context *frontend_context)
@@ -682,7 +715,7 @@ bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkIns
 
 	if (!::RDP::context->init_device_from_instance(
 				instance, gpu, surface, required_device_extensions, num_required_device_extensions,
-				required_features, device_creation_flags()))
+				required_features))
 	{
 		::RDP::context.reset();
 		return false;
@@ -759,7 +792,7 @@ bool parallel_create_device2(struct retro_vulkan_context *frontend_context, VkIn
 	factory.opaque = opaque;
 
 	::RDP::context->set_device_factory(&factory);
-	bool created = ::RDP::context->init_device(gpu, surface, nullptr, 0, device_creation_flags());
+	bool created = ::RDP::context->init_device(gpu, surface, nullptr, 0);
 	::RDP::context->set_device_factory(nullptr);
 
 	if (!created)

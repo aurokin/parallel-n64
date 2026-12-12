@@ -23,7 +23,6 @@
 #define NOMINMAX
 #include "rdp_renderer.hpp"
 #include "rdp_device.hpp"
-#include "rdp_hires_pass_policy.hpp"
 #include "rdp_device_capability_policy.hpp"
 #include "logging.hpp"
 #include "bitops.hpp"
@@ -253,7 +252,7 @@ bool Renderer::init_caps()
 			(features.vk11_props.subgroupSupportedOperations & required) == required &&
 			(features.vk11_props.subgroupSupportedOperations & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
 
-	hires.init(device, features.vk12_features.descriptorIndexing, [this]() { flush_and_signal(); });
+	hires.init(device, features.vk12_features.descriptorIndexing);
 
 	return true;
 }
@@ -275,8 +274,6 @@ int Renderer::resolve_shader_define(const char *name, const char *define) const
 		else
 			return 0;
 	}
-	else if (strcmp(define, "HIRES_REPLACEMENT") == 0)
-		return int(hires.shader_path());
 	else
 		return 0;
 }
@@ -628,15 +625,22 @@ void Renderer::update_hires_presented_pass()
 	if (caps.upscaling > 1 || !device || !rdram || !hidden_rdram)
 		return;
 
-	const bool presented_pass = detail::needs_presented_pass(
-			caps.upscaling, hires.attached() && hires.shader_path());
+	const bool presented_pass = detail::needs_presented_pass(caps.upscaling, hires.attached());
 	if (presented_pass == caps.upscaled_domain)
 		return;
 
 	if (need_flush())
 		flush_queues();
-	if (presented_pass && !upscaling_multisampled_rdram)
+	if (presented_pass)
 		allocate_upscaled_domain(1);
+	else
+	{
+		// Native values may match the old reference after reattachment even
+		// though the corresponding presented pixels belonged to the old pack.
+		upscaling_reference_rdram.reset();
+		upscaling_multisampled_rdram.reset();
+		upscaling_multisampled_hidden_rdram.reset();
+	}
 	caps.upscaled_domain = presented_pass;
 	LOGI("Hi-res 1x presented pass: %s.\n", presented_pass ? "on" : "off");
 }
@@ -727,6 +731,37 @@ bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
 	}
 
 	const bool ready = hires.attach(provider) && !refused;
+#ifndef PARALLEL_RDP_SHADER_DIR
+	// Slangmosh resolves one rasterizer per bank. Request the second program
+	// only on first attach. The device owns programs and caches the common ones.
+	if (ready && provider && !caps.ubershader && !hires_rasterizer)
+	{
+		Vulkan::ResourceLayout layout;
+		ShaderBank bank(*device, layout, [&](const char *name, const char *define) -> int {
+			if (strcmp(name, "rasterizer") != 0)
+				return -1;
+			return strcmp(define, "HIRES_REPLACEMENT") == 0 ? 1 : resolve_shader_define(name, define);
+		});
+		hires_rasterizer = bank.rasterizer;
+
+		// The first hit may be well into play. Give the worker a head start
+		// on the generic fallback at the presented scale, without a driver
+		// probe or waiting for any specialized state.
+		if (!caps.force_sync)
+		{
+			auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+			cmd->set_program(hires_rasterizer);
+			cmd->set_specialization_constant_mask(7);
+			cmd->set_specialization_constant(0, ImplementationConstants::TileWidth);
+			cmd->set_specialization_constant(1, ImplementationConstants::TileHeight);
+			cmd->set_specialization_constant(2, Util::trailing_zeroes(caps.upscaling) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET);
+			Vulkan::DeferredPipelineCompile compile;
+			cmd->extract_pipeline_state(compile);
+			device->submit_discard(cmd);
+			pipeline_worker->push(std::move(compile));
+		}
+	}
+#endif
 	update_hires_presented_pass();
 	return ready;
 }
@@ -1599,8 +1634,7 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 	const auto hires_draw = hires.prepare_draw(setup.tile, stream.static_raster_state.flags, stream.depth_blend_state);
 
-	// Only the hi-res rasterizer variant samples replacements and masks the
-	// hi-res tile bits out of the LOD level; the ubershader has neither.
+	// The ubershader does not sample replacements.
 	if (draw_class != HiresDrawClass::Primitive && !caps.ubershader)
 	{
 		hires_draw.mark_tex_rect(stream.triangle_setup.last());
@@ -1614,6 +1648,9 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 	indices.static_index = stream.static_raster_state_cache.add(normalized_static_state);
 	indices.hires_flags = hires_draw.instance_flags();
+	if (hires.attached() && !caps.ubershader)
+		stream.hires_batches.record(indices.static_index, setup.tile, normalized_static_state.flags,
+		                            tiles, hires_draw.alpha_kill);
 	indices.depth_blend_index = stream.depth_blend_state_cache.add(stream.depth_blend_state);
 	indices.tile_instance_index = uint8_t(stream.tmem_upload_infos.size());
 	for (unsigned i = 0; i < 8; i++)
@@ -1881,18 +1918,6 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	global_fb_info->hires_replacement = detail::pass_samples_replacements(
 			upscaling, caps.upscaled_domain) ? 1u : 0u;
 
-#ifdef PARALLEL_RDP_SHADER_DIR
-	cmd.set_program("rdp://rasterizer.comp", {
-		{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
-		{ "SMALL_TYPES", caps.supports_small_integer_arithmetic ? 1 : 0 },
-		{ "HIRES_REPLACEMENT", hires.shader_path() ? 1 : 0 },
-	});
-#else
-	cmd.set_program(shader_bank->rasterizer);
-#endif
-
-	hires.bind(cmd);
-
 	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
 	cmd.set_specialization_constant(1, ImplementationConstants::TileHeight);
 
@@ -1902,8 +1927,26 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 
 	uint32_t scale_log2_bit = (upscaling ? Util::trailing_zeroes(caps.upscaling) : 0u) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET;
 
-	for (size_t i = 0; i < stream.static_raster_state_cache.size(); i++)
+	bool using_hires = false;
+	for (unsigned i = 0; i < stream.static_raster_state_cache.size(); i++)
 	{
+		const bool replace = stream.hires_batches.use_replacement(i, upscaling);
+		if (i == 0 || replace != using_hires)
+		{
+#ifdef PARALLEL_RDP_SHADER_DIR
+			cmd.set_program("rdp://rasterizer.comp", {
+				{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
+				{ "SMALL_TYPES", caps.supports_small_integer_arithmetic ? 1 : 0 },
+				{ "HIRES_REPLACEMENT", int(replace) },
+			});
+#else
+			cmd.set_program(replace ? hires_rasterizer : shader_bank->rasterizer);
+#endif
+			if (replace)
+				hires.bind(cmd);
+			using_hires = replace;
+		}
+
 		cmd.set_storage_buffer(1, 0, *tile_work_list,
 		                       i * sizeof(TileRasterWork) * caps.max_num_tile_instances,
 		                       sizeof(TileRasterWork) * caps.max_num_tile_instances);
@@ -2592,6 +2635,7 @@ void Renderer::reset_context()
 {
 	stream.scissor_setup.reset();
 	stream.static_raster_state_cache.reset();
+	stream.hires_batches.reset();
 	stream.depth_blend_state_cache.reset();
 	stream.tile_info_state_cache.reset();
 	stream.triangle_setup.reset();

@@ -123,7 +123,8 @@ beside their source.
 
 The combined ParaLLEish libretro core is distributed under **GPLv2** because
 it includes the Mupen64Plus core. See [LICENSE](LICENSE). Builds that include
-paraLLEl-RSP are distributed under GPLv3; see [LICENSES.md](LICENSES.md).
+paraLLEl-RSP are distributed under GPLv3; [LICENSES.md](LICENSES.md) gives
+the reason.
 
 The hi-res renderer (paraLLEl-RDP and our replacement additions) and the pack
 converter, including the PHRB format, are **MIT** and can be used separately

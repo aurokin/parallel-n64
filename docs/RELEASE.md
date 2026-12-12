@@ -8,7 +8,9 @@ no separate release mode; `DEBUG=0` is the default.
 paraLLEl-RSP is in every default x86-64 Linux build (`HAVE_PARALLEL_RSP`
 resolves to 1 there) and in any build with `HAVE_PARALLEL_RSP=1`; it generates
 its code with asmjit (Zlib). The Mupen64Plus sources in this tree are licensed
-"GPLv2 or any later version". Publish such a binary under GPLv3, and add the
+"GPLv2 or any later version", so GPLv3 is always allowed. Publish such a binary
+under GPLv3, the safe choice while [LICENSES.md](../LICENSES.md) leaves the
+binary compatibility of its Apache-2.0 material unsettled, and add the
 paraLLEl-RSP license and asmjit's `LICENSE.md` to its `licenses/` directory. A
 binary built without it stays GPLv2.
 

@@ -4,8 +4,10 @@ The combined ParaLLEish libretro core is distributed under GPLv2 because it
 contains the Mupen64Plus core. The full GPLv2 text is in [LICENSE](LICENSE).
 A build that includes paraLLEl-RSP (the default on x86-64 Linux, or
 `HAVE_PARALLEL_RSP=1`; not with `HAVE_PARALLEL_RSP=0`) is distributed under
-GPLv3, which the Mupen64Plus sources' "version 2 or any later version" terms
-allow.
+GPLv3. The Mupen64Plus sources' "version 2 or any later version" terms always
+allow GPLv3, and it stays the safe choice while the binary compatibility of
+the Apache-2.0 material listed below is unsettled: Apache-2.0 is compatible
+with GPLv3 but not with GPLv2.
 
 The hi-res renderer (paraLLEl-RDP plus our replacement additions) and the pack
 converter, including the PHRB format, are MIT and may be used separately from

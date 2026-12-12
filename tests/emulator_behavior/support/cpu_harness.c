@@ -245,6 +245,18 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
     * runs that ask for the interpreter get the block JIT. */
    if (engine == ENGINE_PURE && getenv("CPU_HARNESS_PURE_AS_BLOCK_JIT"))
       engine = ENGINE_BLOCK_JIT;
+#ifndef DYNAREC
+   /* A host without the recompiler (it is x86-64 only): its runs use the
+    * cached interpreter, so that every test still runs its other engines. */
+   if (engine == ENGINE_DYNAREC)
+   {
+      static int told;
+      if (!told)
+         fprintf(stderr, "cpu_harness: no dynamic_recompiler on this host; cached_interpreter runs in its place\n");
+      told = 1;
+      engine = ENGINE_CACHED;
+   }
+#endif
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
          harness_rom, HARNESS_ROM_SIZE,

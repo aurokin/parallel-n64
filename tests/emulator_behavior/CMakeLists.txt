@@ -964,9 +964,21 @@ endif()
 # device sources run short MIPS programs on the pure interpreter, the cached
 # interpreter, the Hacktarux recompiler and the block JIT, with frontend and
 # plugins stubbed. The recompiler's entry glue is GNU inline assembly for
-# x86-64, and the block JIT's host backend is the x86-64 one.
+# x86-64, so it is in the x86-64 harness only; the block JIT's backend is the
+# host's (bjit_none.c, where there is none, runs blocks through the
+# interpreter). The AArch64 harness is for a cross build run under an
+# emulator such as qemu-user.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set(CPU_HARNESS_HOST x64)
+  set(CPU_HARNESS_BJIT_BACKEND bjit_x64.cpp)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(CPU_HARNESS_HOST a64)
+  set(CPU_HARNESS_BJIT_BACKEND bjit_none.c)
+else()
+  set(CPU_HARNESS_HOST "")
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND CPU_HARNESS_HOST
    AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   set(CPU_HARNESS_CORE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
   set(CPU_HARNESS_SOURCES
@@ -995,10 +1007,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/r4300/pure_interp.c ${CPU_HARNESS_CORE}/r4300/r4300_core.c
     ${CPU_HARNESS_CORE}/r4300/recomp.c ${CPU_HARNESS_CORE}/r4300/reset.c
     ${CPU_HARNESS_CORE}/r4300/tlb.c ${CPU_HARNESS_CORE}/r4300/empty_dynarec.c
-    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
-    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
-    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c
-    ${CPU_HARNESS_CORE}/r4300/bjit/bjit.c ${CPU_HARNESS_CORE}/r4300/bjit/bjit_x64.cpp
+    ${CPU_HARNESS_CORE}/r4300/bjit/bjit.c ${CPU_HARNESS_CORE}/r4300/bjit/${CPU_HARNESS_BJIT_BACKEND}
     ${CPU_HARNESS_CORE}/dd/dd_controller.c ${CPU_HARNESS_CORE}/dd/dd_rom.c
     ${CPU_HARNESS_CORE}/dd/dd_disk.c
     ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
@@ -1012,6 +1021,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/pi/cart_rom.c
     support/cpu_harness.c
   )
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    list(APPEND CPU_HARNESS_SOURCES
+      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
+      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
+      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c)
+  endif()
   add_library(emu_cpu_harness STATIC ${CPU_HARNESS_SOURCES})
   target_include_directories(emu_cpu_harness PUBLIC
     "${CPU_HARNESS_CORE}" "${CPU_HARNESS_CORE}/api"
@@ -1019,9 +1034,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(emu_cpu_harness PUBLIC
     M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__ INLINE=inline
-    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION
-    DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
-  target_compile_options(emu_cpu_harness PUBLIC -fcommon -msse2 -w)
+    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION)
+  target_compile_options(emu_cpu_harness PUBLIC -fcommon -w)
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    target_compile_definitions(emu_cpu_harness PUBLIC
+      DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
+    target_compile_options(emu_cpu_harness PUBLIC -msse2)
+  endif()
   # The recompiler's build-time switches (off by default, as in the core).
   option(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION "Harness recompiler checks base bits 63:32 inline" OFF)
   if(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION)
@@ -1032,9 +1051,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_FPU_INLINE=0)
   endif()
   include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
-  target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m z pthread dl)
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m z pthread dl)
+  else()
+    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m pthread dl)
+  endif()
 
+  # Tests of the x86-64 recompiler itself; elsewhere its runs would be the
+  # cached interpreter's (cpu_harness.c), which these tests do not describe.
+  set(CPU_TESTS_RECOMPILER_ONLY
+    code_store_interrupt opaque_resume interior_entry compile_history
+    dma_code_invalidation fpu_workload)
   foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock)
+    if(NOT CPU_HARNESS_HOST STREQUAL "x64" AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
+      continue()
+    endif()
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)

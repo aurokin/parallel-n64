@@ -117,8 +117,12 @@ for line in sys.stdin:
         elif command == "WAIT_SAVE_STATE":
             reply("WAIT_SAVE_STATE DONE")
         elif command == "SCREENSHOT":
-            # Like RetroArch: the file exists at once, empty until the encode ends.
-            capture = Path(os.environ["FAKE_CAPTURE_DIR"]) / f"fake-{frame}.png"
+            # Like RetroArch: the file exists at once, empty until the encode
+            # ends. With FAKE_CAPTURE_DATED the name is the wall-clock second,
+            # as RetroArch's is, so two captures in one second share a file.
+            name = (f"fake-{int(time.time())}.png" if os.environ.get("FAKE_CAPTURE_DATED")
+                    else f"fake-{frame}.png")
+            capture = Path(os.environ["FAKE_CAPTURE_DIR"]) / name
             capture.parent.mkdir(parents=True, exist_ok=True)
             capture.touch()
             def encode(path=capture):
@@ -378,6 +382,20 @@ class InteractiveLifecycleContract(unittest.TestCase):
         result = self.screenshot(1)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fake-0.png was still being written after 1s (0 bytes)", result.stderr)
+
+    def test_back_to_back_screenshots_get_their_own_files(self):
+        # Two checkpoints a few frames apart on a fast transport: the second
+        # capture must not reuse the first one's second-resolution name.
+        self.start(600, FAKE_CAPTURE_DIR=str(self.bundle / "captures"), FAKE_CAPTURE_DATED="1")
+        # Start at the top of a second so both requests would share it.
+        time.sleep(1 - time.time() % 1)
+        first = self.screenshot(5)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.screenshot(5)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        paths = {first.stdout.strip().splitlines()[-1], second.stdout.strip().splitlines()[-1]}
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(len(list((self.bundle / "captures").iterdir())), 2)
 
     def save_slot(self, slot):
         return self.adapter("save-slot", "--bundle-dir", str(self.bundle), "--slot", str(slot))

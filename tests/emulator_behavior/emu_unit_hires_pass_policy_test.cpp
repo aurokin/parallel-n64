@@ -107,7 +107,9 @@ int main()
 	check(!batches.any(), "detached providers cannot select replacement");
 	batches.record(normalized, 0, tiles, 0, true, true);
 	check(!batches.any(), "ubershader bypasses replacement");
-	batches.record(normalized, 0, tiles, 0, true, false);
+	auto peer = batches.record(normalized, 0, tiles, 0, true, false);
+	check(batches.tile_cache().data()[peer.tile_indices[1]].replacement.repl_desc_index == resident.repl_desc_index &&
+	      peer.tile_indices[0] != peer.tile_indices[1], "TEXEL1 snapshots its own tile");
 	check(batches.any(), "normalized TEXEL1 selects the resident peer");
 	return 0;
 }

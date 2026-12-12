@@ -2692,7 +2692,12 @@ static void gen_direct_word_access(int store, int cop1)
    put8(0x44); put8(0x8d); put8(0x90 + base); /* LEA R10D, [base+disp32] */
    put32(cop1 ? (int16_t)dst->f.lf.offset : (int16_t)dst->f.i.immediate);
    put8(0x45); put8(0x89); put8(0xd3); /* MOV R11D, R10D */
-   put8(0x41); and_reg32_imm32(3, 0xdf800003);
+   if (store)   /* AND R11D, [R15+disp32]: the MI repeat mode gate */
+      and_xreg32_m32rel(11, &g_dev.r4300.recomp.rdram_store_mask[2]);
+   else
+   {
+      put8(0x41); and_reg32_imm32(3, 0xdf800003);
+   }
    put8(0x41); cmp_reg32_imm32(3, 0x80000000);
    if (store) {
       jne_rj(0);
@@ -3143,12 +3148,12 @@ void gensb(void)
    mov_reg64_imm64(RSI, (uint64_t) writememb);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
+      and_xreg32_m32rel(EAX, &g_dev.r4300.recomp.rdram_store_mask[0]);
       cmp_eax_imm32(0x80000000);
    }
    else
    {
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramb);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[0]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3232,7 +3237,7 @@ void gensh(void)
    mov_reg64_imm64(RSI, (uint64_t) writememh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 1);
+      and_xreg32_m32rel(EAX, &g_dev.r4300.recomp.rdram_store_mask[1]);
       cmp_eax_imm32(0x80000000);
    }
    else
@@ -3240,7 +3245,7 @@ void gensh(void)
       test_reg32_imm32(EAX, 1);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramh);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[1]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3339,7 +3344,7 @@ void gensw(void)
    mov_reg64_imm64(RSI, (uint64_t) writemem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 3);
+      and_xreg32_m32rel(EAX, &g_dev.r4300.recomp.rdram_store_mask[2]);
       cmp_eax_imm32(0x80000000);
    }
    else
@@ -3347,7 +3352,7 @@ void gensw(void)
       test_reg32_imm32(EAX, 3);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdram);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[2]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3696,7 +3701,7 @@ void genswc1(void)
    mov_reg64_imm64(RSI, (uint64_t) writemem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 3);
+      and_xreg32_m32rel(EAX, &g_dev.r4300.recomp.rdram_store_mask[2]);
       cmp_eax_imm32(0x80000000);
    }
    else
@@ -3704,7 +3709,7 @@ void genswc1(void)
       test_reg32_imm32(EAX, 3);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdram);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[2]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3789,7 +3794,7 @@ void gensdc1(void)
    mov_reg64_imm64(RSI, (uint64_t) writememd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 7);
+      and_xreg32_m32rel(EAX, &g_dev.r4300.recomp.rdram_store_mask[3]);
       cmp_eax_imm32(0x80000000);
    }
    else
@@ -3797,7 +3802,7 @@ void gensdc1(void)
       test_reg32_imm32(EAX, 7);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramd);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[3]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3886,7 +3891,7 @@ void gensd(void)
    mov_reg64_imm64(RSI, (uint64_t) writememd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 7);
+      and_xreg32_m32rel(EAX, &g_dev.r4300.recomp.rdram_store_mask[3]);
       cmp_eax_imm32(0x80000000);
    }
    else
@@ -3894,7 +3899,7 @@ void gensd(void)
       test_reg32_imm32(EAX, 7);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramd);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[3]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);

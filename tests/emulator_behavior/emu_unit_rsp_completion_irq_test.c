@@ -71,6 +71,7 @@ void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
 void protect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void unprotect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void new_frame(void) {}
+void mi_repeat_mode_changed(struct r4300_core *r4300) { (void)r4300; }
 
 static unsigned int CALL run_task(unsigned int cycles)
 {

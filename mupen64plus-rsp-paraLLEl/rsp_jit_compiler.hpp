@@ -251,6 +251,8 @@ private:
 	bool vu_live(unsigned unit) const;
 	Mem const_ptr(size_t offset);
 	Vec vu_zero();
+	Vec vu_ones();
+	void bind_if_live(unsigned unit, const Vec &value);
 
 	void vu_carry_add(Vec &acc, const Vec &value, Vec &carry);
 	Vec vu_signed_clamp(const Vec &md, const Vec &hi);

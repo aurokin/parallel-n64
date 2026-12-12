@@ -556,9 +556,222 @@ void BlockCompiler::emit_swc2(unsigned i, uint32_t instr)
 
 // ------------------------------------------------------------ inline emission
 
-bool BlockCompiler::emit_vu_inline(uint32_t)
+Vec BlockCompiler::vu_zero()
 {
-	return false;
+	Vec zero = vtmp();
+	uc.v_zero_i(zero);
+	return zero;
+}
+
+Vec BlockCompiler::vu_ones()
+{
+	Vec ones = vtmp();
+	uc.v_ones_i(ones);
+	return ones;
+}
+
+void BlockCompiler::bind_if_live(unsigned unit, const Vec &value)
+{
+	if (vu_live(unit))
+		vu_bind(unit, value);
+}
+
+// The vt operand of a computational instruction: lane i is lane L[e][i] of
+// vt, the element specifier's broadcast (Constants::element_key).
+Vec BlockCompiler::vu_read_element(unsigned vt, unsigned e)
+{
+	Vec src = vu_read(UNIT_VR0 + vt);
+	if (e < 2)
+		return src;
+
+	Vec dst = vtmp();
+	if (has_byte_shuffle)
+	{
+		Vec key = vtmp();
+		uc.v_loada128(key, const_ptr(offsetof(Constants, element_key) + 16 * e));
+		uc.v_swizzlev_u8(dst, src, key);
+		return dst;
+	}
+
+	// Without a byte shuffle: 16-bit shuffles within each half, then a 32-bit
+	// one to spread a single lane over both halves. swizzle(d, c, b, a)
+	// names the source of lanes 3, 2, 1, 0.
+	if (e < 8)
+	{
+		unsigned k = e - 4;
+		Swizzle4 pattern = e == 2 ? swizzle(2, 2, 0, 0) : e == 3 ? swizzle(3, 3, 1, 1) : swizzle(k, k, k, k);
+		uc.v_swizzle_lo_u16x4(dst, src, pattern);
+		uc.v_swizzle_hi_u16x4(dst, dst, pattern);
+	}
+	else
+	{
+		unsigned lane = e - 8;
+		unsigned k = lane & 3;
+		if (lane < 4)
+		{
+			uc.v_swizzle_lo_u16x4(dst, src, swizzle(k, k, k, k));
+			uc.v_swizzle_u32x4(dst, dst, swizzle(0, 0, 0, 0));
+		}
+		else
+		{
+			uc.v_swizzle_hi_u16x4(dst, src, swizzle(k, k, k, k));
+			uc.v_swizzle_u32x4(dst, dst, swizzle(2, 2, 2, 2));
+		}
+	}
+	return dst;
+}
+
+// VAND, VNAND, VOR, VNOR, VXOR, VNXOR: vd and the low accumulator slice.
+void BlockCompiler::vu_logical(unsigned op, unsigned vd, const Vec &vs, const Vec &vt)
+{
+	Vec result = vtmp();
+	switch (op)
+	{
+	case VAND:
+	case VNAND:
+		uc.v_and_i32(result, vs, vt);
+		break;
+	case VOR:
+	case VNOR:
+		uc.v_or_i32(result, vs, vt);
+		break;
+	default:
+		uc.v_xor_i32(result, vs, vt);
+		break;
+	}
+
+	if (op == VNAND || op == VNOR || op == VNXOR)
+	{
+		Vec inverted = vtmp();
+		uc.v_xor_i32(inverted, result, vu_ones());
+		result = inverted;
+	}
+
+	bind_if_live(UNIT_VR0 + vd, result);
+	bind_if_live(UNIT_ACC_LO, result);
+}
+
+bool BlockCompiler::emit_vu_inline(uint32_t instr)
+{
+	unsigned op = instr & 63;
+	unsigned vd = (instr >> 6) & 31;
+	unsigned vs = (instr >> 11) & 31;
+	unsigned vt = (instr >> 16) & 31;
+	unsigned e = (instr >> 21) & 15;
+
+	switch (op)
+	{
+	case VAND:
+	case VNAND:
+	case VOR:
+	case VNOR:
+	case VXOR:
+	case VNXOR:
+	case VSAR:
+	case VMRG:
+	case VMOV:
+		break;
+
+	case VRCP:
+	case VRCPL:
+	case VRCPH:
+	case VRSQ:
+	case VRSQL:
+	case VRSQH:
+	case VRNDP:
+	case VRNDN:
+	case VMULQ:
+	case VMACQ:
+		return false;
+
+	default:
+		if (vu_helpers[op])
+			return false;
+		break; // a reserved encoding
+	}
+
+	// Nothing the instruction writes is read before it is overwritten.
+	if (!(effect[cur].mod & live_out[cur]))
+		return true;
+
+	switch (op)
+	{
+	case VSAR:
+		// e picks an accumulator slice; any other e gives zero. Only vd changes.
+		if (e >= 8 && e <= 10)
+			vu_bind(UNIT_VR0 + vd, vu_read(UNIT_ACC_HI + (e - 8)));
+		else
+			vu_bind(UNIT_VR0 + vd, vu_zero());
+		return true;
+
+	case VMOV:
+	{
+		// The low accumulator slice takes the shuffled vt; one lane of vd
+		// takes that lane of it.
+		Vec shuffled = vu_read_element(vt, e);
+		if (vu_live(UNIT_VR0 + vd))
+		{
+			unsigned lane = vs & 7;
+			Vec old = vu_read(UNIT_VR0 + vd);
+			Gp value = uc.new_gp32("lane");
+			uc.s_extract_u16(value, shuffled, lane);
+			Vec merged = vtmp();
+			uc.v_mov(merged, old);
+			uc.s_insert_u16(merged, value, lane);
+			vu_bind(UNIT_VR0 + vd, merged);
+		}
+		bind_if_live(UNIT_ACC_LO, shuffled);
+		return true;
+	}
+
+	default:
+		break;
+	}
+
+	Vec s = vu_read(UNIT_VR0 + vs);
+	Vec t = vu_read_element(vt, e);
+
+	switch (op)
+	{
+	case VAND:
+	case VNAND:
+	case VOR:
+	case VNOR:
+	case VXOR:
+	case VNXOR:
+		vu_logical(op, vd, s, t);
+		break;
+
+	case VMRG:
+	{
+		// vd = VCC_LO ? vs : vt; VCO is cleared.
+		Vec le = vu_read(UNIT_VCC_LO);
+		Vec result = vtmp();
+		uc.v_blendv_u8(result, t, s, le);
+		if (vu_live(UNIT_VCO_HI) || vu_live(UNIT_VCO_LO))
+		{
+			Vec zero = vu_zero();
+			bind_if_live(UNIT_VCO_HI, zero);
+			bind_if_live(UNIT_VCO_LO, zero);
+		}
+		bind_if_live(UNIT_VR0 + vd, result);
+		bind_if_live(UNIT_ACC_LO, result);
+		break;
+	}
+
+	default:
+		// Reserved encodings: the low accumulator slice takes vs + vt
+		// (wrapping), vd is cleared.
+		if (vu_live(UNIT_ACC_LO))
+		{
+			Vec sum = vtmp();
+			uc.v_add_i16(sum, s, t);
+			vu_bind(UNIT_ACC_LO, sum);
+		}
+		bind_if_live(UNIT_VR0 + vd, vu_zero());
+		break;
+	}
+	return true;
 }
 
 bool BlockCompiler::emit_cop2_inline(uint32_t)

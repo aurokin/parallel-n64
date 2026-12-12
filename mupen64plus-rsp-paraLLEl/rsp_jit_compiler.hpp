@@ -254,9 +254,9 @@ private:
 	Vec vu_ones();
 	void bind_if_live(unsigned unit, const Vec &value);
 
-	void vu_carry_add(Vec &acc, const Vec &value, Vec &carry);
+	Vec vu_carry_add(const Vec &acc, const Vec &value, const Vec &zero, Vec &overflow);
 	Vec vu_signed_clamp(const Vec &md, const Vec &hi);
-	Vec vu_unsigned_clamp(const Vec &lo, const Vec &md, const Vec &hi);
+	Vec vu_unsigned_clamp(const Vec &lo, const Vec &md, const Vec &hi, const Vec &zero);
 	void vu_multiply(unsigned op, unsigned vd, const Vec &vs, const Vec &vt);
 	void vu_multiply_accumulate(unsigned op, unsigned vd, const Vec &vs, const Vec &vt);
 	void vu_add_sub(unsigned op, unsigned vd, const Vec &vs, const Vec &vt);

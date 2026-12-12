@@ -972,6 +972,309 @@ void BlockCompiler::vu_clip(unsigned op, unsigned vd, const Vec &vs, const Vec &
 	bind_if_live(UNIT_ACC_LO, result);
 }
 
+// acc + value, wrapping. `overflow` becomes 0xffff where the unsigned sum
+// wrapped: the carry the next accumulator slice takes.
+Vec BlockCompiler::vu_carry_add(const Vec &acc, const Vec &value, const Vec &zero, Vec &overflow)
+{
+	Vec sum = vtmp();
+	Vec sat = vtmp();
+	overflow = vtmp();
+	uc.v_adds_u16(sat, acc, value);
+	uc.v_add_i16(sum, acc, value);
+	uc.v_cmp_eq_i16(overflow, sum, sat);
+	uc.v_cmp_eq_i16(overflow, overflow, zero);
+	return sum;
+}
+
+// The accumulator's bits 31..16, saturated to 16 signed bits (clamp.h,
+// rsp_sclamp_acc_tomd).
+Vec BlockCompiler::vu_signed_clamp(const Vec &md, const Vec &hi)
+{
+	Vec low = vtmp();
+	Vec high = vtmp();
+	Vec result = vtmp();
+	uc.v_interleave_lo_u16(low, md, hi);
+	uc.v_interleave_hi_u16(high, md, hi);
+	uc.v_packs_i32_i16(result, low, high);
+	return result;
+}
+
+// The low slice where HI is the sign extension of MD, else 0x0000 for a
+// negative accumulator and 0xffff for a positive one (clamp.h,
+// rsp_uclamp_acc).
+Vec BlockCompiler::vu_unsigned_clamp(const Vec &lo, const Vec &md, const Vec &hi, const Vec &zero)
+{
+	Vec hi_negative = vtmp();
+	Vec md_negative = vtmp();
+	Vec hi_check = vtmp();
+	Vec md_check = vtmp();
+	Vec keep = vtmp();
+	Vec clamped = vtmp();
+	Vec result = vtmp();
+	uc.v_srai_i16(hi_negative, hi, 15);
+	uc.v_srai_i16(md_negative, md, 15);
+	uc.v_cmp_eq_i16(hi_check, hi_negative, hi);
+	uc.v_cmp_eq_i16(md_check, hi_negative, md_negative);
+	uc.v_and_i32(keep, md_check, hi_check);
+	uc.v_cmp_eq_i16(clamped, hi_negative, zero);
+	uc.v_blendv_u8(result, clamped, lo, keep);
+	return result;
+}
+
+// VMULF, VMULU, VMUDL, VMUDM, VMUDN, VMUDH (vmul.h, vmull.h, vmulm.h,
+// vmuln.h, vmulh.h): the product replaces the accumulator.
+void BlockCompiler::vu_multiply(unsigned op, unsigned vd, const Vec &vs, const Vec &vt)
+{
+	Vec zero = vu_zero();
+	Vec acc_lo, acc_md, acc_hi, result;
+
+	switch (op)
+	{
+	case VMULF:
+	case VMULU:
+	{
+		// (vs * vt * 2 + 0x8000) in 48 bits. 0x8000 * 0x8000 is the corner
+		// the eq and neg terms handle.
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		Vec sign1 = vtmp();
+		Vec sign2 = vtmp();
+		Vec doubled = vtmp();
+		Vec round = vtmp();
+		uc.v_mul_i16(lo, vs, vt);
+		uc.v_srli_u16(sign1, lo, 15);
+		uc.v_add_i16(doubled, lo, lo);
+		uc.v_mulh_i16(hi, vs, vt);
+		uc.v_srli_u16(sign2, doubled, 15);
+		if (vu_live(UNIT_ACC_LO))
+		{
+			uc.v_slli_i16(round, vu_ones(), 15);
+			acc_lo = vtmp();
+			uc.v_add_i16(acc_lo, round, doubled);
+		}
+		uc.v_add_i16(sign1, sign1, sign2);
+		uc.v_slli_i16(hi, hi, 1);
+		Vec eq = vtmp();
+		Vec neg = vtmp();
+		acc_md = vtmp();
+		acc_hi = vtmp();
+		result = vtmp();
+		uc.v_cmp_eq_i16(eq, vs, vt);
+		uc.v_add_i16(acc_md, hi, sign1);
+		uc.v_srai_i16(neg, acc_md, 15);
+		uc.v_andn_i32(acc_hi, eq, neg);
+		if (op == VMULU)
+		{
+			Vec t = vtmp();
+			uc.v_or_i32(t, acc_md, neg);
+			uc.v_andn_i32(result, acc_hi, t);
+		}
+		else
+		{
+			Vec t = vtmp();
+			uc.v_and_i32(t, eq, neg);
+			uc.v_add_i16(result, acc_md, t);
+		}
+		break;
+	}
+
+	case VMUDL:
+		// Unsigned high half of the product into the low slice.
+		result = vtmp();
+		uc.v_mulh_u16(result, vs, vt);
+		acc_lo = result;
+		acc_md = zero;
+		acc_hi = zero;
+		break;
+
+	case VMUDM:
+	case VMUDN:
+	{
+		// Signed by unsigned: the unsigned high half, corrected by the
+		// unsigned operand where the signed one is negative. VMUDM's vs is
+		// signed, VMUDN's vt.
+		const Vec &is_signed = op == VMUDM ? vs : vt;
+		const Vec &is_unsigned = op == VMUDM ? vt : vs;
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		Vec sign = vtmp();
+		Vec fix = vtmp();
+		uc.v_mul_i16(lo, vs, vt);
+		uc.v_mulh_u16(hi, vs, vt);
+		uc.v_srai_i16(sign, is_signed, 15);
+		uc.v_and_i32(fix, is_unsigned, sign);
+		uc.v_sub_i16(hi, hi, fix);
+		acc_lo = lo;
+		acc_md = hi;
+		if (vu_live(UNIT_ACC_HI))
+		{
+			acc_hi = vtmp();
+			uc.v_srai_i16(acc_hi, hi, 15);
+		}
+		result = op == VMUDM ? hi : lo;
+		break;
+	}
+
+	default: // VMUDH
+	{
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		uc.v_mul_i16(lo, vs, vt);
+		uc.v_mulh_i16(hi, vs, vt);
+		acc_lo = zero;
+		acc_md = lo;
+		acc_hi = hi;
+		if (vu_live(UNIT_VR0 + vd))
+			result = vu_signed_clamp(lo, hi);
+		break;
+	}
+	}
+
+	if (vu_live(UNIT_ACC_LO))
+		vu_bind(UNIT_ACC_LO, acc_lo);
+	if (vu_live(UNIT_ACC_MD))
+		vu_bind(UNIT_ACC_MD, acc_md);
+	if (vu_live(UNIT_ACC_HI))
+		vu_bind(UNIT_ACC_HI, acc_hi);
+	if (vu_live(UNIT_VR0 + vd))
+		vu_bind(UNIT_VR0 + vd, result);
+}
+
+// VMACF, VMACU, VMADL, VMADM, VMADN, VMADH (vmac.h, vmull.h, vmulm.h,
+// vmuln.h, vmulh.h): the product is added to the 48-bit accumulator, slice
+// by slice with the carries of each chain as the helper computes them.
+void BlockCompiler::vu_multiply_accumulate(unsigned op, unsigned vd, const Vec &vs, const Vec &vt)
+{
+	// VMADH leaves the low slice alone and does not read it.
+	Vec acc_lo = op == VMADH ? Vec() : vu_read(UNIT_ACC_LO);
+	Vec acc_md = vu_read(UNIT_ACC_MD);
+	Vec acc_hi = vu_read(UNIT_ACC_HI);
+	Vec zero = vu_zero();
+	Vec overflow;
+	Vec new_lo, new_md, new_hi, result;
+	bool want_vd = vu_live(UNIT_VR0 + vd);
+
+	switch (op)
+	{
+	case VMACF:
+	case VMACU:
+	{
+		// The product doubled, as lo, md and a sign-extended hi.
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		Vec md = vtmp();
+		Vec carry = vtmp();
+		uc.v_mul_i16(lo, vs, vt);
+		uc.v_mulh_i16(hi, vs, vt);
+		uc.v_slli_i16(md, hi, 1);
+		uc.v_srli_u16(carry, lo, 15);
+		uc.v_srai_i16(hi, hi, 15);
+		uc.v_or_i32(md, md, carry);
+		uc.v_slli_i16(lo, lo, 1);
+
+		new_lo = vu_carry_add(acc_lo, lo, zero, overflow);
+		// A carry into an md of 0xffff carries on into hi.
+		Vec md_zero = vtmp();
+		uc.v_sub_i16(md, md, overflow);
+		uc.v_cmp_eq_i16(md_zero, md, zero);
+		uc.v_and_i32(md_zero, md_zero, overflow);
+		uc.v_sub_i16(hi, hi, md_zero);
+
+		new_md = vu_carry_add(acc_md, md, zero, overflow);
+		new_hi = vtmp();
+		uc.v_add_i16(new_hi, acc_hi, hi);
+		uc.v_sub_i16(new_hi, new_hi, overflow);
+
+		if (want_vd && op == VMACU)
+		{
+			Vec hi_negative = vtmp();
+			Vec md_negative = vtmp();
+			Vec positive = vtmp();
+			Vec t = vtmp();
+			result = vtmp();
+			uc.v_srai_i16(hi_negative, new_hi, 15);
+			uc.v_srai_i16(md_negative, new_md, 15);
+			uc.v_or_i32(t, md_negative, new_md);
+			uc.v_cmp_gt_i16(positive, new_hi, zero);
+			uc.v_andn_i32(t, hi_negative, t);
+			uc.v_or_i32(result, positive, t);
+		}
+		else if (want_vd)
+			result = vu_signed_clamp(new_md, new_hi);
+		break;
+	}
+
+	case VMADL:
+	{
+		// The unsigned high half of the product into lo; its carry ripples
+		// up as +1. Unsigned, so nothing borrows.
+		Vec hi = vtmp();
+		uc.v_mulh_u16(hi, vs, vt);
+		new_lo = vu_carry_add(acc_lo, hi, zero, overflow);
+		Vec one = vtmp();
+		uc.v_sub_i16(one, zero, overflow);
+		new_md = vu_carry_add(acc_md, one, zero, overflow);
+		new_hi = vtmp();
+		uc.v_sub_i16(new_hi, acc_hi, overflow);
+		if (want_vd)
+			result = vu_unsigned_clamp(new_lo, new_md, new_hi, zero);
+		break;
+	}
+
+	case VMADM:
+	case VMADN:
+	{
+		// Signed by unsigned as in VMUDM and VMUDN; the carry out of lo
+		// cannot pass bit 32, so it joins the product's high half.
+		const Vec &is_signed = op == VMADM ? vs : vt;
+		const Vec &is_unsigned = op == VMADM ? vt : vs;
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		Vec sign = vtmp();
+		Vec fix = vtmp();
+		uc.v_mul_i16(lo, vs, vt);
+		uc.v_mulh_u16(hi, vs, vt);
+		uc.v_srai_i16(sign, is_signed, 15);
+		uc.v_and_i32(fix, is_unsigned, sign);
+		uc.v_sub_i16(hi, hi, fix);
+
+		new_lo = vu_carry_add(acc_lo, lo, zero, overflow);
+		uc.v_sub_i16(hi, hi, overflow);
+		new_md = vu_carry_add(acc_md, hi, zero, overflow);
+		Vec hi_sign = vtmp();
+		new_hi = vtmp();
+		uc.v_srai_i16(hi_sign, hi, 15);
+		uc.v_add_i16(new_hi, acc_hi, hi_sign);
+		uc.v_sub_i16(new_hi, new_hi, overflow);
+		if (want_vd)
+			result = op == VMADM ? vu_signed_clamp(new_md, new_hi) : vu_unsigned_clamp(new_lo, new_md, new_hi, zero);
+		break;
+	}
+
+	default: // VMADH
+	{
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		uc.v_mul_i16(lo, vs, vt);
+		uc.v_mulh_i16(hi, vs, vt);
+		new_md = vu_carry_add(acc_md, lo, zero, overflow);
+		uc.v_sub_i16(hi, hi, overflow);
+		new_hi = vtmp();
+		uc.v_add_i16(new_hi, acc_hi, hi);
+		if (want_vd)
+			result = vu_signed_clamp(new_md, new_hi);
+		break;
+	}
+	}
+
+	if (op != VMADH)
+		bind_if_live(UNIT_ACC_LO, new_lo);
+	bind_if_live(UNIT_ACC_MD, new_md);
+	bind_if_live(UNIT_ACC_HI, new_hi);
+	if (want_vd)
+		vu_bind(UNIT_VR0 + vd, result);
+}
+
 bool BlockCompiler::emit_vu_inline(uint32_t instr)
 {
 	unsigned op = instr & 63;
@@ -1003,6 +1306,18 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	case VCH:
 	case VCL:
 	case VCR:
+	case VMULF:
+	case VMULU:
+	case VMUDL:
+	case VMUDM:
+	case VMUDN:
+	case VMUDH:
+	case VMACF:
+	case VMACU:
+	case VMADL:
+	case VMADM:
+	case VMADN:
+	case VMADH:
 		break;
 
 	case VRCP:
@@ -1094,6 +1409,24 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	case VCL:
 	case VCR:
 		vu_clip(op, vd, s, t);
+		break;
+
+	case VMULF:
+	case VMULU:
+	case VMUDL:
+	case VMUDM:
+	case VMUDN:
+	case VMUDH:
+		vu_multiply(op, vd, s, t);
+		break;
+
+	case VMACF:
+	case VMACU:
+	case VMADL:
+	case VMADM:
+	case VMADN:
+	case VMADH:
+		vu_multiply_accumulate(op, vd, s, t);
 		break;
 
 	case VMRG:

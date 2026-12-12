@@ -509,21 +509,26 @@ def decode_krom_image(body: bytes, reference: bytes, duplicated_scanlines: bool 
 # autoMode, then testCases[20], testRes[20] and testRegion[4] back to back.
 # testRes[i] counts the pixels of case i that differ from the ROM's reference
 # dump, 0xFFFFFFFF until the case has run. Every demo uses the test region
-# {16, 48, SCREEN_WIDTH - 16, SCREEN_HEIGHT - 48}.
+# {16, 48, SCREEN_WIDTH - 16, SCREEN_HEIGHT - 48}. Once every case has run,
+# autoMode is cleared and the demo redraws case testIdx every frame, zeroing
+# its count and counting again pixel by pixel; a state saved during that loop
+# holds a partial count for that one case.
 DUMP_TEST_CASES = 20
 DUMP_TEST_REGION = struct.pack(">4i", 16, 48, 320 - 16, 240 - 48)
 DUMP_TEST_NOT_RUN = 0xFFFFFFFF
 
 
-def find_dump_test_results(memory: bytes, cases: list[int]) -> list[list[int]]:
-    """The testRes array of every RDPDumpTest in RDRAM whose testCases are `cases`."""
+def find_dump_test_results(memory: bytes, cases: list[int]) -> list[tuple[int, bool, list[int]]]:
+    """(testIdx, autoMode, testRes) of every RDPDumpTest in RDRAM whose testCases are `cases`."""
     signature = struct.pack(f">{DUMP_TEST_CASES}I", *cases)
     found, start = [], memory.find(signature)
     while start != -1:
         results = start + 4 * DUMP_TEST_CASES
         region = results + 4 * DUMP_TEST_CASES
-        if start % 4 == 0 and memory[region:region + len(DUMP_TEST_REGION)] == DUMP_TEST_REGION:
-            found.append(list(struct.unpack_from(f">{DUMP_TEST_CASES}I", memory, results)))
+        if start % 4 == 0 and start >= 8 and memory[region:region + len(DUMP_TEST_REGION)] == DUMP_TEST_REGION:
+            test_idx, auto_mode = struct.unpack_from(">IB", memory, start - 8)
+            found.append((test_idx, bool(auto_mode),
+                          list(struct.unpack_from(f">{DUMP_TEST_CASES}I", memory, results))))
         start = memory.find(signature, start + 1)
     return found
 
@@ -542,16 +547,21 @@ def decode_repeater64(body: bytes, check: dict) -> Verdict:
                                      "(check the menu position) or the ROM crashed first", {})
     if len(found) > 1:
         return Verdict("incomplete", f"{len(found)} copies of the demo's test state in RDRAM", {})
-    results = found[0]
+    test_idx, auto_mode, results = found[0]
     per_case = {f"{case:08X}": (None if count == DUMP_TEST_NOT_RUN else count)
                 for case, count in zip(cases, results)}
-    observed = {"mismatched_pixels": per_case}
+    # The case the demo keeps redrawing has a count that may stop anywhere in its
+    # counting loop: a lower bound, which differs from run to run.
+    recounting = f"{cases[test_idx]:08X}" if not auto_mode and test_idx < DUMP_TEST_CASES else None
+    observed = {"mismatched_pixels": per_case, "recounting_case": recounting}
     not_run = [case for case, count in per_case.items() if count is None]
     failed = {case: count for case, count in per_case.items() if count}
+    note = (f"; {recounting} is counted again every frame, so its count is a lower bound"
+            if recounting and per_case[recounting] else "")
     if failed:
         listed = ", ".join(f"{case}: {count}" for case, count in list(failed.items())[:8])
         return Verdict("fail", f"{len(failed)} of {DUMP_TEST_CASES} cases differ from the ROM's reference "
-                               f"({listed})" + (f"; {len(not_run)} not run" if not_run else ""), observed)
+                               f"({listed})" + (f"; {len(not_run)} not run" if not_run else "") + note, observed)
     if not_run:
         return Verdict("incomplete", f"{len(not_run)} of {DUMP_TEST_CASES} cases had not run", observed)
     return Verdict("pass", f"all {DUMP_TEST_CASES} cases match the ROM's reference", observed)

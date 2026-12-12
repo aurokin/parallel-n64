@@ -82,7 +82,10 @@ How each suite reports, and what the decoder reads
   No-Sync" and "RDP Undefined Shade" compare their own framebuffer with
   reference dumps stored in the ROM (`src/rdpDumpTest.cpp`) and keep one
   mismatch count per test case; the decoder finds those 20 counts in RDRAM by
-  the demo's case list and test region. "RDP Fill-Mode Syncs" and "RDP
+  the demo's case list and test region. After the last case the demo redraws
+  case `testIdx` every frame and counts it again, so the end state can hold a
+  partial count for that one case: the decoder names it `recounting_case`,
+  and a recorded expectation must leave it out. "RDP Fill-Mode Syncs" and "RDP
   Test-Mode" show their result only on screen: their outcome is `captured`,
   the capture is kept for comparison with the release's hardware footage, and
   both are listed as known failures by design (a fill-colour sync hazard and

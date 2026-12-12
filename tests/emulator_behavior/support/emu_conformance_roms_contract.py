@@ -350,9 +350,10 @@ class KromImageContract(unittest.TestCase):
         self.assertEqual(decoders.decode_krom_image(body.bytes(), self.reference()).status, "incomplete")
 
 
-def dump_test_body(cases, results, region=(16, 48, 304, 192), address=0x123450) -> bytes:
+def dump_test_body(cases, results, region=(16, 48, 304, 192), address=0x123450, test_idx=3,
+                   auto_mode=True) -> bytes:
     body = Body()
-    body.rdram(address, struct.pack(">II", 3, 0x01000000) + struct.pack(">20I", *cases)
+    body.rdram(address, struct.pack(">II", test_idx, 0x01000000 if auto_mode else 0) + struct.pack(">20I", *cases)
                + struct.pack(">20I", *results) + struct.pack(">4i", *region))
     return body.bytes()
 
@@ -372,6 +373,17 @@ class Repeater64Contract(unittest.TestCase):
         self.assertEqual(verdict.status, "fail")
         self.assertEqual(verdict.observed["mismatched_pixels"]["10000003"], 0x12)
         self.assertIn("10000003: 18", verdict.detail)
+
+    def test_the_case_redrawn_after_the_run_is_reported_as_a_lower_bound(self):
+        results = [0] * 20
+        results[5] = 40
+        body = dump_test_body(self.CASES, results, test_idx=5, auto_mode=False)
+        verdict = decoders.decode_repeater64(body, self.CHECK)
+        self.assertEqual(verdict.status, "fail")
+        self.assertEqual(verdict.observed["recounting_case"], "10000005")
+        self.assertIn("10000005 is counted again every frame", verdict.detail)
+        running = decoders.decode_repeater64(dump_test_body(self.CASES, results, test_idx=5), self.CHECK)
+        self.assertIsNone(running.observed["recounting_case"])
 
     def test_cases_not_run_are_incomplete(self):
         results = [0] * 19 + [decoders.DUMP_TEST_NOT_RUN]

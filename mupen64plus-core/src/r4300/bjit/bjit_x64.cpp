@@ -40,8 +40,10 @@ namespace {
 
 #if defined(_WIN32)
 const x86::Gp kArg0 = x86::ecx, kArg1 = x86::edx, kArg0Wide = x86::rcx;
+const x86::Gp kArgs[4] = { x86::rcx, x86::rdx, x86::r8, x86::r9 };
 #else
 const x86::Gp kArg0 = x86::edi, kArg1 = x86::esi, kArg0Wide = x86::rdi;
+const x86::Gp kArgs[4] = { x86::rdi, x86::rsi, x86::rdx, x86::rcx };
 #endif
 
 /* Host registers that hold copies of guest registers. Nothing relies on
@@ -75,7 +77,7 @@ struct Backend
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
-   int32_t cp0_status, fpr_simple, fpr_double, fpr_full;
+   int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain;
 };
 
@@ -140,6 +142,8 @@ public:
 
       for (const SlowPath &slow : slow_paths)
          slow_path(slow);
+      for (const Cop1Failure &failure : cop1_failures)
+         cop1_failure(failure);
       for (const CTail &tail : c_tails)
          c_tail(tail);
       if (event_used)
@@ -315,6 +319,8 @@ private:
    {
       if (BJIT_IS_FPU_MOVE(insn.kind))
          fpu_move(insn, in_slot, slot_join);
+      else if (BJIT_IS_FPU_ARITH(insn.kind))
+         fpu_arith(insn, in_slot, slot_join);
       else if (BJIT_IS_LOAD(insn.kind) || BJIT_IS_STORE(insn.kind))
          memory(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAPPING(insn.kind))
@@ -609,6 +615,84 @@ private:
             a.mov(x86::qword_ptr(x86::rax), x86::rdx);
             break;
       }
+      end_slow_path(slow);
+   }
+
+   /* A COP1 operation that took its exception after the shared function
+    * ran (and changed FCR31): out of line, set PC as the interpreter has it
+    * and run COP1_EXCEPTION. Then the block leaves, or, in a delay slot,
+    * the branch ends through the C tail, as for a slot that raised. */
+   struct Cop1Failure
+   {
+      const bjit_insn *insn;
+      Label entry, slot_join;
+      bool in_slot;
+   };
+   std::vector<Cop1Failure> cop1_failures;
+
+   void cop1_failure(const Cop1Failure &failure)
+   {
+      a.bind(failure.entry);
+      a.mov(pc(), failure.insn->addr);
+      if (failure.in_slot)
+      {
+         a.mov(state32(be.delay_slot), 1);
+         call((const void *)be.env.cop1_exception);
+         a.jmp(failure.slot_join);
+      }
+      else
+      {
+         call((const void *)be.env.cop1_exception);
+         a.jmp(leave);
+      }
+   }
+
+   /* ADD SUB MUL DIV SQRT ABS NEG in S or D (mips_instructions.def, ADD_S
+    * and the like): the operands through their views (fs: the fs view for
+    * S, the 64-bit view for D; ft: the register itself, its low word for
+    * S; 0 for the one-operand forms), a direct call to fpu_arith_s or
+    * fpu_arith_d, then fd, only on success: 64 bits for D, and for S the
+    * low word with the upper word cleared. The function decides every
+    * special case and updates FCR31. Only the CU1 test, which comes first
+    * and changes nothing, goes to the slow path. */
+   void fpu_arith(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      static_assert(sizeof(void *) == 8, "64-bit host");
+      const uint32_t op = insn.op;
+      const unsigned fs = rd_of(op), ft = rt_of(op), fd = sa_of(op), function = op & 0x3F;
+      const bool single = insn.kind == BJ_FARITH_S;
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      Cop1Failure failure;
+      cu1_guard(slow);
+
+      fpr_pointer(x86::rax, single ? be.fpr_fs_simple : be.fpr_double, fs);
+      if (single) a.mov(kArgs[1].r32(), x86::dword_ptr(x86::rax));
+      else        a.mov(kArgs[1], x86::qword_ptr(x86::rax));
+      if (function < 4)
+      {
+         fpr_pointer(x86::rax, be.fpr_full, ft);
+         if (single) a.mov(kArgs[2].r32(), x86::dword_ptr(x86::rax));   /* the low word: little-endian */
+         else        a.mov(kArgs[2], x86::qword_ptr(x86::rax));
+      }
+      else
+         a.xor_(kArgs[2].r32(), kArgs[2].r32());
+      /* enum fpu_arith follows the function code, but NEG (7) is 6. */
+      a.mov(kArgs[0].r32(), function == 7 ? 6u : function);
+      a.lea(kArgs[3], x86::ptr(x86::rbx, be.fpu_result));
+      call(single ? (const void *)be.env.fpu_arith_s : (const void *)be.env.fpu_arith_d);
+      forget_cache();   /* the call clobbered the cache registers */
+
+      failure.insn = &insn;
+      failure.entry = a.new_label();
+      failure.slot_join = slot_join;
+      failure.in_slot = in_slot;
+      cop1_failures.push_back(failure);
+      a.test(x86::eax, x86::eax);
+      a.jz(failure.entry);
+      if (single) a.mov(x86::eax, x86::dword_ptr(x86::rbx, be.fpu_result));   /* upper word 0 */
+      else        a.mov(x86::rax, x86::qword_ptr(x86::rbx, be.fpu_result));
+      fpr_pointer(x86::rcx, be.fpr_full, fd);
+      a.mov(x86::qword_ptr(x86::rcx), x86::rax);
       end_slow_path(slow);
    }
 
@@ -1059,7 +1143,9 @@ private:
     * become the next address, and a due event is taken through the
     * interpreter's function. Otherwise the next block is entered directly
     * if the chain table has it. Nothing can have dropped a block or asked
-    * to stop since this block last checked, because no C code ran. */
+    * to stop since this block last checked: the only C code that runs
+    * inline without that check is the FPU arithmetic (fpu_arith_s/d), which
+    * changes FCR31 and its result and nothing else. */
    void inline_tail(const bjit_insn &insn, uint32_t after, Taken taken, const Label &general)
    {
       const x86::Gp eax = x86::eax;
@@ -1202,7 +1288,9 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->cp0_status, &b->cp0_status)
      && displacement(env->reg + kBaseReg, env->fpr_simple, &b->fpr_simple)
      && displacement(env->reg + kBaseReg, env->fpr_double, &b->fpr_double)
-     && displacement(env->reg + kBaseReg, env->fpr_full, &b->fpr_full);
+     && displacement(env->reg + kBaseReg, env->fpr_full, &b->fpr_full)
+     && displacement(env->reg + kBaseReg, env->fpr_fs_simple, &b->fpr_fs_simple)
+     && displacement(env->reg + kBaseReg, env->fpu_result, &b->fpu_result);
    b->chain = 0;
    if (ok && env->chain)
    {

@@ -40,6 +40,9 @@ enum bjit_kind
    /* COP1 transfers: inline when Status.CU1 is set, through the register
     * view tables (bjit_env.fpr_*), which follow Status.FR. */
    BJ_MFC1, BJ_DMFC1, BJ_MTC1, BJ_DMTC1, BJ_MOV_S, BJ_MOV_D,
+   /* COP1 ADD SUB MUL DIV SQRT ABS NEG (the function code, 0-5 and 7,
+    * selects which): the shared fpu_ops.c function is called directly. */
+   BJ_FARITH_S, BJ_FARITH_D,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
    BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD, BJ_LWC1, BJ_LDC1,
    BJ_SB, BJ_SH, BJ_SW, BJ_SD, BJ_SWC1, BJ_SDC1,
@@ -65,6 +68,7 @@ struct bjit_insn
 #define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LDC1)
 #define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SDC1)
 #define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
+#define BJIT_IS_FPU_ARITH(kind) ((kind) == BJ_FARITH_S || (kind) == BJ_FARITH_D)
 /* The memory and transfer kinds that test Status.CU1 first. */
 #define BJIT_IS_COP1(kind)   (BJIT_IS_FPU_MOVE(kind) || (kind) == BJ_LWC1 || (kind) == BJ_LDC1 \
                               || (kind) == BJ_SWC1 || (kind) == BJ_SDC1)
@@ -102,6 +106,16 @@ struct bjit_env
     * itself (fd of MOV). They change with Status.FR, so code reads the
     * pointer at run time and never holds a pointee's address. */
    void **fpr_simple, **fpr_double, **fpr_full;
+   /* fs of a single-precision operation (reg_cop1_fs_simple). */
+   void **fpr_fs_simple;
+   /* The shared FPU arithmetic (fpu_ops.h): it updates FCR31 and returns
+    * zero when the instruction must take a floating-point exception. */
+   int (*fpu_arith_s)(int op, uint32_t fs, uint32_t ft, uint32_t *result);
+   int (*fpu_arith_d)(int op, uint64_t fs, uint64_t ft, uint64_t *result);
+   /* COP1_EXCEPTION(): the exception an arithmetic instruction takes when
+    * fpu_arith_* returned zero. PC (and the delay-slot flag) are set. */
+   void (*cop1_exception)(void);
+   uint64_t *fpu_result;         /* where fpu_arith_* writes its result */
 
    /* Handler tables indexed by address >> 16, and the handlers that mean
     * "plain RDRAM", by access size: byte, half, word, doubleword. */

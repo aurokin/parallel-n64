@@ -23,6 +23,7 @@
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
 #include "r4300/exception.h"
+#include "r4300/fpu_ops.h"
 #include "r4300/interrupt.h"
 #include "r4300/pure_interp.h"
 #include "r4300/r4300.h"
@@ -203,9 +204,12 @@ static uint8_t decode_plain(uint32_t op)
          return RS(op) <= 1 ? BJ_INTERP : BJ_INTERP_END;
 
       case 17:
-         /* COP1: the transfers and MOV. CFC1 and CTC1 (FCR31, the rounding
-          * mode, and a CTC1 can raise) and the arithmetic stay with the
-          * interpreter. */
+         /* COP1: the transfers, MOV and the basic arithmetic. CFC1 and CTC1
+          * (FCR31, the rounding mode, and a CTC1 can raise), the
+          * conversions and the compares stay with the interpreter. */
+         if ((RS(op) == 16 || RS(op) == 17) && (mask & BJIT_INLINE_FPU_ARITH)
+               && ((op & 0x3F) <= 5 || (op & 0x3F) == 7))
+            return RS(op) == 16 ? BJ_FARITH_S : BJ_FARITH_D;
          if (!(mask & BJIT_INLINE_FPU_MOVE))
             return BJ_INTERP;
          switch (RS(op))
@@ -653,6 +657,27 @@ static void bjit_branch_tail(uint32_t taken, uint32_t target)
       gen_interrupt();
 }
 
+/* What a COP1 arithmetic instruction does when the shared function in
+ * fpu_ops.c returned zero (COP1_EXCEPTION in mips_instructions.def). FCR31
+ * has been updated by then, so this is not a re-run of the instruction. */
+static void bjit_cop1_exception(void)
+{
+   set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
+   exception_general();
+}
+
+static int bjit_fpu_arith_s(int op, uint32_t fs, uint32_t ft, uint32_t *result)
+{
+   return fpu_arith_s((enum fpu_arith)op, fs, ft, result);
+}
+
+static int bjit_fpu_arith_d(int op, uint64_t fs, uint64_t ft, uint64_t *result)
+{
+   return fpu_arith_d((enum fpu_arith)op, fs, ft, result);
+}
+
+static uint64_t fpu_result;
+
 /* A block without host code: every instruction through the interpreter. The
  * interpreter runs a branch together with its slot. */
 static void run_threaded(const struct bjit_block *block)
@@ -731,6 +756,11 @@ void bjit_init(void)
    env.fpr_simple = (void **)reg_cop1_simple;
    env.fpr_double = (void **)reg_cop1_double;
    env.fpr_full = (void **)reg_cop1_fgr;
+   env.fpr_fs_simple = (void **)reg_cop1_fs_simple;
+   env.fpu_arith_s = bjit_fpu_arith_s;
+   env.fpu_arith_d = bjit_fpu_arith_d;
+   env.cop1_exception = bjit_cop1_exception;
+   env.fpu_result = &fpu_result;
    env.readmem[0] = readmemb;   env.readmem[1] = readmemh;
    env.readmem[2] = readmem;    env.readmem[3] = readmemd;
    env.writemem[0] = writememb; env.writemem[1] = writememh;

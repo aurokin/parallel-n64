@@ -101,6 +101,9 @@ ifdef WITH_DYNAREC
 	DYNAFLAGS += -DDYNAREC
 	ifeq ($(WITH_DYNAREC), aarch64)
 		DYNAFLAGS += -DNEW_DYNAREC=4
+		# recomp.c calls the Hacktarux assembler's init_assembler,
+		# free_assembler and passe2; empty_dynarec.c stubs them under ARM_FIX.
+		DYNAFLAGS += -DARM_FIX
 	endif
 
 	ifeq ($(WITH_DYNAREC), x86)

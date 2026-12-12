@@ -43,13 +43,19 @@ enum bjit_kind
    /* COP1 ADD SUB MUL DIV SQRT ABS NEG (the function code, 0-5 and 7,
     * selects which): the shared fpu_ops.c function is called directly. */
    BJ_FARITH_S, BJ_FARITH_D,
+   /* The COP1 conversions and compares: bjit_env.fpu_convert or
+    * fpu_compare does the instruction after the CU1 test. */
+   BJ_FCONVERT, BJ_FCOMPARE,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
    BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD, BJ_LWC1, BJ_LDC1,
    BJ_SB, BJ_SH, BJ_SW, BJ_SD, BJ_SWC1, BJ_SDC1,
 
    /* Branches: followed in the plan by their delay slot, which ends the
     * block. `target` is the destination, except for BJ_JR (register rs). */
-   BJ_BEQ, BJ_BNE, BJ_BLEZ, BJ_BGTZ, BJ_BLTZ, BJ_BGEZ, BJ_J, BJ_JR
+   BJ_BEQ, BJ_BNE, BJ_BLEZ, BJ_BGTZ, BJ_BLTZ, BJ_BGEZ, BJ_J, BJ_JR,
+   /* BC1F and BC1T, likely or not: FCR31's condition bit, behind the CU1
+    * test, which comes before the delay slot. */
+   BJ_BC1F, BJ_BC1T
 };
 
 struct bjit_insn
@@ -69,6 +75,7 @@ struct bjit_insn
 #define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SDC1)
 #define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
 #define BJIT_IS_FPU_ARITH(kind) ((kind) == BJ_FARITH_S || (kind) == BJ_FARITH_D)
+#define BJIT_IS_FPU_CALL(kind) ((kind) == BJ_FCONVERT || (kind) == BJ_FCOMPARE)
 /* The memory and transfer kinds that test Status.CU1 first. */
 #define BJIT_IS_COP1(kind)   (BJIT_IS_FPU_MOVE(kind) || (kind) == BJ_LWC1 || (kind) == BJ_LDC1 \
                               || (kind) == BJ_SWC1 || (kind) == BJ_SDC1)
@@ -116,6 +123,12 @@ struct bjit_env
     * fpu_arith_* returned zero. PC (and the delay-slot flag) are set. */
    void (*cop1_exception)(void);
    uint64_t *fpu_result;         /* where fpu_arith_* writes its result */
+   /* A conversion or compare, given its instruction word, after the CU1
+    * test: operands, FCR31 and fd as the interpreter's instruction; zero
+    * when it must take a floating-point exception (nothing else done). */
+   int (*fpu_convert)(uint32_t op);
+   int (*fpu_compare)(uint32_t op);
+   uint32_t *fcr31;
 
    /* Handler tables indexed by address >> 16, and the handlers that mean
     * "plain RDRAM", by access size: byte, half, word, doubleword. */

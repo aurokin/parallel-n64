@@ -23,6 +23,7 @@
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
 #include "r4300/exception.h"
+#include "r4300/fpu.h"
 #include "r4300/fpu_ops.h"
 #include "r4300/interrupt.h"
 #include "r4300/pure_interp.h"
@@ -210,6 +211,24 @@ static uint8_t decode_plain(uint32_t op)
          if ((RS(op) == 16 || RS(op) == 17) && (mask & BJIT_INLINE_FPU_ARITH)
                && ((op & 0x3F) <= 5 || (op & 0x3F) == 7))
             return RS(op) == 16 ? BJ_FARITH_S : BJ_FARITH_D;
+         if (mask & BJIT_INLINE_FPU_OTHER)
+         {
+            const unsigned function = op & 0x3F;
+            switch (RS(op))
+            {
+               case 16: case 17:   /* S, D */
+                  if (function >= 48)
+                     return BJ_FCOMPARE;
+                  if ((function >= 8 && function <= 15) || function == 36 || function == 37
+                        || function == (RS(op) == 16 ? 33u : 32u))   /* CVT.D.S, CVT.S.D */
+                     return BJ_FCONVERT;
+                  break;
+               case 20: case 21:   /* W, L */
+                  if (function == 32 || function == 33)
+                     return BJ_FCONVERT;
+                  break;
+            }
+         }
          if (!(mask & BJIT_INLINE_FPU_MOVE))
             return BJ_INTERP;
          switch (RS(op))
@@ -275,6 +294,12 @@ static int decode_branch(uint32_t op, uint32_t addr, struct bjit_insn *insn)
          insn->target = ((op & UINT32_C(0x3FFFFFF)) << 2) | ((addr + 4) & UINT32_C(0xF0000000));
          if ((op >> 26) == 3)
             insn->link = 31;
+         return 1;
+      case 17:   /* BC1F BC1T BC1FL BC1TL; other rt values are reserved */
+         if (RS(op) != 8 || (RT(op) & 0x1C) || !(bjit_config.inline_mask & BJIT_INLINE_FPU_OTHER))
+            return 0;
+         insn->kind = (RT(op) & 1) ? BJ_BC1T : BJ_BC1F;
+         insn->likely = (RT(op) & 2) != 0;
          return 1;
       case 4: case 20: insn->kind = BJ_BEQ; break;
       case 5: case 21: insn->kind = BJ_BNE; break;
@@ -678,6 +703,76 @@ static int bjit_fpu_arith_d(int op, uint64_t fs, uint64_t ft, uint64_t *result)
 
 static uint64_t fpu_result;
 
+/* The conversions (mips_instructions.def, ROUND_L_D to CVT_D_W) without
+ * their CU1 test and exception: fs through reg_cop1_fs_simple for S and W,
+ * reg_cop1_double for D and L; a 32-bit result clears fd's upper half. */
+static int bjit_fpu_convert(uint32_t op)
+{
+   static const enum fpu_round round[4] = { FPU_ROUND_NEAREST, FPU_ROUND_ZERO, FPU_ROUND_UP, FPU_ROUND_DOWN };
+   const unsigned fs = (op >> 11) & 0x1F, fd = (op >> 6) & 0x1F, function = op & 0x3F;
+   const unsigned fmt = RS(op);
+   int64_t integer = 0;
+   uint64_t wide = 0;
+   uint32_t narrow = 0;
+   int ok, to_integer = 0, narrow_result = 0;
+
+   if (function < 32 || function >= 36)
+   {
+      /* ROUND TRUNC CEIL FLOOR to L (8-11) or W (12-15), CVT.W (36), CVT.L (37). */
+      const enum fpu_round mode = function >= 36 ? FPU_ROUND_CURRENT : round[function & 3];
+      const int is_long = function >= 36 ? function == 37 : function < 12;
+      ok = fmt == 16 ? fpu_to_int_s(*(const uint32_t *)reg_cop1_fs_simple[fs], mode, is_long, &integer)
+                     : fpu_to_int_d(*(const uint64_t *)reg_cop1_double[fs], mode, is_long, &integer);
+      to_integer = 1;
+      narrow_result = !is_long;
+   }
+   else if (function == 32)   /* CVT.S from D, W or L */
+   {
+      ok = fmt == 17 ? fpu_cvt_s_d(*(const uint64_t *)reg_cop1_double[fs], &narrow)
+         : fmt == 20 ? fpu_cvt_s_int(*(const int32_t *)reg_cop1_fs_simple[fs], 0, &narrow)
+         :             fpu_cvt_s_int(*(const int64_t *)reg_cop1_double[fs], 1, &narrow);
+      narrow_result = 1;
+   }
+   else   /* 33, CVT.D from S, W or L */
+      ok = fmt == 16 ? fpu_cvt_d_s(*(const uint32_t *)reg_cop1_fs_simple[fs], &wide)
+         : fmt == 20 ? fpu_cvt_d_int(*(const int32_t *)reg_cop1_fs_simple[fs], 0, &wide)
+         :             fpu_cvt_d_int(*(const int64_t *)reg_cop1_double[fs], 1, &wide);
+   if (!ok)
+      return 0;
+   if (to_integer)
+   {
+      if (narrow_result) narrow = (uint32_t)(int32_t)integer;
+      else               wide = (uint64_t)integer;
+   }
+   if (narrow_result)
+   {
+      ((uint32_t *)reg_cop1_fgr[fd])[COP1_LO_WORD] = narrow;
+      ((uint32_t *)reg_cop1_fgr[fd])[COP1_HI_WORD] = 0;
+   }
+   else
+      *(uint64_t *)reg_cop1_fgr[fd] = wide;
+   return 1;
+}
+
+/* C.cond.S and C.cond.D (mips_instructions.def C_F_S ... C_NGT_D) without
+ * their CU1 test and exception: fs through reg_cop1_fs_simple or
+ * reg_cop1_double, ft through reg_cop1_fgr; fpu.h writes FCR31. */
+static int bjit_fpu_compare(uint32_t op)
+{
+   typedef int (*compare_s)(const float *, const float *);
+   typedef int (*compare_d)(const double *, const double *);
+   static const compare_s single[16] = {
+      c_f_s, c_un_s, c_eq_s, c_ueq_s, c_olt_s, c_ult_s, c_ole_s, c_ule_s,
+      c_sf_s, c_ngle_s, c_seq_s, c_ngl_s, c_lt_s, c_nge_s, c_le_s, c_ngt_s };
+   static const compare_d dbl[16] = {
+      c_f_d, c_un_d, c_eq_d, c_ueq_d, c_olt_d, c_ult_d, c_ole_d, c_ule_d,
+      c_sf_d, c_ngle_d, c_seq_d, c_ngl_d, c_lt_d, c_nge_d, c_le_d, c_ngt_d };
+   const unsigned ft = RT(op), fs = (op >> 11) & 0x1F, cond = op & 0xF;
+   if (RS(op) == 16)
+      return !single[cond](reg_cop1_fs_simple[fs], (const float *)reg_cop1_fgr[ft] + COP1_LO_WORD);
+   return !dbl[cond](reg_cop1_double[fs], (const double *)reg_cop1_fgr[ft]);
+}
+
 /* A block without host code: every instruction through the interpreter. The
  * interpreter runs a branch together with its slot. */
 static void run_threaded(const struct bjit_block *block)
@@ -761,6 +856,9 @@ void bjit_init(void)
    env.fpu_arith_d = bjit_fpu_arith_d;
    env.cop1_exception = bjit_cop1_exception;
    env.fpu_result = &fpu_result;
+   env.fpu_convert = bjit_fpu_convert;
+   env.fpu_compare = bjit_fpu_compare;
+   env.fcr31 = &FCR31;
    env.readmem[0] = readmemb;   env.readmem[1] = readmemh;
    env.readmem[2] = readmem;    env.readmem[3] = readmemd;
    env.writemem[0] = writememb; env.writemem[1] = writememh;

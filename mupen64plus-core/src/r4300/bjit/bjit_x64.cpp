@@ -77,7 +77,7 @@ struct Backend
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
-   int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result;
+   int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain;
 };
 
@@ -144,6 +144,8 @@ public:
          slow_path(slow);
       for (const Cop1Failure &failure : cop1_failures)
          cop1_failure(failure);
+      for (const Cop1Branch &branch : cop1_branches)
+         cop1_branch(branch);
       for (const CTail &tail : c_tails)
          c_tail(tail);
       if (event_used)
@@ -321,6 +323,8 @@ private:
          fpu_move(insn, in_slot, slot_join);
       else if (BJIT_IS_FPU_ARITH(insn.kind))
          fpu_arith(insn, in_slot, slot_join);
+      else if (BJIT_IS_FPU_CALL(insn.kind))
+         fpu_call(insn, in_slot, slot_join);
       else if (BJIT_IS_LOAD(insn.kind) || BJIT_IS_STORE(insn.kind))
          memory(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAPPING(insn.kind))
@@ -630,6 +634,24 @@ private:
    };
    std::vector<Cop1Failure> cop1_failures;
 
+   /* A BC1 branch with Status.CU1 clear: the interpreter's instruction,
+    * which takes the coprocessor-unusable exception, and then leave. */
+   struct Cop1Branch
+   {
+      const bjit_insn *insn;
+      Label entry;
+   };
+   std::vector<Cop1Branch> cop1_branches;
+
+   void cop1_branch(const Cop1Branch &branch)
+   {
+      a.bind(branch.entry);
+      a.mov(pc(), branch.insn->addr);
+      a.mov(kArg0, 1);   /* no PC matches: the step always reports a leave */
+      call((const void *)be.env.step);
+      a.jmp(leave);
+   }
+
    void cop1_failure(const Cop1Failure &failure)
    {
       a.bind(failure.entry);
@@ -647,6 +669,34 @@ private:
       }
    }
 
+   /* After a call that returned zero in eax for a floating-point
+    * exception: go to the out-of-line failure path. */
+   void cop1_failure_test(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      Cop1Failure failure;
+      failure.insn = &insn;
+      failure.entry = a.new_label();
+      failure.slot_join = slot_join;
+      failure.in_slot = in_slot;
+      cop1_failures.push_back(failure);
+      a.test(x86::eax, x86::eax);
+      a.jz(failure.entry);
+   }
+
+   /* The conversions and compares: the CU1 test, then the instruction in
+    * one C call (bjit_env.fpu_convert, fpu_compare), which reads its
+    * operands and writes fd or FCR31 as the interpreter's does. */
+   void fpu_call(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      cu1_guard(slow);
+      a.mov(kArgs[0].r32(), insn.op);
+      call(insn.kind == BJ_FCONVERT ? (const void *)be.env.fpu_convert : (const void *)be.env.fpu_compare);
+      forget_cache();
+      cop1_failure_test(insn, in_slot, slot_join);
+      end_slow_path(slow);
+   }
+
    /* ADD SUB MUL DIV SQRT ABS NEG in S or D (mips_instructions.def, ADD_S
     * and the like): the operands through their views (fs: the fs view for
     * S, the 64-bit view for D; ft: the register itself, its low word for
@@ -662,7 +712,6 @@ private:
       const unsigned fs = rd_of(op), ft = rt_of(op), fd = sa_of(op), function = op & 0x3F;
       const bool single = insn.kind == BJ_FARITH_S;
       const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
-      Cop1Failure failure;
       cu1_guard(slow);
 
       fpr_pointer(x86::rax, single ? be.fpr_fs_simple : be.fpr_double, fs);
@@ -681,14 +730,7 @@ private:
       a.lea(kArgs[3], x86::ptr(x86::rbx, be.fpu_result));
       call(single ? (const void *)be.env.fpu_arith_s : (const void *)be.env.fpu_arith_d);
       forget_cache();   /* the call clobbered the cache registers */
-
-      failure.insn = &insn;
-      failure.entry = a.new_label();
-      failure.slot_join = slot_join;
-      failure.in_slot = in_slot;
-      cop1_failures.push_back(failure);
-      a.test(x86::eax, x86::eax);
-      a.jz(failure.entry);
+      cop1_failure_test(insn, in_slot, slot_join);
       if (single) a.mov(x86::eax, x86::dword_ptr(x86::rbx, be.fpu_result));   /* upper word 0 */
       else        a.mov(x86::rax, x86::qword_ptr(x86::rbx, be.fpu_result));
       fpr_pointer(x86::rcx, be.fpr_full, fd);
@@ -1059,6 +1101,18 @@ private:
          case BJ_JR:
             load(x86::r13d, rs);
             break;
+         case BJ_BC1F: case BJ_BC1T:
+         {
+            /* With CU1 clear the interpreter's branch raises before
+             * anything else: it runs alone, and the block leaves. */
+            Label unusable = a.new_label();
+            a.test(state32(be.cp0_status), 0x20000000);   /* CP0_STATUS_CU1 */
+            a.jz(unusable);
+            cop1_branches.push_back({ &insn, unusable });
+            a.test(state32(be.fcr31), 0x800000);          /* FCR31_CMP_BIT */
+            condition = insn.kind == BJ_BC1T ? x86::CondCode::kNotZero : x86::CondCode::kZero;
+            break;
+         }
          default:   /* BJ_J */
             break;
       }
@@ -1144,8 +1198,9 @@ private:
     * interpreter's function. Otherwise the next block is entered directly
     * if the chain table has it. Nothing can have dropped a block or asked
     * to stop since this block last checked: the only C code that runs
-    * inline without that check is the FPU arithmetic (fpu_arith_s/d), which
-    * changes FCR31 and its result and nothing else. */
+    * inline without that check is the COP1 arithmetic, conversions and
+    * compares (bjit_env.fpu_*), which change FCR31 and fd and nothing
+    * else. */
    void inline_tail(const bjit_insn &insn, uint32_t after, Taken taken, const Label &general)
    {
       const x86::Gp eax = x86::eax;
@@ -1290,7 +1345,8 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->fpr_double, &b->fpr_double)
      && displacement(env->reg + kBaseReg, env->fpr_full, &b->fpr_full)
      && displacement(env->reg + kBaseReg, env->fpr_fs_simple, &b->fpr_fs_simple)
-     && displacement(env->reg + kBaseReg, env->fpu_result, &b->fpu_result);
+     && displacement(env->reg + kBaseReg, env->fpu_result, &b->fpu_result)
+     && displacement(env->reg + kBaseReg, env->fcr31, &b->fcr31);
    b->chain = 0;
    if (ok && env->chain)
    {

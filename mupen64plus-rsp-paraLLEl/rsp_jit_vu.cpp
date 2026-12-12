@@ -766,6 +766,212 @@ void BlockCompiler::vu_add_sub(unsigned op, unsigned vd, const Vec &vs, const Ve
 	bind_if_live(UNIT_ACC_LO, acc);
 }
 
+// VLT, VEQ, VNE, VGE (vcmp.h): VCC_LO = the comparison, which also picks vd
+// from vs or vt. VCO_HI is the "not equal" and VCO_LO the "sign" of an
+// earlier VSUBC or VCH. VCC_HI and VCO are cleared.
+void BlockCompiler::vu_compare(unsigned op, unsigned vd, const Vec &vs, const Vec &vt)
+{
+	Vec eq = vu_read(UNIT_VCO_HI);
+	Vec sign = vu_read(UNIT_VCO_LO);
+	Vec equal = vtmp();
+	Vec le = vtmp();
+	uc.v_cmp_eq_i16(equal, vs, vt);
+
+	switch (op)
+	{
+	case VLT:
+	{
+		Vec lt = vtmp();
+		Vec tie = vtmp();
+		uc.v_cmp_lt_i16(lt, vs, vt);
+		uc.v_and_i32(tie, eq, equal);
+		uc.v_and_i32(tie, sign, tie);
+		uc.v_or_i32(le, lt, tie);
+		break;
+	}
+
+	case VEQ:
+		uc.v_andn_i32(le, eq, equal);
+		break;
+
+	case VNE:
+	{
+		Vec nequal = vtmp();
+		uc.v_cmp_eq_i16(nequal, equal, vu_zero());
+		uc.v_and_i32(le, eq, equal);
+		uc.v_or_i32(le, le, nequal);
+		break;
+	}
+
+	default: // VGE
+	{
+		Vec gt = vtmp();
+		Vec eqsign = vtmp();
+		Vec tie = vtmp();
+		uc.v_cmp_gt_i16(gt, vs, vt);
+		uc.v_and_i32(eqsign, eq, sign);
+		uc.v_andn_i32(tie, eqsign, equal);
+		uc.v_or_i32(le, gt, tie);
+		break;
+	}
+	}
+
+	if (vu_live(UNIT_VR0 + vd) || vu_live(UNIT_ACC_LO))
+	{
+		Vec result = vtmp();
+		uc.v_blendv_u8(result, vt, vs, le);
+		bind_if_live(UNIT_VR0 + vd, result);
+		bind_if_live(UNIT_ACC_LO, result);
+	}
+	if (vu_live(UNIT_VCC_HI) || vu_live(UNIT_VCO_HI) || vu_live(UNIT_VCO_LO))
+	{
+		Vec zero = vu_zero();
+		bind_if_live(UNIT_VCC_HI, zero);
+		bind_if_live(UNIT_VCO_HI, zero);
+		bind_if_live(UNIT_VCO_LO, zero);
+	}
+	bind_if_live(UNIT_VCC_LO, le);
+}
+
+// VCH, VCL, VCR (vch.h, vcl.h, vcr.h): clip tests. Every mask here is a
+// whole-lane flag, so v_blendv_u8 is the same select at every level.
+void BlockCompiler::vu_clip(unsigned op, unsigned vd, const Vec &vs, const Vec &vt)
+{
+	Vec zero = vu_zero();
+	Vec ge = vtmp();
+	Vec le = vtmp();
+	Vec result = vtmp();
+
+	if (op == VCH)
+	{
+		// sign: vs and vt have different signs; vt is negated (two's
+		// complement) where they do.
+		Vec sign = vtmp();
+		Vec negvt = vtmp();
+		Vec diff = vtmp();
+		Vec diff_zero = vtmp();
+		Vec vt_neg = vtmp();
+		Vec diff_gtz = vtmp();
+		Vec diff_gez = vtmp();
+		Vec diff_lez = vtmp();
+		uc.v_xor_i32(sign, vs, vt);
+		uc.v_cmp_lt_i16(sign, sign, zero);
+		uc.v_xor_i32(negvt, vt, sign);
+		uc.v_sub_i16(negvt, negvt, sign);
+		uc.v_sub_i16(diff, vs, negvt);
+		uc.v_cmp_eq_i16(diff_zero, diff, zero);
+		uc.v_cmp_lt_i16(vt_neg, vt, zero);
+		uc.v_cmp_gt_i16(diff_gtz, diff, zero);
+		uc.v_or_i32(diff_gez, diff_gtz, diff_zero);
+		uc.v_cmp_eq_i16(diff_lez, zero, diff_gtz);
+		uc.v_blendv_u8(ge, diff_gez, vt_neg, sign);
+		uc.v_blendv_u8(le, vt_neg, diff_lez, sign);
+
+		Vec vce = vtmp();
+		uc.v_cmp_eq_i16(vce, diff, sign);
+		uc.v_and_i32(vce, vce, sign);
+		if (vu_live(UNIT_VCO_HI))
+		{
+			Vec ne = vtmp();
+			uc.v_or_i32(ne, diff_zero, vce);
+			uc.v_cmp_eq_i16(ne, ne, zero);
+			vu_bind(UNIT_VCO_HI, ne);
+		}
+		if (vu_live(UNIT_VR0 + vd) || vu_live(UNIT_ACC_LO))
+		{
+			Vec select = vtmp();
+			uc.v_blendv_u8(select, ge, le, sign);
+			uc.v_blendv_u8(result, vs, negvt, select);
+		}
+		bind_if_live(UNIT_VCO_LO, sign);
+		bind_if_live(UNIT_VCE, vce);
+	}
+	else if (op == VCL)
+	{
+		// Reads the flags of the VCH before it: keeps the old le where
+		// sign && eq, the old ge where sign || eq.
+		Vec old_ge = vu_read(UNIT_VCC_HI);
+		Vec old_le = vu_read(UNIT_VCC_LO);
+		Vec eq = vu_read(UNIT_VCO_HI);
+		Vec sign = vu_read(UNIT_VCO_LO);
+		Vec vce = vu_read(UNIT_VCE);
+
+		Vec negvt = vtmp();
+		Vec diff = vtmp();
+		Vec ncarry = vtmp();
+		Vec nvce = vtmp();
+		Vec diff_zero = vtmp();
+		uc.v_xor_i32(negvt, vt, sign);
+		uc.v_sub_i16(negvt, negvt, sign);
+		uc.v_sub_i16(diff, vs, negvt);
+		uc.v_adds_u16(ncarry, vs, vt);
+		uc.v_cmp_eq_i16(ncarry, diff, ncarry);
+		uc.v_cmp_eq_i16(nvce, vce, zero);
+		uc.v_cmp_eq_i16(diff_zero, diff, zero);
+
+		Vec case1 = vtmp();
+		Vec case2 = vtmp();
+		Vec le_eq = vtmp();
+		uc.v_and_i32(case1, diff_zero, ncarry);
+		uc.v_and_i32(case1, nvce, case1);
+		uc.v_or_i32(case2, diff_zero, ncarry);
+		uc.v_and_i32(case2, vce, case2);
+		uc.v_or_i32(le_eq, case1, case2);
+
+		Vec ge_eq = vtmp();
+		uc.v_subs_u16(ge_eq, vt, vs);
+		uc.v_cmp_eq_i16(ge_eq, ge_eq, zero);
+
+		Vec do_le = vtmp();
+		Vec do_ge = vtmp();
+		uc.v_andn_i32(do_le, eq, sign);
+		uc.v_blendv_u8(le, old_le, le_eq, do_le);
+		uc.v_or_i32(do_ge, sign, eq);
+		uc.v_blendv_u8(ge, ge_eq, old_ge, do_ge);
+
+		if (vu_live(UNIT_VR0 + vd) || vu_live(UNIT_ACC_LO))
+		{
+			Vec select = vtmp();
+			uc.v_blendv_u8(select, ge, le, sign);
+			uc.v_blendv_u8(result, vs, negvt, select);
+		}
+	}
+	else // VCR
+	{
+		// vt is negated in ones' complement where the signs differ.
+		Vec sign = vtmp();
+		Vec t = vtmp();
+		Vec notvt = vtmp();
+		uc.v_xor_i32(sign, vs, vt);
+		uc.v_srai_i16(sign, sign, 15);
+		uc.v_and_i32(t, vs, sign);
+		uc.v_add_i16(t, t, vt);
+		uc.v_srai_i16(le, t, 15);
+		Vec u = vtmp();
+		uc.v_or_i32(u, vs, sign);
+		uc.v_min_i16(u, u, vt);
+		uc.v_cmp_eq_i16(ge, u, vt);
+		uc.v_xor_i32(notvt, vt, sign);
+		if (vu_live(UNIT_VR0 + vd) || vu_live(UNIT_ACC_LO))
+		{
+			Vec select = vtmp();
+			uc.v_blendv_u8(select, ge, le, sign);
+			uc.v_blendv_u8(result, vs, notvt, select);
+		}
+	}
+
+	if (op != VCH)
+	{
+		bind_if_live(UNIT_VCO_HI, zero);
+		bind_if_live(UNIT_VCO_LO, zero);
+		bind_if_live(UNIT_VCE, zero);
+	}
+	bind_if_live(UNIT_VCC_HI, ge);
+	bind_if_live(UNIT_VCC_LO, le);
+	bind_if_live(UNIT_VR0 + vd, result);
+	bind_if_live(UNIT_ACC_LO, result);
+}
+
 bool BlockCompiler::emit_vu_inline(uint32_t instr)
 {
 	unsigned op = instr & 63;
@@ -790,6 +996,13 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	case VADDC:
 	case VSUBC:
 	case VABS:
+	case VLT:
+	case VEQ:
+	case VNE:
+	case VGE:
+	case VCH:
+	case VCL:
+	case VCR:
 		break;
 
 	case VRCP:
@@ -868,6 +1081,19 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	case VSUBC:
 	case VABS:
 		vu_add_sub(op, vd, s, t);
+		break;
+
+	case VLT:
+	case VEQ:
+	case VNE:
+	case VGE:
+		vu_compare(op, vd, s, t);
+		break;
+
+	case VCH:
+	case VCL:
+	case VCR:
+		vu_clip(op, vd, s, t);
 		break;
 
 	case VMRG:

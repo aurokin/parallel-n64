@@ -2559,6 +2559,7 @@ void Renderer::submit_to_queue()
 
 	if (is_host_coherent)
 	{
+		queue_submits.fetch_add(1, std::memory_order_relaxed);
 		device->submit(stream.cmd, &fence);
 		if (pending_host_visible_render_passes)
 			enqueue_fence_wait(fence);
@@ -2569,6 +2570,7 @@ void Renderer::submit_to_queue()
 		if (pending_host_visible_render_passes)
 			resolve_coherency_gpu_to_host(op, *stream.cmd);
 
+		queue_submits.fetch_add(1, std::memory_order_relaxed);
 		device->submit(stream.cmd, &fence);
 
 		if (pending_host_visible_render_passes)

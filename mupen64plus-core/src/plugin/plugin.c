@@ -28,6 +28,7 @@
 #include "r4300/r4300_core.h"
 #include "../rdp/rdp_core.h"
 #include "../rsp/rsp_core.h"
+#include "../ri/rdram_guard.h"
 
 #include "../vi/vi_controller.h"
 
@@ -204,7 +205,8 @@ static m64p_error plugin_start_input(void)
 }
 
 /* RSP. Each plugin also exposes its register file for savestates. */
-#define DEFINE_RSP(X) \
+extern void cxd4_run_slice(unsigned instructions);
+#define DEFINE_RSP(X, slice, invalidate, private_run) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
@@ -218,12 +220,15 @@ static m64p_error plugin_start_input(void)
         X##InitiateRSP, \
         X##RomClosed, \
         X##GetState, \
-        X##SetState \
+        X##SetState, slice, invalidate, private_run \
     }
 
-DEFINE_RSP(cxd4);
+DEFINE_RSP(cxd4, cxd4_run_slice, NULL, NULL);
 #ifdef HAVE_PARALLEL_RSP
-DEFINE_RSP(parallelRSP);
+extern void parallelRSPRunSlice(unsigned instructions);
+extern void parallelRSPIMEMChanged(void);
+extern unsigned parallelRSPRunPrivate(unsigned instructions);
+DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged, parallelRSPRunPrivate);
 #endif
 
 rsp_plugin_functions rsp;
@@ -258,6 +263,8 @@ static m64p_error plugin_start_rsp(void)
    rsp_info.ProcessAlistList = NULL;
    rsp_info.ProcessRdpList = gfx.processRDPList;
    rsp_info.ShowCFB = gfx.showCFB;
+   rsp_info.BeforeDramWrite = rdram_guard_before_dma;
+   rsp_info.BeforeDramRead = rdram_guard_before_dma_read;
 
    /* call the RSP plugin  */
    rsp.initiateRSP(rsp_info, NULL);
@@ -279,11 +286,15 @@ void plugin_connect_all(enum rsp_plugin_type rsp_plugin)
 #ifdef HAVE_PARALLEL_RSP
       case RSP_PARALLEL:
          rsp = rsp_parallelRSP;
+         if (g_dev.sp.timeslice)
+            DebugMessage(M64MSG_INFO, "paraLLEl-RSP Count-budgeted execution enabled");
          DebugMessage(M64MSG_INFO, "Starting RSP: paraLLEl-RSP");
          break;
 #endif
       default:
          rsp = rsp_cxd4;
+         if (g_dev.sp.timeslice)
+            DebugMessage(M64MSG_INFO, "CXD4 Count-budgeted execution enabled");
          DebugMessage(M64MSG_INFO, "Starting RSP: CXD4");
          break;
    }

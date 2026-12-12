@@ -3,6 +3,7 @@
 #include "ri/ri_controller.h"
 #include "vi/vi_controller.h"
 #include "r4300/r4300_core.h"
+#include "ri/rdram_guard.h"
 #undef NDEBUG
 #include <assert.h>
 #include <string.h>
@@ -31,6 +32,20 @@ static void push(void* opaque, const void* data, size_t size)
     assert(size != 0 && size % 4 == 0);
     /* The real backend writes a whole four-byte frame at each iteration. */
     memset((void*)data, 0x5a, size);
+}
+
+/* Audio handed over from RDRAM the RDP is still writing waits for it: the
+ * scripted drain writes the RDP's result, and the backend must receive it. */
+static unsigned drains;
+static void gpu_finishes(void) { drains++; ram[8] = 0x11223344u; }
+static int reached(uint64_t t) { (void)t; return 0; }
+static void wait_for(uint64_t t) { (void)t; gpu_finishes(); }
+static const struct rdram_guard_renderer gpu = { gpu_finishes, reached, wait_for };
+static uint32_t handed_first;
+static void push_copy(void* opaque, const void* data, size_t size)
+{
+    (void)opaque; (void)size;
+    memcpy(&handed_first, data, 4);
 }
 
 static void check_span(struct ai_controller* ai, uint32_t addr, uint32_t length,
@@ -87,5 +102,22 @@ int main(void)
     write_ai_regs(&ai, AI_DRAM_ADDR_REG * 4, 0xa000003f, ~0u);
     write_ai_regs(&ai, AI_LEN_REG * 4, 0xffffffff, ~0u);
     assert(ai.fifo[1].address == 0x38 && ai.fifo[1].length == 0xfffffff8u);
+
+    {
+        struct ai_controller guarded = {0};
+        uint32_t remaining;
+        init_ai(&guarded, NULL, NULL, push_copy, NULL, &ri, &vi, 0);
+        memset(ram, 0, sizeof(ram));
+        rdram_guard_set_renderer(&gpu);
+        rdram_guard_set_enabled(1);
+        rdram_guard_mark_output(32, 8);
+        guarded.fifo[0].address = 32;
+        guarded.fifo[0].length = 16;
+        guarded.fifo[0].duration = 0;
+        guarded.last_read = 16;
+        read_ai_regs(&guarded, AI_LEN_REG * 4, &remaining);
+        assert(drains == 1 && handed_first == 0x11223344u && !rdram_guard_pending());
+        rdram_guard_set_enabled(0);
+    }
     return 0;
 }

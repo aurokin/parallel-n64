@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "../ri/rdram_guard.h"
 #include "si_controller.h"
 
 #include "../api/m64p_types.h"
@@ -51,6 +52,7 @@ static void dma_si_write(struct si_controller* si)
       return;
    }
 
+   rdram_guard_before_dma_read(si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC), PIF_RAM_SIZE);
    for (i = 0; i < PIF_RAM_SIZE; i += 4)
    {
       const uint32_t dram_i = (si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC))+i;
@@ -85,6 +87,7 @@ static void dma_si_read(struct si_controller* si)
 
    update_pif_read(si);
 
+   rdram_guard_before_dma(si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC), PIF_RAM_SIZE);
    for (i = 0; i < PIF_RAM_SIZE; i += 4)
    {
       const uint32_t dram_i = (si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC))+i;

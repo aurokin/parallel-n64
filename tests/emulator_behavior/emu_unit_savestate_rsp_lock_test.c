@@ -49,9 +49,19 @@ void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void cp0_update_count(void) { }
-int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
+static uint32_t slice_due;
+int save_eventqueue_infos(char* data) {
+    uint32_t queue[] = {RSP_SLICE_INT, slice_due, UINT32_MAX};
+    if (slice_due) { memcpy(data, queue, sizeof(queue)); return sizeof(queue); }
+    memset(data, 0xff, 4); return 4;
+}
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
-void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { assert((unsigned char)data[0] == 0xff); }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void remove_event(int type) { (void)type; }
+int has_interrupt_event(int type) { return type == RSP_SLICE_INT && slice_due; }
+void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { uint32_t type; memcpy(&type, data, 4);
+    slice_due = 0;
+    if (type == RSP_SLICE_INT) memcpy(&slice_due, data + 4, 4); }
 void StateChanged(m64p_core_param param, int value)
 {
     if (param == M64CORE_STATE_LOADCOMPLETE)
@@ -171,6 +181,25 @@ int main(void)
     data[0] ^= 1;
     assert(!savestates_load_m64p(data, size));
     assert(g_dev.sp.rsp_task_locked == 1);
+    free(data);
+    plugin_clean = 1;
+    g_dev.sp.timeslice = g_dev.sp.active = 1;
+    cp0[CP0_COUNT_REG] = 0x123456;
+    g_dev.sp.last_count = cp0[CP0_COUNT_REG] - 7;
+    g_dev.sp.phase = 2;
+    slice_due = cp0[CP0_COUNT_REG] + 41;
+    plugin.pending_branch = 1;
+    plugin.branch_target = 0x228;
+    data = save(&size);
+    g_dev.sp.active = g_dev.sp.phase = g_dev.sp.last_count = slice_due = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.sp.active && g_dev.sp.last_count == 0x12344f && g_dev.sp.phase == 2);
+    assert(slice_due == 0x12347f && loaded.pending_branch && loaded.branch_target == 0x228);
+    again = save(&size2);
+    assert(size == size2 && memcmp(again,data,size) == 0);
+    free(again);
+    g_dev.sp.timeslice = 0;
+    assert(!savestates_load_m64p(data, size));
     free(data);
     return 0;
 }

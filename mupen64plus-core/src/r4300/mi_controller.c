@@ -24,6 +24,8 @@
 #include <string.h>
 
 #include "cp0.h"
+#include "main/device.h"
+#include "main/main.h"
 #include "interrupt.h"
 #include "r4300.h"
 #include "r4300_core.h"
@@ -78,6 +80,7 @@ int read_mi_regs(void* opaque, uint32_t address, uint32_t* value)
     struct r4300_core* r4300 = (struct r4300_core*)opaque;
     uint32_t reg = mi_reg(address);
 
+    rsp_sync(&g_dev.sp);
     *value = (reg < MI_REGS_COUNT) ? r4300->mi.regs[reg] : 0u;
 
     return 0;
@@ -89,6 +92,7 @@ int write_mi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
     uint32_t reg = mi_reg(address);
     const uint32_t* cp0_regs = r4300_cp0_regs();
 
+    rsp_sync(&g_dev.sp);
     switch(reg)
     {
     case MI_INIT_MODE_REG:

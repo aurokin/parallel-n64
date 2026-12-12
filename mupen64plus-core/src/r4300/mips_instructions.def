@@ -953,6 +953,7 @@ static void deliver_interrupt_after_mtc0(void)
 DECLARE_INSTRUCTION(MTC0)
 {
   int refetch = 0;
+  const uint64_t latch_before = cp0_latch;
   if (check_cop0_unusable()) return;
   /* Every MTC0 updates the latch, even for nonexistent registers. */
   cp0_latch = (uint64_t)rrt;
@@ -986,12 +987,32 @@ DECLARE_INSTRUCTION(MTC0)
     case CP0_BADVADDR_REG:
       break;
     case CP0_COUNT_REG:
+    {
+      /* An event due by now was due before this instruction, and is serviced
+       * against the old Count: translate_event_queue queues Compare afresh
+       * from the new Count, which would drop a match already passed. When
+       * servicing it takes an exception (or a reset), that is the boundary
+       * before this instruction (ares cpu/cpu.cpp instruction() takes a
+       * pending interrupt before it executes anything): EPC is this MTC0, or
+       * the branch with BD set in a delay slot, nothing is written, and the
+       * handler's ERET runs the write. PC is the vector by then, so the
+       * operand, which the cached interpreter and the recompiler read
+       * through PC, is read first and PC is not advanced. */
+      const uint32_t count = (uint32_t)rrt32;
+      const uint32_t this_instruction = PCADDR;
       cp0_update_count();
       interrupt_unsafe_state = 1;
       if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
       interrupt_unsafe_state = 0;
-      translate_event_queue(rrt32);   /* also writes Count */
+      if (PCADDR != this_instruction)
+      {
+         cp0_latch = latch_before;
+         take_deferred_frame_end();
+         return;
+      }
+      translate_event_queue(count);   /* also writes Count */
       break;
+    }
     case CP0_ENTRYHI_REG:
       /* ASID 7:0, VPN2 39:13, region 63:62. */
       if (((rrt32 ^ g_cp0_regs[CP0_ENTRYHI_REG]) & 0xFF) != 0)

@@ -42,6 +42,10 @@ struct alignas(64) Context
 {
 	CPUState state;
 	Constants k;
+	// Under the instruction budget: the instruction of the region in
+	// state.resume_entry to continue at, written by the region when it runs
+	// out of budget and consumed by its entry. Zero means "from the start".
+	uint32_t resume_index = 0;
 };
 
 struct CodegenLevel
@@ -98,8 +102,10 @@ enum : unsigned
 class BlockCompiler
 {
 public:
+	// `budgeted` compiles the region for the instruction budget
+	// (CPUState::remaining): see emit_budget_check.
 	BlockCompiler(asmjit::ujit::UniCompiler &uc, asmjit::FuncNode *func, const CodegenLevel &level,
-	              const uint32_t *imem, unsigned base_word, unsigned count);
+	              const uint32_t *imem, unsigned base_word, unsigned count, bool budgeted);
 
 	void emit();
 
@@ -143,6 +149,7 @@ private:
 	asmjit::ujit::UniCompiler &uc;
 	asmjit::FuncNode *func;
 	const CodegenLevel &level;
+	const bool budgeted;
 
 	// Region.
 	uint32_t words[MAX_REGION];
@@ -168,6 +175,17 @@ private:
 	unsigned cur = 0;
 	unsigned run_start = 0;
 	std::vector<std::function<void()>> deferred;
+
+	// Instruction budget (only when `budgeted`).
+	Gp credit;      // instructions left in the slice
+	Gp poll_head;   // target of the last taken polling backedge, or -1
+	Gp poll_credit; // `credit` at that backedge
+	struct ResumePoint
+	{
+		unsigned index;
+		Label stub;
+	};
+	std::vector<ResumePoint> resume_points;
 
 	// Scalar register cache: one virtual register per MIPS register, valid
 	// inside a basic block.
@@ -204,6 +222,11 @@ private:
 	void emit_delay_slot(unsigned i);
 	void emit_impossible_delay_slot(unsigned i);
 	void emit_end_of_block();
+	void emit_pending_branch(const Info &last);
+	void emit_budget_check(unsigned i);
+	void emit_resume_dispatch(const Gp &index, size_t first, size_t last);
+	void emit_polling_repeat(unsigned i);
+	unsigned polling_period(unsigned head, unsigned slot) const;
 	void emit_exit_dynamic(unsigned i, const Gp &mode);
 	void emit_chain(const Gp &pc);
 	void emit_chain(uint32_t pc);

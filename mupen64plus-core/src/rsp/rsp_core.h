@@ -92,6 +92,9 @@ struct rsp_core
     uint32_t regs2[SP_REGS2_COUNT];
     uint32_t rsp_task_locked;
     uint32_t audio_signal;
+    /* CXD4's optional Count scheduler: last synchronization point, issue
+     * clock remainder (thirds), and whether to finish a graphics frame. */
+    unsigned timeslice, active, last_count, phase, graphics;
 
     struct r4300_core* r4300;
     struct rdp_core* dp;
@@ -115,6 +118,21 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 int read_rsp_regs2(void* opaque, uint32_t address, uint32_t* value);
 int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
+/* Time-slice counters for the unload log; the frontend resets them per
+ * session. */
+struct rsp_slice_stats
+{
+   uint64_t wakes;          /* periodic slice events */
+   uint64_t syncs;          /* catch-ups at CPU accesses to RSP/RDP state */
+   uint64_t idle_batches;   /* wakes that issued idle-batched instructions */
+   uint64_t idle_skipped;   /* periodic wakes those batches made unnecessary */
+   uint64_t idle_issued;    /* instructions issued ahead by idle batching */
+};
+extern struct rsp_slice_stats rsp_slice_stats;
+
+void rsp_sync(struct rsp_core *sp);
+void rsp_slice_event(struct rsp_core *sp);
+void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid);
 void do_SP_Task(struct rsp_core* sp);
 
 void rsp_interrupt_event(struct rsp_core* sp);

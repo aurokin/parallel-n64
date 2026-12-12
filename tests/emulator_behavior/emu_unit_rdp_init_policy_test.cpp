@@ -149,6 +149,27 @@ static void test_clear_deinit_state_idempotency()
 }
 }
 
+// The option picks the thread, except that hi-res keying under the RDRAM
+// guard always needs the emulation thread; each emulation-thread choice says
+// why, for the log.
+static void test_command_thread_choice()
+{
+	const CommandThreadChoice worker = choose_command_thread(false, false);
+	check(worker.thread == CommandThread::Worker && worker.reason == nullptr, "worker by default");
+
+	const CommandThreadChoice option = choose_command_thread(true, false);
+	check(option.thread == CommandThread::Emulation && option.reason != nullptr,
+	      "the option moves commands to the emulation thread");
+
+	const CommandThreadChoice keying = choose_command_thread(false, true);
+	check(keying.thread == CommandThread::Emulation && keying.reason != nullptr,
+	      "hi-res keying under the guard overrides the worker option");
+
+	const CommandThreadChoice both = choose_command_thread(true, true);
+	check(both.thread == CommandThread::Emulation && both.reason == keying.reason,
+	      "the keying requirement is reported when both apply");
+}
+
 int main()
 {
 	test_init_prerequisite_checks();
@@ -156,6 +177,7 @@ int main()
 	test_host_memory_import_plan();
 	test_ensure_frontend_device_supported();
 	test_clear_deinit_state_idempotency();
+	test_command_thread_choice();
 	std::cout << "emu_unit_rdp_init_policy_test: PASS" << std::endl;
 	return 0;
 }

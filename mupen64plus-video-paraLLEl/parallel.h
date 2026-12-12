@@ -28,6 +28,8 @@ void parallel_power_on(void);
  * two bits per halfword ("PRHR"; set with NULL restores the power-on 3s). */
 #define PARALLEL_DP_INGEST_STATE_SIZE 176
 void parallel_savestate_sync(void);
+void parallel_get_live_rdp(unsigned char *payload);
+void parallel_set_live_rdp(const unsigned char *payload);
 int parallel_get_dp_ingest(unsigned char *out);
 void parallel_set_dp_ingest(const unsigned char *in);
 void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size);
@@ -63,6 +65,7 @@ void parallel_set_native_tex_rect(bool enable);
 void parallel_set_hires_textures(bool enable);
 void parallel_set_hires_filter(unsigned filter);
 void parallel_set_hires_memory(unsigned mb);
+void parallel_set_commands_on_emulation_thread(bool enable);
 void parallel_set_hires_cache_path(const char *path);
 /* Reads a canonical 64-byte ROM header before frontend name normalization. */
 void parallel_set_hires_rom_header(const uint8_t *header64);

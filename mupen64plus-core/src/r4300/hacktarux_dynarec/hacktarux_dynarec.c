@@ -41,6 +41,7 @@
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
 #include "r4300/exception.h"
+#include "ri/rdram_guard.h"
 #include "r4300/interrupt.h"
 #include "r4300/r4300.h"
 #include "r4300/macros.h"
@@ -1045,6 +1046,85 @@ static void gencheck_code_store(void)
    patch_jump8(not_compiled);
    patch_jump8(not_code_page);
 }
+
+/* RDRAM test before an inline access, with the guest address in EAX and EBX.
+ * ZF selects the inline access: a kseg0/kseg1 RDRAM address while `tag`
+ * shows nothing relevant marked by the RDP access guard (one compare, the
+ * same cost as the plain test against 0x80000000), or such an address in a
+ * 4 KiB page whose byte in `pages` is zero. Otherwise the access calls the
+ * bank handler, which the guard has routed through its check
+ * (ri/rdram_guard.h). Stores pass the any-mark tag and pages, loads the
+ * output ones. The caller's hand-counted jumps start after this sequence.
+ * Clobbers EAX and, on x86-64, RDI; every register is free here. */
+static void gencheck_rdram_access(const uint32_t *tag, const uint8_t *pages, uint32_t align)
+{
+   unsigned int unguarded, not_rdram;
+
+   and_eax_imm32(0xDF800000 | align);
+#ifdef __x86_64__
+   cmp_xreg32_m32rel(EAX, (unsigned int *)tag);
+#else
+   cmp_reg32_m32(EAX, (unsigned int *)tag);
+#endif
+   je_rj(0);
+   unguarded = code_length;
+
+   cmp_eax_imm32(0x80000000);
+   jne_rj(0);
+   not_rdram = code_length;
+
+   mov_reg32_reg32(EAX, EBX);
+   shr_reg32_imm8(EAX, RDRAM_GUARD_PAGE_SHIFT);
+   and_eax_imm32(RDRAM_GUARD_PAGES - 1);
+#ifdef __x86_64__
+   mov_reg64_imm64(RDI, (uint64_t) pages);
+   cmp_preg64preg64_imm8(RAX, RDI, 0);
+#else
+   cmp_preg32pimm32_imm8(EAX, (unsigned int) pages, 0);
+#endif
+   patch_jump8(not_rdram);
+   patch_jump8(unguarded);
+}
+
+static void gencheck_rdram_store(uint32_t align)
+{
+   gencheck_rdram_access(&rdram_guard_fast_tag, rdram_guard_page, align);
+}
+
+static void gencheck_rdram_load(uint32_t align)
+{
+   gencheck_rdram_access(&rdram_guard_read_tag, rdram_guard_read_page, align);
+}
+
+#ifdef __x86_64__
+/* The same test for the x86-64 LB/LH/LW/LBU/LHU/LWU forms, which keep the
+ * address in allocated registers: gpr1 (scratch, address copy), gpr2 (the
+ * address, preserved) and base1 (the read table, restored before the jump
+ * that follows). ZF selects the inline load. Registers are 0-7 and base1 is
+ * never RSP or RBP (lru_base_register), so the SIB form below is valid. */
+static void gencheck_rdram_load_reg(int gpr1, int gpr2, int base1, void (**table)(void), uint32_t align)
+{
+   unsigned int unguarded, not_rdram;
+
+   and_reg32_imm32(gpr1, 0xDF800000 | align);
+   cmp_xreg32_m32rel(gpr1, (unsigned int *)&rdram_guard_read_tag);
+   je_rj(0);
+   unguarded = code_length;
+
+   cmp_reg32_imm32(gpr1, 0x80000000);
+   jne_rj(0);
+   not_rdram = code_length;
+
+   mov_reg32_reg32(gpr1, gpr2);
+   shr_reg32_imm8(gpr1, RDRAM_GUARD_PAGE_SHIFT);
+   and_reg32_imm32(gpr1, RDRAM_GUARD_PAGES - 1);
+   mov_reg64_imm64(base1, (uint64_t) rdram_guard_read_page);
+   cmp_preg64preg64_imm8(gpr1, base1, 0);
+   mov_reg64_imm64(base1, (uint64_t) table); /* MOV leaves the flags */
+   patch_jump8(not_rdram);
+   patch_jump8(unguarded);
+}
+#endif
 
 /* SD and SDC1 write two words: check the second as well. The first check
  * clobbers EAX, so the address goes through code_store_address. */
@@ -2451,8 +2531,7 @@ void genldl(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -2508,8 +2587,7 @@ void genlb(void)
    mov_reg64_imm64(base1, (uint64_t) readmemb);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemb, 0);
    }
    else
    {
@@ -2543,8 +2621,7 @@ void genlb(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -2593,8 +2670,7 @@ void genlh(void)
    mov_reg64_imm64(base1, (uint64_t) readmemh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000 | 1);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemh, 1);
    }
    else
    {
@@ -2633,8 +2709,7 @@ void genlh(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -2672,6 +2747,15 @@ static void compile_generic_word_access(void)
 {
    PC->reg_cache_infos.generic_word_access = 1;
    dynarec_compile_entry();
+}
+
+/* The direct path tests the address alone. With the RDP access guard on
+ * (ri/rdram_guard.h) an access to a marked page has to reach its bank
+ * handler, which the ordinary emitters' test arranges, so they compile every
+ * access then. The guard is switched at content load, before any block. */
+static int direct_word_access_enabled(void)
+{
+   return g_dev.r4300.recomp.fast_memory && !rdram_guard_enabled();
 }
 
 /* Keep the lexical register cache across direct data RAM accesses. A slow
@@ -2764,7 +2848,7 @@ void genlw(void)
    unsigned int misaligned = 0;
 #ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
    if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
-       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram)) {
+       direct_word_access_enabled() && near_register_file(g_dev.ri.rdram.dram)) {
       gen_direct_word_access(0, 0);
       return;
    }
@@ -2779,8 +2863,7 @@ void genlw(void)
    mov_reg64_imm64(base1, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000 | 3);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmem, 3);
    }
    else
    {
@@ -2819,8 +2902,7 @@ void genlw(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -2867,8 +2949,7 @@ void genlbu(void)
    mov_reg64_imm64(base1, (uint64_t) readmemb);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemb, 0);
    }
    else
    {
@@ -2903,8 +2984,7 @@ void genlbu(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -2955,8 +3035,7 @@ void genlhu(void)
    mov_reg64_imm64(base1, (uint64_t) readmemh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000 | 1);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmemh, 1);
    }
    else
    {
@@ -2996,8 +3075,7 @@ void genlhu(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -3053,8 +3131,7 @@ void genlwu(void)
    mov_reg64_imm64(base1, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_reg32_imm32(gpr1, 0xDF800000 | 3);
-      cmp_reg32_imm32(gpr1, 0x80000000);
+      gencheck_rdram_load_reg(gpr1, gpr2, base1, readmem, 3);
    }
    else
    {
@@ -3092,8 +3169,7 @@ void genlwu(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -3143,8 +3219,7 @@ void gensb(void)
    mov_reg64_imm64(RSI, (uint64_t) writememb);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {
@@ -3180,8 +3255,7 @@ void gensb(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {
@@ -3232,8 +3306,7 @@ void gensh(void)
    mov_reg64_imm64(RSI, (uint64_t) writememh);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 1);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(1);
    }
    else
    {
@@ -3274,8 +3347,7 @@ void gensh(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {
@@ -3321,7 +3393,7 @@ void gensw(void)
    unsigned int misaligned = 0;
 #ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
    if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
-       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram) &&
+       direct_word_access_enabled() && near_register_file(g_dev.ri.rdram.dram) &&
        near_register_file(invalid_code)) {
       gen_direct_word_access(1, 0);
       return;
@@ -3339,8 +3411,7 @@ void gensw(void)
    mov_reg64_imm64(RSI, (uint64_t) writemem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 3);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(3);
    }
    else
    {
@@ -3380,8 +3451,7 @@ void gensw(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {
@@ -3424,6 +3494,24 @@ void genswr(void)
    gencallinterp((native_type)cached_interpreter_table.SWR, 0);
 }
 
+#ifndef __x86_64__
+/* LWC1's slow path. The read handlers store a zero-extended 64-bit value
+ * through rdword, so rdword must not point at the 32-bit FPR slot: the upper
+ * half would overwrite the neighbouring single register (FR=0) or the upper
+ * half of a double (FR=1). As the interpreter does, read into a temporary and
+ * leave the register alone when the access raised an exception. */
+static float *lwc1_target;
+
+static void lwc1_slow(void)
+{
+   uint64_t value;
+   rdword = &value;
+   readmem[address >> 16]();
+   if (address)
+      *(uint32_t *)lwc1_target = (uint32_t)value;
+}
+#endif
+
 void genlwc1(void)
 {
 #ifdef INTERPRET_LWC1
@@ -3431,7 +3519,7 @@ void genlwc1(void)
 #else
 #if defined(__x86_64__) && !defined(DYNAREC_CHECK_BASE_SIGN_EXTENSION)
    if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
-       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram))
+       direct_word_access_enabled() && near_register_file(g_dev.ri.rdram.dram))
    {
       gen_direct_word_access(0, 1);
       return;
@@ -3453,8 +3541,7 @@ void genlwc1(void)
    mov_reg64_imm64(RSI, (uint64_t) readmem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 3);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(3);
    }
    else
    {
@@ -3484,13 +3571,14 @@ void genlwc1(void)
    mov_xreg64_m64rel(RBX, (uint64_t *)(&reg_cop1_simple[dst->f.lf.ft])); // 7
    mov_preg64_reg32(RBX, EAX); // 2
 #else
+   unsigned int inline_load, done;
+
    mov_eax_memoffs32((unsigned int *)(&reg[dst->f.lf.base]));
    add_eax_imm32((int)dst->f.lf.offset);
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -3498,21 +3586,24 @@ void genlwc1(void)
       mov_reg32_preg32x4pimm32(EAX, EAX, (unsigned int)readmem);
       cmp_reg32_imm32(EAX, (unsigned int)read_rdram);
    }
-   je_rj(42);
+   je_rj(0);
+   inline_load = code_length;
 
-   mov_m32_imm32((unsigned int *)(&PC), (unsigned int)(dst+1)); // 10
-   mov_m32_reg32((unsigned int *)(&address), EBX); // 6
-   mov_reg32_m32(EDX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft])); // 6
-   mov_m32_reg32((unsigned int *)(&rdword), EDX); // 6
-   shr_reg32_imm8(EBX, 16); // 3
-   mov_reg32_preg32x4pimm32(EBX, EBX, (unsigned int)readmem); // 7
-   call_reg32(EBX); // 2
-   jmp_imm_short(20); // 2
+   mov_m32_imm32((unsigned int *)(&PC), (unsigned int)(dst+1));
+   mov_m32_reg32((unsigned int *)(&address), EBX);
+   mov_reg32_m32(EDX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft]));
+   mov_m32_reg32((unsigned int *)(&lwc1_target), EDX);
+   mov_reg32_imm32(EAX, (unsigned int)lwc1_slow);
+   call_reg32(EAX);
+   jmp_imm_short(0);
+   done = code_length;
 
-   and_reg32_imm32(EBX, 0x7FFFFF); // 6
-   mov_reg32_preg32pimm32(EAX, EBX, (unsigned int)g_dev.ri.rdram.dram); // 6
-   mov_reg32_m32(EBX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft])); // 6
-   mov_preg32_reg32(EBX, EAX); // 2
+   patch_jump8(inline_load);
+   and_reg32_imm32(EBX, 0x7FFFFF);
+   mov_reg32_preg32pimm32(EAX, EBX, (unsigned int)g_dev.ri.rdram.dram);
+   mov_reg32_m32(EBX, (unsigned int*)(&reg_cop1_simple[dst->f.lf.ft]));
+   mov_preg32_reg32(EBX, EAX);
+   patch_jump8(done);
 #endif
 #endif
 }
@@ -3538,8 +3629,7 @@ void genldc1(void)
    mov_reg64_imm64(RSI, (uint64_t) readmemd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 7);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(7);
    }
    else
    {
@@ -3576,8 +3666,7 @@ void genldc1(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(0);
    }
    else
    {
@@ -3626,8 +3715,7 @@ void genld(void)
    mov_reg64_imm64(RSI, (uint64_t) readmemd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 7);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_load(7);
    }
    else
    {
@@ -3671,7 +3759,7 @@ void genswc1(void)
 #else
 #if defined(__x86_64__) && !defined(DYNAREC_CHECK_BASE_SIGN_EXTENSION)
    if (!dst->reg_cache_infos.generic_word_access && !emitting_delay_slot &&
-       g_dev.r4300.recomp.fast_memory && near_register_file(g_dev.ri.rdram.dram) &&
+       direct_word_access_enabled() && near_register_file(g_dev.ri.rdram.dram) &&
        near_register_file(invalid_code))
    {
       gen_direct_word_access(1, 1);
@@ -3696,8 +3784,7 @@ void genswc1(void)
    mov_reg64_imm64(RSI, (uint64_t) writemem);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 3);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(3);
    }
    else
    {
@@ -3736,8 +3823,7 @@ void genswc1(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {
@@ -3789,8 +3875,7 @@ void gensdc1(void)
    mov_reg64_imm64(RSI, (uint64_t) writememd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 7);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(7);
    }
    else
    {
@@ -3831,8 +3916,7 @@ void gensdc1(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {
@@ -3886,8 +3970,7 @@ void gensd(void)
    mov_reg64_imm64(RSI, (uint64_t) writememd);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000 | 7);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(7);
    }
    else
    {
@@ -3930,8 +4013,7 @@ void gensd(void)
    mov_reg32_reg32(EBX, EAX);
    if(g_dev.r4300.recomp.fast_memory)
    {
-      and_eax_imm32(0xDF800000);
-      cmp_eax_imm32(0x80000000);
+      gencheck_rdram_store(0);
    }
    else
    {

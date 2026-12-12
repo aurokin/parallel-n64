@@ -23,6 +23,7 @@
 #pragma once
 
 #include <thread>
+#include <atomic>
 #include <mutex>
 #include <condition_variable>
 #include <vector>
@@ -47,6 +48,11 @@ public:
 
 	void enqueue_command(unsigned num_words, const uint32_t *words);
 
+	// Statistics: commands that found the worker asleep on an empty ring, and
+	// its 500 us idle timeouts.
+	uint64_t get_wakes() const { return wakes.load(std::memory_order_relaxed); }
+	uint64_t get_idle_timeouts() const { return idle_timeouts.load(std::memory_order_relaxed); }
+
 private:
 	CommandProcessor *processor = nullptr;
 	std::thread thr;
@@ -57,6 +63,8 @@ private:
 	uint64_t write_count = 0;
 	uint64_t read_count = 0;
 	uint64_t completed_count = 0;
+	std::atomic<uint64_t> wakes{0};
+	std::atomic<uint64_t> idle_timeouts{0};
 
 	void thread_loop();
 	void teardown_thread();

@@ -133,6 +133,7 @@ struct CPU::Impl
 
 	void flush_code()
 	{
+		ctx.state.resume_entry = nullptr;
 		memset(blocks, 0, sizeof(blocks));
 		for (auto &map : cached_blocks)
 			map.clear();
@@ -148,6 +149,9 @@ struct CPU::Impl
 		if (!state.dirty_blocks)
 			return;
 
+		// The suspended region may be one of those dropped below.
+		state.resume_entry = nullptr;
+
 		for (unsigned i = 0; i < CODE_BLOCKS; i++)
 		{
 			if (state.dirty_blocks & (1 << i))
@@ -160,13 +164,14 @@ struct CPU::Impl
 		state.dirty_blocks = 0;
 	}
 
-	// FNV-1 over the region's words, its position and its length.
+	// FNV-1 over the region's words, its position, its length and whether
+	// it is compiled for the instruction budget.
 	uint64_t hash_imem(unsigned pc, unsigned count) const
 	{
 		const uint32_t *data = ctx.state.imem + pc;
 		uint64_t h = 0xcbf29ce484222325ull;
 		h = (h * 0x100000001b3ull) ^ pc;
-		h = (h * 0x100000001b3ull) ^ count;
+		h = (h * 0x100000001b3ull) ^ (count | (unsigned(ctx.state.budgeted) << 16));
 		for (unsigned i = 0; i < count; i++)
 			h = (h * 0x100000001b3ull) ^ data[i];
 		return h;
@@ -174,6 +179,18 @@ struct CPU::Impl
 
 	unsigned analyze_static_end(unsigned pc, unsigned end) const;
 	BlockFn compile(unsigned word_pc, unsigned count);
+
+	// The region a budgeted run stopped inside, to enter again; null when
+	// the run continues from state.pc through the dispatcher. Either way the
+	// stale index of a suspension that was since discarded is dropped.
+	BlockFn take_resume()
+	{
+		BlockFn block = reinterpret_cast<BlockFn>(ctx.state.resume_entry);
+		ctx.state.resume_entry = nullptr;
+		if (!block)
+			ctx.resume_index = 0;
+		return block;
+	}
 
 	BlockFn get_block(uint32_t pc)
 	{
@@ -322,7 +339,7 @@ BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count)
 	uc.init_vec_width(VecWidth::k128);
 
 	FuncNode *func = uc.add_func(FuncSignature::build<uint32_t, void *>());
-	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count);
+	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count, ctx.state.budgeted);
 	compiler.emit();
 	uc.end_func();
 	uc.finalize();
@@ -375,6 +392,17 @@ void CPU::set_codegen_level(unsigned level)
 	impl->flush_code();
 }
 
+void CPU::set_budgeted(bool enabled)
+{
+	if (enabled == state->budgeted)
+		return;
+	state->budgeted = enabled;
+	state->resume_entry = nullptr;
+	// The two kinds of region share the content-hash cache, keyed apart, but
+	// not the direct table.
+	memset(impl->blocks, 0, sizeof(impl->blocks));
+}
+
 void CPU::invalidate_imem()
 {
 	for (unsigned i = 0; i < CODE_BLOCKS; i++)
@@ -385,9 +413,11 @@ void CPU::invalidate_imem()
 ReturnMode CPU::run()
 {
 	impl->invalidate_code();
+	BlockFn block = impl->take_resume();
 	for (;;)
 	{
-		BlockFn block = impl->get_block(state->pc);
+		if (!block)
+			block = impl->get_block(state->pc);
 		uint32_t ret = block(&impl->ctx);
 		switch (ret)
 		{
@@ -400,6 +430,12 @@ ReturnMode CPU::run()
 #endif
 			return MODE_BREAK;
 
+		case MODE_BUDGET:
+			// Out of budget inside the region: continue there next time.
+			if (impl->ctx.resume_index)
+				state->resume_entry = reinterpret_cast<void *>(block);
+			return MODE_BUDGET;
+
 		case MODE_CHECK_FLAGS:
 		case MODE_DMA_READ:
 			return static_cast<ReturnMode>(ret);
@@ -407,6 +443,7 @@ ReturnMode CPU::run()
 		default:
 			break;
 		}
+		block = nullptr;
 	}
 }
 
@@ -462,8 +499,8 @@ static inline int32_t sr_offset(unsigned r)
 #define STATE_OFFSET(field) int32_t(offsetof(CPUState, field))
 
 BlockCompiler::BlockCompiler(UniCompiler &uc_, FuncNode *func_, const CodegenLevel &level_, const uint32_t *imem,
-                             unsigned base_word_, unsigned count_)
-    : uc(uc_), func(func_), level(level_), base_word(base_word_), count(count_)
+                             unsigned base_word_, unsigned count_, bool budgeted_)
+    : uc(uc_), func(func_), level(level_), budgeted(budgeted_), base_word(base_word_), count(count_)
 {
 	if (count == 0 || count > MAX_REGION)
 		abort();
@@ -679,7 +716,8 @@ BlockCompiler::Flow BlockCompiler::flow_after(unsigned i) const
 
 // Reachability from the region's entry, and liveness of the vector units.
 // A path that leaves the region reads everything, since the state must be
-// complete in memory there.
+// complete in memory there. Under the instruction budget the region can be
+// left before any instruction, so every unit is live everywhere.
 void BlockCompiler::analyze()
 {
 	std::vector<unsigned> work;
@@ -721,7 +759,7 @@ void BlockCompiler::analyze()
 			if (flow.jumps)
 				out |= live_in[flow.target];
 
-			UnitMask in = effect[n].use | (out & ~effect[n].kill);
+			UnitMask in = budgeted ? UNIT_ALL : effect[n].use | (out & ~effect[n].kill);
 			if (out != live_out[n] || in != live_in[n])
 			{
 				live_out[n] = out;
@@ -863,6 +901,8 @@ void BlockCompiler::set_bool(const Gp &dst, const UniCondition &condition)
 void BlockCompiler::emit_chain(const Gp &pc)
 {
 	uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), pc);
+	if (budgeted)
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), credit);
 	Gp mode = uc.new_gp32("mode");
 	uc.mov(mode, Imm(MODE_ENTER));
 	uc.ret(mode);
@@ -893,6 +933,35 @@ void BlockCompiler::emit()
 	uc.mov(indirect, Imm(0));
 	uc.mov(ill_cond, Imm(0));
 	uc.mov(ill_indirect, Imm(0));
+
+	if (budgeted)
+	{
+		credit = uc.new_gp32("credit");
+		poll_head = uc.new_gp32("poll_head");
+		poll_credit = uc.new_gp32("poll_credit");
+		uc.load_u32(credit, mem_ptr(st, STATE_OFFSET(remaining)));
+		uc.mov(poll_head, Imm(-1));
+		uc.mov(poll_credit, Imm(0));
+
+		// A region suspended at one of its later instructions continues
+		// there (emit_budget_check). The first instruction has no resume
+		// point: the dispatcher enters the region for it.
+		bool resumable = false;
+		for (unsigned i = 1; i < count; i++)
+			resumable = resumable || reach[i];
+		if (resumable)
+		{
+			Gp index = uc.new_gp32("resume");
+			Label dispatch = uc.new_label();
+			uc.load_u32(index, mem_ptr(st, int32_t(offsetof(Context, resume_index))));
+			uc.j(dispatch, test_nz(index));
+			deferred.push_back([this, index, dispatch] {
+				uc.bind(dispatch);
+				uc.store_zero_u32(mem_ptr(st, int32_t(offsetof(Context, resume_index))));
+				emit_resume_dispatch(index, 0, resume_points.size());
+			});
+		}
+	}
 
 	for (unsigned i = 0; i < count; i++)
 		if (entry[i] && reach[i])
@@ -925,6 +994,8 @@ void BlockCompiler::emit()
 		open = true;
 
 		cur = i;
+		if (budgeted)
+			emit_budget_check(i);
 		emit_instruction(i);
 
 		const Info &inf = info[i];
@@ -1019,6 +1090,8 @@ void BlockCompiler::emit_delay_slot(unsigned i)
 	uc.mov(cond, Imm(0));
 	if (local)
 	{
+		if (budgeted && last.conditional)
+			emit_polling_repeat(i);
 		emit_sync(capture(live_in[target]));
 		uc.j(labels[target]);
 	}
@@ -1055,13 +1128,17 @@ void BlockCompiler::emit_impossible_delay_slot(unsigned i)
 
 	// Whether the second branch is pending. An unconditional first branch
 	// with a conditional second one drops it, as the previous backend did.
+	// Under the instruction budget it keeps the second branch's predicate:
+	// a slice that ends between the two branches resolves the pair across
+	// two regions (emit_latent_check), which keeps it, and where a slice
+	// ends must not change the result.
 	Gp value = uc.new_gp32("value");
 	if (!inf.conditional)
 	{
 		uc.mov(value, Imm(1));
 		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
 	}
-	else if (last.conditional)
+	else if (last.conditional || budgeted)
 		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), cond);
 	else
 		uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
@@ -1091,32 +1168,231 @@ void BlockCompiler::emit_end_of_block()
 
 	charge_run(run_start, count - 1);
 	emit_sync(capture(UNIT_ALL));
+	emit_pending_branch(last);
+	emit_chain(end_pc);
+}
 
-	if (last.branch)
+// Leaving the region before the delay slot of `last`: if that branch is
+// taken, it becomes the pending branch of the state.
+void BlockCompiler::emit_pending_branch(const Info &last)
+{
+	if (!last.branch)
+		return;
+
+	Label skip;
+	if (last.conditional)
 	{
-		Label skip;
-		if (last.conditional)
-		{
-			skip = uc.new_label();
-			uc.j(skip, test_z(cond));
-		}
-
-		Gp value = uc.new_gp32("value");
-		if (last.indirect)
-			uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), indirect);
-		else
-		{
-			uc.mov(value, Imm(last.target));
-			uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), value);
-		}
-		uc.mov(value, Imm(1));
-		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
-
-		if (last.conditional)
-			uc.bind(skip);
+		skip = uc.new_label();
+		uc.j(skip, test_z(cond));
 	}
 
-	emit_chain(end_pc);
+	Gp value = uc.new_gp32("value");
+	if (last.indirect)
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), indirect);
+	else
+	{
+		uc.mov(value, Imm(last.target));
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), value);
+	}
+	uc.mov(value, Imm(1));
+	uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
+
+	if (last.conditional)
+		uc.bind(skip);
+}
+
+// BREAK, MTC0 and the semaphore's test-and-set MFC0: what another processor
+// can observe, or a read with a side effect. A private run stops before one.
+static bool is_observable(uint32_t instr)
+{
+	if ((instr & 0xfc00003f) == 015)
+		return true;
+	unsigned cop = instr >> 21;
+	return cop == ((020u << 5) | 004) || (cop == (020u << 5) && ((instr >> 11) & 15) == CP0_REGISTER_SP_SEMAPHORE);
+}
+
+// The instruction budget, checked before instruction `i`. A budgeted region
+// issues one instruction per unit of CPUState::remaining. Before the first
+// one it cannot pay for it returns MODE_BUDGET with the complete state in
+// memory: the PC at that instruction, and the branch whose delay slot it is
+// pending in has_delay_slot and branch_target, as when a region ends on a
+// branch. A private run (CPUState::private_only) leaves the same way before
+// an observable instruction, and keeps its budget.
+//
+// That state is enough to continue in a freshly dispatched region, and that
+// is what happens after a savestate load or an IMEM write. But slices are a
+// few dozen instructions long and end anywhere, so the ordinary case must not
+// compile a region for every PC a slice stops at. The exit names the
+// instruction in Context::resume_index instead, and the region's entry jumps
+// to a stub that puts the pending branch and the register caches back as
+// they were here, then continues at this check.
+void BlockCompiler::emit_budget_check(unsigned i)
+{
+	uint32_t pc = (base_word + i) << 2;
+	bool observable = is_observable(words[i]);
+
+	Label resume;
+	Label stub;
+	if (i != 0)
+	{
+		resume = uc.new_label();
+		stub = uc.new_label();
+		resume_points.push_back({ i, stub });
+		uc.bind(resume);
+	}
+
+	Label barrier;
+	if (observable)
+	{
+		Gp private_only = uc.new_gp32("private");
+		barrier = uc.new_label();
+		uc.load_u8(private_only, mem_ptr(st, STATE_OFFSET(private_only)));
+		uc.j(barrier, test_nz(private_only));
+	}
+	Label spent = uc.new_label();
+	uc.j(spent, sub_c(credit, Imm(1)));
+
+	// What the exit stores, and what the stub loads: everything cached here.
+	SyncSet dirty = capture(UNIT_ALL);
+	SyncSet cached;
+	cached.scalars = svalid;
+	for (unsigned u = 0; u < UNIT_COUNT; u++)
+	{
+		if (vslot[u].valid)
+		{
+			cached.units |= unit_bit(u);
+			cached.regs[u] = vslot[u].reg;
+		}
+	}
+	Info last = i ? info[i - 1] : Info();
+	unsigned first = run_start;
+
+	deferred.push_back([this, i, pc, observable, resume, stub, barrier, spent, dirty, cached, last, first] {
+		if (i != 0)
+		{
+			uc.bind(stub);
+			if (last.branch)
+			{
+				if (last.conditional)
+					uc.load_u32(cond, mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+				if (last.indirect)
+					uc.load_u32(indirect, mem_ptr(st, STATE_OFFSET(branch_target)));
+				uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+			}
+			for (unsigned r = 1; r < 32; r++)
+				if (cached.scalars & (1u << r))
+					uc.load_u32(sreg[r], mem_ptr(st, sr_offset(r)));
+			for (unsigned u = 0; u < UNIT_COUNT; u++)
+				if (cached.units & unit_bit(u))
+					uc.v_loada128(cached.regs[u], mem_ptr(st, unit_offset(u)));
+			uc.j(resume);
+		}
+
+		uc.bind(spent);
+		// The subtraction that found the budget empty wrapped it.
+		uc.mov(credit, Imm(0));
+		if (observable)
+			uc.bind(barrier);
+
+		if (i > first)
+			charge_run(first, i - 1);
+		emit_sync(dirty);
+		if (i != 0)
+			emit_pending_branch(last);
+
+		Gp value = uc.new_gp32("value");
+		uc.mov(value, Imm(pc));
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), value);
+		if (i != 0)
+		{
+			uc.mov(value, Imm(i));
+			uc.store_u32(mem_ptr(st, int32_t(offsetof(Context, resume_index))), value);
+		}
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), credit);
+
+		Gp mode = uc.new_gp32("mode");
+		uc.mov(mode, Imm(MODE_BUDGET));
+		uc.ret(mode);
+	});
+}
+
+// Jumps to the stub of resume point `index` among [first, last), which are in
+// instruction order.
+void BlockCompiler::emit_resume_dispatch(const Gp &index, size_t first, size_t last)
+{
+	if (last - first == 1)
+	{
+		uc.j(resume_points[first].stub);
+		return;
+	}
+
+	size_t middle = first + (last - first) / 2;
+	Label upper = uc.new_label();
+	uc.j(upper, ucmp_ge(index, Imm(resume_points[middle].index)));
+	emit_resume_dispatch(index, first, middle);
+	uc.bind(upper);
+	emit_resume_dispatch(index, middle, last);
+}
+
+// The length of the loop from instruction `head` to the delay slot `slot` of
+// its backward branch if it only polls, else 0. A polling loop reads COP0
+// registers other than the semaphore, loads from DMEM and masks, and ends in
+// BEQ or BNE with an empty delay slot. No register carries a value from one
+// iteration to the next, and what the loop reads from outside cannot change
+// before the slice ends, since the CPU is stopped for the slice. So an
+// iteration that follows a whole one repeats it. The length is a power of two.
+unsigned BlockCompiler::polling_period(unsigned head, unsigned slot) const
+{
+	if (head > slot || words[slot] != 0)
+		return 0;
+	unsigned length = slot - head + 1;
+	if (length < 3 || length > 16 || (length & (length - 1)))
+		return 0;
+	unsigned condition = words[slot - 1] >> 26;
+	if (condition != 004 && condition != 005)
+		return 0;
+
+	uint32_t written = 0, inputs = 0;
+	bool polls = false;
+	for (unsigned n = head; n + 1 < slot; n++)
+	{
+		uint32_t instr = words[n];
+		unsigned op = instr >> 26, rs = (instr >> 21) & 31, rt = (instr >> 16) & 31;
+		if (!instr)
+			continue;
+		if ((instr >> 21) == (020u << 5) && ((instr >> 11) & 15) != CP0_REGISTER_SP_SEMAPHORE)
+			polls = true;
+		else if (op == 043 || (op >= 014 && op <= 016))
+			inputs |= (1u << rs) & ~written;
+		else
+			return 0;
+		if (rt)
+			written |= 1u << rt;
+	}
+	return polls && !(written & inputs) ? length : 0;
+}
+
+// On the taken backward branch of a polling loop, whose delay slot is `i`.
+// Two taken backedges in a row, one loop length of budget apart, prove that a
+// whole iteration ran and came back to the same registers. All the whole
+// iterations the budget still covers would do the same, so they are charged
+// at once; the instructions left over run at their ordinary boundaries.
+void BlockCompiler::emit_polling_repeat(unsigned i)
+{
+	unsigned head = (info[i - 1].target - base_pc) >> 2;
+	unsigned period = polling_period(head, i);
+	if (!period)
+		return;
+
+	Label note = uc.new_label();
+	Gp issued = uc.new_gp32("issued");
+	uc.j(note, cmp_ne(poll_head, Imm(head)));
+	uc.sub(issued, poll_credit, credit);
+	uc.j(note, cmp_ne(issued, Imm(period)));
+	uc.and_(credit, credit, Imm(period - 1));
+	uc.bind(note);
+	uc.mov(poll_head, Imm(head));
+	uc.mov(poll_credit, credit);
 }
 
 // Leaves the region from inside instruction `i` (BREAK, or a COP0 access that
@@ -1162,6 +1438,8 @@ void BlockCompiler::emit_exit_dynamic(unsigned i, const Gp &mode)
 	}
 
 	uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), next);
+	if (budgeted)
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), credit);
 	uc.ret(mode);
 }
 
@@ -1315,6 +1593,21 @@ void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
 	unsigned rt = (instr >> 16) & 31;
 	if (rs != 000 && rs != 004)
 		return;
+
+	// Under the instruction budget only the semaphore has a read side
+	// effect (RSP_MFC0), and no read ends the slice.
+	if (budgeted && rs == 000 && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
+	{
+		if (rt != 0)
+		{
+			Gp reg = uc.new_gpz("cr");
+			Gp value = uc.new_gp32("value");
+			uc.load(reg, mem_ptr(st, int32_t(offsetof(CPUState, cp0) + offsetof(CP0, cr) + (rd & 15) * sizeof(uint32_t *))));
+			uc.load_u32(value, mem_ptr(reg));
+			uc.mov(sr_write(rt), value);
+		}
+		return;
+	}
 
 	flush_all();
 	before_helper(i);

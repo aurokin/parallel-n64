@@ -102,12 +102,16 @@ void CommandRing::thread_loop()
 		bool is_idle = false;
 		{
 			std::unique_lock<std::mutex> holder{lock};
+			const bool was_empty = write_count == read_count;
 			if (cond.wait_for(holder, std::chrono::microseconds(500), [this]() { return write_count > read_count; }))
 			{
+				if (was_empty)
+					wakes.fetch_add(1, std::memory_order_relaxed);
 				detail::read_ring_command(ring.data(), mask, read_count, tmp_buffer);
 			}
 			else
 			{
+				idle_timeouts.fetch_add(1, std::memory_order_relaxed);
 				// If we don't receive commands at a steady pace,
 				// notify rendering thread that we should probably kick some work.
 				tmp_buffer.resize(1);

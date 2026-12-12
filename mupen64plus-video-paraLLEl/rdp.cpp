@@ -2,6 +2,8 @@
 #include "rdp_command_ingest.hpp"
 #include "rdp_frame_mapping.hpp"
 #include "rdp_init_policy.hpp"
+#include "rdp_rdram_access.hpp"
+#include "ri/rdram_guard.h"
 #include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
 #include "Gfx #1.3.h"
@@ -45,9 +47,39 @@ static struct PendingRendererState
 	uint32_t noise = 0;
 	bool has_vi = false;
 	uint8_t vi[VIFrameState::savestate_size] = {};
+	std::vector<uint8_t> live_rdp;
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
 static unique_ptr<CommandProcessor> frontend;
+
+// RDRAM each accepted command may access, marked in the core's guard so that
+// later writers wait for it (ri/rdram_guard.h). Emulation thread only.
+static detail::RdramAccessTracker rdram_access;
+
+// Set at init when hi-res keying runs on the emulation thread under the
+// guard (COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT).
+static bool hires_keying_inline;
+
+static void drain_accepted_commands()
+{
+	if (frontend)
+		frontend->idle();
+}
+
+static int accepted_commands_reached(uint64_t timeline)
+{
+	return !frontend || frontend->timeline_reached(timeline);
+}
+
+static void wait_accepted_commands(uint64_t timeline)
+{
+	if (frontend)
+		frontend->wait_for_timeline(timeline);
+}
+
+static const rdram_guard_renderer guard_renderer = {
+	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands,
+};
 
 static void apply_pending_renderer_state()
 {
@@ -55,6 +87,8 @@ static void apply_pending_renderer_state()
 		frontend->set_noise_state(pending_state.noise);
 	if (pending_state.has_vi)
 		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi));
+	if (!pending_state.live_rdp.empty())
+		frontend->load_live_state(pending_state.live_rdp.data());
 	if (!pending_state.hidden.empty())
 		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
 	pending_state = {};
@@ -80,6 +114,7 @@ bool interlacing = true;
 bool hires_textures = false;
 unsigned hires_filter = 2;
 unsigned hires_memory_mb = 0;
+bool commands_on_emulation_thread = false;
 string hires_cache_path;
 string hires_ident, hires_gliden_name;
 static detail::HiresPackageSelection hires_selection;
@@ -265,6 +300,22 @@ void process_commands()
 
 	hooks.enqueue_command = [](void *userdata, unsigned num_words, const uint32_t *words) {
 		auto *cb = static_cast<CallbackState *>(userdata);
+		// Mark before handing over: from here on the renderer may access
+		// these bytes at any host time until a retire.
+		if (rdram_guard_enabled())
+			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length, bool output) {
+				if (output)
+					rdram_guard_mark_output(address, length);
+				else
+				{
+					// Hi-res keying reads a load's source on this thread as soon
+					// as the command is handed over; RDP output still in flight
+					// there (a texture rendered last frame) must be complete.
+					if (hires_keying_inline)
+						rdram_guard_before_dma_read(address, length);
+					rdram_guard_mark(address, length);
+				}
+			});
 		cb->frontend->enqueue_command(num_words, words);
 	};
 	hooks.signal_timeline = [](void *userdata) -> uint64_t {
@@ -273,13 +324,32 @@ void process_commands()
 	};
 	hooks.wait_for_timeline = [](void *userdata, uint64_t timeline) {
 		auto *cb = static_cast<CallbackState *>(userdata);
-		cb->frontend->wait_for_timeline(timeline);
+		// SyncFull. Under the RDRAM guard the DP interrupt is raised without
+		// waiting: the guard orders every later access to the accepted work's
+		// RDRAM against it (rdram_guard_close_epoch). Without the guard
+		// nothing would, so finish the work first.
+		if (rdram_guard_enabled())
+			rdram_guard_close_epoch(timeline);
+		else
+		{
+			cb->frontend->wait_for_timeline(timeline);
+			rdram_guard_retire();
+		}
 	};
 	hooks.raise_dp_interrupt = [](void *) {
 		*gfx_info.MI_INTR_REG |= DP_INTERRUPT;
 		gfx_info.CheckInterrupts();
 	};
 
+	// The ingest reads the command list from RDRAM (unless it comes over the
+	// XBUS from DMEM); a list in RDRAM the RDP may still be writing waits.
+	if (rdram_guard_enabled() && !(*GET_GFX_INFO(DPC_STATUS_REG) & DP_STATUS_XBUS_DMA))
+	{
+		const uint32_t current = *GET_GFX_INFO(DPC_CURRENT_REG) & 0x00fffff8;
+		const uint32_t end = *GET_GFX_INFO(DPC_END_REG) & 0x00fffff8;
+		if (end > current)
+			rdram_guard_before_dma_read(current, end - current);
+	}
 	detail::process_command_ingest(
 			state,
 			DRAM,
@@ -292,6 +362,7 @@ void process_commands()
 
 	cmd_cur = state.cmd_cur;
 	cmd_ptr = state.cmd_ptr;
+	rdram_guard_end_ingest();
 }
 
 static QueryPoolHandle refresh_begin_ts;
@@ -390,6 +461,18 @@ bool init()
 		log_cb(RETRO_LOG_WARN, "VK_EXT_external_memory_host is not supported by this device. Application might run slower because of this.\n");
 
 	CommandProcessorFlags flags = 0;
+	// Hi-res keying reads RDRAM while processing a draw; under the RDRAM guard
+	// it must do so on the emulation thread (ADR-0020 keeps the result out of
+	// RDRAM). Otherwise the core option chooses. PARALLEL_RDP_SINGLE_THREADED_COMMAND
+	// can still ask the command processor for the emulation thread.
+	hires_keying_inline = hires_textures && rdram_guard_enabled();
+	const detail::CommandThreadChoice command_thread =
+			detail::choose_command_thread(commands_on_emulation_thread, hires_keying_inline);
+	if (command_thread.thread == detail::CommandThread::Emulation)
+	{
+		flags |= COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT;
+		log_cb(RETRO_LOG_INFO, "Processing RDP commands on the emulation thread (%s).\n", command_thread.reason);
+	}
 	switch (upscaling)
 	{
 		case 2:
@@ -471,11 +554,23 @@ bool init()
 	width = 0;
 	height = 0;
 	apply_pending_renderer_state();
+	rdram_guard_set_renderer(&guard_renderer);
 	return true;
 }
 
 void deinit()
 {
+	if (frontend && log_cb)
+	{
+		const auto stats = frontend->get_statistics();
+		log_cb(RETRO_LOG_INFO, "RDP: %llu render passes, %llu queue submissions, %llu worker wakes, "
+		       "%llu worker idle timeouts.\n",
+		       (unsigned long long)stats.render_passes, (unsigned long long)stats.queue_submits,
+		       (unsigned long long)stats.worker_wakes, (unsigned long long)stats.worker_idle_timeouts);
+	}
+	// The renderer's outstanding work goes away with it.
+	rdram_guard_drain();
+	rdram_guard_set_renderer(nullptr);
 	auto timing = save_timing.report();
 	if (!timing.empty())
 	{
@@ -812,6 +907,9 @@ extern "C" void parallel_power_on(void)
 		RDP::frontend->power_on();
 	else
 		RDP::pending_state = {};
+	// power_on completed the accepted work and reset the registers.
+	rdram_guard_retire();
+	RDP::rdram_access.forget();
 }
 
 static_assert(PARALLEL_DP_INGEST_STATE_SIZE == RDP::detail::CommandIngestSavestateSize, "PRDC payload size");
@@ -833,11 +931,37 @@ extern "C" void parallel_save_timing_note(int metric, uint64_t started_us)
 		RDP::save_timing.note(unsigned(metric), parallel_save_timing_now_us() - started_us);
 }
 
+extern "C" void parallel_get_live_rdp(unsigned char *payload)
+{
+	static_assert(RDP::CommandProcessor::live_state_size == 5120, "PRRG v1");
+	if (RDP::frontend)
+		RDP::frontend->save_live_state(payload);
+	else if (!RDP::pending_state.live_rdp.empty())
+		memcpy(payload, RDP::pending_state.live_rdp.data(), RDP::CommandProcessor::live_state_size);
+	else
+		memset(payload, 0, RDP::CommandProcessor::live_state_size);
+}
+
+extern "C" void parallel_set_live_rdp(const unsigned char *payload)
+{
+	if (payload)
+		RDP::rdram_access.restore(payload);
+	else
+		RDP::rdram_access.forget();
+	if (!payload)
+		RDP::pending_state.live_rdp.clear();
+	else if (RDP::frontend)
+		RDP::frontend->load_live_state(payload);
+	else
+		RDP::pending_state.live_rdp.assign(payload, payload + RDP::CommandProcessor::live_state_size);
+}
+
 extern "C" void parallel_savestate_sync(void)
 {
 	uint64_t started = parallel_save_timing_now_us();
 	if (RDP::frontend)
 		RDP::frontend->idle();
+	rdram_guard_retire();
 	parallel_save_timing_note(RDP::detail::SaveTimingSync, started);
 }
 

@@ -85,6 +85,9 @@ int save_eventqueue_infos(char* data)
     return (int)(8 * pending + 4);
 }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void remove_event(int type) { (void)type; }
+int has_interrupt_event(int type) { (void)type; return 0; }
 /* The PRMC payload the load handed to the queue, or NULL for none. */
 static const unsigned char *clock_loaded;
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock)

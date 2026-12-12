@@ -19,6 +19,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include "../ri/rdram_guard.h"
 #include "pi_controller.h"
 
 #define M64P_CORE_PROTOTYPES 1
@@ -91,6 +92,9 @@ static void dma_pi_read(struct pi_controller *pi)
 
    if (!validate_pi_dma_request(pi))
       return;
+
+   /* Every RDRAM-to-cartridge path below reads at most this span. */
+   rdram_guard_before_dma_read(pi->regs[PI_DRAM_ADDR_REG], (pi->regs[PI_RD_LEN_REG] & 0xFFFFFF) + 1);
 
    /* XXX: end of domain is wrong ? */
    if (pi->regs[PI_CART_ADDR_REG] >= 0x05000000 && pi->regs[PI_CART_ADDR_REG] < 0x06000000)
@@ -228,6 +232,10 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
          written = (first_block && chunk < 127 - misalign) ?
             chunk - misalign : ((chunk - misalign + 1) & ~UINT32_C(1));
 
+      /* Each block is ordered against RDP work still in flight before its
+       * bytes land (ri/rdram_guard.h). */
+      if (written)
+         rdram_guard_before_dma(dram_address & 0xFFFFFF, written);
       for (i = 0; i < written; ++i)
       {
          const uint32_t rom_index = ((cart + i - rom_base) & offset_mask) ^ S8;
@@ -339,6 +347,7 @@ static void dma_pi_write(struct pi_controller *pi)
 
          dram_address = pi->regs[PI_DRAM_ADDR_REG];
          dram = (uint8_t*)pi->ri->rdram.dram;
+         rdram_guard_before_dma(dram_address, length);
 
          for (i = 0; i < length; ++i)
          {

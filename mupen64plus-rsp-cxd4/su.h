@@ -136,6 +136,8 @@ int stage;
 #endif
 
 extern int temp_PC;
+extern int cxd4_delay_pending;
+void cxd4_run_slice(unsigned cycles);
 #ifdef WAIT_FOR_CPU_HOST
 extern int MFC0_count[32];
 /* Keep one C0 MF status read count for each scalar register. */

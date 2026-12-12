@@ -12,7 +12,8 @@ namespace JIT
 // The RSP recompiler. It translates regions of IMEM into host code with
 // asmjit, keeps the vector unit in host SIMD registers inside a region, and
 // runs under the caller's schedule: run() returns when the task breaks, yields
-// or needs the caller to look at SP_STATUS.
+// or needs the caller to look at SP_STATUS, or when its instruction budget is
+// spent (set_budgeted).
 class CPU
 {
 public:
@@ -39,6 +40,12 @@ public:
 
 	// Marks the code blocks whose IMEM words differ from the compiled copy.
 	void invalidate_imem();
+
+	// Selects how run() is scheduled. Off (the default), a task runs until it
+	// breaks, yields or needs SP_STATUS looked at. On, run() also issues at
+	// most CPUState::remaining instructions and returns MODE_BUDGET when they
+	// are spent, with the task resumable at any instruction boundary.
+	void set_budgeted(bool enabled);
 
 	CPUState &get_state()
 	{

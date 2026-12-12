@@ -27,7 +27,11 @@
  * frame: the saving run must match it too. A frame end that waited for an
  * instruction to finish (MTC0 Status, Rogue Squadron's exception return) is
  * taken before that instruction's Count is credited; a save there must not
- * drop it. */
+ * drop it.
+ *
+ * With the VI enabled, the VI found due by an MTC0 Count is also taken as an
+ * interrupt before the write: the frame ends with PC at the vector and the
+ * handler's ERET runs the write (or its branch, then the write, in a slot). */
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -51,11 +55,18 @@
 
 enum body {
    BODY_STATUS, BODY_STATUS_IE, BODY_COUNT, BODY_MI_MASK,
-   BODY_COUNT_IN_SLOT, BODY_MI_MASK_IN_SLOT, BODIES
+   BODY_COUNT_IN_SLOT, BODY_MI_MASK_IN_SLOT, BODY_COUNT_IE, BODY_COUNT_IE_IN_SLOT, BODIES
 };
 static const char *const body_names[BODIES] = {
    "MTC0 Status", "MTC0 Status, VI taken", "MTC0 Count", "SW MI_INTR_MASK",
-   "MTC0 Count in a delay slot", "SW MI_INTR_MASK in a delay slot" };
+   "MTC0 Count in a delay slot", "SW MI_INTR_MASK in a delay slot",
+   "MTC0 Count, VI taken", "MTC0 Count in a slot, VI taken" };
+
+/* Bodies that run with the VI interrupt enabled and so need its handler. */
+static int takes_vi(enum body b)
+{
+   return b == BODY_STATUS_IE || b == BODY_COUNT_IE || b == BODY_COUNT_IE_IN_SLOT;
+}
 
 enum role { SAVER, LOADER, PLAIN };
 
@@ -141,10 +152,12 @@ static void build(struct mips_program *p, enum body b)
    emit(p, mips_lui(T4, MI_BASE >> 16));
    emit_li(p, T5, STATUS_IE_MI);
    emit_li(p, GP, SCRATCH);
-   if (b == BODY_STATUS_IE) {
+   if (takes_vi(b)) {
       emit(p, mips_ori(T6, R0, 0x80));           /* MI_INTR_MASK: set VI */
       emit(p, mips_sw(T6, 0xC, T4));
    }
+   if (b == BODY_COUNT_IE || b == BODY_COUNT_IE_IN_SLOT)
+      emit(p, mips_mtc0(T5, 12));                /* interrupts stay enabled */
    loop = p->count;
    for (i = 0; i < 20; ++i) {
       switch (b) {
@@ -157,6 +170,7 @@ static void build(struct mips_program *p, enum body b)
          emit(p, mips_mtc0(T1, 12));
          break;
       case BODY_COUNT:
+      case BODY_COUNT_IE:                        /* a due VI is taken before the write */
          emit(p, mips_mfc0(T3, 9));
          emit(p, mips_mtc0(T3, 9));
          break;
@@ -165,6 +179,7 @@ static void build(struct mips_program *p, enum body b)
          emit(p, mips_sw(R0, 0xC, T4));
          break;
       case BODY_COUNT_IN_SLOT:
+      case BODY_COUNT_IE_IN_SLOT:
          emit(p, mips_mfc0(T3, 9));
          emit(p, mips_beq(R0, R0, 2));
          emit(p, mips_mtc0(T3, 9));
@@ -198,7 +213,7 @@ static const char *run_forked(enum cpu_engine e, const struct mips_program *p, e
       role = r;
       load_frame = at;
       frames = 0;
-      if (b == BODY_STATUS_IE)
+      if (takes_vi(b))
          load_vi_handler();
       cpu_harness_set_frame_hook(frame_end);
       _exit(cpu_harness_run_boot(e, p->words, p->count) ? 0 : 3);

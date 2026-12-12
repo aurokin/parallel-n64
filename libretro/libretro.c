@@ -20,6 +20,7 @@
 #include "main/rom.h"
 #include "dd/dd_disk.h"
 #include "pi/pi_controller.h"
+#include "ri/rdram_guard.h"
 #include "si/pif.h"
 #include "libretro_memory.h"
 
@@ -294,6 +295,8 @@ static void setup_variables(void)
          "(ParaLLEl-RDP) Hi-res texture filtering; trilinear|linear|nearest" },
       { "parallel-n64-parallel-rdp-hirestex-memory",
          "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
+      { "parallel-n64-parallel-rdp-commands",
+         "(ParaLLEl-RDP) Process RDP commands on (restart); worker|emulation" },
 #endif
       /* The label says what "auto" (RSP_PLUGIN_AUTO) selects in this build. */
       { "parallel-n64-rspplugin",
@@ -543,6 +546,8 @@ static void attach_renderer_state(bool attach)
 {
    savestate_rdram_size = attach ? main_configured_rdram_size() : 0;
 #if defined(HAVE_PARALLEL)
+   savestate_live_rdp_get = attach ? parallel_get_live_rdp : NULL;
+   savestate_live_rdp_set = attach ? parallel_set_live_rdp : NULL;
    savestate_rdp_noise_get = attach ? parallel_get_noise_state : NULL;
    savestate_rdp_noise_set = attach ? parallel_set_noise_state : NULL;
    savestate_vi_state_get = attach ? parallel_get_vi_state : NULL;
@@ -944,6 +949,11 @@ void update_variables(bool startup)
    else
        parallel_set_hires_memory(0);
 
+   var.key = "parallel-n64-parallel-rdp-commands";
+   var.value = NULL;
+   parallel_set_commands_on_emulation_thread(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "emulation"));
+
    var.key = "parallel-n64-parallel-rdp-hirestex-filter";
    var.value = NULL;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -1175,6 +1185,14 @@ bool retro_load_game(const struct retro_game_info *game)
       return false;
 
    first_context_reset = true;
+   core_settings_set_defaults();
+   core_settings_autoselect_rsp_plugin();
+   const char *slice = getenv("PARALLEL_N64_RSP_TIMESLICE");
+   g_dev.sp.timeslice = slice && !strcmp(slice, "1");
+   /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
+    * outstanding, so only it needs RDRAM writes ordered against that work. */
+   rdram_guard_set_enabled(g_dev.sp.timeslice);
+   memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
    attach_renderer_state(true);
    content_loaded = true;
 
@@ -1212,8 +1230,40 @@ void retro_unload_game(void)
     CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
     emu_initialized = false;
     content_loaded = false;
+    if (rdram_guard_enabled() && log_cb)
+    {
+       /* One line per session, so a run can show how often the guard waited. */
+       struct rdram_guard_stats stats;
+       rdram_guard_get_stats(&stats);
+       log_cb(RETRO_LOG_INFO, "RDRAM guard: %llu marks, %llu drains, %llu epoch waits, %llu retires, "
+             "%llu checked CPU accesses, %llu checked DMA accesses.\n",
+             (unsigned long long)stats.marks, (unsigned long long)stats.drains,
+             (unsigned long long)stats.epoch_waits, (unsigned long long)stats.retires,
+             (unsigned long long)stats.cpu_checks, (unsigned long long)stats.dma_checks);
+       log_cb(RETRO_LOG_INFO, "RDRAM guard waits: %llu input write, %llu output write, %llu output read, "
+             "%llu epoch limit, %llu frontend, %llu other.\n",
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_INPUT_WRITE],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_OUTPUT_WRITE],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_OUTPUT_READ],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_EPOCH_LIMIT],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_FRONTEND],
+             (unsigned long long)stats.waits[RDRAM_GUARD_CAUSE_OTHER]);
+    }
+    if (g_dev.sp.timeslice && log_cb)
+       log_cb(RETRO_LOG_INFO, "RSP slice: %llu wakes, %llu syncs, %llu idle batches skipping %llu wakes "
+             "and issuing %llu instructions ahead.\n",
+             (unsigned long long)rsp_slice_stats.wakes, (unsigned long long)rsp_slice_stats.syncs,
+             (unsigned long long)rsp_slice_stats.idle_batches, (unsigned long long)rsp_slice_stats.idle_skipped,
+             (unsigned long long)rsp_slice_stats.idle_issued);
+    rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }
+
+/* Set once retro_get_memory_data has handed out RDRAM (achievements, cheat
+ * search, network memory commands). Without the pointer the frontend sees
+ * RDRAM only through retro_serialize, which completes outstanding RDP work
+ * itself, so there is nothing to drain for at the frame boundary. */
+static bool frontend_has_rdram;
 
 void retro_run (void)
 {
@@ -1298,6 +1348,12 @@ void retro_run (void)
 #endif
 
    } while (emu_step_render());
+
+   /* A frontend holding the RDRAM pointer may read or write it between
+    * frames without passing the RDRAM guard; complete the outstanding RDP
+    * work before handing control back. */
+   if (frontend_has_rdram)
+      rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
 }
 
 void retro_reset (void)
@@ -1309,7 +1365,9 @@ void *retro_get_memory_data(unsigned type)
 {
    switch (type)
    {
-   case RETRO_MEMORY_SYSTEM_RAM: return g_rdram;
+   case RETRO_MEMORY_SYSTEM_RAM:
+      frontend_has_rdram = true;
+      return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;
    }
 

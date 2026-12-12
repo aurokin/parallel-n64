@@ -28,6 +28,7 @@
 #include <array>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -141,6 +142,29 @@ struct HiresRuleCounters
 	uint64_t compat_gate_skipped_misses = 0;
 };
 
+// The hi-res bindless set. The backend's BindlessDescriptorPool only writes a
+// set's descriptors in order from slot 0 (push_texture()/update()); residency
+// reuses individual slots, so this writes one slot at a time.
+class HiresBindlessSet
+{
+public:
+	HiresBindlessSet(Vulkan::Device &device, Vulkan::BindlessDescriptorPoolHandle pool)
+		: device(device), pool(std::move(pool))
+	{
+	}
+
+	VkDescriptorSet get_descriptor_set() const
+	{
+		return pool->get_descriptor_set();
+	}
+
+	void set_texture(uint32_t slot, const Vulkan::ImageView &view);
+
+private:
+	Vulkan::Device &device;
+	Vulkan::BindlessDescriptorPoolHandle pool;
+};
+
 // What a draw's replacement bindings ask of the renderer.
 struct HiresDrawBinding
 {
@@ -159,6 +183,8 @@ struct HiresDrawBinding
 	// For any texture rectangle: marks its queued setup so the shading stage
 	// reconstructs replacement point samples as rectangle samples.
 	void mark_tex_rect(TriangleSetup &queued_setup) const;
+	// The draw's InstanceIndices::hires_flags: the alpha-kill mark.
+	uint8_t instance_flags() const;
 	// For a non-flipped texture rectangle: patches its queued setup.
 	void lift_tex_rect_snap(TriangleSetup &queued_setup, unsigned upscaling) const;
 	// Hi-res bits to add to the draw's normalized static raster state.
@@ -448,7 +474,7 @@ private:
 
 	struct HiresResources
 	{
-		Vulkan::BindlessDescriptorPoolHandle bindless_pool;
+		std::unique_ptr<HiresBindlessSet> bindless_pool;
 		Vulkan::ImageHandle fallback_image;
 		std::vector<HiresSlotImage> images;
 		unsigned capacity = 0;

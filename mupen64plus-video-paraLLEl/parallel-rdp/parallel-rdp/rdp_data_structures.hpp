@@ -82,12 +82,9 @@ enum StaticRasterizationFlagBits
 	RASTERIZATION_CONVERT_ONE_BIT = 1 << 22,
 	RASTERIZATION_BILERP_0_BIT = 1 << 23,
 	RASTERIZATION_BILERP_1_BIT = 1 << 24,
-	// Hi-res replacement HLE-alpha-kill (see shading.h): the draw samples a
-	// replaced texture and its final blend cycle is a src-alpha-over-memory
-	// mode, so pixels whose combined alpha is ~0 must not be written at all,
-	// matching the HLE renderers packs are authored against.
-	RASTERIZATION_HIRES_ALPHA_KILL_BIT = 1 << 25,
+	RASTERIZATION_NEED_NOISE_DUAL_BIT = 1 << 25,
 	RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET = 26,
+	// Bit 26 and 27 holds upscaling factor in LOG2.
 	RASTERIZATION_NEED_NOISE_BIT = 1 << 28,
 	RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT = 1 << 29,
 	RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT = 1 << 30,
@@ -186,15 +183,26 @@ struct DepthBlendState
 };
 static_assert(sizeof(DepthBlendState) == 16, "DepthBlendState must be 16 bytes.");
 
+// InstanceIndices::hires_flags. Hi-res replacement HLE-alpha-kill (see
+// shading.h): the draw samples a replaced texture and its final blend cycle is
+// a src-alpha-over-memory mode, so pixels whose combined alpha is ~0 must not
+// be written at all, matching the HLE renderers packs are authored against.
+static constexpr uint8_t INSTANCE_HIRES_ALPHA_KILL_BIT = 1u << 0;
+
 struct InstanceIndices
 {
 	uint8_t static_index;
 	uint8_t depth_blend_index;
 	uint8_t tile_instance_index;
-	uint8_t padding[5];
+	// Per-draw hi-res replacement marks (INSTANCE_HIRES_*). StaticRasterizationFlags
+	// and TriangleSetup::tile have no spare bit. Zero unless a replacement is
+	// bound; only the hi-res rasterizer variant reads it.
+	uint8_t hires_flags;
+	uint8_t padding[4];
 	uint8_t tile_indices[8];
 };
 static_assert((sizeof(InstanceIndices) & 15) == 0, "InstanceIndices must be aligned to 16 bytes.");
+static_assert(offsetof(InstanceIndices, hires_flags) == 3, "shading.h reads hires_flags as static_depth_tmem.w.");
 
 struct UploadInfo
 {

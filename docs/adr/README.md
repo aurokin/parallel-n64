@@ -46,7 +46,7 @@ Status values:
 | [0015](0015-pack-content-curation-boundary.md) | Miss taxonomy and pack-curation boundary | Accepted, amended |
 | [0016](0016-test-surface-trim.md) | Behavior-backed test surface | Accepted, amended |
 | [0017](0017-lab-repo-split.md) | Experimental session tooling stays external | Accepted, amended |
-| [0018](0018-hires-composition-pack-contract.md) | HLE pack composition contract | Accepted |
+| [0018](0018-hires-composition-pack-contract.md) | HLE pack composition contract | Accepted, amended |
 | [0019](0019-deterministic-emulation-state-gates.md) | Deterministic emulation-state gates | Accepted, amended |
 | [0020](0020-replacement-stays-out-of-rdram.md) | Replacement stays out of RDRAM render targets | Accepted |
 | [0021](0021-indexed-replacements-resolve-against-live-palette.md) | Indexed replacements resolve against the live palette | Accepted |

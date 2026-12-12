@@ -428,6 +428,14 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		// but let's not go there ...
 		combined_inputs.texel1 = tmp_texel;
 
+		// Resample the noise at some arbitrary other offset.
+		// This only matters if both noise combiner inputs take noise (very weird).
+		if ((static_state_flags & RASTERIZATION_NEED_NOISE_DUAL_BIT) != 0)
+		{
+			reseed_noise(x + 1023, y + 7, primitive_index + global_constants.fb_info.base_primitive_index + 11);
+			combined_inputs.noise = noise_get_combiner();
+		}
+
 		combined = u8x4(combiner_cycle1(combined_inputs,
 		                                combiner_inputs_rgb1,
 		                                combiner_inputs_alpha1,
@@ -448,7 +456,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	}
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-	// HLE-alpha-kill (RASTERIZATION_HIRES_ALPHA_KILL_BIT): this draw samples
+	// HLE-alpha-kill (INSTANCE_HIRES_ALPHA_KILL_BIT): this draw samples
 	// a replacement and its final blend cycle is a src-alpha-over-memory
 	// mode. HLE renderers, which packs are authored against, blend such
 	// pixels away when combined alpha is ~0; the faithful blender would
@@ -456,7 +464,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	// pixels), materializing effect quads choreographed to be invisible
 	// through shade alpha. The < 8 threshold absorbs alpha dither; an HLE
 	// renderer leaves under 3% contribution for such pixels anyway.
-	if ((static_state_flags & RASTERIZATION_HIRES_ALPHA_KILL_BIT) != 0 &&
+	if ((states.w & INSTANCE_HIRES_ALPHA_KILL_BIT) != 0u &&
 	    global_constants.fb_info.hires_replacement != 0u && combined.a < U8_C(8))
 		return false;
 #endif

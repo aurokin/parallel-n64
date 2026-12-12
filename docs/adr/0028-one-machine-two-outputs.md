@@ -1,6 +1,6 @@
 # ADR-0028: One machine, two outputs: technical strategy
 
-- Status: Proposed (draft for review; nothing here is implemented)
+- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12
 - Date: 2026-12-11
 
 ## Context
@@ -217,6 +217,21 @@ and the epoch lands with it on x86-64.
   conformance suite, and throughput at or above the preceding release.
 - Decisions 10 and 11 cannot change machine state; they are gated by strict
   state parity, byte-identical switch-off captures and reviewed panels.
+
+## Amendment (2026-12-12): speed is a user option
+
+Owner decision. Speed and accuracy are both user options, and the faster CPU
+is the default. Accurate console speed is a selectable option, not the
+default. This changes the first consequence above: variable-rate games run at
+console frame rates only under the accurate option. It also narrows the
+stop-work item on user-visible accuracy switches: the speed option is one.
+Two things are unchanged:
+
+- Determinism ([ADR-0019](0019-deterministic-emulation-state-gates.md)) holds
+  under each option. The option is a machine setting recorded in the state,
+  never a per-game value.
+- The gates run the accurate option, and the epoch's hardware tests are
+  judged on it. The fast-CPU option gets its own lanes.
 
 ## Relation to other records
 

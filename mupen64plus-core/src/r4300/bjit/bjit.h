@@ -50,7 +50,8 @@ enum
    BJIT_INLINE_FPU_MOVE = 1 << 9, /* MFC1 DMFC1 MTC1 DMTC1 MOV.S MOV.D LWC1 LDC1 SWC1 SDC1 */
    BJIT_INLINE_FPU_ARITH = 1 << 10, /* ADD SUB MUL DIV SQRT ABS NEG, .S and .D: direct calls */
    BJIT_INLINE_FPU_OTHER = 1 << 11, /* conversions and compares (direct calls), BC1F BC1T BC1FL BC1TL */
-   BJIT_INLINE_ALL    = 0xFFF
+   BJIT_INLINE_UNALIGNED = 1 << 12, /* LWL LWR LDL LDR SWL SWR SDL SDR */
+   BJIT_INLINE_ALL    = 0x1FFF
 };
 
 struct bjit_config

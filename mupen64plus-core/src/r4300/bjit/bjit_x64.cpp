@@ -923,9 +923,13 @@ private:
       {
          case BJ_LB: case BJ_LBU: case BJ_SB: size = 0; break;
          case BJ_LH: case BJ_LHU: case BJ_SH: size = 1; break;
-         case BJ_LD: case BJ_SD: case BJ_LDC1: case BJ_SDC1: size = 3; break;
+         case BJ_LD: case BJ_SD: case BJ_LDC1: case BJ_SDC1:
+         case BJ_LDL: case BJ_LDR: case BJ_SDL: case BJ_SDR: size = 3; break;
          default: size = 2; break;
       }
+      /* The partial forms take any address (data_address_error with mask 0)
+       * and access the aligned word or doubleword that holds it. */
+      const bool unaligned = BJIT_IS_UNALIGNED(insn.kind);
       if (BJIT_IS_COP1(insn.kind))
          cu1_guard(slow);
 
@@ -935,7 +939,7 @@ private:
       a.movsxd(rcx, eax);
       a.cmp(rcx, rax);
       a.jne(slow.entry);
-      if (size)
+      if (size && !unaligned)
       {
          a.test(x86::al, (1 << size) - 1);
          a.jnz(slow.entry);
@@ -945,6 +949,12 @@ private:
       a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_rdram[size] : be.env.read_rdram[size]));
       a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
       a.jne(slow.entry);
+      if (store && unaligned)   /* a partial store reads the word first */
+      {
+         a.mov(rdx, (uint64_t)(uintptr_t)be.env.read_rdram[size]);
+         a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, be.readmem[size]), rdx);
+         a.jne(slow.entry);
+      }
       a.and_(eax, 0x7FFFFF);
 
       if (store)
@@ -990,6 +1000,10 @@ private:
                a.or_(rax, rdx);
             }
             break;
+         case BJ_LWL: case BJ_LWR: case BJ_LDL: case BJ_LDR:
+            if (rt)
+               partial_load(insn.kind, rt);
+            break;
          /* The FPU forms write through the register views: LWC1 32 bits
           * and nothing else, LDC1 64. */
          case BJ_LWC1:
@@ -1019,6 +1033,9 @@ private:
             load(edx, rt);
             a.mov(x86::dword_ptr(x86::r15, rax), edx);
             break;
+         case BJ_SWL: case BJ_SWR: case BJ_SDL: case BJ_SDR:
+            partial_store(insn.kind, rt);
+            break;
          case BJ_SWC1:
             fpr_pointer(rdx, be.fpr_simple, rt);
             a.mov(edx, x86::dword_ptr(rdx));
@@ -1042,6 +1059,145 @@ private:
       if (!store && rt && !BJIT_IS_COP1(insn.kind))
          commit(rt, rax);
       end_slow_path(slow);
+   }
+
+   /* LWL LWR LDL LDR (mips_instructions.def), with rax the RDRAM offset of
+    * the address and k its low bits: the aligned word or doubleword merges
+    * with rt, and the result is left in rax for the commit. LWL keeps the
+    * low k bytes of rt's low word, puts the word above them and
+    * sign-extends; LWR keeps bits 63..32 and the high 3 - k bytes, except
+    * that k = 3 is a whole sign-extended word; LDL and LDR are the same in
+    * 64 bits, and LDR with k = 7 is the whole doubleword. */
+   void partial_load(int kind, unsigned rt)
+   {
+      const x86::Gp rax = x86::rax, eax = x86::eax, ecx = x86::ecx, rdx = x86::rdx, edx = x86::edx;
+      const x86::Gp old = src(rt);   /* before any branch: the cache must agree at the join */
+      const bool doubleword = kind == BJ_LDL || kind == BJ_LDR;
+      const bool left = kind == BJ_LWL || kind == BJ_LDL;
+      Label full, done;
+
+      a.mov(ecx, eax);
+      a.and_(ecx, doubleword ? 7 : 3);
+      a.and_(eax, doubleword ? -8 : -4);
+      if (kind == BJ_LWR)
+      {
+         full = a.new_label();
+         done = a.new_label();
+         a.cmp(ecx, 3);
+         a.je(full);
+      }
+      if (!left)
+         a.xor_(ecx, doubleword ? 7 : 3);   /* LWR, LDR: the shift is 3 - k or 7 - k bytes */
+      a.shl(ecx, 3);
+      if (doubleword)
+      {
+         a.mov(edx, x86::dword_ptr(x86::r15, rax, 0, 4));
+         a.mov(eax, x86::dword_ptr(x86::r15, rax));
+         a.shl(rax, 32);
+         a.or_(rdx, rax);
+      }
+      else
+         a.mov(edx, x86::dword_ptr(x86::r15, rax));
+
+      switch (kind)
+      {
+         case BJ_LWL:
+            a.shl(edx, x86::cl);
+            a.mov(eax, 1);
+            a.shl(eax, x86::cl);
+            a.dec(eax);                       /* the low k bytes of rt */
+            a.and_(eax, old.r32());
+            a.or_(eax, edx);
+            a.movsxd(rax, eax);
+            break;
+         case BJ_LWR:
+            a.shr(edx, x86::cl);
+            a.mov(eax, 0xFFFFFFFFu);
+            a.shr(eax, x86::cl);
+            a.not_(rax);                      /* bits 63..32 and the high 3 - k bytes */
+            a.and_(rax, old);
+            a.or_(rax, rdx);
+            a.jmp(done);
+            a.bind(full);
+            a.movsxd(rax, x86::dword_ptr(x86::r15, rax));
+            a.bind(done);
+            break;
+         case BJ_LDL:
+            a.shl(rdx, x86::cl);
+            a.mov(eax, 1);
+            a.shl(rax, x86::cl);
+            a.dec(rax);                       /* the low k bytes of rt */
+            a.and_(rax, old);
+            a.or_(rax, rdx);
+            break;
+         default:   /* BJ_LDR */
+            a.shr(rdx, x86::cl);
+            a.mov(rax, -1);
+            a.shr(rax, x86::cl);
+            a.not_(rax);                      /* the high 7 - k bytes; none for k = 7 */
+            a.and_(rax, old);
+            a.or_(rax, rdx);
+            break;
+      }
+   }
+
+   /* SWL SWR SDL SDR (mips_instructions.def), with rax the RDRAM offset
+    * of the address and k its low bits: the aligned word or doubleword
+    * keeps some of its bytes and takes the rest from rt. SWL keeps the high
+    * k bytes and stores rt's low word shifted right by k bytes; SWR keeps
+    * the low 3 - k bytes and stores rt shifted left by 3 - k bytes; SDL
+    * and SDR are the same in 64 bits. The merge is done in memory, the
+    * kept bytes first: nothing else reads RDRAM in between. */
+   void partial_store(int kind, unsigned rt)
+   {
+      const x86::Gp eax = x86::eax, ecx = x86::ecx, rdx = x86::rdx, edx = x86::edx;
+      const x86::Mem high = x86::dword_ptr(x86::r15, x86::rax), low = x86::dword_ptr(x86::r15, x86::rax, 0, 4);
+      const bool doubleword = kind == BJ_SDL || kind == BJ_SDR;
+      const bool left = kind == BJ_SWL || kind == BJ_SDL;
+
+      a.mov(ecx, eax);
+      a.and_(ecx, doubleword ? 7 : 3);
+      a.and_(eax, doubleword ? -8 : -4);
+      if (!left)
+         a.xor_(ecx, doubleword ? 7 : 3);
+      a.shl(ecx, 3);
+
+      /* The mask of the bytes memory keeps: SWL, SDL above (size - k)
+       * bytes, that is, not the all-ones shifted right by k bytes; SWR, SDR
+       * below the shift. */
+      if (left)
+      {
+         if (doubleword) a.mov(rdx, -1);
+         else            a.mov(edx, 0xFFFFFFFFu);
+         a.shr(doubleword ? rdx : edx, x86::cl);
+         a.not_(doubleword ? rdx : edx);
+      }
+      else
+      {
+         a.mov(edx, 1);
+         a.shl(doubleword ? rdx : edx, x86::cl);
+         a.dec(doubleword ? rdx : edx);
+      }
+      if (doubleword)
+      {
+         a.and_(low, edx);
+         a.shr(rdx, 32);
+         a.and_(high, edx);
+         load(rdx, rt);
+         if (left) a.shr(rdx, x86::cl);
+         else      a.shl(rdx, x86::cl);
+         a.or_(low, edx);
+         a.shr(rdx, 32);
+         a.or_(high, edx);
+      }
+      else
+      {
+         a.and_(high, edx);
+         load(edx, rt);
+         if (left) a.shr(edx, x86::cl);
+         else      a.shl(edx, x86::cl);
+         a.or_(high, edx);
+      }
    }
 
    void slow_path(const SlowPath &slow)

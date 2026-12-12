@@ -246,6 +246,15 @@ static uint8_t decode_plain(uint32_t op)
       case 57: return (mask & BJIT_INLINE_FPU_MOVE) ? BJ_SWC1 : BJ_INTERP;
       case 61: return (mask & BJIT_INLINE_FPU_MOVE) ? BJ_SDC1 : BJ_INTERP;
 
+      case 26: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_LDL : BJ_INTERP;
+      case 27: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_LDR : BJ_INTERP;
+      case 34: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_LWL : BJ_INTERP;
+      case 38: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_LWR : BJ_INTERP;
+      case 42: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_SWL : BJ_INTERP;
+      case 44: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_SDL : BJ_INTERP;
+      case 45: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_SDR : BJ_INTERP;
+      case 46: return (mask & BJIT_INLINE_UNALIGNED) ? BJ_SWR : BJ_INTERP;
+
       case 32: return (mask & BJIT_INLINE_LOAD) ? BJ_LB : BJ_INTERP;
       case 33: return (mask & BJIT_INLINE_LOAD) ? BJ_LH : BJ_INTERP;
       case 35: return (mask & BJIT_INLINE_LOAD) ? BJ_LW : BJ_INTERP;

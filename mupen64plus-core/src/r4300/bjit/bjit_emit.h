@@ -47,8 +47,10 @@ enum bjit_kind
     * fpu_compare does the instruction after the CU1 test. */
    BJ_FCONVERT, BJ_FCOMPARE,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
-   BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD, BJ_LWC1, BJ_LDC1,
-   BJ_SB, BJ_SH, BJ_SW, BJ_SD, BJ_SWC1, BJ_SDC1,
+   BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
+   BJ_LWL, BJ_LWR, BJ_LDL, BJ_LDR, BJ_LWC1, BJ_LDC1,
+   BJ_SB, BJ_SH, BJ_SW, BJ_SD,
+   BJ_SWL, BJ_SWR, BJ_SDL, BJ_SDR, BJ_SWC1, BJ_SDC1,
 
    /* Branches: followed in the plan by their delay slot, which ends the
     * block. `target` is the destination, except for BJ_JR (register rs). */
@@ -73,6 +75,8 @@ struct bjit_insn
 #define BJIT_IS_TRAPPING(kind) ((kind) >= BJ_ADD && (kind) <= BJ_DADDI)
 #define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LDC1)
 #define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SDC1)
+/* The partial loads and stores, which merge with the register or memory. */
+#define BJIT_IS_UNALIGNED(kind) (((kind) >= BJ_LWL && (kind) <= BJ_LDR) || ((kind) >= BJ_SWL && (kind) <= BJ_SDR))
 #define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
 #define BJIT_IS_FPU_ARITH(kind) ((kind) == BJ_FARITH_S || (kind) == BJ_FARITH_D)
 #define BJIT_IS_FPU_CALL(kind) ((kind) == BJ_FCONVERT || (kind) == BJ_FCOMPARE)

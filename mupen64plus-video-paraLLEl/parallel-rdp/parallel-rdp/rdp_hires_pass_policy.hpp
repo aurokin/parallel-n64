@@ -72,14 +72,36 @@ inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags
 class HiresRasterBatches
 {
 public:
-	void reset() { hits.reset(); }
-
-	void record(unsigned index, unsigned tile, StaticRasterizationFlags flags,
-	            const TileInfo (&tiles)[Limits::MaxNumTiles], bool alpha_kill)
+	void reset()
 	{
-		if (!hits[index] && (alpha_kill || draw_needs_replacement(tile, flags, tiles)))
-			hits.set(index);
+		states.reset();
+		tile_states.reset();
+		hits.reset();
 	}
+
+	// There is no independent cache insertion path. The same normalized
+	// state and settled tile bindings drive selection and the GPU snapshot.
+	InstanceIndices record(const StaticRasterizationState &normalized, unsigned tile,
+	                       const TileInfo (&tiles)[Limits::MaxNumTiles], uint8_t instance_flags,
+	                       bool attached, bool ubershader)
+	{
+		InstanceIndices indices = {};
+		indices.static_index = states.add(normalized);
+		indices.hires_flags = instance_flags;
+		const unsigned index = indices.static_index;
+		if (attached && !ubershader && !hits[index] &&
+		    ((instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) || draw_needs_replacement(tile, normalized.flags, tiles)))
+			hits.set(index);
+		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+			indices.tile_indices[i] = tile_states.add(tiles[i]);
+		return indices;
+	}
+
+	using States = StateCache<StaticRasterizationState, Limits::MaxStaticRasterizationStates>;
+	using TileStates = StateCache<TileInfo, Limits::MaxTileInfoStates>;
+	const States &static_cache() const { return states; }
+	const TileStates &tile_cache() const { return tile_states; }
+	bool any() const { return hits.any(); }
 
 	bool use_replacement(unsigned index, bool presented_pass) const
 	{
@@ -87,6 +109,8 @@ public:
 	}
 
 private:
+	States states;
+	TileStates tile_states;
 	std::bitset<Limits::MaxStaticRasterizationStates> hits;
 };
 }

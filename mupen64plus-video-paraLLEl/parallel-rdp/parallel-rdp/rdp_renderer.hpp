@@ -247,10 +247,8 @@ private:
 		StaticRasterizationState static_raster_state = {};
 		DepthBlendState depth_blend_state = {};
 
-		StateCache<StaticRasterizationState, Limits::MaxStaticRasterizationStates> static_raster_state_cache;
 		detail::HiresRasterBatches hires_batches;
 		StateCache<DepthBlendState, Limits::MaxDepthBlendStates> depth_blend_state_cache;
-		StateCache<TileInfo, Limits::MaxTileInfoStates> tile_info_state_cache;
 
 		StreamCache<TriangleSetup, Limits::MaxPrimitives> triangle_setup;
 		StreamCache<ScissorState, Limits::MaxPrimitives> scissor_setup;

@@ -1657,19 +1657,13 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 			hires_draw.lift_tex_rect_snap(stream.triangle_setup.last(), caps.upscaling);
 	}
 
-	InstanceIndices indices = {};
 	auto normalized_static_state = normalize_static_state(stream.static_raster_state);
 	normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
 
-	indices.static_index = stream.static_raster_state_cache.add(normalized_static_state);
-	indices.hires_flags = hires_draw.instance_flags();
-	if (hires.attached() && !caps.ubershader)
-		stream.hires_batches.record(indices.static_index, setup.tile, normalized_static_state.flags,
-		                            tiles, hires_draw.alpha_kill);
+	auto indices = stream.hires_batches.record(normalized_static_state, setup.tile, tiles,
+	                                           hires_draw.instance_flags(), hires.attached(), caps.ubershader);
 	indices.depth_blend_index = stream.depth_blend_state_cache.add(stream.depth_blend_state);
 	indices.tile_instance_index = uint8_t(stream.tmem_upload_infos.size());
-	for (unsigned i = 0; i < 8; i++)
-		indices.tile_indices[i] = stream.tile_info_state_cache.add(tiles[i]);
 	stream.state_indices.add(indices);
 
 	fb.color_write_pending = true;
@@ -1725,9 +1719,9 @@ void Renderer::update_deduced_height(const TriangleSetup &setup)
 bool Renderer::need_flush() const
 {
 	bool cache_full =
-			stream.static_raster_state_cache.full() ||
+			stream.hires_batches.static_cache().full() ||
 			stream.depth_blend_state_cache.full() ||
-			(stream.tile_info_state_cache.size() + 8 > Limits::MaxTileInfoStates);
+			(stream.hires_batches.tile_cache().size() + 8 > Limits::MaxTileInfoStates);
 
 	bool triangle_full =
 			stream.triangle_setup.full();
@@ -1777,9 +1771,9 @@ void Renderer::RenderBuffersUpdater::upload(Vulkan::Device &device, const Render
 	upload(cmd, device, gpu.derived_setup, cpu.derived_setup, caches.derived_setup, did_upload);
 	upload(cmd, device, gpu.scissor_setup, cpu.scissor_setup, caches.scissor_setup, did_upload);
 
-	upload(cmd, device, gpu.static_raster_state, cpu.static_raster_state, caches.static_raster_state_cache, did_upload);
+	upload(cmd, device, gpu.static_raster_state, cpu.static_raster_state, caches.hires_batches.static_cache(), did_upload);
 	upload(cmd, device, gpu.depth_blend_state, cpu.depth_blend_state, caches.depth_blend_state_cache, did_upload);
-	upload(cmd, device, gpu.tile_info_state, cpu.tile_info_state, caches.tile_info_state_cache, did_upload);
+	upload(cmd, device, gpu.tile_info_state, cpu.tile_info_state, caches.hires_batches.tile_cache(), did_upload);
 
 	upload(cmd, device, gpu.state_indices, cpu.state_indices, caches.state_indices, did_upload);
 	upload(cmd, device, gpu.span_info_offsets, cpu.span_info_offsets, caches.span_info_offsets, did_upload);
@@ -1943,7 +1937,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	uint32_t scale_log2_bit = (upscaling ? Util::trailing_zeroes(caps.upscaling) : 0u) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET;
 
 	bool using_hires = false;
-	for (unsigned i = 0; i < stream.static_raster_state_cache.size(); i++)
+	for (unsigned i = 0; i < stream.hires_batches.static_cache().size(); i++)
 	{
 		const bool replace = stream.hires_batches.use_replacement(i, upscaling);
 		if (i == 0 || replace != using_hires)
@@ -1972,7 +1966,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		                       i * sizeof(TileRasterWork) * caps.max_num_tile_instances,
 		                       sizeof(TileRasterWork) * caps.max_num_tile_instances);
 
-		auto &state = stream.static_raster_state_cache.data()[i];
+		auto &state = stream.hires_batches.static_cache().data()[i];
 		cmd.set_specialization_constant(2, state.flags | RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT | scale_log2_bit);
 		cmd.set_specialization_constant(3, state.combiner[0].rgb);
 		cmd.set_specialization_constant(4, state.combiner[0].alpha);
@@ -2655,10 +2649,8 @@ void Renderer::submit_to_queue()
 void Renderer::reset_context()
 {
 	stream.scissor_setup.reset();
-	stream.static_raster_state_cache.reset();
 	stream.hires_batches.reset();
 	stream.depth_blend_state_cache.reset();
-	stream.tile_info_state_cache.reset();
 	stream.triangle_setup.reset();
 	stream.attribute_setup.reset();
 	stream.derived_setup.reset();

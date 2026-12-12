@@ -58,6 +58,13 @@ int main()
 	check(!draw_needs_replacement(7, pipelined, tiles), "pipelined TEXEL1 ignores the peer");
 
 	const auto lod = first | RASTERIZATION_TEX_LOD_ENABLE_BIT | RASTERIZATION_USES_LOD_BIT;
+	check(draw_needs_replacement(0, lod, tiles), "LOD zero still reads the resident base");
+	check(draw_needs_replacement(0 | (3 << 3), lod, tiles), "magnification reads level zero");
+	check(draw_needs_replacement(0, second | RASTERIZATION_TEX_LOD_ENABLE_BIT, tiles),
+	      "distant TEXEL1 alone collapses to the base at max level zero");
+	check(!draw_needs_replacement(0, RASTERIZATION_TEX_LOD_ENABLE_BIT, tiles), "no texel read");
+	check(!draw_needs_replacement(6 | TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT, lod, tiles),
+	      "rectangle metadata cannot extend the mip range");
 	check(draw_needs_replacement(6 | (2 << 3), lod, tiles), "a distant mip can wrap");
 	check(!draw_needs_replacement(6 | (1 << 3), lod, tiles), "levels past the limit are excluded");
 	check(draw_needs_replacement(6 | (1 << 3), lod | RASTERIZATION_DETAIL_LOD_ENABLE_BIT, tiles),
@@ -68,19 +75,39 @@ int main()
 	tiles[0].replacement.repl_w = 0;
 	check(!draw_needs_replacement(0, first, tiles), "incomplete dimensions cannot be sampled");
 
-	detail::HiresRasterBatches batches;
-	batches.record(3, 0, first, tiles, false);
-	check(!batches.use_replacement(3, true), "miss-only list uses native shader");
 	tiles[0].replacement = resident;
-	batches.record(3, 0, first, tiles, false);
+	tiles[0].replacement.repl_orig_w = 0;
+	check(!draw_needs_replacement(0, first, tiles), "zero original dimensions cannot be sampled");
+
+	detail::HiresRasterBatches batches;
+	StaticRasterizationState normalized = {};
+	normalized.flags = first;
+	auto miss = batches.record(normalized, 0, tiles, 0, true, false);
+	check(!batches.use_replacement(miss.static_index, true), "miss-only list uses native shader");
+	tiles[0].replacement = resident;
+	auto hit = batches.record(normalized, 0, tiles, 0, true, false);
 	tiles[0].replacement = {};
-	batches.record(3, 0, first, tiles, false);
-	check(batches.use_replacement(3, true), "a later miss must preserve the earlier hit");
-	check(!batches.use_replacement(3, false), "even a mixed list writes native RDRAM");
-	check(!batches.use_replacement(4, true), "other static states are independent");
-	batches.record(4, 0, first, tiles, true);
-	check(batches.use_replacement(4, true), "alpha kill independently requires replacement shading");
+	auto later = batches.record(normalized, 0, tiles, 0, true, false);
+	check(hit.static_index == miss.static_index && hit.static_index == later.static_index,
+	      "replacement eligibility must not split the work list");
+	check(batches.tile_cache().data()[hit.tile_indices[0]].replacement.repl_desc_index == resident.repl_desc_index &&
+	      hit.tile_indices[0] != later.tile_indices[0], "selection and GPU indices use the same tile snapshot");
+	check(batches.use_replacement(hit.static_index, true), "a later miss must preserve the earlier hit");
+	check(!batches.use_replacement(hit.static_index, false), "even a mixed list writes native RDRAM");
+	normalized.flags = second;
+	auto other = batches.record(normalized, 0, tiles, 0, true, false);
+	check(!batches.use_replacement(other.static_index, true), "other static states are independent");
+	auto kill = batches.record(normalized, 0, tiles, INSTANCE_HIRES_ALPHA_KILL_BIT, true, false);
+	check(batches.use_replacement(kill.static_index, true), "alpha kill independently requires replacement shading");
 	batches.reset();
-	check(!batches.use_replacement(3, true), "cache reuse forgets previous hits");
+	check(!batches.any() && batches.static_cache().empty() && batches.tile_cache().empty(),
+	      "cache reuse forgets previous hits and tile snapshots");
+	tiles[1].replacement = resident;
+	batches.record(normalized, 0, tiles, 0, false, false);
+	check(!batches.any(), "detached providers cannot select replacement");
+	batches.record(normalized, 0, tiles, 0, true, true);
+	check(!batches.any(), "ubershader bypasses replacement");
+	batches.record(normalized, 0, tiles, 0, true, false);
+	check(batches.any(), "normalized TEXEL1 selects the resident peer");
 	return 0;
 }

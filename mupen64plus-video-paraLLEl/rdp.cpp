@@ -331,6 +331,8 @@ void profile_refresh_end()
 	}
 }
 
+static void update_live_hires();
+
 void begin_frame()
 {
 	unsigned mask = vulkan->get_sync_index_mask(vulkan->handle);
@@ -343,6 +345,8 @@ void begin_frame()
 	}
 
 	vulkan->wait_sync_index(vulkan->handle);
+	if (frontend)
+		update_live_hires();
 	if (!begin_ts)
 		begin_ts = device->write_calibrated_timestamp();
 
@@ -426,6 +430,33 @@ static void configure_hires(bool startup)
 		pending_search = std::async(std::launch::async, find_hires_packages, hires_cache_path,
 		                            hires_ident, hires_gliden_name, string(override_path ? override_path : ""));
 	frontend->set_hires_filter(hires_filter);
+}
+
+static void update_live_hires()
+{
+	// Apply an option transition at a frame boundary. The command processor
+	// drains queued work before changing providers on the existing device.
+	if (configured_hires_textures != hires_textures)
+		configure_hires(false);
+	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) == future_status::ready)
+	{
+		auto result = pending_search.get();
+		if (discard_search)
+		{
+			// A disable invalidated this directory snapshot. Serialize the
+			// retry so a rapid re-enable never joins or reuses the old job.
+			discard_search = false;
+			if (hires_textures)
+				configure_hires(false);
+		}
+		else
+			indexed_pack.reset(new PackageSearch(std::move(result)));
+	}
+	if (indexed_pack && (!indexed_pack->packages.provider || frontend->prepare_live_hires()))
+	{
+		apply_hires_search(std::move(*indexed_pack));
+		indexed_pack.reset();
+	}
 }
 
 bool init()
@@ -663,29 +694,6 @@ void complete_frame()
 
 	frontend->begin_frame_context();
 
-	// Apply an option transition at a frame boundary. The command processor
-	// drains queued work before changing providers on the existing device.
-	if (configured_hires_textures != hires_textures)
-		configure_hires(false);
-	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) == future_status::ready)
-	{
-		auto result = pending_search.get();
-		if (discard_search)
-		{
-			// A disable invalidated this directory snapshot. Serialize the
-			// retry so a rapid re-enable never joins or reuses the old job.
-			discard_search = false;
-			if (hires_textures)
-				configure_hires(false);
-		}
-		else
-			indexed_pack.reset(new PackageSearch(std::move(result)));
-	}
-	if (indexed_pack && (!indexed_pack->packages.provider || frontend->prepare_live_hires()))
-	{
-		apply_hires_search(std::move(*indexed_pack));
-		indexed_pack.reset();
-	}
 	show_hires_status();
 }
 }

@@ -5,6 +5,7 @@
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_runtime_policy.hpp"
 #include <bitset>
+#include <utility>
 
 // Which rasterization passes sample hi-res replacements (ADR-0020).
 //
@@ -67,6 +68,40 @@ inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags
 	return false;
 }
 
+// Native RDRAM cannot reconstruct the subpixel history at scales above
+// 1x. The first affected pass forks the current image. Later passes must
+// keep blending into both histories, including passes with no hits.
+template <typename Domain>
+class PackOffHistory
+{
+public:
+	Domain domain = {};
+
+	bool active() const { return diverged; }
+	void reset() { diverged = false; }
+
+	template <typename Copy>
+	void begin_pass(bool affected, Copy copy)
+	{
+		if (affected && !diverged)
+		{
+			copy(domain);
+			diverged = true;
+		}
+	}
+
+	void detach(Domain &presented)
+	{
+		if (diverged)
+			presented = std::move(domain);
+		domain = {};
+		reset();
+	}
+
+private:
+	bool diverged = false;
+};
+
 // One indirect dispatch consumes every primitive sharing a static state.
 // Preserve the cache keys, flush boundaries and primitive order.
 class HiresRasterBatches
@@ -83,14 +118,15 @@ public:
 	// state and settled tile bindings drive selection and the GPU snapshot.
 	InstanceIndices record(const StaticRasterizationState &normalized, unsigned tile,
 	                       const TileInfo (&tiles)[Limits::MaxNumTiles], uint8_t instance_flags,
-	                       bool attached, bool ubershader)
+	                       bool attached, bool ubershader, bool changed_rect = false)
 	{
 		InstanceIndices indices = {};
 		indices.static_index = states.add(normalized);
 		indices.hires_flags = instance_flags;
 		const unsigned index = indices.static_index;
 		if (attached && !ubershader && !hits[index] &&
-		    ((instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) || draw_needs_replacement(tile, normalized.flags, tiles)))
+		    (changed_rect || (instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) ||
+		     draw_needs_replacement(tile, normalized.flags, tiles)))
 			hits.set(index);
 		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
 			indices.tile_indices[i] = tile_states.add(tiles[i]);

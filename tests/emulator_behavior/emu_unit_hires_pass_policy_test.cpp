@@ -111,5 +111,29 @@ int main()
 	check(batches.tile_cache().data()[peer.tile_indices[1]].replacement.repl_desc_index == resident.repl_desc_index &&
 	      peer.tile_indices[0] != peer.tile_indices[1], "TEXEL1 snapshots its own tile");
 	check(batches.any(), "normalized TEXEL1 selects the resident peer");
+	batches.reset();
+	batches.record(normalized, 2, tiles, 0, true, false, true);
+	check(batches.any(), "a changed rectangle needs original bounds on the pack-off pass");
+
+	detail::PackOffHistory<unsigned> history;
+	unsigned presented = 10;
+	auto copy = [&](unsigned &target) { target = presented; };
+	history.begin_pass(false, copy);
+	history.detach(presented);
+	check(presented == 10 && !history.active(), "a miss-only session never replaces the framebuffer");
+	history.begin_pass(true, copy);
+	presented = 100;
+	history.domain += 1;
+	history.begin_pass(true, copy);
+	history.begin_pass(false, copy);
+	check(history.active() && history.domain == 11, "later hits and misses retain the independent history");
+	history.domain += 2;
+	history.detach(presented);
+	check(presented == 13 && !history.active(), "disable restores the latest off image without a redraw");
+	history.begin_pass(true, copy);
+	history.reset();
+	presented = 0;
+	history.detach(presented);
+	check(presented == 0, "reset discards the previous game's retained pixels");
 	return 0;
 }

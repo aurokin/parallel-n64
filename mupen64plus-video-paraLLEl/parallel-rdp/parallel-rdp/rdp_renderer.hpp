@@ -176,14 +176,18 @@ public:
 
 	void resolve_coherency_external(unsigned offset, unsigned length);
 	void submit_update_upscaled_domain_external(Vulkan::CommandBuffer &cmd,
-	                                            unsigned addr, unsigned pixels, unsigned pixel_size_log2);
+	                                            unsigned addr, unsigned pixels, unsigned pixel_size_log2, bool pack_off);
 	unsigned get_scaling_factor() const;
 	// True when framebuffers keep a presented copy that VI scans out: always when
 	// upscaling, and at 1x while hi-res replacement needs a separate presented pass.
 	bool has_upscaled_domain() const;
 
-	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
-	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
+	bool has_pack_off_history() const
+	{
+		return caps.upscaling == 1 ? caps.upscaled_domain : history.active();
+	}
+	const Vulkan::Buffer *get_upscaled_rdram_buffer(bool pack_off) const;
+	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer(bool pack_off) const;
 
 	void lock_command_processing();
 	void unlock_command_processing();
@@ -194,9 +198,14 @@ private:
 	Vulkan::Buffer *rdram = nullptr;
 	ValidationInterface *validation_iface = nullptr;
 
-	Vulkan::BufferHandle upscaling_reference_rdram;
-	Vulkan::BufferHandle upscaling_multisampled_rdram;
-	Vulkan::BufferHandle upscaling_multisampled_hidden_rdram;
+	struct UpscaledDomain
+	{
+		Vulkan::BufferHandle reference, color_depth, hidden;
+	} presented;
+	detail::PackOffHistory<UpscaledDomain> history;
+	bool reserve_pack_off_domain();
+	void fork_pack_off_domain(Vulkan::CommandBuffer &cmd, UpscaledDomain &target);
+	void submit_pack_off_pass(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem);
 
 	void validate_draw_state() const;
 
@@ -251,6 +260,8 @@ private:
 		StateCache<DepthBlendState, Limits::MaxDepthBlendStates> depth_blend_state_cache;
 
 		StreamCache<TriangleSetup, Limits::MaxPrimitives> triangle_setup;
+		StreamCache<TriangleSetup, Limits::MaxPrimitives> original_setup;
+		bool changed_rect = false;
 		StreamCache<ScissorState, Limits::MaxPrimitives> scissor_setup;
 		StreamCache<AttributeSetup, Limits::MaxPrimitives> attribute_setup;
 		StreamCache<DerivedSetup, Limits::MaxPrimitives> derived_setup;
@@ -293,7 +304,7 @@ private:
 		void init(Vulkan::Device &device, Vulkan::BufferDomain domain, RenderBuffers *borrow);
 		static MappedBuffer create_buffer(Vulkan::Device &device, Vulkan::BufferDomain domain, VkDeviceSize size, MappedBuffer *borrow);
 
-		MappedBuffer triangle_setup;
+		MappedBuffer triangle_setup, original_setup;
 		MappedBuffer attribute_setup;
 		MappedBuffer derived_setup;
 		MappedBuffer scissor_setup;
@@ -377,15 +388,15 @@ private:
 	void update_deduced_height(const TriangleSetup &setup);
 	void submit_tile_binning_combined(Vulkan::CommandBuffer &cmd, bool upscaled);
 	void clear_indirect_buffer(Vulkan::CommandBuffer &cmd);
-	void submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled);
-	void submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled, bool force_write_mask);
+	void submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled, bool pack_off = false);
+	void submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled, bool force_write_mask, bool pack_off = false);
 
 	enum class ResolveStage { Pre, Post, SSAAResolve };
 	void submit_update_upscaled_domain(Vulkan::CommandBuffer &cmd, ResolveStage stage);
 	void submit_update_upscaled_domain(Vulkan::CommandBuffer &cmd, ResolveStage stage,
 	                                   unsigned addr, unsigned depth_addr,
 	                                   unsigned width, unsigned height,
-	                                   unsigned pixel_size_log2);
+	                                   unsigned pixel_size_log2, const UpscaledDomain &domain);
 	void submit_clear_super_sample_write_mask(Vulkan::CommandBuffer &cmd, unsigned width, unsigned height);
 
 	SpanInfoOffsets allocate_span_jobs(const TriangleSetup &setup);

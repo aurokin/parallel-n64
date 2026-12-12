@@ -46,3 +46,29 @@ render-pass boundaries. The 1x presented copy remains necessary under
 Qualification requires exact capture hashes in each mode, identical machine
 state across modes and scales, live device reuse, and paired frame times at
 1x and 4x. Check cold first hits and rapid toggles separately.
+
+## Amendment 2026-12-12 — live transitions
+
+Startup may compile the generic replacement pipeline before the first frame.
+For a live enable, queue it on the pipeline worker and keep the indexed pack
+detached until that exact program and scale are cached. Poll at frame start.
+A disable invalidates any in-flight search. A rapid re-enable starts a fresh
+search once the obsolete job finishes.
+
+A pause screen can be scanned out again with no intervening draw. At 1x,
+switch back to native RDRAM. At higher scales, native words have already lost
+subpixel color, coverage and depth. Reserve a second upscaled framebuffer on
+attach and copy the current history before the first affected blend. Refuse
+attachment if the reservation fails. Share tile binning and miss-only shading.
+Redo affected lists with the fast program and original rectangle bounds. Keep
+both blend histories current even on subsequent misses, since they may read
+different destination pixels. When VI can reuse a previous frame or field,
+retain its pack-off result using the same registers and noise frame. On
+disable, select the pack-off framebuffer and VI history before the next draw.
+Neither history feeds the native pass.
+
+This adds a framebuffer copy at first use, ongoing GPU work and an extra
+upscaled allocation (200 MiB at 4x with 8 MiB of RDRAM and 4 MiB hidden).
+Measure those costs separately from shader selection. Qualification must
+include disable on a retained framebuffer and on an interlaced field, as
+well as a cold live enable.

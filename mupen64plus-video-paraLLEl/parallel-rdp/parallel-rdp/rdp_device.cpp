@@ -865,6 +865,7 @@ void CommandProcessor::apply_hires_packages(HiresPackages packages, unsigned bud
 {
 	flush();
 	drain_command_ring();
+	vi.restore_pack_off_history();
 	// Detaching joins the outgoing provider's decode worker before releasing it.
 	renderer.set_replacement_provider(nullptr);
 	replacement_provider = std::move(packages.provider);

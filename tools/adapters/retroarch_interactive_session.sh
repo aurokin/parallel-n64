@@ -1457,7 +1457,16 @@ cmd_load_slot() {
     fi
     # DONE means the task drained, not that deserialization succeeded. Inspect
     # only this attempt after the barrier; an old DONE/failure cannot satisfy it.
-    load_log="$(tail -c +"$((start_bytes + 1))" "$RA_LOG")"
+    # The frontend's log lines and its command replies reach the log through
+    # different buffers, so the load's own record can land just after DONE:
+    # give it a few seconds to appear before calling the load unrecorded.
+    local record_deadline=$(( $(date +%s) + 3 ))
+    while :; do
+      load_log="$(tail -c +"$((start_bytes + 1))" "$RA_LOG")"
+      [[ "$load_log" == *"[State] Loading state"* || "$load_log" == *"[State] Failed to load state"* ]] && break
+      (( $(date +%s) < record_deadline )) || break
+      sleep 0.1
+    done
     if [[ "$load_log" == *"[State] Failed to load state"* ]]; then
       # Other frontend tasks (for example screenshots) may still be busy.
       (( attempt == 1 )) && sleep 1

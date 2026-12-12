@@ -140,6 +140,7 @@ public:
 	void set_tile_size(uint32_t tile, uint32_t slo, uint32_t shi, uint32_t tlo, uint32_t thi);
 	void load_tile(uint32_t tile, const LoadTileInfo &info);
 	void load_tile_iteration(uint32_t tile, const LoadTileInfo &info, uint32_t tmem_offset);
+	bool prepare_hires_pipeline(bool background);
 	bool set_replacement_provider(const ReplacementProvider *provider);
 	void begin_frame_context();
 	// Running primitive count that offsets every primitive's noise seed. It is
@@ -220,6 +221,7 @@ private:
 	Vulkan::Buffer *tmem = nullptr;
 	const ShaderBank *shader_bank = nullptr;
 	Vulkan::Program *hires_rasterizer = nullptr;
+	Util::Hash hires_generic_hash = 0;
 
 	bool init_caps();
 	void init_blender_lut();

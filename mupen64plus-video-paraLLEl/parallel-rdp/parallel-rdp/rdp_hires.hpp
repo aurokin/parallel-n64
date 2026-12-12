@@ -191,6 +191,7 @@ public:
 	// Returns false when resources for the provider are unavailable; the
 	// provider is then left detached.
 	bool attach(const ReplacementProvider *provider);
+	bool supported() const { return shader_supported; }
 	bool attached() const { return replacement_provider != nullptr; }
 	// Frame boundary, with no draw buffered. Uploads the images the worker has
 	// finished, within the per-frame budget, and binds the tiles waiting on them.

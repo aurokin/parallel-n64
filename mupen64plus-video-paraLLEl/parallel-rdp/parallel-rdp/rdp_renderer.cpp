@@ -715,6 +715,50 @@ void Renderer::set_tmem(Vulkan::Buffer *buffer)
 	device->set_name(*tmem, "tmem");
 }
 
+// The generic pipeline is the fallback for every absent specialization.
+// A live enable must have that exact program, layout and scale in the cache
+// before any draw can acquire replacement-only rectangle or alpha semantics.
+bool Renderer::prepare_hires_pipeline(bool background)
+{
+	if (!hires.supported() || caps.ubershader || caps.super_sample_readback)
+		return true; // No replacement dispatch is possible.
+	if (hires_rasterizer)
+		return hires_rasterizer->get_pipeline(hires_generic_hash).pipeline != VK_NULL_HANDLE;
+
+	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+#ifdef PARALLEL_RDP_SHADER_DIR
+	cmd->set_program("rdp://rasterizer.comp", {
+		{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
+		{ "SMALL_TYPES", caps.supports_small_integer_arithmetic ? 1 : 0 },
+		{ "HIRES_REPLACEMENT", 1 },
+	});
+#else
+	Vulkan::ResourceLayout layout;
+	ShaderBank bank(*device, layout, [&](const char *name, const char *define) -> int {
+		if (strcmp(name, "rasterizer") != 0)
+			return -1;
+		return strcmp(define, "HIRES_REPLACEMENT") == 0 ? 1 : resolve_shader_define(name, define);
+	});
+	cmd->set_program(bank.rasterizer);
+#endif
+	cmd->set_specialization_constant_mask(7);
+	cmd->set_specialization_constant(0, ImplementationConstants::TileWidth);
+	cmd->set_specialization_constant(1, ImplementationConstants::TileHeight);
+	cmd->set_specialization_constant(2, Util::trailing_zeroes(caps.upscaling) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET);
+	Vulkan::DeferredPipelineCompile compile;
+	cmd->extract_pipeline_state(compile);
+	device->submit_discard(cmd);
+	hires_rasterizer = compile.program;
+	hires_generic_hash = compile.hash;
+	if (background)
+	{
+		pipeline_worker->push(std::move(compile));
+		return false;
+	}
+	return Vulkan::CommandBuffer::build_compute_pipeline(device, compile,
+	               Vulkan::CommandBuffer::CompileMode::Sync).pipeline != VK_NULL_HANDLE;
+}
+
 bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
 {
 	if (need_flush())
@@ -730,38 +774,9 @@ bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
 		provider = nullptr;
 	}
 
+	if (provider && !prepare_hires_pipeline(false))
+		return false;
 	const bool ready = hires.attach(provider) && !refused;
-#ifndef PARALLEL_RDP_SHADER_DIR
-	// Slangmosh resolves one rasterizer per bank. Request the second program
-	// only on first attach. The device owns programs and caches the common ones.
-	if (ready && provider && !caps.ubershader && !hires_rasterizer)
-	{
-		Vulkan::ResourceLayout layout;
-		ShaderBank bank(*device, layout, [&](const char *name, const char *define) -> int {
-			if (strcmp(name, "rasterizer") != 0)
-				return -1;
-			return strcmp(define, "HIRES_REPLACEMENT") == 0 ? 1 : resolve_shader_define(name, define);
-		});
-		hires_rasterizer = bank.rasterizer;
-
-		// The first hit may be well into play. Give the worker a head start
-		// on the generic fallback at the presented scale, without a driver
-		// probe or waiting for any specialized state.
-		if (!caps.force_sync)
-		{
-			auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
-			cmd->set_program(hires_rasterizer);
-			cmd->set_specialization_constant_mask(7);
-			cmd->set_specialization_constant(0, ImplementationConstants::TileWidth);
-			cmd->set_specialization_constant(1, ImplementationConstants::TileHeight);
-			cmd->set_specialization_constant(2, Util::trailing_zeroes(caps.upscaling) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET);
-			Vulkan::DeferredPipelineCompile compile;
-			cmd->extract_pipeline_state(compile);
-			device->submit_discard(cmd);
-			pipeline_worker->push(std::move(compile));
-		}
-	}
-#endif
 	update_hires_presented_pass();
 	return ready;
 }
@@ -1933,17 +1948,23 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		const bool replace = stream.hires_batches.use_replacement(i, upscaling);
 		if (i == 0 || replace != using_hires)
 		{
-#ifdef PARALLEL_RDP_SHADER_DIR
-			cmd.set_program("rdp://rasterizer.comp", {
-				{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
-				{ "SMALL_TYPES", caps.supports_small_integer_arithmetic ? 1 : 0 },
-				{ "HIRES_REPLACEMENT", int(replace) },
-			});
-#else
-			cmd.set_program(replace ? hires_rasterizer : shader_bank->rasterizer);
-#endif
 			if (replace)
+			{
+				cmd.set_program(hires_rasterizer);
 				hires.bind(cmd);
+			}
+			else
+			{
+#ifdef PARALLEL_RDP_SHADER_DIR
+				cmd.set_program("rdp://rasterizer.comp", {
+					{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
+					{ "SMALL_TYPES", caps.supports_small_integer_arithmetic ? 1 : 0 },
+					{ "HIRES_REPLACEMENT", 0 },
+				});
+#else
+				cmd.set_program(shader_bank->rasterizer);
+#endif
+			}
 			using_hires = replace;
 		}
 
@@ -1963,7 +1984,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		                                   (state.texture_fmt << 16u));
 		cmd.set_specialization_constant_mask(0xff);
 
-		if (!caps.force_sync)
+		if (replace || !caps.force_sync)
 		{
 			// Only the program's own map says whether the specialized variant
 			// exists. Asking the driver (fail-on-compile-required) stalls this

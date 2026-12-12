@@ -355,6 +355,8 @@ static bool configured_hires_textures;
 // A mid-game search owns its inputs and never touches the renderer. Keep at
 // most one in flight, even if the option changes again before it completes.
 static future<PackageSearch> pending_search;
+static bool discard_search;
+static unique_ptr<PackageSearch> indexed_pack;
 
 static void configure_hires(bool startup)
 {
@@ -412,7 +414,11 @@ static void configure_hires(bool startup)
 	}
 
 	if (!hires_capabilities_ok)
+	{
+		discard_search = pending_search.valid();
+		indexed_pack.reset();
 		frontend->apply_hires_packages({}, hires_memory_mb);
+	}
 	else if (startup)
 		apply_hires_search(find_hires_packages(hires_cache_path, hires_ident, hires_gliden_name,
 		                                      override_path ? override_path : ""));
@@ -511,6 +517,8 @@ bool init()
 void deinit()
 {
 	pending_search = {};
+	discard_search = false;
+	indexed_pack.reset();
 	auto timing = save_timing.report();
 	if (!timing.empty())
 	{
@@ -662,8 +670,21 @@ void complete_frame()
 	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) == future_status::ready)
 	{
 		auto result = pending_search.get();
-		if (hires_textures)
-			apply_hires_search(std::move(result));
+		if (discard_search)
+		{
+			// A disable invalidated this directory snapshot. Serialize the
+			// retry so a rapid re-enable never joins or reuses the old job.
+			discard_search = false;
+			if (hires_textures)
+				configure_hires(false);
+		}
+		else
+			indexed_pack.reset(new PackageSearch(std::move(result)));
+	}
+	if (indexed_pack && (!indexed_pack->packages.provider || frontend->prepare_live_hires()))
+	{
+		apply_hires_search(std::move(*indexed_pack));
+		indexed_pack.reset();
 	}
 	show_hires_status();
 }

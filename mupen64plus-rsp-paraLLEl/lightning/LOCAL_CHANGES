@@ -1,7 +1,0 @@
-This is a reduced copy of GNU Lightning at the commit recorded in .gitrepo.
-
-Changed on 2026-12-11 for ParaLLEish: removed the test suite (check/), the
-manual (doc/, COPYING.DOC), the Autotools build files, and every backend
-other than x86 and AArch64. The remaining source files are unmodified; the
-core compiles them directly (see Makefile.common). The complete upstream
-source is at https://git.savannah.gnu.org/git/lightning.git.

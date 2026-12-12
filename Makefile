@@ -221,6 +221,12 @@ CFLAGS      += $(CPUOPTS) $(COREFLAGS) $(INCFLAGS) $(INCFLAGS_PLATFORM) $(fpic) 
 
 LDFLAGS    += -lm $(fpic) $(CPUFLAGS)
 
+# asmjit needs C++20, and so does every source that includes its headers. The
+# later -std wins, so the rest of the tree keeps the standard set above.
+ifeq ($(HAVE_ASMJIT), 1)
+$(ASMJIT_SOURCES_CXX:.cpp=.o) $(ASMJIT_USER_SOURCES_CXX:.cpp=.o): CXXFLAGS += $(ASMJIT_STD)
+endif
+
 all: $(TARGET)
 $(TARGET): $(OBJECTS)
 	$(LD) -o $@ $(OBJECTS) $(LDFLAGS) $(LIBS)

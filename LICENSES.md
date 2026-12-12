@@ -3,9 +3,9 @@
 The combined ParaLLEish libretro core is distributed under GPLv2 because it
 contains the Mupen64Plus core. The full GPLv2 text is in [LICENSE](LICENSE).
 A build that includes paraLLEl-RSP (the default on x86-64 Linux, or
-`HAVE_PARALLEL_RSP=1`; not with `HAVE_PARALLEL_RSP=0`) links GNU Lightning
-(LGPLv3 or later) and is distributed under GPLv3, which the Mupen64Plus
-sources' "version 2 or any later version" terms allow.
+`HAVE_PARALLEL_RSP=1`; not with `HAVE_PARALLEL_RSP=0`) is distributed under
+GPLv3, which the Mupen64Plus sources' "version 2 or any later version" terms
+allow.
 
 The hi-res renderer (paraLLEl-RDP plus our replacement additions) and the pack
 converter, including the PHRB format, are MIT and may be used separately from
@@ -19,7 +19,7 @@ the [MIT file inventory](docs/MIT_COMPONENTS.md) and
 | Embedded Mupen64Plus ROM catalog | [`mupen64plus.ini.h`](mupen64plus-core/src/main/mupen64plus.ini.h), imported from libretro/parallel-n64 `a467ddaf`, under the core's GPLv2 declaration above; compiled into every platform's core through `rom.c`, with no external runtime data file |
 | CXD4 RSP | [`mupen64plus-rsp-cxd4/COPYING`](mupen64plus-rsp-cxd4/COPYING): CC0 1.0 Universal |
 | ParaLLEl RSP | [`mupen64plus-rsp-paraLLEl/LICENSE`](mupen64plus-rsp-paraLLEl/LICENSE): dual MIT or LGPLv3 |
-| GNU Lightning bundled with ParaLLEl RSP | [`lightning/COPYING`](mupen64plus-rsp-paraLLEl/lightning/COPYING) and [`lightning/COPYING.LESSER`](mupen64plus-rsp-paraLLEl/lightning/COPYING.LESSER): GPLv3 or LGPLv3 as described by the component |
+| asmjit 1.25.0 (code emitter of the generated-code engines) | [`third_party/asmjit/LICENSE.md`](third_party/asmjit/LICENSE.md): Zlib, Petr Kobalicek; pin and import notes in [`UPSTREAM.md`](third_party/asmjit/UPSTREAM.md). Compiled only when an engine sets `HAVE_ASMJIT`; paraLLEl-RSP does |
 | Vendored paraLLEl-RDP project-owned code | [`mupen64plus-video-paraLLEl/parallel-rdp/LICENSE`](mupen64plus-video-paraLLEl/parallel-rdp/LICENSE): MIT; imported headers and third-party code retain their own notices, including Apache-2.0 Vulkan material and MIT-licensed volk |
 | Hi-res pack converter and PHRB format | [`tools/LICENSE-hires-converter`](tools/LICENSE-hires-converter): MIT; covered files are listed in [`tools/README.md`](tools/README.md#license) |
 | Granite runtime/util imports in paraLLEl-RDP | MIT; copyright and permission notices retained in [`util/`](mupen64plus-video-paraLLEl/parallel-rdp/util/) and [`vulkan/`](mupen64plus-video-paraLLEl/parallel-rdp/vulkan/) |
@@ -46,8 +46,7 @@ The [September 29 component provenance record](docs/COMPONENT_PROVENANCE.md)
 identifies imports, removed notices, byte matches and unresolved exceptions.
 Notice restoration preserves existing upstream declarations. The release split
 does not replace those declarations or settle binary license compatibility for
-every optional build, including Apache-2.0 material and GNU Lightning's LGPLv3
-or GPLv3 terms.
+every optional build, including Apache-2.0 material.
 
 ## Retained build payloads
 

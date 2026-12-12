@@ -437,6 +437,52 @@ int read_pi_regs(void* opaque, uint32_t address, uint32_t* value)
     return 0;
 }
 
+/* The length registers do not keep the length written to them: once a DMA
+ * has run they read back a value left by the PI's 128-byte block buffer.
+ *
+ * PI_WR_LEN (PI to RDRAM) reads 0x7F, except when the whole transfer fits
+ * in one block of at most 8 bytes; it then reads 0x7F minus the RDRAM
+ * misalignment (the start address's low 3 bits). The first block ends at the
+ * 2 KiB RDRAM row, so a short transfer that crosses a row takes two blocks
+ * and reads 0x7F; later blocks start 8-byte aligned. n64_pi_dma_test's
+ * hardware dumps (misalignments 0 to 6, lengths 1 to 383, up to the row
+ * end) all follow this. n64brew states it for transfers "smaller than 8
+ * bytes", but the dumps include exactly 8.
+ *
+ * PI_RD_LEN (RDRAM to PI) reads 0x7F; n64brew reports that much and no
+ * hardware test here checks it.
+ *
+ * The core moves the data when the DMA is requested and the address
+ * registers already hold their end values from then on; the length
+ * registers follow them. Neither changes when the DMA ends. */
+enum { PI_LEN_AFTER_DMA = 0x7F };
+
+static uint32_t pi_wr_len_after_dma(uint32_t dram_address, uint32_t wr_len)
+{
+   const uint32_t length   = (wr_len & 0xFFFFFF) + 1;
+   const uint32_t row_left = 0x800 - (dram_address & 0x7FF);
+
+   return (length <= 8 && length <= row_left) ?
+      PI_LEN_AFTER_DMA - (dram_address & 7) : PI_LEN_AFTER_DMA;
+}
+
+/* Starts the DMA a length write asks for and returns whether it ran. The PI
+ * drops a request it cannot take by setting PI_STATUS_ERROR
+ * (validate_pi_request); the bit is cleared for the call so a drop shows even
+ * when an earlier one set it, and put back after. A dropped request keeps the
+ * written length, as before. */
+static int pi_start_dma(struct pi_controller *pi, void (*dma)(struct pi_controller*))
+{
+   const uint32_t earlier_error = pi->regs[PI_STATUS_REG] & PI_STATUS_ERROR;
+   int dropped;
+
+   pi->regs[PI_STATUS_REG] &= ~PI_STATUS_ERROR;
+   dma(pi);
+   dropped = (pi->regs[PI_STATUS_REG] & PI_STATUS_ERROR) != 0;
+   pi->regs[PI_STATUS_REG] |= earlier_error;
+   return !dropped;
+}
+
 /* writes a word to the PI MMIO register space. */
 int write_pi_regs(void* opaque, uint32_t address,
       uint32_t value, uint32_t mask)
@@ -468,13 +514,20 @@ int write_pi_regs(void* opaque, uint32_t address,
       }
       case PI_RD_LEN_REG:
          pi->regs[PI_RD_LEN_REG] = MASKED_WRITE(&pi->regs[PI_RD_LEN_REG], value, mask);
-         dma_pi_read(pi);
+         if (pi_start_dma(pi, dma_pi_read))
+            pi->regs[PI_RD_LEN_REG] = PI_LEN_AFTER_DMA;
          return 0;
 
       case PI_WR_LEN_REG:
+      {
+         /* The transfer advances PI_DRAM_ADDR; the readback uses its start. */
+         const uint32_t dram_address = pi->regs[PI_DRAM_ADDR_REG];
+
          pi->regs[PI_WR_LEN_REG] = MASKED_WRITE(&pi->regs[PI_WR_LEN_REG], value, mask);
-         dma_pi_write(pi);
+         if (pi_start_dma(pi, dma_pi_write))
+            pi->regs[PI_WR_LEN_REG] = pi_wr_len_after_dma(dram_address, pi->regs[PI_WR_LEN_REG]);
          return 0;
+      }
 
       case PI_STATUS_REG:
          if (value & mask & PI_STATUS_RESET)

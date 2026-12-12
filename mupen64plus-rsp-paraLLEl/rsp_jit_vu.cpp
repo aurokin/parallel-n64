@@ -500,10 +500,20 @@ void BlockCompiler::emit_lwc2(unsigned i, uint32_t instr)
 	if (!helper)
 		return;
 
+	auto call = [this, helper, rt, e, offset, rs] {
+		InvokeNode *node = invoke(reinterpret_cast<const void *>(helper),
+		                          FuncSignature::build<void, CPUState *, unsigned, unsigned, int, unsigned>());
+		node->set_arg(0, st);
+		node->set_arg(1, Imm(rt));
+		node->set_arg(2, Imm(e));
+		node->set_arg(3, Imm(offset));
+		node->set_arg(4, Imm(rs));
+	};
+
 	if (level.inline_vu)
 	{
 		begin_vu_instruction();
-		if (emit_lwc2_inline(instr))
+		if (emit_lwc2_inline(instr, call))
 		{
 			end_vu_instruction(i);
 			return;
@@ -512,13 +522,7 @@ void BlockCompiler::emit_lwc2(unsigned i, uint32_t instr)
 
 	sr_store(rs);
 	before_helper(i);
-	InvokeNode *node = invoke(reinterpret_cast<const void *>(helper),
-	                          FuncSignature::build<void, CPUState *, unsigned, unsigned, int, unsigned>());
-	node->set_arg(0, st);
-	node->set_arg(1, Imm(rt));
-	node->set_arg(2, Imm(e));
-	node->set_arg(3, Imm(offset));
-	node->set_arg(4, Imm(rs));
+	call();
 }
 
 void BlockCompiler::emit_swc2(unsigned i, uint32_t instr)
@@ -533,10 +537,20 @@ void BlockCompiler::emit_swc2(unsigned i, uint32_t instr)
 	if (!helper)
 		return;
 
+	auto call = [this, helper, rt, e, offset, rs] {
+		InvokeNode *node = invoke(reinterpret_cast<const void *>(helper),
+		                          FuncSignature::build<void, CPUState *, unsigned, unsigned, int, unsigned>());
+		node->set_arg(0, st);
+		node->set_arg(1, Imm(rt));
+		node->set_arg(2, Imm(e));
+		node->set_arg(3, Imm(offset));
+		node->set_arg(4, Imm(rs));
+	};
+
 	if (level.inline_vu)
 	{
 		begin_vu_instruction();
-		if (emit_swc2_inline(instr))
+		if (emit_swc2_inline(instr, call))
 		{
 			end_vu_instruction(i);
 			return;
@@ -545,13 +559,7 @@ void BlockCompiler::emit_swc2(unsigned i, uint32_t instr)
 
 	sr_store(rs);
 	before_helper(i);
-	InvokeNode *node = invoke(reinterpret_cast<const void *>(helper),
-	                          FuncSignature::build<void, CPUState *, unsigned, unsigned, int, unsigned>());
-	node->set_arg(0, st);
-	node->set_arg(1, Imm(rt));
-	node->set_arg(2, Imm(e));
-	node->set_arg(3, Imm(offset));
-	node->set_arg(4, Imm(rs));
+	call();
 }
 
 // ------------------------------------------------------------ inline emission
@@ -1587,14 +1595,253 @@ bool BlockCompiler::emit_cop2_inline(uint32_t instr)
 	}
 }
 
-bool BlockCompiler::emit_lwc2_inline(uint32_t)
+// DMEM holds big-endian words in host order. An aligned run of halfwords
+// therefore reaches the vector lanes with the two 16-bit halves of each
+// 32-bit word swapped; this swap is its own inverse.
+Vec BlockCompiler::vu_swap_halves(const Vec &value)
 {
-	return false;
+	Vec swapped = vtmp();
+	uc.v_swizzle_lo_u16x4(swapped, value, swizzle(2, 3, 0, 1));
+	uc.v_swizzle_hi_u16x4(swapped, swapped, swizzle(2, 3, 0, 1));
+	return swapped;
 }
 
-bool BlockCompiler::emit_swc2_inline(uint32_t)
+// The access size an LWC2/SWC2 offset is scaled by, and the alignment the
+// inline path needs, for the forms with an inline path; 0 for the others.
+// See rsp/ls.cpp for the scales.
+struct VectorAccess
 {
-	return false;
+	unsigned scale;
+	unsigned align;
+};
+
+static VectorAccess vector_access(unsigned opcode, unsigned e)
+{
+	switch (opcode)
+	{
+	case 1: // LSV, SSV
+		return { 2, (e & 1) ? 0u : 2u };
+	case 2: // LLV, SLV
+		return { 4, (e & 1) ? 0u : 4u };
+	case 3: // LDV, SDV
+		return { 8, (e == 0 || e == 8) ? 8u : 0u };
+	case 4: // LQV, SQV
+		return { 16, e == 0 ? 16u : 0u };
+	case 6: // LPV, SPV
+	case 7: // LUV, SUV
+		return { 8, e == 0 ? 8u : 0u };
+	default:
+		return { 0, 0 };
+	}
+}
+
+// The vector loads and stores whose address is aligned run inline; the
+// rest (a misaligned address, which may also wrap at the end of DMEM) run
+// the C helper on a cold path. The helper reads sr[base] and the vector
+// register from memory, so the cold path stores them first if they are
+// dirty, and a load reloads the register from memory into the same host
+// register the inline path writes.
+void BlockCompiler::emit_vector_memory(uint32_t instr, bool store, const Fallback &fallback)
+{
+	unsigned rt = (instr >> 16) & 31;
+	unsigned rs = (instr >> 21) & 31;
+	unsigned opcode = (instr >> 11) & 31;
+	unsigned e = (instr >> 7) & 15;
+	int offset = int(int16_t(instr << 9)) >> 9;
+	VectorAccess access = vector_access(opcode, e);
+	unsigned vt = UNIT_VR0 + rt;
+
+	Gp address = dmem_address(sr_read(rs), offset * int(access.scale));
+	// Loads that replace only some lanes, and every store, need the old value.
+	bool whole = !store && (opcode == 4 || opcode == 6 || opcode == 7);
+	Vec old = whole ? Vec() : vu_read(vt);
+
+	Gp dirty_base = (sdirty & (1u << rs)) ? sreg[rs] : Gp();
+	Vec dirty_vt = (vslot[vt].valid && vslot[vt].dirty) ? vslot[vt].reg : Vec();
+	int32_t base_offset = int32_t(offsetof(CPUState, sr) + 4 * rs);
+
+	Label slow = uc.new_label();
+	Label done = uc.new_label();
+	Vec result = store ? Vec() : vtmp();
+	uc.j(slow, test_nz(address, Imm(access.align - 1)));
+
+	if (!store)
+	{
+		switch (opcode)
+		{
+		case 1: // LSV: lane e/2
+		{
+			Gp flipped = uc.new_gp32("flipped");
+			Gp value = uc.new_gp32("value");
+			uc.xor_(flipped, address, Imm(2));
+			uc.load_u16(value, dmem_ptr(flipped));
+			uc.v_mov(result, old);
+			uc.s_insert_u16(result, value, e >> 1);
+			break;
+		}
+
+		case 2: // LLV: lanes e/2 and e/2 + 1, the second dropped past lane 7
+		{
+			Gp value = uc.new_gp32("value");
+			Gp high = uc.new_gp32("high");
+			uc.load_u32(value, dmem_ptr(address));
+			uc.shr(high, value, Imm(16));
+			uc.v_mov(result, old);
+			uc.s_insert_u16(result, high, e >> 1);
+			if (e < 14)
+				uc.s_insert_u16(result, value, (e >> 1) + 1);
+			break;
+		}
+
+		case 3: // LDV: lanes 0..3 or 4..7
+		{
+			Vec loaded = vtmp();
+			uc.v_loadu64(loaded, dmem_ptr(address));
+			Vec lanes = vu_swap_halves(loaded);
+			if (e == 0)
+			{
+				Vec mask = vtmp();
+				uc.v_loada128(mask, const_ptr(offsetof(Constants, lane_mask) + 4 * sizeof(uint16_t[8])));
+				uc.v_blendv_u8(result, old, lanes, mask);
+			}
+			else
+				uc.v_interleave_lo_u64(result, old, lanes);
+			break;
+		}
+
+		case 4: // LQV: the whole register
+		{
+			Vec loaded = vtmp();
+			uc.v_loadu128(loaded, dmem_ptr(address));
+			uc.v_swizzle_lo_u16x4(result, loaded, swizzle(2, 3, 0, 1));
+			uc.v_swizzle_hi_u16x4(result, result, swizzle(2, 3, 0, 1));
+			break;
+		}
+
+		default: // LPV, LUV: byte i into the top of lane i (LUV: one bit lower)
+		{
+			// Bytes in host order, each in the high half of a lane, then the
+			// four lanes of each word reversed (DMEM byte a is host byte a ^ 3).
+			Vec loaded = vtmp();
+			Vec bytes = vtmp();
+			uc.v_loadu64(loaded, dmem_ptr(address));
+			uc.v_interleave_lo_u8(bytes, vu_zero(), loaded);
+			uc.v_swizzle_lo_u16x4(bytes, bytes, swizzle(0, 1, 2, 3));
+			if (opcode == 6)
+				uc.v_swizzle_hi_u16x4(result, bytes, swizzle(0, 1, 2, 3));
+			else
+			{
+				uc.v_swizzle_hi_u16x4(bytes, bytes, swizzle(0, 1, 2, 3));
+				uc.v_srli_u16(result, bytes, 1);
+			}
+			break;
+		}
+		}
+	}
+	else
+	{
+		switch (opcode)
+		{
+		case 1: // SSV: lane e/2
+		{
+			Gp flipped = uc.new_gp32("flipped");
+			Gp value = uc.new_gp32("value");
+			uc.xor_(flipped, address, Imm(2));
+			uc.s_extract_u16(value, old, e >> 1);
+			uc.store_u16(dmem_ptr(flipped), value);
+			break;
+		}
+
+		case 2: // SLV: lanes e/2 and e/2 + 1, wrapping from lane 7 to lane 0
+		{
+			Gp high = uc.new_gp32("high");
+			Gp low = uc.new_gp32("low");
+			uc.s_extract_u16(high, old, e >> 1);
+			uc.s_extract_u16(low, old, ((e >> 1) + 1) & 7);
+			uc.shl(high, high, Imm(16));
+			uc.or_(high, high, low);
+			uc.store_u32(dmem_ptr(address), high);
+			break;
+		}
+
+		case 3: // SDV: lanes 0..3 or 4..7
+		{
+			Vec lanes = old;
+			if (e == 8)
+			{
+				lanes = vtmp();
+				uc.v_srlb_u128(lanes, old, 8);
+			}
+			uc.v_storeu64(dmem_ptr(address), vu_swap_halves(lanes));
+			break;
+		}
+
+		case 4: // SQV: the whole register
+			uc.v_storeu128(dmem_ptr(address), vu_swap_halves(old));
+			break;
+
+		default: // SPV, SUV: bits 15..8 (SPV) or 14..7 (SUV) of each lane
+		{
+			// Lanes reversed within each word first, so packing them to bytes
+			// gives host byte order (DMEM byte a is host byte a ^ 3).
+			Vec bytes = vtmp();
+			Vec packed = vtmp();
+			if (opcode == 6)
+				uc.v_srli_u16(bytes, old, 8);
+			else
+			{
+				Vec low_byte = vtmp();
+				uc.v_srli_u16(low_byte, vu_ones(), 8);
+				uc.v_srli_u16(bytes, old, 7);
+				uc.v_and_i32(bytes, bytes, low_byte);
+			}
+			uc.v_swizzle_lo_u16x4(bytes, bytes, swizzle(0, 1, 2, 3));
+			uc.v_swizzle_hi_u16x4(bytes, bytes, swizzle(0, 1, 2, 3));
+			uc.v_packs_i16_u8(packed, bytes, bytes);
+			uc.v_storeu64(dmem_ptr(address), packed);
+			break;
+		}
+		}
+	}
+	uc.bind(done);
+
+	deferred.push_back([this, slow, done, dirty_base, dirty_vt, base_offset, result, vt, fallback] {
+		uc.bind(slow);
+		if (dirty_base.is_valid())
+			uc.store_u32(mem_ptr(st, base_offset), dirty_base);
+		if (dirty_vt.is_valid())
+			uc.v_storea128(mem_ptr(st, unit_offset(vt)), dirty_vt);
+		fallback();
+		if (result.is_valid())
+			uc.v_loada128(result, mem_ptr(st, unit_offset(vt)));
+		uc.j(done);
+	});
+
+	if (!store)
+		vu_bind(vt, result);
+}
+
+bool BlockCompiler::emit_lwc2_inline(uint32_t instr, const Fallback &fallback)
+{
+	unsigned rt = (instr >> 16) & 31;
+	unsigned opcode = (instr >> 11) & 31;
+	unsigned e = (instr >> 7) & 15;
+	if (vector_access(opcode, e).align == 0)
+		return false;
+	// A load with no reader of its result changes nothing.
+	if (vu_live(UNIT_VR0 + rt))
+		emit_vector_memory(instr, false, fallback);
+	return true;
+}
+
+bool BlockCompiler::emit_swc2_inline(uint32_t instr, const Fallback &fallback)
+{
+	unsigned opcode = (instr >> 11) & 31;
+	unsigned e = (instr >> 7) & 15;
+	if (vector_access(opcode, e).align == 0)
+		return false;
+	emit_vector_memory(instr, true, fallback);
+	return true;
 }
 } // namespace JIT
 } // namespace RSP

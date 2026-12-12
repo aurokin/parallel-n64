@@ -237,8 +237,12 @@ private:
 	void emit_swc2(unsigned i, uint32_t instr);
 	bool emit_vu_inline(uint32_t instr);
 	bool emit_cop2_inline(uint32_t instr);
-	bool emit_lwc2_inline(uint32_t instr);
-	bool emit_swc2_inline(uint32_t instr);
+	// Emits a C helper call; for cold paths of inline instructions.
+	using Fallback = std::function<void()>;
+	bool emit_lwc2_inline(uint32_t instr, const Fallback &fallback);
+	bool emit_swc2_inline(uint32_t instr, const Fallback &fallback);
+	void emit_vector_memory(uint32_t instr, bool store, const Fallback &fallback);
+	Vec vu_swap_halves(const Vec &value);
 	void begin_vu_instruction();
 	void end_vu_instruction(unsigned i);
 

@@ -16,13 +16,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 REPO = Path(__file__).resolve().parents[3]
 TOOLS = REPO / "tools"
 sys.path.insert(0, str(TOOLS))
 from conformance import run_test_roms as runner
-from conformance import conditions, decoders, expectations  # noqa: E402
-from conformance.decoders import GPRS, PATTERNS, VI_ORIGIN, VI_WIDTH  # noqa: E402
+from conformance import conditions, decoders, expectations, fetch_test_roms  # noqa: E402
+from conformance.decoders import GPRS, PATTERNS, VI_ORIGIN, VI_STATUS, VI_WIDTH, VI_Y_SCALE  # noqa: E402
 from savestate_bridge import RDRAM  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from emu_conformance_expectations_contract import ComparisonContract, UpdateContract  # noqa: E402,F401
@@ -48,6 +49,10 @@ class Body:
     def vi(self, origin: int, width: int) -> None:
         struct.pack_into("<I", self.data, VI_ORIGIN, origin)
         struct.pack_into("<I", self.data, VI_WIDTH, width)
+
+    def vi_mode(self, status: int, y_scale: int) -> None:
+        struct.pack_into("<I", self.data, VI_STATUS, status)
+        struct.pack_into("<I", self.data, VI_Y_SCALE, y_scale)
 
     def gpr(self, index: int, value: int) -> None:
         struct.pack_into("<q", self.data, GPRS + 8 * index, value)
@@ -207,6 +212,211 @@ class DecoderContract(unittest.TestCase):
             decoders.decode_dillon(b"RASTATE\x01" + bytes(64))
 
 
+def png(width: int, height: int, pixels, channels: int = 3, filters=(0,)) -> bytes:
+    """An 8-bit RGB (or RGBA) PNG; row y uses filters[y % len(filters)]."""
+    stride = width * channels
+    raw, previous = bytearray(), bytes(stride)
+    for y in range(height):
+        row = bytes(v for x in range(width) for v in (pixels(x, y) + (255,))[:channels])
+        kind = filters[y % len(filters)]
+        out = bytearray()
+        for i, value in enumerate(row):
+            a = row[i - channels] if i >= channels else 0
+            b = previous[i]
+            c = previous[i - channels] if i >= channels else 0
+            if kind == 4:
+                p = a + b - c
+                predictor = min((abs(p - a), 0, a), (abs(p - b), 1, b), (abs(p - c), 2, c))[2]
+            else:
+                predictor = (0, a, b, (a + b) // 2)[kind]
+            out.append((value - predictor) & 0xFF)
+        raw += bytes([kind]) + out
+        previous = row
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2 if channels == 3 else 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw)))
+            + chunk(b"IEND", b""))
+
+
+def rgba5551(r: int, g: int, b: int) -> int:
+    return (r << 11) | (g << 6) | (b << 1) | 1
+
+
+def expand5(v: int) -> int:
+    return (v << 3) | (v >> 2)
+
+
+def y_scale_for(rows: int) -> int:
+    """The smallest VI Y scale that shows `rows` framebuffer rows on a 240-line field."""
+    return -(-rows * 1024 // 240)
+
+
+def image_body(width: int, height: int, pixel_at, bpp: int = 16) -> bytes:
+    """A state whose VI shows a width x height colour image of 5-bit (r, g, b) pixels at FB."""
+    body = Body()
+    body.vi(0xA0000000 | FB, width)
+    body.vi_mode(2 if bpp == 16 else 3, y_scale_for(height))
+    if bpp == 16:
+        words = [rgba5551(*pixel_at(x, y)) for y in range(height) for x in range(width)]
+        if len(words) % 2:
+            words.append(0)
+        body.rdram(FB, struct.pack(f">{len(words)}H", *words))
+    else:
+        body.rdram(FB, b"".join(bytes(pixel_at(x, y)) + b"\xff" for y in range(height) for x in range(width)))
+    return body.bytes()
+
+
+class KromImageContract(unittest.TestCase):
+    W, H = 8, 6
+
+    @staticmethod
+    def scene(x, y):
+        return ((x * 4) & 31, (y * 5) & 31, (x + y) & 31)
+
+    def reference(self, scale=(1, 1), **kwargs):
+        sx, sy = scale
+        return png(self.W * sx, self.H * sy,
+                   lambda x, y: tuple(map(expand5, self.scene(x // sx, y // sy))), **kwargs)
+
+    def test_read_png_undoes_every_filter(self):
+        pixels = lambda x, y: ((x * 37 + y) & 255, (y * 91) & 255, (x * y * 13) & 255)  # noqa: E731
+        for channels in (3, 4):
+            width, height, rows = decoders.read_png(png(5, 5, pixels, channels, filters=(0, 1, 2, 3, 4)))
+            self.assertEqual((width, height), (5, 5))
+            self.assertEqual(rows, [bytes(v for x in range(5) for v in pixels(x, y)) for y in range(5)], channels)
+
+    def test_16bpp_image_equal_to_reference_passes(self):
+        verdict = decoders.decode_krom_image(image_body(self.W, self.H, self.scene), self.reference())
+        self.assertEqual(verdict.status, "pass", verdict.detail)
+        self.assertEqual((verdict.observed["width"], verdict.observed["height"]), (self.W, self.H))
+
+    def test_one_channel_step_fails_and_is_located(self):
+        changed = lambda x, y: (1, 2, 3) if (x, y) == (5, 4) else self.scene(x, y)  # noqa: E731
+        verdict = decoders.decode_krom_image(image_body(self.W, self.H, changed), self.reference())
+        self.assertEqual(verdict.status, "fail")
+        self.assertEqual(verdict.observed["differing_pixels"], 1)
+        self.assertEqual(verdict.observed["first_differences"][0]["x"], 5)
+        self.assertEqual(verdict.observed["difference_box"], [5, 4, 5, 4])
+
+    def test_reference_off_the_5bit_grid_never_matches(self):
+        # A picture of a filtered or blended VI output is not this framebuffer; there is no tolerance.
+        reference = png(self.W, self.H, lambda x, y: tuple(map(expand5, self.scene(x, y)))
+                        if (x, y) != (0, 0) else (expand5(self.scene(0, 0)[0]) ^ 1, *map(expand5, self.scene(0, 0)[1:])))
+        self.assertEqual(decoders.decode_krom_image(image_body(self.W, self.H, self.scene), reference).status, "fail")
+
+    def test_32bpp_compares_eight_bit_channels(self):
+        scene = lambda x, y: (x * 30, y * 40, 200)  # noqa: E731
+        reference = png(self.W, self.H, scene)
+        body = image_body(self.W, self.H, scene, bpp=32)
+        self.assertEqual(decoders.decode_krom_image(body, reference).status, "pass")
+        off = image_body(self.W, self.H, lambda x, y: (x * 30, y * 40, 201), bpp=32)
+        self.assertEqual(decoders.decode_krom_image(off, reference).observed["differing_pixels"], self.W * self.H)
+
+    def test_enlarged_reference_is_reduced_only_when_pixel_replicated(self):
+        body = image_body(self.W, self.H, self.scene)
+        self.assertEqual(decoders.decode_krom_image(body, self.reference(scale=(2, 2))).status, "pass")
+        self.assertEqual(decoders.decode_krom_image(body, self.reference(scale=(2, 1))).status, "pass")
+        smooth = png(self.W * 2, self.H * 2, lambda x, y: (x, y, 0))
+        with self.assertRaisesRegex(decoders.DecodeError, "pixel-replicated"):
+            decoders.decode_krom_image(body, smooth)
+        with self.assertRaisesRegex(decoders.DecodeError, "whole multiple"):
+            decoders.decode_krom_image(body, png(self.W + 1, self.H, lambda x, y: (0, 0, 0)))
+
+    def test_blank_vi_is_incomplete(self):
+        body = Body()
+        body.vi(FB, 320)
+        self.assertEqual(decoders.decode_krom_image(body.bytes(), self.reference()).status, "incomplete")
+
+
+def dump_test_body(cases, results, region=(16, 48, 304, 192), address=0x123450) -> bytes:
+    body = Body()
+    body.rdram(address, struct.pack(">II", 3, 0x01000000) + struct.pack(">20I", *cases)
+               + struct.pack(">20I", *results) + struct.pack(">4i", *region))
+    return body.bytes()
+
+
+class Repeater64Contract(unittest.TestCase):
+    CASES = [0x10000000 | i for i in range(20)]
+    CHECK = {"kind": "dump-test", "cases": [f"{c:08X}" for c in CASES]}
+
+    def test_all_cases_matching_the_rom_reference_pass(self):
+        verdict = decoders.decode_repeater64(dump_test_body(self.CASES, [0] * 20), self.CHECK)
+        self.assertEqual(verdict.status, "pass", verdict.detail)
+
+    def test_mismatch_counts_fail_per_case(self):
+        results = [0] * 20
+        results[3] = 0x12
+        verdict = decoders.decode_repeater64(dump_test_body(self.CASES, results), self.CHECK)
+        self.assertEqual(verdict.status, "fail")
+        self.assertEqual(verdict.observed["mismatched_pixels"]["10000003"], 0x12)
+        self.assertIn("10000003: 18", verdict.detail)
+
+    def test_cases_not_run_are_incomplete(self):
+        results = [0] * 19 + [decoders.DUMP_TEST_NOT_RUN]
+        verdict = decoders.decode_repeater64(dump_test_body(self.CASES, results), self.CHECK)
+        self.assertEqual(verdict.status, "incomplete")
+        self.assertIsNone(verdict.observed["mismatched_pixels"]["10000013"])
+
+    def test_demo_that_never_started_is_incomplete(self):
+        self.assertEqual(decoders.decode_repeater64(Body().bytes(), self.CHECK).status, "incomplete")
+        # The same case list without the test region is not the demo's state.
+        other = dump_test_body(self.CASES, [0] * 20, region=(0, 0, 320, 240))
+        self.assertEqual(decoders.decode_repeater64(other, self.CHECK).status, "incomplete")
+
+    def test_capture_only_demo_has_no_machine_verdict(self):
+        verdict = decoders.decode_repeater64(Body().bytes(), {"kind": "capture-only"})
+        self.assertEqual(verdict.status, "capture-only")
+
+    def test_menu_program_moves_the_cursor_then_selects(self):
+        suite = {"menu": {"boot_frames": 100, "press_frames": 3, "run_frames": 500,
+                          "down_mask": "0x20", "select_mask": "0x1"}}
+        steps = runner.program({"menu_index": 3}, suite)
+        self.assertEqual(steps[0], "STEP_FRAME 100")
+        presses = [s for s in steps if s.startswith("SET_INPUT_PORT")]
+        self.assertEqual(presses, ["SET_INPUT_PORT 0 0x20", "SET_INPUT_PORT 0 0x20", "SET_INPUT_PORT 0 0x1"])
+        self.assertEqual(steps.count("CLEAR_INPUT_PORT 0"), 3)
+        self.assertEqual(steps[-1], "STEP_FRAME 500")
+        self.assertEqual(runner.program({}, {"frames": 300}), ("STEP_FRAME 300",))
+
+
+class FetchContract(unittest.TestCase):
+    def test_references_and_shared_release_files_are_staged_by_sha256(self):
+        files = {"https://raw.githubusercontent.com/o/r/c/a/t.N64": b"rom",
+                 "https://raw.githubusercontent.com/o/r/c/a/t.png": b"picture",
+                 "https://example.invalid/demo.z64": b"demo"}
+        sha = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        github = {"fetch": {"kind": "github-raw", "repo": "o/r", "commit": "c"}}
+        tests = [{"id": "x.t", "suite": "x", "path": "a/t.N64", "sha256": sha["https://raw.githubusercontent.com/o/r/c/a/t.N64"],
+                  "reference": {"path": "a/t.png", "sha256": sha["https://raw.githubusercontent.com/o/r/c/a/t.png"]}}]
+        release = {"fetch": {"kind": "url", "url": "https://example.invalid/demo.z64", "path": "demo.z64",
+                             "sha256": sha["https://example.invalid/demo.z64"]}}
+        demos = [{"id": f"y.{n}", "suite": "y", "path": "demo.z64", "sha256": release["fetch"]["sha256"]}
+                 for n in ("one", "two")]
+        fetched = []
+        original = fetch_test_roms.download
+        fetch_test_roms.download = lambda url: fetched.append(url) or files[url]
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp)
+                self.assertEqual(fetch_test_roms.fetch_suite("x", github, tests, dest), 0)
+                self.assertEqual((dest / "x/a/t.png").read_bytes(), b"picture")
+                self.assertEqual(fetch_test_roms.fetch_suite("y", release, demos, dest), 0)
+                self.assertEqual((dest / "y/demo.z64").read_bytes(), b"demo")
+                self.assertEqual(len(fetched), 3)  # the shared release file once
+                (dest / "x/a/t.png").unlink()
+                fetch_test_roms.fetch_suite("x", github, tests, dest)
+                self.assertEqual(fetched[-1], "https://raw.githubusercontent.com/o/r/c/a/t.png")
+                tests[0]["reference"]["sha256"] = "0" * 64
+                (dest / "x/a/t.png").unlink()
+                with self.assertRaisesRegex(RuntimeError, "does not match"):
+                    fetch_test_roms.fetch_suite("x", github, tests, dest)
+        finally:
+            fetch_test_roms.download = original
+
+
 class ManifestContract(unittest.TestCase):
     def test_manifest_is_consistent(self):
         manifest = json.loads(MANIFEST.read_text())
@@ -225,9 +435,21 @@ class ManifestContract(unittest.TestCase):
                 cells = test["reference_cells"]
                 self.assertTrue(cells, test["id"])
                 self.assertTrue(all(c[2] in ("PASS", "FAIL") for c in cells), test["id"])
+            if suites[test["suite"]]["decoder"] == "krom_image":
+                self.assertRegex(test["reference"]["sha256"], r"^[0-9a-f]{64}$", test["id"])
+                self.assertEqual(Path(test["reference"]["path"]).parent, Path(test["path"]).parent, test["id"])
+            if suites[test["suite"]]["decoder"] == "repeater64":
+                self.assertEqual(test["sha256"], suites[test["suite"]]["fetch"]["sha256"], test["id"])
+                self.assertGreaterEqual(test["menu_index"], 1, test["id"])
+                self.assertIn(test["check"]["kind"], ("dump-test", "capture-only"), test["id"])
+                if test["check"]["kind"] == "dump-test":
+                    self.assertEqual(len(test["check"]["cases"]), decoders.DUMP_TEST_CASES, test["id"])
         for name, suite in suites.items():
-            self.assertIn(suite["decoder"], ("krom", "dillon", "systemtest"), name)
-            self.assertIn(suite["fetch"]["kind"], ("github-raw", "zip", "build"), name)
+            self.assertIn(suite["decoder"], ("krom", "dillon", "systemtest", "krom_image", "repeater64"), name)
+            self.assertIn(suite["fetch"]["kind"], ("github-raw", "zip", "build", "url"), name)
+            if suite["decoder"] in ("krom_image", "repeater64"):
+                # Neither reference has been confirmed on a console: they report, never gate.
+                self.assertIs(suite["gating"], False, name)
             for key in ("source", "version", "license", "redistribution"):
                 self.assertTrue(suite.get(key), f"{name}.{key}")
             self.assertIsInstance(suite.get("gating", True), bool, name)
@@ -491,6 +713,55 @@ class RunnerContract(unittest.TestCase):
         record = records["systemtest.timing"]
         self.assertEqual((record["verdict"], record["outcome"]), ("fail", "reported"), record["detail"])
         self.assertTrue((self.root / "timing" / record["bundle"]).is_dir())
+
+    def test_reference_is_staged_with_its_rom_and_checked(self):
+        manifest = json.loads(self.manifest.read_text())
+        rom, picture = b"krom-rdp" * 8, png(4, 4, lambda x, y: (0, 0, 0))
+        (self.roms / "krom_rdp").mkdir()
+        (self.roms / "krom_rdp" / "t.N64").write_bytes(rom)
+        manifest["suites"]["krom_rdp"] = {"title": "rdp", "decoder": "krom_image", "frames": 30, "gating": False,
+                                          "fetch": {"kind": "github-raw"}}
+        manifest["tests"].append({"id": "krom_rdp.t", "suite": "krom_rdp", "path": "t.N64",
+                                  "sha256": hashlib.sha256(rom).hexdigest(),
+                                  "reference": {"path": "t.png", "sha256": hashlib.sha256(picture).hexdigest()}})
+        self.manifest.write_text(json.dumps(manifest))
+        body = Body()
+        body.vi(FB, 4)
+        body.vi_mode(2, y_scale_for(4))
+        body.rdram(FB, struct.pack(">16H", *[rgba5551(0, 0, 0)] * 16))
+        self.plan["bodies"]["t"] = str(self.root / "t.body")
+        Path(self.plan["bodies"]["t"]).write_bytes(body.bytes())
+
+        result, records = self.run_runner("noref", "suite=krom_rdp")
+        self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
+        (self.roms / "krom_rdp" / "t.png").write_bytes(picture)
+        result, records = self.run_runner("ref", "suite=krom_rdp")
+        self.assertEqual(records["krom_rdp.t"]["outcome"], "pass", records["krom_rdp.t"]["detail"])
+        (self.roms / "krom_rdp" / "t.png").write_bytes(png(4, 4, lambda x, y: (8, 0, 0)))
+        result, records = self.run_runner("badref", "suite=krom_rdp")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("t.png does not match the manifest sha256", records["krom_rdp.t"]["detail"])
+
+    def test_menu_demo_is_selected_with_input_and_capture_only_is_kept(self):
+        manifest = json.loads(self.manifest.read_text())
+        rom = b"repeat64" * 8
+        (self.roms / "repeater64").mkdir()
+        (self.roms / "repeater64" / "demo.z64").write_bytes(rom)
+        manifest["suites"]["repeater64"] = {
+            "title": "r64", "decoder": "repeater64", "gating": False, "fetch": {"kind": "url"},
+            "menu": {"boot_frames": 10, "press_frames": 2, "run_frames": 20, "down_mask": "0x20", "select_mask": "0x1"}}
+        manifest["tests"].append({"id": "repeater64.sync", "suite": "repeater64", "path": "demo.z64",
+                                  "sha256": hashlib.sha256(rom).hexdigest(), "menu_index": 2,
+                                  "check": {"kind": "capture-only"}})
+        manifest["known_failures"].append({"test": "repeater64.sync", "conditions": ["*"], "reason": "by design"})
+        self.manifest.write_text(json.dumps(manifest))
+        self.plan["bodies"]["demo"] = self.plan["bodies"]["good"]
+        result, records = self.run_runner("r64", "suite=repeater64")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = records["repeater64.sync"]
+        self.assertEqual((record["verdict"], record["outcome"], record["frames"]), ("capture-only", "captured", 38))
+        self.assertEqual(record["known_failure"], "by design")
+        self.assertTrue((self.root / "r64" / record["bundle"]).is_dir())
 
     def test_nothing_staged_skips(self):
         result, records = self.run_runner("unstaged", "dillon.unstaged")

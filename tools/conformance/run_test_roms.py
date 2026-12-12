@@ -21,6 +21,8 @@ Every session runs one condition, a CPU engine and an RSP (`--cpucore`,
   message-changed  (sub-test ROMs) expected failures fail with other messages (stale)
   reported         a failure in a suite marked "gating": false, which measures
                    behaviour the core does not claim to model (never gating)
+  captured         the ROM shows its result only on screen: the capture is kept
+                   for a person to judge (never gating)
   missing          the ROM is not staged (skip, never a pass)
 
 ROMs whose decoder lists sub-tests (decoders.SUBTEST_DECODERS) are compared
@@ -171,6 +173,33 @@ def rsp_started(log_text: str) -> str | None:
     return started(log_text, "Starting RSP: ")
 
 
+def program(test: dict[str, Any], suite: dict[str, Any]) -> tuple[str, ...]:
+    """The frame program: run the suite's frame budget, or pick a demo from the ROM's menu first.
+
+    A test with `menu_index` waits `boot_frames` for the menu, presses
+    `down_mask` until the cursor (on entry 1 at boot) reaches the entry,
+    presses `select_mask`, then runs `run_frames`. Each press is held and
+    released for `press_frames`, so the ROM's edge-triggered input sees it.
+    """
+    if "menu_index" not in test:
+        return (f"STEP_FRAME {int(test.get('frames', suite['frames']))}",)
+    menu = suite["menu"]
+    hold = f"STEP_FRAME {menu['press_frames']}"
+
+    def press(mask: str) -> tuple[str, ...]:
+        return (f"SET_INPUT_PORT 0 {mask}", hold, "CLEAR_INPUT_PORT 0", hold)
+
+    steps: tuple[str, ...] = (f"STEP_FRAME {menu['boot_frames']}",)
+    for _ in range(int(test["menu_index"]) - 1):
+        steps += press(menu["down_mask"])
+    return steps + press(menu["select_mask"]) + (f"STEP_FRAME {menu['run_frames']}",)
+
+
+def reference_path(roms: Path, test: dict[str, Any]) -> Path | None:
+    """The staged reference file a test compares against, if it names one."""
+    return roms / test["suite"] / test["reference"]["path"] if "reference" in test else None
+
+
 def session_env(args: argparse.Namespace) -> dict[str, str]:
     """The adapter writes both overrides into the session's core options."""
     return {"PARALLEL_N64_CPUCORE_OVERRIDE": args.cpucore, "PARALLEL_N64_RSPPLUGIN_OVERRIDE": args.rsp}
@@ -184,11 +213,15 @@ def base_record(args: argparse.Namespace, ctx: rs.RunContext) -> dict[str, Any]:
 
 def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunContext,
             manifest: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
-    frames = int(test.get("frames", suite["frames"]))
+    steps = program(test, suite)
+    frames = sum(int(step.split()[1]) for step in steps if step.startswith("STEP_FRAME"))
     capture = (rs.Checkpoint(frames, True, ()),) if not args.no_capture else ()
+    if "menu_index" in test and not args.no_capture:
+        # The menu as booted, to confirm which entry the cursor moved to.
+        capture = (rs.Checkpoint(int(suite["menu"]["boot_frames"]), True, ()),) + capture
     scenario = rs.Scenario(
         path=args.manifest, data={}, id=f"{test['id']}.{args.cpucore}.{args.rsp}", rom_sha256=test["sha256"],
-        start={"kind": "power-on"}, program=(f"STEP_FRAME {frames}",), checkpoints=capture,
+        start={"kind": "power-on"}, program=steps, checkpoints=capture,
         save_end=True, tags={"suite": test["suite"]}, modes=("off",))
     # Frames are VI-paced: a suite that keeps the CPU busy between VI interrupts
     # steps slowly, so its manifest entry can shorten steps and extend the TTL.
@@ -232,13 +265,17 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     else:
         saved = sorted((bundle / "states").rglob(f"*.state{rs.END_SLOT}"), key=lambda p: p.stat().st_mtime_ns)
         try:
-            verdict = decode(suite["decoder"], unwrap(saved[-1].read_bytes()), test, log_text)
+            reference = reference_path(args.roms, test)
+            verdict = decode(suite["decoder"], unwrap(saved[-1].read_bytes()), test, log_text,
+                             reference.read_bytes() if reference else None)
             result.update(verdict=verdict.status, detail=verdict.detail, observed=verdict.observed)
         except (IndexError, DecodeError, ValueError) as error:
             result.update(verdict="error", detail=f"end state unreadable: {error}")
     # Session errors and wrong engines or RSPs never qualify for a waiver.
     if result["verdict"] in ("wrong-engine", "wrong-rsp", "error"):
         result["outcome"] = "fail"
+    elif result["verdict"] == "capture-only":
+        result["outcome"] = "captured"
     elif suite["decoder"] in SUBTEST_DECODERS:
         comparison = expectations.compare(args.expectation_files.get(test["id"]), result)
         result["outcome"] = comparison["status"]
@@ -344,8 +381,14 @@ def main(argv: list[str] | None = None) -> int:
         print("[conformance] no test matches the selection", file=sys.stderr)
         return 2
     staged = [(t, args.roms / t["suite"] / t["path"]) for t in tests]
-    missing = [t for t, path in staged if not path.is_file()]
-    present = [(t, path) for t, path in staged if path.is_file()]
+
+    def ready(test: dict[str, Any], rom: Path) -> bool:
+        # A test that compares against a reference file is staged only with it.
+        reference = reference_path(args.roms, test)
+        return rom.is_file() and (reference is None or reference.is_file())
+
+    missing = [t for t, path in staged if not ready(t, path)]
+    present = [(t, path) for t, path in staged if ready(t, path)]
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     print(f"[conformance] {len(present)} of {len(tests)} selected ROMs staged; engine {args.cpucore}, RSP {args.rsp}")
@@ -385,9 +428,14 @@ def main(argv: list[str] | None = None) -> int:
     aborted = False
     with (out / "results.jsonl").open("a") as sink:
         for test, rom in present:
-            if rs.sha256_file(rom) != test["sha256"]:
+            reference = reference_path(args.roms, test)
+            mismatched = [path for path, sha in ((rom, test["sha256"]),
+                                                 (reference, test.get("reference", {}).get("sha256")))
+                          if path is not None and rs.sha256_file(path) != sha]
+            if mismatched:
                 result = {"test": test["id"], "suite": test["suite"], **base_record(args, ctx), "verdict": "error",
-                          "outcome": "fail", "detail": f"{rom} does not match the manifest sha256", "bundle": None}
+                          "outcome": "fail", "detail": f"{mismatched[0]} does not match the manifest sha256",
+                          "bundle": None}
             else:
                 result = run_one(test, suites[test["suite"]], rom, ctx, manifest, args)
             results.append(result)

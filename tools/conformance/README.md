@@ -19,6 +19,8 @@ run it serially on a host with no other RetroArch process.
 | `dillon` | [Dillonb/n64-tests](https://github.com/Dillonb/n64-tests) release `latest` (2024-10-13) | none declared; ROMs embed Nintendo's IPL3 | fetched by sha256, not committed |
 | `systemtest` | [thelemmy/nemu64-test](https://github.com/thelemmy/nemu64-test) `9a8b9f7d` (n64-systemtest 3.0.0, base features) | MIT; libdragon's open-source IPL3 | built reproducibly from source, not committed |
 | `systemtest_timing` | the same source, built once per feature set: `timing`, `cycle`, `cop0hazard` | as `systemtest` | built reproducibly from source, not committed; not gating |
+| `krom_rdp` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e`, the `RDP/` tests with a reference picture | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; not gating |
+| `repeater64` | [HailToDodongo/repeater64](https://github.com/HailToDodongo/repeater64) release `v2` (`repeat64.z64`) | none declared for the repository (sources carry an MIT header); libdragon's open-source IPL3 | fetched by sha256, never redistributed; not gating |
 
 [`test_roms.json`](test_roms.json) pins every ROM by sha256 and records each
 suite's source, license and redistribution decision. ROMs stay local inputs,
@@ -49,6 +51,34 @@ How each suite reports, and what the decoder reads
   scanning RDRAM for the summary and the failure messages left in heap memory
   (the on-screen console keeps only its first 10,000 characters).
 
+- `krom_rdp` ROMs draw a picture with the RDP and check nothing themselves.
+  The `krom_image` decoder reads the colour image the VI shows (origin,
+  width, 16 or 32 bpp from `VI_STATUS`, rows from `VI_Y_SCALE` over a
+  240-line NTSC field) out of RDRAM and compares every pixel exactly with the
+  `.png` committed next to the ROM upstream. A 16-bit pixel is compared after
+  expanding each 5-bit channel by bit replication, the form every 16-bit
+  reference uses; alpha and coverage are not displayed and not compared. A
+  reference that is a larger picture of the screen (640x480 or 2:1) is reduced
+  only when each block is one colour; otherwise the run is an error. There is
+  no tolerance: "never gate on image similarity" holds, and the suite reports
+  only, because nobody has established whether those pictures come from a
+  console or an emulator. It stays report-only until a hardware replay of the
+  same RDP commands confirms each picture. `InternalPalette` is left out: its
+  reference shows the decoded 8-bit palette image, not the 16-bit view the VI
+  displays.
+- `repeater64` is one ROM with a menu of demos, so each demo is its own test:
+  the runner waits for the menu, presses D-Down until the cursor reaches the
+  test's `menu_index` (the menu as booted is captured too, to confirm the
+  order), presses A and runs the demo. "RDP Fill-Mode Triangles", "RDP 1-Cycle
+  No-Sync" and "RDP Undefined Shade" compare their own framebuffer with
+  reference dumps stored in the ROM (`src/rdpDumpTest.cpp`) and keep one
+  mismatch count per test case; the decoder finds those 20 counts in RDRAM by
+  the demo's case list and test region. "RDP Fill-Mode Syncs" and "RDP
+  Test-Mode" show their result only on screen: their outcome is `captured`,
+  the capture is kept for comparison with the release's hardware footage, and
+  both are listed as known failures by design (a fill-colour sync hazard and
+  span-buffer readback, neither of which the core models).
+
 Not included: krom ROMs without PASS/FAIL cells (`FPUCompare`, `COP1FullMode`,
 `LL_LLD_SC_SCD`, the `DMAAlignment` ROMs, `RDRAMTest`, `RSPXBUSRDP`) and the
 two NTSC timing ROMs, which have no reference screenshot.
@@ -63,7 +93,8 @@ tools/conformance/build_n64_systemtest.sh --variant systemtest.timing \
 ```
 
 Both write to `assets/conformance-roms/<suite>/` (ignored by git); pass
-`--dest DIR` to stage elsewhere. A download or build whose sha256 differs from
+`--dest DIR` to stage elsewhere. `krom_rdp` reference pictures are staged next
+to their ROMs; a test whose ROM or reference is missing counts as not staged. A download or build whose sha256 differs from
 the manifest is an error. The systemtest build pins its nightly toolchain and
 nust64 version and remaps embedded source paths, so the ROM is identical on
 any host. `--variant` builds another manifest entry, whose `build_features`
@@ -79,7 +110,10 @@ each is still compared with its sub-test expectation and reported (recorded
 so far for `dynamic_recompiler/parallel` and `pure_interpreter/parallel`
 only; other conditions report "does not cover"). It is not part of
 `--profile emu-conformance-roms`; run it with
-`run_test_roms.py --rsp <rsp> --select suite=systemtest_timing`. The `timing` build gets
+`run_test_roms.py --rsp <rsp> --select suite=systemtest_timing`. `krom_rdp` and
+`repeater64` are not part of the profile either: they report RDP output, which
+does not depend on the CPU engine, so one condition is enough (`--select
+suite=krom_rdp`, `--select suite=repeater64`). The `timing` build gets
 45,000 frames (about 10 minutes headless): on this core "Compare (signalling
 2)" sets Compare behind Count for its small offsets and waits a full Count
 wrap, about 5,400 frames, for each.
@@ -137,6 +171,7 @@ build commit (`core_version`, `core_build_commit`).
 | `improved` | an expected sub-test failure now passes; update the expectation | 4 (stale) |
 | `message-changed` | expected sub-test failures fail with other messages; update the expectation | 4 (stale) |
 | `reported` | any failure in a suite marked `"gating": false` | 0 |
+| `captured` | the ROM shows its result only on screen; the bundle and its capture are kept for a person to judge | 0 |
 | skipped | the ROM is not staged | 77 if nothing ran; never a pass |
 
 Exit 4 means nothing gating failed but a gating suite's expectation no longer

@@ -3,9 +3,11 @@
 
 Downloads go to `<dest>/<suite>/<path>` and are kept only when their sha256
 matches the manifest; a mismatch is an error, never a silent replacement.
-Already staged files with the right hash are not downloaded again. Suites
-whose ROMs are built from source (n64-systemtest) are staged by their build
-script, named in the manifest.
+Already staged files with the right hash are not downloaded again. A test's
+`reference` file (the picture a krom_rdp ROM is compared with) is fetched from
+the same pinned source and staged beside its ROM. Suites whose ROMs are built
+from source (n64-systemtest) are staged by their build script, named in the
+manifest.
 """
 
 from __future__ import annotations
@@ -48,18 +50,31 @@ def staged(path: Path, expected: str) -> bool:
     return path.is_file() and sha256(path.read_bytes()) == expected
 
 
+def files(test: dict) -> list[tuple[str, str]]:
+    """(path, sha256) of every file a test needs: its ROM and any reference."""
+    reference = test.get("reference")
+    return [(test["path"], test["sha256"])] + ([(reference["path"], reference["sha256"])] if reference else [])
+
+
 def fetch_suite(name: str, suite: dict, tests: list[dict], dest: Path) -> int:
     fetch = suite["fetch"]
-    pending = [t for t in tests if not staged(dest / name / t["path"], t["sha256"])]
+    pending = [t for t in tests if not all(staged(dest / name / path, sha) for path, sha in files(t))]
     print(f"[fetch] {name}: {len(tests) - len(pending)} of {len(tests)} already staged")
     if not pending:
         return 0
     if fetch["kind"] == "github-raw":
         base = f"https://raw.githubusercontent.com/{fetch['repo']}/{fetch['commit']}/"
         for test in pending:
-            url = base + urllib.request.quote(test["path"])
-            store(dest / name / test["path"], download(url), test["sha256"])
-            print(f"[fetch]   {test['path']}")
+            for path, sha in files(test):
+                if not staged(dest / name / path, sha):
+                    store(dest / name / path, download(base + urllib.request.quote(path)), sha)
+                    print(f"[fetch]   {path}")
+    elif fetch["kind"] == "url":
+        # One file (a release asset) that several tests run, e.g. one demo each.
+        target = dest / name / fetch["path"]
+        if not staged(target, fetch["sha256"]):
+            store(target, download(fetch["url"]), fetch["sha256"])
+            print(f"[fetch]   {fetch['path']}")
     elif fetch["kind"] == "zip":
         archive = download(fetch["url"])
         if sha256(archive) != fetch["sha256"]:

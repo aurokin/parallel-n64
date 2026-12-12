@@ -17,6 +17,16 @@ decoder reads the evidence the suite does leave in machine state:
   ("isviewer: <line>"), and the decoder reads a per-test list from the log.
   Without the log it falls back to scanning RDRAM for the summary and the
   failure messages the ROM formatted into heap memory.
+* `krom_image`: PeterLemon's RDP tests draw a picture with the RDP and check
+  nothing themselves. The decoder reads the colour image the VI shows and
+  compares it, pixel for pixel and exactly, with the `.png` committed next to
+  the ROM upstream. Nobody has established whether those PNGs come from a
+  console or an emulator, so the suite only reports.
+* `repeater64`: three of repeater64's demos compare their own framebuffer
+  with reference dumps stored in the ROM and keep one mismatch count per test
+  case in RAM; the decoder finds those counts in RDRAM. The other demos show
+  their result only on screen, and their runs are captures for a person to
+  compare with the hardware footage.
 
 Decoders work on the unwrapped body (`savestate_bridge.unwrap`), so they need
 no running emulator and are unit-tested with synthetic bodies.
@@ -26,6 +36,7 @@ from __future__ import annotations
 
 import array
 import re
+import zlib
 import struct
 import sys
 from dataclasses import dataclass, field
@@ -35,8 +46,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from savestate_bridge import FLASH, RDRAM, RDRAM_SIZE  # noqa: E402
 
 MAGIC = b"M64+SAVE"
-VI_ORIGIN = 252                  # VI section: STATUS, ORIGIN, WIDTH, ...
+VI_STATUS = 248                  # VI section: STATUS, ORIGIN, WIDTH, ..., X_SCALE, Y_SCALE
+VI_ORIGIN = 252
 VI_WIDTH = 256
+VI_Y_SCALE = 300
 # use_flashram, flash mode/status/offsets (24 bytes), both TLB LUTs, llbit.
 GPRS = FLASH + 24 + 2 * 0x400000 + 4
 
@@ -272,10 +285,238 @@ def decode_systemtest_log(lines: list[str]) -> Verdict:
                    + (" ..." if len(failed) > 12 else ""), observed)
 
 
-def decode(kind: str, body: bytes, test: dict, log_text: str | None = None) -> Verdict:
-    """`log_text` is the session log; suites that print through the IS-Viewer read it."""
+# ---------------------------------------------------------------------------
+# krom_image: the VI's colour image against a reference picture.
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_CHANNELS = {2: 3, 6: 4}      # 8-bit RGB and RGBA; the references use nothing else
+# The VI's active lines per NTSC field, the mode every krom RDP ROM sets up
+# (LIB/N64_GFX.INC ScreenNTSC: Y_SCALE = 0x100 * height / 60).
+NTSC_FIELD_LINES = 240
+MAX_REPORTED_DIFFS = 8
+
+
+def read_png(data: bytes) -> tuple[int, int, list[bytes]]:
+    """(width, height, rows of packed 8-bit RGB) from a non-interlaced 8-bit RGB or RGBA PNG."""
+    if data[:8] != PNG_SIGNATURE:
+        raise DecodeError("reference is not a PNG")
+    header, idat, pos = None, bytearray(), 8
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, pos)
+        chunk = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", chunk)
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"IEND":
+            break
+    if header is None:
+        raise DecodeError("reference PNG has no IHDR")
+    width, height, depth, colour, _, _, interlace = header
+    if depth != 8 or interlace or colour not in PNG_CHANNELS:
+        raise DecodeError(f"reference PNG layout (depth {depth}, colour type {colour}, interlace {interlace}) "
+                          "is not 8-bit RGB or RGBA")
+    channels = PNG_CHANNELS[colour]
+    stride = width * channels
+    raw = zlib.decompress(bytes(idat))
+    if len(raw) != (stride + 1) * height:
+        raise DecodeError("reference PNG data is truncated")
+    rows, previous = [], bytearray(stride)
+    for y in range(height):
+        base = y * (stride + 1)
+        kind, row = raw[base], bytearray(raw[base + 1:base + 1 + stride])
+        for i in range(stride if kind else 0):
+            left = row[i - channels] if i >= channels else 0
+            up = previous[i]
+            if kind == 1:
+                row[i] = (row[i] + left) & 0xFF
+            elif kind == 2:
+                row[i] = (row[i] + up) & 0xFF
+            elif kind == 3:
+                row[i] = (row[i] + ((left + up) >> 1)) & 0xFF
+            elif kind == 4:
+                corner = previous[i - channels] if i >= channels else 0
+                estimate = left + up - corner
+                pa, pb, pc = abs(estimate - left), abs(estimate - up), abs(estimate - corner)
+                row[i] = (row[i] + (left if pa <= pb and pa <= pc else up if pb <= pc else corner)) & 0xFF
+            elif kind != 0:
+                raise DecodeError(f"reference PNG row {y} uses unknown filter {kind}")
+        previous = row
+        rows.append(bytes(row) if channels == 3 else bytes(b for x in range(width) for b in row[x * 4:x * 4 + 3]))
+    return width, height, rows
+
+
+def vi_image(body: bytes) -> tuple[int, int, int, int]:
+    """(origin, width, height, bytes per pixel) of the colour image the VI displays.
+
+    Height is the number of framebuffer rows the VI scales onto one NTSC
+    field. Bytes per pixel is 0 when the VI is blank or in a reserved mode.
+    """
+    _check(body)
+    status, origin, width = struct.unpack_from("<III", body, VI_STATUS)
+    (y_scale,) = struct.unpack_from("<I", body, VI_Y_SCALE)
+    pixel = {2: 2, 3: 4}.get(status & 3, 0)
+    return origin & 0x00FFFFFF, width & 0xFFF, (y_scale & 0xFFF) * NTSC_FIELD_LINES // 1024, pixel
+
+
+def _expand5(value: int) -> int:
+    """A 5-bit channel as the 8 bits the reference PNGs use: bit replication."""
+    return (value << 3) | (value >> 2)
+
+
+def framebuffer_rgb(memory: bytes, origin: int, width: int, height: int, pixel: int) -> list[bytes]:
+    """Rows of packed 8-bit RGB from a big-endian RGBA5551 or RGBA8888 colour image.
+
+    Alpha (coverage) is dropped: the VI does not display it and the reference
+    pictures do not carry it.
+    """
+    rows = []
+    for y in range(height):
+        line = memory[origin + y * width * pixel:origin + (y + 1) * width * pixel]
+        if pixel == 4:
+            rows.append(bytes(b for x in range(width) for b in line[x * 4:x * 4 + 3]))
+        else:
+            out = bytearray()
+            for (word,) in struct.iter_unpack(">H", line):
+                out += bytes((_expand5(word >> 11), _expand5((word >> 6) & 31), _expand5((word >> 1) & 31)))
+            rows.append(bytes(out))
+    return rows
+
+
+def downscale_reference(rows: list[bytes], width: int, height: int, fb_width: int,
+                        fb_height: int) -> list[bytes]:
+    """The reference at framebuffer size, if it is an integer pixel-replicated enlargement of it.
+
+    Some references are 640x480 or 320x240 pictures of a smaller screen; every
+    block standing for one framebuffer pixel must be a single colour, so the
+    comparison stays exact.
+    """
+    if fb_width == 0 or fb_height == 0 or width % fb_width or height % fb_height:
+        raise DecodeError(f"reference {width}x{height} is not a whole multiple of the "
+                          f"{fb_width}x{fb_height} framebuffer")
+    sx, sy = width // fb_width, height // fb_height
+    if (sx, sy) == (1, 1):
+        return rows
+    out = []
+    for y in range(fb_height):
+        block_rows = rows[y * sy:(y + 1) * sy]
+        line = bytearray()
+        for x in range(fb_width):
+            colour = block_rows[0][x * sx * 3:x * sx * 3 + 3]
+            if any(row[(x * sx + i) * 3:(x * sx + i) * 3 + 3] != colour for row in block_rows for i in range(sx)):
+                raise DecodeError(f"reference is not a {sx}x{sy} pixel-replicated image of the framebuffer "
+                                  f"(block at framebuffer pixel {x},{y} is not one colour)")
+            line += colour
+        out.append(bytes(line))
+    return out
+
+
+def decode_krom_image(body: bytes, reference: bytes) -> Verdict:
+    """Pass when every displayed pixel equals the reference picture exactly.
+
+    RGBA5551 pixels are compared after expanding each 5-bit channel by bit
+    replication, the form every 16-bit reference uses, so a reference pixel
+    that is not such an expansion can never match: there is no tolerance.
+    """
+    origin, width, height, pixel = vi_image(body)
+    if not pixel or not width or not height:
+        return Verdict("incomplete", f"the VI shows no colour image (width {width}, {height} rows, "
+                                     f"{pixel * 8} bpp)")
+    ref_width, ref_height, ref_rows = read_png(reference)
+    expected = downscale_reference(ref_rows, ref_width, ref_height, width, height)
+    if origin + width * height * pixel > RDRAM_SIZE:
+        return Verdict("incomplete", f"colour image at 0x{origin:06x} runs past RDRAM")
+    actual = framebuffer_rgb(rdram(body), origin, width, height, pixel)
+    diffs, first, box = 0, [], None
+    for y, (got, want) in enumerate(zip(actual, expected)):
+        if got == want:
+            continue
+        for x in range(width):
+            g, w = got[x * 3:x * 3 + 3], want[x * 3:x * 3 + 3]
+            if g != w:
+                diffs += 1
+                if len(first) < MAX_REPORTED_DIFFS:
+                    first.append({"x": x, "y": y, "got": g.hex(), "want": w.hex()})
+                box = (min(box[0], x), min(box[1], y), max(box[2], x), max(box[3], y)) if box else (x, y, x, y)
+    observed = {"origin": f"0x{origin:06x}", "width": width, "height": height, "bpp": pixel * 8,
+                "reference_size": [ref_width, ref_height], "differing_pixels": diffs, "first_differences": first,
+                "difference_box": list(box) if box else None}
+    if not diffs:
+        return Verdict("pass", f"{width}x{height} {pixel * 8}bpp image equals the reference", observed)
+    return Verdict("fail", f"{diffs} of {width * height} pixels differ from the reference, within "
+                           f"({box[0]},{box[1]})-({box[2]},{box[3]})", observed)
+
+
+# ---------------------------------------------------------------------------
+# repeater64: the ROM's own per-case mismatch counts.
+
+# src/rdpDumpTest.h (v2, commit ec567bd6): an RDPDumpTest holds testIdx,
+# autoMode, then testCases[20], testRes[20] and testRegion[4] back to back.
+# testRes[i] counts the pixels of case i that differ from the ROM's reference
+# dump, 0xFFFFFFFF until the case has run. Every demo uses the test region
+# {16, 48, SCREEN_WIDTH - 16, SCREEN_HEIGHT - 48}.
+DUMP_TEST_CASES = 20
+DUMP_TEST_REGION = struct.pack(">4i", 16, 48, 320 - 16, 240 - 48)
+DUMP_TEST_NOT_RUN = 0xFFFFFFFF
+
+
+def find_dump_test_results(memory: bytes, cases: list[int]) -> list[list[int]]:
+    """The testRes array of every RDPDumpTest in RDRAM whose testCases are `cases`."""
+    signature = struct.pack(f">{DUMP_TEST_CASES}I", *cases)
+    found, start = [], memory.find(signature)
+    while start != -1:
+        results = start + 4 * DUMP_TEST_CASES
+        region = results + 4 * DUMP_TEST_CASES
+        if start % 4 == 0 and memory[region:region + len(DUMP_TEST_REGION)] == DUMP_TEST_REGION:
+            found.append(list(struct.unpack_from(f">{DUMP_TEST_CASES}I", memory, results)))
+        start = memory.find(signature, start + 1)
+    return found
+
+
+def decode_repeater64(body: bytes, check: dict) -> Verdict:
+    if check["kind"] == "capture-only":
+        _check(body)
+        return Verdict("capture-only", "the demo shows its result only on screen; compare the capture with "
+                                       "the hardware reference footage", {})
+    cases = [int(c, 16) for c in check["cases"]]
+    if len(cases) != DUMP_TEST_CASES:
+        raise DecodeError(f"a dump-test check lists {DUMP_TEST_CASES} cases, not {len(cases)}")
+    found = find_dump_test_results(rdram(body), cases)
+    if not found:
+        return Verdict("incomplete", "the demo's test cases are not in RDRAM: it never started "
+                                     "(check the menu position) or the ROM crashed first", {})
+    if len(found) > 1:
+        return Verdict("incomplete", f"{len(found)} copies of the demo's test state in RDRAM", {})
+    results = found[0]
+    per_case = {f"{case:08X}": (None if count == DUMP_TEST_NOT_RUN else count)
+                for case, count in zip(cases, results)}
+    observed = {"mismatched_pixels": per_case}
+    not_run = [case for case, count in per_case.items() if count is None]
+    failed = {case: count for case, count in per_case.items() if count}
+    if failed:
+        listed = ", ".join(f"{case}: {count}" for case, count in list(failed.items())[:8])
+        return Verdict("fail", f"{len(failed)} of {DUMP_TEST_CASES} cases differ from the ROM's reference "
+                               f"({listed})" + (f"; {len(not_run)} not run" if not_run else ""), observed)
+    if not_run:
+        return Verdict("incomplete", f"{len(not_run)} of {DUMP_TEST_CASES} cases had not run", observed)
+    return Verdict("pass", f"all {DUMP_TEST_CASES} cases match the ROM's reference", observed)
+
+
+def decode(kind: str, body: bytes, test: dict, log_text: str | None = None,
+           reference: bytes | None = None) -> Verdict:
+    """`log_text` is the session log; suites that print through the IS-Viewer read it.
+
+    `reference` is the staged reference file a `krom_image` test names.
+    """
     if kind == "krom":
         return decode_krom(body, test["reference_cells"])
+    if kind == "krom_image":
+        if reference is None:
+            raise DecodeError(f"{test['id']}: no reference picture staged")
+        return decode_krom_image(body, reference)
+    if kind == "repeater64":
+        return decode_repeater64(body, test["check"])
     if kind == "dillon":
         return decode_dillon(body)
     if kind == "systemtest":

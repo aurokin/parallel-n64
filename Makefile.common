@@ -191,10 +191,7 @@ ifeq (,$(findstring win,$(platform)))
 endif
 endif
 
-# paraLLEl-RSP generates its code with asmjit (below). The GNU Lightning
-# sources of its previous backend are still in the tree but no longer built;
-# they go in a later change, together with the notes about them in
-# LICENSES.md and docs/RELEASE.md.
+# paraLLEl-RSP generates its code with asmjit (below).
 
 ifeq ($(HAVE_PARALLEL_RSP), 1)
 	PARALLEL_RSP_ARCH := x86_64

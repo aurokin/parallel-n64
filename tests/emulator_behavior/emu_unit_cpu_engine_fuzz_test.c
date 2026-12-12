@@ -75,6 +75,10 @@ enum { TLB_G = 1, TLB_V = 2, TLB_D = 4 };
 /* ---- random numbers ----------------------------------------------------- */
 static uint64_t rng_state;
 
+/* Every draw is its own statement or declaration. C leaves unspecified
+ * the order in which function arguments, and the operands of most
+ * operators, are evaluated, so two draws in one expression make a seed mean
+ * different cases under different compilers. */
 static uint64_t rnd64(void)
 {
    uint64_t z = (rng_state += UINT64_C(0x9E3779B97F4A7C15));
@@ -179,7 +183,8 @@ static uint32_t random_address_raw(void)
             0xA4040000, 0xA4100000, 0xA4300000, 0xA4400000, 0xA4500000,
             0xA4600000, 0xA4700000, 0xA4800000, 0xA3F00000, 0xBFC007C0
          };
-         return devices[rnd(sizeof(devices) / sizeof(devices[0]))] + (rnd(12) << 2);
+         const uint32_t device = devices[rnd(sizeof(devices) / sizeof(devices[0]))];
+         return device + (rnd(12) << 2);
       }
       case 18:
          return MAPPED_CODE + rnd(CODE_SIZE);
@@ -201,7 +206,11 @@ static uint64_t random_value(void)
    switch (rnd(17))
    {
       case 14: case 15: return rnd64();
-      case 16: return ((uint64_t)(1 + rnd(0xFFFF)) << 32) | (uint32_t)rnd64();
+      case 16:
+      {
+         const uint64_t high = 1 + rnd(0xFFFF);
+         return (high << 32) | (uint32_t)rnd64();
+      }
       case 0: return 0;
       case 1: return 1;
       case 2: return UINT64_MAX;
@@ -230,9 +239,17 @@ static uint32_t random_float_bits(void)
       case 5: return sign | (1 + rnd(0x7FFFFF));                     /* subnormal */
       case 6: return sign | UINT32_C(0x00800000) | rnd(4);           /* smallest normals */
       case 7: return sign | UINT32_C(0x7F7FFFFF) - rnd(4);           /* largest normals */
-      case 8: return sign | ((127 + rnd(48) - 24) << 23) | rnd(0x800000);
+      case 8:
+      {
+         const uint32_t exponent = 127 + rnd(48) - 24;
+         return sign | (exponent << 23) | rnd(0x800000);
+      }
       case 9: return sign | ((127 + rnd(8)) << 23);                  /* powers of two */
-      case 10: return sign | ((rnd(254) + 1) << 23) | rnd(0x800000);
+      case 10:
+      {
+         const uint32_t exponent = rnd(254) + 1;
+         return sign | (exponent << 23) | rnd(0x800000);
+      }
       default: return (uint32_t)rnd64();
    }
 }
@@ -288,9 +305,12 @@ static uint32_t gen_alu(void)
    static const unsigned fn[] = { 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B,
                                   0x2C, 0x2D, 0x2E, 0x2F, 0x21, 0x23, 0x25, 0x2D };
    const unsigned rd = any_reg();
+   const unsigned rs = any_reg();
+   const unsigned rt = any_reg();
+   const unsigned f = fn[rnd(sizeof(fn) / sizeof(fn[0]))];
    wrote(rd);
    item_counts[ITEM_ALU]++;
-   return mips_r(any_reg(), any_reg(), rd, 0, fn[rnd(sizeof(fn) / sizeof(fn[0]))]);
+   return mips_r(rs, rt, rd, 0, f);
 }
 
 static uint32_t gen_alu_imm(void)
@@ -301,18 +321,24 @@ static uint32_t gen_alu_imm(void)
    if (chance(40)) imm = (uint16_t)(int16_t)((int)rnd(65) - 32);
    wrote(rt);
    item_counts[ITEM_ALU_IMM]++;
-   return mips_i(op[rnd(sizeof(op) / sizeof(op[0]))], any_reg(), rt, imm);
+   const unsigned o = op[rnd(sizeof(op) / sizeof(op[0]))];
+   const unsigned rs = any_reg();
+   return mips_i(o, rs, rt, imm);
 }
 
 static uint32_t gen_shift(void)
 {
    static const unsigned fn[] = { 0, 2, 3, 4, 6, 7, 0x14, 0x16, 0x17, 0x38, 0x3A, 0x3B, 0x3C, 0x3E, 0x3F };
    const unsigned rd = any_reg();
+   const unsigned rs = any_reg();
+   const unsigned rt = any_reg();
+   const unsigned sa = rnd(32);
+   const unsigned f = fn[rnd(sizeof(fn) / sizeof(fn[0]))];
    wrote(rd);
    item_counts[ITEM_SHIFT]++;
    /* The immediate forms ignore rs, the variable forms ignore sa; both
     * fields are random so the decoders must agree on that. */
-   return mips_r(any_reg(), any_reg(), rd, rnd(32), fn[rnd(sizeof(fn) / sizeof(fn[0]))]);
+   return mips_r(rs, rt, rd, sa, f);
 }
 
 static uint32_t gen_muldiv(void)
@@ -320,9 +346,11 @@ static uint32_t gen_muldiv(void)
    static const unsigned fn[] = { 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x10, 0x12, 0x10, 0x12, 0x11, 0x13 };
    const unsigned f = fn[rnd(sizeof(fn) / sizeof(fn[0]))];
    const unsigned rd = (f == 0x10 || f == 0x12) ? any_reg() : (chance(5) ? any_reg() : 0);
+   const unsigned rs = any_reg();
+   const unsigned rt = any_reg();
    wrote(rd);
    item_counts[ITEM_MULDIV]++;
-   return mips_r(any_reg(), any_reg(), rd, 0, f);
+   return mips_r(rs, rt, rd, 0, f);
 }
 
 /* A multiply or divide whose operands were just set to the values where
@@ -391,9 +419,11 @@ static uint32_t gen_store(void)
    };
    const unsigned f = rnd(sizeof(forms) / sizeof(forms[0]));
    const unsigned rt = any_reg();
+   const unsigned base = base_reg();
+   const uint16_t offset = memory_offset(forms[f].size);
    item_counts[ITEM_STORE]++;
    if (forms[f].op == 56 || forms[f].op == 60) wrote(rt);
-   return mips_i(forms[f].op, base_reg(), rt, memory_offset(forms[f].size));
+   return mips_i(forms[f].op, base, rt, offset);
 }
 
 static uint32_t gen_trap(void)
@@ -406,13 +436,18 @@ static uint32_t gen_trap(void)
       case 2: case 3: case 4:
       {
          static const unsigned rt[] = { 8, 9, 10, 11, 12, 14 };
-         uint16_t imm = chance(50) ? (uint16_t)(int16_t)((int)rnd(9) - 4) : (uint16_t)rnd64();
-         return mips_i(1, any_reg(), rt[rnd(6)], imm);
+         const uint16_t imm = chance(50) ? (uint16_t)(int16_t)((int)rnd(9) - 4) : (uint16_t)rnd64();
+         const unsigned rs = any_reg();
+         return mips_i(1, rs, rt[rnd(6)], imm);
       }
       default:
       {
          static const unsigned fn[] = { 0x30, 0x31, 0x32, 0x33, 0x34, 0x36 };
-         return mips_r(any_reg(), any_reg(), rnd(32), rnd(32), fn[rnd(6)]);
+         const unsigned rs = any_reg();
+         const unsigned rt = any_reg();
+         const unsigned rd = rnd(32);
+         const unsigned sa = rnd(32);
+         return mips_r(rs, rt, rd, sa, fn[rnd(6)]);
       }
    }
 }
@@ -433,7 +468,11 @@ static uint32_t gen_cop0(void)
       case 5:                                                             /* DMTC0 */
          return (0x10u << 26) | (5u << 21) | (rt << 16) | (written[rnd(sizeof(written) / sizeof(written[0]))] << 11);
       case 6:                                                             /* any register, any encoding */
-         return (0x10u << 26) | (rnd(32) << 21) | (rt << 16) | (rnd(32) << 11) | rnd(8);
+      {
+         const unsigned rs = rnd(32);
+         const unsigned rd = rnd(32);
+         return (0x10u << 26) | (rs << 21) | (rt << 16) | (rd << 11) | rnd(8);
+      }
       default:                                                            /* MTC0 */
          return (0x10u << 26) | (4u << 21) | (rt << 16) | (written[rnd(sizeof(written) / sizeof(written[0]))] << 11);
    }
@@ -457,7 +496,12 @@ static uint32_t gen_fpu_arith(void)
    if (fmt >= 20 && chance(85)) func = 32 + rnd(2);
    if (chance(2)) func = rnd(64);
    item_counts[ITEM_FPU_ARITH]++;
-   return (0x11u << 26) | (fmt << 21) | (rnd(32) << 16) | (rnd(32) << 11) | (rnd(32) << 6) | func;
+   {
+      const unsigned ft = rnd(32);
+      const unsigned fs = rnd(32);
+      const unsigned fd = rnd(32);
+      return (0x11u << 26) | (fmt << 21) | (ft << 16) | (fs << 11) | (fd << 6) | func;
+   }
 }
 
 static uint32_t gen_fpu_move(void)
@@ -477,23 +521,44 @@ static uint32_t gen_fpu_mem(void)
 {
    static const struct { unsigned op, size; } forms[] = { {49,4},{53,8},{57,4},{61,8} };
    const unsigned f = rnd(4);
+   const unsigned base = base_reg();
+   const unsigned ft = rnd(32);
+   const uint16_t offset = memory_offset(forms[f].size);
    item_counts[ITEM_FPU_MEM]++;
-   return mips_i(forms[f].op, base_reg(), rnd(32), memory_offset(forms[f].size));
+   return mips_i(forms[f].op, base, ft, offset);
 }
 
 static uint32_t gen_misc(void)
 {
    static const unsigned reserved_major[] = { 19, 28, 29, 30, 31, 50, 51, 54, 58, 59, 62 };
    static const unsigned reserved_special[] = { 1, 5, 10, 11, 14, 21, 40, 41, 53, 55, 57, 61 };
+   unsigned a, b, c, d;
    item_counts[ITEM_MISC]++;
    switch (rnd(8))
    {
-      case 0: case 1: return mips_i(47, base_reg(), rnd(32), memory_offset(4));         /* CACHE */
-      case 2: return (18u << 26) | (rnd(32) << 21) | (any_reg() << 16) | (rnd(32) << 11); /* COP2 */
-      case 3: return (reserved_major[rnd(11)] << 26) | (uint32_t)(rnd64() & 0x03FFFFFF);
-      case 4: return mips_r(any_reg(), any_reg(), any_reg(), rnd(32), reserved_special[rnd(12)]);
+      case 0: case 1:                                                                   /* CACHE */
+         a = base_reg();
+         b = rnd(32);
+         return mips_i(47, a, b, memory_offset(4));
+      case 2:                                                                           /* COP2 */
+         a = rnd(32);
+         b = any_reg();
+         c = rnd(32);
+         return (18u << 26) | (a << 21) | (b << 16) | (c << 11);
+      case 3:
+         a = reserved_major[rnd(11)];
+         return (a << 26) | (uint32_t)(rnd64() & 0x03FFFFFF);
+      case 4:
+         a = any_reg();
+         b = any_reg();
+         c = any_reg();
+         d = rnd(32);
+         return mips_r(a, b, c, d, reserved_special[rnd(12)]);
       case 5: return mips_r(0, 0, 0, rnd(32), 0x0F);                                    /* SYNC */
-      case 6: return mips_i(1, any_reg(), 4 + rnd(4), (uint16_t)rnd64());               /* reserved REGIMM */
+      case 6:                                                                           /* reserved REGIMM */
+         a = any_reg();
+         b = 4 + rnd(4);
+         return mips_i(1, a, b, (uint16_t)rnd64());
       default: return 0;                                                                /* NOP */
    }
 }
@@ -530,15 +595,16 @@ static int branch_delta(void)
 static uint32_t gen_branch_word(void)
 {
    static const unsigned regimm[] = { 0, 1, 2, 3, 16, 17, 18, 19 };
+   unsigned rs, rt;
    switch (rnd(14))
    {
-      case 0: case 1: return mips_i(4, any_reg(), any_reg(), 0);
-      case 2: case 3: return mips_i(5, any_reg(), any_reg(), 0);
-      case 4: return mips_i(6, any_reg(), chance(5) ? any_reg() : 0, 0);
-      case 5: return mips_i(7, any_reg(), chance(5) ? any_reg() : 0, 0);
-      case 6: return mips_i(20, any_reg(), any_reg(), 0);
-      case 7: return mips_i(21, any_reg(), any_reg(), 0);
-      case 8: return mips_i(22 + rnd(2), any_reg(), 0, 0);
+      case 0: case 1: rs = any_reg(); rt = any_reg(); return mips_i(4, rs, rt, 0);
+      case 2: case 3: rs = any_reg(); rt = any_reg(); return mips_i(5, rs, rt, 0);
+      case 4: rs = any_reg(); rt = chance(5) ? any_reg() : 0; return mips_i(6, rs, rt, 0);
+      case 5: rs = any_reg(); rt = chance(5) ? any_reg() : 0; return mips_i(7, rs, rt, 0);
+      case 6: rs = any_reg(); rt = any_reg(); return mips_i(20, rs, rt, 0);
+      case 7: rs = any_reg(); rt = any_reg(); return mips_i(21, rs, rt, 0);
+      case 8: rt = 22 + rnd(2); rs = any_reg(); return mips_i(rt, rs, 0, 0);
       case 9: case 10: case 11:
       {
          const unsigned rt = regimm[rnd(8)];
@@ -573,7 +639,13 @@ static void gen_idle_loop(void)
 {
    item_counts[ITEM_IDLE]++;
    if (chance(70)) put(mips_beq(R0, R0, -1));
-   else put(mips_i(4 + rnd(2), any_reg(), any_reg(), 0xFFFF));
+   else
+   {
+      const unsigned op = 4 + rnd(2);
+      const unsigned rs = any_reg();
+      const unsigned rt = any_reg();
+      put(mips_i(op, rs, rt, 0xFFFF));
+   }
    put(0);
 }
 
@@ -612,8 +684,15 @@ static void gen_jump(void)
          /* Somewhere execution cannot continue: an unaligned address or one
           * with no mapping. Never a kseg0 address without memory behind it,
           * which the interpreter itself cannot fetch. */
-         emit_address(r, chance(50) ? UINT32_C(0x80000000) + CODE_PHYS + rnd(CODE_SIZE) + 1 + rnd(3)
-                                    : MAPPED_DATA + DATA_SIZE + (rnd(0x400) << 2));
+         uint32_t address;
+         if (chance(50))
+         {
+            address = UINT32_C(0x80000000) + CODE_PHYS + rnd(CODE_SIZE);
+            address += 1 + rnd(3);
+         }
+         else
+            address = MAPPED_DATA + DATA_SIZE + (rnd(0x400) << 2);
+         emit_address(r, address);
       }
       else
       {
@@ -702,7 +781,11 @@ static uint32_t gen_raising(void)
       case 0: return mips_r(0, 0, 0, 0, 0x34);                         /* teq r0, r0 */
       case 1: return mips_r(0, 0, 0, 0, 0x0C);                         /* syscall */
       case 2: return mips_r(0, 0, 0, 0, 0x0D);                         /* break */
-      default: return mips_lw(any_reg(), (int16_t)(rnd(0x400) << 2), R0);   /* no TLB entry */
+      default:                                                         /* no TLB entry */
+      {
+         const unsigned rt = any_reg();
+         return mips_lw(rt, (int16_t)(rnd(0x400) << 2), R0);
+      }
    }
 }
 
@@ -781,9 +864,13 @@ static void gen_eret(void)
 static void gen_wide(void)
 {
    const unsigned r = any_reg();
+   const unsigned shifted = any_reg();
+   const unsigned sa = rnd(32);
+   unsigned other;
    item_counts[ITEM_WIDE]++;
-   put(mips_r(0, any_reg(), r, rnd(32), 0x3C));        /* dsll32 */
-   put(mips_r(r, any_reg(), r, 0, chance(50) ? 0x25 : 0x26));   /* or, xor */
+   put(mips_r(0, shifted, r, sa, 0x3C));               /* dsll32 */
+   other = any_reg();
+   put(mips_r(r, other, r, 0, chance(50) ? 0x25 : 0x26));   /* or, xor */
    wrote(r);
 }
 
@@ -919,9 +1006,13 @@ static void build_prologue(void)
     * its last page is sometimes SP memory instead of RDRAM, so that a
     * mapped access reaches a device. */
    pro_tlb_entry(0, MAPPED_DATA, DATA_PHYS, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V, 0);
-   pro_tlb_pair(1, MAPPED_DATA + 0x2000, DATA_PHYS + 0x2000,
-         chance(15) ? UINT32_C(0x04000000) : DATA_PHYS + 0x3000,
-         (chance(75) ? TLB_G : 0), (chance(75) ? TLB_G : 0) | TLB_V | TLB_D, asid);
+   {
+      const uint32_t odd_phys = chance(15) ? UINT32_C(0x04000000) : DATA_PHYS + 0x3000;
+      const unsigned global0 = chance(75) ? TLB_G : 0;
+      const unsigned global1 = chance(75) ? TLB_G : 0;
+      pro_tlb_pair(1, MAPPED_DATA + 0x2000, DATA_PHYS + 0x2000, odd_phys,
+            global0, global1 | TLB_V | TLB_D, asid);
+   }
    pro_tlb_entry(2, MAPPED_CODE, CODE_PHYS, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V | TLB_D, 0);
    pro_tlb_entry(3, MAPPED_CODE + 0x2000, CODE_PHYS + 0x2000, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V | TLB_D, 0);
    pro_li(K0, asid);
@@ -1026,10 +1117,18 @@ static void generate(uint64_t seed)
    {
       for (i = 0; i < STUB_WORDS - 2; ++i)
       {
-         unsigned rd = any_reg();
+         unsigned rd = any_reg(), rs, rt, sa, fn;
          if (rd == STUB_LINK) rd = V0;
-         current.stub[target][i] = chance(25) ? 0
-            : mips_r(any_reg(), any_reg(), rd, rnd(32), chance(30) ? rnd(8) & ~1u : 0x21 + 2 * rnd(4));
+         if (chance(25))
+         {
+            current.stub[target][i] = 0;
+            continue;
+         }
+         rs = any_reg();
+         rt = any_reg();
+         sa = rnd(32);
+         fn = chance(30) ? rnd(8) & ~1u : 0x21 + 2 * rnd(4);
+         current.stub[target][i] = mips_r(rs, rt, rd, sa, fn);
       }
       current.stub[target][STUB_WORDS - 2] = mips_jr(STUB_LINK);
       current.stub[target][STUB_WORDS - 1] = mips_nop();
@@ -1048,7 +1147,12 @@ static void generate(uint64_t seed)
          word = current.body[(at - current.body_phys) / 4];
          if (((word >> 26 == 0 && (word & 0x3F) >= 0x20 && (word & 0x3F) <= 0x2F)
                || (word >> 26 >= 8 && word >> 26 <= 12)) && chance(12))
-            word = mips_r(any_reg(), any_reg(), any_reg(), 0, 0x20 + rnd(16));
+         {
+            const unsigned rs = any_reg();
+            const unsigned rt = any_reg();
+            const unsigned rd = any_reg();
+            word = mips_r(rs, rt, rd, 0, 0x20 + rnd(16));
+         }
       }
       current.variant[i] = word;
    }
@@ -1057,12 +1161,23 @@ static void generate(uint64_t seed)
       current.data[i] = (uint32_t)rnd64();
    /* Some of the data is addresses, so loaded values make useful bases. */
    for (i = 0; i < 96; ++i)
-      current.data[rnd(DATA_SIZE / 4)] = random_address();
+   {
+      const unsigned index = rnd(DATA_SIZE / 4);
+      current.data[index] = random_address();
+   }
    for (i = 1; i < 32; ++i)
       current.gpr[i] = random_value();
    for (i = 0; i < 32; ++i)
-      current.fpr[i] = chance(50) ? random_double_bits()
-                                  : ((uint64_t)(chance(70) ? 0 : (uint32_t)rnd64()) << 32) | random_float_bits();
+   {
+      uint64_t high;
+      if (chance(50))
+      {
+         current.fpr[i] = random_double_bits();
+         continue;
+      }
+      high = chance(70) ? 0 : (uint32_t)rnd64();
+      current.fpr[i] = (high << 32) | random_float_bits();
+   }
    current.hi = random_value();
    current.lo = random_value();
    current.cop2 = rnd64();

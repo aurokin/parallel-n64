@@ -802,9 +802,9 @@ void Renderer::set_depth_blend_state(const DepthBlendState &state)
 	stream.depth_blend_state = state;
 }
 
-void Renderer::draw_flat_primitive(TriangleSetup &setup)
+void Renderer::draw_flat_primitive(TriangleSetup &setup, CoverageShape shape)
 {
-	draw_shaded_primitive(setup, {});
+	draw_shaded_primitive(setup, {}, HiresDrawClass::Primitive, shape);
 }
 
 static int normalize_dzpix(int dz)
@@ -1554,7 +1554,8 @@ void Renderer::validate_draw_state() const
 	}
 }
 
-void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup &attr, HiresDrawClass draw_class)
+void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup &attr, HiresDrawClass draw_class,
+                                     CoverageShape shape)
 {
 	if (validation_iface)
 		validate_draw_state();
@@ -1598,6 +1599,8 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	deduce_noise_state();
 
 	const auto hires_draw = hires.prepare_draw(setup.tile, stream.static_raster_state.flags, stream.depth_blend_state);
+	if (coverage)
+		record_primitive_coverage(setup, hires_draw, draw_class, shape);
 
 	// Only the hi-res rasterizer variant samples replacements and masks the
 	// hi-res tile bits out of the LOD level; the ubershader has neither.
@@ -1627,6 +1630,61 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 	if (need_flush())
 		flush_queues();
+}
+
+void Renderer::record_primitive_coverage(const TriangleSetup &setup, const HiresDrawBinding &binding,
+                                         HiresDrawClass draw_class, CoverageShape shape)
+{
+	const auto &state = stream.static_raster_state;
+	CoveragePrimitive prim;
+	if (draw_class == HiresDrawClass::TexRect)
+		prim.shape = CoverageShape::TextureRectangle;
+	else if (draw_class == HiresDrawClass::TexRectFlip)
+		prim.shape = CoverageShape::TextureRectangleFlip;
+	else
+		prim.shape = shape;
+	prim.raster_flags = state.flags;
+	prim.combiner = state.combiner;
+	prim.dither = state.dither;
+	prim.depth_blend = &stream.depth_blend_state;
+	prim.prim_depth = constants.use_prim_depth;
+	prim.tile = &tiles[setup.tile & 7].meta;
+	prim.color_addr = fb.addr;
+	prim.color_width = fb.width;
+	prim.fb_format = uint32_t(fb.fmt);
+	prim.depth_addr = fb.depth_addr;
+	// The line update_deduced_height() takes: the last sub-scanline inside the scissor.
+	prim.bottom_line = std::min(int(setup.yl) - 1, int(stream.scissor_state.yhi) - 1) >> 2;
+	prim.replacements_attached = binding.replacements_attached;
+	prim.samples_replacement = binding.samples_replacement;
+	prim.hires_alpha_kill = binding.alpha_kill;
+	coverage->record_primitive(prim);
+}
+
+void Renderer::record_load_coverage(const LoadTileInfo &info, bool coherency_flush)
+{
+	CoverageLoadInfo load;
+	switch (info.mode)
+	{
+	case UploadMode::Block:
+		load.kind = CoverageLoad::Block;
+		break;
+	case UploadMode::TLUT:
+		load.kind = CoverageLoad::Tlut;
+		break;
+	default:
+		load.kind = CoverageLoad::Tile;
+		break;
+	}
+	load.tex_addr = info.tex_addr;
+	load.tex_width = info.tex_width;
+	load.size = info.size;
+	load.slo = info.slo;
+	load.tlo = info.tlo;
+	load.shi = info.shi;
+	load.thi = info.thi;
+	load.renderer_coherency_flush = coherency_flush;
+	coverage->record_load(load);
 }
 
 SpanInfoOffsets Renderer::allocate_span_jobs(const TriangleSetup &setup)
@@ -3237,7 +3295,8 @@ void Renderer::load_tile(uint32_t tile, const LoadTileInfo &info)
 		}
 	}
 
-	if (tmem_upload_needs_flush(info.tex_addr))
+	const bool coherency_flush = tmem_upload_needs_flush(info.tex_addr);
+	if (coherency_flush)
 		flush_queues();
 
 	// Detect noop cases.
@@ -3256,6 +3315,9 @@ void Renderer::load_tile(uint32_t tile, const LoadTileInfo &info)
 		if (!pixel_count || pixel_count > 2048)
 			return;
 	}
+
+	if (coverage)
+		record_load_coverage(info, coherency_flush);
 
 	if (!is_host_coherent)
 	{

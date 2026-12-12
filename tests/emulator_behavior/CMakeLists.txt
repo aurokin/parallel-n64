@@ -34,6 +34,11 @@ add_test(
 )
 
 add_test(
+  NAME emu.support.regression_rdp_coverage_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_rdp_coverage_contract.py"
+)
+
+add_test(
   NAME emu.support.regression_state_ledger_contract
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_state_ledger_contract.py"
 )
@@ -574,6 +579,17 @@ target_include_directories(emu_unit_rdp_other_modes_policy_test PRIVATE
 )
 target_compile_features(emu_unit_rdp_other_modes_policy_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_other_modes_policy COMMAND emu_unit_rdp_other_modes_policy_test)
+
+add_executable(emu_unit_rdp_coverage_test
+  emu_unit_rdp_coverage_test.cpp
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_coverage.cpp"
+)
+target_include_directories(emu_unit_rdp_coverage_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+)
+target_compile_features(emu_unit_rdp_coverage_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.rdp_coverage COMMAND emu_unit_rdp_coverage_test)
 
 add_executable(emu_unit_rdp_scissor_policy_test
   emu_unit_rdp_scissor_policy_test.cpp

@@ -21,6 +21,8 @@
   causes that the ADRs link to.
 - [Evidence retention](EVIDENCE_RETENTION.md) — what a reproducible renderer
   case keeps, and what to delete.
+- [RDP coverage counters](RDP_COVERAGE.md) — which RDP features a scenario's
+  command stream uses (`PARALLEL_RDP_COVERAGE`), and the per-scenario map.
 
 ## Operational Components
 

@@ -72,6 +72,9 @@ CACHE_FAILED = "Hi-res replacement cache load failed"
 # The scale paraLLEl-RDP was created with. Cores before the explicit 1x line
 # log nothing at 1x, so the renderer's init line with no scale line means 1x.
 UPSCALING_ENV = "PARALLEL_RDP_UPSCALING_OVERRIDE"
+# --rdp-coverage: the core writes its RDP feature counters to this bundle file
+# (tools/regression/rdp_coverage.py reads them).
+RDP_COVERAGE_FILE = "rdp-coverage.json"
 UPSCALING_VALUES = ("1x", "2x", "4x", "8x")
 UPSCALING_RE = re.compile(r"Using (\d+)x upscaling!")
 RDP_INIT_LINE = "sync frames for parallel-RDP."
@@ -925,6 +928,12 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     requested_scale = getattr(args, "upscaling", None)
     if requested_scale:
         env[UPSCALING_ENV] = requested_scale
+    # Coverage counting changes no pixel or machine state, so it is not part
+    # of the condition: a covered run pairs and resumes with an uncovered one.
+    coverage = getattr(args, "rdp_coverage", False)
+    if coverage:
+        env["PARALLEL_RDP_COVERAGE"] = str(bundle / RDP_COVERAGE_FILE)
+        env["PARALLEL_RDP_COVERAGE_INTERVAL_FRAMES"] = str(args.rdp_coverage_interval)
     env.update(getattr(args, "env", {}))
     # Callers that build their own namespace (conformance, sweep, benchmark)
     # keep the adapter transport unless they ask for another.
@@ -943,6 +952,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         "wall_seconds": None, "fps": None, "checkpoints": [], "end_state_sha256": None, "end_savefile_sha256": None,
         "hires": None, "orphans": [], "gates": [], "log_flags": [],
         "upscaling": {"requested": requested_scale, "core": None},
+        "rdp_coverage": RDP_COVERAGE_FILE if coverage else None,
     }
     flags: set[str] = set()
     started = time.monotonic()
@@ -1384,6 +1394,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="seconds to wait for bundle processes to exit after stop")
     parser.add_argument("--hires-summary-interval", type=int, default=600,
                         help="frames between periodic hi-res summaries where the core supports them")
+    parser.add_argument("--rdp-coverage", action="store_true",
+                        help=f"have the core write RDP feature coverage counters to <bundle>/{RDP_COVERAGE_FILE}")
+    parser.add_argument("--rdp-coverage-interval", type=int, default=600,
+                        help="frames between periodic coverage snapshots, so a forced stop leaves counts")
     args = parser.parse_args(argv)
     overrides = {}
     for entry in args.env:
@@ -1412,6 +1426,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("--step-chunk must be positive")
     if args.hires_budget_mb < 1:
         parser.error("--hires-budget-mb must be positive")
+    if args.rdp_coverage_interval < 0:
+        parser.error("--rdp-coverage-interval must not be negative")
     if args.mode == "on" and not args.pack_map and (not args.pack or not args.pack.is_file()):
         parser.error("--mode on requires an existing --pack or a --pack-map")
     if args.mode != "on" and (args.pack or args.pack_map):

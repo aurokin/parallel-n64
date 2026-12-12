@@ -19,6 +19,8 @@ files that contain local modifications.
 | File with a new MIT SPDX header | Local addition commit |
 | --- | --- |
 | `parallel-rdp/command_ring_policy.hpp` | `5aaa5e19` |
+| `parallel-rdp/rdp_coverage.cpp` | RDP feature coverage counters (2026-12-12) |
+| `parallel-rdp/rdp_coverage.hpp` | RDP feature coverage counters (2026-12-12) |
 | `parallel-rdp/rdp_device_capability_policy.hpp` | `c09ded58` |
 | `parallel-rdp/rdp_hires_capability_policy.hpp` | `444d8264` |
 | `parallel-rdp/rdp_hires_cutout_policy.hpp` | Empty-texel combiner policy (2026-10-31; replaces MIT policy `e0d44cbd`) |

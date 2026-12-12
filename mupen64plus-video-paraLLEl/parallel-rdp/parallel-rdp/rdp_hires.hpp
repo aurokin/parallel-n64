@@ -16,6 +16,7 @@
 // renders with the game's texture until the image is resident.
 
 #include "rdp_common.hpp"
+#include "rdp_coverage.hpp"
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_ci_binding_policy.hpp"
 #include "rdp_hires_compat_view.hpp"
@@ -230,6 +231,8 @@ public:
 	// Cumulative snapshot of the same counters, labelled with the presented
 	// frame count so log parsers can tell it apart from the final summary.
 	void log_summary_periodic(uint64_t frame) const;
+	// The lookup and hit counters the summaries report, for RDP coverage.
+	CoverageHiresTotals coverage_totals() const;
 
 	// RDP texture-memory events, in command order.
 	// SetTile, before the renderer stores the new descriptor.

@@ -130,7 +130,7 @@ else ifneq (,$(findstring osx,$(platform)))
 # Windows
 else ifneq (,$(findstring win,$(platform)))
    TARGET := $(TARGET_NAME)_libretro.dll
-   LDFLAGS += -shared -static-libgcc -static-libstdc++ -lwinmm -lgdi32
+   LDFLAGS += -shared -static-libgcc -static-libstdc++ -lwinmm -lgdi32 -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic
    PLATFORM_EXT := win32
    CC ?= gcc
    CXX ?= g++

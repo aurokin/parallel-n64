@@ -1,7 +1,8 @@
 # ADR-0029: Presented-pass work never stalls the frame
 
-- Status: Accepted; runtime qualification pending (`sync` stays the default
-  wait policy until it passes)
+- Status: Accepted; the `sync` qualification passed on 2026-12-12 (see
+  Runtime qualification). `sync` stays the default wait policy until the
+  `async` gates pass
 - Date: 2026-12-11
 
 ## Context
@@ -98,9 +99,18 @@ is unchanged; the eight frames of a loaded image count from its upload.
   samples ([ADR-0020](0020-replacement-stays-out-of-rdram.md)), so RDRAM, save
   states and save files are the same with packs off, under `sync` and under
   `async` at any worker speed. Strict state parity gates both policies.
-- **Presented output under `sync`.** Every replacement is resident at the draw
-  that first uses it. A capture is a function of the scenario, as it was
-  before the loader, and gates against its reference.
+- **Presented output under `sync`, with specialized pipelines pinned.** Every
+  replacement is resident at the draw that first uses it. Decision 6 adds one
+  input the scenario does not fix: whether a draw early in a session is shaded
+  by the generic rasterizer variant or by the specialized one, which depends
+  on how fast the pipeline worker ran. The two variants compute the same
+  native pixels, which feature-off captures gate, but on a replaced draw,
+  filtered in floating point, they can differ by one step in a channel: one
+  pack-on capture three frames into a session moved by six such pixels.
+  Gating sessions therefore set `PARALLEL_RDP_FORCE_SYNC_SHADER=1`, so every
+  draw waits for its specialized variant, and a capture is then a function of
+  the scenario and gates against its reference. A player's first frames may
+  show the generic variant's result.
 - **Presented output under `async`, once settled.** While `pending` in the
   residency summary is not zero a frame may show the game's texture where a
   replacement is loading, and which frames do depends on the host. That is
@@ -173,3 +183,22 @@ implemented.
 - Verified: the unit items above, also under thread and address sanitizers,
   and the regression runner's contract for the pinned policy. Nothing under
   Verification that needs a running core has been run.
+
+## Runtime qualification (2026-12-12)
+
+The `sync` qualification passed on the landing that introduced the loader and
+the probe removal, with specialized pipelines pinned in on mode:
+
+- (a) Feature-off lane, 147 scenarios: every capture, RAM cue and save file
+  equal to the previous landing's; end states differ only in the landing's
+  declared classes.
+- (b) Pack-on lane, 140 scenarios: every capture equal to its reference, end
+  states equal to the feature-off lane's, no stall in the logs. Before the pin
+  one capture differed (the variant effect above); with it none does, also
+  with the driver's shader cache disabled.
+- (c) The same 140 scenarios under `async` on a second driver (ANV, against
+  RADV for (b)): every end state equal to `sync`'s.
+
+The `async` gates (a long pack-on session under the automatic budget, and
+settled-panel capture equality) are not yet run; they decide the default.
+

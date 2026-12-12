@@ -1134,6 +1134,12 @@ cmd_input() {
 # after a single-threaded PNG encode (zlib level 9). A 4x frame took 4-14 s
 # on the hosts measured and longer under CPU contention, so the default wait
 # leaves room well beyond that.
+#
+# The name carries the wall-clock time to the second, so a second SCREENSHOT
+# within the same second reuses the first one's name: the file is replaced
+# and no new one appears. The direct transport steps between two checkpoints
+# fast enough for that, so each capture records the second it completed in
+# and the next one waits for a later second before it asks.
 cmd_screenshot() {
   local timeout_seconds=60
   while (($#)); do
@@ -1153,6 +1159,12 @@ cmd_screenshot() {
   acquire_send_lock 25
   refuse_if_step_in_flight "SCREENSHOT"
 
+  local last_second_file="$BUNDLE_DIR/session.screenshot-second" last_second=""
+  [[ -f "$last_second_file" ]] && last_second="$(<"$last_second_file")"
+  if [[ "$last_second" =~ ^[0-9]+$ ]]; then
+    while (( $(date +%s) <= last_second )); do sleep 0.05; done
+  fi
+
   local before
   before="$(find "$BUNDLE_DIR/captures" -maxdepth 1 -type f | wc -l)"
   send_fifo "SCREENSHOT"
@@ -1168,6 +1180,7 @@ cmd_screenshot() {
       local size
       size="$(file_size_bytes "$newest")"
       if (( size > 0 && size == last_size )); then
+        date +%s > "$last_second_file"
         warn_if_black_capture "$newest"
         printf '%s\n' "$newest"
         return 0
@@ -1444,7 +1457,16 @@ cmd_load_slot() {
     fi
     # DONE means the task drained, not that deserialization succeeded. Inspect
     # only this attempt after the barrier; an old DONE/failure cannot satisfy it.
-    load_log="$(tail -c +"$((start_bytes + 1))" "$RA_LOG")"
+    # The frontend's log lines and its command replies reach the log through
+    # different buffers, so the load's own record can land just after DONE:
+    # give it a few seconds to appear before calling the load unrecorded.
+    local record_deadline=$(( $(date +%s) + 3 ))
+    while :; do
+      load_log="$(tail -c +"$((start_bytes + 1))" "$RA_LOG")"
+      [[ "$load_log" == *"[State] Loading state"* || "$load_log" == *"[State] Failed to load state"* ]] && break
+      (( $(date +%s) < record_deadline )) || break
+      sleep 0.1
+    done
     if [[ "$load_log" == *"[State] Failed to load state"* ]]; then
       # Other frontend tasks (for example screenshots) may still be busy.
       (( attempt == 1 )) && sleep 1

@@ -964,9 +964,11 @@ endif()
 # device sources run short MIPS programs on the pure interpreter, the cached
 # interpreter, the Hacktarux recompiler and the block JIT, with frontend and
 # plugins stubbed. The recompiler's entry glue is GNU inline assembly for
-# x86-64, so it is in the x86-64 harness only; the block JIT's backend is the
-# host's (x86-64 or AArch64). The AArch64 harness is for a cross build run
-# under an emulator such as qemu-user.
+# x86-64 Linux, so it is in the x86-64 Linux harness only; the block JIT's
+# backend is the host's (x86-64 or AArch64). The AArch64 harness is for a
+# cross build run under an emulator such as qemu-user, and the Windows one
+# (MinGW-w64, x86-64) for the block JIT's Win64 calling convention, run
+# under wine or on Windows.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set(CPU_HARNESS_HOST x64)
   set(CPU_HARNESS_BJIT_BACKEND bjit_x64.cpp)
@@ -976,8 +978,13 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
 else()
   set(CPU_HARNESS_HOST "")
 endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CPU_HARNESS_HOST
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST STREQUAL "x64")
+  set(CPU_HARNESS_DYNAREC ON)
+else()
+  set(CPU_HARNESS_DYNAREC OFF)
+endif()
+if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
+    OR (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CPU_HARNESS_HOST STREQUAL "x64"))
    AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   set(CPU_HARNESS_CORE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
   set(CPU_HARNESS_SOURCES
@@ -1020,7 +1027,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/pi/cart_rom.c
     support/cpu_harness.c
   )
-  if(CPU_HARNESS_HOST STREQUAL "x64")
+  if(CPU_HARNESS_DYNAREC)
     list(APPEND CPU_HARNESS_SOURCES
       ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
       ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
@@ -1035,7 +1042,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__ INLINE=inline
     HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION)
   target_compile_options(emu_cpu_harness PUBLIC -fcommon -w)
-  if(CPU_HARNESS_HOST STREQUAL "x64")
+  if(CPU_HARNESS_DYNAREC)
     target_compile_definitions(emu_cpu_harness PUBLIC
       DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
     target_compile_options(emu_cpu_harness PUBLIC -msse2)
@@ -1049,8 +1056,15 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   if(NOT EMU_DYNAREC_FPU_INLINE)
     target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_FPU_INLINE=0)
   endif()
-  include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
+  # Every entry into block JIT code goes through the harness's check of the
+  # callee-saved registers (cpu_harness.c, checked_call).
   if(CPU_HARNESS_HOST STREQUAL "x64")
+    target_link_options(emu_cpu_harness INTERFACE -Wl,--wrap=bjit_backend_enter)
+  endif()
+  include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
+  if(WIN32)
+    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit)
+  elseif(CPU_HARNESS_DYNAREC)
     target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m z pthread dl)
   else()
     target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m pthread dl)
@@ -1061,8 +1075,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   set(CPU_TESTS_RECOMPILER_ONLY
     code_store_interrupt opaque_resume interior_entry compile_history
     dma_code_invalidation fpu_workload)
-  # Under an emulator (the AArch64 harness under qemu-user) everything runs
-  # several times slower, and code generation slower still: longer limits.
+  # Tests that fork, which Windows cannot.
+  set(CPU_TESTS_POSIX_ONLY
+    compile_history opaque_resume frame_end_savestate reset_state start_state
+    reset_frame_end)
+  # Under an emulator (the AArch64 harness under qemu-user, the Windows one
+  # under wine) everything may run several times slower, and code generation
+  # slower still: longer limits.
   if(CMAKE_CROSSCOMPILING_EMULATOR)
     set(CPU_TEST_TIMEOUT 600)
     set(CPU_FUZZ_TIMEOUT 1800)
@@ -1073,7 +1092,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
   endif()
   foreach(cpu_test fpu_slow_path code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock unreported_code_write)
-    if(NOT CPU_HARNESS_HOST STREQUAL "x64" AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
+    if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
+      continue()
+    endif()
+    if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
       continue()
     endif()
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)

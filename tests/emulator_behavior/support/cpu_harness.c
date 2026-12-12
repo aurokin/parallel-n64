@@ -8,8 +8,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 
 #include "api/m64p_types.h"
 #include "main/device.h"
@@ -88,8 +92,13 @@ static void reserve_rom(void)
    void *window;
    if (harness_rom)
       return;
+#ifdef _WIN32
+   window = VirtualAlloc(NULL, HARNESS_ROM_WINDOW, MEM_RESERVE, PAGE_NOACCESS);
+   if (!window || !VirtualAlloc(window, HARNESS_ROM_SIZE, MEM_COMMIT, PAGE_READWRITE))
+#else
    window = mmap(NULL, HARNESS_ROM_WINDOW, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
    if (window == MAP_FAILED || mprotect(window, HARNESS_ROM_SIZE, PROT_READ | PROT_WRITE))
+#endif
    {
       perror("cpu_harness: cartridge window");
       abort();
@@ -105,7 +114,11 @@ static void (*harness_hook)(void);
 static void (*frame_hook)(void);
 static void (*prepare_hook)(void);
 static int fault_recovery;
+#ifdef _WIN32
+static void *fault_jump[5];   /* __builtin_setjmp's buffer */
+#else
 static sigjmp_buf fault_jump;
+#endif
 
 void cpu_harness_set_prepare_hook(void (*hook)(void)) { prepare_hook = hook; }
 void cpu_harness_set_fault_recovery(int enabled) { fault_recovery = enabled; }
@@ -154,6 +167,109 @@ static void stop_handler(void)
       dyna_stop();
 }
 
+/* Seconds a run may take before it counts as a hang: 5, or
+ * CPU_HARNESS_ALARM, for hosts that run the harness slowly (an emulator
+ * such as qemu-user). */
+static unsigned run_alarm_seconds(void)
+{
+   const char *text = getenv("CPU_HARNESS_ALARM");
+   const unsigned long seconds = text ? strtoul(text, NULL, 10) : 0;
+   return seconds ? (unsigned)seconds : 5;
+}
+
+#ifdef _WIN32
+/* Windows has no signals for faults or alarm(): a vectored exception
+ * handler and a watchdog thread do what fault_handler and hang_handler do,
+ * by moving the faulting or hung thread to recover(), which jumps back to
+ * the run's recovery point. __builtin_longjmp unwinds nothing, as
+ * siglongjmp does not, so it can leave frames that have no unwind
+ * information (generated code). */
+static volatile LONG fault_armed;          /* recovery is on for this run */
+static volatile LONGLONG run_deadline;     /* GetTickCount64(); 0: none */
+static HANDLE harness_thread;
+
+static void recover(void)
+{
+   __builtin_longjmp(fault_jump, 1);
+}
+
+/* Resumes `c` in recover(), with the stack aligned as after a call. */
+static void redirect(CONTEXT *c)
+{
+   c->Rsp = (c->Rsp & ~(DWORD64)15) - 8;
+   c->Rip = (DWORD64)(uintptr_t)recover;
+}
+
+static LONG CALLBACK fault_filter(EXCEPTION_POINTERS *e)
+{
+   switch (e->ExceptionRecord->ExceptionCode)
+   {
+   case EXCEPTION_ACCESS_VIOLATION: case EXCEPTION_ILLEGAL_INSTRUCTION:
+   case EXCEPTION_PRIV_INSTRUCTION: case EXCEPTION_INT_DIVIDE_BY_ZERO:
+   case EXCEPTION_INT_OVERFLOW: case EXCEPTION_IN_PAGE_ERROR:
+   case EXCEPTION_DATATYPE_MISALIGNMENT:
+      if (fault_armed && GetCurrentThreadId() == GetThreadId(harness_thread))
+      {
+         redirect(e->ContextRecord);
+         return EXCEPTION_CONTINUE_EXECUTION;
+      }
+   }
+   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static DWORD WINAPI watchdog(void *unused)
+{
+   (void)unused;
+   for (;;)
+   {
+      const LONGLONG deadline = run_deadline;
+      Sleep(50);
+      if (!deadline || deadline != run_deadline || (LONGLONG)GetTickCount64() < deadline)
+         continue;
+      SuspendThread(harness_thread);
+      if (run_deadline == deadline)   /* the same run, still going */
+      {
+         CONTEXT c;
+         if (!fault_armed)
+         {
+            static const char msg[] = "cpu_harness: program did not stop (hang)\n";
+            fwrite(msg, 1, sizeof(msg) - 1, stderr);
+            ExitProcess(3);
+         }
+         memset(&c, 0, sizeof(c));
+         c.ContextFlags = CONTEXT_CONTROL;
+         run_deadline = 0;
+         if (GetThreadContext(harness_thread, &c))
+         {
+            redirect(&c);
+            SetThreadContext(harness_thread, &c);
+         }
+      }
+      ResumeThread(harness_thread);
+   }
+   return 0;
+}
+
+static void start_guards(void)
+{
+   static int started;
+   if (started)
+      return;
+   started = 1;
+   DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
+         &harness_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
+   AddVectoredExceptionHandler(1, fault_filter);
+   CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
+}
+
+static void install_fault_handlers(int enabled) { fault_armed = enabled; }
+static void start_alarm(unsigned seconds)
+{
+   start_guards();
+   run_deadline = seconds ? (LONGLONG)GetTickCount64() + 1000 * (LONGLONG)seconds : 0;
+}
+#define RECOVERY_POINT() __builtin_setjmp(fault_jump)
+#else
 static void hang_handler(int sig)
 {
    (void)sig;
@@ -171,16 +287,6 @@ static void fault_handler(int sig)
 }
 
 /* The handlers run on their own stack so that a stack overflow is caught too. */
-/* Seconds a run may take before it counts as a hang: 5, or
- * CPU_HARNESS_ALARM, for hosts that run the harness slowly (an emulator
- * such as qemu-user). */
-static unsigned run_alarm_seconds(void)
-{
-   const char *text = getenv("CPU_HARNESS_ALARM");
-   const unsigned long seconds = text ? strtoul(text, NULL, 10) : 0;
-   return seconds ? (unsigned)seconds : 5;
-}
-
 static void install_fault_handlers(int enabled)
 {
    static const int signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
@@ -197,6 +303,84 @@ static void install_fault_handlers(int enabled)
    for (i = 0; i < sizeof(signals) / sizeof(signals[0]); ++i)
       sigaction(signals[i], &action, NULL);
 }
+
+static void start_alarm(unsigned seconds)
+{
+   signal(SIGALRM, hang_handler);
+   alarm(seconds);
+}
+#define RECOVERY_POINT() sigsetjmp(fault_jump, 1)
+#endif
+
+/* checked_call(fn, arg) runs fn(arg) with every register the C calling
+ * convention says a callee preserves set to a known value, and returns a
+ * mask of those that came back changed: bit 0 rbx, 1 rbp, 2-5 r12-r15,
+ * 6 rsi, 7 rdi (Win64 only). The block JIT's trampoline must preserve them
+ * for its C caller; whether a clobber shows otherwise depends on what the
+ * compiler kept in which register around the call, so every entry into
+ * generated code is checked: the harness links with
+ * --wrap=bjit_backend_enter (CMakeLists.txt), which sends the engine's
+ * calls to __wrap_bjit_backend_enter below. */
+#if defined(__x86_64__) && defined(__GNUC__)
+unsigned checked_call(void (*fn)(void *), void *arg);
+#ifdef _WIN32
+#define CHECKED_CALL_SAVE "push %rsi\n push %rdi\n"
+#define CHECKED_CALL_RESTORE "pop %rdi\n pop %rsi\n"
+#define CHECKED_CALL_FRAME "40"   /* 8 pushes: the 32-byte home area and alignment */
+#define CHECKED_CALL_ARGS " mov %rcx, %rax\n mov %rdx, %rcx\n"
+#define CHECKED_CALL_WIDE \
+   "movabs $0x5151515151515106, %rsi\n movabs $0x7171717171717107, %rdi\n"
+#define CHECKED_CALL_WIDE_TEST \
+   "movabs $0x5151515151515106, %rdx\n cmp %rdx, %rsi\n je 1f\n or $0x40, %eax\n 1:\n" \
+   "movabs $0x7171717171717107, %rdx\n cmp %rdx, %rdi\n je 1f\n or $0x80, %eax\n 1:\n"
+#define CHECKED_CALL_TYPE ""
+#else
+#define CHECKED_CALL_SAVE ""
+#define CHECKED_CALL_RESTORE ""
+#define CHECKED_CALL_FRAME "8"    /* 6 pushes: alignment */
+#define CHECKED_CALL_ARGS " mov %rdi, %rax\n mov %rsi, %rdi\n"
+#define CHECKED_CALL_WIDE ""
+#define CHECKED_CALL_WIDE_TEST ""
+#define CHECKED_CALL_TYPE ".type checked_call, @function\n"
+#endif
+__asm__(
+   ".text\n"
+   ".globl checked_call\n"
+   CHECKED_CALL_TYPE
+   "checked_call:\n"
+   " push %rbx\n push %rbp\n push %r12\n push %r13\n push %r14\n push %r15\n"
+   CHECKED_CALL_SAVE
+   " sub $" CHECKED_CALL_FRAME ", %rsp\n"
+   CHECKED_CALL_ARGS
+   " movabs $0x1b1b1b1b1b1b1b00, %rbx\n movabs $0x2b2b2b2b2b2b2b01, %rbp\n"
+   " movabs $0x3c3c3c3c3c3c3c02, %r12\n movabs $0x4d4d4d4d4d4d4d03, %r13\n"
+   " movabs $0x5e5e5e5e5e5e5e04, %r14\n movabs $0x6f6f6f6f6f6f6f05, %r15\n"
+   CHECKED_CALL_WIDE
+   " call *%rax\n"
+   " xor %eax, %eax\n"
+   " movabs $0x1b1b1b1b1b1b1b00, %rdx\n cmp %rdx, %rbx\n je 1f\n or $0x01, %eax\n 1:\n"
+   " movabs $0x2b2b2b2b2b2b2b01, %rdx\n cmp %rdx, %rbp\n je 1f\n or $0x02, %eax\n 1:\n"
+   " movabs $0x3c3c3c3c3c3c3c02, %rdx\n cmp %rdx, %r12\n je 1f\n or $0x04, %eax\n 1:\n"
+   " movabs $0x4d4d4d4d4d4d4d03, %rdx\n cmp %rdx, %r13\n je 1f\n or $0x08, %eax\n 1:\n"
+   " movabs $0x5e5e5e5e5e5e5e04, %rdx\n cmp %rdx, %r14\n je 1f\n or $0x10, %eax\n 1:\n"
+   " movabs $0x6f6f6f6f6f6f6f05, %rdx\n cmp %rdx, %r15\n je 1f\n or $0x20, %eax\n 1:\n"
+   CHECKED_CALL_WIDE_TEST
+   " add $" CHECKED_CALL_FRAME ", %rsp\n"
+   CHECKED_CALL_RESTORE
+   " pop %r15\n pop %r14\n pop %r13\n pop %r12\n pop %rbp\n pop %rbx\n"
+   " ret\n");
+
+void __real_bjit_backend_enter(void *code);
+void __wrap_bjit_backend_enter(void *code)
+{
+   const unsigned clobbered = checked_call(__real_bjit_backend_enter, code);
+   if (clobbered)
+   {
+      fprintf(stderr, "cpu_harness: block JIT code changed callee-saved registers (mask 0x%x)\n", clobbered);
+      abort();
+   }
+}
+#endif
 
 void cpu_harness_set_gpr(unsigned index, uint64_t value) { seeded_gpr[index] = (int64_t)value; }
 uint64_t cpu_harness_gpr(unsigned index) { return (uint64_t)reg[index]; }
@@ -314,19 +498,18 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
       prepare_hook();
 
    stopped = 0;
-   signal(SIGALRM, hang_handler);
    if (fault_recovery)
    {
       install_fault_handlers(1);
-      if (sigsetjmp(fault_jump, 1))
+      if (RECOVERY_POINT())
       {
-         alarm(0);
+         start_alarm(0);
          install_fault_handlers(0);
          stop = 1;
          return CPU_HARNESS_FAULT;
       }
    }
-   alarm(run_alarm_seconds());
+   start_alarm(run_alarm_seconds());
    r4300_init();
    if (engine != ENGINE_DYNAREC)
       r4300_execute();
@@ -334,7 +517,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
       free_blocks();
    if (engine == ENGINE_CACHED && !stop)
       free_blocks();
-   alarm(0);
+   start_alarm(0);
    if (fault_recovery)
       install_fault_handlers(0);
    return stopped;

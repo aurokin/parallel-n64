@@ -1461,9 +1461,130 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	return true;
 }
 
-bool BlockCompiler::emit_cop2_inline(uint32_t)
+// Sign-extends the low 16 bits of `value` into scalar register rt.
+void BlockCompiler::sr_write_i16(unsigned rt, const Gp &value)
 {
-	return false;
+	Gp dst = sr_write(rt);
+	uc.shl(dst, value, Imm(16));
+	uc.sar(dst, dst, Imm(16));
+}
+
+// MFC2 and MTC2 with an even element, CFC2, CTC2. An odd element moves
+// bytes across two lanes; that stays with the helper.
+bool BlockCompiler::emit_cop2_inline(uint32_t instr)
+{
+	unsigned rd = (instr >> 11) & 31;
+	unsigned rs = (instr >> 21) & 31;
+	unsigned rt = (instr >> 16) & 31;
+	unsigned e = (instr >> 7) & 15;
+
+	switch (rs)
+	{
+	case 000: // MFC2: lane e/2 of vd, sign-extended. Never writes r0.
+	{
+		if (e & 1)
+			return false;
+		if (rt == 0)
+			return true;
+		Gp value = uc.new_gp32("lane");
+		uc.s_extract_u16(value, vu_read(UNIT_VR0 + rd), e >> 1);
+		sr_write_i16(rt, value);
+		return true;
+	}
+
+	case 004: // MTC2: lane e/2 of vd takes the low 16 bits of rt.
+	{
+		if (e & 1)
+			return false;
+		if (!vu_live(UNIT_VR0 + rd))
+			return true;
+		Gp value = sr_read(rt);
+		Vec merged = vtmp();
+		uc.v_mov(merged, vu_read(UNIT_VR0 + rd));
+		uc.s_insert_u16(merged, value, e >> 1);
+		vu_bind(UNIT_VR0 + rd, merged);
+		return true;
+	}
+
+	case 002: // CFC2: bit i is lane i of the low half, bit 8 + i lane i of the high half.
+	{
+		if (rt == 0)
+			return true;
+		Vec lo, hi;
+		switch (rd & 3)
+		{
+		case 0:
+			lo = vu_read(UNIT_VCO_LO);
+			hi = vu_read(UNIT_VCO_HI);
+			break;
+		case 1:
+			lo = vu_read(UNIT_VCC_LO);
+			hi = vu_read(UNIT_VCC_HI);
+			break;
+		default:
+			// VCE's high half is not a unit; the helper reads it from memory.
+			lo = vu_read(UNIT_VCE);
+			hi = vtmp();
+			uc.v_loada128(hi, mem_ptr(st, unit_offset(UNIT_VCE) - 16));
+			break;
+		}
+
+		// No portable movemask: give each lane its bit, then OR the lanes.
+		Vec bits = vtmp();
+		Vec low = vtmp();
+		Vec high = vtmp();
+		Vec fold = vtmp();
+		uc.v_loada128(bits, const_ptr(offsetof(Constants, lane_bit)));
+		uc.v_and_i32(low, lo, bits);
+		uc.v_and_i32(high, hi, bits);
+		uc.v_slli_i16(high, high, 8);
+		uc.v_or_i32(low, low, high);
+		for (unsigned bytes = 8; bytes >= 2; bytes >>= 1)
+		{
+			uc.v_srlb_u128(fold, low, bytes);
+			uc.v_or_i32(low, low, fold);
+		}
+		Gp value = uc.new_gp32("flags");
+		uc.s_extract_u16(value, low, 0);
+		sr_write_i16(rt, value);
+		return true;
+	}
+
+	default: // CTC2: the low 16 bits of rt, 8 for VCE, one bit per lane.
+	{
+		unsigned control = rd & 3;
+		unsigned lo_unit = control == 0 ? UNIT_VCO_LO : control == 1 ? UNIT_VCC_LO : UNIT_VCE;
+		unsigned hi_unit = control == 0 ? UNIT_VCO_HI : UNIT_VCC_HI;
+		Gp value = sr_read(rt);
+		Vec bits = vtmp();
+		Vec spread = vtmp();
+		uc.v_loada128(bits, const_ptr(offsetof(Constants, lane_bit)));
+		uc.v_broadcast_u16(spread, value);
+
+		if (vu_live(lo_unit))
+		{
+			Vec lo = vtmp();
+			uc.v_and_i32(lo, spread, bits);
+			uc.v_cmp_eq_i16(lo, lo, bits);
+			vu_bind(lo_unit, lo);
+		}
+
+		if (control >= 2)
+		{
+			// The helper clears VCE's high half in memory; nothing caches it.
+			uc.v_storea128(mem_ptr(st, unit_offset(UNIT_VCE) - 16), vu_zero());
+		}
+		else if (vu_live(hi_unit))
+		{
+			Vec hi = vtmp();
+			uc.v_srli_u16(hi, spread, 8);
+			uc.v_and_i32(hi, hi, bits);
+			uc.v_cmp_eq_i16(hi, hi, bits);
+			vu_bind(hi_unit, hi);
+		}
+		return true;
+	}
+	}
 }
 
 bool BlockCompiler::emit_lwc2_inline(uint32_t)

@@ -263,7 +263,7 @@ private:
 	void vu_compare(unsigned op, unsigned vd, const Vec &vs, const Vec &vt);
 	void vu_clip(unsigned op, unsigned vd, const Vec &vs, const Vec &vt);
 	void vu_logical(unsigned op, unsigned vd, const Vec &vs, const Vec &vt);
-	Gp vu_flags_to_gp(const Vec &lo, const Vec &hi);
+	void sr_write_i16(unsigned rt, const Gp &value);
 };
 } // namespace JIT
 } // namespace RSP

@@ -643,6 +643,19 @@ static bool create_context(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
 	return true;
 }
 
+// Only hi-res replacement samples bindless textures, so the device gets the
+// bindless features only when it is on, as before the port to the 2024
+// backend. With descriptor indexing enabled the renderer selects its hi-res
+// replacement shader path for every draw, which costs frame time with no pack
+// loaded (about 12 to 18% at 1x and far more at 4x on the benchmark scenes).
+// With a pack the shader path is needed and the cost is paid, as it was before.
+// The option is read when the device is created, so turning replacement on
+// later takes effect at the next device creation.
+static Vulkan::ContextCreationFlags device_creation_flags()
+{
+	return ::RDP::hires_textures ? 0 : Vulkan::CONTEXT_CREATION_DISABLE_BINDLESS_BIT;
+}
+
 static void hand_device_to_frontend(struct retro_vulkan_context *frontend_context)
 {
 	frontend_context->gpu = ::RDP::context->get_gpu();
@@ -669,7 +682,7 @@ bool parallel_create_device(struct retro_vulkan_context *frontend_context, VkIns
 
 	if (!::RDP::context->init_device_from_instance(
 				instance, gpu, surface, required_device_extensions, num_required_device_extensions,
-				required_features))
+				required_features, device_creation_flags()))
 	{
 		::RDP::context.reset();
 		return false;
@@ -746,7 +759,7 @@ bool parallel_create_device2(struct retro_vulkan_context *frontend_context, VkIn
 	factory.opaque = opaque;
 
 	::RDP::context->set_device_factory(&factory);
-	bool created = ::RDP::context->init_device(gpu, surface, nullptr, 0);
+	bool created = ::RDP::context->init_device(gpu, surface, nullptr, 0, device_creation_flags());
 	::RDP::context->set_device_factory(nullptr);
 
 	if (!created)

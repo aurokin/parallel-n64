@@ -1699,28 +1699,28 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	deduce_static_texture_state(setup.tile & 7, setup.tile >> 3);
 	deduce_noise_state();
 
-	const auto hires_draw = hires.prepare_draw(setup.tile, stream.static_raster_state.flags, stream.depth_blend_state);
-
-	// The ubershader does not sample replacements.
-	bool changed_rect = false;
-	if (draw_class != HiresDrawClass::Primitive && !caps.ubershader)
-	{
-		hires_draw.mark_tex_rect(stream.triangle_setup.last());
-		if (draw_class == HiresDrawClass::TexRect)
+	auto finalize = [&](const HiresDrawBinding &hires_draw) -> detail::HiresRasterBatches::PreparedDraw {
+		// The ubershader does not sample replacements.
+		bool changed_rect = false;
+		if (draw_class != HiresDrawClass::Primitive && !caps.ubershader)
 		{
-			hires_draw.lift_tex_rect_snap(stream.triangle_setup.last(), caps.upscaling);
-			const auto &queued = stream.triangle_setup.last();
-			changed_rect = history.domain.reference && (queued.flags != setup.flags ||
-			               (queued.tile & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT));
-			stream.changed_rect |= changed_rect;
+			hires_draw.mark_tex_rect(stream.triangle_setup.last());
+			if (draw_class == HiresDrawClass::TexRect)
+			{
+				hires_draw.lift_tex_rect_snap(stream.triangle_setup.last(), caps.upscaling);
+				const auto &queued = stream.triangle_setup.last();
+				changed_rect = history.domain.reference &&
+				               (queued.flags != setup.flags || (queued.tile & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT));
+				stream.changed_rect |= changed_rect;
+			}
 		}
-	}
 
-	auto normalized_static_state = normalize_static_state(stream.static_raster_state);
-	normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
-
-	auto indices = stream.hires_batches.record(normalized_static_state, setup.tile, tiles,
-	                                           hires_draw.instance_flags(), hires.attached(), caps.ubershader, changed_rect);
+		auto normalized_static_state = normalize_static_state(stream.static_raster_state);
+		normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
+		return { normalized_static_state, changed_rect };
+	};
+	auto indices = stream.hires_batches.prepare_and_record(hires, setup.tile, tiles, stream.static_raster_state,
+	                                                       stream.depth_blend_state, caps.ubershader, finalize);
 	indices.depth_blend_index = stream.depth_blend_state_cache.add(stream.depth_blend_state);
 	indices.tile_instance_index = uint8_t(stream.tmem_upload_infos.size());
 	stream.state_indices.add(indices);

@@ -115,6 +115,40 @@ int main()
 	batches.record(normalized, 2, tiles, 0, true, false, true);
 	check(batches.any(), "a changed rectangle needs original bounds on the pack-off pass");
 
+	// Exercise the same prepare -> normalize -> record path as the renderer.
+	// Only lookup installs the descriptor and only normalization enables TEXEL0.
+	struct LateBinding
+	{
+		TileInfo *snapshot;
+		TileReplacementMeta descriptor;
+		struct Binding
+		{
+			uint8_t instance_flags() const { return 0; }
+		};
+		Binding prepare_draw(unsigned tile, StaticRasterizationFlags flags, const DepthBlendState &)
+		{
+			check(flags == RASTERIZATION_USES_TEXEL1_BIT, "lookup sees the original flags");
+			snapshot[tile].replacement = descriptor;
+			return {};
+		}
+		bool attached() const { return true; }
+	} late = { tiles, resident };
+	auto finalize = [&](const LateBinding::Binding &) {
+		check(tiles[3].replacement.repl_w == resident.repl_w, "lookup runs before normalization");
+		detail::HiresRasterBatches::PreparedDraw draw = {};
+		draw.normalized.flags = first;
+		return draw;
+	};
+	batches.reset();
+	auto queued = batches.prepare_and_record(late, 3, tiles, normalized, {}, false, finalize);
+	check(batches.any() && batches.static_cache().data()[queued.static_index].flags == first,
+	      "renderer records normalized state with the newly resolved hit");
+	check(batches.tile_cache().data()[queued.tile_indices[3]].replacement.repl_w == resident.repl_w,
+	      "renderer snapshots the resolved tile");
+	batches.reset();
+	batches.prepare_and_record(late, 3, tiles, normalized, {}, true, finalize);
+	check(!batches.any(), "renderer forwards ubershader mode to selection");
+
 	detail::PackOffHistory<unsigned> history;
 	unsigned presented = 10;
 	auto copy = [&](unsigned &target) { target = presented; };

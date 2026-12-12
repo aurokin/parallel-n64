@@ -114,6 +114,26 @@ public:
 		hits.reset();
 	}
 
+	struct PreparedDraw
+	{
+		StaticRasterizationState normalized;
+		bool changed_rect;
+	};
+
+	// Lookup may settle a descriptor during this very draw. Keep its
+	// ordering relative to normalization and the tile snapshot explicit.
+	template <typename Replacements, typename Finalize>
+	InstanceIndices prepare_and_record(Replacements &replacements, unsigned tile,
+	                                   const TileInfo (&tiles)[Limits::MaxNumTiles],
+	                                   const StaticRasterizationState &input, const DepthBlendState &depth,
+	                                   bool ubershader, Finalize finalize)
+	{
+		const auto binding = replacements.prepare_draw(tile, input.flags, depth);
+		const auto draw = finalize(binding);
+		return record(draw.normalized, tile, tiles, binding.instance_flags(),
+		              replacements.attached(), ubershader, draw.changed_rect);
+	}
+
 	// There is no independent cache insertion path. The same normalized
 	// state and settled tile bindings drive selection and the GPU snapshot.
 	InstanceIndices record(const StaticRasterizationState &normalized, unsigned tile,

@@ -148,7 +148,10 @@ enum ContextCreationFlagBits
 	CONTEXT_CREATION_ENABLE_VIDEO_DECODE_BIT = 1 << 1,
 	CONTEXT_CREATION_ENABLE_VIDEO_ENCODE_BIT = 1 << 2,
 	CONTEXT_CREATION_ENABLE_VIDEO_H264_BIT = 1 << 3,
-	CONTEXT_CREATION_ENABLE_VIDEO_H265_BIT = 1 << 4
+	CONTEXT_CREATION_ENABLE_VIDEO_H265_BIT = 1 << 4,
+	// Local to this fork, not in paraLLEl-RDP 1cecd042: leave descriptor indexing and
+	// buffer device addresses disabled on the device (see Context::create_device).
+	CONTEXT_CREATION_DISABLE_BINDLESS_BIT = 1 << 5
 };
 using ContextCreationFlags = uint32_t;
 

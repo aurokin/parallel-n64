@@ -415,6 +415,24 @@ void cpu_harness_set_boot(const uint32_t *words, size_t count)
       ((uint32_t *)harness_rom)[0x40 / 4 + i] = words[i];
 }
 
+/* -1 until read from CPU_HARNESS_PURE_AS_BLOCK_JIT; 0 once a test claims the
+ * variant (cpu_harness_claim_block_jit_variant). */
+static int pure_redirect = -1;
+
+static int pure_as_block_jit(void)
+{
+   if (pure_redirect < 0)
+      pure_redirect = getenv("CPU_HARNESS_PURE_AS_BLOCK_JIT") != NULL;
+   return pure_redirect;
+}
+
+int cpu_harness_claim_block_jit_variant(void)
+{
+   int variant = pure_as_block_jit();
+   pure_redirect = 0;
+   return variant;
+}
+
 static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t count,
                        uint32_t load_address, const uint32_t *boot_words, size_t boot_count, int pif_boot)
 {
@@ -437,7 +455,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    /* The block JIT must do everything the pure interpreter does, so every
     * test of the interpreter is also a test of it: with this variable set,
     * runs that ask for the interpreter get the block JIT. */
-   if (engine == ENGINE_PURE && getenv("CPU_HARNESS_PURE_AS_BLOCK_JIT"))
+   if (engine == ENGINE_PURE && pure_as_block_jit())
       engine = ENGINE_BLOCK_JIT;
 #ifndef DYNAREC
    /* A host without the recompiler (it is x86-64 only): its runs use the

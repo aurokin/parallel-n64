@@ -1109,6 +1109,15 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     set_tests_properties(emu.unit.cpu_${cpu_test}.block_jit PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
       ENVIRONMENT "CPU_HARNESS_PURE_AS_BLOCK_JIT=1;${CPU_TEST_ENV}")
   endforeach()
+  # The plain cop1_fast_paths run is nearly all the x86-64 recompiler
+  # compiling section A's 155,360 operations (its code buffer grows 8 KB at
+  # a time, each step a new mapping and a copy): 25 s alone on an idle host,
+  # about twice that on a loaded one. 180 s is three times the loaded time.
+  # Its .block_jit variant compares with the pure interpreter instead and
+  # takes about 5 s.
+  if(CPU_TEST_TIMEOUT LESS 180)
+    set_tests_properties(emu.unit.cpu_cop1_fast_paths PROPERTIES TIMEOUT 180)
+  endif()
 
   # Differential fuzzer: random machine states and instruction streams, an
   # engine against the pure interpreter. Longer runs and other engines:

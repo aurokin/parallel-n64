@@ -11,7 +11,12 @@
  *    and in taken and untaken delay slots, retried after the handler sets
  *    CU1, and from LWC1/SWC1 on the direct RDRAM path;
  * D. LWC1/SWC1 address errors, a TLB miss and an SWC1 that rewrites a later
- *    instruction of the running block. */
+ *    instruction of the running block.
+ * The .block_jit variant compares the block JIT with the pure interpreter
+ * in every section. It does not run the recompiler and the cached
+ * interpreter again as its reference: the plain run already compares them
+ * with the interpreter, and the recompiler's runs in section A are nearly
+ * all of the plain run's time. */
 #include <stdio.h>
 #include <string.h>
 
@@ -26,6 +31,12 @@ extern int64_t reg_cop1_fgr_64[32];
 #define CHUNK 200
 
 static int failures;
+
+/* The engines compared with the pure interpreter: in section A, and in
+ * sections B to D (set by main). */
+static enum cpu_engine a_engine;
+static enum cpu_engine others[2];
+static size_t other_count;
 
 static uint32_t mips_ctc1(unsigned rt, unsigned rd) { return 0x44C00000u | (rt << 16) | (rd << 11); }
 static uint32_t mips_cfc1(unsigned rt, unsigned rd) { return 0x44400000u | (rt << 16) | (rd << 11); }
@@ -84,7 +95,7 @@ static const uint32_t fcsr_configs[] = { 0x0, 0x1000F80, 0x1000080, 0x200 };
 struct op { uint32_t word, fcsr; uint64_t a, b; unsigned fd; };
 static struct op ops[CHUNK];
 static size_t op_count;
-static uint32_t out[3][CHUNK * 6];
+static uint32_t out[5][CHUNK * 6];
 static size_t total_ops;
 
 static void install_fpe_handler(void)
@@ -150,19 +161,19 @@ static void flush_chunk(void)
    size_t i;
    if (!op_count)
       return;
-   if (!run_chunk(ENGINE_PURE, out[ENGINE_PURE]) || !run_chunk(ENGINE_DYNAREC, out[ENGINE_DYNAREC])) {
+   if (!run_chunk(ENGINE_PURE, out[ENGINE_PURE]) || !run_chunk(a_engine, out[a_engine])) {
       printf("FAIL A: a chunk did not stop\n");
       failures++;
       op_count = 0;
       return;
    }
    for (i = 0; i < op_count; ++i) {
-      const uint32_t *x = &out[ENGINE_DYNAREC][6 * i], *y = &out[ENGINE_PURE][6 * i];
+      const uint32_t *x = &out[a_engine][6 * i], *y = &out[ENGINE_PURE][6 * i];
       if (memcmp(x, y, 24) && failures++ < 40)
-         printf("FAIL A op 0x%08x fd %u FCSR-in 0x%08x fs 0x%016llx ft 0x%016llx: dynarec FCSR %08x fd %08x%08x exc %08x"
+         printf("FAIL A op 0x%08x fd %u FCSR-in 0x%08x fs 0x%016llx ft 0x%016llx: %s FCSR %08x fd %08x%08x exc %08x"
                 ", pure FCSR %08x fd %08x%08x exc %08x\n",
                 ops[i].word, ops[i].fd, ops[i].fcsr, (unsigned long long)ops[i].a, (unsigned long long)ops[i].b,
-                x[1], x[2], x[3], x[5], y[1], y[2], y[3], y[5]);
+                cpu_engine_names[a_engine], x[1], x[2], x[3], x[5], y[1], y[2], y[3], y[5]);
    }
    total_ops += op_count;
    op_count = 0;
@@ -254,24 +265,27 @@ static int section_b_run(enum cpu_engine e, uint32_t *log, int64_t *file, const 
 
 static void section_b(void)
 {
-   static uint32_t prog[300], log[3][300 * 6];
-   static int64_t file[3][32];
+   static uint32_t prog[300], log[5][300 * 6];
+   static int64_t file[5][32];
    int pass, mismatches = 0;
    for (pass = 0; pass < 20; ++pass) {
-      size_t i;
+      size_t i, o;
       enum cpu_engine e;
       for (i = 0; i < 300; ++i) {
          const unsigned k = (unsigned)(next() % INLINED);
          const unsigned fs = (unsigned)(next() % 8), ft = (unsigned)(next() % 8), fd = (unsigned)(next() % 8);
          prog[i] = cop1(inlined[k].fmt, inlined[k].inputs == 2 ? ft : 0, fs, fd, inlined[k].funct);
       }
-      for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+      for (o = 0; o <= other_count; ++o) {
+         e = o ? others[o - 1] : ENGINE_PURE;
          if (!section_b_run(e, log[e], file[e], prog, 300)) {
             printf("FAIL B %s pass %d did not stop\n", cpu_engine_names[e], pass);
             failures++;
             return;
          }
-      for (e = ENGINE_CACHED; e <= ENGINE_DYNAREC; ++e) {
+      }
+      for (o = 0; o < other_count; ++o) {
+         e = others[o];
          if (memcmp(log[e], log[ENGINE_PURE], sizeof(log[e]))) {
             for (i = 0; i < 300; ++i)
                if (memcmp(&log[e][6 * i], &log[ENGINE_PURE][6 * i], 24)) {
@@ -325,9 +339,9 @@ static void install_logging_handler(void)
 }
 
 #define C_LOG_WORDS 2048
-static uint32_t c_log[3][C_LOG_WORDS];
-static int64_t c_file[3][32];
-static uint64_t c_gpr[3][32];
+static uint32_t c_log[5][C_LOG_WORDS];
+static int64_t c_file[5][32];
+static uint64_t c_gpr[5][32];
 
 static int run_logged(enum cpu_engine e, const struct mips_program *p)
 {
@@ -348,15 +362,19 @@ static int run_logged(enum cpu_engine e, const struct mips_program *p)
 static void compare_logged(const char *what, const struct mips_program *p)
 {
    enum cpu_engine e;
+   size_t o;
    int bad = 0;
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (o = 0; o <= other_count; ++o) {
+      e = o ? others[o - 1] : ENGINE_PURE;
       if (!run_logged(e, p)) {
          printf("FAIL %s: %s did not stop\n", what, cpu_engine_names[e]);
          failures++;
          return;
       }
-   for (e = ENGINE_CACHED; e <= ENGINE_DYNAREC; ++e) {
+   }
+   for (o = 0; o < other_count; ++o) {
       size_t i;
+      e = others[o];
       for (i = 0; i < C_LOG_WORDS; ++i)
          if (c_log[e][i] != c_log[ENGINE_PURE][i]) {
             printf("FAIL %s %s: log word %zu (entry %zu field %zu) 0x%08x, pure 0x%08x\n", what,
@@ -470,9 +488,9 @@ static void section_d(void)
       failures++;
    }
    compare_logged("D: LWC1/SWC1 address errors, TLB miss, kseg1, FR=0, code store", &p);
-   if (c_gpr[ENGINE_DYNAREC][V0] != 1) {
-      printf("FAIL D: the instruction stored by SWC1 ran %llu times, want 1\n",
-             (unsigned long long)c_gpr[ENGINE_DYNAREC][V0]);
+   if (c_gpr[a_engine][V0] != 1) {
+      printf("FAIL D: the instruction stored by SWC1 ran %llu times under %s, want 1\n",
+             (unsigned long long)c_gpr[a_engine][V0], cpu_engine_names[a_engine]);
       failures++;
    }
 }
@@ -480,6 +498,16 @@ static void section_d(void)
 int main(void)
 {
    setvbuf(stdout, NULL, _IONBF, 0);
+   if (cpu_harness_claim_block_jit_variant()) {
+      a_engine = ENGINE_BLOCK_JIT;
+      others[0] = ENGINE_BLOCK_JIT;
+      other_count = 1;
+   } else {
+      a_engine = ENGINE_DYNAREC;
+      others[0] = ENGINE_CACHED;
+      others[1] = ENGINE_DYNAREC;
+      other_count = 2;
+   }
    section_a();
    section_b();
    section_c();

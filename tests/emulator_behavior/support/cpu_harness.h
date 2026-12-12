@@ -31,6 +31,15 @@ extern const char *const cpu_engine_names[5];
 int cpu_harness_run(enum cpu_engine engine, const uint32_t *words, size_t count,
                     uint32_t load_address);
 
+/* Each test of the pure interpreter also runs as a .block_jit variant
+ * (CPU_HARNESS_PURE_AS_BLOCK_JIT), whose runs that ask for ENGINE_PURE get
+ * the block JIT, so the test's other engines become its reference. This
+ * returns whether the process is that variant, and stops the redirection:
+ * the test then runs ENGINE_PURE as the reference and ENGINE_BLOCK_JIT by
+ * name. For a test whose other engines are too slow to run again only as a
+ * reference. */
+int cpu_harness_claim_block_jit_variant(void);
+
 /* Runs `words` as the cartridge's boot code: it executes from DMEM 0x40
  * (kseg1 0xA4000040) and is copied there again by every reset
  * (pifbootrom_hle_execute), which also clears RDRAM. */

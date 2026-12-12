@@ -1134,6 +1134,12 @@ cmd_input() {
 # after a single-threaded PNG encode (zlib level 9). A 4x frame took 4-14 s
 # on the hosts measured and longer under CPU contention, so the default wait
 # leaves room well beyond that.
+#
+# The name carries the wall-clock time to the second, so a second SCREENSHOT
+# within the same second reuses the first one's name: the file is replaced
+# and no new one appears. The direct transport steps between two checkpoints
+# fast enough for that, so each capture records the second it completed in
+# and the next one waits for a later second before it asks.
 cmd_screenshot() {
   local timeout_seconds=60
   while (($#)); do
@@ -1153,6 +1159,12 @@ cmd_screenshot() {
   acquire_send_lock 25
   refuse_if_step_in_flight "SCREENSHOT"
 
+  local last_second_file="$BUNDLE_DIR/session.screenshot-second" last_second=""
+  [[ -f "$last_second_file" ]] && last_second="$(<"$last_second_file")"
+  if [[ "$last_second" =~ ^[0-9]+$ ]]; then
+    while (( $(date +%s) <= last_second )); do sleep 0.05; done
+  fi
+
   local before
   before="$(find "$BUNDLE_DIR/captures" -maxdepth 1 -type f | wc -l)"
   send_fifo "SCREENSHOT"
@@ -1168,6 +1180,7 @@ cmd_screenshot() {
       local size
       size="$(file_size_bytes "$newest")"
       if (( size > 0 && size == last_size )); then
+        date +%s > "$last_second_file"
         warn_if_black_capture "$newest"
         printf '%s\n' "$newest"
         return 0

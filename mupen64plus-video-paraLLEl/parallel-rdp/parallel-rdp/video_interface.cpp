@@ -402,7 +402,7 @@ bool VideoInterface::need_fetch_bug_emulation(const Registers &regs, unsigned sc
 	return regs.init_y_add < 1024 && scaling_factor == 1;
 }
 
-Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const Registers &regs, unsigned scaling_factor, bool pack_off) const
+Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const Registers &regs, unsigned scaling_factor) const
 {
 	auto async_cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 	Vulkan::ImageHandle vram_image;
@@ -410,14 +410,14 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const Registers &regs, unsi
 	bool divot = (regs.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 	// Scan out the presented copy whenever one exists. At 1x it exists only for
 	// hi-res replacement (Renderer::has_upscaled_domain()), so scaling_factor is 1.
-	const bool upscaled_domain = pack_off ? scaling_factor > 1 : renderer->has_upscaled_domain();
+	const bool upscaled_domain = renderer->has_upscaled_domain();
 
 	if (upscaled_domain)
 	{
 		unsigned pixel_size_log2 = ((regs.status & VI_CONTROL_TYPE_MASK) == VI_CONTROL_TYPE_RGBA8888_BIT) ? 2 : 1;
 		unsigned offset, length;
 		scanout_memory_range(offset, length);
-		renderer->submit_update_upscaled_domain_external(*async_cmd, offset, length, pixel_size_log2, pack_off);
+		renderer->submit_update_upscaled_domain_external(*async_cmd, offset, length, pixel_size_log2);
 		async_cmd->barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 		                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
 	}
@@ -454,8 +454,8 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const Registers &regs, unsi
 
 	if (upscaled_domain)
 	{
-		async_cmd->set_storage_buffer(0, 1, *renderer->get_upscaled_rdram_buffer(pack_off));
-		async_cmd->set_storage_buffer(0, 2, *renderer->get_upscaled_hidden_rdram_buffer(pack_off));
+		async_cmd->set_storage_buffer(0, 1, *renderer->get_upscaled_rdram_buffer());
+		async_cmd->set_storage_buffer(0, 2, *renderer->get_upscaled_hidden_rdram_buffer());
 	}
 	else
 	{
@@ -1218,6 +1218,7 @@ void VideoInterface::end_vi_register_per_scanline()
 
 Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const ScanoutOptions &options, unsigned scaling_factor_)
 {
+	unsigned downscale_steps = std::min(8u, options.downscale_steps);
 	int scaling_factor = int(scaling_factor_);
 	Vulkan::ImageHandle scanout;
 	HorizontalInfoLines lines;
@@ -1229,7 +1230,6 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	{
 		frame_state.begin_scanout(true, false, false, false);
 		prev_scanout_image.reset();
-		pack_off_image.reset();
 		return scanout;
 	}
 
@@ -1262,17 +1262,15 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	if (step.kind == VIFrameState::Scanout::RepeatedBlank)
 	{
 		prev_scanout_image.reset();
-		pack_off_image.reset();
 		return scanout;
 	}
 
 	if (is_blank)
-	{
 		prev_scanout_image.reset();
-		pack_off_image.reset();
-	}
 
 	regs.status |= VI_CONTROL_TYPE_RGBA5551_BIT;
+
+	bool divot = (regs.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 
 	if (step.kind == VIFrameState::Scanout::Invalid)
 	{
@@ -1293,10 +1291,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 			}
 		}
 		else
-		{
 			prev_scanout_image.reset();
-			pack_off_image.reset();
-		}
 
 		return scanout;
 	}
@@ -1324,46 +1319,12 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		line.y_base *= scaling_factor;
 	}
 
-	// VI can persist the last valid image or weave a previous field. Keep
-	// the corresponding pack-off image without advancing VI or noise twice.
-	if (renderer->has_pack_off_history() && (options.persist_frame_on_invalid_input || options.blend_previous_frame))
-	{
-		auto saved = prev_scanout_image;
-		// At the fork both passes sample the same previous image. The first
-		// pass already acquired it and transitioned it for shader reads.
-		const auto layout = pack_off_image ? prev_image_layout : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		const bool external = pack_off_image && prev_image_is_external;
-		if (pack_off_image)
-		{
-			prev_scanout_image = std::move(pack_off_image);
-			prev_image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-			prev_image_is_external = false;
-		}
-		auto local = options;
-		local.export_scanout = false;
-		pack_off_image = render_scanout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, local, scaling_factor,
-		                                regs, lines, degenerate, step.noise_frame, true);
-		prev_scanout_image = std::move(saved);
-		prev_image_layout = layout;
-		prev_image_is_external = external;
-	}
-	else
-		pack_off_image.reset();
-	return render_scanout(target_layout, options, scaling_factor, regs, lines, degenerate, step.noise_frame, false);
-}
-
-Vulkan::ImageHandle VideoInterface::render_scanout(VkImageLayout target_layout, const ScanoutOptions &options,
-                                                   int scaling_factor, const Registers &regs, const HorizontalInfoLines &lines,
-                                                   bool degenerate, uint32_t noise_frame, bool pack_off)
-{
-	unsigned downscale_steps = std::min(8u, options.downscale_steps);
-	bool divot = (regs.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 	// First we copy data out of VRAM into a texture which we will then perform our post-AA on.
 	// We do this on the async queue so we don't have to stall async queue on graphics work to deal with WAR hazards.
 	// After the copy, we can immediately begin rendering new frames while we do post in parallel.
 	Vulkan::ImageHandle vram_image;
 	if (!degenerate)
-		vram_image = vram_fetch_stage(regs, scaling_factor, pack_off);
+		vram_image = vram_fetch_stage(regs, scaling_factor);
 
 	auto cmd = device->request_command_buffer();
 
@@ -1398,7 +1359,7 @@ Vulkan::ImageHandle VideoInterface::render_scanout(VkImageLayout target_layout, 
 	auto scale_image = scale_stage(*cmd, divot_image.get(),
 	                               regs, lines,
 	                               scaling_factor, degenerate, options,
-	                               is_final_pass, noise_frame);
+	                               is_final_pass, step.noise_frame);
 
 	auto src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
@@ -1461,23 +1422,20 @@ Vulkan::ImageHandle VideoInterface::render_scanout(VkImageLayout target_layout, 
 	}
 
 	device->submit(cmd);
-	return scale_image;
-}
-
-void VideoInterface::restore_pack_off_history()
-{
-	if (pack_off_image)
-	{
-		prev_scanout_image = std::move(pack_off_image);
-		prev_image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		prev_image_is_external = false;
-	}
+	scanout = std::move(scale_image);
+	return scanout;
 }
 
 void VideoInterface::restore_frame_state(const VIFrameState &state)
 {
 	frame_state = state;
-	pack_off_image.reset();
+	discard_scanout_history();
+}
+
+// A previous field or persistent frame can still contain pack pixels.
+// Discard just the image, preserving the emulated VI counters and noise.
+void VideoInterface::discard_scanout_history()
+{
 	prev_scanout_image.reset();
 	prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	prev_image_is_external = false;

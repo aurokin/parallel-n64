@@ -5,7 +5,7 @@
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_runtime_policy.hpp"
 #include <bitset>
-#include <utility>
+#include <cstddef>
 
 // Which rasterization passes sample hi-res replacements (ADR-0020).
 //
@@ -68,39 +68,42 @@ inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags
 	return false;
 }
 
-// Native RDRAM cannot reconstruct the subpixel history at scales above
-// 1x. The first affected pass forks the current image. Later passes must
-// keep blending into both histories, including passes with no hits.
-template <typename Domain>
-class PackOffHistory
+// Above 1x the existing presented domain stays allocated independently
+// of provider lifetime. Only a real detach needs to overwrite its samples.
+enum class HiresPresentationAction
 {
-public:
-	Domain domain = {};
-
-	bool active() const { return diverged; }
-	void reset() { diverged = false; }
-
-	template <typename Copy>
-	void begin_pass(bool affected, Copy copy)
-	{
-		if (affected && !diverged)
-		{
-			copy(domain);
-			diverged = true;
-		}
-	}
-
-	void detach(Domain &presented)
-	{
-		if (diverged)
-			presented = std::move(domain);
-		domain = {};
-		reset();
-	}
-
-private:
-	bool diverged = false;
+	Keep,
+	Allocate,
+	Release,
+	Reseed
 };
+
+inline HiresPresentationAction hires_presentation_action(unsigned scale, bool was_attached, bool attached)
+{
+	if (was_attached == attached)
+		return HiresPresentationAction::Keep;
+	if (scale > 1)
+		return attached ? HiresPresentationAction::Keep : HiresPresentationAction::Reseed;
+	return attached ? HiresPresentationAction::Allocate : HiresPresentationAction::Release;
+}
+
+// update_upscaled_domain_pre.comp lays samples out as contiguous RDRAM
+// planes. Seed even words equal to the reference: a replacement may have
+// changed the presented samples without ever changing the native word.
+template <typename Command, typename Buffer, typename Barrier>
+void reseed_upscaled_planes(Command &cmd, unsigned scale, const Buffer &native, std::size_t offset, std::size_t bytes,
+                            const Buffer &hidden, std::size_t hidden_bytes, Buffer &reference, Buffer &color_depth,
+                            Buffer &coverage, Barrier reference_ready)
+{
+	// Read host-imported RDRAM just once. Every sample uses the same snapshot.
+	cmd.copy_buffer(reference, 0, native, offset, bytes);
+	reference_ready();
+	for (unsigned sample = 0; sample < scale * scale; sample++)
+	{
+		cmd.copy_buffer(color_depth, sample * bytes, reference, 0, bytes);
+		cmd.copy_buffer(coverage, sample * hidden_bytes, hidden, 0, hidden_bytes);
+	}
+}
 
 // One indirect dispatch consumes every primitive sharing a static state.
 // Preserve the cache keys, flush boundaries and primitive order.
@@ -114,12 +117,6 @@ public:
 		hits.reset();
 	}
 
-	struct PreparedDraw
-	{
-		StaticRasterizationState normalized;
-		bool changed_rect;
-	};
-
 	// Lookup may settle a descriptor during this very draw. Keep its
 	// ordering relative to normalization and the tile snapshot explicit.
 	template <typename Replacements, typename Finalize>
@@ -129,24 +126,23 @@ public:
 	                                   bool ubershader, Finalize finalize)
 	{
 		const auto binding = replacements.prepare_draw(tile, input.flags, depth);
-		const auto draw = finalize(binding);
-		return record(draw.normalized, tile, tiles, binding.instance_flags(),
-		              replacements.attached(), ubershader, draw.changed_rect);
+		const auto normalized = finalize(binding);
+		return record(normalized, tile, tiles, binding.instance_flags(),
+		              replacements.attached(), ubershader);
 	}
 
 	// There is no independent cache insertion path. The same normalized
 	// state and settled tile bindings drive selection and the GPU snapshot.
 	InstanceIndices record(const StaticRasterizationState &normalized, unsigned tile,
 	                       const TileInfo (&tiles)[Limits::MaxNumTiles], uint8_t instance_flags,
-	                       bool attached, bool ubershader, bool changed_rect = false)
+	                       bool attached, bool ubershader)
 	{
 		InstanceIndices indices = {};
 		indices.static_index = states.add(normalized);
 		indices.hires_flags = instance_flags;
 		const unsigned index = indices.static_index;
 		if (attached && !ubershader && !hits[index] &&
-		    (changed_rect || (instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) ||
-		     draw_needs_replacement(tile, normalized.flags, tiles)))
+		    ((instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) || draw_needs_replacement(tile, normalized.flags, tiles)))
 			hits.set(index);
 		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
 			indices.tile_indices[i] = tile_states.add(tiles[i]);

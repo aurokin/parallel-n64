@@ -459,8 +459,6 @@ void Renderer::RenderBuffers::init(Vulkan::Device &device, Vulkan::BufferDomain 
 	                               sizeof(TriangleSetup) * Limits::MaxPrimitives,
 	                               borrow ? &borrow->triangle_setup : nullptr);
 	device.set_name(*triangle_setup.buffer, "triangle-setup");
-	original_setup = create_buffer(device, domain, sizeof(TriangleSetup) * Limits::MaxPrimitives,
-	                               borrow ? &borrow->original_setup : nullptr);
 
 	attribute_setup = create_buffer(device, domain,
 	                                sizeof(AttributeSetup) * Limits::MaxPrimitives,
@@ -568,9 +566,9 @@ bool Renderer::init_internal_upscaling_factor(const RendererOptions &options)
 
 	if (factor == 1)
 	{
-		presented.hidden.reset();
-		presented.reference.reset();
-		presented.color_depth.reset();
+		upscaling_multisampled_hidden_rdram.reset();
+		upscaling_reference_rdram.reset();
+		upscaling_multisampled_rdram.reset();
 		caps.upscaled_domain = false;
 		return true;
 	}
@@ -588,8 +586,8 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
 
 	info.size = rdram_size;
-	presented.reference = device->create_buffer(info);
-	device->set_name(*presented.reference, "reference-rdram");
+	upscaling_reference_rdram = device->create_buffer(info);
+	device->set_name(*upscaling_reference_rdram, "reference-rdram");
 
 	info.size = rdram_size * factor * factor;
 	// If we're super-sampling we'll need to carry forward a u8 writemask per unscaled pixel.
@@ -600,16 +598,16 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	if (caps.super_sample_readback)
 		info.size += 2 * Limits::MaxWidth * Limits::MaxHeight / 8;
 
-	presented.color_depth = device->create_buffer(info);
-	device->set_name(*presented.color_depth, "multisampled-rdram");
+	upscaling_multisampled_rdram = device->create_buffer(info);
+	device->set_name(*upscaling_multisampled_rdram, "multisampled-rdram");
 
 	info.size = hidden_rdram->get_create_info().size * factor * factor;
-	presented.hidden = device->create_buffer(info);
-	device->set_name(*presented.hidden, "multisampled-hidden-rdram");
+	upscaling_multisampled_hidden_rdram = device->create_buffer(info);
+	device->set_name(*upscaling_multisampled_hidden_rdram, "multisampled-hidden-rdram");
 
 	{
 		auto cmd = device->request_command_buffer();
-		cmd->fill_buffer(*presented.hidden, 0x03030303);
+		cmd->fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
 		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
 		             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
 		             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
@@ -617,76 +615,49 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	}
 }
 
-// RDRAM has no subpixel color, depth or coverage. A framebuffer may be
-// scanned out indefinitely without a redraw, so restoring native words on
-// detach cannot reproduce the upscaled image that an off session would show.
-bool Renderer::reserve_pack_off_domain()
+void Renderer::reseed_upscaled_domain()
 {
-	if (caps.upscaling == 1 || caps.ubershader)
-		return true;
-	auto reserve = [&](const Vulkan::BufferHandle &src) {
-		auto info = src->get_create_info();
-		info.misc = 0;
-		return device->create_buffer(info);
-	};
-	history.domain.reference = reserve(presented.reference);
-	history.domain.color_depth = reserve(presented.color_depth);
-	history.domain.hidden = reserve(presented.hidden);
-	if (history.domain.reference && history.domain.color_depth && history.domain.hidden)
-		return true;
-	history.domain = {};
-	LOGW("Cannot preserve the upscaled framebuffer across a pack switch. Disabling replacement.\n");
-	return false;
+	// The command ring has submitted the final replacement work. Use the
+	// renderer and VI fetch queue so a subsequent scanout sees the copies
+	// even if the game never renders into the displayed buffer again.
+	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+	detail::reseed_upscaled_planes(*cmd, caps.upscaling, *rdram, rdram_offset, rdram_size,
+	                               *hidden_rdram, hidden_rdram->get_create_info().size, *upscaling_reference_rdram,
+	                               *upscaling_multisampled_rdram, *upscaling_multisampled_hidden_rdram, [&]() {
+		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	});
+	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	device->submit(cmd);
 }
 
-void Renderer::fork_pack_off_domain(Vulkan::CommandBuffer &cmd, UpscaledDomain &target)
-{
-	// The histories agree until the first affected upscaled draw. Copy on the
-	// rendering queue after the native reference update, before either blend.
-	cmd.barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
-	            VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-	cmd.copy_buffer(*target.reference, *presented.reference);
-	cmd.copy_buffer(*target.color_depth, *presented.color_depth);
-	cmd.copy_buffer(*target.hidden, *presented.hidden);
-	cmd.barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-	            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-}
-
-// At 1x the native pass is presented and writes RDRAM. While a replacement provider
-// is attached, render a separate presented pass at native resolution through the
-// upscaled-domain path (factor 1) so replacements stay out of RDRAM (ADR-0020).
-// The domain resynchronizes from RDRAM through its reference copy, so enabling it
-// mid-run only needs its buffers.
-void Renderer::update_hires_presented_pass()
+void Renderer::update_hires_presented_pass(bool was_attached)
 {
 	if (!device || !rdram || !hidden_rdram)
 		return;
-	if (caps.upscaling > 1)
+
+	switch (detail::hires_presentation_action(caps.upscaling, was_attached, hires.attached()))
 	{
-		if (!hires.attached())
-			history.detach(presented);
+	case detail::HiresPresentationAction::Keep:
 		return;
-	}
-	// At 1x native RDRAM already supplies the complete pack-off image.
-
-	const bool presented_pass = detail::needs_presented_pass(caps.upscaling, hires.attached());
-	if (presented_pass == caps.upscaled_domain)
+	case detail::HiresPresentationAction::Reseed:
+		reseed_upscaled_domain();
 		return;
-
-	if (need_flush())
-		flush_queues();
-	if (presented_pass)
+	case detail::HiresPresentationAction::Allocate:
+		// At 1x the extra pass keeps replacements out of native RDRAM.
 		allocate_upscaled_domain(1);
-	else
-	{
-		// Native values may match the old reference after reattachment even
-		// though the corresponding presented pixels belonged to the old pack.
-		presented.reference.reset();
-		presented.color_depth.reset();
-		presented.hidden.reset();
+		break;
+	case detail::HiresPresentationAction::Release:
+		upscaling_reference_rdram.reset();
+		upscaling_multisampled_rdram.reset();
+		upscaling_multisampled_hidden_rdram.reset();
+		break;
 	}
-	caps.upscaled_domain = presented_pass;
-	LOGI("Hi-res 1x presented pass: %s.\n", presented_pass ? "on" : "off");
+	caps.upscaled_domain = detail::needs_presented_pass(caps.upscaling, hires.attached());
+	LOGI("Hi-res 1x presented pass: %s.\n", caps.upscaled_domain ? "on" : "off");
 }
 
 void Renderer::set_rdram(Vulkan::Buffer *buffer, uint8_t *host_rdram, size_t offset, size_t size, bool coherent)
@@ -820,13 +791,9 @@ bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
 
 	if (provider && !prepare_hires_pipeline(false))
 		return false;
-	bool ready = hires.attach(provider) && !refused;
-	if (ready && provider && !reserve_pack_off_domain())
-	{
-		hires.attach(nullptr);
-		ready = false;
-	}
-	update_hires_presented_pass();
+	const bool was_attached = hires.attached();
+	const bool ready = hires.attach(provider) && !refused;
+	update_hires_presented_pass(was_attached);
 	return ready;
 }
 
@@ -874,16 +841,15 @@ void Renderer::power_on(Vulkan::CommandBuffer &cmd)
 	stream.depth_blend_state = {};
 	base_primitive_index = 0;
 	hires.power_on();
-	history.reset();
 
 	// The upscaled copies resynchronize from RDRAM only where it differs from
 	// the reference copy, so samples from before a reset would survive where the
 	// old and new native values agree. Fill them as allocate_upscaled_domain does.
-	if (presented.reference)
+	if (upscaling_reference_rdram)
 	{
-		cmd.fill_buffer(*presented.reference, 0);
-		cmd.fill_buffer(*presented.color_depth, 0);
-		cmd.fill_buffer(*presented.hidden, 0x03030303);
+		cmd.fill_buffer(*upscaling_reference_rdram, 0);
+		cmd.fill_buffer(*upscaling_multisampled_rdram, 0);
+		cmd.fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
 	}
 }
 
@@ -1675,8 +1641,6 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	update_deduced_height(setup);
 	stream.span_info_offsets.add(allocate_span_jobs(setup));
 	stream.triangle_setup.add(setup);
-	if (history.domain.reference)
-		stream.original_setup.add(setup);
 
 	if (constants.use_prim_depth)
 	{
@@ -1699,25 +1663,18 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	deduce_static_texture_state(setup.tile & 7, setup.tile >> 3);
 	deduce_noise_state();
 
-	auto finalize = [&](const HiresDrawBinding &hires_draw) -> detail::HiresRasterBatches::PreparedDraw {
+	auto finalize = [&](const HiresDrawBinding &hires_draw) {
 		// The ubershader does not sample replacements.
-		bool changed_rect = false;
 		if (draw_class != HiresDrawClass::Primitive && !caps.ubershader)
 		{
 			hires_draw.mark_tex_rect(stream.triangle_setup.last());
 			if (draw_class == HiresDrawClass::TexRect)
-			{
 				hires_draw.lift_tex_rect_snap(stream.triangle_setup.last(), caps.upscaling);
-				const auto &queued = stream.triangle_setup.last();
-				changed_rect = history.domain.reference &&
-				               (queued.flags != setup.flags || (queued.tile & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT));
-				stream.changed_rect |= changed_rect;
-			}
 		}
 
 		auto normalized_static_state = normalize_static_state(stream.static_raster_state);
 		normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
-		return { normalized_static_state, changed_rect };
+		return normalized_static_state;
 	};
 	auto indices = stream.hires_batches.prepare_and_record(hires, setup.tile, tiles, stream.static_raster_state,
 	                                                       stream.depth_blend_state, caps.ubershader, finalize);
@@ -1825,8 +1782,6 @@ void Renderer::RenderBuffersUpdater::upload(Vulkan::Device &device, const Render
 {
 	bool did_upload = false;
 
-	if (caches.changed_rect)
-		upload(cmd, device, gpu.original_setup, cpu.original_setup, caches.original_setup, did_upload);
 	upload(cmd, device, gpu.triangle_setup, cpu.triangle_setup, caches.triangle_setup, did_upload);
 	upload(cmd, device, gpu.attribute_setup, cpu.attribute_setup, caches.attribute_setup, did_upload);
 	upload(cmd, device, gpu.derived_setup, cpu.derived_setup, caches.derived_setup, did_upload);
@@ -1934,7 +1889,7 @@ void Renderer::clear_indirect_buffer(Vulkan::CommandBuffer &cmd)
 	cmd.end_region();
 }
 
-void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaling, bool pack_off)
+void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaling)
 {
 	cmd.begin_region("rasterization");
 	auto &instance = buffer_instances[buffer_instance];
@@ -1985,7 +1940,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 
 	global_fb_info->base_primitive_index = base_primitive_index;
 	global_fb_info->hires_filter = hires.filter_mode();
-	global_fb_info->hires_replacement = !pack_off && detail::pass_samples_replacements(
+	global_fb_info->hires_replacement = detail::pass_samples_replacements(
 			upscaling, caps.upscaled_domain) ? 1u : 0u;
 
 	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
@@ -1998,14 +1953,10 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	uint32_t scale_log2_bit = (upscaling ? Util::trailing_zeroes(caps.upscaling) : 0u) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET;
 
 	bool using_hires = false;
-	bool first_list = true;
 	for (unsigned i = 0; i < stream.hires_batches.static_cache().size(); i++)
 	{
-		const bool marked = stream.hires_batches.use_replacement(i, upscaling);
-		if (pack_off && !marked)
-			continue;
-		const bool replace = marked && !pack_off;
-		if (first_list || replace != using_hires)
+		const bool replace = stream.hires_batches.use_replacement(i, upscaling);
+		if (i == 0 || replace != using_hires)
 		{
 			if (replace)
 			{
@@ -2025,7 +1976,6 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 #endif
 			}
 			using_hires = replace;
-			first_list = false;
 		}
 
 		cmd.set_storage_buffer(1, 0, *tile_work_list,
@@ -2179,16 +2129,15 @@ void Renderer::submit_tile_binning_combined(Vulkan::CommandBuffer &cmd, bool ups
 }
 
 void Renderer::submit_update_upscaled_domain_external(Vulkan::CommandBuffer &cmd,
-                                                      unsigned addr, unsigned length, unsigned pixel_size_log2, bool pack_off)
+                                                      unsigned addr, unsigned length, unsigned pixel_size_log2)
 {
-	submit_update_upscaled_domain(cmd, ResolveStage::Pre, addr, addr, length, 1, pixel_size_log2,
-	                              pack_off ? history.domain : presented);
+	submit_update_upscaled_domain(cmd, ResolveStage::Pre, addr, addr, length, 1, pixel_size_log2);
 }
 
 void Renderer::submit_update_upscaled_domain(Vulkan::CommandBuffer &cmd, ResolveStage stage,
                                              unsigned addr, unsigned depth_addr,
                                              unsigned width, unsigned height,
-                                             unsigned pixel_size_log2, const UpscaledDomain &domain)
+                                             unsigned pixel_size_log2)
 {
 #ifdef PARALLEL_RDP_SHADER_DIR
 	if (stage == ResolveStage::Pre)
@@ -2221,9 +2170,9 @@ void Renderer::submit_update_upscaled_domain(Vulkan::CommandBuffer &cmd, Resolve
 	cmd.set_storage_buffer(0, 0, *rdram, rdram_offset,
 	                       (stage == ResolveStage::SSAAResolve && !is_host_coherent ? 2 : 1) * rdram_size);
 	cmd.set_storage_buffer(0, 1, *hidden_rdram);
-	cmd.set_storage_buffer(0, 2, *domain.reference);
-	cmd.set_storage_buffer(0, 3, *domain.color_depth);
-	cmd.set_storage_buffer(0, 4, *domain.hidden);
+	cmd.set_storage_buffer(0, 2, *upscaling_reference_rdram);
+	cmd.set_storage_buffer(0, 3, *upscaling_multisampled_rdram);
+	cmd.set_storage_buffer(0, 4, *upscaling_multisampled_hidden_rdram);
 
 	cmd.set_specialization_constant_mask(0x7f);
 	cmd.set_specialization_constant(0, uint32_t(rdram_size));
@@ -2295,7 +2244,7 @@ void Renderer::submit_clear_super_sample_write_mask(Vulkan::CommandBuffer &cmd, 
 	cmd.set_program(shader_bank->clear_super_sampled_write_mask);
 #endif
 
-	cmd.set_storage_buffer(0, 0, *presented.color_depth, rdram_size * caps.upscaling * caps.upscaling,
+	cmd.set_storage_buffer(0, 0, *upscaling_multisampled_rdram, rdram_size * caps.upscaling * caps.upscaling,
 	                       2 * Limits::MaxWidth * Limits::MaxHeight / 8);
 
 	cmd.set_specialization_constant_mask(1);
@@ -2325,13 +2274,10 @@ void Renderer::submit_update_upscaled_domain(Vulkan::CommandBuffer &cmd, Resolve
 	}
 
 	submit_update_upscaled_domain(cmd, stage, fb.addr, fb.depth_addr,
-	                              fb.width, fb.deduced_height, pixel_size_log2, presented);
-	if (history.active())
-		submit_update_upscaled_domain(cmd, stage, fb.addr, fb.depth_addr,
-		                              fb.width, fb.deduced_height, pixel_size_log2, history.domain);
+	                              fb.width, fb.deduced_height, pixel_size_log2);
 }
 
-void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled, bool force_write_mask, bool pack_off)
+void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled, bool force_write_mask)
 {
 	cmd.begin_region("render-pass");
 	auto &instance = buffer_instances[buffer_instance];
@@ -2347,12 +2293,11 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
 	cmd.set_specialization_constant(7, uint32_t(force_write_mask || (!is_host_coherent && !upscaled)) |
 	                                   ((upscaled ? Util::trailing_zeroes(caps.upscaling) : 0u) << 1u));
 
-	const auto &domain = pack_off ? history.domain : presented;
 	if (upscaled)
-		cmd.set_storage_buffer(0, 0, *domain.color_depth);
+		cmd.set_storage_buffer(0, 0, *upscaling_multisampled_rdram);
 	else
 		cmd.set_storage_buffer(0, 0, *rdram, rdram_offset, rdram_size * (is_host_coherent ? 1 : 2));
-	cmd.set_storage_buffer(0, 1, upscaled ? *domain.hidden : *hidden_rdram);
+	cmd.set_storage_buffer(0, 1, upscaled ? *upscaling_multisampled_hidden_rdram : *hidden_rdram);
 	cmd.set_storage_buffer(0, 2, tmem);
 
 	if (!caps.ubershader)
@@ -2424,7 +2369,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
 
 	global_fb_info->base_primitive_index = base_primitive_index;
 	global_fb_info->hires_filter = hires.filter_mode();
-	global_fb_info->hires_replacement = !pack_off && detail::pass_samples_replacements(
+	global_fb_info->hires_replacement = detail::pass_samples_replacements(
 			upscaled, caps.upscaled_domain) ? 1u : 0u;
 
 	push.depth_addr_index = fb.depth_addr >> 1;
@@ -2536,35 +2481,6 @@ void Renderer::submit_render_pass(Vulkan::CommandBuffer &cmd)
 	}
 }
 
-void Renderer::submit_pack_off_pass(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem)
-{
-	// Binning depends on geometry, flip and fill/copy flags, none of which
-	// replacement changes. Keep the indirect counts and all miss-only shading.
-	// Recompute affected lists with the original snap and rectangle bounds.
-	auto &gpu = buffer_instances[buffer_instance].gpu;
-	if (stream.changed_rect)
-		std::swap(gpu.triangle_setup, gpu.original_setup);
-
-	if (stream.hires_batches.any())
-	{
-		cmd.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-		            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-		if (stream.changed_rect)
-		{
-			submit_span_setup_jobs(cmd, true);
-			cmd.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-			            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-		}
-		submit_rasterization(cmd, tmem, true, true);
-		cmd.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-		            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
-	}
-	// Even native samples can blend over different prior colors or depths.
-	submit_depth_blend(cmd, tmem, true, false, true);
-	if (stream.changed_rect)
-		std::swap(gpu.triangle_setup, gpu.original_setup);
-}
-
 void Renderer::submit_render_pass_upscaled(Vulkan::CommandBuffer &cmd)
 {
 	cmd.begin_region("render-pass-upscaled");
@@ -2574,10 +2490,6 @@ void Renderer::submit_render_pass_upscaled(Vulkan::CommandBuffer &cmd)
 
 	bool need_tmem_upload = !stream.tmem_upload_infos.empty();
 
-	if (history.domain.reference)
-		history.begin_pass(stream.hires_batches.any(), [&](UpscaledDomain &target) {
-			fork_pack_off_domain(cmd, target);
-		});
 	submit_span_setup_jobs(cmd, true);
 	submit_tile_binning_combined(cmd, true);
 	if (caps.super_sample_readback)
@@ -2604,8 +2516,6 @@ void Renderer::submit_render_pass_upscaled(Vulkan::CommandBuffer &cmd)
 	}
 
 	submit_depth_blend(cmd, need_tmem_upload ? *tmem_instances : *tmem, true, caps.super_sample_readback);
-	if (history.active())
-		submit_pack_off_pass(cmd, need_tmem_upload ? *tmem_instances : *tmem);
 	if (!caps.ubershader)
 		clear_indirect_buffer(cmd);
 
@@ -2758,8 +2668,6 @@ void Renderer::reset_context()
 	stream.hires_batches.reset();
 	stream.depth_blend_state_cache.reset();
 	stream.triangle_setup.reset();
-	stream.original_setup.reset();
-	stream.changed_rect = false;
 	stream.attribute_setup.reset();
 	stream.derived_setup.reset();
 	stream.state_indices.reset();
@@ -2989,14 +2897,14 @@ bool Renderer::has_upscaled_domain() const
 	return caps.upscaled_domain;
 }
 
-const Vulkan::Buffer *Renderer::get_upscaled_rdram_buffer(bool pack_off) const
+const Vulkan::Buffer *Renderer::get_upscaled_rdram_buffer() const
 {
-	return (pack_off ? history.domain : presented).color_depth.get();
+	return upscaling_multisampled_rdram.get();
 }
 
-const Vulkan::Buffer *Renderer::get_upscaled_hidden_rdram_buffer(bool pack_off) const
+const Vulkan::Buffer *Renderer::get_upscaled_hidden_rdram_buffer() const
 {
-	return (pack_off ? history.domain : presented).hidden.get();
+	return upscaling_multisampled_hidden_rdram.get();
 }
 
 void Renderer::resolve_coherency_host_to_gpu(Vulkan::CommandBuffer &cmd)

@@ -125,7 +125,7 @@ public:
 	// the same pixels in this process as in a fresh one.
 	const VIFrameState &get_frame_state() const { return frame_state; }
 	void restore_frame_state(const VIFrameState &state);
-	void restore_pack_off_history();
+	void discard_scanout_history();
 
 private:
 	Vulkan::Device *device = nullptr;
@@ -164,7 +164,7 @@ private:
 
 	// Frame state.
 	VIFrameState frame_state;
-	Vulkan::ImageHandle prev_scanout_image, pack_off_image;
+	Vulkan::ImageHandle prev_scanout_image;
 	VkImageLayout prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	bool prev_image_is_external = false;
 
@@ -213,10 +213,8 @@ private:
 	Registers decode_vi_registers(HorizontalInfoLines *lines) const;
 	void clear_per_scanline_state();
 
-	Vulkan::ImageHandle vram_fetch_stage(const Registers &registers, unsigned scaling_factor, bool pack_off) const;
-	Vulkan::ImageHandle render_scanout(VkImageLayout target_layout, const ScanoutOptions &options,
-	                                   int scaling_factor, const Registers &regs, const HorizontalInfoLines &lines,
-	                                   bool degenerate, uint32_t noise_frame, bool pack_off);
+	Vulkan::ImageHandle vram_fetch_stage(const Registers &registers,
+	                                     unsigned scaling_factor) const;
 	Vulkan::ImageHandle aa_fetch_stage(Vulkan::CommandBuffer &cmd,
 	                                   Vulkan::Image &vram_image,
 	                                   const Registers &registers,

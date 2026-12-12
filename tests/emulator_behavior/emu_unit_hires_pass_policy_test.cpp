@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <cstdlib>
+#include <vector>
 #include <iostream>
 
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_pass_policy.hpp"
@@ -21,6 +23,61 @@ void check(bool condition, const char *message)
 bool native_pass_replaces(unsigned upscaling, bool attached)
 {
 	return pass_samples_replacements(false, needs_presented_pass(upscaling, attached));
+}
+
+// Apply the exact transfer commands to bytes, with a nonzero host import
+// offset and a guard after RDRAM (the incoherent path stores a mask there).
+using Bytes = std::vector<uint8_t>;
+struct CopyCommands
+{
+	bool ready = false;
+	unsigned copies = 0;
+	void copy_buffer(Bytes &dst, size_t dst_offset, const Bytes &src, size_t src_offset, size_t size)
+	{
+		check(ready == (copies != 0), "reference write precedes all plane reads");
+		check(src_offset + size <= src.size() && dst_offset + size <= dst.size(), "copy stays in bounds");
+		std::copy_n(src.begin() + src_offset, size, dst.begin() + dst_offset);
+		copies++;
+	}
+};
+
+void check_disable_presentation()
+{
+	using Action = RDP::detail::HiresPresentationAction;
+	using RDP::detail::hires_presentation_action;
+	check(hires_presentation_action(1, false, true) == Action::Allocate, "1x allocates its presented pass");
+	check(hires_presentation_action(1, true, false) == Action::Release, "1x drops the replaced image");
+	for (unsigned scale : { 2u, 4u, 8u })
+	{
+		check(hires_presentation_action(scale, false, true) == Action::Keep,
+		      "upscaled attach allocates no second domain");
+		check(hires_presentation_action(scale, true, true) == Action::Keep,
+		      "attached frames require no history work");
+		check(hires_presentation_action(scale, true, false) == Action::Reseed,
+		      "upscaled disable must refresh retained buffers");
+		check(hires_presentation_action(scale, false, false) == Action::Keep,
+		      "repeated disable leaves native detail intact");
+
+		const Bytes native = { 91, 92, 93, 94, 0, 0, 0, 0, 11, 12, 13, 14, 95, 96, 97, 98 };
+		const Bytes hidden = { 1, 2, 3, 0 };
+		const Bytes expected(native.begin() + 4, native.begin() + 12);
+		// The first word already equals native. A normal changed-word sync
+		// would leave the replacement sentinel there indefinitely.
+		Bytes reference = { 0, 0, 0, 0, 9, 9, 9, 9 };
+		Bytes color_depth(expected.size() * scale * scale, 0xfe);
+		Bytes coverage(hidden.size() * scale * scale, 0xfd);
+		CopyCommands commands;
+		RDP::detail::reseed_upscaled_planes(commands, scale, native, 4, expected.size(), hidden, hidden.size(),
+		                                    reference, color_depth, coverage, [&]() { commands.ready = true; });
+		check(reference == expected, "reference contains exactly native RDRAM");
+		for (unsigned sample = 0; sample < scale * scale; sample++)
+		{
+			check(std::equal(expected.begin(), expected.end(), color_depth.begin() + sample * expected.size()),
+			      "no replaced color or depth survives without a redraw");
+			check(std::equal(hidden.begin(), hidden.end(), coverage.begin() + sample * hidden.size()),
+			      "every sample has native coverage");
+		}
+	}
 }
 }
 
@@ -111,9 +168,6 @@ int main()
 	check(batches.tile_cache().data()[peer.tile_indices[1]].replacement.repl_desc_index == resident.repl_desc_index &&
 	      peer.tile_indices[0] != peer.tile_indices[1], "TEXEL1 snapshots its own tile");
 	check(batches.any(), "normalized TEXEL1 selects the resident peer");
-	batches.reset();
-	batches.record(normalized, 2, tiles, 0, true, false, true);
-	check(batches.any(), "a changed rectangle needs original bounds on the pack-off pass");
 
 	// Exercise the same prepare -> normalize -> record path as the renderer.
 	// Only lookup installs the descriptor and only normalization enables TEXEL0.
@@ -135,8 +189,8 @@ int main()
 	} late = { tiles, resident };
 	auto finalize = [&](const LateBinding::Binding &) {
 		check(tiles[3].replacement.repl_w == resident.repl_w, "lookup runs before normalization");
-		detail::HiresRasterBatches::PreparedDraw draw = {};
-		draw.normalized.flags = first;
+		StaticRasterizationState draw = {};
+		draw.flags = first;
 		return draw;
 	};
 	batches.reset();
@@ -149,25 +203,6 @@ int main()
 	batches.prepare_and_record(late, 3, tiles, normalized, {}, true, finalize);
 	check(!batches.any(), "renderer forwards ubershader mode to selection");
 
-	detail::PackOffHistory<unsigned> history;
-	unsigned presented = 10;
-	auto copy = [&](unsigned &target) { target = presented; };
-	history.begin_pass(false, copy);
-	history.detach(presented);
-	check(presented == 10 && !history.active(), "a miss-only session never replaces the framebuffer");
-	history.begin_pass(true, copy);
-	presented = 100;
-	history.domain += 1;
-	history.begin_pass(true, copy);
-	history.begin_pass(false, copy);
-	check(history.active() && history.domain == 11, "later hits and misses retain the independent history");
-	history.domain += 2;
-	history.detach(presented);
-	check(presented == 13 && !history.active(), "disable restores the latest off image without a redraw");
-	history.begin_pass(true, copy);
-	history.reset();
-	presented = 0;
-	history.detach(presented);
-	check(presented == 0, "reset discards the previous game's retained pixels");
+	check_disable_presentation();
 	return 0;
 }

@@ -55,20 +55,22 @@ detached until that exact program and scale are cached. Poll at frame start.
 A disable invalidates any in-flight search. A rapid re-enable starts a fresh
 search once the obsolete job finishes.
 
-A pause screen can be scanned out again with no intervening draw. At 1x,
-switch back to native RDRAM. At higher scales, native words have already lost
-subpixel color, coverage and depth. Reserve a second upscaled framebuffer on
-attach and copy the current history before the first affected blend. Refuse
-attachment if the reservation fails. Share tile binning and miss-only shading.
-Redo affected lists with the fast program and original rectangle bounds. Keep
-both blend histories current even on subsequent misses, since they may read
-different destination pixels. When VI can reuse a previous frame or field,
-retain its pack-off result using the same registers and noise frame. On
-disable, select the pack-off framebuffer and VI history before the next draw.
-Neither history feeds the native pass.
+A pause screen can be scanned out again with no intervening draw. On disable
+discard the previous VI image so neither field blending nor persistence can
+show pack pixels. Keep the VI counters and noise sequence. At 1x, drop the
+separate presented copy and return to native RDRAM. Above 1x, issue one GPU
+refresh on the render queue before the next scanout. Copy native RDRAM into
+the existing reference and expand that snapshot and native hidden memory
+into every sample plane, including words that match the old reference.
+Unchanged native words can still have replaced samples.
 
-This adds a framebuffer copy at first use, ongoing GPU work and an extra
-upscaled allocation (200 MiB at 4x with 8 MiB of RDRAM and 4 MiB hidden).
-Measure those costs separately from shader selection. Qualification must
-include disable on a retained framebuffer and on an interlaced field, as
-well as a cold live enable.
+Machine state remains exact under [ADR-0020](0020-replacement-stays-out-of-rdram.md).
+Presentation of buffers drawn before disable is approximate until redrawn.
+Native samples can lose earlier subpixel color, depth and coverage. An invalid
+VI input may show a blank frame until a valid scanout. This avoids a second
+upscaled history, extra shading and blending, and a second VI result on every
+pack frame. The one-time GPU transfer needs no new framebuffer or CPU wait.
+
+Qualification must include disable with framebuffer writes frozen, invalid
+VI input and alternating fields. Require no surviving pack art on disable.
+Exact same-mode capture checks still apply to sessions without live changes.

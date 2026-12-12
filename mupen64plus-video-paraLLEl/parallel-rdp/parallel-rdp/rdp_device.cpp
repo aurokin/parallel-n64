@@ -97,6 +97,11 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 
 		if (decision.use_external_host_import)
 		{
+			// Imported buffers do not get Granite's default transfer usage.
+			// Live disable copies native RDRAM into the upscaled reference.
+			if (flags & (COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT | COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT |
+			             COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT))
+				info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 			info.size = decision.imported_size;
 			rdram = device.create_imported_host_buffer(info, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, rdram_ptr);
 			if (!rdram)
@@ -865,7 +870,8 @@ void CommandProcessor::apply_hires_packages(HiresPackages packages, unsigned bud
 {
 	flush();
 	drain_command_ring();
-	vi.restore_pack_off_history();
+	if (renderer.get_hires().attached())
+		vi.discard_scanout_history();
 	// Detaching joins the outgoing provider's decode worker before releasing it.
 	renderer.set_replacement_provider(nullptr);
 	replacement_provider = std::move(packages.provider);

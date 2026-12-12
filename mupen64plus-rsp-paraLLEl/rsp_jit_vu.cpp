@@ -651,6 +651,121 @@ void BlockCompiler::vu_logical(unsigned op, unsigned vd, const Vec &vs, const Ve
 	bind_if_live(UNIT_ACC_LO, result);
 }
 
+// VADD, VSUB, VADDC, VSUBC, VABS (vadd.h, vsub.h, vaddc.h, vsubc.h, vabs.h).
+void BlockCompiler::vu_add_sub(unsigned op, unsigned vd, const Vec &vs, const Vec &vt)
+{
+	Vec zero = vu_zero();
+	Vec result = vtmp();
+	Vec acc = vtmp();
+
+	switch (op)
+	{
+	case VADD:
+	{
+		// vd saturates vs + vt + carry: the smaller operand takes the carry
+		// first. The accumulator wraps.
+		Vec carry = vu_read(UNIT_VCO_LO);
+		Vec sum = vtmp();
+		uc.v_add_i16(sum, vs, vt);
+		uc.v_sub_i16(acc, sum, carry);
+		Vec lo = vtmp();
+		Vec hi = vtmp();
+		uc.v_min_i16(lo, vs, vt);
+		uc.v_max_i16(hi, vs, vt);
+		uc.v_subs_i16(lo, lo, carry);
+		uc.v_adds_i16(result, lo, hi);
+		break;
+	}
+
+	case VSUB:
+	{
+		// vd saturates vs - vt - carry, corrected where vt - carry itself
+		// saturated. The accumulator wraps.
+		Vec carry = vu_read(UNIT_VCO_LO);
+		Vec unsat = vtmp();
+		Vec sat = vtmp();
+		uc.v_sub_i16(unsat, vt, carry);
+		uc.v_subs_i16(sat, vt, carry);
+		uc.v_sub_i16(acc, vs, unsat);
+		Vec diff = vtmp();
+		uc.v_subs_i16(diff, vs, sat);
+		Vec overflow = vtmp();
+		uc.v_cmp_gt_i16(overflow, sat, unsat);
+		uc.v_adds_i16(result, diff, overflow);
+		break;
+	}
+
+	case VADDC:
+	{
+		// VCO_LO is the unsigned carry out.
+		Vec sat = vtmp();
+		uc.v_adds_u16(sat, vs, vt);
+		uc.v_add_i16(result, vs, vt);
+		if (vu_live(UNIT_VCO_LO))
+		{
+			Vec same = vtmp();
+			Vec carry = vtmp();
+			uc.v_cmp_eq_i16(same, sat, result);
+			uc.v_cmp_eq_i16(carry, same, zero);
+			vu_bind(UNIT_VCO_LO, carry);
+		}
+		bind_if_live(UNIT_VCO_HI, zero);
+		acc = result;
+		break;
+	}
+
+	case VSUBC:
+	{
+		// VCO_LO is the unsigned borrow, VCO_HI "not equal".
+		Vec equal = vtmp();
+		uc.v_cmp_eq_i16(equal, vs, vt);
+		if (vu_live(UNIT_VCO_LO))
+		{
+			Vec udiff = vtmp();
+			Vec udiff_zero = vtmp();
+			Vec borrow = vtmp();
+			uc.v_subs_u16(udiff, vs, vt);
+			uc.v_cmp_eq_i16(udiff_zero, udiff, zero);
+			uc.v_andn_i32(borrow, equal, udiff_zero);
+			vu_bind(UNIT_VCO_LO, borrow);
+		}
+		if (vu_live(UNIT_VCO_HI))
+		{
+			Vec not_equal = vtmp();
+			uc.v_cmp_eq_i16(not_equal, equal, zero);
+			vu_bind(UNIT_VCO_HI, not_equal);
+		}
+		uc.v_sub_i16(result, vs, vt);
+		acc = result;
+		break;
+	}
+
+	default: // VABS
+	{
+		// vt with the sign of vs, zero where vs is zero. The accumulator
+		// wraps (-(-32768) is 0x8000), vd saturates (0x7fff).
+		Vec vs_zero = vtmp();
+		Vec sign = vtmp();
+		Vec value = vtmp();
+		uc.v_cmp_eq_i16(vs_zero, vs, zero);
+		uc.v_srai_i16(sign, vs, 15);
+		uc.v_andn_i32(value, vs_zero, vt);
+		uc.v_xor_i32(value, value, sign);
+		uc.v_sub_i16(acc, value, sign);
+		uc.v_subs_i16(result, value, sign);
+		break;
+	}
+	}
+
+	if (op == VADD || op == VSUB)
+	{
+		bind_if_live(UNIT_VCO_HI, zero);
+		bind_if_live(UNIT_VCO_LO, zero);
+	}
+	bind_if_live(UNIT_VR0 + vd, result);
+	bind_if_live(UNIT_ACC_LO, acc);
+}
+
 bool BlockCompiler::emit_vu_inline(uint32_t instr)
 {
 	unsigned op = instr & 63;
@@ -670,6 +785,11 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	case VSAR:
 	case VMRG:
 	case VMOV:
+	case VADD:
+	case VSUB:
+	case VADDC:
+	case VSUBC:
+	case VABS:
 		break;
 
 	case VRCP:
@@ -740,6 +860,14 @@ bool BlockCompiler::emit_vu_inline(uint32_t instr)
 	case VXOR:
 	case VNXOR:
 		vu_logical(op, vd, s, t);
+		break;
+
+	case VADD:
+	case VSUB:
+	case VADDC:
+	case VSUBC:
+	case VABS:
+		vu_add_sub(op, vd, s, t);
 		break;
 
 	case VMRG:

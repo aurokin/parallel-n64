@@ -122,11 +122,11 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 			}
 			else
 			{
-				const auto near = hires_ascii_fold(label, true);
+				const auto folded_near = hires_ascii_fold(label, true);
 				if (shared_name && !gliden.empty() &&
-				    (hires_ascii_fold(label) == gliden || (!near.empty() && near == folded_gliden)))
+				    (hires_ascii_fold(label) == gliden || (!folded_near.empty() && folded_near == folded_gliden)))
 					result.different_game.push_back(entry.path);
-				else if ((!near.empty() && (near == folded || near == folded_gliden)) ||
+				else if ((!folded_near.empty() && (folded_near == folded || folded_near == folded_gliden)) ||
 				         (!gliden.empty() && hires_ascii_fold(label) == gliden))
 					result.near_misses.push_back(entry.path);
 			}

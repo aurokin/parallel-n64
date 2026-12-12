@@ -100,6 +100,7 @@ if sub == "start":
     if opts["--mode"] == "on":
         assert os.environ["PARALLEL_RDP_HIRES_GPU_BUDGET_MB"] == str(plan.get("budget_mb", 8192))
         assert os.environ["PARALLEL_RDP_HIRES_LOAD"] == plan.get("hires_load", "sync")
+        assert os.environ["PARALLEL_RDP_FORCE_SYNC_SHADER"] == "1"
         config = Path(opts["--extra-append-config"]).read_text()
         assert 'video_font_enable = "false"' in config
     (bundle / "captures").mkdir(parents=True, exist_ok=True)
@@ -270,6 +271,7 @@ class RegressionRunnerContract(unittest.TestCase):
             argv += packs if packs is not None else ["--pack", str(self.root / "pack.phrb")]
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(plan or {}),
                "PARALLEL_RDP_HIRES_GPU_BUDGET_MB": "1", "PARALLEL_RDP_HIRES_LOAD": "background",
+               "PARALLEL_RDP_FORCE_SYNC_SHADER": "0",
                "RDP_INHERITED": "bad", "PARALLEL_N64_CPUCORE_OVERRIDE": "bad"}
         result = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
         results_path = self.root / out / "results.jsonl"
@@ -540,8 +542,8 @@ class RegressionRunnerContract(unittest.TestCase):
         _, records = self.run_runner("isolated", "--select", "field-state")
         rec = records["field-state"]
         env = json.loads((self.root / "isolated" / rec["bundle"] / "session-env.json").read_text())
-        for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "PARALLEL_RDP_HIRES_LOAD", "RDP_INHERITED",
-                     "PARALLEL_N64_CPUCORE_OVERRIDE"):
+        for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "PARALLEL_RDP_HIRES_LOAD",
+                     "PARALLEL_RDP_FORCE_SYNC_SHADER", "RDP_INHERITED", "PARALLEL_N64_CPUCORE_OVERRIDE"):
             self.assertNotIn(name, env)
         _, records = self.run_runner("explicit", "--select", "field-state", "--env", "RDP_TEST=hello")
         rec = records["field-state"]

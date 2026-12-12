@@ -198,6 +198,14 @@ separate qualification checks. They are not yet pre-deploy golden coverage.
   include replacements that were, so never record expectations from an async
   run; pass `--renderer-change` to review its capture differences instead of
   failing on them.
+- On-mode runs pin `PARALLEL_RDP_FORCE_SYNC_SHADER=1`: every draw waits for
+  its specialized rasterizer pipeline. Without the pin a draw uses the generic
+  variant until the pipeline worker has compiled the specialized one
+  ([ADR-0029](../../docs/adr/0029-presented-pass-work-never-stalls-the-frame.md)
+  decision 6), so which variant shaded a replaced draw in an early frame would
+  depend on that worker's speed. `--env PARALLEL_RDP_FORCE_SYNC_SHADER=0` runs
+  the path a player gets as its own condition; never record expectations from
+  it, and pass `--renderer-change` to review its capture differences.
 - Sessions stay paused and advance only by explicit frame steps
   ([ADR-0009](../../docs/adr/0009-interactive-adapter-and-deterministic-play.md)).
   Each bundle records its inputs and logs

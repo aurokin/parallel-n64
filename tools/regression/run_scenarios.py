@@ -728,6 +728,11 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         # first uses it, whatever the core's default wait policy is. An async
         # run is an explicit --env override and so its own condition.
         env["PARALLEL_RDP_HIRES_LOAD"] = "sync"
+        # A draw uses the generic rasterizer variant until the pipeline worker
+        # has compiled its specialized one. Replaced draws are shaded in
+        # floating point, so a gating capture waits for the specialized
+        # variant instead of depending on how fast that worker ran.
+        env["PARALLEL_RDP_FORCE_SYNC_SHADER"] = "1"
     pack = ctx.pack_for(scenario)
     pack_sha = ctx.pack_sha(pack) if pack else None
     if pack:

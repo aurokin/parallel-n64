@@ -73,6 +73,13 @@ uint32_t jump_to_address;
 #define ADD_TO_PC(x) PC += x;
 #define DECLARE_INSTRUCTION(name) static void name(void)
 
+/* The recompiler runs these through gencallinterp(..., 1), which sets
+ * dyna_interp so that an exception in the delay slot is handled as an
+ * interpreted one. Once the slot is done the flag is cleared here: the branch
+ * may leave through jump_to, whose dyna_jump returns straight into the
+ * target's native code, past gencallinterp's own clearing. A flag left set
+ * made a later fault in a native delay slot both return to the vector and
+ * arm skip_jump, so the vector's first instructions ran twice. */
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(void) \
    { \
@@ -92,6 +99,7 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
+         dyna_interp = 0; \
          if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
             jump_to(take_jump ? jump_target : PC->addr); \
@@ -128,6 +136,7 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
+         dyna_interp = 0; \
          if (take_jump && !skip_jump) \
          { \
             jump_to(jump_target); \

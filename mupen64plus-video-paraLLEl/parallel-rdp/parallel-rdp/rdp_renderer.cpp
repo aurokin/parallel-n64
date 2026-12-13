@@ -583,7 +583,8 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	Vulkan::BufferCreateInfo info;
 	info.domain = Vulkan::BufferDomain::Device;
 	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-	info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
+	if (factor != 1)
+		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
 
 	info.size = rdram_size;
 	upscaling_reference_rdram = device->create_buffer(info);
@@ -605,6 +606,18 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	upscaling_multisampled_hidden_rdram = device->create_buffer(info);
 	device->set_name(*upscaling_multisampled_hidden_rdram, "multisampled-hidden-rdram");
 
+	if (factor == 1)
+	{
+		// Live attachment can be followed immediately by VI fetch. A deferred
+		// graphics fill has no dependency to that compute submission.
+		auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+		clear_upscaled_domain(*cmd);
+		cmd->barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+		             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+		                                                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+		device->submit(cmd);
+	}
+	else
 	{
 		auto cmd = device->request_command_buffer();
 		cmd->fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
@@ -846,11 +859,14 @@ void Renderer::power_on(Vulkan::CommandBuffer &cmd)
 	// the reference copy, so samples from before a reset would survive where the
 	// old and new native values agree. Fill them as allocate_upscaled_domain does.
 	if (upscaling_reference_rdram)
-	{
-		cmd.fill_buffer(*upscaling_reference_rdram, 0);
-		cmd.fill_buffer(*upscaling_multisampled_rdram, 0);
-		cmd.fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
-	}
+		clear_upscaled_domain(cmd);
+}
+
+void Renderer::clear_upscaled_domain(Vulkan::CommandBuffer &cmd)
+{
+	cmd.fill_buffer(*upscaling_reference_rdram, 0);
+	cmd.fill_buffer(*upscaling_multisampled_rdram, 0);
+	cmd.fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
 }
 
 void Renderer::set_scissor_state(const ScissorState &state)

@@ -237,6 +237,7 @@ private:
 	void init_buffers(const RendererOptions &options);
 	bool init_internal_upscaling_factor(const RendererOptions &options);
 	void allocate_upscaled_domain(unsigned factor);
+	void clear_upscaled_domain(Vulkan::CommandBuffer &cmd);
 	void update_hires_presented_pass(bool was_attached);
 	void reseed_upscaled_domain();
 

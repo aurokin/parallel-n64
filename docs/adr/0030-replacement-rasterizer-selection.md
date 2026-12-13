@@ -74,3 +74,25 @@ pack frame. The one-time GPU transfer needs no new framebuffer or CPU wait.
 Qualification must include disable with framebuffer writes frozen, invalid
 VI input and alternating fields. Require no surviving pack art on disable.
 Exact same-mode capture checks still apply to sessions without live changes.
+
+## Qualification note 2026-12-13 — synchronization validation
+
+At 1x, initialize all three presented buffers on the compute queue before
+their first use. A graphics fill followed by a graphics barrier can still
+race VI extraction on another queue. The wait for extraction runs in the
+opposite direction. On reattachment, the frame context waits for its queue
+timelines before recycling the previous buffers' memory.
+
+Above 1x, the first disable copy overwrites the reference buffer. Its
+reader is the pre-update dispatch, including the one recorded for VI
+fetch. Both run on the same compute queue as the copy. The preceding
+all-commands to copy barrier orders the read before the overwrite.
+
+Use a synchronization validator that tracks timeline values. In 1.3.275
+the submit validator matches signals by semaphore handle alone. A graphics
+wait can import an older compute batch and the validator can then report
+that batch's accesses as concurrent with a later submission on the same
+compute queue. A two-queue test with two successive timeline signals, a
+fragment-stage wait for the second and a barrier before a same-queue copy
+reproduced this warning. Validation layer 1.4.363 accepted the ordered
+case and detected the missing dependency when the barrier was removed.

@@ -42,6 +42,7 @@
 #include "macros.h"
 #include "main/device.h"
 #include "main/main.h"
+#include "main/rom.h"
 #include "memory/memory.h"
 #include "ops.h"
 #include "r4300.h"
@@ -702,10 +703,32 @@ static unsigned int update_invalid_addr(unsigned int addr)
    }
 }
 
-#define addr jump_to_address
+/* Whether an instruction fetch from `address` translates, without raising
+ * the exception virtual_to_physical_address takes when it does not. */
+static int fetch_translates(uint32_t address)
+{
+   return (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
+      || tlb_LUT_r[address >> 12] != 0
+      || tlb_rom_address(&g_dev.r4300, address) != 0;
+}
+
+static void enter_block(uint32_t address);
+
+/* Stands for the instruction at a jump target whose fetch faults (see
+ * jump_to_func); running it fetches again, raising the exception unless the
+ * mapping appeared in between. */
+static struct precomp_instr fetch_fault_instr;
+
+static void FETCH_FAULT(void)
+{
+   enter_block(PC->addr);
+   if (PC != &fetch_fault_instr && PC->addr == fetch_fault_instr.addr)
+      PC->ops();
+}
+
 void jump_to_func(void)
 {
-   unsigned int paddr;
+   const uint32_t addr = jump_to_address;
    if (skip_jump) return;
    /* Fetching from an unaligned address (JR, JALR or ERET to one) raises an
     * address error with EPC and BadVAddr the target (ares cpu/cpu.cpp
@@ -716,7 +739,30 @@ void jump_to_func(void)
       address_error_exception((uint64_t)(int64_t)(int32_t)addr, 2);
       return;
    }
-   paddr = update_invalid_addr(addr);
+   /* A jump only sets PC: the target is fetched as the next instruction,
+    * after the jump's interrupt check, so an interrupt due at that boundary
+    * is taken first with EPC the target (the pure interpreter fetches in
+    * InterpretOpcode, ares in CPU::instruction after its interrupt test).
+    * Translating here raised a fetch TLB exception ahead of that interrupt.
+    * The cached interpreter therefore enters a target that does not translate
+    * through fetch_fault_instr. A delay slot is fetched within its branch, with
+    * no check in between, so its fault is still raised here; the recompiler
+    * keeps its own order (it checks interrupts before jump_to). Rat Attack's
+    * misses raise nothing and keep the immediate path. */
+   if (r4300emu == CORE_INTERPRETER && !g_dev.r4300.delay_slot && !fetch_translates(addr)
+         && g_dev.r4300.special_rom != RAT_ATTACK)
+   {
+      fetch_fault_instr.addr = addr;
+      fetch_fault_instr.ops = FETCH_FAULT;
+      PC = &fetch_fault_instr;
+      return;
+   }
+   enter_block(addr);
+}
+
+static void enter_block(uint32_t addr)
+{
+   unsigned int paddr = update_invalid_addr(addr);
    if (!paddr) return;
    actual = blocks[addr>>12];
    if (invalid_code[addr>>12])
@@ -738,7 +784,6 @@ void jump_to_func(void)
 
    if (r4300emu == CORE_DYNAREC) dyna_jump();
 }
-#undef addr
 
 void init_blocks(void)
 {

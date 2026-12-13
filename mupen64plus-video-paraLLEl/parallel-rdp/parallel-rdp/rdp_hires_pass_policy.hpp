@@ -2,6 +2,11 @@
 
 #pragma once
 
+#include "rdp_data_structures.hpp"
+#include "rdp_hires_runtime_policy.hpp"
+#include <bitset>
+#include <cstddef>
+
 // Which rasterization passes sample hi-res replacements (ADR-0020).
 //
 // The native-resolution pass writes color and depth to RDRAM, where the CPU can
@@ -28,5 +33,137 @@ inline bool pass_samples_replacements(bool presented_pass, bool has_presented_pa
 {
 	return presented_pass || !has_presented_pass;
 }
+
+// Mirror tile_uses_hires_replacement and shade_pixel on the final tile snapshot.
+// prepare_draw's lookup pair alone misses pipelined reads of tile0 and mip levels.
+inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags,
+                                   const TileInfo (&tiles)[Limits::MaxNumTiles])
+{
+	auto bound = [&](unsigned index) {
+		const auto &r = tiles[index & 7].replacement;
+		return hires_descriptor_index_valid(r.repl_desc_index) &&
+		       r.repl_orig_w && r.repl_orig_h && r.repl_w && r.repl_h;
+	};
+	if (flags & RASTERIZATION_FILL_BIT)
+		return false;
+	if (flags & RASTERIZATION_COPY_BIT)
+		return bound(tile);
+
+	const bool first = flags & (RASTERIZATION_USES_TEXEL0_BIT | RASTERIZATION_USES_PIPELINED_TEXEL1_BIT);
+	// The conversion cycle consumes the first sample directly.
+	const bool second = (flags & RASTERIZATION_USES_TEXEL1_BIT) &&
+	                    (!(flags & RASTERIZATION_CONVERT_ONE_BIT) || (flags & RASTERIZATION_BILERP_1_BIT));
+	if (!(flags & RASTERIZATION_TEX_LOD_ENABLE_BIT))
+		return (first && bound(tile)) || (second && bound(tile + 1));
+
+	// compute_lod_2cycle can collapse both reads onto the distant level.
+	// Detail mode advances up to one level beyond max_level. The precise
+	// level depends on per-pixel derivatives unavailable at binning time.
+	if (!first && !second)
+		return false;
+	const unsigned last = ((tile >> 3) & 7) + ((flags & RASTERIZATION_DETAIL_LOD_ENABLE_BIT) ? 1u : 0u);
+	for (unsigned level = 0; level <= last; level++)
+		if (bound(tile + level))
+			return true;
+	return false;
+}
+
+// Above 1x the existing presented domain stays allocated independently
+// of provider lifetime. Only a real detach needs to overwrite its samples.
+enum class HiresPresentationAction
+{
+	Keep,
+	Allocate,
+	Release,
+	Reseed
+};
+
+inline HiresPresentationAction hires_presentation_action(unsigned scale, bool was_attached, bool attached)
+{
+	if (was_attached == attached)
+		return HiresPresentationAction::Keep;
+	if (scale > 1)
+		return attached ? HiresPresentationAction::Keep : HiresPresentationAction::Reseed;
+	return attached ? HiresPresentationAction::Allocate : HiresPresentationAction::Release;
+}
+
+// update_upscaled_domain_pre.comp lays samples out as contiguous RDRAM
+// planes. Seed even words equal to the reference: a replacement may have
+// changed the presented samples without ever changing the native word.
+template <typename Command, typename Buffer, typename Barrier>
+void reseed_upscaled_planes(Command &cmd, unsigned scale, const Buffer &native, std::size_t offset, std::size_t bytes,
+                            const Buffer &hidden, std::size_t hidden_bytes, Buffer &reference, Buffer &color_depth,
+                            Buffer &coverage, Barrier reference_ready)
+{
+	// Read host-imported RDRAM just once. Every sample uses the same snapshot.
+	cmd.copy_buffer(reference, 0, native, offset, bytes);
+	reference_ready();
+	for (unsigned sample = 0; sample < scale * scale; sample++)
+	{
+		cmd.copy_buffer(color_depth, sample * bytes, reference, 0, bytes);
+		cmd.copy_buffer(coverage, sample * hidden_bytes, hidden, 0, hidden_bytes);
+	}
+}
+
+// One indirect dispatch consumes every primitive sharing a static state.
+// Preserve the cache keys, flush boundaries and primitive order.
+class HiresRasterBatches
+{
+public:
+	void reset()
+	{
+		states.reset();
+		tile_states.reset();
+		hits.reset();
+	}
+
+	// Lookup may settle a descriptor during this very draw. Keep its
+	// ordering relative to normalization and the tile snapshot explicit.
+	template <typename Replacements, typename Finalize>
+	InstanceIndices prepare_and_record(Replacements &replacements, unsigned tile,
+	                                   const TileInfo (&tiles)[Limits::MaxNumTiles],
+	                                   const StaticRasterizationState &input, const DepthBlendState &depth,
+	                                   bool ubershader, Finalize finalize)
+	{
+		const auto binding = replacements.prepare_draw(tile, input.flags, depth);
+		const auto normalized = finalize(binding);
+		return record(normalized, tile, tiles, binding.instance_flags(),
+		              replacements.attached(), ubershader);
+	}
+
+	// There is no independent cache insertion path. The same normalized
+	// state and settled tile bindings drive selection and the GPU snapshot.
+	InstanceIndices record(const StaticRasterizationState &normalized, unsigned tile,
+	                       const TileInfo (&tiles)[Limits::MaxNumTiles], uint8_t instance_flags,
+	                       bool attached, bool ubershader)
+	{
+		InstanceIndices indices = {};
+		indices.static_index = states.add(normalized);
+		indices.hires_flags = instance_flags;
+		const unsigned index = indices.static_index;
+		if (attached && !ubershader && !hits[index] &&
+		    ((instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) || draw_needs_replacement(tile, normalized.flags, tiles)))
+			hits.set(index);
+		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+			indices.tile_indices[i] = tile_states.add(tiles[i]);
+		return indices;
+	}
+
+	using States = StateCache<StaticRasterizationState, Limits::MaxStaticRasterizationStates>;
+	using TileStates = StateCache<TileInfo, Limits::MaxTileInfoStates>;
+	const States &static_cache() const { return states; }
+	const TileStates &tile_cache() const { return tile_states; }
+	bool any() const { return hits.any(); }
+
+	bool use_replacement(unsigned index, bool presented_pass) const
+	{
+		return presented_pass && hits[index];
+	}
+
+private:
+	States states;
+	TileStates tile_states;
+	std::bitset<Limits::MaxStaticRasterizationStates> hits;
+};
 }
 }

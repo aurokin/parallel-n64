@@ -1534,37 +1534,6 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 	ext.vk12_features.bufferDeviceAddressMultiDevice = VK_FALSE;
 	ext.vk12_features.imagelessFramebuffer = VK_FALSE;
 
-	// Local to this fork, not in paraLLEl-RDP 1cecd042 (older Granite had the same
-	// flag). Leaves descriptor indexing and buffer device addresses off for a
-	// caller that samples no bindless textures: the RDP renderer turns its hi-res
-	// replacement shader path on whenever descriptor indexing is enabled.
-	if ((flags & CONTEXT_CREATION_DISABLE_BINDLESS_BIT) != 0)
-	{
-		auto &f = ext.vk12_features;
-		f.bufferDeviceAddress = VK_FALSE;
-		f.descriptorIndexing = VK_FALSE;
-		f.shaderInputAttachmentArrayDynamicIndexing = VK_FALSE;
-		f.shaderUniformTexelBufferArrayDynamicIndexing = VK_FALSE;
-		f.shaderStorageTexelBufferArrayDynamicIndexing = VK_FALSE;
-		f.shaderUniformBufferArrayNonUniformIndexing = VK_FALSE;
-		f.shaderSampledImageArrayNonUniformIndexing = VK_FALSE;
-		f.shaderStorageBufferArrayNonUniformIndexing = VK_FALSE;
-		f.shaderStorageImageArrayNonUniformIndexing = VK_FALSE;
-		f.shaderInputAttachmentArrayNonUniformIndexing = VK_FALSE;
-		f.shaderUniformTexelBufferArrayNonUniformIndexing = VK_FALSE;
-		f.shaderStorageTexelBufferArrayNonUniformIndexing = VK_FALSE;
-		f.descriptorBindingUniformBufferUpdateAfterBind = VK_FALSE;
-		f.descriptorBindingSampledImageUpdateAfterBind = VK_FALSE;
-		f.descriptorBindingStorageImageUpdateAfterBind = VK_FALSE;
-		f.descriptorBindingStorageBufferUpdateAfterBind = VK_FALSE;
-		f.descriptorBindingUniformTexelBufferUpdateAfterBind = VK_FALSE;
-		f.descriptorBindingStorageTexelBufferUpdateAfterBind = VK_FALSE;
-		f.descriptorBindingUpdateUnusedWhilePending = VK_FALSE;
-		f.descriptorBindingPartiallyBound = VK_FALSE;
-		f.descriptorBindingVariableDescriptorCount = VK_FALSE;
-		f.runtimeDescriptorArray = VK_FALSE;
-	}
-
 	ext.vk13_features.descriptorBindingInlineUniformBlockUpdateAfterBind = VK_FALSE;
 	ext.vk13_features.inlineUniformBlock = VK_FALSE;
 	ext.vk13_features.privateData = VK_FALSE;

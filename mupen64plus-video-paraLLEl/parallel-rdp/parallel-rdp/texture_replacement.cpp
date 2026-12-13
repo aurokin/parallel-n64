@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "texture_replacement.hpp"
+#include "rdp_hires_runtime_policy.hpp"
 #include "logging.hpp"
 #include <algorithm>
 #include <functional>
@@ -1775,4 +1776,47 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 	return ReplacementLoadStatus::Loaded;
 }
 
+HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
+{
+	HiresPackages packages;
+	auto &status = packages.status;
+	status.state = HiresPackState::NotFound;
+	const char *first_path = cache_paths.empty() ? nullptr : cache_paths.front().c_str();
+	if (detail::classify_hires_configure_outcome(true, first_path, false) == detail::HiresConfigureOutcome::MissingPath)
+	{
+		LOGW("Hi-res replacement enabled, but cache path is empty.\n");
+		return packages;
+	}
+
+	packages.provider.reset(new ReplacementProvider);
+	auto &provider = *packages.provider;
+	provider.set_enabled(true);
+	for (const auto &path : cache_paths)
+	{
+		const auto previous_entries = provider.entry_count();
+		if (provider.load_cache_dir(path, true))
+			LOGI("Hi-res replacement cache loaded: %zu entries from %s\n",
+			     provider.entry_count() - previous_entries, path.c_str());
+		else if (!provider.rejected_path().empty())
+			LOGW("Hi-res replacement cache load failed for path: %s\n", path.c_str());
+	}
+	status.packages = provider.package_stats();
+	for (const auto &pack : status.packages)
+		LOGI("Hi-res package: path=%s records=%zu hidden_by_later=%zu.\n",
+		     pack.path.c_str(), pack.records, pack.hidden_by_later);
+	status.loaded_path = provider.loaded_path();
+	status.rejected_path = provider.rejected_path();
+	status.load_error = provider.load_error();
+	if (!status.rejected_path.empty())
+		status.state = HiresPackState::Rejected;
+	const auto outcome = detail::classify_hires_configure_outcome(true, first_path, provider.entry_count() != 0);
+	if (!detail::should_attach_hires_provider(outcome))
+	{
+		LOGI("Hi-res replacement disabled: no entries in checked paths.\n");
+		packages.provider.reset();
+	}
+	else
+		status.entries = provider.entry_count();
+	return packages;
+}
 }

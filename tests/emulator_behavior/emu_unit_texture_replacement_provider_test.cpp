@@ -1724,6 +1724,21 @@ int main()
 		deferred_canonical_rgba,
 		0);
 
+	// A search can finish on a worker. Transfer the complete index to the
+	// frame thread before any renderer or device participates.
+	auto prepared = load_hires_packages({ deferred_dir + "/runtime-ready.phrb" });
+	auto received = std::move(prepared);
+	check(received.provider && received.provider->enabled() && received.status.entries == 1,
+	      "a ready pack transfers its enabled provider with its status");
+	check(received.provider->find_any_entry(deferred_checksum64, 258, 0) != nullptr,
+	      "the received index must retain the sampled record");
+	auto rejected = load_hires_packages({ deferred_dir + "/runtime-deferred.phrb" });
+	check(!rejected.provider && rejected.status.state == HiresPackState::Rejected,
+	      "an unusable pack must not supply a provider");
+	auto missing = load_hires_packages({});
+	check(!missing.provider && missing.status.state == HiresPackState::NotFound,
+	      "a missing pack must leave the native path active");
+
 	ReplacementProvider deferred_provider;
 	check(deferred_provider.load_cache_dir(deferred_dir), "provider should load directories with mixed runtime-ready and runtime-deferred PHRB files");
 	deferred_provider.set_enabled(true);

@@ -1,0 +1,76 @@
+# ADR-0031: Select the replacement rasterizer per tile work list
+
+- Status: Proposed, pending runtime qualification
+- Date: 2026-12-12
+
+## Context
+
+Vulkan descriptor indexing determines whether a device can sample replacements.
+Using that capability to choose a single rasterizer for the whole session also
+puts replacement code on the RDRAM pass and on work that only reads TMEM.
+Disabling device features at startup prevents enabling a pack on the same device.
+
+## Decision
+
+Keep the supported Vulkan features available. Use the native rasterizer by
+default. On first successful attach, obtain the replacement program and queue
+its generic presented-scale pipeline on the existing worker. Specialized
+pipelines retain the nonblocking lookup in [ADR-0029](0029-presented-pass-work-never-stalls-the-frame.md).
+
+Tile binning emits one indirect dispatch per cached static raster state. Record
+one bit per state when a primitive can sample a GPU-visible replacement or needs
+replacement alpha kill. Inspect the same tile snapshot uploaded for the draw,
+after lookup, palette and view checks. Include reachable LOD levels because
+pixel derivatives are unavailable on the CPU. Clear the bits with the cache.
+Only marked dispatches in the separate presented pass use the replacement
+program and descriptor set. Both programs mask rectangle marks out of max LOD.
+The ubershader retains its native-only behavior.
+
+At startup index configured packages before the first frame as before. For a
+live enable, discover and index on a worker and attach the ready provider at a
+frame boundary. A live disable detaches after queued work has been submitted.
+The outgoing decode worker finishes before the provider is released. Retire
+the entire descriptor pool with its images behind Granite's frame fences,
+destroying sets before views. No slot from that pool is reused. Eviction
+within a live pool retains the eight-frame and fallback rules of
+[ADR-0023](0023-hires-residency-budget-and-descriptor-retirement.md).
+
+## Consequences
+
+A mixed list still pays for replacement sampling code on its misses. Splitting
+lists by hit would consume additional static state slots and could change flush
+boundaries. The existing lists preserve primitive order, noise indices and
+render-pass boundaries. The 1x presented copy remains necessary under
+[ADR-0020](0020-replacement-stays-out-of-rdram.md), even during a run of misses.
+
+Qualification requires exact capture hashes in each mode, identical machine
+state across modes and scales, live device reuse, and paired frame times at
+1x and 4x. Check cold first hits and rapid toggles separately.
+
+## Amendment 2026-12-12 — live transitions
+
+Startup may compile the generic replacement pipeline before the first frame.
+For a live enable, queue it on the pipeline worker and keep the indexed pack
+detached until that exact program and scale are cached. Poll at frame start.
+A disable invalidates any in-flight search. A rapid re-enable starts a fresh
+search once the obsolete job finishes.
+
+A pause screen can be scanned out again with no intervening draw. On disable
+discard the previous VI image so neither field blending nor persistence can
+show pack pixels. Keep the VI counters and noise sequence. At 1x, drop the
+separate presented copy and return to native RDRAM. Above 1x, issue one GPU
+refresh on the render queue before the next scanout. Copy native RDRAM into
+the existing reference and expand that snapshot and native hidden memory
+into every sample plane, including words that match the old reference.
+Unchanged native words can still have replaced samples.
+
+Machine state remains exact under [ADR-0020](0020-replacement-stays-out-of-rdram.md).
+Presentation of buffers drawn before disable is approximate until redrawn.
+Native samples can lose earlier subpixel color, depth and coverage. An invalid
+VI input may show a blank frame until a valid scanout. This avoids a second
+upscaled history, extra shading and blending, and a second VI result on every
+pack frame. The one-time GPU transfer needs no new framebuffer or CPU wait.
+
+Qualification must include disable with framebuffer writes frozen, invalid
+VI input and alternating fields. Require no surviving pack art on disable.
+Exact same-mode capture checks still apply to sessions without live changes.

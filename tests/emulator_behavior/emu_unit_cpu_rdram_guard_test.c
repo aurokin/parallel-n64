@@ -598,6 +598,25 @@ int main(void)
       emit_stop(&p);
       check(e, "SW through kseg1", &p, DATA, 8, DATA, waits);
 
+      /* MI repeat mode: a kseg1 SW fills count + 1 bytes from its doubleword,
+       * wrapping within the 2 KiB row. Marked bytes outside the store's own
+       * four must wait too, in the row's first part and after the wrap. */
+      begin(&p, 1);
+      emit_li(&p, T0, 0xA4300000u);
+      emit(&p, mips_ori(T1, R0, 0x100 | 15));          /* repeat, 16 bytes */
+      emit(&p, mips_sw(T1, 0, T0));
+      emit(&p, mips_sw(T2, 0, S2));
+      emit_stop(&p);
+      check(e, "repeated SW over a mark beyond its bytes", &p, DATA + 8, 8, DATA + 8, waits);
+
+      begin(&p, 1);
+      emit_li(&p, T0, 0xA4300000u);
+      emit(&p, mips_ori(T1, R0, 0x100 | 15));
+      emit(&p, mips_sw(T1, 0, T0));
+      emit(&p, mips_sw(T2, 0x7F8, S2));                /* fills 0x7F8-0x7FF, then 0x000-0x007 */
+      emit_stop(&p);
+      check(e, "repeated SW wrapping onto a mark", &p, DATA, 8, DATA, waits);
+
       begin(&p, 1);
       emit(&p, mips_sb(T2, 0, S1));
       emit_stop(&p);

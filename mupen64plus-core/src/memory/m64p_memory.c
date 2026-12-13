@@ -244,9 +244,16 @@ static void write_rdram_repeat(writefn write_word, void *opaque, uint32_t addres
    if (left)
    {
       const uint32_t first = left < 0x800 - pos ? left : 0x800 - pos;
+      /* The RDRAM guard's store wrappers order only the store's own bytes
+       * against RDP work. The fill reaches up to 128 bytes, so it is ordered
+       * as a DMA write: any overlap with a mark waits, changed or not. */
+      rdram_guard_before_dma(address & UINT32_C(0x7FFFFF), first);
       invalidate_r4300_physical_range(address & UINT32_C(0x1FFFFFFF), first);
       if (left > first)
+      {
+         rdram_guard_before_dma(row & UINT32_C(0x7FFFFF), left - first);
          invalidate_r4300_physical_range(row & UINT32_C(0x1FFFFFFF), left - first);
+      }
    }
 
    while (left)

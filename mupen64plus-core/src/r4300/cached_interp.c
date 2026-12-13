@@ -713,6 +713,16 @@ static unsigned int update_invalid_addr(unsigned int addr)
          if (invalid_code[(beg_paddr+0xFFC)>>12]) invalid_code[addr>>12] = 1;
          if (invalid_code[addr>>12]) invalid_code[(beg_paddr+0x000)>>12] = 1;
          if (invalid_code[addr>>12]) invalid_code[(beg_paddr+0xFFC)>>12] = 1;
+         /* The frame's kseg0 page held the marks through which stores reach
+          * this page's decoded words. Once it has been decoded again (by
+          * kseg0 code or another mapping of the frame), those marks are gone
+          * and a store since then may have changed them unseen, so decode
+          * this page again. The recompiler's mapped entries compare their
+          * decoded words with memory instead (gencheck_fetch). */
+         if (r4300emu == CORE_INTERPRETER && !invalid_code[addr>>12]
+               && (!blocks[beg_paddr>>12]
+                  || blocks[beg_paddr>>12]->init_epoch != blocks[addr>>12]->frame_epoch))
+            invalid_code[addr>>12] = 1;
       }
       return paddr;
    }

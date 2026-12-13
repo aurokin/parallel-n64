@@ -101,6 +101,11 @@ add_test(
   COMMAND bash "${EMU_BEHAVIOR_SUPPORT_DIR}/emu_gliden64_reference_guardrails.sh"
 )
 
+add_test(
+  NAME emu.support.rdp_lod_frac_defined_contract
+  COMMAND python3 "${EMU_BEHAVIOR_SUPPORT_DIR}/emu_rdp_lod_frac_defined_contract.py"
+)
+
 add_executable(emu_unit_input_analog_test
   emu_unit_input_analog_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/emulate_game_controller_via_libretro.c"

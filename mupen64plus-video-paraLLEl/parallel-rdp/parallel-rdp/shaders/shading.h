@@ -265,7 +265,23 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #endif
 	int min_lod = derived.min_lod;
 
-	i16 lod_frac;
+	// LOD_FRACTION when the LOD is not computed: 1-cycle mode without
+	// TEX_LOD_EN (combiner_uses_lod_frac() ignores 1-cycle combiners), or a
+	// combiner that does not read it. Without a value here the combiner would
+	// read an uninitialised variable and the output would depend on the driver.
+	//
+	// 0 is provisional, pending an SC64 hardware replay probe:
+	// - n64brew (Set Combine Mode, hazards) says "In 1-Cycle mode,
+	//   LOD_FRACTION is not valid" (marked TOVERIFY) and requires Texture LOD
+	//   to be enabled in other modes before LOD_FRACTION is used.
+	// - Angrylion computes the LOD whenever the second cycle reads
+	//   LOD_FRACTION, in 1-cycle mode too, which gives 0xFF for 1-cycle
+	//   texture rectangles.
+	// - Upstream paraLLEl-RDP lists "Reading LODFrac in 1 cycle mode" as a
+	//   known difference.
+	// 0 keeps the output these drivers already produced (RADV and anv read the
+	// uninitialised value as 0) and makes it deterministic.
+	i16 lod_frac = i16(0);
 	if (uses_lod)
 	{
 		compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, st, st_dx, st_dy, perspective_overflow,

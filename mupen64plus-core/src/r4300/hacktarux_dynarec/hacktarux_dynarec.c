@@ -1055,12 +1055,23 @@ static void gencheck_code_store(void)
  * bank handler, which the guard has routed through its check
  * (ri/rdram_guard.h). Stores pass the any-mark tag and pages, loads the
  * output ones. The caller's hand-counted jumps start after this sequence.
+ * On x86-64 a store also passes `mask`, the MI repeat mode gate
+ * (mi_repeat_mode_changed): the address is masked with it in place of the
+ * immediate, so while repeat mode is set a kseg1 store matches neither the
+ * tag nor 0x80000000 and reaches the handlers. Loads, and the 32-bit x86
+ * build, pass NULL and keep the immediate mask.
  * Clobbers EAX and, on x86-64, RDI; every register is free here. */
-static void gencheck_rdram_access(const uint32_t *tag, const uint8_t *pages, uint32_t align)
+static void gencheck_rdram_access(const uint32_t *tag, const uint8_t *pages, uint32_t align,
+                                  const uint32_t *mask)
 {
    unsigned int unguarded, not_rdram;
 
-   and_eax_imm32(0xDF800000 | align);
+#ifdef __x86_64__
+   if (mask)
+      and_xreg32_m32rel(EAX, (unsigned int *)mask);
+   else
+#endif
+      and_eax_imm32(0xDF800000 | align);
 #ifdef __x86_64__
    cmp_xreg32_m32rel(EAX, (unsigned int *)tag);
 #else
@@ -1088,12 +1099,20 @@ static void gencheck_rdram_access(const uint32_t *tag, const uint8_t *pages, uin
 
 static void gencheck_rdram_store(uint32_t align)
 {
-   gencheck_rdram_access(&rdram_guard_fast_tag, rdram_guard_page, align);
+   /* rdram_store_mask is indexed by log2 of the access size; align is size - 1. */
+   const unsigned int size = align == 0 ? 0 : align == 1 ? 1 : align == 3 ? 2 : 3;
+#ifdef __x86_64__
+   gencheck_rdram_access(&rdram_guard_fast_tag, rdram_guard_page, align,
+                         &g_dev.r4300.recomp.rdram_store_mask[size]);
+#else
+   (void)size;
+   gencheck_rdram_access(&rdram_guard_fast_tag, rdram_guard_page, align, NULL);
+#endif
 }
 
 static void gencheck_rdram_load(uint32_t align)
 {
-   gencheck_rdram_access(&rdram_guard_read_tag, rdram_guard_read_page, align);
+   gencheck_rdram_access(&rdram_guard_read_tag, rdram_guard_read_page, align, NULL);
 }
 
 #ifdef __x86_64__
@@ -2776,7 +2795,12 @@ static void gen_direct_word_access(int store, int cop1)
    put8(0x44); put8(0x8d); put8(0x90 + base); /* LEA R10D, [base+disp32] */
    put32(cop1 ? (int16_t)dst->f.lf.offset : (int16_t)dst->f.i.immediate);
    put8(0x45); put8(0x89); put8(0xd3); /* MOV R11D, R10D */
-   put8(0x41); and_reg32_imm32(3, 0xdf800003);
+   if (store)   /* AND R11D, [R15+disp32]: the MI repeat mode gate */
+      and_xreg32_m32rel(11, &g_dev.r4300.recomp.rdram_store_mask[2]);
+   else
+   {
+      put8(0x41); and_reg32_imm32(3, 0xdf800003);
+   }
    put8(0x41); cmp_reg32_imm32(3, 0x80000000);
    if (store) {
       jne_rj(0);
@@ -3223,7 +3247,7 @@ void gensb(void)
    }
    else
    {
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramb);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[0]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3313,7 +3337,7 @@ void gensh(void)
       test_reg32_imm32(EAX, 1);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramh);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[1]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3418,7 +3442,7 @@ void gensw(void)
       test_reg32_imm32(EAX, 3);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdram);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[2]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3791,7 +3815,7 @@ void genswc1(void)
       test_reg32_imm32(EAX, 3);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdram);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[2]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3882,7 +3906,7 @@ void gensdc1(void)
       test_reg32_imm32(EAX, 7);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramd);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[3]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);
@@ -3977,7 +4001,7 @@ void gensd(void)
       test_reg32_imm32(EAX, 7);
       jne_rj(0);
       misaligned = code_length;
-      mov_reg64_imm64(RDI, (uint64_t) write_rdramd);
+      mov_xreg64_m64rel(RDI, (uint64_t *)&g_dev.r4300.recomp.rdram_store_handler[3]);
       shr_reg32_imm8(EAX, 16);
       mov_reg64_preg64x8preg64(RAX, RAX, RSI);
       cmp_reg64_reg64(RAX, RDI);

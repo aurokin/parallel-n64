@@ -11,9 +11,13 @@
 #define GUARD_S16 2
 #endif
 
-/* A value no masked address can equal: the inline tests keep address bits
- * 31, 30, 28 to 23 and up to three alignment bits, never bit 29. */
-#define PENDING_TAG 0x20000000u
+/* A value no masked address can equal. The inline tests keep address bits
+ * 31 to 23 and up to three alignment bits: bit 29 too while MI repeat mode
+ * is set, when x86-64 stores use the mask in rdram_store_mask (see
+ * mi_repeat_mode_changed). Bit 22 is never kept, so no address matches. */
+#define PENDING_TAG 0x00400000u
+/* Fails to compile unless PENDING_TAG has a bit outside the widest mask. */
+typedef char pending_tag_outside_every_mask[(PENDING_TAG & ~(0xFF800000u | 7u)) ? 1 : -1];
 
 #define DOUBLEWORDS     (RDRAM_GUARD_SIZE >> 3)
 #define BITMAP_WORDS    (DOUBLEWORDS / 64)

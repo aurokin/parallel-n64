@@ -68,6 +68,7 @@ void poweron_r4300(struct r4300_core* r4300)
    poweron_cp1();
 
    poweron_mi(&r4300->mi);
+   mi_repeat_mode_changed(r4300);
 }
 
 int64_t* r4300_regs(void)

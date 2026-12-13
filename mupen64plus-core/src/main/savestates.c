@@ -390,6 +390,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.r4300.mi.regs[MI_VERSION_REG] = GETDATA(curr, uint32_t);
    g_dev.r4300.mi.regs[MI_INTR_REG] = GETDATA(curr, uint32_t);
    g_dev.r4300.mi.regs[MI_INTR_MASK_REG] = GETDATA(curr, uint32_t);
+   /* MI_MODE carries repeat mode and its count; derive the store gates. */
+   mi_repeat_mode_changed(&g_dev.r4300);
    curr += 4; /* Padding from old implementation. */
    curr += 8; // Duplicated MI intr flags and padding from old implementation
 

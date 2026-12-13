@@ -383,6 +383,16 @@ static INLINE void cmp_xreg32_m32rel(int xreg32, unsigned int *m32)
    put32(offset);
 }
 
+static INLINE void and_xreg32_m32rel(int xreg32, unsigned int *m32)
+{
+   int offset = rel_r15_offset(m32, "and_xreg32_m32rel");
+
+   put8(0x41 | ((xreg32 & 8) >> 1));
+   put8(0x23);
+   put8(0x87 | ((xreg32 & 7) << 3));
+   put32(offset);
+}
+
 static INLINE void cmp_xreg64_m64rel(int xreg64, uint64_t *m64)
 {
    int offset = rel_r15_offset(m64, "cmp_xreg64_m64rel");

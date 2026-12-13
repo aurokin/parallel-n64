@@ -21,6 +21,7 @@
 struct device g_dev;
 /* savestates.c finishes a CPU write in flight when loading a state without PRPI. */
 int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch) { (void)pi; (void)latch; return 0; }
+void mi_repeat_mode_changed(struct r4300_core* r4300) { (void)r4300; }
 m64p_rom_settings ROM_SETTINGS;
 gfx_plugin_functions gfx;
 rsp_plugin_functions rsp;

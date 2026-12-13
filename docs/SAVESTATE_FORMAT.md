@@ -14,6 +14,11 @@ States saved before the writer was fixed hold domain 1's values in the
 domain 2 slots; they load, and domain 2 (save memory, the 64DD) uses the
 cartridge's timing until the game writes its registers again.
 
+MI repeat mode is in the body: MI_MODE's repeat bit and count are bits 7
+and 6:0 of the MI init mode word. A load derives the x86-64 recompiler's
+inline store gates from it, so a state saved between the MI_MODE write and
+the store it repeats continues as the saving run did.
+
 ## Event queue section
 
 132 bytes: the pending events as `(type, count)` pairs, the terminator

@@ -471,6 +471,7 @@ DECLARE_INSTRUCTION(SB)
    if (data_address_error(lsvaddr, 0, 1)) return;
    address = lsaddr;
    cpu_byte = (uint8_t) *lsrtp;
+   cpu_word = (uint32_t) *lsrtp;   /* the other bus lanes, for MI repeat mode */
    write_byte_in_memory();
    CHECK_MEMORY();
 }
@@ -484,6 +485,7 @@ DECLARE_INSTRUCTION(SH)
    if (data_address_error(lsvaddr, 1, 1)) return;
    address = lsaddr;
    cpu_hword = (uint16_t) *lsrtp;
+   cpu_word = (uint32_t) *lsrtp;   /* the other bus lanes, for MI repeat mode */
    write_hword_in_memory();
    CHECK_MEMORY();
 }

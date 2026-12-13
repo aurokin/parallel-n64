@@ -140,7 +140,7 @@ int main()
 	StaticRasterizationState normalized = {};
 	normalized.flags = first;
 	auto miss = batches.record(normalized, 0, tiles, 0, true, false);
-	check(!batches.use_replacement(miss.static_index, true), "miss-only list uses native shader");
+	check(!batches.dispatch(miss.static_index, true, false).replace, "miss-only list uses native shader");
 	tiles[0].replacement = resident;
 	auto hit = batches.record(normalized, 0, tiles, 0, true, false);
 	tiles[0].replacement = {};
@@ -149,13 +149,20 @@ int main()
 	      "replacement eligibility must not split the work list");
 	check(batches.tile_cache().data()[hit.tile_indices[0]].replacement.repl_desc_index == resident.repl_desc_index &&
 	      hit.tile_indices[0] != later.tile_indices[0], "selection and GPU indices use the same tile snapshot");
-	check(batches.use_replacement(hit.static_index, true), "a later miss must preserve the earlier hit");
-	check(!batches.use_replacement(hit.static_index, false), "even a mixed list writes native RDRAM");
+	for (bool presented : { false, true })
+	{
+		const auto pinned = batches.dispatch(hit.static_index, presented, true);
+		const auto normal = batches.dispatch(hit.static_index, presented, false);
+		check(pinned.replace == presented && normal.replace == presented,
+		      "a mixed list uses the replacement shader only in the presented pass, even when pinned");
+		check(!pinned.allow_generic && normal.allow_generic,
+		      "only unpinned draws may fall back on a specialization cache miss");
+	}
 	normalized.flags = second;
 	auto other = batches.record(normalized, 0, tiles, 0, true, false);
-	check(!batches.use_replacement(other.static_index, true), "other static states are independent");
+	check(!batches.dispatch(other.static_index, true, false).replace, "other static states are independent");
 	auto kill = batches.record(normalized, 0, tiles, INSTANCE_HIRES_ALPHA_KILL_BIT, true, false);
-	check(batches.use_replacement(kill.static_index, true), "alpha kill independently requires replacement shading");
+	check(batches.dispatch(kill.static_index, true, false).replace, "alpha kill independently requires replacement shading");
 	batches.reset();
 	check(!batches.any() && batches.static_cache().empty() && batches.tile_cache().empty(),
 	      "cache reuse forgets previous hits and tile snapshots");

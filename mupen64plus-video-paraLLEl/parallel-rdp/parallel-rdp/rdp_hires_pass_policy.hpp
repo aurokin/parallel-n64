@@ -155,9 +155,17 @@ public:
 	const TileStates &tile_cache() const { return tile_states; }
 	bool any() const { return hits.any(); }
 
-	bool use_replacement(unsigned index, bool presented_pass) const
+	struct Dispatch
 	{
-		return presented_pass && hits[index];
+		bool replace;
+		bool allow_generic;
+	};
+
+	Dispatch dispatch(unsigned index, bool presented_pass, bool force_sync) const
+	{
+		// Pin both programs for capture runs. Generic replacement filtering
+		// can round differently from the specialized variant (ADR-0029).
+		return { presented_pass && hits[index], !force_sync };
 	}
 
 private:

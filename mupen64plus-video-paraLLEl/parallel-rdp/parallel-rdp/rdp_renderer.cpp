@@ -2030,10 +2030,10 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	bool using_hires = false;
 	for (unsigned i = 0; i < stream.hires_batches.static_cache().size(); i++)
 	{
-		const bool replace = stream.hires_batches.use_replacement(i, upscaling);
-		if (i == 0 || replace != using_hires)
+		const auto dispatch = stream.hires_batches.dispatch(i, upscaling, caps.force_sync);
+		if (i == 0 || dispatch.replace != using_hires)
 		{
-			if (replace)
+			if (dispatch.replace)
 			{
 				cmd.set_program(hires_rasterizer);
 				hires.bind(cmd);
@@ -2050,7 +2050,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 				cmd.set_program(shader_bank->rasterizer);
 #endif
 			}
-			using_hires = replace;
+			using_hires = dispatch.replace;
 		}
 
 		cmd.set_storage_buffer(1, 0, *tile_work_list,
@@ -2069,7 +2069,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		                                   (state.texture_fmt << 16u));
 		cmd.set_specialization_constant_mask(0xff);
 
-		if (replace || !caps.force_sync)
+		if (dispatch.allow_generic)
 		{
 			// Only the program's own map says whether the specialized variant
 			// exists. Asking the driver (fail-on-compile-required) stalls this

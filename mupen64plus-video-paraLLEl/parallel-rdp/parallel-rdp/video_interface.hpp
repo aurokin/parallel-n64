@@ -125,6 +125,7 @@ public:
 	// the same pixels in this process as in a fresh one.
 	const VIFrameState &get_frame_state() const { return frame_state; }
 	void restore_frame_state(const VIFrameState &state);
+	void discard_scanout_history();
 
 private:
 	Vulkan::Device *device = nullptr;

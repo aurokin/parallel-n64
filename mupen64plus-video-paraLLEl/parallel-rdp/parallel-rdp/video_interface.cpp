@@ -1429,6 +1429,13 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 void VideoInterface::restore_frame_state(const VIFrameState &state)
 {
 	frame_state = state;
+	discard_scanout_history();
+}
+
+// A previous field or persistent frame can still contain pack pixels.
+// Discard just the image, preserving the emulated VI counters and noise.
+void VideoInterface::discard_scanout_history()
+{
 	prev_scanout_image.reset();
 	prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	prev_image_is_external = false;

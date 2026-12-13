@@ -18,7 +18,8 @@
  *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N] [--mapped]
  *                                 [--shrink] [--dump] [--trace] [--keep-going]
  *
- * --mapped selects targeted code mapping and self-modification cases.
+ * --mapped selects targeted code mapping and self-modification cases. They
+ * repeat every MAPPED_CASES seeds, which is their default count.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
@@ -122,6 +123,10 @@ struct fuzz_case
    uint32_t variant[VARIANT_SIZE / 4];
    uint32_t stub_offset, cart_pc;
    unsigned country;
+   uint32_t variant_phys;        /* where the variant pages are */
+   /* Nonzero: a cartridge image of this many bytes whose last rom_words
+    * words are stub[0] (the end-of-image cases). */
+   uint32_t rom_size, rom_words;
    int sp_store;
    uint32_t stub[2][STUB_WORDS];   /* in the body's pages, in the variant's */
    uint64_t gpr[32], hi, lo, fpr[32];
@@ -1096,13 +1101,52 @@ static void mapped_call(uint32_t pc)
    pro(mips_nop());
 }
 
+/* The focused (--mapped) cases, by seed modulo MAPPED_CASES. Each group of
+ * MAPPED_GROUP seeds covers every scenario on both pages of an entry, with
+ * each cartridge region. The groups differ in where the code alias lies
+ * (the guard covers kuseg, kseg2 and kseg3 alike) and in how far apart the
+ * two frames it is remapped between are (the guard compares the whole
+ * lookup-table word, so frames that differ only above bit 15 must count as
+ * different). Seeds 0 to MAPPED_GROUP - 1 are the original set. The edge
+ * cases follow the groups. */
+enum { INDEXED, RANDOM_WRITE, ASID, GLOBAL, SELF_WRITE, HIDDEN_WRITE, CARTRIDGE,
+       INVALID, DIRECT_JUMP, SWITCH_IN_BLOCK, SP_WRITE, MIXED_GLOBAL, SPLIT_SLOT, SCENARIOS,
+       /* Edge cases: cartridge code that runs to the last word of its image,
+        * and a mapped loop that the timer interrupts. */
+       ROM_END = SCENARIOS, INTERRUPT };
+#define MAPPED_GROUP (2u * SCENARIOS * 4u)
+static const struct mapped_layout
+{
+   uint32_t alias;     /* the code alias, two entries of two pages */
+   uint32_t variant;   /* the frames the alias is remapped to */
+} mapped_layouts[] = {
+   { MAPPED_CODE, VARIANT_PHYS },           /* kuseg; the frames differ in bits 12-13 */
+   { 0xC0800000u, VARIANT_PHYS },           /* kseg2 */
+   { 0xE0800000u, CODE_PHYS + 0x40000u },   /* kseg3; 256 KiB apart */
+   { MAPPED_CODE, 0x00610000u },            /* kuseg; the frames differ in bits 16-22 */
+};
+#define MAPPED_LAYOUTS (sizeof(mapped_layouts) / sizeof(mapped_layouts[0]))
+#define MAPPED_EDGE_CASES 32u
+#define MAPPED_CASES (MAPPED_LAYOUTS * MAPPED_GROUP + MAPPED_EDGE_CASES)
+
+/* Where tlb_rom_address puts the 0x7f000000 window in the cartridge image. */
+static uint32_t goldeneye_base(unsigned country)
+{
+   return country == 0x50 ? 0x329f0u : country == 0x4a ? 0x34b70u : 0x34b30u;
+}
+
 static void generate_mapped(uint64_t seed)
 {
    static const unsigned countries[] = { 0x45, 0x4a, 0x50, 0xff };
-   enum { INDEXED, RANDOM_WRITE, ASID, GLOBAL, SELF_WRITE, HIDDEN_WRITE, CARTRIDGE,
-          INVALID, DIRECT_JUMP, SWITCH_IN_BLOCK, SP_WRITE, MIXED_GLOBAL, SPLIT_SLOT, SCENARIOS };
-   const unsigned scenario = (unsigned)(seed % SCENARIOS);
-   const unsigned odd = (unsigned)(seed / SCENARIOS % 2);
+   const unsigned index = (unsigned)(seed % MAPPED_CASES);
+   const int edge = index >= MAPPED_LAYOUTS * MAPPED_GROUP;
+   /* An edge case's number within its kind. */
+   const unsigned kind_index = edge ? (index - MAPPED_LAYOUTS * MAPPED_GROUP) / 2 : 0;
+   const unsigned scenario = !edge ? index % SCENARIOS : index % 2 ? INTERRUPT : ROM_END;
+   const unsigned odd = !edge ? index / SCENARIOS % 2 : kind_index % 2;
+   const struct mapped_layout *layout =
+      &mapped_layouts[!edge ? index / MAPPED_GROUP : scenario == INTERRUPT ? kind_index / 2 % MAPPED_LAYOUTS : 0];
+   const uint32_t alias = layout->alias, variant = layout->variant;
    const unsigned rw = TLB_V | TLB_D;
    const unsigned flags = scenario == ASID || scenario == SWITCH_IN_BLOCK ? rw : rw | TLB_G;
    unsigned asid, other, i;
@@ -1112,10 +1156,11 @@ static void generate_mapped(uint64_t seed)
    rng_state = seed * UINT64_C(0x2545F4914F6CDD1D) + 1;
    asid = rnd(256);
    other = asid ^ (1 + rnd(255));
+   current.variant_phys = variant;
    current.stub_offset = odd * 0x1000 + 0x800 + 4 * rnd(400);
    if (scenario == SPLIT_SLOT)
       current.stub_offset = 0xff8; /* JR at 0xffc, its slot on the odd page */
-   pc = MAPPED_CODE + current.stub_offset;
+   pc = alias + current.stub_offset;
    current.watchdog = 4000;
    current.exception_limit = 4;
    current.frame_limit = 3;
@@ -1133,27 +1178,94 @@ static void generate_mapped(uint64_t seed)
    {
       /* The fixed cartridge mapping wins even over a present TLB entry.
        * Exercise both sides of a virtual page boundary and all regions. */
-      current.country = countries[seed / (2 * SCENARIOS) % 4];
+      current.country = countries[index / (2 * SCENARIOS) % 4];
       pc = 0x7f000000 + (odd ? 0xffc : 0xff8);
       current.cart_pc = pc;
       pro_tlb_entry(31, 0x7f000000, CODE_PHYS, flags, flags, asid);
       mapped_call(pc);
    }
+   else if (scenario == ROM_END)
+   {
+      /* A block whose last word is the last word of the cartridge image,
+       * reached through the 0x7f000000 window, kseg0, kseg1 or a TLB page
+       * on the cartridge. The image ends inside the virtual page and an
+       * inaccessible page follows it, so decoding or checking past the end
+       * faults. The block ends in a SYSCALL that ends the case: the
+       * interpreter does not bound cartridge fetches either, so execution
+       * must not continue past the image. */
+      const unsigned via = kind_index % 4;
+      const unsigned words = 1 + rnd(3);
+      uint32_t end;
+      current.country = countries[kind_index / 4 % 4];
+      current.rom_size = 0x40000u - 0x10u - 4 * rnd(64);
+      switch (via)
+      {
+         case 0: end = 0x7f000000u + current.rom_size - goldeneye_base(current.country); break;
+         case 1: end = 0x90000000u + current.rom_size; break;
+         case 2: end = 0xb0000000u + current.rom_size; break;
+         default:
+            end = alias + (current.rom_size & 0xfffu);
+            pro_tlb_entry(31, alias, 0x10000000u + (current.rom_size & ~0xfffu), flags, flags, asid);
+            break;
+      }
+      current.rom_words = words;
+      current.stub[0][0] = mips_addiu(V0, V0, (int16_t)(1 + rnd(1024)));
+      current.stub[0][1] = mips_addiu(V1, V1, 1);
+      current.stub[0][2] = 0x0000000C;   /* syscall */
+      memmove(current.stub[0], current.stub[0] + 3 - words, 4 * words);
+      current.exception_limit = 1;
+      pc = end - 4 * words;
+      current.cart_pc = pc;
+      mapped_call(pc);
+   }
+   else if (scenario == INTERRUPT)
+   {
+      /* A loop on the alias that chains to itself while the timer
+       * interrupts it every 1777 Count ticks, so interrupts come due at
+       * the chain point into a mapped block and return into it. The alias
+       * is then remapped and the loop runs again from the variant. */
+      for (i = 0; i < 2; ++i)
+      {
+         current.stub[i][0] = mips_addiu(V0, V0, (int16_t)(1 + rnd(1024) + i * 1024));
+         current.stub[i][1] = mips_addiu(T0, T0, -1);
+         current.stub[i][2] = mips_bne(T0, R0, -3);
+         current.stub[i][3] = mips_addiu(V1, V1, (int16_t)(i + 1));
+         current.stub[i][4] = mips_jr(STUB_LINK);
+         current.stub[i][5] = mips_nop();
+      }
+      current.exception_limit = 64;
+      current.watchdog = 1u << 22;
+      pro_tlb_entry(31, alias, CODE_PHYS, flags, flags, asid);
+      /* Only the timer, with EXL and ERL clear. */
+      pro(mips_mfc0(K0, CP0_STATUS_REG));
+      pro_li(K1, ~UINT32_C(0xFF06));
+      pro(mips_r(K0, K1, K0, 0, 0x24));             /* and k0, k0, k1 */
+      pro(mips_ori(K0, K0, 0x8001));                /* IM7, IE */
+      pro(mips_mtc0(K0, CP0_STATUS_REG));
+      pro(mips_mfc0(K0, CP0_COUNT_REG));
+      pro(mips_addiu(K0, K0, (int16_t)(20 + rnd(1800))));
+      pro(mips_mtc0(K0, CP0_COMPARE_REG));
+      pro_li(T0, 200 + rnd(400));
+      mapped_call(pc);
+      pro_tlb_pair(31, alias, odd ? CODE_PHYS : variant,
+            (odd ? variant : CODE_PHYS) + 0x1000, flags, flags, asid);
+      pro_li(T0, 200 + rnd(400));
+   }
    else
    {
-      pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, flags, flags, asid);
+      pro_tlb_entry(31, alias, CODE_PHYS, flags, flags, asid);
       if (scenario == ASID || scenario == SWITCH_IN_BLOCK)
       {
-         pro_tlb_entry(30, MAPPED_CODE, VARIANT_PHYS, rw, rw, other);
+         pro_tlb_entry(30, alias, variant, rw, rw, other);
          pro_li(K0, asid);
          pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
       }
       if (scenario == DIRECT_JUMP)
       {
          /* A constant-target jump, independent of the indirect chain path. */
-         pro_tlb_entry(29, MAPPED_CODE + 0x4000, DATA_PHYS, flags, flags, asid);
+         pro_tlb_entry(29, alias + 0x4000, DATA_PHYS, flags, flags, asid);
          current.data[0] = mips_j(pc);
-         pc = MAPPED_CODE + 0x4000;
+         pc = alias + 0x4000;
       }
       if (scenario == SELF_WRITE)
       {
@@ -1177,8 +1289,8 @@ static void generate_mapped(uint64_t seed)
              * replace the same entry as the indexed write. */
             pro(mips_addiu(K0, R0, 31));
             pro(mips_mtc0(K0, CP0_WIRED_REG));
-            pro_tlb_pair(31, MAPPED_CODE, odd ? CODE_PHYS : VARIANT_PHYS,
-                  (odd ? VARIANT_PHYS : CODE_PHYS) + 0x1000, flags, flags, asid);
+            pro_tlb_pair(31, alias, odd ? CODE_PHYS : variant,
+                  (odd ? variant : CODE_PHYS) + 0x1000, flags, flags, asid);
             if (scenario == RANDOM_WRITE)
                current.prologue[current.prologue_count - 1] = 0x42000006; /* TLBWR */
             break;
@@ -1198,24 +1310,24 @@ static void generate_mapped(uint64_t seed)
             break;
          case MIXED_GLOBAL:
             /* Only one G bit is set. Switching ASID must hide the entry. */
-            pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, rw, rw | TLB_G, asid);
+            pro_tlb_entry(31, alias, CODE_PHYS, rw, rw | TLB_G, asid);
             pro_li(K0, other);
             pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
             break;
          case HIDDEN_WRITE:
             /* Write the physical alias while the old block is hidden. */
-            pro_tlb_entry(31, MAPPED_CODE, VARIANT_PHYS, flags, flags, asid);
+            pro_tlb_entry(31, alias, variant, flags, flags, asid);
             mapped_call(pc);
             pro_li(T0, mips_addiu(V0, V0, 4096));
             pro_li(T1, 0xa0000000 + CODE_PHYS + current.stub_offset);
             pro(mips_sw(T0, 0, T1));
-            pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, flags, flags, asid);
+            pro_tlb_entry(31, alias, CODE_PHYS, flags, flags, asid);
             break;
          case SPLIT_SLOT:
-            pro_tlb_pair(31, MAPPED_CODE, CODE_PHYS, VARIANT_PHYS + 0x1000, flags, flags, asid);
+            pro_tlb_pair(31, alias, CODE_PHYS, variant + 0x1000, flags, flags, asid);
             break;
          case INVALID:
-            pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, odd ? flags : TLB_G,
+            pro_tlb_entry(31, alias, CODE_PHYS, odd ? flags : TLB_G,
                   odd ? TLB_G : flags, asid);
             break;
       }
@@ -1232,6 +1344,7 @@ static void generate(uint64_t seed)
    rng_state = seed * UINT64_C(0x2545F4914F6CDD1D) + 1;
    memset(&current, 0, sizeof(current));
    current.stub_offset = STUB_OFFSET;
+   current.variant_phys = VARIANT_PHYS;
    fixup_count = 0;
    pointer_mask = 0;
 
@@ -1358,9 +1471,9 @@ static void prepare(void)
    for (i = 0; i < CODE_SIZE / 4; ++i)
       rdram[CODE_PHYS / 4 + i] = 0x0000000D;              /* BREAK around the body */
    memcpy(&rdram[current.body_phys / 4], current.body, 4 * current.body_count);
-   memcpy(&rdram[VARIANT_PHYS / 4], current.variant, sizeof(current.variant));
+   memcpy(&rdram[current.variant_phys / 4], current.variant, sizeof(current.variant));
    memcpy(&rdram[(CODE_PHYS + current.stub_offset) / 4], current.stub[0], sizeof(current.stub[0]));
-   memcpy(&rdram[(VARIANT_PHYS + current.stub_offset) / 4], current.stub[1], sizeof(current.stub[1]));
+   memcpy(&rdram[(current.variant_phys + current.stub_offset) / 4], current.stub[1], sizeof(current.stub[1]));
    if (current.sp_store)
    {
       g_dev.sp.mem[0x100 / 4] = mips_sw(T0, 0, T1);
@@ -1370,7 +1483,14 @@ static void prepare(void)
    /* Put a different inline instruction at the competing translation.
     * A BREAK there would call the interpreter, which refetches the right
     * word and can hide a JIT lookup of the wrong page. */
-   if (current.cart_pc)
+   if (current.rom_size)
+   {
+      uint8_t *image = cpu_harness_cartridge(current.rom_size);
+      memcpy(image + current.rom_size - 4 * current.rom_words, current.stub[0], 4 * current.rom_words);
+      g_dev.r4300.special_rom = GOLDEN_EYE;
+      ROM_HEADER.destination_code = (char)current.country;
+   }
+   else if (current.cart_pc)
    {
       rdram[(CODE_PHYS + (current.cart_pc & 0xfff)) / 4] = current.stub[1][0];
       cpu_harness_goldeneye(current.country, current.cart_pc, current.stub[0], STUB_WORDS);
@@ -1681,7 +1801,7 @@ static void shrink(void)
 int main(int argc, char **argv)
 {
    static struct snapshot reference;
-   uint64_t seed = 1, count = 1500, i, skipped = 0, failed = 0;
+   uint64_t seed = 1, count = 0, i, skipped = 0, failed = 0;
    int mapped = 0, do_shrink = 0, do_dump = 0, keep_going = 0, a;
 
    for (a = 1; a < argc; ++a)
@@ -1717,6 +1837,8 @@ int main(int argc, char **argv)
       }
    }
 
+   if (!count)
+      count = mapped ? MAPPED_CASES : 1500;
    /* The interpreter against itself checks that a case is deterministic. */
    strict_bookkeeping = engine == ENGINE_PURE || engine == ENGINE_BLOCK_JIT;
    reference_rdram = malloc(CPU_HARNESS_RDRAM_SIZE);

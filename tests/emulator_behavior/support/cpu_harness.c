@@ -106,17 +106,46 @@ static void reserve_rom(void)
    }
    harness_rom = (uint8_t *)window;
 }
+/* Synthetic cartridge images end where an inaccessible page begins, so code
+ * that reads past the end of one faults every time instead of reading
+ * whatever host memory follows. */
+#define HARNESS_CART_MAX 0x40000
+uint8_t *cpu_harness_cartridge(size_t size)
+{
+   static uint8_t *window;
+   uint8_t *image;
+   if (size > HARNESS_CART_MAX || size % 4)
+      abort();
+   if (!window)
+   {
+#ifdef _WIN32
+      window = VirtualAlloc(NULL, HARNESS_CART_MAX + 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+      if (!window || !VirtualAlloc(window, HARNESS_CART_MAX, MEM_COMMIT, PAGE_READWRITE))
+#else
+      void *mapping = mmap(NULL, HARNESS_CART_MAX + 0x10000, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      window = mapping == MAP_FAILED ? NULL : (uint8_t *)mapping;
+      if (!window || mprotect(window, HARNESS_CART_MAX, PROT_READ | PROT_WRITE))
+#endif
+      {
+         perror("cpu_harness: cartridge image");
+         abort();
+      }
+   }
+   image = window + HARNESS_CART_MAX - size;
+   memset(image, 0, size);
+   g_dev.pi.cart_rom.rom = image;
+   g_dev.pi.cart_rom.rom_size = size;
+   return image;
+}
+
 void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words, size_t count)
 {
-   static uint32_t cart[0x40000 / 4];
+   uint8_t *cart = cpu_harness_cartridge(HARNESS_CART_MAX);
    const unsigned base = country == 0x50 ? 0x329f0 : country == 0x4a ? 0x34b70 : 0x34b30;
    const unsigned offset = base + (pc & 0xffffff);
-   if (offset > sizeof(cart) || count > (sizeof(cart) - offset) / 4)
+   if (offset > HARNESS_CART_MAX || count > (HARNESS_CART_MAX - offset) / 4)
       abort();
-   memset(cart, 0, sizeof(cart));
-   memcpy(cart + offset / 4, words, count * 4);
-   g_dev.pi.cart_rom.rom = (uint8_t *)cart;
-   g_dev.pi.cart_rom.rom_size = sizeof(cart);
+   memcpy(cart + offset, words, count * 4);
    g_dev.r4300.special_rom = GOLDEN_EYE;
    ROM_HEADER.destination_code = country;
 }

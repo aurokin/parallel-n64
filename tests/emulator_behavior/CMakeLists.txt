@@ -1143,10 +1143,18 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_threaded
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped
-    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0 --count 104)
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
-    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0 --count 104)
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0)
+  # The same cases through the interpreter, and with host code that does not
+  # chain (0x3fbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
+  # keeps mapped blocks current.
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_threaded
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-threaded --seed 0)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unchained
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0x3fbf --seed 0)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
+    emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")

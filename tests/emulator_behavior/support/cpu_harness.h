@@ -80,7 +80,13 @@ void cpu_harness_set_frame_hook(void (*hook)(void));
  * state the seeding calls below do not reach. */
 void cpu_harness_set_prepare_hook(void (*hook)(void));
 
-/* In a prepare hook, supply a synthetic cartridge for the 0x7f fetch path. */
+/* In a prepare hook, install a zeroed cartridge image of `size` bytes (a
+ * multiple of 4, at most 256 KiB) and return it. An inaccessible page
+ * follows its last byte, so any read past the end faults. */
+uint8_t *cpu_harness_cartridge(size_t size);
+
+/* In a prepare hook, supply a synthetic 256 KiB cartridge for the 0x7f fetch
+ * path, with `words` where `pc` reads in the region `country`. */
 void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words, size_t count);
 
 /* With recovery on, a host fault (SIGSEGV, SIGBUS, SIGFPE, SIGILL) or a hang

@@ -1,0 +1,202 @@
+/* Block JIT: the boundary between the portable engine (bjit.c) and a host
+ * backend. The engine decodes a block into a plan of bjit_insn; a backend
+ * turns the plan into host code. The header is plain C so that the engine
+ * never sees the emitter library. */
+#ifndef M64P_R4300_BJIT_EMIT_H
+#define M64P_R4300_BJIT_EMIT_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* What a block does with one instruction. The inline kinds have the same
+ * names and exactly the semantics of the interpreter's instructions
+ * (mips_instructions.def). */
+enum bjit_kind
+{
+   /* The interpreter's own instruction. */
+   BJ_INTERP,         /* then continue if PC moved to the next instruction */
+   BJ_INTERP_END,     /* then leave the block (branches, ERET, TLB and COP0 writes) */
+
+   BJ_NOP,
+   BJ_ADDU, BJ_SUBU, BJ_AND, BJ_OR, BJ_XOR, BJ_NOR, BJ_SLT, BJ_SLTU, BJ_DADDU, BJ_DSUBU,
+   BJ_ADDIU, BJ_SLTI, BJ_SLTIU, BJ_ANDI, BJ_ORI, BJ_XORI, BJ_LUI, BJ_DADDIU,
+   BJ_SLL, BJ_SRL, BJ_SRA, BJ_SLLV, BJ_SRLV, BJ_SRAV,
+   BJ_DSLL, BJ_DSRL, BJ_DSRA, BJ_DSLL32, BJ_DSRL32, BJ_DSRA32, BJ_DSLLV, BJ_DSRLV, BJ_DSRAV,
+   BJ_MFHI, BJ_MFLO, BJ_MTHI, BJ_MTLO,
+   /* HI and LO only; the rd field is ignored. In the order of their function
+    * codes, 24 to 31. */
+   BJ_MULT, BJ_MULTU, BJ_DIV, BJ_DIVU, BJ_DMULT, BJ_DMULTU, BJ_DDIV, BJ_DDIVU,
+
+   /* Inline until they would raise an exception; then the interpreter's
+    * instruction raises it. */
+   BJ_ADD, BJ_SUB, BJ_DADD, BJ_DSUB, BJ_ADDI, BJ_DADDI,                  /* overflow */
+   /* The conditional traps: TGE TGEU TLT TLTU TEQ TNE with a register, then
+    * the same six with an immediate (TGEI ... TNEI). */
+   BJ_TGE, BJ_TGEU, BJ_TLT, BJ_TLTU, BJ_TEQ, BJ_TNE,
+   BJ_TGEI, BJ_TGEIU, BJ_TLTI, BJ_TLTIU, BJ_TEQI, BJ_TNEI,
+   /* COP1 transfers: inline when Status.CU1 is set, through the register
+    * view tables (bjit_env.fpr_*), which follow Status.FR. */
+   BJ_MFC1, BJ_DMFC1, BJ_MTC1, BJ_DMTC1, BJ_MOV_S, BJ_MOV_D,
+   /* COP1 ADD SUB MUL DIV SQRT ABS NEG (the function code, 0-5 and 7,
+    * selects which): the shared fpu_ops.c function is called directly. */
+   BJ_FARITH_S, BJ_FARITH_D,
+   /* The COP1 conversions and compares: bjit_env.fpu_convert or
+    * fpu_compare does the instruction after the CU1 test. */
+   BJ_FCONVERT, BJ_FCOMPARE,
+   /* Memory: inline for RDRAM through kseg0 or kseg1. */
+   BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
+   BJ_LWL, BJ_LWR, BJ_LDL, BJ_LDR, BJ_LWC1, BJ_LDC1,
+   BJ_SB, BJ_SH, BJ_SW, BJ_SD,
+   BJ_SWL, BJ_SWR, BJ_SDL, BJ_SDR, BJ_SWC1, BJ_SDC1,
+
+   /* Branches: followed in the plan by their delay slot, which ends the
+    * block. `target` is the destination, except for BJ_JR (register rs). */
+   BJ_BEQ, BJ_BNE, BJ_BLEZ, BJ_BGTZ, BJ_BLTZ, BJ_BGEZ, BJ_J, BJ_JR,
+   /* BC1F and BC1T, likely or not: FCR31's condition bit, behind the CU1
+    * test, which comes before the delay slot. */
+   BJ_BC1F, BJ_BC1T
+};
+
+struct bjit_insn
+{
+   uint32_t op;       /* the instruction word */
+   uint32_t addr;     /* its virtual address */
+   uint32_t target;   /* branches: destination */
+   uint8_t kind;      /* enum bjit_kind */
+   uint8_t likely;    /* branches: the slot runs only when taken */
+   uint8_t link;      /* branches: register that receives the return address, or 0 */
+   uint8_t may_store; /* run by the interpreter, it may write memory */
+};
+
+#define BJIT_IS_BRANCH(kind) ((kind) >= BJ_BEQ)
+#define BJIT_IS_TRAPPING(kind) ((kind) >= BJ_ADD && (kind) <= BJ_DADDI)
+#define BJIT_IS_LOAD(kind)   ((kind) >= BJ_LB && (kind) <= BJ_LDC1)
+#define BJIT_IS_STORE(kind)  ((kind) >= BJ_SB && (kind) <= BJ_SDC1)
+/* The partial loads and stores, which merge with the register or memory. */
+#define BJIT_IS_UNALIGNED(kind) (((kind) >= BJ_LWL && (kind) <= BJ_LDR) || ((kind) >= BJ_SWL && (kind) <= BJ_SDR))
+#define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
+#define BJIT_IS_FPU_ARITH(kind) ((kind) == BJ_FARITH_S || (kind) == BJ_FARITH_D)
+#define BJIT_IS_FPU_CALL(kind) ((kind) == BJ_FCONVERT || (kind) == BJ_FCOMPARE)
+/* The memory and transfer kinds that test Status.CU1 first. */
+#define BJIT_IS_COP1(kind)   (BJIT_IS_FPU_MOVE(kind) || (kind) == BJ_LWC1 || (kind) == BJ_LDC1 \
+                              || (kind) == BJ_SWC1 || (kind) == BJ_SDC1)
+#define BJIT_IS_INTERP(kind) ((kind) <= BJ_INTERP_END)
+#define BJIT_IS_MULDIV(kind) ((kind) >= BJ_MULT && (kind) <= BJ_DDIVU)
+#define BJIT_IS_TRAP(kind)   ((kind) >= BJ_TGE && (kind) <= BJ_TNEI)
+
+/* One slot of the chain table: the host code of the block at `vaddr`. A
+ * block that ends without having called C looks the next PC up here and
+ * jumps straight to its block. Mapped blocks guard their own entry. An empty
+ * slot holds an address no aligned PC equals. */
+struct bjit_chain_entry
+{
+   uint32_t vaddr;
+   uint32_t unused;
+   void *code;
+};
+#define BJIT_CHAIN_BITS  14
+#define BJIT_CHAIN_EMPTY 1u
+
+/* Where the machine state lives and what generated code may call. Calls go
+ * through these pointers, never to a fixed distance from the code. */
+struct bjit_env
+{
+   int64_t *reg;                 /* the 32 general registers */
+   int64_t *hi, *lo;
+   uint32_t *pc;
+   unsigned int *delay_slot;
+   uint8_t *rdram;               /* host-endian 32-bit words */
+   uint8_t *code_page;           /* one byte per 4 KiB of RDRAM: nonzero if a block reads it */
+   uint32_t *cp0_status;
+   /* The COP1 register views, 32 pointers each (cp1.c, set_fpr_pointers):
+    * 32-bit transfers, 64-bit transfers and the fs of MOV, the register
+    * itself (fd of MOV). They change with Status.FR, so code reads the
+    * pointer at run time and never holds a pointee's address. */
+   void **fpr_simple, **fpr_double, **fpr_full;
+   /* fs of a single-precision operation (reg_cop1_fs_simple). */
+   void **fpr_fs_simple;
+   /* The shared FPU arithmetic (fpu_ops.h): it updates FCR31 and returns
+    * zero when the instruction must take a floating-point exception. */
+   int (*fpu_arith_s)(int op, uint32_t fs, uint32_t ft, uint32_t *result);
+   int (*fpu_arith_d)(int op, uint64_t fs, uint64_t ft, uint64_t *result);
+   /* COP1_EXCEPTION(): the exception an arithmetic instruction takes when
+    * fpu_arith_* returned zero. PC (and the delay-slot flag) are set. */
+   void (*cop1_exception)(void);
+   uint64_t *fpu_result;         /* where fpu_arith_* writes its result */
+   /* A conversion or compare, given its instruction word, after the CU1
+    * test: operands, FCR31 and fd as the interpreter's instruction; zero
+    * when it must take a floating-point exception (nothing else done). */
+   int (*fpu_convert)(uint32_t op);
+   int (*fpu_compare)(uint32_t op);
+   uint32_t *fcr31;
+
+   /* Handler tables indexed by address >> 16, and the handlers that mean
+    * "plain RDRAM", by access size: byte, half, word, doubleword. */
+   void (**readmem[4])(void);
+   void (**writemem[4])(void);
+   void (*read_rdram[4])(void);
+   void (*write_rdram[4])(void);
+   /* With inline_mapped nonzero, an access whose page has the handlers
+    * that translate through the TLB (read_nomem ...) looks the page up in
+    * tlb_LUT_r or tlb_LUT_w, 1 << 20 entries, as virtual_to_physical_address
+    * does, and continues inline when the entry is present and the physical
+    * page is plain RDRAM. */
+   int inline_mapped;
+   void (*read_nomem[4])(void);
+   void (*write_nomem[4])(void);
+   uint32_t *tlb_lut_r, *tlb_lut_w;
+
+   /* One interpreter instruction at PC; `next` is the address after it.
+    * Nonzero: leave the block. The _store forms are for instructions that
+    * may write memory (bjit_insn.may_store). */
+   int (*step)(uint32_t next);
+   int (*step_store)(uint32_t next);
+   /* One interpreter instruction at PC, as a delay slot. */
+   void (*slot)(void);
+   void (*slot_store)(void);
+   /* The end of a branch, after its delay slot. */
+   void (*branch_tail)(uint32_t taken, uint32_t target);
+
+   /* For the end of a branch done inline (inline_tail nonzero): Count and
+    * its lazy base, the next event, the delay-slot exception marker, the
+    * Count units per instruction, and the function that takes an event. */
+   int inline_tail;
+   uint32_t *count, *last_addr, *next_interrupt, *skip_jump;
+   const unsigned *count_per_op;
+   void (*interrupt)(void);
+   /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
+   struct bjit_chain_entry *chain;
+
+   /* With check_source nonzero, a block compares the words it was made
+    * from with memory whenever it is entered, from the dispatcher or from
+    * another block. If they differ it sets *source_changed and leaves
+    * before running anything, with PC still its own address. */
+   int check_source;
+   int *source_changed;
+};
+
+/* Nonzero when this build has a backend for the host and it started. */
+int bjit_backend_init(const struct bjit_env *env);
+void bjit_backend_shutdown(void);
+
+/* Host code for `count` instructions, or NULL. A block that ends in a branch
+ * has the branch and its slot as its last two instructions. `words` points to their
+ * backing memory. A nonzero `mapping` is the expected read LUT entry
+ * for the virtual page. Guard chained entry independently of check_source.
+ * A miss leaves PC at the target for the dispatcher to translate again. */
+void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
+      const uint32_t *words, uint32_t mapping);
+void bjit_backend_release(void *code);
+
+/* Runs a block; returns when it leaves. PC is the block's address on entry
+ * and the next instruction to execute on return. */
+void bjit_backend_enter(void *code);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* M64P_R4300_BJIT_EMIT_H */

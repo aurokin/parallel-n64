@@ -1130,12 +1130,31 @@ else()
     SKIP_REGULAR_EXPRESSION "^SKIP:")
 endif()
 
-# Three-engine CPU harness (support/cpu_harness.h): the core's r4300, memory
-# and device sources run short MIPS programs on the pure interpreter, the
-# cached interpreter and the Hacktarux recompiler, with frontend and plugins
-# stubbed. The recompiler's entry glue is GNU inline assembly for x86-64.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+# CPU engine harness (support/cpu_harness.h): the core's r4300, memory and
+# device sources run short MIPS programs on the pure interpreter, the cached
+# interpreter, the Hacktarux recompiler and the block JIT, with frontend and
+# plugins stubbed. The recompiler's entry glue is GNU inline assembly for
+# x86-64 Linux, so it is in the x86-64 Linux harness only; the block JIT's
+# backend is the host's (x86-64 or AArch64). The AArch64 harness is for a
+# cross build run under an emulator such as qemu-user, and the Windows one
+# (MinGW-w64, x86-64) for the block JIT's Win64 calling convention, run
+# under wine or on Windows.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  set(CPU_HARNESS_HOST x64)
+  set(CPU_HARNESS_BJIT_BACKEND bjit_x64.cpp)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  set(CPU_HARNESS_HOST a64)
+  set(CPU_HARNESS_BJIT_BACKEND bjit_a64.cpp)
+else()
+  set(CPU_HARNESS_HOST "")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST STREQUAL "x64")
+  set(CPU_HARNESS_DYNAREC ON)
+else()
+  set(CPU_HARNESS_DYNAREC OFF)
+endif()
+if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
+    OR (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CPU_HARNESS_HOST STREQUAL "x64"))
    AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   set(CPU_HARNESS_CORE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
   set(CPU_HARNESS_SOURCES
@@ -1165,9 +1184,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/r4300/pure_interp.c ${CPU_HARNESS_CORE}/r4300/r4300_core.c
     ${CPU_HARNESS_CORE}/r4300/recomp.c ${CPU_HARNESS_CORE}/r4300/reset.c
     ${CPU_HARNESS_CORE}/r4300/tlb.c ${CPU_HARNESS_CORE}/r4300/empty_dynarec.c
-    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
-    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
-    ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c
+    ${CPU_HARNESS_CORE}/r4300/bjit/bjit.c ${CPU_HARNESS_CORE}/r4300/bjit/${CPU_HARNESS_BJIT_BACKEND}
     ${CPU_HARNESS_CORE}/dd/dd_controller.c ${CPU_HARNESS_CORE}/dd/dd_rom.c
     ${CPU_HARNESS_CORE}/dd/dd_disk.c
     ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
@@ -1181,6 +1198,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_CORE}/pi/cart_rom.c
     support/cpu_harness.c
   )
+  if(CPU_HARNESS_DYNAREC)
+    list(APPEND CPU_HARNESS_SOURCES
+      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
+      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
+      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c)
+  endif()
   add_library(emu_cpu_harness STATIC ${CPU_HARNESS_SOURCES})
   target_include_directories(emu_cpu_harness PUBLIC
     "${CPU_HARNESS_CORE}" "${CPU_HARNESS_CORE}/api"
@@ -1188,9 +1211,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(emu_cpu_harness PUBLIC
     M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__ INLINE=inline
-    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION
-    DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
-  target_compile_options(emu_cpu_harness PUBLIC -fcommon -msse2 -w)
+    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION)
+  target_compile_options(emu_cpu_harness PUBLIC -fcommon -w)
+  if(CPU_HARNESS_DYNAREC)
+    target_compile_definitions(emu_cpu_harness PUBLIC
+      DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
+    target_compile_options(emu_cpu_harness PUBLIC -msse2)
+  endif()
   # The recompiler's build-time switches (off by default, as in the core).
   option(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION "Harness recompiler checks base bits 63:32 inline" OFF)
   if(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION)
@@ -1200,13 +1227,58 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   if(NOT EMU_DYNAREC_FPU_INLINE)
     target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_FPU_INLINE=0)
   endif()
-  target_link_libraries(emu_cpu_harness PUBLIC m z pthread dl)
+  # Every entry into block JIT code goes through the harness's check of the
+  # callee-saved registers (cpu_harness.c, checked_call).
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    target_link_options(emu_cpu_harness INTERFACE -Wl,--wrap=bjit_backend_enter)
+  endif()
+  include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
+  if(WIN32)
+    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit)
+  elseif(CPU_HARNESS_DYNAREC)
+    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m z pthread dl)
+  else()
+    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m pthread dl)
+  endif()
 
-  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat)
+  # Tests of the x86-64 recompiler itself; elsewhere its runs would be the
+  # cached interpreter's (cpu_harness.c), which these tests do not describe.
+  set(CPU_TESTS_RECOMPILER_ONLY
+    code_store_interrupt opaque_resume interior_entry compile_history
+    dma_code_invalidation fpu_workload)
+  # Tests that fork, which Windows cannot.
+  set(CPU_TESTS_POSIX_ONLY
+    compile_history opaque_resume frame_end_savestate reset_state start_state
+    reset_frame_end)
+  # Under an emulator (the AArch64 harness under qemu-user, the Windows one
+  # under wine) everything may run several times slower, and code generation
+  # slower still: longer limits.
+  if(CMAKE_CROSSCOMPILING_EMULATOR)
+    set(CPU_TEST_TIMEOUT 600)
+    set(CPU_FUZZ_TIMEOUT 1800)
+    set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
+  else()
+    set(CPU_TEST_TIMEOUT 60)
+    set(CPU_FUZZ_TIMEOUT 300)
+    set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
+  endif()
+  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write)
+    if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
+      continue()
+    endif()
+    if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
+      continue()
+    endif()
     add_executable(emu_unit_cpu_${cpu_test}_test emu_unit_cpu_${cpu_test}_test.c)
     target_link_libraries(emu_unit_cpu_${cpu_test}_test PRIVATE emu_cpu_harness)
     add_test(NAME emu.unit.cpu_${cpu_test} COMMAND emu_unit_cpu_${cpu_test}_test)
-    set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT 60)
+    set_tests_properties(emu.unit.cpu_${cpu_test} PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+      ENVIRONMENT "${CPU_TEST_ENV}")
+    # The block JIT must do everything the pure interpreter does, so each of
+    # these tests runs a second time with the interpreter's runs given to it.
+    add_test(NAME emu.unit.cpu_${cpu_test}.block_jit COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test}.block_jit PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+      ENVIRONMENT "CPU_HARNESS_PURE_AS_BLOCK_JIT=1;${CPU_TEST_ENV}")
     # The same program with every RDRAM access on the RDRAM guard's slow
     # paths (rdram_guard_route_all): the guard turns rarely used slow paths
     # into hot ones, so they must agree with the inline paths. The guard's
@@ -1214,7 +1286,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     if(NOT cpu_test STREQUAL "rdram_guard")
       add_test(NAME emu.unit.cpu_${cpu_test}.all_guarded COMMAND emu_unit_cpu_${cpu_test}_test)
       set_tests_properties(emu.unit.cpu_${cpu_test}.all_guarded PROPERTIES
-        TIMEOUT 60 ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=1")
+        TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=1;${CPU_TEST_ENV}")
     endif()
   endforeach()
 
@@ -1240,6 +1312,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
     ${CPU_HARNESS_DEFINITIONS} CPU_TIMING_INSTRUMENT)
   target_compile_options(emu_cpu_harness_timing PUBLIC ${CPU_HARNESS_OPTIONS})
   target_link_libraries(emu_cpu_harness_timing PUBLIC ${CPU_HARNESS_LIBRARIES})
+  # The block JIT's entry check wraps bjit_backend_enter at link time.
+  get_target_property(CPU_HARNESS_LINK_OPTIONS emu_cpu_harness INTERFACE_LINK_OPTIONS)
+  if(CPU_HARNESS_LINK_OPTIONS)
+    target_link_options(emu_cpu_harness_timing INTERFACE ${CPU_HARNESS_LINK_OPTIONS})
+  endif()
 
   add_executable(emu_unit_cpu_timing_model_test emu_unit_cpu_timing_model_test.c)
   target_link_libraries(emu_unit_cpu_timing_model_test PRIVATE emu_cpu_harness_timing)
@@ -1266,4 +1343,61 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
   set_tests_properties(emu.unit.cpu_timing_analysis PROPERTIES TIMEOUT 60
     FIXTURES_REQUIRED cpu_timing_instrument_output
     ENVIRONMENT "CPU_TIMING_INSTRUMENT_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/cpu_timing_count_trace.jsonl")
+
+  # The plain cop1_fast_paths run is nearly all the x86-64 recompiler
+  # compiling section A's 155,360 operations (its code buffer grows 8 KB at
+  # a time, each step a new mapping and a copy): 25 s alone on an idle host,
+  # about twice that on a loaded one. 180 s is three times the loaded time.
+  # Its .block_jit variant compares with the pure interpreter instead and
+  # takes about 5 s.
+  if(CPU_TEST_TIMEOUT LESS 180)
+    set_tests_properties(emu.unit.cpu_cop1_fast_paths PROPERTIES TIMEOUT 180)
+  endif()
+
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    add_executable(emu_unit_bjit_x64_reach_test emu_unit_bjit_x64_reach_test.c)
+    target_link_libraries(emu_unit_bjit_x64_reach_test PRIVATE emu_cpu_harness)
+    add_test(NAME emu.unit.bjit_x64_reach COMMAND emu_unit_bjit_x64_reach_test)
+    set_tests_properties(emu.unit.bjit_x64_reach PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT})
+  endif()
+
+  # Differential fuzzer: random machine states and instruction streams, an
+  # engine against the pure interpreter. Longer runs and other engines:
+  #   emu_unit_cpu_engine_fuzz_test --engine NAME --seed N --count N
+  add_executable(emu_unit_cpu_engine_fuzz_test emu_unit_cpu_engine_fuzz_test.c)
+  target_link_libraries(emu_unit_cpu_engine_fuzz_test PRIVATE emu_cpu_harness)
+  # The reference against itself: a case must be deterministic for a
+  # comparison with another engine to mean anything.
+  # Not a test: times the engines on one integer workload.
+  add_executable(emu_bench_cpu_engines emu_bench_cpu_engines.c)
+  target_link_libraries(emu_bench_cpu_engines PRIVATE emu_cpu_harness)
+
+  add_test(NAME emu.unit.cpu_engine_fuzz_reference
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine pure_interpreter --count 400)
+  # The commit gate of the block JIT: host code with everything inline; the
+  # same without the per-run source check, so that invalidation alone keeps
+  # blocks current; and blocks run through the interpreter, which checks
+  # block formation and the dispatcher apart from the host backend.
+  add_test(NAME emu.unit.cpu_engine_fuzz_block_jit
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --count 2000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_unverified
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --seed 100001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_threaded
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0)
+  # The same cases through the interpreter, and with host code that does not
+  # chain (0x3fbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
+  # keeps mapped blocks current.
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_threaded
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-threaded --seed 0)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unchained
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0x3fbf --seed 0)
+  set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
+    emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
+    emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
+    emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
+    PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
 endif()

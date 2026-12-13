@@ -235,12 +235,12 @@ static void setup_variables(void)
       { "parallel-n64-cpucore",
 #ifdef DYNAREC
 #if defined(IOS)
-         "CPU Core; cached_interpreter|pure_interpreter|dynamic_recompiler" },
+         "CPU Core; cached_interpreter|pure_interpreter|dynamic_recompiler|block_jit" },
 #else
-         "CPU Core; dynamic_recompiler|cached_interpreter|pure_interpreter" },
+         "CPU Core; dynamic_recompiler|cached_interpreter|pure_interpreter|block_jit" },
 #endif
 #else
-         "CPU Core; cached_interpreter|pure_interpreter" },
+         "CPU Core; cached_interpreter|pure_interpreter|block_jit" },
 #endif
       {"parallel-n64-audio-buffer-size",
          "Audio Buffer Size (restart); 2048|1024"},

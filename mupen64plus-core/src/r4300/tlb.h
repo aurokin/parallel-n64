@@ -89,6 +89,8 @@ static inline int tlb_set_status(uint32_t status)
 
 void tlb_unmap(tlb *entry);
 void tlb_map(tlb *entry);
+/* Fixed cartridge mapping, or zero when normal TLB lookup applies. */
+uint32_t tlb_rom_address(const struct r4300_core *r4300, uint32_t addresse);
 uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w);
 
 /* The physical address a load from `vaddr` read: kseg0/kseg1 directly,

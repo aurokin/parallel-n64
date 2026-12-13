@@ -26,6 +26,7 @@
 #include "api/callbacks.h"
 #include "api/debugger.h"
 #include "api/m64p_types.h"
+#include "bjit/bjit.h"
 #include "cached_interp.h"
 #include "exception.h"
 #include "cp0_private.h"
@@ -116,9 +117,14 @@ void r4300_init(void)
 
     if (r4300emu == CORE_PURE_INTERPRETER)
     {
-        DebugMessage(M64MSG_INFO, "Starting R4300 emulator: Pure Interpreter");
+        /* The block JIT keeps the interpreter's state model and adds its
+         * blocks on top. */
+        DebugMessage(M64MSG_INFO, r4300_block_jit ? "Starting R4300 emulator: Block JIT"
+                                                  : "Starting R4300 emulator: Pure Interpreter");
         r4300emu = CORE_PURE_INTERPRETER;
         pure_interpreter_init();
+        if (r4300_block_jit)
+            bjit_init();
     }
 #if defined(DYNAREC)
     else if (r4300emu >= 2)
@@ -153,7 +159,14 @@ void r4300_execute(void)
 {
     if (r4300emu == CORE_PURE_INTERPRETER)
     {
-        pure_interpreter();
+        if (r4300_block_jit)
+        {
+            bjit_execute();
+            if (stop)
+                bjit_shutdown();
+        }
+        else
+            pure_interpreter();
     }
 #if defined(DYNAREC)
     else if (r4300emu >= 2)

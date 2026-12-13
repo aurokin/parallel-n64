@@ -30,6 +30,7 @@ ENGINES = {
     "dynamic_recompiler": "Dynamic Recompiler",
     "cached_interpreter": "Cached Interpreter",
     "pure_interpreter": "Pure Interpreter",
+    "block_jit": "Block JIT",
 }
 # RSP plugin option value -> the name the core logs when it starts that RSP.
 RSPS = {

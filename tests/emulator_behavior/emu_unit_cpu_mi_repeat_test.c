@@ -18,6 +18,7 @@
 #include "r4300/cached_interp.h"
 #include "r4300/mi_controller.h"
 #include "r4300/r4300_core.h"
+#include "ri/rdram_guard.h"
 
 #define CODE 0x00001000u
 #define BUF 0x00100000u        /* physical; buffers of 256 bytes from here */
@@ -240,8 +241,9 @@ static void check_clears(enum cpu_engine e)
    ok &= check_buffer(e, "first uncached SD", 1, 16, VALUE, VALUE);
    ok &= check_buffer(e, "second uncached SD", 2, 8, VALUE, 0);
    /* The interpreters always call the handlers; the recompiler calls them
-    * only for the repeated store. */
-   if (e == ENGINE_DYNAREC)
+    * only for the repeated store, unless the RDRAM guard is routing every
+    * store to them (the *.all_guarded run), when the count shows nothing. */
+   if (e == ENGINE_DYNAREC && !rdram_guard_pending())
       ok &= check_value(e, "recompiler handler calls", handler_calls, 1);
    failures += !ok;
    printf("%s %-18s a cached store leaves repeat mode set; the next uncached one clears it\n",
@@ -287,7 +289,7 @@ static void check_inactive(enum cpu_engine e)
    ok &= check_buffer(e, "SD", 3, 8, VALUE, 0);
    ok &= check_buffer(e, "SD after set and clear", 4, 8, VALUE, 0);
    ok &= check_buffer(e, "cached SD", 5, 8, VALUE, 0);
-   if (e == ENGINE_DYNAREC)
+   if (e == ENGINE_DYNAREC && !rdram_guard_pending())   /* as above */
       ok &= check_value(e, "recompiler handler calls", handler_calls, 0);
    failures += !ok;
    printf("%s %-18s stores with repeat mode clear write only their bytes\n",

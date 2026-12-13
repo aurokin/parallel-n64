@@ -79,7 +79,10 @@ uint32_t jump_to_address;
  * may leave through jump_to, whose dyna_jump returns straight into the
  * target's native code, past gencallinterp's own clearing. A flag left set
  * made a later fault in a native delay slot both return to the vector and
- * arm skip_jump, so the vector's first instructions ran twice. */
+ * arm skip_jump, so the vector's first instructions ran twice.
+ * Under the recompiler a target that does not translate goes through
+ * dynarec_jump_after_interrupt_check, which also runs the branch's interrupt
+ * check; the branch then ends there. */
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(void) \
    { \
@@ -102,6 +105,7 @@ uint32_t jump_to_address;
          dyna_interp = 0; \
          if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
+            if (dynarec_jump_after_interrupt_check(take_jump ? jump_target : PC->addr)) return; \
             jump_to(take_jump ? jump_target : PC->addr); \
          } \
          else if (take_jump && !skip_jump) \
@@ -139,10 +143,12 @@ uint32_t jump_to_address;
          dyna_interp = 0; \
          if (take_jump && !skip_jump) \
          { \
+            if (dynarec_jump_after_interrupt_check(jump_target)) return; \
             jump_to(jump_target); \
          } \
          else if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
+            if (dynarec_jump_after_interrupt_check(PC->addr)) return; \
             jump_to(PC->addr); \
          } \
       } \
@@ -792,6 +798,51 @@ static void enter_block(uint32_t addr)
    PC=actual->block+((addr-actual->start)>>2);
 
    if (r4300emu == CORE_DYNAREC) dyna_jump();
+}
+
+/* The recompiler runs some jumps through this file's interpreter: branches in
+ * the last word of a page (gencallinterp) and ERET. Their target is fetched as
+ * the next instruction, after the jump's interrupt check, as in the pure
+ * interpreter and in the recompiler's own branches, which check before
+ * jump_to. jump_to translates at once, so for a target that does not translate
+ * the fetch exception came ahead of a due interrupt. For such a target this
+ * runs the check first, with PC standing at the target as the recompiler's
+ * fake_instr does, then jumps; the fetch exception follows only if nothing
+ * else took over. Returns 1 when it has done both, so the caller ends without
+ * its own check; 0 when the target translates, is unaligned (the address
+ * error is raised by the jump itself in every engine) or another engine runs. */
+static struct precomp_instr interrupt_check_instr;
+
+int dynarec_fetch_faults(uint32_t target)
+{
+#ifdef HAVE_DYNAREC_HACKTARUX
+   return r4300emu == CORE_DYNAREC && !(target & 3) && !fetch_translates(target);
+#else
+   (void)target;
+   return 0;
+#endif
+}
+
+int dynarec_jump_after_interrupt_check(uint32_t target)
+{
+#ifdef HAVE_DYNAREC_HACKTARUX
+   if (!dynarec_fetch_faults(target))
+      return 0;
+   last_addr = target;
+   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+   {
+      interrupt_check_instr.addr = target;
+      PC = &interrupt_check_instr;
+      gen_interrupt();
+      if (PC != &interrupt_check_instr)
+         return 1;   /* an interrupt, reset or state load moved on */
+   }
+   jump_to(target);
+   return 1;
+#else
+   (void)target;
+   return 0;
+#endif
 }
 
 void init_blocks(void)

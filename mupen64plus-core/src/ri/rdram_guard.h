@@ -40,7 +40,14 @@
  *    rdram_guard_read_tag (loads): while nothing relevant is marked that is
  *    the plain RDRAM test it always made. Otherwise it consults
  *    rdram_guard_page / rdram_guard_read_page and calls the handler only for
- *    a marked 4 KiB page.
+ *    a marked 4 KiB page. Loads, and 32-bit x86 stores, mask with
+ *    RDRAM_GUARD_SEGMENT_MASK. x86-64 stores mask with rdram_store_mask, the
+ *    MI repeat mode gate (mi_repeat_mode_changed). It is
+ *    RDRAM_GUARD_REPEAT_SEGMENT_MASK while repeat mode is set, so bit 29
+ *    survives and a kseg1 store fails both compares and reaches its handler.
+ *    Whatever a tag holds while busy must have a bit outside every mask.
+ *  - MI repeat mode: the handler fills up to 128 bytes and orders the fill
+ *    as a DMA write (write_rdram_repeat).
  *  - DMA: rdram_guard_before_dma (writes) and rdram_guard_before_dma_read
  *    (reads) for PI, SI, AI, CPU-started SP DMA, both RSPs, cheats.
  *  - The frontend: once it holds the RDRAM pointer, the core drains at every
@@ -61,9 +68,17 @@ extern "C" {
 #define RDRAM_GUARD_PAGE_SHIFT 12
 #define RDRAM_GUARD_PAGES      (RDRAM_GUARD_SIZE >> RDRAM_GUARD_PAGE_SHIFT)
 #define RDRAM_GUARD_BANKS      (RDRAM_GUARD_SIZE >> 16)
+/* Address masks of the x86 recompiler's inline RDRAM tests, each used with
+ * up to RDRAM_GUARD_ALIGN_MASK alignment bits. The plain mask drops bit 29,
+ * so kseg0 and kseg1 RDRAM both mask to 0x80000000. The repeat mask keeps it,
+ * so a kseg1 store masks to 0xA0000000. */
+#define RDRAM_GUARD_SEGMENT_MASK        0xDF800000u
+#define RDRAM_GUARD_REPEAT_SEGMENT_MASK 0xFF800000u
+#define RDRAM_GUARD_ALIGN_MASK          7u
 /* Value of the tags while nothing relevant is marked: the result of
- * (address & 0xDF800000) for a kseg0/kseg1 RDRAM address. Any other value
- * makes that comparison fail for every address. */
+ * (address & RDRAM_GUARD_SEGMENT_MASK) for a kseg0/kseg1 RDRAM address. A
+ * busy tag must have a bit outside every mask, so that no address, kuseg ones
+ * included, can match it (rdram_guard.c checks its own at compile time). */
 #define RDRAM_GUARD_IDLE_TAG   0x80000000u
 
 /* Page flags: rdram_guard_page holds INPUT (any mark) and OUTPUT bits;

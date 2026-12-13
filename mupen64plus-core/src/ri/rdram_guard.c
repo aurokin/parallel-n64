@@ -16,8 +16,9 @@
  * is set, when x86-64 stores use the mask in rdram_store_mask (see
  * mi_repeat_mode_changed). Bit 22 is never kept, so no address matches. */
 #define PENDING_TAG 0x00400000u
-/* Fails to compile unless PENDING_TAG has a bit outside the widest mask. */
-typedef char pending_tag_outside_every_mask[(PENDING_TAG & ~(0xFF800000u | 7u)) ? 1 : -1];
+/* Fails to compile unless PENDING_TAG has a bit outside every inline mask. */
+typedef char pending_tag_outside_every_mask[(PENDING_TAG & ~(RDRAM_GUARD_SEGMENT_MASK
+   | RDRAM_GUARD_REPEAT_SEGMENT_MASK | RDRAM_GUARD_ALIGN_MASK)) ? 1 : -1];
 
 #define DOUBLEWORDS     (RDRAM_GUARD_SIZE >> 3)
 #define BITMAP_WORDS    (DOUBLEWORDS / 64)

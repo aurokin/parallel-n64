@@ -41,6 +41,9 @@ void cpu_harness_set_boot(const uint32_t *words, size_t count);
 
 /* Installs the stop and hook write handlers; a hard reset rebuilds the
  * memory map (poweron_device), so a hook that resets must call it again. */
+/* Whether this is an *.all_guarded run (EMU_CPU_HARNESS_GUARD_ALL=1), in
+ * which every RDRAM access takes the RDRAM guard's handlers. */
+int cpu_harness_all_guarded(void);
 void cpu_harness_install_handlers(void);
 
 /* Ends the run from a hook, as a store to CPU_HARNESS_STOP does. */

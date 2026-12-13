@@ -212,7 +212,7 @@ void mi_repeat_mode_changed(struct r4300_core* r4300)
    static void (*const handlers[4])(void) =
       { write_rdramb, write_rdramh, write_rdram, write_rdramd };
    const int armed = (r4300->mi.regs[MI_INIT_MODE_REG] & MI_MODE_REPEAT) != 0;
-   const uint32_t segment = armed ? UINT32_C(0xFF800000) : UINT32_C(0xDF800000);
+   const uint32_t segment = armed ? RDRAM_GUARD_REPEAT_SEGMENT_MASK : RDRAM_GUARD_SEGMENT_MASK;
    unsigned int size;
 
    for (size = 0; size < 4; ++size)

@@ -1071,7 +1071,7 @@ static void gencheck_rdram_access(const uint32_t *tag, const uint8_t *pages, uin
       and_xreg32_m32rel(EAX, (unsigned int *)mask);
    else
 #endif
-      and_eax_imm32(0xDF800000 | align);
+      and_eax_imm32(RDRAM_GUARD_SEGMENT_MASK | align);
 #ifdef __x86_64__
    cmp_xreg32_m32rel(EAX, (unsigned int *)tag);
 #else
@@ -1125,7 +1125,7 @@ static void gencheck_rdram_load_reg(int gpr1, int gpr2, int base1, void (**table
 {
    unsigned int unguarded, not_rdram;
 
-   and_reg32_imm32(gpr1, 0xDF800000 | align);
+   and_reg32_imm32(gpr1, RDRAM_GUARD_SEGMENT_MASK | align);
    cmp_xreg32_m32rel(gpr1, (unsigned int *)&rdram_guard_read_tag);
    je_rj(0);
    unguarded = code_length;
@@ -2799,7 +2799,7 @@ static void gen_direct_word_access(int store, int cop1)
       and_xreg32_m32rel(11, &g_dev.r4300.recomp.rdram_store_mask[2]);
    else
    {
-      put8(0x41); and_reg32_imm32(3, 0xdf800003);
+      put8(0x41); and_reg32_imm32(3, RDRAM_GUARD_SEGMENT_MASK | 3);
    }
    put8(0x41); cmp_reg32_imm32(3, 0x80000000);
    if (store) {

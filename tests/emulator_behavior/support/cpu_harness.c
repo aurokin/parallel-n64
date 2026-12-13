@@ -147,10 +147,15 @@ void cpu_harness_write_word(uint32_t physical_address, uint32_t value) { harness
 /* EMU_CPU_HARNESS_GUARD_ALL=1 runs every program with all RDRAM routed
  * through the RDRAM guard's slow paths (rdram_guard_route_all): the CTest
  * variants named *.all_guarded expect the same results as the plain run. */
-static void route_all_if_requested(void)
+int cpu_harness_all_guarded(void)
 {
    const char *env = getenv("EMU_CPU_HARNESS_GUARD_ALL");
-   if (env && *env == '1')
+   return env && *env == '1';
+}
+
+static void route_all_if_requested(void)
+{
+   if (cpu_harness_all_guarded())
       rdram_guard_route_all(1);
 }
 

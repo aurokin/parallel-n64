@@ -92,6 +92,14 @@ unsigned int get_r4300_emumode(void);
 void invalidate_r4300_cached_code(uint32_t address, size_t size);
 
 
+/* The frontend may have written RDRAM through the pointer from
+ * retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM), which reports no ranges.
+ * Drops all decoded code. Call it only while the emulation is parked at a
+ * frame end (as retro_unserialize runs), after the engine has started. The
+ * libretro layer calls it at the points its contract names (libretro.c,
+ * frontend_has_rdram). */
+void r4300_frontend_wrote_rdram(void);
+
 /* Writers report physical bytes. Include both aliases and every word
  * touched, including a final partial instruction at an unaligned end. */
 static inline void invalidate_r4300_physical_range(uint32_t address, size_t size)

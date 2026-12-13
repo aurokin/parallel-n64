@@ -53,15 +53,12 @@ void push_audio_samples_via_libretro(void *u, const void *b, size_t s) { (void)u
 STUB(parallelInitiateGFX) STUB(parallelViWidthChanged) STUB(parallelViStatusChanged)
 STUB(parallelUpdateScreen) STUB(parallelShowCFB) STUB(parallelSetRenderingCallback)
 STUB(parallelRomOpen) STUB(parallelRomClosed) STUB(parallelReadScreen2)
-STUB(parallelRSPSetState) STUB(parallelRSPRomClosed) STUB(parallelRSPPluginGetVersion)
-STUB(parallelRSPInitiateRSP) STUB(parallelRSPGetState) STUB(parallelRSPDoRspCycles)
 STUB(parallelProcessRDPList) STUB(parallelProcessDList) STUB(parallelPluginGetVersion)
 STUB(parallelMoveScreen) STUB(parallelFBWrite) STUB(parallelFBRead)
 STUB(parallelFBGetFrameBufferInfo) STUB(parallelChangeWindow)
-STUB(cxd4SetState) STUB(cxd4RomClosed) STUB(cxd4PluginGetVersion)
-STUB(cxd4InitiateRSP) STUB(cxd4GetState) STUB(cxd4DoRspCycles)
-STUB(cxd4_run_slice) STUB(parallelRSPRunSlice) STUB(parallelRSPIMEMChanged)
-STUB(parallelRSPRunPrivate)
+/* The RSP plugins' entry points are stubbed in cpu_harness_rsp_stubs_*.c,
+ * archive members of their own: a test that links a real RSP defines them
+ * first, and the linker then leaves that member out. */
 STUB(egcvip_get_input) STUB(egcvip_is_connected) STUB(inputPluginGetVersion)
 STUB(inputControllerCommand) STUB(inputInitiateControllers) STUB(inputReadController)
 STUB(inputRomClosed) STUB(inputRomOpen)

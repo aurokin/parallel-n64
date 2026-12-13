@@ -1197,6 +1197,8 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/pi/flashram.c ${CPU_HARNESS_CORE}/pi/is_viewer.c
     ${CPU_HARNESS_CORE}/pi/cart_rom.c
     support/cpu_harness.c
+    support/cpu_harness_rsp_stubs_cxd4.c
+    support/cpu_harness_rsp_stubs_parallel.c
   )
   if(CPU_HARNESS_DYNAREC)
     list(APPEND CPU_HARNESS_SOURCES
@@ -1262,7 +1264,8 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     set(CPU_FUZZ_TIMEOUT 300)
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
   endif()
-  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code)
+  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
+    reset_code frontend_rdram_code)
     if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
       continue()
     endif()
@@ -1288,6 +1291,44 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
       set_tests_properties(emu.unit.cpu_${cpu_test}.all_guarded PROPERTIES
         TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=1;${CPU_TEST_ENV}")
     endif()
+  endforeach()
+
+  # SP DMA that RSP microcode starts, run by the real RSPs: they are linked
+  # here, so the linker leaves out the harness's stubs of them
+  # (support/cpu_harness_rsp_stubs_*.c). paraLLEl-RSP where it is built
+  # above (x86-64).
+  add_executable(emu_unit_cpu_rsp_dma_code_test emu_unit_cpu_rsp_dma_code_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c")
+  if(CPU_HARNESS_HOST STREQUAL "x64" AND DEFINED parallel_rsp_sources)
+    target_sources(emu_unit_cpu_rsp_dma_code_test PRIVATE ${parallel_rsp_sources})
+    target_include_directories(emu_unit_cpu_rsp_dma_code_test PRIVATE
+      "${parallel_rsp_dir}" "${parallel_rsp_dir}/arch/simd/rsp")
+    target_compile_definitions(emu_unit_cpu_rsp_dma_code_test PRIVATE
+      CPU_HARNESS_PARALLEL_RSP ARCH_MIN_SSE2)
+  endif()
+  target_link_libraries(emu_unit_cpu_rsp_dma_code_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cpu_rsp_dma_code COMMAND emu_unit_cpu_rsp_dma_code_test)
+  set_tests_properties(emu.unit.cpu_rsp_dma_code PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+    ENVIRONMENT "${CPU_TEST_ENV}")
+
+  add_executable(emu_bench_rsp_dma_invalidate emu_bench_rsp_dma_invalidate.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c")
+  if(CPU_HARNESS_HOST STREQUAL "x64" AND DEFINED parallel_rsp_sources)
+    target_sources(emu_bench_rsp_dma_invalidate PRIVATE ${parallel_rsp_sources})
+    target_include_directories(emu_bench_rsp_dma_invalidate PRIVATE
+      "${parallel_rsp_dir}" "${parallel_rsp_dir}/arch/simd/rsp")
+    target_compile_definitions(emu_bench_rsp_dma_invalidate PRIVATE
+      CPU_HARNESS_PARALLEL_RSP ARCH_MIN_SSE2)
+  endif()
+  target_link_libraries(emu_bench_rsp_dma_invalidate PRIVATE emu_cpu_harness)
+
+  # Writers outside the CPU must report what they change; the block JIT's
+  # source check (on by default) would find what they do not. These run the
+  # block JIT with the check off, so only the reports keep it right.
+  foreach(cpu_test rsp_dma_code reset_code frontend_rdram_code)
+    add_test(NAME emu.unit.cpu_${cpu_test}.bjit_noverify COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test}.bjit_noverify PROPERTIES
+      TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "PARALLEL_N64_BJIT_VERIFY=0;${CPU_TEST_ENV}")
   endforeach()
 
   # Cartridge ROM reads in a partly filled last 64 KiB region.

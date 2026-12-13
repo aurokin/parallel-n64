@@ -54,10 +54,11 @@ struct r4300_core
       const uint32_t *SRC;                /* currently recompiled instruction in the input stream */
       int check_nop;                      /* next instruction is nop ? */
       int delay_slot_compiled;
-      /* The x86-64 recompiler's inline RDRAM store gates, indexed by log2
-       * of the access size and derived from MI_MODE's repeat bit by
-       * mi_repeat_mode_changed: the address mask of the fast path, and the
-       * handler it stands in for when fast_memory is off. */
+      /* The inline RDRAM store gates of the x86-64 recompiler and the
+       * block JIT, indexed by log2 of the access size and derived from
+       * MI_MODE's repeat bit by mi_repeat_mode_changed: the address mask
+       * of the recompiler's fast path, and the handler an inline store
+       * stands in for (NULL while repeat mode is set). */
       uint32_t rdram_store_mask[4];
       void (*rdram_store_handler[4])(void);
    } recomp;

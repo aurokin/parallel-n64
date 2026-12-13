@@ -205,8 +205,10 @@ static int mi_repeat_pending(uint32_t address)
  * No block is recompiled, and the inactive case runs the same instructions
  * as the immediate mask did. With fast_memory off the inline path instead
  * compares the handler table entry with these handlers, and NULL fails every
- * compare. Indexed by log2 of the access size; the low bits of each mask
- * refuse misaligned addresses. */
+ * compare. The block JIT's inline stores always compare with the handlers
+ * (bjit_env.rdram_store_handler), so while repeat mode is set all of them,
+ * cached or not, take the interpreter's instruction. Indexed by log2 of the
+ * access size; the low bits of each mask refuse misaligned addresses. */
 void mi_repeat_mode_changed(struct r4300_core* r4300)
 {
    static void (*const handlers[4])(void) =

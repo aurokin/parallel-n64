@@ -32,6 +32,7 @@ static int init_with_table(uintptr_t offset)
       env.writemem[i] = inside;
    }
    env.tlb_lut_w = inside;
+   env.rdram_store_handler = inside;
    env.tlb_lut_r = (uint32_t *)((uintptr_t)&state[16] + offset);
    env.count = inside; env.last_addr = inside; env.next_interrupt = inside; env.skip_jump = inside;
    env.count_per_op = inside;

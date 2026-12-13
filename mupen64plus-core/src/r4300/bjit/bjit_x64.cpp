@@ -80,7 +80,7 @@ struct Backend
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
    int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
-   int32_t tlb_lut_r, tlb_lut_w;
+   int32_t tlb_lut_r, tlb_lut_w, rdram_store_handler;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain, source_changed;
 };
 
@@ -1112,11 +1112,18 @@ private:
 
    /* With ecx the page index (address >> 16): go to `otherwise` unless the
     * handlers the interpreter would call for this access are plain RDRAM.
-    * A partial store reads the word first, so it needs both. */
+    * A partial store reads the word first, so it needs both. A store
+    * compares with the run-time gate (bjit_env.rdram_store_handler), which
+    * is NULL while MI repeat mode is set: no table entry matches it, so
+    * every store then takes the interpreter's instruction, whose handler
+    * repeats an uncached one. No block depends on the mode. */
    void rdram_handlers(bool store, bool unaligned, unsigned size, const Label &otherwise)
    {
       const x86::Gp rcx = x86::rcx, rdx = x86::rdx;
-      a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_rdram[size] : be.env.read_rdram[size]));
+      if (store)
+         a.mov(rdx, x86::qword_ptr(x86::rbx, be.rdram_store_handler + (int32_t)(size * sizeof(void *))));
+      else
+         a.mov(rdx, (uint64_t)(uintptr_t)be.env.read_rdram[size]);
       a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
       a.jne(otherwise);
       if (store && unaligned)
@@ -1602,15 +1609,18 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->fcr31, &b->fcr31)
      && displacement(env->reg + kBaseReg, env->tlb_lut_r, &b->tlb_lut_r)
      && displacement(env->reg + kBaseReg, env->tlb_lut_w, &b->tlb_lut_w)
+     && displacement(env->reg + kBaseReg, env->rdram_store_handler, &b->rdram_store_handler)
      && displacement(env->reg + kBaseReg, env->source_changed, &b->source_changed);
    if (ok)
    {
       /* The mapped-entry guard folds the page index into its displacement
        * (BlockEmitter::emit), so every entry of tlb_lut_r (1 << 20) has to
        * be in reach, not only the first: a wrapped displacement would
-       * compare some other word. */
-      int32_t last_page;
-      ok = displacement(env->reg + kBaseReg, env->tlb_lut_r + ((1u << 20) - 1), &last_page);
+       * compare some other word. The store gate folds the access size in
+       * the same way, so its four entries have to be in reach too. */
+      int32_t last_page, last_gate;
+      ok = displacement(env->reg + kBaseReg, env->tlb_lut_r + ((1u << 20) - 1), &last_page)
+        && displacement(env->reg + kBaseReg, env->rdram_store_handler + 3, &last_gate);
    }
    b->chain = 0;
    if (ok && env->chain)

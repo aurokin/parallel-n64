@@ -1041,21 +1041,35 @@ private:
 
    /* With x1 the page index: go to `otherwise` unless the handlers the
     * interpreter would call for this access are plain RDRAM. A partial
-    * store reads the word first, so it needs both. */
+    * store reads the word first, so it needs both. A store compares with
+    * the run-time gate (bjit_env.rdram_store_handler), which is NULL while
+    * MI repeat mode is set: no table entry matches it, so every store then
+    * takes the interpreter's instruction, whose handler repeats an
+    * uncached one. No block depends on the mode. */
    void rdram_handlers(bool store, bool unaligned, unsigned size, const Label &otherwise)
    {
-      handler_is(store ? (const void *)be.env.writemem[size] : (const void *)be.env.readmem[size],
-                 store ? (const void *)be.env.write_rdram[size] : (const void *)be.env.read_rdram[size],
-                 otherwise);
+      if (store)
+      {
+         a.ldr(a64::x3, state64(be.env.rdram_store_handler + size));
+         handler_in(be.env.writemem[size], otherwise);
+      }
+      else
+         handler_is(be.env.readmem[size], (const void *)be.env.read_rdram[size], otherwise);
       if (store && unaligned)
-         handler_is((const void *)be.env.readmem[size], (const void *)be.env.read_rdram[size], otherwise);
+         handler_is(be.env.readmem[size], (const void *)be.env.read_rdram[size], otherwise);
    }
 
    void handler_is(const void *handlers, const void *handler, const Label &otherwise)
    {
+      a.mov(a64::x3, (uint64_t)(uintptr_t)handler);
+      handler_in(handlers, otherwise);
+   }
+
+   /* Go to `otherwise` unless entry x1 of `handlers` is x3. */
+   void handler_in(const void *handlers, const Label &otherwise)
+   {
       table(handlers);
       a.ldr(a64::x2, a64::ptr(kAddr, a64::x1, a64::lsl(3)));
-      a.mov(a64::x3, (uint64_t)(uintptr_t)handler);
       a.cmp(a64::x2, a64::x3);
       a.b_ne(otherwise);
    }

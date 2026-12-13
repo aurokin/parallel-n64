@@ -133,12 +133,18 @@ struct bjit_env
    int (*fpu_compare)(uint32_t op);
    uint32_t *fcr31;
 
-   /* Handler tables indexed by address >> 16, and the handlers that mean
-    * "plain RDRAM", by access size: byte, half, word, doubleword. */
+   /* Handler tables indexed by address >> 16, by access size: byte, half,
+    * word, doubleword. */
    void (**readmem[4])(void);
    void (**writemem[4])(void);
+   /* The handlers that mean "plain RDRAM" for a load. */
    void (*read_rdram[4])(void);
-   void (*write_rdram[4])(void);
+   /* The same for a store, as four entries read at run time: the plain
+    * RDRAM handler while MI repeat mode is clear, NULL while it is set
+    * (r4300 recomp.rdram_store_handler, kept by mi_repeat_mode_changed).
+    * No table entry is NULL, so while repeat mode is set every store goes
+    * to the interpreter's instruction, whose handler repeats it. */
+   void (*const *rdram_store_handler)(void);
    /* With inline_mapped nonzero, an access whose page has the handlers
     * that translate through the TLB (read_nomem ...) looks the page up in
     * tlb_LUT_r or tlb_LUT_w, 1 << 20 entries, as virtual_to_physical_address

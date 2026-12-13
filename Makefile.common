@@ -108,12 +108,6 @@ ifdef WITH_DYNAREC
 		DYNAFLAGS += -DARM_FIX
 	endif
 
-	ifeq ($(WITH_DYNAREC), x86)
-		DYNAFLAGS += -D_M_IX86
-		CFLAGS += -DARCH_MIN_SSE2 
-		CXXFLAGS += -DARCH_MIN_SSE2
-	endif
-
 	ifeq ($(WITH_DYNAREC), x86_64)
 		DYNAFLAGS += -D_M_X64
 		CFLAGS += -DARCH_MIN_SSE2
@@ -127,7 +121,11 @@ ifeq ($(WITH_DYNAREC), aarch64)
 			$(CORE_DIR)/src/r4300/new_dynarec/arm64/linkage_$(WITH_DYNAREC).S
 endif
 
-ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), i386 i686 x86 x86_64 x64))
+ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), i386 i686 x86))
+$(error 32-bit x86 has no recompiler; build without WITH_DYNAREC to use the cached interpreter)
+endif
+
+ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), x86_64 x64))
 		DYNAFLAGS += -DHAVE_DYNAREC_HACKTARUX
 		CPUFLAGS += -msse -msse2
 		SOURCES_C += $(CORE_DIR)/src/r4300/hacktarux_dynarec/assemble.c \

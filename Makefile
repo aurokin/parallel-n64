@@ -51,11 +51,17 @@ ifeq (,$(ARCH))
    ARCH = $(shell uname -m)
 endif
 
-# Target Dynarec
+# Target Dynarec. 32-bit x86 has no recompiler and runs the cached
+# interpreter (docs/adr/0030-drop-the-32-bit-x86-recompiler.md); it keeps the
+# SSE2 baseline the removed recompiler required, which CXD4's vector paths and
+# the FPU's host rounding (fpu_ops.c) use.
 WITH_DYNAREC = $(ARCH)
 
 ifeq ($(ARCH), $(filter $(ARCH), i386 i686))
-   WITH_DYNAREC = x86
+   WITH_DYNAREC =
+   CPUFLAGS += -msse -msse2
+   CFLAGS += -DARCH_MIN_SSE2
+   CXXFLAGS += -DARCH_MIN_SSE2
 else ifeq ($(ARCH), $(filter $(ARCH), aarch64))
    WITH_DYNAREC = aarch64
 endif

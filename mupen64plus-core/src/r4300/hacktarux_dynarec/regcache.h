@@ -27,7 +27,6 @@
 
 void free_register(int reg);
 void init_cache(struct precomp_instr* start);
-#if defined(__x86_64__)
 void free_registers_move_start(void);
 int allocate_register_32(uint32_t *addr);
 int allocate_register_64(uint64_t *addr);
@@ -37,20 +36,6 @@ void allocate_register_32_manually(int reg, uint32_t *addr);
 void allocate_register_32_manually_w(int reg, uint32_t *addr);
 int free_scratch_register(int keep1, int keep2);
 void spill_dirty_registers_for_exit(void);
-
-#else
-int lru_register_exc1(int exc1);
-int allocate_register(uint32_t *addr);
-int allocate_64_register1(uint32_t *addr);
-int allocate_64_register2(uint32_t *addr);
-int allocate_register_w(uint32_t *addr);
-int allocate_64_register1_w(uint32_t *addr);
-int allocate_64_register2_w(uint32_t *addr);
-void allocate_register_manually(int reg, uint32_t *addr);
-void allocate_register_manually_w(int reg, uint32_t *addr, int load);
-
-void set_64_register_state(int reg1, int reg2, uint32_t *addr, int dirty);
-#endif
 
 void simplify_access(void);
 void free_all_registers(void);

@@ -17,12 +17,9 @@ HAVE_PARALLEL := 1
 # GPLv3, see docs/RELEASE.md.
 HAVE_PARALLEL_RSP := 0
 
+# Every other ABI, 32-bit x86 included, runs the cached interpreter.
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
   WITH_DYNAREC := aarch64
-else ifeq ($(TARGET_ARCH_ABI),x86)
-  # X86 dynarec isn't position independent, so it will not run on api 23+
-  # This core uses vulkan which is api 24+, so dynarec cannot be used
-  WITH_DYNAREC := bogus
 else ifeq ($(TARGET_ARCH_ABI),x86_64)
   WITH_DYNAREC := x86_64
 endif

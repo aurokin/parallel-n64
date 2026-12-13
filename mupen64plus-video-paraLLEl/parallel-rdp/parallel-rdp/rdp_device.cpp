@@ -148,6 +148,14 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	clear_tmem();
 	init_renderer();
 
+	// Before the command ring's thread starts, which reads it.
+	coverage = RdpCoverage::from_environment();
+	if (coverage)
+	{
+		renderer.set_coverage(coverage);
+		LOGI("RDP coverage counters on; writing %s.\n", coverage->path().c_str());
+	}
+
 	if (const char *env = getenv("PARALLEL_RDP_BENCH"))
 	{
 		measure_stall_time = strtol(env, nullptr, 0) > 0;
@@ -183,7 +191,17 @@ CommandProcessor::~CommandProcessor()
 {
 	idle();
 	drain_command_ring();
+	if (coverage)
+		write_coverage(true);
 	renderer.get_hires().log_summary();
+}
+
+// Called only while the command ring is drained, so the renderer thread is
+// not updating the counters.
+void CommandProcessor::write_coverage(bool final)
+{
+	if (!coverage->write(renderer.get_hires().coverage_totals(), renderer.get_scaling_factor(), final))
+		LOGW("Failed to write RDP coverage to %s.\n", coverage->path().c_str());
 }
 
 void CommandProcessor::begin_frame_context()
@@ -196,6 +214,8 @@ void CommandProcessor::begin_frame_context()
 	// created and is never reset.
 	if (hires_summary_clock.advance())
 		renderer.get_hires().log_summary_periodic(hires_summary_clock.frames);
+	if (coverage && coverage->record_frame())
+		write_coverage(false);
 	renderer.begin_frame_context();
 	device.next_frame_context();
 }
@@ -664,7 +684,7 @@ void CommandProcessor::op_fill_rectangle(const uint32_t *words)
 	auto rect = detail::decode_rectangle_coordinates(words[0], words[1]);
 	rect = detail::apply_copy_fill_y_adjust(rect, static_state.flags);
 	auto setup = detail::build_fill_rectangle_setup(rect);
-	renderer.draw_flat_primitive(setup);
+	renderer.draw_flat_primitive(setup, CoverageShape::FillRectangle);
 }
 
 void CommandProcessor::op_texture_rectangle(const uint32_t *words)

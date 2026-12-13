@@ -23,6 +23,7 @@
 #pragma once
 
 #include "rdp_data_structures.hpp"
+#include "rdp_coverage.hpp"
 #include "rdp_hires.hpp"
 #include "device.hpp"
 #include "rdp_common.hpp"
@@ -125,9 +126,14 @@ public:
 	bool init_renderer(const RendererOptions &options);
 
 	// setup may be mutated to apply various fixups to triangle setup.
-	void draw_flat_primitive(TriangleSetup &setup);
+	// `shape` only labels the primitive for RDP coverage; texture rectangles
+	// are labeled by their draw class.
+	void draw_flat_primitive(TriangleSetup &setup, CoverageShape shape = CoverageShape::Triangle);
 	void draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup &attr,
-	                           HiresDrawClass draw_class = HiresDrawClass::Primitive);
+	                           HiresDrawClass draw_class = HiresDrawClass::Primitive,
+	                           CoverageShape shape = CoverageShape::Triangle);
+	// RDP feature coverage (rdp_coverage.hpp); null when it is off.
+	void set_coverage(RdpCoverage *coverage_) { coverage = coverage_; }
 
 	void set_color_framebuffer(uint32_t addr, uint32_t width, FBFormat fmt);
 	void set_depth_framebuffer(uint32_t addr);
@@ -444,6 +450,11 @@ private:
 	std::unique_ptr<WorkerThread<Vulkan::DeferredPipelineCompile, PipelineExecutor>> pipeline_worker;
 
 	HiresReplacement hires{tiles};
+
+	RdpCoverage *coverage = nullptr;
+	RDP_COVERAGE_HOOK void record_primitive_coverage(const TriangleSetup &setup, const HiresDrawBinding &binding,
+	                                                 HiresDrawClass draw_class, CoverageShape shape);
+	RDP_COVERAGE_HOOK void record_load_coverage(const LoadTileInfo &info, bool coherency_flush);
 
 	void resolve_coherency_host_to_gpu(Vulkan::CommandBuffer &cmd);
 	void resolve_coherency_gpu_to_host(CoherencyOperation &op, Vulkan::CommandBuffer &cmd);

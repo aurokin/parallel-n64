@@ -58,6 +58,14 @@ tools/regression/run_scenarios.py \
   program length.
 - `--resume` skips scenarios that already have a record for this condition in
   `--out`.
+- `--rdp-coverage` has the core count the RDP features each session uses
+  into `<bundle>/rdp-coverage.json` (`PARALLEL_RDP_COVERAGE`), with a snapshot
+  every `--rdp-coverage-interval` frames (default 600) so a forced stop
+  leaves counts. It changes no output and is not part of the condition, so
+  `--resume` skips scenarios recorded without it.
+  [`rdp_coverage.py`](rdp_coverage.py) turns run directories into
+  per-scenario coverage lines and a summary
+  ([counters](../../docs/RDP_COVERAGE.md)).
 - With a network-mounted `--out`, pass `--local-bundles DIR` on a local
   filesystem. The runner keeps the FIFO, logs and other live artifacts there.
   After each frontend exits, it publishes the bundle to `--out` and appends

@@ -671,6 +671,23 @@ void HiresReplacement::log_summary_periodic(uint64_t frame) const
 	emit_hires_summary(label, false);
 }
 
+CoverageHiresTotals HiresReplacement::coverage_totals() const
+{
+	CoverageHiresTotals totals;
+	totals.attached = replacement_provider != nullptr;
+	totals.load_lookups = hires_lookup_total;
+	totals.load_hits = hires_lookup_hits;
+	totals.load_misses = hires_lookup_misses;
+	totals.draw_compat_hits = hires_compat_draw_time_hits;
+	totals.draw_compat_ci_hits = hires_compat_draw_time_ci_hits;
+	totals.draw_strong_hits = hires_strong_draw_hits;
+	totals.draw_jabo_hits = hires_jabo_draw_hits;
+	totals.draw_jabo_misses = hires_jabo_draw_misses;
+	totals.texrect_snap_lifts = rule_counters.texrect_snap_lifts;
+	totals.cutout_surface_draws = rule_counters.cutout_surface_draws;
+	return totals;
+}
+
 // label is inserted between the line name and its colon. The final summary
 // passes "" so its format stays byte-identical for existing log parsers.
 // Periodic snapshots skip the sampled-duplicate diagnostics: those describe the

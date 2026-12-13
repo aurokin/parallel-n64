@@ -331,6 +331,9 @@ private:
 	bool timestamp = false;
 	detail::HiresSummaryIntervalClock hires_summary_clock = {};
 	HiresPackStatus hires_pack_status;
+	// RDP feature coverage (PARALLEL_RDP_COVERAGE); null when it is off.
+	RdpCoverage *coverage = nullptr;
+	void write_coverage(bool final);
 
 	friend class Renderer;
 

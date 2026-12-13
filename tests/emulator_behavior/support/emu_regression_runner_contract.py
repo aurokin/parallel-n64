@@ -552,6 +552,21 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(rec["env"], {"RDP_TEST": "hello"})
         self.assertIn(":env-", rec["condition"])
 
+    def test_rdp_coverage_points_the_core_at_the_bundle_without_changing_the_condition(self):
+        _, plain = self.run_runner("uncovered", "--select", "field-state")
+        _, covered = self.run_runner("covered", "--select", "field-state",
+                                     "--rdp-coverage", "--rdp-coverage-interval", "60")
+        rec, base = covered["field-state"], plain["field-state"]
+        bundle = (self.root / "covered" / rec["bundle"]).resolve()
+        env = json.loads((bundle / "session-env.json").read_text())
+        self.assertEqual(Path(env["PARALLEL_RDP_COVERAGE"]).resolve(), bundle / "rdp-coverage.json")
+        self.assertEqual(env["PARALLEL_RDP_COVERAGE_INTERVAL_FRAMES"], "60")
+        self.assertEqual(rec["rdp_coverage"], "rdp-coverage.json")
+        self.assertEqual((rec["condition"], rec["bundle"]), (base["condition"], base["bundle"]))
+        env = json.loads((self.root / "uncovered" / base["bundle"] / "session-env.json").read_text())
+        self.assertNotIn("PARALLEL_RDP_COVERAGE", env)
+        self.assertIsNone(base["rdp_coverage"])
+
     def test_async_hires_loading_is_an_explicit_override_of_the_pinned_policy(self):
         # Every on-mode session is checked for the pinned sync policy by the
         # fake adapter; here it expects the override instead.

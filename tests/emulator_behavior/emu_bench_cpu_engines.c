@@ -3,15 +3,23 @@
  * Not a test and not a game: it says how the engines compare on the code
  * the block JIT runs inline, nothing about a frame.
  *
- *   emu_bench_cpu_engines [iterations]
+ *   emu_bench_cpu_engines [iterations] [direct|mapped|goldeneye]
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <string.h>
 
 #include "support/cpu_harness.h"
 
 #include "r4300/bjit/bjit.h"
+#include "r4300/cp0.h"
+
+static struct mips_program p;
+static void prepare_cart(void)
+{
+   cpu_harness_goldeneye(0x45, 0x7f000000, p.words, p.count);
+}
 
 static double now(void)
 {
@@ -24,10 +32,35 @@ int main(int argc, char **argv)
 {
    static const enum cpu_engine engines[] = { ENGINE_PURE, ENGINE_CACHED, ENGINE_DYNAREC, ENGINE_BLOCK_JIT };
    const uint32_t iterations = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 1000000;
-   struct mips_program p = { { 0 }, 0 };
+   struct mips_program setup = { { 0 }, 0 };
+   const char *mode = argc > 2 ? argv[2] : "direct";
+   uint32_t pc = 0x80001000;
    size_t outer, call, skip_branch, function;
    uint64_t reference = 0;
    unsigned e;
+
+   if (!strcmp(mode, "mapped"))
+   {
+      pc = 0x00800000;
+      emit_li(&setup, K0, pc);
+      emit(&setup, mips_mtc0(K0, CP0_ENTRYHI_REG));
+      emit_li(&setup, K0, (1 << 6) | 7);
+      emit(&setup, mips_mtc0(K0, CP0_ENTRYLO0_REG));
+      emit(&setup, mips_mtc0(K0, CP0_ENTRYLO1_REG));
+      emit(&setup, mips_mtc0(R0, CP0_PAGEMASK_REG));
+      emit(&setup, mips_mtc0(R0, CP0_INDEX_REG));
+      emit(&setup, mips_tlbwi());
+   }
+   else if (!strcmp(mode, "goldeneye"))
+   {
+      pc = 0x7f000000;
+      cpu_harness_set_prepare_hook(prepare_cart);
+   }
+   else if (strcmp(mode, "direct"))
+      return 2;
+   emit_li(&setup, K0, pc);
+   emit(&setup, mips_jr(K0));
+   emit(&setup, mips_nop());
 
    emit_li(&p, S0, UINT32_C(0x80100000));
    emit_li(&p, S1, iterations);
@@ -60,14 +93,15 @@ int main(int argc, char **argv)
    emit(&p, mips_r(0, V0, V0, 1, 0x02));           /* srl v0, v0, 1 */
    emit(&p, mips_jr(RA));
    emit(&p, mips_or(A1, V0, R0));
-   p.words[call] = mips_jal(UINT32_C(0x80001000) + 4 * (uint32_t)function);
+   p.words[call] = mips_jal(pc + 4 * (uint32_t)function);
 
    for (e = 0; e < sizeof(engines) / sizeof(engines[0]); ++e)
    {
       const double start = now();
       double seconds;
       uint64_t result;
-      if (!cpu_harness_run(engines[e], p.words, p.count, 0x1000))
+      cpu_harness_load(0x1000, p.words, p.count);
+      if (!cpu_harness_run(engines[e], setup.words, setup.count, 0x4000))
       {
          printf("%-20s did not stop\n", cpu_engine_names[engines[e]]);
          return 1;
@@ -78,6 +112,8 @@ int main(int argc, char **argv)
          reference = result;
       printf("%-20s %7.1f MIPS%s\n", cpu_engine_names[engines[e]],
             24.0 * iterations / seconds * 1e-6, result == reference ? "" : "  (RESULT DIFFERS)");
+      if (result != reference)
+         return 1;
    }
    return 0;
 }

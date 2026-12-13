@@ -18,6 +18,7 @@
 #include "api/m64p_types.h"
 #include "main/device.h"
 #include "main/main.h"
+#include "main/rom.h"
 #include "memory/memory.h"
 #include "r4300/cached_interp.h"
 #include "r4300/cp0_private.h"
@@ -105,6 +106,21 @@ static void reserve_rom(void)
    }
    harness_rom = (uint8_t *)window;
 }
+void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words, size_t count)
+{
+   static uint32_t cart[0x40000 / 4];
+   const unsigned base = country == 0x50 ? 0x329f0 : country == 0x4a ? 0x34b70 : 0x34b30;
+   const unsigned offset = base + (pc & 0xffffff);
+   if (offset > sizeof(cart) || count > (sizeof(cart) - offset) / 4)
+      abort();
+   memset(cart, 0, sizeof(cart));
+   memcpy(cart + offset / 4, words, count * 4);
+   g_dev.pi.cart_rom.rom = (uint8_t *)cart;
+   g_dev.pi.cart_rom.rom_size = sizeof(cart);
+   g_dev.r4300.special_rom = GOLDEN_EYE;
+   ROM_HEADER.destination_code = country;
+}
+
 static uint8_t harness_eeprom[0x200], harness_sram[0x8000], harness_flash[0x20000];
 static int64_t seeded_gpr[32];
 static uint32_t seeded_cp0[32];

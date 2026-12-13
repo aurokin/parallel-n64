@@ -15,9 +15,10 @@
  * interpreter. A mismatch prints the seed; --seed N --count 1 --shrink
  * replays it and reduces the program.
  *
- *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N]
+ *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N] [--mapped]
  *                                 [--shrink] [--dump] [--trace] [--keep-going]
  *
+ * --mapped selects targeted code mapping and self-modification cases.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
@@ -119,6 +120,9 @@ struct fuzz_case
    unsigned prologue_count;
    uint32_t data[DATA_SIZE / 4];
    uint32_t variant[VARIANT_SIZE / 4];
+   uint32_t stub_offset, cart_pc;
+   unsigned country;
+   int sp_store;
    uint32_t stub[2][STUB_WORDS];   /* in the body's pages, in the variant's */
    uint64_t gpr[32], hi, lo, fpr[32];
    uint64_t cop2, cp0_latch_value;
@@ -1083,11 +1087,151 @@ static unsigned build_handler(uint32_t *words)
 }
 
 /* ---- case generation ---------------------------------------------------------- */
+/* Revisit a known target after changing its mapping or backing bytes.
+ * Keep the caller in kseg0, except for a mapped jump trampoline. */
+static void mapped_call(uint32_t pc)
+{
+   pro_li(T8, pc);
+   pro(mips_jalr(STUB_LINK, T8));
+   pro(mips_nop());
+}
+
+static void generate_mapped(uint64_t seed)
+{
+   static const unsigned countries[] = { 0x45, 0x4a, 0x50, 0xff };
+   enum { INDEXED, RANDOM_WRITE, ASID, GLOBAL, SELF_WRITE, HIDDEN_WRITE, CARTRIDGE,
+          INVALID, DIRECT_JUMP, SWITCH_IN_BLOCK, SP_WRITE, MIXED_GLOBAL, SPLIT_SLOT, SCENARIOS };
+   const unsigned scenario = (unsigned)(seed % SCENARIOS);
+   const unsigned odd = (unsigned)(seed / SCENARIOS % 2);
+   const unsigned rw = TLB_V | TLB_D;
+   const unsigned flags = scenario == ASID || scenario == SWITCH_IN_BLOCK ? rw : rw | TLB_G;
+   unsigned asid, other, i;
+   uint32_t pc;
+
+   memset(&current, 0, sizeof(current));
+   rng_state = seed * UINT64_C(0x2545F4914F6CDD1D) + 1;
+   asid = rnd(256);
+   other = asid ^ (1 + rnd(255));
+   current.stub_offset = odd * 0x1000 + 0x800 + 4 * rnd(400);
+   if (scenario == SPLIT_SLOT)
+      current.stub_offset = 0xff8; /* JR at 0xffc, its slot on the odd page */
+   pc = MAPPED_CODE + current.stub_offset;
+   current.watchdog = 4000;
+   current.exception_limit = 4;
+   current.frame_limit = 3;
+   current.body_phys = CODE_PHYS;
+   current.body_vaddr = 0x80000000 + PROLOGUE_PHYS;
+   current.gpr[V0] = rnd64();
+   for (i = 0; i < 2; ++i)
+   {
+      current.stub[i][0] = mips_addiu(V0, V0, (int16_t)(1 + rnd(1024) + i * 1024));
+      current.stub[i][1] = mips_jr(STUB_LINK);
+      current.stub[i][2] = mips_addiu(V1, V1, (int16_t)(i + 1));
+   }
+
+   if (scenario == CARTRIDGE)
+   {
+      /* The fixed cartridge mapping wins even over a present TLB entry.
+       * Exercise both sides of a virtual page boundary and all regions. */
+      current.country = countries[seed / (2 * SCENARIOS) % 4];
+      pc = 0x7f000000 + (odd ? 0xffc : 0xff8);
+      current.cart_pc = pc;
+      pro_tlb_entry(31, 0x7f000000, CODE_PHYS, flags, flags, asid);
+      mapped_call(pc);
+   }
+   else
+   {
+      pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, flags, flags, asid);
+      if (scenario == ASID || scenario == SWITCH_IN_BLOCK)
+      {
+         pro_tlb_entry(30, MAPPED_CODE, VARIANT_PHYS, rw, rw, other);
+         pro_li(K0, asid);
+         pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
+      }
+      if (scenario == DIRECT_JUMP)
+      {
+         /* A constant-target jump, independent of the indirect chain path. */
+         pro_tlb_entry(29, MAPPED_CODE + 0x4000, DATA_PHYS, flags, flags, asid);
+         current.data[0] = mips_j(pc);
+         pc = MAPPED_CODE + 0x4000;
+      }
+      if (scenario == SELF_WRITE)
+      {
+         /* Each visit overwrites the instruction after the store. */
+         pro_li(T0, mips_addiu(V0, V0, 2048));
+         current.stub[0][0] = mips_sw(T0, 4, T8);
+         current.stub[0][1] = mips_addiu(V0, V0, 1);
+         current.stub[0][2] = mips_jr(STUB_LINK);
+      }
+      if (scenario == SWITCH_IN_BLOCK)
+      {
+         /* The very next instruction must be fetched with the new ASID. */
+         pro_li(T0, other);
+         current.stub[0][0] = mips_mtc0(T0, CP0_ENTRYHI_REG);
+      }
+      mapped_call(pc);
+      switch (scenario)
+      {
+         case INDEXED: case RANDOM_WRITE: case DIRECT_JUMP:
+            /* Remap only the selected half. Wired=31 forces TLBWR to
+             * replace the same entry as the indexed write. */
+            pro(mips_addiu(K0, R0, 31));
+            pro(mips_mtc0(K0, CP0_WIRED_REG));
+            pro_tlb_pair(31, MAPPED_CODE, odd ? CODE_PHYS : VARIANT_PHYS,
+                  (odd ? VARIANT_PHYS : CODE_PHYS) + 0x1000, flags, flags, asid);
+            if (scenario == RANDOM_WRITE)
+               current.prologue[current.prologue_count - 1] = 0x42000006; /* TLBWR */
+            break;
+         case ASID: case GLOBAL:
+            pro_li(K0, other);
+            pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
+            break;
+         case SELF_WRITE:
+            pro_li(T0, mips_addiu(V0, V0, 4096));
+            break;
+         case SP_WRITE:
+            /* The writing instruction itself runs outside any block. */
+            current.sp_store = 1;
+            pro_li(T0, mips_addiu(V0, V0, 4096));
+            pro_li(T1, 0x80000000 + CODE_PHYS + current.stub_offset);
+            mapped_call(0xa4000100);
+            break;
+         case MIXED_GLOBAL:
+            /* Only one G bit is set. Switching ASID must hide the entry. */
+            pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, rw, rw | TLB_G, asid);
+            pro_li(K0, other);
+            pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
+            break;
+         case HIDDEN_WRITE:
+            /* Write the physical alias while the old block is hidden. */
+            pro_tlb_entry(31, MAPPED_CODE, VARIANT_PHYS, flags, flags, asid);
+            mapped_call(pc);
+            pro_li(T0, mips_addiu(V0, V0, 4096));
+            pro_li(T1, 0xa0000000 + CODE_PHYS + current.stub_offset);
+            pro(mips_sw(T0, 0, T1));
+            pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, flags, flags, asid);
+            break;
+         case SPLIT_SLOT:
+            pro_tlb_pair(31, MAPPED_CODE, CODE_PHYS, VARIANT_PHYS + 0x1000, flags, flags, asid);
+            break;
+         case INVALID:
+            pro_tlb_entry(31, MAPPED_CODE, CODE_PHYS, odd ? flags : TLB_G,
+                  odd ? TLB_G : flags, asid);
+            break;
+      }
+   }
+   mapped_call(pc);
+   pro(mips_lui(K1, CPU_HARNESS_STOP >> 16));
+   pro(mips_sw(R0, 0, K1));
+   pro(mips_nop());
+}
+
 static void generate(uint64_t seed)
 {
    unsigned i, target;
    rng_state = seed * UINT64_C(0x2545F4914F6CDD1D) + 1;
    memset(&current, 0, sizeof(current));
+   current.stub_offset = STUB_OFFSET;
    fixup_count = 0;
    pointer_mask = 0;
 
@@ -1215,8 +1359,24 @@ static void prepare(void)
       rdram[CODE_PHYS / 4 + i] = 0x0000000D;              /* BREAK around the body */
    memcpy(&rdram[current.body_phys / 4], current.body, 4 * current.body_count);
    memcpy(&rdram[VARIANT_PHYS / 4], current.variant, sizeof(current.variant));
-   memcpy(&rdram[(CODE_PHYS + STUB_OFFSET) / 4], current.stub[0], sizeof(current.stub[0]));
-   memcpy(&rdram[(VARIANT_PHYS + STUB_OFFSET) / 4], current.stub[1], sizeof(current.stub[1]));
+   memcpy(&rdram[(CODE_PHYS + current.stub_offset) / 4], current.stub[0], sizeof(current.stub[0]));
+   memcpy(&rdram[(VARIANT_PHYS + current.stub_offset) / 4], current.stub[1], sizeof(current.stub[1]));
+   if (current.sp_store)
+   {
+      g_dev.sp.mem[0x100 / 4] = mips_sw(T0, 0, T1);
+      g_dev.sp.mem[0x104 / 4] = mips_jr(STUB_LINK);
+      g_dev.sp.mem[0x108 / 4] = mips_nop();
+   }
+   /* Put a different inline instruction at the competing translation.
+    * A BREAK there would call the interpreter, which refetches the right
+    * word and can hide a JIT lookup of the wrong page. */
+   if (current.cart_pc)
+   {
+      rdram[(CODE_PHYS + (current.cart_pc & 0xfff)) / 4] = current.stub[1][0];
+      cpu_harness_goldeneye(current.country, current.cart_pc, current.stub[0], STUB_WORDS);
+   }
+   else if (!current.body_count)
+      rdram[(CODE_PHYS + (current.stub_offset ^ 0x1000)) / 4] = current.stub[1][0];
    memcpy(&rdram[DATA_PHYS / 4], current.data, sizeof(current.data));
    rdram[0x000 / 4] = mips_j(0x80000180); rdram[0x004 / 4] = 0;
    rdram[0x080 / 4] = mips_j(0x80000180); rdram[0x084 / 4] = 0;
@@ -1468,7 +1628,7 @@ static void tally(const struct snapshot *s)
       instructions_run += (s->count_now - start_count) / count_per_op;
    if (watchdog) end_watchdog++;
    else if (log[0] >= current.exception_limit) end_limit++;
-   else if (s->pc == current.body_vaddr + 4 * (current.body_count - 1)) end_stop++;
+   else if (s->pc == current.body_vaddr + 4 * ((current.body_count ? current.body_count : current.prologue_count) - 1)) end_stop++;
    else end_other++;
    if (trace_cases)
    {
@@ -1483,6 +1643,13 @@ static void tally(const struct snapshot *s)
 static void dump_case(void)
 {
    unsigned i;
+   if (!current.body_count)
+   {
+      printf("  mapped prologue, stub offset %x, cartridge pc %08x:\n", current.stub_offset, current.cart_pc);
+      for (i = 0; i < current.prologue_count; ++i)
+         printf("    %3u %08x: %08x\n", i, current.body_vaddr + 4 * i, current.prologue[i]);
+      return;
+   }
    printf("  body at %08x (physical %06x), %u words, watchdog %u, exception limit %u:\n", current.body_vaddr,
          current.body_phys, current.body_count, current.watchdog, current.exception_limit);
    for (i = 0; i < current.body_count; ++i)
@@ -1515,12 +1682,13 @@ int main(int argc, char **argv)
 {
    static struct snapshot reference;
    uint64_t seed = 1, count = 1500, i, skipped = 0, failed = 0;
-   int do_shrink = 0, do_dump = 0, keep_going = 0, a;
+   int mapped = 0, do_shrink = 0, do_dump = 0, keep_going = 0, a;
 
    for (a = 1; a < argc; ++a)
    {
       if (!strcmp(argv[a], "--seed") && a + 1 < argc) seed = strtoull(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--count") && a + 1 < argc) count = strtoull(argv[++a], NULL, 0);
+      else if (!strcmp(argv[a], "--mapped")) mapped = 1;
       else if (!strcmp(argv[a], "--shrink")) do_shrink = 1;
       else if (!strcmp(argv[a], "--dump")) do_dump = 1;
       else if (!strcmp(argv[a], "--keep-going")) keep_going = 1;
@@ -1544,7 +1712,7 @@ int main(int argc, char **argv)
       }
       else
       {
-         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
+         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
          return 2;
       }
    }
@@ -1561,14 +1729,29 @@ int main(int argc, char **argv)
    for (i = 0; i < count; ++i)
    {
       int outcome;
-      generate(seed + i);
+      const uint64_t outside = bjit_stats.interpreter_steps;
+      if (mapped) generate_mapped(seed + i);
+      else generate(seed + i);
       outcome = run_case(0, &reference);
       if (outcome < 0)
       {
+         if (mapped)
+         {
+            fprintf(stderr, "mapped reference fault at seed %" PRIu64 "\n", seed + i);
+            return 1;
+         }
          ++skipped;
          if (trace_cases)
             printf("  seed %" PRIu64 ": the reference faulted\n", seed + i);
          continue;
+      }
+      /* Only the three boot steps should be outside blocks here. A
+       * silent fallback would pass every state comparison. */
+      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT
+            && bjit_stats.interpreter_steps - outside > 3)
+      {
+         fprintf(stderr, "cartridge code fell back at seed %" PRIu64 "\n", seed + i);
+         return 1;
       }
       tally(&reference);
       if (!outcome)
@@ -1589,10 +1772,13 @@ int main(int argc, char **argv)
          cpu_engine_names[engine], i < count ? i + 1 : count, seed, failed, skipped, instructions_run);
    printf("  ended: stop %" PRIu64 ", watchdog %" PRIu64 ", exception limit %" PRIu64 ", other %" PRIu64 "\n",
          end_stop, end_watchdog, end_limit, end_other);
-   printf("  generated:");
-   for (a = 0; a < ITEM_CLASSES; ++a)
-      printf(" %s %" PRIu64, item_names[a], item_counts[a]);
-   printf("\n  taken: interrupts %" PRIu64, interrupt_count);
+   if (!mapped)
+   {
+      printf("  generated:");
+      for (a = 0; a < ITEM_CLASSES; ++a)
+         printf(" %s %" PRIu64, item_names[a], item_counts[a]);
+   }
+   printf("%s  taken: interrupts %" PRIu64, mapped ? "" : "\n", interrupt_count);
    for (a = 0; a < 32; ++a)
       if (exception_counts[a])
          printf(", exccode %d x%" PRIu64, a, exception_counts[a]);

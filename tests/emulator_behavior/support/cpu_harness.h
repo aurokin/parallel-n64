@@ -80,6 +80,9 @@ void cpu_harness_set_frame_hook(void (*hook)(void));
  * state the seeding calls below do not reach. */
 void cpu_harness_set_prepare_hook(void (*hook)(void));
 
+/* In a prepare hook, supply a synthetic cartridge for the 0x7f fetch path. */
+void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words, size_t count);
+
 /* With recovery on, a host fault (SIGSEGV, SIGBUS, SIGFPE, SIGILL) or a hang
  * inside a run ends that run instead of the process, and the run returns
  * CPU_HARNESS_FAULT. For generated programs, where the reference engine may

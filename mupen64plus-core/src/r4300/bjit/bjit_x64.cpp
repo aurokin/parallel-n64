@@ -13,7 +13,7 @@
  * its last check may jump to the next block instead of leaving: the chain
  * table (bjit_chain_entry) gives the block for a PC. With
  * bjit_env.check_source, every block first compares its source words with
- * RDRAM, however it was entered.
+ * memory, however it was entered.
  * Guest registers: memory (reg[]) is always current. Every result is stored
  * when it is produced (write-through), so exits, calls and exceptions need
  * no flush. Within a block, copies of guest registers are kept in the
@@ -105,7 +105,8 @@ class BlockEmitter
 public:
    BlockEmitter(x86::Assembler &assembler, const Backend &b) : a(assembler), be(b) {}
 
-   void emit(const bjit_insn *insns, unsigned count, uint32_t paddr)
+   void emit(const bjit_insn *insns, unsigned count,
+      const uint32_t *words, uint32_t mapping)
    {
       const uint32_t end = insns[count - 1].addr + 4;
       bool falls_through = true;
@@ -115,8 +116,13 @@ public:
       pc_known = true;
       pc_value = insns[0].addr;
 
+      if (mapping && be.env.chain)
+      {
+         a.cmp(state32((int32_t)(be.tlb_lut_r + (pc_value >> 12) * 4)), (int32_t)mapping);
+         a.jne(leave);
+      }
       if (be.env.check_source)
-         check_source(insns, count, paddr, source_changed);
+         check_source(insns, count, words, source_changed);
 
       for (unsigned i = 0; i < count && falls_through; ++i)
       {
@@ -171,20 +177,28 @@ public:
 
 private:
    /* bjit_env.check_source: the words the block was made from against
-    * RDRAM, two at a time. Nothing has run yet, so a difference leaves
+    * memory, two at a time. Nothing has run yet, so a difference leaves
     * with PC at the block. */
-   void check_source(const bjit_insn *insns, unsigned count, uint32_t paddr, const Label &changed)
+   void check_source(const bjit_insn *insns, unsigned count, const uint32_t *words, const Label &changed)
    {
       unsigned i = 0;
+      int32_t offset;
+      x86::Gp base = x86::r15;
+      if (!displacement(be.env.rdram, words, &offset) || offset > INT32_MAX - (int32_t)(4 * count))
+      {
+         base = x86::rdx;
+         a.mov(base, (uint64_t)(uintptr_t)words);
+         offset = 0;
+      }
       for (; i + 1 < count; i += 2)
       {
          a.mov(x86::rax, (uint64_t)insns[i].op | (uint64_t)insns[i + 1].op << 32);
-         a.cmp(x86::qword_ptr(x86::r15, (int32_t)(paddr + 4 * i)), x86::rax);
+         a.cmp(x86::qword_ptr(base, offset + (int32_t)(4 * i)), x86::rax);
          a.jne(changed);
       }
       if (i < count)
       {
-         a.cmp(x86::dword_ptr(x86::r15, (int32_t)(paddr + 4 * i)), (int32_t)insns[i].op);
+         a.cmp(x86::dword_ptr(base, offset + (int32_t)(4 * i)), (int32_t)insns[i].op);
          a.jne(changed);
       }
    }
@@ -1486,7 +1500,7 @@ private:
       a.sub(x86::eax, state32(be.next_interrupt));
       a.jns(event);   /* (int)(Count - next_interrupt) >= 0 */
       event_used = true;
-      if (be.env.chain && (next & UINT32_C(0xc0000000)) == UINT32_C(0x80000000))
+      if (be.env.chain)
       {
          const int32_t entry = be.chain
             + (int32_t)(((next >> 2) & ((1u << BJIT_CHAIN_BITS) - 1)) * sizeof(bjit_chain_entry));
@@ -1614,7 +1628,8 @@ extern "C" void bjit_backend_shutdown(void)
    backend = nullptr;
 }
 
-extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count, uint32_t paddr)
+extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
+      const uint32_t *words, uint32_t mapping)
 {
    CodeHolder code;
    FailureFlag failure;
@@ -1625,7 +1640,7 @@ extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned co
       return nullptr;
    code.set_error_handler(&failure);
    x86::Assembler a(&code);
-   BlockEmitter(a, *backend).emit(insns, count, paddr);
+   BlockEmitter(a, *backend).emit(insns, count, words, mapping);
    if (failure.failed || backend->runtime.add(&entry, &code) != Error::kOk)
       return nullptr;
    return entry;

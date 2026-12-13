@@ -28,7 +28,7 @@
  * A block is entered by `br` from the trampoline, with sp 16-byte aligned,
  * so it needs no frame. Its calls overwrite x30, which it does not need: it
  * leaves by `br x21`. With bjit_env.check_source, every block first
- * compares its source words with RDRAM, however it was entered. */
+ * compares its source words with memory, however it was entered. */
 #include <asmjit/core.h>
 #include <asmjit/a64.h>
 
@@ -92,7 +92,8 @@ class BlockEmitter
 public:
    BlockEmitter(a64::Assembler &assembler, const Backend &b) : a(assembler), be(b) {}
 
-   void emit(const bjit_insn *insns, unsigned count, uint32_t paddr)
+   void emit(const bjit_insn *insns, unsigned count,
+      const uint32_t *words, uint32_t mapping)
    {
       const uint32_t end = insns[count - 1].addr + 4;
       bool falls_through = true;
@@ -102,8 +103,16 @@ public:
       pc_known = true;
       pc_value = insns[0].addr;
 
+      if (mapping && be.env.chain)
+      {
+         table(be.env.tlb_lut_r + (pc_value >> 12));
+         a.ldr(a64::w0, a64::ptr(kAddr));
+         a.mov(kImm.r32(), mapping);
+         a.cmp(a64::w0, kImm.r32());
+         a.b_ne(leave);
+      }
       if (be.env.check_source)
-         check_source(insns, count, paddr, source_changed);
+         check_source(insns, count, words, source_changed);
 
       for (unsigned i = 0; i < count && falls_through; ++i)
       {
@@ -158,13 +167,12 @@ public:
 
 private:
    /* bjit_env.check_source: the words the block was made from against
-    * RDRAM, two at a time (x17 = their host address). Nothing has run yet,
+    * memory, two at a time (x17 = their host address). Nothing has run yet,
     * so a difference leaves with PC at the block. */
-   void check_source(const bjit_insn *insns, unsigned count, uint32_t paddr, const Label &changed)
+   void check_source(const bjit_insn *insns, unsigned count, const uint32_t *words, const Label &changed)
    {
       unsigned i = 0;
-      a.mov(kAddr, (uint64_t)paddr);
-      a.add(kAddr, kRam, kAddr);
+      table(words);
       for (; i + 1 < count; i += 2)
       {
          a.ldr(a64::x0, a64::ptr(kAddr, (int32_t)(4 * i)));
@@ -1389,7 +1397,7 @@ private:
    {
       a.mov(kImm.r32(), next);
       advance(kImm.r32());
-      if (be.env.chain && (next & UINT32_C(0xc0000000)) == UINT32_C(0x80000000))
+      if (be.env.chain)
       {
          const bjit_chain_entry *entry = be.env.chain + ((next >> 2) & ((1u << BJIT_CHAIN_BITS) - 1));
          table(entry);
@@ -1475,7 +1483,8 @@ extern "C" void bjit_backend_shutdown(void)
    backend = nullptr;
 }
 
-extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count, uint32_t paddr)
+extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
+      const uint32_t *words, uint32_t mapping)
 {
    CodeHolder code;
    FailureFlag failure;
@@ -1486,7 +1495,7 @@ extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned co
       return nullptr;
    code.set_error_handler(&failure);
    a64::Assembler a(&code);
-   BlockEmitter(a, *backend).emit(insns, count, paddr);
+   BlockEmitter(a, *backend).emit(insns, count, words, mapping);
    if (failure.failed || backend->runtime.add(&entry, &code) != Error::kOk)
       return nullptr;
    return entry;

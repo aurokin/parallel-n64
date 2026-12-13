@@ -1142,7 +1142,12 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --seed 100001 --count 1000)
   add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_threaded
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
-  set_tests_properties(emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0 --count 104)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0 --count 104)
+  set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
+    emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
 endif()

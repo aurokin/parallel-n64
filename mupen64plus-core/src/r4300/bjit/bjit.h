@@ -1,7 +1,7 @@
 /* Block JIT for the VR4300: public interface.
  *
  * The engine shares the pure interpreter's machine state and its rules. A
- * block is a straight run of instructions on one 4 KiB page of RDRAM. What a
+ * block is a straight run of instructions on one virtual page backed by RDRAM or ROM. What a
  * block does inline it does exactly as the interpreter's instruction would;
  * everything else it does by calling the interpreter's own instruction. The
  * interpreter is therefore the definition of this engine's behaviour, and

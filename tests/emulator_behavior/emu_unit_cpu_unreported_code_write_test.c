@@ -12,6 +12,7 @@
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
+#include "r4300/cp0.h"
 
 #define CODE    0x00001000u   /* physical address of the main program */
 #define ROUTINE 0x00002000u   /* physical address of the called routine */
@@ -87,12 +88,28 @@ static uint64_t patched_routine(struct mips_program *p, unsigned index, int16_t 
 
 /* A loop whose body has the hook replace the body's first word on its
  * second call: two passes add 1, the next two the new value. */
-static uint64_t patched_loop(struct mips_program *p, int16_t add)
+static uint64_t patched_loop(struct mips_program *p, int16_t add, int mapped)
 {
    size_t loop;
    p->count = 0;
    emit(p, mips_lui(K0, CPU_HARNESS_HOOK >> 16));
    emit(p, mips_addiu(V0, R0, 0));
+   if (mapped)
+   {
+      /* Same loop through a stable read LUT slot. An unchanged mapping
+       * cannot substitute for checking the words on a chained entry. */
+      emit_li(p, T0, 0x00400000);
+      emit(p, mips_mtc0(T0, CP0_ENTRYHI_REG));
+      emit_li(p, T1, ((CODE >> 12) << 6) | 7);
+      emit(p, mips_mtc0(T1, CP0_ENTRYLO0_REG));
+      emit(p, mips_mtc0(T1, CP0_ENTRYLO1_REG));
+      emit(p, mips_mtc0(R0, CP0_PAGEMASK_REG));
+      emit(p, mips_mtc0(R0, CP0_INDEX_REG));
+      emit(p, mips_tlbwi());
+      emit(p, mips_addiu(T0, T0, (int16_t)(4 * (p->count + 3))));
+      emit(p, mips_jr(T0));
+      emit(p, mips_nop());
+   }
    emit(p, mips_addiu(S0, R0, 4));
    loop = emit(p, mips_addiu(V0, V0, 1));
    emit(p, mips_sw(R0, 0, K0));
@@ -123,8 +140,10 @@ int main(void)
       expect_v0(e, "routine's second word rewritten between calls", &p, want);
       want = patched_routine(&p, 4, 0x400);
       expect_v0(e, "routine's delay slot rewritten between calls", &p, want);
-      want = patched_loop(&p, 0x100);
+      want = patched_loop(&p, 0x100, 0);
       expect_v0(e, "loop body rewritten while it runs", &p, want);
+      want = patched_loop(&p, 0x100, 1);
+      expect_v0(e, "mapped loop rewritten while it runs", &p, want);
    }
    return failures ? 1 : 0;
 }

@@ -89,9 +89,8 @@ struct bjit_insn
 
 /* One slot of the chain table: the host code of the block at `vaddr`. A
  * block that ends without having called C looks the next PC up here and
- * jumps straight to its block. Only blocks whose virtual address always
- * means the same memory (kseg0, kseg1) are entered. An empty slot holds an
- * address no aligned PC equals. */
+ * jumps straight to its block. Mapped blocks guard their own entry. An empty
+ * slot holds an address no aligned PC equals. */
 struct bjit_chain_entry
 {
    uint32_t vaddr;
@@ -172,7 +171,7 @@ struct bjit_env
    struct bjit_chain_entry *chain;
 
    /* With check_source nonzero, a block compares the words it was made
-    * from with RDRAM whenever it is entered, from the dispatcher or from
+    * from with memory whenever it is entered, from the dispatcher or from
     * another block. If they differ it sets *source_changed and leaves
     * before running anything, with PC still its own address. */
    int check_source;
@@ -184,9 +183,12 @@ int bjit_backend_init(const struct bjit_env *env);
 void bjit_backend_shutdown(void);
 
 /* Host code for `count` instructions, or NULL. A block that ends in a branch
- * has the branch and its slot as its last two instructions. `paddr` is the
- * RDRAM address of the first, where the source check reads. */
-void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count, uint32_t paddr);
+ * has the branch and its slot as its last two instructions. `words` points to their
+ * backing memory. A nonzero `mapping` is the expected read LUT entry
+ * for the virtual page. Guard chained entry independently of check_source.
+ * A miss leaves PC at the target for the dispatcher to translate again. */
+void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
+      const uint32_t *words, uint32_t mapping);
 void bjit_backend_release(void *code);
 
 /* Runs a block; returns when it leaves. PC is the block's address on entry

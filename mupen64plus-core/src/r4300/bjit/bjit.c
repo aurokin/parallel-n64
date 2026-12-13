@@ -45,12 +45,13 @@ struct bjit_stats bjit_stats;
 
 /* A block is found by its virtual address and is valid for one physical
  * address: the same virtual address can come to mean other memory when the
- * TLB changes, and the lookup translates PC afresh every time, so a TLB
- * write needs no invalidation. A block never crosses a page, so one
- * translation covers it. */
+ * TLB changes. Dispatch translates afresh. Chained entries check the
+ * same read LUT slot before executing anything. A block never crosses
+ * a virtual page, so one translation covers it. */
 struct bjit_block
 {
    uint32_t vaddr, paddr;
+   uint32_t mapping;                /* exact entry guard, before physical address masking */
    uint32_t count;                  /* instructions, a branch's delay slot included */
    void *code;                      /* host code, or NULL: run by run_threaded */
    struct bjit_block *hash_next;
@@ -59,7 +60,23 @@ struct bjit_block
 };
 
 static struct bjit_block *hash_table[HASH_SIZE];
-static struct bjit_block *page_blocks[PAGE_COUNT];
+/* Cartridge writes change the PI latch, never the instruction bytes. All
+ * cartridge blocks share one list for reset, outside the RDRAM store map. */
+#define CART_BASE UINT32_C(0x10000000)
+static struct bjit_block *page_blocks[PAGE_COUNT + 1];
+
+static unsigned source_page(uint32_t paddr)
+{
+   return paddr >= CART_BASE ? PAGE_COUNT : paddr >> PAGE_SHIFT;
+}
+
+static const uint32_t *source_words(uint32_t paddr)
+{
+   if (paddr >= CART_BASE)
+      return (const uint32_t *)(g_dev.pi.cart_rom.rom + (paddr - CART_BASE));
+   return g_dev.ri.rdram.dram + (paddr >> 2);
+}
+
 /* Nonzero for a page some block was compiled from. A store that misses every
  * such page cannot have changed code, and that is the only test the inline
  * store path makes. */
@@ -72,7 +89,6 @@ static struct bjit_block *dead_blocks;
 static int exit_request;
 
 static uint32_t *pc_addr;
-static const uint32_t *rdram_words;
 static int native;
 static struct bjit_chain_entry chain_table[1u << BJIT_CHAIN_BITS];
 
@@ -349,10 +365,9 @@ static void set_interp(struct bjit_insn *insn, uint8_t kind, int stores)
 /* Decodes the block that starts at `vaddr`. It ends after a branch and its
  * delay slot, after an instruction that must return to the dispatcher, at
  * the end of the page, or at the length limit. */
-static unsigned build_plan(uint32_t vaddr, uint32_t paddr, struct bjit_insn *insns)
+static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_page,
+                           struct bjit_insn *insns)
 {
-   const uint32_t *words = rdram_words + (paddr >> 2);
-   const unsigned in_page = (PAGE_SIZE - (paddr & (PAGE_SIZE - 1))) >> 2;
    const unsigned limit = in_page < MAX_INSNS ? in_page : MAX_INSNS;
    unsigned n = 0;
 
@@ -409,6 +424,7 @@ static unsigned hash_index(uint32_t vaddr)
  * runs. */
 static void drop_block(struct bjit_block *block)
 {
+   const unsigned page = source_page(block->paddr);
    struct bjit_block **link;
    for (link = &hash_table[hash_index(block->vaddr)]; *link; link = &(*link)->hash_next)
       if (*link == block)
@@ -416,14 +432,14 @@ static void drop_block(struct bjit_block *block)
          *link = block->hash_next;
          break;
       }
-   for (link = &page_blocks[block->paddr >> PAGE_SHIFT]; *link; link = &(*link)->page_next)
+   for (link = &page_blocks[page]; *link; link = &(*link)->page_next)
       if (*link == block)
       {
          *link = block->page_next;
          break;
       }
-   if (!page_blocks[block->paddr >> PAGE_SHIFT])
-      code_page[block->paddr >> PAGE_SHIFT] = 0;
+   if (page < PAGE_COUNT && !page_blocks[page])
+      code_page[page] = 0;
    if (block->code && chain_slot(block->vaddr)->code == block->code)
    {
       chain_slot(block->vaddr)->vaddr = BJIT_CHAIN_EMPTY;
@@ -472,7 +488,7 @@ static void invalidate_physical(uint32_t start, uint32_t end)
 static void invalidate_everything(void)
 {
    unsigned page;
-   for (page = 0; page < PAGE_COUNT; ++page)
+   for (page = 0; page <= PAGE_COUNT; ++page)
       while (page_blocks[page])
          drop_block(page_blocks[page]);
 }
@@ -517,65 +533,69 @@ void bjit_invalidate(uint32_t address, size_t size)
    }
 }
 
-/* The physical RDRAM address the interpreter would fetch `pc` from, when a
- * block may be made there. Zero for everything else, which the interpreter
- * then executes itself: code outside RDRAM (the boot code in SP memory, the
- * cartridge), an unaligned PC, and a PC with no valid mapping, for which the
- * interpreter's fetch raises the TLB exception. This lookup has no side
- * effects (fast_mem_access has). */
-static int code_address(uint32_t pc, uint32_t *paddr)
+/* Like fast_mem_access, without raising a refill exception on a miss.
+ * Only stable backing stores are eligible. The cartridge offset need not
+ * be page aligned, so bound decoding by the virtual page and the image. */
+static int code_address(uint32_t pc, uint32_t *paddr, uint32_t *mapping)
 {
    uint32_t address = pc;
+   *mapping = 0;
    if (pc & 3)
       return 0;
    if ((pc & UINT32_C(0xc0000000)) != UINT32_C(0x80000000))
    {
-      const uint32_t entry = tlb_LUT_r[pc >> PAGE_SHIFT];
-      if (!entry)
-         return 0;
-      /* virtual_to_physical_address answers for this range itself. */
-      if (pc >= UINT32_C(0x7f000000) && pc < UINT32_C(0x80000000) && g_dev.r4300.special_rom == GOLDEN_EYE)
-         return 0;
-      address = (entry & UINT32_C(0xFFFFF000)) | (pc & (PAGE_SIZE - 1));
+      address = tlb_rom_address(&g_dev.r4300, pc);
+      if (!address)
+      {
+         *mapping = tlb_LUT_r[pc >> PAGE_SHIFT];
+         if (!*mapping)
+            return 0;
+         address = (*mapping & UINT32_C(0xFFFFF000)) | (pc & (PAGE_SIZE - 1));
+      }
    }
-   address &= UINT32_C(0x1ffffffc);
-   if (address >= RDRAM_MAX_SIZE)
-      return 0;
-   *paddr = address;
-   return 1;
+   *paddr = address & UINT32_C(0x1ffffffc);
+   return *paddr < RDRAM_MAX_SIZE || (*paddr >= CART_BASE && g_dev.pi.cart_rom.rom
+         && *paddr - CART_BASE + 4 <= g_dev.pi.cart_rom.rom_size);
 }
 
-static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr)
+static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t mapping)
 {
    struct bjit_insn plan[MAX_INSNS + 2];
-   const unsigned count = build_plan(vaddr, paddr, plan);
+   const uint32_t *words = source_words(paddr);
+   const unsigned page = source_page(paddr);
+   unsigned available = PAGE_SIZE - (vaddr & (PAGE_SIZE - 1));
+   if (paddr >= CART_BASE && available > g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE))
+      available = (unsigned)(g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE));
+   const unsigned count = build_plan(vaddr, words, available / 4, plan);
    const unsigned index = hash_index(vaddr);
    struct bjit_block *block = malloc(sizeof(*block) + count * sizeof(plan[0]));
    if (!block)
       return NULL;
    block->vaddr = vaddr;
    block->paddr = paddr;
+   block->mapping = mapping;
    block->count = count;
    memcpy(block->insns, plan, count * sizeof(plan[0]));
    block->code = NULL;
    if (native)
    {
-      block->code = bjit_backend_compile(block->insns, count, paddr);
+      block->code = bjit_backend_compile(block->insns, count, words, mapping);
       if (!block->code)
          ++bjit_stats.native_failures;
    }
    block->hash_next = hash_table[index];
    hash_table[index] = block;
-   block->page_next = page_blocks[paddr >> PAGE_SHIFT];
-   page_blocks[paddr >> PAGE_SHIFT] = block;
-   code_page[paddr >> PAGE_SHIFT] = 1;
+   block->page_next = page_blocks[page];
+   page_blocks[page] = block;
+   if (page < PAGE_COUNT)
+      code_page[page] = 1;
    ++bjit_stats.blocks_compiled;
    return block;
 }
 
 static int source_unchanged(const struct bjit_block *block)
 {
-   const uint32_t *words = rdram_words + (block->paddr >> 2);
+   const uint32_t *words = source_words(block->paddr);
    unsigned i;
    for (i = 0; i < block->count; ++i)
       if (words[i] != block->insns[i].op)
@@ -584,12 +604,10 @@ static int source_unchanged(const struct bjit_block *block)
 }
 
 /* Lets other blocks jump to this one: only blocks with host code, which
- * check their own source on entry when verify is on, and only for an
- * address that the TLB cannot make mean other memory. */
+ * check their mapping even when source verification is disabled. */
 static void offer_chain(const struct bjit_block *block)
 {
-   if (block->code && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)
-         && (block->vaddr & UINT32_C(0xc0000000)) == UINT32_C(0x80000000))
+   if (block->code && (bjit_config.inline_mask & BJIT_INLINE_CHAIN))
    {
       chain_slot(block->vaddr)->vaddr = block->vaddr;
       chain_slot(block->vaddr)->code = block->code;
@@ -606,12 +624,13 @@ static struct bjit_block *find_block(uint32_t pc)
 {
    struct bjit_block *block;
    uint32_t paddr;
+   uint32_t mapping;
    const int recheck = source_changed;
    source_changed = 0;
-   if (!code_address(pc, &paddr))
+   if (!code_address(pc, &paddr, &mapping))
       return NULL;
    for (block = hash_table[hash_index(pc)]; block; block = block->hash_next)
-      if (block->vaddr == pc && block->paddr == paddr)
+      if (block->vaddr == pc && block->paddr == paddr && block->mapping == mapping)
       {
          if (bjit_config.verify && (recheck || !block->code) && !source_unchanged(block))
          {
@@ -623,7 +642,7 @@ static struct bjit_block *find_block(uint32_t pc)
          offer_chain(block);   /* its slot may have gone to another block */
          return block;
       }
-   block = compile_block(pc, paddr);
+   block = compile_block(pc, paddr, mapping);
    if (block)
       offer_chain(block);
    return block;
@@ -816,7 +835,10 @@ void bjit_execute(void)
       if (!block)
       {
          ++bjit_stats.interpreter_steps;
+         /* Code outside the cache (e.g. SP memory) can still write a
+          * cached RDRAM page, including from a branch delay slot. */
          pure_interpreter_step();
+         note_store();
          continue;
       }
       exit_request = 0;
@@ -853,7 +875,6 @@ void bjit_init(void)
    read_run_switches();
    pc_addr = &PC->addr;
    source_changed = 0;
-   rdram_words = g_dev.ri.rdram.dram;
 
    memset(&env, 0, sizeof(env));
    env.reg = reg;

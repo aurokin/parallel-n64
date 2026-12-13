@@ -327,7 +327,7 @@ static uint32_t xkphys_alias(uint32_t addresse)
     return (((high >> 27) & 7) == 2 ? UINT32_C(0xa0000000) : UINT32_C(0x80000000)) | addresse;
 }
 
-uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w)
+uint32_t tlb_rom_address(const struct r4300_core *r4300, uint32_t addresse)
 {
     if (addresse >= UINT32_C(0x7f000000) && addresse < UINT32_C(0x80000000) && r4300->special_rom == GOLDEN_EYE)
     {
@@ -352,6 +352,15 @@ uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse
         }
         return UINT32_C(0xb0034b30) + (addresse & UINT32_C(0xFFFFFF));
     }
+
+    return 0;
+}
+
+uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse, int w)
+{
+    const uint32_t rom = tlb_rom_address(r4300, addresse);
+    if (rom)
+        return rom;
 
     if (w == 1)
     {

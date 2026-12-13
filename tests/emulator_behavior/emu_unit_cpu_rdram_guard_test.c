@@ -445,6 +445,106 @@ static void begin(struct mips_program *p, int marked)
    }
 }
 
+/* While MI repeat mode is set the recompiler's inline stores mask the address
+ * with rdram_store_mask, which keeps bit 29, so a kuseg address from
+ * 0x20000000 to 0x207FFFFF masks to 0x20000000. While anything is marked the
+ * store tag is the guard's busy value, which no masked address may equal: an
+ * address that did would take the inline RDRAM store at its low 23 bits and
+ * skip the TLB. Here kuseg 0x20110000 maps to physical 0x120000, and each
+ * store, made with the guard busy and repeat mode set, must write only there
+ * (a TLB-mapped store does not repeat) and leave physical 0x110000 alone. */
+#define KUSEG_VA     0x20110000u
+#define KUSEG_TARGET 0x00120000u
+#define KUSEG_ALIAS  0x00110000u
+
+static void check_kuseg_store_while_busy(enum cpu_engine e, const char *name, unsigned op,
+      uint32_t want_word, uint32_t want_word2)
+{
+   struct mips_program p;
+   int ran, ok;
+   uint32_t at_target, at_target2, at_alias, at_alias2;
+
+   p.count = 0;
+   emit(&p, mips_nop());
+   /* TLB entry 1: VPN2 0x20110000, 4 KiB pages, even page -> 0x120000. */
+   emit(&p, mips_mtc0(R0, 5));                          /* PageMask */
+   emit_li(&p, T0, ((KUSEG_TARGET >> 12) << 6) | 7);    /* D, V, G */
+   emit(&p, mips_mtc0(T0, 2));                          /* EntryLo0 */
+   emit_li(&p, T0, 1);                                  /* G only */
+   emit(&p, mips_mtc0(T0, 3));                          /* EntryLo1 */
+   emit_li(&p, T0, 1);
+   emit(&p, mips_mtc0(T0, 0));                          /* Index */
+   emit_li(&p, T0, KUSEG_VA);
+   emit(&p, mips_mtc0(T0, 10));                         /* EntryHi */
+   emit(&p, mips_tlbwi());
+   /* Mark 8 bytes elsewhere: the guard is busy, the store is not into it. */
+   emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+   emit(&p, mips_sw(R0, 0, K1));
+   /* MI_MODE: set repeat mode, count 8. */
+   emit_li(&p, T0, 0xA4300000u);
+   emit(&p, mips_ori(T1, R0, 0x100 | 7));
+   emit(&p, mips_sw(T1, 0, T0));
+   emit_li(&p, T2, 0xcafef00du);
+   emit(&p, mips_dsll32(T2, T2, 0));
+   emit_li(&p, T3, 0x12345678u);
+   emit(&p, mips_or(T2, T2, T3));                       /* t2 = 0xcafef00d12345678 */
+   emit_li(&p, S1, KUSEG_VA);
+   emit(&p, mips_i(op, S1, T2, 0));
+   emit_stop(&p);
+
+   drains = 0;
+   watch = DATA + 0x30000;
+   mark_address = DATA + 0x30000;
+   mark_length = 8;
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   at_target = cpu_harness_read_word(KUSEG_TARGET);
+   at_target2 = cpu_harness_read_word(KUSEG_TARGET + 4);
+   at_alias = cpu_harness_read_word(KUSEG_ALIAS);
+   at_alias2 = cpu_harness_read_word(KUSEG_ALIAS + 4);
+   ok = ran && drains == 0 && at_target == want_word && at_target2 == want_word2
+      && at_alias == 0 && at_alias2 == 0;
+   printf("%s %-18s %s to kuseg, repeat set, guard busy: mapped=%08x %08x alias=%08x %08x\n",
+         ok ? "ok  " : "FAIL", cpu_engine_names[e], name, at_target, at_target2, at_alias, at_alias2);
+   failures += !ok;
+   rdram_guard_retire();
+}
+
+/* The other half of the same gate: with the guard busy and repeat mode set, a
+ * kseg1 SD to an unmarked page masks to 0xA0000000, matching neither the tag
+ * nor 0x80000000, so it reaches the handler and repeats to 16 bytes. Taking
+ * the page check instead would store inline and write only 8. */
+static void check_kseg1_repeat_while_busy(enum cpu_engine e)
+{
+   struct mips_program p;
+   int ran, ok;
+   uint32_t words[5];
+   unsigned i;
+
+   begin(&p, 1);
+   emit_li(&p, T0, 0xA4300000u);
+   emit(&p, mips_ori(T1, R0, 0x100 | 15));
+   emit(&p, mips_sw(T1, 0, T0));
+   emit_li(&p, S3, 0xA0000000u | (DATA + 0x20000));
+   emit(&p, mips_sd(T2, 0, S3));                       /* 0xffffffff_cafef00d */
+   emit_stop(&p);
+
+   drains = 0;
+   watch = DATA;
+   mark_address = DATA;
+   mark_length = 8;
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   for (i = 0; i < 5; ++i)
+      words[i] = cpu_harness_read_word(DATA + 0x20000 + 4 * i);
+   ok = ran && drains == 0;
+   for (i = 0; i < 4; ++i)
+      ok = ok && words[i] == ((i & 1) ? 0xcafef00du : 0xffffffffu);
+   ok = ok && words[4] == 0;
+   printf("%s %-18s kseg1 SD, repeat set, guard busy: %08x %08x %08x %08x %08x\n",
+         ok ? "ok  " : "FAIL", cpu_engine_names[e], words[0], words[1], words[2], words[3], words[4]);
+   failures += !ok;
+   rdram_guard_retire();
+}
+
 int main(void)
 {
    struct mips_program p;
@@ -481,6 +581,12 @@ int main(void)
       check_dma_read(e, "SP DMA beside RDP output", 0, DATA + 8, 0);
       check_dma_read(e, "SI DMA from RDP output", 1, DATA, 1);
       check_dma_read(e, "PI DMA from RDP output", 2, DATA, 1);
+
+      check_kuseg_store_while_busy(e, "SB", 0x28, 0x78000000u, 0);
+      check_kuseg_store_while_busy(e, "SH", 0x29, 0x56780000u, 0);
+      check_kuseg_store_while_busy(e, "SW", 0x2B, 0x12345678u, 0);
+      check_kuseg_store_while_busy(e, "SD", 0x3F, 0xcafef00du, 0x12345678u);
+      check_kseg1_repeat_while_busy(e);
 
       begin(&p, 1);
       emit(&p, mips_sw(T2, 0, S1));

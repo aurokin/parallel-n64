@@ -74,3 +74,17 @@ pack frame. The one-time GPU transfer needs no new framebuffer or CPU wait.
 Qualification must include disable with framebuffer writes frozen, invalid
 VI input and alternating fields. Require no surviving pack art on disable.
 Exact same-mode capture checks still apply to sessions without live changes.
+
+## Qualification note 2026-12-13 — live disable above 1x
+
+A live change takes visible effect on the third presented frame in both
+directions. Above 1x the first two frames after a disable present buffers
+drawn before it. After the refresh they show the native image expanded into
+every sample, with no pack art, so they look like a 1x image scaled up. They
+are not equal to an always-off capture. From the third frame the output is
+byte-identical to always-off. At 1x a disable is exact at once.
+
+A live-toggle check therefore requires off captures to equal always-off from
+the first frame drawn after the disable. Earlier off captures must show no
+pack art. A first live enable can wait for the cold pipeline compile. No frame
+stalls during the wait.

@@ -534,8 +534,14 @@ void bjit_invalidate(uint32_t address, size_t size)
 }
 
 /* Like fast_mem_access, without raising a refill exception on a miss.
- * Only stable backing stores are eligible. The cartridge offset need not
- * be page aligned, so bound decoding by the virtual page and the image. */
+ * Only stable backing stores are eligible: RDRAM and the cartridge image.
+ * Cartridge code compiles however it is reached: through GoldenEye's fixed
+ * 0x7f000000 window, through kseg0 or kseg1 (0x90000000, 0xb0000000), or
+ * through a TLB page whose frame lies in the cartridge. Like the
+ * interpreter's fetch, it reads the raw image, with no PI latch. Only the
+ * first word is checked against the image here; the cartridge offset need
+ * not be page aligned, so compile_block bounds decoding by the virtual page
+ * and by the end of the image. */
 static int code_address(uint32_t pc, uint32_t *paddr, uint32_t *mapping)
 {
    uint32_t address = pc;
@@ -564,6 +570,8 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
    const uint32_t *words = source_words(paddr);
    const unsigned page = source_page(paddr);
    unsigned available = PAGE_SIZE - (vaddr & (PAGE_SIZE - 1));
+   /* The only bound on decoding, source_unchanged and check_source past
+    * the first word of cartridge code. */
    if (paddr >= CART_BASE && available > g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE))
       available = (unsigned)(g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE));
    const unsigned count = build_plan(vaddr, words, available / 4, plan);

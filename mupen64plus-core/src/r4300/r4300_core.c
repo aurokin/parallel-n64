@@ -134,6 +134,11 @@ void invalidate_r4300_cached_code(uint32_t address, size_t size)
       invalidate_cached_code_hacktarux(address, size);
 }
 
+void r4300_frontend_wrote_rdram(void)
+{
+   invalidate_r4300_cached_code(0, 0);
+}
+
 /* XXX: not really a good interface but it gets the job done... */
 void savestates_load_set_pc(uint32_t pc)
 {

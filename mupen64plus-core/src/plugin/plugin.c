@@ -263,7 +263,7 @@ static m64p_error plugin_start_rsp(void)
    rsp_info.ProcessAlistList = NULL;
    rsp_info.ProcessRdpList = gfx.processRDPList;
    rsp_info.ShowCFB = gfx.showCFB;
-   rsp_info.BeforeDramWrite = rdram_guard_before_dma;
+   rsp_info.BeforeDramWrite = rsp_before_dram_write;
    rsp_info.BeforeDramRead = rdram_guard_before_dma_read;
 
    /* call the RSP plugin  */

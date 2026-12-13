@@ -1,5 +1,5 @@
 /* Code rewritten in RDRAM by something that does not report the write (as
- * RSP microcode or the renderer may) must still run as the new words, as it
+ * the renderer may) must still run as the new words, as it
  * does on the pure interpreter, which refetches every instruction. The block
  * JIT finds such writes only with its source check on (bjit_config.verify,
  * the default), and must find them on every entry of a block: from its

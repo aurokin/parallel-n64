@@ -24,6 +24,7 @@
 
 #include <stdint.h>
 
+#include "bjit/bjit.h"
 #include "cached_interp.h"
 #include "interrupt.h"
 #include "main/device.h"
@@ -57,11 +58,15 @@ void reset_hard(void)
    g_dev.vi.delay = g_dev.vi.next_vi = 5000;
    add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
 
+   /* poweron_device zeroed RDRAM, so no decoded code survives. The block JIT
+    * runs under CORE_PURE_INTERPRETER and keeps blocks of its own. */
    if(r4300emu != CORE_PURE_INTERPRETER)
    {
       free_blocks();
       init_blocks();
    }
+   if (r4300_block_jit)
+      bjit_invalidate(0, 0);
    generic_jump_to(last_addr);
 }
 

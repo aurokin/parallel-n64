@@ -99,6 +99,21 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
     dma_sp_finish(sp, l, bank, memaddr, dramaddr);
 }
 
+/* An SP DMA that RSP microcode starts (MTC0 to SP_WR_LEN) changes RDRAM as
+ * one the CPU starts does, so it reports the same way. Both LLE RSPs call
+ * this through RSP_INFO.BeforeDramWrite before they write each row. They run
+ * on the emulation thread, inside the CPU: a whole task in the CPU's
+ * SP_STATUS store, a slice (g_dev.sp.timeslice) from gen_interrupt or from
+ * the sync a CPU access to an SP register makes. So the engines drop code
+ * here exactly as for a DMA the CPU starts, with no ordering of their own.
+ * paraLLEl-RDP's threads are the only others near RDRAM; the guard call
+ * orders the write against them. */
+void rsp_before_dram_write(uint32_t address, uint32_t length)
+{
+    invalidate_rdram_dma(address, length);
+    rdram_guard_before_dma(address, length);
+}
+
 static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsigned count, unsigned skip)
 {
     unsigned int i,j;

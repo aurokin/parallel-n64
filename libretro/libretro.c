@@ -11,6 +11,7 @@
 #include "plugin/plugin.h"
 #include "api/m64p_types.h"
 #include "r4300/r4300.h"
+#include "r4300/r4300_core.h"
 #include "memory/memory.h"
 #include "main/main.h"
 #include "main/device.h"
@@ -1262,7 +1263,20 @@ void retro_unload_game(void)
 /* Set once retro_get_memory_data has handed out RDRAM (achievements, cheat
  * search, network memory commands). Without the pointer the frontend sees
  * RDRAM only through retro_serialize, which completes outstanding RDP work
- * itself, so there is nothing to drain for at the frame boundary. */
+ * itself, so there is nothing to drain for at the frame boundary.
+ *
+ * Writes through the pointer report nothing, so the cached interpreter and
+ * the block JIT with its source check off (bjit_config.verify) cannot see
+ * them; the x86-64 recompiler compares each instruction's source word before
+ * running it. The contract: such writes are data. A frontend that
+ * changes code through the pointer must then call retro_cheat_reset,
+ * retro_cheat_set, retro_unserialize or retro_reset before the next
+ * retro_run; each drops all decoded code (r4300_frontend_wrote_rdram, a
+ * savestate load, a hard reset). Cheat codes given to retro_cheat_set are
+ * written by the core itself, which reports them. RetroArch's own
+ * ("RetroArch" handler) cheats and WRITE_CORE_MEMORY write after a
+ * retro_run with no call to the core, so a code patch made that way is not
+ * seen until one of those calls. */
 static bool frontend_has_rdram;
 
 void retro_run (void)
@@ -1513,6 +1527,8 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_cheat_reset(void)
 {
 	cheat_delete_all();
+	if (!initializing)
+		r4300_frontend_wrote_rdram();
 }
 
 void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
@@ -1565,6 +1581,8 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
 	//Assign to mupenCode
 	cheat_add_new(name,mupenCode,partCount/2);
 	cheat_set_enabled(name,enabled);
+	if (!initializing)
+		r4300_frontend_wrote_rdram();
 }
 
 

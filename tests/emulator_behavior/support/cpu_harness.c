@@ -522,7 +522,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    for (i = 0; i < boot_count && 0x40 + 4 * i < 0x1000; ++i)
       ((uint32_t *)harness_rom)[0x40 / 4 + i] = boot_words[i];
    for (i = 0; i < queued_rom_count; ++i)
-      if (queued_rom[i].offset < sizeof(harness_rom))
+      if (queued_rom[i].offset < HARNESS_ROM_SIZE)
          ((uint32_t *)harness_rom)[queued_rom[i].offset / 4] = queued_rom[i].word;
    queued_rom_count = 0;
 

@@ -1119,6 +1119,13 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     set_tests_properties(emu.unit.cpu_cop1_fast_paths PROPERTIES TIMEOUT 180)
   endif()
 
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    add_executable(emu_unit_bjit_x64_reach_test emu_unit_bjit_x64_reach_test.c)
+    target_link_libraries(emu_unit_bjit_x64_reach_test PRIVATE emu_cpu_harness)
+    add_test(NAME emu.unit.bjit_x64_reach COMMAND emu_unit_bjit_x64_reach_test)
+    set_tests_properties(emu.unit.bjit_x64_reach PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT})
+  endif()
+
   # Differential fuzzer: random machine states and instruction streams, an
   # engine against the pure interpreter. Longer runs and other engines:
   #   emu_unit_cpu_engine_fuzz_test --engine NAME --seed N --count N

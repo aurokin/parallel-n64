@@ -118,6 +118,7 @@ public:
 
       if (mapping && be.env.chain)
       {
+         /* bjit_backend_init checked that the whole table is in reach. */
          a.cmp(state32((int32_t)(be.tlb_lut_r + (pc_value >> 12) * 4)), (int32_t)mapping);
          a.jne(leave);
       }
@@ -1602,6 +1603,15 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->tlb_lut_r, &b->tlb_lut_r)
      && displacement(env->reg + kBaseReg, env->tlb_lut_w, &b->tlb_lut_w)
      && displacement(env->reg + kBaseReg, env->source_changed, &b->source_changed);
+   if (ok)
+   {
+      /* The mapped-entry guard folds the page index into its displacement
+       * (BlockEmitter::emit), so every entry of tlb_lut_r (1 << 20) has to
+       * be in reach, not only the first: a wrapped displacement would
+       * compare some other word. */
+      int32_t last_page;
+      ok = displacement(env->reg + kBaseReg, env->tlb_lut_r + ((1u << 20) - 1), &last_page);
+   }
    b->chain = 0;
    if (ok && env->chain)
    {

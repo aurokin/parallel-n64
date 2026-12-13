@@ -86,6 +86,13 @@ struct precomp_block
    /* Host-only TLB code-page fingerprint; zero disables reuse. Not serialized. */
    uint32_t code_frame;
    uint64_t code_hash;
+   /* Cached interpreter: init_epoch numbers each init_block of this page, and
+    * a TLB-mapped page keeps in frame_epoch the init_epoch of its frame's
+    * kseg0 page when it was set up, so that a later decode of the frame there
+    * (which drops the stale-store marks that page held for this one) makes
+    * this page decode again (update_invalid_addr). Not serialized. */
+   uint32_t init_epoch;
+   uint32_t frame_epoch;
 };
 
 #endif

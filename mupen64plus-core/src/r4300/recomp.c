@@ -54,6 +54,7 @@
 
 static void *malloc_exec(size_t size);
 static void free_exec(void *ptr, size_t length);
+static uint32_t block_init_epoch;    /* last precomp_block init_epoch handed out */
 
 /* global variables : */
 struct precomp_instr *dst           = NULL; /* destination structure for the recompiled instruction */
@@ -2122,6 +2123,31 @@ static size_t get_block_memsize(const struct precomp_block *block)
    return ((length+1)+(length>>2)) * sizeof(struct precomp_instr);
 }
 
+/* Sets up the kseg0 page of physical frame `paddr` for a TLB-mapped page
+ * being initialized. Its words carry the marks (mark_code_alias) through
+ * which stores reach the mapped page's decoded code, so the cached
+ * interpreter keeps a valid one: initializing it again would drop the marks
+ * of another mapping of the frame (which then sees a new init_epoch and
+ * decodes again), and two mappings run in turn would each undo the other. */
+static void init_frame_block(uint32_t paddr)
+{
+   const int valid = !invalid_code[paddr>>12] && !invalid_code[(paddr^UINT32_C(0x20000000))>>12]
+      && blocks[paddr>>12] && blocks[paddr>>12]->block;
+   invalid_code[paddr>>12] = 0;
+   if (!blocks[paddr>>12])
+   {
+      blocks[paddr>>12] = (struct precomp_block *) malloc(sizeof(struct precomp_block));
+      blocks[paddr>>12]->code = NULL;
+      blocks[paddr>>12]->block = NULL;
+      blocks[paddr>>12]->jumps_table = NULL;
+      blocks[paddr>>12]->riprel_table = NULL;
+      blocks[paddr>>12]->start = paddr & ~UINT32_C(0xFFF);
+      blocks[paddr>>12]->end = (paddr & ~UINT32_C(0xFFF)) + UINT32_C(0x1000);
+   }
+   if (!(valid && r4300emu == CORE_INTERPRETER))
+      init_block(blocks[paddr>>12]);
+}
+
 /**********************************************************************
  ******************** initialize an empty block ***********************
  **********************************************************************/
@@ -2135,6 +2161,7 @@ void init_block(struct precomp_block *block)
 
    block->code_hash = 0;
    block->trace_words = 0;
+   block->init_epoch = ++block_init_epoch;
    length = get_block_length(block);
 
    if (!block->block)
@@ -2242,32 +2269,11 @@ void init_block(struct precomp_block *block)
    if (block->end < UINT32_C(0x80000000) || block->start >= UINT32_C(0xc0000000))
    { 
       uint32_t paddr = virtual_to_physical_address(&g_dev.r4300, block->start, 2);
-      invalid_code[paddr>>12] = 0;
-      if (!blocks[paddr>>12])
-      {
-         blocks[paddr>>12] = (struct precomp_block *) malloc(sizeof(struct precomp_block));
-         blocks[paddr>>12]->code = NULL;
-         blocks[paddr>>12]->block = NULL;
-         blocks[paddr>>12]->jumps_table = NULL;
-         blocks[paddr>>12]->riprel_table = NULL;
-         blocks[paddr>>12]->start = paddr & ~UINT32_C(0xFFF);
-         blocks[paddr>>12]->end = (paddr & ~UINT32_C(0xFFF)) + UINT32_C(0x1000);
-      }
-      init_block(blocks[paddr>>12]);
+      init_frame_block(paddr);
+      block->frame_epoch = blocks[paddr>>12]->init_epoch;
 
       paddr += block->end - block->start - 4;
-      invalid_code[paddr>>12] = 0;
-      if (!blocks[paddr>>12])
-      {
-         blocks[paddr>>12] = (struct precomp_block *) malloc(sizeof(struct precomp_block));
-         blocks[paddr>>12]->code = NULL;
-         blocks[paddr>>12]->block = NULL;
-         blocks[paddr>>12]->jumps_table = NULL;
-         blocks[paddr>>12]->riprel_table = NULL;
-         blocks[paddr>>12]->start = paddr & ~UINT32_C(0xFFF);
-         blocks[paddr>>12]->end = (paddr & ~UINT32_C(0xFFF)) + UINT32_C(0x1000);
-      }
-      init_block(blocks[paddr>>12]);
+      init_frame_block(paddr);
    }
    else
    {

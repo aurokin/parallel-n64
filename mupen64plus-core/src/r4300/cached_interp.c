@@ -42,6 +42,7 @@
 #include "macros.h"
 #include "main/device.h"
 #include "main/main.h"
+#include "main/rom.h"
 #include "memory/memory.h"
 #include "ops.h"
 #include "r4300.h"
@@ -72,6 +73,16 @@ uint32_t jump_to_address;
 #define ADD_TO_PC(x) PC += x;
 #define DECLARE_INSTRUCTION(name) static void name(void)
 
+/* The recompiler runs these through gencallinterp(..., 1), which sets
+ * dyna_interp so that an exception in the delay slot is handled as an
+ * interpreted one. Once the slot is done the flag is cleared here: the branch
+ * may leave through jump_to, whose dyna_jump returns straight into the
+ * target's native code, past gencallinterp's own clearing. A flag left set
+ * made a later fault in a native delay slot both return to the vector and
+ * arm skip_jump, so the vector's first instructions ran twice.
+ * Under the recompiler a target that does not translate goes through
+ * dynarec_jump_after_interrupt_check, which also runs the branch's interrupt
+ * check; the branch then ends there. */
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(void) \
    { \
@@ -91,8 +102,10 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
+         dyna_interp = 0; \
          if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
+            if (dynarec_jump_after_interrupt_check(take_jump ? jump_target : PC->addr)) return; \
             jump_to(take_jump ? jump_target : PC->addr); \
          } \
          else if (take_jump && !skip_jump) \
@@ -127,12 +140,15 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
+         dyna_interp = 0; \
          if (take_jump && !skip_jump) \
          { \
+            if (dynarec_jump_after_interrupt_check(jump_target)) return; \
             jump_to(jump_target); \
          } \
          else if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
+            if (dynarec_jump_after_interrupt_check(PC->addr)) return; \
             jump_to(PC->addr); \
          } \
       } \
@@ -697,15 +713,47 @@ static unsigned int update_invalid_addr(unsigned int addr)
          if (invalid_code[(beg_paddr+0xFFC)>>12]) invalid_code[addr>>12] = 1;
          if (invalid_code[addr>>12]) invalid_code[(beg_paddr+0x000)>>12] = 1;
          if (invalid_code[addr>>12]) invalid_code[(beg_paddr+0xFFC)>>12] = 1;
+         /* The frame's kseg0 page held the marks through which stores reach
+          * this page's decoded words. Once it has been decoded again (by
+          * kseg0 code or another mapping of the frame), those marks are gone
+          * and a store since then may have changed them unseen, so decode
+          * this page again. The recompiler's mapped entries compare their
+          * decoded words with memory instead (gencheck_fetch). */
+         if (r4300emu == CORE_INTERPRETER && !invalid_code[addr>>12]
+               && (!blocks[beg_paddr>>12]
+                  || blocks[beg_paddr>>12]->init_epoch != blocks[addr>>12]->frame_epoch))
+            invalid_code[addr>>12] = 1;
       }
       return paddr;
    }
 }
 
-#define addr jump_to_address
+/* Whether an instruction fetch from `address` translates, without raising
+ * the exception virtual_to_physical_address takes when it does not. */
+static int fetch_translates(uint32_t address)
+{
+   return (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
+      || tlb_LUT_r[address >> 12] != 0
+      || tlb_rom_address(&g_dev.r4300, address) != 0;
+}
+
+static void enter_block(uint32_t address);
+
+/* Stands for the instruction at a jump target whose fetch faults (see
+ * jump_to_func); running it fetches again, raising the exception unless the
+ * mapping appeared in between. */
+static struct precomp_instr fetch_fault_instr;
+
+static void FETCH_FAULT(void)
+{
+   enter_block(PC->addr);
+   if (PC != &fetch_fault_instr && PC->addr == fetch_fault_instr.addr)
+      PC->ops();
+}
+
 void jump_to_func(void)
 {
-   unsigned int paddr;
+   const uint32_t addr = jump_to_address;
    if (skip_jump) return;
    /* Fetching from an unaligned address (JR, JALR or ERET to one) raises an
     * address error with EPC and BadVAddr the target (ares cpu/cpu.cpp
@@ -716,7 +764,30 @@ void jump_to_func(void)
       address_error_exception((uint64_t)(int64_t)(int32_t)addr, 2);
       return;
    }
-   paddr = update_invalid_addr(addr);
+   /* A jump only sets PC: the target is fetched as the next instruction,
+    * after the jump's interrupt check, so an interrupt due at that boundary
+    * is taken first with EPC the target (the pure interpreter fetches in
+    * InterpretOpcode, ares in CPU::instruction after its interrupt test).
+    * Translating here raised a fetch TLB exception ahead of that interrupt.
+    * The cached interpreter therefore enters a target that does not translate
+    * through fetch_fault_instr. A delay slot is fetched within its branch, with
+    * no check in between, so its fault is still raised here; the recompiler
+    * keeps its own order (it checks interrupts before jump_to). Rat Attack's
+    * misses raise nothing and keep the immediate path. */
+   if (r4300emu == CORE_INTERPRETER && !g_dev.r4300.delay_slot && !fetch_translates(addr)
+         && g_dev.r4300.special_rom != RAT_ATTACK)
+   {
+      fetch_fault_instr.addr = addr;
+      fetch_fault_instr.ops = FETCH_FAULT;
+      PC = &fetch_fault_instr;
+      return;
+   }
+   enter_block(addr);
+}
+
+static void enter_block(uint32_t addr)
+{
+   unsigned int paddr = update_invalid_addr(addr);
    if (!paddr) return;
    actual = blocks[addr>>12];
    if (invalid_code[addr>>12])
@@ -738,7 +809,51 @@ void jump_to_func(void)
 
    if (r4300emu == CORE_DYNAREC) dyna_jump();
 }
-#undef addr
+
+/* The recompiler runs some jumps through this file's interpreter: branches in
+ * the last word of a page (gencallinterp) and ERET. Their target is fetched as
+ * the next instruction, after the jump's interrupt check, as in the pure
+ * interpreter and in the recompiler's own branches, which check before
+ * jump_to. jump_to translates at once, so for a target that does not translate
+ * the fetch exception came ahead of a due interrupt. For such a target this
+ * runs the check first, with PC standing at the target as the recompiler's
+ * fake_instr does, then jumps; the fetch exception follows only if nothing
+ * else took over. Returns 1 when it has done both, so the caller ends without
+ * its own check; 0 when the target translates, is unaligned (the address
+ * error is raised by the jump itself in every engine) or another engine runs. */
+static struct precomp_instr interrupt_check_instr;
+
+int dynarec_fetch_faults(uint32_t target)
+{
+#ifdef HAVE_DYNAREC_HACKTARUX
+   return r4300emu == CORE_DYNAREC && !(target & 3) && !fetch_translates(target);
+#else
+   (void)target;
+   return 0;
+#endif
+}
+
+int dynarec_jump_after_interrupt_check(uint32_t target)
+{
+#ifdef HAVE_DYNAREC_HACKTARUX
+   if (!dynarec_fetch_faults(target))
+      return 0;
+   last_addr = target;
+   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+   {
+      interrupt_check_instr.addr = target;
+      PC = &interrupt_check_instr;
+      gen_interrupt();
+      if (PC != &interrupt_check_instr)
+         return 1;   /* an interrupt, reset or state load moved on */
+   }
+   jump_to(target);
+   return 1;
+#else
+   (void)target;
+   return 0;
+#endif
+}
 
 void init_blocks(void)
 {

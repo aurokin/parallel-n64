@@ -42,6 +42,8 @@ void jump_to_func(void);
 void invalidate_cached_code_hacktarux(uint32_t address, size_t size);
 void code_store_hit(uint32_t page);
 void dynarec_finish_branch_after_code_store(void);
+int dynarec_fetch_faults(uint32_t target);
+int dynarec_jump_after_interrupt_check(uint32_t target);
 
 /* Jumps to the given address. This is for the cached interpreter / dynarec. */
 #define jump_to(a) { jump_to_address = a; jump_to_func(); }

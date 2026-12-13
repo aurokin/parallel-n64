@@ -2757,6 +2757,7 @@ DECLARE_INSTRUCTION(TLBP)
 
 DECLARE_INSTRUCTION(ERET)
 {
+   uint32_t target;
    if (check_cop0_unusable()) return;
    cp0_update_count();
    /* An error exception (reset, NMI) returns through ErrorEPC and clears
@@ -2764,13 +2765,24 @@ DECLARE_INSTRUCTION(ERET)
    if (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_ERL)
    {
      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] & ~CP0_STATUS_ERL);
-     generic_jump_to(g_cp0_regs[CP0_ERROREPC_REG]);
+     target = g_cp0_regs[CP0_ERROREPC_REG];
    }
    else
    {
      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] & ~CP0_STATUS_EXL);
-     generic_jump_to(g_cp0_regs[CP0_EPC_REG]);
+     target = g_cp0_regs[CP0_EPC_REG];
    }
+   /* An interrupt ERET unmasks is taken before the instruction at the target
+    * is fetched. The recompiler's ERET is this one, and its jump_to would
+    * fetch at once: see dynarec_jump_after_interrupt_check. */
+   if (dynarec_fetch_faults(target))
+   {
+     llbit = 0;
+     check_interrupt();
+     dynarec_jump_after_interrupt_check(target);
+     return;
+   }
+   generic_jump_to(target);
    llbit = 0;
    check_interrupt();
    last_addr = PCADDR;

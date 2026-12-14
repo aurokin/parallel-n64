@@ -1,6 +1,6 @@
 # ADR-0010: Replacement sampling: sub-texel fp5, direct sampling, CPU mips, trilinear
 
-- Status: Accepted, amended (latest 2026-12-11)
+- Status: Accepted, amended (latest 2026-12-14)
 - Date: 2026-06-10 (sequence of commits, each falsification-backed)
 
 ## Context
@@ -166,3 +166,40 @@ texel indices to fetch the authored UNORM8 bytes. Weight RGB by alpha
 before bilinear and mip interpolation, then unpremultiply once. The same
 operations apply whether or not the combiner reads RGB. This supersedes
 the special handling of alpha-only mip interpolation.
+
+## Amendment (2026-12-14) — centred copy addressing
+
+This replaces "Copy strips round half up" in the amendment above. That rule
+put copy subpixel j of native texel s at replacement texel
+`round_half_up((s + j/k) * r)`, with k output subpixels per native pixel
+and r = replacement / native size. With k = 4 and r ≡ 2 (mod 4), for
+example a 2x pack, the odd subpixels fall exactly on ties. Rounding them up
+puts the replacement 1/4 native pixel left of the native draw, and a 1x
+pack differs from the native draw at subpixels 2 and 3. The float code
+before it rounded those ties down on some drivers, which was centred by
+accident.
+
+Each copy subpixel now samples its own centre:
+`floor((s + (j + 1/2)/k) * r)`, computed as
+`floor((2(s*k + j) + 1) * r_num / (2k * r_den))` for every upscale factor
+the core exposes (1x, 2x, 4x and 8x).
+
+- **S** is the copy pipe's whole native texel, so the native pixel spans
+  exactly [s, s + 1).
+- **T** is the upscaled row's top edge plus half of one row's T step. With a
+  unit step and an integer origin this is the same rule as S.
+- **Snapped draws** sample once per native pixel and use k = 1.
+- **Results.** A 1x pack reproduces the native texel at every k. A 2x pack
+  splits each native texel evenly. A 4x pack at 4x is unchanged.
+- **Edge hits.** There is no rounding step, so no tie. A centre lands
+  exactly on a replacement texel edge only when 2k divides the numerator of
+  r in lowest terms, for example a 2x pack at 1x. floor then takes the upper
+  texel, as the point path does from the same centre.
+- **Mask and mirror** stay per native texel. A mirrored texel samples the
+  mirror image of the unmirrored one.
+
+Non-copy paths keep their mapping. Point draws already sample the output
+pixel's centre. Bilinear and trilinear taps evaluate the native filter's
+own ST, so a 1x pack matches the native draw. Native rasterizer SPIR-V is
+byte-identical. `emu.unit.hires_copy_addressing` checks the rule, the
+identity, the 2x split, the edge condition, T and mirroring.

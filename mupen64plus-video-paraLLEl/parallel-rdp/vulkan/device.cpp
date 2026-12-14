@@ -2771,6 +2771,10 @@ void Device::PerFrame::begin()
 
 	for (auto &framebuffer : destroyed_framebuffers)
 		table.vkDestroyFramebuffer(vkdevice, framebuffer, nullptr);
+	// A detached replacement pack retires a whole bindless pool with its
+	// images. Release those sets before the views they reference.
+	for (auto &pool : destroyed_descriptor_pools)
+		table.vkDestroyDescriptorPool(vkdevice, pool, nullptr);
 	for (auto &sampler : destroyed_samplers)
 		table.vkDestroySampler(vkdevice, sampler, nullptr);
 	for (auto &view : destroyed_image_views)
@@ -2783,8 +2787,6 @@ void Device::PerFrame::begin()
 		table.vkDestroyBuffer(vkdevice, buffer, nullptr);
 	for (auto &semaphore : destroyed_semaphores)
 		table.vkDestroySemaphore(vkdevice, semaphore, nullptr);
-	for (auto &pool : destroyed_descriptor_pools)
-		table.vkDestroyDescriptorPool(vkdevice, pool, nullptr);
 	for (auto &semaphore : recycled_semaphores)
 		managers.semaphore.recycle(semaphore);
 	for (auto &event : recycled_events)

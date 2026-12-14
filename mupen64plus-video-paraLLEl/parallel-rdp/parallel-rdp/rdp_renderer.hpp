@@ -25,6 +25,7 @@
 #include "rdp_data_structures.hpp"
 #include "rdp_coverage.hpp"
 #include "rdp_hires.hpp"
+#include "rdp_hires_pass_policy.hpp"
 #include "device.hpp"
 #include "rdp_common.hpp"
 #include "worker_thread.hpp"
@@ -146,6 +147,7 @@ public:
 	void set_tile_size(uint32_t tile, uint32_t slo, uint32_t shi, uint32_t tlo, uint32_t thi);
 	void load_tile(uint32_t tile, const LoadTileInfo &info);
 	void load_tile_iteration(uint32_t tile, const LoadTileInfo &info, uint32_t tmem_offset);
+	bool prepare_hires_pipeline(bool background);
 	bool set_replacement_provider(const ReplacementProvider *provider);
 	void begin_frame_context();
 	// Running primitive count that offsets every primitive's noise seed. It is
@@ -227,13 +229,17 @@ private:
 	Vulkan::Buffer *hidden_rdram = nullptr;
 	Vulkan::Buffer *tmem = nullptr;
 	const ShaderBank *shader_bank = nullptr;
+	Vulkan::Program *hires_rasterizer = nullptr;
+	Util::Hash hires_generic_hash = 0;
 
 	bool init_caps();
 	void init_blender_lut();
 	void init_buffers(const RendererOptions &options);
 	bool init_internal_upscaling_factor(const RendererOptions &options);
 	void allocate_upscaled_domain(unsigned factor);
-	void update_hires_presented_pass();
+	void clear_upscaled_domain(Vulkan::CommandBuffer &cmd);
+	void update_hires_presented_pass(bool was_attached);
+	void reseed_upscaled_domain();
 
 	struct
 	{
@@ -252,9 +258,8 @@ private:
 		StaticRasterizationState static_raster_state = {};
 		DepthBlendState depth_blend_state = {};
 
-		StateCache<StaticRasterizationState, Limits::MaxStaticRasterizationStates> static_raster_state_cache;
+		detail::HiresRasterBatches hires_batches;
 		StateCache<DepthBlendState, Limits::MaxDepthBlendStates> depth_blend_state_cache;
-		StateCache<TileInfo, Limits::MaxTileInfoStates> tile_info_state_cache;
 
 		StreamCache<TriangleSetup, Limits::MaxPrimitives> triangle_setup;
 		StreamCache<ScissorState, Limits::MaxPrimitives> scissor_setup;

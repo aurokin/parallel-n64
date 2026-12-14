@@ -178,6 +178,9 @@ public:
 
 	void set_quirks(const Quirks &quirks);
 	void configure_hires_replacement(bool enable, const std::vector<std::string> &cache_paths, unsigned budget_mb = 0);
+	// Poll only at a drained frame boundary.
+	bool prepare_live_hires() { return renderer.prepare_hires_pipeline(true); }
+	void apply_hires_packages(HiresPackages packages, unsigned budget_mb);
 	const HiresPackStatus &get_hires_pack_status() const { return hires_pack_status; }
 	const HiresResidencyStatus &get_hires_residency_status() const { return renderer.get_hires().residency_status(); }
 	void set_hires_filter(unsigned mode);
@@ -258,7 +261,7 @@ private:
 #endif
 
 	// The renderer keeps a pointer to the provider, so it must outlive it.
-	ReplacementProvider replacement_provider;
+	std::unique_ptr<ReplacementProvider> replacement_provider;
 
 	// Tear-down order is important here.
 	Renderer renderer;

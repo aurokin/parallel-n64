@@ -128,47 +128,11 @@ static uint64_t pi_dma_bus_cycles(const struct pi_controller *pi, uint32_t cart,
    return pages * (lat + 15) + (len / 2) * (pwd + rls + 2) + rdram;
 }
 
-/* IPL3's load of the boot segment (1 MiB from just past the boot code, on
- * the cartridge or the 64DD IPL ROM), started while an RSP program runs.
- *
- * The CIC x105 boot code starts an RSP program just before this load. The
- * program takes the SP semaphore and polls it, giving up after 2^21 passes of
- * a four-instruction loop; the boot code releases the semaphore when the load
- * is done, and the program then hashes the start of the boot segment. Games
- * that check what it leaves behind (Donkey Kong 64, Banjo-Tooie) do not start
- * if it gives up.
- *
- * On a console the wait outlasts the load (about 11.0 against 9.3 million
- * Count: the taken branch and the MFC0 result used at once stall the RSP's
- * pipeline, seven cycles a pass). This core gives the RSP no clock: a task
- * runs inside the store that starts it, a polling task yields after 4096
- * semaphore reads, and one that leaves interrupt-on-break clear, as this one
- * does, gets its next 4096 a fixed 1000 Count later. Its patience is then
- * half a million Count, a twentieth of a console's, so this one load keeps
- * the short duration the core has always given it and finishes first, as on
- * a console. Every other DMA, and the same load with the RSP halted (every
- * other boot code), takes its bus time. This goes when the RSP's wait loop
- * is timed. */
-static int ipl3_boot_load_beside_rsp(const struct pi_controller *pi)
-{
-   const uint32_t cart = pi->regs[PI_CART_ADDR_REG];
-
-   return (cart == 0x10001000 || cart == 0x06001000)
-      && (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) == 0xFFFFF
-      && !(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT);
-}
-
-/* The main line's duration for that load, one Count per 8 bytes of 1 MiB,
- * written in RCP cycles. */
-enum { IPL3_BOOT_LOAD_CYCLES = 174762 };
-
 /* RCP cycles the DMA the registers now describe keeps the bus. `length_reg`
  * is PI_RD_LEN_REG or PI_WR_LEN_REG. Taken when the DMA is requested, before
  * the transfer advances the address registers. */
 static uint64_t pi_dma_cycles(const struct pi_controller *pi, unsigned int length_reg, uint32_t rom_blocks)
 {
-   if (length_reg == PI_WR_LEN_REG && ipl3_boot_load_beside_rsp(pi))
-      return IPL3_BOOT_LOAD_CYCLES;
    return pi_dma_bus_cycles(pi, pi->regs[PI_CART_ADDR_REG],
          (pi->regs[length_reg] & 0xFFFFFF) + 1, rom_blocks);
 }
@@ -177,10 +141,10 @@ static uint64_t pi_dma_cycles(const struct pi_controller *pi, unsigned int lengt
  * duration the main line gives this path. The data has already moved: RDRAM
  * (or the device) holds all of it from the start, which never withholds a
  * byte hardware would have delivered by then. */
-static void schedule_pi_dma_end(const struct pi_controller *pi, uint64_t bus_cycles, uint32_t legacy_count)
+static void schedule_pi_dma_end(int use_bus_time, uint64_t bus_cycles, uint32_t legacy_count)
 {
    cp0_update_count();
-   if (pi->device_time)
+   if (use_bus_time)
       schedule_event(PI_INT, mclock_from_rcp(bus_cycles));
    else
       add_interrupt_event(PI_INT, legacy_count);
@@ -221,7 +185,7 @@ static void dma_pi_read(struct pi_controller *pi)
       else
       {
          pi->regs[PI_STATUS_REG] |= 1;
-         schedule_pi_dma_end(pi, bus_cycles, 0x1000);
+         schedule_pi_dma_end(pi->device_time, bus_cycles, 0x1000);
          return;
       }
 
@@ -263,7 +227,7 @@ static void dma_pi_read(struct pi_controller *pi)
    /* Mark DMA as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY;
 
-   schedule_pi_dma_end(pi, bus_cycles, 0x1000);
+   schedule_pi_dma_end(pi->device_time, bus_cycles, 0x1000);
 }
 
 /* Duration of a ROM-to-RDRAM DMA, in Count units. This is the length the
@@ -312,6 +276,12 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
 {
    const uint32_t start_cart = pi->regs[PI_CART_ADDR_REG];
    const uint32_t start_dram = pi->regs[PI_DRAM_ADDR_REG] & 0xFFFFFF;
+   /* IPL3 loads 1 MiB immediately after the boot code. With pipeline
+    * stalls the x105 semaphore wait lasts seven clocks per pass, longer
+    * than this load at the usual bus timing. Time this transfer even
+    * when testing stalls in isolation. PI device time always times it. */
+   const int boot_load       = (start_cart == 0x10001000 || start_cart == 0x06001000)
+      && (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) == 0xFFFFF;
    const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);
    uint64_t bus_cycles;
    uint32_t blocks           = 0;
@@ -376,7 +346,7 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    /* mark both DMA and IO as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-   schedule_pi_dma_end(pi, bus_cycles, duration);
+   schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load), bus_cycles, duration);
 }
 
 /* Copies data from the PI into RDRAM. */
@@ -438,7 +408,7 @@ static void dma_pi_write(struct pi_controller *pi)
             pi->regs[PI_STATUS_REG] |=
                PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-            schedule_pi_dma_end(pi, bus_cycles, length / 8);
+            schedule_pi_dma_end(pi->device_time, bus_cycles, length / 8);
 
             return;
          }
@@ -473,7 +443,7 @@ static void dma_pi_write(struct pi_controller *pi)
       pi->regs[PI_STATUS_REG] |=
          PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-      schedule_pi_dma_end(pi, bus_cycles, (pi->regs[PI_WR_LEN_REG] * 63) / 25);
+      schedule_pi_dma_end(pi->device_time, bus_cycles, (pi->regs[PI_WR_LEN_REG] * 63) / 25);
 
       return;
    }
@@ -484,7 +454,7 @@ static void dma_pi_write(struct pi_controller *pi)
       /* mark DMA as busy */
       pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY;
 
-      schedule_pi_dma_end(pi, bus_cycles, 0x1000);
+      schedule_pi_dma_end(pi->device_time, bus_cycles, 0x1000);
 
       return;
    }

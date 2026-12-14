@@ -39,8 +39,8 @@ void init_dd_rom(struct dd_rom* r, uint8_t* data, size_t size)
 { (void)r; (void)data; (void)size; }
 void poweron_dd_rom(struct dd_rom* r) { (void)r; }
 
-static uint32_t ram[0x10000 / 4];
-static uint32_t rom[0x2000 / 4];
+static uint32_t ram[0x800000 / 4];
+static uint32_t rom[0x102000 / 4];
 
 static void set_domain(int domain, uint32_t lat, uint32_t pwd, uint32_t pgs, uint32_t rls)
 {
@@ -67,10 +67,6 @@ static mclock_t dma(uint32_t length_reg, uint32_t cart, uint32_t size)
 }
 
 static mclock_t from_cart(uint32_t cart, uint32_t size) { return dma(PI_WR_LEN_REG, cart, size); }
-
-/* Count ticks until an engine takes an event scheduled `delay` ahead: at the
- * first tick at or after its time. */
-static unsigned count_ticks(mclock_t delay) { return (unsigned)((delay + MCLOCK_PER_COUNT - 1) / MCLOCK_PER_COUNT); }
 
 /* The model's cycles for a cartridge DMA of `size` bytes against a console's. */
 static void within(uint32_t size, unsigned console_cycles, unsigned percent)
@@ -198,17 +194,25 @@ int main(void)
     assert(from_cart(0x05000400, 0x100) == mclock_from_rcp(20 + 0x80 * 16 + 2 * 28));
     assert(from_cart(0x06000000, 1024) == mclock_from_rcp(12158));
 
-    /* IPL3's 1 MiB boot segment load takes its bus time, 0.2 s, unless an
-     * RSP program runs beside it (the CIC x105 boot code's, whose wait this
-     * core cannot yet time): then it is taken at the main line's one Count
-     * per 8 bytes (the duration is whole RCP cycles, a fraction of a tick
-     * short of it). Only that load is exempt. */
+    /* Either timing switch puts IPL3's boot load on the bus, even
+     * beside a running RSP. Stalls alone leave other requests alone. */
     assert(from_cart(0x10001000, 0x100000) == mclock_from_rcp(12449792));
     g_dev.sp.regs[SP_STATUS_REG] = 0;
-    assert(count_ticks(from_cart(0x10001000, 0x100000)) == 0x100000 / 8);
-    assert(count_ticks(from_cart(0x06001000, 0x100000)) == 0x100000 / 8);
-    assert(from_cart(0x10001000, 0x80000) == mclock_from_rcp(12449792 / 2));
-    assert(from_cart(0x10002000, 0x100000) == mclock_from_rcp(12449792));
+    pi->dd_rom.rom = (uint8_t*)rom;
+    pi->dd_rom.rom_size = sizeof(rom);
+    for (unsigned flags = 0; flags < 4; ++flags)
+    {
+        pi->device_time = flags & 1;
+        g_dev.sp.stalls = flags >> 1;
+        const mclock_t boot = flags ? mclock_from_rcp(12449792) : mclock_from_count(0x100000 / 8);
+        assert(from_cart(0x10001000, 0x100000) == boot);
+        assert(from_cart(0x06001000, 0x100000) == boot);
+        assert(from_cart(0x10001000, 0x80000) == (pi->device_time ?
+                    mclock_from_rcp(12449792 / 2) : mclock_from_count(0x80000 / 8)));
+        assert(from_cart(0x10002000, 0x100000) == (pi->device_time ?
+                    mclock_from_rcp(12449792) : mclock_from_count(0x100000 / 8)));
+    }
+    g_dev.sp.stalls = 0;
 
     /* One bus and no queue: a DMA asked for during another sets the error
      * bit and is dropped, leaving the first one's completion alone. */

@@ -631,7 +631,7 @@ static void boot_wait_shape()
 
 	/* The real count, 0x200000. IPL3's 1 MiB load takes 2048 pages of 6079
 	 * RCP clocks on the cartridge bus at the usual header timing (see
-	 * emu_unit_pi_dma_bus_time_test.c). */
+	 * emu_unit_pi_dma_time_test.c). */
 	const unsigned patience = 7 * 0x200000 + 12;
 	const unsigned load = 2048 * 6079;
 	if (patience <= load)

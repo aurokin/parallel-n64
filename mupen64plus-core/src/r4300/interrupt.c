@@ -472,7 +472,52 @@ int interrupt_wrap_marker_serviced(void)
    return SPECIAL_done;
 }
 
-void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_clock)
+/* The wrap phase of a state that does not record one: saved by a core that
+ * wrote PRIQ's phase for the recompiler only (payload 2), or before PRIQ.
+ * Such a core queued the events again on load with whatever phase the loading
+ * session had, so a session past Count 0x80000000 (phase 0) loading a state
+ * just below 0x10000000 could put the next VI behind a serviced marker, which
+ * refuses service above 0x10000000 and so held the VI for a turn of Count.
+ *
+ * Above Count 0x80000000 queueing an event sets the phase to 0 anyway, and
+ * from 0x10000000 up to there no ordering consults it. Below, the marker's
+ * master time tells: due at or before now, it stands for the wrap just
+ * passed and has not been serviced (0); after now, for the next wrap (1).
+ * Without that time (no clock chunk, or one that does not match the queue)
+ * the phase is 1, the guess that cannot hold anything: if it is wrong, events
+ * queued after the load go ahead of a marker that is overdue, and the marker
+ * is serviced at the next wrap instead of at once. Servicing it only moves it
+ * to the next wrap, so that changes the marker's place in the queue and
+ * nothing else. A wrong 0 is the hold described above. */
+static int legacy_wrap_phase(const char *buf, const struct scheduler *saved, uint32_t count_now)
+{
+   unsigned int index;
+
+   if (count_now > UINT32_C(0x80000000))
+      return 0;
+   if (count_now > UINT32_C(0x10000000))
+      return 1;
+   for (index = 0; index < SCHEDULER_CAPACITY; index++)
+   {
+      uint32_t type, count;
+
+      memcpy(&type, buf + 8 * index, 4);
+      if (type == UINT32_MAX)
+         break;
+      memcpy(&count, buf + 8 * index + 4, 4);
+      if (type == SPECIAL_INT && count == 0
+            && index < saved->count
+            && saved->events[index].type == SPECIAL_INT
+            && count_of(&saved->events[index]) == 0)
+         return saved->events[index].time > master_clock.now;
+   }
+   return 1;
+}
+
+/* Loads a saved queue. `phase` is the wrap phase, or -1 for the one the
+ * state implies; `exact` keeps the saved order rather than queueing the
+ * events again one by one. */
+static void load_queue(char *buf, int phase, int exact, const unsigned char *saved_clock)
 {
    const uint32_t count_now = g_cp0_regs[CP0_COUNT_REG];
    struct scheduler saved;
@@ -504,15 +549,14 @@ void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_c
    if (saved_clock == NULL)
       mclock_poweron(&master_clock, count_now);
 
-   /* The queue section says what is pending and in which order. A tagged
-    * checkpoint (serviced >= 0) carries the exact service order, deadline
-    * and wrap phase: insertion would order a pending marker against the
-    * loader's previous phase and could replace the serialized deadline.
-    * Otherwise the events are queued again one by one, as they always
-    * were. */
+   /* The queue section says what is pending and in which order. An exact
+    * checkpoint carries the service order, deadline and wrap phase:
+    * insertion would order a pending marker against another phase and could
+    * replace the serialized deadline. Otherwise the events are queued again
+    * one by one, as they always were, under the phase the saving core had
+    * (legacy_wrap_phase), not the loading session's. */
    scheduler_clear(&q);
-   if (serviced >= 0)
-      SPECIAL_done = serviced;
+   SPECIAL_done = phase >= 0 ? phase : legacy_wrap_phase(buf, &saved, count_now);
    for (index = 0; index < SCHEDULER_CAPACITY; index++)
    {
       uint32_t type, count;
@@ -528,16 +572,31 @@ void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_c
             && saved.events[index].type == (int32_t)type
             && count_of(&saved.events[index]) == count)
          time = saved.events[index].time;
-      else if (type == SPECIAL_INT && count == 0 && serviced == 1)
+      else if (type == SPECIAL_INT && count == 0 && exact && phase == 1)
          time = mclock_next_count_wrap(&master_clock);
       else
          time = time_of_count((int)type, count);
 
-      if (serviced >= 0)
+      if (exact)
          scheduler_insert_at(&q, q.count, (int)type, time, 0);
       else
          queue_event((int)type, time, count_now);
    }
+}
+
+void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_clock)
+{
+   load_queue(buf, serviced, serviced >= 0, saved_clock);
+}
+
+void requeue_eventqueue(void)
+{
+   char buf[EVENT_QUEUE_SAVE_SIZE];
+   unsigned char clock[SCHEDULER_SAVE_SIZE];
+
+   save_eventqueue_infos(buf);
+   save_master_clock(clock);
+   load_queue(buf, SPECIAL_done, 0, clock);
 }
 
 void init_interrupt(void)

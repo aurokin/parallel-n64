@@ -57,6 +57,8 @@ int save_eventqueue_infos(char* data) {
     memset(data, 0xff, 4); return 4;
 }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+int interrupt_wrap_marker_serviced(void) { return 1; }
+void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { return type == RSP_SLICE_INT && slice_due; }
@@ -116,7 +118,7 @@ int main(void)
     plugin.status_timeout = 16;
     g_dev.sp.rsp_task_locked = 1;
     data = save(&size);
-    assert(memcmp(data + size - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
 
     /* Saving changes nothing, and identical moments give identical bytes. */
     assert(g_dev.sp.rsp_task_locked == 1 && set_calls == 0);
@@ -132,25 +134,25 @@ int main(void)
 
     /* A state from before the trailer: the lock is dropped and the plugin
      * registers are left as they are, as every earlier core loaded it. */
-    old = malloc(size - RSP_TRAILER_SIZE);
-    memcpy(old, data, size - RSP_TRAILER_SIZE);
+    old = malloc(size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);
+    memcpy(old, data, size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);
     g_dev.sp.rsp_task_locked = 1;
     set_calls = 0;
-    assert(savestates_load_m64p(old, size - RSP_TRAILER_SIZE));
+    assert(savestates_load_m64p(old, size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE));
     assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
     free(old);
 
     /* An unknown chunk before PRSP is skipped by its length. */
     old = malloc(size + 20);
-    memcpy(old, data, size - RSP_TRAILER_SIZE);
-    memcpy(old + size - RSP_TRAILER_SIZE, "ZZZZ\1\0\0\0\x08\0\0\0abcdefgh", 20);
-    memcpy(old + size - RSP_TRAILER_SIZE + 20, data + size - RSP_TRAILER_SIZE, RSP_TRAILER_SIZE);
+    memcpy(old, data, size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);
+    memcpy(old + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "ZZZZ\1\0\0\0\x08\0\0\0abcdefgh", 20);
+    memcpy(old + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE + 20, data + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, RSP_TRAILER_SIZE + SAVESTATE_IRQ_CHUNK_SIZE);
     g_dev.sp.rsp_task_locked = 0;
     assert(savestates_load_m64p(old, size + 20));
     assert(g_dev.sp.rsp_task_locked == 1 && set_calls == 1);
 
     /* A PRSP version this core does not know is ignored like a missing one. */
-    old[size - RSP_TRAILER_SIZE + 20 + 4] = 2;
+    old[size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE + 20 + 4] = 2;
     set_calls = 0;
     assert(savestates_load_m64p(old, size + 20));
     assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
@@ -169,7 +171,7 @@ int main(void)
      * the plugin registers are left alone. Byte 12 of the payload. */
     again = malloc(size);
     memcpy(again, data, size);
-    again[size - RSP_TRAILER_SIZE + 12 + 12] = 1;
+    again[size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE + 12 + 12] = 1;
     g_dev.sp.rsp_task_locked = 1;
     set_calls = 0;
     assert(savestates_load_m64p(again, size));

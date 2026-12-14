@@ -86,6 +86,8 @@ int save_eventqueue_infos(char* data)
     return (int)(8 * pending + 4);
 }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+int interrupt_wrap_marker_serviced(void) { return 1; }
+void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
@@ -160,8 +162,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    /* no renderer: PRCP, PRMC, PRPI and PRSP */
-    queue_at = size - RSP_TRAILER_SIZE - SAVESTATE_PI_CHUNK_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
+    /* no renderer: PRCP, PRMC, PRPI, PRSP and PRIQ */
+    queue_at = size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE - SAVESTATE_PI_CHUNK_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -176,6 +178,7 @@ int main(void)
     assert(memcmp(data + clock_at, "PRMC\1\0\0\0", 8) == 0);
     assert(memcmp(data + clock_at + CLOCK_CHUNK, "PRPI", 4) == 0);
     assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE, "PRIQ\1\0\0\0\1\0\0\0", 12) == 0);
     free(again);
 
     /* It loads: three events, then the chunks after the padding (the lock comes back). */

@@ -188,13 +188,19 @@ static size_t hidden_payload_size(void)
    return (g_dev.ri.rdram.dram_size ? g_dev.ri.rdram.dram_size : savestate_rdram_size) / 8;
 }
 
-/* PRIQ v1 distinguishes exact queue checkpoints from legacy reinsertion.
- * The payload is the one-bit wrap phase, or 2 for a legacy-mode writer. */
+/* Whether the running engine goes on with its live event queue after a save.
+ * The x86-64 recompiler does (its native entries check themselves on fetch).
+ * Every other engine redispatches as a load would and goes on with the queue
+ * queued again event by event, so a load that queues them again too ends
+ * where the saving run does. */
+static int engine_keeps_live_queue(void)
+{
 #if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-#define IRQ_CHUNK_SIZE 13
+   return get_r4300_emumode() == CORE_DYNAREC;
 #else
-#define IRQ_CHUNK_SIZE 0
+   return 0;
 #endif
+}
 
 static size_t hidden_chunk_size(void)
 {
@@ -335,7 +341,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE +
-         IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE;
+         SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
       /* A legacy engine cannot resume a slice event. Check before touching
@@ -1041,14 +1047,12 @@ static int savestates_write_m64p(savestate_writer *writer)
          !write_chunk(writer, hidden_chunk_magic, HIDDEN_CHUNK_VERSION, hidden_payload_size(), fill_hidden_rdram))
       return 0;
 
-#if IRQ_CHUNK_SIZE
    {
-      unsigned char chunk[IRQ_CHUNK_SIZE] = { 'P', 'R', 'I', 'Q', 1,0,0,0, 1,0,0,0, 2 };
-      if (writer->data && get_r4300_emumode() == CORE_DYNAREC)
+      unsigned char chunk[SAVESTATE_IRQ_CHUNK_SIZE] = { 'P', 'R', 'I', 'Q', 1,0,0,0, 1,0,0,0, 0 };
+      if (writer->data)
          chunk[12] = (unsigned char)interrupt_wrap_marker_serviced();
-      WRITEARRAY(writer, chunk, unsigned char, IRQ_CHUNK_SIZE);
+      WRITEARRAY(writer, chunk, unsigned char, SAVESTATE_IRQ_CHUNK_SIZE);
    }
-#endif
    return 1;
 }
 
@@ -1083,23 +1087,26 @@ int savestates_save_m64p(unsigned char *data, size_t size)
    cp0_update_count();
    rdp_sync_clock(&g_dev.dp, r4300_cp0_regs()[CP0_COUNT_REG]);
 
+   /* An engine that goes on with the queue queued again does that before the
+    * state is written, so the state records that queue, next_interrupt and
+    * wrap phase, and a load restores them exactly (PRIQ). The run itself is
+    * as it was when the queue was queued again after writing: the input is
+    * the same queue at the same Count. */
+   if (!engine_keeps_live_queue())
+   {
+      /* A save refused for a short buffer leaves the run as it was. */
+      if (size < savestates_get_m64p_size())
+         return 0;
+      requeue_eventqueue();
+   }
+
    if (!savestates_write_m64p(&writer))
       return 0;
 
-   /* The other backends retain their load-style redispatch and queue
-    * reconstruction. Hacktarux checks its native entries on fetch, while the
-    * tagged load restores its exact event order and wrap phase. */
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-   if (get_r4300_emumode() != CORE_DYNAREC)
-#endif
+   if (!engine_keeps_live_queue())
    {
-      char queue[1024];
-      unsigned char clock[SCHEDULER_SAVE_SIZE];
       savestates_load_set_pc(*r4300_pc());
       *r4300_last_addr() = *r4300_pc();
-      save_eventqueue_infos(queue);
-      save_master_clock(clock);
-      load_eventqueue_infos(queue, -1, clock);
    }
 
    /* Deliver callback to indicate completion

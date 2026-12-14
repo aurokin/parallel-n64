@@ -33,9 +33,13 @@ static void vi(void)
       size_t size = savestates_get_m64p_size();
       ++frame;
       if (lane == LEGACY_LOADER) {
-         /* Strip just PRIQ. Older files rebuild the queue by insertion. */
-         if (memcmp(anchor+size-13,"PRIQ",4) ||
-             !savestates_load_m64p(anchor,size-13) || get_next_event_type()!=VI_INT)
+         /* Strip just PRIQ. A file from before PRIQ rebuilds the queue by
+          * insertion, but its master clock still shows that the wrap marker
+          * was pending, so it resumes with the marker ahead of the due VI,
+          * as the exact checkpoint does, whatever this session's phase. */
+         size_t legacy = size - SAVESTATE_IRQ_CHUNK_SIZE;
+         if (memcmp(anchor+legacy,"PRIQ",4) ||
+             !savestates_load_m64p(anchor,legacy) || get_next_event_type()!=SPECIAL_INT)
             _exit(9);
          _exit(0);
       }

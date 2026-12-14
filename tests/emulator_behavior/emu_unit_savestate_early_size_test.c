@@ -62,6 +62,8 @@ void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+int interrupt_wrap_marker_serviced(void) { return 1; }
+void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
@@ -147,7 +149,7 @@ int main(void)
                 assert(data[i] == 0x5A);
             assert(!savestates_save_m64p(data, early - 1));
             if (on)
-                assert(memcmp(data + early - (12 + rdram_sizes[r] / 8), "PRHR", 4) == 0);
+                assert(memcmp(data + early - SAVESTATE_IRQ_CHUNK_SIZE - (12 + rdram_sizes[r] / 8), "PRHR", 4) == 0);
             free(data);
         }
 

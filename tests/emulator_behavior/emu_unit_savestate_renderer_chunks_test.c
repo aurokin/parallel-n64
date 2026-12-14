@@ -59,6 +59,8 @@ void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+int interrupt_wrap_marker_serviced(void) { return 1; }
+void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
@@ -163,10 +165,10 @@ int main(void)
     ram[0] = 0x13572468u;
     ram[1] = 0x9ABCDEF0u;
 
-    /* Without the renderer: no renderer chunk, PRSP last, size exact. */
+    /* Without the renderer: no renderer chunk, PRSP last before PRIQ, size exact. */
     attach(0);
     data = save_exact(&bare);
-    assert(memcmp(data + bare - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + bare - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
     free(data);
 
     /* With it: measuring calls no hook and gives the same number every time. */
@@ -180,13 +182,13 @@ int main(void)
     /* Two complete saves in save_exact (and one that did not fit). */
     assert(syncs >= 2 && dp_gets >= 2 && hidden_gets >= 2);
 
-    /* Order and sizes at the end: ... PRSP, PRVI, PRDC, PRHR. */
-    assert(memcmp(data + size - prhr_8, "PRHR", 4) == 0);
-    assert(le32(data + size - prhr_8 + 4) == 1 && le32(data + size - prhr_8 + 8) == (8u << 20) / 8);
-    assert(memcmp(data + size - prhr_8 - prdc, "PRDC", 4) == 0);
-    assert(le32(data + size - prhr_8 - prdc + 8) == SAVESTATE_DP_INGEST_PAYLOAD);
-    assert(memcmp(data + size - prhr_8 - prdc - 24, "PRVI", 4) == 0);
-    assert(memcmp(data + size - prhr_8 - prdc - 24 - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+    /* Order and sizes at the end: ... PRSP, PRVI, PRDC, PRHR, PRIQ. */
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8, "PRHR", 4) == 0);
+    assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 4) == 1 && le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 8) == (8u << 20) / 8);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc, "PRDC", 4) == 0);
+    assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 8) == SAVESTATE_DP_INGEST_PAYLOAD);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24, "PRVI", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
 
     /* The renderer was drained before RDRAM was written. */
     for (i = 0; i + 8 <= size; i += 4)
@@ -201,15 +203,15 @@ int main(void)
     /* A load hands back what was saved. */
     ram[LATE_WORD] = 0;
     assert(savestates_load_m64p(data, size));
-    assert(dp_sets == 1 && dp_loaded == data + size - prhr_8 - prdc + 12);
+    assert(dp_sets == 1 && dp_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 12);
     assert(dp_loaded[0] == 0x40 && dp_loaded[SAVESTATE_DP_INGEST_PAYLOAD - 1] == (unsigned char)(0x40 + 175));
-    assert(hidden_sets == 1 && hidden_loaded == data + size - prhr_8 + 12 && hidden_loaded_size == (8u << 20) / 8);
+    assert(hidden_sets == 1 && hidden_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 12 && hidden_loaded_size == (8u << 20) / 8);
     assert(hidden_loaded[(8u << 20) / 8 - 1] == (unsigned char)((((8u << 20) / 8 - 1) * 7) + (((8u << 20) / 8 - 1) >> 12)));
 
     /* A state from before the chunks (ends at PRVI) loads; both get NULL. */
-    old = malloc(size - prhr_8 - prdc);
-    memcpy(old, data, size - prhr_8 - prdc);
-    assert(savestates_load_m64p(old, size - prhr_8 - prdc));
+    old = malloc(size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc);
+    memcpy(old, data, size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc);
+    assert(savestates_load_m64p(old, size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc));
     assert(dp_sets == 2 && dp_loaded == NULL);
     assert(hidden_sets == 2 && hidden_loaded == NULL);
     free(old);

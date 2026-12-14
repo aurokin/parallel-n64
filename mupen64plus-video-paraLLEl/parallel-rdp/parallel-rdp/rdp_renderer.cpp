@@ -3250,11 +3250,20 @@ void Renderer::flush_queues()
 		pending_render_passes++;
 	}
 
+	// Without super-sampled readback the upscaled pass (and the 1x presented
+	// pass of a replacement session) only feeds scanout. Timeline waits (SyncFull,
+	// RDRAM guard, idle) wait for host-visible submissions only, so give the native
+	// pass a submission of its own, and the presentation-only pass the next one
+	// right away. Otherwise a wait for native RDRAM also waits for presentation
+	// work that shared its submission or sat unsubmitted behind it. Only the
+	// submission boundaries change, not the recorded commands.
+	const bool presentation_only_pass = has_single_sampled_render_pass && render_pass_is_upscaled();
+
 	if (render_pass_is_upscaled())
 	{
 		if (has_single_sampled_render_pass)
 		{
-			maintain_queues();
+			submit_to_queue();
 			ensure_command_buffer();
 
 			// We're going to keep reading the same data structures, so make sure
@@ -3270,7 +3279,10 @@ void Renderer::flush_queues()
 	submit_render_pass_end(*stream.cmd);
 
 	begin_new_context();
-	maintain_queues();
+	if (presentation_only_pass)
+		submit_to_queue();
+	else
+		maintain_queues();
 }
 
 bool Renderer::render_pass_is_upscaled() const

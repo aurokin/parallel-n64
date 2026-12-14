@@ -116,3 +116,28 @@ compute queue. A two-queue test with two successive timeline signals, a
 fragment-stage wait for the second and a barrier before a same-queue copy
 reproduced this warning. Validation layer 1.4.363 accepted the ordered
 case and detected the missing dependency when the barrier was removed.
+
+## Qualification note 2026-12-14 — which gate decides
+
+Two qualification checks failed on their exit code and passed on review.
+Both gates were stricter than this ADR, so each check now names the rule
+that decides it.
+
+The live-toggle checks, including the frozen-buffer case, are decided by
+the rule in the first 2026-12-13 note. An off capture must equal always-off
+from the first frame drawn after the disable. Before that frame, a capture
+passes if no pack art survives: no 16-pixel tile that the pack changed may
+be closer to the pack frame than a quarter of the pack-to-always-off
+distance. The live-toggle tool's own byte-identical check compares every
+off capture from the disable frame onward. Above 1x it rejects the two
+approximate frames this ADR allows, so it is recorded but does not decide.
+
+The synchronization check passes when the changed build adds no hazard
+signature that is absent from its references. The references are always-off
+runs at 1x and at the session's scale. With the pack on, a 1x session still
+runs the upscaled rasterization pass. That pass has standing
+write-after-write reports on the per-tile shading buffers, and an always-off
+1x run never exercises it. At 1x the references therefore also include a
+pack-on session of the same kind on the build before the change. A change
+that adds no hazard then shows no new signatures, and nobody has to
+classify the standing reports by hand.

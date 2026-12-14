@@ -33,6 +33,12 @@
  * and everything they keep alive are deleted when the timing epoch lands.
  * A savestate belongs to the setting it was made under.
  *
+ * The PI's member never runs alone: it brings the RSP time slice and its
+ * pipeline stall timing with it (device_time_switches below, ADR-0026's
+ * 2026-12-14 amendment). IPL3's boot load then takes bus time, and an RSP
+ * without stalls gives up waiting for it; Donkey Kong 64 booted to a blank
+ * screen and Banjo-Tooie froze with the PI alone.
+ *
  * With the flag set, a duration is computed in the device's own clock from
  * emulated state only (its registers, the transfer, what is attached) and
  * becomes machine time at the master clock's conversions and nowhere else
@@ -73,6 +79,44 @@ static inline unsigned int device_time_members(const char *setting)
          setting++;
    }
    return members;
+}
+
+/* The machine-time development switches as content load applies them. */
+struct device_time_switches
+{
+   unsigned int members;     /* DEVICE_TIME_* */
+   unsigned char timeslice;  /* the RSP time slice */
+   unsigned char stalls;     /* RSP pipeline stall timing, only with the slice */
+   unsigned char pi_implied; /* the PI's member turned the slice or stalls on */
+   unsigned char pi_refused; /* ... over an explicit request to keep one off */
+};
+
+/* Resolves PARALLEL_N64_DEVICE_TIME, PARALLEL_N64_RSP_TIMESLICE and
+ * PARALLEL_N64_RSP_STALLS (each NULL when unset). The slice is on for "1";
+ * stalls come with it unless their setting is "0". With the PI's member both
+ * are on whatever the other two say: a console never has PI bus time without
+ * the RSP timing that waits for it. An explicit off (a slice setting other
+ * than "1", or stalls "0") is refused rather than producing PI time alone. */
+static inline struct device_time_switches device_time_switches(
+      const char *device_time, const char *timeslice, const char *stalls)
+{
+   struct device_time_switches out;
+   const int slice_off  = timeslice && strcmp(timeslice, "1");
+   const int stalls_off = stalls && !strcmp(stalls, "0");
+
+   out.members    = device_time_members(device_time);
+   out.timeslice  = timeslice && !slice_off;
+   out.stalls     = out.timeslice && !stalls_off;
+   out.pi_implied = 0;
+   out.pi_refused = 0;
+   if (out.members & DEVICE_TIME_PI)
+   {
+      out.pi_implied = !out.stalls;
+      out.pi_refused = slice_off || stalls_off;
+      out.timeslice  = 1;
+      out.stalls     = 1;
+   }
+   return out;
 }
 
 #endif

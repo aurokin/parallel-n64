@@ -279,7 +279,8 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    /* IPL3 loads 1 MiB immediately after the boot code. With pipeline
     * stalls the x105 semaphore wait lasts seven clocks per pass, longer
     * than this load at the usual bus timing. Time this transfer even
-    * when testing stalls in isolation. PI device time always times it. */
+    * when testing stalls in isolation. PI device time always times it,
+    * and content load never runs it without stalls (main/device_time.h). */
    const int boot_load       = (start_cart == 0x10001000 || start_cart == 0x06001000)
       && (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) == 0xFFFFF;
    const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);

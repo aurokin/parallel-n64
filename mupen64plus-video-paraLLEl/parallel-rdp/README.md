@@ -69,6 +69,11 @@ Force-disables 8/16-bit arithmetic support. Useful when suspecting driver bugs.
 
 Forces the use of ubershaders. Can be extremely slow depending on the shader compiler.
 
+### `PARALLEL_RDP_FORCE_GENERIC_SHADER=1`
+
+Force the rasterizer fallback used during compilation, including replacement draws.
+For diagnostics only. Leave forced sync and the separate ubershader disabled.
+
 ### `PARALLEL_RDP_FORCE_SYNC_SHADER=1`
 
 Disabled async pipeline optimization, and blocks for every shader compiler.

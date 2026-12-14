@@ -158,6 +158,12 @@ bool Renderer::init_caps()
 	}
 
 	bool allow_subgroup = env.allow_subgroup;
+	// Exercise the actual compilation fallback, including replacement draws.
+	caps.force_generic = !caps.ubershader && !caps.force_sync &&
+	                     detail::parse_positive_env_value(getenv("PARALLEL_RDP_FORCE_GENERIC_SHADER"));
+	if (caps.force_generic)
+		LOGI("Forcing generic rasterizer shader.\n");
+
 	if (env.has_subgroup_override)
 	{
 		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
@@ -2069,7 +2075,8 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		                                   (state.texture_fmt << 16u));
 		cmd.set_specialization_constant_mask(0xff);
 
-		if (dispatch.allow_generic)
+		bool use_generic = caps.force_generic;
+		if (dispatch.allow_generic && !use_generic)
 		{
 			// Only the program's own map says whether the specialized variant
 			// exists. Asking the driver (fail-on-compile-required) stalls this
@@ -2082,9 +2089,13 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 			{
 				if (pending_async_pipelines.insert(compile.hash).second)
 					pipeline_worker->push(std::move(compile));
-				cmd.set_specialization_constant_mask(7);
-				cmd.set_specialization_constant(2, scale_log2_bit);
+				use_generic = true;
 			}
+		}
+		if (use_generic)
+		{
+			cmd.set_specialization_constant_mask(7);
+			cmd.set_specialization_constant(2, scale_log2_bit);
 		}
 
 		cmd.dispatch_indirect(*indirect_dispatch_buffer, 4 * sizeof(uint32_t) * i);

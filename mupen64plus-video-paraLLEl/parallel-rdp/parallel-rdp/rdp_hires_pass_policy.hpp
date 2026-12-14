@@ -163,8 +163,7 @@ public:
 
 	Dispatch dispatch(unsigned index, bool presented_pass, bool force_sync) const
 	{
-		// Pin both programs for capture runs. Generic replacement filtering
-		// can round differently from the specialized variant (ADR-0029).
+		// Pin both programs for capture runs, independent of compilation progress.
 		return { presented_pass && hits[index], !force_sync };
 	}
 

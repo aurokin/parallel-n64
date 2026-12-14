@@ -428,6 +428,7 @@ private:
 	{
 		int timestamp = 0;
 		bool force_sync = false;
+		bool force_generic = false;
 		bool ubershader = false;
 		bool supports_small_integer_arithmetic = false;
 		bool subgroup_tile_binning = false;

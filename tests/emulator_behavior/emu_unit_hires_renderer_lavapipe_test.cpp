@@ -1,0 +1,434 @@
+// SPDX-License-Identifier: MIT
+//
+// The replacement rasterizer through the real renderer, on lavapipe. A
+// CommandProcessor loads a one-record PHRB pack and draws bilinear texture
+// rectangles over a 32x32 RGBA16 ramp (R = s, G = t), once with the pack off
+// and once with it on. The replacement holds the same ramp at 1x with B
+// changed, so:
+// - R and G must match the pack-off draw at every pixel. Bilinear taps on a
+//   ramp that varies along one axis per channel give the same result in the
+//   N64 3-tap filter and the replacement's 4-tap filter.
+// - B must carry the replacement's value, which proves the draw sampled it.
+//
+// Replacements never reach native RDRAM (ADR-0028); at 1x they are drawn by
+// the presented pass. So the test checks that RDRAM is identical with the pack
+// on and off, and compares the two draws in the VI scanout.
+//
+// Two tiles: clamped (replacement clamp taps) and wrapping across the mask
+// period (replacement wrap periods). Both depend on the per-tile, per-level
+// table the renderer uploads beside the tile snapshots (ADR-0032), so this
+// covers its fill, upload, descriptor binding and barrier, not only its math.
+// Without the table bound or uploaded the shader reads zeros, every
+// replacement tap lands on texel (0, 0), and R and G no longer match.
+//
+// Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
+// hardware driver.
+#include "rdp_device.hpp"
+#include "texture_keying.hpp"
+#include "context.hpp"
+#include "device.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+using namespace RDP;
+
+namespace
+{
+#pragma pack(push, 1)
+struct PHRBHeader
+{
+	char magic[4];
+	uint32_t version;
+	uint32_t record_count;
+	uint32_t asset_count;
+	uint32_t record_table_offset;
+	uint32_t asset_table_offset;
+	uint32_t string_table_offset;
+	uint32_t blob_offset;
+};
+
+struct PHRBRecordV4
+{
+	uint32_t policy_key_offset;
+	uint32_t sampled_object_id_offset;
+	uint32_t record_flags;
+	uint32_t fmt;
+	uint32_t siz;
+	uint32_t tex_offset;
+	uint32_t stride;
+	uint32_t width;
+	uint32_t height;
+	uint32_t formatsize;
+	uint32_t sampled_low32;
+	uint32_t sampled_entry_pcrc;
+	uint32_t sampled_sparse_pcrc;
+	uint32_t asset_candidate_count;
+};
+
+struct PHRBAssetV7
+{
+	uint32_t record_index;
+	uint32_t replacement_id_offset;
+	uint32_t legacy_source_path_offset;
+	uint32_t rgba_rel_path_offset;
+	uint32_t variant_group_id_offset;
+	uint32_t width;
+	uint32_t height;
+	uint32_t format;
+	uint32_t texture_format;
+	uint32_t pixel_type;
+	uint32_t legacy_formatsize;
+	uint64_t selector_checksum64;
+	uint64_t legacy_checksum64;
+	uint64_t rgba_blob_offset;
+	uint64_t rgba_blob_size;
+};
+#pragma pack(pop)
+
+constexpr uint32_t GL_RGBA8 = 0x8058;
+constexpr uint16_t GL_RGBA = 0x1908;
+constexpr uint16_t GL_UNSIGNED_BYTE = 0x1401;
+constexpr uint32_t PHRB_RECORD_FLAG_RUNTIME_READY = 1u << 0;
+
+constexpr size_t RDRAM_SIZE = 8 * 1024 * 1024;
+constexpr uint32_t TEXTURE_ADDR = 0x100000;
+constexpr unsigned TEX_DIM = 32;
+constexpr unsigned FB_DIM = 64;    // the drawn rectangle
+constexpr unsigned FB_WIDTH = 320; // the colour image, as the VI scans it
+constexpr unsigned NATIVE_B = 16;  // 5-bit blue in the native texels
+constexpr uint8_t REPLACEMENT_B = 0x42; // 8-bit blue in the replacement; 5-bit 8
+
+unsigned failures;
+
+void fail(const std::string &message)
+{
+	fprintf(stderr, "FAIL: %s\n", message.c_str());
+	failures++;
+}
+
+uint16_t rgba16(unsigned r, unsigned g, unsigned b)
+{
+	return uint16_t((r << 11) | (g << 6) | (b << 1) | 1u);
+}
+
+uint8_t expand5(unsigned c)
+{
+	return uint8_t((c << 3) | (c >> 2));
+}
+
+// RDRAM holds big-endian halfwords in host-order 32-bit words.
+void write16(uint8_t *rdram, uint32_t addr, uint16_t value)
+{
+	memcpy(rdram + (addr ^ 2u), &value, sizeof(value));
+}
+
+uint16_t read16(const uint8_t *rdram, uint32_t addr)
+{
+	uint16_t value;
+	memcpy(&value, rdram + (addr ^ 2u), sizeof(value));
+	return value;
+}
+
+std::string find_lavapipe_icd()
+{
+	if (const char *env = getenv("VK_LAVAPIPE_ICD"))
+		if (access(env, R_OK) == 0)
+			return env;
+	for (const char *path : { "/usr/share/vulkan/icd.d/lvp_icd.json", "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+	                          "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", "/etc/vulkan/icd.d/lvp_icd.json" })
+		if (access(path, R_OK) == 0)
+			return path;
+	return {};
+}
+
+// One record keyed as LoadTile keys a 32x32 RGBA16 load at TMEM 0, one RGBA8 asset.
+bool write_pack(const std::string &path, uint32_t texture_crc, const std::vector<uint8_t> &rgba)
+{
+	const std::string strings = std::string("policy") + '\0' + "replacement" + '\0' + "sampled" + '\0';
+	PHRBHeader header = {};
+	memcpy(header.magic, "PHRB", 4);
+	header.version = 7;
+	header.record_count = 1;
+	header.asset_count = 1;
+	header.record_table_offset = sizeof(PHRBHeader);
+	header.asset_table_offset = header.record_table_offset + sizeof(PHRBRecordV4);
+	header.string_table_offset = header.asset_table_offset + sizeof(PHRBAssetV7);
+	header.blob_offset = header.string_table_offset + uint32_t(strings.size());
+
+	const uint16_t formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
+	PHRBRecordV4 record = {};
+	record.sampled_object_id_offset = uint32_t(strlen("policy") + 1 + strlen("replacement") + 1);
+	record.record_flags = PHRB_RECORD_FLAG_RUNTIME_READY;
+	record.fmt = uint32_t(TextureFormat::RGBA);
+	record.siz = uint32_t(TextureSize::Bpp16);
+	record.tex_offset = 0;
+	record.stride = TEX_DIM * 2;
+	record.width = TEX_DIM;
+	record.height = TEX_DIM;
+	record.formatsize = formatsize;
+	record.sampled_low32 = texture_crc;
+	record.asset_candidate_count = 1;
+
+	PHRBAssetV7 asset = {};
+	asset.replacement_id_offset = uint32_t(strlen("policy") + 1);
+	asset.width = TEX_DIM;
+	asset.height = TEX_DIM;
+	asset.format = GL_RGBA8;
+	asset.texture_format = GL_RGBA;
+	asset.pixel_type = GL_UNSIGNED_BYTE;
+	asset.legacy_formatsize = formatsize;
+	asset.legacy_checksum64 = texture_crc;
+	asset.rgba_blob_size = rgba.size();
+
+	std::ofstream file(path, std::ios::binary);
+	file.write(reinterpret_cast<const char *>(&header), sizeof(header));
+	file.write(reinterpret_cast<const char *>(&record), sizeof(record));
+	file.write(reinterpret_cast<const char *>(&asset), sizeof(asset));
+	file.write(strings.data(), std::streamsize(strings.size()));
+	file.write(reinterpret_cast<const char *>(rgba.data()), std::streamsize(rgba.size()));
+	return bool(file);
+}
+
+struct Draw
+{
+	const char *name;
+	bool wrap;       // mask 5 (period 32), no clamp; otherwise clamp, mask 0
+	unsigned s0_fp5; // texture rectangle origin
+};
+
+void enqueue(CommandProcessor &cp, std::initializer_list<uint32_t> words)
+{
+	std::vector<uint32_t> w(words);
+	cp.enqueue_command(unsigned(w.size()), w.data());
+}
+
+// Draws FB_DIM x FB_DIM pixels at 1/4 texel per pixel into the top-left
+// corner of the colour image at fb_addr.
+void draw(CommandProcessor &cp, const Draw &d, uint32_t fb_addr)
+{
+	const uint32_t rgba = 0, b16 = 2;
+	const uint32_t line = TEX_DIM * 2 / 8;
+	const uint32_t hi = (TEX_DIM - 1) << 2;
+	enqueue(cp, { (0x3fu << 24) | (rgba << 21) | (b16 << 19) | (FB_WIDTH - 1), fb_addr });         // SetColorImage
+	enqueue(cp, { (0x2du << 24), ((FB_DIM << 2) << 12) | (FB_DIM << 2) });                         // SetScissor
+	// SetOtherModes: 1-cycle, bilinear, bi_lerp 0/1, no dither; blender passes the pixel through.
+	enqueue(cp, { (0x2fu << 24) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
+	// SetCombine: colour and alpha = TEXEL0 in both cycles.
+	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
+	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
+	              (1u << 6) | (7u << 3) | 1u });
+	enqueue(cp, { (0x3du << 24) | (rgba << 21) | (b16 << 19) | (TEX_DIM - 1), TEXTURE_ADDR });     // SetTextureImage
+	enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), 7u << 24 });            // SetTile 7
+	enqueue(cp, { 0x31u << 24, 0 });                                                                // SyncLoad
+	enqueue(cp, { 0x34u << 24, (7u << 24) | (hi << 12) | hi });                                     // LoadTile 7
+	enqueue(cp, { 0x27u << 24, 0 });                                                                // SyncPipe
+	const uint32_t addressing = d.wrap ? (5u << 14) | (5u << 4) : (1u << 19) | (1u << 9);
+	enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), addressing });          // SetTile 0
+	enqueue(cp, { 0x32u << 24, (hi << 12) | hi });                                                  // SetTileSize 0
+	enqueue(cp, { 0x28u << 24, 0 });                                                                // SyncTile
+	// TextureRectangle (0, 0)-(FB_DIM, FB_DIM), S/T origin s0, 1/4 texel per pixel (s5.10).
+	enqueue(cp, { (0x24u << 24) | ((FB_DIM << 2) << 12) | (FB_DIM << 2), 0,
+	              (d.s0_fp5 << 16) | 32u, (0x100u << 16) | 0x100u });
+	enqueue(cp, { 0x29u << 24, 0 });                                                                // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+}
+
+// The presented image of the colour image at fb_addr: NTSC 320x240 timing,
+// RGBA5551, every VI filter off. With a pack loaded this reads the presented
+// pass, which is where replacements are drawn.
+std::vector<RGBA> scan(CommandProcessor &cp, uint32_t fb_addr, unsigned &width, unsigned &height)
+{
+	cp.set_vi_register(VIRegister::Control, VI_CONTROL_TYPE_RGBA5551_BIT | VI_CONTROL_AA_MODE_RESAMP_REPLICATE_BIT);
+	cp.set_vi_register(VIRegister::Origin, fb_addr);
+	cp.set_vi_register(VIRegister::Width, FB_WIDTH);
+	cp.set_vi_register(VIRegister::VSync, 0x20d);
+	cp.set_vi_register(VIRegister::HSync, 0xc15);
+	cp.set_vi_register(VIRegister::Leap, 0x0c150c15);
+	cp.set_vi_register(VIRegister::HStart, 0x006c02ec);
+	cp.set_vi_register(VIRegister::VStart, 0x002501ff);
+	cp.set_vi_register(VIRegister::VBurst, 0x000e0204);
+	cp.set_vi_register(VIRegister::XScale, 0x200);
+	cp.set_vi_register(VIRegister::YScale, 0x400);
+	ScanoutOptions opts;
+	opts.persist_frame_on_invalid_input = false;
+	opts.blend_previous_frame = false;
+	opts.vi.aa = false;
+	opts.vi.scale = false;
+	opts.vi.serrate = false;
+	opts.vi.dither_filter = false;
+	opts.vi.divot_filter = false;
+	opts.vi.gamma_dither = false;
+	std::vector<RGBA> colors;
+	cp.scanout_sync(colors, width, height, opts);
+	return colors;
+}
+}
+
+int main()
+{
+	const std::string icd = find_lavapipe_icd();
+	if (icd.empty())
+	{
+		printf("SKIP: no lavapipe ICD (set VK_LAVAPIPE_ICD to override).\n");
+		return 77;
+	}
+	// Only lavapipe: this test must never take a hardware GPU.
+	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
+	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
+
+	const char *tmp_root = getenv("TMPDIR");
+	std::string dir_template = std::string(tmp_root && *tmp_root ? tmp_root : "/tmp") + "/emu-hires-renderer-XXXXXX";
+	std::vector<char> dir_buf(dir_template.begin(), dir_template.end());
+	dir_buf.push_back('\0');
+	const char *dir = mkdtemp(dir_buf.data());
+	if (!dir)
+	{
+		fail("mkdtemp");
+		return 1;
+	}
+
+	Vulkan::Context context;
+	Vulkan::Device device;
+	if (!Vulkan::Context::init_loader(nullptr))
+	{
+		printf("SKIP: no Vulkan loader.\n");
+		return 77;
+	}
+	context.set_system_handles({});
+	if (!context.init_instance_and_device(nullptr, 0, nullptr, 0))
+	{
+		printf("SKIP: lavapipe device creation failed.\n");
+		return 77;
+	}
+	device.set_context(context);
+	printf("device %s\n", context.get_gpu_props().deviceName);
+
+	auto *rdram = static_cast<uint8_t *>(aligned_alloc(64 * 1024, RDRAM_SIZE));
+	memset(rdram, 0, RDRAM_SIZE);
+	for (unsigned t = 0; t < TEX_DIM; t++)
+		for (unsigned s = 0; s < TEX_DIM; s++)
+			write16(rdram, TEXTURE_ADDR + 2 * (t * TEX_DIM + s), rgba16(s, t, NATIVE_B));
+
+	std::vector<uint8_t> rgba(4 * TEX_DIM * TEX_DIM);
+	for (unsigned t = 0; t < TEX_DIM; t++)
+		for (unsigned s = 0; s < TEX_DIM; s++)
+		{
+			uint8_t *p = &rgba[4 * (t * TEX_DIM + s)];
+			p[0] = expand5(s);
+			p[1] = expand5(t);
+			p[2] = REPLACEMENT_B;
+			p[3] = 0xff;
+		}
+	const uint32_t crc = rice_crc32_wrapped(rdram, RDRAM_SIZE, TEXTURE_ADDR, TEX_DIM, TEX_DIM,
+	                                        uint32_t(TextureSize::Bpp16), TEX_DIM * 2);
+	const std::string pack = std::string(dir) + "/test.phrb";
+	if (!write_pack(pack, crc, rgba))
+	{
+		fail("writing the pack");
+		return 1;
+	}
+
+	int status = 0;
+	{
+		std::unique_ptr<CommandProcessor> cp(new CommandProcessor(device, rdram, 0, RDRAM_SIZE, RDRAM_SIZE / 2,
+		                                                          CommandProcessorFlags(0)));
+		if (!cp->device_is_supported())
+		{
+			printf("SKIP: lavapipe does not support the renderer.\n");
+			status = 77;
+		}
+		else
+		{
+			cp->set_hires_filter(1);
+			const Draw draws[] = {
+				{ "clamped", false, 32 },  // texels 1 to 17, inside the clamped tile
+				{ "wrapping", true, 24 * 32 }, // texels 24 to 40, across the 32-texel period
+			};
+			uint32_t fb = 0x200000;
+			for (const Draw &d : draws)
+			{
+				const uint32_t off_addr = fb, on_addr = fb + 0x10000;
+				fb += 0x20000;
+				cp->configure_hires_replacement(false, {});
+				draw(*cp, d, off_addr);
+				unsigned off_w = 0, off_h = 0;
+				const std::vector<RGBA> off = scan(*cp, off_addr, off_w, off_h);
+				cp->configure_hires_replacement(true, { pack });
+				if (cp->get_hires_pack_status().state != HiresPackState::Loaded)
+				{
+					fail(std::string(d.name) + ": pack did not load");
+					continue;
+				}
+				draw(*cp, d, on_addr);
+				unsigned on_w = 0, on_h = 0;
+				const std::vector<RGBA> on = scan(*cp, on_addr, on_w, on_h);
+
+				// Native RDRAM never holds replacements (ADR-0028): the pack-on draw
+				// must leave the same words there as the pack-off one.
+				unsigned rdram_diffs = 0, b_native = 0;
+				for (unsigned y = 0; y < FB_DIM; y++)
+					for (unsigned x = 0; x < FB_DIM; x++)
+					{
+						const uint32_t offset = 2 * (y * FB_WIDTH + x);
+						const uint16_t native = read16(rdram, off_addr + offset);
+						rdram_diffs += native != read16(rdram, on_addr + offset);
+						b_native += ((native >> 1) & 31u) != NATIVE_B;
+					}
+				if (b_native)
+					fail(std::string(d.name) + ": the pack-off draw did not sample the native texture");
+				if (rdram_diffs)
+					fail(std::string(d.name) + ": a replacement reached native RDRAM");
+
+				// The presented images: R and G equal everywhere, and every pixel
+				// the native texture coloured carries the replacement's B instead.
+				if (on_w != off_w || on_h != off_h || on.empty())
+				{
+					fail(std::string(d.name) + ": scanout sizes differ or are empty");
+					continue;
+				}
+				// The VI widens 5-bit channels without replicating the high bits.
+				const uint8_t native_b = uint8_t(NATIVE_B << 3), replacement_b = uint8_t(REPLACEMENT_B & 0xf8);
+				unsigned rg_diffs = 0, textured = 0, b_misses = 0;
+				for (size_t i = 0; i < on.size(); i++)
+				{
+					if (off[i].r != on[i].r || off[i].g != on[i].g)
+					{
+						if (!rg_diffs)
+							fprintf(stderr, "%s: first R/G difference at (%u, %u): off %02x%02x on %02x%02x\n", d.name,
+							        unsigned(i % on_w), unsigned(i / on_w), off[i].r, off[i].g, on[i].r, on[i].g);
+						rg_diffs++;
+					}
+					if (off[i].b == native_b)
+					{
+						textured++;
+						b_misses += on[i].b != replacement_b;
+					}
+				}
+				printf("%s: scanout %ux%u, %u textured pixels, %u without the replacement's B, %u R/G differences\n",
+				       d.name, on_w, on_h, textured, b_misses, rg_diffs);
+				if (textured < FB_DIM * FB_DIM)
+					fail(std::string(d.name) + ": the scanout does not show the drawn rectangle");
+				if (b_misses)
+					fail(std::string(d.name) + ": the presented draw did not sample the replacement everywhere");
+				if (rg_diffs)
+					fail(std::string(d.name) + ": replacement addressing differs from native addressing");
+			}
+		}
+	}
+	free(rdram);
+	unlink(pack.c_str());
+	rmdir(dir);
+	if (status)
+		return status;
+	if (failures)
+		return 1;
+	printf("hires renderer on lavapipe: clamped and wrapping replacement draws match native addressing\n");
+	return 0;
+}

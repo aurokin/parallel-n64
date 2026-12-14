@@ -478,6 +478,42 @@ target_include_directories(emu_unit_hires_tile_levels_test PRIVATE "${CMAKE_SOUR
 target_compile_features(emu_unit_hires_tile_levels_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.hires_tile_levels COMMAND emu_unit_hires_tile_levels_test)
 
+# The whole renderer as the core builds it (parallel-rdp/config.mk), for tests
+# that drive a CommandProcessor on lavapipe.
+set(EMU_PARALLEL_RDP_DIR "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp")
+file(GLOB EMU_PARALLEL_RDP_RENDERER_SOURCES CONFIGURE_DEPENDS "${EMU_PARALLEL_RDP_DIR}/parallel-rdp/*.cpp")
+set(EMU_PARALLEL_RDP_SOURCES ${EMU_PARALLEL_RDP_RENDERER_SOURCES})
+foreach(source
+    vulkan/buffer.cpp vulkan/buffer_pool.cpp vulkan/command_buffer.cpp vulkan/command_pool.cpp
+    vulkan/context.cpp vulkan/cookie.cpp vulkan/descriptor_set.cpp vulkan/device.cpp
+    vulkan/event_manager.cpp vulkan/fence.cpp vulkan/fence_manager.cpp vulkan/image.cpp
+    vulkan/indirect_layout.cpp vulkan/memory_allocator.cpp vulkan/pipeline_event.cpp
+    vulkan/query_pool.cpp vulkan/render_pass.cpp vulkan/sampler.cpp vulkan/semaphore.cpp
+    vulkan/semaphore_manager.cpp vulkan/shader.cpp vulkan/texture/texture_format.cpp
+    util/arena_allocator.cpp util/logging.cpp util/thread_id.cpp util/aligned_alloc.cpp
+    util/timer.cpp util/timeline_trace_file.cpp util/environment.cpp util/thread_name.cpp
+    volk/volk.c)
+  list(APPEND EMU_PARALLEL_RDP_SOURCES "${EMU_PARALLEL_RDP_DIR}/${source}")
+endforeach()
+add_library(emu_parallel_rdp STATIC EXCLUDE_FROM_ALL ${EMU_PARALLEL_RDP_SOURCES})
+target_include_directories(emu_parallel_rdp PUBLIC
+  "${EMU_PARALLEL_RDP_DIR}/parallel-rdp"
+  "${EMU_PARALLEL_RDP_DIR}/volk"
+  "${EMU_PARALLEL_RDP_DIR}/vulkan"
+  "${EMU_PARALLEL_RDP_DIR}/vulkan-headers/include"
+  "${EMU_PARALLEL_RDP_DIR}/util"
+)
+target_compile_features(emu_parallel_rdp PUBLIC cxx_std_17)
+find_package(Threads REQUIRED)
+target_link_libraries(emu_parallel_rdp PUBLIC Threads::Threads ${CMAKE_DL_LIBS} z)
+
+# The replacement rasterizer through the real renderer (upload, binding and
+# barrier of every table it reads), on lavapipe only. Skips without lavapipe.
+add_executable(emu_unit_hires_renderer_lavapipe_test emu_unit_hires_renderer_lavapipe_test.cpp)
+target_link_libraries(emu_unit_hires_renderer_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.hires_renderer_lavapipe COMMAND emu_unit_hires_renderer_lavapipe_test)
+set_tests_properties(emu.unit.hires_renderer_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

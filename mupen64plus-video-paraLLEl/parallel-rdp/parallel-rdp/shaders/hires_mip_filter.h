@@ -3,32 +3,62 @@
 #ifndef HIRES_MIP_FILTER_H_
 #define HIRES_MIP_FILTER_H_
 
-// When RGB is unused, the upper mip weight has no other consumer.
-// Preserve the specialized filter's single rounding in both variants.
-// Keep precise local to this operation, away from the bilinear taps.
-float hires_mip_alpha(float lower, float upper, float fraction)
+// Return log2(max(1, footprint)) in Q8. ST derivatives are differences
+// of signed 17-bit coordinates. If the 16-bit dimension could overflow
+// the product, discard one low bit of both sides before normalization.
+uint hires_lod_q8(uint delta, uint level_dim, uint orig_dim, uint scale)
 {
-	precise float lower_weight = (1.0f - fraction) * lower;
-	precise float alpha = fma(fraction, upper, lower_weight);
-	return alpha;
+	uint den = 32u * scale * orig_dim;
+	uint num;
+	if (delta > 65535u)
+	{
+		num = (delta >> 1) * level_dim + (((delta & 1u) * level_dim) >> 1);
+		den >>= 1;
+	}
+	else
+		num = delta * level_dim;
+	if (num <= den)
+		return 0u;
+
+	int exponent = findMSB(num) - findMSB(den);
+	if (num < (den << exponent))
+		exponent--;
+	den <<= exponent;
+	// Normalize to [1, 2) in Q15. The quotient and each successive
+	// square fit in 32 bits. Each crossing of 2 emits one log bit.
+	int shift = findMSB(den) - 15;
+	shift = shift > 0 ? shift : 0;
+	uint m = ((num >> shift) << 15) / (den >> shift);
+	m = m < 65536u ? m : 65535u;
+	uint lod = uint(exponent) << 8;
+	for (uint bit = 128u; bit != 0u; bit >>= 1)
+	{
+		m = (m * m) >> 15;
+		if (m >= 65536u)
+		{
+			m >>= 1;
+			lod |= bit;
+		}
+	}
+	return lod;
 }
 
-// Mip samples contain straight RGB after alpha-weighted bilinear filtering.
-// Weight them by opacity again when crossing mip levels so transparent
-// samples cannot introduce a dark fringe. Scalar arithmetic keeps this
-// production helper usable by both GLSL and the display-free C++ test.
-vec4 hires_alpha_weighted_mix(vec4 a, vec4 b, float fraction)
+// Mix Q16 bilinear sums before unpremultiplying. Split the low byte
+// so that even opaque white (255 * 255 * 65536) fits without uint64.
+uint hires_mip_mix(uint a, uint b, uint fraction)
 {
-	float weight_a = (1.0f - fraction) * a.w;
-	float weight_b = fraction * b.w;
-	float alpha = weight_a + weight_b;
-	if (alpha == 0.0f)
-		return vec4(0.0f, 0.0f, 0.0f, 0.0f);
+	uint lower = 256u - fraction;
+	uint hi = (a >> 8) * lower + (b >> 8) * fraction;
+	uint lo = (a & 255u) * lower + (b & 255u) * fraction;
+	return hi + ((lo + 128u) >> 8);
+}
 
-	return vec4((a.x * weight_a + b.x * weight_b) / alpha,
-	            (a.y * weight_a + b.y * weight_b) / alpha,
-	            (a.z * weight_a + b.z * weight_b) / alpha,
-	            alpha);
+uint hires_straight_channel(uint color, uint alpha)
+{
+	if (alpha == 0u)
+		return 0u;
+	uint value = (color + (alpha >> 1)) / alpha;
+	return value < 255u ? value : 255u;
 }
 
 #endif

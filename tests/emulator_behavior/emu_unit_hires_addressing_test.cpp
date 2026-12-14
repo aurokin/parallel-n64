@@ -26,10 +26,17 @@ void check_texel(int texel, int level_dim, int period, int mode, int expected, c
 	}
 }
 
+// Existing power-of-two cases have exactly representable subtexel phases.
+float position_at_scale(int coord, bool native_bilinear, bool linear, float scale, bool clamp, int extent)
+{
+	auto tap = hires_tap_position(coord, native_bilinear, linear, int(scale * 32), 32, clamp, extent);
+	return float(tap.base) + float(tap.phase) / 256.0f;
+}
+
 // Bilinear tap pair of a native bilinear draw, composed as texture.h does.
 void bilinear_taps(int coord_fp5, float scale, int level_dim, int period, int mode, int &p0, int &p1)
 {
-	const float position = hires_tap_position(coord_fp5, true, true, scale, false, level_dim);
+	const float position = position_at_scale(coord_fp5, true, true, scale, false, level_dim);
 	const int base = int(std::floor(position));
 	p0 = hires_address_texel(base, level_dim, period, mode);
 	p1 = hires_address_texel(base + 1, level_dim, period, mode);
@@ -38,13 +45,28 @@ void bilinear_taps(int coord_fp5, float scale, int level_dim, int period, int mo
 // Nearest replacement texel of a point-sampled draw (texel i covers [i, i + 1)).
 int point_texel(int coord_fp5, float scale, bool clamp_bit, int extent, int level_dim, int period, int mode)
 {
-	const float position = hires_tap_position(coord_fp5, false, false, scale, clamp_bit, extent);
+	const float position = position_at_scale(coord_fp5, false, false, scale, clamp_bit, extent);
 	return hires_address_texel(int(std::floor(position)), level_dim, period, mode);
 }
 }
 
 int main()
 {
+	// Copy addressing is covered by emu_unit_hires_copy_addressing_test.
+	for (int original : { 1, 3, 10, 320, 65535 })
+		for (int level : { 1, 7, 31, 4096, 65535 })
+			for (int coord : { -65535, -33, -32, -1, 0, 1, 31, 32, 32767, 1048575 })
+				for (bool linear : { false, true })
+				{
+					auto tap = hires_scaled_tap(coord, level, original, linear);
+					long long n = 8LL * coord * level;
+					long long phase = n / original - (n % original < 0 ? 1 : 0) - (linear ? 128 : 0);
+					check(tap.base * 256LL + tap.phase == phase && tap.phase >= 0 && tap.phase < 256,
+					      "fixed-point taps must match the full-width rational floor");
+				}
+	check(hires_address_period(15, 65535, 1) == 2147450880, "maximum mask period");
+	check_texel(-2, 65535, 2147450880, HIRES_ADDRESS_MIRROR, 1, "wide mirrored period");
+
 	// Center an output pixel before reconstructing point-sampled art. Deltas
 	// are the RDP's fp5 attributes with 16 interpolation fraction bits.
 	const int texel_step = 32 << 16;
@@ -60,17 +82,17 @@ int main()
 	      "sheared mappings include both screen derivatives");
 	const int center_1x = 3 * 32 + (hires_point_center_offset(texel_step, 0, 0) >> 16);
 	const int center_4x = 3 * 32 + (hires_point_center_offset(texel_step, 0, 2) >> 16);
-	check(hires_tap_position(center_1x, false, true, 1.0f, false, 32) == 3.0f,
+	check(position_at_scale(center_1x, false, true, 1.0f, false, 32) == 3.0f,
 	      "minified point art samples one mip texel's center, not two glyph cells");
-	check(hires_tap_position(center_4x, false, true, 4.0f, false, 32) == 12.0f,
+	check(position_at_scale(center_4x, false, true, 4.0f, false, 32) == 12.0f,
 	      "4x point art samples the first replacement texel's center");
 
 	// A tiled logo uses separate images with a native wrap period. At its
 	// first output pixel, an edge-centered tap would blend the opposite edge
 	// of this image into the neighboring tile. Centering makes the tap exact.
 	const int first_center = hires_point_center_offset(texel_step, 0, 2) >> 16;
-	const float first_position = hires_tap_position(first_center, false, true, 4.0f, false, 32);
-	const float last_position = hires_tap_position(31 * 32 + 24 + first_center, false, true, 4.0f, false, 32);
+	const float first_position = position_at_scale(first_center, false, true, 4.0f, false, 32);
+	const float last_position = position_at_scale(31 * 32 + 24 + first_center, false, true, 4.0f, false, 32);
 	check(first_position == 0.0f && last_position == 127.0f,
 	      "abutting 4x point tiles reconstruct their first and last texel centers");
 	check(hires_address_texel(int(first_position), 128, 128, HIRES_ADDRESS_WRAP) == 0 &&
@@ -92,7 +114,7 @@ int main()
 				{
 					const int coordinate = origin + (reflected ? -1 : 1) * j * (32 / scale)
 						+ (hires_point_center_offset(delta, 0, scaling_log2) >> 16) + bias;
-					const float position = hires_tap_position(coordinate, false, true, 4.0f, false, 32);
+					const float position = position_at_scale(coordinate, false, true, 4.0f, false, 32);
 					const float expected = scaling_log2 == 0 ?
 						(reflected ? 125.5f - 4.0f * j : 1.5f + 4.0f * j) :
 						float(reflected ? 127 - j : j);
@@ -126,13 +148,13 @@ int main()
 	// Footprint conventions at 4x: native texel 3 spans replacement texels 12..15.
 	// Point sampling covers [3, 4); bilinear centers it on 3 and blends with
 	// its neighbors outside [2.5, 3.5).
-	check(hires_tap_position(3 * 32, false, false, 4.0f, false, 32) == 12.0f,
+	check(position_at_scale(3 * 32, false, false, 4.0f, false, 32) == 12.0f,
 	      "point-sampled nearest fetch starts the texel's block at its origin");
-	check(hires_tap_position(3 * 32 + 16, true, true, 4.0f, false, 32) == 15.5f,
+	check(position_at_scale(3 * 32 + 16, true, true, 4.0f, false, 32) == 15.5f,
 	      "bilinear taps reach the block edge half a native texel past the center");
-	check(hires_tap_position(3 * 32, true, true, 4.0f, false, 32) == 13.5f,
+	check(position_at_scale(3 * 32, true, true, 4.0f, false, 32) == 13.5f,
 	      "bilinear taps center the native texel on its replacement block");
-	check(hires_tap_position(3 * 32, false, true, 4.0f, false, 32) == 11.5f,
+	check(position_at_scale(3 * 32, false, true, 4.0f, false, 32) == 11.5f,
 	      "filtered point-sampled draws center taps on replacement texels");
 
 	check(hires_address_period(5, 256, 32) == 256, "32-texel period scales to the 256-texel image");
@@ -172,7 +194,7 @@ int main()
 	      "clamped strip holds its last replacement row past the extent");
 	check(point_texel(-32, 4.0f, true, 2, 8, 8, HIRES_ADDRESS_CLAMP) == 0,
 	      "clamped strip holds its first replacement row before the origin");
-	check(hires_tap_position(-32, false, false, 1.0f, false, 2) == -1.0f,
+	check(position_at_scale(-32, false, false, 1.0f, false, 2) == -1.0f,
 	      "unclamped positions pass through for wrap/mirror addressing");
 
 	// A clamped tile spanning two 32-texel repeats still wraps inside its
@@ -185,9 +207,9 @@ int main()
 	      "multi-repeat clamp holds the final repeat's last texel past the extent");
 	check(point_texel(64 * 32, 4.0f, true, 64, 128, 128, HIRES_ADDRESS_WRAP) == 127,
 	      "multi-repeat clamp holds the last replacement texel at the exact extent");
-	const float edge = hires_tap_position(70 * 32, true, true, 1.0f, true, 64);
+	const float edge = position_at_scale(70 * 32, true, true, 1.0f, true, 64);
 	check(edge == 63.0f, "bilinear clamp centers on the last texel without a neighbor weight");
-	check(hires_tap_position(0, true, true, 0.25f, true, 2) == 0.0f,
+	check(position_at_scale(0, true, true, 0.25f, true, 2) == 0.0f,
 	      "a minified clamp limit cannot fall below the first texel");
 
 	std::cout << "emu_unit_hires_addressing_test: PASS\n";

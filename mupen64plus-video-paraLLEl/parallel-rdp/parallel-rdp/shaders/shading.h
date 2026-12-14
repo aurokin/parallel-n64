@@ -35,17 +35,6 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
 #include "dither.h"
 #include "combiner.h"
 
-#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-// The second cycle swaps TEXEL0 and TEXEL1. All four RGB selectors
-// encode their RGB sources as 1 and 2; alpha sources use other values.
-bool hires_reads_rgb(u8x4 rgb0, u8x4 rgb1, bool multi_cycle, uint texel)
-{
-	if (multi_cycle)
-		return any(equal(uvec4(rgb0), uvec4(texel))) || any(equal(uvec4(rgb1), uvec4(3u - texel)));
-	return any(equal(uvec4(rgb1), uvec4(texel)));
-}
-#endif
-
 bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 {
 	SpanInfoOffsets span_offsets = load_span_offsets(primitive_index);
@@ -154,14 +143,16 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		// unsnapped (replacement-exempted) copy rect still steps S one whole
 		// native texel per native pixel. Recover the sub-native remainder of
 		// the same dx counter so the replacement path can resolve S detail
-		// past the native grid. Snapped rects keep sub_px = 0 to stay
-		// bit-identical with stock behavior.
+		// past the native grid. A snapped rect samples once per native
+		// pixel, so its replacement centres on the native pixel (k = 1).
 		int sub_px = 0;
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		int sub_scaling_log2 = 0;
 		if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u)
 		{
 			int dxu = flip ? (x - span_setup.start_x) : (span_setup.end_x - x);
 			sub_px = dxu & (SCALING_FACTOR - 1);
+			sub_scaling_log2 = SCALING_LOG2;
 		}
 #endif
 
@@ -175,7 +166,17 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			tile_info0.size = u8(TEX_SIZE);
 		}
 #endif
-		int texel0 = sample_texture_copy(tile_info0, tmem_instance_index, st, s_offset, sub_px, tlut, tlut_type);
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		int t_origin_bias = 0;
+		if (!perspective && (setup_tile & TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT) != 0u)
+			t_origin_bias = hires_point_rectangle_bias(tile_info0, attr.stzw.xy >> 16,
+			                                           ivec2(0), ivec2(0, attr.dstzw_de.y)).y;
+#endif
+		int texel0 = sample_texture_copy(tile_info0, tmem_instance_index, st, s_offset, sub_px,
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		                                 sub_scaling_log2, attr.dstzw_de.y, t_origin_bias,
+#endif
+		                                 tlut, tlut_type);
 		shaded.z_dith = texel0;
 		shaded.coverage_count = U8_C(COVERAGE_COPY_BIT);
 
@@ -312,9 +313,6 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		}
 #endif
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-		// Conversion reads blue for alpha, and CONVERT_ONE can reuse RGB as filter factors.
-		bool alpha_only0 = (sample_quad || bilerp0) && !(convert_one && (uses_texel1 || uses_pipelined_texel1)) &&
-		                   !hires_reads_rgb(combiner_inputs_rgb0, combiner_inputs_rgb1, multi_cycle, 1u);
 		ivec2 native_st0 = st;
 		ivec2 hires_point_bias0 = ivec2(0);
 		if (!sample_quad && tile_uses_hires_replacement(tile_info0))
@@ -328,7 +326,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #endif
 		texel0 = sample_texture(tile_info0, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel, false, bilerp0, derived.factors, i16x4(0)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-		                        , hires_point_bias0, alpha_only0
+		                        , hires_point_bias0
 #endif
 		                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
@@ -392,8 +390,6 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			}
 #endif
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-			bool alpha_only1 = (sample_quad || tlut || bilerp1) &&
-			                   !hires_reads_rgb(combiner_inputs_rgb0, combiner_inputs_rgb1, multi_cycle, 2u);
 			ivec2 native_st1 = st;
 			ivec2 hires_point_bias1 = ivec2(0);
 			if (!sample_quad && tile_uses_hires_replacement(tile_info1))
@@ -408,7 +404,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			texel1 = sample_texture(tile_info1, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel,
 			                        convert_one, bilerp1, derived.factors, texel0
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-			                        , hires_point_bias1, alpha_only1
+			                        , hires_point_bias1
 #endif
 			                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT

@@ -496,6 +496,10 @@ void Renderer::RenderBuffers::init(Vulkan::Device &device, Vulkan::BufferDomain 
 	                                borrow ? &borrow->tile_info_state : nullptr);
 	device.set_name(*tile_info_state.buffer, "tile-info-state");
 
+	hires_tile_levels = create_buffer(device, domain, detail::HiresTileLevels::capacity_bytes(),
+	                                  borrow ? &borrow->hires_tile_levels : nullptr);
+	device.set_name(*hires_tile_levels.buffer, "hires-tile-levels");
+
 	state_indices = create_buffer(device, domain,
 	                              sizeof(InstanceIndices) * Limits::MaxPrimitives,
 	                              borrow ? &borrow->state_indices : nullptr);
@@ -1858,6 +1862,7 @@ void Renderer::RenderBuffersUpdater::upload(Vulkan::Device &device, const Render
 	upload(cmd, device, gpu.static_raster_state, cpu.static_raster_state, caches.hires_batches.static_cache(), did_upload);
 	upload(cmd, device, gpu.depth_blend_state, cpu.depth_blend_state, caches.depth_blend_state_cache, did_upload);
 	upload(cmd, device, gpu.tile_info_state, cpu.tile_info_state, caches.hires_batches.tile_cache(), did_upload);
+	upload(cmd, device, gpu.hires_tile_levels, cpu.hires_tile_levels, caches.hires_batches.tile_level_cache(), did_upload);
 
 	upload(cmd, device, gpu.state_indices, cpu.state_indices, caches.state_indices, did_upload);
 	upload(cmd, device, gpu.span_info_offsets, cpu.span_info_offsets, caches.span_info_offsets, did_upload);
@@ -1971,6 +1976,8 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	cmd.set_storage_buffer(0, 6, *span_setups);
 	cmd.set_storage_buffer(0, 7, tmem);
 	cmd.set_storage_buffer(0, 8, *instance.gpu.tile_info_state.buffer);
+	// Declared only by the replacement program.
+	cmd.set_storage_buffer(0, 13, *instance.gpu.hires_tile_levels.buffer);
 
 	cmd.set_storage_buffer(0, 9, *per_tile_shaded_color);
 	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);

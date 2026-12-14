@@ -473,6 +473,11 @@ target_include_directories(emu_unit_hires_copy_addressing_test PRIVATE "${CMAKE_
 target_compile_features(emu_unit_hires_copy_addressing_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.hires_copy_addressing COMMAND emu_unit_hires_copy_addressing_test)
 
+add_executable(emu_unit_hires_tile_levels_test emu_unit_hires_tile_levels_test.cpp)
+target_include_directories(emu_unit_hires_tile_levels_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_hires_tile_levels_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.hires_tile_levels COMMAND emu_unit_hires_tile_levels_test)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

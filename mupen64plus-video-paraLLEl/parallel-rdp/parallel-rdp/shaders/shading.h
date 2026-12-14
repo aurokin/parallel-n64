@@ -326,7 +326,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #endif
 		texel0 = sample_texture(tile_info0, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel, false, bilerp0, derived.factors, i16x4(0)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-		                        , hires_point_bias0
+		                        , hires_point_bias0, tile_info_index0
 #endif
 		                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
@@ -404,7 +404,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			texel1 = sample_texture(tile_info1, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel,
 			                        convert_one, bilerp1, derived.factors, texel0
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-			                        , hires_point_bias1
+			                        , hires_point_bias1, tile_info_index1
 #endif
 			                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT

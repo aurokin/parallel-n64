@@ -100,25 +100,93 @@ HiresTap hires_scaled_tap(int coord_fp5, int level_dim, int orig_dim, bool linea
 	return tap;
 }
 
-// Native bilinear coordinates center on integers. Clamp at the final
-// replacement texel so the last native texel retains its entire footprint.
+// The final replacement tap of a clamped axis: one replacement texel inside the
+// end of the native tile extent. It depends only on the tile and the level.
+HiresTap hires_clamp_last_tap(int extent_texels, int level_dim, int orig_dim)
+{
+	HiresTap last = hires_scaled_tap(extent_texels * 32, level_dim, orig_dim, false);
+	last.base--;
+	return last;
+}
+
+// Clamp at the final replacement texel so the last native texel retains its
+// entire footprint. last is hires_clamp_last_tap for this tile and level.
+HiresTap hires_clamp_tap(HiresTap tap, HiresTap last)
+{
+	if (tap.base > last.base || (tap.base == last.base && tap.phase > last.phase))
+		tap = last;
+	if (tap.base < 0)
+	{
+		tap.base = 0;
+		tap.phase = 0;
+	}
+	return tap;
+}
+
+// Native bilinear coordinates center on integers.
+HiresTap hires_tap_position_clamped(int coord_fp5, bool native_bilinear, bool linear_filter,
+                                    int level_dim, int orig_dim, bool clamp_bit, HiresTap last)
+{
+	HiresTap tap = hires_scaled_tap(coord_fp5 + (native_bilinear ? 16 : 0), level_dim, orig_dim, linear_filter);
+	return clamp_bit ? hires_clamp_tap(tap, last) : tap;
+}
+
 HiresTap hires_tap_position(int coord_fp5, bool native_bilinear, bool linear_filter,
                             int level_dim, int orig_dim, bool clamp_bit, int extent_texels)
 {
-	HiresTap tap = hires_scaled_tap(coord_fp5 + (native_bilinear ? 16 : 0), level_dim, orig_dim, linear_filter);
-	if (clamp_bit)
-	{
-		HiresTap last = hires_scaled_tap(extent_texels * 32, level_dim, orig_dim, false);
-		last.base--;
-		if (tap.base > last.base || (tap.base == last.base && tap.phase > last.phase))
-			tap = last;
-		if (tap.base < 0)
-		{
-			tap.base = 0;
-			tap.phase = 0;
-		}
-	}
-	return tap;
+	return hires_tap_position_clamped(coord_fp5, native_bilinear, linear_filter, level_dim, orig_dim, clamp_bit,
+	                                  hires_clamp_last_tap(extent_texels, level_dim, orig_dim));
+}
+
+// Per-level constants (ADR-0032). The rasterizer reads each tile snapshot's
+// clamp tap and wrap period from a table the CPU fills with the functions
+// above (HiresTileLevels), instead of dividing again for every pixel. One
+// 16-byte entry per tile snapshot and mip level: the S period and clamp-tap
+// words, then the T period and clamp-tap words.
+//
+// A 16-bit dimension has at most 16 levels.
+const int HIRES_TILE_LEVELS = 16;
+
+int hires_tile_level_slot(int tile_index, int level)
+{
+	return tile_index * HIRES_TILE_LEVELS + level;
+}
+
+// The rasterizer's dimension of one mip level.
+int hires_level_dim(int dim, int level)
+{
+	int level_dim = dim >> level;
+	return level_dim > 1 ? level_dim : 1;
+}
+
+// The words hold the exact integers, not a rounded or saturated form. With
+// 12-bit tile bounds the extent is in [-1022, 1024], so with 16-bit
+// dimensions |last.base + 1| <= 1024 * 65535 < 2^26, and
+// last.base + 1 + HIRES_LAST_BIAS fits 27 bits. Its low 23 bits and the
+// phase fill the clamp-tap word; its high 4 bits go to bits 27-30 of the
+// period word. That word has room only on a clamped axis: a clamped axis
+// either does not wrap (its period is unused, stored as 0) or wraps inside
+// an extent above 2^mask, so mask <= 9 and the period is below 2^25. An
+// unclamped axis keeps the whole word for a period of up to 2^31 - 1
+// (mask 15) and has no clamp tap. Every word is below 2^31, so both
+// languages decode it with non-negative int arithmetic.
+const int HIRES_LAST_BIAS = 1 << 26;
+const int HIRES_LAST_LOW_BITS = 23;
+const int HIRES_CLAMPED_PERIOD_BITS = 27;
+
+int hires_level_period(int period_word, bool clamp_bit)
+{
+	return clamp_bit ? (period_word & ((1 << HIRES_CLAMPED_PERIOD_BITS) - 1)) : period_word;
+}
+
+// Only meaningful on a clamped axis.
+HiresTap hires_level_last(int period_word, int last_word)
+{
+	HiresTap last;
+	last.base = (((period_word >> HIRES_CLAMPED_PERIOD_BITS) << HIRES_LAST_LOW_BITS) | (last_word >> 8)) -
+	            (HIRES_LAST_BIAS + 1);
+	last.phase = last_word & 255;
+	return last;
 }
 
 // Copy-mode replacement sampling. Native texel i spans [i, i + 1). Upscale

@@ -4,6 +4,7 @@
 
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_runtime_policy.hpp"
+#include "rdp_hires_tile_levels.hpp"
 #include <bitset>
 #include <cstddef>
 
@@ -49,9 +50,7 @@ inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags
                                    const TileInfo (&tiles)[Limits::MaxNumTiles])
 {
 	auto bound = [&](unsigned index) {
-		const auto &r = tiles[index & 7].replacement;
-		return hires_descriptor_index_valid(r.repl_desc_index) &&
-		       r.repl_orig_w && r.repl_orig_h && r.repl_w && r.repl_h;
+		return tile_has_hires_replacement(tiles[index & 7]);
 	};
 	if (flags & RASTERIZATION_FILL_BIT)
 		return false;
@@ -123,6 +122,7 @@ public:
 	{
 		states.reset();
 		tile_states.reset();
+		tile_levels.reset();
 		hits.reset();
 	}
 
@@ -154,7 +154,12 @@ public:
 		    ((instance_flags & INSTANCE_HIRES_ALPHA_KILL_BIT) || draw_needs_replacement(tile, normalized.flags, tiles)))
 			hits.set(index);
 		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+		{
+			const unsigned known = tile_states.size();
 			indices.tile_indices[i] = tile_states.add(tiles[i]);
+			if (tile_states.size() != known)
+				tile_levels.fill(indices.tile_indices[i], tiles[i]);
+		}
 		return indices;
 	}
 
@@ -162,6 +167,8 @@ public:
 	using TileStates = StateCache<TileInfo, Limits::MaxTileInfoStates>;
 	const States &static_cache() const { return states; }
 	const TileStates &tile_cache() const { return tile_states; }
+	// Uploaded beside tile_cache(); indexed by the same snapshot index.
+	const HiresTileLevels &tile_level_cache() const { return tile_levels; }
 	bool any() const { return hits.any(); }
 
 	struct Dispatch
@@ -179,6 +186,7 @@ public:
 private:
 	States states;
 	TileStates tile_states;
+	HiresTileLevels tile_levels;
 	std::bitset<Limits::MaxStaticRasterizationStates> hits;
 };
 }

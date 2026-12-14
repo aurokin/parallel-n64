@@ -312,6 +312,7 @@ private:
 		MappedBuffer static_raster_state;
 		MappedBuffer depth_blend_state;
 		MappedBuffer tile_info_state;
+		MappedBuffer hires_tile_levels;
 
 		MappedBuffer state_indices;
 		MappedBuffer span_info_offsets;

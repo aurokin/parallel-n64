@@ -86,44 +86,67 @@ bool tile_uses_hires_replacement(TileInfo tile)
 struct HiresAddress
 {
 	ivec2 coord_fp5; // tile-relative native ST after shift, before clamp/mask
-	ivec2 extent;    // tile extent in native texels
 	bvec2 clamped;   // N64 clamp bits
 	ivec2 mode;      // HIRES_ADDRESS_* per axis
-	ivec2 mask;      // native mask bits per axis
+	int tile_index;  // tile snapshot; selects its rows of hires_tile_levels
 };
 
-HiresAddress hires_address(TileInfo tile, ivec2 coord_fp5)
+HiresAddress hires_address(TileInfo tile, uint tile_index, ivec2 coord_fp5)
 {
 	HiresAddress address;
 	address.coord_fp5 = coord_fp5;
-	address.extent = ivec2(hires_address_extent(int(tile.slo), int(tile.shi)),
-	                       hires_address_extent(int(tile.tlo), int(tile.thi)));
 	address.clamped = bvec2((tile.flags & TILE_INFO_CLAMP_S_BIT) != 0, (tile.flags & TILE_INFO_CLAMP_T_BIT) != 0);
-	address.mask = ivec2(tile.mask_s, tile.mask_t);
 	address.mode = ivec2(
-			hires_address_mode(address.mask.x, address.clamped.x, (tile.flags & TILE_INFO_MIRROR_S_BIT) != 0, address.extent.x),
-			hires_address_mode(address.mask.y, address.clamped.y, (tile.flags & TILE_INFO_MIRROR_T_BIT) != 0, address.extent.y));
+			hires_address_mode(int(tile.mask_s), address.clamped.x, (tile.flags & TILE_INFO_MIRROR_S_BIT) != 0,
+			                   hires_address_extent(int(tile.slo), int(tile.shi))),
+			hires_address_mode(int(tile.mask_t), address.clamped.y, (tile.flags & TILE_INFO_MIRROR_T_BIT) != 0,
+			                   hires_address_extent(int(tile.tlo), int(tile.thi))));
+	address.tile_index = int(tile_index);
 	return address;
 }
 
-ivec2 hires_tap_positions(HiresAddress address, bool native_bilinear, bool linear_filter,
-                          ivec2 dims, ivec2 orig, out uvec2 phase)
+// Replacement taps at one level and the per-axis wrap periods there, with the
+// clamp tap and period the CPU computed for this tile snapshot and level
+// (ADR-0032). Each axis reads its two words after the tap arithmetic, in a
+// block of its own: one 16-byte read, or reads before the divisions, keep
+// more registers live, and ACO then lowers the occupancy of some states.
+// The block conditions are uniform and, for tiles from SetTile, always true.
+ivec2 hires_tap_positions(HiresAddress address, int level, bool native_bilinear, bool linear_filter,
+                          ivec2 dims, ivec2 orig, out uvec2 phase, out ivec2 period)
 {
-	HiresTap x = hires_tap_position(address.coord_fp5.x, native_bilinear, linear_filter,
-	                                dims.x, orig.x, address.clamped.x, address.extent.x);
-	HiresTap y = hires_tap_position(address.coord_fp5.y, native_bilinear, linear_filter,
-	                                dims.y, orig.y, address.clamped.y, address.extent.y);
+	ivec2 coord = address.coord_fp5 + (native_bilinear ? 16 : 0);
+	HiresTap x = hires_scaled_tap(coord.x, dims.x, orig.x, linear_filter);
+	HiresTap y = hires_scaled_tap(coord.y, dims.y, orig.y, linear_filter);
+	int slot = hires_tile_level_slot(address.tile_index, level);
+	period = ivec2(1);
+	if (address.clamped.x || address.mode.x != HIRES_ADDRESS_CLAMP)
+	{
+		ivec2 words = ivec2(hires_tile_levels.elems[slot].xy);
+		if (address.clamped.x)
+			x = hires_clamp_tap(x, hires_level_last(words.x, words.y));
+		period.x = hires_level_period(words.x, address.clamped.x);
+	}
+	if (address.clamped.y || address.mode.y != HIRES_ADDRESS_CLAMP)
+	{
+		ivec2 words = ivec2(hires_tile_levels.elems[slot].zw);
+		if (address.clamped.y)
+			y = hires_clamp_tap(y, hires_level_last(words.x, words.y));
+		period.y = hires_level_period(words.x, address.clamped.y);
+	}
 	phase = uvec2(x.phase, y.phase);
 	return ivec2(x.base, y.base);
 }
 
-ivec2 hires_address_texels(HiresAddress address, ivec2 texel, ivec2 level_dims, ivec2 orig_dims)
+ivec2 hires_address_texels(HiresAddress address, ivec2 period, ivec2 texel, ivec2 level_dims)
 {
 	return ivec2(
-			hires_address_texel(texel.x, level_dims.x,
-			                    hires_address_period(address.mask.x, level_dims.x, orig_dims.x), address.mode.x),
-			hires_address_texel(texel.y, level_dims.y,
-			                    hires_address_period(address.mask.y, level_dims.y, orig_dims.y), address.mode.y));
+			hires_address_texel(texel.x, level_dims.x, period.x, address.mode.x),
+			hires_address_texel(texel.y, level_dims.y, period.y, address.mode.y));
+}
+
+ivec2 hires_level_dims(TileInfo tile, int level)
+{
+	return ivec2(hires_level_dim(int(tile.repl_w), level), hires_level_dim(int(tile.repl_h), level));
 }
 
 // Preserve authored RGBA, including alpha on I-format repaints. Recover
@@ -142,11 +165,12 @@ uvec4 hires_premultiplied(TileInfo tile, ivec2 coord, int level)
 uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, bool native_bilinear, int level)
 {
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
-	ivec2 level_dims = max(ivec2(tile.repl_w, tile.repl_h) >> level, ivec2(1));
+	ivec2 level_dims = hires_level_dims(tile, level);
 	uvec2 f;
-	ivec2 base = hires_tap_positions(address, native_bilinear, true, level_dims, orig_dims, f);
-	ivec2 p0 = hires_address_texels(address, base, level_dims, orig_dims);
-	ivec2 p1 = hires_address_texels(address, base + ivec2(1), level_dims, orig_dims);
+	ivec2 period;
+	ivec2 base = hires_tap_positions(address, level, native_bilinear, true, level_dims, orig_dims, f, period);
+	ivec2 p0 = hires_address_texels(address, period, base, level_dims);
+	ivec2 p1 = hires_address_texels(address, period, base + ivec2(1), level_dims);
 
 	// Keep both Q8 weights until the final normalization. Transparent
 	// black texels contribute no RGB to a cutout edge.
@@ -160,19 +184,21 @@ uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, bool nativ
 
 // coord_fp5 is the tile-relative native ST after tile shift and before the
 // N64 clamp/mask; replacement addressing applies both in replacement space.
-i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, ivec2 coord_fp5, bool native_bilinear,
+// tile_index is the snapshot index the tile was loaded from.
+i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, uint tile_index, ivec2 coord_fp5, bool native_bilinear,
                                          bool linear_filter, uint lod)
 {
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
-	ivec2 repl_dims = max(ivec2(tile.repl_w, tile.repl_h), ivec2(1));
-	HiresAddress address = hires_address(tile, coord_fp5);
+	ivec2 repl_dims = hires_level_dims(tile, 0);
+	HiresAddress address = hires_address(tile, tile_index, coord_fp5);
 
 	if (!linear_filter)
 	{
 		uvec2 phase;
-		ivec2 base = hires_tap_positions(address, native_bilinear, false, repl_dims, orig_dims, phase);
-		return i16x4(hires_bytes(tile, hires_address_texels(address, base, repl_dims, orig_dims), 0));
+		ivec2 period;
+		ivec2 base = hires_tap_positions(address, 0, native_bilinear, false, repl_dims, orig_dims, phase, period);
+		return i16x4(hires_bytes(tile, hires_address_texels(address, period, base, repl_dims), 0));
 	}
 
 	int max_level = findMSB(uint(max(repl_dims.x, repl_dims.y)));
@@ -733,7 +759,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
                      bool tlut, bool tlut_type, bool sample_quad, bool mid_texel_state, bool convert_one,
                      bool bilerp, i16x4 conversion_factors, i16x4 prev_cycle
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-                     , ivec2 hires_point_bias
+                     , ivec2 hires_point_bias, uint hires_tile_index
 #endif
                      )
 {
@@ -804,7 +830,8 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), uint(SCALING_FACTOR)));
 		}
 
-		t_base = sample_hires_replacement_texel_fp5(tile, hires_st_fp5, sample_quad, hires_linear, hires_lod);
+		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
+		                                             hires_lod);
 
 		// Flag empty replacement samples for the shading loop to interpret
 		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in

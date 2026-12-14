@@ -149,3 +149,20 @@ of Granite `b8cc8335` built without the SPIR-V optimizer, which reproduces
 upstream's `1cecd042` bank byte for byte; for `65f4f4da` it was Granite
 `194abc80`. The regeneration command drops `--vk11`, which that tool no
 longer has. See `tools/parallel-rdp-toolchain-patches/`.
+
+## Amendment (2026-12-14) — portable replacement filtering
+
+The same replacement draw must resolve to the same RGBA bytes on every
+driver. The console supplies no reference for a repaint's subtexel phase.
+A capture that depended on one driver's reciprocal or multiply-add rounding
+can therefore change when this rule is introduced. Native sampling and
+RDRAM stay unchanged.
+
+Map the RDP's integer ST coordinates by the ratio of image dimensions.
+Copy strips round half up. Other taps floor the signed position and retain
+eight fractional bits. Compute the mip level from the RDP's own integer
+ST differences with a fixed-point binary logarithm. Use explicit mip and
+texel indices to fetch the authored UNORM8 bytes. Weight RGB by alpha
+before bilinear and mip interpolation, then unpremultiply once. The same
+operations apply whether or not the combiner reads RGB. This supersedes
+the special handling of alpha-only mip interpolation.

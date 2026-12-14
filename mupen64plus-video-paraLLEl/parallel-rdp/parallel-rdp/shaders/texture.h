@@ -30,7 +30,7 @@
 #include "hires_addressing.h"
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_samplerless_texture_functions : require
-layout(set = 3, binding = 0) uniform mediump texture2D uHiresTextures[];
+layout(set = 3, binding = 0) uniform highp texture2D uHiresTextures[];
 #endif
 
 const int TEXTURE_FORMAT_RGBA = 0;
@@ -67,16 +67,6 @@ bool tile_uses_hires_replacement(TileInfo tile)
 #else
 	return false;
 #endif
-}
-
-vec4 normalize_hires_replacement_texel(TileInfo tile, vec4 repl)
-{
-	// Replacements are served verbatim for every format, matching the
-	// reference loader: packs author I-format repaints expecting their RGBA
-	// (notably the alpha mask) to be honored. The old I-format flatten
-	// (alpha := intensity) turned soft luminance masks into near-opaque
-	// rectangles wherever the art is bright.
-	return repl;
 }
 
 int remap_hires_coord_fp5(int coord_fp5, int mask_bits, bool mirror)
@@ -134,11 +124,15 @@ HiresAddress hires_address(TileInfo tile, ivec2 coord_fp5)
 	return address;
 }
 
-vec2 hires_tap_positions(HiresAddress address, bool native_bilinear, bool linear_filter, vec2 scale)
+ivec2 hires_tap_positions(HiresAddress address, bool native_bilinear, bool linear_filter,
+                          ivec2 dims, ivec2 orig, out uvec2 phase)
 {
-	return vec2(
-			hires_tap_position(address.coord_fp5.x, native_bilinear, linear_filter, scale.x, address.clamped.x, address.extent.x),
-			hires_tap_position(address.coord_fp5.y, native_bilinear, linear_filter, scale.y, address.clamped.y, address.extent.y));
+	HiresTap x = hires_tap_position(address.coord_fp5.x, native_bilinear, linear_filter,
+	                                dims.x, orig.x, address.clamped.x, address.extent.x);
+	HiresTap y = hires_tap_position(address.coord_fp5.y, native_bilinear, linear_filter,
+	                                dims.y, orig.y, address.clamped.y, address.extent.y);
+	phase = uvec2(x.phase, y.phase);
+	return ivec2(x.base, y.base);
 }
 
 ivec2 hires_address_texels(HiresAddress address, ivec2 texel, ivec2 level_dims, ivec2 orig_dims)
@@ -150,85 +144,69 @@ ivec2 hires_address_texels(HiresAddress address, ivec2 texel, ivec2 level_dims, 
 			                    hires_address_period(address.mask.y, level_dims.y, orig_dims.y), address.mode.y));
 }
 
-vec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, bool native_bilinear, int level)
+// Preserve authored RGBA, including alpha on I-format repaints. Recover
+// UNORM8 bytes before interpolation, far from any half-byte boundary.
+uvec4 hires_bytes(TileInfo tile, ivec2 coord, int level)
+{
+	return uvec4(round(texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], coord, level) * 255.0));
+}
+
+uvec4 hires_premultiplied(TileInfo tile, ivec2 coord, int level)
+{
+	uvec4 c = hires_bytes(tile, coord, level);
+	return uvec4(c.rgb * c.a, c.a);
+}
+
+uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, bool native_bilinear, int level)
 {
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
 	ivec2 level_dims = max(ivec2(tile.repl_w, tile.repl_h) >> level, ivec2(1));
-	vec2 repl_texel = hires_tap_positions(address, native_bilinear, true, vec2(level_dims) / vec2(orig_dims));
-
-	ivec2 base = ivec2(floor(repl_texel));
-	vec2 frac = repl_texel - vec2(base);
+	uvec2 f;
+	ivec2 base = hires_tap_positions(address, native_bilinear, true, level_dims, orig_dims, f);
 	ivec2 p0 = hires_address_texels(address, base, level_dims, orig_dims);
 	ivec2 p1 = hires_address_texels(address, base + ivec2(1), level_dims, orig_dims);
 
-	vec4 c00 = texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], p0, level);
-	vec4 c10 = texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], ivec2(p1.x, p0.y), level);
-	vec4 c01 = texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], ivec2(p0.x, p1.y), level);
-	vec4 c11 = texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], p1, level);
-	vec4 cx0 = mix(c00, c10, frac.x);
-	vec4 cx1 = mix(c01, c11, frac.x);
-	vec4 repl = mix(cx0, cx1, frac.y);
-
-	// Hi-res packs store black RGB under transparent texels, so a plain
-	// RGBA lerp bleeds dark halos into cutout edges. Weight RGB by each
-	// tap's alpha; alpha itself keeps the plain bilinear result.
-	vec4 wts = vec4(
-			(1.0 - frac.x) * (1.0 - frac.y),
-			frac.x * (1.0 - frac.y),
-			(1.0 - frac.x) * frac.y,
-			frac.x * frac.y);
-	vec4 alphas = vec4(c00.a, c10.a, c01.a, c11.a);
-	vec4 awts = wts * alphas;
-	float asum = awts.x + awts.y + awts.z + awts.w;
-	if (asum > 0.0)
-		repl.rgb = (c00.rgb * awts.x + c10.rgb * awts.y + c01.rgb * awts.z + c11.rgb * awts.w) / asum;
-
-	return repl;
+	// Keep both Q8 weights until the final normalization. Transparent
+	// black texels contribute no RGB to a cutout edge.
+	uvec4 top = hires_premultiplied(tile, p0, level) * (256u - f.x) +
+	            hires_premultiplied(tile, ivec2(p1.x, p0.y), level) * f.x;
+	uvec4 bottom = hires_premultiplied(tile, ivec2(p0.x, p1.y), level) * (256u - f.x) +
+	               hires_premultiplied(tile, p1, level) * f.x;
+	return top * (256u - f.y) + bottom * f.y;
 }
 #endif
 
 // coord_fp5 is the tile-relative native ST after tile shift and before the
 // N64 clamp/mask; replacement addressing applies both in replacement space.
 i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, ivec2 coord_fp5, bool native_bilinear,
-                                         bool linear_filter, float lod, bool alpha_only)
+                                         bool linear_filter, uint lod)
 {
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
 	ivec2 repl_dims = max(ivec2(tile.repl_w, tile.repl_h), ivec2(1));
 	HiresAddress address = hires_address(tile, coord_fp5);
 
-	vec4 repl;
-	if (linear_filter)
+	if (!linear_filter)
 	{
-		if (lod > 0.0)
-		{
-			int max_level = findMSB(uint(max(repl_dims.x, repl_dims.y)));
-			float lod_clamped = min(lod, float(max_level));
-			int l0 = int(lod_clamped);
-			float lf = lod_clamped - float(l0);
-			repl = hires_filtered_fetch_level(tile, address, native_bilinear, l0);
-			if (lf > 0.0)
-			{
-				vec4 upper = hires_filtered_fetch_level(tile, address, native_bilinear, l0 + 1);
-				if (alpha_only)
-					repl = vec4(0.0, 0.0, 0.0, hires_mip_alpha(repl.a, upper.a, lf));
-				else
-					repl = hires_alpha_weighted_mix(repl, upper, lf);
-			}
-		}
-		else
-			repl = hires_filtered_fetch_level(tile, address, native_bilinear, 0);
-	}
-	else
-	{
-		vec2 repl_texel = hires_tap_positions(address, native_bilinear, false, vec2(repl_dims) / vec2(orig_dims));
-		ivec2 repl_coord = hires_address_texels(address, ivec2(floor(repl_texel)), repl_dims, orig_dims);
-		repl = texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], repl_coord, 0);
+		uvec2 phase;
+		ivec2 base = hires_tap_positions(address, native_bilinear, false, repl_dims, orig_dims, phase);
+		return i16x4(hires_bytes(tile, hires_address_texels(address, base, repl_dims, orig_dims), 0));
 	}
 
-	repl = normalize_hires_replacement_texel(tile, repl);
-	ivec4 expanded = ivec4(clamp(repl * vec4(255.0) + vec4(0.5), vec4(0.0), vec4(255.0)));
-	return i16x4(expanded);
+	int max_level = findMSB(uint(max(repl_dims.x, repl_dims.y)));
+	lod = min(lod, uint(max_level) << 8);
+	int level = int(lod >> 8);
+	uint fraction = lod & 255u;
+	uvec4 c = hires_filtered_fetch_level(tile, address, native_bilinear, level);
+	if (fraction != 0u)
+	{
+		uvec4 upper = hires_filtered_fetch_level(tile, address, native_bilinear, level + 1);
+		c = uvec4(hires_mip_mix(c.r, upper.r, fraction), hires_mip_mix(c.g, upper.g, fraction),
+		          hires_mip_mix(c.b, upper.b, fraction), hires_mip_mix(c.a, upper.a, fraction));
+	}
+
+	return i16x4(hires_straight_channel(c.r, c.a), hires_straight_channel(c.g, c.a),
+	             hires_straight_channel(c.b, c.a), (c.a + 32768u) >> 16);
 #else
 	return i16x4(0);
 #endif
@@ -239,21 +217,9 @@ i16x4 sample_hires_replacement_texel_copy_fp5(TileInfo tile, ivec2 st_fp5)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
 	ivec2 repl_dims = max(ivec2(tile.repl_w, tile.repl_h), ivec2(1));
-	vec2 st_texel = vec2(st_fp5) * (1.0 / 32.0);
-
-	// The copy pipe's sub-native phase walks a texel's footprint from its
-	// sample point, so map it onto that texel's own replacement rows/cols
-	// (plain ratio map). The centered remap the non-copy path uses would
-	// straddle texel boundaries here and tear at copy-strip seams, where
-	// the neighboring rows live in a different strip's replacement image.
-	vec2 repl_texel = st_texel * (vec2(repl_dims) / vec2(orig_dims));
-	vec2 repl_texel_clamped = clamp(repl_texel, vec2(0.0), vec2(repl_dims - 1));
-	ivec2 repl_coord = ivec2(floor(repl_texel_clamped + vec2(0.5)));
-	vec4 repl = texelFetch(uHiresTextures[nonuniformEXT(tile.repl_desc_index)], repl_coord, 0);
-
-	repl = normalize_hires_replacement_texel(tile, repl);
-	ivec4 expanded = ivec4(clamp(repl * vec4(255.0) + vec4(0.5), vec4(0.0), vec4(255.0)));
-	return i16x4(expanded);
+	ivec2 coord = ivec2(hires_copy_texel(st_fp5.x, repl_dims.x, orig_dims.x),
+	                    hires_copy_texel(st_fp5.y, repl_dims.y, orig_dims.y));
+	return i16x4(hires_bytes(tile, coord, 0));
 #else
 	return i16x4(0);
 #endif
@@ -769,7 +735,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
                      bool tlut, bool tlut_type, bool sample_quad, bool mid_texel_state, bool convert_one,
                      bool bilerp, i16x4 conversion_factors, i16x4 prev_cycle
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-                     , ivec2 hires_point_bias, bool alpha_only
+                     , ivec2 hires_point_bias
 #endif
                      )
 {
@@ -826,7 +792,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 		// screen-space ST derivatives. Drives the mip selection that keeps
 		// minified replacements (repl much denser than the native art the
 		// scene was authored against) from aliasing into speckle.
-		float hires_lod = 0.0;
+		uint hires_lod = 0u;
 		if (global_constants.fb_info.hires_filter == HIRES_FILTER_TRILINEAR)
 		{
 			ivec2 ddx = ivec2(
@@ -835,17 +801,12 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			ivec2 ddy = ivec2(
 					shift_coord_delta(st_ddy.x, int(tile.shift_s)),
 					shift_coord_delta(st_ddy.y, int(tile.shift_t)));
-			vec2 repl_scale = vec2(max(ivec2(tile.repl_w, tile.repl_h), ivec2(1))) /
-			                  vec2(max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1)));
-			repl_scale *= 1.0 / (32.0 * float(SCALING_FACTOR));
-			vec2 fx = abs(vec2(ddx)) * repl_scale;
-			vec2 fy = abs(vec2(ddy)) * repl_scale;
-			float rho = max(max(fx.x, fx.y), max(fy.x, fy.y));
-			if (rho > 1.0)
-				hires_lod = log2(rho);
+			uvec2 delta = uvec2(max(abs(ddx), abs(ddy)));
+			hires_lod = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u), uint(SCALING_FACTOR)),
+			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), uint(SCALING_FACTOR)));
 		}
 
-		t_base = sample_hires_replacement_texel_fp5(tile, hires_st_fp5, sample_quad, hires_linear, hires_lod, alpha_only);
+		t_base = sample_hires_replacement_texel_fp5(tile, hires_st_fp5, sample_quad, hires_linear, hires_lod);
 
 		// Flag empty replacement samples for the shading loop to interpret
 		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in

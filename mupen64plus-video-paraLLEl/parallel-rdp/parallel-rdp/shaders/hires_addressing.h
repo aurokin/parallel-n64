@@ -8,7 +8,7 @@
 // would hold or skip whole runs of replacement texels: a clamped strip freezes
 // every replacement row inside its last native texel, and a wrap taken before
 // scaling clamps bilinear taps at the image edge instead of repeating it.
-// Scalar int/float arithmetic keeps these helpers usable by both GLSL and the
+// Scalar integer arithmetic keeps these helpers usable by both GLSL and the
 // display-free C++ test.
 
 // General N64 point triangles interpolate ST at the output pixel's upper-left sample.
@@ -64,52 +64,87 @@ int hires_address_period(int mask_bits, int level_dim, int orig_dim)
 {
 	if (mask_bits == 0 || orig_dim <= 0)
 		return level_dim;
-	int period = int(float(1 << mask_bits) * float(level_dim) / float(orig_dim) + 0.5f);
+	int period = ((1 << mask_bits) * level_dim + orig_dim / 2) / orig_dim;
 	return period > 1 ? period : 1;
 }
 
-// Replacement-space position of a tile-relative native coordinate (s10.5,
-// after tile shift, before the N64 clamp). texel_origin moves native texel i's
-// footprint to start at i, and bias selects the tap convention (0.5 for
-// bilinear texel centers, 0 for nearest). A clamped tile holds the replacement
-// texels of its first and last native texels: the N64 clamp pins coordinates to
-// the last texel's origin, which would freeze every replacement row inside it,
-// and the next repeat's origin would wrap back to the first texel.
-float hires_address_position(int coord_fp5, float texel_origin, float scale, float bias,
-                             bool clamp_bit, int extent_texels)
+// Keep the texel index separate from the eight subtexel bits. Even an
+// extreme negative tile-relative coordinate must fit without shaderInt64.
+struct HiresTap
 {
-	float position = (float(coord_fp5) * (1.0f / 32.0f) + texel_origin) * scale - bias;
-	if (clamp_bit)
+	int base;
+	int phase;
+};
+
+// Split before multiplying by the 16-bit replacement dimension. The native
+// integer part fits in 15 magnitude bits (including masked copy coordinates).
+// Divide toward zero, then adjust the remainder for floor on negative taps.
+HiresTap hires_scaled_tap(int coord_fp5, int level_dim, int orig_dim, bool linear_filter)
+{
+	int product = (coord_fp5 >> 5) * level_dim;
+	int whole = product / orig_dim;
+	int numerator = (product - whole * orig_dim) * 32 + (coord_fp5 & 31) * level_dim;
+	int denominator = orig_dim * 32;
+	if (linear_filter)
+		numerator -= denominator / 2;
+	int delta = numerator / denominator;
+	int remainder = numerator - delta * denominator;
+	if (remainder < 0)
 	{
-		float last = float(extent_texels) * scale - 1.0f;
-		last = last > 0.0f ? last : 0.0f;
-		position = position < 0.0f ? 0.0f : (position > last ? last : position);
+		remainder += denominator;
+		delta--;
 	}
-	return position;
+	HiresTap tap;
+	tap.base = whole + delta;
+	tap.phase = (remainder * 256) / denominator;
+	return tap;
 }
 
-// Tap position for one axis of a replaced draw. native_bilinear selects the
-// N64 texel footprint convention (bilinear centers on integers, point covers
-// [i, i + 1)); linear_filter selects bilinear taps or a nearest fetch.
-float hires_tap_position(int coord_fp5, bool native_bilinear, bool linear_filter, float scale,
-                         bool clamp_bit, int extent_texels)
+// Native bilinear coordinates center on integers. Clamp at the final
+// replacement texel so the last native texel retains its entire footprint.
+HiresTap hires_tap_position(int coord_fp5, bool native_bilinear, bool linear_filter,
+                            int level_dim, int orig_dim, bool clamp_bit, int extent_texels)
 {
-	return hires_address_position(coord_fp5, native_bilinear ? 0.5f : 0.0f, scale,
-	                              linear_filter ? 0.5f : 0.0f, clamp_bit, extent_texels);
+	HiresTap tap = hires_scaled_tap(coord_fp5 + (native_bilinear ? 16 : 0), level_dim, orig_dim, linear_filter);
+	if (clamp_bit)
+	{
+		HiresTap last = hires_scaled_tap(extent_texels * 32, level_dim, orig_dim, false);
+		last.base--;
+		if (tap.base > last.base || (tap.base == last.base && tap.phase > last.phase))
+			tap = last;
+		if (tap.base < 0)
+		{
+			tap.base = 0;
+			tap.phase = 0;
+		}
+	}
+	return tap;
+}
+
+// Copy strips use an uncentered ratio. Resolve exact half-texel ties upward.
+int hires_copy_texel(int coord_fp5, int level_dim, int orig_dim)
+{
+	if (coord_fp5 <= 0)
+		return 0;
+	if (coord_fp5 >= orig_dim * 32)
+		return level_dim - 1;
+	HiresTap tap = hires_scaled_tap(coord_fp5, level_dim, orig_dim, false);
+	int texel = tap.base + (tap.phase >= 128 ? 1 : 0);
+	return texel < level_dim ? texel : level_dim - 1;
 }
 
 // Resolve one replacement texel index. GLSL leaves % undefined for negative
-// operands, so negative indices are lifted by whole periods first.
+// operands, so reduce the magnitude first. A mirror pair can exceed INT_MAX.
 int hires_address_texel(int texel, int level_dim, int period, int mode)
 {
 	if (mode != HIRES_ADDRESS_CLAMP)
 	{
-		int span = mode == HIRES_ADDRESS_MIRROR ? 2 * period : period;
-		if (texel < 0)
-			texel += span * ((span - 1 - texel) / span);
-		texel %= span;
-		if (mode == HIRES_ADDRESS_MIRROR && texel >= period)
-			texel = span - 1 - texel;
+		bool negative = texel < 0;
+		int magnitude = negative ? -1 - texel : texel;
+		texel = magnitude % period;
+		bool reflect = mode == HIRES_ADDRESS_MIRROR ? ((magnitude / period) & 1) != 0 : negative;
+		if (reflect)
+			texel = period - 1 - texel;
 	}
 	return texel < 0 ? 0 : (texel > level_dim - 1 ? level_dim - 1 : texel);
 }

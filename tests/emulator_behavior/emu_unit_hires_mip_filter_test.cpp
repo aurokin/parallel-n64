@@ -1,75 +1,74 @@
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 
-// Supply only the GLSL value type; the included header owns all filtering math.
-struct vec4
+using uint = unsigned;
+int findMSB(uint v)
 {
-	float x, y, z, w;
+	int bit = -1;
+	for (; v; v >>= 1)
+		bit++;
+	return bit;
+}
 
-	vec4(float r, float g, float b, float a) : x(r), y(g), z(b), w(a) {}
-};
-
-using std::fma;
-#define precise
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h"
-#undef precise
 
 namespace
 {
-void check_sample(vec4 a, vec4 b, float fraction, vec4 expected, const char *message)
+void check(bool condition, const char *message)
 {
-	const vec4 actual = hires_alpha_weighted_mix(a, b, fraction);
-	const float channels[] = { actual.x, actual.y, actual.z, actual.w };
-	const float expected_channels[] = { expected.x, expected.y, expected.z, expected.w };
-	for (unsigned i = 0; i < 4; i++)
+	if (!condition)
 	{
-		if (!std::isfinite(channels[i]) || std::abs(channels[i] - expected_channels[i]) > 1e-6f)
-		{
-			std::cerr << "FAIL: " << message << " channel " << i
-			          << " expected " << expected_channels[i] << " got " << channels[i] << '\n';
-			std::exit(1);
-		}
+		std::cerr << "FAIL: " << message << '\n';
+		std::exit(1);
 	}
+}
+
+// One red channel of two straight-alpha mip samples, after bilinear weighting.
+void check_red(uint r0, uint a0, uint r1, uint a1, uint fraction, uint red, uint alpha)
+{
+	uint color = hires_mip_mix((r0 * a0) << 16, (r1 * a1) << 16, fraction);
+	uint opacity = hires_mip_mix(a0 << 16, a1 << 16, fraction);
+	check(hires_straight_channel(color, opacity) == red, "alpha-weighted mip color");
+	check(((opacity + 32768u) >> 16) == alpha, "mip opacity must round half up");
 }
 }
 
 int main()
 {
-	// These synthetic mip alphas straddle byte 78.5. Rounding the upper
-	// product separately gives 79; a single fused operation gives 78.
-	const float alpha = hires_mip_alpha(0x1.a4bcbcp-3f, 0x1.febd3ep-1f, 0x1.08c58ap-3f);
-	if (int(std::fma(alpha, 255.0f, 0.5f)) != 78)
-	{
-		std::cerr << "FAIL: alpha-only mip rounding\n";
-		return 1;
-	}
+	check_red(0, 0, 255, 255, 128, 255, 128);
+	check_red(255, 255, 0, 0, 128, 255, 128);
+	check_red(255, 255, 0, 64, 128, 204, 160);
+	check_red(255, 255, 0, 255, 64, 191, 255);
+	check_red(255, 128, 0, 128, 64, 191, 128);
+	check_red(255, 0, 0, 0, 128, 0, 0);
+	check_red(0, 0, 255, 16, 128, 255, 8);
+	check_red(255, 255, 255, 255, 255, 255, 255);
 
-	const vec4 transparent(0.0f, 0.0f, 0.0f, 0.0f);
-	const vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
-	const vec4 blue(0.0f, 0.0f, 1.0f, 1.0f);
+	// Check the shader's split product against a full-width reference at
+	// byte boundaries and near the maximum premultiplied sum.
+	for (uint a : { 0u, 127u, 65535u, 255u << 16, 65025u << 16 })
+		for (uint b : { 1u, 255u, 65537u, (65025u << 16) - 1u })
+			for (uint f = 0; f <= 256; f++)
+			{
+				uint64_t sum = uint64_t(a) * (256 - f) + uint64_t(b) * f;
+				check(hires_mip_mix(a, b, f) == (sum + 128) / 256, "mip interpolation precision");
+			}
 
-	check_sample(transparent, red, 0.5f, vec4(1.0f, 0.0f, 0.0f, 0.5f),
-	             "transparent lower mip must not darken opaque red");
-	check_sample(red, transparent, 0.5f, vec4(1.0f, 0.0f, 0.0f, 0.5f),
-	             "transparent upper mip must not darken opaque red");
-	check_sample(red, vec4(0.0f, 0.0f, 1.0f, 0.25f), 0.5f,
-	             vec4(0.8f, 0.0f, 0.2f, 0.625f), "unequal opacity must weight color contribution");
-	check_sample(red, blue, 0.25f, vec4(0.75f, 0.0f, 0.25f, 1.0f),
-	             "opaque interpolation must preserve ordinary linear filtering");
-	check_sample(vec4(1.0f, 0.0f, 0.0f, 0.5f), vec4(0.0f, 0.0f, 1.0f, 0.5f), 0.25f,
-	             vec4(0.75f, 0.0f, 0.25f, 0.5f), "equal opacity must preserve ordinary linear color");
-	check_sample(red, blue, 0.0f, red, "zero fraction must preserve the lower mip");
-	check_sample(red, blue, 1.0f, blue, "unit fraction must preserve the upper mip");
-	check_sample(transparent, red, 0.0f, transparent, "transparent lower endpoint must stay finite");
-	check_sample(red, transparent, 1.0f, transparent, "transparent upper endpoint must stay finite");
-	check_sample(vec4(1.0f, 0.0f, 0.0f, 0.0f), vec4(0.0f, 0.0f, 1.0f, 0.0f), 0.5f,
-	             transparent, "fully transparent mips must return finite zero RGBA");
-
-	// A 4x4 cutout with one opaque red corner yields these per-level samples
-	// at ST=(2,0): mip0 is empty; alpha-weighted mip1 bilerp is red with A=16.
-	check_sample(transparent, vec4(1.0f, 0.0f, 0.0f, 16.0f / 255.0f), 0.5f,
-	             vec4(1.0f, 0.0f, 0.0f, 8.0f / 255.0f), "fractional mip cutout must retain red RGB");
+	check(hires_lod_q8(0, 4096, 1, 1) == 0, "constant axes must use the base level");
+	check(hires_lod_q8(128, 320, 320, 4) == 0, "unit footprint");
+	check(hires_lod_q8(512, 320, 320, 4) == 512, "exact power of two");
+	for (uint delta : { 1u, 31u, 32u, 511u, 65535u, 65536u, 131071u })
+		for (uint level : { 1u, 13u, 160u, 4096u, 65535u })
+			for (uint orig : { 1u, 3u, 320u, 65535u })
+				for (uint scale : { 1u, 2u, 4u, 8u })
+				{
+					double rho = double(delta) * level / (32 * orig * scale);
+					int expected = rho > 1 ? int(std::log2(rho) * 256) : 0;
+					int actual = int(hires_lod_q8(delta, level, orig, scale));
+					check(std::abs(actual - expected) <= 1, "LOD must stay within one Q8 step");
+				}
 
 	std::cout << "emu_unit_hires_mip_filter_test: PASS\n";
 	return 0;

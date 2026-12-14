@@ -60,6 +60,10 @@ MI.DP when it consumes Sync Full.
    chunks described in the savestate format. It becomes the machine's
    behaviour for every title in the timing epoch of ADR-0028 decision 6, or
    not at all.
+
+   *Amendment (2026-12-14):* PI device time also turns the time slice on
+   (ADR-0026's amendment of the same date). Selection is still fixed at
+   content load and still a development switch.
 7. **Direction.** Texture-load source bytes are to be captured on the
    emulation thread at acceptance, so that only RDP output needs marking.
    A load whose source is RDP output still in flight keeps the GPU-ordered

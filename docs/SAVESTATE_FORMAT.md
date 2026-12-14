@@ -373,7 +373,8 @@ the trailers.
 
 ### Experimental RSP slice timing
 
-With `PARALLEL_N64_RSP_TIMESLICE=1` on either LLE RSP, a 24-byte
+With the RSP time slice (`PARALLEL_N64_RSP_TIMESLICE=1`, or PI device
+time, which forces it on) on either LLE RSP, a 24-byte
 `PRTS` chunk follows `PRSP`. Its little-endian version is 1 and its
 payload length is 12. The three u32 fields are elapsed Count since the
 last synchronization, unspent shared clock ticks (0–2), and a graphics
@@ -385,7 +386,8 @@ legacy polling yield imported into slice mode resumes at its saved PC.
 With slice mode disabled the writer emits the previous format.
 
 With RSP pipeline stall timing (on with the time slice unless
-`PARALLEL_N64_RSP_STALLS=0`) the chunk is 52 bytes: version 2, payload
+`PARALLEL_N64_RSP_STALLS=0`, and always with PI device time) the chunk is
+52 bytes: version 2, payload
 length 40. The same three fields are followed by the 28-byte pipeline
 history that decides how long the next RSP instructions wait: two u32
 masks of the scalar registers loaded one and two RSP clocks before the

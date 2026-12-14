@@ -5,6 +5,17 @@
 
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_pass_policy.hpp"
 
+// The shader's own decoder for the filter specialization, compiled as C++.
+using uint = unsigned;
+static int findMSB(uint v)
+{
+	int bit = -1;
+	for (; v; v >>= 1)
+		bit++;
+	return bit;
+}
+#include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h"
+
 using RDP::detail::needs_presented_pass;
 using RDP::detail::pass_samples_replacements;
 
@@ -79,6 +90,27 @@ void check_disable_presentation()
 		}
 	}
 }
+}
+
+// The renderer folds the filter mode into specialized replacement pipelines;
+// the shader must read back the same mode, and a pipeline without the bits
+// (the generic one, compiled once per attach) must follow the frame's mode.
+static void check_filter_specialization()
+{
+	using RDP::detail::hires_filter_specialization;
+	// Dither, texture size and format share the constant below bit 24.
+	const uint32_t state_bits[] = { 0u, 0x04030fu, 0xffffffu };
+	for (unsigned mode = 0; mode <= 2; mode++)
+	{
+		check((hires_filter_specialization(mode) & 0xffffffu) == 0, "filter bits leave dither, size and format alone");
+		for (uint32_t bits : state_bits)
+			for (unsigned frame = 0; frame <= 2; frame++)
+				check(hires_filter_select(int(bits | hires_filter_specialization(mode)), frame) == mode,
+				      "a specialized pipeline samples with the mode it was built for");
+	}
+	for (uint32_t bits : state_bits)
+		for (unsigned frame = 0; frame <= 2; frame++)
+			check(hires_filter_select(int(bits), frame) == frame, "the generic pipeline follows the frame's mode");
 }
 
 int main()
@@ -211,5 +243,6 @@ int main()
 	check(!batches.any(), "renderer forwards ubershader mode to selection");
 
 	check_disable_presentation();
+	check_filter_specialization();
 	return 0;
 }

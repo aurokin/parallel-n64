@@ -3,6 +3,19 @@
 #ifndef HIRES_MIP_FILTER_H_
 #define HIRES_MIP_FILTER_H_
 
+// The replacement filter mode is fixed for a session, so a specialized
+// replacement pipeline folds it: bits 24-31 of the dither/size/format
+// specialization constant carry mode + 1. The generic pipeline leaves that
+// constant at zero and follows the frame's value, so one generic pipeline
+// serves every mode while a specialized one compiles.
+const int HIRES_FILTER_SPEC_SHIFT = 24;
+
+uint hires_filter_select(int specialization, uint frame_filter)
+{
+	int folded = (specialization >> HIRES_FILTER_SPEC_SHIFT) & 0xff;
+	return folded != 0 ? uint(folded - 1) : frame_filter;
+}
+
 // Return log2(max(1, footprint)) in Q8. ST derivatives are differences
 // of signed 17-bit coordinates. If the 16-bit dimension could overflow
 // the product, discard one low bit of both sides before normalization.

@@ -226,7 +226,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	// Hi-res trilinear needs ST derivatives even when the draw itself does
 	// not use N64 LOD; only pay for them when a sampled tile is replaced.
-	if (!uses_lod && global_constants.fb_info.hires_filter == HIRES_FILTER_TRILINEAR)
+	if (!uses_lod && hires_filter_mode() == HIRES_FILTER_TRILINEAR)
 	{
 		if (uses_texel0)
 			st_derivatives = tile_uses_hires_replacement(

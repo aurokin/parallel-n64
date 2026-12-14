@@ -2007,7 +2007,10 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	}
 
 	global_fb_info->base_primitive_index = base_primitive_index;
-	global_fb_info->hires_filter = hires.filter_mode();
+	// One read serves the frame constants and every specialized replacement
+	// pipeline of this pass, so both always hold the same mode.
+	const unsigned hires_filter = hires.filter_mode();
+	global_fb_info->hires_filter = hires_filter;
 	global_fb_info->hires_replacement = detail::pass_samples_replacements(
 			upscaling, caps.upscaled_domain) ? 1u : 0u;
 
@@ -2059,7 +2062,8 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 
 		cmd.set_specialization_constant(7, state.dither |
 		                                   (state.texture_size << 8u) |
-		                                   (state.texture_fmt << 16u));
+		                                   (state.texture_fmt << 16u) |
+		                                   (dispatch.replace ? detail::hires_filter_specialization(hires_filter) : 0u));
 		cmd.set_specialization_constant_mask(0xff);
 
 		bool use_generic = caps.force_generic;

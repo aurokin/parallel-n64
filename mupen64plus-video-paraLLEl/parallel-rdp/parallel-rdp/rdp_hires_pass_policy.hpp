@@ -34,6 +34,15 @@ inline bool pass_samples_replacements(bool presented_pass, bool has_presented_pa
 	return presented_pass || !has_presented_pass;
 }
 
+// The filter mode as a specialized replacement pipeline receives it, in the
+// dither/size/format specialization constant. hires_filter_select in
+// shaders/hires_mip_filter.h is the decoder. The native program and the
+// generic replacement pipeline never get these bits.
+inline uint32_t hires_filter_specialization(unsigned filter_mode)
+{
+	return (filter_mode + 1u) << 24;
+}
+
 // Mirror tile_uses_hires_replacement and shade_pixel on the final tile snapshot.
 // prepare_draw's lookup pair alone misses pipelined reads of tile0 and mip levels.
 inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags,

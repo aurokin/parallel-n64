@@ -55,6 +55,18 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
 bool hires_replacement_cutout = false;
 #endif
 
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+// Both sources hold the same mode; see hires_filter_select.
+uint hires_filter_mode()
+{
+#ifdef RASTERIZER_SPEC_CONSTANT
+	return hires_filter_select(DITHER_TEX_SIZE_TEX_FMT, global_constants.fb_info.hires_filter);
+#else
+	return global_constants.fb_info.hires_filter;
+#endif
+}
+#endif
+
 bool tile_uses_hires_replacement(TileInfo tile)
 {
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
@@ -772,14 +784,14 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 	bool replaced = tile_uses_hires_replacement(tile);
 	if (replaced)
 	{
-		bool hires_linear = global_constants.fb_info.hires_filter != HIRES_FILTER_NEAREST;
+		bool hires_linear = hires_filter_mode() != HIRES_FILTER_NEAREST;
 
 		// Replacement-texel footprint of one output pixel, from the
 		// screen-space ST derivatives. Drives the mip selection that keeps
 		// minified replacements (repl much denser than the native art the
 		// scene was authored against) from aliasing into speckle.
 		uint hires_lod = 0u;
-		if (global_constants.fb_info.hires_filter == HIRES_FILTER_TRILINEAR)
+		if (hires_filter_mode() == HIRES_FILTER_TRILINEAR)
 		{
 			ivec2 ddx = ivec2(
 					shift_coord_delta(st_ddx.x, int(tile.shift_s)),

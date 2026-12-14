@@ -12,6 +12,7 @@
 #include "rsp_jit_compiler.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -87,6 +88,58 @@ struct FatalErrors : public ErrorHandler
 	}
 };
 
+// Timing lives outside Context, so none of the offsets in generated code
+// change. A PC remembers its last entry history and the cost and resulting
+// history of each prefix. The code itself is independent of that history.
+struct TimedBlock
+{
+	static constexpr unsigned width = 16;
+	uint64_t generation = 0;
+	rsp_pipeline_state entry;
+	unsigned branch;
+	unsigned count;
+	unsigned private_count;
+	unsigned clocks[width];
+	rsp_pipeline_state after[width];
+	BlockFn code[width];
+
+	void build(const CPUState &state, rsp_timing &timing, unsigned pc, unsigned key)
+	{
+		entry = timing.state;
+		branch = key;
+		private_count = width;
+		unsigned sum = 0;
+		// A pending taken branch leaves after the first word. Otherwise
+		// stop on the branch itself: only then is the slot's target known.
+		// Align the other ends so slices converge on the same blocks.
+		unsigned limit = key ? 1 : width - pc % width;
+		for (unsigned i = 0; i < limit; i++)
+		{
+			sum += rsp_timing_cost(&timing, state.imem, (pc + i) << 2, key != 0, state.branch_target);
+			clocks[i] = sum;
+			after[i] = timing.state;
+			code[i] = nullptr;
+			count = i + 1;
+
+			// Visibility belongs to the issue (possibly a pair), but a
+			// DMA can change the next word, so end at the actual MTC0.
+			const auto &op = timing.cache[pc + i];
+			if (op.visible)
+				private_count = i;
+			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH))
+				break;
+		}
+		timing.state = entry;
+	}
+};
+
+struct TimedCache
+{
+	rsp_timing timing = {};
+	uint64_t generation = 1;
+	TimedBlock blocks[IMEM_WORDS];
+};
+
 struct CPU::Impl
 {
 	Context ctx;
@@ -97,14 +150,13 @@ struct CPU::Impl
 	alignas(64) uint32_t cached_imem[IMEM_WORDS] = {};
 
 	// Every region compiled so far, by entry word and content hash, so
-	// microcode that is reloaded finds its code again. A machine-time stage
-	// that compiles per pipeline entry state extends this key (and `blocks`)
-	// with that state.
+	// microcode that is reloaded finds its code again.
 	std::unordered_map<uint64_t, BlockFn> cached_blocks[IMEM_WORDS];
 
 	JitRuntime runtime;
 	size_t code_bytes = 0;
 	unsigned level = 0;
+	std::unique_ptr<TimedCache> timed;
 
 	Impl()
 	{
@@ -133,6 +185,8 @@ struct CPU::Impl
 
 	void flush_code()
 	{
+		if (timed)
+			++timed->generation;
 		ctx.state.resume_entry = nullptr;
 		memset(blocks, 0, sizeof(blocks));
 		for (auto &map : cached_blocks)
@@ -148,6 +202,11 @@ struct CPU::Impl
 		CPUState &state = ctx.state;
 		if (!state.dirty_blocks)
 			return;
+
+		// The last issue can depend on the next IMEM word, including
+		// across the wrap from 0xffc to 0.
+		if (timed)
+			++timed->generation;
 
 		// The suspended region may be one of those dropped below.
 		state.resume_entry = nullptr;
@@ -166,19 +225,19 @@ struct CPU::Impl
 
 	// FNV-1 over the region's words, its position, its length and whether
 	// it is compiled for the instruction budget.
-	uint64_t hash_imem(unsigned pc, unsigned count) const
+	uint64_t hash_imem(unsigned pc, unsigned count, bool budgeted) const
 	{
 		const uint32_t *data = ctx.state.imem + pc;
 		uint64_t h = 0xcbf29ce484222325ull;
 		h = (h * 0x100000001b3ull) ^ pc;
-		h = (h * 0x100000001b3ull) ^ (count | (unsigned(ctx.state.budgeted) << 16));
+		h = (h * 0x100000001b3ull) ^ (count | (unsigned(budgeted) << 16));
 		for (unsigned i = 0; i < count; i++)
 			h = (h * 0x100000001b3ull) ^ data[i];
 		return h;
 	}
 
 	unsigned analyze_static_end(unsigned pc, unsigned end) const;
-	BlockFn compile(unsigned word_pc, unsigned count);
+	BlockFn compile(unsigned word_pc, unsigned count, bool budgeted);
 
 	// The region a budgeted run stopped inside, to enter again; null when
 	// the run continues from state.pc through the dispatcher. Either way the
@@ -207,20 +266,63 @@ struct CPU::Impl
 			end = std::min(end, unsigned(IMEM_SIZE >> 2));
 			end = analyze_static_end(word_pc, end);
 
-			uint64_t hash = hash_imem(word_pc, end - word_pc);
-			auto itr = cached_blocks[word_pc].find(hash);
-			if (itr != cached_blocks[word_pc].end())
-				block = itr->second;
-			else
-			{
-				// Only between blocks, so no compiled code is on the stack.
-				if (code_bytes > CODE_CACHE_LIMIT)
-					flush_code();
-				block = compile(word_pc, end - word_pc);
-				cached_blocks[word_pc][hash] = block;
-			}
+			block = cached_block(word_pc, end - word_pc, ctx.state.budgeted);
 		}
 		return block;
+	}
+
+	BlockFn cached_block(unsigned pc, unsigned count, bool budgeted)
+	{
+		uint64_t hash = hash_imem(pc, count, budgeted);
+		auto itr = cached_blocks[pc].find(hash);
+		if (itr != cached_blocks[pc].end())
+			return itr->second;
+		// Only between blocks, so no compiled code is on the stack.
+		if (code_bytes > CODE_CACHE_LIMIT)
+			flush_code();
+		BlockFn block = compile(pc, count, budgeted);
+		cached_blocks[pc][hash] = block;
+		return block;
+	}
+
+	// The dispatcher charges the longest prefix that fits before running
+	// it. Equal cumulative costs include both halves of a pair. A stop
+	// inside a wait ages history without executing the waiting instruction.
+	BlockFn charge_block()
+	{
+		CPUState &state = ctx.state;
+		auto &timing = timed->timing;
+		if (!state.remaining && !timing.state.paired)
+			return nullptr;
+		unsigned pc = (state.pc & 0xffc) >> 2;
+		auto &block = timed->blocks[pc];
+		unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+		if (block.generation != timed->generation || block.branch != key ||
+		    memcmp(&block.entry, &timing.state, sizeof(block.entry)) != 0)
+		{
+			block.build(state, timing, pc, key);
+			block.generation = timed->generation;
+		}
+
+		unsigned count = block.count;
+		if (state.private_only)
+			count = std::min(count, block.private_count);
+		if (count && block.clocks[count - 1] > state.remaining)
+			count = unsigned(std::upper_bound(block.clocks, block.clocks + count, state.remaining) - block.clocks);
+		if (!count)
+		{
+			// At a private barrier spend only the wait before the issue.
+			rsp_timing_idle(&timing, &state.remaining, std::min(state.remaining, block.clocks[0] - 1));
+			return nullptr;
+		}
+		state.remaining -= block.clocks[count - 1];
+		timing.state = block.after[count - 1];
+		// The body has no internal exits or budget checks. CPUState still
+		// marks this as a slice for the COP0 helpers.
+		auto &fn = block.code[count - 1];
+		if (!fn)
+			fn = cached_block(pc, count, false);
+		return fn;
 	}
 };
 
@@ -325,7 +427,7 @@ unsigned CPU::Impl::analyze_static_end(unsigned pc, unsigned end) const
 	return std::min(max_static_pc, end);
 }
 
-BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count)
+BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count, bool budgeted)
 {
 	const CodegenLevel &lv = levels()[level];
 
@@ -339,7 +441,7 @@ BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count)
 	uc.init_vec_width(VecWidth::k128);
 
 	FuncNode *func = uc.add_func(FuncSignature::build<uint32_t, void *>());
-	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count, ctx.state.budgeted);
+	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count, budgeted);
 	compiler.emit();
 	uc.end_func();
 	uc.finalize();
@@ -403,6 +505,19 @@ void CPU::set_budgeted(bool enabled)
 	memset(impl->blocks, 0, sizeof(impl->blocks));
 }
 
+void CPU::set_stalls(bool enabled)
+{
+	if (enabled == bool(impl->timed))
+		return;
+	state->resume_entry = nullptr;
+	impl->timed.reset(enabled ? new TimedCache : nullptr);
+}
+
+rsp_timing *CPU::get_timing()
+{
+	return impl->timed ? &impl->timed->timing : nullptr;
+}
+
 void CPU::invalidate_imem()
 {
 	for (unsigned i = 0; i < CODE_BLOCKS; i++)
@@ -413,10 +528,22 @@ void CPU::invalidate_imem()
 ReturnMode CPU::run()
 {
 	impl->invalidate_code();
+	return state->budgeted && impl->timed ? dispatch<true>() : dispatch<false>();
+}
+
+template <bool Timed>
+ReturnMode CPU::dispatch()
+{
 	BlockFn block = impl->take_resume();
 	for (;;)
 	{
-		if (!block)
+		if (Timed)
+		{
+			block = impl->charge_block();
+			if (!block)
+				return MODE_BUDGET;
+		}
+		else if (!block)
 			block = impl->get_block(state->pc);
 		uint32_t ret = block(&impl->ctx);
 		switch (ret)

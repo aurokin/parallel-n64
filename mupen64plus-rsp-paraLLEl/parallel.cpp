@@ -62,10 +62,11 @@ extern "C"
 		RSP::cpu.get_state().resume_entry = nullptr;
 	}
 
-	// Issues up to `instructions` on the Count budget and returns how many
-	// ran. A private run also stops before BREAK, any MTC0 or a semaphore
-	// read, the instructions another processor can observe or that read
-	// state with a side effect (rsp_plugin_functions.runPrivate).
+	// Spends up to `instructions` RSP clocks of the Count budget and returns
+	// how many it spent: one per instruction, or with stall timing what the
+	// pipeline needs. A private run also stops before BREAK, any MTC0 or a
+	// semaphore read, the instructions another processor can observe or that
+	// read state with a side effect (rsp_plugin_functions.runPrivate).
 	static unsigned run_slice(unsigned instructions, bool private_only)
 	{
 		if (!instructions || (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
@@ -82,12 +83,21 @@ extern "C"
 		state.pc = pc;
 		state.remaining = instructions;
 		state.private_only = private_only;
-		while (state.remaining && !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+		auto *timing = RSP::cpu.get_timing();
+		// The second half of a pair is already paid for; a region exit
+		// between the halves (a DMA, say) must not leave it for later.
+		while ((state.remaining || (timing && timing->state.paired)) &&
+		       !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
 			if (RSP::cpu.run() == RSP::MODE_BUDGET)
 				break;
 		state.private_only = false;
 		*RSP::rsp.SP_PC_REG = 0x04001000 | (state.pc & 0xffc);
 		return instructions - state.remaining;
+	}
+
+	EXPORT void CALL parallelRSPSetStallTiming(int enabled)
+	{
+		RSP::cpu.set_stalls(enabled != 0);
 	}
 
 	EXPORT unsigned CALL parallelRSPRunPrivate(unsigned instructions)
@@ -218,6 +228,10 @@ extern "C"
 		out->pending_branch = state.has_delay_slot != 0;
 		out->branch_target = state.has_delay_slot ? state.branch_target & 0xffc : 0;
 		out->status_timeout = uint32_t(RSP::SP_STATUS_TIMEOUT);
+		if (auto *timing = RSP::cpu.get_timing())
+			rsp_timing_export(timing, &out->pipeline);
+		else
+			out->pipeline = {};
 		return 1;
 	}
 
@@ -246,6 +260,8 @@ extern "C"
 		state.has_delay_slot = in->pending_branch != 0;
 		state.branch_target = in->branch_target;
 		RSP::SP_STATUS_TIMEOUT = int(in->status_timeout);
+		if (auto *timing = RSP::cpu.get_timing())
+			rsp_timing_import(timing, &in->pipeline);
 	}
 
 	EXPORT void CALL parallelRSPInitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount)

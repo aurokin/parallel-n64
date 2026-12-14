@@ -143,14 +143,16 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		// unsnapped (replacement-exempted) copy rect still steps S one whole
 		// native texel per native pixel. Recover the sub-native remainder of
 		// the same dx counter so the replacement path can resolve S detail
-		// past the native grid. Snapped rects keep sub_px = 0 to stay
-		// bit-identical with stock behavior.
+		// past the native grid. A snapped rect samples once per native
+		// pixel, so its replacement centres on the native pixel (k = 1).
 		int sub_px = 0;
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		int sub_scaling_log2 = 0;
 		if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u)
 		{
 			int dxu = flip ? (x - span_setup.start_x) : (span_setup.end_x - x);
 			sub_px = dxu & (SCALING_FACTOR - 1);
+			sub_scaling_log2 = SCALING_LOG2;
 		}
 #endif
 
@@ -164,7 +166,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			tile_info0.size = u8(TEX_SIZE);
 		}
 #endif
-		int texel0 = sample_texture_copy(tile_info0, tmem_instance_index, st, s_offset, sub_px, tlut, tlut_type);
+		int texel0 = sample_texture_copy(tile_info0, tmem_instance_index, st, s_offset, sub_px,
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		                                 sub_scaling_log2, attr.dstzw_de.y,
+#endif
+		                                 tlut, tlut_type);
 		shaded.z_dith = texel0;
 		shaded.coverage_count = U8_C(COVERAGE_COPY_BIT);
 

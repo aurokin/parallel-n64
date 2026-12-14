@@ -121,15 +121,99 @@ HiresTap hires_tap_position(int coord_fp5, bool native_bilinear, bool linear_fil
 	return tap;
 }
 
-// Copy strips use an uncentered ratio. Resolve exact half-texel ties upward.
-int hires_copy_texel(int coord_fp5, int level_dim, int orig_dim)
+// Copy-mode replacement sampling. Native texel i spans [i, i + 1). Upscale
+// factor k = 1 << scaling_log2 splits each native pixel into k output
+// subpixels, and output subpixel j samples its own centre:
+//
+//     replacement texel = floor((s + (j + 1/2) / k) * level_dim / orig_dim)
+//                       = floor((2 * (s * k + j) + 1) * level_dim / (2 * k * orig_dim))
+//
+// The numerator is odd * level_dim over the even 2 * k * orig_dim, and there
+// is no rounding step, so there is no half-way tie to break. The centre can
+// still land exactly on a replacement texel edge. Write r = p / q in lowest
+// terms; the quotient is odd * p / (2 * k * q). The odd factor carries no
+// power of two, so the quotient can be an integer only if 2 * k divides p,
+// and then the centre with odd factor q is one. Hence: no centre ever lands
+// on an edge if and only if p is not a multiple of 2 * k. At k = 4 that holds
+// for 1, 2, 3, 4, 3/2, 30->60, 41->82 and 28->84, and fails for 8 or 8/3.
+// At k = 1 it fails for every even p, including a 2x pack.
+//
+// An edge hit means the subpixel spans an even number of replacement texels
+// and its centre is the edge between the middle two. floor takes the upper
+// one: the half-open [i, i + 1) rule, in exact integers, so every driver
+// agrees. The point path takes the same texel from the same centre
+// (hires_point_center_offset), for example at 1x with a 2x pack.
+//
+// Positions are fixed point with HIRES_COPY_FRAC_BITS bits below the native
+// texel: enough for the centre of a subpixel at k <= 8 and for half of one
+// subrow of the RDP's 2^-10 texel T step.
+const int HIRES_COPY_FRAC_BITS = 14;
+const int HIRES_COPY_ONE = 1 << HIRES_COPY_FRAC_BITS;
+
+// Copy S. The copy pipe moves whole texels: native pixel n shows texel s and
+// discards the S fraction, so the native pixel's footprint is exactly [s, s + 1).
+// Subpixel j of k covers [s + j/k, s + (j + 1)/k).
+int hires_copy_subpixel_position(int texel, int subpixel, int scaling_log2)
 {
-	if (coord_fp5 <= 0)
+	int subpixels = 2 * (texel * (1 << scaling_log2) + subpixel) + 1;
+	return subpixels * (1 << (HIRES_COPY_FRAC_BITS - 1 - scaling_log2));
+}
+
+// Copy T. Span setup gives the upscaled row the T at its top edge,
+// coord_fp5, after tile shift. line_step is the RDP's per-line T step
+// (dT/de, fp5 with 16 interpolation bits). One row spans line_step / k, so
+// its centre is half of that further on. With a unit step and an integer
+// origin this is exactly hires_copy_subpixel_position(T, row, scaling_log2).
+// tile_shift scales the step as shift_coord_delta does. A flipped (swapped
+// axis) rectangle steps T along x instead; its dT/de is zero here.
+int hires_copy_line_position(int coord_fp5, int line_step, int scaling_log2, int tile_shift)
+{
+	// fp5 << 16 is 21 fraction bits; drop 7 for HIRES_COPY_FRAC_BITS, one for
+	// half a row and scaling_log2 for one row of k.
+	int half_row = line_step >> (21 - HIRES_COPY_FRAC_BITS + 1 + scaling_log2);
+	if (tile_shift < 11)
+		half_row >>= tile_shift;
+	else
+		half_row *= 1 << (16 - tile_shift);
+	return coord_fp5 * (1 << (HIRES_COPY_FRAC_BITS - 5)) + half_row;
+}
+
+// Native mask and mirror for a copy position, as the copy pipe applies them to
+// the texel index. A mirrored texel reflects its fraction as
+// ONE - 1 - fraction: that maps the half-open cells of the fixed-point grid
+// onto each other, so subpixel j of a mirrored texel samples the mirror
+// image of subpixel k - 1 - j, and an edge hit takes the lower texel there.
+int hires_copy_remap_position(int position, int mask_bits, bool mirror)
+{
+	if (mask_bits == 0)
+		return position;
+	int texel = position >> HIRES_COPY_FRAC_BITS;
+	int fraction = position & (HIRES_COPY_ONE - 1);
+	int mask = 1 << mask_bits;
+	if (mirror && (texel & mask) != 0)
+		fraction = HIRES_COPY_ONE - 1 - fraction;
+	if (mirror)
+		texel ^= (texel & mask) != 0 ? mask - 1 : 0;
+	texel &= mask - 1;
+	return texel * HIRES_COPY_ONE + fraction;
+}
+
+// floor(position * level_dim / (orig_dim * ONE)), clamped to the image.
+// Positions reaching the division are below orig_dim * ONE < 2^30. Their
+// texel is below 2^15 (copy ST is 16-bit fp5 and a mask period is at most
+// 2^15 texels), so texel * level_dim < 2^31. The remainder term is at most
+// (orig_dim - 1) * ONE + (ONE - 1) * level_dim < 2^31 for 16-bit dimensions.
+int hires_copy_texel(int position, int level_dim, int orig_dim)
+{
+	if (position <= 0)
 		return 0;
-	if (coord_fp5 >= orig_dim * 32)
+	if (position >= orig_dim * HIRES_COPY_ONE)
 		return level_dim - 1;
-	HiresTap tap = hires_scaled_tap(coord_fp5, level_dim, orig_dim, false);
-	int texel = tap.base + (tap.phase >= 128 ? 1 : 0);
+	int product = (position >> HIRES_COPY_FRAC_BITS) * level_dim;
+	int whole = product / orig_dim;
+	int numerator = (product - whole * orig_dim) * HIRES_COPY_ONE +
+	                (position & (HIRES_COPY_ONE - 1)) * level_dim;
+	int texel = whole + numerator / (orig_dim * HIRES_COPY_ONE);
 	return texel < level_dim ? texel : level_dim - 1;
 }
 

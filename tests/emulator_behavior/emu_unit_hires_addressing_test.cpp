@@ -52,11 +52,7 @@ int point_texel(int coord_fp5, float scale, bool clamp_bit, int extent, int leve
 
 int main()
 {
-	// A non-binary ratio must not land on the lower neighbor at an exact tie.
-	check(hires_copy_texel(5 * 32, 13, 10) == 7, "half-texel copy must round up");
-	check(hires_copy_texel(5 * 32 - 1, 13, 10) == 6, "below a copy tie must round down");
-	check(hires_copy_texel(-1, 13, 10) == 0 && hires_copy_texel(320, 13, 10) == 12,
-	      "copy must stay inside the replacement");
+	// Copy addressing is covered by emu_unit_hires_copy_addressing_test.
 	for (int original : { 1, 3, 10, 320, 65535 })
 		for (int level : { 1, 7, 31, 4096, 65535 })
 			for (int coord : { -65535, -33, -32, -1, 0, 1, 31, 32, 32767, 1048575 })

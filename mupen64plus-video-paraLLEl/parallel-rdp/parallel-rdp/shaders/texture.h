@@ -69,36 +69,6 @@ bool tile_uses_hires_replacement(TileInfo tile)
 #endif
 }
 
-int remap_hires_coord_fp5(int coord_fp5, int mask_bits, bool mirror)
-{
-	int coord = coord_fp5 >> 5;
-	int frac = coord_fp5 & 31;
-
-	if (mask_bits != 0)
-	{
-		int mask = 1 << mask_bits;
-		bool mirrored = mirror && ((coord & mask) != 0);
-		if (mirrored)
-			frac = 31 - frac;
-		if (mirror)
-			coord ^= max((coord & mask) - 1, 0);
-		coord &= mask - 1;
-	}
-
-	return (coord << 5) + frac;
-}
-
-ivec2 remap_hires_st_fp5_copy(TileInfo tile, ivec2 st_fp5, int s_offset, int s_frac_fp5)
-{
-	// interpolate_st_copy already collapses dx to the native pixel grid
-	// (dx >>= SCALING_LOG2), so copy-pipe ST is native-domain here.
-	// s_frac_fp5 is the sub-native S remainder of an unsnapped copy rect,
-	// scaled to a fraction of the one-texel-per-native-pixel copy step.
-	return ivec2(
-			remap_hires_coord_fp5(st_fp5.x + (s_offset << 5) + s_frac_fp5, tile.mask_s, (tile.flags & TILE_INFO_MIRROR_S_BIT) != 0),
-			remap_hires_coord_fp5(st_fp5.y, tile.mask_t, (tile.flags & TILE_INFO_MIRROR_T_BIT) != 0));
-}
-
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 // Per-axis replacement addressing for one draw, derived from the native tile.
 struct HiresAddress
@@ -212,13 +182,18 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, ivec2 coord_fp5, bool na
 #endif
 }
 
-i16x4 sample_hires_replacement_texel_copy_fp5(TileInfo tile, ivec2 st_fp5)
+// position is a copy position per axis (hires_copy_subpixel_position,
+// hires_copy_line_position) before the native mask.
+i16x4 sample_hires_replacement_texel_copy(TileInfo tile, ivec2 position)
 {
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
 	ivec2 repl_dims = max(ivec2(tile.repl_w, tile.repl_h), ivec2(1));
-	ivec2 coord = ivec2(hires_copy_texel(st_fp5.x, repl_dims.x, orig_dims.x),
-	                    hires_copy_texel(st_fp5.y, repl_dims.y, orig_dims.y));
+	position = ivec2(
+			hires_copy_remap_position(position.x, tile.mask_s, (tile.flags & TILE_INFO_MIRROR_S_BIT) != 0),
+			hires_copy_remap_position(position.y, tile.mask_t, (tile.flags & TILE_INFO_MIRROR_T_BIT) != 0));
+	ivec2 coord = ivec2(hires_copy_texel(position.x, repl_dims.x, orig_dims.x),
+	                    hires_copy_texel(position.y, repl_dims.y, orig_dims.y));
 	return i16x4(hires_bytes(tile, coord, 0));
 #else
 	return i16x4(0);
@@ -654,7 +629,14 @@ int sample_texture_copy_word(TileInfo tile, uint tmem_instance, ivec2 st, int s_
 	return samp;
 }
 
-int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offset, int sub_px, bool tlut, bool tlut_type)
+// sub_px counts output subpixels within the native pixel, of
+// 1 << sub_scaling_log2 (0 when the draw is snapped to native pixels).
+// t_line_step is the draw's per-line T step.
+int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offset, int sub_px,
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+                        int sub_scaling_log2, int t_line_step,
+#endif
+                        bool tlut, bool tlut_type)
 {
 	st.x = shift_coord(st.x, int(tile.slo), int(tile.shift_s));
 	st.y = shift_coord(st.y, int(tile.tlo), int(tile.shift_t));
@@ -662,9 +644,12 @@ int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offse
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	if (tile_uses_hires_replacement(tile))
 	{
-		int s_frac_fp5 = (sub_px << 5) >> SCALING_LOG2;
-		ivec2 st_repl_fp5 = remap_hires_st_fp5_copy(tile, st, s_offset, s_frac_fp5);
-		i16x4 repl_texel = sample_hires_replacement_texel_copy_fp5(tile, st_repl_fp5);
+		// interpolate_st_copy collapses dx to the native pixel grid, so S is
+		// the native pixel's texel; T is the upscaled row's top edge.
+		ivec2 position = ivec2(
+				hires_copy_subpixel_position((st.x >> 5) + s_offset, sub_px, sub_scaling_log2),
+				hires_copy_line_position(st.y, t_line_step, sub_scaling_log2, int(tile.shift_t)));
+		i16x4 repl_texel = sample_hires_replacement_texel_copy(tile, position);
 		uvec4 repl = uvec4(clamp(ivec4(repl_texel), ivec4(0), ivec4(255)));
 		if (global_constants.fb_info.fb_size == 1)
 			return int(repl.x);

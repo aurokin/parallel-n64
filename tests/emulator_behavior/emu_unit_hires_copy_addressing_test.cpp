@@ -287,6 +287,42 @@ void check_t_axis()
 	// Snapped draws sample once per native line, at its centre.
 	check(hires_copy_line_position(32 * 5, unit_line_step, 0, 0) == 5 * HIRES_COPY_ONE + HIRES_COPY_ONE / 2,
 	      "a snapped copy row samples the native line centre");
+
+	// A vertically flipped rectangle: T starts at texel 31 and decreases one
+	// texel per line. Native line 0 shows texel 31, so every row of it must
+	// sample inside texel 31's block, top row nearest its high edge. Without
+	// the rebase, the rows would centre in texel 30.
+	const int origin = 31 * 32;
+	const int rebase = hires_point_rectangle_origin_bias(origin, 0, -unit_line_step);
+	check(rebase == 32, "a decreasing T rebases to the high edge of its texel");
+	for (int log2 : SCALING_LOG2S)
+	{
+		const int k = 1 << log2;
+		bool inside = true;
+		bool mirrored = true;
+		for (int line = 0; line < 8; line++)
+			for (int row = 0; row < k; row++)
+			{
+				const int top_fp5 = origin - 32 * line - row * (32 >> log2);
+				const int position = hires_copy_line_position(top_fp5 + rebase, -unit_line_step, log2, 0);
+				inside &= hires_copy_texel(position, 32, 32) == 31 - line;
+				// 2x pack: the top half of the line shows the upper replacement texel.
+				mirrored &= hires_copy_texel(position, 64, 32) == 2 * (31 - line) + (2 * row < k ? 1 : 0);
+			}
+		if (k > 1)
+			check(mirrored, "a decreasing T places a 2x pack upside down within each native line");
+		check(inside, "a decreasing T keeps every row inside the native texel the line shows");
+	}
+
+	// A positive T origin with a fraction (5.5) rebases to the texel's low
+	// edge, so line 0 centres in texel 5 like an integer origin.
+	const int fractional = 5 * 32 + 16;
+	const int low = hires_point_rectangle_origin_bias(fractional, 0, unit_line_step);
+	check(low == -16, "an increasing T rebases to the low edge of its texel");
+	for (int row = 0; row < 4; row++)
+		check(hires_copy_line_position(fractional + 8 * row + low, unit_line_step, 2, 0) ==
+		      hires_copy_subpixel_position(5, row, 2),
+		      "a fractional T origin centres rows like an integer origin");
 }
 
 // Masked copies wrap per native texel. A mirrored texel shows the mirror

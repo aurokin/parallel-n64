@@ -187,7 +187,10 @@ the core exposes (1x, 2x, 4x and 8x).
 - **S** is the copy pipe's whole native texel, so the native pixel spans
   exactly [s, s + 1).
 - **T** is the upscaled row's top edge plus half of one row's T step. With a
-  unit step and an integer origin this is the same rule as S.
+  unit step and an integer origin this is the same rule as S. A texture
+  rectangle first rebases T to the low edge of the native texel it shows,
+  or to the high edge when T decreases, as point rectangles do; otherwise a
+  vertically flipped copy would centre its rows in the texel above.
 - **Snapped draws** sample once per native pixel and use k = 1.
 - **Results.** A 1x pack reproduces the native texel at every k. A 2x pack
   splits each native texel evenly. A 4x pack at 4x is unchanged.

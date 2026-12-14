@@ -166,9 +166,15 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			tile_info0.size = u8(TEX_SIZE);
 		}
 #endif
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		int t_origin_bias = 0;
+		if (!perspective && (setup_tile & TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT) != 0u)
+			t_origin_bias = hires_point_rectangle_bias(tile_info0, attr.stzw.xy >> 16,
+			                                           ivec2(0), ivec2(0, attr.dstzw_de.y)).y;
+#endif
 		int texel0 = sample_texture_copy(tile_info0, tmem_instance_index, st, s_offset, sub_px,
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-		                                 sub_scaling_log2, attr.dstzw_de.y,
+		                                 sub_scaling_log2, attr.dstzw_de.y, t_origin_bias,
 #endif
 		                                 tlut, tlut_type);
 		shaded.z_dith = texel0;

@@ -631,10 +631,11 @@ int sample_texture_copy_word(TileInfo tile, uint tmem_instance, ivec2 st, int s_
 
 // sub_px counts output subpixels within the native pixel, of
 // 1 << sub_scaling_log2 (0 when the draw is snapped to native pixels).
-// t_line_step is the draw's per-line T step.
+// t_line_step is the draw's per-line T step, and t_origin_bias the texture
+// rectangle's T origin rebase (hires_copy_line_position).
 int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offset, int sub_px,
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-                        int sub_scaling_log2, int t_line_step,
+                        int sub_scaling_log2, int t_line_step, int t_origin_bias,
 #endif
                         bool tlut, bool tlut_type)
 {
@@ -648,7 +649,7 @@ int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offse
 		// the native pixel's texel; T is the upscaled row's top edge.
 		ivec2 position = ivec2(
 				hires_copy_subpixel_position((st.x >> 5) + s_offset, sub_px, sub_scaling_log2),
-				hires_copy_line_position(st.y, t_line_step, sub_scaling_log2, int(tile.shift_t)));
+				hires_copy_line_position(st.y + t_origin_bias, t_line_step, sub_scaling_log2, int(tile.shift_t)));
 		i16x4 repl_texel = sample_hires_replacement_texel_copy(tile, position);
 		uvec4 repl = uvec4(clamp(ivec4(repl_texel), ivec4(0), ivec4(255)));
 		if (global_constants.fb_info.fb_size == 1)

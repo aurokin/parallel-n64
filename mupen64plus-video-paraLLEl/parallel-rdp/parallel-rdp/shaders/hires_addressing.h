@@ -166,6 +166,12 @@ int hires_copy_subpixel_position(int texel, int subpixel, int scaling_log2)
 // origin this is exactly hires_copy_subpixel_position(T, row, scaling_log2).
 // tile_shift scales the step as shift_coord_delta does. A flipped (swapped
 // axis) rectangle steps T along x instead; its dT/de is zero here.
+//
+// A texture rectangle first rebases coord_fp5 with
+// hires_point_rectangle_origin_bias(origin, 0, line_step), as point
+// rectangles do: the row starts at the shown native texel's low edge, or its
+// high edge when T decreases. Without it, a T that decreases from texel n
+// would centre its rows in texel n - 1.
 int hires_copy_line_position(int coord_fp5, int line_step, int scaling_log2, int tile_shift)
 {
 	// fp5 << 16 is 21 fraction bits; drop 7 for HIRES_COPY_FRAC_BITS, one for

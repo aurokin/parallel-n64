@@ -123,9 +123,6 @@ int validate_pi_request(struct pi_controller* pi);
  * Returns 0, leaving *latch alone, when no CPU write is pending. */
 int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch);
 
-/* RCP cycles a DMA of `length` bytes at PI address `cart` keeps the bus. */
-uint64_t pi_dma_bus_cycles(const struct pi_controller* pi, uint32_t cart, uint32_t length);
-
 /* Schedules the end of a CPU write to the PI bus. The caller has set IO-busy
  * and brought Count up to date. */
 static inline void pi_schedule_io_write_end(const struct pi_controller* pi)

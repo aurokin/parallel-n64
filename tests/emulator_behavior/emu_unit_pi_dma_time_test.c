@@ -75,8 +75,71 @@ static unsigned count_ticks(mclock_t delay) { return (unsigned)((delay + MCLOCK_
 /* The model's cycles for a cartridge DMA of `size` bytes against a console's. */
 static void within(uint32_t size, unsigned console_cycles, unsigned percent)
 {
-    const double model = (double)pi_dma_bus_cycles(&g_dev.pi, 0x10000000, size);
+    const double model = (double)from_cart(0x10000000, size) / MCLOCK_PER_RCP;
     assert(model >= console_cycles * (100.0 - percent) / 100 && model <= console_cycles * (100.0 + percent) / 100);
+}
+
+/* Model the CPU side of the original libdragon dma_wait at two Count
+ * ticks per instruction. Events are taken at branch boundaries, after
+ * the delay slot. An event during a poll affects the next load only. */
+static void branch(unsigned count)
+{
+    if (pending && mclock_from_count(count) >= event_delay)
+    {
+        --pending;
+        pi_end_of_dma_event(&g_dev.pi);
+    }
+}
+
+static unsigned timed_read(unsigned dram, unsigned size)
+{
+    struct pi_controller *pi = &g_dev.pi;
+    const unsigned busy = PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
+    uint32_t status;
+    unsigned count = 0, start;
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    write_pi_regs(pi, PI_DRAM_ADDR_REG * 4, dram, ~0u);
+    write_pi_regs(pi, PI_CART_ADDR_REG * 4, 0x10000000, ~0u);
+    write_pi_regs(pi, PI_WR_LEN_REG * 4, size - 1, ~0u);
+    start = count;
+    assert(pending == 1);
+    read_pi_regs(pi, PI_STATUS_REG * 4, &status);
+    assert(status == busy);
+    count += 3 * 2; /* Count read, call, slot */
+    branch(count);
+    count += 2 * 2; /* address setup and alignment nop */
+    do
+    {
+        read_pi_regs(pi, PI_STATUS_REG * 4, &status);
+        assert(status == (pending ? busy : PI_STATUS_INTERRUPT));
+        count += 4 * 2; /* load, mask, conditional branch, slot */
+        branch(count);
+        assert(count < 1000);
+    } while (status & busy);
+    count += 2 * 2; /* return and slot before the second Count read */
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    read_pi_regs(pi, PI_STATUS_REG * 4, &status);
+    assert(status == 0);
+    return count - start;
+}
+
+static void check_poll_timing(void)
+{
+    /* Hardware envelopes from n64_pi_dma_test, RAM offset 0x780.
+     * Compare with the suite's 10% allowance for polling granularity. */
+    static const unsigned ranges[][2] = {
+        {105, 120}, {105, 112}, {126, 172}, {127, 135}, {145, 151},
+        {137, 146}, {158, 165}, {158, 165}, {181, 188}
+    };
+    unsigned i, split;
+    for (i = 0; i < sizeof(ranges) / sizeof(ranges[0]); ++i)
+    {
+        unsigned ticks = timed_read(0x780, i + 1);
+        assert(ticks * 10 >= ranges[i][0] * 9 && ticks * 10 <= ranges[i][1] * 11);
+    }
+    /* The same seven bytes at the row edge require two buffer transfers. */
+    split = timed_read(0x7fe, 7);
+    assert(split * 10 >= 186 * 9 && split * 10 <= 195 * 11);
 }
 
 int main(void)
@@ -101,7 +164,8 @@ int main(void)
     pi->device_time = 1;
     set_domain(1, 0x40, 0x12, 0x07, 0x03);
     set_domain(2, 0xff, 0xff, 0x00, 0x03);
-    assert(from_cart(0x10000000, 8) == mclock_from_rcp(179));
+    check_poll_timing();
+    assert(from_cart(0x10000000, 8) == mclock_from_rcp(199));
     within(8, 193, 8);
     assert(from_cart(0x10000000, 128) == mclock_from_rcp(1579));
     within(128, 1591, 2);
@@ -113,13 +177,13 @@ int main(void)
     /* The bus moves whole words: an odd length costs the even one above it.
      * A transfer that crosses a page latches a second address. */
     assert(from_cart(0x10000000, 7) == from_cart(0x10000000, 8));
-    assert(from_cart(0x100001fc, 8) == mclock_from_rcp(179 + 79));
+    assert(from_cart(0x100001fc, 8) == mclock_from_rcp(199 + 79));
 
     /* The time is the registers', not the device's or the direction's: the
      * same request is quicker with a faster bus and the same from an address
      * the cartridge does not fill. */
     set_domain(1, 0, 0, 0, 0);
-    assert(from_cart(0x10000000, 8) == mclock_from_rcp(2 * 15 + 4 * 2 + 8));
+    assert(from_cart(0x10000000, 8) == mclock_from_rcp(2 * 15 + 4 * 2 + 28));
     set_domain(1, 0x40, 0x12, 0x07, 0x03);
     assert(from_cart(0x13000000, 1024) == mclock_from_rcp(12158));
     assert(from_cart(0x1fc00000, 1024) == mclock_from_rcp(12158));
@@ -162,6 +226,18 @@ int main(void)
      * so the switch isolates this device. */
     pi->device_time = 0;
     g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT;
+    for (unsigned size = 1; size <= 9; ++size)
+    {
+        uint32_t value;
+        assert(timed_read(0x780, size) == 22);
+        read_pi_regs(pi, PI_DRAM_ADDR_REG * 4, &value);
+        assert(value == 0x780 + ((size + 7) & ~7u));
+        read_pi_regs(pi, PI_CART_ADDR_REG * 4, &value);
+        assert(value == 0x10000000 + ((size + 1) & ~1u));
+        read_pi_regs(pi, PI_WR_LEN_REG * 4, &value);
+        assert(value == 0x7f);
+        assert(event_delay == mclock_from_count(((size + 1) & ~1u) / 8));
+    }
     assert(from_cart(0x10000000, 4096) == mclock_from_count(4096 / 8));
     return 0;
 }

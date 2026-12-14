@@ -37,7 +37,7 @@ files that contain local modifications.
 | `parallel-rdp/rdp_hires_runtime_policy.hpp` | `94dd3e86` |
 | `parallel-rdp/rdp_hires_strong_hash.hpp` | `65341153` |
 | `parallel-rdp/rdp_hires_texture_layout.hpp` | `c2522872` |
-| `parallel-rdp/rdp_hires_tile_levels.hpp` | Per-level replacement addressing table (2026-12-14; ADR-0032) |
+| `parallel-rdp/rdp_hires_tile_levels.hpp` | Per-level replacement addressing table (2026-12-14; ADR-0033) |
 | `parallel-rdp/rdp_memory_path_policy.hpp` | `31ff74e2` |
 | `parallel-rdp/rdp_other_modes_policy.hpp` | `ab6975a3` |
 | `parallel-rdp/rdp_rect_setup_policy.hpp` | `71324b1f` |

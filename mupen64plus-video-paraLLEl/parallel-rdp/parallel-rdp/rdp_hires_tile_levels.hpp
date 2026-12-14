@@ -68,7 +68,7 @@ inline void encode_hires_level_axis(uint32_t &period_word, uint32_t &last_word, 
 }
 
 // Per tile snapshot and mip level, the clamp tap and wrap period the
-// rasterizer would otherwise recompute for every pixel (ADR-0032). Rows are
+// rasterizer would otherwise recompute for every pixel (ADR-0033). Rows are
 // written only for snapshots that carry a replacement, when the snapshot
 // first enters the tile cache, and only up to the image's last mip level.
 // The shader reads no other row: it reads a snapshot's rows only when

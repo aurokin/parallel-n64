@@ -138,7 +138,7 @@ HiresTap hires_tap_position(int coord_fp5, bool native_bilinear, bool linear_fil
 	                                  hires_clamp_last_tap(extent_texels, level_dim, orig_dim));
 }
 
-// Per-level constants (ADR-0032). The rasterizer reads each tile snapshot's
+// Per-level constants (ADR-0033). The rasterizer reads each tile snapshot's
 // clamp tap and wrap period from a table the CPU fills with the functions
 // above (HiresTileLevels), instead of dividing again for every pixel. One
 // 16-byte entry per tile snapshot and mip level: the S period and clamp-tap

@@ -1,4 +1,4 @@
-# ADR-0032: Precompute the replacement clamp tap and wrap period per tile and level
+# ADR-0033: Precompute the replacement clamp tap and wrap period per tile and level
 
 - Status: Proposed, pending runtime qualification
 - Date: 2026-12-14

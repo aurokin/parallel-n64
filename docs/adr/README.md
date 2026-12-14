@@ -59,7 +59,7 @@ Status values:
 | [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Accepted; runtime qualification pending |
 | [0030](0030-drop-the-32-bit-x86-recompiler.md) | Drop the 32-bit x86 recompiler; i686 runs the cached interpreter | Accepted |
 | [0031](0031-replacement-rasterizer-selection.md) | Select the replacement rasterizer per tile work list | Proposed |
-| [0032](0032-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |
+| [0033](0033-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |
 
 ## Reserved Numbers
 
@@ -85,7 +85,7 @@ Read the records for the area being changed.
 | Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md) |
 | CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0030](0030-drop-the-32-bit-x86-recompiler.md) |
 | Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md) |
-| Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0032](0032-replacement-addressing-constants-per-tile-level.md) |
+| Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0033](0033-replacement-addressing-constants-per-tile-level.md) |
 | Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md), [0029](0029-presented-pass-work-never-stalls-the-frame.md) |
 | GlideN64 as a reference | [0005](0005-gliden64-oracle-policy.md), [0012](0012-gliden64-reference-rig-and-txdump.md) |
 | Frontend control and tooling boundaries | [0009](0009-interactive-adapter-and-deterministic-play.md), [0017](0017-lab-repo-split.md), [0008](0008-fixture-and-evidence-authority.md) |

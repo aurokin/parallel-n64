@@ -16,7 +16,7 @@
 //
 // Two tiles: clamped (replacement clamp taps) and wrapping across the mask
 // period (replacement wrap periods). Both depend on the per-tile, per-level
-// table the renderer uploads beside the tile snapshots (ADR-0032), so this
+// table the renderer uploads beside the tile snapshots (ADR-0033), so this
 // covers its fill, upload, descriptor binding and barrier, not only its math.
 // Without the table bound or uploaded the shader reads zeros, every
 // replacement tap lands on texel (0, 0), and R and G no longer match.

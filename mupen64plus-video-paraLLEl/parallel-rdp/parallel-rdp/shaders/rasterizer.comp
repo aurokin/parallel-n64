@@ -86,7 +86,7 @@ layout(set = 0, binding = 8, std430) readonly buffer TileInfoBuffer
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 // Replacement clamp taps and wrap periods per tile snapshot and mip level
-// (HiresTileLevels, ADR-0032). Rows of unreplaced snapshots are never read.
+// (HiresTileLevels, ADR-0033). Rows of unreplaced snapshots are never read.
 layout(set = 0, binding = 13, std430) readonly buffer HiresTileLevelBuffer
 {
     uvec4 elems[];

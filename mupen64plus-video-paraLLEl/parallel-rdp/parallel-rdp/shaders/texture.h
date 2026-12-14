@@ -107,7 +107,7 @@ HiresAddress hires_address(TileInfo tile, uint tile_index, ivec2 coord_fp5)
 
 // Replacement taps at one level and the per-axis wrap periods there, with the
 // clamp tap and period the CPU computed for this tile snapshot and level
-// (ADR-0032). Each axis reads its two words after the tap arithmetic, in a
+// (ADR-0033). Each axis reads its two words after the tap arithmetic, in a
 // block of its own: one 16-byte read, or reads before the divisions, keep
 // more registers live, and ACO then lowers the occupancy of some states.
 // The block conditions are uniform and, for tiles from SetTile, always true.

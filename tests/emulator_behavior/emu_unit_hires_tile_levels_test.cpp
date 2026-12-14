@@ -1,6 +1,6 @@
 // The rasterizer reads each replaced tile snapshot's clamp tap and wrap period
 // from a table the CPU fills when the snapshot enters the tile cache
-// (ADR-0032). This test fills it through the renderer's own recording path,
+// (ADR-0033). This test fills it through the renderer's own recording path,
 // reads every row back the way texture.h does, and compares the result with
 // the per-pixel computation the shader ran before the table existed.
 
@@ -57,7 +57,7 @@ TileInfo make_tile(const AxisCase &s, const AxisCase &t, uint32_t desc)
 	return tile;
 }
 
-// texture.h before ADR-0032 computed both values per pixel from the tile:
+// texture.h before ADR-0033 computed both values per pixel from the tile:
 // level_dims = max(ivec2(repl_w, repl_h) >> level, ivec2(1)) and
 // orig_dims = max(ivec2(repl_orig_w, repl_orig_h), ivec2(1)).
 int reference_level_dim(int dim, int level)

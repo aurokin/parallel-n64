@@ -840,7 +840,8 @@ add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 
 add_executable(emu_unit_ai_device_time_test
   emu_unit_ai_device_time_test.c
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c")
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
 target_include_directories(emu_unit_ai_device_time_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
   "${CMAKE_SOURCE_DIR}/libretro-common/include"
@@ -1037,7 +1038,8 @@ add_test(NAME emu.unit.pi_cart_io COMMAND emu_unit_pi_cart_io_test)
 add_executable(emu_unit_si_transfer_time_test
   emu_unit_si_transfer_time_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/si_controller.c"
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/pif.c")
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/pif.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
 target_include_directories(emu_unit_si_transfer_time_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
@@ -1052,7 +1054,8 @@ add_executable(emu_unit_pi_dma_time_test
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/cart_rom.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c")
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
 target_include_directories(emu_unit_pi_dma_time_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"

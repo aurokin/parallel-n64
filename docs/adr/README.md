@@ -60,6 +60,18 @@ Status values:
 | [0030](0030-drop-the-32-bit-x86-recompiler.md) | Drop the 32-bit x86 recompiler; i686 runs the cached interpreter | Accepted |
 | [0031](0031-replacement-rasterizer-selection.md) | Select the replacement rasterizer per tile work list | Proposed |
 
+## Reserved Numbers
+
+Reserve a number here on `parallelish-reboot` before writing a new record, so that
+records written on parallel branches cannot collide. The change that lands the
+record replaces its reservation with the index row above.
+
+| Number | Reserved for |
+|--------|--------------|
+| 0032 | block_jit is the default CPU engine where the build has its backend |
+| 0033 | Precompute the replacement clamp tap and wrap period per tile and level |
+| 0034 | Replacement LOD: single logarithm and fraction table |
+
 ## Reading Map
 
 Read the records for the area being changed.

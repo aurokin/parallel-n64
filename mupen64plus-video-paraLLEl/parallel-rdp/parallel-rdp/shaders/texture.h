@@ -190,7 +190,7 @@ vec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, bool native
 // coord_fp5 is the tile-relative native ST after tile shift and before the
 // N64 clamp/mask; replacement addressing applies both in replacement space.
 i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, ivec2 coord_fp5, bool native_bilinear,
-                                         bool linear_filter, float lod)
+                                         bool linear_filter, float lod, bool alpha_only)
 {
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
@@ -208,7 +208,16 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, ivec2 coord_fp5, bool na
 			float lf = lod_clamped - float(l0);
 			repl = hires_filtered_fetch_level(tile, address, native_bilinear, l0);
 			if (lf > 0.0)
-				repl = hires_alpha_weighted_mix(repl, hires_filtered_fetch_level(tile, address, native_bilinear, l0 + 1), lf);
+			{
+				vec4 upper = hires_filtered_fetch_level(tile, address, native_bilinear, l0 + 1);
+				// When the combiner ignores RGB, specialization eliminates the
+				// shared RGB weights and contracts the upper alpha product into
+				// the sum. Match its single rounding at half-byte boundaries.
+				if (alpha_only && (STATIC_STATE_FLAGS & RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT) == 0)
+					repl = vec4(0.0, 0.0, 0.0, fma(lf, upper.a, (1.0 - lf) * repl.a));
+				else
+					repl = hires_alpha_weighted_mix(repl, upper, lf);
+			}
 		}
 		else
 			repl = hires_filtered_fetch_level(tile, address, native_bilinear, 0);
@@ -763,7 +772,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
                      bool tlut, bool tlut_type, bool sample_quad, bool mid_texel_state, bool convert_one,
                      bool bilerp, i16x4 conversion_factors, i16x4 prev_cycle
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-                     , ivec2 hires_point_bias
+                     , ivec2 hires_point_bias, bool alpha_only
 #endif
                      )
 {
@@ -839,7 +848,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 				hires_lod = log2(rho);
 		}
 
-		t_base = sample_hires_replacement_texel_fp5(tile, hires_st_fp5, sample_quad, hires_linear, hires_lod);
+		t_base = sample_hires_replacement_texel_fp5(tile, hires_st_fp5, sample_quad, hires_linear, hires_lod, alpha_only);
 
 		// Flag empty replacement samples for the shading loop to interpret
 		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in

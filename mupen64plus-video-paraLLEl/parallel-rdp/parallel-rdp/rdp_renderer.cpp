@@ -159,7 +159,8 @@ bool Renderer::init_caps()
 
 	bool allow_subgroup = env.allow_subgroup;
 	// Exercise the actual compilation fallback, including replacement draws.
-	caps.force_generic = !caps.force_sync && detail::parse_positive_env_value(getenv("PARALLEL_RDP_FORCE_GENERIC_SHADER"));
+	caps.force_generic = !caps.ubershader && !caps.force_sync &&
+	                     detail::parse_positive_env_value(getenv("PARALLEL_RDP_FORCE_GENERIC_SHADER"));
 	if (caps.force_generic)
 		LOGI("Forcing generic rasterizer shader.\n");
 

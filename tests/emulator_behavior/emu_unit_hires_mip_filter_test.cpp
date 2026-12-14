@@ -10,7 +10,10 @@ struct vec4
 	vec4(float r, float g, float b, float a) : x(r), y(g), z(b), w(a) {}
 };
 
+using std::fma;
+#define precise
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h"
+#undef precise
 
 namespace
 {
@@ -33,6 +36,15 @@ void check_sample(vec4 a, vec4 b, float fraction, vec4 expected, const char *mes
 
 int main()
 {
+	// These synthetic mip alphas straddle byte 78.5. Rounding the upper
+	// product separately gives 79; a single fused operation gives 78.
+	const float alpha = hires_mip_alpha(0x1.a4bcbcp-3f, 0x1.febd3ep-1f, 0x1.08c58ap-3f);
+	if (int(std::fma(alpha, 255.0f, 0.5f)) != 78)
+	{
+		std::cerr << "FAIL: alpha-only mip rounding\n";
+		return 1;
+	}
+
 	const vec4 transparent(0.0f, 0.0f, 0.0f, 0.0f);
 	const vec4 red(1.0f, 0.0f, 0.0f, 1.0f);
 	const vec4 blue(0.0f, 0.0f, 1.0f, 1.0f);

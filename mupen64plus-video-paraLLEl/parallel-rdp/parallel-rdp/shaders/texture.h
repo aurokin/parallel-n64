@@ -210,11 +210,8 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, ivec2 coord_fp5, bool na
 			if (lf > 0.0)
 			{
 				vec4 upper = hires_filtered_fetch_level(tile, address, native_bilinear, l0 + 1);
-				// When the combiner ignores RGB, specialization eliminates the
-				// shared RGB weights and contracts the upper alpha product into
-				// the sum. Match its single rounding at half-byte boundaries.
-				if (alpha_only && (STATIC_STATE_FLAGS & RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT) == 0)
-					repl = vec4(0.0, 0.0, 0.0, fma(lf, upper.a, (1.0 - lf) * repl.a));
+				if (alpha_only)
+					repl = vec4(0.0, 0.0, 0.0, hires_mip_alpha(repl.a, upper.a, lf));
 				else
 					repl = hires_alpha_weighted_mix(repl, upper, lf);
 			}

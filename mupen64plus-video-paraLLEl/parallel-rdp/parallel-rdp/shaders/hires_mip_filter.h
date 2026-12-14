@@ -3,6 +3,16 @@
 #ifndef HIRES_MIP_FILTER_H_
 #define HIRES_MIP_FILTER_H_
 
+// When RGB is unused, the upper mip weight has no other consumer.
+// Preserve the specialized filter's single rounding in both variants.
+// Keep precise local to this operation, away from the bilinear taps.
+float hires_mip_alpha(float lower, float upper, float fraction)
+{
+	precise float lower_weight = (1.0f - fraction) * lower;
+	precise float alpha = fma(fraction, upper, lower_weight);
+	return alpha;
+}
+
 // Mip samples contain straight RGB after alpha-weighted bilinear filtering.
 // Weight them by opacity again when crossing mip levels so transparent
 // samples cannot introduce a dark fringe. Scalar arithmetic keeps this

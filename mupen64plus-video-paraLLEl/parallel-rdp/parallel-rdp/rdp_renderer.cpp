@@ -589,8 +589,6 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	Vulkan::BufferCreateInfo info;
 	info.domain = Vulkan::BufferDomain::Device;
 	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-	if (factor != 1)
-		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
 
 	info.size = rdram_size;
 	upscaling_reference_rdram = device->create_buffer(info);
@@ -612,26 +610,15 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	upscaling_multisampled_hidden_rdram = device->create_buffer(info);
 	device->set_name(*upscaling_multisampled_hidden_rdram, "multisampled-hidden-rdram");
 
-	if (factor == 1)
-	{
-		// Live attachment can be followed immediately by VI fetch. A deferred
-		// graphics fill has no dependency to that compute submission.
-		auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
-		clear_upscaled_domain(*cmd);
-		cmd->barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-		             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-		                                                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-		device->submit(cmd);
-	}
-	else
-	{
-		auto cmd = device->request_command_buffer();
-		cmd->fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
-		cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-		             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-		             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
-		device->submit(cmd);
-	}
+	// Both the first upscaled draw and a live replacement attachment can
+	// use these buffers before a deferred graphics submission runs. Clear
+	// them on the same queue as the RDP and VI compute passes.
+	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	clear_upscaled_domain(*cmd);
+	cmd->barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+	                                                   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+	device->submit(cmd);
 }
 
 void Renderer::reseed_upscaled_domain()

@@ -1166,12 +1166,12 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index b5442f2245a1af9e10d439efba368fafc99e536b..28166751a8f1b90556081ab9155de173956539d7 100644
+index fe29b4b88e3fb9ecff148a507089c7646b9d2269..9c05e3d9c328dcd58d4e385e61cbac0a86fa6964 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
-@@ -645,6 +645,18 @@ target_link_libraries(emu_unit_hires_lod_lavapipe_test PRIVATE emu_parallel_rdp)
- add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_test)
- set_tests_properties(emu.unit.hires_lod_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+@@ -652,6 +652,18 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle
+ add_test(NAME emu.unit.native_lod_wrap_lavapipe COMMAND emu_unit_native_lod_wrap_lavapipe_test)
+ set_tests_properties(emu.unit.native_lod_wrap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
 +# DIAG (never lands): mask bit E, the edge clamp taint (PARALLEL_RDP_HIRES_X=0x600), on lavapipe.
 +add_executable(emu_unit_edge_clamp_taint_lavapipe_test emu_unit_edge_clamp_taint_lavapipe_test.cpp)

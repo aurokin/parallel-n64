@@ -301,3 +301,43 @@ denominator carries no upscale factor.
   4x. At 8x the step just above LOD 0 rounds to whole 1/32-texel steps that
   admit LOD 0, so that case cannot tell the two apart; the other three
   non-zero cases still fail.
+
+## Amendment (2026-12-15) — LOD at the coordinate wrap
+
+Draws with TEX_LOD_EN take the LOD from the full-width S/T difference between
+neighbouring pixels, in both the native path and the replacement path. The
+difference is not reduced to 16 bits. When S or T crosses the 16-bit wrap
+inside a primitive (0x7fff to 0x8000), the pixel whose neighbour lies past the
+wrap sees a difference near 2^16. Its LOD saturates, so the pixel is distant:
+it takes the last level, with LOD fraction 0xff. This is the hardware-faithful
+behaviour as far as it can be established today, and it stays.
+
+- **The reference RDP model.** It forms the difference from the
+  sign-extended coordinates, one bit wider than the coordinates, and does not
+  wrap it back to 16 bits. A difference that overflows the LOD range forces
+  the maximum LOD, which makes the pixel distant. Every LOD variant uses the
+  same rule, in either span direction, and the result does not depend on
+  whether the model is built with wrapping signed arithmetic.
+- **Ours matches it.** `emu.unit.native_lod_wrap_lavapipe` draws a 1x,
+  2-cycle TEX_LOD_EN scene over a two-level mip chain. In it, S wraps in
+  left-major and right-major spans, at LOD 0 and at an LOD fraction of 0x80;
+  T wraps down the rows; and a control band does not wrap. The same commands,
+  replayed through the reference model outside this repository, agree with
+  our renderer on all 76,800 pixels of the colour image. Both show one
+  distant pixel per row at the S wrap and a distant row at the T wrap.
+- **A 16-bit reduction breaks exactly the wrap pixels.** With the difference
+  reduced to 16 bits on the native path, 88 pixels differ from the reference:
+  the wrap pixels and no others. The test then fails four of its five bands.
+- **The documentation is silent.** The hardware documentation gives the
+  coordinate formats and describes LOD as the difference of adjacent
+  perspective-corrected coordinates. It does not state the width of that
+  difference, or what happens past the 16-bit coordinate limit.
+- **Pending: a console probe.** The scene has not been run on a console. A
+  probe that submits the same commands and reads back the colour image would
+  settle it. A distant pixel at the wrap confirms this section. A non-distant
+  one means the difference is reduced; both paths would then change, native
+  first, and that is a native-output change that needs its own landing.
+- **Scope.** This covers draws with TEX_LOD_EN. Replacement trilinear on a
+  draw without it computes its own LOD, so it can step to the last
+  replacement level at a wrap where native output has no seam. That is a
+  separate question and is not settled here.

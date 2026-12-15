@@ -1,6 +1,6 @@
 # ADR-0010: Replacement sampling: sub-texel fp5, direct sampling, CPU mips, trilinear
 
-- Status: Accepted, amended (latest 2026-12-14)
+- Status: Accepted, amended (latest 2026-12-15)
 - Date: 2026-06-10 (sequence of commits, each falsification-backed)
 
 ## Context
@@ -265,3 +265,39 @@ amendment fixes which texel is shown there and records what that changes.
   - 2x at 1x, 4x at 2x and 8x at 4x;
   - 8/3 at 4x;
   - 9/2 background strips, a control without a tie.
+
+## Amendment (2026-12-15) — replacement LOD units
+
+The trilinear replacement LOD is `log2(max(1, δ · L / (32 · O)))` per axis,
+with L the replacement level-0 size and O the native tile size. The
+denominator carries no upscale factor.
+
+- **δ is per output pixel.** The rasterizer steps the RDP's per-native-pixel
+  ST increments by `>> SCALING_LOG2` for each output pixel, and takes the
+  neighbour one output pixel away. Under the native-texture-LOD quirk the
+  neighbour is one native pixel away, and the shading loop divides that
+  difference by the factor. At upscale k, δ is therefore the native step
+  divided by k in every case.
+- **LOD is defined in native terms.** One output pixel covers δ / 32 native
+  texels, so δ · L / (32 · O) replacement texels. A k-times pack at k-times
+  upscale thus takes the native LOD, `log2(native step / 32)`: level 0 at a
+  step of 32, level 1 at 64. A 1x pack takes the native LOD plus log2(k)
+  levels. At 1x the formula is the native LOD of the replacement itself.
+- **Why there is no factor.** The original float form and its integer port
+  divided by `32 · k · O`. Since δ is already per output pixel, that counted
+  k twice. At 2x, 4x and 8x replacements took a level 1, 2 and 3 levels too
+  fine, and minified replacements under-filtered at upscale. 1x was exact.
+- **Consequence at k.** At 2x and above, minified replacements now take a
+  level log2(k) coarser than before. More replaced samples leave level 0 and
+  blend a second level, which costs GPU time at upscale. Output at 1x, the
+  linear and nearest filters, and native rasterizer SPIR-V are unchanged.
+  Only the two replacement rasterizer variants are regenerated.
+- **Checks.** `emu.unit.hires_mip_filter` checks the units: a k-times pack
+  given δ / k takes the native LOD at k = 1, 2, 4 and 8.
+  `emu.unit.hires_lod_lavapipe` draws perspective triangles at native LOD 0,
+  just above 0, just below 1, 1 and a 0-to-1 perspective sweep, at 1x, 2x,
+  4x and 8x on lavapipe, and decodes the replacement LOD from mip contrast.
+  With the factor in the denominator, every case but LOD 0 fails at 2x and
+  4x. At 8x the step just above LOD 0 rounds to whole 1/32-texel steps that
+  admit LOD 0, so that case cannot tell the two apart; the other three
+  non-zero cases still fail.

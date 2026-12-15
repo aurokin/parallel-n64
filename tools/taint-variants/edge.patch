@@ -1048,7 +1048,7 @@ index c0ed8427ae8d2ba28a8bd58e08921091b8785279..2bb88f617e990f66915a75843eea7388
  	}
  
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
-index da4e30437a802632772704f4568e0c6e0619731b..7936c2de9e6605c31e243a602ef7515fea8bc775 100644
+index 866f10dcc6ffc90f427213967ae46eccc8df8b8d..891653a36436ec6c84cc1c9d438b87e96c6dbbc4 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 @@ -53,6 +53,10 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
@@ -1072,16 +1072,19 @@ index da4e30437a802632772704f4568e0c6e0619731b..7936c2de9e6605c31e243a602ef7515f
  		if (hires_filter_mode() == HIRES_FILTER_TRILINEAR)
  		{
  			ivec2 ddx = ivec2(
-@@ -828,11 +835,26 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+@@ -828,11 +835,29 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  			uvec2 delta = uvec2(max(abs(ddx), abs(ddy)));
- 			hires_lod = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u), uint(SCALING_FACTOR)),
- 			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), uint(SCALING_FACTOR)));
-+			uint hires_lod_new = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u), 1u),
-+			                         hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), 1u));
+ 			hires_lod = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u)),
+ 			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u)));
++			// DIAG (never lands): the base's LOD, only as the change source. The base
++			// divided by 32 * SCALING_FACTOR * orig_dim, which is hires_lod_q8 with
++			// orig_dim * SCALING_FACTOR. Rendering keeps the tree's LOD above.
++			uint hires_lod_base = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u) * uint(SCALING_FACTOR)),
++			                          hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u) * uint(SCALING_FACTOR)));
 +			// The same clamp sample_hires_replacement_texel_fp5 applies.
 +			ivec2 hires_dims0 = hires_level_dims(tile, 0);
 +			uint hires_lod_cap = uint(findMSB(uint(max(hires_dims0.x, hires_dims0.y)))) << 8;
-+			hires_lod_changed = min(hires_lod, hires_lod_cap) != min(hires_lod_new, hires_lod_cap);
++			hires_lod_changed = min(hires_lod_base, hires_lod_cap) != min(hires_lod, hires_lod_cap);
  		}
  
  		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
@@ -1163,12 +1166,12 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 070ac2b1f3b719bbbebb9371f2c67d5ed884328c..957215bd233f855e6d41c39c1315bffb4c6bebab 100644
+index b5442f2245a1af9e10d439efba368fafc99e536b..28166751a8f1b90556081ab9155de173956539d7 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
-@@ -639,6 +639,18 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
- add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
- set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+@@ -645,6 +645,18 @@ target_link_libraries(emu_unit_hires_lod_lavapipe_test PRIVATE emu_parallel_rdp)
+ add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_test)
+ set_tests_properties(emu.unit.hires_lod_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
  
 +# DIAG (never lands): mask bit E, the edge clamp taint (PARALLEL_RDP_HIRES_X=0x600), on lavapipe.
 +add_executable(emu_unit_edge_clamp_taint_lavapipe_test emu_unit_edge_clamp_taint_lavapipe_test.cpp)

@@ -644,6 +644,12 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
 add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
 set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# Replacement trilinear LOD against the native LOD at 1x, 2x, 4x and 8x, on lavapipe.
+add_executable(emu_unit_hires_lod_lavapipe_test emu_unit_hires_lod_lavapipe_test.cpp)
+target_link_libraries(emu_unit_hires_lod_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_test)
+set_tests_properties(emu.unit.hires_lod_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

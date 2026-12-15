@@ -16,12 +16,16 @@ uint hires_filter_select(int specialization, uint frame_filter)
 	return folded != 0 ? uint(folded - 1) : frame_filter;
 }
 
-// Return log2(max(1, footprint)) in Q8. ST derivatives are differences
-// of signed 17-bit coordinates. If the 16-bit dimension could overflow
-// the product, discard one low bit of both sides before normalization.
-uint hires_lod_q8(uint delta, uint level_dim, uint orig_dim, uint scale)
+// Return log2(max(1, footprint)) in Q8, where the footprint is the number of
+// replacement texels one output pixel covers: delta * level_dim / (32 * orig_dim).
+// delta is the native ST step (1/32 texels) across one *output* pixel; the
+// rasterizer already divides it by the upscale factor (shading.h), so the
+// factor must not appear here again. ST derivatives are differences of
+// signed 17-bit coordinates. If the 16-bit dimension could overflow the
+// product, discard one low bit of both sides before normalization.
+uint hires_lod_q8(uint delta, uint level_dim, uint orig_dim)
 {
-	uint den = 32u * scale * orig_dim;
+	uint den = 32u * orig_dim;
 	uint num;
 	if (delta > 65535u)
 	{

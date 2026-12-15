@@ -56,19 +56,33 @@ int main()
 				check(hires_mip_mix(a, b, f) == (sum + 128) / 256, "mip interpolation precision");
 			}
 
-	check(hires_lod_q8(0, 4096, 1, 1) == 0, "constant axes must use the base level");
-	check(hires_lod_q8(128, 320, 320, 4) == 0, "unit footprint");
-	check(hires_lod_q8(512, 320, 320, 4) == 512, "exact power of two");
+	check(hires_lod_q8(0, 4096, 1) == 0, "constant axes must use the base level");
+	check(hires_lod_q8(32, 320, 320) == 0, "unit footprint");
+	check(hires_lod_q8(128, 320, 320) == 512, "exact power of two");
 	for (uint delta : { 1u, 31u, 32u, 511u, 65535u, 65536u, 131071u })
 		for (uint level : { 1u, 13u, 160u, 4096u, 65535u })
 			for (uint orig : { 1u, 3u, 320u, 65535u })
-				for (uint scale : { 1u, 2u, 4u, 8u })
-				{
-					double rho = double(delta) * level / (32 * orig * scale);
-					int expected = rho > 1 ? int(std::log2(rho) * 256) : 0;
-					int actual = int(hires_lod_q8(delta, level, orig, scale));
-					check(std::abs(actual - expected) <= 1, "LOD must stay within one Q8 step");
-				}
+			{
+				double rho = double(delta) * level / (32 * orig);
+				int expected = rho > 1 ? int(std::log2(rho) * 256) : 0;
+				int actual = int(hires_lod_q8(delta, level, orig));
+				check(std::abs(actual - expected) <= 1, "LOD must stay within one Q8 step");
+			}
+
+	// Units. The rasterizer hands over the native ST step across one output
+	// pixel, which at upscale k is the native step per native pixel divided
+	// by k (shading.h). With a k-times pack the replacement LOD must then equal
+	// the native LOD log2(native_step / 32): 0 at a step of 32, 1 at 64.
+	for (uint k : { 1u, 2u, 4u, 8u })
+		for (uint native_step : { 32u, 36u, 48u, 60u, 64u, 96u, 128u, 256u })
+		{
+			if (native_step % k)
+				continue;
+			int native_lod = int(std::log2(native_step / 32.0) * 256);
+			int actual = int(hires_lod_q8(native_step / k, 32 * k, 32));
+			check(std::abs(actual - native_lod) <= 1,
+			      "a k-times pack at k-times upscale must take the native LOD");
+		}
 
 	std::cout << "emu_unit_hires_mip_filter_test: PASS\n";
 	return 0;

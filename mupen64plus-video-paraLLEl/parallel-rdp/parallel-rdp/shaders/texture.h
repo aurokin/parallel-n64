@@ -826,8 +826,8 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 					shift_coord_delta(st_ddy.x, int(tile.shift_s)),
 					shift_coord_delta(st_ddy.y, int(tile.shift_t)));
 			uvec2 delta = uvec2(max(abs(ddx), abs(ddy)));
-			hires_lod = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u), uint(SCALING_FACTOR)),
-			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), uint(SCALING_FACTOR)));
+			hires_lod = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u)),
+			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u)));
 		}
 
 		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,

@@ -53,6 +53,14 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 #define SAVESTATE_PI_PAYLOAD 4u
 #define SAVESTATE_PI_CHUNK_SIZE (12u + SAVESTATE_PI_PAYLOAD)
 
+/* "PRIQ" version 1, the last chunk of every state: the event queue section is
+ * an exact checkpoint, the queue the saving run goes on with, and the one-byte
+ * payload is its wrap phase (0 or 1). Cores before every engine wrote it
+ * wrote 2 (queue the events again on load) for every engine but the x86-64
+ * recompiler, and builds without that recompiler wrote no PRIQ; a load then
+ * derives the phase from the queue (load_eventqueue_infos). */
+#define SAVESTATE_IRQ_CHUNK_SIZE 13u
+
 /* Optional "PRVI" chunk after "PRSP": ParaLLEl-RDP's VI scanout state (the
  * frame counter that seeds gamma-dither noise, and the blank-frame history),
  * SAVESTATE_VI_PAYLOAD bytes whose layout the renderer defines. Set while

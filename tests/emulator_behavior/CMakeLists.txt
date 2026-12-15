@@ -349,6 +349,29 @@ target_compile_definitions(emu_unit_event_queue_count_order_test PRIVATE M64P_CO
 target_compile_features(emu_unit_event_queue_count_order_test PRIVATE c_std_99)
 add_test(NAME emu.unit.event_queue_count_order COMMAND emu_unit_event_queue_count_order_test)
 
+# Savestates record the queue's wrap phase and every load applies the saving
+# run's: the real savestates.c, interrupt.c and scheduler.c. With the x86-64
+# recompiler's configuration savestates.c also has an engine that keeps its
+# live queue, and the test covers both kinds of saver.
+add_executable(emu_unit_savestate_wrap_phase_test
+  emu_unit_savestate_wrap_phase_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c")
+target_include_directories(emu_unit_savestate_wrap_phase_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include")
+target_compile_definitions(emu_unit_savestate_wrap_phase_test PRIVATE M64P_CORE_PROTOTYPES)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+  target_compile_definitions(emu_unit_savestate_wrap_phase_test PRIVATE HAVE_DYNAREC_HACKTARUX)
+endif()
+target_compile_features(emu_unit_savestate_wrap_phase_test PRIVATE c_std_99)
+add_test(NAME emu.unit.savestate_wrap_phase COMMAND emu_unit_savestate_wrap_phase_test)
+
 # The same sources configured as the ARM/AArch64 new_dynarec builds compile
 # them, which takes interrupt.c's new_dynarec delivery branch.
 add_executable(emu_unit_cp0_exception_cause_new_dynarec_test

@@ -53,6 +53,8 @@ void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
+int interrupt_wrap_marker_serviced(void) { return 1; }
+void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
@@ -141,9 +143,9 @@ int main(void)
         vi_model_power_on();
         run(0, at, NULL);
         data = save(&size);
-        assert(memcmp(data + size - VI_CHUNK, "PRVI", 4) == 0);
-        assert(le32(data + size - VI_CHUNK + 4) == 1 && le32(data + size - VI_CHUNK + 8) == SAVESTATE_VI_PAYLOAD);
-        assert(memcmp(data + size - VI_CHUNK - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+        assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK, "PRVI", 4) == 0);
+        assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK + 4) == 1 && le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK + 8) == SAVESTATE_VI_PAYLOAD);
+        assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
         run(at, at + AFTER, saving);
         assert(memcmp(saving, plain, sizeof(plain)) == 0);
 
@@ -165,11 +167,11 @@ int main(void)
     /* A state from before the chunk still loads (the size gate counts the
      * chunk as optional) and restarts the VI as a fresh renderer would, even
      * in a process that has drawn frames: its first drawn frame has seed 0. */
-    old = malloc(size - VI_CHUNK);
-    memcpy(old, data, size - VI_CHUNK);
+    old = malloc(size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK);
+    memcpy(old, data, size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK);
     vi_model_power_on();
     run(0, 30, NULL);
-    assert(savestates_load_m64p(old, size - VI_CHUNK));
+    assert(savestates_load_m64p(old, size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK));
     run(30, 30 + AFTER, loaded);
     assert(loaded[0] == 0);
     assert(memcmp(loaded, plain, sizeof(plain)) != 0);
@@ -177,16 +179,16 @@ int main(void)
 
     /* An unknown chunk between PRSP and PRVI is skipped by its length. */
     old = malloc(size + 20);
-    memcpy(old, data, size - VI_CHUNK);
-    memcpy(old + size - VI_CHUNK, "ZZZZ\1\0\0\0\x08\0\0\0abcdefgh", 20);
-    memcpy(old + size - VI_CHUNK + 20, data + size - VI_CHUNK, VI_CHUNK);
+    memcpy(old, data, size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK);
+    memcpy(old + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK, "ZZZZ\1\0\0\0\x08\0\0\0abcdefgh", 20);
+    memcpy(old + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK + 20, data + size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK, VI_CHUNK + SAVESTATE_IRQ_CHUNK_SIZE);
     vi_model_power_on();
     assert(savestates_load_m64p(old, size + 20));
     run(30, 30 + AFTER, loaded);
     assert(memcmp(loaded, plain, sizeof(plain)) == 0);
 
     /* A PRVI version this core does not know loads like a missing chunk. */
-    old[size - VI_CHUNK + 20 + 4] = 2;
+    old[size - SAVESTATE_IRQ_CHUNK_SIZE - VI_CHUNK + 20 + 4] = 2;
     vi_model_power_on();
     run(0, 30, NULL);
     assert(savestates_load_m64p(old, size + 20));
@@ -195,11 +197,11 @@ int main(void)
     free(old);
     free(data);
 
-    /* Without ParaLLEl-RDP no chunk is written; PRSP stays last. */
+    /* Without ParaLLEl-RDP no chunk is written; PRSP stays last before PRIQ. */
     savestate_vi_state_get = NULL;
     savestate_vi_state_set = NULL;
     data = save(&size);
-    assert(memcmp(data + size - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
     free(data);
     return 0;
 }

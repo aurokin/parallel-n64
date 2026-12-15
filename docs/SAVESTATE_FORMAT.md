@@ -50,7 +50,7 @@ trailer reading is bounded by the state's size, so this is safe.
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`
    and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and
-   `PRHR`.
+   `PRHR`, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -131,16 +131,58 @@ Count and `count_base` is zero. Each event gets the time nearest to now at
 which Count reads its `count` (up to half the Count range behind or ahead),
 with two exceptions. The Compare event gets the next time at or after now.
 The Count wrap marker (the `SPECIAL_INT` at Count 0) gets the next wrap ahead
-when the state says the last wrap has been serviced, which only the dynamic
-recompiler's exact checkpoints record (`PRIQ`, phase 1). In any other state
-the marker gets the nearest zero like every event; while Count is in its
-lower half that is the wrap behind, where a state from an engine that
-rebuilds its queue on load may have meant the wrap ahead, which the state
-does not say. Every event is then due at the Count it was saved with, and its
+when the state says the last wrap has been serviced (`PRIQ`, phase 1). In a
+state without that phase the marker gets the nearest zero like every event;
+while Count is in its lower half that is the wrap behind, where the saving
+core may have meant the wrap ahead, which the state does not say (the load
+takes phase 1 then, see `PRIQ`). Every event is then due at the Count it was saved with, and its
 order is unchanged, so the state continues exactly as it would have on the
 core that saved it. A master time that conversion could not recover shows
 only in the `PRMC` chunks of later saves, until the event is taken or queued
 again.
+
+## `PRIQ` version 1: the event queue's wrap phase
+
+Written in every state, the last chunk, 1 payload byte:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | the wrap phase: 1 once the wrap marker (the `SPECIAL_INT` at Count 0) of the last Count wrap has been serviced, 0 before |
+
+With `PRIQ` the event queue section is an exact checkpoint: the queue the
+saving run goes on with, in its order, and `next_interrupt` in the body is
+that queue's. A load restores the queue as listed and the phase. The x86-64
+recompiler goes on with its live queue after a save. Every other engine
+queues its events again one by one before the state is written, as a load
+without the phase does, and goes on with that queue; its state records it.
+
+The phase matters below Count 0x10000000: a new event goes ahead of the
+marker only once the marker has been serviced, and the marker refuses
+service above Count 0x10000000. A load that took another phase than the
+saving run's could put the next VI behind a serviced marker, where it waits
+a whole turn of Count (2^32 Count, about 92 s of emulated time). Above Count
+0x80000000 queueing an event sets the phase to 0.
+
+States from earlier cores have payload 2 (every engine but the x86-64
+recompiler) or no `PRIQ` (builds without that recompiler, and cores before
+the chunk). Such a load queues the events again one by one under the phase
+the state implies:
+
+- Count above 0x80000000: 0.
+- Count above 0x10000000: 1 (no ordering consults it there).
+- Count up to 0x10000000, with a `PRMC` entry for the marker: 0 if the
+  marker's master time is at or before `now` (the wrap just passed, not yet
+  serviced), 1 if it is after (the next wrap).
+- Otherwise 1. A wrong 1 lets later events go ahead of an overdue marker,
+  which is then serviced at the next wrap instead of at once; servicing only
+  moves the marker to the next wrap, so nothing else changes. A wrong 0 is
+  the hold above.
+
+Earlier cores kept the loading session's phase for these states, so a
+session past Count 0x80000000 loading one saved just below 0x10000000 could
+hold its next VI for a turn of Count. Cores that know `PRIQ` read a newer
+state's phase and restore its exact queue, whatever engine saved it; cores
+from before `PRIQ` skip the chunk.
 
 ## `PRPI` version 1: PI bus write in flight
 

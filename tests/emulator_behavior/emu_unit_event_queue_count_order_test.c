@@ -1265,6 +1265,14 @@ static void both_load(const struct saved_state *state, int exact, int with_clock
 
    memcpy(queue, state->queue, sizeof(queue));
    load_eventqueue_infos(queue, exact ? state->phase : -1, with_clock ? state->clock : NULL);
+   /* Without the phase the old queue kept the loading session's, which could
+    * hold the next VI for a turn of Count; a load now takes the phase the
+    * state implies (emu_unit_savestate_wrap_phase_test checks which). The
+    * reference queues the events again under the same phase. Queueing does
+    * not change the phase below Count 0x80000000 and sets 0 above, as the
+    * derivation does, so the phase after the load is the derived one. */
+   if (!exact)
+      ref_SPECIAL_done = interrupt_wrap_marker_serviced();
    memcpy(queue, state->queue, sizeof(queue));
    ref_load_eventqueue_infos(queue, exact ? state->phase : -1);
    clock_was_set = 1;

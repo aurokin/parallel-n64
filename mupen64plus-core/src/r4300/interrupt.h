@@ -116,11 +116,15 @@ void translate_event_queue(unsigned int base);
  * each event's time from the payload; with `saved_clock` NULL (a state from
  * before the master clock) both are derived from Count. `serviced` is the
  * saved wrap phase of an exact checkpoint, or -1 to queue the events again
- * one by one. */
+ * one by one under the phase the state implies. */
 int save_eventqueue_infos(char *buf);
 void save_master_clock(unsigned char *payload);
 int interrupt_wrap_marker_serviced(void);
 void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_clock);
+/* Queues every pending event again, one by one in its order, under the
+ * current wrap phase: what a load of the queue without its exact order does.
+ * Engines that redispatch on save do it before the state is written. */
+void requeue_eventqueue(void);
 
 #define VI_INT      0x001
 #define COMPARE_INT 0x002

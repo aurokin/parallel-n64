@@ -206,3 +206,62 @@ pixel's centre. Bilinear and trilinear taps evaluate the native filter's
 own ST, so a 1x pack matches the native draw. Native rasterizer SPIR-V is
 byte-identical. `emu.unit.hires_copy_addressing` checks the rule, the
 identity, the 2x split, the edge condition, T and mirroring.
+
+## Amendment (2026-12-14) — copy tie convention
+
+The centred copy rule has no rounding step, but its centre can land exactly
+on the edge between two replacement texels ("Edge hits" above). This
+amendment fixes which texel is shown there and records what that changes.
+
+- **Convention: the upper texel (floor).** Replacement texel cells are
+  half-open, `[u, u + 1)`. That is the RDP's own boundary rule: it takes the
+  texel as `S >> 5`, so a coordinate exactly on a boundary belongs to the
+  texel above it. The point path already resolves a tied centre this way, so
+  one texture shows the same texel in copy and point mode at the same place,
+  at every upscale factor.
+  - Taking the lower texel instead would either move every point-sampled
+    tie as well or make copy and point disagree.
+  - Averaging the two texels would be a decimation filter that applies only
+    when a ratio happens to tie. That is a separate decision, not a
+    tie-break.
+  - At a tie the two texels are each half a replacement texel from the true
+    centre; neither is closer.
+- **The exact tie set.** Write `r = p/q` in lowest terms and the output
+  subpixel as `X = s*k + j`. The centre `(2X + 1) * p / (2k * q)` is an
+  integer exactly when `2k` divides `p`, at the subpixels where `q` divides
+  `2X + 1`; with `q = 1` that is every subpixel.
+
+  | Upscale k | Ties when | For example |
+  |---|---|---|
+  | 1x | p even | 2x, 4x and 8x packs |
+  | 2x | 4 divides p | 4x and 8x packs |
+  | 4x | 8 divides p | 8x and 16x packs; 8/3 at X ≡ 1 (mod 3) |
+  | 8x | 16 divides p | 16x packs |
+
+- **What moves against pre-pkm goldens, on purpose.** The rule this
+  replaces, `round_half_up((s + j/k) * r)`, showed the lower texel at these
+  ties. Copy draws of an 8x or 16x pack at 4x therefore move by half an
+  upscaled pixel up and to the left, on both axes. That is one replacement
+  texel at 8x and two at 16x, or 1/8 of a native pixel.
+  - In the regression corpus the moved draws are Super Mario 64's HUD
+    glyphs and Mario Kart 64's race HUD, minimap icons and menu
+    backgrounds, all 8x packs.
+  - At 8/3 and 4x, floor keeps the texel the old rule showed, so nothing
+    moves there.
+- **A move that is not a tie.** The float code before the portable-filtering
+  amendment had exact halves of its own in `round_half_up`. A driver whose
+  `repl / orig` landed below the exact ratio resolved them downwards.
+  - Example: Paper Mario's 296x6 copy strips with a 9/2 pack. At 4x the old
+    float code showed one replacement texel lower at rows `Y ≡ 4 (mod 8)` on
+    such a driver, on T only.
+  - The exact integers show the upper texel there, and the centred rule
+    gives the same texels: it has no tie at 9/2 and 4x.
+  - That move arrives with the portable-filtering amendment, not with
+    centring.
+- **Checks.** `emu.unit.hires_copy_addressing` checks the edge condition and
+  that a 2x pack at 1x takes the upper texel. The lab's replacement identity
+  case asserts the upper texel on both axes on the GPU at the smallest tie
+  of each factor:
+  - 2x at 1x, 4x at 2x and 8x at 4x;
+  - 8/3 at 4x;
+  - 9/2 background strips, a control without a tie.

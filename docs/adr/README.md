@@ -70,7 +70,6 @@ record replaces its reservation with the index row above.
 | Number | Reserved for |
 |--------|--------------|
 | 0032 | block_jit is the default CPU engine where the build has its backend |
-| 0033 | Precompute the replacement clamp tap and wrap period per tile and level |
 | 0034 | Replacement LOD: single logarithm and fraction table |
 
 ## Reading Map

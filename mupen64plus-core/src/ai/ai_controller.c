@@ -124,22 +124,33 @@ static unsigned int get_dma_duration(struct ai_controller* ai)
          / bytes_per_sec);
 }
 
+/* Tells the backend the sample rate and width AI_DACRATE and AI_BITRATE give. */
+static void apply_format(struct ai_controller* ai)
+{
+   unsigned int frequency = (ai->regs[AI_DACRATE_REG] == 0)
+      ? 44100 /* default sample rate */
+      : ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
+
+   unsigned int bits      = (ai->regs[AI_BITRATE_REG] == 0)
+      ? 16 /* default bit rate */
+      : 1 + ai->regs[AI_BITRATE_REG];
+
+   ai->set_audio_format(ai, frequency, bits);
+
+   ai->samples_format_changed = 0;
+}
+
+void ai_format_after_load(struct ai_controller* ai)
+{
+   apply_format(ai);
+}
+
 static void do_dma(struct ai_controller* ai, const struct ai_dma* dma)
 {
    /* lazy initialization of sample format */
    if (ai->samples_format_changed)
    {
-      unsigned int frequency = (ai->regs[AI_DACRATE_REG] == 0)
-         ? 44100 /* default sample rate */
-         : ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
-
-      unsigned int bits      = (ai->regs[AI_BITRATE_REG] == 0)
-         ? 16 /* default bit rate */
-         : 1 + ai->regs[AI_BITRATE_REG];
-
-      ai->set_audio_format(ai, frequency, bits);
-
-      ai->samples_format_changed = 0;
+      apply_format(ai);
       ai->last_read = 0;
    }
 
@@ -182,19 +193,7 @@ static void start_dma(struct ai_controller* ai, int from_idle)
 
    /* lazy initialization of sample format */
    if (ai->samples_format_changed)
-   {
-      unsigned int frequency = (ai->regs[AI_DACRATE_REG] == 0)
-         ? 44100 /* default sample rate */
-         : ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
-
-      unsigned int bits      = (ai->regs[AI_BITRATE_REG] == 0)
-         ? 16 /* default bit rate */
-         : 1 + ai->regs[AI_BITRATE_REG];
-
-      ai->set_audio_format(ai, frequency, bits);
-
-      ai->samples_format_changed = 0;
-   }
+      apply_format(ai);
    ai->last_read = ai->fifo[0].length;
 
    cp0_update_count();

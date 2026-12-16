@@ -501,7 +501,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * the waiting buffer's when two are queued. */
    g_dev.ai.fifo[0].address = g_dev.ai.regs[AI_DRAM_ADDR_REG];
    g_dev.ai.fifo[1].address = g_dev.ai.regs[AI_DRAM_ADDR_REG];
-   g_dev.ai.samples_format_changed = 1;
+   ai_format_after_load(&g_dev.ai);
 
    g_dev.dp.dpc_regs[DPC_START_REG] = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_END_REG]   = GETDATA(curr, uint32_t);

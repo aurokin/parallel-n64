@@ -134,13 +134,18 @@ public:
 	// commands that woke the worker thread from an empty ring, the worker's
 	// idle timeouts (zero when commands run on the caller's thread), and
 	// interlaced scanouts at an upscaled factor drawn from their own field's
-	// registers (VideoInterface::get_serrated_own_register_scanouts()).
+	// registers (VideoInterface::get_serrated_own_register_scanouts()), and
+	// scanout reuse (VideoInterface::ReuseStatistics).
 	struct Statistics
 	{
 		uint64_t render_passes, queue_submits, worker_wakes, worker_idle_timeouts;
 		uint64_t serrated_own_register_scanouts;
+		uint64_t reused_scanouts, reuse_gpu_written, reuse_cpu_written, reuse_cold;
 	};
 	Statistics get_statistics() const;
+	// Scanout reuse is on unless PARALLEL_RDP_VI_REUSE=0
+	// (VideoInterface::set_scanout_reuse).
+	void set_vi_scanout_reuse(bool enable) { vi.set_scanout_reuse(enable); }
 
 	// Synchronization.
 	void flush();

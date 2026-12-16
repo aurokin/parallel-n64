@@ -26,6 +26,7 @@
 #include "luts.hpp"
 #include "bitops.hpp"
 #include <cmath>
+#include <cstring>
 
 #ifndef PARALLEL_RDP_SHADER_DIR
 #include "shaders/slangmosh.hpp"
@@ -1215,7 +1216,12 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	const bool progressive = options.vi.serrate && scans_progressively(vi_regs, scaling_factor_);
 
 	auto regs = decode_vi_registers(vi_regs, &lines);
+	const bool per_scanline = per_line_state.flags != 0;
 	clear_per_scanline_state();
+
+	// Only a drawn scanout leaves an image the next one may reuse.
+	ScanoutReuse previous_reuse = std::move(reuse);
+	reuse = {};
 
 	if (regs.vi_offset == 0)
 	{
@@ -1295,6 +1301,63 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		serrated_own_register_scanouts++;
 
 	bool degenerate = regs.h_res <= 0 || regs.v_res <= 0;
+
+	// Scanout reuse. The image drawn below is a function of the inputs, of the
+	// scanned RDRAM range (native bytes, hidden bits, the upscaled and
+	// reference copies), and, where the previous image is blended in, of that
+	// image. When all of these equal what the previous drawn scanout had, its
+	// image is this one:
+	//  - inputs: compared exactly (ScanoutInputs);
+	//  - GPU writes: the renderer logs every RDRAM range it writes
+	//    (rdram_write_log.hpp); none may overlap the range since that scanout;
+	//  - CPU writes: the range's host bytes must equal the copy that scanout
+	//    took, which it took only once every GPU write to the range had
+	//    landed in host memory (and only while reuse_warm says the title
+	//    repeats frames; with no copy, the scanout draws);
+	//  - the previous image: vi_blend_fields fills undrawn pixels with the
+	//    previous image's drawn ones, so that scanout's own previous image must
+	//    have been absent or have drawn the same pixels;
+	//  - the fetch's upscaled-domain update copies native pixels that differ
+	//    from the reference copy; that scanout's update left them equal, so
+	//    this one would change nothing.
+	// The frame state has advanced above as for any drawn scanout, so the
+	// gamma-dither seed moves on; with gamma dither on, nothing is reused.
+	const ScanoutInputs inputs = scanout_inputs(vi_regs, options, scaling_factor_, target_layout,
+	                                            renderer->has_upscaled_domain());
+	uint32_t range_begin = 0, range_end = 0;
+	const bool reusable = scanout_reuse && host_rdram && !debug_channel && !options.export_scanout && !is_blank &&
+	                      !degenerate && !per_scanline &&
+	                      (regs.status & VI_CONTROL_GAMMA_DITHER_ENABLE_BIT) == 0 &&
+	                      reuse_range(vi_regs, range_begin, range_end);
+
+	if (reusable && previous_reuse.valid && prev_scanout_image &&
+	    previous_reuse.image == prev_scanout_image.get() && prev_image_layout == target_layout &&
+	    previous_reuse.begin == range_begin && previous_reuse.end == range_end &&
+	    same_inputs(previous_reuse.inputs, inputs, false))
+	{
+		const auto writes = renderer->query_rdram_writes(range_begin, range_end, previous_reuse.since);
+		if (writes.written_since)
+			reuse_stats.gpu_written++;
+		else
+		{
+			reuse_warm = ReuseWarmScanouts;
+			if (!previous_reuse.has_snapshot)
+				reuse_stats.cold++;
+			else if (memcmp(previous_reuse.snapshot.data(), host_rdram + range_begin, range_end - range_begin) != 0)
+				reuse_stats.cpu_written++;
+			else
+			{
+				reuse_stats.reused++;
+				reuse = std::move(previous_reuse);
+				reuse.since = writes.sequence;
+				return prev_scanout_image;
+			}
+		}
+	}
+
+	// Whether this image, if reused next time, is what that scanout would draw.
+	const bool blend_stable = !options.blend_previous_frame || !prev_scanout_image ||
+	                          (prev_image_inputs_valid && same_inputs(prev_image_inputs, inputs, true));
 
 	regs.h_start *= scaling_factor;
 	regs.h_start_clamp *= scaling_factor;
@@ -1402,6 +1465,30 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		LOGE("persist_frame_on_invalid_input cannot be combined with export_scanout.\n");
 		prev_scanout_image.reset();
 	}
+	prev_image_inputs = inputs;
+	prev_image_inputs_valid = !per_scanline;
+
+	// Keep what the next scanout needs to reuse this image, unless a GPU write
+	// to the range is still in flight: the host bytes would not be final.
+	if (reusable && blend_stable && prev_scanout_image)
+	{
+		const auto writes = renderer->query_rdram_writes_in_flight(range_begin, range_end);
+		if (writes.latest_tag == 0)
+		{
+			reuse.valid = true;
+			reuse.inputs = inputs;
+			reuse.image = prev_scanout_image.get();
+			reuse.begin = range_begin;
+			reuse.end = range_end;
+			reuse.snapshot = std::move(previous_reuse.snapshot);
+			reuse.has_snapshot = reuse_warm != 0;
+			if (reuse.has_snapshot)
+				reuse.snapshot.assign(host_rdram + range_begin, host_rdram + range_end);
+			reuse.since = writes.sequence;
+		}
+	}
+	if (reuse_warm)
+		reuse_warm--;
 
 	device->submit(cmd);
 	scanout = std::move(scale_image);
@@ -1495,5 +1582,70 @@ void VideoInterface::discard_scanout_history()
 	prev_scanout_image.reset();
 	prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	prev_image_is_external = false;
+	prev_image_inputs_valid = false;
+	reuse = {};
+}
+
+void VideoInterface::set_scanout_reuse(bool enable)
+{
+	scanout_reuse = enable;
+	if (!enable)
+		reuse = {};
+}
+
+static bool same_scanout_options(const ScanoutOptions &a, const ScanoutOptions &b)
+{
+	return a.crop_overscan_pixels == b.crop_overscan_pixels &&
+	       a.crop_rect.left == b.crop_rect.left && a.crop_rect.right == b.crop_rect.right &&
+	       a.crop_rect.top == b.crop_rect.top && a.crop_rect.bottom == b.crop_rect.bottom &&
+	       a.crop_rect.enable == b.crop_rect.enable &&
+	       a.downscale_steps == b.downscale_steps &&
+	       a.persist_frame_on_invalid_input == b.persist_frame_on_invalid_input &&
+	       a.blend_previous_frame == b.blend_previous_frame &&
+	       a.vi.aa == b.vi.aa && a.vi.scale == b.vi.scale && a.vi.serrate == b.vi.serrate &&
+	       a.vi.dither_filter == b.vi.dither_filter && a.vi.divot_filter == b.vi.divot_filter &&
+	       a.vi.gamma_dither == b.vi.gamma_dither &&
+	       a.export_handle_type == b.export_handle_type && a.export_scanout == b.export_scanout;
+}
+
+VideoInterface::ScanoutInputs VideoInterface::scanout_inputs(const uint32_t *effective_regs,
+                                                             const ScanoutOptions &options, unsigned scaling_factor,
+                                                             VkImageLayout layout, bool upscaled_domain)
+{
+	ScanoutInputs inputs;
+	memcpy(inputs.regs, effective_regs, sizeof(inputs.regs));
+	// The scanout reads only the field bit of VCurrentLine, and only for a
+	// serrated scan (per-scanline registers also read it; they never reuse).
+	auto &field = inputs.regs[unsigned(VIRegister::VCurrentLine)];
+	const bool serrated = options.vi.serrate &&
+	                      (effective_regs[unsigned(VIRegister::Control)] & VI_CONTROL_SERRATE_BIT) != 0;
+	field = serrated ? (field & 1) : 0;
+	inputs.options = options;
+	inputs.scaling_factor = scaling_factor;
+	inputs.layout = layout;
+	inputs.upscaled_domain = upscaled_domain;
+	return inputs;
+}
+
+bool VideoInterface::same_inputs(const ScanoutInputs &a, const ScanoutInputs &b, bool ignore_origin)
+{
+	for (unsigned i = 0; i < unsigned(VIRegister::Count); i++)
+		if (a.regs[i] != b.regs[i] && !(ignore_origin && VIRegister(i) == VIRegister::Origin))
+			return false;
+	return same_scanout_options(a.options, b.options) && a.scaling_factor == b.scaling_factor &&
+	       (ignore_origin || a.layout == b.layout) && a.upscaled_domain == b.upscaled_domain;
+}
+
+bool VideoInterface::reuse_range(const uint32_t *regs, uint32_t &begin, uint32_t &end) const
+{
+	unsigned offset, length;
+	scanout_memory_range(regs, offset, length);
+	// A start before RDRAM comes back as a huge unsigned offset.
+	const uint64_t last = uint64_t(offset) + length;
+	if (length == 0 || last > rdram_size)
+		return false;
+	begin = offset & ~3u;
+	end = uint32_t((last + 3) & ~uint64_t(3));
+	return end <= rdram_size;
 }
 }

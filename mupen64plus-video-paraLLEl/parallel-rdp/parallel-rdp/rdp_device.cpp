@@ -188,6 +188,10 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	if (const char *env = getenv("PARALLEL_RDP_BENCH"))
 		timestamp = strtol(env, nullptr, 0) > 0;
 
+	// PARALLEL_RDP_VI_REUSE=0 draws every scanout, for comparisons.
+	if (const char *env = getenv("PARALLEL_RDP_VI_REUSE"))
+		vi.set_scanout_reuse(strtol(env, nullptr, 0) != 0);
+
 	hires_summary_clock.interval =
 		detail::parse_hires_summary_interval_frames(getenv("PARALLEL_RDP_HIRES_SUMMARY_INTERVAL_FRAMES"));
 }
@@ -261,6 +265,7 @@ void CommandProcessor::init_renderer()
 	vi.set_device(&device);
 	vi.set_rdram(rdram.get(), rdram_offset, rdram_size);
 	vi.set_hidden_rdram(hidden_rdram.get());
+	vi.set_host_rdram(is_host_coherent ? host_rdram : nullptr);
 	vi.set_renderer(&renderer);
 
 #ifndef PARALLEL_RDP_SHADER_DIR
@@ -288,6 +293,7 @@ void CommandProcessor::set_validation_interface(ValidationInterface *iface)
 
 void CommandProcessor::clear_hidden_rdram()
 {
+	renderer.record_rdram_write_all();
 	clear_buffer(*hidden_rdram, 0x03030303);
 }
 
@@ -838,6 +844,8 @@ void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
 	{
 		renderer.flush_and_signal();
 		uint64_t val = words[1] | (uint64_t(words[2]) << 32);
+		// Everything flushed so far completes with this signal.
+		renderer.note_timeline_signal(val);
 		CoherencyOperation signal_op;
 		signal_op.timeline_value = val;
 		timeline_worker.push(std::move(signal_op));
@@ -1145,6 +1153,7 @@ void CommandProcessor::power_on()
 	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
 	const bool hidden_on_host = hidden_rdram->get_allocation().is_host_allocation();
 	const bool tmem_on_host = tmem->get_allocation().is_host_allocation();
+	renderer.record_rdram_write_all();
 	if (!hidden_on_host)
 		cmd->fill_buffer(*hidden_rdram, 0x03030303);
 	if (!tmem_on_host)
@@ -1234,6 +1243,7 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const
 	idle();
 	timing.drain_us = elapsed_us(started);
 	renderer.lock_command_processing();
+	renderer.record_rdram_write_all();
 	const size_t halfwords = hidden_rdram->get_create_info().size;
 	auto &view = hidden_rdram_host_view();
 	const bool staged = &view != hidden_rdram.get();
@@ -1291,6 +1301,11 @@ CommandProcessor::Statistics CommandProcessor::get_statistics() const
 		stats.worker_idle_timeouts = ring.get_idle_timeouts();
 	}
 	stats.serrated_own_register_scanouts = vi.get_serrated_own_register_scanouts();
+	const auto &reuse = vi.get_reuse_statistics();
+	stats.reused_scanouts = reuse.reused;
+	stats.reuse_gpu_written = reuse.gpu_written;
+	stats.reuse_cpu_written = reuse.cpu_written;
+	stats.reuse_cold = reuse.cold;
 	return stats;
 }
 
@@ -1357,6 +1372,9 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
 	renderer.unlock_command_processing();
 
 	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
+	// The next scanout asks only about writes after this one, and about
+	// writes still in flight.
+	renderer.retire_rdram_writes();
 	return scanout;
 }
 

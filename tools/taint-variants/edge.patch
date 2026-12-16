@@ -1,8 +1,8 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index a25cef3a073f9364c2f2e60f6d1c52276f8d6107..a18c26270b9218f2b8e420c032359f5484596de7 100644
+index b8b63796d719b9256a77a93a931c72ca286dba8f..cd3d96543ac4f2581fce4c100779d461326855ae 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-@@ -1356,10 +1356,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+@@ -1371,13 +1371,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -33,6 +33,9 @@ index a25cef3a073f9364c2f2e60f6d1c52276f8d6107..a18c26270b9218f2b8e420c032359f54
 +		memcpy(stamp.options, options, sizeof(options));
 +		renderer.hires_provenance_frame_end(prov_offset, prov_length, vi_info, 16, stamp);
 +	}
+ 	// The next scanout asks only about writes after this one, and about
+ 	// writes still in flight.
+ 	renderer.retire_rdram_writes();
  	return scanout;
  }
  
@@ -78,10 +81,10 @@ index a25cef3a073f9364c2f2e60f6d1c52276f8d6107..a18c26270b9218f2b8e420c032359f54
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index 6360558e49225fc149f7b1cbb144bf36f2d39cca..e77ada9d1cfb414cd0eae6aa30833d45bda77251 100644
+index 69c6836a4fd5d2148dd3424e3ec29781aa38120b..5c2bc2aad0efb27b5e83f8fb81ee85b7cabfecfa 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-@@ -290,6 +290,8 @@ private:
+@@ -295,6 +295,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -91,7 +94,7 @@ index 6360558e49225fc149f7b1cbb144bf36f2d39cca..e77ada9d1cfb414cd0eae6aa30833d45
  #define OP(x) void op_##x(const uint32_t *words)
  	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
-index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357b24e9b72 100644
+index 43be8c42048d8ee61a63b3b3c8bfd95b1d31d151..8df819676a35e46d33e0996de2d03ca0169fc96d 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 @@ -28,8 +28,17 @@
@@ -178,7 +181,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
  		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
  	}
-@@ -2029,6 +2090,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -2064,6 +2125,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);
  	cmd.set_storage_buffer(0, 11, *per_tile_shaded_shaded_alpha);
  	cmd.set_storage_buffer(0, 12, *per_tile_shaded_coverage);
@@ -186,7 +189,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  	switch (fb.fmt)
-@@ -2065,7 +2127,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -2100,7 +2162,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	const unsigned hires_filter = hires.filter_mode();
  	global_fb_info->hires_filter = hires_filter;
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -197,7 +200,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  
  	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
  	cmd.set_specialization_constant(1, ImplementationConstants::TileHeight);
-@@ -2461,6 +2525,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2496,6 +2560,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	cmd.set_buffer_view(1, 10, *blender_divider_buffer);
  	cmd.set_storage_buffer(1, 11, *tile_binning_buffer);
  	cmd.set_storage_buffer(1, 12, *tile_binning_buffer_coarse);
@@ -205,7 +208,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  
-@@ -2509,7 +2574,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2544,7 +2609,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	global_fb_info->base_primitive_index = base_primitive_index;
  	global_fb_info->hires_filter = hires.filter_mode();
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -216,7 +219,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  
  	push.depth_addr_index = fb.depth_addr >> 1;
  	unsigned num_primitives_32 = (stream.triangle_setup.size() + 31) / 32;
-@@ -3038,6 +3105,196 @@ bool Renderer::has_upscaled_domain() const
+@@ -3073,6 +3140,196 @@ bool Renderer::has_upscaled_domain() const
  	return caps.upscaled_domain;
  }
  
@@ -414,7 +417,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  {
  	return upscaling_multisampled_rdram.get();
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..4912d564e7cd1a2dad220f01539d2289073df36e 100644
+index a11d827717a2fc935aab0083a59a8844e0fd6da8..1c174e638de78ddf1f290de7ba41db15ef19dabb 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 @@ -30,6 +30,8 @@
@@ -423,10 +426,10 @@ index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..4912d564e7cd1a2dad220f01539d2289
  #include "worker_thread.hpp"
 +#include <string>
 +#include <vector>
+ #include "rdram_write_log.hpp"
+ #include <mutex>
  #include <unordered_set>
- 
- namespace RDP
-@@ -195,6 +197,32 @@ public:
+@@ -210,6 +212,32 @@ public:
  	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
  	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
  
@@ -459,7 +462,7 @@ index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..4912d564e7cd1a2dad220f01539d2289
  	void lock_command_processing();
  	void unlock_command_processing();
  
-@@ -208,6 +236,18 @@ private:
+@@ -223,6 +251,18 @@ private:
  	Vulkan::BufferHandle upscaling_multisampled_rdram;
  	Vulkan::BufferHandle upscaling_multisampled_hidden_rdram;
  
@@ -478,7 +481,7 @@ index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..4912d564e7cd1a2dad220f01539d2289
  	void validate_draw_state() const;
  
  	struct
-@@ -438,6 +478,13 @@ private:
+@@ -455,6 +495,13 @@ private:
  		bool subgroup_depth_blend = false;
  		bool super_sample_readback = false;
  		bool super_sample_readback_dither = false;
@@ -1127,10 +1130,10 @@ index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db16
                      depth_blend(x, y, primitive_index, shaded);
              }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-index b91669ff938d758034dd83fbfcb3917c2cccabe6..82c7b385d0b046f7958f13c8dd71c0d4b6e79a0e 100644
+index ac2f93381f209fa98cf064cc31a0f6d9c4ab5da9..b40d433b01666de4276a10dd1e93434540aec7d7 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-@@ -366,6 +366,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
+@@ -367,6 +367,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
  	return reg;
  }
  
@@ -1152,10 +1155,10 @@ index b91669ff938d758034dd83fbfcb3917c2cccabe6..82c7b385d0b046f7958f13c8dd71c0d4
  {
  	uint32_t regs[unsigned(VIRegister::Count)];
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-index 70be07e918bdf5915e3ee60eba187a68c27bb555..5028c666b6c08cf1fa1e4573214745139e3b176d 100644
+index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da150bceef 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-@@ -100,6 +100,9 @@ public:
+@@ -107,6 +107,9 @@ public:
  
  	Vulkan::ImageHandle scanout(VkImageLayout target_layout, const ScanoutOptions &options = {}, unsigned scale_factor = 1);
  	void scanout_memory_range(unsigned &offset, unsigned &length) const;
@@ -1166,7 +1169,7 @@ index 70be07e918bdf5915e3ee60eba187a68c27bb555..5028c666b6c08cf1fa1e457321474513
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 2734011b1ab8f351380411f7bd3a29bc89cb473b..c05ad75982882f650a13178867efcf79af971c74 100644
+index b28d97e29127b654824cccf080d66841dbecd9ac..b0d48889a4ae0631d333fb9c6d771b40572db4a1 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -682,6 +682,20 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle

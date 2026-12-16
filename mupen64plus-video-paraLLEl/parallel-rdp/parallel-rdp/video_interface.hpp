@@ -23,6 +23,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <vector>
 #include "device.hpp"
 #include "rdp_common.hpp"
 #include "vi_frame_state.hpp"
@@ -74,6 +75,9 @@ struct ScanoutOptions
 	// presist_frame_on_invalid_input must be false when using exports.
 	VkExternalMemoryHandleTypeFlagBits export_handle_type = {};
 	bool export_scanout = false;
+
+	// Every field takes part in scanout reuse: a new one must be compared in
+	// same_scanout_options() (video_interface.cpp).
 };
 
 struct VIScanoutBuffer
@@ -95,6 +99,9 @@ public:
 
 	void set_rdram(const Vulkan::Buffer *rdram, size_t offset, size_t size);
 	void set_hidden_rdram(const Vulkan::Buffer *hidden_rdram);
+	// The CPU's view of RDRAM when the GPU reads that same memory (a
+	// host-coherent import), or null. Scanout reuse needs it to see CPU writes.
+	void set_host_rdram(const uint8_t *host_rdram_) { host_rdram = host_rdram_; }
 
 	int resolve_shader_define(const char *name, const char *define) const;
 
@@ -131,6 +138,26 @@ public:
 	// framebuffers per field counts every second scanout; a mode that starts on
 	// field 1 counts one.
 	uint64_t get_serrated_own_register_scanouts() const { return serrated_own_register_scanouts; }
+
+	// Scanout reuse (on by default). A drawn scanout whose inputs all equal
+	// those of the previous drawn scanout returns that scanout's image instead
+	// of running the VI passes again; it is the image the passes would draw,
+	// byte for byte. The inputs are the effective VI registers, the options,
+	// the scale factor and target layout, the previous image where it is
+	// blended in, and the scanned RDRAM range in every copy the GPU keeps of
+	// it. Reuse is never taken while gamma dither is on (its noise changes
+	// every frame), with per-scanline registers, for a blank or degenerate
+	// frame, an exported image, the debug channel, or when RDRAM is not
+	// host-coherent. scanout() says how the range is proven unchanged.
+	void set_scanout_reuse(bool enable);
+	struct ReuseStatistics
+	{
+		uint64_t reused = 0;      // scanouts that returned the previous image
+		uint64_t gpu_written = 0; // inputs matched, but the GPU wrote the range
+		uint64_t cpu_written = 0; // inputs matched, but RDRAM bytes in the range changed
+		uint64_t cold = 0;        // inputs matched and no GPU write, but no copy was kept
+	};
+	const ReuseStatistics &get_reuse_statistics() const { return reuse_stats; }
 
 private:
 	Vulkan::Device *device = nullptr;
@@ -199,6 +226,56 @@ private:
 	Vulkan::ImageHandle prev_scanout_image;
 	VkImageLayout prev_image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	bool prev_image_is_external = false;
+
+	// What a drawn image is a function of, apart from RDRAM and the previous
+	// image: the effective registers (VCurrentLine reduced to the field bit,
+	// and to 0 when no serrated scan is drawn), options, factor and layout.
+	struct ScanoutInputs
+	{
+		uint32_t regs[unsigned(VIRegister::Count)] = {};
+		ScanoutOptions options;
+		unsigned scaling_factor = 0;
+		VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+		bool upscaled_domain = false;
+	};
+	static ScanoutInputs scanout_inputs(const uint32_t *effective_regs, const ScanoutOptions &options,
+	                                    unsigned scaling_factor, VkImageLayout layout, bool upscaled_domain);
+	// With `ignore_origin` (which also ignores the layout), whether two
+	// scanouts draw the same set of pixels, the rest keeping the cleared or
+	// blended value: scale_stage reads Origin only through the fetched image.
+	static bool same_inputs(const ScanoutInputs &a, const ScanoutInputs &b, bool ignore_origin);
+
+	// The inputs prev_scanout_image was drawn with; false once it is reset.
+	ScanoutInputs prev_image_inputs;
+	bool prev_image_inputs_valid = false;
+
+	// The last scanout, while the next one may reuse its image: its inputs, the
+	// host RDRAM bytes it scanned (word-aligned [begin, end)) if it kept them,
+	// and the renderer's RDRAM write sequence just after it.
+	struct ScanoutReuse
+	{
+		bool valid = false;
+		ScanoutInputs inputs;
+		const Vulkan::Image *image = nullptr;
+		uint32_t begin = 0, end = 0;
+		bool has_snapshot = false;
+		std::vector<uint8_t> snapshot;
+		uint64_t since = 0;
+	};
+	ScanoutReuse reuse;
+	ReuseStatistics reuse_stats;
+	// Drawn scanouts left that copy their range. Copying costs a pass over the
+	// range on every drawn scanout, which a title that never repeats a frame
+	// (60 Hz, or one buffer redrawn every frame) would pay for nothing, so a
+	// copy is kept only after a scanout found its inputs and range unchanged
+	// but had no copy to compare. The first repeat after a quiet spell draws.
+	unsigned reuse_warm = 0;
+	enum { ReuseWarmScanouts = 16 };
+	bool scanout_reuse = true;
+	const uint8_t *host_rdram = nullptr;
+	// The word-aligned host RDRAM range a scanout with these registers reads;
+	// false when it wraps or leaves RDRAM.
+	bool reuse_range(const uint32_t *regs, uint32_t &begin, uint32_t &end) const;
 
 	size_t rdram_offset = 0;
 	size_t rdram_size = 0;

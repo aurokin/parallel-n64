@@ -30,6 +30,8 @@
 #include "device.hpp"
 #include "rdp_common.hpp"
 #include "worker_thread.hpp"
+#include "rdram_write_log.hpp"
+#include <mutex>
 #include <unordered_set>
 
 namespace RDP
@@ -162,6 +164,19 @@ public:
 	// Counts the submissions that can write native hidden RDRAM (every flush
 	// that renders); a savestate reuses its last readback while it is unchanged.
 	uint64_t get_hidden_rdram_write_count() const { return hidden_rdram_writes.load(); }
+	// GPU writes to RDRAM and its copies, by native byte range, for VI scanout
+	// reuse (rdram_write_log.hpp). The command thread records them; the
+	// scanout thread queries and retires them.
+	RdramWriteLog::Overlap query_rdram_writes(uint32_t begin, uint32_t end, uint64_t since) const;
+	// Drops the writes that have landed in host-visible RDRAM, then queries:
+	// latest_tag is non-zero while a write to [begin, end) is in flight.
+	RdramWriteLog::Overlap query_rdram_writes_in_flight(uint32_t begin, uint32_t end);
+	void retire_rdram_writes();
+	// Any write the renderer does not see as a draw: power-on fills, hidden
+	// RDRAM loads, upscaled copies allocated, cleared or reseeded.
+	void record_rdram_write_all();
+	// The command thread processed the timeline signal `value`.
+	void note_timeline_signal(uint64_t value);
 	// Statistics: command buffers submitted to the GPU queue.
 	uint64_t get_queue_submit_count() const { return queue_submits.load(std::memory_order_relaxed); }
 	HiresReplacement &get_hires() { return hires; }
@@ -366,6 +381,8 @@ private:
 	unsigned buffer_instance = 0;
 	uint32_t base_primitive_index = 0;
 	std::atomic<uint64_t> hidden_rdram_writes{0};
+	RdramWriteLog rdram_writes;
+	mutable std::mutex rdram_writes_lock;
 	std::atomic<uint64_t> queue_submits{0};
 	unsigned pending_render_passes = 0;
 	unsigned pending_render_passes_upscaled = 0;

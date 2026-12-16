@@ -647,6 +647,14 @@ void deinit()
 		// a count of zero.
 		log_cb(RETRO_LOG_INFO, "RDP: %llu upscaled interlaced scanouts used their own field's registers.\n",
 		       (unsigned long long)stats.serrated_own_register_scanouts);
+		// Scanout reuse (VideoInterface::set_scanout_reuse): scanouts that
+		// returned the previous image, and those with the same inputs that
+		// drew because the GPU or the CPU had written the scanned range, or
+		// because no copy of the range had been kept yet.
+		log_cb(RETRO_LOG_INFO,
+		       "RDP: %llu VI scanouts reused; %llu not, after a GPU write; %llu not, after a CPU write; %llu not, with no copy kept.\n",
+		       (unsigned long long)stats.reused_scanouts, (unsigned long long)stats.reuse_gpu_written,
+		       (unsigned long long)stats.reuse_cpu_written, (unsigned long long)stats.reuse_cold);
 	}
 	// The renderer's outstanding work goes away with it.
 	rdram_guard_drain();

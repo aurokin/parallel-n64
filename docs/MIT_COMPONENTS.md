@@ -45,6 +45,7 @@ files that contain local modifications.
 | `parallel-rdp/rdp_scissor_policy.hpp` | `2d4ad38a` |
 | `parallel-rdp/rdp_tex_rect_policy.hpp` | `d850a45d` |
 | `parallel-rdp/rdp_triangle_setup_policy.hpp` | `cc320f8a` |
+| `parallel-rdp/rdram_write_log.hpp` | VI scanout reuse (2026-12-16) |
 | `parallel-rdp/shaders/hires_addressing.h` | `c6833754` |
 | `parallel-rdp/shaders/hires_mip_filter.h` | `051ec699` |
 | `parallel-rdp/texture_keying.hpp` | `7b1e276f` |

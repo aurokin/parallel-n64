@@ -696,6 +696,21 @@ add_test(NAME emu.unit.vi_weave_lavapipe.8x COMMAND emu_unit_vi_weave_lavapipe_t
 set_tests_properties(emu.unit.vi_weave_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900
   ENVIRONMENT VI_WEAVE_SCALES=8 LABELS heavy)
 
+# VI scanout reuse through the real VI: every step's image with reuse equals
+# the image without it, and reuse is taken exactly when expected. Lavapipe
+# only; skips without it.
+add_executable(emu_unit_vi_reuse_lavapipe_test emu_unit_vi_reuse_lavapipe_test.cpp)
+target_link_libraries(emu_unit_vi_reuse_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.vi_reuse_lavapipe COMMAND emu_unit_vi_reuse_lavapipe_test)
+set_tests_properties(emu.unit.vi_reuse_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+
+add_executable(emu_unit_rdram_write_log_test emu_unit_rdram_write_log_test.cpp)
+target_include_directories(emu_unit_rdram_write_log_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+)
+target_compile_features(emu_unit_rdram_write_log_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.rdram_write_log COMMAND emu_unit_rdram_write_log_test)
+
 # The upscaling factor fit through a CommandProcessor on lavapipe (128 MiB
 # storage buffer range), without the test-only override: the clamp as it
 # ships. Skips without lavapipe.

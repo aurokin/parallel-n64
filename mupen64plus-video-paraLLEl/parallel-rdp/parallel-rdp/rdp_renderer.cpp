@@ -674,6 +674,7 @@ void Renderer::reseed_upscaled_domain()
 	// The command ring has submitted the final replacement work. Use the
 	// renderer and VI fetch queue so a subsequent scanout sees the copies
 	// even if the game never renders into the displayed buffer again.
+	record_rdram_write_all();
 	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
 	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -705,6 +706,7 @@ void Renderer::update_hires_presented_pass(bool was_attached)
 		allocate_upscaled_domain(1);
 		break;
 	case detail::HiresPresentationAction::Release:
+		record_rdram_write_all();
 		upscaling_reference_rdram.reset();
 		upscaling_multisampled_rdram.reset();
 		upscaling_multisampled_hidden_rdram.reset();
@@ -721,6 +723,7 @@ void Renderer::set_rdram(Vulkan::Buffer *buffer, uint8_t *host_rdram, size_t off
 	rdram_offset = offset;
 	rdram_size = size;
 	is_host_coherent = coherent;
+	rdram_writes.set_rdram_size(uint32_t(size));
 	device->set_name(*rdram, "rdram");
 
 	if (!is_host_coherent)
@@ -859,6 +862,37 @@ void Renderer::begin_frame_context()
 	hires.begin_frame();
 }
 
+RdramWriteLog::Overlap Renderer::query_rdram_writes(uint32_t begin, uint32_t end, uint64_t since) const
+{
+	std::lock_guard<std::mutex> holder{rdram_writes_lock};
+	return rdram_writes.query(begin, end, since);
+}
+
+void Renderer::retire_rdram_writes()
+{
+	std::lock_guard<std::mutex> holder{rdram_writes_lock};
+	rdram_writes.retire([this](uint64_t tag) { return processor.timeline_reached(tag); });
+}
+
+RdramWriteLog::Overlap Renderer::query_rdram_writes_in_flight(uint32_t begin, uint32_t end)
+{
+	std::lock_guard<std::mutex> holder{rdram_writes_lock};
+	rdram_writes.retire([this](uint64_t tag) { return processor.timeline_reached(tag); });
+	return rdram_writes.query(begin, end, 0);
+}
+
+void Renderer::record_rdram_write_all()
+{
+	std::lock_guard<std::mutex> holder{rdram_writes_lock};
+	rdram_writes.record_all();
+}
+
+void Renderer::note_timeline_signal(uint64_t value)
+{
+	std::lock_guard<std::mutex> holder{rdram_writes_lock};
+	rdram_writes.signal(value);
+}
+
 void Renderer::flush_and_signal()
 {
 	flush_queues();
@@ -905,6 +939,7 @@ void Renderer::power_on(Vulkan::CommandBuffer &cmd)
 
 void Renderer::clear_upscaled_domain(Vulkan::CommandBuffer &cmd)
 {
+	record_rdram_write_all();
 	cmd.fill_buffer(*upscaling_reference_rdram, 0);
 	cmd.fill_buffer(*upscaling_multisampled_rdram, 0);
 	cmd.fill_buffer(*upscaling_multisampled_hidden_rdram, 0x03030303);
@@ -3257,6 +3292,15 @@ void Renderer::flush_queues()
 		return;
 	}
 	hidden_rdram_writes++;
+
+	// Every RDRAM write of this flush (both passes, the upscaled-domain
+	// updates, hidden RDRAM) lies in the bound colour and depth images, which
+	// the depth-blend pass bounds by width and deduced height.
+	{
+		std::lock_guard<std::mutex> holder{rdram_writes_lock};
+		rdram_writes.record(fb.addr, get_byte_size_for_bound_color_framebuffer());
+		rdram_writes.record(fb.depth_addr, get_byte_size_for_bound_depth_framebuffer());
+	}
 
 	if (!is_host_coherent)
 	{

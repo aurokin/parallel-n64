@@ -1550,10 +1550,13 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   # compiling section A's 155,360 operations (its code buffer grows 8 KB at
   # a time, each step a new mapping and a copy): 25 s alone on an idle host,
   # about twice that on a loaded one. 180 s is three times the loaded time.
-  # Its .block_jit variant compares with the pure interpreter instead and
-  # takes about 5 s.
+  # The .all_guarded variant does the same compiling (45-54 s alone under
+  # nice 19 at load 13-22 on 8 cores, against the default 60 s), so it gets
+  # the same limit. Its .block_jit variant compares with the pure
+  # interpreter instead and takes about 5-12 s.
   if(CPU_TEST_TIMEOUT LESS 180)
-    set_tests_properties(emu.unit.cpu_cop1_fast_paths PROPERTIES TIMEOUT 180)
+    set_tests_properties(emu.unit.cpu_cop1_fast_paths emu.unit.cpu_cop1_fast_paths.all_guarded
+      PROPERTIES TIMEOUT 180)
   endif()
 
   if(CPU_HARNESS_HOST STREQUAL "x64")

@@ -27,6 +27,7 @@
 #include "ri/rdram_guard.h"
 #include "si/pif.h"
 #include "libretro_memory.h"
+#include "core_options_log.h"
 
 /* Cxd4 RSP */
 #include "../mupen64plus-rsp-cxd4/config.h"
@@ -233,9 +234,10 @@ static void core_settings_autoselect_rsp_plugin(void)
 
 }
 
-static void setup_variables(void)
-{
-   struct retro_variable variables[] = {
+/* Every option the core defines, in SET_VARIABLES form: the first listed
+ * value is the default RetroArch supplies. Also the list the core reports in
+ * its "Core options" log lines (core_options_log.h). */
+static const struct retro_variable core_option_definitions[] = {
       { "parallel-n64-cpucore",
 #ifdef DYNAREC
 #if defined(IOS)
@@ -333,7 +335,10 @@ static void setup_variables(void)
       { "parallel-n64-64dd-hardware",
          "64DD Hardware; disabled|enabled" },
       { NULL, NULL },
-   };
+};
+
+static void setup_variables(void)
+{
 
    static const struct retro_controller_description port[] = {
       { "Controller", RETRO_DEVICE_JOYPAD },
@@ -349,7 +354,7 @@ static void setup_variables(void)
       { 0, 0 }
    };
 
-   environ_cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables);
+   environ_cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)core_option_definitions);
    environ_cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
    environ_cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)subsystems);
 }
@@ -863,6 +868,33 @@ void retro_deinit(void)
 }
 
 
+static void log_core_options_line(void *ctx, const char *line)
+{
+   (void)ctx;
+   if (log_cb)
+      log_cb(RETRO_LOG_INFO, "%s\n", line);
+}
+
+/* Logs the option set at content load and again whenever it changes, so a
+ * run's record shows what the core ran with (tools/regression/option_profiles.py). */
+static void report_core_options(bool startup)
+{
+   static char last[8192];
+   static char snapshot[8192];
+   if (!environ_cb)
+      return;
+   if (!core_options_snapshot(core_option_definitions, environ_cb, snapshot, sizeof(snapshot)))
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_WARN, "Core options: the option report does not fit its buffer.\n");
+      return;
+   }
+   if (!startup && !strcmp(snapshot, last))
+      return;
+   core_options_emit(snapshot, startup ? "load" : "change", log_core_options_line, NULL);
+   memcpy(last, snapshot, sizeof(last));
+}
+
 void update_variables(bool startup)
 {
    struct retro_variable var;
@@ -1166,7 +1198,7 @@ void update_variables(bool startup)
       }
    }
 
-
+   report_core_options(startup);
 }
 
 static void format_saved_memory(void)

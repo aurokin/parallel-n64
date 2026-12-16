@@ -503,6 +503,12 @@ static void configure_hires(bool startup)
 		       detail::hires_min_update_after_bind_sampled_images());
 	}
 
+	// How the pack is found decides what a run proves: an override path skips
+	// the shipped system-directory lookup. The runners' options gate reads this.
+	if (hires_textures && hires_capabilities_ok)
+		log_cb(RETRO_LOG_INFO, "Hi-res pack lookup: %s.\n",
+		       override_path && *override_path ? "override (PARALLEL_RDP_HIRES_CACHE_PATH)" : "system-directory");
+
 	if (!hires_capabilities_ok)
 	{
 		discard_search = pending_search.valid();

@@ -47,6 +47,63 @@ void print_pif(struct pif* pif)
 }
 #endif
 
+/* Bytes, from the transmit-length byte on, that the handler for the command
+ * at ram[i] reads or writes. The handlers use fixed offsets whatever lengths
+ * the frame gives (a Controller Pak read stores 32 bytes and a CRC at cmd[5]
+ * to cmd[37]), so the frame's own lengths are not enough to bound them. */
+static unsigned pif_command_footprint(const uint8_t* cmd, int channel)
+{
+   const unsigned lengths = 2u + cmd[0] + (cmd[1] & 0x3F);
+   unsigned handler;
+
+   if (channel < 4)
+   {
+      switch (cmd[2])
+      {
+         case PIF_CMD_STATUS: case PIF_CMD_RESET: handler = 6; break;
+         case PIF_CMD_CONTROLLER_READ: handler = 7; break;
+         case PIF_CMD_PAK_READ: case PIF_CMD_PAK_WRITE: handler = 38; break;
+         default: handler = 3; break;
+      }
+   }
+   else
+   {
+      switch (cmd[2])
+      {
+         case PIF_CMD_STATUS: case PIF_CMD_AF_RTC_STATUS: handler = 6; break;
+         case PIF_CMD_EEPROM_READ: case PIF_CMD_EEPROM_WRITE: handler = 12; break;
+         case PIF_CMD_AF_RTC_READ: handler = 13; break;
+         default: handler = 3; break;
+      }
+   }
+   return lengths > handler ? lengths : handler;
+}
+
+/* A command whose handler would reach past PIF RAM ends the frame. Without
+ * this a command late in the frame wrote into the controller records that
+ * follow `ram` in struct pif (a pak read at byte 40 put its CRC into the top
+ * bytes of controllers[0].user_data), and the next poll of port 1 crashed. */
+static int pif_command_fits(const struct pif* pif, int i, int channel)
+{
+   static int warned;
+   unsigned footprint;
+
+   if (i + 3 > PIF_RAM_SIZE)
+      return 0;
+   footprint = pif_command_footprint(&pif->ram[i], channel);
+   if (i + footprint <= PIF_RAM_SIZE)
+      return 1;
+   /* Once per session: a game that does this may do it every frame. */
+   if (!warned)
+   {
+      warned = 1;
+      DebugMessage(M64MSG_WARNING,
+            "PIF: command %02x on channel %d at byte %d needs %u bytes, past the end of PIF RAM; frame ended",
+            pif->ram[i + 2], channel, i, footprint);
+   }
+   return 0;
+}
+
 static void process_cart_command(struct pif* pif, uint8_t* cmd)
 {
    switch (cmd[2])
@@ -227,7 +284,7 @@ void update_pif_write(struct si_controller *si)
          case 0xFF:
             break;
          default:
-            if (!(pif->ram[i] & 0xC0))
+            if (!(pif->ram[i] & 0xC0) && pif_command_fits(pif, i, channel))
             {
                if (channel < 4)
                {
@@ -326,7 +383,7 @@ void update_pif_read(struct si_controller *si)
          case 0xB8:
             break;
          default:
-            if (!(pif->ram[i] & 0xC0))
+            if (!(pif->ram[i] & 0xC0) && pif_command_fits(pif, i, channel))
             {
                if (channel < 4)
                {

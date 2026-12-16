@@ -175,6 +175,25 @@ target_include_directories(emu_unit_controller_pak_test PRIVATE
 target_compile_features(emu_unit_controller_pak_test PRIVATE c_std_99)
 add_test(NAME emu.unit.controller_pak COMMAND emu_unit_controller_pak_test)
 
+add_executable(emu_unit_pif_bounds_test
+  emu_unit_pif_bounds_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/pif.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/si_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/game_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/mempak.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/rumblepak.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
+)
+target_include_directories(emu_unit_pif_bounds_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro"
+)
+target_compile_definitions(emu_unit_pif_bounds_test PRIVATE M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__)
+target_compile_features(emu_unit_pif_bounds_test PRIVATE c_std_99)
+add_test(NAME emu.unit.pif_bounds COMMAND emu_unit_pif_bounds_test)
+
 add_executable(emu_unit_rom_settings_test
   emu_unit_rom_settings_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/md5.c"

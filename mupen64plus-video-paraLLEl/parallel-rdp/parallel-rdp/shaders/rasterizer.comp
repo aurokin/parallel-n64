@@ -78,10 +78,11 @@ layout(set = 0, binding = 7, std430) readonly buffer TMEM8
     TMEMInstance8Mem instances[];
 } tmem8;
 
+// The tile records (TileInfoMem), read as plain words by load_tile_info.h.
 layout(set = 0, binding = 8, std430) readonly buffer TileInfoBuffer
 {
-    TileInfoMem elems[];
-} tile_infos;
+    uint words[];
+} tile_info_words;
 #include "load_tile_info.h"
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT

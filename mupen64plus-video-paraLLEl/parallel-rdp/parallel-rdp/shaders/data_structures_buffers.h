@@ -96,10 +96,11 @@ layout(set = 1, binding = 6, std430) readonly buffer StateIndicesBuffer
 	InstanceIndicesMem elems[];
 } state_indices;
 
+// The tile records (TileInfoMem), read as plain words by load_tile_info.h.
 layout(set = 1, binding = 7, std430) readonly buffer TileInfoBuffer
 {
-	TileInfoMem elems[];
-} tile_infos;
+	uint words[];
+} tile_info_words;
 #include "load_tile_info.h"
 
 layout(set = 1, binding = 8, std430) readonly buffer SpanSetups

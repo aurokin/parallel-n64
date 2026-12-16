@@ -268,8 +268,11 @@ Written in every state, 24 payload bytes, little-endian:
 The body holds the two buffers' lengths and durations and AI_STATUS's busy
 and full bits. With device time the duration of the buffer in progress is in
 master units; without, both are in Count. The body has no slot for the
-addresses: a core without device time reloads both from AI_DRAM_ADDR, as it
-always has, and ignores the two in this chunk.
+addresses, so a load takes both from this chunk, with or without device time.
+(Before 2026-12-16 a core without device time ignored them and reloaded both
+from AI_DRAM_ADDR, which with two buffers queued is the waiting buffer's: the
+rest of the buffer playing was never handed over and the waiting one was
+handed over twice.)
 
 A state without `PRAI`, or with a version this core does not know, loads
 with the addresses from AI_DRAM_ADDR and no carry. A buffer in flight in a

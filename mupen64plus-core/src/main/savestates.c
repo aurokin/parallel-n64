@@ -496,10 +496,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.ai.fifo[0].length       = GETDATA(curr, uint32_t);
    g_dev.ai.last_read       = GETDATA(curr, uint32_t);
 
-   /* best effort initialization of fifo addresses...
-    * You might get a small sound "pop" because address might be wrong.
-    * Proper initialization requires changes to savestate format
-    */
+   /* The body has no slot for the buffers' addresses; PRAI (read below)
+    * carries them. A state without PRAI gets both from AI_DRAM_ADDR, which is
+    * the waiting buffer's when two are queued. */
    g_dev.ai.fifo[0].address = g_dev.ai.regs[AI_DRAM_ADDR_REG];
    g_dev.ai.fifo[1].address = g_dev.ai.regs[AI_DRAM_ADDR_REG];
    g_dev.ai.samples_format_changed = 1;
@@ -674,15 +673,16 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.vi.field_ended       = flags & 1;
       g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
    }
-   /* The body restores both buffer addresses from AI_DRAM_ADDR, as the main
-    * line does; device time needs the buffers' own. */
+   /* The buffers' own addresses, with or without device time: from
+    * AI_DRAM_ADDR alone, a load with two buffers queued would hand over the
+    * waiting buffer in place of the rest of the one playing. */
    {
       const unsigned char *ai = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, ai_chunk_magic,
                AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD);
       mclock_t end;
 
-      if (ai && g_dev.ai.device_time)
+      if (ai)
       {
          g_dev.ai.fifo[0].address = read_le32(ai);
          g_dev.ai.fifo[1].address = read_le32(ai + 4);

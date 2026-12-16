@@ -352,6 +352,8 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 		// Decode jobs read the outgoing provider; the caller may clear or
 		// reload it as soon as this returns.
 		hires_loader.reset(0, 0, hires_load_policy);
+		// The drain left nothing reserved; a new provider starts a new count.
+		hires_settle = {};
 		// The command ring has submitted the outgoing batches. Retire the
 		// entire pool and its images through Granite's frame context. No
 		// descriptor is rewritten, so in-flight readers need no idle wait.
@@ -423,8 +425,14 @@ void HiresReplacement::begin_frame()
 		hires_frame++;
 		hires_residency_status.load_ms_frame = 0;
 		const uint64_t start = Util::get_current_time_nsecs();
+		const auto settle = hires_settle.boundary(hires_loader.residency_policy().reserved_count != 0);
 		hires_loader.pump(hires_frame, hires_upload_bytes_per_frame);
 		account_hires_load_time(start);
+		if (!settle.settled)
+			hires_residency_status.unsettled_frames++;
+		else if (settle.unsettled_run)
+			LOGI("Hi-res loading settled: frame=%llu unsettled_frames=%llu.\n",
+			     (unsigned long long)(hires_frame - 1), (unsigned long long)settle.unsettled_run);
 	}
 }
 
@@ -699,8 +707,9 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	const auto &r = hires_residency_status;
 	const auto &residency = hires_loader.residency_policy();
 	// resident_bytes includes reservations; `pending` counts them. Fields after
-	// heap_budget were added with the loader's wait policies (ADR-0029).
-	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f.\n",
+	// heap_budget were added with the loader's wait policies (ADR-0029);
+	// unsettled_frames is always zero under sync.
+	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu.\n",
 	     label, detail::hires_load_policy_name(hires_loader.load_policy()),
 	     (unsigned long long)r.budget, residency.resident_count,
 	     (unsigned long long)residency.resident_bytes, (unsigned long long)r.high_water_bytes,
@@ -710,7 +719,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     r.load_ms_total, r.load_ms_max_frame,
 	     (unsigned long long)heap.heapUsage[hires_heap_index], (unsigned long long)heap.heapBudget[hires_heap_index],
 	     residency.reserved_count, (unsigned long long)r.refused_deferred,
-	     (unsigned long long)r.pending_frames_max, r.load_ms_worker);
+	     (unsigned long long)r.pending_frames_max, r.load_ms_worker, (unsigned long long)r.unsettled_frames);
 	uint64_t strong_computations = 0, strong_memo_hits = 0;
 	for (const auto &memo : hires_strong_memo)
 	{
@@ -1706,13 +1715,7 @@ void HiresReplacement::evict_hires_slot(uint32_t slot)
 void HiresReplacement::bind_hires_slot(uint32_t slot)
 {
 	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
-	{
-		if (pending_bindings[i].repl_desc_index == slot)
-		{
-			tiles[i].replacement = pending_bindings[i];
-			pending_bindings[i] = {};
-		}
-	}
+		detail::promote_hires_waiting_binding(slot, tiles[i].replacement, pending_bindings[i]);
 }
 
 // The slot's load failed or was abandoned before any descriptor named it.
@@ -2114,8 +2117,7 @@ void HiresReplacement::apply_hires_tile_binding(unsigned tile, const Replacement
 	binding.repl_desc_index = state.vk_image_index;
 	// Only a resident image may reach the rasterizer. Until then the binding
 	// waits here and the tile draws with the game's texture.
-	const bool resident = hires_loader.resident(state.vk_image_index);
-	tiles[tile].replacement = resident ? binding : TileReplacementMeta();
-	pending_bindings[tile] = resident ? TileReplacementMeta() : binding;
+	detail::split_hires_tile_binding(binding, hires_loader.resident(state.vk_image_index),
+	                                 tiles[tile].replacement, pending_bindings[tile]);
 }
 }

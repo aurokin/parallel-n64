@@ -45,9 +45,10 @@ namespace detail
 {
 enum class HiresLoadPolicy { Sync, Async };
 
-// Async stays opt-in until the long pack-on session in ADR-0029's verification
-// has run. Regression lanes pin Sync either way.
-constexpr HiresLoadPolicy HiresDefaultLoadPolicy = HiresLoadPolicy::Sync;
+// What a player gets (ADR-0029, 2026-12-16 amendment): no frame waits for a
+// replacement. Every harness run selects Sync explicitly, so this default never
+// reaches a gating capture.
+constexpr HiresLoadPolicy HiresDefaultLoadPolicy = HiresLoadPolicy::Async;
 
 // Mip-chain bytes that may be reserved but not yet uploaded under Async. One
 // request is always accepted when nothing is pending, whatever its size.
@@ -71,6 +72,64 @@ inline const char *hires_load_policy_name(HiresLoadPolicy policy)
 {
 	return policy == HiresLoadPolicy::Async ? "async" : "sync";
 }
+
+// The owner keeps each tile's binding in two halves: `visible`, which the
+// rasterizer reads, and `waiting`, which holds a binding whose slot is
+// reserved but not resident yet. At most one of the two is set. A slot reaches
+// `visible` only once resident, that is with its whole mip chain uploaded and
+// its descriptor written, so a draw samples either the game's texture or the
+// complete replacement, never a partial one.
+template <typename Binding>
+inline void split_hires_tile_binding(const Binding &binding, bool resident, Binding &visible, Binding &waiting)
+{
+	visible = resident ? binding : Binding();
+	waiting = resident ? Binding() : binding;
+}
+
+// The loader made `slot` resident: a binding waiting for it becomes visible.
+template <typename Binding>
+inline void promote_hires_waiting_binding(uint32_t slot, Binding &visible, Binding &waiting)
+{
+	if (waiting.repl_desc_index == slot)
+	{
+		visible = waiting;
+		waiting = Binding();
+	}
+}
+
+// Tells, at each frame boundary, whether the frame that just ended was settled
+// (ADR-0029, settled-panel gate): no slot was reserved at its end, before the
+// boundary's uploads. Only pump() and drain() release a reservation, and both
+// run between frames, so none at the end means none at any point in the frame:
+// every replacement its draws resolved was already resident, no binding was
+// waiting, and the frame presents what Sync presents for the same draws. Under
+// Sync no request returns with its slot still reserved, so every frame is
+// settled.
+class HiresSettleTracker
+{
+public:
+	struct Boundary
+	{
+		bool settled;
+		// Unsettled frames just before this settled one; zero otherwise.
+		uint64_t unsettled_run;
+	};
+
+	Boundary boundary(bool reserved_at_frame_end)
+	{
+		if (reserved_at_frame_end)
+		{
+			run++;
+			return { false, 0 };
+		}
+		const uint64_t ended = run;
+		run = 0;
+		return { true, ended };
+	}
+
+private:
+	uint64_t run = 0;
+};
 
 // Called on the drawing thread while a request, pump() or drain() runs.
 struct HiresLoaderHost

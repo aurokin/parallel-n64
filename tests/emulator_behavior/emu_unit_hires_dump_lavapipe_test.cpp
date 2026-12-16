@@ -254,6 +254,10 @@ int main(int argc, char **argv)
 	}
 	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
 	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
+	// The reloaded dump is checked in the frame that first binds it, which
+	// only sync loading makes resident in time; the player default (async)
+	// would show native until a later frame boundary.
+	setenv("PARALLEL_RDP_HIRES_LOAD", "sync", 1);
 
 	Vulkan::Context context;
 	Vulkan::Device device;

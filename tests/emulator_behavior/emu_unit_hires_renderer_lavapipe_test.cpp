@@ -21,6 +21,11 @@
 // Without the table bound or uploaded the shader reads zeros, every
 // replacement tap lands on texel (0, 0), and R and G no longer match.
 //
+// Those draws select sync loading, so the replacement is resident in the
+// frame that binds it. A last case selects async, the player default, and
+// draws frame after frame until the replacement settles: the settled-panel
+// gate of the ADR-0029 amendment, checked on the real renderer.
+//
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
 #include "rdp_device.hpp"
@@ -269,6 +274,93 @@ std::vector<RGBA> scan(CommandProcessor &cp, uint32_t fb_addr, unsigned &width, 
 	cp.scanout_sync(colors, width, height, opts);
 	return colors;
 }
+
+// The player default (async, ADR-0029 amendment) on the real renderer. Under
+// async a replacement becomes resident only at a frame boundary, so the frame
+// that first binds it must present the native texture, whole. Each frame
+// draws the same rectangle; begin_frame_context() ends it, and the renderer's
+// unsettled_frames counter says whether a replacement was still loading at
+// its end. The settled-panel gate: every frame presents either the native
+// texture or the replacement, never a mix; a settled frame presents the
+// replacement exactly as sync does; and a frame that presents native is
+// counted unsettled.
+void check_async_settles(CommandProcessor &cp, const Draw &d, uint32_t fb_addr, const std::string &pack)
+{
+	const uint8_t native_b = uint8_t(NATIVE_B << 3), replacement_b = uint8_t(REPLACEMENT_B & 0xf8);
+	const uint32_t off_addr = fb_addr, on_addr = fb_addr + 0x10000;
+	cp.configure_hires_replacement(false, {});
+	draw(cp, d, off_addr);
+	unsigned off_w = 0, off_h = 0;
+	const std::vector<RGBA> off = scan(cp, off_addr, off_w, off_h);
+
+	setenv("PARALLEL_RDP_HIRES_LOAD", "async", 1);
+	cp.configure_hires_replacement(true, { pack });
+	setenv("PARALLEL_RDP_HIRES_LOAD", "sync", 1);
+	if (cp.get_hires_pack_status().state != HiresPackState::Loaded)
+	{
+		fail("async: pack did not load");
+		return;
+	}
+
+	// 2000 frames 1 ms apart bound the wait for one 32x32 decode.
+	const unsigned max_frames = 2000;
+	unsigned frame = 0, native_frames = 0;
+	bool replaced = false;
+	for (; frame < max_frames && !replaced; frame++)
+	{
+		draw(cp, d, on_addr);
+		unsigned w = 0, h = 0;
+		const std::vector<RGBA> on = scan(cp, on_addr, w, h);
+		if (w != off_w || h != off_h || on.empty())
+		{
+			fail("async: scanout sizes differ or are empty");
+			return;
+		}
+		unsigned textured = 0, native = 0, replacement = 0, rg_diffs = 0;
+		for (size_t i = 0; i < on.size(); i++)
+		{
+			rg_diffs += off[i].r != on[i].r || off[i].g != on[i].g;
+			if (off[i].b != native_b)
+				continue;
+			textured++;
+			native += on[i].b == native_b;
+			replacement += on[i].b == replacement_b;
+		}
+		const uint64_t unsettled_before = cp.get_hires_residency_status().unsettled_frames;
+		cp.begin_frame_context();
+		const bool settled = cp.get_hires_residency_status().unsettled_frames == unsettled_before;
+
+		const std::string at = "async frame " + std::to_string(frame) + ": ";
+		if (rg_diffs || textured < FB_DIM * FB_DIM || (native != textured && replacement != textured))
+		{
+			fprintf(stderr, "%stextured %u native %u replacement %u R/G differences %u\n", at.c_str(), textured,
+			        native, replacement, rg_diffs);
+			fail(at + "presented neither the whole native texture nor the whole replacement");
+			return;
+		}
+		if (native == textured)
+		{
+			native_frames++;
+			if (settled)
+				fail(at + "presented native while counted settled");
+		}
+		else
+		{
+			replaced = true;
+			if (!frame)
+				fail(at + "the replacement was resident before any frame boundary");
+			if (!settled)
+				fail(at + "presented the replacement but was counted unsettled");
+		}
+		if (!replaced)
+			usleep(1000);
+	}
+	printf("async: %u native frame(s), then the replacement in frame %u\n", native_frames, frame - 1);
+	if (!replaced)
+		fail("async: the replacement never became resident");
+	if (!native_frames)
+		fail("async: no frame presented native before the replacement settled");
+}
 }
 
 int main()
@@ -282,6 +374,10 @@ int main()
 	// Only lavapipe: this test must never take a hardware GPU.
 	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
 	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
+	// Each pack-on draw is checked in the frame that first binds the
+	// replacement, which only sync loading makes resident in time; the
+	// player default (async) would show native until a later frame boundary.
+	setenv("PARALLEL_RDP_HIRES_LOAD", "sync", 1);
 
 	const char *tmp_root = getenv("TMPDIR");
 	std::string dir_template = std::string(tmp_root && *tmp_root ? tmp_root : "/tmp") + "/emu-hires-renderer-XXXXXX";
@@ -420,6 +516,8 @@ int main()
 				if (rg_diffs)
 					fail(std::string(d.name) + ": replacement addressing differs from native addressing");
 			}
+			if (!failures)
+				check_async_settles(*cp, draws[0], fb, pack);
 		}
 	}
 	free(rdram);

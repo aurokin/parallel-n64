@@ -207,7 +207,7 @@ public:
 	// Configuration. These survive attach().
 	void configure_gpu_budget(unsigned option_mb);
 	// Selects the loader's wait policy for the next attach: the built-in
-	// default, or PARALLEL_RDP_HIRES_LOAD=sync|async.
+	// default (async), or PARALLEL_RDP_HIRES_LOAD=sync|async.
 	void configure_loading();
 	const HiresResidencyStatus &residency_status() const { return hires_residency_status; }
 	void set_gliden64_compat_crc(bool enable);
@@ -489,6 +489,7 @@ private:
 	detail::HiresLoadPolicy hires_load_policy = detail::HiresDefaultLoadPolicy;
 	uint64_t hires_upload_bytes_per_frame = detail::HiresUploadBytesPerFrame;
 	uint64_t hires_frame = 0;
+	detail::HiresSettleTracker hires_settle;
 	unsigned hires_heap_index = 0;
 	bool hires_memory_budget_supported = false;
 	// Owns the slot table, the residency accounting and the decode worker.

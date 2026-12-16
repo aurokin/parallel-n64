@@ -520,6 +520,10 @@ int main(int argc, char **argv)
 	// Only lavapipe: this test must never take a hardware GPU.
 	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
 	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
+	// The replacement's LOD is read in the frame that first binds it, which
+	// only sync loading makes resident in time; the player default (async)
+	// would sample native until a later frame boundary.
+	setenv("PARALLEL_RDP_HIRES_LOAD", "sync", 1);
 
 	const char *tmp_root = getenv("TMPDIR");
 	std::string dir_template = std::string(tmp_root && *tmp_root ? tmp_root : "/tmp") + "/emu-hires-lod-XXXXXX";

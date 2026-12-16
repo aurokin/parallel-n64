@@ -603,6 +603,10 @@ int main(int argc, char **argv)
 	// Only lavapipe: this test must never take a hardware GPU.
 	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
 	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
+	// Each pack-on draw is checked in the frame that first binds the
+	// replacement, which only sync loading makes resident in time; the
+	// player default (async) would show native until a later frame boundary.
+	setenv("PARALLEL_RDP_HIRES_LOAD", "sync", 1);
 
 	if (!Vulkan::Context::init_loader(nullptr))
 	{

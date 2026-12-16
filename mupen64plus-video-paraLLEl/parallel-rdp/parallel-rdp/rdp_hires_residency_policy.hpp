@@ -219,6 +219,9 @@ struct HiresResidencyStatus
 	// Requests turned away at the loader's pending-bytes cap, and the longest a
 	// reservation waited for its image, in frames (both zero when loads wait).
 	uint64_t refused_deferred = 0, pending_frames_max = 0;
+	// Frames that were not settled (HiresSettleTracker): a draw in them may
+	// have shown the game's texture where Sync shows a replacement.
+	uint64_t unsettled_frames = 0;
 	// Time the drawing thread spent loading: the whole load when it waits,
 	// reservation and upload otherwise. load_ms_worker is the worker's decode time.
 	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0, load_ms_worker = 0;

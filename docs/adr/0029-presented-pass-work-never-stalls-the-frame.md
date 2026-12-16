@@ -2,7 +2,8 @@
 
 - Status: Accepted; the `sync` qualification passed on 2026-12-12 (see
   Runtime qualification). `sync` stays the default wait policy until the
-  `async` gates pass
+  `async` gates pass. Amended 2026-12-16: `async` is the default, every
+  harness run selects `sync` (see the amendment)
 - Date: 2026-12-11
 
 ## Context
@@ -201,4 +202,66 @@ the probe removal, with specialized pipelines pinned in on mode:
 
 The `async` gates (a long pack-on session under the automatic budget, and
 settled-panel capture equality) are not yet run; they decide the default.
+
+## Amendment (2026-12-16): `async` by default, `sync` in every harness run
+
+Decided before the long session under Verification has run, so this
+replaces the condition in decision 2 under which `async` was to become the
+default.
+
+1. **The built-in policy is `async`.** A player's frame never waits for a
+   replacement. `PARALLEL_RDP_HIRES_LOAD=sync` still selects the other policy.
+   There is no core option for it; a platform without environment variables
+   gets `async`.
+2. **Every harness run selects `sync` explicitly**, so no lane runs the
+   default by accident and every existing capture reference stays valid. The
+   regression runner pins it in both modes and replaces any inherited value;
+   its records keep the policy requested and the `mode=` the core reported,
+   and the `hires.load_policy` gate fails an on-mode session whose core ran
+   another. The benchmark runner pins it in every Linux process, checks it
+   on pack cells and refuses to compare summaries taken under different
+   policies. Both adapters default a session to `sync` when the caller has
+   not chosen. An `async` run is always an explicit choice and its own
+   condition.
+3. **The settled-panel gate**, made exact. A frame is *settled* when no slot
+   is reserved at its end, before the next boundary's uploads. Only the
+   frame-boundary upload and a drain release a reservation, so a frame that
+   ends with none had none at any point: every replacement its draws resolved
+   was resident when they resolved it and no binding was waiting. The gate
+   holds when:
+   - **in every frame**, a draw samples either the game's texture or the
+     whole replacement. A slot reaches the rasterizer's binding only once it
+     is resident, that is with its full mip chain uploaded and its descriptor
+     written; a reserved, decoding or decoded-but-not-uploaded slot never
+     does;
+   - **in every settled frame**, the presented output equals what `sync`
+     presents for the same draws. The exceptions are those under "What is
+     deterministic": a failed load and a saturated budget.
+
+   Under `sync` every frame is settled. The residency summary appends
+   `unsettled_frames`, always zero under `sync`, and the core logs
+   `Hi-res loading settled: frame=N unsettled_frames=K` when a run of unsettled
+   frames ends. A capture taken after that line, with no unsettled frame since,
+   is a settled panel and can be compared with the `sync` capture of the same
+   frame. `frame` counts the renderer's frame boundaries, not emulated frames.
+
+Verified: `emu.unit.hires_loader` drives the loader, the binding split the
+renderer uses and the settle tracker with images whose every texel is
+checked. It covers a half-decoded image held for six frames, an image left
+over the per-frame upload budget, failed decodes and uploads, a tile bound
+once and drawn in later frames, and a scripted scene under `sync`, a prompt
+`async` worker and a stalled one: every settled frame equals `sync`, and
+every other draw shows `sync`'s replacement or the game's texture.
+`emu.unit.hires_renderer_lavapipe` checks the same gate through the real
+renderer on lavapipe: under `async` the frame that binds the replacement
+presents the whole native texture and is counted unsettled, and the next
+presents the whole replacement, counted settled, equal to the `sync` draw.
+The runner, benchmark and adapter contracts cover the forcing.
+
+Not verified: settled-panel capture equality on a running core, the long
+session at 4x under the automatic budget, and whether the GPU can ever read
+an uploaded image before its copy completes under `async`. That ordering is
+Granite's upload synchronisation, the same as under `sync`; only the moment
+of upload differs, so synchronisation validation should run once under
+`async`.
 

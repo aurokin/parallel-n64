@@ -404,6 +404,328 @@ void test_resolution_is_independent_of_policy_and_timing()
 	      stalled.held[3] && stalled.held[6],
 	      "a failing key holds its reservation only until its decode has failed");
 }
+
+// What a player gets when no harness selects a policy.
+void test_default_policy_is_async()
+{
+	check(HiresDefaultLoadPolicy == HiresLoadPolicy::Async, "the built-in wait policy is async");
+	check(parse_hires_load_policy(nullptr, HiresDefaultLoadPolicy) == HiresLoadPolicy::Async &&
+	      parse_hires_load_policy("", HiresDefaultLoadPolicy) == HiresLoadPolicy::Async,
+	      "an unset PARALLEL_RDP_HIRES_LOAD gives async");
+	check(parse_hires_load_policy("sync", HiresDefaultLoadPolicy) == HiresLoadPolicy::Sync,
+	      "a harness still selects sync explicitly");
+}
+
+// The settled-panel gate, end to end on the drawing thread's side: the real
+// loader, the real visible/waiting split and the real settle tracker, with
+// images whose every texel is checked. A draw "presents" what its tile's
+// visible binding names: the uploaded image, or the game's texture when none.
+constexpr unsigned PanelTiles = 8;
+constexpr unsigned PanelTexels = 64;
+constexpr uint64_t PanelImageBytes = PanelTexels * 4;
+
+uint32_t panel_texel(uint32_t key, unsigned i)
+{
+	return key * 1000 + i + 1;
+}
+
+std::vector<uint32_t> panel_image(uint32_t key)
+{
+	std::vector<uint32_t> texels(PanelTexels);
+	for (unsigned i = 0; i < PanelTexels; i++)
+		texels[i] = panel_texel(key, i);
+	return texels;
+}
+
+struct PanelImage
+{
+	uint32_t key = 0;
+	std::vector<uint32_t> texels;
+};
+
+// Stands in for TileReplacementMeta: the split and promotion read only the slot.
+struct PanelBinding
+{
+	uint32_t repl_desc_index = HiresInvalidSlot;
+	uint32_t key = 0;
+};
+
+using PanelLoader = HiresLoader<uint32_t, std::hash<uint32_t>, PanelImage>;
+
+struct PanelRig
+{
+	HiresResidencyStatus status;
+	PanelBinding visible[PanelTiles], waiting[PanelTiles];
+	// What each slot's descriptor shows; empty until an upload writes it.
+	std::vector<std::vector<uint32_t>> gpu;
+	std::set<uint32_t> failing_uploads, failing_decodes;
+	// Decodes of these keys stop half-written until the gate opens.
+	std::set<uint32_t> gated;
+	Gate gate;
+	unsigned uploads = 0, reservations = 0;
+	// Decodes the worker has finished, failed ones included.
+	std::atomic<unsigned> decodes_done{ 0 };
+	HiresSettleTracker settle;
+	PanelLoader loader;
+
+	PanelRig(HiresLoadPolicy policy)
+		: gpu(16),
+		  loader(status,
+		         { [this](uint32_t slot) {
+			           gpu[slot].clear();
+			           for (unsigned t = 0; t < PanelTiles; t++)
+				           if (visible[t].repl_desc_index == slot)
+					           visible[t] = {};
+		           },
+		           [this](uint32_t slot) {
+			           for (unsigned t = 0; t < PanelTiles; t++)
+				           promote_hires_waiting_binding(slot, visible[t], waiting[t]);
+		           },
+		           [this](uint32_t slot) {
+			           for (unsigned t = 0; t < PanelTiles; t++)
+				           if (waiting[t].repl_desc_index == slot)
+					           waiting[t] = {};
+		           } },
+		         [this](uint32_t slot, PanelImage &image) {
+			         check(image.texels == panel_image(image.key), "only a complete image is ever uploaded");
+			         if (failing_uploads.count(image.key))
+				         return false;
+			         gpu[slot] = image.texels;
+			         uploads++;
+			         return true;
+		         })
+	{
+		loader.reset(16, 0, policy);
+	}
+
+	PanelLoader::Decode decode(uint32_t key)
+	{
+		const bool ok = !failing_decodes.count(key);
+		Gate *hold = gated.count(key) ? &gate : nullptr;
+		std::atomic<unsigned> *done = &decodes_done;
+		return [key, ok, hold, done](PanelImage &image) {
+			image.key = key;
+			image.texels.assign(PanelTexels, 0);
+			for (unsigned i = 0; i < PanelTexels / 2; i++)
+				image.texels[i] = panel_texel(key, i);
+			if (hold)
+				hold->pass();
+			for (unsigned i = PanelTexels / 2; i < PanelTexels; i++)
+				image.texels[i] = panel_texel(key, i);
+			done->fetch_add(1);
+			return ok;
+		};
+	}
+
+	// One draw on `tile` sampling `key`, as HiresReplacement resolves and binds
+	// it. Returns what the draw presents: the replacement's texels or, for the
+	// game's texture, nothing.
+	std::vector<uint32_t> draw(unsigned tile, uint32_t key, uint64_t frame)
+	{
+		uint32_t slot = loader.find(key, frame);
+		if (slot == HiresInvalidSlot)
+		{
+			const auto request = loader.request(key, PanelImageBytes, frame, decode(key));
+			slot = request.slot;
+			reservations += request.reserved_now;
+		}
+		if (slot == HiresInvalidSlot)
+			visible[tile] = waiting[tile] = {};
+		else
+		{
+			PanelBinding binding;
+			binding.repl_desc_index = slot;
+			binding.key = key;
+			split_hires_tile_binding(binding, loader.resident(slot), visible[tile], waiting[tile]);
+		}
+		return present(tile);
+	}
+
+	// A draw on `tile` with its binding as it stands.
+	std::vector<uint32_t> present(unsigned tile) const
+	{
+		check_visible();
+		return visible[tile].repl_desc_index == HiresInvalidSlot ? std::vector<uint32_t>() : gpu[visible[tile].repl_desc_index];
+	}
+
+	// Frame boundary, as HiresReplacement::begin_frame runs it. Returns whether
+	// the frame that just ended was settled.
+	bool boundary(uint64_t frame, uint64_t upload_budget)
+	{
+		const bool settled = settle.boundary(loader.residency_policy().reserved_count != 0).settled;
+		loader.pump(frame, upload_budget);
+		check_visible();
+		return settled;
+	}
+
+	// The invariant the gate rests on: a visible binding names a resident
+	// slot whose descriptor shows the whole image of the key it was bound for.
+	void check_visible() const
+	{
+		for (unsigned t = 0; t < PanelTiles; t++)
+		{
+			const auto slot = visible[t].repl_desc_index;
+			check(visible[t].repl_desc_index == HiresInvalidSlot || waiting[t].repl_desc_index == HiresInvalidSlot,
+			      "a tile is never both visible and waiting");
+			if (slot == HiresInvalidSlot)
+				continue;
+			check(loader.resident(slot), "only a resident slot is visible");
+			check(gpu[slot] == panel_image(visible[t].key), "a visible slot shows its whole image");
+		}
+	}
+};
+
+void test_pending_replacement_is_never_shown_partially()
+{
+	PanelRig rig(HiresLoadPolicy::Async);
+	rig.gated.insert(1);
+	check(rig.draw(0, 1, 0).empty(), "the first draw of a loading key presents the game's texture");
+	rig.gate.wait_entered(1);
+	// The worker holds key 1 half-written for as many frames as the host is slow.
+	for (uint64_t frame = 1; frame <= 6; frame++)
+	{
+		check(!rig.boundary(frame, Unlimited), "a frame with a load outstanding is not settled");
+		check(rig.draw(0, 1, frame).empty() && rig.uploads == 0 && rig.waiting[0].key == 1,
+		      "a half-decoded image is neither uploaded nor shown; its binding waits");
+	}
+	rig.gate.release();
+	uint64_t frame = 7;
+	const uint32_t slot = rig.waiting[0].repl_desc_index;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (!rig.loader.resident(slot))
+	{
+		rig.boundary(frame++, Unlimited);
+		check(std::chrono::steady_clock::now() < deadline, "the gated image becomes resident");
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+	check(rig.draw(0, 1, frame) == panel_image(1), "once resident the draw presents the whole image");
+
+	// Decoded but over this frame's upload budget: still the game's texture.
+	rig.draw(1, 2, frame);
+	rig.draw(2, 3, frame);
+	const auto deadline_decoded = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+	while (rig.decodes_done < 3)
+	{
+		check(std::chrono::steady_clock::now() < deadline_decoded, "keys 2 and 3 are decoded");
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+	rig.boundary(++frame, PanelImageBytes);
+	check(rig.draw(1, 2, frame) == panel_image(2) && rig.draw(2, 3, frame).empty(),
+	      "an image left for the next frame's upload budget is not shown");
+	rig.boundary(++frame, PanelImageBytes);
+	check(rig.draw(2, 3, frame) == panel_image(3), "it is shown after its upload");
+
+	// A failed upload or decode never reaches a draw, and its binding is dropped.
+	rig.failing_uploads.insert(5);
+	rig.failing_decodes.insert(6);
+	rig.draw(4, 5, frame);
+	rig.draw(5, 6, frame);
+	for (unsigned i = 0; i < 20000 && (rig.waiting[4].key || rig.waiting[5].key); i++)
+	{
+		rig.boundary(++frame, Unlimited);
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	}
+	check(rig.status.upload_failures == 1 && rig.status.decode_failures == 1, "both failures are counted");
+	check(rig.draw(4, 5, frame).empty() && rig.draw(5, 6, frame).empty() &&
+	      rig.waiting[4].repl_desc_index == HiresInvalidSlot && rig.waiting[5].repl_desc_index == HiresInvalidSlot,
+	      "a failed load presents the game's texture and leaves nothing waiting");
+}
+
+// A frame the tracker calls settled presents exactly what sync presents for
+// the same draws; any other frame differs only by showing the game's texture
+// where sync shows a replacement.
+void test_settled_frames_present_what_sync_presents()
+{
+	// Key zero draws with the tile's binding as it stands, without a new load.
+	struct Draw { unsigned tile; uint32_t key; };
+	// Two areas, a revisit of the first and a decode failure, as a game enters
+	// and leaves rooms. Tile 6 is loaded once, in frame 0, and drawn in every
+	// frame after it, as TMEM that a game never reloads: only the loader's
+	// promotion of its waiting binding can show its replacement. Frames run 0..23.
+	const auto scene = [](uint64_t frame) {
+		std::vector<Draw> draws;
+		if (frame < 6 || (frame >= 14 && frame < 18))
+			draws = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 4 } };
+		else
+			draws = { { 0, 5 }, { 1, 6 }, { 2, 7 }, { 3, 8 }, { 4, 1 }, { 5, 9 } };
+		draws.push_back({ 6, frame == 0 ? 10u : 0u });
+		return draws;
+	};
+	constexpr uint64_t Frames = 24;
+
+	struct Run
+	{
+		std::vector<std::vector<std::vector<uint32_t>>> presented;
+		std::vector<bool> settled;
+	};
+	enum class Pace { Sync, AsyncPrompt, AsyncStalled };
+	const auto run = [&](Pace pace) {
+		PanelRig rig(pace == Pace::Sync ? HiresLoadPolicy::Sync : HiresLoadPolicy::Async);
+		rig.failing_decodes.insert(9);
+		// The stalled worker holds the first area's loads behind a half-decoded
+		// image until frame 3, and one image is uploaded per frame. Otherwise
+		// both workers finish every job before the next boundary, so the
+		// frames that settle do not depend on the host.
+		if (pace == Pace::AsyncStalled)
+			rig.gated = { 1 };
+		Run out;
+		for (uint64_t frame = 0; frame <= Frames; frame++)
+		{
+			if (frame)
+				out.settled.push_back(rig.boundary(frame, pace == Pace::AsyncStalled ? PanelImageBytes : Unlimited));
+			if (frame == Frames)
+				break;
+			const bool stalled = pace == Pace::AsyncStalled && frame < 3;
+			if (pace == Pace::AsyncStalled && frame == 3)
+				rig.gate.release();
+			std::vector<std::vector<uint32_t>> panel;
+			for (const auto &d : scene(frame))
+				panel.push_back(d.key ? rig.draw(d.tile, d.key, frame) : rig.present(d.tile));
+			out.presented.push_back(std::move(panel));
+			if (pace != Pace::Sync && !stalled)
+			{
+				const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+				while (rig.decodes_done < rig.reservations)
+				{
+					check(std::chrono::steady_clock::now() < deadline, "the prompt worker finishes its jobs");
+					std::this_thread::sleep_for(std::chrono::microseconds(200));
+				}
+			}
+		}
+		if (pace == Pace::AsyncStalled)
+			rig.gate.release();
+		return out;
+	};
+
+	const auto sync = run(Pace::Sync);
+	check(std::all_of(sync.settled.begin(), sync.settled.end(), [](bool s) { return s; }),
+	      "under sync every frame is settled");
+	for (const auto pace : { Pace::AsyncPrompt, Pace::AsyncStalled })
+	{
+		const auto async = run(pace);
+		unsigned settled = 0, differing = 0;
+		for (uint64_t frame = 0; frame < Frames; frame++)
+		{
+			const auto &mine = async.presented[frame], &theirs = sync.presented[frame];
+			for (size_t d = 0; d < mine.size(); d++)
+				check(mine[d] == theirs[d] || mine[d].empty(),
+				      "an unsettled draw shows sync's replacement or the game's texture, nothing else");
+			if (async.settled[frame])
+			{
+				settled++;
+				check(mine == theirs, "a settled frame presents exactly what sync presents");
+			}
+			differing += mine != theirs;
+		}
+		// Prompt: only frames 0 and 6 request loads. Stalled: frame 0's five
+		// images and frame 6's four upload one per boundary from boundary 4,
+		// the last at boundary 12, so frames 12 to 23 are settled.
+		const unsigned expected = pace == Pace::AsyncPrompt ? 22 : 12;
+		check(!async.settled[0] && async.settled[Frames - 1] && settled == expected,
+		      "frames that request a new area are unsettled; the scene settles once loads finish");
+		check(differing > 0, "the comparison has teeth: some unsettled frame shows the game's texture");
+	}
+}
 }
 
 int main()
@@ -416,5 +738,8 @@ int main()
 	test_async_failures_release_and_suppress_retries();
 	test_drain_with_jobs_in_flight();
 	test_resolution_is_independent_of_policy_and_timing();
+	test_default_policy_is_async();
+	test_pending_replacement_is_never_shown_partially();
+	test_settled_frames_present_what_sync_presents();
 	std::cout << "emu_unit_hires_loader_test: PASS\n";
 }

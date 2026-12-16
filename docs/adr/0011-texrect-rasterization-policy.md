@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: pre-reboot (default); exemptions 2026-06-10 and 2026-06-11; round-up
-  amended 2026-11-20; edge clamp amended 2026-12-16
+  amended 2026-11-20; edge clamp and copy-mode T amended 2026-12-16
 
 ## Context
 
@@ -68,13 +68,15 @@ per axis, to the rectangle's first and last native samples
   of either orientation that are drawn unsnapped and sample no replacement. The
   draw carries `INSTANCE_TEX_RECT_BIT`, set only when upscaling.
 - **What it covers today:** with `native_resolution_tex_rect` off, every
-  unreplaced 1- and 2-cycle rectangle. Copy mode never reaches it: copy steps
-  S once per native pixel and does not filter. Fill rectangles and flipped
+  unreplaced 1- and 2-cycle rectangle. Copy mode does not filter and never
+  reaches it; its own fix is the next amendment. Fill rectangles and flipped
   rectangles stay snapped. With the option on (the default) unreplaced
   rectangles are snapped, so the clamp changes nothing there.
 - **Replaced draws are excluded.** A rectangle whose sampled tile is replaced
   keeps the replacement addressing of ADR-0010; its last native texel's area is
-  replacement detail, not past the footprint.
+  replacement detail, not past the footprint. Clamping replaced rectangles is
+  a separate, queued change ("clamp for replaced rectangles under class L/N",
+  for seams in pack HUDs); this landing does not do it.
 - **The footprint** is the set of pixels the native pass shades for the
   rectangle: its edges, the anti-aliasing mode and the interlaced field decide
   it, the scissor does not. Only S and T move; coverage, shade, Z and dither
@@ -86,3 +88,30 @@ per axis, to the rectangle's first and last native samples
   2x and 4x, and snapped at 4x). The same test fails on the shader bank
   without the clamp. 8x is not tested: an 8x renderer on lavapipe needs more
   memory than a test may use.
+
+## Amendment 2026-12-16: copy-mode T at the native line
+
+An unsnapped copy-mode texture rectangle took S once per native pixel
+(`interpolate_st_copy` reduces the sample's offset to native pixels) but T at
+every upscaled row. With a fractional T origin the lower rows of each native
+line showed the next texel row, and those of the last line a row the console
+never shows for the rectangle: a neighbouring texel, though nothing filters.
+
+- **The change:** at upscale, an unsnapped copy-mode rectangle that copies
+  native texels takes T at its native line: the T span setup gives the line's
+  first upscaled row, which is the native pass's T for that line
+  (`tex_rect_copy_native_row_t`, `shaders/tex_rect_edge_clamp.h`). Its edges
+  stay where they were, and S is unchanged: it steps once per native pixel
+  width from the rectangle's left edge.
+- **Not changed:** a copy rectangle whose tile is replaced keeps the upscaled
+  row's T, which the replacement path uses for detail past the native grid
+  (ADR-0010). Snapped copy rectangles (the default, and every flipped one) are
+  not touched. 1x is unchanged by construction: the change runs only where
+  `SCALING_FACTOR > 1`.
+- **Evidence:** `emu.unit.tex_rect_copy_bleed_lavapipe` draws nine copy
+  rectangles with fractional edges and fractional S and T origins at 1x, 2x
+  and 4x unsnapped, and 4x snapped. Unsnapped, every sample shows a texel
+  inside the rectangle's 1x range and its native line's T. Snapped, each image
+  matches a digest the renderer drew before this change. On the shader banks
+  without the change (the clamp's, and the one before it) the two fractional
+  T origin cases fail at 2x and 4x and the snapped digests still match.

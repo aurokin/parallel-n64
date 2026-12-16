@@ -136,9 +136,30 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		if (!valid)
 			return false;
 
+		uint tile0 = uint(setup_tile) & 7u;
+		uint tile_info_index0 = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
+		TileInfo tile_info0 = load_tile_info(tile_info_index0);
+
+		// An unsnapped texture rectangle that copies native texels takes T at
+		// its native line, as it already takes S at its native pixel
+		// (tex_rect_edge_clamp.h). A replaced tile keeps the upscaled row's T:
+		// the replacement path resolves T detail past the native grid from it.
+		SpanSetup copy_span = span_setup;
+		if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
+		    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+		{
+			bool native_row_t = true;
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+			native_row_t = !tile_uses_hires_replacement(tile_info0);
+#endif
+			if (native_row_t)
+				copy_span.stzw.y = tex_rect_copy_native_row_t(int(triangle_setup.elems[primitive_index].yh),
+				                                              attr.stzw.y, attr.dstzw_de.y, y);
+		}
+
 		ivec2 st;
 		int s_offset;
-		interpolate_st_copy(span_setup, attr.dstzw_dx, x, perspective, flip, st, s_offset);
+		interpolate_st_copy(copy_span, attr.dstzw_dx, x, perspective, flip, st, s_offset);
 
 		// interpolate_st_copy collapses dx to the native pixel grid, so an
 		// unsnapped (replacement-exempted) copy rect still steps S one whole
@@ -157,9 +178,6 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		}
 #endif
 
-		uint tile0 = uint(setup_tile) & 7u;
-		uint tile_info_index0 = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
-		TileInfo tile_info0 = load_tile_info(tile_info_index0);
 #ifdef RASTERIZER_SPEC_CONSTANT
 		if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
 		{

@@ -603,6 +603,14 @@ target_link_libraries(emu_unit_tex_rect_edge_clamp_lavapipe_test PRIVATE emu_par
 add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe COMMAND emu_unit_tex_rect_edge_clamp_lavapipe_test)
 set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# Copy-mode texture rectangles at 2x and 4x: unsnapped, they show no texel
+# outside their texel range and take T at the native line; snapped, their
+# image is pinned. On lavapipe only. Skips without lavapipe.
+add_executable(emu_unit_tex_rect_copy_bleed_lavapipe_test emu_unit_tex_rect_copy_bleed_lavapipe_test.cpp)
+target_link_libraries(emu_unit_tex_rect_copy_bleed_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.tex_rect_copy_bleed_lavapipe COMMAND emu_unit_tex_rect_copy_bleed_lavapipe_test)
+set_tests_properties(emu.unit.tex_rect_copy_bleed_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

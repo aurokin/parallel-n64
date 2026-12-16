@@ -139,4 +139,20 @@ ivec4 tex_rect_row_stzw(int xh, int yh, ivec4 stzw, ivec4 dstzw_dx, ivec4 dstzw_
 	return ((row & ~0x1ff) - xfrac_term) & ~0x3ff;
 }
 
+// Copy-mode native-row T.
+//
+// Copy mode reduces S to the native pixel (interpolation.h's
+// interpolate_st_copy), but span setup evaluates T at every upscaled row, so
+// the lower rows of an unsnapped copy rectangle's native line can step to the
+// next texel row, and those of its last line to one the console never shows.
+// This is T at the first upscaled row of y's native line, which is the T the
+// native pass uses for that line: span_setup.comp's value at that row, where
+// copy mode has no xfrac term (SKIP_XFRAC) and the masked part of the snapped
+// interpolation is zero.
+int tex_rect_copy_native_row_t(int yh, int t, int dt_de, int y)
+{
+	int dy = (y & ~(SCALING_FACTOR - 1)) - (yh >> 2) * SCALING_FACTOR;
+	return (t + (dy >> SCALING_LOG2) * dt_de) & ~0x3ff;
+}
+
 #endif

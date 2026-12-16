@@ -26,6 +26,11 @@
 // - perspective: W falls by sqrt(2) across the triangle, so delta rises from
 //   32 to 64 and the native LOD from 0 to 1; checked in windows along it.
 //
+// --scales LIST (digits, e.g. 124 or 8) runs only those factors; with no
+// argument every factor runs. The ctest entry runs 1x, 2x and 4x (peak about
+// 1.5 GB). 8x alone peaks at about 4.8 GB, over the default suite's 4 GB cap,
+// so its own entry is in the heavy tier (run-tests.sh --profile emu-heavy).
+//
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
 #include "rdp_device.hpp"
@@ -494,8 +499,18 @@ void run_scale(Vulkan::Device &device, uint8_t *rdram, const std::string &dir, u
 }
 }
 
-int main()
+int main(int argc, char **argv)
 {
+	// The factors to run, as digits; every factor by default.
+	std::string only = "1248";
+	if (argc == 3 && strcmp(argv[1], "--scales") == 0)
+		only = argv[2];
+	else if (argc != 1)
+	{
+		fprintf(stderr, "usage: %s [--scales DIGITS]\n", argv[0]);
+		return 2;
+	}
+
 	const std::string icd = find_lavapipe_icd();
 	if (icd.empty())
 	{
@@ -548,12 +563,27 @@ int main()
 		{ "affine-lod1", 64.0, W0 },  // native LOD exactly 1
 		{ "perspective", 32.0, W0 / std::sqrt(2.0) }, // native LOD 0 at the left, 1 at the right
 	};
-	const Scale scales[] = {
+	const Scale all_scales[] = {
 		{ 1, CommandProcessorFlags(0) },
 		{ 2, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT) },
 		{ 4, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT) },
 		{ 8, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT) },
 	};
+	std::vector<Scale> scales;
+	std::string ran;
+	for (const Scale &scale : all_scales)
+	{
+		if (only.find(char('0' + scale.k)) == std::string::npos)
+			continue;
+		scales.push_back(scale);
+		ran += (ran.empty() ? "" : ", ") + std::to_string(scale.k) + "x";
+	}
+	// Every digit must name a factor, and a selection of nothing fails.
+	if (scales.empty() || only.find_first_not_of("1248") != std::string::npos)
+	{
+		fprintf(stderr, "--scales %s: give digits from 1, 2, 4 and 8\n", only.c_str());
+		return 2;
+	}
 	for (const Scale &scale : scales)
 	{
 		memset(rdram + FB_ADDR, 0, FB_WIDTH * FB_HEIGHT * 4);
@@ -570,6 +600,6 @@ int main()
 	rmdir(dir);
 	if (failures)
 		return 1;
-	printf("hires LOD on lavapipe: replacement LOD matches the native LOD at 1x, 2x, 4x and 8x\n");
+	printf("hires LOD on lavapipe: replacement LOD matches the native LOD at %s\n", ran.c_str());
 	return 0;
 }

@@ -647,8 +647,12 @@ set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN
 # Replacement trilinear LOD against the native LOD at 1x, 2x, 4x and 8x, on lavapipe.
 add_executable(emu_unit_hires_lod_lavapipe_test emu_unit_hires_lod_lavapipe_test.cpp)
 target_link_libraries(emu_unit_hires_lod_lavapipe_test PRIVATE emu_parallel_rdp)
-add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_test)
+add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_test --scales 124)
 set_tests_properties(emu.unit.hires_lod_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+# 8x alone peaks at about 4.8 GB on lavapipe, over the default suite's 4 GB cap:
+# the heavy tier (run-tests.sh --profile emu-heavy) runs it.
+add_test(NAME emu.unit.hires_lod_lavapipe.8x COMMAND emu_unit_hires_lod_lavapipe_test --scales 8)
+set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
 
 # Native texture LOD where S or T crosses the 16-bit wrap inside a primitive,
 # on lavapipe only. Skips without lavapipe.

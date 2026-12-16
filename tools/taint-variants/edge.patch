@@ -91,7 +91,7 @@ index 91e2ac60adf00ce8613465fd245f26a37d1512e7..bdf63cf3e532db4fa70d0717746724c9
  #define OP(x) void op_##x(const uint32_t *words)
  	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
-index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce6eac890d 100644
+index a9229e837750fc3d0d65d82b6e35838d5acb46f2..600fe43fc09fe56c23dd1fa4bd3dbbf4577a08ec 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 @@ -28,8 +28,17 @@
@@ -169,7 +169,7 @@ index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce
  	if (env.has_subgroup_override)
  	{
  		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
-@@ -338,6 +397,8 @@ void Renderer::init_buffers(const RendererOptions &options)
+@@ -351,6 +410,8 @@ void Renderer::init_buffers(const RendererOptions &options)
  		            ImplementationConstants::TileHeight;
  		per_tile_shaded_coverage = device->create_buffer(info);
  		per_tile_shaded_shaded_alpha = device->create_buffer(info);
@@ -178,7 +178,7 @@ index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce
  		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
  		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
  	}
-@@ -1985,6 +2046,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -1998,6 +2059,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);
  	cmd.set_storage_buffer(0, 11, *per_tile_shaded_shaded_alpha);
  	cmd.set_storage_buffer(0, 12, *per_tile_shaded_coverage);
@@ -186,7 +186,7 @@ index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  	switch (fb.fmt)
-@@ -2021,7 +2083,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -2034,7 +2096,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	const unsigned hires_filter = hires.filter_mode();
  	global_fb_info->hires_filter = hires_filter;
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -197,7 +197,7 @@ index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce
  
  	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
  	cmd.set_specialization_constant(1, ImplementationConstants::TileHeight);
-@@ -2408,6 +2472,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2429,6 +2493,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	cmd.set_buffer_view(1, 10, *blender_divider_buffer);
  	cmd.set_storage_buffer(1, 11, *tile_binning_buffer);
  	cmd.set_storage_buffer(1, 12, *tile_binning_buffer_coarse);
@@ -205,7 +205,7 @@ index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  
-@@ -2456,7 +2521,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2477,7 +2542,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	global_fb_info->base_primitive_index = base_primitive_index;
  	global_fb_info->hires_filter = hires.filter_mode();
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -216,7 +216,7 @@ index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce
  
  	push.depth_addr_index = fb.depth_addr >> 1;
  	unsigned num_primitives_32 = (stream.triangle_setup.size() + 31) / 32;
-@@ -2985,6 +3052,196 @@ bool Renderer::has_upscaled_domain() const
+@@ -3006,6 +3073,196 @@ bool Renderer::has_upscaled_domain() const
  	return caps.upscaled_domain;
  }
  
@@ -815,10 +815,10 @@ index 918673bbdb6a20f98ff796fed9c1813c57a47501..a79a0a2f8f79222e8060702c5be917be
  	if (z_pass && (!aa_enable || coverage_count != 0))
  	{
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
-index 56a18178a7ecfab85ce2e8c6887a5a1a83c2ec27..5ca07541bd4f75f5ffb6becc3a6e9ff47d918e75 100644
+index 6bf35a91ace9477b663f2fb34b220851c07c524c..c84eb70e7199c00ab1a10a8a9df6a19ae58371cb 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
-@@ -159,6 +159,13 @@ layout(set = 0, binding = 12, std430) writeonly buffer Coverage
+@@ -160,6 +160,13 @@ layout(set = 0, binding = 12, std430) writeonly buffer Coverage
      mem_i8 elems[];
  } coverage;
  
@@ -832,7 +832,7 @@ index 56a18178a7ecfab85ce2e8c6887a5a1a83c2ec27..5ca07541bd4f75f5ffb6becc3a6e9ff4
  layout(set = 1, binding = 0, std430) readonly buffer TileWorkList
  {
      uvec4 elems[];
-@@ -197,4 +204,18 @@ void main()
+@@ -198,4 +205,18 @@ void main()
          coverage_value = I8_C(-1);
  
      coverage.elems[index] = mem_i8(coverage_value);
@@ -1163,12 +1163,12 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 767c0c176caf9ad57bca827f5c63ee523dc68857..d5066efc232f1b48816093d9f017ffe9b8a26cb3 100644
+index 070ac2b1f3b719bbbebb9371f2c67d5ed884328c..957215bd233f855e6d41c39c1315bffb4c6bebab 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
-@@ -566,6 +566,18 @@ target_link_libraries(emu_unit_tex_rect_copy_bleed_lavapipe_test PRIVATE emu_par
- add_test(NAME emu.unit.tex_rect_copy_bleed_lavapipe COMMAND emu_unit_tex_rect_copy_bleed_lavapipe_test)
- set_tests_properties(emu.unit.tex_rect_copy_bleed_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+@@ -639,6 +639,18 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
+ add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
+ set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
 +# DIAG (never lands): mask bit E, the edge clamp taint (PARALLEL_RDP_HIRES_X=0x600), on lavapipe.
 +add_executable(emu_unit_edge_clamp_taint_lavapipe_test emu_unit_edge_clamp_taint_lavapipe_test.cpp)

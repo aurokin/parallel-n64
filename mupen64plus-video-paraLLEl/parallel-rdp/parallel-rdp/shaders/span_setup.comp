@@ -148,39 +148,55 @@ void main()
         span_setup.interpolation_base_x = base_x;
     }
 
+    // A snapped copy-mode rectangle (DISABLE_UPSCALING with SKIP_XFRAC: a
+    // texture rectangle under native-tex-rect, or any Texture Rectangle Flip)
+    // is shaded only at the first sample of each native pixel (shading.h), and
+    // that sample takes the native pixel's texel. So its coverage, row
+    // validity and the start_x that S steps from must be the native pass's:
+    // evaluate this row's native line at factor 1 and scale the span up below.
+    // At the upscaled grid, a fractional left or top edge lies past the native
+    // pixel's first sample, which dropped that native column or row and
+    // started S one native pixel late.
+    bool native_copy_span = SCALING_FACTOR > 1 &&
+        (setup.flags & TRIANGLE_SETUP_SKIP_XFRAC_BIT) != 0 &&
+        (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0;
+    int span_scaling_log2 = native_copy_span ? 0 : SCALING_LOG2;
+    int span_scaling = 1 << span_scaling_log2;
+    int span_y = y >> (SCALING_LOG2 - span_scaling_log2);
+
     // Check Y dimension.
     int yh_interpolation_base = int(setup.yh) & ~(SUBPIXELS - 1);
     int ym_interpolation_base = int(setup.ym);
-    yh_interpolation_base *= SCALING_FACTOR;
-    ym_interpolation_base *= SCALING_FACTOR;
+    yh_interpolation_base *= span_scaling;
+    ym_interpolation_base *= span_scaling;
 
-    int y_sub = int(y * SUBPIXELS);
+    int y_sub = int(span_y * SUBPIXELS);
     ivec4 y_subs = y_sub + ivec4(0, 1, 2, 3);
-    int ylo = max(setup.yh, scissor.ylo) * SCALING_FACTOR;
+    int ylo = max(setup.yh, scissor.ylo) * span_scaling;
     int yl = int(setup.yl);
     // Hi-res replacement: a texture rectangle whose native-resolution snap was
     // lifted covers its whole last native line when upscaled. The native pass
     // (SCALING_FACTOR == 1) keeps the game's edge; it writes RDRAM (ADR-0020).
     if (SCALING_FACTOR > 1 && (int(setup.tile) & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT) != 0)
         yl = (yl + 3) & ~3;
-    int yhi = min(yl, scissor.yhi) * SCALING_FACTOR;
+    int yhi = min(yl, scissor.yhi) * span_scaling;
 
     bvec4 clip_lo_y = lessThan(y_subs, ivec4(ylo));
     bvec4 clip_hi_y = greaterThanEqual(y_subs, ivec4(yhi));
     uvec4 clip_y = uvec4(clip_lo_y) | uvec4(clip_hi_y);
 
     // Interpolate X at all 4 Y-subpixels.
-    ivec4 xh = setup.xh * SCALING_FACTOR + (y_subs - yh_interpolation_base) * setup.dxhdy;
-    ivec4 xm = setup.xm * SCALING_FACTOR + (y_subs - yh_interpolation_base) * setup.dxmdy;
-    ivec4 xl = setup.xl * SCALING_FACTOR + (y_subs - ym_interpolation_base) * setup.dxldy;
-    xl = mix(xl, xm, lessThan(y_subs, ivec4(SCALING_FACTOR * setup.ym)));
+    ivec4 xh = setup.xh * span_scaling + (y_subs - yh_interpolation_base) * setup.dxhdy;
+    ivec4 xm = setup.xm * span_scaling + (y_subs - yh_interpolation_base) * setup.dxmdy;
+    ivec4 xl = setup.xl * span_scaling + (y_subs - ym_interpolation_base) * setup.dxldy;
+    xl = mix(xl, xm, lessThan(y_subs, ivec4(span_scaling * setup.ym)));
 
     // If we have overflows, we can become sensitive to this in invalid_line check, where
     // checks that should pass fail, and vice versa.
     // Note that we shaved off one bit in triangle setup for upscaling purposes,
     // so this should be 28 bits normally.
-    xl = bitfieldExtract(xl, 0, 27 + SCALING_LOG2);
-    xh = bitfieldExtract(xh, 0, 27 + SCALING_LOG2);
+    xl = bitfieldExtract(xl, 0, 27 + span_scaling_log2);
+    xh = bitfieldExtract(xh, 0, 27 + span_scaling_log2);
 
     ivec4 xh_shifted = quantize_x(xh);
     ivec4 xl_shifted = quantize_x(xl);
@@ -199,8 +215,8 @@ void main()
 
     bvec4 invalid_line = greaterThan(xleft >> 1, xright >> 1);
 
-    ivec4 lo_scissor = ivec4(SCALING_FACTOR * (scissor.xlo << 1));
-    ivec4 hi_scissor = ivec4(SCALING_FACTOR * (scissor.xhi << 1));
+    ivec4 lo_scissor = ivec4(span_scaling * (scissor.xlo << 1));
+    ivec4 hi_scissor = ivec4(span_scaling * (scissor.xhi << 1));
 
     bool all_over = all(greaterThanEqual(min(xleft, xright), hi_scissor));
     bool all_under = all(lessThan(max(xleft, xright), lo_scissor));
@@ -229,6 +245,16 @@ void main()
         (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0)
     {
         end_x = min(end_x | (SCALING_FACTOR - 1), int(hi_scissor.x) >> 3);
+    }
+
+    // Back to upscaled units: the native span covers whole native pixels.
+    // Invalid lines keep their sentinels.
+    if (native_copy_span)
+    {
+        xleft = mix(xleft << SCALING_LOG2, xleft, invalid_line);
+        xright <<= SCALING_LOG2;
+        start_x <<= SCALING_LOG2;
+        end_x = (end_x << SCALING_LOG2) | (SCALING_FACTOR - 1);
     }
 
     span_setup.xleft = xleft;

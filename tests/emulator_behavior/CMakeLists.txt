@@ -636,6 +636,14 @@ target_link_libraries(emu_unit_tex_rect_copy_bleed_lavapipe_test PRIVATE emu_par
 add_test(NAME emu.unit.tex_rect_copy_bleed_lavapipe COMMAND emu_unit_tex_rect_copy_bleed_lavapipe_test)
 set_tests_properties(emu.unit.tex_rect_copy_bleed_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# Snapped texture rectangles (copy mode with fractional edges, 1- and 2-cycle
+# controls) at 2x and 4x equal 1x scaled, and 1x RDRAM is pinned. Lavapipe
+# only; skips without it.
+add_executable(emu_unit_tex_rect_copy_snap_lavapipe_test emu_unit_tex_rect_copy_snap_lavapipe_test.cpp)
+target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
+set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

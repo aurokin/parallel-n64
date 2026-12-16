@@ -16,9 +16,11 @@
 //   Copy mode takes S at the native pixel and T at the native line; with a
 //   fractional T origin, T at the upscaled row would show the next texel row
 //   in the lower rows of each line, past the range in the last one.
-// - 4x snapped (native texture rectangles on, the default): the image is the
-//   one the renderer drew before copy mode took T at the native line, pinned
-//   by a digest per case, and the integer-edge case equals 1x pixel for pixel.
+// - 4x snapped (native texture rectangles on, the default): the image is
+//   pinned by a digest per case, and the integer-edge case equals 1x pixel for
+//   pixel. Snapped rectangles take their span edges and first S from the
+//   native line, so they draw 1x scaled (emu.unit.tex_rect_copy_snap_lavapipe
+//   checks that equality).
 //
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
@@ -95,23 +97,22 @@ struct Case
 	const char *name;
 	unsigned xh, yh, xl, yl; // quarter pixels (u10.2)
 	unsigned s0, t0;         // s10.5
-	// digest() of the 4x snapped image, as the renderer drew it before copy
-	// mode took T at the native line.
+	// digest() of the 4x snapped image.
 	uint64_t snapped_digest;
 };
 
 // Copy mode steps S by 4 texels per 4 pixels (dS/dx 4.0) and T by one texel per row.
 const Case cases[] = {
 	{ "integer edges", 32, 32, 60, 60, 2 << 5, 2 << 5, 0xf5ad3711ef4045a5ull },
-	{ "edges at .25", 33, 33, 61, 61, 2 << 5, 2 << 5, 0x20d2f354bbe9ffa5ull },
-	{ "edges at .5", 34, 34, 62, 62, 2 << 5, 2 << 5, 0x20d2f354bbe9ffa5ull },
-	{ "edges at .75", 35, 35, 63, 63, 2 << 5, 2 << 5, 0x20d2f354bbe9ffa5ull },
-	{ "left .75, right .25", 35, 33, 57, 61, 2 << 5, 2 << 5, 0xa744237dfb1bc605ull },
-	{ "left .25, right whole", 33, 33, 60, 60, 2 << 5, 2 << 5, 0x20d2f354bbe9ffa5ull },
-	{ "T origin 2.5, top .25", 32, 33, 60, 61, 2 << 5, (2 << 5) | HALF, 0x2386888a9e3b61e5ull },
-	{ "S origin 2.5, left .25", 33, 32, 61, 60, (2 << 5) | HALF, 2 << 5, 0x10274d7f60a445e5ull },
+	{ "edges at .25", 33, 33, 61, 61, 2 << 5, 2 << 5, 0xf5ad3711ef4045a5ull },
+	{ "edges at .5", 34, 34, 62, 62, 2 << 5, 2 << 5, 0xf5ad3711ef4045a5ull },
+	{ "edges at .75", 35, 35, 63, 63, 2 << 5, 2 << 5, 0xf5ad3711ef4045a5ull },
+	{ "left .75, right .25", 35, 33, 57, 61, 2 << 5, 2 << 5, 0x8f78d418c8e86c65ull },
+	{ "left .25, right whole", 33, 33, 60, 60, 2 << 5, 2 << 5, 0xf5ad3711ef4045a5ull },
+	{ "T origin 2.5, top .25", 32, 33, 60, 61, 2 << 5, (2 << 5) | HALF, 0xf5ad3711ef4045a5ull },
+	{ "S origin 2.5, left .25", 33, 32, 61, 60, (2 << 5) | HALF, 2 << 5, 0xf5ad3711ef4045a5ull },
 	{ "S and T origins 2.75, edges at .5", 34, 34, 62, 62, (2 << 5) | HALF | QUARTER, (2 << 5) | HALF | QUARTER,
-	  0x20d2f354bbe9ffa5ull },
+	  0xf5ad3711ef4045a5ull },
 };
 
 void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)

@@ -392,7 +392,7 @@ frames; Cruis'n Exotica and Indiana Jones on both RSP implementations, Tetris
 |-------|--------|--------|
 | Cruis'n Exotica | `PARALLEL_N64_RSP_TIMESLICE=1` without `pi` | Freezes (advances, then static). `pi` fixes it. |
 | Cruis'n Exotica | `PARALLEL_N64_DEVICE_TIME=vi` | Freezes. The field is 3.4 to 3.8% shorter in Count; a CPU-charge fix candidate. |
-| Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count; cause open. |
+| Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count. Passes with the RSP time slice on as well (`vi` with `PARALLEL_N64_RSP_TIMESLICE=1`, `pi,vi`, `all`); see below. |
 | Tetris 64 (Japan) | `PARALLEL_N64_DEVICE_TIME=si` | Freezes. |
 
 `pi` itself fails no title tested but costs about 1.4 to 1.6 times the
@@ -408,7 +408,18 @@ ADR's "Known issues at landing" section has the detail.
 The **Accurate timing** core option (`parallel-n64-accurate-timing`, off by
 default, takes effect at the next content load) turns on exactly the `pi`
 set, so it carries that cost and none of the failures in the table, all of
-which need another switch. A savestate made with the option on is refused by
+which need another switch.
+
+Indiana Jones under `vi` (December 16, CXD4, recompiler, one 4,800-frame run
+per setting): blank with `vi` alone, a pass with `vi` and the RSP time slice,
+with `pi,vi` and with `all`. Lengthening the legacy VI period to 1,650, 1,850
+or 2,050 Count per line without the slice stays blank (the title's table
+entry, 2,200, passes). So the failure follows the RSP's synchronous task
+path, not the field length alone; the likeliest cause is the yield quantum of
+a task run inside the CPU's status write, which the slice does not use. Not
+yet repeated on paraLLEl-RSP.
+
+A savestate made with the option on is refused by
 a core with it off while an RSP time slice is due, and loads otherwise; keep
 the option as it was when the state was made.
 

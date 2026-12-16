@@ -196,8 +196,12 @@ because the cost is gone; the default is unchanged.
   only, since frontends truncate long labels; this bullet is its source.
 - **What it leaves out.** `si`, `ai` and `vi` each have an open title or no
   evidence yet (known issues above), and the CPU cost model of decision 7 is
-  not built. `main/device_time.h` marks where the cost model's switch joins
-  the option.
+  not built. For `vi` the open title is now Cruis'n Exotica alone: Indiana
+  Jones passes under `vi` once the RSP time slice is on (`vi` with the slice,
+  `pi,vi` and `all`, CXD4, one 4,800-frame run each, 2026-12-16), so its
+  failure belongs to the synchronous RSP path the option already replaces.
+  Indiana is a required pass of the option's hard-title check.
+  `main/device_time.h` marks where the cost model's switch joins the option.
 - **Savestates.** No new chunk. A state follows the resolved slice and stall
   flags, as under the switches: one made with the option carries the slice
   position and the stall history (`PRTS` version 2); a core with the option

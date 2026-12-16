@@ -51,8 +51,9 @@ state ([ADR-0020](0020-replacement-stays-out-of-rdram.md)).
    from a queue bounded at 32 MiB of pixels; a full queue refuses and the
    renderer offers the key again on a later draw. One session offers at most
    65,536 keys and no view above 2^20 texels.
-6. **Where files go.** Beside the packs, under the frontend's system
-   directory: `<system>/parallel-n64/hires/dump/<GLideN64 ROM name>/`.
+6. **Where files go.** Beside the pack root, outside it, under the frontend's
+   system directory: `<system>/parallel-n64/hires-dump/<GLideN64 ROM name>/`,
+   so the pack search never lists it.
    `PARALLEL_RDP_HIRES_DUMP_PATH` names the exact directory instead.
    Directories are created on the first write. An existing file is never
    overwritten, so an earlier dump, or a file being painted, is kept; files are
@@ -62,11 +63,17 @@ state ([ADR-0020](0020-replacement-stays-out-of-rdram.md)).
    tracking the draw-time key needs runs as it does for a pack, without
    lookups or bindings, so nothing GPU-visible changes. With a pack, the sink
    only observes.
+8. **A pack that leaves nothing to dump is named once.** With a pack
+   attached, the draw-time key runs only when the pack has compat or Jabo
+   entries. While a pack without them is attached and the option is on, the
+   core logs one line saying nothing will be dumped and why, each time that
+   state begins.
 
 ## Consequences and verification
 
 - `emu.unit.hires_dump`: names, the decode of every supported format and byte
-  order, directory resolution, PNG content and the no-clobber rule.
+  order, directory resolution (outside the pack listing), when the
+  nothing-to-dump line is logged, PNG content and the no-clobber rule.
 - `emu.unit.hires_dump_roundtrip_lavapipe`: on lavapipe, a dump-on draw leaves
   RDRAM and the presented image byte-identical to dump-off and writes one PNG
   under the lookup key holding the native texels; the script paints it,

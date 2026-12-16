@@ -219,6 +219,8 @@ static PackageSearch find_hires_packages(string system_dir, string ident, string
 	return result;
 }
 
+static void note_hires_dump_scope();
+
 static void apply_hires_search(PackageSearch result)
 {
 	hires_selection = std::move(result.selection);
@@ -232,6 +234,7 @@ static void apply_hires_search(PackageSearch result)
 	if (frontend->get_hires_pack_status().state == HiresPackState::Loaded)
 		log_cb(RETRO_LOG_INFO, "Hi-res textures enabled (path=%s, filter=%u).\n",
 		       hires_selection.paths.front().c_str(), hires_filter);
+	note_hires_dump_scope();
 }
 
 static void show_hires_status()
@@ -505,6 +508,7 @@ static void configure_hires(bool startup)
 		discard_search = pending_search.valid();
 		indexed_pack.reset();
 		frontend->apply_hires_packages({}, hires_memory_mb);
+		note_hires_dump_scope();
 	}
 	else if (startup)
 		apply_hires_search(find_hires_packages(hires_cache_path, hires_ident, hires_gliden_name,
@@ -543,6 +547,20 @@ static void update_live_hires()
 }
 
 static unique_ptr<HiresDumpWriter> hires_dump_writer;
+static detail::HiresDumpScopeNotice hires_dump_scope_notice;
+
+// Called whenever the dump or the attached pack changes; off, it logs nothing.
+static void note_hires_dump_scope()
+{
+	if (!frontend)
+		return;
+	const char *line = hires_dump_scope_notice.update(
+	    hires_dump_writer != nullptr,
+	    frontend->get_hires_pack_status().state == HiresPackState::Loaded,
+	    frontend->get_hires_draw_time_keying());
+	if (line && log_cb)
+		log_cb(RETRO_LOG_WARN, "%s", line);
+}
 
 static void stop_hires_dump()
 {
@@ -578,11 +596,13 @@ static void configure_hires_dump()
 		stop_hires_dump();
 	if (hires_dump && directory.empty())
 		log_cb(RETRO_LOG_WARN, "Hi-res texture dump: no ROM name or system directory; not dumping.\n");
-	if (directory.empty() || hires_dump_writer)
-		return;
-	hires_dump_writer.reset(new HiresDumpWriter(directory, hires_gliden_name));
-	frontend->set_hires_dump_sink(hires_dump_writer.get());
-	log_cb(RETRO_LOG_INFO, "Hi-res texture dump: writing to %s.\n", directory.c_str());
+	if (!directory.empty() && !hires_dump_writer)
+	{
+		hires_dump_writer.reset(new HiresDumpWriter(directory, hires_gliden_name));
+		frontend->set_hires_dump_sink(hires_dump_writer.get());
+		log_cb(RETRO_LOG_INFO, "Hi-res texture dump: writing to %s.\n", directory.c_str());
+	}
+	note_hires_dump_scope();
 }
 
 bool init()
@@ -712,6 +732,7 @@ void deinit()
 	rdram_guard_drain();
 	rdram_guard_set_renderer(nullptr);
 	stop_hires_dump();
+	hires_dump_scope_notice = {};
 	pending_search = {};
 	discard_search = false;
 	indexed_pack.reset();

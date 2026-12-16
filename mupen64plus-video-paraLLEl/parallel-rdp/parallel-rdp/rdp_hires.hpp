@@ -211,6 +211,7 @@ public:
 	void configure_loading();
 	const HiresResidencyStatus &residency_status() const { return hires_residency_status; }
 	void set_gliden64_compat_crc(bool enable);
+	bool gliden64_compat_crc_enabled() const { return hires_gliden64_compat_crc_enabled; }
 	// The frontend's dump sink, or nullptr. Survives attach(). Keys already
 	// accepted are not offered again until the sink changes.
 	void set_dump_sink(HiresDumpSink *sink);

@@ -204,8 +204,8 @@ The core option "Hi-res texture dump" (off by default) writes the textures
 this core looks up and no loaded pack serves, as loose PNGs in the form above
 ([ADR-0038](../docs/adr/0038-core-owned-texture-dump.md)):
 
-- Files go to `<system>/parallel-n64/hires/dump/<ROM>/`, where `<ROM>` is the
-  ROM header name. `PARALLEL_RDP_HIRES_DUMP_PATH` names the exact directory
+- Files go to `<system>/parallel-n64/hires-dump/<ROM>/`, beside the pack
+  folder, where `<ROM>` is the ROM header name. `PARALLEL_RDP_HIRES_DUMP_PATH` names the exact directory
   instead.
 - Each file is named `<ROM>#<CRC>#<fmt>#<siz>[#<PALCRC>]_all.png` with the key
   the draw-time lookup used, and holds the texture at its native size.
@@ -216,12 +216,14 @@ this core looks up and no loaded pack serves, as loose PNGs in the form above
   convert the folder as a loose PNG pack and install the package as usual:
 
 ```sh
-python3 tools/hts2phrb.py --cache "<system>/parallel-n64/hires/dump/SUPER MARIO 64" \
+python3 tools/hts2phrb.py --cache "<system>/parallel-n64/hires-dump/SUPER MARIO 64" \
   --output-dir artifacts/hts2phrb/sm64-dump
 ```
 
-With a pack loaded, only textures the pack does not cover are dumped. No pack
-is needed to dump, and the dump does not change what is drawn.
+With a pack loaded, only textures the pack does not cover are dumped. A pack
+with no compat or Jabo entries leaves nothing to dump; the core logs one line
+saying so. No pack is needed to dump, and the dump does not change what is
+drawn.
 
 ## Jabo Packs
 

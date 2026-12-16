@@ -1,6 +1,7 @@
 // The hi-res texture dump's pieces that need no GPU (ADR-0038): the file name
 // that carries a lookup key, the RGBA8 decode of a keyed view, where the
-// frontend writes, and the writer's PNG and no-clobber rules. The renderer
+// frontend writes, when it says a pack leaves nothing to dump, and the
+// writer's PNG and no-clobber rules. The renderer
 // path and the convert-and-reload round trip are covered on lavapipe by
 // emu.unit.hires_dump_roundtrip_lavapipe.
 #include "mupen64plus-video-paraLLEl/rdp_hires_dump_writer.hpp"
@@ -123,13 +124,36 @@ static void test_decode()
 
 static void test_directories()
 {
-	check(resolve_hires_dump_directory("/sys", "SUPER MARIO 64", nullptr) == "/sys/parallel-n64/hires/dump/SUPER MARIO 64",
-	      "under the pack root, by ROM name");
+	// Beside the pack root, not inside it: nothing under parallel-n64/hires/,
+	// which the pack search lists.
+	const std::string dir = resolve_hires_dump_directory("/sys", "SUPER MARIO 64", nullptr);
+	check(dir == "/sys/parallel-n64/hires-dump/SUPER MARIO 64", "beside the pack root, by ROM name");
+	check(dir.rfind("/sys/parallel-n64/hires/", 0) != 0, "outside the pack listing");
 	check(resolve_hires_dump_directory("/sys", "SUPER MARIO 64", "/scratch/d") == "/scratch/d", "override is exact");
-	check(resolve_hires_dump_directory("/sys", "SUPER MARIO 64", "") == "/sys/parallel-n64/hires/dump/SUPER MARIO 64",
+	check(resolve_hires_dump_directory("/sys", "SUPER MARIO 64", "") == "/sys/parallel-n64/hires-dump/SUPER MARIO 64",
 	      "empty override ignored");
 	check(resolve_hires_dump_directory("/sys", "", "/scratch/d").empty(), "no ROM name, no dump");
 	check(resolve_hires_dump_directory("", "SUPER MARIO 64", nullptr).empty(), "no system directory, no dump");
+}
+
+// update(dumping, pack attached, pack has draw-time keys)
+static void test_scope_notice()
+{
+	HiresDumpScopeNotice notice;
+	check(!notice.update(false, true, false), "option off: silent");
+	check(!notice.update(true, false, false), "no pack: silent, everything is dumped");
+	check(!notice.update(true, true, true), "pack with compat or Jabo entries: silent");
+
+	const char *line = notice.update(true, true, false);
+	check(line && std::strstr(line, "nothing will be dumped") && std::strstr(line, "no compat or Jabo entries"),
+	      "upload-lane-only pack: says nothing will be dumped and why");
+	check(line && std::strchr(line, '\n') == line + std::strlen(line) - 1, "one line");
+	check(!notice.update(true, true, false), "said once while the state holds");
+
+	check(!notice.update(false, true, false), "option off clears it");
+	check(notice.update(true, true, false), "said again when the state begins again");
+	check(!notice.update(true, true, true), "a compat pack clears it");
+	check(notice.update(true, true, false), "and an upload-lane pack brings it back");
 }
 
 static std::string read_file(const std::string &path)
@@ -193,6 +217,7 @@ int main()
 	test_file_names();
 	test_decode();
 	test_directories();
+	test_scope_notice();
 
 	const char *tmp_root = getenv("TMPDIR");
 	std::string dir_template = std::string(tmp_root && *tmp_root ? tmp_root : "/tmp") + "/emu-hires-dump-XXXXXX";

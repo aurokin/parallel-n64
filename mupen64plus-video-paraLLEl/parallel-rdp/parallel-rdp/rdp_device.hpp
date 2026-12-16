@@ -209,6 +209,9 @@ public:
 	void set_hires_dump_sink(HiresDumpSink *sink);
 	// Read at a drained frame boundary or after set_hires_dump_sink.
 	const HiresDumpCounters &get_hires_dump_counters() const { return renderer.get_hires().dump_counters(); }
+	// Whether the draw-time (compat) key runs for the attached pack; set by
+	// apply_hires_packages, which drains first.
+	bool get_hires_draw_time_keying() const { return renderer.get_hires().gliden64_compat_crc_enabled(); }
 
 	// Interact with memory.
 	void *begin_read_rdram();

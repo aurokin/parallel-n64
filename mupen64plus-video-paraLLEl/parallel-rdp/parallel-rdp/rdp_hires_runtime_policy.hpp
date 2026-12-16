@@ -186,10 +186,11 @@ inline HiresPackageSelection resolve_hires_cache_path(bool enable, const std::st
 	return select_hires_packages(ident, gliden_ident, listing);
 }
 
-// The texture dump (ADR-0038) goes under the pack root it feeds:
-// <system>/parallel-n64/hires/dump/<GLideN64 ROM name>/, since dumped files
-// carry that name as their prefix. An override is the exact directory. Empty
-// when there is no name to write under or nowhere to write.
+// The texture dump (ADR-0038) goes beside the pack root, never inside it, so
+// the pack listing never sees it: <system>/parallel-n64/hires-dump/<GLideN64
+// ROM name>/, the name dumped files carry as their prefix. An override is the
+// exact directory. Empty when there is no name to write under or nowhere to
+// write.
 inline std::string resolve_hires_dump_directory(const std::string &system_dir, const std::string &gliden_ident,
                                                 const char *env_path)
 {
@@ -199,8 +200,28 @@ inline std::string resolve_hires_dump_directory(const std::string &system_dir, c
 		return env_path;
 	if (system_dir.empty())
 		return {};
-	return system_dir + "/parallel-n64/hires/dump/" + gliden_ident;
+	return system_dir + "/parallel-n64/hires-dump/" + gliden_ident;
 }
+
+// The dump hooks the draw-time key. With a pack attached that key runs only
+// when the pack has compat or Jabo entries, so a pack keyed for the upload
+// lane alone leaves nothing to dump. The frontend feeds this every time the
+// dump or the pack changes and logs what it returns: one line each time that
+// state begins, nothing otherwise.
+struct HiresDumpScopeNotice
+{
+	bool blocked = false;
+
+	const char *update(bool dumping, bool pack_attached, bool pack_has_draw_time_keys)
+	{
+		const bool was_blocked = blocked;
+		blocked = dumping && pack_attached && !pack_has_draw_time_keys;
+		if (!blocked || was_blocked)
+			return nullptr;
+		return "Hi-res texture dump: the attached pack has no compat or Jabo entries, so the draw-time key the "
+		       "dump uses never runs; nothing will be dumped while it is attached.\n";
+	}
+};
 
 inline HiresConfigureOutcome classify_hires_configure_outcome(bool enable, const char *cache_path, bool load_ok)
 {

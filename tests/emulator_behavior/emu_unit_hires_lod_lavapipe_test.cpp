@@ -387,6 +387,22 @@ double decoded_lod(const std::vector<RGBA> &img, unsigned width, const Band &b, 
 	return 1.0 - contrast / 127.5;
 }
 
+// Resident and peak memory of this process, from /proc/self/status, in MiB.
+void print_memory(const char *what)
+{
+	std::ifstream status("/proc/self/status");
+	std::string line;
+	long rss = -1, hwm = -1;
+	while (std::getline(status, line))
+	{
+		if (line.rfind("VmRSS:", 0) == 0)
+			rss = std::atol(line.c_str() + 6) / 1024;
+		else if (line.rfind("VmHWM:", 0) == 0)
+			hwm = std::atol(line.c_str() + 6) / 1024;
+	}
+	printf("MEM %s rss %ld MiB peak %ld MiB\n", what, rss, hwm);
+}
+
 struct Scale
 {
 	unsigned k;
@@ -542,6 +558,12 @@ int main()
 	{
 		memset(rdram + FB_ADDR, 0, FB_WIDTH * FB_HEIGHT * 4);
 		run_scale(device, rdram, dir, crc, scale, cases);
+		// The device defers destroying a released buffer or image until its
+		// frame context cycles, and nothing here cycles one: without wait_idle
+		// every renderer's upscaled buffers stay allocated until exit, and the
+		// 8x renderer lands on top of the 1x, 2x and 4x ones.
+		device.wait_idle();
+		print_memory((std::to_string(scale.k) + "x").c_str());
 	}
 
 	free(rdram);

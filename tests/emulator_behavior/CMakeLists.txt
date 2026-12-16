@@ -320,6 +320,40 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   target_link_libraries(emu_unit_rsp_stall_timing_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_stall_timing COMMAND emu_unit_rsp_stall_timing_test)
   set_tests_properties(emu.unit.rsp_stall_timing PROPERTIES TIMEOUT 60)
+
+  # The recompiler's stall-timing charge table against the model it
+  # remembers. RSP_CHARGE_TEST_HOOKS compiles the plugin with the hooks these
+  # two need (rsp_jit.hpp); no other target, and no core, defines it. The
+  # first is the table's own test. The second is the stall timing test again
+  # with every charge of the table checked on the spot.
+  foreach(charge_test rsp_charge_cache rsp_stall_timing_shadow)
+    if(charge_test STREQUAL "rsp_charge_cache")
+      set(charge_test_source emu_unit_rsp_charge_cache_test.cpp)
+    else()
+      set(charge_test_source emu_unit_rsp_stall_timing_test.cpp)
+    endif()
+    add_executable(emu_unit_${charge_test}_test
+      ${charge_test_source}
+      "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+      "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+      ${parallel_rsp_sources})
+    target_include_directories(emu_unit_${charge_test}_test PRIVATE
+      "${parallel_rsp_dir}"
+      "${parallel_rsp_dir}/arch/simd/rsp"
+      "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+      "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+      "${CMAKE_SOURCE_DIR}/libretro-common/include"
+      "${CMAKE_SOURCE_DIR}/libretro")
+    target_compile_definitions(emu_unit_${charge_test}_test PRIVATE
+      PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__
+      RSP_CHARGE_TEST_HOOKS)
+    target_compile_options(emu_unit_${charge_test}_test PRIVATE -msse2 -fcommon -O2)
+    target_link_libraries(emu_unit_${charge_test}_test PRIVATE emu_asmjit pthread)
+  endforeach()
+  add_test(NAME emu.unit.rsp_charge_cache COMMAND emu_unit_rsp_charge_cache_test)
+  set_tests_properties(emu.unit.rsp_charge_cache PROPERTIES TIMEOUT 300)
+  add_test(NAME emu.unit.rsp_stall_timing.shadow COMMAND emu_unit_rsp_stall_timing_shadow_test)
+  set_tests_properties(emu.unit.rsp_stall_timing.shadow PROPERTIES TIMEOUT 120)
 endif()
 
 add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)

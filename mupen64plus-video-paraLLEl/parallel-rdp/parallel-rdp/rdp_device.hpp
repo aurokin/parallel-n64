@@ -131,11 +131,14 @@ public:
 	unsigned get_scaling_factor() const { return renderer.get_scaling_factor(); }
 
 	// Statistics for diagnostics: render passes with work, queue submissions,
-	// commands that woke the worker thread from an empty ring, and the
-	// worker's idle timeouts (zero when commands run on the caller's thread).
+	// commands that woke the worker thread from an empty ring, the worker's
+	// idle timeouts (zero when commands run on the caller's thread), and
+	// interlaced scanouts at an upscaled factor drawn from their own field's
+	// registers (VideoInterface::get_serrated_own_register_scanouts()).
 	struct Statistics
 	{
 		uint64_t render_passes, queue_submits, worker_wakes, worker_idle_timeouts;
+		uint64_t serrated_own_register_scanouts;
 	};
 	Statistics get_statistics() const;
 
@@ -150,9 +153,10 @@ public:
 	uint32_t get_noise_state();
 	void set_noise_state(uint32_t base_primitive_index);
 	// VI scanout state (gamma-dither frame counter, blank history), owned by the
-	// thread that calls scanout(); see VideoInterface::restore_frame_state().
+	// thread that calls scanout(); see VideoInterface::restore_frame_state(),
+	// which also takes the loaded state's VI registers (or null).
 	const VIFrameState &get_vi_frame_state() const;
-	void set_vi_frame_state(const VIFrameState &state);
+	void set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers = nullptr);
 	// Returns the RDP and VI to the state a freshly constructed processor has:
 	// RDP registers, tiles, TMEM, hidden RDRAM, the noise count, the upscaled
 	// copies of RDRAM and the VI frame state with its previous image. Options,

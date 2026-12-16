@@ -342,6 +342,12 @@ over up to two invalid frames. Loading drops it, in a fresh process as in the
 saving one, so the first frame after a load can differ from the saving run
 there and only there.
 
+Not stored either: the field-0 VI registers an interlaced mode at 2x and above
+is scanned from (a field-1 scanout of the same buffer is drawn with the
+preceding field-0 scanout's registers). They are rebuilt on load from the
+state's VI registers, which are those of the saving run's last scanout, so the
+scanouts after a load match the saving run's.
+
 A state without `PRVI` (saved before it existed, or without ParaLLEl-RDP), or
 with a `PRVI` version or flag this core does not know, loads with the values a
 freshly started renderer has: frame count 0, last drawn frame 0, previous

@@ -48,6 +48,9 @@ static struct PendingRendererState
 	uint32_t noise = 0;
 	bool has_vi = false;
 	uint8_t vi[VIFrameState::savestate_size] = {};
+	// The loaded state's VI registers, when the load gave them (has_vi_registers).
+	bool has_vi_registers = false;
+	uint32_t vi_registers[unsigned(VIRegister::Count)] = {};
 	std::vector<uint8_t> live_rdp;
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
@@ -87,7 +90,8 @@ static void apply_pending_renderer_state()
 	if (pending_state.has_noise)
 		frontend->set_noise_state(pending_state.noise);
 	if (pending_state.has_vi)
-		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi));
+		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi),
+		                             pending_state.has_vi_registers ? pending_state.vi_registers : nullptr);
 	if (!pending_state.live_rdp.empty())
 		frontend->load_live_state(pending_state.live_rdp.data());
 	if (!pending_state.hidden.empty())
@@ -636,6 +640,11 @@ void deinit()
 		       "%llu worker idle timeouts.\n",
 		       (unsigned long long)stats.render_passes, (unsigned long long)stats.queue_submits,
 		       (unsigned long long)stats.worker_wakes, (unsigned long long)stats.worker_idle_timeouts);
+		// Interlaced titles that read their two fields from different buffers
+		// show up here (VideoInterface::get_serrated_own_register_scanouts).
+		if (stats.serrated_own_register_scanouts)
+			log_cb(RETRO_LOG_INFO, "RDP: %llu upscaled interlaced scanouts used their own field's registers.\n",
+			       (unsigned long long)stats.serrated_own_register_scanouts);
 	}
 	// The renderer's outstanding work goes away with it.
 	rdram_guard_drain();
@@ -1095,14 +1104,24 @@ extern "C" void parallel_set_hidden_rdram(const unsigned char *packed, size_t pa
 		RDP::pending_state.hidden.clear();
 }
 
+// Called once the core has loaded its VI registers, so they are the loaded
+// state's: the renderer rebuilds its field-0 scan registers from them.
 extern "C" void parallel_set_vi_state(const unsigned char *in)
 {
 	auto state = RDP::VIFrameState::from_savestate(in);
+	uint32_t registers[unsigned(RDP::VIRegister::Count)] = {};
+	const bool have_registers = gfx_info.VI_STATUS_REG != nullptr;
+	if (have_registers)
+		RDP::detail::forward_vi_registers(
+				[&](RDP::VIRegister reg, uint32_t value) { registers[unsigned(reg)] = value; }, gfx_info);
+
 	if (RDP::frontend)
-		RDP::frontend->set_vi_frame_state(state);
+		RDP::frontend->set_vi_frame_state(state, have_registers ? registers : nullptr);
 	else
 	{
 		RDP::pending_state.has_vi = true;
 		state.encode(RDP::pending_state.vi);
+		RDP::pending_state.has_vi_registers = have_registers;
+		memcpy(RDP::pending_state.vi_registers, registers, sizeof(registers));
 	}
 }

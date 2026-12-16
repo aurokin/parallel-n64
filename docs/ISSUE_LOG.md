@@ -406,6 +406,58 @@ ADR's "Known issues at landing" section has the detail.
 
 ## Resolved
 
+### Interlaced modes woven one upscaled row apart at 2x, 4x and 8x
+
+Status: resolved, December 16, 2026. Interlaced screens change at 2x, 4x and
+8x; 1x is unchanged. Nothing is re-minted: serrated or interlaced scenarios
+are added in the first lab commit after this fix lands.
+
+In a serrated (interlaced) VI mode the scanout drew each field into every
+second output row and kept the other rows from the previous image. At factor N
+the two fields stayed one upscaled row apart, while the second field's origin
+is one native line, N upscaled rows, later. A lavapipe check of the old
+scanout from an RDP-drawn framebuffer whose upscaled rows differ shows:
+
+- 4x and 8x: framebuffer rows out of order (a comb on every edge of a still
+  image) in every register pair taken from interlaced titles (640 and 596
+  wide with YScale 0x800, Resident Evil 2's 0x600 and 0x500 modes, Monopoly's
+  pair from one origin half a line apart);
+- 2x: rows in order, but every second upscaled framebuffer row never shown,
+  so 2x had the vertical detail of 1x;
+- the same registers every scanout with the field bit held at 0
+  (n64-systemtest): only one row parity drawn, every other upscaled row black.
+
+From N = 2 up, the VI now scans an interlaced mode progressively: each scanout
+draws every output row, stepping at most one upscaled framebuffer row per row
+with YScale up to 0x800 (`VideoInterface::scale_stage`, CPU-side values only; the shader bank is
+unchanged). A field-1 scanout of the buffer the previous field-0 scanout read
+(same origin, or one line after it) is drawn with that scanout's Origin,
+VStart, YScale and field bit, so both fields present the same picture and
+modes whose fields sit a fraction of a line apart (Resident Evil 2) do not
+shimmer at 60 Hz. Any other field-1 scanout uses its own registers and is
+counted in `CommandProcessor::Statistics::serrated_own_register_scanouts`,
+logged at shutdown when non-zero; none of the interlaced titles' saved states
+examined reads its two fields from different buffers. A mode with an odd YScale
+step keeps the weave. The remembered field-0 registers are presentation
+state: never saved, and rebuilt on load from the loaded VI registers, so a
+load continues with the saving run's images ([savestate
+trailers](SAVESTATE_FORMAT.md)).
+
+Visible change: n64-systemtest's interlaced screens at 2x, 4x and 8x become a
+stable line-doubled picture instead of alternate black rows; Monopoly's and
+the hi-res titles' interlaced screens show every row in order, the same in
+both fields.
+
+Bob deinterlacing (`VideoInterface::upscale_deinterlace` and the
+`upscale_deinterlacing` scanout option) was unreachable, since the core always
+weaves, and is removed. Its shaders stay in the shader bank, which this change
+leaves byte-identical.
+
+Check: `emu.unit.vi_weave_lavapipe` (1x weave, 2x and 4x progressive scan,
+alternating buffers, save and load; `VI_WEAVE_8X=1` adds 8x, kept past
+lavapipe's limits by the [upscaling fit](#upscaling-factors-above-the-devices-limits)'s
+test-only override).
+
 ### Upscaling factors above the device's limits
 
 Status: resolved, December 16, 2026, by fitting the factor at renderer init.

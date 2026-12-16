@@ -174,25 +174,25 @@ static VkAccessFlags2 layout_to_access(VkImageLayout layout)
 	}
 }
 
-VideoInterface::Registers VideoInterface::decode_vi_registers(HorizontalInfoLines *lines) const
+VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *regs, HorizontalInfoLines *lines) const
 {
 	Registers reg = {};
 
 	// Definitely should not change per scanline ...
-	reg.status = vi_registers[unsigned(VIRegister::Control)];
-	reg.vi_width = vi_registers[unsigned(VIRegister::Width)] & 0xfff;
-	reg.vi_offset = vi_registers[unsigned(VIRegister::Origin)] & 0xffffff;
-	reg.v_current_line = vi_registers[unsigned(VIRegister::VCurrentLine)] & 1;
-	reg.v_start = (vi_registers[unsigned(VIRegister::VStart)] >> 16) & 0x3ff;
+	reg.status = regs[unsigned(VIRegister::Control)];
+	reg.vi_width = regs[unsigned(VIRegister::Width)] & 0xfff;
+	reg.vi_offset = regs[unsigned(VIRegister::Origin)] & 0xffffff;
+	reg.v_current_line = regs[unsigned(VIRegister::VCurrentLine)] & 1;
+	reg.v_start = (regs[unsigned(VIRegister::VStart)] >> 16) & 0x3ff;
 
 	// It might be possible to change YStart/YAdd per scanline, but it's dubious ...
-	int y_start = (vi_registers[unsigned(VIRegister::YScale)] >> 16) & 0xfff;
-	int y_add = vi_registers[unsigned(VIRegister::YScale)] & 0xfff;
+	int y_start = (regs[unsigned(VIRegister::YScale)] >> 16) & 0xfff;
+	int y_add = regs[unsigned(VIRegister::YScale)] & 0xfff;
 	reg.init_y_add = y_add;
 
 	// Must be constant for a frame, or things won't make any sense.
-	int v_end = vi_registers[unsigned(VIRegister::VStart)] & 0x3ff;
-	int v_sync = vi_registers[unsigned(VIRegister::VSync)] & 0x3ff;
+	int v_end = regs[unsigned(VIRegister::VStart)] & 0x3ff;
+	int v_sync = regs[unsigned(VIRegister::VSync)] & 0x3ff;
 
 	reg.is_pal = unsigned(v_sync) > (VI_V_SYNC_NTSC + 25);
 
@@ -297,10 +297,10 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(HorizontalInfoLine
 
 	if (degenerate_y || !per_line_state.ended)
 	{
-		int x_start = (vi_registers[unsigned(VIRegister::XScale)] >> 16) & 0xfff;
-		int x_add = vi_registers[unsigned(VIRegister::XScale)] & 0xfff;
-		int h_start = (vi_registers[unsigned(VIRegister::HStart)] >> 16) & 0x3ff;
-		int h_end = vi_registers[unsigned(VIRegister::HStart)] & 0x3ff;
+		int x_start = (regs[unsigned(VIRegister::XScale)] >> 16) & 0xfff;
+		int x_add = regs[unsigned(VIRegister::XScale)] & 0xfff;
+		int h_start = (regs[unsigned(VIRegister::HStart)] >> 16) & 0x3ff;
+		int h_end = regs[unsigned(VIRegister::HStart)] & 0x3ff;
 
 		HorizontalInfo line_info;
 
@@ -368,7 +368,17 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(HorizontalInfoLine
 
 void VideoInterface::scanout_memory_range(unsigned &offset, unsigned &length) const
 {
-	auto reg = decode_vi_registers(nullptr);
+	uint32_t regs[unsigned(VIRegister::Count)];
+	bool own_fallback = false;
+	// The next scanout's registers. Only a scanout with the serrate option on
+	// remembers field-0 registers, so assuming it on here is exact.
+	effective_registers(regs, renderer->get_scaling_factor(), true, own_fallback);
+	scanout_memory_range(regs, offset, length);
+}
+
+void VideoInterface::scanout_memory_range(const uint32_t *regs, unsigned &offset, unsigned &length) const
+{
+	auto reg = decode_vi_registers(regs, nullptr);
 
 	bool divot = (reg.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 
@@ -402,7 +412,8 @@ bool VideoInterface::need_fetch_bug_emulation(const Registers &regs, unsigned sc
 	return regs.init_y_add < 1024 && scaling_factor == 1;
 }
 
-Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const Registers &regs, unsigned scaling_factor) const
+Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const uint32_t *vi_regs, const Registers &regs,
+                                                     unsigned scaling_factor) const
 {
 	auto async_cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 	Vulkan::ImageHandle vram_image;
@@ -416,7 +427,7 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const Registers &regs, unsi
 	{
 		unsigned pixel_size_log2 = ((regs.status & VI_CONTROL_TYPE_MASK) == VI_CONTROL_TYPE_RGBA8888_BIT) ? 2 : 1;
 		unsigned offset, length;
-		scanout_memory_range(offset, length);
+		scanout_memory_range(vi_regs, offset, length);
 		renderer->submit_update_upscaled_domain_external(*async_cmd, offset, length, pixel_size_log2);
 		async_cmd->barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 		                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
@@ -700,20 +711,20 @@ Vulkan::ImageHandle VideoInterface::divot_stage(Vulkan::CommandBuffer &cmd, Vulk
 	return divot_image;
 }
 
-void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const HorizontalInfoLines &lines)
+void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const HorizontalInfo *lines, size_t count)
 {
 	auto &device = cmd.get_device();
 
 	Vulkan::BufferCreateInfo horizontal_buffer_info = {};
-	horizontal_buffer_info.size = sizeof(lines);
+	horizontal_buffer_info.size = count * sizeof(*lines);
 	horizontal_buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
 	horizontal_buffer_info.domain = Vulkan::BufferDomain::LinkedDeviceHost;
-	auto scanout_parameters = device.create_buffer(horizontal_buffer_info, &lines);
+	auto scanout_parameters = device.create_buffer(horizontal_buffer_info, lines);
 
 	Vulkan::BufferViewCreateInfo horizontal_view_info = {};
 	horizontal_view_info.format = VK_FORMAT_R32G32B32A32_SINT;
 	horizontal_view_info.buffer = scanout_parameters.get();
-	horizontal_view_info.range = sizeof(lines);
+	horizontal_view_info.range = horizontal_buffer_info.size;
 
 	auto scanout_parameters_view = device.create_buffer_view(horizontal_view_info);
 	cmd.set_buffer_view(0, 1, *scanout_parameters_view);
@@ -721,7 +732,7 @@ void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const
 
 Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, const Vulkan::Image *divot_image,
                                                 Registers regs, const HorizontalInfoLines &lines,
-                                                unsigned scaling_factor, bool degenerate,
+                                                unsigned scaling_factor, bool progressive, bool degenerate,
                                                 const ScanoutOptions &options, bool final_pass,
                                                 uint32_t noise_frame) const
 {
@@ -852,7 +863,40 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 
 	push.info_y_shift = Util::floor_log2(scaling_factor);
 
-	if (serrate)
+	// Progressive scan only: per-line information indexed by output line of the
+	// interlaced (480 or 576 line) grid rather than by field line.
+	HorizontalInfo progressive_lines[VI_V_RES_MAX];
+	const HorizontalInfo *info_lines = lines.lines;
+	size_t info_count = VI_MAX_OUTPUT_SCANLINES;
+
+	if (serrate && progressive)
+	{
+		// Output row U shows field position c = U - N * (2 * VStart + select) at
+		// y_add / 2 per row, so every output row is drawn and the field steps at
+		// most one upscaled framebuffer row per output row (YScale <= 0x800).
+		// On the rows a field owns at 1x this is the weave's value; the rows in
+		// between take the framebuffer rows the weave never shows at N > 1.
+		// scans_progressively() admits even y_add only, so the halving is exact.
+		const int select = int(regs.v_current_line == 0);
+		regs.v_start = 2 * regs.v_start + int(scaling_factor) * select;
+		regs.v_res *= 2;
+
+		// Output line g of the interlaced grid belongs to field line (g - select) / 2.
+		for (int g = 0; g < int(VI_V_RES_MAX); g++)
+		{
+			const int field_line = (g - select) >> 1;
+			HorizontalInfo info = {};
+			if (field_line >= 0 && field_line < int(VI_MAX_OUTPUT_SCANLINES))
+			{
+				info = lines.lines[field_line];
+				info.y_add /= 2;
+			}
+			progressive_lines[g] = info;
+		}
+		info_lines = progressive_lines;
+		info_count = VI_V_RES_MAX;
+	}
+	else if (serrate)
 	{
 		regs.v_start *= 2;
 		regs.v_res *= 2;
@@ -878,7 +922,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	cmd.set_program(device->request_program(shader_bank->fullscreen, shader_bank->vi_scale));
 #endif
 	cmd.set_buffer_view(1, 0, *gamma_lut_view);
-	bind_horizontal_info_view(cmd, lines);
+	bind_horizontal_info_view(cmd, info_lines, info_count);
 
 	cmd.push_constants(&push, 0, sizeof(push));
 
@@ -1163,7 +1207,14 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	Vulkan::ImageHandle scanout;
 	HorizontalInfoLines lines;
 
-	auto regs = decode_vi_registers(&lines);
+	// The remembered field-0 registers serve only the scanout that follows them.
+	uint32_t vi_regs[unsigned(VIRegister::Count)];
+	bool own_fallback = false;
+	effective_registers(vi_regs, scaling_factor_, options.vi.serrate, own_fallback);
+	serrated_field0 = {};
+	const bool progressive = options.vi.serrate && scans_progressively(vi_regs, scaling_factor_);
+
+	auto regs = decode_vi_registers(vi_regs, &lines);
 	clear_per_scanline_state();
 
 	if (regs.vi_offset == 0)
@@ -1236,6 +1287,13 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		return scanout;
 	}
 
+	// A drawn field-0 scanout of a progressively scanned mode is what the next
+	// field-1 scanout of the same buffer is drawn with.
+	if (progressive && !is_blank && (vi_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
+		serrated_field0 = record_field0(vi_registers);
+	if (own_fallback && !is_blank)
+		serrated_own_register_scanouts++;
+
 	bool degenerate = regs.h_res <= 0 || regs.v_res <= 0;
 
 	regs.h_start *= scaling_factor;
@@ -1264,7 +1322,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	// After the copy, we can immediately begin rendering new frames while we do post in parallel.
 	Vulkan::ImageHandle vram_image;
 	if (!degenerate)
-		vram_image = vram_fetch_stage(regs, scaling_factor);
+		vram_image = vram_fetch_stage(vi_regs, regs, scaling_factor);
 
 	auto cmd = device->request_command_buffer();
 
@@ -1297,7 +1355,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 	auto scale_image = scale_stage(*cmd, divot_image.get(),
 	                               regs, lines,
-	                               scaling_factor, degenerate, options,
+	                               scaling_factor, progressive, degenerate, options,
 	                               is_final_pass, step.noise_frame);
 
 	auto src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1350,10 +1408,84 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	return scanout;
 }
 
-void VideoInterface::restore_frame_state(const VIFrameState &state)
+void VideoInterface::restore_frame_state(const VIFrameState &state, const uint32_t *loaded_registers)
 {
 	frame_state = state;
 	discard_scanout_history();
+
+	// The saving run's last scanout used the registers the state holds, so it
+	// remembered them exactly when it was a drawn progressive field-0 scanout.
+	serrated_field0 = {};
+	if (loaded_registers && scans_progressively(loaded_registers, renderer->get_scaling_factor()) &&
+	    (loaded_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
+	{
+		auto reg = decode_vi_registers(loaded_registers, nullptr);
+		bool is_blank = (reg.status & VI_CONTROL_TYPE_RGBA5551_BIT) == 0;
+		bool invalid = reg.h_res <= 0 || reg.h_start >= VI_SCANOUT_WIDTH;
+		if (reg.vi_offset != 0 && !is_blank && !invalid)
+			serrated_field0 = record_field0(loaded_registers);
+	}
+}
+
+bool VideoInterface::scans_progressively(const uint32_t *regs, unsigned scaling_factor)
+{
+	// An odd YScale step cannot be halved exactly; such a mode keeps the weave.
+	return scaling_factor > 1 &&
+	       (regs[unsigned(VIRegister::Control)] & VI_CONTROL_SERRATE_BIT) != 0 &&
+	       (regs[unsigned(VIRegister::YScale)] & 1) == 0;
+}
+
+VideoInterface::SerratedField0 VideoInterface::record_field0(const uint32_t *regs)
+{
+	SerratedField0 field0;
+	field0.valid = true;
+	field0.control = regs[unsigned(VIRegister::Control)];
+	field0.width = regs[unsigned(VIRegister::Width)];
+	field0.x_scale = regs[unsigned(VIRegister::XScale)];
+	field0.y_scale = regs[unsigned(VIRegister::YScale)];
+	field0.origin = regs[unsigned(VIRegister::Origin)];
+	field0.v_start = regs[unsigned(VIRegister::VStart)];
+	field0.v_current_line = regs[unsigned(VIRegister::VCurrentLine)];
+	return field0;
+}
+
+bool VideoInterface::field0_covers(const SerratedField0 &field0, const uint32_t *regs)
+{
+	const uint32_t control = regs[unsigned(VIRegister::Control)];
+	if (!field0.valid || control != field0.control ||
+	    regs[unsigned(VIRegister::Width)] != field0.width ||
+	    regs[unsigned(VIRegister::XScale)] != field0.x_scale ||
+	    (regs[unsigned(VIRegister::YScale)] & 0xfff) != (field0.y_scale & 0xfff))
+		return false;
+
+	// Same buffer: the same origin, or one framebuffer line after it.
+	const uint32_t pixel_size = (control & VI_CONTROL_TYPE_MASK) == VI_CONTROL_TYPE_RGBA8888_BIT ? 4 : 2;
+	const uint32_t line_bytes = (field0.width & 0xfff) * pixel_size;
+	const uint32_t origin = regs[unsigned(VIRegister::Origin)] & 0xffffff;
+	const uint32_t field0_origin = field0.origin & 0xffffff;
+	return origin == field0_origin || origin == field0_origin + line_bytes;
+}
+
+void VideoInterface::effective_registers(uint32_t *out, unsigned scaling_factor, bool serrate_enabled,
+                                         bool &own_fallback) const
+{
+	memcpy(out, vi_registers, sizeof(vi_registers));
+	own_fallback = false;
+
+	if (!serrate_enabled || !scans_progressively(vi_registers, scaling_factor) ||
+	    (vi_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
+		return;
+
+	if (!field0_covers(serrated_field0, vi_registers))
+	{
+		own_fallback = true;
+		return;
+	}
+
+	out[unsigned(VIRegister::Origin)] = serrated_field0.origin;
+	out[unsigned(VIRegister::VStart)] = serrated_field0.v_start;
+	out[unsigned(VIRegister::YScale)] = serrated_field0.y_scale;
+	out[unsigned(VIRegister::VCurrentLine)] = serrated_field0.v_current_line;
 }
 
 // A previous field or persistent frame can still contain pack pixels.

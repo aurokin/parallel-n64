@@ -1,8 +1,8 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f1c02434b0357696fa1bb057941eb574a8255b76 100644
+index a25cef3a073f9364c2f2e60f6d1c52276f8d6107..a18c26270b9218f2b8e420c032359f5484596de7 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-@@ -1355,10 +1355,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+@@ -1356,10 +1356,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -78,10 +78,10 @@ index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f1c02434b0357696fa1bb057941eb574
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index b6dfef8ac199004e16a4f4c9f5d3b656cdba24c9..e62095277e2082e788c02c9133516038e5a49b4a 100644
+index 6360558e49225fc149f7b1cbb144bf36f2d39cca..e77ada9d1cfb414cd0eae6aa30833d45bda77251 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-@@ -286,6 +286,8 @@ private:
+@@ -290,6 +290,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -414,7 +414,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..cc89b2b37a055d763231a50c63209357
  {
  	return upscaling_multisampled_rdram.get();
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..df4217ff7157c514d91d8daf0789913115b7f429 100644
+index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..4912d564e7cd1a2dad220f01539d2289073df36e 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 @@ -30,6 +30,8 @@
@@ -1127,10 +1127,10 @@ index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db16
                      depth_blend(x, y, primitive_index, shaded);
              }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-index 130e2c384332b4b8e1e14d73f22f60ff9c0d315d..69613a8e5ad20dd5405837e8cb2772f50bbb34e1 100644
+index b91669ff938d758034dd83fbfcb3917c2cccabe6..82c7b385d0b046f7958f13c8dd71c0d4b6e79a0e 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-@@ -366,6 +366,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(HorizontalInfoLine
+@@ -366,6 +366,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
  	return reg;
  }
  
@@ -1150,12 +1150,12 @@ index 130e2c384332b4b8e1e14d73f22f60ff9c0d315d..69613a8e5ad20dd5405837e8cb2772f5
 +
  void VideoInterface::scanout_memory_range(unsigned &offset, unsigned &length) const
  {
- 	auto reg = decode_vi_registers(nullptr);
+ 	uint32_t regs[unsigned(VIRegister::Count)];
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f920aa1a9c 100644
+index 70be07e918bdf5915e3ee60eba187a68c27bb555..5028c666b6c08cf1fa1e4573214745139e3b176d 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-@@ -105,6 +105,9 @@ public:
+@@ -100,6 +100,9 @@ public:
  
  	Vulkan::ImageHandle scanout(VkImageLayout target_layout, const ScanoutOptions &options = {}, unsigned scale_factor = 1);
  	void scanout_memory_range(unsigned &offset, unsigned &length) const;
@@ -1166,7 +1166,7 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 73df5b462b6f180887d9f4cfe5199dcea15c13cc..7731c1ddda12ebdd8620fbc95018959db3328004 100644
+index d5c5267a3add862576df2827fb3dec6881ef7d96..f933f6ec6ff14e53fdb2c10e012a73804658122e 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -682,6 +682,20 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle
@@ -1187,9 +1187,9 @@ index 73df5b462b6f180887d9f4cfe5199dcea15c13cc..7731c1ddda12ebdd8620fbc95018959d
 +set_tests_properties(emu.unit.hires_lod_paint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
 +  ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
 +
- # The upscaling factor fit through a CommandProcessor on lavapipe (128 MiB
- # storage buffer range), without the test-only override: the clamp as it
- # ships. Skips without lavapipe.
+ # Interlaced (serrated) scanout at 1x, 2x, 4x and 8x through the real VI, from
+ # an RDP-drawn framebuffer: row order, rows shown, field identity, alternating
+ # buffers and save/load. Lavapipe only; skips without it.
 diff --git a/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09412fc76c

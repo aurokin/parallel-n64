@@ -2,6 +2,8 @@
 - map a provenance dump's taint onto the capture that shows it: through the VI geometry, the previous frame where
   the VI draws nothing, and the frontend's integer reduction; from the last dump written before the capture; and
   refuse a scanout whose VI filters read neighbouring pixels, or a capture that is no integer reduction;
+- mark an interlaced scanout above 1x unattributable (an empty sidecar that says so: no class explains a mover
+  there) and refuse a 1x one as before; without the guard, or with it at 1x too, those tests fail;
 - on resume, keep only sidecars made from the dumps the scenario's log names now;
 - build a capture's LOD-change mask only from the taint sidecar of a provenance run of one core that draws every
   base capture byte for byte, ran with exactly the provenance switch and its dump directory and logged it, on the
@@ -26,8 +28,10 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -617,6 +621,34 @@ class Footprint(Sidecars):
                     self.assertEqual(rc, 0, err)
                     self.assertTrue(self.sidecar(cap)[0].any())
 
+    def test_an_interlaced_scanout_above_1x_is_unattributable(self):
+        # Since weavefix the VI scans an upscaled interlaced mode progressively, which the tool does not model: the
+        # capture gets an empty sidecar that says why, so a mover there is explained by no class (an empty mask
+        # row: test_a_mover_whose_capture_has_no_taint_is_l_no_mask).
+        for k in (2, 4, 8):
+            with self.subTest(k=k):
+                shutil.rmtree(self.root, ignore_errors=True)
+                self.at(write_dump(self.dumps/'frame-000001.bin', [(0, 100, 50)], status=STATUS | 0x40,
+                                   options={'serrate': 1}, k=k), 1000)
+                (cap,) = self.prov_run()
+                self.at(cap, 2000)
+                rc, err = self.write()
+                self.assertEqual(rc, 0, err)
+                mask, meta = self.sidecar(cap)
+                self.assertFalse(mask.any())
+                self.assertEqual(meta['taint_px'], 0)
+                self.assertIn('unattributable by design', meta['unattributable'])
+
+    def test_an_interlaced_1x_scanout_is_refused_as_before(self):
+        self.at(write_dump(self.dumps/'frame-000001.bin', [(0, 100, 50)], status=STATUS | 0x40,
+                           options={'serrate': 1}, k=1), 1000)
+        (cap,) = self.prov_run()
+        self.at(cap, 2000)
+        rc, err = self.write()
+        self.assertEqual(rc, 1)
+        self.assertIn('serrated (interlaced) scanout: not handled', err)
+        self.assertFalse(Path(str(cap) + '.taint.png').exists())
+
     def test_the_previous_frames_persisting_taint_grows_by_its_own_footprint(self):
         # As test_where_the_vi_draws_nothing_the_previous_frames_taint_persists, with Toad Town's filters on in
         # both scanouts: the previous one's sample (12, 101) spreads to samples x 8..15, y 99..102. Under its
@@ -669,6 +701,39 @@ class FootprintClassify(Fixture):
             self.assertEqual(rows[('pm-1', frames[name])]['class'], 'L-OUTSIDE', name)
         for name in self.CORNERS:
             self.assertEqual(rows[('pm-1', frames[name])]['class'], 'L', name)
+
+
+class InterlacedGuardMutants(unittest.TestCase):
+    """Each mutant of the interlaced guard fails the test written for it: without the guard an upscaled interlaced
+    scanout is refused instead of marked; with the guard at 1x too, a 1x one is marked instead of refused."""
+
+    MUTANTS = (
+        ('no guard', r"^    if interlaced and d\.factor >= 2:$", '    if False:',
+         'test_an_interlaced_scanout_above_1x_is_unattributable'),
+        ('the guard at 1x too', r"^    if interlaced and d\.factor >= 2:$", '    if interlaced:',
+         'test_an_interlaced_1x_scanout_is_refused_as_before'),
+    )
+
+    def test_each_mutant_fails_its_test(self):
+        if os.environ.get('LOD_CLASSIFY_MUTANT'):
+            self.skipTest('running under a mutant')
+        root = Path(tempfile.mkdtemp(prefix='lod-mutant-'))
+        self.addCleanup(shutil.rmtree, root)
+        source = TOOL.read_text()
+        for name, pattern, replacement, test in self.MUTANTS:
+            with self.subTest(mutant=name):
+                mutated, n = re.subn(pattern, replacement, source, flags=re.M)
+                self.assertEqual(n, 1, f'{name}: the pattern no longer matches the tool')
+                tool = root/f'{len(name)}-lod_classify.py'
+                tool.write_text(mutated)
+                env = dict(os.environ, LOD_CLASSIFY_UNDER_TEST=str(tool), LOD_CLASSIFY_MUTANT='1',
+                           PYTHONDONTWRITEBYTECODE='1')
+                for under, want in ((TOOL, 0), (tool, 1)):
+                    r = subprocess.run([sys.executable, '-m', 'unittest', f'test_lod_classify.Footprint.{test}'],
+                                       cwd=GATES, env=dict(env, LOD_CLASSIFY_UNDER_TEST=str(under)),
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    self.assertEqual(r.returncode != 0, bool(want),
+                                     f'{name}: {test} under {under.name} gave rc {r.returncode}: {r.stdout[-400:]}')
 
 
 if __name__ == '__main__':

@@ -1124,9 +1124,9 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
 	return vi.get_frame_state();
 }
 
-void CommandProcessor::set_vi_frame_state(const VIFrameState &state)
+void CommandProcessor::set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers)
 {
-	vi.restore_frame_state(state);
+	vi.restore_frame_state(state, loaded_vi_registers);
 }
 
 void CommandProcessor::power_on()
@@ -1290,6 +1290,7 @@ CommandProcessor::Statistics CommandProcessor::get_statistics() const
 		stats.worker_wakes = ring.get_wakes();
 		stats.worker_idle_timeouts = ring.get_idle_timeouts();
 	}
+	stats.serrated_own_register_scanouts = vi.get_serrated_own_register_scanouts();
 	return stats;
 }
 

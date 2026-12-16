@@ -165,7 +165,8 @@ The tool refuses, and so gives no mask for:
 
 - a capture whose mask-writing run does not reproduce the masked build's
   capture (section 2);
-- interlaced scanouts (section 7);
+- interlaced scanouts at factor 1 (section 7); above 1x an interlaced scanout
+  is unattributable (section 7);
 - any VI filter on at factor 8 (section 7);
 - at factor 1, a scanout whose Y step is below one line a row with a
   neighbour-reading VI filter on. The VI takes the fetch-bug path there
@@ -222,9 +223,15 @@ instead and records 8x as unverified, before it lands.
 
 **Interlaced scanouts.** Above 1x they are scanned progressively
 ([ADR-0036](0036-interlaced-modes-scan-progressively-above-1x.md)), and the
-mapping of step 3 has no tested form for that scan. Until the tool's mapping
-covers it, with a test, a landing that declares a class records interlaced
-captures as unverified by mask; they are re-minted and read by hand.
+mapping of step 3 has no form for that scan. Interlaced ≥2x scanouts are
+unattributable by design after weavefix; lanes contain none per the weavefix
+declaration. The tool does not model them: such a capture gets an empty taint
+sidecar that names the reason, so a mover on it is explained by no class and
+goes to the zero-class bisect, never to a pass (test_lod_classify, with two
+mutants of the guard). The stamp's `upscale_deinterlacing` slot is always 0
+since bob deinterlacing was removed; the variants write a constant 0 there
+and keep the stamp's layout. At factor 1 the tool refuses an interlaced
+scanout, as before.
 
 **Downsampling on.** No gate of any kind (ADR-0035 section 8).
 

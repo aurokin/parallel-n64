@@ -1,5 +1,5 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f309d5412350265a8db5dd538e603f2810543788 100644
+index a25cef3a073f9364c2f2e60f6d1c52276f8d6107..3eeec7312bfd29b93f0229a8d32b71d01d281528 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 @@ -1124,6 +1124,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
@@ -27,10 +27,10 @@ index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f309d5412350265a8db5dd538e603f28
 +	return true;
 +}
 +
- void CommandProcessor::set_vi_frame_state(const VIFrameState &state)
+ void CommandProcessor::set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers)
  {
- 	vi.restore_frame_state(state);
-@@ -1355,10 +1376,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+ 	vi.restore_frame_state(state, loaded_vi_registers);
+@@ -1356,10 +1377,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -106,13 +106,13 @@ index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f309d5412350265a8db5dd538e603f28
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index b6dfef8ac199004e16a4f4c9f5d3b656cdba24c9..e516d9803282195d73a40fc898223aaf2f641ae3 100644
+index 6360558e49225fc149f7b1cbb144bf36f2d39cca..f0ff7019dfa15155832a2a44e5ad1e2673cb813f 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-@@ -153,6 +153,21 @@ public:
- 	// thread that calls scanout(); see VideoInterface::restore_frame_state().
+@@ -157,6 +157,21 @@ public:
+ 	// which also takes the loaded state's VI registers (or null).
  	const VIFrameState &get_vi_frame_state() const;
- 	void set_vi_frame_state(const VIFrameState &state);
+ 	void set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers = nullptr);
 +	// DIAG (never lands), test only: writes into the upscaled copies of RDRAM
 +	// (hidden: of hidden RDRAM) at byte offsets that include the sample slice
 +	// (slice * RDRAM size, or * hidden size), so a probe can change a single
@@ -131,7 +131,7 @@ index b6dfef8ac199004e16a4f4c9f5d3b656cdba24c9..e516d9803282195d73a40fc898223aaf
  	// Returns the RDP and VI to the state a freshly constructed processor has:
  	// RDP registers, tiles, TMEM, hidden RDRAM, the noise count, the upscaled
  	// copies of RDRAM and the VI frame state with its previous image. Options,
-@@ -286,6 +301,8 @@ private:
+@@ -290,6 +305,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -451,7 +451,7 @@ index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..49f8022299cbb4f9c94a71fd89cd93e8
  {
  	return upscaling_multisampled_rdram.get();
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..f3ecc319b5f3a19a8389f35e3ef7b03888b125d8 100644
+index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..fc1f4d7b8b9cdb0f669d72e3318fd56547a5be99 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 @@ -30,6 +30,8 @@
@@ -1001,10 +1001,10 @@ index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db16
                      depth_blend(x, y, primitive_index, shaded);
              }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-index 130e2c384332b4b8e1e14d73f22f60ff9c0d315d..69613a8e5ad20dd5405837e8cb2772f50bbb34e1 100644
+index b91669ff938d758034dd83fbfcb3917c2cccabe6..82c7b385d0b046f7958f13c8dd71c0d4b6e79a0e 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-@@ -366,6 +366,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(HorizontalInfoLine
+@@ -366,6 +366,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
  	return reg;
  }
  
@@ -1024,12 +1024,12 @@ index 130e2c384332b4b8e1e14d73f22f60ff9c0d315d..69613a8e5ad20dd5405837e8cb2772f5
 +
  void VideoInterface::scanout_memory_range(unsigned &offset, unsigned &length) const
  {
- 	auto reg = decode_vi_registers(nullptr);
+ 	uint32_t regs[unsigned(VIRegister::Count)];
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f920aa1a9c 100644
+index 70be07e918bdf5915e3ee60eba187a68c27bb555..5028c666b6c08cf1fa1e4573214745139e3b176d 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-@@ -105,6 +105,9 @@ public:
+@@ -100,6 +100,9 @@ public:
  
  	Vulkan::ImageHandle scanout(VkImageLayout target_layout, const ScanoutOptions &options = {}, unsigned scale_factor = 1);
  	void scanout_memory_range(unsigned &offset, unsigned &length) const;
@@ -1040,7 +1040,7 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 73df5b462b6f180887d9f4cfe5199dcea15c13cc..e2ea17791ccd5d3321b564d56c3566c1f4ba22af 100644
+index d5c5267a3add862576df2827fb3dec6881ef7d96..e4e784a9c7c95332be80ecfdf3f6f8913cc07164 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -145,7 +145,7 @@ add_test(

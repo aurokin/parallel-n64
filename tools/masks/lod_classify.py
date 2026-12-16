@@ -27,7 +27,9 @@ The VI filters that read neighbouring samples (AA, divot, dither filter, bilinea
 presented pixel showing sample s can change when a sample s + d changes, for d in the filter state's footprint.
 `sidecars` therefore dilates the taint by the footprint of the filters on in that scanout (VI_FOOTPRINT, measured on
 lavapipe, not read from the code) before mapping it; with every filter off the footprint is the sample itself and the
-taint does not grow. It refuses a serrated or degenerate scanout, downscaling with previous-frame blending, a
+taint does not grow. An interlaced scanout above 1x is unattributable (UNATTRIBUTABLE below): its capture gets an
+empty sidecar that says so, so a mover there is explained by no class. It refuses a serrated 1x or degenerate
+scanout, downscaling with previous-frame blending, a
 1x scanout whose filters take the fetch-bug path (YScale below 1; not measured), and a scanout above 4x with any
 VI filter on (8x alone measured narrower than the table). Where the VI draws nothing, the
 previous scanout's drawn pixels persist and carry its taint, dilated by its own footprint.
@@ -244,7 +246,8 @@ def make_masks(base: Path, prov: Path, out: Path) -> int:
         f.writelines('\t'.join(map(str, r)) + '\n' for r in rows)
     (out/'mask.json').write_text(json.dumps(dict(
         schema=SCHEMA, base=str(base), provenance=str(prov), provenance_core_sha256=next(iter(pr.values())).core,
-        switch=f'{PROV_ENV}={PROV_BIT}', captures=len(rows), nonempty=nonempty), indent=1) + '\n')
+        switch=f'{PROV_ENV}={PROV_BIT}', captures=len(rows), nonempty=nonempty,
+        unattributable=[f'{k[0]}@{k[1]}' for k in sorted(bc) if taints[k][1].get('unattributable')]), indent=1) + '\n')
     print(f'{len(rows)} captures, {nonempty} with a non-empty LOD-change taint; masks in {out}', file=sys.stderr)
     return 0
 
@@ -504,6 +507,22 @@ def block_any(mask: np.ndarray, ry: int, rx: int) -> np.ndarray:
     return mask[:h // ry * ry, :w // rx * rx].reshape(h // ry, ry, w // rx, rx).any((1, 3))
 
 
+# Since weavefix (ADR-0036) the VI scans an interlaced mode above 1x progressively, drawing field 1 from field 0's
+# registers. vi_path does not model that scan, and stamp slot 7 (upscale_deinterlacing; bob deinterlacing is removed)
+# is always 0, so vi_path would take such a scanout for a serrated one. It is not modelled: such a capture is
+# unattributable by design (ADR-0037 section 7). Its sidecar is empty and says why, so a mover on it gets no class
+# and goes to the zero-class bisect, never to a PASS. A 1x interlaced scanout is refused as before (presented_taint).
+UNATTRIBUTABLE = 'interlaced scanout above 1x: unattributable by design after weavefix (ADR-0037 section 7)'
+
+
+def unattributable(d: Dump) -> str:
+    """Why the dump's scanout cannot be attributed to any class, or ''."""
+    interlaced = bool(d.vi[2] & (1 << 6)) and bool(d.options['serrate'])
+    if interlaced and d.factor >= 2:
+        return f'{d.factor}x {UNATTRIBUTABLE}'
+    return ''
+
+
 def presented_taint(d: Dump, previous: Dump | None) -> tuple[np.ndarray, dict]:
     """The dump's taint on its presented image, dilated by the footprint of the scanout's VI filters (Unclean for a
     VI path without a measured rule)."""
@@ -590,8 +609,18 @@ def write_sidecars(run: Path, resume: bool = False) -> int:
             capture = run/cp['capture_path']
             cur, prev = dump_at(dumps, capture)
             d = load_dump(cur)
-            taint, g = presented_taint(d, load_dump(prev) if prev else None)
             cap_h, cap_w = np.asarray(Image.open(capture)).shape[:2]
+            if why := unattributable(d):
+                png = Path(str(capture) + SIDECAR_SUFFIX)
+                Image.fromarray(np.zeros((cap_h, cap_w), np.uint8), 'L').save(png)
+                meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=cp['capture_sha256'], dump=str(cur),
+                            previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
+                            reduction=None, taint_px=0, unattributable=why,
+                            sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(), vi=None)
+                Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
+                rows.append((r['scenario'], cp['after_frames'], 0, cur.name))
+                continue
+            taint, g = presented_taint(d, load_dump(prev) if prev else None)
             ph, pw = taint.shape
             if ph % cap_h or pw % cap_w:
                 raise Unclean(f'{capture}: capture {cap_w}x{cap_h} is not an integer reduction of the presented '

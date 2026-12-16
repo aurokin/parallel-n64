@@ -23,6 +23,11 @@
 #include <string>
 #include <vector>
 
+#include <csignal>
+#include <ctime>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include "m64p_plugin.h"
 #include "plugin/plugin.h"
 #include "rsp/rsp_state.h"
@@ -458,6 +463,73 @@ void branch_in_delay_slot()
 		});
 	}
 }
+
+/* Whether one call of `config` returns from a task that loops without
+ * reading SP_STATUS or the semaphore. The call runs in a child process,
+ * which is killed if it has not returned after `seconds`. */
+bool returns_from_endless_loop(Config config, unsigned seconds)
+{
+	Case c;
+	c.code = { itype(011, 3, 3, 1), beq(0, 0, 1, 0), 0, BREAK }; /* addiu r3,r3,1; beq r0,r0,-2; nop */
+	std::fflush(nullptr);
+	pid_t child = fork();
+	if (child < 0)
+	{
+		std::perror("fork");
+		std::exit(2);
+	}
+	if (child == 0)
+	{
+		std::memcpy(regs, c.regs, sizeof(regs));
+		for (unsigned i = 0; i < IMEM_BASE; i++)
+			sp_memory[IMEM_BASE + i] = i < c.code.size() ? c.code[i] : BREAK;
+		if (is_parallel(config))
+		{
+			parallelRSPSetState(&c.state);
+			parallelRSPIMEMChanged();
+		}
+		else
+			cxd4SetState(&c.state);
+		switch (config)
+		{
+		case CXD4_TASK: cxd4DoRspCycles(1); break;
+		case CXD4_SLICE: cxd4_run_slice(SLICE); break;
+		case PAR_TASK: parallelRSPDoRspCycles(1); break;
+		default: parallelRSPRunSlice(SLICE); break;
+		}
+		_exit(0);
+	}
+	const timespec tick = { 0, 20 * 1000 * 1000 };
+	for (unsigned waited = 0; waited < seconds * 50; waited++)
+	{
+		int status;
+		if (waitpid(child, &status, WNOHANG) == child)
+			return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		nanosleep(&tick, nullptr);
+	}
+	kill(child, SIGKILL);
+	waitpid(child, nullptr, 0);
+	return false;
+}
+
+/* A task that never reads SP_STATUS or the semaphore. Under the time slice
+ * the call returns when the budget is spent and the task goes on in the next
+ * slice. In task mode nothing bounds it: the call never returns, and the
+ * emulator would stop with it (RSP.md gap G2). This case records that known
+ * limit; bounding task mode would change what such a task does, so it is a
+ * separate decision. If a change bounds it, this case fails and must be
+ * updated with it. */
+void task_mode_loop_is_unbounded()
+{
+	for (int k = 0; k < CONFIGS; k++)
+	{
+		bool returned = returns_from_endless_loop(Config(k), 2);
+		bool slice = k == CXD4_SLICE || k == PAR_SLICE;
+		check(returned == slice, config_names[k], "loop without SP_STATUS reads",
+		      returned ? "the call returned; task mode is bounded now, update this case"
+		               : "the call did not return under the time slice");
+	}
+}
 } // namespace
 
 int main()
@@ -471,6 +543,7 @@ int main()
 	set_single_step();
 	dma_clears_busy();
 	branch_in_delay_slot();
+	task_mode_loop_is_unbounded();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

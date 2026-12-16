@@ -1711,6 +1711,8 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	                                                       stream.depth_blend_state, caps.ubershader, finalize);
 	indices.depth_blend_index = stream.depth_blend_state_cache.add(stream.depth_blend_state);
 	indices.tile_instance_index = uint8_t(stream.tmem_upload_infos.size());
+	if (draw_class != HiresDrawClass::Primitive && caps.upscaling > 1)
+		indices.draw_flags |= INSTANCE_TEX_RECT_BIT;
 	stream.state_indices.add(indices);
 
 	fb.color_write_pending = true;

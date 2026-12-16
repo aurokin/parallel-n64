@@ -32,6 +32,7 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
 #include "interpolation.h"
 #include "perspective.h"
 #include "texture.h"
+#include "tex_rect_edge_clamp.h"
 #include "dither.h"
 #include "combiner.h"
 
@@ -237,7 +238,47 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	}
 #endif
 
-	interpolate_stz(span_setup.stzw, attr.dstzw_dx, attr.dstzw_dy, dx, coverage, perspective, st_derivatives,
+	// Texture coordinates are interpolated from tex_stzw at tex_dx: the
+	// sample's own, except where the edge clamp moves an upscaled texture
+	// rectangle's sample back onto its native footprint (tex_rect_edge_clamp.h).
+	ivec4 tex_stzw = span_setup.stzw;
+	int tex_dx = dx;
+	if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
+	    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+	{
+		bool edge_clamp = true;
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		// Replacement texels are addressed by their own rules (ADR-0010); the
+		// clamp covers draws that sample native texels only.
+		uint clamp_tile0 = uint(setup_tile) & 7u;
+		uint clamp_tile1 = uses_pipelined_texel1 ? clamp_tile0 : ((clamp_tile0 + 1u) & 7u);
+		if (uses_texel0 && tile_uses_hires_replacement(
+				load_tile_info(uint(state_indices.elems[primitive_index].tile_infos[clamp_tile0]))))
+			edge_clamp = false;
+		if ((uses_texel1 || uses_pipelined_texel1) && tile_uses_hires_replacement(
+				load_tile_info(uint(state_indices.elems[primitive_index].tile_infos[clamp_tile1]))))
+			edge_clamp = false;
+#endif
+		if (edge_clamp)
+		{
+			int rect_xh = int(triangle_setup.elems[primitive_index].xh);
+			int rect_yh = int(triangle_setup.elems[primitive_index].yh);
+			TexRectFootprint footprint = tex_rect_footprint(
+					rect_xh, int(triangle_setup.elems[primitive_index].xl),
+					rect_yh, int(triangle_setup.elems[primitive_index].yl), aa_enable,
+					(setup_flags & TRIANGLE_SETUP_INTERLACE_FIELD_BIT) != 0u,
+					(setup_flags & TRIANGLE_SETUP_INTERLACE_KEEP_ODD_BIT) != 0u);
+			ivec2 tex_pos = tex_rect_clamp_position(footprint, ivec2(x, y));
+			// A texture rectangle's left edge is vertical, so every row shares the interpolation base.
+			tex_dx = tex_pos.x - span_setup.interpolation_base_x;
+			if (tex_pos.y != y)
+				tex_stzw = tex_rect_row_stzw(rect_xh, rect_yh, attr.stzw, attr.dstzw_dx, attr.dstzw_de, tex_pos.y);
+		}
+	}
+
+	// A texture rectangle has no Z or W gradient (rdp_tex_rect_policy.hpp), so
+	// the edge clamp leaves Z as it is.
+	interpolate_stz(tex_stzw, attr.dstzw_dx, attr.dstzw_dy, tex_dx, coverage, perspective, st_derivatives,
 	                tex_interpolation_direction, st, st_dx, st_dy, z, perspective_overflow);
 
 	ivec2 st_ddx = ivec2(0), st_ddy = ivec2(0);
@@ -362,7 +403,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		}
 		else
 		{
-			st = interpolate_st_single(span_setup.stzw, attr.dstzw_dx, dx + interpolation_direction * SCALING_FACTOR, perspective);
+			st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + interpolation_direction * SCALING_FACTOR, perspective);
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 			hires_point_dx = dx + interpolation_direction * SCALING_FACTOR;
 #endif

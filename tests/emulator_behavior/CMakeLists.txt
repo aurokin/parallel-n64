@@ -596,6 +596,13 @@ target_link_libraries(emu_unit_hires_renderer_lavapipe_test PRIVATE emu_parallel
 add_test(NAME emu.unit.hires_renderer_lavapipe COMMAND emu_unit_hires_renderer_lavapipe_test)
 set_tests_properties(emu.unit.hires_renderer_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# The edge clamp of upscaled texture rectangles through the real renderer, on
+# lavapipe only. Skips without lavapipe.
+add_executable(emu_unit_tex_rect_edge_clamp_lavapipe_test emu_unit_tex_rect_edge_clamp_lavapipe_test.cpp)
+target_link_libraries(emu_unit_tex_rect_edge_clamp_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe COMMAND emu_unit_tex_rect_edge_clamp_lavapipe_test)
+set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

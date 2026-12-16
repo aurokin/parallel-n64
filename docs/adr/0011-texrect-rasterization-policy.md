@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: pre-reboot (default); exemptions 2026-06-10 and 2026-06-11; round-up
-  amended 2026-11-20
+  amended 2026-11-20; edge clamp amended 2026-12-16
 
 ## Context
 
@@ -53,3 +53,36 @@ falsification-backed exemptions for replaced content:
 
 - `rdp_tex_rect_policy.hpp`; commits 4f79390b, 1f38a85e, 8dd25b02;
   artifacts/experiments/texrect-exempt-135246, copy-lift-111824.
+
+## Amendment 2026-12-16: the edge clamp of unsnapped rectangles
+
+An unsnapped 1- or 2-cycle texture rectangle evaluates S and T at every
+upscaled sample. The sub-samples past its last native sample (and before its
+first, at a fractional edge) filter texels the console never filtered for that
+rectangle: the opposite edge of a wrapping tile, or a neighbour in an atlas.
+At upscale the renderer now evaluates S and T at the sample's position clamped,
+per axis, to the rectangle's first and last native samples
+(`shaders/tex_rect_edge_clamp.h`).
+
+- **Where it applies:** upscaled passes (factor 2, 4 or 8), texture rectangles
+  of either orientation that are drawn unsnapped and sample no replacement. The
+  draw carries `INSTANCE_TEX_RECT_BIT`, set only when upscaling.
+- **What it covers today:** with `native_resolution_tex_rect` off, every
+  unreplaced 1- and 2-cycle rectangle. Copy mode never reaches it: copy steps
+  S once per native pixel and does not filter. Fill rectangles and flipped
+  rectangles stay snapped. With the option on (the default) unreplaced
+  rectangles are snapped, so the clamp changes nothing there.
+- **Replaced draws are excluded.** A rectangle whose sampled tile is replaced
+  keeps the replacement addressing of ADR-0010; its last native texel's area is
+  replacement detail, not past the footprint.
+- **The footprint** is the set of pixels the native pass shades for the
+  rectangle: its edges, the anti-aliasing mode and the interlaced field decide
+  it, the scissor does not. Only S and T move; coverage, shade, Z and dither
+  keep the sample's position.
+- **1x is unchanged by construction:** the clamp runs only where
+  `SCALING_FACTOR > 1`, and the native pass of an upscaled run never applies it,
+  so RDRAM and emulated state do not change (ADR-0020).
+- **Evidence:** `emu.unit.tex_rect_edge_clamp_lavapipe` (seven rectangles at 1x,
+  2x and 4x, and snapped at 4x). The same test fails on the shader bank
+  without the clamp. 8x is not tested: an 8x renderer on lavapipe needs more
+  memory than a test may use.

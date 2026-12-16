@@ -188,6 +188,11 @@ static_assert(sizeof(DepthBlendState) == 16, "DepthBlendState must be 16 bytes."
 // be written at all, matching the HLE renderers packs are authored against.
 static constexpr uint8_t INSTANCE_HIRES_ALPHA_KILL_BIT = 1u << 0;
 
+// InstanceIndices::draw_flags. The draw is a texture rectangle (either
+// orientation), so the upscaled pass applies the edge clamp to it
+// (tex_rect_edge_clamp.h). Set only when upscaling; the native pass never reads it.
+static constexpr uint8_t INSTANCE_TEX_RECT_BIT = 1u << 0;
+
 struct InstanceIndices
 {
 	uint8_t static_index;
@@ -197,11 +202,14 @@ struct InstanceIndices
 	// and TriangleSetup::tile have no spare bit. Zero unless a replacement is
 	// bound; only the hi-res rasterizer variant reads it.
 	uint8_t hires_flags;
-	uint8_t padding[4];
+	// Per-draw marks (INSTANCE_TEX_RECT_BIT).
+	uint8_t draw_flags;
+	uint8_t padding[3];
 	uint8_t tile_indices[8];
 };
 static_assert((sizeof(InstanceIndices) & 15) == 0, "InstanceIndices must be aligned to 16 bytes.");
 static_assert(offsetof(InstanceIndices, hires_flags) == 3, "shading.h reads hires_flags as static_depth_tmem.w.");
+static_assert(offsetof(InstanceIndices, draw_flags) == 4, "shading.h reads draw_flags as other.x.");
 
 struct UploadInfo
 {

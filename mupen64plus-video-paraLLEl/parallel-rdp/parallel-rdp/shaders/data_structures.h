@@ -41,6 +41,8 @@ const uint TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT = 1u << 7u;
 // InstanceIndices::hires_flags, the fourth byte of static_depth_tmem.
 const uint INSTANCE_HIRES_ALPHA_KILL_BIT = 1u << 0u;
 #endif
+// InstanceIndices::draw_flags, the first byte of other; see rdp_data_structures.hpp.
+const uint INSTANCE_TEX_RECT_BIT = 1u << 0u;
 // Bit 6 of TriangleSetup::tile, read by span setup; see rdp_data_structures.hpp.
 const int TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT = 1 << 6;
 

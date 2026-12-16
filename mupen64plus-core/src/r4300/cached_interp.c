@@ -397,6 +397,23 @@ static void NOTCOMPILED2(void)
    NOTCOMPILED();
 }
 
+/* The J that closes a yield loop (idle_yield.h) under the cached
+ * interpreter: the jump, then the probe, which traces with this
+ * interpreter's own instructions (the J it meets again is this one, which
+ * does not trace while tracing). */
+static int cached_yield_step(void)
+{
+   PC->ops();
+   return 1;
+}
+
+static void J_YIELD(void)
+{
+   const uint32_t head = PC->addr - 8;
+   J();
+   idle_yield_after_jump(head, cached_yield_step);
+}
+
 // -----------------------------------------------------------
 // Cached interpreter instruction table
 // -----------------------------------------------------------
@@ -472,6 +489,7 @@ const cpu_instruction_table cached_interpreter_table = {
    J,
    J_OUT,
    J_IDLE,
+   J_YIELD,
    JAL,
    JAL_OUT,
    JAL_IDLE,

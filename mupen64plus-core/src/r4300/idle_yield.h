@@ -31,10 +31,11 @@
  * below next_interrupt, so none is missed.
  *
  * Engines: the pure interpreter and the block JIT (whose J of such a loop goes
- * to the interpreter) trace with the interpreter's step; the x86-64 recompiler
- * runs the J through the cached interpreter's and traces with its
- * instructions. The cached interpreter as an engine of its own and
- * new_dynarec do not take the skip. */
+ * to the interpreter) trace with the interpreter's step; the cached
+ * interpreter gives the J its own instruction (J_YIELD) and traces with its
+ * instructions; the x86-64 recompiler runs the J through the cached
+ * interpreter's and traces with its instructions. new_dynarec does not take
+ * the skip (nor count the loop's passes). */
 #ifndef M64P_R4300_IDLE_YIELD_H
 #define M64P_R4300_IDLE_YIELD_H
 

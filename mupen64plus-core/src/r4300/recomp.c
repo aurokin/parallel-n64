@@ -1626,12 +1626,17 @@ static void RJ(void)
       recomp_func = genj_out;
    }
    /* The J that closes a yield loop (idle_yield.h): the two head words are
-    * the two before it on this page. The instruction stays a J, so the
-    * cached interpreter, and everything that asks which kind of jump it is,
-    * see no change; only the recompiler's code for it differs. */
+    * the two before it on this page. The cached interpreter runs it as
+    * J_YIELD. Under the recompiler the instruction stays a J, so its
+    * interpreted uses (and the probe's own steps) see no change; only the
+    * native code for it differs. */
    else if ((dst->addr & 0xFFF) >= 8 && check_nop
          && idle_yield_form(dst->addr, src, SRC[1], SRC[-2], SRC[-1]))
+   {
       recomp_func = genj_yield;
+      if (r4300emu == CORE_INTERPRETER)
+         dst->ops = current_instruction_table.J_YIELD;
+   }
 }
 
 static void RJAL(void)
@@ -2442,6 +2447,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       if (dst->ops == current_instruction_table.ERET || finished == 1) finished = 2;
       if ((dst->ops == current_instruction_table.J ||
              dst->ops == current_instruction_table.J_OUT ||
+             dst->ops == current_instruction_table.J_YIELD ||
              dst->ops == current_instruction_table.JR) &&
             i < (length-1))
          finished = 1;
@@ -2506,6 +2512,7 @@ static int is_jump(void)
       (dst->ops == current_instruction_table.J ||
        dst->ops == current_instruction_table.J_OUT ||
        dst->ops == current_instruction_table.J_IDLE ||
+       dst->ops == current_instruction_table.J_YIELD ||
        dst->ops == current_instruction_table.JAL ||
        dst->ops == current_instruction_table.JAL_OUT ||
        dst->ops == current_instruction_table.JAL_IDLE ||

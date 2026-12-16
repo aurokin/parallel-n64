@@ -13,11 +13,10 @@
  * every GPR and Count at the stop, and on the thread record and stack.
  *
  * The skip must also take place where it applies (the pure interpreter, the
- * block JIT, the x86-64 recompiler), and nowhere else: not on the cached
- * interpreter, and not when a turn changes memory or reads Count. The
- * per-session count of loop entries must be the same with the skip on and
- * off, and nonzero wherever the loop is recognised; the count of skipped
- * turns zero with it off. Each case
+ * block JIT, the cached interpreter, the x86-64 recompiler), and nowhere
+ * else: not when a turn changes memory or reads Count. The per-session count
+ * of loop entries must be the same with the skip on and off, and nonzero on
+ * every engine; the count of skipped turns zero with it off. Each case
  * runs in kseg0 and through a TLB mapping (Indiana Jones runs its idle loop
  * at 0x40000000), at CountPerOp 1 to 3. yield() is on another page than the
  * loop, as osYieldThread is, so a turn leaves the loop's block and comes back
@@ -292,13 +291,8 @@ int main(void)
             for (v = IDLE; v <= READS_COUNT; ++v)
             {
                static struct outcome off, on;
-               int expect_skip = v == IDLE && engines[e] != ENGINE_CACHED;
+               int expect_skip = v == IDLE;
                int ok;
-#ifndef DYNAREC
-               /* The harness runs the cached interpreter in its place. */
-               if (engines[e] == ENGINE_DYNAREC)
-                  expect_skip = 0;
-#endif
                /* Every RDRAM access through the RDRAM guard's wrappers,
                 * which the trace does not accept (the core installs them
                 * only with the RSP time slice, which the probe declines). */
@@ -307,8 +301,7 @@ int main(void)
                ok = run(engines[e], (int)mapped, (enum variant)v, 0, &off)
                   && run(engines[e], (int)mapped, (enum variant)v, 1, &on);
                ok = ok && same_machine(&off, &on) && off.stats.skips == 0 && off.stats.turns == 0
-                  && off.stats.entries == on.stats.entries
-                  && (!expect_skip || off.stats.entries > 0)
+                  && off.stats.entries > 0 && off.stats.entries == on.stats.entries
                   && (expect_skip ? on.stats.skips > 0 && on.stats.turns > 1000
                                   : on.stats.skips == 0);
                ok = ok && epcs_vary(&on);

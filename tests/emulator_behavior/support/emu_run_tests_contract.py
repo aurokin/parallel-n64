@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""run-tests.sh refuses test files that cannot do real work, and empty selections.
+
+Each case copies the real run-tests.sh beside a tiny CMake project (no
+compiler) whose tests run files the case plants in the build dir, so a refusal
+is shown on the script itself without building the core.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+
+CMAKE_PROJECT = """cmake_minimum_required(VERSION 3.16)
+project(run_tests_contract NONE)
+enable_testing()
+add_test(NAME emu.unit.planted COMMAND "${CMAKE_BINARY_DIR}/planted_test")
+add_test(NAME emu.support.planted_contract COMMAND python3 "${CMAKE_SOURCE_DIR}/planted_contract.py")
+"""
+
+
+class RunTestsContract(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="run-tests-contract-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        shutil.copy2(REPO / "run-tests.sh", self.root / "run-tests.sh")
+        (self.root / "CMakeLists.txt").write_text(CMAKE_PROJECT)
+        self.build = self.root / "build/ctest"
+        self.build.mkdir(parents=True)
+        self.ran = self.root / "ran"
+        self.plant_binary(Path(shutil.which("true")).read_bytes())
+        self.plant_script(f"open({str(self.ran)!r}, 'a').write('contract\\n')\n")
+
+    def plant_binary(self, content):
+        binary = self.build / "planted_test"
+        binary.write_bytes(content)
+        binary.chmod(0o755)
+
+    def plant_script(self, text):
+        (self.root / "planted_contract.py").write_text(text)
+
+    def run_tests(self, *args):
+        env = {**os.environ, "PARALLEL_JOBS": "1"}
+        return subprocess.run(["bash", str(self.root / "run-tests.sh"), *args], cwd=self.root, env=env,
+                              text=True, capture_output=True, timeout=120, check=False)
+
+    def assert_refused(self, result, reason):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(reason, result.stderr)
+        self.assertNotIn("[tests] run", result.stdout)
+        self.assertFalse(self.ran.exists(), "a test ran after the refusal")
+
+    def test_real_files_run(self):
+        result = self.run_tests("--profile", "emu-required")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("100% tests passed, 0 tests failed out of 2", result.stdout)
+        self.assertEqual(self.ran.read_text(), "contract\n")
+
+    def test_an_empty_test_binary_is_refused(self):
+        self.plant_binary(b"")
+        self.assert_refused(self.run_tests("--profile", "emu-required"),
+                            f"emu.unit.planted: {self.build / 'planted_test'} is empty")
+
+    def test_a_text_file_in_place_of_an_elf_is_refused(self):
+        self.plant_binary(f"#!/bin/sh\necho binary >> '{self.ran}'\n".encode())
+        self.assert_refused(self.run_tests("--profile", "emu-required"),
+                            f"emu.unit.planted: {self.build / 'planted_test'} is not an ELF executable")
+
+    def test_an_empty_contract_script_is_refused(self):
+        self.plant_script("")
+        self.assert_refused(self.run_tests("--profile", "emu-required"),
+                            f"emu.support.planted_contract: {self.root / 'planted_contract.py'} is empty")
+
+    def test_a_selection_without_tests_fails(self):
+        result = self.run_tests("-R", "^emu\\.nothing$")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("No tests were found", result.stdout + result.stderr)
+        self.assertFalse(self.ran.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

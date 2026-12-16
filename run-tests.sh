@@ -86,6 +86,48 @@ EOF
   return 0
 }
 
+# Refuse to run tests whose executable cannot do real work. A 0-byte file runs
+# as an empty shell script and exits 0, so a truncated build (as a host crash
+# leaves one) would otherwise pass. Executables built in the build dir must be
+# ELF; the script a python3, bash or sh test runs must not be empty.
+check_test_files() {
+  python3 - "$BUILD_DIR" "${ctest_args[@]}" <<'EOF'
+import json, os, shutil, subprocess, sys, tempfile
+
+build_dir, ctest_args = sys.argv[1], sys.argv[2:]
+with tempfile.TemporaryDirectory() as scratch:
+    # The listing writes a JUnit file too when the caller asked for one; keep
+    # the caller's file for the real run (the last --output-junit wins).
+    listing = subprocess.run(["ctest", "--test-dir", build_dir, "--show-only=json-v1", *ctest_args,
+                              "--output-junit", os.path.join(scratch, "listing.xml")],
+                             check=True, stdout=subprocess.PIPE, text=True).stdout
+build_prefix = os.path.realpath(build_dir) + os.sep
+problems = []
+for test in json.loads(listing).get("tests", []):
+    command = test.get("command") or []
+    if not command:
+        continue
+    executable = shutil.which(command[0]) or command[0]
+    files = [(executable, os.path.realpath(executable).startswith(build_prefix))]
+    if os.path.basename(command[0]) in ("python3", "bash", "sh") and len(command) > 1:
+        files.append((command[1], False))
+    for path, must_be_elf in files:
+        try:
+            with open(path, "rb") as handle:
+                magic = handle.read(4)
+        except OSError as error:
+            problems.append(f"{test['name']}: {path}: {error.strerror}")
+            continue
+        if not magic:
+            problems.append(f"{test['name']}: {path} is empty")
+        elif must_be_elf and magic != b"\x7fELF":
+            problems.append(f"{test['name']}: {path} is not an ELF executable")
+for problem in problems:
+    print(f"[tests] refusing to run {problem}", file=sys.stderr)
+sys.exit(1 if problems else 0)
+EOF
+}
+
 while (($#)); do
   case "$1" in
     --clean)
@@ -232,6 +274,12 @@ if (( list_only )); then
   echo "[tests] list"
   ctest --test-dir "$BUILD_DIR" -N "${ctest_args[@]}"
 else
+  echo "[tests] check test files"
+  if ! check_test_files; then
+    echo "[tests] refused: rebuild from clean (--clean), or restore a truncated source." >&2
+    exit 1
+  fi
   echo "[tests] run"
-  ctest --test-dir "$BUILD_DIR" "${ctest_args[@]}"
+  # A selection that matches no test fails instead of passing vacuously.
+  ctest --test-dir "$BUILD_DIR" --no-tests=error "${ctest_args[@]}"
 fi

@@ -458,9 +458,10 @@ weaves, and is removed. Its shaders stay in the shader bank, which this change
 leaves byte-identical.
 
 Check: `emu.unit.vi_weave_lavapipe` (1x weave, 2x and 4x progressive scan,
-alternating buffers, save and load; `VI_WEAVE_8X=1` adds 8x, kept past
-lavapipe's limits by the [upscaling fit](#upscaling-factors-above-the-devices-limits)'s
-test-only override). Its 8x cases run in the heavy tier
+alternating buffers, a buffer swap between the fields, save and load;
+`VI_WEAVE_8X=1` adds 8x, kept past lavapipe's limits by the
+[upscaling fit](#upscaling-factors-above-the-devices-limits)'s test-only
+override). Its 8x cases run in the heavy tier
 (`emu.unit.vi_weave_lavapipe.8x`, `VI_WEAVE_SCALES=8`): every case at 8x,
 one renderer at a time, about 5.4 GB at peak on lavapipe, since an 8x
 renderer's tile buffers alone are about 3.5 GB.

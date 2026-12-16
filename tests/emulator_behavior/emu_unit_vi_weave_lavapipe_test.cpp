@@ -25,10 +25,16 @@
 //      lines), 1 and 4 still hold.
 // At 1x the weave's rows are checked against the weave arithmetic. Two buffers
 // read by alternating fields each show only their own buffer and count as
-// own-register scanouts. A save after any scanout, loaded into a fresh renderer
-// with the loaded VI registers, continues with the images of the run that
-// saved; loaded without the registers, the count of differing scanouts is
-// reported, not checked.
+// own-register scanouts. A buffer swap between the fields (field 0 of A, then
+// field 1, field 0 and field 1 of B), on one pair of each row of ADR-0036
+// decision 6's table at every factor: every output row of every scanout is
+// checked against the scan arithmetic of the registers it uses, or against the
+// previous image where it draws nothing; B's first field 1 is counted exactly
+// once (above 1x); its rows equal B's field 0's on the rows both draw in the
+// modes of offset 0 and differ on at least one in the others. A save after any
+// scanout, loaded into a fresh renderer with the loaded VI registers, continues
+// with the images of the run that saved; loaded without the registers, the
+// count of differing scanouts is reported, not checked.
 //
 // Only one renderer exists at a time (Processor waits for its release). The
 // ctest runs 1x, 2x and 4x, about 1.6 GB at peak on lavapipe. VI_WEAVE_8X=1
@@ -655,6 +661,168 @@ void run_alternate_buffers(Vulkan::Device &device, const Pair &pair, unsigned k)
 	fflush(stdout);
 }
 
+// Every output row of one scanout drawn with `field`'s registers from the buffer
+// whose ramp is `blue`, at the three checked columns: a row the scan draws shows
+// the framebuffer row the scan arithmetic gives (the weave's at 1x); any other
+// row keeps the previous image's colour for one scanout. Returns the rows shown.
+std::vector<int> check_every_row(const Image &image, const Image &prev, const Pair &pair, const Field &field,
+                                 unsigned k, int select, unsigned blue, const std::string &what)
+{
+	const bool weave = k == 1;
+	const Scan s = field_scan(field, k, select, weave);
+	const auto rows = column_rows(image, pair, k, blue, what);
+	if (prev.width != image.width || prev.height != image.height)
+	{
+		fail(what + ": previous image is " + std::to_string(prev.width) + "x" + std::to_string(prev.height));
+		return rows;
+	}
+	const Columns cols = columns(pair, k);
+	unsigned wrong = 0, kept_wrong = 0;
+	int first_wrong = -1, first_kept_wrong = -1;
+	for (int u = 0; u < int(image.height); u++)
+	{
+		const int expect = model_row(s, k, select, weave, u);
+		if (expect != BLANK)
+		{
+			if (rows[u] != expect && !wrong++)
+				first_wrong = u;
+			continue;
+		}
+		for (unsigned x : cols.x)
+		{
+			// vi_blend_fields: the previous pixel's colour times its alpha, alpha
+			// 0, so a kept pixel lasts one scanout. The ramp's pixels are opaque.
+			const RGBA &was = prev.pixels[u * image.width + x];
+			RGBA kept = {};
+			if (was.a == 0xff)
+				kept = { was.r, was.g, was.b, 0 };
+			else if (was.a != 0)
+				fail(what + ": previous image has alpha " + std::to_string(was.a) + " at row " + std::to_string(u));
+			if (memcmp(&image.pixels[u * image.width + x], &kept, sizeof(RGBA)) != 0)
+			{
+				if (!kept_wrong++)
+					first_kept_wrong = u;
+				break;
+			}
+		}
+	}
+	if (wrong)
+		fail(what + ": " + std::to_string(wrong) + " drawn rows differ from the scan arithmetic, first at output row " +
+		     std::to_string(first_wrong) + " (shown " + std::to_string(rows[first_wrong]) + ", expected " +
+		     std::to_string(model_row(s, k, select, weave, first_wrong)) + ")");
+	if (kept_wrong)
+		fail(what + ": " + std::to_string(kept_wrong) + " undrawn rows do not keep the previous image, first at row " +
+		     std::to_string(first_kept_wrong));
+	return rows;
+}
+
+// A buffer swap between the fields (ADR-0036 decision 6): field 0 of buffer A,
+// then field 1 and field 0 of buffer B, then field 1 of B again. Field 1 of B
+// follows a field-0 scanout of another buffer, so above 1x it is drawn from its
+// own registers and counted, once; field 0 of B is remembered again, so the
+// last field 1 is drawn with its registers and not counted. Above 1x the
+// field-1 and field-0 scanouts of B read the same framebuffer rows on the rows
+// both draw when `same_picture` (YScale 0x800 one line apart, Monopoly's
+// half-line pair), and different ones otherwise (offsets N/4, 3N/8 and N/2
+// upscaled rows; rows are compared one by one, never as a shift).
+void run_swap(Vulkan::Device &device, const Pair &pair, unsigned k, bool same_picture)
+{
+	const std::string tag = std::string(pair.name) + "-swap-" + std::to_string(k) + "x";
+	Processor p;
+	if (!make(device, k, p))
+	{
+		fail(tag + ": lavapipe does not support the renderer");
+		return;
+	}
+	auto &cp = *p.cp;
+	draw_ramp(cp, FB_A, pair.width, BLUE_A, true);
+	draw_ramp(cp, FB_B, pair.width, BLUE_B, true);
+	device.next_frame_context();
+	// Buffer A's ramp is read back in run_pair.
+	if (!check_ramp(cp, pair, FB_B, BLUE_B, k, tag))
+		return;
+
+	// A field-0 scanout of A first, so the checked scanouts follow a serrated image of their own size.
+	Image prev = scan(cp, registers(pair, FB_A, pair.field[0], 0, true), false);
+	device.next_frame_context();
+	if (!image_ok(prev, tag + " first scanout"))
+		return;
+
+	struct Step
+	{
+		uint32_t fb, bit;
+		unsigned blue;
+		const char *name;
+	};
+	const Step steps[] = {
+		{ FB_A, 0, BLUE_A, "A field 0" },
+		{ FB_B, 1, BLUE_B, "B field 1" },
+		{ FB_B, 0, BLUE_B, "B field 0" },
+		{ FB_B, 1, BLUE_B, "B field 1 again" },
+	};
+	const bool progressive = k > 1;
+	const uint64_t start_count = cp.get_statistics().serrated_own_register_scanouts;
+	std::vector<int> rows[4];
+	Scan scans[4];
+	int selects[4];
+	for (unsigned i = 0; i < 4; i++)
+	{
+		const Step &st = steps[i];
+		const Image image = scan(cp, registers(pair, st.fb, pair.field[st.bit], st.bit, true), false);
+		device.next_frame_context();
+		const std::string what = tag + " " + st.name;
+		if (!image_ok(image, what))
+			return;
+		// Above 1x the last field 1 is drawn with B's field-0 registers; every
+		// other scanout with its own. At 1x each field is woven from its own.
+		const bool remembered = progressive && i == 3;
+		const Field &field = pair.field[remembered ? 0 : st.bit];
+		selects[i] = remembered ? 1 : int(st.bit == 0);
+		scans[i] = field_scan(field, k, selects[i], !progressive);
+		rows[i] = check_every_row(image, prev, pair, field, k, selects[i], st.blue, what);
+
+		// The own-register count: B's first field 1 only, and only above 1x.
+		const uint64_t count = cp.get_statistics().serrated_own_register_scanouts - start_count;
+		const uint64_t expect = progressive && i >= 1 ? 1 : 0;
+		if (count != expect)
+			fail(what + ": own-register count " + std::to_string(count) + ", expected " + std::to_string(expect));
+		prev = image;
+	}
+
+	// B's own-register field 1 (scanout 1) against B's field 0 (scanout 2), on
+	// the output rows both draw. At 1x the weave's fields draw no common row.
+	unsigned shared = 0, differ = 0, model_differ = 0;
+	if (progressive)
+	{
+		for (int u = 0; u < int(rows[1].size()) && u < int(rows[2].size()); u++)
+		{
+			const int m1 = model_row(scans[1], k, selects[1], false, u);
+			const int m2 = model_row(scans[2], k, selects[2], false, u);
+			if (m1 == BLANK || m2 == BLANK)
+				continue;
+			shared++;
+			if (m1 != m2)
+				model_differ++;
+			if (rows[1][u] != rows[2][u])
+				differ++;
+		}
+		// The scan arithmetic itself against decision 6's table.
+		if (!shared || (model_differ == 0) != same_picture)
+			fail(tag + ": the scan arithmetic gives " + std::to_string(model_differ) + " of " +
+			     std::to_string(shared) + " shared rows differing, against the mode's offset");
+		if (same_picture && differ)
+			fail(tag + ": B's own-register field 1 and its field 0 read different rows on " + std::to_string(differ) +
+			     " of " + std::to_string(shared) + " shared rows; this mode's offset is 0");
+		if (!same_picture && !differ)
+			fail(tag + ": B's own-register field 1 and its field 0 read the same rows on all " +
+			     std::to_string(shared) + " shared rows; this mode's offset is not 0");
+	}
+	mem_note(tag + " done");
+	printf("%-28s %ux: swap checked, field 1 and field 0 of B differ on %u of %u shared rows\n", pair.name, k,
+	       differ, shared);
+	fflush(stdout);
+}
+
 // Save after scanout `save_after` of a six-scanout run, load into a fresh
 // renderer that has scanned something else, and continue: the images must be
 // those of the run that saved. Returns the number of differing scanouts when
@@ -799,6 +967,24 @@ int main()
 		if (selected(pairs[2]))
 			run_alternate_buffers(device, pairs[2], k); // they do not (YScale 0x600)
 	}
+
+	// One pair of each row of ADR-0036 decision 6's table, at every factor.
+	struct SwapCase
+	{
+		unsigned pair;
+		bool same_picture;
+	};
+	const SwapCase swaps[] = {
+		{ 0, true },  // YScale 0x800 one line apart: offset 0
+		{ 5, true },  // Monopoly, one origin half a line apart: offset 0
+		{ 2, false }, // YScale 0x600: N/4
+		{ 3, false }, // YScale 0x500: 3N/8
+		{ 6, false }, // identical registers, field alternating: N/2
+	};
+	for (unsigned k : scales)
+		for (const SwapCase &sc : swaps)
+			if (selected(pairs[sc.pair]))
+				run_swap(device, pairs[sc.pair], k, sc.same_picture);
 
 	for (const Pair &pair : pairs)
 	{

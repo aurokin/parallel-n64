@@ -355,6 +355,18 @@ void dma_address_read_back()
 		      "SP_MEM_ADDR " + hex(r.state.sr[10]) + " SP_DRAM_ADDR " + hex(r.state.sr[11]));
 	});
 }
+
+/* SET_SSTEP from the RSP sets the single-step bit, as it does from the CPU.
+ * CXD4 in task mode dropped it. */
+void set_single_step()
+{
+	Case c;
+	c.code = { ori(6, 0, 0x40), mtc0(6, 4), mfc0(7, 4), BREAK };
+	each_config("SET_SSTEP", c, [](const char *config, const Result &r) {
+		check((r.state.sr[7] & 0x20) && (r.regs[R_STATUS] & 0x20), config, "SET_SSTEP",
+		      "read back " + hex(r.state.sr[7]) + ", final SP_STATUS " + hex(r.regs[R_STATUS]));
+	});
+}
 } // namespace
 
 int main()
@@ -365,6 +377,7 @@ int main()
 	vmadl_vmadn_clamp();
 	divide_latch();
 	dma_address_read_back();
+	set_single_step();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

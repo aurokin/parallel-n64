@@ -176,8 +176,8 @@ static void MT_SP_STATUS(unsigned int rt)
     }
     if (SP_WRITE_CLEARS(w, 0x00000020, 0x00000040))
         *SP_STATUS_REG &= ~0x00000020; /* single-step status */
-    if (cxd4_budgeted && SP_WRITE_SETS(w, 0x00000020, 0x00000040))
-        *SP_STATUS_REG |= 0x00000020;
+    if (SP_WRITE_SETS(w, 0x00000020, 0x00000040))
+        *SP_STATUS_REG |= 0x00000020; /* stored; no configuration single-steps */
     if (SP_WRITE_CLEARS(w, 0x00000080, 0x00000100))
         *SP_STATUS_REG &= ~0x00000040; /* interrupt on break */
     if (SP_WRITE_SETS(w, 0x00000080, 0x00000100))

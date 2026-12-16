@@ -1306,12 +1306,15 @@ void retro_unload_game(void)
              (unsigned long long)rsp_slice_stats.wakes, (unsigned long long)rsp_slice_stats.syncs,
              (unsigned long long)rsp_slice_stats.idle_batches, (unsigned long long)rsp_slice_stats.idle_skipped,
              (unsigned long long)rsp_slice_stats.idle_issued);
-    if (idle_yield_stats.probes && log_cb)
-       log_cb(RETRO_LOG_INFO, "Idle yield: %llu turns traced, %llu qualified, %llu skips over %llu turns "
-             "(%llu Count).\n",
+    /* Always, so a session with no yield loop (0) is told apart from a core
+     * or a log without the line. */
+    if (log_cb)
+       log_cb(RETRO_LOG_INFO, "Idle yield: entered %llu loops, skipped %llu turns (skip %s; %llu turns traced, "
+             "%llu qualified, %llu skips, %llu Count).\n",
+             (unsigned long long)idle_yield_stats.entries, (unsigned long long)idle_yield_stats.turns,
+             idle_yield_enabled ? "on" : "off",
              (unsigned long long)idle_yield_stats.probes, (unsigned long long)idle_yield_stats.qualified,
-             (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.turns,
-             (unsigned long long)idle_yield_stats.count);
+             (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.count);
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }

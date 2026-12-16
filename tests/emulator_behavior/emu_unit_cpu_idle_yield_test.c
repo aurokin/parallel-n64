@@ -14,7 +14,10 @@
  *
  * The skip must also take place where it applies (the pure interpreter, the
  * block JIT, the x86-64 recompiler), and nowhere else: not on the cached
- * interpreter, and not when a turn changes memory or reads Count. Each case
+ * interpreter, and not when a turn changes memory or reads Count. The
+ * per-session count of loop entries must be the same with the skip on and
+ * off, and nonzero wherever the loop is recognised; the count of skipped
+ * turns zero with it off. Each case
  * runs in kseg0 and through a TLB mapping (Indiana Jones runs its idle loop
  * at 0x40000000), at CountPerOp 1 to 3. yield() is on another page than the
  * loop, as osYieldThread is, so a turn leaves the loop's block and comes back
@@ -303,14 +306,17 @@ int main(void)
                   expect_skip = 0;
                ok = run(engines[e], (int)mapped, (enum variant)v, 0, &off)
                   && run(engines[e], (int)mapped, (enum variant)v, 1, &on);
-               ok = ok && same_machine(&off, &on) && off.stats.skips == 0
+               ok = ok && same_machine(&off, &on) && off.stats.skips == 0 && off.stats.turns == 0
+                  && off.stats.entries == on.stats.entries
+                  && (!expect_skip || off.stats.entries > 0)
                   && (expect_skip ? on.stats.skips > 0 && on.stats.turns > 1000
                                   : on.stats.skips == 0);
                ok = ok && epcs_vary(&on);
-               printf("%s %s cpo=%u %s %s: traced %llu, qualified %llu, skips %llu over %llu turns, "
-                      "Count at stop %08x\n",
+               printf("%s %s cpo=%u %s %s: entered %llu loops (off %llu), traced %llu, qualified %llu, "
+                      "skips %llu over %llu turns, Count at stop %08x\n",
                      ok ? "ok  " : "FAIL", cpu_engine_names[engines[e]], cpo,
                      mapped ? "mapped" : "kseg0", variants[v],
+                     (unsigned long long)on.stats.entries, (unsigned long long)off.stats.entries,
                      (unsigned long long)on.stats.probes, (unsigned long long)on.stats.qualified,
                      (unsigned long long)on.stats.skips, (unsigned long long)on.stats.turns, on.count);
                failures += !ok;

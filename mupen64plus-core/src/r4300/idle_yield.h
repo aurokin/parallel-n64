@@ -93,8 +93,14 @@ void idle_yield_trace_access(void (*handler)(void), unsigned size, int store);
  * traced turn that sees it does not qualify. */
 extern int idle_yield_disturbed;
 
+/* Per session (cleared by idle_yield_init), never saved, and read by nothing
+ * that emulates: the core logs them at unload. `entries` counts the passes
+ * through a yield loop's J that follow an event, an exception or another
+ * loop, i.e. the times execution settled into an idle loop; it is counted
+ * with the skip on or off, and is the same either way. */
 struct idle_yield_stats
 {
+   uint64_t entries;       /* times a yield loop was entered */
    uint64_t probes;        /* turns traced */
    uint64_t qualified;     /* of those, turns that qualified */
    uint64_t skips;         /* times Count moved on */

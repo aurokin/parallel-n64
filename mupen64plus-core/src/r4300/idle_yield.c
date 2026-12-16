@@ -36,6 +36,9 @@ static struct
    unsigned wait;
 } memo;
 
+/* The loop of the last pass, for counting entries. */
+static uint32_t entry_head;
+
 void idle_yield_init(void)
 {
    const char *env = getenv("PARALLEL_N64_IDLE_YIELD");
@@ -43,6 +46,8 @@ void idle_yield_init(void)
    idle_yield_tracing = 0;
    memset(&memo, 0, sizeof(memo));
    memset(&idle_yield_stats, 0, sizeof(idle_yield_stats));
+   entry_head = 0;
+   idle_yield_disturbed = 1;
 }
 
 int idle_yield_jump_at(uint32_t addr, uint32_t jump)
@@ -265,7 +270,18 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    unsigned steps;
    int back = 0;
 
-   if (!idle_yield_enabled || idle_yield_tracing || !quiet_at(head))
+   if (idle_yield_tracing)
+      return;
+   /* Entries: idle_yield_disturbed is set by every event and exception (and
+    * cleared only here and by a trace), so the first pass after one, or into
+    * another loop, is an entry. Both happen at the same points with the skip
+    * on and off, so the count does not depend on it. */
+   if (idle_yield_disturbed || head != entry_head)
+      ++idle_yield_stats.entries;
+   idle_yield_disturbed = 0;
+   entry_head = head;
+
+   if (!idle_yield_enabled || !quiet_at(head))
       return;
    if (memo.head != head)
    {

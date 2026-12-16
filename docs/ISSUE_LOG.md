@@ -424,6 +424,7 @@ expected values. A console ROM that runs the same programs settles them.
 | RSP-started SP DMA at or past 8 MiB | Reads give zero, writes are dropped | paraLLEl-RSP in task mode wrapped into low RDRAM |
 | VMACU with a positive high slice and mid `0x7fff` | `0xffff` (ares; n64-systemtest checks the neighbouring high `0x7fff`, mid `0x8003` on a console) | CXD4 returned `0x7fff` in both modes |
 | VMADL and VMADN with mid at exactly `0x7fff` or `0x8000` and the high slice not its sign extension | `0xffff` above, `0` below (ares) | CXD4 in task mode returned the low slice |
+| Branch in a delay slot | Two-PC model (ares): each branch links and counts from its own address; the first target runs as the second branch's slot | CXD4 in task mode counted from the first target; paraLLEl-RSP in task mode dropped a conditional branch after an unconditional one |
 
 ## Resolved
 

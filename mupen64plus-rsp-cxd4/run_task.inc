@@ -67,7 +67,7 @@ NOINLINE enum rsp_exit run_task(void)
 {
     register u32 PC;
     enum rsp_exit exit_reason = RSP_EXIT_YIELD;
-#if defined(CXD4_PREDECODE) || (defined(CXD4_SLICE_LOOP) && defined(EMULATE_STATIC_PC))
+#if defined(CXD4_PREDECODE) || defined(EMULATE_STATIC_PC)
     unsigned int fetched_pc;
 #endif
 #ifdef CXD4_PREDECODE
@@ -114,8 +114,12 @@ NOINLINE enum rsp_exit run_task(void)
 #endif
 #endif
 
-#if defined(CXD4_SLICE_LOOP) && defined(EMULATE_STATIC_PC)
-    /* In a delay slot PC already contains the preceding branch target. */
+#if defined(EMULATE_STATIC_PC)
+    /* A branch takes its link and relative target from its own address. In
+     * a delay slot PC already holds the preceding branch's target, so a
+     * branch there links to slot + 8 and counts from the slot, as both RSPs
+     * did under the time slice and as ares models the two PCs. No console
+     * result is known for a branch in a delay slot: not hardware-verified. */
 #define RSP_OPERAND_PC (fetched_pc + 4)
 #else
 #define RSP_OPERAND_PC PC
@@ -133,7 +137,7 @@ NOINLINE enum rsp_exit run_task(void)
 rsp_next_instruction:
 #endif
         RSP_CHARGE(0, goto RSP_halted_CPU_exit_point);
-#if defined(CXD4_PREDECODE) || (defined(CXD4_SLICE_LOOP) && defined(EMULATE_STATIC_PC))
+#if defined(CXD4_PREDECODE) || defined(EMULATE_STATIC_PC)
         fetched_pc = FIT_IMEM(PC);
 #endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));
@@ -324,7 +328,7 @@ EX:
         continue;
 set_branch_delay:
         RSP_CHARGE(1, { cxd4_delay_pending = 1; goto RSP_halted_CPU_exit_point; });
-#if defined(CXD4_PREDECODE) || (defined(CXD4_SLICE_LOOP) && defined(EMULATE_STATIC_PC))
+#if defined(CXD4_PREDECODE) || defined(EMULATE_STATIC_PC)
         fetched_pc = FIT_IMEM(PC);
 #endif
         inst_word = *(pi32)(IMEM + FIT_IMEM(PC));

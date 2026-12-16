@@ -8,8 +8,8 @@
  *
  * Two passes:
  *   - "cxd4": the reference is CXD4, the JIT runs at every code generation
- *     level. The programs stay inside what the two RSPs agree on: no branch
- *     in a delay slot (the two model that case differently).
+ *     level. Nothing is excluded: the two RSPs follow one rule for every
+ *     instruction, branches in delay slots included.
  *   - "levels": the reference is the JIT's reference mode (level 0, the C
  *     implementation of every vector instruction), the JIT runs at every
  *     other level. No instruction is excluded, so the inline SIMD is held to
@@ -27,9 +27,10 @@
  *     dispatched region instead of the one it stopped in;
  *   - the two must agree on the complete state at every boundary of the
  *     second run, and at the halt;
- *   - a program without COP0 and without a branch in a delay slot must also
- *     halt in the state the unbudgeted JIT leaves (the budget changes what
- *     some COP0 accesses do, and how two branches in a row resolve).
+ *   - a program without COP0 must also halt in the state the unbudgeted JIT
+ *     leaves. With COP0 it need not: without a budget, polls of SP_STATUS,
+ *     spins on the semaphore and SET_INTR give the host thread back, and a
+ *     DPC_END write with the RDP frozen runs the list at once.
  *
  * The generator keeps every program finite without limiting what the
  * instructions compute:
@@ -239,7 +240,7 @@ const uint32_t BREAK = 0x0000000du;
 /* What a pass may generate. */
 enum Profile
 {
-	AGREED,       /* what CXD4 and the JIT both implement the same way */
+	AGREED,       /* judged against CXD4; generates what UNRESTRICTED does */
 	UNRESTRICTED, /* every instruction, and branches in delay slots */
 	BENCH         /* loops and a vector-heavy mix, for timing */
 };
@@ -589,7 +590,7 @@ struct Case
 	rsp_arch_state state;
 	unsigned origin, length;
 	Profile profile;
-	/* Neither COP0 nor a branch in a delay slot. */
+	/* No COP0: the budget changes nothing. */
 	bool plain;
 };
 
@@ -605,7 +606,7 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 	opt.loops = r.chance(1, 2);
 	opt.cop0 = r.chance(2, 3);
 	opt.imem_dma = opt.cop0 && !opt.loops && r.chance(1, 3);
-	opt.branch_in_delay_slot = r.chance(1, 3) && profile == UNRESTRICTED;
+	opt.branch_in_delay_slot = r.chance(1, 3);
 	opt.reserved_vector_ops = r.chance(1, 4);
 	static const unsigned weights[] = { 0, 30, 60, 85, 95 };
 	opt.vector_weight = weights[r.below(5)];
@@ -636,7 +637,7 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 		opt.vector_weight = (length & 1) ? 95 : 85;
 		length = 200 + length % 600;
 	}
-	c.plain = !opt.cop0 && !opt.branch_in_delay_slot;
+	c.plain = !opt.cop0;
 	Program p;
 	p.origin = r.chance(1, 3) ? r.below(IMEM_WORDS) : 0;
 	if (r.chance(1, 16))

@@ -1371,22 +1371,22 @@ void BlockCompiler::emit_impossible_delay_slot(unsigned i)
 	charge_run(run_start, i);
 	emit_sync(capture(UNIT_ALL));
 
-	// Whether the second branch is pending. An unconditional first branch
-	// with a conditional second one drops it, as the previous backend did.
-	// Under the instruction budget it keeps the second branch's predicate:
-	// a slice that ends between the two branches resolves the pair across
-	// two regions (emit_latent_check), which keeps it, and where a slice
-	// ends must not change the result.
+	// Whether the second branch is pending: always when it is unconditional,
+	// else when its predicate holds, whatever the first branch was. A slice
+	// that ends between the two branches resolves the pair across two
+	// regions (emit_latent_check) the same way, so neither the budget nor
+	// where a slice ends changes the result. The previous backend dropped a
+	// conditional second branch after an unconditional first one in task
+	// mode. This is the two-PC model as ares has it; no console result is
+	// known for a branch in a delay slot: not hardware-verified.
 	Gp value = uc.new_gp32("value");
 	if (!inf.conditional)
 	{
 		uc.mov(value, Imm(1));
 		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), value);
 	}
-	else if (last.conditional || budgeted)
-		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), cond);
 	else
-		uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)), cond);
 
 	if (inf.indirect)
 		uc.store_u32(mem_ptr(st, STATE_OFFSET(branch_target)), indirect);

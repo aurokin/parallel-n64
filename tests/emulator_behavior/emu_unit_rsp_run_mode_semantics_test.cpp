@@ -380,6 +380,84 @@ void dma_clears_busy()
 		      "SP_DMA_BUSY " + hex(r.regs[R_BUSY]) + ", SP_STATUS " + hex(r.regs[R_STATUS]));
 	});
 }
+
+uint32_t rtype(unsigned funct, unsigned rd, unsigned rs, unsigned rt)
+{
+	return (rs << 21) | (rt << 16) | (rd << 11) | funct;
+}
+uint32_t jump(unsigned word) { return 0x08000000u | word; }
+uint32_t jal(unsigned word) { return 0x0c000000u | word; }
+uint32_t jr(unsigned rs) { return rtype(010, 0, rs, 0); }
+uint32_t jalr(unsigned rd, unsigned rs) { return rtype(011, rd, rs, 0); }
+/* Relative branches between IMEM word indices. */
+uint32_t beq(unsigned rs, unsigned rt, int at, int to) { return itype(004, rt, rs, unsigned(to - at - 1)); }
+uint32_t bne(unsigned rs, unsigned rt, int at, int to) { return itype(005, rt, rs, unsigned(to - at - 1)); }
+uint32_t bgezal(unsigned rs, int at, int to) { return itype(001, 021, rs, unsigned(to - at - 1)); }
+uint32_t bltzal(unsigned rs, int at, int to) { return itype(001, 020, rs, unsigned(to - at - 1)); }
+
+/* A branch in the delay slot of another branch, by the two-PC model ares
+ * has: each branch takes its link and relative target from its own address,
+ * the instruction at the first target runs as the second branch's delay
+ * slot, and then control goes to the second target. Under the time slice
+ * both RSPs already did this; in task mode CXD4 linked to the first target
+ * + 4 and counted a relative target from there, and paraLLEl-RSP dropped a
+ * conditional branch after an unconditional one. No console result is known
+ * for any of these: not hardware-verified.
+ *
+ * Targets A (word 16), B (word 24) and C (word 32) each OR their tag into r1
+ * with their first instruction and into r2 with their second, then BREAK.
+ * Word 8 ORs 8 into r4. r3 marks the fall-through after the pair. */
+void branch_in_delay_slot()
+{
+	static const struct
+	{
+		const char *name;
+		std::vector<uint32_t> code;
+		uint32_t r5, r6;
+		uint32_t r1, r2, r3, r4, r7, ra, pc;
+	} cases[] = {
+		{ "J A; [slot] J B", { jump(16), jump(24), ori(3, 3, 0x33), BREAK }, 0, 0, 3, 2, 0, 0, 0, 0, 0x06c },
+		{ "J A; [slot] JAL B", { jump(16), jal(24), ori(3, 3, 0x33), BREAK }, 0, 0, 3, 2, 0, 0, 0, 0x00c, 0x06c },
+		{ "JAL A; [slot] JAL B", { jal(16), jal(24), ori(3, 3, 0x33), BREAK }, 0, 0, 3, 2, 0, 0, 0, 0x00c, 0x06c },
+		{ "J A; [slot] BEQ r0,r0 to word 8", { jump(16), beq(0, 0, 1, 8), ori(3, 3, 0x33), BREAK }, 0, 0, 1, 0, 0, 8, 0, 0,
+		  0x028 },
+		{ "J A; [slot] BNE r0,r0 (not taken)", { jump(16), bne(0, 0, 1, 8), ori(3, 3, 0x33), BREAK }, 0, 0, 1, 1, 0, 0, 0, 0,
+		  0x04c },
+		{ "BEQ to A; [slot] BGEZAL r5<0 (not taken)", { beq(0, 0, 0, 16), bgezal(5, 1, 24), ori(3, 3, 0x33), BREAK },
+		  0x80000000u, 0, 1, 1, 0, 0, 0, 0x00c, 0x04c },
+		{ "BEQ to A; [slot] BLTZAL r5<0 to B", { beq(0, 0, 0, 16), bltzal(5, 1, 24), ori(3, 3, 0x33), BREAK },
+		  0x80000000u, 0, 3, 2, 0, 0, 0, 0x00c, 0x06c },
+		{ "J A; [slot] JR r6=C", { jump(16), jr(6), ori(3, 3, 0x33), BREAK }, 0, 32 * 4, 5, 4, 0, 0, 0, 0, 0x08c },
+		{ "J A; [slot] JALR r7,r6=C", { jump(16), jalr(7, 6), ori(3, 3, 0x33), BREAK }, 0, 32 * 4, 5, 4, 0, 0, 0x00c, 0,
+		  0x08c },
+		{ "BNE (not taken); [slot] J B", { bne(0, 0, 0, 16), jump(24), ori(3, 3, 0x33), BREAK }, 0, 0, 2, 2, 0x33, 0, 0, 0,
+		  0x06c },
+	};
+	for (auto &d : cases)
+	{
+		Case c;
+		c.code = d.code;
+		c.code.resize(40, BREAK);
+		c.code[8] = ori(4, 4, 0x08);
+		for (unsigned word : { 16u, 24u, 32u })
+		{
+			unsigned tag = word == 16 ? 1 : word == 24 ? 2 : 4;
+			c.code[word] = ori(1, 1, tag);
+			c.code[word + 1] = ori(2, 2, tag);
+		}
+		c.state.sr[5] = d.r5;
+		c.state.sr[6] = d.r6;
+		each_config(d.name, c, [&](const char *config, const Result &r) {
+			const uint32_t *x = r.state.sr;
+			bool ok = x[1] == d.r1 && x[2] == d.r2 && x[3] == d.r3 && x[4] == d.r4 && x[7] == d.r7 && x[31] == d.ra &&
+			          (r.regs[R_PC] & 0xffc) == d.pc;
+			char got[128];
+			std::snprintf(got, sizeof(got), "r1 %x r2 %x r3 %x r4 %x r7 %03x ra %03x PC %03x", x[1], x[2], x[3], x[4],
+			              x[7], x[31], r.regs[R_PC] & 0xffc);
+			check(ok, config, d.name, got);
+		});
+	}
+}
 } // namespace
 
 int main()
@@ -392,6 +470,7 @@ int main()
 	dma_address_read_back();
 	set_single_step();
 	dma_clears_busy();
+	branch_in_delay_slot();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

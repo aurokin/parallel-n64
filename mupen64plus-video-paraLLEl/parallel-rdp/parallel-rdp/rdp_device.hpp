@@ -204,6 +204,11 @@ public:
 	const HiresPackStatus &get_hires_pack_status() const { return hires_pack_status; }
 	const HiresResidencyStatus &get_hires_residency_status() const { return renderer.get_hires().residency_status(); }
 	void set_hires_filter(unsigned mode);
+	// Drains queued work, then hands the renderer the dump sink (or nullptr).
+	// The sink must outlive its use: unset it before destroying it.
+	void set_hires_dump_sink(HiresDumpSink *sink);
+	// Read at a drained frame boundary or after set_hires_dump_sink.
+	const HiresDumpCounters &get_hires_dump_counters() const { return renderer.get_hires().dump_counters(); }
 
 	// Interact with memory.
 	void *begin_read_rdram();

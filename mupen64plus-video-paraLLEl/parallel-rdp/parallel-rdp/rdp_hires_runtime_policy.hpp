@@ -186,6 +186,22 @@ inline HiresPackageSelection resolve_hires_cache_path(bool enable, const std::st
 	return select_hires_packages(ident, gliden_ident, listing);
 }
 
+// The texture dump (ADR-0038) goes under the pack root it feeds:
+// <system>/parallel-n64/hires/dump/<GLideN64 ROM name>/, since dumped files
+// carry that name as their prefix. An override is the exact directory. Empty
+// when there is no name to write under or nowhere to write.
+inline std::string resolve_hires_dump_directory(const std::string &system_dir, const std::string &gliden_ident,
+                                                const char *env_path)
+{
+	if (gliden_ident.empty())
+		return {};
+	if (env_path && *env_path)
+		return env_path;
+	if (system_dir.empty())
+		return {};
+	return system_dir + "/parallel-n64/hires/dump/" + gliden_ident;
+}
+
 inline HiresConfigureOutcome classify_hires_configure_outcome(bool enable, const char *cache_path, bool load_ok)
 {
 	if (!enable)

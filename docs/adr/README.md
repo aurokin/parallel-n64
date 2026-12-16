@@ -63,6 +63,7 @@ Status values:
 | [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) | Accurate and Enhanced are conditions of the upscale factor | Accepted, amended |
 | [0036](0036-interlaced-modes-scan-progressively-above-1x.md) | Interlaced modes are scanned progressively above 1x | Accepted |
 | [0037](0037-provenance-masks-gate-upscaled-capture-movers.md) | Provenance masks gate the fixes that move upscaled captures | Accepted, amended |
+| [0038](0038-core-owned-texture-dump.md) | The core dumps the textures its draw-time lookup misses, off by default, beside the packs | Proposed |
 
 ## Reserved Numbers
 

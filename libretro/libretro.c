@@ -299,6 +299,8 @@ static void setup_variables(void)
          "(ParaLLEl-RDP) Hi-res texture replacement; disabled|enabled" },
       { "parallel-n64-parallel-rdp-hirestex-filter",
          "(ParaLLEl-RDP) Hi-res texture filtering; trilinear|linear|nearest" },
+      { "parallel-n64-parallel-rdp-hirestex-dump",
+         "(ParaLLEl-RDP) Hi-res texture dump; disabled|enabled" },
       { "parallel-n64-parallel-rdp-hirestex-memory",
          "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
       { "parallel-n64-parallel-rdp-commands",
@@ -966,6 +968,11 @@ void update_variables(bool startup)
    }
    else
        parallel_set_hires_memory(0);
+
+   var.key = "parallel-n64-parallel-rdp-hirestex-dump";
+   var.value = NULL;
+   parallel_set_hires_dump(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value
+         && !strcmp(var.value, "enabled"));
 
    var.key = "parallel-n64-parallel-rdp-commands";
    var.value = NULL;

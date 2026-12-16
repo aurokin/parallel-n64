@@ -954,6 +954,13 @@ void CommandProcessor::set_hires_filter(unsigned mode)
 	renderer.get_hires().set_filter(mode);
 }
 
+void CommandProcessor::set_hires_dump_sink(HiresDumpSink *sink)
+{
+	flush();
+	drain_command_ring();
+	renderer.get_hires().set_dump_sink(sink);
+}
+
 void CommandProcessor::configure_hires_replacement(bool enable, const std::vector<std::string> &cache_paths, unsigned budget_mb)
 {
 	apply_hires_packages(enable ? load_hires_packages(cache_paths) : HiresPackages{}, budget_mb);

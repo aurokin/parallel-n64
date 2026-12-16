@@ -6,6 +6,7 @@
 #include "ri/rdram_guard.h"
 #include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
+#include "rdp_hires_dump_writer.hpp"
 #include "Gfx #1.3.h"
 #include "parallel.h"
 #include "z64.h"
@@ -119,6 +120,7 @@ bool interlacing = true;
 bool hires_textures = false;
 unsigned hires_filter = 2;
 unsigned hires_memory_mb = 0;
+bool hires_dump = false;
 bool commands_on_emulation_thread = false;
 string hires_cache_path;
 string hires_ident, hires_gliden_name;
@@ -407,6 +409,8 @@ void profile_refresh_end()
 }
 
 static void update_live_hires();
+static bool configured_hires_dump;
+static void configure_hires_dump();
 
 void begin_frame()
 {
@@ -421,7 +425,11 @@ void begin_frame()
 
 	vulkan->wait_sync_index(vulkan->handle);
 	if (frontend)
+	{
 		update_live_hires();
+		if (configured_hires_dump != hires_dump)
+			configure_hires_dump();
+	}
 	if (!begin_ts)
 		begin_ts = device->write_calibrated_timestamp();
 
@@ -534,6 +542,49 @@ static void update_live_hires()
 	}
 }
 
+static unique_ptr<HiresDumpWriter> hires_dump_writer;
+
+static void stop_hires_dump()
+{
+	if (!hires_dump_writer)
+		return;
+	if (frontend)
+		frontend->set_hires_dump_sink(nullptr);
+	const auto offered = frontend ? frontend->get_hires_dump_counters() : HiresDumpCounters();
+	// Nothing more can arrive: write everything accepted, then report.
+	hires_dump_writer->wait_idle();
+	const auto written = hires_dump_writer->stats();
+	if (log_cb)
+		log_cb(RETRO_LOG_INFO, "Hi-res texture dump: %llu written, %llu already present, %llu failed; "
+		       "%llu draws deferred, %llu unsupported draws, %llu unnamed, %llu oversized, "
+		       "%llu over the key limit (%s).\n",
+		       (unsigned long long)written.written, (unsigned long long)written.existing,
+		       (unsigned long long)written.failed, (unsigned long long)offered.deferred,
+		       (unsigned long long)offered.unsupported, (unsigned long long)offered.unnamed,
+		       (unsigned long long)offered.oversized, (unsigned long long)offered.over_limit,
+		       hires_dump_writer->directory().c_str());
+	hires_dump_writer.reset();
+}
+
+// The dump is the frontend's: the renderer only offers textures to a sink.
+// Nothing is created or written unless the option is on.
+static void configure_hires_dump()
+{
+	configured_hires_dump = hires_dump;
+	const string directory = hires_dump ?
+	    detail::resolve_hires_dump_directory(hires_cache_path, hires_gliden_name,
+	                                         getenv("PARALLEL_RDP_HIRES_DUMP_PATH")) : string();
+	if (hires_dump_writer && hires_dump_writer->directory() != directory)
+		stop_hires_dump();
+	if (hires_dump && directory.empty())
+		log_cb(RETRO_LOG_WARN, "Hi-res texture dump: no ROM name or system directory; not dumping.\n");
+	if (directory.empty() || hires_dump_writer)
+		return;
+	hires_dump_writer.reset(new HiresDumpWriter(directory, hires_gliden_name));
+	frontend->set_hires_dump_sink(hires_dump_writer.get());
+	log_cb(RETRO_LOG_INFO, "Hi-res texture dump: writing to %s.\n", directory.c_str());
+}
+
 bool init()
 {
 	const char *timing_env = getenv("PARALLEL_N64_SAVE_TIMING");
@@ -621,6 +672,7 @@ bool init()
 
 	configure_hires(true);
 	show_hires_status();
+	configure_hires_dump();
 
 	timeline_value = 0;
 	pending_timeline_value = 0;
@@ -659,6 +711,7 @@ void deinit()
 	// The renderer's outstanding work goes away with it.
 	rdram_guard_drain();
 	rdram_guard_set_renderer(nullptr);
+	stop_hires_dump();
 	pending_search = {};
 	discard_search = false;
 	indexed_pack.reset();

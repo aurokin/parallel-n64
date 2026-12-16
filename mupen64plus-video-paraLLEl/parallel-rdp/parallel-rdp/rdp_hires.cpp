@@ -450,6 +450,80 @@ void HiresReplacement::set_gliden64_compat_crc(bool enable)
 		LOGI("Hi-res GlideN64-compat RDRAM CRC fallback enabled.\n");
 }
 
+void HiresReplacement::set_dump_sink(HiresDumpSink *sink)
+{
+	if (sink == hires_dump_sink)
+		return;
+	hires_dump_sink = sink;
+	hires_dumped_keys.clear();
+	hires_dump_counters = {};
+	// Without a provider the load tracking was kept without the overlap and
+	// re-point clears before a sink, and only for the dump while one was set.
+	// Start either side from the power-on state. With a provider attached the
+	// sink only observes, so nothing else changes.
+	if (!replacement_provider)
+	{
+		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+		{
+			replacement_tiles[i] = {};
+			hires_rdram_load_addr[i] = 0;
+			hires_load_tile_source[i] = {};
+			clear_hires_tile_binding(i);
+		}
+	}
+}
+
+void HiresReplacement::offer_hires_dump(const TileMeta &meta, const detail::HiresCompatView &view,
+                                        uint64_t checksum64, StaticRasterizationFlags raster_flags)
+{
+	const detail::HiresDumpKey key = { checksum64, formatsize_key(meta.fmt, meta.size) };
+	if (!hires_dump_sink || hires_dumped_keys.count(key))
+		return;
+	if (hires_dumped_keys.size() >= detail::HiresDumpMaxKeys)
+	{
+		hires_dump_counters.over_limit++;
+		return;
+	}
+	// Keys that can never be dumped are remembered too, so they cost one
+	// check per draw rather than a decode. No file name carries a zero
+	// texture CRC (hires_dump_file_name).
+	if (uint32_t(checksum64) == 0)
+	{
+		hires_dumped_keys.insert(key);
+		hires_dump_counters.unnamed++;
+		return;
+	}
+	if (uint64_t(view.width) * view.height > detail::HiresDumpMaxTexels)
+	{
+		hires_dumped_keys.insert(key);
+		hires_dump_counters.oversized++;
+		return;
+	}
+	const auto palette = ReplacementPalette::from_tmem(
+		tlut_shadow_valid && (raster_flags & RASTERIZATION_TLUT_BIT) ? tlut_tmem_shadow : nullptr,
+		sizeof(tlut_tmem_shadow), meta.size == TextureSize::Bpp4, meta.palette,
+		(raster_flags & RASTERIZATION_TLUT_TYPE_BIT) != 0);
+	HiresDumpTexture texture;
+	texture.checksum64 = checksum64;
+	texture.formatsize = key.formatsize;
+	texture.width = view.width;
+	texture.height = view.height;
+	if (!detail::decode_hires_dump_rgba8(cpu_rdram, rdram_size, view, meta.fmt, meta.size,
+	                                     palette.count ? &palette : nullptr, texture.rgba8))
+	{
+		// Not remembered: a CI texture may be drawn with a TLUT later.
+		hires_dump_counters.unsupported++;
+		return;
+	}
+	if (!hires_dump_sink->submit(texture))
+	{
+		hires_dump_counters.deferred++;
+		return;
+	}
+	hires_dumped_keys.insert(key);
+	hires_dump_counters.submitted++;
+}
+
 void HiresReplacement::set_filter(unsigned mode)
 {
 	if (mode > 2)
@@ -741,7 +815,7 @@ void HiresReplacement::tile_set(unsigned tile, const TileMeta &meta)
 	// against the stale meta), so stride/fmt/palette deltas here are the
 	// NEW texture's own descriptor and the binding must survive them.
 	// Hi-res-only state.
-	if (replacement_provider && tiles[tile].meta.offset != meta.offset &&
+	if (keying_active() && tiles[tile].meta.offset != meta.offset &&
 	    (replacement_tiles[tile].valid || hires_rdram_load_addr[tile] != 0))
 	{
 		replacement_tiles[tile] = {};
@@ -816,7 +890,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 		{
 			const uint32_t load_tmem_offset = meta.offset;
 			detail::HiresLoadTileSource source;
-			if (hires_gliden64_compat_crc_enabled &&
+			if (compat_keying_active() &&
 			    detail::hires_load_tile_source_supported(info.mode == UploadMode::Tile, info.size, meta.size, tmem_offset))
 			{
 				source.address = src_base_addr;
@@ -851,7 +925,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 		// word, so its write span is 4x the source bytes. Spans are clamped
 		// to the 4KB TMEM window and a wrapping load is tested as its two
 		// segments.
-		if (replacement_provider)
+		if (keying_active())
 		{
 			const uint32_t tmem_bytes = 0x1000;
 			const uint32_t load_row_bytes = detail::compute_hires_texture_row_bytes(key_width_pixels, info.size);
@@ -1142,7 +1216,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		uses_texel0 || (raster_flags & RASTERIZATION_COPY_BIT) != 0,
 		uses_texel1 || (raster_flags & RASTERIZATION_TEX_LOD_ENABLE_BIT) != 0
 	};
-	if (replacement_provider)
+	if (keying_active())
 	{
 		for (unsigned slot = 0; slot < 2; slot++)
 		{
@@ -1207,8 +1281,8 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		const auto &resolve_meta = tiles[resolve_tile].meta;
 		const auto &resolve_size = tiles[resolve_tile].size;
 		detail::HiresCompatView compat_view;
-		const bool compat_view_valid = hires_gliden64_compat_crc_enabled &&
-		    replacement_provider && cpu_rdram && rdram_size > 0 &&
+		const bool compat_view_valid = compat_keying_active() &&
+		    keying_active() && cpu_rdram && rdram_size > 0 &&
 		    hires_rdram_load_addr[resolve_tile] != 0 &&
 		    detail::compute_hires_compat_view(resolve_meta, resolve_size,
 		        hires_rdram_load_addr[resolve_tile], hires_load_tile_source[resolve_tile], compat_view);
@@ -1231,6 +1305,12 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 				resolve_meta, resolve_size, hires_load_tile_source[resolve_tile],
 				tlut_shadow, tlut_shadow_valid,
 				nullptr);
+			if (!replacement_provider)
+			{
+				// Dump only: the key a pack would be asked for; nothing to look up or bind.
+				offer_hires_dump(resolve_meta, compat_view, compat_checksum64, raster_flags);
+				continue;
+			}
 
 			// An upload hit for the unmasked LoadTile region must not hide
 			// the exact source-backed draw key. LoadBlock subview rebasing
@@ -1297,6 +1377,10 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 				    resolve_hires_jabo_draw_candidate(resolve_meta, compat_view, compat_checksum64,
 				        tlut_ia16, &compat_resolution, &jabo_source_hash);
 				compat_hit = compat_hit || jabo_hit;
+				// Decided on key resolution alone, before residency can refuse
+				// the image, so what is dumped never depends on the budget.
+				if (!compat_hit && hires_dump_sink)
+					offer_hires_dump(resolve_meta, compat_view, compat_checksum64, raster_flags);
 
 				if (compat_hit)
 				{

@@ -814,6 +814,22 @@ add_test(
 )
 set_tests_properties(emu.support.upscaling_fit_override_test_only PROPERTIES SKIP_RETURN_CODE 77)
 
+# Texture dump (ADR-0038): names, decode, directories and the writer without a
+# GPU; then dump, edit, convert with hts2phrb and reload through the renderer on
+# lavapipe. The round trip skips without lavapipe.
+add_executable(emu_unit_hires_dump_test emu_unit_hires_dump_test.cpp)
+target_include_directories(emu_unit_hires_dump_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_hires_dump_test PRIVATE cxx_std_17)
+target_link_libraries(emu_unit_hires_dump_test PRIVATE Threads::Threads z)
+add_test(NAME emu.unit.hires_dump COMMAND emu_unit_hires_dump_test)
+
+add_executable(emu_unit_hires_dump_lavapipe_test emu_unit_hires_dump_lavapipe_test.cpp)
+target_include_directories(emu_unit_hires_dump_lavapipe_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(emu_unit_hires_dump_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.hires_dump_roundtrip_lavapipe
+  COMMAND bash "${EMU_BEHAVIOR_SUPPORT_DIR}/emu_hires_dump_roundtrip.sh" "$<TARGET_FILE:emu_unit_hires_dump_lavapipe_test>")
+set_tests_properties(emu.unit.hires_dump_roundtrip_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
 )

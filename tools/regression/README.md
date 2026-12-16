@@ -278,6 +278,9 @@ outcome without failing the invocation. At-flag replays still require coverage.
 Inherited `PARALLEL_RDP_*`, `RDP_*`, and `PARALLEL_N64_CPUCORE_OVERRIDE` variables
 are stripped. Repeat `--env NAME=VALUE` for explicit overrides; these are recorded
 and included in the condition identity. Loading is always synchronous.
+`--env PARALLEL_RDP_HIRES_DUMP_OVERRIDE=enabled` turns on the core's texture
+dump (ADR-0038) and `--env PARALLEL_RDP_HIRES_DUMP_PATH=DIR` names its
+directory; without the path the files land in the bundle's system directory.
 
 The renderer scale is requested explicitly: `--upscaling Nx`, else an
 `--env PARALLEL_RDP_UPSCALING_OVERRIDE=Nx`, else the runtime class's `-Nx`

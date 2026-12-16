@@ -737,6 +737,10 @@ EOF
     if [[ -n "$RSPPLUGIN_VALUE" ]]; then
       printf 'parallel-n64-rspplugin = "%s"\n' "$RSPPLUGIN_VALUE" >> "$CORE_OPTIONS_FILE"
     fi
+    # Texture dump (ADR-0038): unset leaves the core default, off.
+    if [[ -n "${PARALLEL_RDP_HIRES_DUMP_OVERRIDE:-}" ]]; then
+      printf 'parallel-n64-parallel-rdp-hirestex-dump = "%s"\n' "$PARALLEL_RDP_HIRES_DUMP_OVERRIDE" >> "$CORE_OPTIONS_FILE"
+    fi
   fi
   local CORE_OPTIONS_LAUNCH_FILE="$BUNDLE_DIR/core-options.launch.opt"
   cp "$CORE_OPTIONS_FILE" "$CORE_OPTIONS_LAUNCH_FILE"

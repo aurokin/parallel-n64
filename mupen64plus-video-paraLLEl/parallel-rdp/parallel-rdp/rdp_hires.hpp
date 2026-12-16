@@ -14,12 +14,18 @@
 // Images are decoded by the loader's worker thread (rdp_hires_loader.hpp). A
 // tile whose image is still on its way keeps its resolved identity here and
 // renders with the game's texture until the image is resident.
+//
+// An optional dump sink (rdp_hires_dump.hpp, ADR-0038) receives the textures
+// the draw-time lookup keys and no replacement serves. With a sink and no
+// provider the keying state runs without lookups, so the dump sees the keys a
+// pack would be asked for; nothing GPU-visible changes either way.
 
 #include "rdp_common.hpp"
 #include "rdp_coverage.hpp"
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_ci_binding_policy.hpp"
 #include "rdp_hires_compat_view.hpp"
+#include "rdp_hires_dump.hpp"
 #include "rdp_hires_jabo_key.hpp"
 #include "rdp_hires_loader.hpp"
 #include "rdp_hires_residency_policy.hpp"
@@ -205,6 +211,10 @@ public:
 	void configure_loading();
 	const HiresResidencyStatus &residency_status() const { return hires_residency_status; }
 	void set_gliden64_compat_crc(bool enable);
+	// The frontend's dump sink, or nullptr. Survives attach(). Keys already
+	// accepted are not offered again until the sink changes.
+	void set_dump_sink(HiresDumpSink *sink);
+	const HiresDumpCounters &dump_counters() const { return hires_dump_counters; }
 	void set_filter(unsigned mode);
 	// 0 = nearest, 1 = bilinear, 2 = trilinear (see HIRES_FILTER_* in shaders).
 	unsigned filter_mode() const { return hires_filter_mode; }
@@ -306,6 +316,13 @@ private:
 	                                                  uint64_t *resolved_selector_checksum64 = nullptr,
 	                                                  const ReplacementPalette *palette = nullptr);
 	void apply_hires_tile_binding(unsigned tile, const ReplacementTileState &state);
+	// Load-origin and source tracking and the draw-time key run for a provider
+	// or a dump sink; lookups and bindings need the provider.
+	bool keying_active() const { return replacement_provider != nullptr || hires_dump_sink != nullptr; }
+	bool dump_only() const { return replacement_provider == nullptr && hires_dump_sink != nullptr; }
+	bool compat_keying_active() const { return hires_gliden64_compat_crc_enabled || dump_only(); }
+	void offer_hires_dump(const TileMeta &meta, const detail::HiresCompatView &view, uint64_t checksum64,
+	                      StaticRasterizationFlags raster_flags);
 	void clear_hires_tile_binding(unsigned tile);
 
 	TileInfo (&tiles)[Limits::MaxNumTiles];
@@ -315,6 +332,9 @@ private:
 	bool shader_supported = false;
 	const ReplacementProvider *replacement_provider = nullptr;
 	bool hires_gliden64_compat_crc_enabled = false;
+	HiresDumpSink *hires_dump_sink = nullptr;
+	std::unordered_set<detail::HiresDumpKey, detail::HiresDumpKeyHash> hires_dumped_keys;
+	HiresDumpCounters hires_dump_counters;
 	unsigned hires_filter_mode = 2;
 
 	struct ReplacementTileState

@@ -29,6 +29,7 @@ files that contain local modifications.
 | `parallel-rdp/rdp_hires.hpp` | Hi-res component extraction (2026-11-16) |
 | `parallel-rdp/rdp_hires_ci_palette_policy.hpp` | `3317ec66` |
 | `parallel-rdp/rdp_hires_compat_view.hpp` | `9f134ee2` |
+| `parallel-rdp/rdp_hires_dump.hpp` | Texture dump offer and decode (2026-12-16; ADR-0038) |
 | `parallel-rdp/rdp_hires_jabo_key.hpp` | `6820a4b1` |
 | `parallel-rdp/rdp_hires_load_origin_policy.hpp` | `9e866127` |
 | `parallel-rdp/rdp_hires_loader.hpp` | Replacement loader with wait policies (2026-12-11; ADR-0029) |

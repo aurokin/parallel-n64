@@ -32,6 +32,8 @@ extern bool native_texture_lod, native_tex_rect;
 extern bool hires_textures;
 extern unsigned hires_filter;
 extern unsigned hires_memory_mb;
+// Core option: dump the textures the hi-res lookup keys and no pack serves.
+extern bool hires_dump;
 // Core option: process accepted RDP commands on the emulation thread instead
 // of the renderer's worker thread (read at renderer init).
 extern bool commands_on_emulation_thread;

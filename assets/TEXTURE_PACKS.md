@@ -198,6 +198,31 @@ GLideNHQ defects:
 - A wildcard name whose key is zero is skipped. In GLideNHQ it aborts the whole
   load.
 
+## Dumping Textures
+
+The core option "Hi-res texture dump" (off by default) writes the textures
+this core looks up and no loaded pack serves, as loose PNGs in the form above
+([ADR-0038](../docs/adr/0038-core-owned-texture-dump.md)):
+
+- Files go to `<system>/parallel-n64/hires/dump/<ROM>/`, where `<ROM>` is the
+  ROM header name. `PARALLEL_RDP_HIRES_DUMP_PATH` names the exact directory
+  instead.
+- Each file is named `<ROM>#<CRC>#<fmt>#<siz>[#<PALCRC>]_all.png` with the key
+  the draw-time lookup used, and holds the texture at its native size.
+- Existing files are never overwritten, so a dump can be resumed and files can
+  be painted in place.
+- Paint the files you want (at any size) and delete the ones you did not
+  change, since an unchanged file would still be loaded as a replacement. Then
+  convert the folder as a loose PNG pack and install the package as usual:
+
+```sh
+python3 tools/hts2phrb.py --cache "<system>/parallel-n64/hires/dump/SUPER MARIO 64" \
+  --output-dir artifacts/hts2phrb/sm64-dump
+```
+
+With a pack loaded, only textures the pack does not cover are dumped. No pack
+is needed to dump, and the dump does not change what is drawn.
+
 ## Jabo Packs
 
 ```sh

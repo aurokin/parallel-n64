@@ -85,9 +85,10 @@ per axis, to the rectangle's first and last native samples
   `SCALING_FACTOR > 1`, and the native pass of an upscaled run never applies it,
   so RDRAM and emulated state do not change (ADR-0020).
 - **Evidence:** `emu.unit.tex_rect_edge_clamp_lavapipe` (seven rectangles at 1x,
-  2x and 4x, and snapped at 4x). The same test fails on the shader bank
-  without the clamp. 8x is not tested: an 8x renderer on lavapipe needs more
-  memory than a test may use.
+  2x and 4x, and snapped at 4x) and, in the heavy test tier,
+  `emu.unit.tex_rect_edge_clamp_lavapipe.8x` (the same rectangles at 8x; an
+  8x renderer on lavapipe needs about 5.5 GB). Both fail on the shader bank
+  without the clamp.
 
 ## Amendment 2026-12-16: copy-mode T at the native line
 

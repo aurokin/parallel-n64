@@ -602,6 +602,10 @@ add_executable(emu_unit_tex_rect_edge_clamp_lavapipe_test emu_unit_tex_rect_edge
 target_link_libraries(emu_unit_tex_rect_edge_clamp_lavapipe_test PRIVATE emu_parallel_rdp)
 add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe COMMAND emu_unit_tex_rect_edge_clamp_lavapipe_test)
 set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+# 8x alone peaks at about 5.5 GB on lavapipe, over the default suite's 4 GB cap:
+# the heavy tier (run-tests.sh --profile emu-heavy) runs it.
+add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe.8x COMMAND emu_unit_tex_rect_edge_clamp_lavapipe_test --scales 8)
+set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
 
 # Copy-mode texture rectangles at 2x and 4x: unsnapped, they show no texel
 # outside their texel range and take T at the native line; snapped, their

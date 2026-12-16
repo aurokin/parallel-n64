@@ -6,7 +6,7 @@
 
 #include "cp0_private.h"
 #include "cp1_private.h"
-#include "cpu_timing_instrument.h"
+#include "cpu_time_model.h"
 #include "interrupt.h"
 #include "main/device.h"
 #include "main/main.h"
@@ -347,7 +347,7 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
       return;
    turns = (distance - 1) / turn;
    g_cp0_regs[CP0_COUNT_REG] = now + turns * turn;
-   CPU_TIMING_IDLE_SKIP(turns * turn);
+   if (cpu_time_active) cpu_time_idle_skip(turns * turn);
    ++idle_yield_stats.skips;
    idle_yield_stats.turns += turns;
    idle_yield_stats.count += (uint64_t)turns * turn;

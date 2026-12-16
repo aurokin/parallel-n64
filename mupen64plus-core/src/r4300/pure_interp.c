@@ -35,7 +35,7 @@
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
-#include "cpu_timing_instrument.h"
+#include "cpu_time_model.h"
 #include "exception.h"
 #include "idle_yield.h"
 #include "bjit/bjit.h"
@@ -52,6 +52,10 @@
 #endif
 
 static struct precomp_instr interp_PC;
+
+/* Set for one step by pure_interpreter_step_charged: the block JIT has
+ * reported the instruction at PC to the cost model already. */
+static int already_charged;
 
 static void InterpretOpcode(void);
 
@@ -103,7 +107,7 @@ static void InterpretOpcode(void);
          if (skip > 3) \
          { \
             g_cp0_regs[CP0_COUNT_REG] += (skip & UINT32_C(0xFFFFFFFC)); \
-            CPU_TIMING_IDLE_SKIP(skip & UINT32_C(0xFFFFFFFC)); \
+            if (cpu_time_active) cpu_time_idle_skip(skip & UINT32_C(0xFFFFFFFC)); \
          } \
          else name(op); \
       } \
@@ -213,7 +217,15 @@ void InterpretOpcode(void)
 	if (PC->addr != fetch_address)
 		return;
 	op = *word;
-	CPU_TIMING_INSTRUCTION(fetch_address, op);
+	/* The cost model is told of every instruction before it runs
+	 * (cpu_time_model.h), except the one the block JIT reported itself. */
+	if (cpu_time_active)
+	{
+		if (already_charged)
+			already_charged = 0;
+		else
+			cpu_time_instruction(fetch_address, op);
+	}
 	switch ((op >> 26) & 0x3F) {
 	case 0: /* SPECIAL prefix */
 		switch (op & 0x3F) {
@@ -717,6 +729,14 @@ int retro_stop_stepping(void);
 void pure_interpreter_step(void)
 {
    InterpretOpcode();
+}
+
+void pure_interpreter_step_charged(void)
+{
+   already_charged = 1;
+   InterpretOpcode();
+   /* A fetch that faulted never reached the report. */
+   already_charged = 0;
 }
 
 void pure_interpreter_init(void)

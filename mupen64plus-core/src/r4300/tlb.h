@@ -56,6 +56,9 @@ typedef struct _tlb
 extern tlb tlb_e[32];
 extern uint32_t tlb_LUT_r[0x100000];
 extern uint32_t tlb_LUT_w[0x100000];
+/* Changes whenever an entry is put into or taken out of the lookup tables,
+ * so that anything derived from the entries can tell it is out of date. */
+extern uint32_t tlb_mapping_generation;
 
 void poweron_tlb(void);
 

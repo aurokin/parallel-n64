@@ -49,6 +49,7 @@ static int tlb_entry_is_extended(const tlb *entry)
 
 uint32_t tlb_LUT_r[0x100000];
 uint32_t tlb_LUT_w[0x100000];
+uint32_t tlb_mapping_generation;
 
 void poweron_tlb(void)
 {
@@ -110,6 +111,7 @@ void tlb_unmap(tlb *entry)
 {
     unsigned int i;
 
+    ++tlb_mapping_generation;
     if (!tlb_entry_visible(entry, current_asid()))
         return;
 
@@ -136,6 +138,7 @@ void tlb_map(tlb *entry)
 {
     unsigned int i;
 
+    ++tlb_mapping_generation;
     if (!tlb_entry_visible(entry, current_asid()))
         return;
 

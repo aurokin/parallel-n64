@@ -26,6 +26,12 @@
  * --bjit-no-verify stops it re-checking a block's source before each run,
  * so that only its invalidation keeps blocks current. With the check on, a
  * block found stale is a failure too: something wrote code unreported.
+ *
+ * --cpu-time SETTING runs both machines with the VR4300 cost model driving
+ * Count (r4300/cpu_time_model.h; SETTING as PARALLEL_N64_CPU_TIME, "1" for
+ * the build's values). The model's own state, as a savestate would carry it,
+ * and its totals are then part of what must be equal: the engine has to
+ * charge every instruction exactly as the interpreter does.
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -41,6 +47,7 @@
 #include "r4300/bjit/bjit.h"
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
+#include "r4300/cpu_time_model.h"
 #include "r4300/interrupt.h"
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
@@ -1557,6 +1564,9 @@ struct snapshot
    uint32_t mi[4], sp[10], sp2[2], dpc[8], vi[14], ai[6], pi[13], ri[8], si[4];
    char queue[1024];
    uint32_t sp_mem[0x2000 / 4];
+   /* With --cpu-time: the cost model's state and what it charged this run. */
+   unsigned char cpu_time[CPU_TIME_SAVESTATE_PAYLOAD];
+   uint64_t charged_instructions, charged_nullified, charged_pclock, idle_pclock;
 };
 
 static uint32_t *reference_rdram;
@@ -1628,6 +1638,14 @@ static void capture(struct snapshot *s, int result, int with_pc)
    memcpy(s->si, g_dev.si.regs, sizeof(s->si));
    save_eventqueue_infos(s->queue);
    memcpy(s->sp_mem, g_dev.sp.mem, sizeof(s->sp_mem));
+   if (cpu_time_driving)
+   {
+      cpu_time_savestate_write(s->cpu_time);
+      s->charged_instructions = cpu_time_totals.instructions;
+      s->charged_nullified = cpu_time_totals.nullified;
+      s->charged_pclock = cpu_time_totals.pclock;
+      s->idle_pclock = cpu_time_totals.idle_pclock;
+   }
 }
 
 /* Every engine must agree with the interpreter on the architectural state.
@@ -1693,6 +1711,10 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
    DIFFMEM(mi, "mi"); DIFFMEM(sp, "sp"); DIFFMEM(sp2, "sp2"); DIFFMEM(dpc, "dpc"); DIFFMEM(vi, "vi");
    DIFFMEM(ai, "ai"); DIFFMEM(pi, "pi"); DIFFMEM(ri, "ri"); DIFFMEM(si, "si");
    DIFFMEM(queue, "event queue"); DIFFMEM(sp_mem, "sp memory");
+   /* The index is a word of the PRCT payload (docs/SAVESTATE_FORMAT.md). */
+   DIFFMEM(cpu_time, "cost model state");
+   DIFF64(charged_instructions, "instructions charged"); DIFF64(charged_nullified, "nullified slots charged");
+   DIFF64(charged_pclock, "PClock charged"); DIFF64(idle_pclock, "PClock skipped idle");
    {
       const uint32_t *x = reference_rdram, *y = g_dev.ri.rdram.dram;
       unsigned shown = 0;
@@ -1709,11 +1731,19 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
 
 /* ---- running ------------------------------------------------------------------ */
 static enum cpu_engine engine = ENGINE_BLOCK_JIT;
+/* --cpu-time: the cost model's setting, or NULL for the flat charge. */
+static const char *cpu_time_setting;
 
 static int run_one(enum cpu_engine which, struct snapshot *s)
 {
    int result;
    frames = 0;
+   if (cpu_time_setting)
+   {
+      /* Again for every run: it clears the model's totals. */
+      char error[160];
+      cpu_time_configure(cpu_time_setting, error, sizeof(error));
+   }
    result = cpu_harness_run(which, current.prologue, current.prologue_count, PROLOGUE_PHYS);
    capture(s, result, which == ENGINE_PURE || which == ENGINE_BLOCK_JIT);
    return result;
@@ -1743,8 +1773,10 @@ static void tally(const struct snapshot *s)
       if ((cause & 0x7C) == 0) { interrupt_count++; watchdog |= (cause & 0x1000) != 0; }
       else exception_counts[(cause >> 2) & 31]++;
    }
+   if (cpu_time_setting)
+      instructions_run += s->charged_instructions;
    /* An estimate: a program that writes Count moves it. */
-   if (s->count_now - start_count < UINT32_C(0x400000))
+   else if (s->count_now - start_count < UINT32_C(0x400000))
       instructions_run += (s->count_now - start_count) / count_per_op;
    if (watchdog) end_watchdog++;
    else if (log[0] >= current.exception_limit) end_limit++;
@@ -1816,6 +1848,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--bjit-threaded")) bjit_config.native = 0;
       else if (!strcmp(argv[a], "--bjit-no-verify")) bjit_config.verify = 0;
       else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
+      else if (!strcmp(argv[a], "--cpu-time") && a + 1 < argc) cpu_time_setting = argv[++a];
       else if (!strcmp(argv[a], "--engine") && a + 1 < argc)
       {
          unsigned e;
@@ -1832,7 +1865,22 @@ int main(int argc, char **argv)
       }
       else
       {
-         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
+         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--cpu-time SETTING] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
+         return 2;
+      }
+   }
+   if (cpu_time_setting)
+   {
+      char error[160];
+      if (!cpu_time_configure(cpu_time_setting, error, sizeof(error)) || !cpu_time_settings.requested)
+      {
+         fprintf(stderr, "--cpu-time %s: %s\n", cpu_time_setting, error[0] ? error : "the setting leaves the model off");
+         return 2;
+      }
+      /* The other engines do not charge the model; Count would be theirs. */
+      if (engine != ENGINE_PURE && engine != ENGINE_BLOCK_JIT)
+      {
+         fprintf(stderr, "--cpu-time needs --engine pure_interpreter or block_jit\n");
          return 2;
       }
    }
@@ -1894,6 +1942,12 @@ int main(int argc, char **argv)
          cpu_engine_names[engine], i < count ? i + 1 : count, seed, failed, skipped, instructions_run);
    printf("  ended: stop %" PRIu64 ", watchdog %" PRIu64 ", exception limit %" PRIu64 ", other %" PRIu64 "\n",
          end_stop, end_watchdog, end_limit, end_other);
+   if (cpu_time_setting)
+   {
+      char values[1024];
+      cpu_time_describe(values, sizeof(values));
+      printf("  cost model, parameters %08x: %s\n", (unsigned)cpu_time_parameter_digest(), values);
+   }
    if (!mapped)
    {
       printf("  generated:");

@@ -69,6 +69,14 @@ struct bjit_insn
    uint8_t likely;    /* branches: the slot runs only when taken */
    uint8_t link;      /* branches: register that receives the return address, or 0 */
    uint8_t may_store; /* run by the interpreter, it may write memory */
+   /* The cost model (cpu_time_model.h). Nonzero: before this instruction,
+    * and before the condition of a branch whose slot this is has gone from
+    * the host's flags, call bjit_env.charge for this instruction and the
+    * charge - 1 that follow it. Zero everywhere when the model is off, and
+    * for an instruction the interpreter runs, which reports itself. An
+    * inline instruction that gives up to the interpreter's has been
+    * reported: it goes through bjit_env.slow_*. */
+   uint8_t charge;
 };
 
 #define BJIT_IS_BRANCH(kind) ((kind) >= BJ_BEQ)
@@ -166,6 +174,20 @@ struct bjit_env
    /* The end of a branch, after its delay slot. */
    void (*branch_tail)(uint32_t taken, uint32_t target);
 
+   /* The same four steps for an inline instruction that gives up to the
+    * interpreter's (a slow path, a BC1 branch with CU1 clear). They are the
+    * four above unless the cost model is on: then they keep the
+    * interpreter from reporting the instruction a second time. */
+   int (*slow_step)(uint32_t next);
+   int (*slow_step_store)(uint32_t next);
+   void (*slow_slot)(void);
+   void (*slow_slot_store)(void);
+   /* Reports `count` instructions of the plan to the cost model, in order
+    * (bjit_insn.charge). It reads the guest registers and changes nothing a
+    * block holds, but it is a call: the flags and the caller-saved
+    * registers go. */
+   void (*charge)(const struct bjit_insn *insns, uint32_t count);
+
    /* For the end of a branch done inline (inline_tail nonzero): Count and
     * its lazy base, the next event, the delay-slot exception marker, the
     * Count units per instruction, and the function that takes an event. */
@@ -192,7 +214,9 @@ void bjit_backend_shutdown(void);
  * has the branch and its slot as its last two instructions. `words` points to their
  * backing memory. A nonzero `mapping` is the expected read LUT entry
  * for the virtual page. Guard chained entry independently of check_source.
- * A miss leaves PC at the target for the dispatcher to translate again. */
+ * A miss leaves PC at the target for the dispatcher to translate again.
+ * `insns` stays where it is until the code is released: code that calls
+ * bjit_env.charge holds addresses inside it. */
 void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
       const uint32_t *words, uint32_t mapping);
 void bjit_backend_release(void *code);

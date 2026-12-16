@@ -27,6 +27,7 @@
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
+#include "cpu_time_model.h"
 #include "mi_controller.h"
 #include "new_dynarec/new_dynarec.h"
 #include "r4300.h"
@@ -73,6 +74,10 @@ void poweron_r4300(struct r4300_core* r4300)
 
    poweron_mi(&r4300->mi);
    mi_repeat_mode_changed(r4300);
+
+   /* The cost model: its caches start invalid, and it drives Count from
+    * here on if the switch is on and this engine charges it. */
+   cpu_time_poweron();
 }
 
 int64_t* r4300_regs(void)

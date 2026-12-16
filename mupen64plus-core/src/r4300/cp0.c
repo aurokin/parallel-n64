@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "cp0_private.h"
+#include "cpu_time_model.h"
 #include "exception.h"
 #include "new_dynarec/new_dynarec.h"
 #include "r4300.h"
@@ -183,6 +184,14 @@ int check_cop1_unusable(void)
 
 void cp0_update_count(void)
 {
+   /* Under the cost model Count gets the cycles charged since it was last
+    * brought up to date, not a multiple of the distance PC has moved. */
+   if (cpu_time_driving)
+   {
+      cpu_time_fold();
+      last_addr = PC->addr;
+      return;
+   }
 #ifdef NEW_DYNAREC
    if (r4300emu != CORE_DYNAREC)
    {

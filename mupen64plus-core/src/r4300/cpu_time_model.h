@@ -1,0 +1,174 @@
+/* VR4300 cost model: how many PClock cycles each instruction takes.
+ *
+ * DEVELOPMENT SWITCH, not an option. With PARALLEL_N64_CPU_TIME set at
+ * content load the model drives COP0 Count: every instruction is charged its
+ * modelled cost (one cycle, plus cache line fills, uncached bus accesses, the
+ * write buffer, interlocks, multi-cycle instructions, exception entry) in
+ * place of the flat CountPerOp charge and its per-cartridge table. Unset, the
+ * core charges as it always has and none of this state exists in a
+ * savestate.
+ *
+ * What is modelled and the evidence for each number:
+ * docs/CPU_TIMING_INSTRUMENT.md. Cache tags are kept, never cache contents.
+ *
+ * Engines. The pure interpreter is the definition: it calls
+ * cpu_time_instruction() before each instruction it executes. The block JIT
+ * makes the same calls, in the same order, for the instructions it runs
+ * inline (bjit.c, bjit_charge), so the two charge identically by
+ * construction. The cached interpreter and the recompilers do not charge
+ * the model: under the switch the core runs the block JIT, or the pure
+ * interpreter when that is the engine asked for or the host's block JIT
+ * backend does not charge (cpu_time_engine).
+ *
+ * Time. The model counts whole PClock cycles; Count is one tick per two.
+ * cpu_time_fold() gives Count the cycles charged since the last fold and
+ * keeps the odd one, so Count reads floor(PClock / 2) and no cycle is lost.
+ * Every reader of Count already brings it up to date through
+ * cp0_update_count(), which folds. */
+#ifndef M64P_R4300_CPU_TIME_MODEL_H
+#define M64P_R4300_CPU_TIME_MODEL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The model's parameters: PClock cycles, each named so that a run can state
+ * the value it used. X(name, nominal). The nominal values and their
+ * evidence are the table in docs/CPU_TIMING_INSTRUMENT.md. */
+#define CPU_TIME_PARAMETERS(X) \
+   X(base, 1)                  /* every executed instruction */ \
+   X(nullified, 1)             /* the skipped delay slot of a likely branch not taken */ \
+   X(icache_fill, 48)          /* instruction cache line fill */ \
+   X(itlb_miss, 3)             /* instruction micro-TLB refill */ \
+   X(dcache_fill, 40)          /* data cache line fill */ \
+   X(line_drain, 40)           /* bus time of a dirty line in the write buffer */ \
+   X(writeback_stall, 0)       /* nonzero: a dirty line's write-back stalls the pipeline this long instead of being buffered */ \
+   X(uncached_rdram, 31)       /* uncached RDRAM read */ \
+   X(uncached_rdram64, 34)     /* the same, a doubleword */ \
+   X(uncached_rcp, 21)         /* RCP register read */ \
+   X(uncached_pi, 216)         /* cartridge bus read */ \
+   X(uncached_si, 2961)        /* PIF RAM read */ \
+   X(uncached_write_drain, 31) /* bus time of a buffered uncached store */ \
+   X(load_interlock, 1) \
+   X(store_busy, 1)            /* data cache access right after a cached store */ \
+   X(fpu_interlock, 1) \
+   X(mult, 4) \
+   X(dmult, 7) \
+   X(div, 36) \
+   X(ddiv, 68) \
+   X(mtc0, 1) \
+   X(cache_op, 5) \
+   X(fpu_add, 2) \
+   X(fpu_mul_s, 4) \
+   X(fpu_mul_d, 7) \
+   X(fpu_div_s, 28)            /* DIV.S and SQRT.S */ \
+   X(fpu_div_d, 57)            /* DIV.D and SQRT.D */ \
+   X(fpu_convert, 4) \
+   X(fpu_cvt_s_d, 1) \
+   X(fpu_trivial, 1)           /* a multi-cycle FPU operation that ends in its second cycle */ \
+   X(exception_syscall, 4) \
+   X(exception_other, 5) \
+   X(exception_interrupt, 5)
+
+enum cpu_time_parameter
+{
+#define X(name, nominal) CPU_TIME_P_##name,
+   CPU_TIME_PARAMETERS(X)
+#undef X
+   CPU_TIME_P_COUNT
+};
+
+struct cpu_time_settings
+{
+   /* The switch as content load resolved it. */
+   int requested;
+   uint32_t cost[CPU_TIME_P_COUNT];
+};
+
+/* Session totals, for the log. Not machine state: a loaded savestate does
+ * not change them. */
+struct cpu_time_totals
+{
+   uint64_t instructions;   /* executed */
+   uint64_t nullified;      /* skipped slots of likely branches */
+   uint64_t pclock;         /* charged to them, exception entry included */
+   uint64_t idle_pclock;    /* skipped by the interpreter's idle loop test */
+};
+
+extern struct cpu_time_settings cpu_time_settings;
+extern struct cpu_time_totals cpu_time_totals;
+
+/* Nonzero while the model drives Count: the switch is on and the engine
+ * charges it. Set at power-on, constant while the machine runs. */
+extern int cpu_time_driving;
+/* Nonzero while the engine reports instructions to the model: when it
+ * drives Count, and in a build with the diagnostic instrument on the pure
+ * interpreter, where it only watches. */
+extern int cpu_time_active;
+
+/* Resolves the switch (PARALLEL_N64_CPU_TIME, NULL when unset) at content
+ * load.
+ *   unset, "" or "0"   off
+ *   "1"                on, with the build's parameter values
+ *   a list             on; comma-separated items, applied in order over the
+ *                      build's values: a table name (nominal, low, high),
+ *                      which sets every parameter, or name=value for one
+ *                      parameter of CPU_TIME_PARAMETERS
+ * The build's values are the nominal table with the make variable
+ * CPU_TIME_COSTS (the same list syntax) applied.
+ * Returns zero for a setting it cannot read, with the reason in `error`;
+ * the switch is then off, never on with some other values. */
+int cpu_time_configure(const char *setting, char *error, size_t error_size);
+
+/* The parameter values in use as "name=value name=value ...", and a 32-bit
+ * digest of them (the one a savestate records). */
+void cpu_time_describe(char *out, size_t size);
+uint32_t cpu_time_parameter_digest(void);
+
+/* A parameter's name, or NULL past the last. */
+const char *cpu_time_parameter_name(unsigned index);
+
+/* The R4300Emulator mode to run for the mode the frontend asked for. With
+ * the switch off, that mode. With it on: the pure interpreter if asked for,
+ * otherwise the block JIT where its host backend charges the model, and the
+ * pure interpreter elsewhere. */
+unsigned int cpu_time_engine(unsigned int emumode);
+
+/* Power-on: every cache line invalid, an empty write buffer and pipeline,
+ * and cpu_time_driving decided from the switch and the engine
+ * (init_r4300 has run). */
+void cpu_time_poweron(void);
+
+/* One line of session totals to the core's log, when the model drove. */
+void cpu_time_log_session(void);
+
+/* The engine's reports. Call them only while cpu_time_active.
+ *
+ * cpu_time_instruction: before executing the instruction `op` at `pc`,
+ * with the registers, COP0 state and TLB as that instruction finds them.
+ * cpu_time_exception: at exception entry, with Cause set.
+ * cpu_time_idle_skip: the interpreter moved Count ahead by `count` ticks
+ * instead of running an idle loop. */
+void cpu_time_instruction(uint32_t pc, uint32_t op);
+void cpu_time_exception(void);
+void cpu_time_idle_skip(uint32_t count);
+
+/* Gives Count the whole ticks of the cycles charged since the last fold.
+ * Only while cpu_time_driving. */
+void cpu_time_fold(void);
+
+/* Count ticks from one instruction to the next where an event has to be
+ * ordered "one instruction past now": CountPerOp, or one tick under the
+ * model, which has no fixed distance. */
+unsigned int cpu_time_count_step(void);
+
+/* Savestates: the "PRCT" chunk (docs/SAVESTATE_FORMAT.md), written only
+ * with the switch on. main/savestates.c reaches these through its
+ * savestate_cpu_time_* hooks, which cpu_time_configure sets. A load without
+ * the chunk (a state made with the switch off) gets `payload` NULL and
+ * starts from the power-on state. */
+#define CPU_TIME_SAVESTATE_VERSION 1u
+#define CPU_TIME_SAVESTATE_PAYLOAD 4688u
+void cpu_time_savestate_write(unsigned char *payload);
+void cpu_time_savestate_load(const unsigned char *payload);
+
+#endif /* M64P_R4300_CPU_TIME_MODEL_H */

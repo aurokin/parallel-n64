@@ -50,7 +50,8 @@ trailer reading is bounded by the state's size, so this is safe.
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
    `PRSI`, `PRVT`, `PRAI` and `PRSP`, then, when ParaLLEl-RDP is the renderer,
-   `PRVI`, `PRDC` and `PRHR`, and last `PRIQ`.
+   `PRVI`, `PRDC` and `PRHR`, then `PRCT` while the CPU time development
+   switch is on, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -386,6 +387,45 @@ Nothing else waits between a `DPC_END` write and the renderer: the renderer's
 command ring and queued work are drained by the save's renderer sync.
 
 A state without `PRDC` loads with nothing pending.
+
+## `PRCT` version 1: the CPU cost model
+
+Written only while the CPU time development switch is on
+(`PARALLEL_N64_CPU_TIME`, [CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)),
+as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
+decides how many cycles each instruction takes. 4,688 payload bytes, 4,700
+with the header; integers are little-endian.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | digest of the parameter values the saving core ran with: 32-bit FNV-1a over each value as four little-endian bytes, in the order of `CPU_TIME_PARAMETERS` |
+| 4 | 4 | flags. bit 0: one PClock is charged that Count has not received. bit 1: the fetch line is valid. bit 2: that line is cached. bit 3: the previous instruction stored into the data cache. bit 4: the previous instruction was a likely branch. bit 5: which micro-TLB entry is replaced next |
+| 8 | 4 | address of the previous instruction |
+| 12 | 4 | the instruction cache line the last fetch came from, as its address >> 5; 0 unless valid |
+| 16 | 4 | PClock each fetch from that line costs when it is uncached; 0 unless valid |
+| 20 | 8 | the instruction micro-TLB: two virtual page numbers, `0xFFFFFFFF` for an empty entry |
+| 28 | 1 | general register the previous instruction loaded; 0 for none |
+| 29 | 1 | floating-point register it loaded; `0xFF` for none |
+| 30 | 1 | floating-point register it computed; `0xFF` for none |
+| 31 | 1 | writes in the write buffer, 0 to 4 |
+| 32 | 32 | four `u64`: PClock from the save until each buffered write leaves the bus, oldest first; unused entries are zero |
+| 64 | 16 | zero |
+| 80 | 2,048 | instruction cache tags, 512 `u32`: physical page number << 1, bit 0 valid |
+| 2,128 | 2,048 | data cache tags, the same |
+| 4,176 | 512 | data cache dirty bits, one byte per line, 0 or 1 |
+
+Only tags are kept, as the model keeps no cache contents. Its session totals
+are not machine state and are not stored. Model time is stored relative to the
+save, so equal machine states give equal bytes.
+
+A state without `PRCT` (made with the switch off, or by a core before the
+chunk) loads with the model as at power-on: every cache line invalid, an empty
+write buffer and pipeline. With the switch off the chunk is neither written nor
+read: a state is byte for byte what it was before the chunk existed, and a
+state that has the chunk loads, skipping it. A state whose digest differs from
+this core's loads, continues with this core's values and logs a warning. The
+chunk's presence is decided at content load, so `retro_serialize_size` stays
+constant for the session.
 
 ## `PRHR` version 1: hidden RDRAM
 

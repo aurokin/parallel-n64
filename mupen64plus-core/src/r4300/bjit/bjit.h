@@ -8,8 +8,11 @@
  * the differential fuzzer (tests/emulator_behavior,
  * emu_unit_cpu_engine_fuzz_test.c) holds it to that.
  *
- * Time is the legacy model for now: Count advances at branch tails and at
- * the instructions that read it, from the distance PC has moved. */
+ * Time: Count advances at branch tails and at the instructions that read
+ * it, from the distance PC has moved. Under the cost model
+ * (r4300/cpu_time_model.h) a block instead reports every inline instruction
+ * to the model before it runs, as the interpreter does, and Count takes what
+ * the model charged at the same points. */
 #ifndef M64P_R4300_BJIT_H
 #define M64P_R4300_BJIT_H
 
@@ -18,6 +21,17 @@
 
 /* The R4300Emulator value (and init_r4300 mode) that selects this engine. */
 #define R4300_EMUMODE_BLOCK_JIT 4
+
+/* Whether host code made for this host reports to the cost model
+ * (bjit_insn.charge). The x86-64 backend does; the AArch64 backend does not
+ * yet, so there the model's blocks run through the interpreter and
+ * cpu_time_engine() picks the pure interpreter outright. Where no backend is
+ * built, blocks run through the interpreter anyway, which reports. */
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define BJIT_CHARGES_CPU_TIME 0
+#else
+#define BJIT_CHARGES_CPU_TIME 1
+#endif
 
 /* Nonzero while the block JIT is the selected engine. r4300emu stays
  * CORE_PURE_INTERPRETER, so every site that asks which state model is in use

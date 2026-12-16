@@ -22,7 +22,7 @@
 #include "api/callbacks.h"
 #include "api/m64p_types.h"
 #include "cp0_private.h"
-#include "cpu_timing_instrument.h"
+#include "cpu_time_model.h"
 #include "exception.h"
 #include "idle_yield.h"
 #include "main/main.h"
@@ -62,6 +62,14 @@ static void update_count_before_faulting_access(void)
    if (r4300emu == CORE_DYNAREC)
       return;
 #endif
+   /* Under the cost model the cycles charged so far are Count's, whatever
+    * PC says: the faulting instruction's own cycle with them, which the
+    * pipeline spent before it found the fault. */
+   if (cpu_time_driving)
+   {
+      cpu_time_fold();
+      return;
+   }
    if ((int32_t)(pc - last_addr) > 0)
    {
       g_cp0_regs[CP0_COUNT_REG] += ((pc - last_addr) >> 2) * count_per_op;
@@ -83,7 +91,7 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
    idle_yield_disturbed = 1;
    if (w != 2) update_count_before_faulting_access();
    set_exception_cause(exccode);
-   CPU_TIMING_EXCEPTION();
+   if (cpu_time_active) cpu_time_exception();
    cp0_set_fault_address(vaddr);
    /* An exception taken inside a handler (EXL already set) goes to the
     * general vector and leaves EPC and BD alone, so the handler's own ERET
@@ -208,7 +216,7 @@ void exception_general(void)
 {
    idle_yield_disturbed = 1;
    cp0_update_count();
-   CPU_TIMING_EXCEPTION();
+   if (cpu_time_active) cpu_time_exception();
 
    /* An exception taken inside a handler (EXL already set) keeps the
     * handler's EPC and BD, so its own ERET still returns where the first

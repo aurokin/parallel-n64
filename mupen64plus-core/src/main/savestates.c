@@ -138,6 +138,15 @@ static size_t slice_chunk_size(void)
    return SLICE_CHUNK_SIZE + (savestate_live_rdp_get ? 12u + SAVESTATE_LIVE_RDP_PAYLOAD : 0);
 }
 
+void (*savestate_cpu_time_get)(unsigned char *) = NULL;
+void (*savestate_cpu_time_set)(const unsigned char *) = NULL;
+static const char cpu_time_chunk_magic[4] = { 'P', 'R', 'C', 'T' };
+#define CPU_TIME_CHUNK_VERSION 1u
+static size_t cpu_time_chunk_size(void)
+{
+   return savestate_cpu_time_get ? 12u + SAVESTATE_CPU_TIME_PAYLOAD : 0;
+}
+
 static size_t rdp_trailer_size(void)
 {
    return savestate_rdp_noise_get ? RDP_TRAILER_SIZE : 0;
@@ -363,7 +372,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE +
-         SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE;
+         SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE + cpu_time_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
       /* A legacy engine cannot resume a slice event. Check before touching
@@ -753,6 +762,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
                HIDDEN_CHUNK_VERSION, RDRAM_MAX_SIZE / 8, &hidden_size);
       savestate_hidden_rdram_set(hidden, hidden ? hidden_size : 0);
    }
+   /* Without a PRCT chunk (a state made with the CPU time switch off) the
+    * cost model starts from its power-on state. */
+   if (savestate_cpu_time_set)
+      savestate_cpu_time_set(chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, cpu_time_chunk_magic,
+               CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD));
 
    /* deliver callback to indicate 
     * completion of state loading operation */
@@ -791,6 +806,13 @@ static int write_chunk(savestate_writer *writer, const char tag[4], uint32_t ver
    write_le32(at + 4, version);
    write_le32(at + 8, (uint32_t)payload);
    return fill(at + 12, payload);
+}
+
+static int fill_cpu_time(unsigned char *payload, size_t size)
+{
+   (void)size;
+   savestate_cpu_time_get(payload);
+   return 1;
 }
 
 static int fill_si_state(unsigned char *payload, size_t size)
@@ -1175,6 +1197,11 @@ static int savestates_write_m64p(savestate_writer *writer)
 
    if (savestate_hidden_rdram_get &&
          !write_chunk(writer, hidden_chunk_magic, HIDDEN_CHUNK_VERSION, hidden_payload_size(), fill_hidden_rdram))
+      return 0;
+
+   if (savestate_cpu_time_get &&
+         !write_chunk(writer, cpu_time_chunk_magic, CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD,
+            fill_cpu_time))
       return 0;
 
    {

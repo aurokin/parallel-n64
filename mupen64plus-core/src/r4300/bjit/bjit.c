@@ -22,6 +22,7 @@
 #include "memory/memory.h"
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
+#include "r4300/cpu_time_model.h"
 #include "r4300/exception.h"
 #include "r4300/fpu.h"
 #include "r4300/fpu_ops.h"
@@ -91,6 +92,9 @@ static int exit_request;
 
 static uint32_t *pc_addr;
 static int native;
+/* Blocks report their instructions to the cost model (cpu_time_model.h).
+ * Decided when the engine starts; every block is made after that. */
+static int charging;
 static struct bjit_chain_entry chain_table[1u << BJIT_CHAIN_BITS];
 
 static struct bjit_chain_entry *chain_slot(uint32_t vaddr)
@@ -383,6 +387,7 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
       const uint32_t op = words[n];
       insn->op = op;
       insn->addr = vaddr + 4 * n;
+      insn->charge = 0;
 
       if (has_delay_slot(op))
       {
@@ -402,6 +407,7 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
                insn->may_store = 0;
                slot->op = slot_op;
                slot->addr = insn->addr + 4;
+               slot->charge = 0;
                set_interp(slot, decode_plain(slot_op), may_store(slot_op));
                return n + 2;
             }
@@ -418,6 +424,70 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
          break;
    }
    return n;
+}
+
+/* ---- the cost model --------------------------------------------------------- */
+
+/* Kinds the model charges without reading a guest register or any state an
+ * instruction of these kinds can change, and that always fall through: the
+ * arithmetic, logic and shifts, the HI and LO moves, multiply and divide.
+ * Reporting a run of them before the first runs is reporting each before it
+ * runs. */
+static int charge_is_fixed(uint8_t kind)
+{
+   return kind >= BJ_NOP && kind <= BJ_DDIVU;
+}
+
+/* Kinds charged like those, which may not fall through: an overflow or a
+ * trap raises, and a branch has its slot and its tail. One may end a run,
+ * since nothing reported after it has yet to run when it leaves. The BC1
+ * branches test CU1 through the interpreter's instruction and stay alone. */
+static int charge_ends_run(uint8_t kind)
+{
+   return BJIT_IS_TRAPPING(kind) || BJIT_IS_TRAP(kind)
+       || (BJIT_IS_BRANCH(kind) && kind != BJ_BC1F && kind != BJ_BC1T);
+}
+
+/* Sets bjit_insn.charge over a plan: where the block calls the model, and
+ * for how many instructions. The interpreter reports each instruction
+ * right before running it, with the registers as that instruction finds
+ * them, and Count takes what was charged wherever time is observed (an
+ * exception, an interpreter instruction, a branch's tail). A block keeps
+ * both: a call covers more than one instruction only for a run that the
+ * model charges alike whatever the registers hold and that cannot be left
+ * before its last instruction.
+ *
+ *   an interpreter instruction   reports itself; no call
+ *   a delay slot                 its own call: a likely branch may skip it
+ *   loads, stores, COP1          one call each: the charge depends on the
+ *                                address or the operands, and they can raise
+ *   everything else              one call per run, see above */
+static void plan_charges(struct bjit_insn *insns, unsigned count)
+{
+   unsigned i = 0;
+
+   while (i < count)
+   {
+      unsigned n = 0;
+
+      if (BJIT_IS_INTERP(insns[i].kind))
+      {
+         ++i;
+         continue;
+      }
+      if (i == 0 || !BJIT_IS_BRANCH(insns[i - 1].kind))
+      {
+         while (i + n < count && charge_is_fixed(insns[i + n].kind))
+            ++n;
+         /* A branch's slot follows it and is never part of its run. */
+         if (i + n < count && charge_ends_run(insns[i + n].kind))
+            ++n;
+      }
+      if (n == 0)
+         n = 1;
+      insns[i].charge = (uint8_t)n;
+      i += n;
+   }
 }
 
 /* ---- the block cache ------------------------------------------------------ */
@@ -589,10 +659,14 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
    block->paddr = paddr;
    block->mapping = mapping;
    block->count = count;
+   if (charging)
+      plan_charges(plan, count);
    memcpy(block->insns, plan, count * sizeof(plan[0]));
    block->code = NULL;
    if (native)
    {
+      /* The block's own copy of the plan: host code keeps addresses in it
+       * (bjit_env.charge) for as long as the block lives. */
       block->code = bjit_backend_compile(block->insns, count, words, mapping);
       if (!block->code)
          ++bjit_stats.native_failures;
@@ -721,6 +795,41 @@ static void bjit_slot_store(void)
 {
    pure_interpreter_step();
    note_store();
+}
+
+/* The four steps above for an instruction its block has reported to the
+ * cost model already (bjit_env.slow_*). */
+static int bjit_step_charged(uint32_t next)
+{
+   pure_interpreter_step_charged();
+   return must_leave(next);
+}
+
+static int bjit_step_store_charged(uint32_t next)
+{
+   pure_interpreter_step_charged();
+   note_store();
+   return must_leave(next);
+}
+
+static void bjit_slot_charged(void)
+{
+   pure_interpreter_step_charged();
+}
+
+static void bjit_slot_store_charged(void)
+{
+   pure_interpreter_step_charged();
+   note_store();
+}
+
+/* bjit_env.charge: the interpreter's report for each of `count`
+ * instructions that the block is about to run inline. */
+static void bjit_charge(const struct bjit_insn *insns, uint32_t count)
+{
+   uint32_t i;
+   for (i = 0; i < count; ++i)
+      cpu_time_instruction(insns[i].addr, insns[i].op);
 }
 
 /* The end of a branch, after its delay slot: DECLARE_JUMP from the call to
@@ -902,6 +1011,9 @@ void bjit_init(void)
    read_run_switches();
    pc_addr = &PC->addr;
    source_changed = 0;
+   /* The switch, not cpu_time_driving, which power-on sets and which may
+    * not have run yet: with this engine selected the two are equal. */
+   charging = cpu_time_settings.requested != 0;
 
    memset(&env, 0, sizeof(env));
    env.reg = reg;
@@ -942,7 +1054,15 @@ void bjit_init(void)
    env.slot = bjit_slot;
    env.slot_store = bjit_slot_store;
    env.branch_tail = bjit_branch_tail;
-   env.inline_tail = (bjit_config.inline_mask & BJIT_INLINE_TAIL) != 0;
+   env.slow_step = charging ? bjit_step_charged : bjit_step;
+   env.slow_step_store = charging ? bjit_step_store_charged : bjit_step_store;
+   env.slow_slot = charging ? bjit_slot_charged : bjit_slot;
+   env.slow_slot_store = charging ? bjit_slot_store_charged : bjit_slot_store;
+   env.charge = bjit_charge;
+   /* The inline tail and the chain add Count from the distance PC moved.
+    * Under the cost model every branch ends through bjit_branch_tail, where
+    * cp0_update_count() gives Count what the model charged. */
+   env.inline_tail = !charging && (bjit_config.inline_mask & BJIT_INLINE_TAIL) != 0;
    env.count = &g_cp0_regs[CP0_COUNT_REG];
    env.last_addr = &last_addr;
    env.next_interrupt = &next_interrupt;
@@ -958,6 +1078,14 @@ void bjit_init(void)
       chain_table[i].code = NULL;
    }
 
+   if (charging && !BJIT_CHARGES_CPU_TIME)
+   {
+      native = 0;
+      if (bjit_config.native)
+         DebugMessage(M64MSG_WARNING, "Block JIT: this host's backend does not report to the CPU cost model, "
+               "running blocks through the interpreter");
+      return;
+   }
    native = bjit_config.native && bjit_backend_init(&env);
    if (bjit_config.native && !native)
       DebugMessage(M64MSG_WARNING, "Block JIT: no host backend, running blocks through the interpreter");

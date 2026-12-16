@@ -32,6 +32,7 @@
 #include "idle_yield.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
+#include "cpu_time_model.h"
 #include "interrupt.h"
 #include "main/main.h"
 #include "main/device.h"
@@ -195,7 +196,10 @@ void r4300_execute(void)
     }
 
     if (stop)
+    {
+        cpu_time_log_session();
         DebugMessage(M64MSG_INFO, "R4300 emulator finished.");
+    }
 }
 
 int retro_stop_stepping(void);

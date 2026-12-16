@@ -437,6 +437,7 @@ set_tests_properties(emu.unit.cxd4_dpc_registers PROPERTIES TIMEOUT 10)
 
 add_executable(emu_unit_cp0_exception_cause_test
   emu_unit_cp0_exception_cause_test.c
+  support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/exception.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
@@ -465,6 +466,7 @@ add_test(NAME emu.unit.scheduler COMMAND emu_unit_scheduler_test)
 # The queue in interrupt.c against the Count-based queue it replaced.
 add_executable(emu_unit_event_queue_count_order_test
   emu_unit_event_queue_count_order_test.c
+  support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
 )
@@ -484,6 +486,7 @@ add_test(NAME emu.unit.event_queue_count_order COMMAND emu_unit_event_queue_coun
 # live queue, and the test covers both kinds of saver.
 add_executable(emu_unit_savestate_wrap_phase_test
   emu_unit_savestate_wrap_phase_test.c
+  support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c"
@@ -505,6 +508,7 @@ add_test(NAME emu.unit.savestate_wrap_phase COMMAND emu_unit_savestate_wrap_phas
 # them, which takes interrupt.c's new_dynarec delivery branch.
 add_executable(emu_unit_cp0_exception_cause_new_dynarec_test
   emu_unit_cp0_exception_cause_test.c
+  support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/exception.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
@@ -1325,6 +1329,7 @@ add_test(NAME emu.unit.dp_ingest_savestate COMMAND emu_unit_dp_ingest_savestate_
 
 add_executable(emu_unit_rsp_completion_irq_test
   emu_unit_rsp_completion_irq_test.c
+  support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
@@ -1565,6 +1570,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/pifbootrom/pifbootrom.c
     ${CPU_HARNESS_CORE}/r4300/r4300.c ${CPU_HARNESS_CORE}/r4300/cached_interp.c
     ${CPU_HARNESS_CORE}/r4300/cp0.c ${CPU_HARNESS_CORE}/r4300/cp1.c
+    ${CPU_HARNESS_CORE}/r4300/cpu_time_model.c
     ${CPU_HARNESS_CORE}/r4300/fpu_ops.c
     ${CPU_HARNESS_CORE}/r4300/exception.c ${CPU_HARNESS_CORE}/r4300/instr_counters.c
     ${CPU_HARNESS_CORE}/r4300/idle_yield.c
@@ -1832,6 +1838,39 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
+
+  # The same fuzzer with the VR4300 cost model driving Count
+  # (r4300/cpu_time_model.h, --cpu-time): the block JIT has to charge every
+  # instruction as the interpreter does, so the model's state and totals are
+  # part of what is compared. The nominal values with everything inline; the
+  # two ends of the range, where a dirty line's write-back stalls or costs
+  # nothing; the mapped and self-modifying cases; and blocks run through the
+  # interpreter, which is what a host whose backend does not charge gets.
+  # The reference against itself shows that the model is deterministic.
+  add_test(NAME emu.unit.cpu_time_fuzz_reference
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine pure_interpreter --cpu-time 1 --count 300)
+  add_test(NAME emu.unit.cpu_time_fuzz_block_jit
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --count 2000)
+  add_test(NAME emu.unit.cpu_time_fuzz_block_jit_high
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time high --bjit-no-verify --seed 100001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_block_jit_low
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time low --seed 300001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_block_jit_threaded
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --cpu-time 1 --seed 200001 --count 300)
+  add_test(NAME emu.unit.cpu_time_fuzz_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --seed 0)
+  set_tests_properties(emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
+    emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
+    emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped
+    PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
+
+  # The switch itself: its settings, Count under the model on both engines,
+  # and the PRCT savestate chunk (docs/SAVESTATE_FORMAT.md).
+  add_executable(emu_unit_cpu_time_switch_test emu_unit_cpu_time_switch_test.c)
+  target_link_libraries(emu_unit_cpu_time_switch_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cpu_time_switch COMMAND emu_unit_cpu_time_switch_test)
+  set_tests_properties(emu.unit.cpu_time_switch PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+    ENVIRONMENT "${CPU_TEST_ENV}")
 endif()
 
 # Class L's mask classifier (tools/masks), in the emu-required profile. It skips (77) where numpy or Pillow is not

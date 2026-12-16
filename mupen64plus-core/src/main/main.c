@@ -60,6 +60,7 @@
 #include "../plugin/get_time_using_C_localtime.h"
 #include "../plugin/rumble_via_input_plugin.h"
 #include "../pifbootrom/pifbootrom.h"
+#include "../r4300/cpu_time_model.h"
 #include "../r4300/r4300.h"
 #include "../r4300/r4300_core.h"
 #include "../r4300/reset.h"
@@ -316,13 +317,19 @@ m64p_error main_init(void)
          ROM_SETTINGS.savetype == EEPROM_4KB ? 0x200 : 0,
          saved_memory.eeprom);
    /* take the r4300 emulator mode from the config file at this point and cache it in a global variable */
-   unsigned int emumode = ConfigGetParamInt(g_CoreConfig, "R4300Emulator");
+   const unsigned int asked_emumode = ConfigGetParamInt(g_CoreConfig, "R4300Emulator");
+   /* With the CPU time switch on, an engine that charges the cost model. */
+   const unsigned int emumode = cpu_time_engine(asked_emumode);
 
    /* set some other core parameters based on the config file values */
    no_compiled_jump = ConfigGetParamBool(g_CoreConfig, "NoCompiledJump");
 
    if (count_per_op <= 0)
       count_per_op = 2;
+   if (cpu_time_settings.requested)
+      DebugMessage(M64MSG_INFO, "CPU time: model; R4300Emulator %u%s, CountPerOp %u ignored.",
+            emumode, emumode == asked_emumode ? "" : " (the engine asked for does not charge it)",
+            count_per_op);
    if (g_vi_refresh_rate == 0 && !g_vi_clock_timing)
       g_vi_refresh_rate = 1500;
 

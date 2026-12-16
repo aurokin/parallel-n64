@@ -122,5 +122,15 @@ extern void (*savestate_hidden_rdram_get)(unsigned char *packed, size_t size);
 extern size_t savestate_rdram_size;
 extern void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t size);
 
+/* Optional "PRCT" chunk after "PRHR", before "PRIQ": the CPU cost model's
+ * state (r4300/cpu_time_model.h), SAVESTATE_CPU_TIME_PAYLOAD bytes whose
+ * layout the model defines. Set at content load while the CPU time switch is
+ * on; NULL writes no chunk, so a state made with the switch off is what it
+ * always was. set receives NULL for a state without the chunk (the model
+ * then starts from its power-on state). */
+#define SAVESTATE_CPU_TIME_PAYLOAD 4688u
+extern void (*savestate_cpu_time_get)(unsigned char *payload);
+extern void (*savestate_cpu_time_set)(const unsigned char *payload);
+
 
 #endif /* __SAVESTAVES_H__ */

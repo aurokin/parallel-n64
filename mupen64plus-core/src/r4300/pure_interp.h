@@ -28,5 +28,9 @@ void pure_interpreter(void);
  * one iteration of pure_interpreter() does. For the block JIT, which runs
  * through it whatever it does not compile. */
 void pure_interpreter_step(void);
+/* The same for an instruction the caller has already reported to the cost
+ * model (cpu_time_instruction): the step does not report it again. Only for
+ * an instruction without a delay slot, or one that raises before its slot. */
+void pure_interpreter_step_charged(void);
 
 #endif /* M64P_R4300_PURE_INTERP_H */

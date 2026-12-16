@@ -33,6 +33,7 @@
 #include "pifbootrom/pifbootrom.h"
 #include "cached_interp.h"
 #include "cp0_private.h"
+#include "cpu_time_model.h"
 #include "dd/dd_controller.h"
 #include "exception.h"
 #include "idle_yield.h"
@@ -709,8 +710,8 @@ static void compare_int_handler(void)
    /* The next match, looked for and ordered from one instruction past now:
     * the match being handled, with Count still at Compare, is not it. */
    queue_event(COMPARE_INT,
-         next_time_of_count(g_cp0_regs[CP0_COMPARE_REG], count_ticks() + count_per_op),
-         g_cp0_regs[CP0_COUNT_REG] + count_per_op);
+         next_time_of_count(g_cp0_regs[CP0_COMPARE_REG], count_ticks() + cpu_time_count_step()),
+         g_cp0_regs[CP0_COUNT_REG] + cpu_time_count_step());
 
    raise_maskable_interrupt(CP0_CAUSE_IP7);
 }

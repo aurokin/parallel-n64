@@ -174,6 +174,15 @@ ifeq ($(CPU_TIMING_INSTRUMENT), 1)
    SOURCES_C += $(CORE_DIR)/src/r4300/cpu_timing_instrument.c
 endif
 
+# Parameter values of the VR4300 cost model for this build, over the nominal
+# table: the list syntax of r4300/cpu_time_model.h, for example
+# CPU_TIME_COSTS=high or CPU_TIME_COSTS=icache_fill=46,store_busy=0. They
+# apply only while the development switch PARALLEL_N64_CPU_TIME turns the
+# model on, and the core logs the values it uses. Clean when changing it.
+ifneq ($(CPU_TIME_COSTS),)
+   COREFLAGS += -DCPU_TIME_BUILD_COSTS='"$(CPU_TIME_COSTS)"'
+endif
+
 COREFLAGS += -D__LIBRETRO__ -DM64P_PLUGIN_API -DM64P_CORE_PROTOTYPES -D_ENDUSER_RELEASE -DSINC_LOWER_QUALITY
 
 LD = $(CXX)

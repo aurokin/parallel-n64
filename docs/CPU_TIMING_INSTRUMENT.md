@@ -6,17 +6,24 @@ the real cost per instruction move, within a title, from the flat
 `count_per_op` charge the core uses? It is a measuring tool. No shipping build
 defines the flag.
 
-The instrument only observes. It reads the instruction and the register and
-TLB state the interpreter is about to use, keeps its own cache tags and model
-clock, and never writes emulator state. Emulated Count, interrupts and memory
-are the same with the flag off and on; `emu.unit.cpu_timing_count_parity` runs
-one workload on both builds and on all three engines and requires identical
-traces. Without the flag the hooks expand to nothing and the object code of the
-three hooked files is unchanged.
+It has two parts. The **cost model** (`r4300/cpu_time_model.c`) is in every
+build: given an instruction and the register and TLB state the engine is about
+to use, it says how many cycles the instruction takes, and keeps its own cache
+tags, write buffer and clock. The **instrument** (`r4300/cpu_timing_instrument.c`,
+only with the flag) books what the model charges into windows and writes them
+out.
 
-Because it does not drive Count, a timing test ROM cannot pass or fail on it.
-The hardware numbers it restates are checked against its own cycle counts in
-`emu.unit.cpu_timing_model` instead.
+The instrument only observes. With the flag on and the
+[CPU time switch](#driving-count-the-cpu-time-switch) off, the model writes no
+emulator state: emulated Count, interrupts and memory are the same with the
+flag off and on; `emu.unit.cpu_timing_count_parity` runs one workload on both
+builds and on all three engines and requires identical traces. Without the
+flag and with the switch off, nothing reports to the model: the interpreter
+tests one flag per instruction and per exception.
+
+With the switch off the model does not drive Count, so a timing test ROM
+cannot pass or fail on it. The hardware numbers it restates are checked
+against its own cycle counts in `emu.unit.cpu_timing_model` instead.
 
 ## What is modelled
 
@@ -119,11 +126,95 @@ never interlocks.
 - Idle loops the interpreter skips. Their Count is reported separately
   (`idle_count`) and is not part of the cost per instruction.
 
+## Driving Count: the CPU time switch
+
+A development switch, not an option: no core option sets it, and it is off
+unless the environment variable `PARALLEL_N64_CPU_TIME` is set when content
+loads. With it on, the cost model drives COP0 Count in place of the flat
+`count_per_op` charge and the per-cartridge table behind it: Count is half
+the PClock the model has charged, rounded down, wherever the core brings
+Count up to date (a read of Count, a branch's end, an exception, a
+savestate). Nothing else about time changes: the event queue, the master
+clock and every device still run from Count.
+
+| Setting | Meaning |
+|---|---|
+| unset, empty or `0` | off; the core charges as it always has |
+| `1` | on, with the build's parameter values |
+| a comma-separated list | on; each item is a table name, which sets every parameter, or `name=value` for one; items apply in order over the build's values |
+
+The tables are `nominal` (the costs above), `low` (`icache_fill=46`,
+`dcache_fill=38`, `line_drain=0`, `uncached_write_drain=0`, `store_busy=0`)
+and `high` (`icache_fill=52`, `dcache_fill=42`, `writeback_stall=40`): the
+ends of the range the [decision rule](#decision-rule) names. `high` here means
+what its text says, a dirty line's write-back stalling the pipeline behind
+whatever is buffered; `analyze.py` approximates that after the fact from a
+nominal run's counts, so the two `high` figures are not the same number.
+
+The build's values are the nominal table with the make variable
+`CPU_TIME_COSTS` applied, which takes the same list
+(`make CPU_TIME_COSTS=high`, `make CPU_TIME_COSTS=icache_fill=46,store_busy=0`).
+It changes nothing while the switch is off.
+
+A setting the core cannot read leaves the switch off and logs an error; it
+never runs with values other than the ones it logs.
+
+Every parameter is a number of PClock:
+
+| Parameter | Nominal | Row above |
+|---|---:|---|
+| `base` | 1 | every executed instruction |
+| `nullified` | 1 | not-taken likely branch |
+| `icache_fill` | 48 | instruction cache miss |
+| `itlb_miss` | 3 | instruction micro-TLB miss |
+| `dcache_fill` | 40 | data cache miss |
+| `line_drain` | 40 | bus time of a dirty line in the write buffer |
+| `writeback_stall` | 0 | nonzero: a dirty line's write-back stalls the pipeline this long instead of being buffered |
+| `uncached_rdram`, `uncached_rdram64` | 31, 34 | uncached RDRAM read, word and doubleword |
+| `uncached_rcp`, `uncached_pi`, `uncached_si` | 21, 216, 2961 | RCP register, cartridge and PIF reads |
+| `uncached_write_drain` | 31 | buffered store on the bus |
+| `load_interlock`, `store_busy`, `fpu_interlock` | 1, 1, 1 | the three one-cycle interlocks |
+| `mult`, `dmult`, `div`, `ddiv` | 4, 7, 36, 68 | multiply and divide |
+| `mtc0`, `cache_op` | 1, 5 | MTC0 and DMTC0; CACHE |
+| `fpu_add`, `fpu_mul_s`, `fpu_mul_d`, `fpu_div_s`, `fpu_div_d` | 2, 4, 7, 28, 57 | COP1 arithmetic; the divide costs are SQRT's too |
+| `fpu_convert`, `fpu_cvt_s_d`, `fpu_trivial` | 4, 1, 1 | conversions; CVT.S from D; a multi-cycle operation that ends early |
+| `exception_syscall`, `exception_other`, `exception_interrupt` | 4, 5, 5 | exception entry |
+
+**Engines.** The pure interpreter reports every instruction to the model
+before running it. The block JIT makes the same reports in the same order for
+the instructions it runs inline (one call for a run of instructions whose
+charge does not depend on the registers; one call each for loads, stores and
+COP1) and ends every branch through the interpreter's own tail, so the two
+charge alike by construction; `emu.unit.cpu_time_fuzz_*` compares them on
+generated programs, the model's state included. The cached interpreter and the
+recompilers do not report. With the switch on the core therefore runs the
+pure interpreter if that is the engine asked for, and otherwise the block JIT
+on x86-64 and the pure interpreter elsewhere (the AArch64 backend does not
+make the calls yet).
+
+**Log.** At content load: `CPU time (development switch): model on, parameters
+<digest>: base=1 nullified=1 …`, every value in use and a 32-bit digest of
+them, or the error for a setting that was refused. When the machine starts:
+`CPU time: model; R4300Emulator <mode>, CountPerOp <n> ignored.` When it
+stops: `CPU time: <n> instructions, <n> nullified slots, <n> PClock (<cpi>
+per charged instruction), <n> PClock idle.` A run that is meant to use the
+model should assert the first line and its digest.
+
+**Savestates.** The model's state is the optional `PRCT` chunk
+([SAVESTATE_FORMAT.md](SAVESTATE_FORMAT.md)), written only with the switch on.
+A state without it loads with every cache line invalid.
+
+**What the switch does not do.** Idle loops the interpreter skips still move
+Count straight to the next event. Where an event is ordered "one instruction
+past now" (the next Compare match) the distance is one Count tick. The RSP and
+the devices keep their own time rules.
+
 ## Output
 
 Set `PARALLEISH_CPU_TIMING_OUT` to a file. The instrument writes JSON Lines:
-a header (format `paralleish-cpu-timing/1`, `count_per_op`, cache geometry and
-every cost constant), then one record per window of
+a header (format `paralleish-cpu-timing/1`, `count_per_op`, `drives_count`
+(whether the switch was on), cache geometry and every parameter value), then
+one record per window of
 `PARALLEISH_CPU_TIMING_WINDOW_VIS` vertical interrupts (default 60). The last,
 partial window is written with `"complete": false` when the core unloads.
 
@@ -141,7 +232,9 @@ Each window has:
   4096-instruction blocks, in steps of 0.125 from 1.0, for the distribution
   inside the window.
 
-Only the pure interpreter records. The other engines run unchanged.
+Only the pure interpreter records. The other engines run unchanged, except
+that with the CPU time switch on the block JIT reports to the model too, and
+an instrumented build then records its instructions as well.
 
 ## Analysis
 

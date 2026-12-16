@@ -128,6 +128,7 @@ public:
       for (unsigned i = 0; i < count && falls_through; ++i)
       {
          const bjit_insn &insn = insns[i];
+         charge(insn);
          if (BJIT_IS_BRANCH(insn.kind))
          {
             branch(insn, insns[i + 1]);
@@ -349,6 +350,20 @@ private:
    {
       a.mov(x86::rax, (uint64_t)(uintptr_t)function);
       a.call(x86::rax);
+   }
+
+   /* bjit_insn.charge: the cost model's report for this instruction and
+    * the charge - 1 after it. The plan the block was made from outlives the
+    * code (bjit_backend_compile), so the call takes its address. A call:
+    * nothing in the flags or the scratch registers survives it. */
+   void charge(const bjit_insn &insn)
+   {
+      if (!insn.charge)
+         return;
+      a.mov(kArgs[0], (uint64_t)(uintptr_t)&insn);
+      a.mov(kArgs[1].r32(), (uint32_t)insn.charge);
+      call((const void *)be.env.charge);
+      forget_cache();
    }
 
    /* The interpreter's instruction at insn.addr. eax: nonzero to leave. */
@@ -695,7 +710,7 @@ private:
       a.bind(branch.entry);
       a.mov(pc(), branch.insn->addr);
       a.mov(kArg0, 1);   /* no PC matches: the step always reports a leave */
-      call((const void *)be.env.step);
+      call((const void *)be.env.slow_step);
       a.jmp(leave);
    }
 
@@ -1313,12 +1328,12 @@ private:
       if (slow.in_slot)
       {
          a.mov(x86::dword_ptr(x86::rbx, be.delay_slot), 1);
-         call(insn.may_store ? (const void *)be.env.slot_store : (const void *)be.env.slot);
+         call(insn.may_store ? (const void *)be.env.slow_slot_store : (const void *)be.env.slow_slot);
       }
       else
       {
          a.mov(kArg0, insn.addr + 4);
-         call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
+         call(insn.may_store ? (const void *)be.env.slow_step_store : (const void *)be.env.slow_step);
          a.test(x86::eax, x86::eax);
          a.jnz(leave);
          /* The interpreter ran the instruction and the block goes on. */
@@ -1388,6 +1403,11 @@ private:
          a.set(condition, x86::r12b);
          a.movzx(x86::r12d, x86::r12b);
       }
+
+      /* The slot's report to the cost model: on the path where the slot
+       * runs, once the condition is out of the flags, and after the link
+       * register is written, as the slot finds it. */
+      charge(slot);
 
       if (slot.kind == BJ_INTERP)
       {

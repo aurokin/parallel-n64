@@ -1,0 +1,323 @@
+/* The CPU time switch (r4300/cpu_time_model.h): how PARALLEL_N64_CPU_TIME is
+ * read, that the VR4300 cost model then drives COP0 Count on the pure
+ * interpreter and on the block JIT alike, and that its state travels in the
+ * optional PRCT savestate chunk while a state made without the switch still
+ * loads.
+ *
+ * That the two engines charge every instruction alike is the fuzzer's
+ * subject (emu.unit.cpu_time_fuzz_*); what each parameter stands for and
+ * where its number comes from is emu.unit.cpu_timing_model's. */
+#include <stdio.h>
+#include <string.h>
+
+#include "support/cpu_harness.h"
+
+#include "main/savestates.h"
+#include "r4300/bjit/bjit.h"
+#include "r4300/cpu_time_model.h"
+
+#define CODE 0x00001000u          /* starts an instruction cache line */
+#define DATA 0x80100000u          /* kseg0, cached */
+#define UNCACHED 0xA0100000u      /* kseg1 alias of the same RDRAM */
+#define COP0_COUNT 9
+
+static const enum cpu_engine engines[2] = { ENGINE_PURE, ENGINE_BLOCK_JIT };
+static int failures;
+
+static void check(int ok, const char *what, const char *detail)
+{
+   printf("%s %s%s%s\n", ok ? "ok  " : "FAIL", what, detail[0] ? ": " : "", detail);
+   failures += !ok;
+}
+
+static int configure(const char *setting)
+{
+   char error[160];
+   return cpu_time_configure(setting, error, sizeof(error));
+}
+
+/* ---- the setting ---------------------------------------------------------- */
+static void test_settings(void)
+{
+   static const struct
+   {
+      const char *setting;
+      int ok, on;
+      enum cpu_time_parameter parameter;
+      uint32_t value;
+   } cases[] = {
+      { NULL, 1, 0, CPU_TIME_P_icache_fill, 48 },
+      { "", 1, 0, CPU_TIME_P_icache_fill, 48 },
+      { "0", 1, 0, CPU_TIME_P_icache_fill, 48 },
+      { "1", 1, 1, CPU_TIME_P_icache_fill, 48 },
+      { "nominal", 1, 1, CPU_TIME_P_dcache_fill, 40 },
+      { "low", 1, 1, CPU_TIME_P_line_drain, 0 },
+      { "high", 1, 1, CPU_TIME_P_writeback_stall, 40 },
+      { "div=0", 1, 1, CPU_TIME_P_div, 0 },
+      /* Items apply in order, and a table sets every parameter. */
+      { "high,icache_fill=50", 1, 1, CPU_TIME_P_icache_fill, 50 },
+      { "icache_fill=50,high", 1, 1, CPU_TIME_P_icache_fill, 52 },
+      /* A setting that cannot be read turns nothing on and changes no value. */
+      { "on", 0, 0, CPU_TIME_P_icache_fill, 48 },
+      { "icache_fill", 0, 0, CPU_TIME_P_icache_fill, 48 },
+      { "icache_fill=", 0, 0, CPU_TIME_P_icache_fill, 48 },
+      { "icache_fill=4x", 0, 0, CPU_TIME_P_icache_fill, 48 },
+      { "icache_fill=50,nosuch=1", 0, 0, CPU_TIME_P_icache_fill, 48 },
+      { "icache_fill=1000001", 0, 0, CPU_TIME_P_icache_fill, 48 },
+   };
+   size_t i;
+
+   for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+   {
+      char error[160], name[96];
+      const int ok = cpu_time_configure(cases[i].setting, error, sizeof(error));
+
+      snprintf(name, sizeof(name), "setting %s%s%s", cases[i].setting ? "\"" : "",
+               cases[i].setting ? cases[i].setting : "unset", cases[i].setting ? "\"" : "");
+      check(!ok == !cases[i].ok && cpu_time_settings.requested == cases[i].on
+            && cpu_time_settings.cost[cases[i].parameter] == cases[i].value
+            && (error[0] != '\0') == !cases[i].ok
+            /* The chunk comes and goes with the switch. */
+            && (savestate_cpu_time_get != NULL) == cases[i].on
+            && (savestate_cpu_time_set != NULL) == cases[i].on,
+            name, error);
+   }
+   {
+      /* Two settings with the same values have the same digest; others differ. */
+      uint32_t nominal, high;
+      configure("1");
+      nominal = cpu_time_parameter_digest();
+      configure("high");
+      high = cpu_time_parameter_digest();
+      configure("high,icache_fill=48,dcache_fill=40,writeback_stall=0");
+      check(nominal != high && cpu_time_parameter_digest() == nominal, "parameter digest", "");
+   }
+}
+
+/* ---- Count under the model ------------------------------------------------- */
+static uint32_t count_at_start;
+static void note_start(void) { count_at_start = cpu_harness_cp0(COP0_COUNT); }
+
+/* Count as MFC0 reads it after one cache line of eight `word`s. */
+static int count_after_line(enum cpu_engine engine, const char *setting, uint32_t word, uint32_t *count)
+{
+   struct mips_program p;
+   int i;
+
+   p.count = 0;
+   for (i = 0; i < 8; ++i)
+      emit(&p, word);
+   emit(&p, mips_mfc0(T2, COP0_COUNT));
+   emit_stop(&p);
+   configure(setting);
+   if (!cpu_harness_run(engine, p.words, p.count, CODE))
+      return 0;
+   *count = (uint32_t)cpu_harness_gpr(T2);
+   return 1;
+}
+
+static void test_count(void)
+{
+   /* Eight MULTs in place of eight NOPs on the same cache line: with the
+    * flat charge nothing changes, under the model Count gains half of
+    * eight times the `mult` parameter. */
+   static const struct { const char *setting; uint32_t extra; } cases[] = {
+      { NULL, 0 }, { "1", 16 }, { "mult=6", 24 }, { "mult=0", 0 },
+   };
+   size_t c, e;
+
+   for (e = 0; e < 2; ++e)
+      for (c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c)
+      {
+         char name[96], detail[64];
+         uint32_t nops = 0, mults = 0;
+         const uint64_t failed_before = bjit_stats.native_failures, run_before = bjit_stats.blocks_run;
+         const int ran = count_after_line(engines[e], cases[c].setting, mips_nop(), &nops)
+                      && count_after_line(engines[e], cases[c].setting, mips_mult(T0, T1), &mults)
+                      /* The block JIT's own host code, not a fallback. */
+                      && (engines[e] != ENGINE_BLOCK_JIT || bjit_stats.blocks_run > run_before);
+
+         snprintf(name, sizeof(name), "%s, %s: Count gained by eight MULTs", cpu_engine_names[engines[e]],
+                  cases[c].setting ? cases[c].setting : "switch off");
+         snprintf(detail, sizeof(detail), "%u, expected %u", (unsigned)(mults - nops), (unsigned)cases[c].extra);
+         check(ran && mults - nops == cases[c].extra && bjit_stats.native_failures == failed_before, name, detail);
+      }
+
+   /* Count is half the PClock charged, rounded down: nothing is lost
+    * between the model and Count, whichever engine reports to it. */
+   cpu_harness_set_prepare_hook(note_start);
+   for (e = 0; e < 2; ++e)
+   {
+      char name[96], detail[96];
+      uint32_t count = 0;
+      const int ran = count_after_line(engines[e], "1", mips_mult(T0, T1), &count);
+      uint64_t charged;
+
+      cpu_time_fold();
+      charged = cpu_time_totals.pclock + cpu_time_totals.idle_pclock;
+      snprintf(name, sizeof(name), "%s: Count is half the PClock charged", cpu_engine_names[engines[e]]);
+      snprintf(detail, sizeof(detail), "Count +%u, %llu PClock", (unsigned)(cpu_harness_cp0(COP0_COUNT) - count_at_start),
+               (unsigned long long)charged);
+      check(ran && charged > 8 * 5 && cpu_harness_cp0(COP0_COUNT) - count_at_start == (uint32_t)(charged >> 1),
+            name, detail);
+   }
+   cpu_harness_set_prepare_hook(NULL);
+}
+
+/* ---- the PRCT chunk --------------------------------------------------------- */
+enum resume { NONE, SAVE, LOAD };
+static enum resume mode;
+static unsigned char saved[24u << 20], other[24u << 20];
+static const unsigned char *load_from;
+static size_t saved_size, load_size;
+static int hook_failures;
+
+static void resume_hook(void)
+{
+   if (mode == SAVE)
+   {
+      saved_size = savestates_get_m64p_size();
+      if (saved_size > sizeof(saved) || !savestates_save_m64p(saved, sizeof(saved)))
+         hook_failures++;
+   }
+   else if (mode == LOAD && !savestates_load_m64p(load_from, load_size))
+      hook_failures++;
+}
+
+/* A program whose second half costs what the first half left in the model:
+ * two dirty data cache lines, a clean one, and two uncached stores still in
+ * the write buffer where the hook saves. With s6 set it goes straight to the
+ * hook, with none of that, where a loaded state has to supply it. */
+static void build_resume_program(struct mips_program *p)
+{
+   size_t branch;
+
+   p->count = 0;
+   branch = emit(p, 0);
+   emit(p, mips_nop());
+   emit_li(p, V1, DATA);
+   emit_li(p, S0, UNCACHED);
+   emit(p, mips_sw(R0, 0, V1));
+   emit(p, mips_sw(R0, 0x40, V1));
+   emit(p, mips_lw(T0, 0x80, V1));
+   emit(p, mips_sb(R0, 0, S0));
+   p->words[branch] = mips_bne(S6, R0, (int16_t)(p->count - branch - 1));
+   emit_li(p, K0, CPU_HARNESS_HOOK);
+   emit(p, mips_sw(R0, 0, K0));          /* the save or load point; an uncached store itself */
+   emit(p, mips_lw(T0, 0, V1));          /* in the cache, if the state came along */
+   emit(p, mips_lw(T1, 0x2000, V1));     /* evicts that dirty line behind the buffered stores */
+   emit(p, mips_lw(T3, 0x80, V1));
+   emit(p, mips_lw(T4, 0, S0));          /* an uncached read waits for the write-back */
+   emit(p, mips_mult(T0, T1));
+   emit(p, mips_mfc0(T2, COP0_COUNT));
+   emit_stop(p);
+}
+
+struct outcome
+{
+   int stopped;
+   uint32_t count;
+   unsigned char model[CPU_TIME_SAVESTATE_PAYLOAD];
+};
+
+static struct outcome run_resume(enum cpu_engine engine, const struct mips_program *p, enum resume how,
+                                 const unsigned char *state, size_t size)
+{
+   struct outcome o;
+
+   memset(&o, 0, sizeof(o));
+   mode = how;
+   load_from = state;
+   load_size = size;
+   if (how == LOAD)
+      cpu_harness_set_gpr(S6, 1);
+   o.stopped = cpu_harness_run(engine, p->words, p->count, CODE);
+   o.count = (uint32_t)cpu_harness_gpr(T2);
+   if (cpu_time_settings.requested)
+      cpu_time_savestate_write(o.model);
+   return o;
+}
+
+static int same(const struct outcome *a, const struct outcome *b)
+{
+   return a->stopped && b->stopped && a->count == b->count && !memcmp(a->model, b->model, sizeof(a->model));
+}
+
+static void test_savestate(void)
+{
+   struct mips_program p;
+   struct outcome first[2];
+   size_t e, size_off, size_on;
+
+   build_resume_program(&p);
+   cpu_harness_set_hook(resume_hook);
+
+   configure(NULL);
+   size_off = savestates_get_m64p_size();
+   configure("1");
+   size_on = savestates_get_m64p_size();
+   check(size_on == size_off + 12 + CPU_TIME_SAVESTATE_PAYLOAD, "the switch adds one PRCT chunk to a state", "");
+
+   for (e = 0; e < 2; ++e)
+   {
+      const char *const engine = cpu_engine_names[engines[e]];
+      struct outcome plain, saving, loaded, bare, across;
+      size_t at;
+      char name[96], detail[96];
+
+      configure("1");
+      plain = run_resume(engines[e], &p, NONE, NULL, 0);
+      saving = run_resume(engines[e], &p, SAVE, NULL, 0);
+      loaded = run_resume(engines[e], &p, LOAD, saved, saved_size);
+      first[e] = plain;
+
+      snprintf(name, sizeof(name), "%s: saving changes nothing", engine);
+      snprintf(detail, sizeof(detail), "Count %u, then %u", (unsigned)plain.count, (unsigned)saving.count);
+      check(same(&plain, &saving), name, detail);
+      snprintf(name, sizeof(name), "%s: a loaded state continues as the saving run did", engine);
+      snprintf(detail, sizeof(detail), "Count %u, saving run %u", (unsigned)loaded.count, (unsigned)saving.count);
+      check(same(&saving, &loaded), name, detail);
+
+      /* The same state with its PRCT chunk renamed is a state from before
+       * the chunk: it loads, the model starts cold, and the rest of the
+       * program then takes another number of cycles, which is what makes
+       * the check above mean something. */
+      memcpy(other, saved, saved_size);
+      for (at = saved_size - 4; at > 0 && memcmp(other + at, "PRCT", 4); --at)
+         ;
+      other[at + 3] = 'X';
+      bare = run_resume(engines[e], &p, LOAD, other, saved_size);
+      snprintf(name, sizeof(name), "%s: a state without the chunk loads and starts the model cold", engine);
+      snprintf(detail, sizeof(detail), "Count %u, with the chunk %u", (unsigned)bare.count, (unsigned)loaded.count);
+      check(at > 0 && bare.stopped && bare.count != loaded.count, name, detail);
+
+      /* Across the switch, both ways: a state made with it loads without
+       * it, and a state made without it loads with it. */
+      configure(NULL);
+      across = run_resume(engines[e], &p, LOAD, saved, saved_size);
+      snprintf(name, sizeof(name), "%s: a state with the chunk loads with the switch off", engine);
+      check(across.stopped, name, "");
+      run_resume(engines[e], &p, SAVE, NULL, 0);
+      snprintf(name, sizeof(name), "%s: with the switch off a state has no PRCT chunk", engine);
+      for (at = saved_size - 4; at > 0 && memcmp(saved + at, "PRCT", 4); --at)
+         ;
+      check(saved_size == size_off && at == 0, name, "");
+      configure("1");
+      across = run_resume(engines[e], &p, LOAD, saved, saved_size);
+      snprintf(name, sizeof(name), "%s: a state made with the switch off loads with it on", engine);
+      check(across.stopped, name, "");
+   }
+   check(same(&first[0], &first[1]), "both engines end with the same Count and model state", "");
+   check(hook_failures == 0, "every savestate call succeeded", "");
+   cpu_harness_set_hook(NULL);
+   configure(NULL);
+}
+
+int main(void)
+{
+   setvbuf(stdout, NULL, _IONBF, 0);
+   test_settings();
+   test_count();
+   test_savestate();
+   return failures ? 1 : 0;
+}

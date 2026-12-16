@@ -13,6 +13,7 @@
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
 #include "r4300/idle_yield.h"
+#include "r4300/cpu_time_model.h"
 #include "memory/memory.h"
 #include "main/main.h"
 #include "main/device.h"
@@ -1199,6 +1200,28 @@ static void apply_machine_time_switches(void)
       log_cb(RETRO_LOG_INFO, "Device time: pi implies RSP time slice and stalls; enabled.\n");
 }
 
+/* Development switch for the CPU cost model, read once at content load; see
+ * r4300/cpu_time_model.h for the setting's syntax. The log line states every
+ * parameter value the run uses. A setting that cannot be read leaves the
+ * switch off and says so: a run then never uses values other than the ones
+ * it logged. */
+static void apply_cpu_time_switch(void)
+{
+   char text[1024];
+
+   if (!cpu_time_configure(getenv("PARALLEL_N64_CPU_TIME"), text, sizeof(text)))
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, "CPU time (development switch): %s; the switch stays off.\n", text);
+      return;
+   }
+   if (!cpu_time_settings.requested || !log_cb)
+      return;
+   cpu_time_describe(text, sizeof(text));
+   log_cb(RETRO_LOG_INFO, "CPU time (development switch): model on, parameters %08x: %s.\n",
+         (unsigned)cpu_time_parameter_digest(), text);
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
    format_saved_memory();
@@ -1240,6 +1263,7 @@ bool retro_load_game(const struct retro_game_info *game)
    core_settings_set_defaults();
    core_settings_autoselect_rsp_plugin();
    apply_machine_time_switches();
+   apply_cpu_time_switch();
    /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
     * outstanding, so only it needs RDRAM writes ordered against that work. */
    rdram_guard_set_enabled(g_dev.sp.timeslice);

@@ -1,23 +1,24 @@
 /* Diagnostic VR4300 timing instrument (docs/CPU_TIMING_INSTRUMENT.md).
  *
- * Compiled only with CPU_TIMING_INSTRUMENT defined, and active only on the
- * pure interpreter. It watches the instruction stream and estimates how many
- * PClock cycles the same stream would take on the console: I- and D-cache
- * tags, uncached accesses, the write buffer and the pipeline's interlocks and
- * multi-cycle instructions.
+ * Compiled only with CPU_TIMING_INSTRUMENT defined. It records what the cost
+ * model (cpu_time_model.h) charges: PClock by cause, events, instruction
+ * classes and a histogram, in windows of vertical interrupts.
  *
- * It is observational. It reads emulator state and never writes any of it,
- * so emulated Count and every other guest-visible value are the same with
- * the flag on and off (emu.unit.cpu_timing_count_parity). No shipping build
- * defines the flag; without it every hook below expands to nothing. */
+ * The model is the same code whether or not it drives COP0 Count. With the
+ * CPU time switch off, the instrument makes the pure interpreter report its
+ * instructions to the model, which then only watches: it reads emulator
+ * state and never writes any of it, so emulated Count and every other
+ * guest-visible value are the same with the flag on and off
+ * (emu.unit.cpu_timing_count_parity). With the switch on it records the
+ * charges that drive Count, on either engine that makes them. No shipping
+ * build defines the flag; without it every macro below expands to nothing. */
 #ifndef M64P_R4300_CPU_TIMING_INSTRUMENT_H
 #define M64P_R4300_CPU_TIMING_INSTRUMENT_H
 
-#ifdef CPU_TIMING_INSTRUMENT
-
 #include <stdint.h>
 
-/* Where an estimated PClock is booked. Every cycle lands in exactly one. */
+/* Where a modelled PClock is booked. Every cycle lands in exactly one. The
+ * model names one for every charge it makes, in every build. */
 enum cpu_timing_bucket
 {
    CT_B_BASE,            /* one per executed instruction */
@@ -96,6 +97,8 @@ enum cpu_timing_class
    CT_C_COUNT
 };
 
+#ifdef CPU_TIMING_INSTRUMENT
+
 /* Instructions per block of the within-window CPI histogram, and its bins:
  * bin i holds blocks with 1 + i/8 <= CPI < 1 + (i+1)/8, the last bin
  * everything from 8.875 up. */
@@ -119,14 +122,25 @@ struct cpu_timing_window
    uint64_t block_cpi_hist[CPU_TIMING_CPI_BINS];
 };
 
-/* Hooks. Each returns at once unless the pure interpreter is running. */
-void cpu_timing_instruction(uint32_t pc, uint32_t op);
-void cpu_timing_exception(void);
-void cpu_timing_idle_skip(uint32_t count);
+/* What the model tells the instrument, in the order it happens for one
+ * instruction: a nullified slot before it (then a step), its fetch, its
+ * execution, its class, a step. Charges and events arrive in between. */
+void cpu_timing_observe_charge(enum cpu_timing_bucket bucket, uint64_t pclock);
+void cpu_timing_observe_event(enum cpu_timing_event event);
+void cpu_timing_observe_nullified(void);
+void cpu_timing_observe_fetch(void);
+void cpu_timing_observe_execute(void);
+void cpu_timing_observe_class(enum cpu_timing_class cls);
+void cpu_timing_observe_step(void);
+void cpu_timing_observe_exception(enum cpu_timing_event event);
+void cpu_timing_observe_idle_skip(uint32_t count);
+
+/* A vertical interrupt: windows are counted in them. */
 void cpu_timing_vi(void);
 
-/* Forgets cache tags, pipeline state and the open window. Runs start with
- * every cache line invalid; the console's reset leaves them as they were. */
+/* Forgets the open window. The model itself forgets its cache tags and
+ * pipeline state at power-on, so a run starts with every cache line invalid
+ * (a reset on the console leaves them as they were). */
 void cpu_timing_reset(void);
 
 /* The window in progress, with count_delta brought up to date. */
@@ -135,16 +149,28 @@ void cpu_timing_snapshot(struct cpu_timing_window *out);
 /* Sum of a window's buckets: its estimated PClock. */
 uint64_t cpu_timing_window_pclock(const struct cpu_timing_window *w);
 
-#define CPU_TIMING_INSTRUCTION(pc, op) cpu_timing_instruction((pc), (op))
-#define CPU_TIMING_EXCEPTION() cpu_timing_exception()
-#define CPU_TIMING_IDLE_SKIP(count) cpu_timing_idle_skip(count)
+#define CPU_TIMING_OBSERVE_CHARGE(bucket, pclock) cpu_timing_observe_charge((bucket), (pclock))
+#define CPU_TIMING_OBSERVE_EVENT(event) cpu_timing_observe_event(event)
+#define CPU_TIMING_OBSERVE_NULLIFIED() cpu_timing_observe_nullified()
+#define CPU_TIMING_OBSERVE_FETCH() cpu_timing_observe_fetch()
+#define CPU_TIMING_OBSERVE_EXECUTE() cpu_timing_observe_execute()
+#define CPU_TIMING_OBSERVE_CLASS(cls) cpu_timing_observe_class(cls)
+#define CPU_TIMING_OBSERVE_STEP() cpu_timing_observe_step()
+#define CPU_TIMING_OBSERVE_EXCEPTION(event) cpu_timing_observe_exception(event)
+#define CPU_TIMING_OBSERVE_IDLE_SKIP(count) cpu_timing_observe_idle_skip(count)
 #define CPU_TIMING_VI() cpu_timing_vi()
 
 #else
 
-#define CPU_TIMING_INSTRUCTION(pc, op)
-#define CPU_TIMING_EXCEPTION()
-#define CPU_TIMING_IDLE_SKIP(count)
+#define CPU_TIMING_OBSERVE_CHARGE(bucket, pclock)
+#define CPU_TIMING_OBSERVE_EVENT(event)
+#define CPU_TIMING_OBSERVE_NULLIFIED()
+#define CPU_TIMING_OBSERVE_FETCH()
+#define CPU_TIMING_OBSERVE_EXECUTE()
+#define CPU_TIMING_OBSERVE_CLASS(cls)
+#define CPU_TIMING_OBSERVE_STEP()
+#define CPU_TIMING_OBSERVE_EXCEPTION(event)
+#define CPU_TIMING_OBSERVE_IDLE_SKIP(count)
 #define CPU_TIMING_VI()
 
 #endif /* CPU_TIMING_INSTRUMENT */

@@ -420,5 +420,27 @@ constexpr unsigned IncoherentPageSize = 1024;
 constexpr unsigned MaxPendingRenderPassesBeforeFlush = 8;
 constexpr unsigned MinimumPrimitivesForIdleFlush = 32;
 constexpr unsigned MinimumRenderPassesForIdleFlush = 2;
+
+// Tile binning binds the tile work list as this many consecutive ranges of
+// static raster state slices (shaders/work_list_binding.h), so no binding
+// is larger than the per-tile shaded colour buffer.
+constexpr unsigned WorkListBindings = 4;
+constexpr unsigned WorkListStatesPerBinding = Limits::MaxStaticRasterizationStates / WorkListBindings;
+static_assert(WorkListBindings * WorkListStatesPerBinding == Limits::MaxStaticRasterizationStates,
+              "The work list bindings must cover every static raster state.");
+}
+
+// The byte range of the tile work list that tile binning's work list binding
+// 'index' (set 0, binding 7 + index) covers, given one static raster state's
+// slice of the list in bytes.
+struct WorkListRange
+{
+	uint64_t offset, size;
+};
+
+constexpr WorkListRange tile_binning_work_list_range(unsigned index, uint64_t slice_bytes)
+{
+	return { uint64_t(index) * ImplementationConstants::WorkListStatesPerBinding * slice_bytes,
+	         uint64_t(ImplementationConstants::WorkListStatesPerBinding) * slice_bytes };
 }
 }

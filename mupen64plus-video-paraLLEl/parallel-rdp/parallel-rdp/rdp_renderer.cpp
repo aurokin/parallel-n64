@@ -323,6 +323,19 @@ void Renderer::init_buffers(const RendererOptions &options)
 		tile_work_list = device->create_buffer(info);
 		device->set_name(*tile_work_list, "tile-work-list");
 
+		// Each work list binding is as large as the per-tile shaded colour
+		// buffer, so this holds wherever the factor's buffers fit at all:
+		// up to 4x on every device, 8x only where the limit is 512 MiB or more.
+		const VkDeviceSize work_list_binding_size =
+				tile_binning_work_list_range(0, sizeof(TileRasterWork) * caps.max_num_tile_instances).size;
+		const VkDeviceSize max_range = device->get_gpu_properties().limits.maxStorageBufferRange;
+		if (work_list_binding_size > max_range)
+		{
+			LOGW("Tile work list bindings of %llu bytes exceed maxStorageBufferRange (%llu bytes) at %ux.\n",
+			     static_cast<unsigned long long>(work_list_binding_size),
+			     static_cast<unsigned long long>(max_range), options.upscaling_factor);
+		}
+
 		info.size = sizeof(uint32_t) *
 		            caps.max_num_tile_instances *
 		            ImplementationConstants::TileWidth *
@@ -2121,7 +2134,15 @@ void Renderer::submit_tile_binning_combined(Vulkan::CommandBuffer &cmd, bool ups
 	{
 		cmd.set_storage_buffer(0, 5, *per_tile_offsets);
 		cmd.set_storage_buffer(0, 6, *indirect_dispatch_buffer);
-		cmd.set_storage_buffer(0, 7, *tile_work_list);
+		// Bindings 7 to 10: the work list in consecutive ranges, each within
+		// maxStorageBufferRange where the whole list is not. Every entry keeps
+		// its offset in the buffer, which the rasterizer's slices read.
+		const VkDeviceSize slice = sizeof(TileRasterWork) * caps.max_num_tile_instances;
+		for (unsigned i = 0; i < ImplementationConstants::WorkListBindings; i++)
+		{
+			const auto range = tile_binning_work_list_range(i, slice);
+			cmd.set_storage_buffer(0, 7 + i, *tile_work_list, range.offset, range.size);
+		}
 	}
 
 	cmd.set_specialization_constant_mask(0x7f);

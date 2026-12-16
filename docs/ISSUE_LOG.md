@@ -400,6 +400,31 @@ landing" section has the detail.
 
 ## Resolved
 
+### Tile work list bound above maxStorageBufferRange
+
+Status: resolved, December 16, 2026, by binding the list in four ranges.
+
+Tile binning bound the whole tile work list as one storage buffer: one slice
+of `max_num_tile_instances` entries per static raster state, for all 64
+states. That is 512 MiB at 4x and 2 GiB at 8x. Vulkan guarantees only
+128 MiB for `maxStorageBufferRange`, and lavapipe reports exactly that, so the
+validation layer reported `VUID-VkWriteDescriptorSet-descriptorType-00333` on
+every binning dispatch at 4x. RADV and ANV report 4 GiB - 1 and accepted it.
+The rasterizer binds one slice per dispatch and was never over the limit.
+
+Fix: tile binning binds the list as four consecutive ranges of 16 states each
+(set 0, bindings 7 to 10; `shaders/work_list_binding.h`). The buffer, its
+size, the flush points and every entry's byte offset are unchanged, so the
+rasterizer reads the same work. One range is the size of the per-tile shaded
+colour buffer at every factor: it fits up to 4x on every device, and at 8x
+where the limit is at least 512 MiB. The renderer logs a warning where it
+does not. `emu.unit.tile_work_list_bindings` checks the addressing.
+
+Upstream parallel-rdp (`1cecd042`) still binds the whole list. libretro's
+parallel-n64 fixed it in `54329e41c` by flushing after as many states as fit
+in one binding and lowering the upscaling factor where buffers do not fit.
+Here, the split keeps the flush points.
+
 ### Exceptions dropped pending interrupts (Conker deadlock)
 
 Status: resolved, October 20, 2026.

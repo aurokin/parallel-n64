@@ -95,10 +95,42 @@ struct TileRasterWork
     uint primitive;
 };
 
-layout(std430, set = 0, binding = 7) writeonly buffer WorkList
+// The tile work list, in WORK_LIST_BINDINGS consecutive ranges (work_list_binding.h).
+#include "work_list_binding.h"
+
+layout(std430, set = 0, binding = 7) writeonly buffer WorkList0
 {
     uvec4 elems[];
-} tile_raster_work;
+} tile_raster_work0;
+
+layout(std430, set = 0, binding = 8) writeonly buffer WorkList1
+{
+    uvec4 elems[];
+} tile_raster_work1;
+
+layout(std430, set = 0, binding = 9) writeonly buffer WorkList2
+{
+    uvec4 elems[];
+} tile_raster_work2;
+
+layout(std430, set = 0, binding = 10) writeonly buffer WorkList3
+{
+    uvec4 elems[];
+} tile_raster_work3;
+
+void store_tile_raster_work(uint variant_index, uint work_offset, uvec4 work)
+{
+    uint part = work_list_binding(variant_index);
+    uint element = work_list_element(variant_index, work_offset, uint(TILE_INSTANCE_STRIDE));
+    if (part == 0u)
+        tile_raster_work0.elems[element] = work;
+    else if (part == 1u)
+        tile_raster_work1.elems[element] = work;
+    else if (part == 2u)
+        tile_raster_work2.elems[element] = work;
+    else
+        tile_raster_work3.elems[element] = work;
+}
 #endif
 
 #if !UBERSHADER
@@ -261,8 +293,8 @@ void main()
         {
             uint variant_index = uint(state_indices.elems[primitive_index].static_depth_tmem.x);
             uint work_offset = allocate_work_offset(variant_index);
-            tile_raster_work.elems[work_offset + uint(TILE_INSTANCE_STRIDE) * variant_index] =
-                uvec4(tile.x, tile.y, instance_offset, primitive_index);
+            store_tile_raster_work(variant_index, work_offset,
+                                   uvec4(tile.x, tile.y, instance_offset, primitive_index));
             instance_offset++;
         }
     }

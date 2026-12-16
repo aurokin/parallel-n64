@@ -112,7 +112,9 @@ class LoadContract(unittest.TestCase):
         (self.bundle / "logs").mkdir(parents=True)
 
     def adapter(self, *args):
-        return subprocess.run(["bash", str(ADAPTER), *args], text=True,
+        # A private runtime lock: tests never touch the host one.
+        env = {**os.environ, "PARALLEL_N64_RUNTIME_LOCK": str(self.root / "parallel-n64-retroarch-runtime.lock")}
+        return subprocess.run(["bash", str(ADAPTER), *args], env=env, text=True,
                               capture_output=True, timeout=25, check=False)
 
     def session(self, mode):

@@ -41,6 +41,15 @@ RSPS = {
 SCHEMA = "paralleish-benchmark/2"
 SCHEMAS = ("paralleish-benchmark/1", SCHEMA)
 CELL_FIELDS = ("scene", "engine", "rsp", "scale", "pack_sha256")
+# One RetroArch per host: the adapters hold the same lock. The path is fixed and
+# host-wide, never under TMPDIR, so a private TMPDIR cannot give a run a private
+# lock. PARALLEL_N64_RUNTIME_LOCK overrides it for tests only.
+RUNTIME_LOCK = Path("/tmp/parallel-n64-retroarch-runtime.lock")
+
+
+def runtime_lock_path(environ=os.environ):
+    return Path(environ.get("PARALLEL_N64_RUNTIME_LOCK") or RUNTIME_LOCK)
+
 # Explicit normal-playback controls: never toggle fast-forward or STEP_FRAME.
 CONTROLS = {
     "video_vsync": "false", "video_adaptive_vsync": "false", "video_threaded": "false",
@@ -510,8 +519,7 @@ def main(argv=None):
         scenes = [s for s in scenes if s["scene"] in args.scenes]
     pack_map = json.loads(args.pack_map.read_text()) if args.pack_map else {}
     packs = {sha: Path(path).resolve(strict=True) for sha, path in pack_map.items()}
-    # Both the interactive adapter and the reference benchmark use this lock.
-    with (Path(os.environ.get("TMPDIR", "/tmp")) / "parallel-n64-retroarch-runtime.lock").open("a") as lock:
+    with runtime_lock_path().open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         android = Android(args) if args.android else None
         if android:

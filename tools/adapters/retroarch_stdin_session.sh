@@ -33,13 +33,18 @@ Options:
                         WAIT_CORE_MEMORY_HEX <address> <number_of_bytes> <expected_hex> <timeout_seconds>
                         SNAPSHOT_CORE_MEMORY <label> <address> <number_of_bytes>
                         SNAPSHOT_CORE_POINTER_MEMORY <label> <pointer_address> <number_of_bytes>
+  --print-runtime-lock  Print the host runtime lock path and exit
   -h, --help            Show this help
 EOF
 }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-LOCK_FILE="${TMPDIR:-/tmp}/parallel-n64-retroarch-runtime.lock"
+# One RetroArch per host: both adapters and the benchmark hold this lock. The
+# path is fixed and host-wide, never under TMPDIR, so a caller with a private
+# TMPDIR still contends for the same lock. PARALLEL_N64_RUNTIME_LOCK is for
+# tests only; keep the basename so the interactive `doctor` finds holders.
+LOCK_FILE="${PARALLEL_N64_RUNTIME_LOCK:-/tmp/parallel-n64-retroarch-runtime.lock}"
 LOCK_FD=""
 
 acquire_runtime_lock() {
@@ -177,6 +182,10 @@ while (($#)); do
     --command)
       shift
       COMMANDS+=("${1:-}")
+      ;;
+    --print-runtime-lock)
+      printf '%s\n' "$LOCK_FILE"
+      exit 0
       ;;
     -h|--help)
       usage

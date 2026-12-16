@@ -24,7 +24,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${PN64_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}"
-LOCK_FILE="${TMPDIR:-/tmp}/parallel-n64-retroarch-runtime.lock"
+# The batch adapter's runtime lock: a fixed host-wide path, never under
+# TMPDIR. PARALLEL_N64_RUNTIME_LOCK is for tests only; keep the basename so
+# `doctor` (session_chain_pids) still finds the flock leader.
+LOCK_FILE="${PARALLEL_N64_RUNTIME_LOCK:-/tmp/parallel-n64-retroarch-runtime.lock}"
 
 usage() {
   cat <<'EOF'
@@ -42,6 +45,7 @@ Usage:
   retroarch_interactive_session.sh load-slot --bundle-dir D --slot N [--paused]
   retroarch_interactive_session.sh stop --bundle-dir D
   retroarch_interactive_session.sh doctor [--reap]   (find/kill leftover sessions; run BEFORE start)
+  retroarch_interactive_session.sh runtime-lock      (print the host runtime lock path)
 
 start options:
   --mode off|on                 Hi-res mode label for generated core options (default: off)
@@ -1635,6 +1639,7 @@ case "$SUBCOMMAND" in
   load-slot) cmd_load_slot "$@" ;;
   stop) cmd_stop "$@" ;;
   doctor) cmd_doctor "$@" ;;
+  runtime-lock) printf '%s\n' "$LOCK_FILE" ;;
   -h|--help|"") usage; [[ "$SUBCOMMAND" == "" ]] && exit 2 || exit 0 ;;
   *) echo "Unknown subcommand: $SUBCOMMAND" >&2; usage >&2; exit 2 ;;
 esac

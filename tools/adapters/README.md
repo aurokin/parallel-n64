@@ -35,7 +35,11 @@ the bounded session adapters to qualify startup and control before runtime use.
 
 ## Session Contract
 
-- Refuse concurrent RetroArch processes and hold a host-local runtime lock.
+- Refuse concurrent RetroArch processes and hold a host-local runtime lock,
+  `/tmp/parallel-n64-retroarch-runtime.lock`, shared with the benchmark.
+  `TMPDIR` does not move it. `PARALLEL_N64_RUNTIME_LOCK` overrides it for
+  tests only. `retroarch_interactive_session.sh runtime-lock` and
+  `retroarch_stdin_session.sh --print-runtime-lock` print the path in use.
 - Keep control serial over RetroArch stdin; do not create a daemon or listener.
 - Gate startup on `PING OK`.
 - Keep saves, options, logs, captures, and process metadata bundle-local.

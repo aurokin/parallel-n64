@@ -75,6 +75,8 @@ class AdapterConfigContract(unittest.TestCase):
         self.env = {
             "PATH": str(self.bin_dir) + os.pathsep + os.environ["PATH"],
             "TMPDIR": str(self.root), "EXIT_WAIT": "1",
+            # A private runtime lock: tests never touch the host one.
+            "PARALLEL_N64_RUNTIME_LOCK": str(self.root / "parallel-n64-retroarch-runtime.lock"),
             "FAKE_PLATFORM": "Linux", "RETROARCH_TTL_GRACE_SECONDS": "0",
             "PARALLEL_RDP_HIRES_CACHE_PATH": str(self.root / "pack.phrb"),
         }

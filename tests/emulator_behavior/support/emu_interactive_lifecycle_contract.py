@@ -159,7 +159,9 @@ class InteractiveLifecycleContract(unittest.TestCase):
         self.state = self.root / "state"
         self.state.mkdir()
         self.bundle = self.root / "bundle"
+        # A private runtime lock: tests never touch the host one.
         self.env = {**os.environ, "TMPDIR": str(self.root),
+                    "PARALLEL_N64_RUNTIME_LOCK": str(self.root / "parallel-n64-retroarch-runtime.lock"),
                     "RETROARCH_TTL_GRACE_SECONDS": "0",
                     "FAKE_FRONTEND_STATE": str(self.state)}
         self.known = set()

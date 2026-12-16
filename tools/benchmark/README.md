@@ -10,7 +10,8 @@ or binaries are included. This is development tooling, not part of the core.
 Use the maintained agent-control RetroArch build with `--max-frames` and
 `headless_vk` support. Use a clean output directory and an idle host; run only
 one RetroArch at a time. The runner holds the adapters' host-local runtime lock
-(`$TMPDIR/parallel-n64-retroarch-runtime.lock`, default `/tmp`) and refuses to
+(`/tmp/parallel-n64-retroarch-runtime.lock`; `TMPDIR` does not move it, and
+`PARALLEL_N64_RUNTIME_LOCK` overrides it only for tests) and refuses to
 start if a `retroarch` process is already present. This does not coordinate
 other hosts or other Android controllers.
 

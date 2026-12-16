@@ -9,6 +9,7 @@
 
 #include "rsp_jit.hpp"
 #include "rsp_disasm.hpp"
+#include "rsp_jit_charge.hpp"
 #include "rsp_jit_compiler.hpp"
 
 #include <algorithm>
@@ -88,58 +89,6 @@ struct FatalErrors : public ErrorHandler
 	}
 };
 
-// Timing lives outside Context, so none of the offsets in generated code
-// change. A PC remembers its last entry history and the cost and resulting
-// history of each prefix. The code itself is independent of that history.
-struct TimedBlock
-{
-	static constexpr unsigned width = 16;
-	uint64_t generation = 0;
-	rsp_pipeline_state entry;
-	unsigned branch;
-	unsigned count;
-	unsigned private_count;
-	unsigned clocks[width];
-	rsp_pipeline_state after[width];
-	BlockFn code[width];
-
-	void build(const CPUState &state, rsp_timing &timing, unsigned pc, unsigned key)
-	{
-		entry = timing.state;
-		branch = key;
-		private_count = width;
-		unsigned sum = 0;
-		// A pending taken branch leaves after the first word. Otherwise
-		// stop on the branch itself: only then is the slot's target known.
-		// Align the other ends so slices converge on the same blocks.
-		unsigned limit = key ? 1 : width - pc % width;
-		for (unsigned i = 0; i < limit; i++)
-		{
-			sum += rsp_timing_cost(&timing, state.imem, (pc + i) << 2, key != 0, state.branch_target);
-			clocks[i] = sum;
-			after[i] = timing.state;
-			code[i] = nullptr;
-			count = i + 1;
-
-			// Visibility belongs to the issue (possibly a pair), but a
-			// DMA can change the next word, so end at the actual MTC0.
-			const auto &op = timing.cache[pc + i];
-			if (op.visible)
-				private_count = i;
-			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH))
-				break;
-		}
-		timing.state = entry;
-	}
-};
-
-struct TimedCache
-{
-	rsp_timing timing = {};
-	uint64_t generation = 1;
-	TimedBlock blocks[IMEM_WORDS];
-};
-
 struct CPU::Impl
 {
 	Context ctx;
@@ -156,7 +105,17 @@ struct CPU::Impl
 	JitRuntime runtime;
 	size_t code_bytes = 0;
 	unsigned level = 0;
-	std::unique_ptr<TimedCache> timed;
+	size_t code_cache_limit = CODE_CACHE_LIMIT;
+	// Stall timing: the pipeline model and what its blocks cost. It lives
+	// outside Context, so none of the offsets in generated code change.
+	std::unique_ptr<ChargeTable> timed;
+#ifdef RSP_CHARGE_TEST_HOOKS
+	ChargeMode charge_mode = CHARGE_TABLE;
+	ChargeLimits charge_limits;
+	void (*charge_trace)(const ChargeRecord &) = nullptr;
+	// Words of the block the last charge issued.
+	unsigned charged_words = 0;
+#endif
 
 	Impl()
 	{
@@ -186,7 +145,7 @@ struct CPU::Impl
 	void flush_code()
 	{
 		if (timed)
-			++timed->generation;
+			timed->code_flushed();
 		ctx.state.resume_entry = nullptr;
 		memset(blocks, 0, sizeof(blocks));
 		for (auto &map : cached_blocks)
@@ -203,10 +162,8 @@ struct CPU::Impl
 		if (!state.dirty_blocks)
 			return;
 
-		// The last issue can depend on the next IMEM word, including
-		// across the wrap from 0xffc to 0.
 		if (timed)
-			++timed->generation;
+			timed->imem_changed(state.dirty_blocks);
 
 		// The suspended region may be one of those dropped below.
 		state.resume_entry = nullptr;
@@ -278,7 +235,7 @@ struct CPU::Impl
 		if (itr != cached_blocks[pc].end())
 			return itr->second;
 		// Only between blocks, so no compiled code is on the stack.
-		if (code_bytes > CODE_CACHE_LIMIT)
+		if (code_bytes > code_cache_limit)
 			flush_code();
 		BlockFn block = compile(pc, count, budgeted);
 		cached_blocks[pc][hash] = block;
@@ -291,18 +248,66 @@ struct CPU::Impl
 	BlockFn charge_block()
 	{
 		CPUState &state = ctx.state;
-		auto &timing = timed->timing;
+		ChargeTable &table = *timed;
+		if (!state.remaining && !table.state().paired)
+			return nullptr;
+		const unsigned pc = (state.pc & 0xffc) >> 2;
+		const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+		ChargeEntry *entry = table.find(table.key_of(pc, key, 0));
+		if (!entry)
+			entry = table.resolve(state.imem, pc, key, 0);
+
+		if (entry->clocks > state.remaining || (state.private_only && entry->private_count < entry->count))
+		{
+			unsigned count = entry->count;
+			if (state.private_only)
+				count = std::min<unsigned>(count, entry->private_count);
+			const uint16_t *clocks = table.prefix_clocks(entry);
+			if (count && clocks[count - 1] > state.remaining)
+				count = unsigned(std::upper_bound(clocks, clocks + count, state.remaining) - clocks);
+			if (!count)
+			{
+				// At a private barrier spend only the wait before the issue.
+				const unsigned wait = clocks[0] - 1u;
+				rsp_timing_idle(&table.settle(), &state.remaining, std::min(state.remaining, wait));
+				return nullptr;
+			}
+			// A cut block is charged as an entry of its own.
+			entry = table.find(table.key_of(pc, key, count));
+			if (!entry)
+				entry = table.resolve(state.imem, pc, key, count);
+		}
+
+		state.remaining -= entry->clocks;
+		table.take(entry);
+#ifdef RSP_CHARGE_TEST_HOOKS
+		charged_words = entry->count;
+#endif
+		// The body has no internal exits or budget checks. CPUState still
+		// marks this as a slice for the COP0 helpers.
+		if (BlockFn fn = entry->code)
+			return fn;
+		const uint32_t generation = table.generation();
+		BlockFn fn = cached_block(pc, entry->count, false);
+		// A flush inside the lookup has dropped the entry.
+		if (table.generation() == generation)
+			entry->code = fn;
+		return fn;
+	}
+
+#ifdef RSP_CHARGE_TEST_HOOKS
+	// The charge from first principles: the block is simulated on every
+	// call and nothing is remembered. What the table must reproduce.
+	BlockFn charge_block_rebuilt()
+	{
+		CPUState &state = ctx.state;
+		rsp_timing &timing = timed->settle();
 		if (!state.remaining && !timing.state.paired)
 			return nullptr;
-		unsigned pc = (state.pc & 0xffc) >> 2;
-		auto &block = timed->blocks[pc];
-		unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
-		if (block.generation != timed->generation || block.branch != key ||
-		    memcmp(&block.entry, &timing.state, sizeof(block.entry)) != 0)
-		{
-			block.build(state, timing, pc, key);
-			block.generation = timed->generation;
-		}
+		const unsigned pc = (state.pc & 0xffc) >> 2;
+		const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+		BlockTiming block;
+		block.build(state.imem, timing, pc, key);
 
 		unsigned count = block.count;
 		if (state.private_only)
@@ -311,19 +316,81 @@ struct CPU::Impl
 			count = unsigned(std::upper_bound(block.clocks, block.clocks + count, state.remaining) - block.clocks);
 		if (!count)
 		{
-			// At a private barrier spend only the wait before the issue.
 			rsp_timing_idle(&timing, &state.remaining, std::min(state.remaining, block.clocks[0] - 1));
 			return nullptr;
 		}
 		state.remaining -= block.clocks[count - 1];
 		timing.state = block.after[count - 1];
-		// The body has no internal exits or budget checks. CPUState still
-		// marks this as a slice for the COP0 helpers.
-		auto &fn = block.code[count - 1];
-		if (!fn)
-			fn = cached_block(pc, count, false);
+		charged_words = count;
+		return cached_block(pc, count, false);
+	}
+
+	[[noreturn]] void charge_mismatch(const char *what, unsigned pc, unsigned key, uint32_t remaining) const
+	{
+		fprintf(stderr,
+		        "paraLLEl-RSP: the charge table disagrees with the timing model (%s) at pc 0x%03x, branch key %u, "
+		        "%u clocks left, private %d\n",
+		        what, pc << 2, key, remaining, int(ctx.state.private_only));
+		abort();
+	}
+
+	// charge_block in the mode the test selected, reported to its trace.
+	BlockFn charge_block_hooked()
+	{
+		CPUState &state = ctx.state;
+		const unsigned pc = (state.pc & 0xffc) >> 2;
+		const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+		const uint32_t before = state.remaining;
+		const rsp_pipeline_state entry = timed->state();
+
+		charged_words = 0;
+		BlockFn fn = charge_mode == CHARGE_REBUILD ? charge_block_rebuilt() : charge_block();
+		const unsigned words = charged_words;
+
+		if (charge_mode == CHARGE_SHADOW)
+		{
+			if (!timed->window_current(state.imem, pc / BlockTiming::width))
+				charge_mismatch("a stale IMEM window", pc, key, before);
+			// The same call again without the table, from the state and
+			// the budget this one started with.
+			const rsp_pipeline_state after = timed->state();
+			const uint32_t remaining = state.remaining;
+			const uint32_t generation = timed->generation();
+			const ChargeTable::Mark mark = timed->mark();
+			timed->settle().state = entry;
+			state.remaining = before;
+			BlockFn reference = charge_block_rebuilt();
+			if (state.remaining != remaining)
+				charge_mismatch("clocks", pc, key, before);
+			if (memcmp(&timed->timing.state, &after, sizeof(after)))
+				charge_mismatch("the pipeline state", pc, key, before);
+			if (!fn != !reference || charged_words != words)
+				charge_mismatch("the words charged", pc, key, before);
+			// One compiled prefix per pc, length and content, unless the
+			// second lookup flushed the code.
+			if (fn != reference && timed->generation() == generation)
+				charge_mismatch("the compiled prefix", pc, key, before);
+			fn = reference;
+			// On with the table's own state, id and all.
+			timed->restore(mark);
+		}
+
+		if (charge_trace)
+		{
+			ChargeRecord record = {};
+			record.pc = uint16_t(pc << 2);
+			record.branch = uint8_t(key);
+			record.private_only = state.private_only;
+			record.words = words;
+			record.before = before;
+			record.after = state.remaining;
+			record.entry = entry;
+			record.state = timed->state();
+			charge_trace(record);
+		}
 		return fn;
 	}
+#endif
 };
 
 // Scans IMEM for the logical end of the instruction stream that starts at
@@ -510,8 +577,48 @@ void CPU::set_stalls(bool enabled)
 	if (enabled == bool(impl->timed))
 		return;
 	state->resume_entry = nullptr;
-	impl->timed.reset(enabled ? new TimedCache : nullptr);
+#ifdef RSP_CHARGE_TEST_HOOKS
+	impl->timed.reset(enabled ? new ChargeTable(impl->charge_limits) : nullptr);
+#else
+	impl->timed.reset(enabled ? new ChargeTable : nullptr);
+#endif
 }
+
+#ifdef RSP_CHARGE_TEST_HOOKS
+void CPU::set_charge_mode(ChargeMode mode)
+{
+	impl->charge_mode = mode;
+}
+
+void CPU::set_charge_limits(unsigned entries, unsigned states, unsigned windows)
+{
+	impl->charge_limits.entries = entries;
+	impl->charge_limits.states = states;
+	impl->charge_limits.windows = windows;
+	if (impl->timed)
+	{
+		// The pipeline state is the RSP's; only the memo starts over.
+		const rsp_pipeline_state pipeline = impl->timed->timing.state;
+		impl->timed.reset(new ChargeTable(impl->charge_limits));
+		impl->timed->timing.state = pipeline;
+	}
+}
+
+void CPU::set_charge_trace(void (*sink)(const ChargeRecord &))
+{
+	impl->charge_trace = sink;
+}
+
+void CPU::set_code_cache_limit(size_t bytes)
+{
+	impl->code_cache_limit = bytes;
+}
+
+const ChargeStats *CPU::charge_stats() const
+{
+	return impl->timed ? &impl->timed->stats : nullptr;
+}
+#endif
 
 rsp_timing *CPU::get_timing()
 {
@@ -528,7 +635,14 @@ void CPU::invalidate_imem()
 ReturnMode CPU::run()
 {
 	impl->invalidate_code();
-	return state->budgeted && impl->timed ? dispatch<true>() : dispatch<false>();
+	if (!(state->budgeted && impl->timed))
+		return dispatch<false>();
+	// The pipeline state is an id of the charge table while the dispatcher
+	// runs, and `timing.state` for everyone else.
+	impl->timed->enter();
+	ReturnMode mode = dispatch<true>();
+	impl->timed->leave();
+	return mode;
 }
 
 template <bool Timed>
@@ -539,7 +653,11 @@ ReturnMode CPU::dispatch()
 	{
 		if (Timed)
 		{
+#ifdef RSP_CHARGE_TEST_HOOKS
+			block = impl->charge_block_hooked();
+#else
 			block = impl->charge_block();
+#endif
 			if (!block)
 				return MODE_BUDGET;
 		}

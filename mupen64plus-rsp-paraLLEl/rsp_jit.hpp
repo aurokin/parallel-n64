@@ -1,6 +1,7 @@
 #ifndef RSP_JIT_HPP__
 #define RSP_JIT_HPP__
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "state.hpp"
@@ -10,6 +11,33 @@ namespace RSP
 {
 namespace JIT
 {
+#ifdef RSP_CHARGE_TEST_HOOKS
+// Hooks for the tests of the stall-timing charge table (rsp_jit_charge.hpp).
+// They are compiled only into test programs that define the macro for the
+// whole plugin; the core has none of this.
+struct ChargeStats;
+
+enum ChargeMode
+{
+	CHARGE_TABLE,   // as the core runs: charges come from the table
+	CHARGE_REBUILD, // no table: every charge simulates its block
+	CHARGE_SHADOW   // the table, and every charge checked against a rebuild; a difference aborts
+};
+
+// One charge by the dispatcher. No padding, so two compare as bytes.
+struct ChargeRecord
+{
+	uint16_t pc;
+	uint8_t branch;       // rsp_timing_branch_key of the pending branch
+	uint8_t private_only;
+	uint32_t words;       // words of the block issued; 0 when only clocks passed
+	uint32_t before;      // clocks of budget before and after
+	uint32_t after;
+	rsp_pipeline_state entry; // the pipeline before and after
+	rsp_pipeline_state state;
+};
+#endif
+
 // The RSP recompiler. It translates regions of IMEM into host code with
 // asmjit, keeps the vector unit in host SIMD registers inside a region, and
 // runs under the caller's schedule: run() returns when the task breaks, yields
@@ -69,6 +97,19 @@ public:
 	unsigned codegen_level() const;
 	// Selects a level and drops all compiled code. Out-of-range levels are ignored.
 	void set_codegen_level(unsigned level);
+
+#ifdef RSP_CHARGE_TEST_HOOKS
+	void set_charge_mode(ChargeMode mode);
+	// Sizes of the charge table and its two id tables; the table starts
+	// empty again.
+	void set_charge_limits(unsigned entries, unsigned states, unsigned windows);
+	// Called after every charge; null stops it.
+	void set_charge_trace(void (*sink)(const ChargeRecord &));
+	// Compiled code is flushed when it grows past this.
+	void set_code_cache_limit(size_t bytes);
+	// Null without stall timing.
+	const ChargeStats *charge_stats() const;
+#endif
 
 private:
 	template <bool Timed> ReturnMode dispatch();

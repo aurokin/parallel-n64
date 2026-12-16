@@ -302,6 +302,16 @@ void vmacu_clamp()
 	static const uint16_t expect[8] = { 0x7fff, 0xffff, 0xffff, 0x0000, 0x0000, 0x0000, 0xffff, 0x0000 };
 	clamp_case("VMACU clamp", 0x09, expect);
 }
+
+/* VMADL and VMADN: the low slice when bits 47..16 fit in 16 signed bits,
+ * else 0xffff above and 0 below (the ares rule). CXD4 in task mode returned
+ * the low slice whenever mid already equalled its clamp (lanes 1, 2, 4, 5). */
+void vmadl_vmadn_clamp()
+{
+	static const uint16_t expect[8] = { 0x1230, 0xffff, 0xffff, 0x1233, 0x0000, 0x0000, 0xffff, 0x0000 };
+	clamp_case("VMADL clamp", 0x0c, expect);
+	clamp_case("VMADN clamp", 0x0e, expect);
+}
 } // namespace
 
 int main()
@@ -309,6 +319,7 @@ int main()
 	initiate();
 	dma_past_rdram();
 	vmacu_clamp();
+	vmadl_vmadn_clamp();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

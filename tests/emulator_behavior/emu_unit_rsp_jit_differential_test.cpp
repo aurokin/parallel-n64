@@ -8,11 +8,8 @@
  *
  * Two passes:
  *   - "cxd4": the reference is CXD4, the JIT runs at every code generation
- *     level. The programs stay inside what the two RSPs agree on: no VMADL
- *     or VMADN (CXD4's task-mode vector path returns the unclamped slice when
- *     the accumulator overflows with a middle slice of exactly 0x7fff or
- *     0x8000; the JIT clamps as documented) and no branch in a delay slot
- *     (the two model that case differently).
+ *     level. The programs stay inside what the two RSPs agree on: no branch
+ *     in a delay slot (the two model that case differently).
  *   - "levels": the reference is the JIT's reference mode (level 0, the C
  *     implementation of every vector instruction), the JIT runs at every
  *     other level. No instruction is excluded, so the inline SIMD is held to
@@ -249,7 +246,6 @@ enum Profile
 
 struct Options
 {
-	bool agreed;
 	bool loops;
 	bool imem_dma;
 	bool cop0;
@@ -299,13 +295,9 @@ struct Generator
 			                              0x10, 0x11, 0x13, 0x14, 0x15, 0x1d, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25,
 			                              0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x30, 0x31, 0x32, 0x33,
 			                              0x34, 0x35, 0x36, 0x37, 0x02, 0x03, 0x0a, 0x0b };
-		unsigned funct;
-		do
-		{
-			funct = common[r.below(sizeof(common))];
-			if (opt.reserved_vector_ops && r.chance(1, 12))
-				funct = r.below(64);
-		} while (opt.agreed && (funct == 0x0c || funct == 0x0e)); /* VMADL, VMADN */
+		unsigned funct = common[r.below(sizeof(common))];
+		if (opt.reserved_vector_ops && r.chance(1, 12))
+			funct = r.below(64);
 		unsigned e = r.chance(1, 2) ? 0 : r.below(16);
 		/* A small register pool makes results feed later instructions. */
 		unsigned pool = r.chance(3, 4) ? 8 : 32;
@@ -610,7 +602,6 @@ void build_case(uint64_t seed, Profile profile, Case &c)
 	c.profile = profile;
 	c.plain = false;
 	Options opt = {};
-	opt.agreed = profile == AGREED;
 	opt.loops = r.chance(1, 2);
 	opt.cop0 = r.chance(2, 3);
 	opt.imem_dma = opt.cop0 && !opt.loops && r.chance(1, 3);

@@ -262,12 +262,53 @@ void dma_past_rdram()
 		                  "DMEM 0x100 holds " + hex(r.sp[0x40]) + " " + hex(r.sp[0x41]));
 	            });
 }
+
+uint32_t cop2(unsigned funct, unsigned vd, unsigned vs, unsigned vt, unsigned e = 0)
+{
+	return 0x4a000000u | (e << 21) | (vt << 16) | (vs << 11) | (vd << 6) | funct;
+}
+
+/* Accumulator lanes at the clamp edges. The multiply is by zero, so the
+ * accumulator is what the clamp sees. */
+const uint16_t clamp_hi[8] = { 0x0000, 0x0001, 0x7fff, 0xffff, 0xfffe, 0x8000, 0x0000, 0xffff };
+const uint16_t clamp_md[8] = { 0x7fff, 0x7fff, 0x7fff, 0x8000, 0x8000, 0x8000, 0x8000, 0x7fff };
+
+void clamp_case(const char *name, unsigned funct, const uint16_t (&expect)[8])
+{
+	Case c;
+	for (unsigned i = 0; i < 8; i++)
+	{
+		c.state.acc[0][i] = clamp_hi[i];
+		c.state.acc[1][i] = clamp_md[i];
+		c.state.acc[2][i] = uint16_t(0x1230 + i);
+		c.state.vr[1][i] = 0;
+		c.state.vr[2][i] = uint16_t(0x1111 * (i + 1));
+	}
+	c.code = { cop2(funct, 3, 1, 2), BREAK };
+	each_config(name, c, [&](const char *config, const Result &r) {
+		std::string got;
+		for (unsigned i = 0; i < 8; i++)
+			got += hex(r.state.vr[3][i]).substr(4) + (i < 7 ? " " : "");
+		check(!std::memcmp(r.state.vr[3], expect, sizeof(expect)), config, name, "v3 = " + got);
+	});
+}
+
+/* VMACU: 0 below zero, 0xffff above +0x7fff, else mid (the ares rule).
+ * n64-systemtest checks high 0x7fff with mid 0x8003 on a console; lanes 1
+ * and 2 (a positive high slice with mid 0x7fff) are not hardware-verified.
+ * CXD4 returned 0x7fff there before. */
+void vmacu_clamp()
+{
+	static const uint16_t expect[8] = { 0x7fff, 0xffff, 0xffff, 0x0000, 0x0000, 0x0000, 0xffff, 0x0000 };
+	clamp_case("VMACU clamp", 0x09, expect);
+}
 } // namespace
 
 int main()
 {
 	initiate();
 	dma_past_rdram();
+	vmacu_clamp();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

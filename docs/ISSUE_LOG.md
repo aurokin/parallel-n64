@@ -422,6 +422,7 @@ expected values. A console ROM that runs the same programs settles them.
 | Corner | Rule now | Before |
 |--------|----------|--------|
 | RSP-started SP DMA at or past 8 MiB | Reads give zero, writes are dropped | paraLLEl-RSP in task mode wrapped into low RDRAM |
+| VMACU with a positive high slice and mid `0x7fff` | `0xffff` (ares; n64-systemtest checks the neighbouring high `0x7fff`, mid `0x8003` on a console) | CXD4 returned `0x7fff` in both modes |
 
 ## Resolved
 

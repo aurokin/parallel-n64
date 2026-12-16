@@ -75,6 +75,14 @@ static INLINE void SIGNED_CLAMP_AM(pi16 VD)
 }
 #endif
 
+/*
+ * VMACU's clamp of accumulator bits 47..16: 0 when they are negative, 0xFFFF
+ * when they are above +0x7FFF, else accumulator-mid. "Above +0x7FFF" is read
+ * from the high slice and the sign of mid, as ares has it: comparing mid with
+ * its signed clamp missed a mid of exactly 0x7FFF under a positive high slice
+ * and returned 0x7FFF. n64-systemtest checks a neighbouring value on a console
+ * (high 0x7FFF, mid 0x8003); mid 0x7FFF itself is not hardware-verified.
+ */
 static INLINE void UNSIGNED_CLAMP(pi16 VD)
 { /* sign-zero hybrid clamp of accumulator-mid (bits 31:16) */
     ALIGNED i16 temp[N];
@@ -82,8 +90,8 @@ static INLINE void UNSIGNED_CLAMP(pi16 VD)
     register int i;
 
     SIGNED_CLAMP_AM(temp); /* no direct map in SSE, but closely based on this */
-    for (i = 0; i < N; i++)
-        cond[i] = -(temp[i] >  VACC_M[i]); /* VD |= -(ACC47..16 > +32767) */
+    for (i = 0; i < N; i++) /* VD |= -(ACC47..16 > +32767) */
+        cond[i] = -((VACC_H[i] > 0) | ((VACC_H[i] == 0) & (VACC_M[i] < 0)));
     for (i = 0; i < N; i++)
         VD[i] = temp[i] & ~(temp[i] >> 15); /* Only this clamp is unsigned. */
     for (i = 0; i < N; i++)

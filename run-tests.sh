@@ -12,6 +12,7 @@ build_dir_overridden=0
 enable_tsan=0
 enable_runtime_conformance=0
 has_regex_override=0
+run_heavy=0
 declare -a ctest_args
 ctest_args=(--output-on-failure)
 
@@ -25,7 +26,7 @@ Options:
                         libretro core rebuild for the runtime profile)
   --list                List tests without running them
   --build-dir PATH      Override build dir (default: ./build/ctest)
-  --profile NAME        Test profile: all|emu-required|emu-harness|emu-conformance|emu-runtime-conformance|emu-conformance-roms|emu-tsan
+  --profile NAME        Test profile: all|emu-required|emu-harness|emu-conformance|emu-runtime-conformance|emu-conformance-roms|emu-tsan|emu-heavy
   -R REGEX              Pass test regex to ctest
   -h, --help            Show this help
 
@@ -34,12 +35,19 @@ The runtime profiles (emu-runtime-conformance, emu-conformance-roms) rebuild
 Linux, so the conformance ROMs run every engine with CXD4 and paraLLEl-RSP.
 HAVE_PARALLEL_RSP=0 in the environment builds and tests CXD4 only.
 
+The heavy tier is the tests labelled "heavy": they need more memory than the
+4 GB the default suite runs under (an 8x renderer on lavapipe). Every profile
+but emu-heavy leaves them out and prints each one it left out on a
+"[tests] heavy-skipped=N:" line, so a skip never reads as a pass. emu-heavy
+runs the heavy tier alone, under its own job's memory cap.
+
 Examples:
   ./run-tests.sh
   ./run-tests.sh --profile emu-required
   ./run-tests.sh --profile emu-runtime-conformance
   ./run-tests.sh --profile emu-conformance-roms
   ./run-tests.sh --profile emu-tsan
+  ./run-tests.sh --profile emu-heavy
   ./run-tests.sh --list
   ./run-tests.sh -R emu.unit.rdp_command_ingest
   ./run-tests.sh -- --repeat until-fail:10
@@ -128,6 +136,36 @@ sys.exit(1 if problems else 0)
 EOF
 }
 
+# The heavy-tier tests the profile's selection would have run, one name per
+# line. selection_args is the selection before the heavy tier was left out.
+heavy_skipped() {
+  python3 - "$BUILD_DIR" "$HEAVY_LABEL" "${selection_args[@]}" <<'EOF'
+import json, os, subprocess, sys, tempfile
+
+build_dir, label, selection = sys.argv[1], sys.argv[2], sys.argv[3:]
+with tempfile.TemporaryDirectory() as scratch:
+    # As in check_test_files: keep a caller's --output-junit for the real run.
+    listing = subprocess.run(["ctest", "--test-dir", build_dir, "--show-only=json-v1", *selection, "-L", label,
+                              "--output-junit", os.path.join(scratch, "listing.xml")],
+                             check=True, stdout=subprocess.PIPE, text=True).stdout
+for test in json.loads(listing).get("tests", []):
+    print(test["name"])
+EOF
+}
+
+# One line naming every heavy-tier test this run leaves out; gates parse it.
+report_heavy_skipped() {
+  (( run_heavy )) && return 0
+  local names
+  names="$(heavy_skipped)"
+  if [[ -z "$names" ]]; then
+    echo "[tests] heavy-skipped=0:"
+  else
+    echo "[tests] heavy-skipped=$(wc -l <<<"$names"):" $names
+    echo "[tests] the heavy tier is not run here: run it with --profile emu-heavy under its own memory cap"
+  fi
+}
+
 while (($#)); do
   case "$1" in
     --clean)
@@ -208,11 +246,25 @@ case "$selected_profile" in
     enable_tsan=1
     ctest_args+=(-R "^emu\\.unit\\.(command_ring_policy|worker_thread)$")
     ;;
+  emu-heavy)
+    run_heavy=1
+    ;;
   *)
     echo "Unknown --profile value: $selected_profile" >&2
     exit 2
     ;;
 esac
+
+# The heavy tier: emu-heavy selects it alone, every other selection leaves it
+# out. ctest takes -L/-LE as a regex, hence the anchors.
+HEAVY_LABEL='^heavy$'
+declare -a selection_args
+selection_args=("${ctest_args[@]}")
+if (( run_heavy )); then
+  ctest_args+=(-L "$HEAVY_LABEL")
+else
+  ctest_args+=(-LE "$HEAVY_LABEL")
+fi
 
 if (( enable_tsan )) && (( !build_dir_overridden )); then
   BUILD_DIR="$SCRIPT_DIR/build/ctest-tsan"
@@ -271,6 +323,7 @@ if (( enable_runtime_conformance )); then
 fi
 
 if (( list_only )); then
+  report_heavy_skipped
   echo "[tests] list"
   ctest --test-dir "$BUILD_DIR" -N "${ctest_args[@]}"
 else
@@ -279,7 +332,12 @@ else
     echo "[tests] refused: rebuild from clean (--clean), or restore a truncated source." >&2
     exit 1
   fi
+  report_heavy_skipped
   echo "[tests] run"
   # A selection that matches no test fails instead of passing vacuously.
-  ctest --test-dir "$BUILD_DIR" --no-tests=error "${ctest_args[@]}"
+  ctest_rc=0
+  ctest --test-dir "$BUILD_DIR" --no-tests=error "${ctest_args[@]}" || ctest_rc=$?
+  # Again under ctest's summary, where a reader looks for what did not pass.
+  report_heavy_skipped
+  exit "$ctest_rc"
 fi

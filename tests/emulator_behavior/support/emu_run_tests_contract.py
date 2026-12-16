@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""run-tests.sh refuses test files that cannot do real work, and empty selections.
+"""run-tests.sh refuses test files that cannot do real work, and empty selections;
+it keeps the heavy tier out of every profile but emu-heavy and names what it left out.
 
 Each case copies the real run-tests.sh beside a tiny CMake project (no
 compiler) whose tests run files the case plants in the build dir, so a refusal
@@ -20,7 +21,10 @@ project(run_tests_contract NONE)
 enable_testing()
 add_test(NAME emu.unit.planted COMMAND "${CMAKE_BINARY_DIR}/planted_test")
 add_test(NAME emu.support.planted_contract COMMAND python3 "${CMAKE_SOURCE_DIR}/planted_contract.py")
+add_test(NAME emu.unit.planted_heavy COMMAND python3 "${CMAKE_SOURCE_DIR}/planted_heavy.py")
+set_tests_properties(emu.unit.planted_heavy PROPERTIES LABELS heavy)
 """
+HEAVY_SKIPPED = "[tests] heavy-skipped=1: emu.unit.planted_heavy"
 
 
 class RunTestsContract(unittest.TestCase):
@@ -35,6 +39,7 @@ class RunTestsContract(unittest.TestCase):
         self.ran = self.root / "ran"
         self.plant_binary(Path(shutil.which("true")).read_bytes())
         self.plant_script(f"open({str(self.ran)!r}, 'a').write('contract\\n')\n")
+        (self.root / "planted_heavy.py").write_text(f"open({str(self.ran)!r}, 'a').write('heavy\\n')\n")
 
     def plant_binary(self, content):
         binary = self.build / "planted_test"
@@ -60,6 +65,36 @@ class RunTestsContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("100% tests passed, 0 tests failed out of 2", result.stdout)
         self.assertEqual(self.ran.read_text(), "contract\n")
+
+    def test_the_default_suite_names_the_heavy_tests_it_skips(self):
+        result = self.run_tests("--profile", "emu-required")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines.count(HEAVY_SKIPPED), 2, result.stdout)
+        # Once more under ctest's summary, where a reader checks what passed.
+        summary = lines.index("100% tests passed, 0 tests failed out of 2")
+        self.assertIn(HEAVY_SKIPPED, lines[summary:])
+        self.assertNotIn("heavy", self.ran.read_text())
+
+    def test_the_list_names_the_skipped_heavy_tests_before_the_listing(self):
+        result = self.run_tests("--list", "--profile", "emu-required")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertLess(lines.index(HEAVY_SKIPPED), lines.index("[tests] list"))
+        self.assertNotIn("emu.unit.planted_heavy", "\n".join(lines[lines.index("[tests] list"):]))
+
+    def test_a_failure_still_fails_after_the_heavy_report(self):
+        self.plant_script("raise SystemExit(3)\n")
+        result = self.run_tests("--profile", "emu-required")
+        self.assertEqual(result.returncode, 8, result.stdout + result.stderr)  # ctest's "tests failed"
+        self.assertEqual(result.stdout.splitlines()[-2], HEAVY_SKIPPED)
+
+    def test_emu_heavy_runs_only_the_heavy_tier(self):
+        result = self.run_tests("--profile", "emu-heavy")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("100% tests passed, 0 tests failed out of 1", result.stdout)
+        self.assertEqual(self.ran.read_text(), "heavy\n")
+        self.assertNotIn("heavy-skipped", result.stdout)
 
     def test_an_empty_test_binary_is_refused(self):
         self.plant_binary(b"")

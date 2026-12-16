@@ -27,6 +27,7 @@ provided.
 - `emu-conformance`: every conformance test, including opt-in lanes.
 - `emu-tsan`: ThreadSanitizer coverage for the command ring and worker
   thread, with a capability preflight.
+- `emu-heavy`: the heavy tier alone ([Heavy Tier](#heavy-tier)).
 - `all`: the full registry; runtime tests skip unless explicitly
   enabled.
 
@@ -49,6 +50,18 @@ The required profile covers:
 - conformance-ROM decoder, manifest and runner contracts.
 
 It does not launch an emulator or prove runtime rendering.
+
+## Heavy Tier
+
+Tests labelled `heavy` (ctest `LABELS heavy`) need more memory than the
+4 GB the default suite runs under: today the 8x cases of the lavapipe
+renderer tests, where one 8x renderer holds several GB of tile buffers.
+Every profile except `emu-heavy` leaves them out and names each one on a
+`[tests] heavy-skipped=N: NAME...` line, before the run and again under
+ctest's summary, so a skip never reads as a pass. `emu-heavy` runs only the
+heavy tier, in a job of its own under a larger memory cap. Register a test in
+the tier only when it cannot fit the default cap, and give it a test entry
+of its own so the rest of its coverage stays in the default suite.
 
 ## Runtime Qualification
 

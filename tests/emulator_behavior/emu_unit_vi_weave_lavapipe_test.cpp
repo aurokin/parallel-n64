@@ -30,11 +30,16 @@
 // saved; loaded without the registers, the count of differing scanouts is
 // reported, not checked.
 //
-// The ctest runs 1x, 2x and 4x. VI_WEAVE_8X=1 adds 8x everywhere, which takes
-// about 5 GB more memory on lavapipe (an 8x renderer's buffers) and about a
-// minute more. With VI_WEAVE_OUT set to an existing directory, the 1x serrated
-// scanouts and every non-serrated readback are written there as raw RGBA
-// (<case>-<width>x<height>.rgba), to compare two builds byte for byte.
+// Only one renderer exists at a time (Processor waits for its release). The
+// ctest runs 1x, 2x and 4x, about 1.6 GB at peak on lavapipe. VI_WEAVE_8X=1
+// adds 8x everywhere; VI_WEAVE_SCALES=8 runs every case at 8x alone. An 8x
+// renderer alone holds about 3.5 GB (tile buffers sized by the factor squared)
+// and the 8x cases peak at about 5.4 GB, so 8x runs in the heavy tier
+// (emu.unit.vi_weave_lavapipe.8x), under its 8 GB cap. VI_WEAVE_SCALES (digits, e.g. 24) and VI_WEAVE_PAIRS (names,
+// comma-separated) narrow a run; VI_WEAVE_MEM=1 prints resident and peak
+// memory after each case. With VI_WEAVE_OUT set to an existing directory, the
+// 1x serrated scanouts and every non-serrated readback are written there as
+// raw RGBA (<case>-<width>x<height>.rgba), to compare two builds byte for byte.
 // Exit 0 on success, 1 on any failure, 77 without lavapipe.
 #include "rdp_device.hpp"
 #include "context.hpp"
@@ -67,6 +72,29 @@ void fail(const std::string &what)
 {
 	fprintf(stderr, "FAIL: %s\n", what.c_str());
 	failures++;
+}
+
+// With VI_WEAVE_MEM=1, the process's resident and peak memory after each case.
+void mem_note(const std::string &what)
+{
+	const char *on = getenv("VI_WEAVE_MEM");
+	if (!on || strcmp(on, "1") != 0)
+		return;
+	FILE *f = fopen("/proc/self/status", "r");
+	if (!f)
+		return;
+	char line[256];
+	long rss = -1, hwm = -1;
+	while (fgets(line, sizeof(line), f))
+	{
+		if (!strncmp(line, "VmRSS:", 6))
+			rss = strtol(line + 6, nullptr, 10);
+		else if (!strncmp(line, "VmHWM:", 6))
+			hwm = strtol(line + 6, nullptr, 10);
+	}
+	fclose(f);
+	printf("mem %-48s rss %6ld MB peak %6ld MB\n", what.c_str(), rss / 1024, hwm / 1024);
+	fflush(stdout);
 }
 
 struct Field
@@ -118,13 +146,20 @@ std::string find_lavapipe_icd()
 	return {};
 }
 
+// One renderer. Its buffers are released only when the device's frame contexts
+// recycle, so the destructor waits for the device to go idle: otherwise the next
+// renderer's buffers are allocated while these still exist (an 8x renderer's are
+// about 3.5 GB on lavapipe, mostly tile buffers sized by the factor squared).
 struct Processor
 {
+	Vulkan::Device *device = nullptr;
 	uint8_t *rdram = nullptr;
 	std::unique_ptr<CommandProcessor> cp;
 	~Processor()
 	{
 		cp.reset();
+		if (device)
+			device->wait_idle();
 		free(rdram);
 	}
 };
@@ -143,6 +178,7 @@ bool make(Vulkan::Device &device, unsigned k, Processor &p)
 		// would lower it to 4x. The test build's fit override keeps 8x.
 		setenv("PARALLEL_RDP_TEST_UPSCALING_FIT", "off", 1);
 	}
+	p.device = &device;
 	p.rdram = static_cast<uint8_t *>(aligned_alloc(64 * 1024, RDRAM_SIZE));
 	memset(p.rdram, 0, RDRAM_SIZE);
 	p.cp.reset(new CommandProcessor(device, p.rdram, 0, RDRAM_SIZE, RDRAM_SIZE / 2, flags));
@@ -490,10 +526,12 @@ void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 		return;
 	}
 	auto &cp = *p.cp;
+	mem_note(tag + " renderer made");
 	draw_ramp(cp, FB_A, pair.width, BLUE_A, true);
 	device.next_frame_context();
 	if (!check_ramp(cp, pair, FB_A, BLUE_A, k, tag))
 		return;
+	mem_note(tag + " readback done");
 
 	// Fields 0, 1, 0, 1 of one buffer.
 	uint64_t first_hash = 0;
@@ -527,6 +565,7 @@ void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 			fail(what + ": differs from scanout 1: " + difference(image, first));
 	}
 
+	mem_note(tag + " serrated done");
 	if (k > 1)
 	{
 		const auto stats = cp.get_statistics();
@@ -565,6 +604,7 @@ void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 				fail(what + ": differs from scanout 1");
 		}
 	}
+	mem_note(tag + " scale filter done");
 	printf("%-28s %ux: checked\n", pair.name, k);
 	fflush(stdout);
 }
@@ -610,6 +650,7 @@ void run_alternate_buffers(Vulkan::Device &device, const Pair &pair, unsigned k)
 	if (stats.serrated_own_register_scanouts != 2)
 		fail(tag + ": " + std::to_string(stats.serrated_own_register_scanouts) +
 		     " own-register scanouts, expected 2");
+	mem_note(tag + " done");
 	printf("%-28s %ux: alternate buffers checked\n", pair.name, k);
 	fflush(stdout);
 }
@@ -682,6 +723,7 @@ unsigned run_save_load(Vulkan::Device &device, const Pair &pair, unsigned k, uns
 				differing_without++;
 		}
 	}
+	mem_note(tag + " done");
 	return differing_without;
 }
 } // namespace
@@ -715,24 +757,53 @@ int main()
 	printf("device %s\n", context.get_gpu_props().deviceName);
 
 	const char *full = getenv("VI_WEAVE_8X");
-	std::vector<unsigned> upscaled = { 2, 4 };
+	std::vector<unsigned> scales = { 1, 2, 4 };
 	if (full && strcmp(full, "1") == 0)
-		upscaled.push_back(8);
+		scales.push_back(8);
+	if (const char *only = getenv("VI_WEAVE_SCALES"))
+	{
+		scales.clear();
+		for (const char *c = only; *c; c++)
+			if (*c == '1' || *c == '2' || *c == '4' || *c == '8')
+				scales.push_back(unsigned(*c - '0'));
+	}
+	const char *only_pairs = getenv("VI_WEAVE_PAIRS");
+	const auto selected = [&](const Pair &pair) {
+		if (!only_pairs)
+			return true;
+		const std::string list = std::string(",") + only_pairs + ",";
+		return list.find(std::string(",") + pair.name + ",") != std::string::npos;
+	};
+	if (scales.empty() || std::none_of(std::begin(pairs), std::end(pairs), selected))
+	{
+		fail("VI_WEAVE_SCALES or VI_WEAVE_PAIRS selects nothing");
+		return 1;
+	}
+	std::vector<unsigned> upscaled;
+	for (unsigned k : scales)
+		if (k > 1)
+			upscaled.push_back(k);
 
 	for (const Pair &pair : pairs)
 	{
-		run_pair(device, pair, 1);
-		for (unsigned k : upscaled)
+		if (!selected(pair))
+			continue;
+		for (unsigned k : scales)
 			run_pair(device, pair, k);
 	}
 
 	for (unsigned k : upscaled)
 	{
-		run_alternate_buffers(device, pairs[0], k); // own registers equal field 0's mapping
-		run_alternate_buffers(device, pairs[2], k); // they do not (YScale 0x600)
+		if (selected(pairs[0]))
+			run_alternate_buffers(device, pairs[0], k); // own registers equal field 0's mapping
+		if (selected(pairs[2]))
+			run_alternate_buffers(device, pairs[2], k); // they do not (YScale 0x600)
 	}
 
 	for (const Pair &pair : pairs)
+	{
+		if (!selected(pair))
+			continue;
 		for (unsigned k : upscaled)
 			for (unsigned save_after : { 2u, 3u })
 			{
@@ -741,6 +812,7 @@ int main()
 				       pair.name, k, save_after, without, 5 - save_after);
 				fflush(stdout);
 			}
+	}
 
 	printf("VI serrated scanout probe: %u failures\n", failures);
 	return failures ? 1 : 0;

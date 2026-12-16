@@ -682,13 +682,19 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle
 add_test(NAME emu.unit.native_lod_wrap_lavapipe COMMAND emu_unit_native_lod_wrap_lavapipe_test)
 set_tests_properties(emu.unit.native_lod_wrap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
-# Interlaced (serrated) scanout at 1x, 2x, 4x and 8x through the real VI, from
-# an RDP-drawn framebuffer: row order, rows shown, field identity, alternating
-# buffers and save/load. Lavapipe only; skips without it.
+# Interlaced (serrated) scanout through the real VI, from an RDP-drawn
+# framebuffer: row order, rows shown, field identity, alternating buffers and
+# save/load. Lavapipe only; skips without it. The ctest runs 1x, 2x and 4x
+# (about 1.6 GB); 8x needs about 5.4 GB, over the default suite's 4 GB cap: the
+# heavy tier (run-tests.sh --profile emu-heavy) runs it. Its renderers set the
+# upscaling fit's test-only override, so lavapipe keeps 8x.
 add_executable(emu_unit_vi_weave_lavapipe_test emu_unit_vi_weave_lavapipe_test.cpp)
 target_link_libraries(emu_unit_vi_weave_lavapipe_test PRIVATE emu_parallel_rdp)
 add_test(NAME emu.unit.vi_weave_lavapipe COMMAND emu_unit_vi_weave_lavapipe_test)
 set_tests_properties(emu.unit.vi_weave_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+add_test(NAME emu.unit.vi_weave_lavapipe.8x COMMAND emu_unit_vi_weave_lavapipe_test)
+set_tests_properties(emu.unit.vi_weave_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900
+  ENVIRONMENT VI_WEAVE_SCALES=8 LABELS heavy)
 
 # The upscaling factor fit through a CommandProcessor on lavapipe (128 MiB
 # storage buffer range), without the test-only override: the clamp as it

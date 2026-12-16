@@ -1166,7 +1166,7 @@ index 70be07e918bdf5915e3ee60eba187a68c27bb555..5028c666b6c08cf1fa1e457321474513
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index d5c5267a3add862576df2827fb3dec6881ef7d96..f933f6ec6ff14e53fdb2c10e012a73804658122e 100644
+index 2734011b1ab8f351380411f7bd3a29bc89cb473b..c05ad75982882f650a13178867efcf79af971c74 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -682,6 +682,20 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle
@@ -1187,9 +1187,9 @@ index d5c5267a3add862576df2827fb3dec6881ef7d96..f933f6ec6ff14e53fdb2c10e012a7380
 +set_tests_properties(emu.unit.hires_lod_paint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
 +  ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
 +
- # Interlaced (serrated) scanout at 1x, 2x, 4x and 8x through the real VI, from
- # an RDP-drawn framebuffer: row order, rows shown, field identity, alternating
- # buffers and save/load. Lavapipe only; skips without it.
+ # Interlaced (serrated) scanout through the real VI, from an RDP-drawn
+ # framebuffer: row order, rows shown, field identity, alternating buffers and
+ # save/load. Lavapipe only; skips without it. The ctest runs 1x, 2x and 4x
 diff --git a/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
 new file mode 100644
 index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09412fc76c

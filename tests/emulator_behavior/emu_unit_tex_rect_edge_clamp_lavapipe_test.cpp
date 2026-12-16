@@ -388,8 +388,24 @@ std::unique_ptr<Gpu> make_gpu()
 	return gpu;
 }
 
-int main()
+int main(int argc, char **argv)
 {
+	// --scales DIGITS (from 2, 4 and 8) runs only those factors after the 1x
+	// baseline; the default is 24. 4 includes the snapped 4x run.
+	std::string scales = "24";
+	if (argc == 3 && strcmp(argv[1], "--scales") == 0)
+		scales = argv[2];
+	else if (argc != 1)
+	{
+		fprintf(stderr, "usage: %s [--scales DIGITS]\n", argv[0]);
+		return 2;
+	}
+	if (scales.empty() || scales.find_first_not_of("248") != std::string::npos)
+	{
+		fprintf(stderr, "--scales %s: give digits from 2, 4 and 8\n", scales.c_str());
+		return 2;
+	}
+
 	const std::string icd = find_lavapipe_icd();
 	if (icd.empty())
 	{
@@ -428,14 +444,18 @@ int main()
 		CommandProcessorFlags flags;
 		bool native_tex_rect;
 	};
-	// No 8x run: an 8x renderer on lavapipe needs more than the 4 GB a test
-	// process may use, even on a device of its own.
-	const Run runs[] = {
-		{ 1, CommandProcessorFlags(0), false },
-		{ 2, COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT, false },
-		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, false },
-		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, true },
-	};
+	// An 8x renderer on lavapipe needs more than the default suite's 4 GB
+	// cap, even on a device of its own: 8x runs alone, in the heavy tier.
+	std::vector<Run> runs = { { 1, CommandProcessorFlags(0), false } };
+	if (scales.find('2') != std::string::npos)
+		runs.push_back({ 2, COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT, false });
+	if (scales.find('4') != std::string::npos)
+	{
+		runs.push_back({ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, false });
+		runs.push_back({ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, true });
+	}
+	if (scales.find('8') != std::string::npos)
+		runs.push_back({ 8, COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT, false });
 
 	// Output (2X + ox, Y + oy) shows sample (X, Y) at 1x; found from the first case at 1x.
 	int ox1 = 0, oy1 = 0;
@@ -514,7 +534,7 @@ int main()
 		fprintf(stderr, "%u failures\n", failures);
 		return 1;
 	}
-	printf("texture rectangle edge clamp on lavapipe: %zu cases at 1x, 2x and 4x, and snapped at 4x\n",
-	       std::size(cases));
+	printf("texture rectangle edge clamp on lavapipe: %zu cases at 1x and --scales %s (4 includes snapped 4x)\n",
+	       std::size(cases), scales.c_str());
 	return 0;
 }

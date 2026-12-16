@@ -26,9 +26,11 @@
 #include "main/device.h"
 #include "main/rom.h"
 #include "plugin/plugin.h"
+#include "plugin/audio_libretro/audio_plugin.h"
 #include "ri/ri_controller.h"
 #include "vi/vi_controller.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -68,6 +70,16 @@ void (*audio_convert_float_to_s16_arm)(int16_t *out,
 static int count_delivery;
 static uint64_t offered, accepted, batches, short_writes;
 
+/* Idle output (audio_plugin.h). owed: guest frames machine time has run
+ * beyond those handed over, bounded to [-8 frames' worth, 1 s]; handed: guest
+ * frames handed over since the last frame end; held: the DAC's level, as the
+ * resampler takes it, which decays with a 3 ms time constant while idle. */
+static enum audio_idle_mode idle_mode = AUDIO_IDLE_HOLD;
+static double idle_owed;
+static size_t idle_handed;
+static float idle_held[2];
+static float idle_decay;
+
 void deinit_audio_libretro(void)
 {
    if (resampler && resampler_audio_data)
@@ -99,6 +111,13 @@ void init_audio_libretro(unsigned max_audio_frames)
 
    convert_s16_to_float_init_simd();
    convert_float_to_s16_init_simd();
+
+   audio_idle_reset_libretro();
+}
+
+static void set_idle_decay(void)
+{
+   idle_decay = (float)exp(-1.0 / (GameFreq * 0.003));
 }
 
 static void aiDacrateChanged(void *user_data, unsigned int frequency, unsigned int bits)
@@ -107,6 +126,7 @@ static void aiDacrateChanged(void *user_data, unsigned int frequency, unsigned i
    BytesPerSecond  = frequency * 4;
    CountsPerSecond = VI_INTR_TIME * 60 /* TODO/FIXME - dehardcode */;
    CountsPerByte   = CountsPerSecond / BytesPerSecond;
+   set_idle_decay();
 
 #if 0
    printf("CountsPerByte: %d, GameFreq: %d\n", CountsPerByte, GameFreq);
@@ -131,45 +151,25 @@ void set_audio_format_via_libretro(void* user_data,
    ai->regs[AI_DACRATE_REG] = saved_ai_dacrate;
 }
 
-static void aiLenChanged(void* user_data, const void* buffer, size_t size)
+/* The most guest frames one pass through the resampler takes. */
+static size_t max_input_frames(void)
 {
-   size_t max_frames, remain_frames;
-   uint32_t i;
-   double ratio;
+   const double ratio = 44100.0 / GameFreq;
+   return (GameFreq > 44100) ? MAX_AUDIO_FRAMES : (size_t)(MAX_AUDIO_FRAMES / ratio - 1);
+}
+
+/* Resamples the `frames` guest frames in audio_in_buffer_float (at most
+ * max_input_frames()) to 44.1 kHz and gives them to the frontend. */
+static void resample_and_send(size_t frames)
+{
    struct resampler_data data = {0};
-   int16_t *out      = NULL;
-   int16_t *raw_data = (int16_t*)buffer;
-   size_t frames     = size / 4;
-   uint8_t *p        = (uint8_t*)buffer;
-
-   for (i = 0; i < size; i += 4)
-   {
-      p[i ] ^= p[i + 2];
-      p[i + 2] ^= p[i ];
-      p[i ] ^= p[i + 2];
-      p[i + 1] ^= p[i + 3];
-      p[i + 3] ^= p[i + 1];
-      p[i + 1] ^= p[i + 3];
-   }
-
-audio_batch:
-   out               = NULL;
-   ratio             = 44100.0 / GameFreq;
-   max_frames        = (GameFreq > 44100) ? MAX_AUDIO_FRAMES : (size_t)(MAX_AUDIO_FRAMES / ratio - 1);
-   remain_frames     = 0;
-
-   if (frames > max_frames)
-   {
-      remain_frames = frames - max_frames;
-      frames = max_frames;
-   }
+   int16_t *out;
 
    data.data_in      = audio_in_buffer_float;
    data.data_out     = audio_out_buffer_float;
    data.input_frames = frames;
-   data.ratio        = ratio;
+   data.ratio        = 44100.0 / GameFreq;
 
-   convert_s16_to_float(audio_in_buffer_float, raw_data, frames * 2, 1.0f);
    resampler->process(resampler_audio_data, &data);
    convert_float_to_s16(audio_out_buffer_s16, audio_out_buffer_float, data.output_frames * 2);
 
@@ -183,11 +183,100 @@ audio_batch:
       data.output_frames -= ret;
       out                += ret * 2;
    }
-   if (remain_frames)
+}
+
+static void aiLenChanged(void* user_data, const void* buffer, size_t size)
+{
+   uint32_t i;
+   const int16_t *raw_data = (const int16_t*)buffer;
+   size_t frames     = size / 4;
+   uint8_t *p        = (uint8_t*)buffer;
+
+   for (i = 0; i < size; i += 4)
    {
-      raw_data = raw_data + frames * 2;
-      frames   = remain_frames;
-      goto audio_batch;
+      p[i ] ^= p[i + 2];
+      p[i + 2] ^= p[i ];
+      p[i ] ^= p[i + 2];
+      p[i + 1] ^= p[i + 3];
+      p[i + 3] ^= p[i + 1];
+      p[i + 1] ^= p[i + 3];
+   }
+
+   idle_handed += frames;
+   while (frames)
+   {
+      const size_t chunk = frames < max_input_frames() ? frames : max_input_frames();
+
+      convert_s16_to_float(audio_in_buffer_float, raw_data, chunk * 2, 1.0f);
+      /* The level the DAC holds once this frame has played. */
+      idle_held[0] = audio_in_buffer_float[chunk * 2 - 2];
+      idle_held[1] = audio_in_buffer_float[chunk * 2 - 1];
+      resample_and_send(chunk);
+      raw_data += chunk * 2;
+      frames   -= chunk;
+   }
+}
+
+void audio_idle_set_mode(enum audio_idle_mode mode)
+{
+   if (mode != idle_mode)
+      idle_owed = 0;
+   idle_mode = mode;
+}
+
+void audio_idle_reset_libretro(void)
+{
+   idle_owed    = 0;
+   idle_handed  = 0;
+   idle_held[0] = idle_held[1] = 0.0f;
+   set_idle_decay();
+}
+
+void audio_frame_end_libretro(double fps, int ai_busy)
+{
+   const double per_frame = GameFreq / fps;
+   size_t frames;
+
+   idle_owed  += per_frame - (double)idle_handed;
+   idle_handed = 0;
+   if (idle_owed > GameFreq)
+      idle_owed = GameFreq;
+   if (idle_owed < -8 * per_frame)
+      idle_owed = -8 * per_frame;
+   if (idle_mode == AUDIO_IDLE_OFF)
+   {
+      idle_owed = 0;
+      return;
+   }
+   if (ai_busy || idle_owed < 1.0 || !resampler)
+      return;
+
+   frames = (size_t)idle_owed;
+   if (frames > (size_t)(4 * per_frame))
+      frames = (size_t)(4 * per_frame);
+   idle_owed -= (double)frames;
+   if (idle_mode == AUDIO_IDLE_SILENCE)
+      idle_held[0] = idle_held[1] = 0.0f;
+
+   while (frames)
+   {
+      const size_t chunk = frames < max_input_frames() ? frames : max_input_frames();
+      size_t i;
+
+      for (i = 0; i < chunk; i++)
+      {
+         audio_in_buffer_float[i * 2]     = idle_held[0];
+         audio_in_buffer_float[i * 2 + 1] = idle_held[1];
+         idle_held[0] *= idle_decay;
+         idle_held[1] *= idle_decay;
+         /* Below the last bit of a 16-bit sample: zero, never a denormal. */
+         if (fabsf(idle_held[0]) < 1e-7f)
+            idle_held[0] = 0.0f;
+         if (fabsf(idle_held[1]) < 1e-7f)
+            idle_held[1] = 0.0f;
+      }
+      resample_and_send(chunk);
+      frames -= chunk;
    }
 }
 

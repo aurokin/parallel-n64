@@ -1142,6 +1142,29 @@ target_include_directories(emu_unit_ai_dma_bounds_test PRIVATE
 target_compile_features(emu_unit_ai_dma_bounds_test PRIVATE c_std_99)
 add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 
+# The libretro audio backend with the bundled resampler; the machine is a
+# zeroed device.
+set(AUDIO_BACKEND_SOURCES
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/audio_libretro/audio_backend_libretro.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/audio_resampler.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/sinc_resampler.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/nearest_resampler.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/null_resampler.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/audio/conversion/float_to_s16.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/audio/conversion/s16_to_float.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/features/features_cpu.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/memmap/memalign.c"
+  "${CMAKE_SOURCE_DIR}/libretro-common/compat/compat_strl.c")
+add_executable(emu_unit_audio_idle_test emu_unit_audio_idle_test.c ${AUDIO_BACKEND_SOURCES})
+target_include_directories(emu_unit_audio_idle_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+set_target_properties(emu_unit_audio_idle_test PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+target_link_libraries(emu_unit_audio_idle_test PRIVATE m)
+add_test(NAME emu.unit.audio_idle COMMAND emu_unit_audio_idle_test)
+
 add_executable(emu_unit_device_time_switch_test
   emu_unit_device_time_switch_test.c)
 target_include_directories(emu_unit_device_time_switch_test PRIVATE

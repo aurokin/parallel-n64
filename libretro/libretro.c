@@ -246,6 +246,8 @@ static void setup_variables(void)
 #endif
       {"parallel-n64-audio-buffer-size",
          "Audio Buffer Size (restart); 2048|1024"},
+      {"parallel-n64-audio-idle",
+         "Audio While the AI Is Idle; hold|silence|off"},
       {"parallel-n64-astick-deadzone",
         "Analog Deadzone (percent); 15|20|25|30|0|5|10"},
       {"parallel-n64-astick-sensitivity",
@@ -710,6 +712,24 @@ static m64p_system_type rom_country_code_to_system_type(char country_code)
     }
 }
 
+/* The frame rate the frontend is told, which retro_run keeps. */
+static double frame_rate(void)
+{
+   /* The AI paces audio as expected_refresh_rate VI periods per second of
+    * samples (get_dma_duration in ai_controller.c), so frames and audio are
+    * produced together at exactly that rate, whatever V_SYNC and the count
+    * per scanline make the VI period in CPU counts. Read it from the ROM's
+    * system type, which the VI is initialised from, because the VI itself
+    * is not initialised yet when the frontend asks after loading. */
+   /* With device time the VI runs off the video clock, so frames come at
+    * the console's rate: 59.83 fields a second on NTSC, not 60. The frontend
+    * asks before the game has programmed the VI, so this is the TV standard's
+    * progressive raster; an interlaced mode's fields are 0.2% shorter. */
+   if (g_dev.vi.device_time)
+      return vi_field_rate_from_tv_standard(ROM_PARAMS.systemtype);
+   return vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
+}
+
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
    m64p_system_type region = rom_country_code_to_system_type(ROM_HEADER.destination_code);
@@ -719,19 +739,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
    info->geometry.max_width    = screen_width;
    info->geometry.max_height   = screen_height;
    info->geometry.aspect_ratio = 4.0 / 3.0;
-   /* The AI paces audio as expected_refresh_rate VI periods per second of
-    * samples (get_dma_duration in ai_controller.c), so frames and audio are
-    * produced together at exactly that rate, whatever V_SYNC and the count
-    * per scanline make the VI period in CPU counts. Read it from the ROM's
-    * system type, which the VI is initialised from, because the VI itself
-    * is not initialised yet when the frontend asks after loading. */
-   info->timing.fps = vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
-   /* With device time the VI runs off the video clock, so frames come at
-    * the console's rate: 59.83 fields a second on NTSC, not 60. The frontend
-    * asks before the game has programmed the VI, so this is the TV standard's
-    * progressive raster; an interlaced mode's fields are 0.2% shorter. */
-   if (g_dev.vi.device_time)
-      info->timing.fps = vi_field_rate_from_tv_standard(ROM_PARAMS.systemtype);
+   info->timing.fps = frame_rate();
    info->timing.sample_rate = 44100.0;
 }
 
@@ -1015,6 +1023,15 @@ void update_variables(bool startup)
     * tasks themselves; there is no HLE audio code in the audio plugin. */
    CFG_HLE_GFX = 0;
    CFG_HLE_AUD = 0;
+
+   /* Frontend output only: what the frontend hears while no AI buffer plays. */
+   var.key = "parallel-n64-audio-idle";
+   var.value = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      audio_idle_set_mode(!strcmp(var.value, "off") ? AUDIO_IDLE_OFF
+            : !strcmp(var.value, "silence") ? AUDIO_IDLE_SILENCE : AUDIO_IDLE_HOLD);
+   else
+      audio_idle_set_mode(AUDIO_IDLE_HOLD);
 
    var.key = "parallel-n64-astick-deadzone";
    var.value = NULL;
@@ -1395,6 +1412,10 @@ void retro_run (void)
 
    } while (emu_step_render());
 
+   /* Idle output while no AI buffer plays (bit 30 of AI_STATUS: busy). It
+    * reads the status and writes no machine state. */
+   audio_frame_end_libretro(frame_rate(), (g_dev.ai.regs[AI_STATUS_REG] & UINT32_C(0x40000000)) != 0);
+
    /* A frontend holding the RDRAM pointer may read or write it between
     * frames without passing the RDRAM guard; complete the outstanding RDP
     * work before handing control back. */
@@ -1495,6 +1516,7 @@ bool retro_unserialize(const void * data, size_t size)
     if (!savestates_load_m64p(data, size))
        return false;
 #endif
+    audio_idle_reset_libretro();
     {
         /* Rumble is latched frontend state, outside the savestate. */
         if (rumble.set_rumble_state)

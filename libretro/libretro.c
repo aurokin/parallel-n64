@@ -18,6 +18,7 @@
 #include "main/main.h"
 #include "main/device.h"
 #include "main/device_time.h"
+#include "main/machine_time.h"
 #include "main/cheat.h"
 #include "main/version.h"
 #include "main/savestates.h"
@@ -329,6 +330,13 @@ static const struct retro_variable core_option_definitions[] = {
 
       { "parallel-n64-alt-map",
         "Independent C-button Controls; disabled|enabled" },
+
+      /* Read once at content load (main/device_time.h). The label stays
+       * short, since frontends truncate long labels: the restart cue and the
+       * measured cost. ADR-0026's amendment gives the figures behind it, the
+       * host class and what the option covers. */
+      { "parallel-n64-accurate-timing",
+         "Accurate timing (restart, about 1.75x slower); disabled|enabled" },
 
       { "parallel-n64-boot-device",
          "Boot Device; Default|64DD IPL" },
@@ -1213,25 +1221,32 @@ static void format_saved_memory(void)
    format_disk(saved_memory.disk);
 }
 
-/* Development switches for device time and RSP timing, read once at content
- * load; see main/device_time.h. Pipeline stall timing comes with the time
- * slice; PARALLEL_N64_RSP_STALLS=0 keeps one clock per instruction, for
- * comparing the two. PI device time forces both on. */
+/* Device time and RSP timing, read once at content load: the accurate-timing
+ * core option and the development switches; see main/device_time.h.
+ * Pipeline stall timing comes with the time slice; PARALLEL_N64_RSP_STALLS=0
+ * keeps one clock per instruction, for comparing the two. PI device time,
+ * which the option turns on, forces both on. */
 static void apply_machine_time_switches(void)
 {
-   const struct device_time_switches sw = device_time_switches(getenv("PARALLEL_N64_DEVICE_TIME"),
-         getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
+   struct retro_variable option = { "parallel-n64-accurate-timing", NULL };
+   const char *device_time = getenv("PARALLEL_N64_DEVICE_TIME");
+   struct device_time_switches sw;
 
-   g_dev.sp.timeslice = sw.timeslice;
-   g_dev.sp.stalls = sw.stalls;
-   g_dev.pi.device_time = (sw.members & DEVICE_TIME_PI) != 0;
-   g_dev.si.device_time = (sw.members & DEVICE_TIME_SI) != 0;
-   g_dev.vi.device_time = (sw.members & DEVICE_TIME_VI) != 0;
-   g_dev.ai.device_time = (sw.members & DEVICE_TIME_AI) != 0;
+   if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &option))
+      option.value = NULL;
+   sw = accurate_timing_switches(accurate_timing_enabled(option.value), device_time,
+         getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
+   machine_time_apply(&g_dev, &sw);
    if (!log_cb)
       return;
-   if (sw.members)
-      log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n", sw.members);
+   /* The option's line names everything it resolved to; the development
+    * switch's line keeps its meaning (members the variable named). */
+   if (sw.accurate)
+      log_cb(RETRO_LOG_INFO, "Accurate timing (core option): members 0x%x, RSP time slice %s, stalls %s.\n",
+            sw.members, sw.timeslice ? "on" : "off", sw.stalls ? "on" : "off");
+   if (device_time_members(device_time))
+      log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n",
+            device_time_members(device_time));
    if (sw.pi_refused)
       log_cb(RETRO_LOG_WARN, "Device time: pi implies RSP time slice and stalls; refusing "
             "PARALLEL_N64_RSP_TIMESLICE or PARALLEL_N64_RSP_STALLS off, both stay enabled.\n");

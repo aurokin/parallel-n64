@@ -24,7 +24,8 @@
 
 /* Device time: how long the PI, SI, AI and VI take, from hardware state.
  *
- * DEVELOPMENT SWITCH, not an option. Each of the four devices carries a
+ * DEVELOPMENT SWITCH; the accurate-timing core option below turns a vetted
+ * subset of it on for users. Each of the four devices carries a
  * `device_time` flag, set once when content loads from the environment
  * variable PARALLEL_N64_DEVICE_TIME: "1" or "all" for every device, or a
  * comma-separated list of pi, si, ai and vi. With its flag clear a device
@@ -81,7 +82,7 @@ static inline unsigned int device_time_members(const char *setting)
    return members;
 }
 
-/* The machine-time development switches as content load applies them. */
+/* The machine-time switches as content load applies them. */
 struct device_time_switches
 {
    unsigned int members;     /* DEVICE_TIME_* */
@@ -89,26 +90,28 @@ struct device_time_switches
    unsigned char stalls;     /* RSP pipeline stall timing, only with the slice */
    unsigned char pi_implied; /* the PI's member turned the slice or stalls on */
    unsigned char pi_refused; /* ... over an explicit request to keep one off */
+   unsigned char accurate;   /* the accurate-timing core option asked for them */
 };
 
-/* Resolves PARALLEL_N64_DEVICE_TIME, PARALLEL_N64_RSP_TIMESLICE and
- * PARALLEL_N64_RSP_STALLS (each NULL when unset). The slice is on for "1";
- * stalls come with it unless their setting is "0". With the PI's member both
- * are on whatever the other two say: a console never has PI bus time without
- * the RSP timing that waits for it. An explicit off (a slice setting other
- * than "1", or stalls "0") is refused rather than producing PI time alone. */
-static inline struct device_time_switches device_time_switches(
-      const char *device_time, const char *timeslice, const char *stalls)
+/* The rule behind both entry points below, for a member set already parsed.
+ * The slice is on for "1"; stalls come with it unless their setting is "0".
+ * With the PI's member both are on whatever the other two say: a console
+ * never has PI bus time without the RSP timing that waits for it. An
+ * explicit off (a slice setting other than "1", or stalls "0") is refused
+ * rather than producing PI time alone. */
+static inline struct device_time_switches device_time_resolve(
+      unsigned int members, const char *timeslice, const char *stalls)
 {
    struct device_time_switches out;
    const int slice_off  = timeslice && strcmp(timeslice, "1");
    const int stalls_off = stalls && !strcmp(stalls, "0");
 
-   out.members    = device_time_members(device_time);
+   out.members    = members;
    out.timeslice  = timeslice && !slice_off;
    out.stalls     = out.timeslice && !stalls_off;
    out.pi_implied = 0;
    out.pi_refused = 0;
+   out.accurate   = 0;
    if (out.members & DEVICE_TIME_PI)
    {
       out.pi_implied = !out.stalls;
@@ -116,6 +119,56 @@ static inline struct device_time_switches device_time_switches(
       out.timeslice  = 1;
       out.stalls     = 1;
    }
+   return out;
+}
+
+/* Resolves PARALLEL_N64_DEVICE_TIME, PARALLEL_N64_RSP_TIMESLICE and
+ * PARALLEL_N64_RSP_STALLS (each NULL when unset). */
+static inline struct device_time_switches device_time_switches(
+      const char *device_time, const char *timeslice, const char *stalls)
+{
+   return device_time_resolve(device_time_members(device_time), timeslice, stalls);
+}
+
+/* The accurate-timing core option (parallel-n64-accurate-timing), off by
+ * default and read once at content load. It is a user option, not a
+ * development switch (ADR-0026's 2026-12-16 amendment), and turns on
+ * ACCURATE_TIMING_MEMBERS through the same rule as the environment: with
+ * "pi" that is PI device time, the RSP time slice and its stall timing, the
+ * set whose cause and cost are known. The si, ai and vi members are not in
+ * it; each has a title that fails under it. */
+#define ACCURATE_TIMING_MEMBERS DEVICE_TIME_PI
+
+/* The option's value as the frontend reports it: on only for "enabled". */
+static inline int accurate_timing_enabled(const char *value)
+{
+   return value && !strcmp(value, "enabled");
+}
+
+/* The switches with the option applied. Off, the result is exactly
+ * device_time_switches() of the same variables. On, the option adds its
+ * members to whatever the variables name and resolves as if
+ * PARALLEL_N64_DEVICE_TIME had named them too, so the variables can add a
+ * member but cannot take one away, and an explicit RSP off is refused as it
+ * is beside "pi". */
+static inline struct device_time_switches accurate_timing_switches(int accurate,
+      const char *device_time, const char *timeslice, const char *stalls)
+{
+   struct device_time_switches out;
+
+   if (!accurate)
+      return device_time_switches(device_time, timeslice, stalls);
+   out = device_time_resolve(device_time_members(device_time) | ACCURATE_TIMING_MEMBERS,
+         timeslice, stalls);
+   out.accurate = 1;
+   /* HOOK, CPU cost model (ADR-0026 decision 7). The model is built behind
+    * its own development switch. To make it part of this option:
+    * 1. add its flag to struct device_time_switches;
+    * 2. resolve it from its own variable in device_time_switches(), clear
+    *    when unset, so the option-off result still follows the variables;
+    * 3. set it to 1 on this line;
+    * 4. copy it to the CPU in machine_time_apply() (main/machine_time.h);
+    * 5. extend emu.unit.accurate_timing_option's option-on expectations. */
    return out;
 }
 

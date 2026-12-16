@@ -3,6 +3,7 @@
  * saving run did (ADR-0019). States without it load as before: the lock is
  * dropped and the live plugin registers are kept. */
 #include "main/device.h"
+#include "main/machine_time.h"
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "main/scheduler.h"
@@ -241,5 +242,54 @@ int main(void)
     g_dev.sp.timeslice = 0;
     assert(!savestates_load_m64p(data, size - RSP_PIPELINE_PAYLOAD));
     free(data);
+
+    /* The accurate-timing core option, resolved and applied as content load
+     * does it. A state belongs to the setting it was made under: one made
+     * with the option carries the slice position and the stall history and
+     * continues exactly; a core with the option off refuses it while a slice
+     * is due, before touching machine state; a state made with the option off
+     * loads under it, and the RSP resumes with an idle pipeline. */
+    {
+        const struct device_time_switches accurate = accurate_timing_switches(1, NULL, NULL, NULL);
+        const struct device_time_switches plain = accurate_timing_switches(0, NULL, NULL, NULL);
+
+        machine_time_apply(&g_dev, &accurate);
+        assert(g_dev.sp.timeslice && g_dev.sp.stalls && g_dev.pi.device_time);
+        assert(!g_dev.si.device_time && !g_dev.ai.device_time && !g_dev.vi.device_time);
+        g_dev.sp.active = 1;
+        g_dev.sp.phase = 3;
+        g_dev.sp.last_count = cp0[CP0_COUNT_REG] - 11;
+        slice_due = cp0[CP0_COUNT_REG] + 37;
+        pc = 0x80001234;
+        data = save(&size);
+        g_dev.sp.active = g_dev.sp.phase = g_dev.sp.last_count = slice_due = 0;
+        memset(&loaded, 0, sizeof(loaded));
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.sp.active && g_dev.sp.phase == 3 && g_dev.sp.last_count == cp0[CP0_COUNT_REG] - 11);
+        assert(slice_due == cp0[CP0_COUNT_REG] + 37);
+        assert(memcmp(&loaded.pipeline, &plugin.pipeline, sizeof(plugin.pipeline)) == 0);
+        again = save(&size2);
+        assert(size2 == size && memcmp(again, data, size) == 0);
+        free(again);
+
+        machine_time_apply(&g_dev, &plain);
+        assert(!g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time);
+        pc = 0x80000400;
+        assert(!savestates_load_m64p(data, size));
+        assert(pc == 0x80000400);
+
+        slice_due = 0;
+        old = save(&size2);
+        assert(size2 < size);
+        machine_time_apply(&g_dev, &accurate);
+        g_dev.sp.active = 1;
+        memset(&loaded.pipeline, 0xff, sizeof(loaded.pipeline));
+        assert(savestates_load_m64p(old, size2));
+        assert(!g_dev.sp.active && pc == 0x80000400);
+        for (i = 0; i < sizeof(loaded.pipeline); i++)
+            assert(((const unsigned char*)&loaded.pipeline)[i] == 0);
+        free(old);
+        free(data);
+    }
     return 0;
 }

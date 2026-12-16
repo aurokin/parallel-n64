@@ -1264,6 +1264,18 @@ target_include_directories(emu_unit_device_time_switch_test PRIVATE
 target_compile_features(emu_unit_device_time_switch_test PRIVATE c_std_99)
 add_test(NAME emu.unit.device_time_switch COMMAND emu_unit_device_time_switch_test)
 
+add_executable(emu_unit_accurate_timing_option_test
+  emu_unit_accurate_timing_option_test.c)
+target_include_directories(emu_unit_accurate_timing_option_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+target_compile_features(emu_unit_accurate_timing_option_test PRIVATE c_std_99)
+add_test(NAME emu.unit.accurate_timing_option COMMAND emu_unit_accurate_timing_option_test)
+
+add_test(
+  NAME emu.support.accurate_timing_option_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_accurate_timing_option_contract.py"
+)
+
 add_executable(emu_unit_ai_device_time_test
   emu_unit_ai_device_time_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c"

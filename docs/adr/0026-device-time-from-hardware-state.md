@@ -172,6 +172,51 @@ Under `pi`, the public conformance suites gain 13 subtests (cartridge
 write-then-read sequences and "RSP running in parallel to the CPU") in six
 of the seven conformance lanes, and lose none in any lane.
 
+## Amendment (2026-12-16): the accurate-timing core option
+
+The `pi` set (PI device time with the RSP time slice and its stall timing) is
+offered to users as a core option, `parallel-n64-accurate-timing`, off by
+default. It is admitted as an opt-in because its cost has a known cause, not
+because the cost is gone; the default is unchanged.
+
+- **What it sets.** Enabled, it adds `ACCURATE_TIMING_MEMBERS` (the PI's
+  member) to whatever `PARALLEL_N64_DEVICE_TIME` names and resolves through
+  the rule of the 2026-12-14 amendment, so the RSP time slice and stalls are
+  on, and an explicit `PARALLEL_N64_RSP_TIMESLICE` or `PARALLEL_N64_RSP_STALLS`
+  off is refused as it is beside `pi`. The development switches can add a
+  member but cannot take the option's away. Disabled, the result is exactly
+  that of the switches alone (`accurate_timing_switches` in
+  `main/device_time.h`, tested by `emu.unit.accurate_timing_option`). The core
+  logs `Accurate timing (core option): members 0x1, RSP time slice on,
+  stalls on.`
+- **When.** It is read once at content load; changing it takes a restart.
+- **Cost.** About 1.75 times the default frame time (geometric mean over four
+  titles; Super Mario 64 2.19 times), almost all of it host overhead of the
+  RSP time slice and stall accounting. The option's label gives the figure
+  only, since frontends truncate long labels; this bullet is its source.
+- **What it leaves out.** `si`, `ai` and `vi` each have an open title or no
+  evidence yet (known issues above), and the CPU cost model of decision 7 is
+  not built. `main/device_time.h` marks where the cost model's switch joins
+  the option.
+- **Savestates.** No new chunk. A state follows the resolved slice and stall
+  flags, as under the switches: one made with the option carries the slice
+  position and the stall history (`PRTS` version 2); a core with the option
+  off refuses it while a slice is due; a state made with the option off loads
+  under it, and the RSP resumes with an idle pipeline. ADR-0028's 2026-12-12
+  amendment asks for the option to be a machine setting recorded in the
+  state. That is not done: a state saved with the option and no slice due
+  loads silently into a core with it off.
+- **Verification.** Lanes run it as a condition of its own
+  (`tools/regression/run_scenarios.py --accurate-timing`, condition
+  `<mode>:<runtime class>:accurate-timing`), with its own goldens and a gate
+  that fails a row whose core did not log the option. Conformance under the
+  option is compared with the default lane, as the G3pi run did.
+
+Decision 6 still governs the epoch: the default keeps one flat model until
+the epoch lands, and the development switches are still deleted then. This
+option is the first part of the accurate option of ADR-0028's 2026-12-12
+amendment, and stays when they go.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

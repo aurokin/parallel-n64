@@ -405,6 +405,13 @@ on a different test machine of the same hardware class), almost all of it
 host overhead of the RSP time slice and stall timing it switches on. The
 ADR's "Known issues at landing" section has the detail.
 
+The **Accurate timing** core option (`parallel-n64-accurate-timing`, off by
+default, takes effect at the next content load) turns on exactly the `pi`
+set, so it carries that cost and none of the failures in the table, all of
+which need another switch. A savestate made with the option on is refused by
+a core with it off while an RSP time slice is due, and loads otherwise; keep
+the option as it was when the state was made.
+
 ### RSP corners without a console reference
 
 Status: open, December 16, 2026; both RSPs follow one rule in both run modes,

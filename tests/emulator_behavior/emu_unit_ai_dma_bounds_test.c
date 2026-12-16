@@ -14,7 +14,12 @@ void cp0_update_count(void) {}
 uint32_t* r4300_cp0_regs(void) { return cp0_regs; }
 unsigned int get_event(int type) { (void)type; return event_count; }
 void add_interrupt_event(int type, unsigned int delay) { (void)type; event_count = delay; }
+/* Device time's calls; it is off here. */
+mclock_t master_clock_now(void) { assert(!"device time is off"); return 0; }
+void schedule_event_at(int type, mclock_t time) { (void)type; (void)time; assert(!"device time is off"); }
+int scheduled_event_time(int type, mclock_t* time) { (void)type; (void)time; assert(!"device time is off"); return 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
+void signal_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
 void clear_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
 
 static uint32_t ram[64];

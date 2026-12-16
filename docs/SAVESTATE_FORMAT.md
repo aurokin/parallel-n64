@@ -48,9 +48,9 @@ trailer reading is bounded by the state's size, so this is safe.
    field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
-   not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`
-   and `PRSP`, then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and
-   `PRHR`, and last `PRIQ`.
+   not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
+   `PRSI`, `PRVT`, `PRAI` and `PRSP`, then, when ParaLLEl-RDP is the renderer,
+   `PRVI`, `PRDC` and `PRHR`, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -202,6 +202,80 @@ A state without `PRPI` (saved before it existed), or with a version this
 core does not know, loads with no write in flight: IO-busy is cleared and the
 write's PI event is dropped, since the value it would return is unknown.
 
+## Device time chunks
+
+`PRSI` and the chunks after it up to `PRSP` hold the state of device time, a
+development switch (`mupen64plus-core/src/main/device_time.h`) that goes when
+the timing epoch lands. They are written in either setting, so every state
+has the same size; a device without device time leaves its fields at their
+idle values. A state belongs to the setting it was made under.
+
+## `PRSI` version 1: SI transfer in flight
+
+Written in every state, 4 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet |
+| 1 | 1 | 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame |
+| 2 | 2 | 0 |
+
+A DMA from the PIF samples the controllers and answers the joybus frame when
+it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then
+is) when it completes. Its completion is its SI event, stored in the event
+queue section; SI_STATUS's busy bits are in the body.
+
+A state without `PRSI`, or with a version this core does not know, loads with
+no read in flight and PIF RAM taken as a joybus frame. Cores that did not
+write the chunk copied a read's bytes to RDRAM at the request, so their
+states have nothing left to deliver.
+
+## `PRVT` version 1: VI raster
+
+Written in every state, 28 payload bytes, little-endian. Times are machine
+times: signed 64-bit counts of 187.5 MHz units, as in `PRMC`.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | Line of the field the raster is on, from 0 |
+| 4 | 4 | Fraction of a master unit carried from the video clock division, in 1/clock units |
+| 8 | 8 | Time that line began at |
+| 16 | 8 | Time of the next raster event (a field's end or an interrupt line); 0 when the state has no raster |
+| 24 | 4 | Bit 0: a field has ended and its frame is still owed to the frontend. Bits 10:8: the field's place in the five-field leap pattern |
+
+The field bit is in the body, as before; the body's next-VI and VI period
+slots are the main line's and unused with device time. The VI event in the
+queue section fires at the next raster event, or at once when a frame is
+owed. A write to Count moves none of these times.
+
+A state without a raster (no `PRVT`, a version this core does not know, or a
+next raster event at time 0, which is what a core without device time
+writes) loaded with device time starts a field at its pending VI event.
+(`PRVI` is the renderer's scanout state.)
+
+## `PRAI` version 1: AI buffers
+
+Written in every state, 24 payload bytes, little-endian:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | RDRAM address of the buffer in progress |
+| 4 | 4 | RDRAM address of the buffer waiting behind it |
+| 8 | 8 | Machine time the buffer in progress ends at; 0 when no buffer has run with device time |
+| 16 | 4 | Fraction of a master unit carried from one buffer's duration to the next, in 1/video-clock units |
+| 20 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on |
+
+The body holds the two buffers' lengths and durations and AI_STATUS's busy
+and full bits. With device time the duration of the buffer in progress is in
+master units; without, both are in Count. The body has no slot for the
+addresses: a core without device time reloads both from AI_DRAM_ADDR, as it
+always has, and ignores the two in this chunk.
+
+A state without `PRAI`, or with a version this core does not know, loads
+with the addresses from AI_DRAM_ADDR and no carry. A buffer in flight in a
+state with no end time (made without device time) loaded with device time
+ends at its pending AI event, and its duration is converted from Count.
+
 ## `PRSP` version 1: RSP state
 
 Written in every state (so two identical moments give identical files), 712
@@ -341,7 +415,8 @@ the trailers.
 
 ### Experimental RSP slice timing
 
-With `PARALLEL_N64_RSP_TIMESLICE=1` on either LLE RSP, a 24-byte
+With the RSP time slice (`PARALLEL_N64_RSP_TIMESLICE=1`, or PI device
+time, which forces it on) on either LLE RSP, a 24-byte
 `PRTS` chunk follows `PRSP`. Its little-endian version is 1 and its
 payload length is 12. The three u32 fields are elapsed Count since the
 last synchronization, unspent shared clock ticks (0–2), and a graphics
@@ -351,6 +426,21 @@ register file and any pending delay-slot target are in the existing
 fixed layout and PRSP. Legacy mode cannot resume a live slice. A
 legacy polling yield imported into slice mode resumes at its saved PC.
 With slice mode disabled the writer emits the previous format.
+
+With RSP pipeline stall timing (on with the time slice unless
+`PARALLEL_N64_RSP_STALLS=0`, and always with PI device time) the chunk is
+52 bytes: version 2, payload
+length 40. The same three fields are followed by the 28-byte pipeline
+history that decides how long the next RSP instructions wait: two u32
+masks of the scalar registers loaded one and two RSP clocks before the
+state, three u32 masks of the vector registers written one, two and three
+clocks before it, then one byte each for a load-class instruction issued
+one clock before, one issued two clocks before, the next instruction
+issuing alone, a taken branch's extra clock still to pass, and the
+instruction at the saved PC having issued together with the one before it;
+three zero bytes follow. A halted RSP writes the history it stopped with.
+Version 1 chunks load with an idle pipeline. Without stall timing a version
+2 chunk loads by its first three fields.
 
 With ParaLLEl-RDP, a sliced state also carries `PRRG` v1 immediately after
 `PRTS`. Once a task can span a save, the remaining commands can consume
@@ -364,4 +454,5 @@ depth constants (10), conversion factors (6), RGB key components (9),
 and eight tile size/metadata records (14 slots per tile). Unused slots are
 zero. Renderer streams and Vulkan resource handles are reconstructed or
 derived. This chunk adds 5,132 bytes including its header. With ParaLLEl-RDP
-the total increase for the model is 5,156 bytes.
+the total increase is 5,156 bytes with version 1 of `PRTS` and 5,184 bytes
+with version 2.

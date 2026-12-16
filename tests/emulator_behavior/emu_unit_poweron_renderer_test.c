@@ -62,6 +62,7 @@ void poweron_vi(struct vi_controller* vi) { (void)vi; step("vi"); }
 void poweron_dd(struct dd_controller* dd) { (void)dd; step("dd"); }
 void poweron_memory(void) { step("memory"); }
 void add_interrupt_event_count(int type, unsigned int count) { (void)type; (void)count; }
+void vi_restart(struct vi_controller* vi) { (void)vi; }
 
 static void renderer_power_on(void)
 {

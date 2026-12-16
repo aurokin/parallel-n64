@@ -95,6 +95,9 @@ struct rsp_core
     /* CXD4's optional Count scheduler: last synchronization point, issue
      * clock remainder (thirds), and whether to finish a graphics frame. */
     unsigned timeslice, active, last_count, phase, graphics;
+    /* With the scheduler: an instruction takes the RSP clocks its pipeline
+     * needs (rsp/rsp_timing.h) rather than one. A development switch. */
+    unsigned stalls;
 
     struct r4300_core* r4300;
     struct rdp_core* dp;

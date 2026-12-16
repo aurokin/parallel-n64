@@ -4,7 +4,12 @@
  *
  * The PI's domain 2 timing registers (save memory and the 64DD) had their
  * slots filled with domain 1's values, so a loaded run timed domain 2
- * transfers with the cartridge's timing. */
+ * transfers with the cartridge's timing.
+ *
+ * With device time the VI raster and the AI keep machine times, which are
+ * 64 bits wide, and a state made without device time has neither: loaded
+ * with device time, its VI and AI events say where the raster and the
+ * buffer in flight are. */
 #include "main/device.h"
 #include "main/rom.h"
 #include "main/savestates.h"
@@ -63,6 +68,15 @@ void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
+/* The queue's pending VI and AI events; 0 for none. */
+static mclock_t vi_event, ai_event;
+int scheduled_event_time(int type, mclock_t *time)
+{
+    const mclock_t pending = type == VI_INT ? vi_event : type == AI_INT ? ai_event : 0;
+    if (pending)
+        *time = pending;
+    return pending != 0;
+}
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; (void)serviced; (void)saved_clock; }
 
 static unsigned char* save(size_t* size)
@@ -93,6 +107,82 @@ static void pi_domain_registers(void)
     free(data);
 }
 
+static void clear_device_time_state(void)
+{
+    memset(&g_dev.vi.raster, 0, sizeof(g_dev.vi.raster));
+    g_dev.vi.next_event = 0;
+    g_dev.vi.field_ended = 0;
+    g_dev.ai.dma_end = 0;
+    g_dev.ai.remainder = g_dev.ai.carry = 0;
+    memset(g_dev.ai.fifo, 0, sizeof(g_dev.ai.fifo));
+}
+
+/* Times past where 32 bits (and Count) wrap come back whole, and a state
+ * that has them keeps them whatever events are pending. */
+static void device_times(void)
+{
+    const struct vi_raster raster = { .line = 37, .leap = 3, .line_start = INT64_C(0x123456789a), .remainder = 12345 };
+    const mclock_t next = raster.line_start + 11605, end = INT64_C(0x2345678901);
+    unsigned char* data;
+    size_t size;
+
+    g_dev.vi.device_time = g_dev.ai.device_time = 1;
+    clear_device_time_state();
+    g_dev.vi.raster = raster;
+    g_dev.vi.next_event = next;
+    g_dev.vi.field_ended = 1;
+    g_dev.ai.dma_end = end;
+    g_dev.ai.remainder = 54321;
+    g_dev.ai.carry = 1;
+    g_dev.ai.fifo[0].address = 0x1000;
+    g_dev.ai.fifo[1].address = 0x3000;
+    data = save(&size);
+
+    clear_device_time_state();
+    vi_event = raster.line_start + 5;
+    ai_event = end + 5;
+    assert(savestates_load_m64p(data, size));
+    vi_event = ai_event = 0;
+    assert(g_dev.vi.raster.line == 37 && g_dev.vi.raster.leap == 3 && g_dev.vi.raster.remainder == 12345);
+    assert(g_dev.vi.raster.line_start == raster.line_start && g_dev.vi.next_event == next && g_dev.vi.field_ended == 1);
+    assert(g_dev.ai.dma_end == end && g_dev.ai.remainder == 54321 && g_dev.ai.carry == 1);
+    assert(g_dev.ai.fifo[0].address == 0x1000 && g_dev.ai.fifo[1].address == 0x3000);
+    free(data);
+}
+
+/* A state made without device time: no raster, and a buffer in flight whose
+ * duration is in Count. */
+static void main_line_state_with_device_time(void)
+{
+    unsigned char* data;
+    size_t size;
+
+    g_dev.vi.device_time = g_dev.ai.device_time = 0;
+    clear_device_time_state();
+    g_dev.ai.fifo[0].duration = 1000;
+    data = save(&size);
+    vi_event = INT64_C(0x500000004);
+    ai_event = INT64_C(0x500000100);
+
+    /* Without device time it loads as it was saved. */
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.vi.raster.line_start == 0 && g_dev.vi.next_event == 0);
+    assert(g_dev.ai.dma_end == 0 && g_dev.ai.fifo[0].duration == 1000);
+
+    /* With device time a field starts at the VI event, and the buffer ends
+     * at the AI event with its duration in master units. */
+    g_dev.vi.device_time = g_dev.ai.device_time = 1;
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.vi.raster.line == 0 && g_dev.vi.raster.remainder == 0 && g_dev.vi.field_ended == 0);
+    assert(g_dev.vi.raster.line_start == vi_event && g_dev.vi.next_event == vi_event);
+    assert(g_dev.ai.dma_end == ai_event && g_dev.ai.fifo[0].duration == 1000 * MCLOCK_PER_COUNT);
+
+    free(data);
+    g_dev.vi.device_time = g_dev.ai.device_time = 0;
+    vi_event = ai_event = 0;
+    clear_device_time_state();
+}
+
 int main(void)
 {
     g_dev.ri.rdram.dram = ram;
@@ -105,5 +195,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    device_times();
+    main_line_state_with_device_time();
     return 0;
 }

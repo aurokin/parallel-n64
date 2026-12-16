@@ -15,6 +15,7 @@
 #include "memory/memory.h"
 #include "main/main.h"
 #include "main/device.h"
+#include "main/device_time.h"
 #include "main/cheat.h"
 #include "main/version.h"
 #include "main/savestates.h"
@@ -725,6 +726,12 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
     * system type, which the VI is initialised from, because the VI itself
     * is not initialised yet when the frontend asks after loading. */
    info->timing.fps = vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
+   /* With device time the VI runs off the video clock, so frames come at
+    * the console's rate: 59.83 fields a second on NTSC, not 60. The frontend
+    * asks before the game has programmed the VI, so this is the TV standard's
+    * progressive raster; an interlaced mode's fields are 0.2% shorter. */
+   if (g_dev.vi.device_time)
+      info->timing.fps = vi_field_rate_from_tv_standard(ROM_PARAMS.systemtype);
    info->timing.sample_rate = 44100.0;
 }
 
@@ -1148,6 +1155,32 @@ static void format_saved_memory(void)
    format_disk(saved_memory.disk);
 }
 
+/* Development switches for device time and RSP timing, read once at content
+ * load; see main/device_time.h. Pipeline stall timing comes with the time
+ * slice; PARALLEL_N64_RSP_STALLS=0 keeps one clock per instruction, for
+ * comparing the two. PI device time forces both on. */
+static void apply_machine_time_switches(void)
+{
+   const struct device_time_switches sw = device_time_switches(getenv("PARALLEL_N64_DEVICE_TIME"),
+         getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
+
+   g_dev.sp.timeslice = sw.timeslice;
+   g_dev.sp.stalls = sw.stalls;
+   g_dev.pi.device_time = (sw.members & DEVICE_TIME_PI) != 0;
+   g_dev.si.device_time = (sw.members & DEVICE_TIME_SI) != 0;
+   g_dev.vi.device_time = (sw.members & DEVICE_TIME_VI) != 0;
+   g_dev.ai.device_time = (sw.members & DEVICE_TIME_AI) != 0;
+   if (!log_cb)
+      return;
+   if (sw.members)
+      log_cb(RETRO_LOG_INFO, "Device time (development switch): members 0x%x.\n", sw.members);
+   if (sw.pi_refused)
+      log_cb(RETRO_LOG_WARN, "Device time: pi implies RSP time slice and stalls; refusing "
+            "PARALLEL_N64_RSP_TIMESLICE or PARALLEL_N64_RSP_STALLS off, both stay enabled.\n");
+   else if (sw.pi_implied)
+      log_cb(RETRO_LOG_INFO, "Device time: pi implies RSP time slice and stalls; enabled.\n");
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
    format_saved_memory();
@@ -1188,8 +1221,7 @@ bool retro_load_game(const struct retro_game_info *game)
    first_context_reset = true;
    core_settings_set_defaults();
    core_settings_autoselect_rsp_plugin();
-   const char *slice = getenv("PARALLEL_N64_RSP_TIMESLICE");
-   g_dev.sp.timeslice = slice && !strcmp(slice, "1");
+   apply_machine_time_switches();
    /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
     * outstanding, so only it needs RDRAM writes ordered against that work. */
    rdram_guard_set_enabled(g_dev.sp.timeslice);

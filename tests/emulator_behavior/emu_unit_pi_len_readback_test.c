@@ -4,6 +4,7 @@
  * row, lengths 1 to 383, cartridge ROM, domain 1 defaults). PI_RD_LEN's
  * fixed 0x7F is n64brew's report; no hardware test here checks it. */
 #include "main/device.h"
+#include "main/device_time.h"
 #include "memory/memory.h"
 #undef NDEBUG
 #include <assert.h>
@@ -14,6 +15,7 @@ int g_rom_size;
 void cp0_update_count(void) {}
 static unsigned pending;
 void add_interrupt_event(int type, unsigned int delay) { (void)type; (void)delay; ++pending; }
+void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; ++pending; }
 void remove_event(int type) { (void)type; assert(pending); --pending; }
 int has_interrupt_event(int type) { (void)type; return pending != 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { cpu->mi.regs[MI_INTR_REG] |= intr; }

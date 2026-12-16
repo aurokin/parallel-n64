@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "state.hpp"
+#include "../mupen64plus-core/src/rsp/rsp_timing.h"
 
 namespace RSP
 {
@@ -43,9 +44,12 @@ public:
 
 	// Selects how run() is scheduled. Off (the default), a task runs until it
 	// breaks, yields or needs SP_STATUS looked at. On, run() also issues at
-	// most CPUState::remaining instructions and returns MODE_BUDGET when they
-	// are spent, with the task resumable at any instruction boundary.
+	// most CPUState::remaining instructions (clocks with stalls) and returns
+	// MODE_BUDGET when spent, resumable at an instruction boundary.
 	void set_budgeted(bool enabled);
+	// Budgeted code charges pipeline stalls (rsp/rsp_timing.h) while set.
+	void set_stalls(bool enabled);
+	rsp_timing *get_timing();
 
 	CPUState &get_state()
 	{
@@ -67,6 +71,7 @@ public:
 	void set_codegen_level(unsigned level);
 
 private:
+	template <bool Timed> ReturnMode dispatch();
 	struct Impl;
 	Impl *impl;
 	CPUState *state;

@@ -104,6 +104,7 @@ void init_pif(struct pif *pif,
 void poweron_pif(struct pif* pif)
 {
    memset(pif->ram, 0, PIF_RAM_SIZE);
+   pif->cic_challenge = 0;
 }
 
 int read_pif_ram(void* opaque, uint32_t address, uint32_t* value)
@@ -134,21 +135,39 @@ int write_pif_ram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
       return -1;
    }
 
-   si->pif.ram[addr] = MASKED_WRITE((uint32_t*)(&si->pif.ram[addr]), sl(value), sl(mask));
+   if (!si->device_time)
+   {
+      /* The main line's store, kept while the development switch exists. It
+       * assigns the merged word to one byte, so only the first byte of the
+       * addressed word arrives. */
+      si->pif.ram[addr] = MASKED_WRITE((uint32_t*)(&si->pif.ram[addr]), sl(value), sl(mask));
+
+      if ((addr == 0x3c) && (mask & 0xff))
+      {
+         if (si->pif.ram[0x3f] == 0x08)
+         {
+            si->pif.ram[0x3f] = 0;
+            cp0_update_count();
+            add_interrupt_event(SI_INT, /*0x100*/0x900);
+         }
+         else
+         {
+            update_pif_write(si);
+         }
+      }
+      return 0;
+   }
+
+   {
+      uint32_t word;
+      memcpy(&word, si->pif.ram + addr, sizeof(word));
+      word = MASKED_WRITE(&word, sl(value), sl(mask));
+      memcpy(si->pif.ram + addr, &word, sizeof(word));
+   }
 
    if ((addr == 0x3c) && (mask & 0xff))
-   {
-      if (si->pif.ram[0x3f] == 0x08)
-      {
-         si->pif.ram[0x3f] = 0;
-         cp0_update_count();
-         add_interrupt_event(SI_INT, /*0x100*/0x900);
-      }
-      else
-      {
-         update_pif_write(si);
-      }
-   }
+      update_pif_write(si);
+   si_pif_ram_written(si);
    return 0;
 }
 
@@ -234,6 +253,48 @@ void update_pif_write(struct si_controller *si)
    
    /* notify the INPUT plugin that we're at the end of PIF ram processing */
    input.controllerCommand(-1, NULL);
+}
+
+/* The PIF answers a 64-byte read only after running the joybus frame in its
+ * RAM, so the read takes as long as the frame does. The figures are fitted to
+ * n64-systembench's twelve "JOY" rows (a console with one controller, in
+ * port 1) and reproduce each within 0.1%:
+ *
+ *   15030  the read itself (a frame that ends at once)
+ *    1404  a skipped channel (0x00), 519 for the fifth, which ends the frame
+ *     847  a padding byte (0xFF)
+ *   12110  a command a device answers, plus 2000 for each byte sent and
+ *          received (a joybus byte is 8 bits of 4 microseconds)
+ *   17121  a command nothing answers, plus 2000 for each byte sent: the PIF
+ *          waits for the reply before it gives up
+ *
+ * Call it after update_pif_read: an unanswered command has the error bit set
+ * in its receive length. The frame is walked as update_pif_read walks it. */
+uint32_t pif_read_cycles(const struct pif* pif)
+{
+   uint32_t cycles = 15030;
+   int i = 0, channel = 0;
+
+   while (i < PIF_RAM_SIZE && channel < 5)
+   {
+      const uint8_t tx = pif->ram[i++];
+
+      if (tx == 0x00)
+         cycles += (channel++ < 4) ? 1404 : 519;
+      else if (tx == 0xFF || tx == 0xB4 || tx == 0x56 || tx == 0xB8)
+         cycles += 847;
+      else if (tx & 0xC0)
+         break;
+      else
+      {
+         const uint8_t rx = (i < PIF_RAM_SIZE) ? pif->ram[i] : 0;
+
+         cycles += (rx & 0x80) ? 17121 + 2000 * tx : 12110 + 2000 * (tx + (rx & 0x3F));
+         i += 1 + tx + (rx & 0x3F);
+         channel++;
+      }
+   }
+   return cycles;
 }
 
 void update_pif_read(struct si_controller *si)

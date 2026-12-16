@@ -303,6 +303,10 @@ EXPORT int CALL API_PREFIX(GetState)(struct rsp_arch_state *state)
     state->pending_branch = cxd4_delay_pending;
     state->branch_target = cxd4_delay_pending ? FIT_IMEM(temp_PC) : 0;
     state->status_timeout = (uint32_t)MF_SP_STATUS_TIMEOUT;
+    if (cxd4_stalls)
+        rsp_timing_export(&cxd4_timing, &state->pipeline);
+    else
+        memset(&state->pipeline, 0, sizeof(state->pipeline));
     return 1;
 }
 
@@ -334,6 +338,7 @@ EXPORT void CALL API_PREFIX(SetState)(const struct rsp_arch_state *state)
     cxd4_delay_pending = state->pending_branch;
     if (cxd4_delay_pending) temp_PC = state->branch_target;
     MF_SP_STATUS_TIMEOUT = (int)state->status_timeout;
+    rsp_timing_import(&cxd4_timing, &state->pipeline);
 }
 
 NOINLINE void message(const char* body)

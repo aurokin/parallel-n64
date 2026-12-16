@@ -126,8 +126,10 @@ static const char rdp_trailer_magic[4] = { 'P', 'R', 'D', 'P' };
 #define RDP_TRAILER_SIZE 12u
 
 /* The queue already contains the next slice deadline. PRTS preserves the
- * position within that interval and the fractional issue clock. */
-#define SLICE_CHUNK_SIZE 24u
+ * position within that interval and the fractional issue clock, and with
+ * stall timing (version 2) the RSP's pipeline history. */
+#define SLICE_PAYLOAD 12u
+#define SLICE_CHUNK_SIZE (12u + SLICE_PAYLOAD + (g_dev.sp.stalls ? RSP_PIPELINE_PAYLOAD : 0u))
 void (*savestate_live_rdp_get)(unsigned char *) = NULL;
 void (*savestate_live_rdp_set)(const unsigned char *) = NULL;
 static size_t slice_chunk_size(void)
@@ -149,6 +151,13 @@ static int pi_write_pending(void)
 {
    return (g_dev.pi.regs[PI_STATUS_REG] & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY)) == PI_STATUS_IO_BUSY;
 }
+
+static const char si_chunk_magic[4] = { 'P', 'R', 'S', 'I' };
+#define SI_CHUNK_VERSION 1u
+static const char vi_timing_chunk_magic[4] = { 'P', 'R', 'V', 'T' };
+#define VI_TIMING_CHUNK_VERSION 1u
+static const char ai_chunk_magic[4] = { 'P', 'R', 'A', 'I' };
+#define AI_CHUNK_VERSION 1u
 
 void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
 void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
@@ -230,6 +239,18 @@ static void write_le32(unsigned char *p, uint32_t v)
    p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
 }
 
+/* A machine time (main/master_clock.h), as a little-endian i64. */
+static mclock_t read_le_time(const unsigned char *p)
+{
+   return (mclock_t)((uint64_t)read_le32(p) | ((uint64_t)read_le32(p + 4) << 32));
+}
+
+static void write_le_time(unsigned char *p, mclock_t time)
+{
+   write_le32(p, (uint32_t)(uint64_t)time);
+   write_le32(p + 4, (uint32_t)((uint64_t)time >> 32));
+}
+
 static int all_zero(const unsigned char *p, size_t n)
 {
    while (n--)
@@ -240,10 +261,10 @@ static int all_zero(const unsigned char *p, size_t n)
 
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
- * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSP",
- * then "PRTS" and "PRRG" with the RSP time slice on, then "PRVI", "PRDC" and
- * "PRHR" when the renderer provides them. Returns the offset, from the queue
- * section at `queue`, of its end (where PRDP would be). */
+ * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
+ * "PRVT", "PRAI", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
+ * then "PRVI", "PRDC" and "PRHR" when the renderer provides them. Returns the
+ * offset, from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
    size_t offset = 0;
@@ -339,7 +360,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * hardcoded constant so it tracks the format. */
    {
       size_t full = savestates_get_m64p_size();
-      size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE + RSP_TRAILER_SIZE +
+      size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
+         SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE +
          SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE;
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
@@ -583,7 +605,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
 
    *r4300_next_interrupt() = GETDATA(curr, unsigned int);
    g_dev.vi.next_vi  = GETDATA(curr, unsigned int);
-   g_dev.vi.field    = GETDATA(curr, unsigned int);
+   g_dev.vi.raster.field = GETDATA(curr, unsigned int);
 
    /* The event queue is the final, variable-length section of the
     * serialized state (terminator included); a fixed 1024-byte copy
@@ -618,6 +640,67 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       if (!pi_bus)
          pi_finish_io_write(&g_dev.pi, &unknown);
    }
+   /* Without the chunk no read is in flight: cores that did not write it
+    * put a read's bytes in RDRAM when it was requested. */
+   {
+      const unsigned char *si_state = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, si_chunk_magic,
+               SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD);
+      g_dev.si.read_pending = si_state ? si_state[0] & 1 : 0;
+      g_dev.si.pif.cic_challenge = si_state ? si_state[1] & 1 : 0;
+   }
+   /* A state made without device time has no raster (no chunk, or one at its
+    * idle values: a raster's next event is never at time zero) and one
+    * pending VI event, the vertical interrupt of a machine that had none.
+    * With device time a field starts there. */
+   {
+      const unsigned char *raster = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, vi_timing_chunk_magic,
+               VI_TIMING_CHUNK_VERSION, SAVESTATE_VI_TIMING_PAYLOAD);
+      mclock_t field_start = 0;
+      uint32_t flags;
+
+      if (g_dev.vi.device_time && (!raster || read_le_time(raster + 16) == 0))
+      {
+         raster = NULL;
+         if (!scheduled_event_time(VI_INT, &field_start))
+            field_start = 0;
+      }
+      flags = raster ? read_le32(raster + 24) : 0;
+      g_dev.vi.raster.line       = raster ? read_le32(raster) : 0;
+      g_dev.vi.raster.remainder  = raster ? read_le32(raster + 4) : 0;
+      g_dev.vi.raster.line_start = raster ? read_le_time(raster + 8) : field_start;
+      g_dev.vi.next_event        = raster ? read_le_time(raster + 16) : field_start;
+      g_dev.vi.field_ended       = flags & 1;
+      g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
+   }
+   /* The body restores both buffer addresses from AI_DRAM_ADDR, as the main
+    * line does; device time needs the buffers' own. */
+   {
+      const unsigned char *ai = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, ai_chunk_magic,
+               AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD);
+      mclock_t end;
+
+      if (ai && g_dev.ai.device_time)
+      {
+         g_dev.ai.fifo[0].address = read_le32(ai);
+         g_dev.ai.fifo[1].address = read_le32(ai + 4);
+      }
+      g_dev.ai.dma_end   = ai ? read_le_time(ai + 8) : 0;
+      g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
+      g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;
+
+      /* A buffer in flight in a state made without device time (no end
+       * time) ends at its AI event, and the body's duration for it is in
+       * Count: the buffers behind it are timed from that end. */
+      if (g_dev.ai.device_time && g_dev.ai.dma_end == 0 && scheduled_event_time(AI_INT, &end))
+      {
+         const uint64_t duration = (uint64_t)mclock_from_count(g_dev.ai.fifo[0].duration);
+         g_dev.ai.dma_end = end;
+         g_dev.ai.fifo[0].duration = duration < UINT32_MAX ? (uint32_t)duration : UINT32_MAX;
+      }
+   }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
     * has: the lock is dropped and the live RSP registers are kept. */
@@ -625,8 +708,14 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.sp.rsp_task_locked = 0;
    g_dev.sp.active = 0;
    if (g_dev.sp.timeslice) {
+      /* Either version's first three fields are the same. Version 1 has no
+       * pipeline history; the RSP then resumes with an idle pipeline. */
       const unsigned char *slice = chunks > remaining ? NULL :
-         find_chunk(curr + chunks, remaining - chunks, "PRTS", 1, 12);
+         find_chunk(curr + chunks, remaining - chunks, "PRTS", 2, SLICE_PAYLOAD + RSP_PIPELINE_PAYLOAD);
+      if (g_dev.sp.stalls)
+         rsp_pipeline_apply(slice ? slice + SLICE_PAYLOAD : NULL);
+      if (!slice && chunks <= remaining)
+         slice = find_chunk(curr + chunks, remaining - chunks, "PRTS", 1, SLICE_PAYLOAD);
       if (slice && has_interrupt_event(RSP_SLICE_INT)) {
          g_dev.sp.active = 1;
          g_dev.sp.last_count = cp0_regs[CP0_COUNT_REG] - read_le32(slice);
@@ -702,6 +791,36 @@ static int write_chunk(savestate_writer *writer, const char tag[4], uint32_t ver
    write_le32(at + 4, version);
    write_le32(at + 8, (uint32_t)payload);
    return fill(at + 12, payload);
+}
+
+static int fill_si_state(unsigned char *payload, size_t size)
+{
+   memset(payload, 0, size);
+   payload[0] = g_dev.si.read_pending != 0;
+   payload[1] = g_dev.si.pif.cic_challenge != 0;
+   return 1;
+}
+
+static int fill_vi_timing(unsigned char *payload, size_t size)
+{
+   (void)size;
+   write_le32(payload, g_dev.vi.raster.line);
+   write_le32(payload + 4, g_dev.vi.raster.remainder);
+   write_le_time(payload + 8, g_dev.vi.raster.line_start);
+   write_le_time(payload + 16, g_dev.vi.next_event);
+   write_le32(payload + 24, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8));
+   return 1;
+}
+
+static int fill_ai_state(unsigned char *payload, size_t size)
+{
+   (void)size;
+   write_le32(payload, g_dev.ai.fifo[0].address);
+   write_le32(payload + 4, g_dev.ai.fifo[1].address);
+   write_le_time(payload + 8, g_dev.ai.dma_end);
+   write_le32(payload + 16, g_dev.ai.remainder);
+   write_le32(payload + 20, g_dev.ai.carry != 0);
+   return 1;
 }
 
 static int fill_dp_ingest(unsigned char *payload, size_t size)
@@ -943,7 +1062,7 @@ static int savestates_write_m64p(savestate_writer *writer)
 
    WRITEDATA(writer, unsigned int, *r4300_next_interrupt());
    WRITEDATA(writer, unsigned int, g_dev.vi.next_vi);
-   WRITEDATA(writer, unsigned int, g_dev.vi.field);
+   WRITEDATA(writer, unsigned int, g_dev.vi.raster.field);
 
    /* A fixed-size section, so every state of a configuration has the same
     * size (retro_serialize_size is asked once for rewind and netplay buffers)
@@ -997,6 +1116,14 @@ static int savestates_write_m64p(savestate_writer *writer)
       WRITEARRAY(writer, chunk, unsigned char, SAVESTATE_PI_CHUNK_SIZE);
    }
 
+   if (!write_chunk(writer, si_chunk_magic, SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD, fill_si_state))
+      return 0;
+   if (!write_chunk(writer, vi_timing_chunk_magic, VI_TIMING_CHUNK_VERSION, SAVESTATE_VI_TIMING_PAYLOAD,
+            fill_vi_timing))
+      return 0;
+   if (!write_chunk(writer, ai_chunk_magic, AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD, fill_ai_state))
+      return 0;
+
    {
       /* Always present, so identical moments give identical files; the
        * plugin refuses if its state is not architectural at this point. */
@@ -1007,14 +1134,17 @@ static int savestates_write_m64p(savestate_writer *writer)
    }
 
    if (g_dev.sp.timeslice) {
-      unsigned char chunk[SLICE_CHUNK_SIZE] = { 'P', 'R', 'T', 'S' };
-      write_le32(chunk + 4, 1);
-      write_le32(chunk + 8, 12);
+      unsigned char chunk[12u + SLICE_PAYLOAD + RSP_PIPELINE_PAYLOAD] = { 'P', 'R', 'T', 'S' };
+      write_le32(chunk + 4, g_dev.sp.stalls ? 2 : 1);
+      write_le32(chunk + 8, SLICE_CHUNK_SIZE - 12u);
       if (writer->data && g_dev.sp.active) {
          write_le32(chunk + 12, r4300_cp0_regs()[CP0_COUNT_REG] - g_dev.sp.last_count);
          write_le32(chunk + 16, g_dev.sp.phase);
          write_le32(chunk + 20, g_dev.sp.graphics);
       }
+      /* A halted RSP keeps its history too: it resumes from it. */
+      if (writer->data && g_dev.sp.stalls && !rsp_pipeline_write(chunk + 12 + SLICE_PAYLOAD))
+         return 0;
       WRITEARRAY(writer, chunk, unsigned char, SLICE_CHUNK_SIZE);
       if (savestate_live_rdp_get) {
          unsigned char render[12u + SAVESTATE_LIVE_RDP_PAYLOAD] = { 'P', 'R', 'R', 'G' };

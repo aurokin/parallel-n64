@@ -728,9 +728,10 @@ static void nmi_int_handler(void)
    g_gs_vi_counter = 0;
    init_interrupt();
 
-   g_dev.vi.delay = g_dev.vi.next_vi = 5000;
-   add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
+   vi_restart(&g_dev.vi);
 
+   /* The SI transfer in flight went with the event queue. */
+   si_drop_transfer(&g_dev.si);
    /* clear the audio status register so that subsequent write_ai() calls will work properly */
    g_dev.ai.regs[AI_STATUS_REG] = 0;
    /* set ErrorEPC with the last instruction address */
@@ -828,7 +829,9 @@ static unsigned run_idle_private(void)
    consumed = rsp.runPrivate(maximum);
    if (consumed != maximum)
    {
-      /* The first wake whose budget reaches the stopping instruction. */
+      /* The first wake whose budget reaches the stopping instruction. With
+       * stall timing the private run has already spent the clocks that
+       * instruction waits, so it is one clock away there too. */
       unsigned first_barrier = 3 * (consumed + 1);
       steps = first_barrier <= initial_ticks ? 0 :
               (first_barrier - initial_ticks + 4 * stride - 1) / (4 * stride);
@@ -912,10 +915,12 @@ void gen_interrupt(void)
       case VI_INT:
          rdp_sync_clock(&g_dev.dp, g_cp0_regs[CP0_COUNT_REG]);
          remove_interrupt_event();
-         vi_vertical_interrupt_event(&g_dev.vi);
-         /* The frame ends here; the frontend gets control below, or once the
-          * instruction (or branch) running this check has finished. */
-         frame_end_pending = 1;
+         /* When a field ends the frame ends: the frontend gets control
+          * below, or once the instruction (or branch) running this check has
+          * finished. With device time the VI's other event, an interrupt
+          * line, ends nothing. */
+         if (vi_vertical_interrupt_event(&g_dev.vi))
+            frame_end_pending = 1;
          break;
 
       case COMPARE_INT:

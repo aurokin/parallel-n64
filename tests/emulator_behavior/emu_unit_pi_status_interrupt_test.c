@@ -12,6 +12,8 @@ int g_rom_size;
 void cp0_update_count(void) {}
 static unsigned pending;
 void add_interrupt_event(int type, unsigned int delay) { (void)type; (void)delay; ++pending; }
+/* Device time's call; it is off here. */
+void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; assert(!"device time is off"); }
 void remove_event(int type) { (void)type; assert(pending); --pending; }
 int has_interrupt_event(int type) { (void)type; return pending != 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { cpu->mi.regs[MI_INTR_REG] |= intr; }

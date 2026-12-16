@@ -93,6 +93,7 @@ void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
 /* The PRMC payload the load handed to the queue, or NULL for none. */
 static const unsigned char *clock_loaded;
+int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock)
 {
     (void)serviced;
@@ -162,8 +163,8 @@ int main(void)
     }
     assert(sizes[0] == sizes[1] && sizes[1] == sizes[2]);
     size = sizes[0];
-    /* no renderer: PRCP, PRMC, PRPI, PRSP and PRIQ */
-    queue_at = size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE - SAVESTATE_PI_CHUNK_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
+    /* no renderer: PRCP, PRMC, PRPI, the device chunks, PRSP and PRIQ */
+    queue_at = size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE - SAVESTATE_DEVICE_CHUNKS_SIZE - SAVESTATE_PI_CHUNK_SIZE - CLOCK_CHUNK - (12 + CP0_SAVESTATE_PAYLOAD) - EVENT_QUEUE_SAVE_SIZE;
 
     /* Equal machine states give equal bytes, whatever was in the buffer; the
      * section is zero after the terminator. */
@@ -177,7 +178,9 @@ int main(void)
     assert(memcmp(data + queue_at + EVENT_QUEUE_SAVE_SIZE, "PRCP", 4) == 0);
     assert(memcmp(data + clock_at, "PRMC\1\0\0\0", 8) == 0);
     assert(memcmp(data + clock_at + CLOCK_CHUNK, "PRPI", 4) == 0);
-    assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE, "PRSI", 4) == 0);
+    assert(memcmp(data + clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE + SAVESTATE_DEVICE_CHUNKS_SIZE, "PRSP", 4) == 0);
+    assert(clock_at + CLOCK_CHUNK + SAVESTATE_PI_CHUNK_SIZE + SAVESTATE_DEVICE_CHUNKS_SIZE == size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE, "PRIQ\1\0\0\0\1\0\0\0", 12) == 0);
     free(again);
 

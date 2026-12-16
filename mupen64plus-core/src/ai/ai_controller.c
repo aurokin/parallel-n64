@@ -23,7 +23,9 @@
 #include "ai_controller.h"
 
 #include "api/audio_backend.h"
+#include "main/device_time.h"
 #include "memory/memory.h"
+#include "r4300/interrupt.h"
 #include "r4300/r4300_core.h"
 #include "ri/ri_controller.h"
 #include "vi/vi_controller.h"
@@ -33,7 +35,13 @@
 enum
 {
    AI_STATUS_BUSY = 0x40000000,
-   AI_STATUS_FULL = 0x80000000
+   AI_STATUS_FULL = 0x80000000,
+
+   /* With device time: the bits a read adds, and the registers' widths. */
+   AI_STATUS_ENABLED = 0x02000000,
+   AI_STATUS_ONES    = 0x01100000,
+   AI_LENGTH_MASK    = 0x0003fff8,
+   AI_DACRATE_MASK   = 0x00003fff
 };
 
 void init_ai(struct ai_controller* ai,
@@ -68,6 +76,20 @@ static uint32_t get_remaining_dma_length(struct ai_controller* ai)
       return 0;
 
    cp0_update_count();
+
+   /* With device time the buffer's duration and what is left of it are in
+    * master units. */
+   if (ai->device_time)
+   {
+      const mclock_t now = master_clock_now();
+      mclock_t end;
+
+      if (!scheduled_event_time(AI_INT, &end) || end <= now)
+         return 0;
+      dma_length = (uint64_t)(end - now) * ai->fifo[0].length / ai->fifo[0].duration;
+      return dma_length & ~7;
+   }
+
    next_ai_event          = get_event(AI_INT);
 
    if (next_ai_event == 0)
@@ -88,7 +110,9 @@ static unsigned int get_dma_duration(struct ai_controller* ai)
 {
    unsigned int samples_per_sec = ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
    unsigned int bytes_per_sample = 4; /* XXX: assume 16bit stereo - should depends on bitrate instead */
-   unsigned int cpu_counts_per_sec = ai->vi->delay * ai->vi->expected_refresh_rate; /* estimate cpu counts/sec using VI */
+   /* estimate cpu counts/sec using VI; the VI's raster keeps no period */
+   unsigned int cpu_counts_per_sec = ai->vi->device_time ? (unsigned int)(MCLOCK_HZ / MCLOCK_PER_COUNT)
+      : ai->vi->delay * ai->vi->expected_refresh_rate;
 
    uint64_t bytes_per_sec = (uint64_t)bytes_per_sample * samples_per_sec;
 
@@ -124,6 +148,113 @@ static void do_dma(struct ai_controller* ai, const struct ai_dma* dma)
    /* schedule end of dma event */
    cp0_update_count();
    add_interrupt_event(AI_INT, dma->duration);
+}
+
+/* Device time: the AI as the DAC clocks it.
+ *
+ * Without the development switch (main/device_time.h) the AI keeps the main
+ * line's behaviour: a buffer lasts its length at a rate estimated from the
+ * VI period, and the interrupt comes at the end of every buffer.
+ *
+ * A buffer of N stereo samples lasts N x (DACRATE + 1) video clock cycles.
+ * The interrupt is raised when a DMA starts: at the length write that finds
+ * the AI idle, and when the buffer waiting behind the one in progress takes
+ * over. Nothing is raised when the last buffer runs out. Back-to-back
+ * buffers are timed from one another's ends and carry the fraction of a
+ * master unit, so audio neither drifts nor depends on when the event was
+ * handled. A zero-length DMA raises its interrupt and ends a sample later.
+ * The longest buffer (65,534 samples at the slowest DAC rate, 22.1 s) is
+ * inside what the body's 32-bit duration and the scheduler hold.
+ *
+ * Not modelled: AI_CONTROL's DMA enable holding a buffer back (the bit is
+ * only reported in AI_STATUS), and a DACRATE change within a buffer. */
+static void start_dma(struct ai_controller* ai, int from_idle)
+{
+   const uint64_t samples = ai->fifo[0].length / 4;
+   const uint64_t cycles  = (samples != 0 ? samples : 1)
+      * (uint64_t)(1 + (ai->regs[AI_DACRATE_REG] & AI_DACRATE_MASK));
+   uint64_t remainder;
+   mclock_t duration;
+
+   if (ai->carry)
+      ai->fifo[0].address = (ai->fifo[0].address + 0x2000) & UINT32_C(0x00fffff8);
+   ai->carry = 0;
+
+   /* lazy initialization of sample format */
+   if (ai->samples_format_changed)
+   {
+      unsigned int frequency = (ai->regs[AI_DACRATE_REG] == 0)
+         ? 44100 /* default sample rate */
+         : ai->vi->clock / (1 + ai->regs[AI_DACRATE_REG]);
+
+      unsigned int bits      = (ai->regs[AI_BITRATE_REG] == 0)
+         ? 16 /* default bit rate */
+         : 1 + ai->regs[AI_BITRATE_REG];
+
+      ai->set_audio_format(ai, frequency, bits);
+
+      ai->samples_format_changed = 0;
+   }
+   ai->last_read = ai->fifo[0].length;
+
+   cp0_update_count();
+   if (from_idle)
+   {
+      ai->dma_end   = master_clock_now();
+      ai->remainder = 0;
+   }
+   remainder = ai->remainder;
+   duration  = mclock_from_clock(cycles, ai->vi->clock, &remainder);
+   ai->fifo[0].duration = (unsigned int)duration;
+   ai->remainder = (unsigned int)remainder;
+   ai->dma_end  += duration;
+
+   /* An end already past (the event that ended the last buffer ran late and
+    * this one is short) is due now. */
+   schedule_event_at(AI_INT, ai->dma_end);
+}
+
+/* A length write with device time: the length register holds 18 bits. */
+static void set_length(struct ai_controller* ai)
+{
+   const uint32_t address = ai->regs[AI_DRAM_ADDR_REG] & UINT32_C(0x00fffff8);
+
+   ai->regs[AI_LEN_REG] &= AI_LENGTH_MASK;
+
+   if (ai->regs[AI_STATUS_REG] & AI_STATUS_BUSY)
+   {
+      ai->fifo[1].address = address;
+      ai->fifo[1].length  = ai->regs[AI_LEN_REG];
+      ai->regs[AI_STATUS_REG] |= AI_STATUS_FULL;
+   }
+   else
+   {
+      ai->fifo[0].address = address;
+      ai->fifo[0].length  = ai->regs[AI_LEN_REG];
+      ai->regs[AI_STATUS_REG] |= AI_STATUS_BUSY;
+      start_dma(ai, 1);
+      signal_rcp_interrupt(ai->r4300, MI_INTR_AI);
+   }
+}
+
+/* The DMA in progress has ended, with device time. */
+static void end_dma(struct ai_controller* ai)
+{
+   ai->carry = ai->fifo[0].length != 0
+      && ((ai->fifo[0].address + ai->fifo[0].length) & 0x1fff) == 0;
+
+   if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
+   {
+      ai->fifo[0].address = ai->fifo[1].address;
+      ai->fifo[0].length  = ai->fifo[1].length;
+      ai->regs[AI_STATUS_REG] &= ~AI_STATUS_FULL;
+      start_dma(ai, 0);
+      raise_rcp_interrupt(ai->r4300, MI_INTR_AI);
+   }
+   else
+   {
+      ai->regs[AI_STATUS_REG] &= ~AI_STATUS_BUSY;
+   }
 }
 
 /* Fill the next FIFO entry in the DMA engine. */
@@ -176,6 +307,7 @@ void poweron_ai(struct ai_controller* ai)
 {
     memset(ai->regs, 0, AI_REGS_COUNT*sizeof(uint32_t));
     memset(ai->fifo, 0, AI_DMA_FIFO_SIZE*sizeof(struct ai_dma));
+    ai->dma_end = ai->remainder = ai->carry = 0;
     ai->samples_format_changed = 0;
     ai->audio_pos = 0;
 	  ai->last_read = 0;
@@ -207,7 +339,18 @@ int read_ai_regs(void* opaque, uint32_t address, uint32_t* value)
     struct ai_controller* ai = (struct ai_controller*)opaque;
     uint32_t reg = AI_REG(address);
 
-    if (reg == AI_LEN_REG)
+    if (reg == AI_STATUS_REG && ai->device_time)
+    {
+       /* Bit 0 repeats full, two bits always read 1, and bit 25 is
+        * AI_CONTROL's DMA enable. */
+       *value = (ai->regs[AI_STATUS_REG] & (AI_STATUS_BUSY | AI_STATUS_FULL)) | AI_STATUS_ONES;
+       if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
+          *value |= 1;
+       if (ai->regs[AI_CONTROL_REG] & 1)
+          *value |= AI_STATUS_ENABLED;
+    }
+    /* With device time the write-only registers read as the length. */
+    else if (reg == AI_LEN_REG || (ai->device_time && reg < AI_REGS_COUNT))
     {
        *value = get_remaining_dma_length(ai);
        if (*value < ai->last_read)
@@ -236,7 +379,8 @@ int write_ai_regs(void* opaque, uint32_t address,
    {
       case AI_DRAM_ADDR_REG:
          ai->regs[AI_DRAM_ADDR_REG] = MASKED_WRITE(&ai->regs[AI_DRAM_ADDR_REG], value, mask);
-         if (ai->fixed_audio_pos)
+         /* The per-game fixed position is the main line's. */
+         if (ai->fixed_audio_pos && !ai->device_time)
 	 {
              if (ai->audio_pos == 0)
                  ai->audio_pos = ai->regs[AI_DRAM_ADDR_REG];
@@ -249,7 +393,10 @@ int write_ai_regs(void* opaque, uint32_t address,
          if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
             return 0;
          ai->regs[AI_LEN_REG] = MASKED_WRITE(&ai->regs[AI_LEN_REG], value, mask);
-         fifo_push(ai);
+         if (ai->device_time)
+            set_length(ai);
+         else
+            fifo_push(ai);
          return 0;
 
       case AI_STATUS_REG:
@@ -279,7 +426,13 @@ void ai_end_of_dma_event(struct ai_controller* ai)
       ai_push_span(ai, diff, ai->last_read);
       ai->last_read = 0;
    } 
- 
+
+   if (ai->device_time)
+   {
+      end_dma(ai);
+      return;
+   }
+
    fifo_pop(ai);
    raise_rcp_interrupt(ai->r4300, MI_INTR_AI);
 }

@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "api/m64p_types.h"
+#include "main/master_clock.h"
 
 #ifndef VI_REG
 #define VI_REG(a) ((a & 0xFFFF) >> 2)
@@ -51,16 +52,36 @@ enum vi_registers
     VI_REGS_COUNT
 };
 
+/* Where the raster is. Without device time only `field` is used. */
+struct vi_raster
+{
+    unsigned int line;        /* line of the field, from 0 */
+    unsigned int field;       /* VI_V_CURRENT bit 0 */
+    unsigned int leap;        /* the field's place in the five-field leap pattern */
+    mclock_t line_start;      /* machine time the line began at */
+    unsigned int remainder;   /* fraction of a master unit carried, in 1/clock units */
+};
+
 struct vi_controller
 {
     uint32_t regs[VI_REGS_COUNT];
-    unsigned int field;
+    struct vi_raster raster;
 
     unsigned int clock;
     unsigned int expected_refresh_rate;
 
+    /* The main line's field period and the Count of its next VI event;
+     * unused with device time. */
     unsigned int delay;
     unsigned int next_vi;
+    /* Device time: machine time of the next raster event. Zero until a
+     * raster has been started. */
+    mclock_t next_event;
+    /* A field has ended and the frontend has not been given its frame. */
+    unsigned int field_ended;
+
+    /* Development switch (main/device_time.h): the raster state machine. */
+    unsigned int device_time;
 
     struct r4300_core* r4300;
 };
@@ -78,6 +99,14 @@ void poweron_vi(struct vi_controller* vi);
 int read_vi_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_vi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
-void vi_vertical_interrupt_event(struct vi_controller* vi);
+/* The TV standard's field rate, as the video clock gives it. */
+double vi_field_rate_from_tv_standard(m64p_system_type tv_standard);
+
+/* Starts the VI's events after power-on or a reset that emptied the queue. */
+void vi_restart(struct vi_controller* vi);
+
+/* Handles the VI event. Returns whether a field ended, which is when the
+ * frontend takes the frame. */
+int vi_vertical_interrupt_event(struct vi_controller* vi);
 
 #endif

@@ -160,6 +160,19 @@ target_include_directories(emu_unit_vi_timing_test PRIVATE
 target_compile_features(emu_unit_vi_timing_test PRIVATE c_std_99)
 add_test(NAME emu.unit.vi_timing COMMAND emu_unit_vi_timing_test)
 
+add_executable(emu_unit_vi_raster_test
+  emu_unit_vi_raster_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/vi/vi_controller.c"
+)
+target_include_directories(emu_unit_vi_raster_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/include"
+)
+target_compile_features(emu_unit_vi_raster_test PRIVATE c_std_99)
+add_test(NAME emu.unit.vi_raster COMMAND emu_unit_vi_raster_test)
+
 add_executable(emu_unit_rom_timing_test
   emu_unit_rom_timing_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/rom.c"
@@ -277,6 +290,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   target_link_libraries(emu_unit_rsp_jit_differential_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_jit_differential COMMAND emu_unit_rsp_jit_differential_test)
   set_tests_properties(emu.unit.rsp_jit_differential PROPERTIES TIMEOUT 120)
+
+  # Compare both LLE RSPs at every stall timing boundary.
+  add_executable(emu_unit_rsp_stall_timing_test
+    emu_unit_rsp_stall_timing_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    ${parallel_rsp_sources})
+  target_include_directories(emu_unit_rsp_stall_timing_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_stall_timing_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_stall_timing_test PRIVATE -msse2 -fcommon -O2)
+  target_link_libraries(emu_unit_rsp_stall_timing_test PRIVATE emu_asmjit pthread)
+  add_test(NAME emu.unit.rsp_stall_timing COMMAND emu_unit_rsp_stall_timing_test)
+  set_tests_properties(emu.unit.rsp_stall_timing PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)
@@ -896,6 +929,24 @@ target_include_directories(emu_unit_ai_dma_bounds_test PRIVATE
 target_compile_features(emu_unit_ai_dma_bounds_test PRIVATE c_std_99)
 add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 
+add_executable(emu_unit_device_time_switch_test
+  emu_unit_device_time_switch_test.c)
+target_include_directories(emu_unit_device_time_switch_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+target_compile_features(emu_unit_device_time_switch_test PRIVATE c_std_99)
+add_test(NAME emu.unit.device_time_switch COMMAND emu_unit_device_time_switch_test)
+
+add_executable(emu_unit_ai_device_time_test
+  emu_unit_ai_device_time_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
+target_include_directories(emu_unit_ai_device_time_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_ai_device_time_test PRIVATE c_std_99)
+add_test(NAME emu.unit.ai_device_time COMMAND emu_unit_ai_device_time_test)
+
 add_executable(emu_unit_pi_dma_bounds_test
   emu_unit_pi_dma_bounds_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/sram.c"
@@ -1081,6 +1132,35 @@ target_include_directories(emu_unit_pi_cart_io_test PRIVATE
   "${CMAKE_SOURCE_DIR}/libretro")
 target_compile_features(emu_unit_pi_cart_io_test PRIVATE c_std_99)
 add_test(NAME emu.unit.pi_cart_io COMMAND emu_unit_pi_cart_io_test)
+
+add_executable(emu_unit_si_transfer_time_test
+  emu_unit_si_transfer_time_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/si_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/pif.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
+target_include_directories(emu_unit_si_transfer_time_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_definitions(emu_unit_si_transfer_time_test PRIVATE M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__)
+target_compile_features(emu_unit_si_transfer_time_test PRIVATE c_std_99)
+add_test(NAME emu.unit.si_transfer_time COMMAND emu_unit_si_transfer_time_test)
+
+add_executable(emu_unit_pi_dma_time_test
+  emu_unit_pi_dma_time_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/pi_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/cart_rom.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/is_viewer.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/pi/flashram.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")
+target_include_directories(emu_unit_pi_dma_time_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_pi_dma_time_test PRIVATE c_std_99)
+add_test(NAME emu.unit.pi_dma_time COMMAND emu_unit_pi_dma_time_test)
 
 add_executable(emu_unit_pi_status_interrupt_test
   emu_unit_pi_status_interrupt_test.c
@@ -1336,7 +1416,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
   endif()
   foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
-    reset_code frontend_rdram_code)
+    reset_code frontend_rdram_code device_time_savestate)
     if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
       continue()
     endif()

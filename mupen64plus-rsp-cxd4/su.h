@@ -138,6 +138,12 @@ int stage;
 extern int temp_PC;
 extern int cxd4_delay_pending;
 void cxd4_run_slice(unsigned cycles);
+
+/* RSP pipeline timing for the slice loop (rsp/rsp_timing.h in the core). */
+#include "../mupen64plus-core/src/rsp/rsp_timing.h"
+extern int cxd4_stalls;
+extern struct rsp_timing cxd4_timing;
+void cxd4_set_stall_timing(int enabled);
 #ifdef WAIT_FOR_CPU_HOST
 extern int MFC0_count[32];
 /* Keep one C0 MF status read count for each scalar register. */

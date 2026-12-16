@@ -82,6 +82,34 @@ takes more than a day of serial runs.
 8. **Value-only fixes** (register contents, bus behaviour, exception state)
    are outside epochs and keep landing as they are ready.
 
+## Amendment (2026-12-14): the PI's member brings RSP timing
+
+The diagnostic switch of decision 6 no longer offers PI device time alone.
+`PARALLEL_N64_DEVICE_TIME` naming `pi` (alone, in a list, or as `1`/`all`)
+also turns on the RSP time slice and its pipeline stall timing, and the core
+logs `Device time: pi implies RSP time slice and stalls; enabled.` An
+explicit off beside it (`PARALLEL_N64_RSP_TIMESLICE` set to anything but `1`,
+or `PARALLEL_N64_RSP_STALLS=0`) is refused with a warning and both stay on.
+The `si`, `ai` and `vi` members and the two RSP switches without `pi` keep
+their meanings, and with nothing set the core is unchanged.
+
+Why: with the PI alone, IPL3's boot load takes console bus time while the RSP
+runs flat, without the stalls that make its wait loop as patient as a
+console's. The RSP gives up first. On the integration branch Donkey Kong 64
+booted to a blank screen and Banjo-Tooie froze near-static by frame 4,800
+with the PI alone, and both booted with every switch off. A console never has
+the one without the other, so the combination shows nothing about a title
+and only produces false failures. The other three members have no such
+dependency.
+
+Why the PI's member implies the rest instead of a new member meaning "PI and
+RSP timing": `pi` keeps the one name it has, `all` needs no special case, and
+no spelling of the switches can produce the invalid combination. The rule is
+one function (`device_time_switches` in `main/device_time.h`) with its own
+unit test. Savestates follow the resolved setting through the existing slice
+and stall flags (`PRTS` version 2), as they would had both RSP switches been
+set by hand.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

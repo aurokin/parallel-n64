@@ -26,6 +26,30 @@ int cxd4_budgeted;
 int cxd4_delay_pending;
 static unsigned remaining;
 
+/* With stall timing a slice's budget is RSP clocks and each instruction
+ * costs what the pipeline model says; without it, one unit each. */
+int cxd4_stalls;
+struct rsp_timing cxd4_timing;
+
+void cxd4_set_stall_timing(int enabled)
+{
+    if (enabled && !cxd4_stalls)
+        rsp_timing_reset(&cxd4_timing);
+    cxd4_stalls = enabled;
+}
+
+/* Charges the instruction at PC to the slice budget before it is fetched,
+ * or leaves through `out` when the budget does not reach it. `taken` marks
+ * the delay slot of a branch on its way to temp_PC. */
+#define RSP_CHARGE(taken, out) do { \
+        if (!cxd4_budgeted) break; \
+        if (!cxd4_stalls) { \
+            if (remaining-- == 0) out; \
+        } else if (rsp_timing_account(&cxd4_timing, (const uint32_t *)(const void *)IMEM, \
+                       PC, &remaining, (taken), (uint32_t)temp_PC, 0) != RSP_TIMING_ISSUE) \
+            out; \
+    } while (0)
+
 u32 SR[32];
 typedef VECTOR_OPERATION(*p_vector_func)(v16, v16);
 

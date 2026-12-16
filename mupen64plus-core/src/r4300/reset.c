@@ -55,8 +55,7 @@ void reset_hard(void)
    next_interrupt = 624999;
    init_interrupt();
 
-   g_dev.vi.delay = g_dev.vi.next_vi = 5000;
-   add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
+   vi_restart(&g_dev.vi);
 
    /* poweron_device zeroed RDRAM, so no decoded code survives. The block JIT
     * runs under CORE_PURE_INTERPRETER and keeps blocks of its own. */

@@ -30,6 +30,8 @@
 #include "is_viewer.h"
 #include "sram.h"
 #include "../dd/dd_rom.h"
+#include "../main/device_time.h"
+#include "../r4300/interrupt.h"
 
 #ifndef PI_REG
 #define PI_REG(a) ((a & 0xffff) >> 2)
@@ -54,6 +56,19 @@ enum pi_registers
     PI_BSD_DOM2_PGS_REG,
     PI_BSD_DOM2_RLS_REG,
     PI_REGS_COUNT
+};
+
+/* How long a CPU write to the PI bus (cartridge, IS-Viewer) keeps the PI
+ * IO-busy. The main line's figure is 0x1000 Count. A console takes 134 RCP
+ * cycles from the store to IO-busy clearing (n64-systembench's "PI IO W"
+ * row); n64-systemtest's hardware "Temp value decay" test agrees: the written
+ * value is still on the bus after 10 iterations of a 3-instruction loop and
+ * gone after 110. The console figure was measured with the domain 1 timing
+ * every commercial header sets and is not yet derived from the registers. */
+enum
+{
+   PI_IO_WRITE_LEGACY_COUNT = 0x1000,
+   PI_IO_WRITE_CYCLES       = 134
 };
 
 enum pi_status
@@ -81,6 +96,9 @@ struct pi_controller
 
     int use_flashram;
 
+    /* Development switch (main/device_time.h): durations from the bus. */
+    unsigned int device_time;
+
     struct r4300_core* r4300;
     struct ri_controller *ri;
 };
@@ -104,6 +122,16 @@ int validate_pi_request(struct pi_controller* pi);
  * flight, completes it and stores the value it put on the bus in *latch.
  * Returns 0, leaving *latch alone, when no CPU write is pending. */
 int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch);
+
+/* Schedules the end of a CPU write to the PI bus. The caller has set IO-busy
+ * and brought Count up to date. */
+static inline void pi_schedule_io_write_end(const struct pi_controller* pi)
+{
+   if (pi->device_time)
+      schedule_event(PI_INT, mclock_from_rcp(PI_IO_WRITE_CYCLES));
+   else
+      add_interrupt_event(PI_INT, PI_IO_WRITE_LEGACY_COUNT);
+}
 
 void pi_end_of_dma_event(struct pi_controller* pi);
 

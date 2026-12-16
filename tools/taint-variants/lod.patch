@@ -1,8 +1,8 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index dbb998afe9cd2d16111ed0dcbb2d5e68ad3b5c1c..d3ad9b1ad33e02b1f0796095117e6bd060ed5234 100644
+index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f309d5412350265a8db5dd538e603f2810543788 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-@@ -1123,6 +1123,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
+@@ -1124,6 +1124,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
  	return vi.get_frame_state();
  }
  
@@ -30,7 +30,7 @@ index dbb998afe9cd2d16111ed0dcbb2d5e68ad3b5c1c..d3ad9b1ad33e02b1f0796095117e6bd0
  void CommandProcessor::set_vi_frame_state(const VIFrameState &state)
  {
  	vi.restore_frame_state(state);
-@@ -1354,10 +1375,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+@@ -1355,10 +1376,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -106,10 +106,10 @@ index dbb998afe9cd2d16111ed0dcbb2d5e68ad3b5c1c..d3ad9b1ad33e02b1f0796095117e6bd0
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index 91e2ac60adf00ce8613465fd245f26a37d1512e7..96006e32d508e86609ff4fcc9a999e6d3978eb87 100644
+index b6dfef8ac199004e16a4f4c9f5d3b656cdba24c9..e516d9803282195d73a40fc898223aaf2f641ae3 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-@@ -150,6 +150,21 @@ public:
+@@ -153,6 +153,21 @@ public:
  	// thread that calls scanout(); see VideoInterface::restore_frame_state().
  	const VIFrameState &get_vi_frame_state() const;
  	void set_vi_frame_state(const VIFrameState &state);
@@ -131,7 +131,7 @@ index 91e2ac60adf00ce8613465fd245f26a37d1512e7..96006e32d508e86609ff4fcc9a999e6d
  	// Returns the RDP and VI to the state a freshly constructed processor has:
  	// RDP registers, tiles, TMEM, hidden RDRAM, the noise count, the upscaled
  	// copies of RDRAM and the VI frame state with its previous image. Options,
-@@ -283,6 +298,8 @@ private:
+@@ -286,6 +301,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -141,7 +141,7 @@ index 91e2ac60adf00ce8613465fd245f26a37d1512e7..96006e32d508e86609ff4fcc9a999e6d
  #define OP(x) void op_##x(const uint32_t *words)
  	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
-index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c5988d76477 100644
+index 23d2eed005bb7b05da56cdc1eb3ca8b823405147..49f8022299cbb4f9c94a71fd89cd93e876f04035 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 @@ -28,8 +28,17 @@
@@ -162,7 +162,7 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  #ifdef PARALLEL_RDP_SHADER_DIR
  #include "global_managers.hpp"
  #include "os_filesystem.hpp"
-@@ -164,6 +173,45 @@ bool Renderer::init_caps()
+@@ -220,6 +229,45 @@ bool Renderer::init_caps()
  	if (caps.force_generic)
  		LOGI("Forcing generic rasterizer shader.\n");
  
@@ -208,8 +208,8 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  	if (env.has_subgroup_override)
  	{
  		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
-@@ -351,6 +399,8 @@ void Renderer::init_buffers(const RendererOptions &options)
- 		            ImplementationConstants::TileHeight;
+@@ -383,6 +431,8 @@ void Renderer::init_buffers(const RendererOptions &options)
+ 		info.size = sizes.per_tile_shaded_mask;
  		per_tile_shaded_coverage = device->create_buffer(info);
  		per_tile_shaded_shaded_alpha = device->create_buffer(info);
 +		hires_diag_lod = device->create_buffer(info);
@@ -217,7 +217,7 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
  		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
  	}
-@@ -1998,6 +2048,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -2029,6 +2079,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);
  	cmd.set_storage_buffer(0, 11, *per_tile_shaded_shaded_alpha);
  	cmd.set_storage_buffer(0, 12, *per_tile_shaded_coverage);
@@ -225,7 +225,7 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  	switch (fb.fmt)
-@@ -2034,7 +2085,8 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -2065,7 +2116,8 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	const unsigned hires_filter = hires.filter_mode();
  	global_fb_info->hires_filter = hires_filter;
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -235,7 +235,7 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  
  	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
  	cmd.set_specialization_constant(1, ImplementationConstants::TileHeight);
-@@ -2429,6 +2481,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2461,6 +2513,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	cmd.set_buffer_view(1, 10, *blender_divider_buffer);
  	cmd.set_storage_buffer(1, 11, *tile_binning_buffer);
  	cmd.set_storage_buffer(1, 12, *tile_binning_buffer_coarse);
@@ -243,7 +243,7 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  
-@@ -2477,7 +2530,8 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2509,7 +2562,8 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	global_fb_info->base_primitive_index = base_primitive_index;
  	global_fb_info->hires_filter = hires.filter_mode();
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -253,7 +253,7 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  
  	push.depth_addr_index = fb.depth_addr >> 1;
  	unsigned num_primitives_32 = (stream.triangle_setup.size() + 31) / 32;
-@@ -3006,6 +3060,196 @@ bool Renderer::has_upscaled_domain() const
+@@ -3038,6 +3092,196 @@ bool Renderer::has_upscaled_domain() const
  	return caps.upscaled_domain;
  }
  
@@ -451,10 +451,10 @@ index a9229e837750fc3d0d65d82b6e35838d5acb46f2..e7176dc87508ebffd74114641a730c59
  {
  	return upscaling_multisampled_rdram.get();
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-index ce1ebdf00469f84ee8c6980553eb9884fc47c209..b2b78f9726fb75fad3ac99287031e23509705b5d 100644
+index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..f3ecc319b5f3a19a8389f35e3ef7b03888b125d8 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-@@ -29,6 +29,8 @@
+@@ -30,6 +30,8 @@
  #include "device.hpp"
  #include "rdp_common.hpp"
  #include "worker_thread.hpp"
@@ -463,7 +463,7 @@ index ce1ebdf00469f84ee8c6980553eb9884fc47c209..b2b78f9726fb75fad3ac99287031e235
  #include <unordered_set>
  
  namespace RDP
-@@ -194,6 +196,32 @@ public:
+@@ -195,6 +197,32 @@ public:
  	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
  	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
  
@@ -496,7 +496,7 @@ index ce1ebdf00469f84ee8c6980553eb9884fc47c209..b2b78f9726fb75fad3ac99287031e235
  	void lock_command_processing();
  	void unlock_command_processing();
  
-@@ -207,6 +235,18 @@ private:
+@@ -208,6 +236,18 @@ private:
  	Vulkan::BufferHandle upscaling_multisampled_rdram;
  	Vulkan::BufferHandle upscaling_multisampled_hidden_rdram;
  
@@ -515,7 +515,7 @@ index ce1ebdf00469f84ee8c6980553eb9884fc47c209..b2b78f9726fb75fad3ac99287031e235
  	void validate_draw_state() const;
  
  	struct
-@@ -436,6 +476,11 @@ private:
+@@ -438,6 +478,11 @@ private:
  		bool subgroup_depth_blend = false;
  		bool super_sample_readback = false;
  		bool super_sample_readback_dither = false;
@@ -1040,10 +1040,10 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..4816379455a190b7dd1198da291d359f93310970 100644
+index 73df5b462b6f180887d9f4cfe5199dcea15c13cc..e2ea17791ccd5d3321b564d56c3566c1f4ba22af 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
-@@ -140,7 +140,7 @@ add_test(
+@@ -145,7 +145,7 @@ add_test(
  # The class L taint variant still applies to this tree, and no shipped build carries a taint variant.
  add_test(
    NAME emu.support.taint_variant_lod
@@ -1052,7 +1052,7 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..4816379455a190b7dd1198da291d359f
  )
  
  add_executable(emu_unit_input_analog_test
-@@ -645,15 +645,28 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
+@@ -663,18 +663,31 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
  add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
  set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
@@ -1077,24 +1077,27 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..4816379455a190b7dd1198da291d359f
 +  ENVIRONMENT HIRES_LOD_TEST_MODE=prov)
 +# 8x alone peaks at about 4.5 GB on lavapipe, over the default suite's 4 GB cap:
  # the heavy tier (run-tests.sh --profile emu-heavy) runs it.
+ # It sets the test-only upscaling fit override, so lavapipe keeps 8x.
 -add_test(NAME emu.unit.hires_lod_lavapipe.8x COMMAND emu_unit_hires_lod_lavapipe_test --scales 8)
--set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
+-set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
 +add_test(NAME emu.unit.hires_lod_paint_lavapipe.8x COMMAND emu_unit_hires_lod_paint_lavapipe_test --scales 8)
-+set_tests_properties(emu.unit.hires_lod_paint_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
-+
++set_tests_properties(emu.unit.hires_lod_paint_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
+   ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
+ 
 +# DIAG (never lands): the VI filters' footprint for the class L mask, on lavapipe. A measurement, not a ctest: it
 +# writes records to $VI_FOOTPRINT_OUT for tools/masks/vifp_analyse.py; see the source.
 +add_executable(emu_unit_vi_footprint_lavapipe_test emu_unit_vi_footprint_lavapipe_test.cpp)
 +target_link_libraries(emu_unit_vi_footprint_lavapipe_test PRIVATE emu_parallel_rdp)
- 
++
  # Native texture LOD where S or T crosses the 16-bit wrap inside a primitive,
  # on lavapipe only. Skips without lavapipe.
+ add_executable(emu_unit_native_lod_wrap_lavapipe_test emu_unit_native_lod_wrap_lavapipe_test.cpp)
 diff --git a/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..84c4b56df701060c3c0cdc9711972f9bbff670d8
+index 0000000000000000000000000000000000000000..98f8b5aa6dc57256fa9b35ffb7bb120a1176ff5d
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
-@@ -0,0 +1,815 @@
+@@ -0,0 +1,858 @@
 +// SPDX-License-Identifier: MIT
 +//
 +// DIAG (never lands): the LOD-change paint of the mask core, through the real
@@ -1153,8 +1156,10 @@ index 0000000000000000000000000000000000000000..84c4b56df701060c3c0cdc9711972f9b
 +#include "texture_keying.hpp"
 +#include "context.hpp"
 +#include "device.hpp"
++#include "logging.hpp"
 +#include <algorithm>
 +#include <cmath>
++#include <cstdarg>
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
@@ -1246,6 +1251,43 @@ index 0000000000000000000000000000000000000000..84c4b56df701060c3c0cdc9711972f9b
 +{
 +	fprintf(stderr, "FAIL: %s\n", message.c_str());
 +	failures++;
++}
++
++// Keeps the renderer's warnings while a CommandProcessor is created; everything still goes to stderr.
++struct FitLog : Util::LoggingInterface
++{
++	std::vector<std::string> warnings;
++
++	bool log(const char *tag, const char *fmt, va_list va) override
++	{
++		char line[1024];
++		vsnprintf(line, sizeof(line), fmt, va);
++		fprintf(stderr, "%s%s", tag, line);
++		if (strcmp(tag, "[WARN]: ") == 0)
++			warnings.emplace_back(line);
++		return true;
++	}
++};
++
++// 8x is over lavapipe's 128 MiB storage buffer range. CMakeLists.txt sets PARALLEL_RDP_TEST_UPSCALING_FIT=off,
++// the test build's fit override, so the 8x run must log that it kept 8x: a run clamped to 4x fails here. Every
++// factor below 8x fits, so nothing is lowered or overridden there.
++void check_fit(const FitLog &log, unsigned k)
++{
++	const std::string kept = "Upscaling fit overridden (test build): keeping 8x over the device's limits.\n";
++	unsigned overridden = 0, lowered = 0, kept_8x = 0;
++	for (const std::string &line : log.warnings)
++	{
++		overridden += line.rfind("Upscaling fit overridden", 0) == 0;
++		lowered += line.rfind("Upscaling lowered", 0) == 0;
++		kept_8x += line == kept;
++	}
++	if (lowered != 0)
++		fail(std::to_string(k) + "x: the renderer lowered the factor");
++	if (k == 8 && (overridden != 1 || kept_8x != 1))
++		fail("8x: no \"Upscaling fit overridden (test build): keeping 8x\" line, so 8x was not kept");
++	if (k != 8 && overridden != 0)
++		fail(std::to_string(k) + "x: the fit override engaged below 8x");
 +}
 +
 +uint16_t rgba16(unsigned r, unsigned g, unsigned b)
@@ -1507,8 +1549,12 @@ index 0000000000000000000000000000000000000000..84c4b56df701060c3c0cdc9711972f9b
 +		unsetenv("PARALLEL_RDP_HIRES_DIAG_FULL");
 +	}
 +	memset(rdram + FB_ADDR, 0, FB_WIDTH * FB_HEIGHT * 4);
++	FitLog fit_log;
++	Util::set_thread_logging_interface(&fit_log);
 +	std::unique_ptr<CommandProcessor> cp(
 +			new CommandProcessor(device, rdram, 0, RDRAM_SIZE, RDRAM_SIZE / 2, scale.flags));
++	Util::set_thread_logging_interface(nullptr);
++	check_fit(fit_log, scale.k);
 +	unsetenv("PARALLEL_RDP_HIRES_X");
 +	unsetenv("PARALLEL_RDP_HIRES_DIAG_DIR");
 +	unsetenv("PARALLEL_RDP_HIRES_DIAG_FULL");

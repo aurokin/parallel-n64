@@ -583,28 +583,26 @@ bool init()
 	{
 		case 2:
 			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT;
-			log_cb(RETRO_LOG_INFO, "Using 2x upscaling!\n");
 			break;
 
 		case 4:
 			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT;
-			log_cb(RETRO_LOG_INFO, "Using 4x upscaling!\n");
 			break;
 
 		case 8:
 			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT;
-			log_cb(RETRO_LOG_INFO, "Using 8x upscaling!\n");
 			break;
 
 		default:
-			/* Logged too, so a 1x run is visible in the log (the regression
-			 * runner checks the scale a session actually used). */
-			log_cb(RETRO_LOG_INFO, "Using 1x upscaling!\n");
 			break;
 	}
 
 	frontend.reset(new CommandProcessor(*device, reinterpret_cast<void *>(aligned_rdram),
 				offset, 8 * 1024 * 1024, 4 * 1024 * 1024, flags));
+	/* The scale the renderer uses, which is lower than the option where the
+	 * device's limits do not fit it (the renderer logs which limit). Logged
+	 * at 1x too: the regression runner checks the scale a session used. */
+	log_cb(RETRO_LOG_INFO, "Using %ux upscaling!\n", frontend->get_scaling_factor());
 
 	if (!detail::ensure_frontend_device_supported(frontend))
 	{

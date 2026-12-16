@@ -404,11 +404,56 @@ on a different test machine of the same hardware class), almost all of it
 host overhead of the RSP time slice and stall timing it switches on. The
 ADR's "Known issues at landing" section has the detail.
 
+## Resolved
+
+### Upscaling factors above the device's limits
+
+Status: resolved, December 16, 2026, by fitting the factor at renderer init.
+
+After the tile work list split, a factor could still need more than a device
+allows. At 8x the per-tile shaded colour and depth buffers, one work list
+binding and the multisampled RDRAM copy are 512 MiB each, against lavapipe's
+128 MiB `maxStorageBufferRange`. At 4x with super-sampled readback, the
+multisampled RDRAM copy is 128 MiB plus its 256 KiB write mask, just over
+128 MiB. The renderer created and bound them anyway.
+
+Fix: `rdp_upscaling_fit.hpp` computes every buffer whose size depends on the
+factor, as the renderer allocates it, and checks the range each is bound with
+against `maxStorageBufferRange`, each allocation against
+`maxMemoryAllocationSize` and `maxBufferSize` where the device reports them,
+and the VI's scaled scanout image against `maxImageDimension2D`. At init, a
+factor that fits is used unchanged. One that does not is halved until it
+fits, and the renderer logs one warning that names the first resource over
+its limit at the requested factor, for example on lavapipe at 8x:
+
+    Upscaling lowered from 8x to 4x: at 8x the tile-work-list needs 536870912 bytes, above the device's maxStorageBufferRange (134217728).
+
+The core's `Using Nx upscaling!` and the renderer's `Enabling upscaling`
+lines now report the factor in use, so the regression runner's `upscaling`
+gate fails a run whose factor was lowered. Memory heap sizes are not
+checked: they bound the total in use, not one resource.
+`emu.unit.upscaling_fit` checks the sizes and the fit with synthetic limits;
+`emu.unit.upscaling_fit_lavapipe` checks it on lavapipe, without the override
+below.
+
+Test builds keep 8x on lavapipe through an override only they compile:
+`tests/emulator_behavior` defines `PARALLEL_RDP_TEST_UPSCALING_FIT_OVERRIDE` on
+its renderer library, and with `PARALLEL_RDP_TEST_UPSCALING_FIT=off` a factor
+over the device's limits is kept, logged as `Upscaling fit overridden (test
+build): keeping 8x over the device's limits.` No shipped build defines the
+macro, so a shipped core has no code that reads the variable
+(`emu.support.upscaling_fit_override_test_only`). An 8x lavapipe test sets the
+variable, in its ctest `ENVIRONMENT` or before it creates its
+`CommandProcessor`, and checks the factor it got with
+`CommandProcessor::get_scaling_factor()`. The override puts lavapipe back in the case
+the fit exists to avoid (bindings above its 128 MiB range, which lavapipe
+accepts), so it is for testing the 8x render path only.
+
 ### 8x upscaling exceeds a 128 MiB maxStorageBufferRange
 
-Status: known limitation, December 17, 2026. Up to 4x every buffer fits on
-every conformant device. 8x has not been run on a device whose limit is below
-512 MiB.
+Status: resolved, December 17, 2026: the renderer now lowers such a factor
+([Upscaling factors above the device's limits](#upscaling-factors-above-the-devices-limits)).
+Up to 4x every buffer fits on every conformant device.
 
 Vulkan guarantees only 128 MiB for `maxStorageBufferRange`. lavapipe reports
 exactly that; RADV and ANV report 4 GiB - 1. Several renderer buffers grow
@@ -422,28 +467,16 @@ so at 8x they reach 512 MiB:
 | `multisampled-rdram` (8 MiB RDRAM) | whole buffer | 128 MiB | 512 MiB |
 | `multisampled-hidden-rdram` (4 MiB hidden RDRAM) | whole buffer | 64 MiB | 256 MiB |
 
-On a device with a 128 MiB limit, 8x therefore binds ranges above the limit
-(`VUID-VkWriteDescriptorSet-descriptorType-00333`). What a driver does with
-such a binding is undefined. The renderer warns only for the tile work list
-(`Tile work list bindings of ... exceed maxStorageBufferRange`). It does not
-warn for the other buffers, and it does not refuse or lower the factor.
+On a device with a 128 MiB limit, 8x bound ranges above the limit
+(`VUID-VkWriteDescriptorSet-descriptorType-00333`), and what a driver does with
+such a binding is undefined. The renderer warned only for the tile work list
+and neither refused nor lowered the factor.
 
 The [tile work list fix](#tile-work-list-bound-above-maxstoragebufferrange)
-brought the work list down to the size of `per-tile-shaded-color`, so the work
-list is no longer the first buffer to overflow. It did not change the other
-buffers.
-
-Options, none chosen:
-
-- Lower the factor to the largest one whose buffers fit, as libretro's
-  parallel-n64 does in `54329e41c` (`fitting_upscaling_factor`). This changes
-  the presented resolution on those devices.
-- Refuse 8x on such a device with a clear message.
-
-Either way, the check should cover every buffer in the table, not only the
-work list.
-
-## Resolved
+brought the work list down to the size of `per-tile-shaded-color`. The fit
+then took the first option recorded here: lower the factor to the largest one
+whose buffers fit, checking every buffer in the table. On lavapipe, 8x now
+runs at 4x with one warning.
 
 ### Tile work list bound above maxStorageBufferRange
 
@@ -470,6 +503,8 @@ colour buffer at every factor: it fits up to 4x on every device, and at 8x
 where the limit is at least 512 MiB. The renderer logs a warning where it
 does not; [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange)
 covers that case. `emu.unit.tile_work_list_bindings` checks the addressing.
+Update, December 16, 2026: the renderer now lowers such a factor instead (see
+"Upscaling factors above the device's limits").
 
 Upstream parallel-rdp (`1cecd042`) still binds the whole list. libretro's
 parallel-n64 fixed it in `54329e41c` by flushing after as many states as fit

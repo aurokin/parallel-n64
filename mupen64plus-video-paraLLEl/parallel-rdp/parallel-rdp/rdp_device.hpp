@@ -126,6 +126,9 @@ public:
 	void set_validation_interface(ValidationInterface *iface);
 
 	bool device_is_supported() const;
+	// The factor the renderer uses: the requested one, or lower where the
+	// device's limits do not fit it.
+	unsigned get_scaling_factor() const { return renderer.get_scaling_factor(); }
 
 	// Statistics for diagnostics: render passes with work, queue submissions,
 	// commands that woke the worker thread from an empty ring, and the

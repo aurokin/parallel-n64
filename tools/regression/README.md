@@ -288,6 +288,8 @@ being dropped. The runner sets the scale for every session and records
 `Using Nx upscaling!` log line (a log with the renderer's init line and no
 scale line is 1x, as cores before that line logged nothing at 1x). The
 `upscaling` gate fails the row when the two differ or the core reported none.
+The line carries the scale the renderer uses, so a run whose factor the
+renderer lowered to fit the device's limits fails the gate.
 
 ## State ledger and differential
 

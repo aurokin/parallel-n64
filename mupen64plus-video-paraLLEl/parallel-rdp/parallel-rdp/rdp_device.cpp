@@ -247,15 +247,16 @@ void CommandProcessor::init_renderer()
 	else if (flags & COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT)
 		factor = 2;
 
-	if (factor != 1)
-		LOGI("Enabling upscaling: %ux.\n", factor);
-
 	RendererOptions opts;
 	opts.upscaling_factor = factor;
 	opts.super_sampled_readback = (flags & COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT) != 0;
 	opts.super_sampled_readback_dither = (flags & COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT) != 0;
 
 	is_supported = renderer.init_renderer(opts);
+	// The factor in use, which the renderer lowers where the device's limits
+	// do not fit the requested one.
+	if (renderer.get_scaling_factor() != 1)
+		LOGI("Enabling upscaling: %ux.\n", renderer.get_scaling_factor());
 
 	vi.set_device(&device);
 	vi.set_rdram(rdram.get(), rdram_offset, rdram_size);

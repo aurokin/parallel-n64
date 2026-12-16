@@ -619,6 +619,11 @@ target_include_directories(emu_parallel_rdp PUBLIC
   "${EMU_PARALLEL_RDP_DIR}/util"
 )
 target_compile_features(emu_parallel_rdp PUBLIC cxx_std_17)
+# Test builds only: compiles in the upscaling fit override (rdp_renderer.cpp),
+# which PARALLEL_RDP_TEST_UPSCALING_FIT=off engages so the 8x lavapipe tests keep
+# 8x. No shipped build defines it; emu.support.upscaling_fit_override_test_only
+# checks that.
+target_compile_definitions(emu_parallel_rdp PRIVATE PARALLEL_RDP_TEST_UPSCALING_FIT_OVERRIDE=1)
 find_package(Threads REQUIRED)
 target_link_libraries(emu_parallel_rdp PUBLIC Threads::Threads ${CMAKE_DL_LIBS} z)
 
@@ -637,8 +642,10 @@ add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe COMMAND emu_unit_tex_rect_ed
 set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # 8x alone peaks at about 5.5 GB on lavapipe, over the default suite's 4 GB cap:
 # the heavy tier (run-tests.sh --profile emu-heavy) runs it.
+# It sets the test-only upscaling fit override, so lavapipe keeps 8x.
 add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe.8x COMMAND emu_unit_tex_rect_edge_clamp_lavapipe_test --scales 8)
-set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
+set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
+  ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
 
 # Copy-mode texture rectangles at 2x and 4x: unsnapped, they show no texel
 # outside their texel range and take T at the native line; snapped, their
@@ -663,8 +670,10 @@ add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_te
 set_tests_properties(emu.unit.hires_lod_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 # 8x alone peaks at about 4.8 GB on lavapipe, over the default suite's 4 GB cap:
 # the heavy tier (run-tests.sh --profile emu-heavy) runs it.
+# It sets the test-only upscaling fit override, so lavapipe keeps 8x.
 add_test(NAME emu.unit.hires_lod_lavapipe.8x COMMAND emu_unit_hires_lod_lavapipe_test --scales 8)
-set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
+set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
+  ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
 
 # Native texture LOD where S or T crosses the 16-bit wrap inside a primitive,
 # on lavapipe only. Skips without lavapipe.
@@ -672,6 +681,23 @@ add_executable(emu_unit_native_lod_wrap_lavapipe_test emu_unit_native_lod_wrap_l
 target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_parallel_rdp)
 add_test(NAME emu.unit.native_lod_wrap_lavapipe COMMAND emu_unit_native_lod_wrap_lavapipe_test)
 set_tests_properties(emu.unit.native_lod_wrap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+# The upscaling factor fit through a CommandProcessor on lavapipe (128 MiB
+# storage buffer range), without the test-only override: the clamp as it
+# ships. Skips without lavapipe.
+add_executable(emu_unit_upscaling_fit_lavapipe_test emu_unit_upscaling_fit_lavapipe_test.cpp)
+target_link_libraries(emu_unit_upscaling_fit_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.upscaling_fit_lavapipe COMMAND emu_unit_upscaling_fit_lavapipe_test)
+set_tests_properties(emu.unit.upscaling_fit_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+# The upscaling fit override above is compiled only into test builds: no
+# shipped build file or core source defines its macro, and every core source
+# line that names its variable sits under the macro.
+add_test(
+  NAME emu.support.upscaling_fit_override_test_only
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_upscaling_fit_override_contract.py"
+)
+set_tests_properties(emu.support.upscaling_fit_override_test_only PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(emu_unit_hires_cutout_policy_test
   emu_unit_hires_cutout_policy_test.cpp
@@ -693,6 +719,11 @@ add_executable(emu_unit_tile_work_list_bindings_test
 target_include_directories(emu_unit_tile_work_list_bindings_test PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_features(emu_unit_tile_work_list_bindings_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.tile_work_list_bindings COMMAND emu_unit_tile_work_list_bindings_test)
+
+add_executable(emu_unit_upscaling_fit_test emu_unit_upscaling_fit_test.cpp)
+target_include_directories(emu_unit_upscaling_fit_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_upscaling_fit_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.upscaling_fit COMMAND emu_unit_upscaling_fit_test)
 
 add_executable(emu_unit_hires_tex_rect_lift_test
   emu_unit_hires_tex_rect_lift_test.cpp

@@ -26,6 +26,7 @@
 #include "rdp_coverage.hpp"
 #include "rdp_hires.hpp"
 #include "rdp_hires_pass_policy.hpp"
+#include "rdp_upscaling_fit.hpp"
 #include "device.hpp"
 #include "rdp_common.hpp"
 #include "worker_thread.hpp"
@@ -235,6 +236,7 @@ private:
 	bool init_caps();
 	void init_blender_lut();
 	void init_buffers(const RendererOptions &options);
+	detail::UpscalingBufferInputs upscaling_buffer_inputs(bool super_sampled_readback) const;
 	bool init_internal_upscaling_factor(const RendererOptions &options);
 	void allocate_upscaled_domain(unsigned factor);
 	void clear_upscaled_domain(Vulkan::CommandBuffer &cmd);

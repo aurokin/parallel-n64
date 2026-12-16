@@ -54,12 +54,68 @@ void Renderer::set_shader_bank(const ShaderBank *bank)
 	shader_bank = bank;
 }
 
-bool Renderer::init_renderer(const RendererOptions &options)
+namespace
 {
-	if (options.upscaling_factor == 0)
+detail::UpscalingDeviceLimits upscaling_device_limits(Vulkan::Device &device)
+{
+	const auto &features = device.get_device_features();
+	detail::UpscalingDeviceLimits limits;
+	limits.max_storage_buffer_range = device.get_gpu_properties().limits.maxStorageBufferRange;
+	limits.max_image_dimension_2d = device.get_gpu_properties().limits.maxImageDimension2D;
+	limits.max_memory_allocation_size = features.vk11_props.maxMemoryAllocationSize;
+	limits.max_buffer_size = features.vk13_props.maxBufferSize;
+	return limits;
+}
+}
+
+detail::UpscalingBufferInputs Renderer::upscaling_buffer_inputs(bool super_sampled_readback) const
+{
+	detail::UpscalingBufferInputs inputs;
+	inputs.rdram_size = rdram_size;
+	inputs.hidden_rdram_size = hidden_rdram ? hidden_rdram->get_create_info().size : 0;
+	inputs.per_tile_buffers = !caps.ubershader;
+	inputs.super_sampled_readback = super_sampled_readback;
+	return inputs;
+}
+
+bool Renderer::init_renderer(const RendererOptions &requested)
+{
+	if (requested.upscaling_factor == 0)
 		return false;
+
+	// A factor whose buffers or images exceed the device's limits is lowered
+	// to the largest that fits; a factor that fits is used as requested.
+	auto fit = detail::fit_upscaling_factor(requested.upscaling_factor,
+	                                        upscaling_buffer_inputs(requested.super_sampled_readback),
+	                                        upscaling_device_limits(*device));
+#ifdef PARALLEL_RDP_TEST_UPSCALING_FIT_OVERRIDE
+	// Test builds only: tests/emulator_behavior defines the macro on its renderer
+	// library, and no shipped build does (emu.support.upscaling_fit_override_test_only
+	// checks both). With PARALLEL_RDP_TEST_UPSCALING_FIT=off, a factor over the
+	// device's limits is kept, so the 8x lavapipe tests still drive the 8x path
+	// on a device whose 128 MiB storage range 8x exceeds.
+	if (fit.reason)
+	{
+		const char *fit_env = getenv("PARALLEL_RDP_TEST_UPSCALING_FIT");
+		if (fit_env && std::string(fit_env) == "off")
+		{
+			LOGW("Upscaling fit overridden (test build): keeping %ux over the device's limits.\n",
+			     requested.upscaling_factor);
+			fit.factor = fit.requested;
+			fit.reason = {};
+		}
+	}
+#endif
+	if (fit.reason)
+		LOGW("%s\n", detail::describe_upscaling_fit(fit).c_str());
+
+	RendererOptions options = requested;
+	options.upscaling_factor = fit.factor;
 	if (options.upscaling_factor == 1 && options.super_sampled_readback)
 		return false;
+
+	const auto sizes = detail::scaled_buffer_sizes(options.upscaling_factor,
+	                                               upscaling_buffer_inputs(options.super_sampled_readback));
 
 	caps.max_width = options.upscaling_factor * Limits::MaxWidth;
 	caps.max_height = options.upscaling_factor * Limits::MaxHeight;
@@ -103,7 +159,7 @@ bool Renderer::init_renderer(const RendererOptions &options)
 
 	{
 		Vulkan::BufferCreateInfo info = {};
-		info.size = options.upscaling_factor * Limits::MaxSpanSetups * sizeof(SpanSetup);
+		info.size = sizes.span_setups;
 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 		info.domain = Vulkan::BufferDomain::Device;
 		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
@@ -295,61 +351,36 @@ void Renderer::init_buffers(const RendererOptions &options)
 	static_assert((Limits::MaxPrimitives % 32) == 0, "MaxPrimitives must be divisble by 32.");
 	static_assert(Limits::MaxPrimitives <= (32 * 32), "MaxPrimitives must be less-or-equal than 1024.");
 
-	info.size = sizeof(uint32_t) *
-	            (Limits::MaxPrimitives / 32) *
-	            (caps.max_width / ImplementationConstants::TileWidth) *
-	            (caps.max_height / ImplementationConstants::TileHeight);
+	// init_renderer has fitted the factor to the device, so every range
+	// bound below is within maxStorageBufferRange (rdp_upscaling_fit.hpp).
+	const auto sizes = detail::scaled_buffer_sizes(options.upscaling_factor,
+	                                               upscaling_buffer_inputs(options.super_sampled_readback));
 
+	info.size = sizes.tile_binning;
 	tile_binning_buffer = device->create_buffer(info);
 	device->set_name(*tile_binning_buffer, "tile-binning-buffer");
 
-	info.size = sizeof(uint32_t) *
-	            (caps.max_width / ImplementationConstants::TileWidth) *
-	            (caps.max_height / ImplementationConstants::TileHeight);
-
+	info.size = sizes.tile_binning_coarse;
 	tile_binning_buffer_coarse = device->create_buffer(info);
 	device->set_name(*tile_binning_buffer_coarse, "tile-binning-buffer-coarse");
 
 	if (!caps.ubershader)
 	{
-		info.size = sizeof(uint32_t) *
-		            (Limits::MaxPrimitives / 32) *
-		            (caps.max_width / ImplementationConstants::TileWidth) *
-		            (caps.max_height / ImplementationConstants::TileHeight);
-
+		info.size = sizes.tile_binning;
 		per_tile_offsets = device->create_buffer(info);
 		device->set_name(*per_tile_offsets, "per-tile-offsets");
 
-		info.size = sizeof(TileRasterWork) * Limits::MaxStaticRasterizationStates * caps.max_num_tile_instances;
+		info.size = sizes.tile_work_list;
 		tile_work_list = device->create_buffer(info);
 		device->set_name(*tile_work_list, "tile-work-list");
 
-		// Each work list binding is as large as the per-tile shaded colour
-		// buffer, so this holds wherever the factor's buffers fit at all:
-		// up to 4x on every device, 8x only where the limit is 512 MiB or more.
-		const VkDeviceSize work_list_binding_size =
-				tile_binning_work_list_range(0, sizeof(TileRasterWork) * caps.max_num_tile_instances).size;
-		const VkDeviceSize max_range = device->get_gpu_properties().limits.maxStorageBufferRange;
-		if (work_list_binding_size > max_range)
-		{
-			LOGW("Tile work list bindings of %llu bytes exceed maxStorageBufferRange (%llu bytes) at %ux.\n",
-			     static_cast<unsigned long long>(work_list_binding_size),
-			     static_cast<unsigned long long>(max_range), options.upscaling_factor);
-		}
-
-		info.size = sizeof(uint32_t) *
-		            caps.max_num_tile_instances *
-		            ImplementationConstants::TileWidth *
-		            ImplementationConstants::TileHeight;
+		info.size = sizes.per_tile_shaded_color;
 		per_tile_shaded_color = device->create_buffer(info);
 		device->set_name(*per_tile_shaded_color, "per-tile-shaded-color");
 		per_tile_shaded_depth = device->create_buffer(info);
 		device->set_name(*per_tile_shaded_depth, "per-tile-shaded-depth");
 
-		info.size = sizeof(uint8_t) *
-		            caps.max_num_tile_instances *
-		            ImplementationConstants::TileWidth *
-		            ImplementationConstants::TileHeight;
+		info.size = sizes.per_tile_shaded_mask;
 		per_tile_shaded_coverage = device->create_buffer(info);
 		per_tile_shaded_shaded_alpha = device->create_buffer(info);
 		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
@@ -608,23 +639,22 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	info.domain = Vulkan::BufferDomain::Device;
 	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 
+	const auto sizes = detail::scaled_buffer_sizes(factor, upscaling_buffer_inputs(caps.super_sample_readback));
+
 	info.size = rdram_size;
 	upscaling_reference_rdram = device->create_buffer(info);
 	device->set_name(*upscaling_reference_rdram, "reference-rdram");
 
-	info.size = rdram_size * factor * factor;
 	// If we're super-sampling we'll need to carry forward a u8 writemask per unscaled pixel.
 	// The resolve pass will conditionally write a resolved pixel to avoid potential race conditions.
 	// We allocate 2 bits per pixel (color / depth write).
 	// The SSAA resolve shader will convert this to a VRAM write mask if we also need to handle incoherent
 	// RDRAM.
-	if (caps.super_sample_readback)
-		info.size += 2 * Limits::MaxWidth * Limits::MaxHeight / 8;
-
+	info.size = sizes.multisampled_rdram;
 	upscaling_multisampled_rdram = device->create_buffer(info);
 	device->set_name(*upscaling_multisampled_rdram, "multisampled-rdram");
 
-	info.size = hidden_rdram->get_create_info().size * factor * factor;
+	info.size = sizes.multisampled_hidden_rdram;
 	upscaling_multisampled_hidden_rdram = device->create_buffer(info);
 	device->set_name(*upscaling_multisampled_hidden_rdram, "multisampled-hidden-rdram");
 

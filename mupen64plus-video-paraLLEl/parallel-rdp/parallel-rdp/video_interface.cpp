@@ -728,7 +728,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	Vulkan::ImageHandle scale_image;
 	Vulkan::QueryPoolHandle start_ts, end_ts;
 	bool fetch_bug = need_fetch_bug_emulation(regs, scaling_factor);
-	bool serrate = (regs.status & VI_CONTROL_SERRATE_BIT) != 0 && !options.upscale_deinterlacing;
+	bool serrate = (regs.status & VI_CONTROL_SERRATE_BIT) != 0;
 
 	Vulkan::ImageCreateInfo rt_info = Vulkan::ImageCreateInfo::render_target(
 			VI_SCANOUT_WIDTH * scaling_factor,
@@ -1067,66 +1067,6 @@ Vulkan::ImageHandle VideoInterface::downscale_stage(Vulkan::CommandBuffer &cmd, 
 	return downscale_image;
 }
 
-Vulkan::ImageHandle VideoInterface::upscale_deinterlace(Vulkan::CommandBuffer &cmd, Vulkan::Image &scale_image,
-                                                        unsigned scaling_factor, bool field_select,
-                                                        const ScanoutOptions &options) const
-{
-	Vulkan::ImageHandle deinterlaced_image;
-
-	// If we're running upscaled, upscaling Y further is somewhat meaningless and bandwidth intensive.
-	Vulkan::ImageCreateInfo rt_info = Vulkan::ImageCreateInfo::render_target(
-			scale_image.get_width(), scale_image.get_height() * (scaling_factor == 1 ? 2 : 1),
-			VK_FORMAT_R8G8B8A8_UNORM);
-
-	rt_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-	rt_info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-	rt_info.misc = Vulkan::IMAGE_MISC_MUTABLE_SRGB_BIT;
-
-	if (options.export_scanout)
-	{
-		rt_info.misc |= Vulkan::IMAGE_MISC_EXTERNAL_MEMORY_BIT;
-		rt_info.external.memory_handle_type = options.export_handle_type;
-	}
-
-	deinterlaced_image = device->create_image(rt_info);
-
-	if (!deinterlaced_image)
-	{
-		LOGE("Failed to allocate deinterlace image.\n");
-		return {};
-	}
-
-	Vulkan::RenderPassInfo rp;
-	rp.color_attachments[0] = &deinterlaced_image->get_view();
-	rp.num_color_attachments = 1;
-	rp.store_attachments = 1;
-
-	cmd.image_barrier(*deinterlaced_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-	                  0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-
-	cmd.begin_render_pass(rp);
-	cmd.set_opaque_state();
-
-	struct Push
-	{
-		float y_offset;
-	} push = {};
-	push.y_offset = (float(scaling_factor) * (field_select ? -0.25f : +0.25f)) / float(scale_image.get_height());
-	cmd.push_constants(&push, 0, sizeof(push));
-
-#ifdef PARALLEL_RDP_SHADER_DIR
-	cmd.set_program("rdp://vi_deinterlace.vert", "rdp://vi_deinterlace.frag", {
-		{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
-	});
-#else
-	cmd.set_program(device->request_program(shader_bank->vi_deinterlace_vert, shader_bank->vi_deinterlace_frag));
-#endif
-	cmd.set_texture(0, 0, scale_image.get_view(), Vulkan::StockSampler::LinearClamp);
-	cmd.draw(3);
-	cmd.end_render_pass();
-	return deinterlaced_image;
-}
-
 void VideoInterface::begin_vi_register_per_scanline(PerScanlineRegisterFlags flags)
 {
 	per_line_state.flags = flags;
@@ -1354,7 +1294,6 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 	// Scale pass
 	bool is_final_pass = !downscale_steps || scaling_factor <= 1;
-	bool serrate = (regs.status & VI_CONTROL_SERRATE_BIT) != 0;
 
 	auto scale_image = scale_stage(*cmd, divot_image.get(),
 	                               regs, lines,
@@ -1369,25 +1308,10 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		                   layout_to_stage(src_layout), layout_to_access(src_layout),
 		                   VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_TRANSFER_READ_BIT);
 
-		is_final_pass = !serrate || !options.upscale_deinterlacing;
-
 		scale_image = downscale_stage(*cmd, *scale_image, scaling_factor, downscale_steps,
-									  options, is_final_pass);
+									  options, true);
 
 		src_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	}
-
-	if (!is_final_pass && scale_image)
-	{
-		cmd->image_barrier(*scale_image, src_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-		                   layout_to_stage(src_layout), layout_to_access(src_layout),
-		                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-
-		bool field_state = regs.v_current_line == 0;
-		scale_image = upscale_deinterlace(*cmd, *scale_image,
-		                                  std::max(1, scaling_factor >> downscale_steps),
-		                                  field_state, options);
-		src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	}
 
 	if (scale_image)

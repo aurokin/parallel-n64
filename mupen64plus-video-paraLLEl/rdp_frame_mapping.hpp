@@ -55,7 +55,6 @@ inline ScanoutOptions make_scanout_options(bool vi_aa,
 	opts.vi.divot_filter = divot_filter;
 	opts.vi.gamma_dither = gamma_dither;
 	opts.blend_previous_frame = interlacing;
-	opts.upscale_deinterlacing = !interlacing;
 	opts.downscale_steps = downscaling_steps;
 	opts.crop_overscan_pixels = overscan;
 	return opts;

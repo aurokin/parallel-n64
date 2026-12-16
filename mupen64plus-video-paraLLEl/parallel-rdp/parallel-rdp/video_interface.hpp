@@ -59,11 +59,6 @@ struct ScanoutOptions
 	// Not hardware accurate, but needed for weave interlace mode.
 	bool blend_previous_frame = false;
 
-	// Upscale deinterlacing deinterlaces by upscaling in Y, with an Y coordinate offset matching the field.
-	// If disabled, weave interlacing is used.
-	// Weave deinterlacing should *not* be used, except to run test suite!
-	bool upscale_deinterlacing = true;
-
 	struct
 	{
 		bool aa = true;
@@ -238,10 +233,6 @@ private:
 	                                    unsigned downscale_factor,
 										const ScanoutOptions &options,
 										bool final_pass) const;
-	Vulkan::ImageHandle upscale_deinterlace(Vulkan::CommandBuffer &cmd,
-	                                        Vulkan::Image &scale_image,
-	                                        unsigned scaling_factor, bool field_select,
-	                                        const ScanoutOptions &options) const;
 	static bool need_fetch_bug_emulation(const Registers &reg, unsigned scaling_factor);
 };
 }

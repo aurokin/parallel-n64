@@ -54,7 +54,7 @@ index b83846aae0597c28ab2eea71eb7323ff5d9ce642..f309d5412350265a8db5dd538e603f28
 +			stamp = hires_scanout_stamp(*scanout, target_layout);
 +		const uint32_t options[16] = {
 +			opts.vi.aa, opts.vi.scale, opts.vi.serrate, opts.vi.dither_filter, opts.vi.divot_filter,
-+			opts.vi.gamma_dither, opts.blend_previous_frame, opts.upscale_deinterlacing,
++			opts.vi.gamma_dither, opts.blend_previous_frame, 0u /* upscale_deinterlacing: bob is removed */,
 +			opts.persist_frame_on_invalid_input, opts.downscale_steps, opts.crop_overscan_pixels,
 +			opts.crop_rect.enable, opts.crop_rect.left, opts.crop_rect.right, opts.crop_rect.top, opts.crop_rect.bottom,
 +		};
@@ -477,7 +477,7 @@ index fd9f4f9e102f9bd27a2d87d002581dfd31046f27..f3ecc319b5f3a19a8389f35e3ef7b038
 +		unsigned width = 0, height = 0;
 +		uint64_t hash = 0; // hires_scanout_hash() of the presented image
 +		// ScanoutOptions: aa, scale, serrate, dither_filter, divot_filter,
-+		// gamma_dither, blend_previous_frame, upscale_deinterlacing,
++		// gamma_dither, blend_previous_frame, upscale_deinterlacing (always 0: bob is removed),
 +		// persist_frame_on_invalid_input, downscale_steps,
 +		// crop_overscan_pixels, crop_rect (enable, left, right, top, bottom).
 +		uint32_t options[16] = {};

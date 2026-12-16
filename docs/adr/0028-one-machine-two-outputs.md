@@ -1,6 +1,6 @@
 # ADR-0028: One machine, two outputs: technical strategy
 
-- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12
+- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12 and 2026-12-16
 - Date: 2026-12-11
 
 ## Context
@@ -232,6 +232,18 @@ Two things are unchanged:
   never a per-game value.
 - The gates run the accurate option, and the epoch's hardware tests are
   judged on it. The fast-CPU option gets its own lanes.
+
+## Amendment (2026-12-16): the frontend audio rate is fixed
+
+Decision 11 says the frontend "is told the real field and audio rates". For
+audio that is replaced by the standing decision of 2026-12-11: the frontend is
+told one sample rate, 44,100 Hz, for the whole session, and the core resamples
+the DAC's output to it. A game may rewrite AI_DACRATE while it runs; following
+it at the libretro boundary would need new system AV info and an audio driver
+restart on every change, and would make the host audio path part of what a
+title does. The machine's AI rate still decides when buffers end and when the
+AI interrupt is raised; only the libretro boundary is fixed. The field rate
+reported at load is not changed by this amendment.
 
 ## Relation to other records
 

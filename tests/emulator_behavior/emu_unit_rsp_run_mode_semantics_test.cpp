@@ -337,6 +337,24 @@ void divide_latch()
 		});
 	}
 }
+
+/* SP_MEM_ADDR keeps bits 12..3 and SP_DRAM_ADDR bits 23..3 as soon as they
+ * are written, not only once a DMA has run. CXD4 in task mode kept every bit
+ * above them until the DMA. */
+void dma_address_read_back()
+{
+	Case c;
+	load32(c.code, 6, 0xffffffffu);
+	c.code.push_back(mtc0(6, 0));
+	c.code.push_back(mfc0(10, 0));
+	c.code.push_back(mtc0(6, 1));
+	c.code.push_back(mfc0(11, 1));
+	c.code.push_back(BREAK);
+	each_config("DMA address read-back", c, [](const char *config, const Result &r) {
+		check(r.state.sr[10] == 0x1ff8 && r.state.sr[11] == 0xfffff8, config, "DMA address read-back",
+		      "SP_MEM_ADDR " + hex(r.state.sr[10]) + " SP_DRAM_ADDR " + hex(r.state.sr[11]));
+	});
+}
 } // namespace
 
 int main()
@@ -346,6 +364,7 @@ int main()
 	vmacu_clamp();
 	vmadl_vmadn_clamp();
 	divide_latch();
+	dma_address_read_back();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

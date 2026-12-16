@@ -113,13 +113,15 @@ void SP_CP0_MF(unsigned int rt, unsigned int rd)
     return;
 }
 
+/* The address registers keep the bits the DMA uses: bank and offset of SP
+ * memory, 24 bits of DRAM address, both 8-byte aligned. */
 static void MT_DMA_CACHE(unsigned int rt)
 {
-    *CR[0x0] = SR[rt] & (cxd4_budgeted ? 0x00001ff8u : 0xfffffff8u);
+    *CR[0x0] = SR[rt] & 0x00001ff8u;
 }
 static void MT_DMA_DRAM(unsigned int rt)
 {
-    *CR[0x1] = SR[rt] & (cxd4_budgeted ? 0x00fffff8u : 0xfffffff8u);
+    *CR[0x1] = SR[rt] & 0x00fffff8u;
 }
 static void MT_DMA_READ_LENGTH(unsigned int rt)
 {

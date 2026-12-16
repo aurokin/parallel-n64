@@ -83,6 +83,13 @@ add_test(
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_sweep_report_contract.py"
 )
 
+# The class E taint variant is a patch that never ships (tools/taint-variants); this fails once the tree moves under it.
+add_test(
+  NAME emu.support.taint_variant_edge_applies
+  COMMAND bash "${CMAKE_SOURCE_DIR}/tools/taint-variants/apply.sh" --check edge
+)
+set_tests_properties(emu.support.taint_variant_edge_applies PROPERTIES SKIP_RETURN_CODE 77)
+
 set(EMU_BEHAVIOR_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
 
 add_test(

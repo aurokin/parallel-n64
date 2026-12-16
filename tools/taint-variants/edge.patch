@@ -1,0 +1,2455 @@
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
+index dbb998afe9cd2d16111ed0dcbb2d5e68ad3b5c1c..19661871c7c0b17c3ac924af6890c5515e0bef75 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
+@@ -1354,10 +1354,74 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+ 	}
+ 	renderer.unlock_command_processing();
+ 
++	// DIAG (never lands): close the provenance frame on the frame this scanout shows.
++	const bool provenance = renderer.hires_provenance_enabled();
++	unsigned prov_offset = 0, prov_length = 0;
++	uint32_t vi_info[16] = {};
++	if (provenance)
++	{
++		wait_for_timeline(signal_timeline());
++		vi.scanout_memory_range(prov_offset, prov_length);
++		vi.get_diag_scanout_info(vi_info);
++	}
++
+ 	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
++
++	if (provenance)
++	{
++		Renderer::HiresScanoutStamp stamp;
++		if (scanout && renderer.hires_provenance_dumping())
++			stamp = hires_scanout_stamp(*scanout, target_layout);
++		const uint32_t options[16] = {
++			opts.vi.aa, opts.vi.scale, opts.vi.serrate, opts.vi.dither_filter, opts.vi.divot_filter,
++			opts.vi.gamma_dither, opts.blend_previous_frame, opts.upscale_deinterlacing,
++			opts.persist_frame_on_invalid_input, opts.downscale_steps, opts.crop_overscan_pixels,
++			opts.crop_rect.enable, opts.crop_rect.left, opts.crop_rect.right, opts.crop_rect.top, opts.crop_rect.bottom,
++		};
++		memcpy(stamp.options, options, sizeof(options));
++		renderer.hires_provenance_frame_end(prov_offset, prov_length, vi_info, 16, stamp);
++	}
+ 	return scanout;
+ }
+ 
++// DIAG (never lands): read back the presented image and hash it, so a capture
++// of it can be matched to the provenance dump of this scanout.
++Renderer::HiresScanoutStamp CommandProcessor::hires_scanout_stamp(const Vulkan::Image &image, VkImageLayout layout)
++{
++	Renderer::HiresScanoutStamp stamp;
++	stamp.width = image.get_width();
++	stamp.height = image.get_height();
++
++	Vulkan::BufferCreateInfo info = {};
++	info.size = VkDeviceSize(stamp.width) * stamp.height * sizeof(uint32_t);
++	info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++	info.domain = Vulkan::BufferDomain::CachedHost;
++	auto buffer = device.create_buffer(info);
++
++	auto cmd = device.request_command_buffer();
++	if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
++		cmd->image_barrier(image, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++		                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
++		                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
++	cmd->copy_image_to_buffer(*buffer, image, 0, {}, { stamp.width, stamp.height, 1 }, 0, 0,
++	                          { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
++	if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
++		cmd->image_barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout,
++		                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
++		                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT);
++	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++	             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++	Vulkan::Fence fence;
++	device.submit(cmd, &fence);
++	fence->wait();
++
++	auto *rgba = static_cast<const uint8_t *>(device.map_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT));
++	stamp.hash = Renderer::hires_scanout_hash(rgba, stamp.width, stamp.height);
++	stamp.rgba.assign(rgba, rgba + info.size);
++	device.unmap_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
++	return stamp;
++}
++
+ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts)
+ {
+ 	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
+index 91e2ac60adf00ce8613465fd245f26a37d1512e7..bdf63cf3e532db4fa70d0717746724c9828ba128 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
+@@ -283,6 +283,8 @@ private:
+ 	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
+ 
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
++	// DIAG (never lands): provenance stamp of a presented image.
++	Renderer::HiresScanoutStamp hires_scanout_stamp(const Vulkan::Image &image, VkImageLayout layout);
+ 
+ #define OP(x) void op_##x(const uint32_t *words)
+ 	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
+index b867c7b1668c75d7d5388fa3b92520535ddf19c9..18716e6ecdeaf97ede1aec3f28572dce6eac890d 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
+@@ -28,8 +28,17 @@
+ #include "bitops.hpp"
+ #include "luts.hpp"
+ #include "timer.hpp"
++#include <algorithm>
+ #include <limits>
++#include <stdio.h>
++#include <vector>
+ #include <stdlib.h>
++#include <zlib.h>
++#ifndef _WIN32
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++#endif
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ #include "global_managers.hpp"
+ #include "os_filesystem.hpp"
+@@ -164,6 +173,56 @@ bool Renderer::init_caps()
+ 	if (caps.force_generic)
+ 		LOGI("Forcing generic rasterizer shader.\n");
+ 
++	// DIAG (never lands): PARALLEL_RDP_HIRES_X bit 256 paints replaced samples
++	// whose LOD the denominator fix changes. A frame constant, not a
++	// specialization constant, so generic pipelines paint as well.
++	if (const char *hires_x = getenv("PARALLEL_RDP_HIRES_X"))
++		caps.hires_lod_paint = (strtoul(hires_x, nullptr, 0) & 0x100u) != 0;
++	if (caps.hires_lod_paint)
++		LOGI("paraLLEl-RDP hires diag: LOD-change paint (old 32*k*O vs new 32*O denominator)\n");
++	// DIAG (never lands): PARALLEL_RDP_HIRES_X bit 512 tracks which framebuffer
++	// samples the denominator fix can reach, without changing the rendering.
++	if (const char *hires_x = getenv("PARALLEL_RDP_HIRES_X"))
++		caps.hires_provenance = (strtoul(hires_x, nullptr, 0) & 0x200u) != 0;
++	if (caps.hires_provenance)
++	{
++		if (const char *dir = getenv("PARALLEL_RDP_HIRES_DIAG_DIR"))
++		{
++			// One subdirectory per renderer: every RetroArch process numbers its
++			// scanouts from 0, and the log line below names where they went.
++			hires_diag_dir = dir;
++#ifndef _WIN32
++			struct timespec ts = {};
++			clock_gettime(CLOCK_REALTIME, &ts);
++			char sub[64];
++			snprintf(sub, sizeof(sub), "/%ld-%lld%09ld", long(getpid()), (long long)ts.tv_sec, long(ts.tv_nsec));
++			mkdir(hires_diag_dir.c_str(), 0755);
++			hires_diag_dir += sub;
++			if (mkdir(hires_diag_dir.c_str(), 0755) != 0)
++			{
++				LOGE("paraLLEl-RDP hires diag: cannot create %s\n", hires_diag_dir.c_str());
++				hires_diag_dir.clear();
++			}
++#endif
++		}
++		if (const char *full = getenv("PARALLEL_RDP_HIRES_DIAG_FULL"))
++			hires_diag_full = strtoul(full, nullptr, 0) != 0;
++		LOGI("paraLLEl-RDP hires diag: LOD-change provenance (old 32*k*O vs new 32*O denominator), dump %s%s\n",
++		     hires_diag_dir.empty() ? "off" : hires_diag_dir.c_str(),
++		     hires_diag_dir.empty() ? "" : (hires_diag_full ? " (full)" : " (taint)"));
++	}
++	// DIAG (never lands): PARALLEL_RDP_HIRES_X bit 1024, with bit 512, is mask
++	// bit E. Upscaled passes render without the texture rectangle edge clamp
++	// and without copy mode's native-line T (as their parent does) and seed the
++	// provenance taint, instead of the LOD change, where either would change a
++	// sampled or copied texel. The line names both: a classifier refuses a
++	// core that logs the clamp alone.
++	if (const char *hires_x = getenv("PARALLEL_RDP_HIRES_X"))
++		caps.edge_clamp_taint = caps.hires_provenance && (strtoul(hires_x, nullptr, 0) & 0x400u) != 0;
++	if (caps.edge_clamp_taint)
++		LOGI("paraLLEl-RDP edge diag: edge clamp and copy T taint (mask bit E; rendering without the clamp "
++		     "or copy mode's native-line T)\n");
++
+ 	if (env.has_subgroup_override)
+ 	{
+ 		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
+@@ -338,6 +397,8 @@ void Renderer::init_buffers(const RendererOptions &options)
+ 		            ImplementationConstants::TileHeight;
+ 		per_tile_shaded_coverage = device->create_buffer(info);
+ 		per_tile_shaded_shaded_alpha = device->create_buffer(info);
++		hires_diag_lod = device->create_buffer(info);
++		device->set_name(*hires_diag_lod, "hires-diag-lod");
+ 		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
+ 		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
+ 	}
+@@ -1985,6 +2046,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+ 	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);
+ 	cmd.set_storage_buffer(0, 11, *per_tile_shaded_shaded_alpha);
+ 	cmd.set_storage_buffer(0, 12, *per_tile_shaded_coverage);
++	bind_hires_provenance(cmd, 14, false, 0);
+ 
+ 	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
+ 	switch (fb.fmt)
+@@ -2021,7 +2083,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+ 	const unsigned hires_filter = hires.filter_mode();
+ 	global_fb_info->hires_filter = hires_filter;
+ 	global_fb_info->hires_replacement = detail::pass_samples_replacements(
+-			upscaling, caps.upscaled_domain) ? 1u : 0u;
++			upscaling, caps.upscaled_domain) ?
++			(1u | (caps.hires_lod_paint ? 2u : 0u) | (caps.hires_provenance ? 4u : 0u) |
++			 (caps.edge_clamp_taint ? 8u : 0u)) : 0u;
+ 
+ 	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
+ 	cmd.set_specialization_constant(1, ImplementationConstants::TileHeight);
+@@ -2408,6 +2472,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+ 	cmd.set_buffer_view(1, 10, *blender_divider_buffer);
+ 	cmd.set_storage_buffer(1, 11, *tile_binning_buffer);
+ 	cmd.set_storage_buffer(1, 12, *tile_binning_buffer_coarse);
++	bind_hires_provenance(cmd, 8, true, upscaled ? caps.upscaling : 1u);
+ 
+ 	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
+ 
+@@ -2456,7 +2521,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+ 	global_fb_info->base_primitive_index = base_primitive_index;
+ 	global_fb_info->hires_filter = hires.filter_mode();
+ 	global_fb_info->hires_replacement = detail::pass_samples_replacements(
+-			upscaled, caps.upscaled_domain) ? 1u : 0u;
++			upscaled, caps.upscaled_domain) ?
++			(1u | (caps.hires_lod_paint ? 2u : 0u) | (caps.hires_provenance ? 4u : 0u) |
++			 (caps.edge_clamp_taint ? 8u : 0u)) : 0u;
+ 
+ 	push.depth_addr_index = fb.depth_addr >> 1;
+ 	unsigned num_primitives_32 = (stream.triangle_setup.size() + 31) / 32;
+@@ -2985,6 +3052,196 @@ bool Renderer::has_upscaled_domain() const
+ 	return caps.upscaled_domain;
+ }
+ 
++void Renderer::bind_hires_provenance(Vulkan::CommandBuffer &cmd, unsigned lod_binding, bool attribution, unsigned factor)
++{
++	// The bindings exist in every program variant, so they are always bound.
++	// Without the switch the shaders never touch them.
++	if (!hires_diag_dummy)
++	{
++		Vulkan::BufferCreateInfo info = {};
++		info.size = 64;
++		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
++		info.domain = Vulkan::BufferDomain::Device;
++		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
++		hires_diag_dummy = device->create_buffer(info);
++		device->set_name(*hires_diag_dummy, "hires-diag-dummy");
++	}
++	// The ubershader allocates no per-tile buffers and declares no LOD binding.
++	cmd.set_storage_buffer(0, lod_binding, hires_diag_lod ? *hires_diag_lod : *hires_diag_dummy);
++	if (!attribution)
++		return;
++
++	// Only the presented pass tracks; it runs at the largest factor in use.
++	if (caps.hires_provenance && factor > hires_diag_factor)
++	{
++		Vulkan::BufferCreateInfo info = {};
++		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
++		info.domain = Vulkan::BufferDomain::Device;
++		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
++		VkDeviceSize entries = VkDeviceSize(rdram_size / 2) * factor * factor;
++		info.size = entries * sizeof(uint32_t);
++		hires_diag_attr = device->create_buffer(info);
++		device->set_name(*hires_diag_attr, "hires-diag-attribution");
++		info.size = ((entries + 31) / 32) * sizeof(uint32_t);
++		hires_diag_taint = device->create_buffer(info);
++		device->set_name(*hires_diag_taint, "hires-diag-taint");
++		hires_diag_factor = factor;
++	}
++
++	cmd.set_storage_buffer(0, 9, hires_diag_attr ? *hires_diag_attr : *hires_diag_dummy);
++	cmd.set_storage_buffer(0, 10, hires_diag_taint ? *hires_diag_taint : *hires_diag_dummy);
++}
++
++uint64_t Renderer::hires_scanout_hash(const uint8_t *rgba, unsigned width, unsigned height)
++{
++	uint64_t hash = 0;
++	for (size_t i = 0, n = size_t(width) * height; i < n; i++)
++		for (unsigned c = 0; c < 3; c++)
++			hash = hash * 0x100000001b3ull + rgba[i * 4 + c];
++	return hash;
++}
++
++void Renderer::hires_provenance_frame_end(unsigned offset, unsigned length, const uint32_t *vi_info, unsigned vi_info_count,
++                                          const HiresScanoutStamp &stamp)
++{
++	if (!caps.hires_provenance || !hires_diag_attr)
++		return;
++
++	const unsigned factor = hires_diag_factor;
++	const VkDeviceSize slices = VkDeviceSize(factor) * factor;
++	const VkDeviceSize slice_entries = rdram_size / 2;
++	const VkDeviceSize hw0 = offset / 2;
++	const VkDeviceSize nhw = length ? std::min<VkDeviceSize>((length + 1) / 2, slice_entries - hw0) : 0;
++	const Vulkan::Buffer *color = hires_diag_full && upscaling_multisampled_rdram ? upscaling_multisampled_rdram.get() : nullptr;
++	const VkDeviceSize attr_entries = hires_diag_full ? nhw : 0;
++	const bool dump = !hires_diag_dir.empty() && nhw != 0 && offset < rdram_size;
++	const uint32_t frame_start = hires_diag_frame_start;
++	hires_diag_frame_start = base_primitive_index;
++	if (!dump)
++	{
++		hires_diag_frame++;
++		return;
++	}
++
++	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
++	cmd->barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
++	             VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
++
++	// Per slice: attribution words, colour bytes (word aligned) and taint words.
++	struct Block { VkDeviceSize attr_dst, color_src, color_dst, color_size, taint_src, taint_dst, taint_count; };
++	std::vector<Block> blocks;
++	Vulkan::BufferHandle readback;
++	{
++		VkDeviceSize cursor = 0;
++		for (VkDeviceSize s = 0; s < slices; s++)
++		{
++			Block b = {};
++			VkDeviceSize e0 = s * slice_entries + hw0;
++			b.attr_dst = cursor;
++			cursor += attr_entries * sizeof(uint32_t);
++			if (color)
++			{
++				b.color_src = (e0 * 2) & ~VkDeviceSize(3);
++				b.color_size = std::min<VkDeviceSize>(((e0 + nhw) * 2 + 3) & ~VkDeviceSize(3),
++				                                      color->get_create_info().size) - b.color_src;
++				b.color_dst = cursor;
++				cursor += b.color_size;
++			}
++			b.taint_src = (e0 / 32) * sizeof(uint32_t);
++			b.taint_count = (e0 + nhw - 1) / 32 - e0 / 32 + 1;
++			b.taint_dst = cursor;
++			cursor += b.taint_count * sizeof(uint32_t);
++			blocks.push_back(b);
++		}
++
++		Vulkan::BufferCreateInfo info = {};
++		info.size = cursor;
++		info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++		info.domain = Vulkan::BufferDomain::CachedHost;
++		readback = device->create_buffer(info);
++		for (VkDeviceSize s = 0; s < slices; s++)
++		{
++			auto &b = blocks[s];
++			VkDeviceSize e0 = s * slice_entries + hw0;
++			if (attr_entries)
++				cmd->copy_buffer(*readback, b.attr_dst, *hires_diag_attr, e0 * sizeof(uint32_t), attr_entries * sizeof(uint32_t));
++			if (color && b.color_size)
++				cmd->copy_buffer(*readback, b.color_dst, *color, b.color_src, b.color_size);
++			cmd->copy_buffer(*readback, b.taint_dst, *hires_diag_taint, b.taint_src, b.taint_count * sizeof(uint32_t));
++		}
++		cmd->barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++		             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++	}
++
++	Vulkan::Fence fence;
++	device->submit(cmd, &fence);
++	fence->wait();
++
++	{
++		char path[4096];
++		snprintf(path, sizeof(path), "%s/frame-%06u.bin", hires_diag_dir.c_str(), hires_diag_frame);
++		if (FILE *file = fopen(path, "wb"))
++		{
++			// Little-endian u32 header (64 words), then per slice: nhw attribution
++			// words (only if header[13]), [color_src, color_size] + bytes (size 0
++			// without colour), [taint_src_word, count, packed size] + zlib stream
++			// of the taint words (header[35]); then the presented image (header[34]).
++			uint32_t header[64] = {};
++			header[0] = 0x564f5250u; // "PROV"
++			header[1] = 2;
++			header[2] = hires_diag_frame;
++			header[3] = frame_start;
++			header[4] = base_primitive_index;
++			header[5] = factor;
++			header[6] = uint32_t(rdram_size);
++			header[7] = offset;
++			header[8] = length;
++			header[9] = uint32_t(hw0);
++			header[10] = uint32_t(nhw);
++			header[11] = color ? 1u : 0u;
++			header[12] = uint32_t(fb.fmt);
++			header[13] = attr_entries ? 1u : 0u;
++			header[14] = stamp.width;
++			header[15] = stamp.height;
++			for (unsigned i = 0; i < vi_info_count && i < 16; i++)
++				header[16 + i] = vi_info[i];
++			header[32] = uint32_t(stamp.hash);
++			header[33] = uint32_t(stamp.hash >> 32);
++			for (unsigned i = 0; i < 16; i++)
++				header[48 + i] = stamp.options[i];
++			const bool image = hires_diag_full && stamp.rgba.size() == size_t(stamp.width) * stamp.height * 4;
++			header[34] = image ? 1u : 0u;
++			header[35] = 1; // taint words zlib-compressed
++			fwrite(header, sizeof(header), 1, file);
++			auto *data = static_cast<const uint8_t *>(device->map_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT));
++			for (auto &b : blocks)
++			{
++				fwrite(data + b.attr_dst, sizeof(uint32_t), attr_entries, file);
++				uint32_t color_head[2] = { uint32_t(b.color_src), uint32_t(b.color_size) };
++				fwrite(color_head, sizeof(color_head), 1, file);
++				fwrite(data + b.color_dst, 1, b.color_size, file);
++				// [taint_src_word, count, compressed bytes] + zlib stream of the count words.
++				uLongf packed_size = compressBound(uLong(b.taint_count * sizeof(uint32_t)));
++				std::vector<uint8_t> packed(packed_size);
++				if (compress2(packed.data(), &packed_size, data + b.taint_dst, uLong(b.taint_count * sizeof(uint32_t)), 1) != Z_OK)
++					packed_size = 0;
++				uint32_t taint_head[3] = { uint32_t(b.taint_src / sizeof(uint32_t)), uint32_t(b.taint_count), uint32_t(packed_size) };
++				fwrite(taint_head, sizeof(taint_head), 1, file);
++				fwrite(packed.data(), 1, packed_size, file);
++			}
++			device->unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
++			// Full dumps end with the presented image (header[34]), width x height RGBA8.
++			if (image)
++				fwrite(stamp.rgba.data(), 1, stamp.rgba.size(), file);
++			fclose(file);
++		}
++		else
++			LOGE("paraLLEl-RDP hires diag: cannot write %s\n", path);
++	}
++
++	hires_diag_frame++;
++}
++
+ const Vulkan::Buffer *Renderer::get_upscaled_rdram_buffer() const
+ {
+ 	return upscaling_multisampled_rdram.get();
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
+index ce1ebdf00469f84ee8c6980553eb9884fc47c209..bb399d535ec49d9f6406aff1c7662fd8f5b3caac 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
+@@ -29,6 +29,8 @@
+ #include "device.hpp"
+ #include "rdp_common.hpp"
+ #include "worker_thread.hpp"
++#include <string>
++#include <vector>
+ #include <unordered_set>
+ 
+ namespace RDP
+@@ -194,6 +196,32 @@ public:
+ 	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
+ 	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
+ 
++	// DIAG (never lands): provenance frame boundary. Dumps the taint of the
++	// scanout range (plus the attribution and colour with
++	// PARALLEL_RDP_HIRES_DIAG_FULL=1) when PARALLEL_RDP_HIRES_DIAG_DIR is set,
++	// stamped with the size and hash of the image this scanout presented. The
++	// caller has waited for the GPU.
++	struct HiresScanoutStamp
++	{
++		unsigned width = 0, height = 0;
++		uint64_t hash = 0; // hires_scanout_hash() of the presented image
++		// ScanoutOptions: aa, scale, serrate, dither_filter, divot_filter,
++		// gamma_dither, blend_previous_frame, upscale_deinterlacing,
++		// persist_frame_on_invalid_input, downscale_steps,
++		// crop_overscan_pixels, crop_rect (enable, left, right, top, bottom).
++		uint32_t options[16] = {};
++		// The presented image, RGBA8 (full dumps only).
++		std::vector<uint8_t> rgba;
++	};
++	bool hires_provenance_enabled() const { return caps.hires_provenance; }
++	bool hires_provenance_dumping() const { return caps.hires_provenance && !hires_diag_dir.empty(); }
++	void hires_provenance_frame_end(unsigned offset, unsigned length, const uint32_t *vi_info, unsigned vi_info_count,
++	                                const HiresScanoutStamp &stamp);
++	// Polynomial hash (multiplier 0x100000001b3, mod 2^64) over R, G, B of
++	// every pixel, rows top to bottom; RGBA8 input. The classifier recomputes it
++	// from a capture to find the dump of the scanout the capture shows.
++	static uint64_t hires_scanout_hash(const uint8_t *rgba, unsigned width, unsigned height);
++
+ 	void lock_command_processing();
+ 	void unlock_command_processing();
+ 
+@@ -207,6 +235,18 @@ private:
+ 	Vulkan::BufferHandle upscaling_multisampled_rdram;
+ 	Vulkan::BufferHandle upscaling_multisampled_hidden_rdram;
+ 
++	// DIAG (never lands): provenance buffers (shaders/hires_provenance.h).
++	Vulkan::BufferHandle hires_diag_lod;
++	Vulkan::BufferHandle hires_diag_attr;
++	Vulkan::BufferHandle hires_diag_taint;
++	Vulkan::BufferHandle hires_diag_dummy;
++	unsigned hires_diag_factor = 0;
++	uint32_t hires_diag_frame = 0;
++	uint32_t hires_diag_frame_start = 0;
++	std::string hires_diag_dir;
++	bool hires_diag_full = false;
++	void bind_hires_provenance(Vulkan::CommandBuffer &cmd, unsigned lod_binding, bool attribution, unsigned factor);
++
+ 	void validate_draw_state() const;
+ 
+ 	struct
+@@ -436,6 +476,13 @@ private:
+ 		bool subgroup_depth_blend = false;
+ 		bool super_sample_readback = false;
+ 		bool super_sample_readback_dither = false;
++		// DIAG (never lands): PARALLEL_RDP_HIRES_X & 256, carried in bit 1 of hires_replacement.
++		bool hires_lod_paint = false;
++		// DIAG (never lands): PARALLEL_RDP_HIRES_X & 512, LOD-change provenance in bit 2
++		// (shaders/hires_provenance.h).
++		bool hires_provenance = false;
++		// DIAG (never lands): PARALLEL_RDP_HIRES_X bit 1024, with bit 512.
++		bool edge_clamp_taint = false;
+ 		unsigned upscaling = 1;
+ 		// Framebuffers have an upscaled-domain copy rendered by a second, presented pass.
+ 		bool upscaled_domain = false;
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
+index 37342735677b1e225c66e167110281db6d0bb192..b3729365bc837b41c2b0085c68fc9096120acf38 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
+@@ -66,6 +66,13 @@ layout(std430, set = 0, binding = 7) readonly buffer TileInstanceOffset
+     uint elems[];
+ } tile_instance_offsets;
+ 
++// DIAG (never lands): per shaded instance, 1 where a replacement sample has a
++// LOD the fix changes (rasterizer.comp). Read only under prov_enabled().
++layout(set = 0, binding = 8, std430) readonly buffer HiresDiagLod
++{
++    mem_u8 elems[];
++} hires_diag_lod;
++
+ layout(push_constant, std430) uniform Registers
+ {
+     uint fb_addr_index;
+@@ -116,17 +123,20 @@ void main()
+ 
+             uint index = tile_instance * (gl_WorkGroupSize.x * gl_WorkGroupSize.y) + gl_LocalInvocationIndex;
+             int coverage = int(coverage.elems[index]);
++            prov_prim_lod = prov_active && uint(hires_diag_lod.elems[index]) != 0u;
+ 
+             if (coverage >= 0)
+             {
+                 if ((coverage & COVERAGE_FILL_BIT) != 0)
+                 {
+                     fill_color(derived_setup.elems[primitive_index].fill_color);
++                    prov_overwrite(primitive_index);
+                 }
+                 else if ((coverage & COVERAGE_COPY_BIT) != 0)
+                 {
+                     uint word = raw_color.elems[index];
+                     copy_pipeline(word, primitive_index);
++                    prov_overwrite(primitive_index);
+                 }
+                 else
+                 {
+@@ -138,6 +148,11 @@ void main()
+                     depth_blend(x, y, primitive_index, shaded);
+                 }
+             }
++            else if (prov_prim_lod)
++            {
++                uint prov_state = uint(state_indices.elems[primitive_index].static_depth_tmem.y);
++                prov_killed((load_depth_blend_state(prov_state).flags & DEPTH_BLEND_DEPTH_UPDATE_BIT) != 0);
++            }
+ 
+             tile_instance++;
+         }
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..04a4f12587b62390e03649f83a1dc4b0fd0c90c8
+--- /dev/null
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h
+@@ -0,0 +1,216 @@
++#ifndef HIRES_PROVENANCE_H_
++#define HIRES_PROVENANCE_H_
++
++// DIAG (never lands): LOD-change provenance for the replacement LOD fix.
++//
++// With bit 2 of hires_replacement (PARALLEL_RDP_HIRES_X & 0x200) the
++// presented pass tracks, per framebuffer halfword and upscaled sample, whether
++// its content may differ between the base and the fixed denominator. Rendering
++// is unchanged: these buffers are written, never read back into a colour.
++//
++// Taint (one bit per entry, persistent): a write sets its target's taint when a
++// sample of the writing primitive has a LOD the fix changes, or when the write
++// read tainted memory: Z for a depth-tested write, coverage for an image-read
++// write, colour where the blender selects memory colour. A write that reads no
++// tainted memory and samples no changed LOD clears it. A primitive that
++// samples a changed LOD at a pixel but does not write it (killed by the
++// alpha test, the cutout or coverage) taints the pixel, since the fixed
++// renderer might write it. So does a tainted write decision that did not
++// write here.
++//
++// Attribution (one word per colour entry, persistent): the last writer and how
++// it read memory. "Since the last clean write" means since the last write of
++// this entry that read no memory (Z, coverage or colour) and sampled no changed
++// LOD; before it, no earlier sample can matter. Bit layout:
++const uint PROV_SERIAL_MASK = 0xfffffu;   // low 20 bits of the writer's primitive serial
++const uint PROV_WRITTEN = 1u << 20;       // written at least once
++const uint PROV_W_LOD = 1u << 21;         // the writer sampled a changed LOD here
++const uint PROV_W_ZCOMPARE = 1u << 22;
++const uint PROV_W_ZUPDATE = 1u << 23;
++const uint PROV_W_IMAGE_READ = 1u << 24;  // memory coverage read
++const uint PROV_W_MEM_COLOR = 1u << 25;   // the blender selected memory colour
++const uint PROV_W_DEC_TAINT = 1u << 26;   // its Z or coverage input was tainted
++const uint PROV_W_COL_TAINT = 1u << 27;   // its memory colour input was tainted
++const uint PROV_LOD_BEFORE = 1u << 28;    // a changed LOD here before the last writer, since the clean write before it
++const uint PROV_LOD_ANY = 1u << 29;       // a changed LOD here since the last clean write, the writer included
++const uint PROV_W_AA = 1u << 30;
++const uint PROV_W_FILL_COPY = 1u << 31;   // the writer was a fill or copy
++
++layout(set = 0, binding = 9, std430) buffer HiresDiagAttribution
++{
++	uint elems[];
++} hires_diag_attr;
++
++layout(set = 0, binding = 10, std430) buffer HiresDiagTaint
++{
++	uint elems[];
++} hires_diag_taint;
++
++bool prov_active = false;
++bool prov_prim_lod = false; // set by the caller for the primitive it hands to depth_blend
++uint prov_color_entry;
++uint prov_depth_entry;
++uint prov_attr;
++uint prov_attr_loaded;
++bool prov_tc, prov_tc_loaded;
++bool prov_tz, prov_tz_loaded;
++
++bool prov_enabled()
++{
++	return (global_constants.fb_info.hires_replacement & 4u) != 0u;
++}
++
++// Entries are halfwords of RDRAM per upscaled sample, the layout of VRAM16.
++uint prov_color_halfword(uint index)
++{
++	switch (FB_FMT)
++	{
++	case FB_FMT_I4:
++	case FB_FMT_I8:
++		return (index & RDRAM_MASK_8) >> 1u;
++	case FB_FMT_RGBA8888:
++		return (index & RDRAM_MASK_32) << 1u;
++	default:
++		return index & RDRAM_MASK_16;
++	}
++}
++
++bool prov_load_taint(uint entry)
++{
++	return (hires_diag_taint.elems[entry >> 5u] & (1u << (entry & 31u))) != 0u;
++}
++
++void prov_store_taint(uint entry, bool value)
++{
++	uint bit = 1u << (entry & 31u);
++	if (value)
++		atomicOr(hires_diag_taint.elems[entry >> 5u], bit);
++	else
++		atomicAnd(hires_diag_taint.elems[entry >> 5u], ~bit);
++}
++
++void prov_init(uint color_index, uint depth_index, uint slice)
++{
++	prov_active = prov_enabled();
++	if (!prov_active)
++		return;
++	uint slice_base = slice * (RDRAM_SIZE >> 1u);
++	prov_color_entry = slice_base + prov_color_halfword(color_index);
++	prov_depth_entry = slice_base + (depth_index & RDRAM_MASK_16);
++	prov_attr = hires_diag_attr.elems[prov_color_entry];
++	prov_attr_loaded = prov_attr;
++	prov_tc = prov_load_taint(prov_color_entry);
++	if (FB_FMT == FB_FMT_RGBA8888)
++		prov_tc = prov_tc || prov_load_taint(prov_color_entry + 1u);
++	prov_tc_loaded = prov_tc;
++	prov_tz = prov_load_taint(prov_depth_entry);
++	prov_tz_loaded = prov_tz;
++}
++
++void prov_finish()
++{
++	if (!prov_active)
++		return;
++	if (prov_attr != prov_attr_loaded)
++		hires_diag_attr.elems[prov_color_entry] = prov_attr;
++	if (prov_tc != prov_tc_loaded)
++	{
++		prov_store_taint(prov_color_entry, prov_tc);
++		if (FB_FMT == FB_FMT_RGBA8888)
++			prov_store_taint(prov_color_entry + 1u, prov_tc);
++	}
++	if (prov_tz != prov_tz_loaded && !FB_COLOR_DEPTH_ALIAS)
++		prov_store_taint(prov_depth_entry, prov_tz);
++	prov_active = false;
++}
++
++// LOD bits for a write: BEFORE is what accumulated before it; ANY restarts at a
++// clean write.
++uint prov_lod_bits(bool lod, bool clean)
++{
++	uint before = (prov_attr & PROV_LOD_ANY) != 0u ? PROV_LOD_BEFORE : 0u;
++	uint any = (clean ? 0u : (prov_attr & PROV_LOD_ANY)) | (lod ? PROV_LOD_ANY : 0u);
++	return before | any;
++}
++
++// A primitive sampled a changed LOD at this pixel but did not reach depth_blend.
++void prov_killed(bool z_update)
++{
++	if (!prov_active)
++		return;
++	prov_attr |= PROV_LOD_ANY;
++	prov_tc = true;
++	if (z_update)
++		prov_tz = true;
++}
++
++// A fill or copy wrote this pixel. Neither reads framebuffer memory or samples
++// replacements by LOD, so the write is tainted only by its own seed
++// (prov_prim_lod): in mask bit E mode, a copy whose texel the native-line T
++// changes (shading.h). Fills and every write in LOD mode have none.
++void prov_overwrite(uint primitive_index)
++{
++	if (!prov_active)
++		return;
++	uint serial = (global_constants.fb_info.base_primitive_index + primitive_index) & PROV_SERIAL_MASK;
++	uint lod_bits = prov_lod_bits(prov_prim_lod, true);
++	prov_attr = serial | PROV_WRITTEN | PROV_W_FILL_COPY | lod_bits;
++	prov_tc = prov_prim_lod;
++}
++
++bool prov_blender_reads_memory(u8x4 modes, bool final_cycle, bool blend_en, bool color_on_coverage,
++                               bool coverage_wrap, u8 pixel_alpha, bool image_read_enable)
++{
++	// Mirrors the input selection of blender() in blender.h.
++	bool m1a = int(modes.x) == BLEND_MODE_1A_MEMORY_COLOR;
++	bool m2a = int(modes.z) == BLEND_MODE_2A_MEMORY_COLOR;
++	bool m2b = int(modes.w) == BLEND_MODE_2B_MEMORY_ALPHA && image_read_enable;
++	if (final_cycle)
++	{
++		if (color_on_coverage && !coverage_wrap)
++			return m2a;
++		if (!blend_en || (int(modes.y) == BLEND_MODE_1B_PIXEL_ALPHA &&
++		                  int(modes.w) == BLEND_MODE_2B_INV_PIXEL_ALPHA &&
++		                  pixel_alpha == U8_C(0xff)))
++			return m1a;
++	}
++	return m1a || m2a || m2b;
++}
++
++// The shaded path: depth test, blend, coverage and Z update.
++void prov_shaded(uint primitive_index, bool lod, bool z_compare, bool z_update, bool image_read_enable,
++                 bool aa_enable, bool mem_color, bool wrote)
++{
++	if (!prov_active)
++		return;
++	bool dec = (z_compare && prov_tz) || (image_read_enable && prov_tc);
++	bool col = mem_color && prov_tc;
++	if (wrote)
++	{
++		bool clean = !lod && !z_compare && !image_read_enable && !mem_color;
++		uint lod_bits = prov_lod_bits(lod, clean);
++		uint serial = (global_constants.fb_info.base_primitive_index + primitive_index) & PROV_SERIAL_MASK;
++		prov_attr = serial | PROV_WRITTEN | lod_bits |
++		            (lod ? PROV_W_LOD : 0u) |
++		            (z_compare ? PROV_W_ZCOMPARE : 0u) |
++		            (z_update ? PROV_W_ZUPDATE : 0u) |
++		            (image_read_enable ? PROV_W_IMAGE_READ : 0u) |
++		            (mem_color ? PROV_W_MEM_COLOR : 0u) |
++		            (dec ? PROV_W_DEC_TAINT : 0u) |
++		            (col ? PROV_W_COL_TAINT : 0u) |
++		            (aa_enable ? PROV_W_AA : 0u);
++		prov_tc = lod || dec || col;
++		if (z_update)
++			prov_tz = lod || dec;
++	}
++	else
++	{
++		// The record still describes the last writer; only LOD_ANY grows.
++		prov_attr |= lod ? PROV_LOD_ANY : 0u;
++		prov_tc = prov_tc || lod || dec;
++		if (z_update)
++			prov_tz = prov_tz || lod || dec;
++	}
++}
++
++#endif
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
+index 918673bbdb6a20f98ff796fed9c1813c57a47501..a79a0a2f8f79222e8060702c5be917be671e4840 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
+@@ -46,6 +46,8 @@ const uint RDRAM_MASK_32 = RDRAM_MASK_8 >> 2u;
+ layout(constant_id = 1) const int FB_FMT = 0;
+ layout(constant_id = 2) const bool FB_COLOR_DEPTH_ALIAS = false;
+ 
++#include "hires_provenance.h"
++
+ u8x4 current_color;
+ bool current_color_dirty;
+ 
+@@ -299,6 +301,7 @@ void init_tile(uvec2 coord, uint fb_width, uint fb_height, uint fb_addr_index, u
+ 
+ 		index = fb_depth_addr_index + (fb_width >> SCALING_LOG2) * coord.y + coord.x;
+ 		load_vram_depth(index, slice);
++		prov_init(color_fb_index, index, slice);
+ 	}
+ }
+ 
+@@ -356,6 +359,7 @@ void finish_tile(uvec2 coord, uint fb_width, uint fb_height, uint fb_addr_index,
+ 
+ 	index = fb_depth_addr_index + unscaled_fb_width * coord.y + coord.x;
+ 	store_vram_depth(index, slice);
++	prov_finish();
+ 
+ 	if (RDRAM_SCALED_WRITE_MASK)
+ 		emit_scaled_write_masks(coord, unscaled_fb_width);
+@@ -522,6 +526,19 @@ void depth_blend(int x, int y, uint primitive_index, ShadedData shaded)
+ 
+ 	GENERIC_MESSAGE3(combined.x, combined.y, combined.z);
+ 
++	if (prov_active)
++	{
++		bool prov_mem_color = prov_blender_reads_memory(blend_multicycle ? depth_blend.blend_modes1 : depth_blend.blend_modes0,
++		                                                true, blend_en, color_on_coverage, coverage_wrap, combined.a,
++		                                                image_read_enable);
++		if (blend_multicycle)
++			prov_mem_color = prov_mem_color ||
++			                 prov_blender_reads_memory(depth_blend.blend_modes0, false, blend_en, color_on_coverage,
++			                                           coverage_wrap, combined.a, image_read_enable);
++		prov_shaded(primitive_index, prov_prim_lod, z_compare, z_update, image_read_enable, aa_enable,
++		            prov_mem_color, z_pass && (!aa_enable || coverage_count != 0));
++	}
++
+ 	// Pixel tests.
+ 	if (z_pass && (!aa_enable || coverage_count != 0))
+ 	{
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
+index 56a18178a7ecfab85ce2e8c6887a5a1a83c2ec27..5ca07541bd4f75f5ffb6becc3a6e9ff47d918e75 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
+@@ -159,6 +159,13 @@ layout(set = 0, binding = 12, std430) writeonly buffer Coverage
+     mem_i8 elems[];
+ } coverage;
+ 
++// DIAG (never lands): 1 where a replacement sample of this pixel has a LOD the
++// fix changes, whether or not the pixel survives; read by depth_blend.comp.
++layout(set = 0, binding = 14, std430) writeonly buffer HiresDiagLod
++{
++    mem_u8 elems[];
++} hires_diag_lod;
++
+ layout(set = 1, binding = 0, std430) readonly buffer TileWorkList
+ {
+     uvec4 elems[];
+@@ -197,4 +204,18 @@ void main()
+         coverage_value = I8_C(-1);
+ 
+     coverage.elems[index] = mem_i8(coverage_value);
++
++    if ((global_constants.fb_info.hires_replacement & 4u) != 0u)
++    {
++        // DIAG (never lands): with bit 3 (mask bit E) the seed is the edge
++        // clamp's alone; otherwise the LOD change's.
++        bool seed = false;
++        if ((global_constants.fb_info.hires_replacement & 8u) != 0u)
++            seed = edge_clamp_seed;
++#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
++        else
++            seed = hires_lod_diff;
++#endif
++        hires_diag_lod.elems[index] = mem_u8(seed ? 1u : 0u);
++    }
+ }
+\ No newline at end of file
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
+index c0ed8427ae8d2ba28a8bd58e08921091b8785279..2bb88f617e990f66915a75843eea738834427c69 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
+@@ -36,8 +36,19 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
+ #include "dither.h"
+ #include "combiner.h"
+ 
++// DIAG (never lands): mask bit E. With bit 3 of hires_replacement
++// (PARALLEL_RDP_HIRES_X & 0x400) upscaled passes render without the edge
++// clamp, as the clamp's parent does, and this is true where the clamp would
++// change a texel this pixel samples. rasterizer.comp seeds the provenance
++// taint with it; reset by shade_pixel.
++bool edge_clamp_seed = false;
++
+ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ {
++	edge_clamp_seed = false;
++#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
++	hires_lod_diff = false;
++#endif
+ 	SpanInfoOffsets span_offsets = load_span_offsets(primitive_index);
+ 	if ((y < (SCALING_FACTOR * span_offsets.ylo)) || (y > (span_offsets.yhi * SCALING_FACTOR + (SCALING_FACTOR - 1))))
+ 		return false;
+@@ -145,6 +156,12 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 		// (tex_rect_edge_clamp.h). A replaced tile keeps the upscaled row's T:
+ 		// the replacement path resolves T detail past the native grid from it.
+ 		SpanSetup copy_span = span_setup;
++		// DIAG (never lands): mask bit E covers this change too. With bit 3 of
++		// hires_replacement the copy renders with the upscaled row's T, as the
++		// change's parent does, and seeds E where the native line's T would
++		// change the copied texel.
++		bool copy_t_check = false;
++		int copy_native_t = 0;
+ 		if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
+ 		    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+ 		{
+@@ -153,8 +170,14 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 			native_row_t = !tile_uses_hires_replacement(tile_info0);
+ #endif
+ 			if (native_row_t)
+-				copy_span.stzw.y = tex_rect_copy_native_row_t(int(triangle_setup.elems[primitive_index].yh),
+-				                                              attr.stzw.y, attr.dstzw_de.y, y);
++			{
++				copy_native_t = tex_rect_copy_native_row_t(int(triangle_setup.elems[primitive_index].yh),
++				                                           attr.stzw.y, attr.dstzw_de.y, y);
++				if ((global_constants.fb_info.hires_replacement & 8u) != 0u)
++					copy_t_check = copy_native_t != copy_span.stzw.y;
++				else
++					copy_span.stzw.y = copy_native_t;
++			}
+ 		}
+ 
+ 		ivec2 st;
+@@ -196,6 +219,22 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 		                                 sub_scaling_log2, attr.dstzw_de.y, t_origin_bias,
+ #endif
+ 		                                 tlut, tlut_type);
++		// DIAG (never lands): the copied texel at the native line's T. Only
++		// unreplaced tiles get here, so the hi-res arguments are inert.
++		if (copy_t_check)
++		{
++			SpanSetup native_span = copy_span;
++			native_span.stzw.y = copy_native_t;
++			ivec2 native_st;
++			int native_s_offset;
++			interpolate_st_copy(native_span, attr.dstzw_dx, x, perspective, flip, native_st, native_s_offset);
++			int native_texel0 = sample_texture_copy(tile_info0, tmem_instance_index, native_st, native_s_offset, sub_px,
++#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
++			                                        sub_scaling_log2, attr.dstzw_de.y, t_origin_bias,
++#endif
++			                                        tlut, tlut_type);
++			edge_clamp_seed = native_texel0 != texel0;
++		}
+ 		shaded.z_dith = texel0;
+ 		shaded.coverage_count = U8_C(COVERAGE_COPY_BIT);
+ 
+@@ -261,6 +300,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 	// rectangle's sample back onto its native footprint (tex_rect_edge_clamp.h).
+ 	ivec4 tex_stzw = span_setup.stzw;
+ 	int tex_dx = dx;
++	// DIAG (never lands): the clamp's inputs, whether or not it is applied.
++	ivec4 edge_stzw = span_setup.stzw;
++	int edge_dx = dx;
++	bool edge_taint = (global_constants.fb_info.hires_replacement & 8u) != 0u;
++	bool edge_moved = false;
+ 	if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
+ 	    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+ 	{
+@@ -288,9 +332,15 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 					(setup_flags & TRIANGLE_SETUP_INTERLACE_KEEP_ODD_BIT) != 0u);
+ 			ivec2 tex_pos = tex_rect_clamp_position(footprint, ivec2(x, y));
+ 			// A texture rectangle's left edge is vertical, so every row shares the interpolation base.
+-			tex_dx = tex_pos.x - span_setup.interpolation_base_x;
++			edge_dx = tex_pos.x - span_setup.interpolation_base_x;
+ 			if (tex_pos.y != y)
+-				tex_stzw = tex_rect_row_stzw(rect_xh, rect_yh, attr.stzw, attr.dstzw_dx, attr.dstzw_de, tex_pos.y);
++				edge_stzw = tex_rect_row_stzw(rect_xh, rect_yh, attr.stzw, attr.dstzw_dx, attr.dstzw_de, tex_pos.y);
++			edge_moved = any(notEqual(tex_pos, ivec2(x, y)));
++			if (!edge_taint)
++			{
++				tex_dx = edge_dx;
++				tex_stzw = edge_stzw;
++			}
+ 		}
+ 	}
+ 
+@@ -299,6 +349,20 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 	interpolate_stz(tex_stzw, attr.dstzw_dx, attr.dstzw_dy, tex_dx, coverage, perspective, st_derivatives,
+ 	                tex_interpolation_direction, st, st_dx, st_dy, z, perspective_overflow);
+ 
++	// DIAG (never lands): in E mode, the texture coordinates the clamp would
++	// use. A rectangle's S and T derivatives are the same at both positions,
++	// so the LOD and the tiles it selects are too.
++	bool edge_check = edge_taint && edge_moved;
++	ivec2 edge_st = st;
++	if (edge_check)
++	{
++		ivec2 edge_st_dx, edge_st_dy;
++		int edge_z;
++		bool edge_overflow = false;
++		interpolate_stz(edge_stzw, attr.dstzw_dx, attr.dstzw_dy, edge_dx, coverage, perspective, st_derivatives,
++		                tex_interpolation_direction, edge_st, edge_st_dx, edge_st_dy, edge_z, edge_overflow);
++	}
++
+ 	ivec2 st_ddx = ivec2(0), st_ddy = ivec2(0);
+ #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+ 	if (st_derivatives)
+@@ -356,6 +420,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 	}
+ 
+ 	i16x4 texel0, texel1;
++	i16x4 edge_texel0 = i16x4(0); // DIAG: texel0 at the clamp's coordinates
+ #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+ 	hires_replacement_cutout = false;
+ #endif
+@@ -395,7 +460,24 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 		if (!sample_quad && !bilerp0 && tile_uses_hires_replacement(tile_info0))
+ 			texel0 = texture_convert_factors(texel0, derived.factors);
+ #endif
++		edge_texel0 = texel0;
++		// DIAG (never lands): the clamp's draws sample no replacement, so the
++		// hi-res arguments are those of a native tile.
++		if (edge_check)
++		{
++			edge_texel0 = sample_texture(tile_info0, tmem_instance_index, edge_st, st_ddx, st_ddy, tlut, tlut_type,
++			                             sample_quad, mid_texel, false, bilerp0, derived.factors, i16x4(0)
++#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
++			                             , ivec2(0), tile_info_index0
++#endif
++			                             );
++			edge_clamp_seed = edge_clamp_seed || any(notEqual(edge_texel0, texel0));
++		}
+ 	}
++	else
++		edge_texel0 = texel0;
++
++	ivec2 edge_st1 = edge_st; // DIAG: texel1's coordinates under the clamp
+ 
+ 	// A very awkward mechanism where we peek into the next pixel, or in some cases, the next scanline's first pixel.
+ 	if (uses_pipelined_texel1)
+@@ -418,10 +500,14 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 			}
+ 			else
+ 				st = no_perspective_divide(stw);
++			edge_st1 = st;
+ 		}
+ 		else
+ 		{
+ 			st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + interpolation_direction * SCALING_FACTOR, perspective);
++			if (edge_check)
++				edge_st1 = interpolate_st_single(edge_stzw, attr.dstzw_dx, edge_dx + interpolation_direction * SCALING_FACTOR,
++				                                 perspective);
+ #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+ 			hires_point_dx = dx + interpolation_direction * SCALING_FACTOR;
+ #endif
+@@ -471,6 +557,18 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 			if (!sample_quad && !tlut && !bilerp1 && tile_uses_hires_replacement(tile_info1))
+ 				texel1 = texture_convert_factors(texel1, derived.factors);
+ #endif
++			// DIAG (never lands): texel1 at the clamp's coordinates. A
++			// convert_one texel1 without bilerp1 is texel0's, compared above.
++			if (edge_check)
++			{
++				i16x4 edge_texel1 = sample_texture(tile_info1, tmem_instance_index, edge_st1, st_ddx, st_ddy, tlut, tlut_type,
++				                                   sample_quad, mid_texel, convert_one, bilerp1, derived.factors, edge_texel0
++#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
++				                                   , ivec2(0), tile_info_index1
++#endif
++				                                   );
++				edge_clamp_seed = edge_clamp_seed || any(notEqual(edge_texel1, texel1));
++			}
+ 		}
+ 	}
+ 
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
+index da4e30437a802632772704f4568e0c6e0619731b..7936c2de9e6605c31e243a602ef7515fea8bc775 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
+@@ -53,6 +53,10 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
+ // matches the pack contract is no write at all.
+ #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+ bool hires_replacement_cutout = false;
++// DIAG (never lands): some replacement sample of this pixel has a clamped
++// LOD that the denominator fix changes. Read by the provenance tracking
++// (bit 2 of hires_replacement); reset by shade_pixel.
++bool hires_lod_diff = false;
+ #endif
+ 
+ #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+@@ -817,6 +821,9 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+ 		// minified replacements (repl much denser than the native art the
+ 		// scene was authored against) from aliasing into speckle.
+ 		uint hires_lod = 0u;
++		// DIAG (never lands): true where the clamped Q8 LOD under the
++		// sampled denominator 32 * k * O differs from the fixed one, 32 * O.
++		bool hires_lod_changed = false;
+ 		if (hires_filter_mode() == HIRES_FILTER_TRILINEAR)
+ 		{
+ 			ivec2 ddx = ivec2(
+@@ -828,11 +835,26 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+ 			uvec2 delta = uvec2(max(abs(ddx), abs(ddy)));
+ 			hires_lod = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u), uint(SCALING_FACTOR)),
+ 			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), uint(SCALING_FACTOR)));
++			uint hires_lod_new = max(hires_lod_q8(delta.x, uint(tile.repl_w), max(uint(tile.repl_orig_w), 1u), 1u),
++			                         hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u), 1u));
++			// The same clamp sample_hires_replacement_texel_fp5 applies.
++			ivec2 hires_dims0 = hires_level_dims(tile, 0);
++			uint hires_lod_cap = uint(findMSB(uint(max(hires_dims0.x, hires_dims0.y)))) << 8;
++			hires_lod_changed = min(hires_lod, hires_lod_cap) != min(hires_lod_new, hires_lod_cap);
+ 		}
+ 
+ 		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
+ 		                                             hires_lod);
+ 
++		// DIAG (never lands): bit 1 of hires_replacement is the LOD-change
++		// paint. The complement differs from the sample in every channel, so
++		// every output that depends on a changed sample differs. Before the
++		// cutout test, so alpha takes the same path.
++		if ((global_constants.fb_info.hires_replacement & 2u) != 0u && hires_lod_changed)
++			t_base = i16x4(255) - t_base;
++		if (hires_lod_changed)
++			hires_lod_diff = true;
++
+ 		// Flag empty replacement samples for the shading loop to interpret
+ 		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in
+ 		// hires_filtered_fetch_level guarantees filtered alpha == 0 iff
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
+index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db1667568c2a 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
+@@ -87,10 +87,19 @@ void main()
+             ShadedData shaded;
+             if (shade_pixel(x, y, primitive_index, shaded))
+             {
++                // DIAG (never lands): the ubershader samples no replacements,
++                // so no primitive here has a changed LOD.
++                prov_prim_lod = false;
+                 if ((shaded.coverage_count & COVERAGE_FILL_BIT) != 0)
++                {
+                     fill_color(derived_setup.elems[primitive_index].fill_color);
++                    prov_overwrite(primitive_index);
++                }
+                 else if ((shaded.coverage_count & COVERAGE_COPY_BIT) != 0)
++                {
+                     copy_pipeline(shaded.z_dith, primitive_index);
++                    prov_overwrite(primitive_index);
++                }
+                 else
+                     depth_blend(x, y, primitive_index, shaded);
+             }
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
+index 130e2c384332b4b8e1e14d73f22f60ff9c0d315d..69613a8e5ad20dd5405837e8cb2772f50bbb34e1 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
+@@ -366,6 +366,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(HorizontalInfoLine
+ 	return reg;
+ }
+ 
++void VideoInterface::get_diag_scanout_info(uint32_t *info) const
++{
++	auto reg = decode_vi_registers(nullptr);
++	const uint32_t words[16] = {
++		uint32_t(reg.vi_width), uint32_t(reg.vi_offset), reg.status, uint32_t(reg.h_start), uint32_t(reg.h_res),
++		uint32_t(reg.v_start), uint32_t(reg.v_res), uint32_t(reg.max_x), uint32_t(reg.max_y), uint32_t(reg.init_y_add),
++		uint32_t(reg.is_pal), vi_registers[unsigned(VIRegister::XScale)], vi_registers[unsigned(VIRegister::YScale)],
++		vi_registers[unsigned(VIRegister::HStart)], vi_registers[unsigned(VIRegister::VStart)],
++		vi_registers[unsigned(VIRegister::Origin)],
++	};
++	for (unsigned i = 0; i < 16; i++)
++		info[i] = words[i];
++}
++
+ void VideoInterface::scanout_memory_range(unsigned &offset, unsigned &length) const
+ {
+ 	auto reg = decode_vi_registers(nullptr);
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
+index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f920aa1a9c 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
+@@ -105,6 +105,9 @@ public:
+ 
+ 	Vulkan::ImageHandle scanout(VkImageLayout target_layout, const ScanoutOptions &options = {}, unsigned scale_factor = 1);
+ 	void scanout_memory_range(unsigned &offset, unsigned &length) const;
++	// DIAG (never lands): decoded scanout registers for the provenance dump
++	// (Renderer::hires_provenance_frame_end). Fills 16 words.
++	void get_diag_scanout_info(uint32_t *info) const;
+ 	void set_shader_bank(const ShaderBank *bank);
+ 
+ 	enum PerScanlineRegisterBits
+diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
+index 767c0c176caf9ad57bca827f5c63ee523dc68857..d5066efc232f1b48816093d9f017ffe9b8a26cb3 100644
+--- a/tests/emulator_behavior/CMakeLists.txt
++++ b/tests/emulator_behavior/CMakeLists.txt
+@@ -566,6 +566,18 @@ target_link_libraries(emu_unit_tex_rect_copy_bleed_lavapipe_test PRIVATE emu_par
+ add_test(NAME emu.unit.tex_rect_copy_bleed_lavapipe COMMAND emu_unit_tex_rect_copy_bleed_lavapipe_test)
+ set_tests_properties(emu.unit.tex_rect_copy_bleed_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+ 
++# DIAG (never lands): mask bit E, the edge clamp taint (PARALLEL_RDP_HIRES_X=0x600), on lavapipe.
++add_executable(emu_unit_edge_clamp_taint_lavapipe_test emu_unit_edge_clamp_taint_lavapipe_test.cpp)
++target_link_libraries(emu_unit_edge_clamp_taint_lavapipe_test PRIVATE emu_parallel_rdp)
++add_test(NAME emu.unit.edge_clamp_taint_lavapipe COMMAND emu_unit_edge_clamp_taint_lavapipe_test)
++set_tests_properties(emu.unit.edge_clamp_taint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
++
++# DIAG (never lands): the mask core's LOD-change paint (PARALLEL_RDP_HIRES_X=256), on lavapipe.
++add_executable(emu_unit_hires_lod_paint_lavapipe_test emu_unit_hires_lod_paint_lavapipe_test.cpp)
++target_link_libraries(emu_unit_hires_lod_paint_lavapipe_test PRIVATE emu_parallel_rdp)
++add_test(NAME emu.unit.hires_lod_paint_lavapipe COMMAND emu_unit_hires_lod_paint_lavapipe_test)
++set_tests_properties(emu.unit.hires_lod_paint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
++
+ add_executable(emu_unit_hires_cutout_policy_test
+   emu_unit_hires_cutout_policy_test.cpp
+ )
+diff --git a/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09412fc76c
+--- /dev/null
++++ b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
+@@ -0,0 +1,548 @@
++// SPDX-License-Identifier: MIT
++//
++// DIAG (never lands): mask bit E, the edge clamp taint, through the real
++// renderer on lavapipe.
++//
++// PARALLEL_RDP_HIRES_X=0x600 (provenance plus bit 1024) renders upscaled
++// passes without the texture rectangle edge clamp and without copy mode's
++// native-line T, as their parent does, and seeds the provenance taint where
++// either would change a sampled or copied texel. This draws the rectangles
++// of emu.unit.tex_rect_edge_clamp_lavapipe (art texels ringed by marker
++// texels), and a copy-mode rectangle with a fractional T origin, at 1x, 2x and
++// 4x with native texture rectangles off, and at 4x with them on, once with the
++// switch off (both changes applied) and once with it on, and checks per
++// rectangle that:
++// - the taint in the renderer's full provenance dump is set exactly on the
++//   framebuffer samples where the two renders differ;
++// - at 1x and on snapped rectangles nothing differs and nothing is tainted;
++// - upscaled and unsnapped, the switch-on render shows the marker texels the
++//   change removes, so it is the parent's rendering, and something is tainted.
++// The dump's colour must equal the switch-on scanout sample for sample.
++//
++// Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
++// hardware driver.
++#include "rdp_device.hpp"
++#include "context.hpp"
++#include "device.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <dirent.h>
++#include <fstream>
++#include <ftw.h>
++#include <iterator>
++#include <memory>
++#include <string>
++#include <unistd.h>
++#include <vector>
++#include <zlib.h>
++
++using namespace RDP;
++
++namespace
++{
++// 4 MB: the provenance buffers grow with RDRAM times the factor squared, and
++// the eight colour images end at 0x3fb000.
++constexpr size_t RDRAM_SIZE = 4 * 1024 * 1024;
++constexpr uint32_t TEXTURE_ADDR = 0x100000;
++constexpr uint32_t FB_BASE = 0x180000;
++constexpr unsigned TEX_DIM = 16;
++constexpr unsigned ART_LO = 2, ART_HI = 9;
++constexpr unsigned FB_WIDTH = 320;
++constexpr unsigned FB_HEIGHT = 240;
++constexpr uint32_t FB_BYTES = FB_WIDTH * FB_HEIGHT * 4;
++constexpr uint32_t FB_STRIDE = (FB_BYTES + 0xffff) & ~0xffffu;
++
++unsigned failures;
++
++void fail(const std::string &message)
++{
++	fprintf(stderr, "FAIL: %s\n", message.c_str());
++	failures++;
++}
++
++uint16_t rgba16(unsigned r, unsigned g, unsigned b)
++{
++	return uint16_t((r << 11) | (g << 6) | (b << 1) | 1u);
++}
++
++bool is_art(unsigned s, unsigned t)
++{
++	return s >= ART_LO && s <= ART_HI && t >= ART_LO && t <= ART_HI;
++}
++
++void write16(uint8_t *rdram, uint32_t addr, uint16_t value)
++{
++	memcpy(rdram + (addr ^ 2u), &value, sizeof(value));
++}
++
++std::string find_lavapipe_icd()
++{
++	if (const char *env = getenv("VK_LAVAPIPE_ICD"))
++		if (access(env, R_OK) == 0)
++			return env;
++	for (const char *path : { "/usr/share/vulkan/icd.d/lvp_icd.json", "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
++	                          "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", "/etc/vulkan/icd.d/lvp_icd.json" })
++		if (access(path, R_OK) == 0)
++			return path;
++	return {};
++}
++
++void enqueue(CommandProcessor &cp, std::initializer_list<uint32_t> words)
++{
++	std::vector<uint32_t> w(words);
++	cp.enqueue_command(unsigned(w.size()), w.data());
++}
++
++// The rectangles of emu_unit_tex_rect_edge_clamp_lavapipe_test.cpp.
++struct Case
++{
++	const char *name;
++	unsigned xh, yh, xl, yl, scissor_xl; // u10.2
++	unsigned s0, t0;                     // s10.5
++	uint16_t dsdx, dtdy;                 // s5.10
++	bool bilinear;
++	bool two_cycle;
++	bool reaches_marker; // without the change, some upscaled sample shows a marker texel
++	bool copy;           // copy mode into a 16-bit colour image; otherwise 1- or 2-cycle into 32-bit
++};
++
++constexpr uint16_t ONE = 0x400, TWO = 0x800, FOUR = 0x1000, MINUS_ONE = 0xfc00;
++
++const Case cases[] = {
++	{ "1:1", 32, 32, 64, 64, 1280, 2 << 5, 2 << 5, ONE, ONE, true, false, true, false },
++	{ "1:1 2-cycle", 32, 32, 64, 64, 1280, 2 << 5, 2 << 5, ONE, ONE, true, true, true, false },
++	{ "negative dsdx", 32, 32, 64, 64, 1280, 9 << 5, 2 << 5, MINUS_ONE, ONE, true, false, true, false },
++	{ "minified", 32, 32, 48, 64, 1280, 2 << 5, 2 << 5, TWO, ONE, true, false, true, false },
++	{ "fractional edges", 34, 34, 66, 66, 1280, 48, 1 << 5, ONE, ONE, true, false, true, false },
++	{ "scissored", 32, 32, 64, 64, 48, 2 << 5, 2 << 5, ONE, ONE, true, false, true, false },
++	{ "point", 32, 32, 64, 64, 1280, 2 << 5, 2 << 5, ONE, ONE, false, false, false, false },
++	// Copy mode steps S once per native pixel; T at the upscaled row reaches
++	// marker row 10 in the last line's lower rows.
++	{ "copy, T origin 2.5", 32, 33, 60, 61, 1280, 2 << 5, (2 << 5) | 16, FOUR, ONE, false, false, true, true },
++};
++
++void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)
++{
++	const uint32_t rgba = 0, b16 = 2, b32 = 3;
++	const uint32_t line = TEX_DIM * 2 / 8;
++	const uint32_t hi = (TEX_DIM - 1) << 2;
++	enqueue(cp, { (0x3fu << 24) | (rgba << 21) | ((c.copy ? b16 : b32) << 19) | (FB_WIDTH - 1), fb_addr });
++	enqueue(cp, { (0x2du << 24), (c.scissor_xl << 12) | (FB_HEIGHT << 2) });
++	if (c.copy)
++		enqueue(cp, { (0x2fu << 24) | (2u << 20), 0 });
++	else
++		enqueue(cp, { (0x2fu << 24) | (c.two_cycle ? 1u << 20 : 0u) | (c.bilinear ? 1u << 13 : 0u) | (1u << 11) |
++		              (1u << 10) | (3u << 6) | (3u << 4), 0 });
++	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
++	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
++	              (1u << 6) | (7u << 3) | 1u });
++	enqueue(cp, { (0x3du << 24) | (rgba << 21) | (b16 << 19) | (TEX_DIM - 1), TEXTURE_ADDR });
++	enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), 7u << 24 });
++	enqueue(cp, { 0x31u << 24, 0 });
++	enqueue(cp, { 0x34u << 24, (7u << 24) | (hi << 12) | hi });
++	enqueue(cp, { 0x27u << 24, 0 });
++	const uint32_t wrap = (4u << 14) | (4u << 4);
++	for (uint32_t tile : { 0u, 1u })
++	{
++		enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), (tile << 24) | wrap });
++		enqueue(cp, { 0x32u << 24, (tile << 24) | (hi << 12) | hi });
++	}
++	enqueue(cp, { 0x28u << 24, 0 });
++	enqueue(cp, { (0x24u << 24) | (c.xl << 12) | c.yl, (c.xh << 12) | c.yh, (c.s0 << 16) | c.t0,
++	              (uint32_t(c.dsdx) << 16) | c.dtdy });
++	enqueue(cp, { 0x29u << 24, 0 });
++	cp.wait_for_timeline(cp.signal_timeline());
++}
++
++std::vector<RGBA> scan(CommandProcessor &cp, uint32_t fb_addr, bool b16, unsigned &width, unsigned &height)
++{
++	cp.set_vi_register(VIRegister::Control, (b16 ? VI_CONTROL_TYPE_RGBA5551_BIT : VI_CONTROL_TYPE_RGBA8888_BIT) |
++	                                        VI_CONTROL_AA_MODE_RESAMP_REPLICATE_BIT);
++	cp.set_vi_register(VIRegister::Origin, fb_addr);
++	cp.set_vi_register(VIRegister::Width, FB_WIDTH);
++	cp.set_vi_register(VIRegister::VSync, 0x20d);
++	cp.set_vi_register(VIRegister::HSync, 0xc15);
++	cp.set_vi_register(VIRegister::Leap, 0x0c150c15);
++	cp.set_vi_register(VIRegister::HStart, 0x006c02ec);
++	cp.set_vi_register(VIRegister::VStart, 0x002501ff);
++	cp.set_vi_register(VIRegister::VBurst, 0x000e0204);
++	cp.set_vi_register(VIRegister::XScale, 0x200);
++	cp.set_vi_register(VIRegister::YScale, 0x400);
++	ScanoutOptions opts;
++	opts.persist_frame_on_invalid_input = false;
++	opts.blend_previous_frame = false;
++	opts.vi.aa = false;
++	opts.vi.scale = false;
++	opts.vi.serrate = false;
++	opts.vi.dither_filter = false;
++	opts.vi.divot_filter = false;
++	opts.vi.gamma_dither = false;
++	std::vector<RGBA> colors;
++	cp.scanout_sync(colors, width, height, opts);
++	return colors;
++}
++
++// A colour image's upscaled samples, from the scanout (column 2X + ox, row Y + oy).
++struct Samples
++{
++	unsigned scale = 1, width = 0, height = 0;
++	std::vector<RGBA> px;
++	std::vector<RGBA> scanout;
++	unsigned scan_w = 0, scan_h = 0;
++	const RGBA &at(unsigned x, unsigned y) const { return px[size_t(y) * width + x]; }
++};
++
++bool same(const RGBA &a, const RGBA &b)
++{
++	return a.r == b.r && a.g == b.g && a.b == b.b;
++}
++
++void to_samples(std::vector<RGBA> colors, unsigned w, unsigned h, unsigned scale, int ox1, int oy1, Samples &out)
++{
++	out.scale = scale;
++	out.width = FB_WIDTH * scale;
++	out.height = FB_HEIGHT * scale;
++	out.px.assign(size_t(out.width) * out.height, RGBA{});
++	const int ox = ox1 * int(scale), oy = oy1 * int(scale);
++	for (unsigned y = 0; y < out.height; y++)
++		for (unsigned x = 0; x < out.width; x++)
++		{
++			const int cx = 2 * int(x) + ox, cy = int(y) + oy;
++			if (cx >= 0 && cy >= 0 && cx < int(w) && cy < int(h))
++				out.px[size_t(y) * out.width + x] = colors[size_t(cy) * w + size_t(cx)];
++		}
++	out.scanout = std::move(colors);
++	out.scan_w = w;
++	out.scan_h = h;
++}
++
++// The dump of one scanout, in the colour image's sample space: the taint of
++// each sample (either halfword of a 32-bit one) and, with colour, its RGB.
++struct Dump
++{
++	std::vector<uint8_t> taint;
++	std::vector<RGBA> color;
++	bool has_color = false;
++};
++
++bool read_dump(const std::string &path, unsigned k, uint32_t fb_addr, bool b16, const Samples &scanout, Dump &out)
++{
++	std::ifstream file(path, std::ios::binary);
++	uint32_t header[64];
++	if (!file.read(reinterpret_cast<char *>(header), sizeof(header)) || header[0] != 0x564f5250u || header[1] != 2)
++	{
++		fail(path + ": no version 2 provenance dump");
++		return false;
++	}
++	const uint64_t slice_entries = header[6] / 2, hw0 = header[9], nhw = header[10];
++	const uint64_t attr_entries = header[13] ? nhw : 0;
++	if (header[5] != k || !header[35])
++	{
++		fail(path + ": unexpected factor or uncompressed taint");
++		return false;
++	}
++	uint64_t hash = 0;
++	for (const RGBA &c : scanout.scanout)
++		hash = ((hash * 0x100000001b3ull + c.r) * 0x100000001b3ull + c.g) * 0x100000001b3ull + c.b;
++	const uint64_t stamp = header[32] | (uint64_t(header[33]) << 32);
++	if (header[14] != scanout.scan_w || header[15] != scanout.scan_h || stamp != hash)
++	{
++		fail(path + ": the scanout stamp does not name the scanout");
++		return false;
++	}
++	struct Slice { uint32_t color_src; std::vector<uint8_t> color; uint32_t taint_src; std::vector<uint32_t> taint; };
++	std::vector<Slice> slices(k * k);
++	for (auto &sl : slices)
++	{
++		file.seekg(std::streamoff(attr_entries * 4), std::ios::cur);
++		uint32_t head[2];
++		file.read(reinterpret_cast<char *>(head), sizeof(head));
++		sl.color_src = head[0];
++		sl.color.resize(head[1]);
++		file.read(reinterpret_cast<char *>(sl.color.data()), head[1]);
++		uint32_t taint_head[3];
++		file.read(reinterpret_cast<char *>(taint_head), sizeof(taint_head));
++		sl.taint_src = taint_head[0];
++		sl.taint.resize(taint_head[1]);
++		std::vector<uint8_t> packed(taint_head[2]);
++		file.read(reinterpret_cast<char *>(packed.data()), std::streamsize(packed.size()));
++		uLongf size = uLongf(sl.taint.size() * 4);
++		if (!file || uncompress(reinterpret_cast<Bytef *>(sl.taint.data()), &size, packed.data(), uLong(packed.size())) != Z_OK ||
++		    size != sl.taint.size() * 4)
++		{
++			fail(path + ": truncated, or taint words that do not decompress");
++			return false;
++		}
++	}
++	out.has_color = header[11] != 0;
++	const unsigned fw = FB_WIDTH * k, fh = FB_HEIGHT * k;
++	out.taint.assign(size_t(fw) * fh, 0);
++	out.color.assign(size_t(fw) * fh, RGBA{});
++	for (unsigned y = 0; y < FB_HEIGHT; y++)
++		for (unsigned x = 0; x < FB_WIDTH; x++)
++		{
++			const unsigned halfwords = b16 ? 1 : 2;
++			const uint64_t hw = uint64_t(fb_addr) / 2 + uint64_t(y * FB_WIDTH + x) * halfwords;
++			if (hw < hw0 || hw + halfwords > hw0 + nhw)
++				continue;
++			for (unsigned sy = 0; sy < k; sy++)
++				for (unsigned sx = 0; sx < k; sx++)
++				{
++					const Slice &sl = slices[sy * k + sx];
++					const uint64_t e = (sy * k + sx) * slice_entries + hw;
++					bool t = false;
++					for (uint64_t ee = e; ee < e + halfwords; ee++)
++						t = t || ((sl.taint[(ee >> 5) - sl.taint_src] >> (ee & 31)) & 1u) != 0;
++					const size_t px = size_t(y * k + sy) * fw + x * k + sx;
++					out.taint[px] = t;
++					if (out.has_color && b16)
++					{
++						// RGBA5551, widened as the VI widens it (no high-bit replication).
++						// The colour is in RDRAM host order, which swaps the halfwords of
++						// each 32-bit word; the taint is indexed by pixel.
++						uint16_t v;
++						memcpy(&v, &sl.color[(e ^ 1u) * 2 - sl.color_src], 2);
++						out.color[px] = RGBA{ uint8_t(((v >> 11) & 31u) << 3), uint8_t(((v >> 6) & 31u) << 3),
++						                      uint8_t(((v >> 1) & 31u) << 3), uint8_t(v & 1u ? 0xff : 0) };
++					}
++					else if (out.has_color)
++					{
++						uint32_t word;
++						memcpy(&word, &sl.color[e * 2 - sl.color_src], 4);
++						out.color[px] = RGBA{ uint8_t(word >> 24), uint8_t(word >> 16), uint8_t(word >> 8), uint8_t(word) };
++					}
++				}
++		}
++	return true;
++}
++
++// The renderer's dump directory: the one subdirectory it made under dir.
++std::string dump_subdir(const std::string &dir)
++{
++	std::string found;
++	if (DIR *d = opendir(dir.c_str()))
++	{
++		while (dirent *e = readdir(d))
++			if (e->d_name[0] != '.')
++				found = dir + "/" + e->d_name;
++		closedir(d);
++	}
++	return found;
++}
++
++struct Run
++{
++	unsigned scale;
++	CommandProcessorFlags flags;
++	bool native_tex_rect;
++};
++
++// A Vulkan device per render: lavapipe keeps the compiled pipelines of every
++// factor and shader variant a device has used, and a 4x taint render on the
++// device of the earlier renders needs more than the 4 GB a test may use.
++struct Gpu
++{
++	Vulkan::Context context;
++	Vulkan::Device device;
++};
++
++std::unique_ptr<Gpu> make_gpu()
++{
++	std::unique_ptr<Gpu> gpu(new Gpu);
++	gpu->context.set_system_handles({});
++	if (!gpu->context.init_instance_and_device(nullptr, 0, nullptr, 0))
++		return nullptr;
++	gpu->device.set_context(gpu->context);
++	return gpu;
++}
++
++// One CommandProcessor per run: the renderer reads PARALLEL_RDP_HIRES_X and
++// the dump directory when it is created. Draws and scans out every case.
++bool render(uint8_t *rdram, const Run &run, const char *diag_dir, int ox1, int oy1, std::vector<Samples> &out)
++{
++	const std::unique_ptr<Gpu> gpu = make_gpu();
++	if (!gpu)
++		return false;
++	Vulkan::Device &device = gpu->device;
++	if (diag_dir)
++	{
++		setenv("PARALLEL_RDP_HIRES_X", "0x600", 1);
++		setenv("PARALLEL_RDP_HIRES_DIAG_DIR", diag_dir, 1);
++		setenv("PARALLEL_RDP_HIRES_DIAG_FULL", "1", 1);
++	}
++	std::unique_ptr<CommandProcessor> cp(new CommandProcessor(device, rdram, 0, RDRAM_SIZE, RDRAM_SIZE / 2, run.flags));
++	unsetenv("PARALLEL_RDP_HIRES_X");
++	unsetenv("PARALLEL_RDP_HIRES_DIAG_DIR");
++	unsetenv("PARALLEL_RDP_HIRES_DIAG_FULL");
++	if (!cp->device_is_supported())
++		return false;
++	Quirks quirks;
++	quirks.set_native_resolution_tex_rect(run.native_tex_rect);
++	cp->set_quirks(quirks);
++	out.assign(std::size(cases), Samples{});
++	for (size_t i = 0; i < std::size(cases); i++)
++	{
++		const uint32_t fb = FB_BASE + uint32_t(i) * FB_STRIDE;
++		memset(rdram + fb, 0, FB_BYTES);
++		draw(*cp, cases[i], fb);
++		unsigned w = 0, h = 0;
++		std::vector<RGBA> colors = scan(*cp, fb, cases[i].copy, w, h);
++		to_samples(std::move(colors), w, h, run.scale, ox1, oy1, out[i]);
++	}
++	return true;
++}
++}
++
++int main()
++{
++	const std::string icd = find_lavapipe_icd();
++	if (icd.empty())
++	{
++		printf("SKIP: no lavapipe ICD (set VK_LAVAPIPE_ICD to override).\n");
++		return 77;
++	}
++	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
++	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
++	unsetenv("PARALLEL_RDP_HIRES_X");
++
++	const char *tmp_root = getenv("TMPDIR");
++	std::string dir_template = std::string(tmp_root && *tmp_root ? tmp_root : "/tmp") + "/emu-edge-taint-XXXXXX";
++	std::vector<char> dir_buf(dir_template.begin(), dir_template.end());
++	dir_buf.push_back('\0');
++	const char *dir = mkdtemp(dir_buf.data());
++	if (!dir)
++	{
++		fail("mkdtemp");
++		return 1;
++	}
++
++	if (!Vulkan::Context::init_loader(nullptr))
++	{
++		printf("SKIP: no Vulkan loader.\n");
++		return 77;
++	}
++	{
++		const std::unique_ptr<Gpu> gpu = make_gpu();
++		if (!gpu)
++		{
++			printf("SKIP: lavapipe device creation failed.\n");
++			return 77;
++		}
++		printf("device %s\n", gpu->context.get_gpu_props().deviceName);
++	}
++
++	auto *rdram = static_cast<uint8_t *>(aligned_alloc(64 * 1024, RDRAM_SIZE));
++	memset(rdram, 0, RDRAM_SIZE);
++	for (unsigned t = 0; t < TEX_DIM; t++)
++		for (unsigned s = 0; s < TEX_DIM; s++)
++			write16(rdram, TEXTURE_ADDR + 2 * (t * TEX_DIM + s),
++			        is_art(s, t) ? rgba16(3 + 4 * (s - ART_LO), 3 + 4 * (t - ART_LO), 0) : rgba16(31, 31, 31));
++
++	// No 8x run: an 8x renderer on lavapipe needs more than the 4 GB a test
++	// process may use.
++	const Run runs[] = {
++		{ 1, CommandProcessorFlags(0), false },
++		{ 2, COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT, false },
++		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, false },
++		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, true },
++	};
++
++	// The scanout mapping, from the first rectangle's top-left pixel (8, 8) at 1x.
++	int ox1 = 0, oy1 = 0;
++	{
++		std::vector<Samples> probe;
++		if (!render(rdram, runs[0], nullptr, 0, 0, probe))
++		{
++			printf("SKIP: lavapipe does not support the renderer.\n");
++			return 77;
++		}
++		const Samples &s = probe[0];
++		int first = -1;
++		for (size_t p = 0; p < s.scanout.size() && first < 0; p++)
++			if (s.scanout[p].r || s.scanout[p].g || s.scanout[p].b)
++				first = int(p);
++		if (first < 0)
++		{
++			fail("1x: the first rectangle is not in the scanout");
++			return 1;
++		}
++		ox1 = first % int(s.scan_w) - 16;
++		oy1 = first / int(s.scan_w) - 8;
++		printf("1x mapping: column 2X%+d, row Y%+d\n", ox1, oy1);
++	}
++
++	unsigned run_index = 0;
++	for (const Run &run : runs)
++	{
++		const std::string label = std::to_string(run.scale) + "x" + (run.native_tex_rect ? " snapped" : "");
++		const std::string diag = std::string(dir) + "/run" + std::to_string(run_index++);
++		std::vector<Samples> clamped, taint_run;
++		if (!render(rdram, run, nullptr, ox1, oy1, clamped) ||
++		    !render(rdram, run, diag.c_str(), ox1, oy1, taint_run))
++		{
++			fail(label + ": render");
++			continue;
++		}
++		const std::string sub = dump_subdir(diag);
++		if (sub.empty())
++		{
++			fail(label + ": the switch-on run wrote no dump directory");
++			continue;
++		}
++		const bool upscaled_unsnapped = run.scale > 1 && !run.native_tex_rect;
++		for (size_t i = 0; i < std::size(cases); i++)
++		{
++			const Case &c = cases[i];
++			char name[64];
++			snprintf(name, sizeof(name), "/frame-%06zu.bin", i);
++			Dump d;
++			if (!read_dump(sub + name, run.scale, FB_BASE + uint32_t(i) * FB_STRIDE, c.copy, taint_run[i], d))
++				continue;
++			const Samples &a = clamped[i], &b = taint_run[i];
++			unsigned differ = 0, tainted = 0, missed = 0, extra = 0, marker = 0, color_wrong = 0;
++			for (unsigned y = 0; y < a.height; y++)
++				for (unsigned x = 0; x < a.width; x++)
++				{
++					const size_t px = size_t(y) * a.width + x;
++					const bool moved = !same(a.at(x, y), b.at(x, y));
++					const bool t = d.taint[px] != 0;
++					differ += moved;
++					tainted += t;
++					missed += moved && !t;
++					extra += t && !moved;
++					marker += b.at(x, y).b != 0;
++					if (d.has_color && (b.at(x, y).r || b.at(x, y).g || b.at(x, y).b))
++						color_wrong += !same(d.color[px], b.at(x, y));
++				}
++			printf("%s %s: %u samples differ, %u tainted, %u differ untainted, %u tainted unchanged, %u marker "
++			       "(switch on)\n", c.name, label.c_str(), differ, tainted, missed, extra, marker);
++			const std::string where = std::string(c.name) + " " + label;
++			if (missed || extra)
++				fail(where + ": the taint is not exactly the samples the change moved");
++			if (color_wrong)
++				fail(where + ": " + std::to_string(color_wrong) + " dumped colours differ from the scanout");
++			if (upscaled_unsnapped && run.scale > 1 && !d.has_color)
++				fail(where + ": a full dump without colour");
++			if (!upscaled_unsnapped && (differ || tainted))
++				fail(where + ": the switch changed or tainted a render the changes do not touch");
++			if (upscaled_unsnapped && c.reaches_marker && (!marker || !differ))
++				fail(where + ": the switch-on render does not show the parent's marker taps");
++			if (upscaled_unsnapped && !c.reaches_marker && differ)
++				fail(where + ": the clamp changed a point-sampled rectangle");
++		}
++	}
++
++	free(rdram);
++	if (failures)
++	{
++		fprintf(stderr, "%u failures; dumps kept in %s\n", failures, dir);
++		return 1;
++	}
++	// The full dumps are about 400 MB: kept only when the test fails.
++	nftw(dir, [](const char *path, const struct stat *, int, struct FTW *) { return remove(path); }, 16,
++	     FTW_DEPTH | FTW_PHYS);
++	printf("edge clamp taint on lavapipe: E equals the changed samples for %zu rectangles (one copy mode) at 1x, "
++	       "2x and 4x, and is empty at 1x and when snapped\n", std::size(cases));
++	return 0;
++}
+diff --git a/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a3740200b52bfb
+--- /dev/null
++++ b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
+@@ -0,0 +1,708 @@
++// SPDX-License-Identifier: MIT
++//
++// DIAG (never lands): the LOD-change paint of the mask core, through the real
++// renderer on lavapipe.
++//
++// PARALLEL_RDP_HIRES_X bit 256 complements every replaced trilinear sample
++// whose clamped LOD differs between the pre-fix denominator (32 * k * O) and
++// the fixed one (32 * O). This draws the scene of emu.unit.hires_lod_lavapipe
++// (five perspective triangles over a 32x32 tile with a k-times pack, native
++// LOD 0 to 1) at 1x, 2x, 4x and 8x, once with the switch off (neutral) and
++// once with it on (paint), and checks in process that:
++// - at 1x the paint run equals the neutral run (the denominators agree);
++// - at 2x and above the paint run differs somewhere.
++//
++// The real checks compare builds, so the presented images are written to
++// $HIRES_LOD_PAINT_DUMP/<k>x-<neutral|paint>.rgba (u32 width, u32 height,
++// then RGBA8). The same source built on the landing head and on its base
++// gives the images the paint must match: neutral must equal the images of
++// the commit the diag sits on, and paint must differ from neutral exactly
++// where the base and the landing head differ.
++//
++// The pack: R stripes along S as in emu.unit.hires_lod_lavapipe, G = 255, and
++// B = 255 on rows 0 and 1 of the level-0 image, 0 elsewhere. At 2x and above
++// the old LOD is 0 everywhere in this scene and the new one lies in [0, 1], so
++// a changed LOD always blends level 1 into level 0. At a level-1 texel centre
++// the bilinear level-0 sample equals level 1 for any image, so T starts at
++// 5/32 of a native texel, which is no such centre at 2x, 4x or 8x under
++// either texel-centre convention; there B differs between the levels by at
++// least 16, and the smallest LOD fraction the scene reaches (about 22/256)
++// moves it by at least one step. So the sample changes wherever the LOD does.
++//
++// HIRES_LOD_TEST_MODE=prov runs the provenance switch (PARALLEL_RDP_HIRES_X
++// bit 512) instead of the paint. The second run must then render exactly the
++// neutral image. The renderer dumps its framebuffer colour and taint at the
++// scanout; the test checks that the dumped colour maps onto the scanout, and
++// writes the taint as a mask in scanout space to <k>x-taint.rgba (255 where
++// tainted). It also checks that 1x taints nothing and 2x and above taint
++// something. The exact check (taint == base vs landing-head difference) is
++// across builds, like the paint's.
++//
++// Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
++// hardware driver.
++#include "rdp_device.hpp"
++#include "texture_keying.hpp"
++#include "context.hpp"
++#include "device.hpp"
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <memory>
++#include <string>
++#include <dirent.h>
++#include <zlib.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <vector>
++
++using namespace RDP;
++
++namespace
++{
++#pragma pack(push, 1)
++struct PHRBHeader
++{
++	char magic[4];
++	uint32_t version;
++	uint32_t record_count;
++	uint32_t asset_count;
++	uint32_t record_table_offset;
++	uint32_t asset_table_offset;
++	uint32_t string_table_offset;
++	uint32_t blob_offset;
++};
++
++struct PHRBRecordV4
++{
++	uint32_t policy_key_offset;
++	uint32_t sampled_object_id_offset;
++	uint32_t record_flags;
++	uint32_t fmt;
++	uint32_t siz;
++	uint32_t tex_offset;
++	uint32_t stride;
++	uint32_t width;
++	uint32_t height;
++	uint32_t formatsize;
++	uint32_t sampled_low32;
++	uint32_t sampled_entry_pcrc;
++	uint32_t sampled_sparse_pcrc;
++	uint32_t asset_candidate_count;
++};
++
++struct PHRBAssetV7
++{
++	uint32_t record_index;
++	uint32_t replacement_id_offset;
++	uint32_t legacy_source_path_offset;
++	uint32_t rgba_rel_path_offset;
++	uint32_t variant_group_id_offset;
++	uint32_t width;
++	uint32_t height;
++	uint32_t format;
++	uint32_t texture_format;
++	uint32_t pixel_type;
++	uint32_t legacy_formatsize;
++	uint64_t selector_checksum64;
++	uint64_t legacy_checksum64;
++	uint64_t rgba_blob_offset;
++	uint64_t rgba_blob_size;
++};
++#pragma pack(pop)
++
++constexpr uint32_t GL_RGBA8 = 0x8058;
++constexpr uint16_t GL_RGBA = 0x1908;
++constexpr uint16_t GL_UNSIGNED_BYTE = 0x1401;
++constexpr uint32_t PHRB_RECORD_FLAG_RUNTIME_READY = 1u << 0;
++
++constexpr size_t RDRAM_SIZE = 8 * 1024 * 1024;
++constexpr uint32_t TEXTURE_ADDR = 0x100000;
++constexpr uint32_t FB_ADDR = 0x200000;
++constexpr unsigned TEX_DIM = 32;
++constexpr unsigned FB_WIDTH = 320;
++constexpr unsigned FB_HEIGHT = 240;
++constexpr unsigned BAND_X = 16;
++constexpr unsigned BAND_W = 64;
++constexpr unsigned BAND_H = 32;
++constexpr unsigned BAND_GAP = 8;
++constexpr double W0 = 32767.0;
++constexpr double DS_DY = 1.0;
++
++unsigned failures;
++
++void fail(const std::string &message)
++{
++	fprintf(stderr, "FAIL: %s\n", message.c_str());
++	failures++;
++}
++
++uint16_t rgba16(unsigned r, unsigned g, unsigned b)
++{
++	return uint16_t((r << 11) | (g << 6) | (b << 1) | 1u);
++}
++
++void write16(uint8_t *rdram, uint32_t addr, uint16_t value)
++{
++	memcpy(rdram + (addr ^ 2u), &value, sizeof(value));
++}
++
++std::string find_lavapipe_icd()
++{
++	if (const char *env = getenv("VK_LAVAPIPE_ICD"))
++		if (access(env, R_OK) == 0)
++			return env;
++	for (const char *path : { "/usr/share/vulkan/icd.d/lvp_icd.json", "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
++	                          "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json", "/etc/vulkan/icd.d/lvp_icd.json" })
++		if (access(path, R_OK) == 0)
++			return path;
++	return {};
++}
++
++bool write_pack(const std::string &path, uint32_t texture_crc, unsigned dim, const std::vector<uint8_t> &rgba)
++{
++	const std::string strings = std::string("policy") + '\0' + "replacement" + '\0' + "sampled" + '\0';
++	PHRBHeader header = {};
++	memcpy(header.magic, "PHRB", 4);
++	header.version = 7;
++	header.record_count = 1;
++	header.asset_count = 1;
++	header.record_table_offset = sizeof(PHRBHeader);
++	header.asset_table_offset = header.record_table_offset + sizeof(PHRBRecordV4);
++	header.string_table_offset = header.asset_table_offset + sizeof(PHRBAssetV7);
++	header.blob_offset = header.string_table_offset + uint32_t(strings.size());
++
++	const uint16_t formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
++	PHRBRecordV4 record = {};
++	record.sampled_object_id_offset = uint32_t(strlen("policy") + 1 + strlen("replacement") + 1);
++	record.record_flags = PHRB_RECORD_FLAG_RUNTIME_READY;
++	record.fmt = uint32_t(TextureFormat::RGBA);
++	record.siz = uint32_t(TextureSize::Bpp16);
++	record.stride = TEX_DIM * 2;
++	record.width = TEX_DIM;
++	record.height = TEX_DIM;
++	record.formatsize = formatsize;
++	record.sampled_low32 = texture_crc;
++	record.asset_candidate_count = 1;
++
++	PHRBAssetV7 asset = {};
++	asset.replacement_id_offset = uint32_t(strlen("policy") + 1);
++	asset.width = dim;
++	asset.height = dim;
++	asset.format = GL_RGBA8;
++	asset.texture_format = GL_RGBA;
++	asset.pixel_type = GL_UNSIGNED_BYTE;
++	asset.legacy_formatsize = formatsize;
++	asset.legacy_checksum64 = texture_crc;
++	asset.rgba_blob_size = rgba.size();
++
++	std::ofstream file(path, std::ios::binary);
++	file.write(reinterpret_cast<const char *>(&header), sizeof(header));
++	file.write(reinterpret_cast<const char *>(&record), sizeof(record));
++	file.write(reinterpret_cast<const char *>(&asset), sizeof(asset));
++	file.write(strings.data(), std::streamsize(strings.size()));
++	file.write(reinterpret_cast<const char *>(rgba.data()), std::streamsize(rgba.size()));
++	return bool(file);
++}
++
++// R: one-texel stripes along S. B: 255 on level-0 rows 0 and 1, so level 1
++// (box-filtered on the CPU) differs from level 0 near T = 0 at any phase.
++std::vector<uint8_t> pattern(unsigned dim)
++{
++	std::vector<uint8_t> rgba(4 * dim * dim);
++	for (unsigned t = 0; t < dim; t++)
++		for (unsigned s = 0; s < dim; s++)
++		{
++			uint8_t *p = &rgba[4 * (t * dim + s)];
++			p[0] = (s & 1) ? 0 : 255;
++			p[1] = 255;
++			p[2] = t < 2 ? 255 : 0;
++			p[3] = 255;
++		}
++	return rgba;
++}
++
++struct Case
++{
++	const char *name;
++	double ds_dx;
++	double w_end;
++};
++
++int32_t fixed16(double v)
++{
++	return int32_t(std::llround(v * 65536.0));
++}
++
++void enqueue(CommandProcessor &cp, std::initializer_list<uint32_t> words)
++{
++	std::vector<uint32_t> w(words);
++	cp.enqueue_command(unsigned(w.size()), w.data());
++}
++
++// The triangle and command stream of emu.unit.hires_lod_lavapipe, with T
++// starting at T_START (1/32 texels) instead of 0.
++constexpr double T_START = 5.0;
++
++void triangle(CommandProcessor &cp, const Case &c, unsigned y0)
++{
++	const uint32_t yh = y0 << 2, yl = (y0 + BAND_H) << 2;
++	const uint32_t xl = (BAND_X + BAND_W) << 16, xh = BAND_X << 16;
++	const auto hi = [](int32_t v) { return uint32_t(v) >> 16; };
++	const auto lo = [](int32_t v) { return uint32_t(v) & 0xffffu; };
++	const int32_t s = 0, t = fixed16(T_START), w = fixed16(W0);
++	const int32_t dsdx = fixed16(c.ds_dx), dtdx = 0, dwdx = fixed16((c.w_end - W0) / BAND_W);
++	const int32_t dsde = fixed16(DS_DY), dtde = 0, dwde = 0;
++	const int32_t dsdy = dsde, dtdy = 0, dwdy = 0;
++	const uint32_t words[24] = {
++		(0x0au << 24) | (1u << 23) | (yl & 0x3fffu), ((yl & 0x3fffu) << 16) | (yh & 0x3fffu),
++		xl, 0, xh, 0, xl, 0,
++		(hi(s) << 16) | hi(t), hi(w) << 16, (hi(dsdx) << 16) | hi(dtdx), hi(dwdx) << 16,
++		(lo(s) << 16) | lo(t), lo(w) << 16, (lo(dsdx) << 16) | lo(dtdx), lo(dwdx) << 16,
++		(hi(dsde) << 16) | hi(dtde), hi(dwde) << 16, (hi(dsdy) << 16) | hi(dtdy), hi(dwdy) << 16,
++		(lo(dsde) << 16) | lo(dtde), lo(dwde) << 16, (lo(dsdy) << 16) | lo(dtdy), lo(dwdy) << 16,
++	};
++	cp.enqueue_command(24, words);
++}
++
++void draw(CommandProcessor &cp, const std::vector<Case> &cases)
++{
++	const uint32_t rgba = 0, b16 = 2, b32 = 3;
++	const uint32_t line = TEX_DIM * 2 / 8;
++	const uint32_t hi = (TEX_DIM - 1) << 2;
++	enqueue(cp, { (0x3fu << 24) | (rgba << 21) | (b32 << 19) | (FB_WIDTH - 1), FB_ADDR });
++	enqueue(cp, { (0x2du << 24), ((FB_WIDTH << 2) << 12) | (FB_HEIGHT << 2) });
++	enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });
++	enqueue(cp, { 0x37u << 24, 0x0000ffffu });
++	enqueue(cp, { (0x36u << 24) | (((FB_WIDTH - 1) << 2) << 12) | ((FB_HEIGHT - 1) << 2), 0 });
++	enqueue(cp, { 0x27u << 24, 0 });
++	enqueue(cp, { (0x3du << 24) | (rgba << 21) | (b16 << 19) | (TEX_DIM - 1), TEXTURE_ADDR });
++	enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), 7u << 24 });
++	enqueue(cp, { 0x31u << 24, 0 });
++	enqueue(cp, { 0x34u << 24, (7u << 24) | (hi << 12) | hi });
++	enqueue(cp, { 0x27u << 24, 0 });
++	enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), (5u << 14) | (5u << 4) });
++	enqueue(cp, { 0x32u << 24, (hi << 12) | hi });
++	enqueue(cp, { 0x28u << 24, 0 });
++	enqueue(cp, { (0x2fu << 24) | (1u << 19) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
++	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
++	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
++	              (1u << 6) | (7u << 3) | 1u });
++	for (size_t i = 0; i < cases.size(); i++)
++		triangle(cp, cases[i], BAND_GAP + unsigned(i) * (BAND_H + BAND_GAP));
++	enqueue(cp, { 0x29u << 24, 0 });
++	cp.wait_for_timeline(cp.signal_timeline());
++}
++
++std::vector<RGBA> scan(CommandProcessor &cp, unsigned &width, unsigned &height)
++{
++	cp.set_vi_register(VIRegister::Control, VI_CONTROL_TYPE_RGBA8888_BIT | VI_CONTROL_AA_MODE_RESAMP_REPLICATE_BIT);
++	cp.set_vi_register(VIRegister::Origin, FB_ADDR);
++	cp.set_vi_register(VIRegister::Width, FB_WIDTH);
++	cp.set_vi_register(VIRegister::VSync, 0x20d);
++	cp.set_vi_register(VIRegister::HSync, 0xc15);
++	cp.set_vi_register(VIRegister::Leap, 0x0c150c15);
++	cp.set_vi_register(VIRegister::HStart, 0x006c02ec);
++	cp.set_vi_register(VIRegister::VStart, 0x002501ff);
++	cp.set_vi_register(VIRegister::VBurst, 0x000e0204);
++	cp.set_vi_register(VIRegister::XScale, 0x200);
++	cp.set_vi_register(VIRegister::YScale, 0x400);
++	ScanoutOptions opts;
++	opts.persist_frame_on_invalid_input = false;
++	opts.blend_previous_frame = false;
++	opts.vi.aa = false;
++	opts.vi.scale = false;
++	opts.vi.serrate = false;
++	opts.vi.dither_filter = false;
++	opts.vi.divot_filter = false;
++	opts.vi.gamma_dither = false;
++	std::vector<RGBA> colors;
++	cp.scanout_sync(colors, width, height, opts);
++	return colors;
++}
++
++struct Scale
++{
++	unsigned k;
++	CommandProcessorFlags flags;
++};
++
++struct Image
++{
++	unsigned width = 0, height = 0;
++	std::vector<RGBA> pixels;
++};
++
++// One CommandProcessor per run: the renderer reads PARALLEL_RDP_HIRES_X (and
++// the dump directory) when it is created.
++bool render(Vulkan::Device &device, uint8_t *rdram, const std::string &pack, const Scale &scale, const char *hires_x,
++            const char *diag_dir, const std::vector<Case> &cases, Image &image)
++{
++	if (hires_x)
++		setenv("PARALLEL_RDP_HIRES_X", hires_x, 1);
++	else
++		unsetenv("PARALLEL_RDP_HIRES_X");
++	// Full dumps: the colour lets the test check how the dump maps onto the scanout.
++	if (diag_dir)
++	{
++		setenv("PARALLEL_RDP_HIRES_DIAG_DIR", diag_dir, 1);
++		setenv("PARALLEL_RDP_HIRES_DIAG_FULL", "1", 1);
++	}
++	else
++	{
++		unsetenv("PARALLEL_RDP_HIRES_DIAG_DIR");
++		unsetenv("PARALLEL_RDP_HIRES_DIAG_FULL");
++	}
++	memset(rdram + FB_ADDR, 0, FB_WIDTH * FB_HEIGHT * 4);
++	std::unique_ptr<CommandProcessor> cp(
++			new CommandProcessor(device, rdram, 0, RDRAM_SIZE, RDRAM_SIZE / 2, scale.flags));
++	unsetenv("PARALLEL_RDP_HIRES_X");
++	unsetenv("PARALLEL_RDP_HIRES_DIAG_DIR");
++	unsetenv("PARALLEL_RDP_HIRES_DIAG_FULL");
++	if (!cp->device_is_supported())
++	{
++		fail("lavapipe does not support the renderer");
++		return false;
++	}
++	cp->set_hires_filter(2); // trilinear
++	cp->configure_hires_replacement(true, { pack });
++	if (cp->get_hires_pack_status().state != HiresPackState::Loaded)
++	{
++		fail(std::to_string(scale.k) + "x: pack did not load");
++		return false;
++	}
++	draw(*cp, cases);
++	image.pixels = scan(*cp, image.width, image.height);
++	return !image.pixels.empty();
++}
++
++void dump(const char *dir, const Scale &scale, const char *label, const Image &image)
++{
++	if (!dir || !*dir)
++		return;
++	const std::string path = std::string(dir) + "/" + std::to_string(scale.k) + "x-" + label + ".rgba";
++	std::ofstream file(path, std::ios::binary);
++	const uint32_t dims[2] = { image.width, image.height };
++	file.write(reinterpret_cast<const char *>(dims), sizeof(dims));
++	file.write(reinterpret_cast<const char *>(image.pixels.data()),
++	           std::streamsize(image.pixels.size() * sizeof(RGBA)));
++	if (!file)
++		fail("writing " + path);
++}
++
++// The renderer's provenance dump of the first scanout (Renderer::hires_provenance_frame_end),
++// mapped onto the scanout. Returns false when it is missing or its colour does not match.
++bool taint_image(const std::string &path, const Scale &scale, const Image &scanout, Image &taint)
++{
++	std::ifstream file(path, std::ios::binary);
++	uint32_t header[64];
++	if (!file.read(reinterpret_cast<char *>(header), sizeof(header)) || header[0] != 0x564f5250u || header[1] != 2)
++	{
++		fail(path + ": no version 2 provenance dump");
++		return false;
++	}
++	const unsigned k = header[5];
++	const uint64_t slice_entries = header[6] / 2, hw0 = header[9], nhw = header[10];
++	const uint64_t attr_entries = header[13] ? nhw : 0;
++	if (k != scale.k || header[11] == 0)
++	{
++		fail(path + ": unexpected factor or no colour");
++		return false;
++	}
++	// The stamp names the image this scanout presented: the test's own scanout.
++	const uint64_t stamp = header[32] | (uint64_t(header[33]) << 32);
++	uint64_t hash = 0;
++	for (const RGBA &c : scanout.pixels)
++		hash = ((hash * 0x100000001b3ull + c.r) * 0x100000001b3ull + c.g) * 0x100000001b3ull + c.b;
++	if (header[14] != scanout.width || header[15] != scanout.height || stamp != hash)
++	{
++		fail(path + ": the scanout stamp does not name the scanout");
++		return false;
++	}
++	struct Slice { std::vector<uint32_t> attr; uint32_t color_src; std::vector<uint8_t> color; uint32_t taint_src; std::vector<uint32_t> taint; };
++	std::vector<Slice> slices(k * k);
++	for (auto &sl : slices)
++	{
++		uint32_t head[2];
++		sl.attr.resize(attr_entries);
++		file.read(reinterpret_cast<char *>(sl.attr.data()), std::streamsize(attr_entries * 4));
++		file.read(reinterpret_cast<char *>(head), sizeof(head));
++		sl.color_src = head[0];
++		sl.color.resize(head[1]);
++		file.read(reinterpret_cast<char *>(sl.color.data()), head[1]);
++		uint32_t taint_head[3];
++		file.read(reinterpret_cast<char *>(taint_head), sizeof(taint_head));
++		sl.taint_src = taint_head[0];
++		sl.taint.resize(taint_head[1]);
++		std::vector<uint8_t> packed(taint_head[2]);
++		file.read(reinterpret_cast<char *>(packed.data()), std::streamsize(packed.size()));
++		uLongf size = uLongf(sl.taint.size() * 4);
++		if (!header[35] || uncompress(reinterpret_cast<Bytef *>(sl.taint.data()), &size, packed.data(), uLong(packed.size())) != Z_OK ||
++		    size != sl.taint.size() * 4)
++		{
++			fail(path + ": taint words do not decompress");
++			return false;
++		}
++	}
++	if (header[34])
++	{
++		std::vector<RGBA> presented(size_t(header[14]) * header[15]);
++		file.read(reinterpret_cast<char *>(presented.data()), std::streamsize(presented.size() * sizeof(RGBA)));
++		if (!file || memcmp(presented.data(), scanout.pixels.data(), presented.size() * sizeof(RGBA)) != 0)
++		{
++			fail(path + ": the dumped image is not the scanout");
++			return false;
++		}
++	}
++	else
++	{
++		fail(path + ": a full dump without the presented image");
++		return false;
++	}
++	if (!file)
++	{
++		fail(path + ": truncated");
++		return false;
++	}
++
++	// Framebuffer space, upscaled: RGBA8888 colour and the taint of its two halfwords.
++	const unsigned fw = FB_WIDTH * k, fh = FB_HEIGHT * k;
++	std::vector<uint32_t> fb_color(fw * fh);
++	std::vector<uint8_t> fb_taint(fw * fh);
++	for (unsigned y = 0; y < FB_HEIGHT; y++)
++		for (unsigned x = 0; x < FB_WIDTH; x++)
++		{
++			const uint64_t index32 = FB_ADDR / 4 + y * FB_WIDTH + x;
++			const uint64_t hw = index32 * 2;
++			if (hw < hw0 || hw + 1 >= hw0 + nhw)
++				continue;
++			for (unsigned sy = 0; sy < k; sy++)
++				for (unsigned sx = 0; sx < k; sx++)
++				{
++					const Slice &sl = slices[sy * k + sx];
++					const uint64_t e = (sy * k + sx) * slice_entries + hw;
++					uint32_t word;
++					memcpy(&word, &sl.color[e * 2 - sl.color_src], 4);
++					bool t = false;
++					for (uint64_t ee = e; ee <= e + 1; ee++)
++						t = t || ((sl.taint[(ee >> 5) - sl.taint_src] >> (ee & 31)) & 1u) != 0;
++					const unsigned px = (y * k + sy) * fw + x * k + sx;
++					fb_color[px] = word;
++					fb_taint[px] = t;
++				}
++		}
++
++	// The VI doubles X (XScale 0x200) and, in this test's VI setup, shows framebuffer row y on
++	// scanout row y + k, blanking its borders to black. Find the offset at which every scanout
++	// pixel either shows the dumped colour exactly or is black, and taint only shown pixels.
++	const auto fb_at = [&](unsigned X, unsigned Y, int dx, int dy) -> uint32_t {
++		const int fx = (int(X) + dx) >> 1, fy = int(Y) + dy;
++		return (fx >= 0 && fx < int(fw) && fy >= 0 && fy < int(fh)) ? fb_color[fy * fw + fx] : 0u;
++	};
++	const auto shows = [](const RGBA &c, uint32_t w) {
++		return c.r == uint8_t(w >> 24) && c.g == uint8_t(w >> 16) && c.b == uint8_t(w >> 8);
++	};
++	size_t best_shown = 0;
++	int best_dx = 0, best_dy = 0;
++	for (int dy = -2 * int(k); dy <= 2 * int(k); dy++)
++		for (int dx = -2; dx <= 2; dx++)
++		{
++			size_t shown = 0;
++			bool ok = true;
++			for (unsigned Y = 0; ok && Y < scanout.height; Y++)
++				for (unsigned X = 0; X < scanout.width; X++)
++				{
++					const RGBA &c = scanout.pixels[Y * scanout.width + X];
++					if (shows(c, fb_at(X, Y, dx, dy)))
++						shown++;
++					else if (c.r || c.g || c.b)
++					{
++						ok = false;
++						break;
++					}
++				}
++			if (ok && shown > best_shown)
++			{
++				best_shown = shown;
++				best_dx = dx;
++				best_dy = dy;
++			}
++		}
++	printf("MAP %ux: scanout %ux%u, dy %d dx %d, shown %zu of %zu\n", k, scanout.width, scanout.height, best_dy,
++	       best_dx, best_shown, scanout.pixels.size());
++	if (best_shown * 10 < scanout.pixels.size() * 9)
++	{
++		fail(path + ": the dumped colour does not map onto the scanout");
++		return false;
++	}
++	taint.width = scanout.width;
++	taint.height = scanout.height;
++	taint.pixels.assign(scanout.pixels.size(), RGBA{});
++	for (unsigned Y = 0; Y < scanout.height; Y++)
++		for (unsigned X = 0; X < scanout.width; X++)
++		{
++			const int fx = (int(X) + best_dx) >> 1, fy = int(Y) + best_dy;
++			if (fx >= 0 && fx < int(fw) && fy >= 0 && fy < int(fh) &&
++			    shows(scanout.pixels[Y * scanout.width + X], fb_color[fy * fw + fx]) && fb_taint[fy * fw + fx])
++				taint.pixels[Y * scanout.width + X] = RGBA{ 255, 255, 255, 255 };
++		}
++	return true;
++}
++
++void run_scale(Vulkan::Device &device, uint8_t *rdram, const std::string &dir, uint32_t crc, const Scale &scale,
++               const std::vector<Case> &cases)
++{
++	const char *mode = getenv("HIRES_LOD_TEST_MODE");
++	const bool prov = mode && strcmp(mode, "prov") == 0;
++	const unsigned dim = TEX_DIM * scale.k;
++	const std::string pack = dir + "/paint-" + std::to_string(scale.k) + "x.phrb";
++	if (!write_pack(pack, crc, dim, pattern(dim)))
++	{
++		fail("writing the pack");
++		return;
++	}
++	Image neutral, painted;
++	const std::string diag_dir = dir + "/diag-" + std::to_string(scale.k) + "x";
++	if (prov)
++		mkdir(diag_dir.c_str(), 0700);
++	const bool ok = render(device, rdram, pack, scale, nullptr, nullptr, cases, neutral) &&
++	                render(device, rdram, pack, scale, prov ? "512" : "256", prov ? diag_dir.c_str() : nullptr,
++	                       cases, painted);
++	unlink(pack.c_str());
++	if (!ok)
++		return;
++	if (prov)
++	{
++		// The renderer dumps into one subdirectory of diag_dir per instance.
++		std::string frame;
++		if (DIR *d = opendir(diag_dir.c_str()))
++		{
++			unsigned subdirs = 0;
++			while (const dirent *e = readdir(d))
++				if (e->d_name[0] != '.')
++				{
++					subdirs++;
++					frame = diag_dir + "/" + e->d_name + "/frame-000000.bin";
++				}
++			closedir(d);
++			if (subdirs != 1)
++				frame.clear();
++		}
++		Image taint;
++		const bool have_taint = taint_image(frame, scale, painted, taint);
++		unlink(frame.c_str());
++		rmdir(diag_dir.c_str());
++		const char *dump_dir = getenv("HIRES_LOD_PAINT_DUMP");
++		dump(dump_dir, scale, "neutral", neutral);
++		dump(dump_dir, scale, "prov", painted);
++		if (!have_taint)
++			return;
++		dump(dump_dir, scale, "taint", taint);
++		size_t differ = 0, tainted = 0;
++		for (size_t i = 0; i < neutral.pixels.size(); i++)
++		{
++			differ += memcmp(&neutral.pixels[i], &painted.pixels[i], sizeof(RGBA)) != 0;
++			tainted += taint.pixels[i].r != 0;
++		}
++		printf("RESULT %ux scanout %ux%u tainted %zu prov-vs-neutral %zu\n", scale.k, neutral.width,
++		       neutral.height, tainted, differ);
++		if (differ != 0)
++			fail(std::to_string(scale.k) + "x: the provenance run renders differently from the neutral run");
++		if (scale.k == 1 && tainted != 0)
++			fail("1x: the provenance run taints pixels");
++		if (scale.k > 1 && tainted == 0)
++			fail(std::to_string(scale.k) + "x: the provenance run taints nothing");
++		return;
++	}
++	if (neutral.width != painted.width || neutral.height != painted.height)
++	{
++		fail(std::to_string(scale.k) + "x: neutral and paint scanouts differ in size");
++		return;
++	}
++
++	const char *dump_dir = getenv("HIRES_LOD_PAINT_DUMP");
++	dump(dump_dir, scale, "neutral", neutral);
++	dump(dump_dir, scale, "paint", painted);
++
++	size_t differ = 0;
++	for (size_t i = 0; i < neutral.pixels.size(); i++)
++		differ += memcmp(&neutral.pixels[i], &painted.pixels[i], sizeof(RGBA)) != 0;
++	printf("RESULT %ux scanout %ux%u painted %zu\n", scale.k, neutral.width, neutral.height, differ);
++	if (scale.k == 1 && differ != 0)
++		fail("1x: the paint run differs from the neutral run");
++	if (scale.k > 1 && differ == 0)
++		fail(std::to_string(scale.k) + "x: the paint run paints nothing");
++}
++}
++
++int main()
++{
++	const std::string icd = find_lavapipe_icd();
++	if (icd.empty())
++	{
++		printf("SKIP: no lavapipe ICD (set VK_LAVAPIPE_ICD to override).\n");
++		return 77;
++	}
++	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
++	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
++
++	const char *tmp_root = getenv("TMPDIR");
++	std::string dir_template = std::string(tmp_root && *tmp_root ? tmp_root : "/tmp") + "/emu-hires-paint-XXXXXX";
++	std::vector<char> dir_buf(dir_template.begin(), dir_template.end());
++	dir_buf.push_back('\0');
++	const char *dir = mkdtemp(dir_buf.data());
++	if (!dir)
++	{
++		fail("mkdtemp");
++		return 1;
++	}
++
++	Vulkan::Context context;
++	Vulkan::Device device;
++	if (!Vulkan::Context::init_loader(nullptr))
++	{
++		printf("SKIP: no Vulkan loader.\n");
++		return 77;
++	}
++	context.set_system_handles({});
++	if (!context.init_instance_and_device(nullptr, 0, nullptr, 0))
++	{
++		printf("SKIP: lavapipe device creation failed.\n");
++		return 77;
++	}
++	device.set_context(context);
++	printf("device %s\n", context.get_gpu_props().deviceName);
++
++	auto *rdram = static_cast<uint8_t *>(aligned_alloc(64 * 1024, RDRAM_SIZE));
++	memset(rdram, 0, RDRAM_SIZE);
++	for (unsigned t = 0; t < TEX_DIM; t++)
++		for (unsigned s = 0; s < TEX_DIM; s++)
++			write16(rdram, TEXTURE_ADDR + 2 * (t * TEX_DIM + s), rgba16((s & 1) ? 0 : 31, 31, t < 2 ? 31 : 0));
++	const uint32_t crc = rice_crc32_wrapped(rdram, RDRAM_SIZE, TEXTURE_ADDR, TEX_DIM, TEX_DIM,
++	                                        uint32_t(TextureSize::Bpp16), TEX_DIM * 2);
++
++	const std::vector<Case> cases = {
++		{ "affine-lod0", 32.0, W0 },
++		{ "affine-0+", 36.0, W0 },
++		{ "affine-1-", 60.0, W0 },
++		{ "affine-lod1", 64.0, W0 },
++		{ "perspective", 32.0, W0 / std::sqrt(2.0) },
++	};
++	const Scale scales[] = {
++		{ 1, CommandProcessorFlags(0) },
++		{ 2, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT) },
++		{ 4, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT) },
++		{ 8, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT) },
++	};
++	for (const Scale &scale : scales)
++		run_scale(device, rdram, dir, crc, scale, cases);
++
++	free(rdram);
++	rmdir(dir);
++	if (failures)
++		return 1;
++	printf("hires LOD paint on lavapipe: nothing painted at 1x, painted at 2x, 4x and 8x\n");
++	return 0;
++}

@@ -197,8 +197,12 @@ elif sub == "stop":
             os.killpg(int((bundle / "session.pid").read_text()), signal.SIGTERM)
         fifo.unlink(missing_ok=True)
     if st["mode"] == "on":
+        # The core runs the policy its session asked for, unless the plan
+        # simulates one that ran another ("core_hires_load").
+        session_env = json.loads((bundle / "session-env.json").read_text())
+        ran = plan.get("core_hires_load", session_env.get("PARALLEL_RDP_HIRES_LOAD", "async"))
         emit("[INFO] Hi-res residency summary: " + plan.get("residency",
-             "mode=sync budget=8589934592 resident=3 resident_bytes=128 high_water_bytes=128 "
+             f"mode={ran} budget=8589934592 resident=3 resident_bytes=128 high_water_bytes=128 "
              "uploads=3 upload_bytes=128 evictions=0 refused_saturated=0 refused_too_large=0 "
              "decode_failures=0 load_ms_total=1.500 load_ms_max_frame=0.750 heap_usage=0 heap_budget=0 "
              "pending=0 refused_deferred=0 pending_frames_max=0 load_ms_worker=1.250."))
@@ -602,9 +606,11 @@ class RegressionRunnerContract(unittest.TestCase):
         _, records = self.run_runner("isolated", "--select", "field-state")
         rec = records["field-state"]
         env = json.loads((self.root / "isolated" / rec["bundle"] / "session-env.json").read_text())
-        for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "PARALLEL_RDP_HIRES_LOAD",
+        for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB",
                      "PARALLEL_RDP_FORCE_SYNC_SHADER", "RDP_INHERITED", "PARALLEL_N64_CPUCORE_OVERRIDE"):
             self.assertNotIn(name, env)
+        # The inherited "background" is replaced by the runner's own pin.
+        self.assertEqual(env["PARALLEL_RDP_HIRES_LOAD"], "sync")
         _, records = self.run_runner("explicit", "--select", "field-state", "--env", "RDP_TEST=hello")
         rec = records["field-state"]
         env = json.loads((self.root / "explicit" / rec["bundle"] / "session-env.json").read_text())
@@ -636,6 +642,29 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(rec["exit_class"], "clean", rec["error"])
         self.assertEqual(rec["env"], {"PARALLEL_RDP_HIRES_LOAD": "async"})
         self.assertIn(":env-", rec["condition"])
+        self.assertEqual(rec["hires_load"], {"requested": "async", "core": "async"})
+        self.assertEqual(self.gates(rec)["hires.load_policy"], "pass")
+
+    def test_every_mode_pins_sync_loading_and_records_what_the_core_ran(self):
+        # The core's own default is async; no session may run it by accident.
+        for mode, scenario in (("off", "field-state"), ("on", "field-state")):
+            with self.subTest(mode=mode):
+                _, records = self.run_runner(f"pinned-{mode}", "--select", scenario, mode=mode)
+                rec = records[scenario]
+                env = json.loads((self.root / f"pinned-{mode}" / rec["bundle"] / "session-env.json").read_text())
+                self.assertEqual(env["PARALLEL_RDP_HIRES_LOAD"], "sync")
+                self.assertEqual(rec["hires_load"]["requested"], "sync")
+                self.assertNotIn(":env-", rec["condition"])
+        self.assertEqual(rec["hires_load"], {"requested": "sync", "core": "sync"})
+        self.assertEqual(self.gates(rec)["hires.load_policy"], "pass")
+
+    def test_a_core_that_ran_another_policy_fails_the_session(self):
+        result, records = self.run_runner("wrong-policy", "--select", "field-state", mode="on",
+                                          plan={"core_hires_load": "async"})
+        self.assertNotEqual(result.returncode, 0)
+        rec = records["field-state"]
+        self.assertEqual(rec["hires_load"], {"requested": "sync", "core": "async"})
+        self.assertEqual(self.gates(rec)["hires.load_policy"], "fail")
 
     def test_requested_scale_reaches_the_session_and_is_checked(self):
         # The runtime class suffix requests the scale; it reaches the session

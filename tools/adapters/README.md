@@ -102,6 +102,13 @@ stays absent so frontend configuration can apply. On macOS, feature-off
 sessions retain the `PARALLEL_RDP_DISABLE_HIRES_SHADER=1` default unless the
 caller supplies an override. Existing Linux launch settings remain unchanged.
 
+Both adapters start every session with `PARALLEL_RDP_HIRES_LOAD=sync` unless
+the caller sets a policy, because the core's own default is `async`
+([ADR-0029](../../docs/adr/0029-presented-pass-work-never-stalls-the-frame.md))
+and a capture must not depend on how fast its loader ran. The policy is
+recorded in `retroarch.session.env`; the batch adapter also prints it. Pass
+`PARALLEL_RDP_HIRES_LOAD=async` to see what a player sees.
+
 `--extra-append-config PATH` copies the supplied file to
 `BUNDLE/retroarch.extra.append.cfg`, records its SHA-256 in
 `retroarch.session.env`, and loads that snapshot after the generated

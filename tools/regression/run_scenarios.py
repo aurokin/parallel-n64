@@ -75,6 +75,9 @@ UPSCALING_ENV = "PARALLEL_RDP_UPSCALING_OVERRIDE"
 # --rdp-coverage: the core writes its RDP feature counters to this bundle file
 # (tools/regression/rdp_coverage.py reads them).
 RDP_COVERAGE_FILE = "rdp-coverage.json"
+# The hi-res loader's wait policy (ADR-0029). The core reports the one it ran as
+# `mode=` in its residency summary.
+HIRES_LOAD_ENV = "PARALLEL_RDP_HIRES_LOAD"
 UPSCALING_VALUES = ("1x", "2x", "4x", "8x")
 UPSCALING_RE = re.compile(r"Using (\d+)x upscaling!")
 RDP_INIT_LINE = "sync frames for parallel-RDP."
@@ -1036,12 +1039,15 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     (bundle / "logs").mkdir(parents=True)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PARALLEL_RDP_", "RDP_")) and key != "PARALLEL_N64_CPUCORE_OVERRIDE"}
+    # Every session loads replacements synchronously, whatever the core's
+    # default (async since ADR-0029's 2026-12-16 amendment): a capture must not
+    # depend on how fast the loader's worker ran. It is pinned in off mode too,
+    # so no session of any mode can run the default by accident. An async run
+    # is an explicit --env override, and so its own condition; the
+    # hires.load_policy gate checks that the core ran what was asked.
+    env[HIRES_LOAD_ENV] = "sync"
     if args.mode == "on":
         env["PARALLEL_RDP_HIRES_GPU_BUDGET_MB"] = str(args.hires_budget_mb)
-        # Gating captures need each replacement resident at the draw that
-        # first uses it, whatever the core's default wait policy is. An async
-        # run is an explicit --env override and so its own condition.
-        env["PARALLEL_RDP_HIRES_LOAD"] = "sync"
         # A draw uses the generic rasterizer variant until the pipeline worker
         # has compiled its specialized one. Replaced draws are shaded in
         # floating point, so a gating capture waits for the specialized
@@ -1085,6 +1091,8 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         "wall_seconds": None, "fps": None, "checkpoints": [], "end_state_sha256": None, "end_savefile_sha256": None,
         "hires": None, "renderer_failures": [], "orphans": [], "gates": [], "log_flags": [],
         "upscaling": {"requested": requested_scale, "core": None},
+        # The wait policy the session asked for and the one the core reported.
+        "hires_load": {"requested": env[HIRES_LOAD_ENV], "core": None},
         "rdp_coverage": RDP_COVERAGE_FILE if coverage else None,
     }
     flags: set[str] = set()
@@ -1136,6 +1144,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     if launched:
         record["upscaling"]["core"] = parse_upscaling(log_text)
         record["hires"] = parse_hires(log_text)
+        record["hires_load"]["core"] = (record["hires"]["residency"] or {}).get("mode")
         if record["hires"]["cache_load_failed"]:
             flags.add("hires-cache-load-failed")
         if args.mode == "on" and not record["hires"]["summary_count"]:
@@ -1324,6 +1333,12 @@ def evaluate(scenario: Scenario, record: dict[str, Any], expected: dict[str, Any
             gates.append(gate("hires.residency", "pass" if bounded else "fail",
                               f"mode={residency.get('mode')} resident_bytes={residency.get('resident_bytes')} "
                               f"budget={residency.get('budget')}"))
+            # A core that reports no policy predates the loader's wait policies.
+            load = record.get("hires_load") or {}
+            ran = load.get("core")
+            gates.append(gate("hires.load_policy",
+                              "skip" if ran is None else "pass" if ran == load.get("requested") else "fail",
+                              f"requested={load.get('requested')} core={ran}"))
             loaded = not hires["cache_load_failed"] and hires["provider"] == "on"
             gates.append(gate("hires.provider", "pass" if loaded else "fail",
                               "" if loaded else ("cache load failed" if hires["cache_load_failed"]

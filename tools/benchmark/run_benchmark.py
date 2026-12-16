@@ -139,6 +139,9 @@ def compare(a, b):
                   else ("warmup_seconds", "window_seconds")):
         if a[field] != b[field]:
             raise ValueError(f"different measurement setting: {field}")
+    # Summaries from before --hires-load carry no policy and are not checked.
+    if a.get("hires_load") and b.get("hires_load") and a["hires_load"] != b["hires_load"]:
+        raise ValueError("different hi-res load policy")
     result = []
     for key in sorted(left.keys() | right.keys(), key=str):
         old, new = left.get(key), right.get(key)
@@ -174,7 +177,7 @@ def parse_time(text):
             "max_rss_kib": number(r"Maximum resident set size \(kbytes\): (\d+)")}
 
 
-def qualify_log(text, engine, scale, pack, rsp):
+def qualify_log(text, engine, scale, pack, rsp, hires_load="sync"):
     failures = regression.renderer_failures(text)
     if failures:
         raise ValueError(regression.describe_renderer_failures(failures))
@@ -192,13 +195,18 @@ def qualify_log(text, engine, scale, pack, rsp):
     hires = regression.parse_hires(text)
     if pack and (hires["cache_load_failed"] or not hires["summary_count"]):
         raise ValueError("pack loading not confirmed")
+    # A core that reports no policy predates the loader's wait policies.
+    ran = (hires["residency"] or {}).get("mode")
+    if pack and ran is not None and ran != hires_load:
+        raise ValueError(f"requested hi-res load policy {hires_load} not confirmed in core log (core ran {ran})")
     return {"engine_confirmed": True, "rsp_confirmed": True, "autoload_confirmed": True, "hires": hires}
 
 
-def qualified(out, engine, scale, pack, rsp):
+def qualified(out, engine, scale, pack, rsp, hires_load="sync"):
     """qualify_log on a run directory's retroarch.log; a rejection names the directory."""
     try:
-        return qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack, rsp)
+        return qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack, rsp,
+                           hires_load)
     except ValueError as error:
         raise ValueError(f"{error}; see {out}") from error
 
@@ -298,6 +306,10 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
         env["VK_ICD_FILENAMES"] = str(args.vulkan_icd)
     if pack:
         env["PARALLEL_RDP_HIRES_CACHE_PATH"] = str(pack)
+    # Selected in every run, pack or not: the core's own default is async
+    # (ADR-0029), and a pack-on cell must not change policy with the core under
+    # test. command.json records it with the other PARALLEL_ variables.
+    env[regression.HIRES_LOAD_ENV] = args.hires_load
     argv = [str(args.gnu_time), "-v", "-o", str(out / "time.txt"), str(args.retroarch_bin),
             "--verbose", "--config", str(args.base_config), "--appendconfig", str(out / "append.cfg"),
             "--max-frames", str(frames), "-L", str(args.core), str(inputs["rom"])]
@@ -319,7 +331,7 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
     write_json(out / "result.json", result)
     if rc:
         raise ValueError(f"RetroArch exited {rc}; see {out}")
-    result.update(qualified(out, engine, scale, pack, args.rsp))
+    result.update(qualified(out, engine, scale, pack, args.rsp, args.hires_load))
     write_json(out / "result.json", result)
     return result
 
@@ -461,6 +473,9 @@ def parser():
                    help="extra core option for every run (repeatable); recorded in the summary")
     p.add_argument("--scales", nargs="+", choices=["1x", "2x", "4x", "8x"], default=["1x"])
     p.add_argument("--pack-map", type=Path, help="JSON: ROM SHA-256 -> local .phrb; includes off and on cells")
+    p.add_argument("--hires-load", choices=["sync", "async"], default="sync",
+                   help="hi-res wait policy of every Linux run (default sync, as in the regression lanes); "
+                        "Android runs keep the core's own default")
     p.add_argument("--repetitions", type=int, default=3)
     p.add_argument("--short-frames", type=int, default=16)
     p.add_argument("--long-frames", type=int, default=1216)
@@ -539,6 +554,7 @@ def main(argv=None):
                     "manifest_sha256": regression.sha256_file(args.manifest),
                     "base_config_sha256": regression.sha256_file(args.base_config),
                     "rsp": args.rsp, "core_options": dict(args.core_option),
+                    "hires_load": None if android else args.hires_load,
                     "short_frames": args.short_frames, "long_frames": args.long_frames,
                     "warmup_seconds": args.warmup_seconds, "window_seconds": args.window_seconds,
                     "core_sha256": android.shell("run-as", args.android_package, "sha256sum", str(args.core)).split()[0]

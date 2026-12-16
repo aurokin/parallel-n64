@@ -88,7 +88,17 @@ replace an option the runner sets itself. Pack
 cells require a hi-res summary without a cache-load failure; counters are
 retained so a zero-hit pack is visible. Pack-on does not guarantee useful
 replacements. Ambient `PARALLEL_*`, `RETROARCH_*`, `VK_*` and `MESA_*` overrides
-are removed; `--vulkan-icd` explicitly selects an ICD. Shader caches are shared
+are removed; `--vulkan-icd` explicitly selects an ICD.
+
+Every Linux process gets `PARALLEL_RDP_HIRES_LOAD=sync`, as the regression
+lanes do, because the core's own default is `async`
+([ADR-0029](../../docs/adr/0029-presented-pass-work-never-stalls-the-frame.md))
+and a paired comparison must not change wait policy with the core under test.
+`--hires-load async` measures the player's default instead. A pack cell whose
+residency summary reports another `mode=` fails, the summary records
+`hires_load`, and `--compare` refuses two summaries with different policies.
+Android runs set no environment, so they measure the installed core's default
+and record `hires_load` as null. Shader caches are shared
 within an output bundle. These are warmed throughput measurements.
 
 ## Android

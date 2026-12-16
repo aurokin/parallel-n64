@@ -169,6 +169,59 @@ class BenchmarkContracts(unittest.TestCase):
             with self.subTest(pattern=name), self.assertRaisesRegex(ValueError, f"renderer failure.*{name} at log line 7"):
                 bench.qualify_log(clean + line + "\n", "dynamic_recompiler", "4x", None, "parallel")
 
+    def test_every_linux_run_selects_the_hires_load_policy(self):
+        # The core defaults to async; a paired fps run must not change policy
+        # with the core under test, so the runner selects one in every process.
+        seen = {}
+
+        class FakePopen:
+            def __init__(self, argv, env, **_):
+                seen["env"] = env
+                Path(argv[argv.index("-o") + 1]).write_text(
+                    "Elapsed (wall clock) time (h:mm:ss or m:ss): 0:01.00\nUser time (seconds): 0.5\n"
+                    "System time (seconds): 0.1\nMaximum resident set size (kbytes): 1000\n")
+                self.pid = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
+                return 0
+
+        for argv, policy in (([], "sync"), (["--hires-load", "async"], "async")):
+            with self.subTest(policy=policy), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "state").write_bytes(b"state")
+                args = bench.parser().parse_args(["--out", str(root / "out"), *argv])
+                args.retroarch_bin = args.base_config = args.core = root / "unused"
+                inputs = {"state": root / "state", "savefile": None, "rom": root / "game.z64"}
+                with patch.dict("os.environ", {"PARALLEL_RDP_HIRES_LOAD": "async"}), \
+                        patch.object(bench.subprocess, "Popen", FakePopen):
+                    with self.assertRaises(ValueError):   # the fake log confirms nothing
+                        bench.linux_run(args, inputs, "dynamic_recompiler", "1x", None, 16, root / "run")
+                self.assertEqual(seen["env"]["PARALLEL_RDP_HIRES_LOAD"], policy)
+                command = json.loads((root / "run/command.json").read_text())
+                self.assertEqual(command["environment"]["PARALLEL_RDP_HIRES_LOAD"], policy)
+
+    def test_pack_runs_confirm_the_policy_the_core_ran(self):
+        text = ('Starting R4300 emulator: Dynamic Recompiler\nStarting RSP: paraLLEl-RSP\n'
+                'Auto-loading savestate succeeded\n'
+                '[INFO] Hi-res residency summary: mode=sync budget=1 resident=0 resident_bytes=0.\n'
+                '[INFO] Hi-res keying summary: lookups=1 hits=1 misses=0 provider=on entries=1.\n')
+        pack = Path("pack.phrb")
+        self.assertTrue(bench.qualify_log(text, "dynamic_recompiler", "1x", pack, "parallel", "sync")["hires"])
+        with self.assertRaises(ValueError):
+            bench.qualify_log(text.replace("mode=sync", "mode=async"), "dynamic_recompiler", "1x", pack,
+                              "parallel", "sync")
+        # Cores from before the loader report no policy.
+        bench.qualify_log(text.replace("mode=sync ", ""), "dynamic_recompiler", "1x", pack, "parallel", "sync")
+
+    def test_compare_rejects_different_hires_load_policies(self):
+        a, b = summary([100]) | {"hires_load": "sync"}, summary([100]) | {"hires_load": "async"}
+        with self.assertRaises(ValueError):
+            bench.compare(a, b)
+        self.assertEqual(bench.compare(a, summary([100]))[0]["status"], "matched")
+
     def test_default_rsp_is_parallel_and_reaches_the_core_options(self):
         args = bench.parser().parse_args([])
         self.assertEqual(args.rsp, "parallel")

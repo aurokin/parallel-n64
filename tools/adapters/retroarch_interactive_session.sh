@@ -199,6 +199,13 @@ apply_macos_runtime_defaults() {
   fi
 }
 
+# Sessions load hi-res replacements synchronously unless the caller chose a
+# policy: the core's own default is async (ADR-0029), and a capture must not
+# depend on how fast its loader's worker ran.
+apply_hires_load_default() {
+  export PARALLEL_RDP_HIRES_LOAD="${PARALLEL_RDP_HIRES_LOAD:-sync}"
+}
+
 start_session_leader() {
   local pid_file="$1" lock_file="$2" ttl_seconds="$3" retroarch_bin="$4"
   local base_config="$5" append_config="$6" core_path="$7" rom_path="$8"
@@ -549,6 +556,7 @@ cmd_start() {
   fi
   check_frontend_load_barrier "$RETROARCH_BIN" >/dev/null
   apply_macos_runtime_defaults "$MODE"
+  apply_hires_load_default
 
   # Same singleton rule as the batch adapter.
   local matches
@@ -815,6 +823,7 @@ SAVEFILE_SOURCE=$SAVEFILE_SOURCE
 SAVEFILE_SOURCE_SHA256=$(if [[ -n "$SAVEFILE_SOURCE" && -f "$SAVEFILE_SOURCE" ]]; then sha256_file "$SAVEFILE_SOURCE"; fi)
 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=${MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS:-}
 PARALLEL_RDP_DISABLE_HIRES_SHADER=${PARALLEL_RDP_DISABLE_HIRES_SHADER:-}
+PARALLEL_RDP_HIRES_LOAD=$PARALLEL_RDP_HIRES_LOAD
 MODE=$MODE
 TTL_SECONDS=$TTL_SECONDS
 EOF

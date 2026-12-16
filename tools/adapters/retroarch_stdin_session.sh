@@ -123,6 +123,13 @@ apply_macos_runtime_defaults() {
   fi
 }
 
+# Sessions load hi-res replacements synchronously unless the caller chose a
+# policy: the core's own default is async (ADR-0029), and a capture must not
+# depend on how fast its loader's worker ran.
+apply_hires_load_default() {
+  export PARALLEL_RDP_HIRES_LOAD="${PARALLEL_RDP_HIRES_LOAD:-sync}"
+}
+
 BUNDLE_DIR=""
 ROM_PATH=""
 CORE_PATH=""
@@ -245,6 +252,7 @@ if [[ -n "$EXTRA_APPEND_CONFIG" && ! -f "$EXTRA_APPEND_CONFIG" ]]; then
 fi
 
 apply_macos_runtime_defaults "$MODE"
+apply_hires_load_default
 
 sha256_file() {
   local path="$1"
@@ -772,6 +780,7 @@ HIRES_CACHE_PATH=$HIRES_CACHE_PATH
 HIRES_CACHE_SHA256=$HIRES_CACHE_SHA256
 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=${MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS:-}
 PARALLEL_RDP_DISABLE_HIRES_SHADER=${PARALLEL_RDP_DISABLE_HIRES_SHADER:-}
+PARALLEL_RDP_HIRES_LOAD=$PARALLEL_RDP_HIRES_LOAD
 COMMAND_SIGNATURE=$COMMAND_SIGNATURE
 MODE=$MODE
 STARTUP_WAIT=$STARTUP_WAIT
@@ -783,6 +792,7 @@ echo "[adapter] retroarch pid: $RA_PID"
 echo "[adapter] log: $RA_LOG"
 echo "[adapter] appendconfig: $APPEND_CONFIG"
 echo "[adapter] core options: $CORE_OPTIONS_FILE"
+echo "[adapter] hi-res load policy: $PARALLEL_RDP_HIRES_LOAD"
 echo "[adapter] startup wait: ${STARTUP_WAIT}s"
 sleep "$STARTUP_WAIT"
 

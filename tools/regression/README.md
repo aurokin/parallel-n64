@@ -207,10 +207,16 @@ separate qualification checks. They are not yet pre-deploy golden coverage.
   The last residency summary is stored in `hires.residency`; timing fields are
   diagnostic only. Frontend notifications are disabled in the appended capture
   config, since Vulkan viewport screenshots can include them.
-- On-mode runs pin `PARALLEL_RDP_HIRES_LOAD=sync`: a replacement is resident at
-  the draw that first uses it, so a capture does not depend on how fast the
-  loader's worker ran
+- Every run, in either mode, pins `PARALLEL_RDP_HIRES_LOAD=sync`: a replacement
+  is resident at the draw that first uses it, so a capture does not depend on
+  how fast the loader's worker ran
   ([ADR-0029](../../docs/adr/0029-presented-pass-work-never-stalls-the-frame.md)).
+  The core's own default is `async`, so the pin is what keeps lanes
+  deterministic; an inherited value never reaches the session. Each record
+  keeps `hires_load` (`requested`, and `core`: the `mode=` of the core's
+  residency summary), and in on mode the `hires.load_policy` gate fails a
+  session whose core ran another policy than the one requested (skipped for
+  cores that report none).
   `--env PARALLEL_RDP_HIRES_LOAD=async` runs the other wait policy as its own
   condition. Its RAM and state comparisons gate as usual, because replacement
   loading never reaches emulated state. Its captures can legitimately show the

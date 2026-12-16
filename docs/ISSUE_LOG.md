@@ -426,6 +426,22 @@ expected values. A console ROM that runs the same programs settles them.
 | VMADL and VMADN with mid at exactly `0x7fff` or `0x8000` and the high slice not its sign extension | `0xffff` above, `0` below (ares) | CXD4 in task mode returned the low slice |
 | Branch in a delay slot | Two-PC model (ares): each branch links and counts from its own address; the first target runs as the second branch's slot | CXD4 in task mode counted from the first target; paraLLEl-RSP in task mode dropped a conditional branch after an unconditional one |
 
+Two run-mode differences remain on purpose, because task mode needs them
+to schedule a whole task inside one CPU write:
+
+- A task gives the host thread back on SP_STATUS polls, semaphore spins and
+  SET_INTR in task mode, and at the end of its budget under the slice. The
+  task's results do not change; when the CPU next sees them does.
+- With the RDP frozen, an RSP write of DPC_END runs the list at once in
+  task mode and waits for the unfreeze under the slice. In task mode the
+  core defers a whole graphics task while the RDP is frozen and its
+  unfreeze restarts the task, not a list, so deferring there would lose the
+  list. Of graphics tasks, only Perfect Dark's run while frozen.
+
+A task that loops without reading SP_STATUS or the semaphore never returns
+in task mode; the unit test records it. Bounding it would change what such
+a task does and is a separate decision.
+
 ## Resolved
 
 ### Interlaced modes woven one upscaled row apart at 2x, 4x and 8x

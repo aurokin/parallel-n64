@@ -150,8 +150,10 @@ extern "C"
 		uint32_t bank = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0x1000;
 		uint32_t mem = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xff8;
 		uint32_t dram = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] & 0xfffff8;
-		// Only the low 8 MiB of the 24-bit SP bus address space is populated.
-		const uint32_t unmapped = rsp->budgeted ? 0x800000u : 0;
+		// Only the low 8 MiB of the 24-bit SP bus address space is populated:
+		// from 8 MiB up a read gives zero and a write is dropped, in either run
+		// mode, as CXD4 does. Not hardware-verified.
+		const uint32_t unmapped = 0x800000u;
 		unsigned i, j;
 
 #ifdef INTENSE_DEBUG
@@ -202,8 +204,10 @@ extern "C"
 		uint32_t bank = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0x1000;
 		uint32_t mem = *rsp->cp0.cr[CP0_REGISTER_DMA_CACHE] & 0xff8;
 		uint32_t dram = *rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] & 0xfffff8;
-		// Only the low 8 MiB of the 24-bit SP bus address space is populated.
-		const uint32_t unmapped = rsp->budgeted ? 0x800000u : 0;
+		// Only the low 8 MiB of the 24-bit SP bus address space is populated:
+		// from 8 MiB up a read gives zero and a write is dropped, in either run
+		// mode, as CXD4 does. Not hardware-verified.
+		const uint32_t unmapped = 0x800000u;
 		unsigned i, j;
 
 #ifdef INTENSE_DEBUG

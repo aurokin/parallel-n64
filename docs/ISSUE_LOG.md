@@ -25,6 +25,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Apple arm64 CXD4 shuffles are unqualified](#apple-arm64-cxd4-shuffles-are-unqualified) | Open, October 30, 2026; untested, not a known defect. |
 | [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
 | [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
+| [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -403,6 +404,24 @@ times in Conker's Bad Fur Day, and the ratio moves from one run to the next;
 on a different test machine of the same hardware class), almost all of it
 host overhead of the RSP time slice and stall timing it switches on. The
 ADR's "Known issues at landing" section has the detail.
+
+### RSP corners without a console reference
+
+Status: open, December 16, 2026; both RSPs follow one rule in both run modes,
+not yet checked on a console.
+
+CXD4 and paraLLEl-RSP used to change some instruction and DMA results with
+the run mode: task mode (the default) and the RSP time slice
+(`PARALLEL_N64_RSP_TIMESLICE`). Both now give one result in both modes. For
+the corners below no console result is known; the rule is the ares rule, or
+the behaviour both RSPs already shared under the slice. Each is marked "not
+hardware-verified" where it is implemented, and
+`tests/emulator_behavior/emu_unit_rsp_run_mode_semantics_test.cpp` holds the
+expected values. A console ROM that runs the same programs settles them.
+
+| Corner | Rule now | Before |
+|--------|----------|--------|
+| RSP-started SP DMA at or past 8 MiB | Reads give zero, writes are dropped | paraLLEl-RSP in task mode wrapped into low RDRAM |
 
 ## Resolved
 

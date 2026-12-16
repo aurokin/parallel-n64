@@ -386,6 +386,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   set_tests_properties(emu.unit.rsp_charge_cache PROPERTIES TIMEOUT 300)
   add_test(NAME emu.unit.rsp_stall_timing.shadow COMMAND emu_unit_rsp_stall_timing_shadow_test)
   set_tests_properties(emu.unit.rsp_stall_timing.shadow PROPERTIES TIMEOUT 120)
+
+  # Both LLE RSPs, task mode and slice mode: one result per instruction.
+  add_executable(emu_unit_rsp_run_mode_semantics_test
+    emu_unit_rsp_run_mode_semantics_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    ${parallel_rsp_sources})
+  target_include_directories(emu_unit_rsp_run_mode_semantics_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_run_mode_semantics_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_run_mode_semantics_test PRIVATE -msse2 -fcommon)
+  target_link_libraries(emu_unit_rsp_run_mode_semantics_test PRIVATE emu_asmjit pthread)
+  add_test(NAME emu.unit.rsp_run_mode_semantics COMMAND emu_unit_rsp_run_mode_semantics_test)
+  set_tests_properties(emu.unit.rsp_run_mode_semantics PROPERTIES TIMEOUT 30)
 endif()
 
 add_executable(emu_unit_cxd4_halt_gate_test emu_unit_cxd4_halt_gate_test.c)

@@ -1,0 +1,278 @@
+/* One RSP semantics in both run modes, on both RSPs.
+ *
+ * Each case is a short RSP program with a stated expected result. It runs in
+ * four configurations, and every configuration must give that result:
+ *
+ *   cxd4/task   cxd4DoRspCycles           the default core's CXD4 path
+ *   cxd4/slice  cxd4_run_slice            CXD4 under the time slice
+ *   par/task    parallelRSPDoRspCycles    the default core's paraLLEl-RSP path
+ *   par/slice   parallelRSPRunSlice       paraLLEl-RSP under the time slice
+ *
+ * The run mode may change when a task gives the host thread back (task mode
+ * yields on SP_STATUS polls, semaphore spins and SET_INTR), never what an
+ * instruction does. Where no console result is known, the expected value is
+ * the ares rule or the behaviour the RSPs already agreed on under the slice;
+ * those cases say "not hardware-verified".
+ */
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "m64p_plugin.h"
+#include "plugin/plugin.h"
+#include "rsp/rsp_state.h"
+
+extern "C"
+{
+unsigned int cxd4DoRspCycles(unsigned int cycles);
+void cxd4_run_slice(unsigned instructions);
+void cxd4_set_stall_timing(int enabled);
+void cxd4InitiateRSP(RSP_INFO info, unsigned int *cycle_count);
+int cxd4GetState(struct rsp_arch_state *state);
+void cxd4SetState(const struct rsp_arch_state *state);
+unsigned int parallelRSPDoRspCycles(unsigned int cycles);
+void parallelRSPRunSlice(unsigned instructions);
+void parallelRSPSetStallTiming(int enabled);
+void parallelRSPInitiateRSP(RSP_INFO info, unsigned int *cycle_count);
+int parallelRSPGetState(struct rsp_arch_state *state);
+void parallelRSPSetState(const struct rsp_arch_state *state);
+void parallelRSPIMEMChanged(void);
+
+/* CXD4 links against these core symbols. */
+m64p_rom_header ROM_HEADER;
+void DebugMessage(int, const char *, ...) {}
+}
+
+rsp_plugin_functions rsp;
+
+namespace
+{
+enum
+{
+	SP_WORDS = 0x2000 / 4,
+	IMEM_BASE = 0x1000 / 4,
+	RDRAM_WORDS = 0x800000 / 4,
+	R_MEM = 0, R_DRAM, R_RDLEN, R_WRLEN, R_STATUS, R_FULL, R_BUSY, R_SEMA, R_PC, R_MI,
+	R_DPSTART, R_DPEND, R_DPCUR, R_DPSTATUS, R_DPCLOCK, R_DPBUF, R_DPPIPE, R_DPTMEM,
+	R_COUNT,
+	MAX_RUNS = 64,
+	SLICE = 1 << 16,
+};
+
+enum Config { CXD4_TASK, CXD4_SLICE, PAR_TASK, PAR_SLICE, CONFIGS };
+const char *const config_names[CONFIGS] = { "cxd4/task", "cxd4/slice", "par/task", "par/slice" };
+bool is_parallel(Config c) { return c == PAR_TASK || c == PAR_SLICE; }
+
+RSP_INFO info;
+alignas(64) uint32_t sp_memory[SP_WORDS];
+/* RDRAM, with slack past 8 MiB so that a wrong access shows as a changed
+ * word rather than a crash. */
+std::vector<uint32_t> rdram_store(RDRAM_WORDS + 64);
+uint32_t *rdram;
+uint32_t regs[R_COUNT];
+unsigned rdp_lists;
+unsigned failures;
+
+void process_rdp_list(void) { rdp_lists++; }
+void check_interrupts(void) {}
+void show_cfb(void) {}
+
+uint32_t ram_pattern(uint32_t i) { return (i * 0x9e3779b1u) ^ 0x5a5a0000u; }
+
+void initiate()
+{
+	rdram = rdram_store.data();
+	for (uint32_t i = 0; i < rdram_store.size(); i++)
+		rdram[i] = ram_pattern(i);
+	info.RDRAM = reinterpret_cast<unsigned char *>(rdram);
+	info.DMEM = reinterpret_cast<unsigned char *>(sp_memory);
+	info.IMEM = info.DMEM + 0x1000;
+	unsigned int **slots[R_COUNT] = {
+		&info.SP_MEM_ADDR_REG, &info.SP_DRAM_ADDR_REG, &info.SP_RD_LEN_REG, &info.SP_WR_LEN_REG,
+		&info.SP_STATUS_REG, &info.SP_DMA_FULL_REG, &info.SP_DMA_BUSY_REG, &info.SP_SEMAPHORE_REG,
+		&info.SP_PC_REG, &info.MI_INTR_REG, &info.DPC_START_REG, &info.DPC_END_REG,
+		&info.DPC_CURRENT_REG, &info.DPC_STATUS_REG, &info.DPC_CLOCK_REG, &info.DPC_BUFBUSY_REG,
+		&info.DPC_PIPEBUSY_REG, &info.DPC_TMEM_REG,
+	};
+	for (unsigned i = 0; i < R_COUNT; i++)
+		*slots[i] = &regs[i];
+	info.CheckInterrupts = check_interrupts;
+	info.ProcessRdpList = process_rdp_list;
+	info.ShowCFB = show_cfb;
+	cxd4InitiateRSP(info, nullptr);
+	parallelRSPInitiateRSP(info, nullptr);
+	cxd4_set_stall_timing(0);
+	parallelRSPSetStallTiming(0);
+}
+
+const uint32_t BREAK = 0x0000000du;
+
+struct Case
+{
+	std::vector<uint32_t> code; /* at IMEM 0; the rest of IMEM is BREAK */
+	uint32_t regs[R_COUNT] = {};
+	rsp_arch_state state;
+	Case() { rsp_state_power_on(&state); }
+};
+
+struct Result
+{
+	uint32_t sp[SP_WORDS];
+	uint32_t regs[R_COUNT];
+	rsp_arch_state state;
+	std::vector<std::pair<uint32_t, uint32_t>> ram; /* changed RDRAM words: byte address, value */
+	unsigned rdp_lists;
+	bool halted;
+};
+
+/* Runs a case to its halt (or MAX_RUNS calls) and restores RDRAM after. */
+void run(Config config, const Case &c, Result &out)
+{
+	std::memcpy(regs, c.regs, sizeof(regs));
+	for (unsigned i = 0; i < IMEM_BASE; i++)
+		sp_memory[i] = 0x01020304u * (i + 1) + 0x80000000u * (i & 1);
+	for (unsigned i = 0; i < IMEM_BASE; i++)
+		sp_memory[IMEM_BASE + i] = i < c.code.size() ? c.code[i] : BREAK;
+	rdp_lists = 0;
+
+	if (is_parallel(config))
+	{
+		parallelRSPSetState(&c.state);
+		parallelRSPIMEMChanged();
+	}
+	else
+		cxd4SetState(&c.state);
+
+	for (unsigned runs = 0; !(regs[R_STATUS] & 1) && runs < MAX_RUNS; runs++)
+	{
+		switch (config)
+		{
+		case CXD4_TASK: cxd4DoRspCycles(1); break;
+		case CXD4_SLICE: cxd4_run_slice(SLICE); break;
+		case PAR_TASK: parallelRSPDoRspCycles(1); break;
+		default: parallelRSPRunSlice(SLICE); break;
+		}
+	}
+	out.halted = (regs[R_STATUS] & 1) != 0;
+	out.rdp_lists = rdp_lists;
+	std::memcpy(out.sp, sp_memory, sizeof(sp_memory));
+	std::memcpy(out.regs, regs, sizeof(regs));
+	std::memset(&out.state, 0, sizeof(out.state));
+	if (is_parallel(config))
+		parallelRSPGetState(&out.state);
+	else
+		cxd4GetState(&out.state);
+	out.ram.clear();
+	for (uint32_t i = 0; i < rdram_store.size(); i++)
+		if (rdram[i] != ram_pattern(i))
+		{
+			out.ram.emplace_back(i * 4, rdram[i]);
+			rdram[i] = ram_pattern(i);
+		}
+}
+
+void check(bool ok, const char *config, const char *name, const std::string &what)
+{
+	if (ok)
+		return;
+	failures++;
+	std::fprintf(stderr, "FAIL %s [%s]: %s\n", name, config, what.c_str());
+}
+
+std::string hex(uint32_t v)
+{
+	char text[16];
+	std::snprintf(text, sizeof(text), "%08" PRIx32, v);
+	return text;
+}
+
+/* Runs a case in every configuration and hands each result to `verify`. */
+void each_config(const char *name, const Case &c, const std::function<void(const char *, const Result &)> &verify)
+{
+	for (int k = 0; k < CONFIGS; k++)
+	{
+		Result r;
+		run(Config(k), c, r);
+		check(r.halted, config_names[k], name, "did not halt");
+		verify(config_names[k], r);
+	}
+}
+
+/* ---- encodings ---- */
+uint32_t itype(unsigned op, unsigned rt, unsigned rs, unsigned imm)
+{
+	return (op << 26) | (rs << 21) | (rt << 16) | (imm & 0xffff);
+}
+uint32_t ori(unsigned rt, unsigned rs, unsigned imm) { return itype(015, rt, rs, imm); }
+uint32_t lui(unsigned rt, unsigned imm) { return itype(017, rt, 0, imm); }
+uint32_t mtc0(unsigned rt, unsigned rd) { return 0x40800000u | (rt << 16) | (rd << 11); }
+uint32_t mfc0(unsigned rt, unsigned rd) { return 0x40000000u | (rt << 16) | (rd << 11); }
+void load32(std::vector<uint32_t> &code, unsigned rt, uint32_t value)
+{
+	code.push_back(lui(rt, value >> 16));
+	code.push_back(ori(rt, rt, value & 0xffff));
+}
+
+/* An RSP-started SP DMA: SP_MEM_ADDR, SP_DRAM_ADDR, then the length. */
+Case sp_dma(uint32_t mem, uint32_t dram, uint32_t length, bool to_dram)
+{
+	Case c;
+	load32(c.code, 6, mem);
+	c.code.push_back(mtc0(6, 0));
+	load32(c.code, 6, dram);
+	c.code.push_back(mtc0(6, 1));
+	load32(c.code, 6, length);
+	c.code.push_back(mtc0(6, to_dram ? 3 : 2));
+	c.code.push_back(BREAK);
+	return c;
+}
+
+/* ---- cases ---- */
+
+/* RDRAM ends at 8 MiB on the SP bus. A DMA from there reads zero and a DMA
+ * to there is dropped; neither wraps into low RDRAM. paraLLEl-RSP wrapped in
+ * task mode before. Not hardware-verified (RSP.md gap G7). */
+void dma_past_rdram()
+{
+	each_config("DMA write of 8 bytes to 0x800000", sp_dma(0, 0x800000, 7, true),
+	            [](const char *config, const Result &r) {
+		            check(r.ram.empty(), config, "DMA write of 8 bytes to 0x800000",
+		                  "changed RDRAM at " + hex(r.ram.empty() ? 0 : r.ram[0].first));
+	            });
+
+	each_config("DMA write of 16 bytes to 0x7ffff8", sp_dma(0, 0x7ffff8, 15, true),
+	            [](const char *config, const Result &r) {
+		            /* DMEM words 0 and 1 land in the last doubleword; the second
+		             * doubleword falls past the end. */
+		            bool ok = r.ram.size() == 2 && r.ram[0].first == 0x7ffff8 && r.ram[0].second == r.sp[0] &&
+		                      r.ram[1].first == 0x7ffffc && r.ram[1].second == r.sp[1];
+		            check(ok, config, "DMA write of 16 bytes to 0x7ffff8",
+		                  std::to_string(r.ram.size()) + " RDRAM words changed, first at " +
+		                      hex(r.ram.empty() ? 0 : r.ram[0].first));
+	            });
+
+	each_config("DMA read of 8 bytes from 0x800000", sp_dma(0x100, 0x800000, 7, false),
+	            [](const char *config, const Result &r) {
+		            check(r.sp[0x40] == 0 && r.sp[0x41] == 0, config, "DMA read of 8 bytes from 0x800000",
+		                  "DMEM 0x100 holds " + hex(r.sp[0x40]) + " " + hex(r.sp[0x41]));
+	            });
+}
+} // namespace
+
+int main()
+{
+	initiate();
+	dma_past_rdram();
+	if (failures)
+	{
+		std::fprintf(stderr, "%u failures\n", failures);
+		return 1;
+	}
+	std::printf("rsp run mode semantics: all cases agree in all four configurations\n");
+	return 0;
+}

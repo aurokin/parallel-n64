@@ -22,7 +22,10 @@ sys.modules[spec.name] = runner
 spec.loader.exec_module(runner)
 
 # Mimics the interactive adapter's CLI and outputs. FAKE_ADAPTER_PLAN selects
-# a fault: ram/capture overrides, or fail=step|load|orphan. With "frontend" in
+# a fault: ram/capture overrides, or fail=step|load|orphan. With "watchdog" in
+# the plan, start also leaves a TTL watchdog stand-in (and a child of it) that
+# names the bundle and outlives the session, and marks it as the real adapter
+# does in BUNDLE/session.watchdog.pid unless the value is "unmarked". With "frontend" in
 # the plan, start also launches a stand-in frontend that answers the session
 # FIFO through the log, as RetroArch does for the direct transport; its
 # "frontend" value selects a fault: overshoot or die-on-step.
@@ -82,6 +85,11 @@ if sub == "frontend":
                 state_file.write_text(json.dumps(st))
                 emit("[INFO] " + command)
 
+if sub == "watchdog":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", str(bundle / "watchdog-child")])
+    child.wait()
+    raise SystemExit(0)
+
 if sub == "start":
     if "local_root" in plan:
         assert bundle.is_relative_to(Path(plan["local_root"])), bundle
@@ -119,6 +127,11 @@ if sub == "start":
         frontend = subprocess.Popen([sys.executable, __file__, "frontend", "--bundle-dir", str(bundle)],
                                     start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         (bundle / "session.pid").write_text(f"{frontend.pid}\n")
+    if "watchdog" in plan:
+        watchdog = subprocess.Popen([sys.executable, __file__, "watchdog", "--bundle-dir", str(bundle)],
+                                    start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if plan["watchdog"] != "unmarked":
+            (bundle / "session.watchdog.pid").write_text(f"{watchdog.pid}\n")
     print("[interactive] session ready")
     raise SystemExit(0)
 
@@ -257,7 +270,8 @@ class RegressionRunnerContract(unittest.TestCase):
     def write_scenario(self, scenario):
         (self.scenarios / f"{scenario['id']}.json").write_text(json.dumps(scenario, indent=2))
 
-    def run_runner(self, out, *extra, plan=None, mode="off", packs=None, transport="adapter"):
+    def run_runner(self, out, *extra, plan=None, mode="off", packs=None, transport="adapter", adapter=None,
+                   grace="0.5"):
         # The direct transport needs the plan's stand-in frontend.
         if transport == "direct":
             plan = {"frontend": "ok", **(plan or {})}
@@ -266,7 +280,8 @@ class RegressionRunnerContract(unittest.TestCase):
                 "--blobs", str(self.root / "blobs"), "--core", str(self.root / "core.so"),
                 "--retroarch-bin", str(self.root / "retroarch"), "--base-config", str(self.root / "base.cfg"),
                 "--runtime-class", "fake-4x", "--mode", mode, "--out", str(self.root / out),
-                "--adapter", str(self.adapter), "--orphan-grace", "0.5", "--step-chunk", "50", *extra]
+                "--adapter", str(adapter or self.adapter), *(["--orphan-grace", grace] if grace else []),
+                "--step-chunk", "50", *extra]
         if mode == "on":
             argv += packs if packs is not None else ["--pack", str(self.root / "pack.phrb")]
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(plan or {}),
@@ -819,6 +834,53 @@ class RegressionRunnerContract(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertNotIn(marker, listing)
+
+    def wrapper_adapter(self):
+        """A wrapper adapter, as a lane's filter adapter is: it runs the real one as a child, so the watchdog's
+        command line names the wrapped adapter, never the wrapper."""
+        wrapper = self.root / "wrapper_adapter.sh"
+        wrapper.write_text(f'#!/bin/sh\n"{sys.executable}" "{self.adapter}" "$@"\n')
+        wrapper.chmod(0o755)
+        return wrapper
+
+    def watchdog_processes(self, out):
+        listing = subprocess.run(["ps", "-axww", "-o", "args="], capture_output=True, text=True).stdout
+        bundle = str(self.root / out / "bundles/boot-power-on__off__fake-4x")
+        return [line for line in listing.splitlines()
+                if line.endswith(bundle + "/watchdog-child") or line.endswith(f"watchdog --bundle-dir {bundle}")]
+
+    def wait_watchdog_gone(self, out):
+        deadline = time.monotonic() + 5
+        while self.watchdog_processes(out) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(self.watchdog_processes(out), [], "the watchdog was not terminated")
+
+    def test_marked_watchdog_behind_a_wrapper_adapter_is_no_orphan_at_the_default_grace(self):
+        result, records = self.run_runner("wrapped", "--select", "tier=smoke", plan={"watchdog": "marked"},
+                                          adapter=self.wrapper_adapter(), grace=None)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        record = records["boot-power-on"]
+        self.assertEqual((record["exit_class"], record["orphans"]), ("clean", []))
+        self.assertNotIn("orphan-reaped", record["log_flags"])
+        self.wait_watchdog_gone("wrapped")
+
+    def test_unmarked_watchdog_behind_a_wrapper_adapter_counts_as_an_orphan(self):
+        # Without the marker its command line is all the runner has, and it names the bundle: it is a survivor.
+        result, records = self.run_runner("unmarked", "--select", "tier=smoke", plan={"watchdog": "unmarked"},
+                                          adapter=self.wrapper_adapter())
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(records["boot-power-on"]["exit_class"], "orphan-reaped")
+        self.wait_watchdog_gone("unmarked")
+
+    def test_a_real_survivor_behind_a_wrapper_adapter_is_still_reaped_beside_a_marked_watchdog(self):
+        result, records = self.run_runner("wrapped-orphan", "--select", "tier=smoke",
+                                          plan={"watchdog": "marked", "fail": "orphan"}, adapter=self.wrapper_adapter())
+        self.assertEqual(result.returncode, 1)
+        record = records["boot-power-on"]
+        self.assertEqual(record["exit_class"], "orphan-reaped")
+        self.assertEqual(len(record["orphans"]), 1, record["orphans"])
+        self.assertTrue(record["orphans"][0].endswith("/fake-frontend"), record["orphans"])
+        self.wait_watchdog_gone("wrapped-orphan")
 
     def test_served_gate_accepts_any_hit_path(self):
         cases = {

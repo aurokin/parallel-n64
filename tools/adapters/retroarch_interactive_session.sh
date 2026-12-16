@@ -13,7 +13,8 @@
 #     after --ttl-seconds (default 3600): TERM at the TTL, then KILL
 #     RETROARCH_TTL_KILL_AFTER_SECONDS (default 10) later if it is wedged; a
 #     grace watchdog sends QUIT shortly before the TTL so core end-of-run
-#     summaries flush, and records the reason in logs/session.end-reason
+#     summaries flush, and records the reason in logs/session.end-reason;
+#     its pid is in session.watchdog.pid (absent when it is not started)
 #   - the chain starts in its own setsid session whose leader pid (== PGID)
 #     is recorded in session.pid. `timeout --foreground` keeps itself and
 #     RetroArch in that group (plain `timeout` would move them into a group
@@ -327,6 +328,7 @@ session_paths() {
   PID_FILE="$BUNDLE_DIR/session.pid"
   SLOT_FILE="$BUNDLE_DIR/session.state-slot"
   STEP_TARGET_FILE="$BUNDLE_DIR/session.step-target"
+  WATCHDOG_PID_FILE="$BUNDLE_DIR/session.watchdog.pid"
   END_REASON_FILE="$BUNDLE_DIR/logs/session.end-reason"
 }
 
@@ -342,6 +344,9 @@ record_end_reason() {
 # fallback. If the QUIT doesn't land, `timeout` still sends TERM at the TTL
 # and KILL after its --kill-after delay; the whole chain shares the
 # recorded process group, so the watchdog's group probe sees RetroArch too.
+# Its pid goes to BUNDLE/session.watchdog.pid: the explicit marker by which a
+# caller that reaps the bundle's processes after stop (run_scenarios) knows
+# it, whatever adapter or wrapper started the session. No file, no watchdog.
 start_ttl_grace_watchdog() {
   local pgid="$1" launch_epoch="$2" ttl_seconds="$3"
   local grace="${RETROARCH_TTL_GRACE_SECONDS:-30}"
@@ -360,6 +365,7 @@ start_ttl_grace_watchdog() {
       printf 'QUIT\n' >> "$BUNDLE_DIR/logs/interactive.commands.log"
     fi
   ) </dev/null >/dev/null 2>&1 &
+  printf '%s\n' "$!" > "$WATCHDOG_PID_FILE"
   disown 2>/dev/null || true
 }
 
@@ -752,7 +758,7 @@ EOF
     HIRES_CACHE_SHA256="$(sha256_file "$HIRES_CACHE_PATH")"
   fi
 
-  rm -f "$FIFO_PATH" "$PID_FILE" "$STEP_TARGET_FILE"
+  rm -f "$FIFO_PATH" "$PID_FILE" "$STEP_TARGET_FILE" "$WATCHDOG_PID_FILE"
   mkfifo "$FIFO_PATH"
   echo 0 > "$SLOT_FILE"
 

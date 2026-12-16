@@ -527,8 +527,11 @@ SESSIONS: dict[str, type[Session]] = {"adapter": Session, "direct": DirectSessio
 # Process survival
 
 
-def bundle_processes(bundle: Path) -> list[tuple[int, int, str]]:
-    """Processes whose command line names this bundle, excluding this runner's ancestry."""
+WATCHDOG_PID_FILE = "session.watchdog.pid"
+
+
+def process_table() -> dict[int, tuple[int, int, str]]:
+    """pid -> (ppid, pgid, args) of every process."""
     listing = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,pgid=,args="],
                              capture_output=True, text=True, check=False).stdout
     rows: dict[int, tuple[int, int, str]] = {}
@@ -536,6 +539,12 @@ def bundle_processes(bundle: Path) -> list[tuple[int, int, str]]:
         parts = line.split(None, 3)
         if len(parts) == 4 and parts[0].isdigit():
             rows[int(parts[0])] = (int(parts[1]), int(parts[2]), parts[3])
+    return rows
+
+
+def bundle_processes(bundle: Path, rows: dict[int, tuple[int, int, str]] | None = None) -> list[tuple[int, int, str]]:
+    """Processes whose command line names this bundle, excluding this runner's ancestry."""
+    rows = process_table() if rows is None else rows
     own: set[int] = set()
     pid = os.getpid()
     while pid > 1 and pid not in own:
@@ -546,6 +555,23 @@ def bundle_processes(bundle: Path) -> list[tuple[int, int, str]]:
             if p not in own and needle.search(args)]
 
 
+def watchdog_pid(bundle: Path) -> int | None:
+    """The adapter's TTL watchdog, as the adapter marked it in the bundle (None when it started none)."""
+    with contextlib.suppress(OSError, ValueError):
+        return int((bundle / WATCHDOG_PID_FILE).read_text().strip())
+    return None
+
+
+def descends_from(pid: int, ancestor: int, rows: dict[int, tuple[int, int, str]]) -> bool:
+    seen: set[int] = set()
+    while pid > 1 and pid not in seen:
+        if pid == ancestor:
+            return True
+        seen.add(pid)
+        pid = rows.get(pid, (0, 0, ""))[0]
+    return False
+
+
 def signal_process(pid: int, pgid: int, sig: signal.Signals) -> None:
     with contextlib.suppress(ProcessLookupError, PermissionError):
         if pgid > 1 and pgid != os.getpgrp():
@@ -554,16 +580,22 @@ def signal_process(pid: int, pgid: int, sig: signal.Signals) -> None:
             os.kill(pid, sig)
 
 
-def reap_survivors(bundle: Path, adapter: Path, grace: float) -> tuple[list[str], list[str]]:
+def reap_survivors(bundle: Path, grace: float) -> tuple[list[str], list[str]]:
     """Return (reaped, remaining) command lines of frontend processes left after stop.
 
     The adapter's own TTL watchdog also names the bundle; it exits by itself
-    shortly after the session, so it is terminated quietly and not counted.
+    shortly after the session, so it and anything it started are terminated
+    quietly and not counted. It is known by the pid the adapter wrote to
+    BUNDLE/session.watchdog.pid, not by its command line, so a wrapper adapter
+    (whose path the watchdog's command line does not contain) works too.
     """
+    watchdog = watchdog_pid(bundle)
+
     def frontend() -> list[tuple[int, int, str]]:
         found = []
-        for pid, pgid, args in bundle_processes(bundle):
-            if str(adapter) in args:
+        rows = process_table()
+        for pid, pgid, args in bundle_processes(bundle, rows):
+            if watchdog is not None and descends_from(pid, watchdog, rows):
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.kill(pid, signal.SIGTERM)
             else:
@@ -983,7 +1015,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
                 if record["exit_class"] == "clean":
                     record["exit_class"] = "nonzero"
                     record["error"] = f"stop: {stop.describe()}"
-            reaped, remaining = reap_survivors(bundle, ctx.adapter, args.orphan_grace)
+            reaped, remaining = reap_survivors(bundle, args.orphan_grace)
             record["orphans"] = reaped
             if reaped:
                 flags.add("orphan-reaped")

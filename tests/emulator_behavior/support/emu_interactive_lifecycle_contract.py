@@ -264,6 +264,27 @@ class InteractiveLifecycleContract(unittest.TestCase):
         self.assertNotEqual(status.returncode, 0)
         self.assertIn("is not running", status.stderr)
 
+    def test_ttl_watchdog_is_marked_in_the_bundle_and_not_reaped_as_an_orphan(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("regression_runner", REPO / "tools/regression/run_scenarios.py")
+        runner = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault(spec.name, runner)   # its dataclasses look their module up by name
+        spec.loader.exec_module(runner)
+        self.start(600, RETROARCH_TTL_GRACE_SECONDS="30")
+        marker = self.bundle / "session.watchdog.pid"
+        watchdog = int(marker.read_text())
+        self.known.add(watchdog)
+        args = subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(watchdog)],
+                              capture_output=True, text=True).stdout
+        self.assertIn(str(self.bundle), args, "the marked pid is not this session's watchdog")
+        self.assertEqual(self.adapter("stop", "--bundle-dir", str(self.bundle)).returncode, 0)
+        # The runner knows the watchdog by the marker alone, so it is no orphan at the default grace.
+        self.assertEqual(runner.reap_survivors(self.bundle, 3.0), ([], []))
+        self.wait_dead([watchdog], 10)
+        # A session that starts no watchdog leaves no stale marker behind.
+        self.start(600, RETROARCH_TTL_GRACE_SECONDS="0")
+        self.assertFalse(marker.exists())
+
     def test_status_bounds_fifo_open_and_write(self):
         # Keep a real zombie group leader until cleanup: kill -0 succeeds,
         # just as it can between TTL teardown and the detached chain's reap.

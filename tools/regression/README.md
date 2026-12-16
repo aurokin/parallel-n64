@@ -107,7 +107,9 @@ failed, 2 for invalid scenarios, an empty selection or a busy host.
    (`tools/savestate_bridge.unwrap`).
 6. `stop`, then find processes whose command line names the bundle. Survivors
    are terminated and recorded as `orphan-reaped`; if one cannot be reaped the
-   run stops.
+   run stops. The adapter's TTL watchdog, the pid in
+   `BUNDLE/session.watchdog.pid`, and its children are terminated quietly and
+   not counted, so a wrapper `--adapter` needs no longer `--orphan-grace`.
 
 ## Tiers
 

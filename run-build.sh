@@ -123,9 +123,31 @@ make -j"$JOBS" \
 
 printf '%s\n' "$BUILD_FINGERPRINT" > "$STATE_FILE"
 
-if grep -qa parallelRSPDoRspCycles "$SCRIPT_DIR/paralleish_libretro.so"; then
+# The library make wrote: TARGET= when the caller passes one (relative to the
+# checkout, as make reads it), else the Makefile's name (HAVE_VULKAN_DEBUG=1
+# builds paralleish_debug).
+# Labelling a fixed path instead reported whatever library an earlier build
+# had left in the checkout.
+target_name=paralleish
+if [[ "${HAVE_VULKAN_DEBUG:-}" == "1" ]]; then
+  target_name=paralleish_debug
+fi
+output=""
+for arg in "${passthrough_args[@]}"; do
+  if [[ "$arg" == HAVE_VULKAN_DEBUG=1 ]]; then
+    target_name=paralleish_debug
+  elif [[ "$arg" == TARGET=* ]]; then
+    output="${arg#TARGET=}"
+    [[ "$output" == /* ]] || output="$SCRIPT_DIR/$output"
+  fi
+done
+output="${output:-$SCRIPT_DIR/${target_name}_libretro.so}"
+
+if [[ ! -f "$output" ]]; then
+  rsps="unknown, no library there"
+elif grep -qa parallelRSPDoRspCycles "$output"; then
   rsps="paraLLEl-RSP (auto) and CXD4"
 else
   rsps="CXD4 only"
 fi
-echo "[build] output: $SCRIPT_DIR/paralleish_libretro.so (RSP: $rsps)"
+echo "[build] output: $output (RSP: $rsps)"

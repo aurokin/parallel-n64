@@ -367,6 +367,19 @@ void set_single_step()
 		      "read back " + hex(r.state.sr[7]) + ", final SP_STATUS " + hex(r.regs[R_STATUS]));
 	});
 }
+
+/* A finished RSP-started DMA leaves SP_DMA_BUSY and the SP_STATUS busy bit
+ * clear, whatever they held before. paraLLEl-RSP in task mode left them. */
+void dma_clears_busy()
+{
+	Case c = sp_dma(0x100, 0x1000, 7, false);
+	c.regs[R_BUSY] = 1;
+	c.regs[R_STATUS] = 0x4;
+	each_config("DMA clears BUSY", c, [](const char *config, const Result &r) {
+		check(r.regs[R_BUSY] == 0 && !(r.regs[R_STATUS] & 0x4), config, "DMA clears BUSY",
+		      "SP_DMA_BUSY " + hex(r.regs[R_BUSY]) + ", SP_STATUS " + hex(r.regs[R_STATUS]));
+	});
+}
 } // namespace
 
 int main()
@@ -378,6 +391,7 @@ int main()
 	divide_latch();
 	dma_address_read_back();
 	set_single_step();
+	dma_clears_busy();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

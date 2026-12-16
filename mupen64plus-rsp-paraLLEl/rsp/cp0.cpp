@@ -126,7 +126,7 @@ extern "C"
 	/* A transfer stays inside the 4 KiB bank bit 12 of the memory address
 	 * picks, wrapping there; the skip falls between rows, not after the
 	 * last one. Both length registers then read back the skip, a zero count
-	 * and a 0xff8 length. */
+	 * and a 0xff8 length, and the DMA is no longer busy (as in CXD4). */
 	static void rsp_dma_finish(RSP::CPUState *rsp, uint32_t length_reg, uint32_t bank, uint32_t mem,
 	                           uint32_t dram)
 	{
@@ -134,11 +134,8 @@ extern "C"
 		*rsp->cp0.cr[CP0_REGISTER_DMA_DRAM] = dram & 0xfffff8;
 		*rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH] = (length_reg & 0xff800000u) | 0xff8;
 		*rsp->cp0.cr[CP0_REGISTER_DMA_WRITE_LENGTH] = (length_reg & 0xff800000u) | 0xff8;
-		if (rsp->budgeted)
-		{
-			*rsp->cp0.cr[CP0_REGISTER_DMA_BUSY] = 0;
-			*rsp->cp0.cr[CP0_REGISTER_SP_STATUS] &= ~SP_STATUS_DMA_BUSY;
-		}
+		*rsp->cp0.cr[CP0_REGISTER_DMA_BUSY] = 0;
+		*rsp->cp0.cr[CP0_REGISTER_SP_STATUS] &= ~SP_STATUS_DMA_BUSY;
 	}
 
 	static int rsp_dma_read(RSP::CPUState *rsp)

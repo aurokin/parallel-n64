@@ -90,6 +90,18 @@ add_test(
 )
 set_tests_properties(emu.support.taint_variant_edge_applies PROPERTIES SKIP_RETURN_CODE 77)
 
+# Class E's mask classifier (tools/masks); both skip where numpy or Pillow is not importable. Named outside
+# emu.unit/emu.support so the emu-required profile, which counts a skip as not passed, does not depend on them.
+add_test(
+  NAME tools.masks.edge_classify
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" test_edge_classify
+)
+add_test(
+  NAME tools.masks.edge_classify_mutants
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/edge_classify_mutants.py"
+)
+set_tests_properties(tools.masks.edge_classify tools.masks.edge_classify_mutants PROPERTIES SKIP_RETURN_CODE 77)
+
 set(EMU_BEHAVIOR_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
 
 add_test(

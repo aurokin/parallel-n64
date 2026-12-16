@@ -121,14 +121,20 @@ The runner appends one JSON line per scenario run to `<out>/results.jsonl`:
   frontend_sha256, rom_sha256, pack_sha256, scenario_file, bundle`;
 - timing: `started, ended, frames_run, wall_seconds, fps` (stepping rate);
 - `exit_class`: `clean | nonzero | forced | timeout | load-failed |
-  step-timeout | orphan-reaped | not-run` (`not-run`: inputs missing or
-  mismatched, nothing launched);
+  step-timeout | orphan-reaped | renderer-failure | not-run` (`not-run`: inputs
+  missing or mismatched, nothing launched; `renderer-failure`: every step ran,
+  but the session log shows the renderer failed to create a pipeline or shader,
+  dropped GPU work or lost its device, so the run's captures and timings are not
+  evidence);
 - `checkpoints[{after_frames, ram{}, ram_errors{}, capture_path,
   capture_sha256, uniform_black}]`, `end_state_sha256`, `end_savefile_sha256`;
 - `hires {summary_lines, summary_count, provider, entries, hits, draw_hits,
   misses, fallback_reasons, cache_load_failed, rules}`; `rules` holds the last
   `Hi-res rule counters` line as `{name: count}`, or `null` for cores that do
   not emit it;
+- `renderer_failures[{pattern, line_no, line, count}]`: one entry per
+  `RENDERER_FAILURES` pattern in `run_scenarios.py` that the session log
+  matches (its first line and the number of matching lines); empty when clean;
 - `gates[{name, status: pass|fail|review|skip, detail}]`; a failed `end_state` or
   `end_savefile` gate against an expectation from another core also carries
   `core_mismatch {expectation_core_sha256, core_sha256}` and makes the outcome

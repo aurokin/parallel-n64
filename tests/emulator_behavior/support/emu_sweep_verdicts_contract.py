@@ -149,6 +149,12 @@ class SyntheticRuns(unittest.TestCase):
         self.assertEqual((reaped["verdict"], reaped["sub_class"], reaped["screen"]),
                          ("quit-fail", "orphan-reaped", "frozen"))
 
+    def test_renderer_failure_is_an_error_whatever_the_captures_show(self):
+        failed = self.classify(synthetic(list("abcdefgh"), exit_class="renderer-failure", flags=["renderer-failure"],
+                                         error="renderer failure: compute-pipeline at log line 112"))
+        self.assertEqual((failed["verdict"], failed["sub_class"]), ("error", "renderer-failure"))
+        self.assertIn("compute-pipeline", failed["reason"])
+
     def test_load_and_harness_failures(self):
         self.assertEqual(self.classify(synthetic([], exit_class="nonzero", frames=0, load=True))["verdict"],
                          "load-fail")

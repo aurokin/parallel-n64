@@ -622,6 +622,108 @@ def reap_survivors(bundle: Path, grace: float) -> tuple[list[str], list[str]]:
 # Log evidence
 
 
+@dataclass(frozen=True)
+class RendererFailure:
+    """A message paraLLEl-RDP or its Granite Vulkan backend logs when it failed.
+
+    `sources` are the `path:line` sites that print it, relative to
+    RENDERER_SOURCE_ROOT. The regression runner contract reads each cited line
+    and checks that `regex` matches the message printed there, so a renderer
+    update that moves or rewords a message fails that test instead of leaving
+    the pattern stale.
+    """
+
+    name: str
+    regex: re.Pattern[str]
+    sources: tuple[str, ...]
+
+
+RENDERER_SOURCE_ROOT = "mupen64plus-video-paraLLEl/parallel-rdp"
+# A session whose renderer failed to create a pipeline or shader, dropped GPU
+# work or lost its device rendered less than the content asked for: its
+# captures and timings are not evidence, so every tool that reads a session
+# log rejects it. LOGE and LOGW reach retroarch.log with the frontend's
+# prefixes, so the patterns are unanchored.
+RENDERER_FAILURES = tuple(RendererFailure(name, re.compile(regex), tuple(sources)) for name, regex, sources in (
+    # Pipeline and shader creation: the object comes back null and whatever
+    # needed it is not recorded.
+    ("compute-pipeline", r"Failed to create compute pipeline!",
+     ("vulkan/command_buffer.cpp:1152", "vulkan/device_fossilize.cpp:368")),
+    ("graphics-pipeline", r"Failed to create graphics pipeline!",
+     ("vulkan/command_buffer.cpp:1552", "vulkan/device_fossilize.cpp:321")),
+    ("group-pipeline", r"Failed to compile group pipeline\.", ("vulkan/command_buffer.cpp:1511",)),
+    ("subgroup-size", r"Subgroup size configuration not supported\.",
+     ("vulkan/command_buffer.cpp:1129", "vulkan/command_buffer.cpp:1459")),
+    # A slow compile that succeeded (success: yes) is benign, and so is a
+    # fail-on-compile-required miss: VK_PIPELINE_COMPILE_REQUIRED is not an
+    # error, and the pipeline is then compiled another way.
+    ("compile-failed", r"Stalled compile \((?:compute|graphics), [0-9a-f]+\): .*"
+                       r"\(mode: (?!fail-on-compile-required,)[^,]*, success: no\)",
+     ("vulkan/command_buffer.cpp:1063",)),
+    ("shader-module", r"Failed to create shader module\.", ("vulkan/shader.cpp:605",)),
+    ("shader-reflection", r"Failed to reflect resource layout\.", ("vulkan/shader.cpp:615",)),
+    ("pipeline-layout", r"Failed to create pipeline layout\.", ("vulkan/shader.cpp:105",)),
+    ("update-template", r"Failed to create descriptor update template\.", ("vulkan/shader.cpp:303",)),
+    ("set-layout", r"Failed to create descriptor set layout\.",
+     ("vulkan/descriptor_set.cpp:189", "vulkan/descriptor_set.cpp:203")),
+    ("render-pass", r"Failed to create render pass\.",
+     ("vulkan/render_pass.cpp:109", "vulkan/render_pass.cpp:833")),
+    ("framebuffer", r"Failed to create framebuffer\.", ("vulkan/render_pass.cpp:933",)),
+    # Dropped or skipped GPU work.
+    ("dropped-work", r"Failed to flush (?:render|compute) state, (?:draw call|dispatch) will be dropped\.",
+     tuple(f"vulkan/command_buffer.cpp:{line}" for line in
+           (2709, 2723, 2742, 2762, 2785, 2798, 2819, 2840, 2853, 2864, 2881, 2889, 2946))),
+    ("dropped-draw", r"not supported(?: in multiview)?, dropping draw call\.",
+     tuple(f"vulkan/command_buffer.cpp:{line}" for line in (2732, 2752, 2773, 2807, 2828))),
+    ("descriptor-pool", r"Failed to create descriptor pool\.",
+     ("vulkan/descriptor_set.cpp:258", "vulkan/descriptor_set.cpp:319")),
+    ("descriptor-sets", r"Failed to allocate descriptor(?: sets\.|s on a fresh descriptor pool!)",
+     ("vulkan/descriptor_set.cpp:333", "vulkan/descriptor_set.cpp:521")),
+    # The pack's replacement is dropped, so a pack-on session renders pack-off work.
+    ("hires-unavailable", r"Hi-res resources unavailable \(descriptor pool or frame-context limit\)\.",
+     ("parallel-rdp/rdp_hires.cpp:471",)),
+    # The VI pass is skipped.
+    ("vi-image", r"Failed to allocate (?:scale|downscale|deinterlace) image\.",
+     ("parallel-rdp/video_interface.cpp:796", "parallel-rdp/video_interface.cpp:1051",
+      "parallel-rdp/video_interface.cpp:1095")),
+    # Submission failure and device loss: a frame's GPU work may never run.
+    ("queue-submit", r"vkQueueSubmit2 failed \(code: -?\d+\)", ("vulkan/device.cpp:1403", "vulkan/device.cpp:1817")),
+    ("device-wait-idle", r"vkDeviceWaitIdle failed with code: -?\d+", ("vulkan/device.cpp:2386",)),
+    ("fence-wait", r"Failed to wait for (?:fence|timeline semaphore)!", ("vulkan/fence.cpp:63", "vulkan/fence.cpp:70")),
+    ("end-command-buffer", r"Failed to end command buffer\.", ("vulkan/command_buffer.cpp:3141",)),
+    # Granite prints the numeric result; loaders, layers and frontends print its name.
+    ("device-lost", r"\bVK_ERROR_DEVICE_LOST\b", ("vulkan-headers/include/vulkan/vulkan_core.h:150",)),
+    ("vulkan-assert", r"Vulkan error at \S+:\d+\.", ("vulkan/vulkan_headers.hpp:55",)),
+))
+# One pass over a long session log; only the rare matching lines try each pattern.
+RENDERER_FAILURE_RE = re.compile("|".join(f"(?:{failure.regex.pattern})" for failure in RENDERER_FAILURES))
+
+
+def renderer_failures(log_text: str) -> list[dict[str, Any]]:
+    """Each renderer failure a session log shows: its first line (1-based) and how many lines match."""
+    hits: dict[str, dict[str, Any]] = {}
+    for line_no, line in enumerate(log_text.splitlines(), 1):
+        if not RENDERER_FAILURE_RE.search(line):
+            continue
+        for failure in RENDERER_FAILURES:
+            if failure.regex.search(line):
+                if failure.name in hits:
+                    hits[failure.name]["count"] += 1
+                else:
+                    hits[failure.name] = {"pattern": failure.name, "line_no": line_no,
+                                          "line": line.strip()[:300], "count": 1}
+    return sorted(hits.values(), key=lambda hit: hit["line_no"])
+
+
+def describe_renderer_failures(hits: list[dict[str, Any]]) -> str:
+    """One-line reason a session with renderer failures is rejected."""
+    shown = "; ".join(f"{hit['pattern']} at log line {hit['line_no']}"
+                      + (f" ({hit['count']} lines)" if hit["count"] > 1 else "") + f": {hit['line']}"
+                      for hit in hits[:3])
+    more = f"; {len(hits) - 3} more kinds" if len(hits) > 3 else ""
+    return f"renderer failure (rendered less than the content asked for): {shown}{more}"
+
+
 def parse_upscaling(log_text: str) -> str | None:
     """The scale the core's renderer used, or None when the log never shows it start."""
     scales = UPSCALING_RE.findall(log_text)
@@ -982,7 +1084,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         "start_kind": scenario.start["kind"], "started": utc_now(), "ended": None,
         "exit_class": "clean", "error": None, "load": None, "frames_run": 0,
         "wall_seconds": None, "fps": None, "checkpoints": [], "end_state_sha256": None, "end_savefile_sha256": None,
-        "hires": None, "orphans": [], "gates": [], "log_flags": [],
+        "hires": None, "renderer_failures": [], "orphans": [], "gates": [], "log_flags": [],
         "upscaling": {"requested": requested_scale, "core": None},
         "rdp_coverage": RDP_COVERAGE_FILE if coverage else None,
     }
@@ -1041,6 +1143,15 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
             flags.add("hires-summary-missing")
     if STATE_LOAD_FAILED in log_text:
         flags.add("state-load-failed")
+    record["renderer_failures"] = renderer_failures(log_text)
+    if record["renderer_failures"]:
+        flags.add("renderer-failure")
+        # The session rendered less than the content asked for. A run that only
+        # failed to shut down (its flags say how) becomes a renderer failure;
+        # a run that failed before its end keeps that class.
+        if record["exit_class"] in ("clean", "forced", "orphan-reaped"):
+            record["exit_class"] = "renderer-failure"
+            record["error"] = describe_renderer_failures(record["renderer_failures"])
     end_reason = bundle / "logs" / "session.end-reason"
     if end_reason.is_file() and "ttl" in end_reason.read_text():
         flags.add("ttl-expired")

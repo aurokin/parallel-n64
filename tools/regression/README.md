@@ -232,7 +232,15 @@ separate qualification checks. They are not yet pre-deploy golden coverage.
   ([ADR-0008](../../docs/adr/0008-fixture-and-evidence-authority.md)).
 - Log flags (`hires-cache-load-failed`, `state-load-failed`,
   `uniform-black-capture`, `quit-timeout`, `stop-failed`, `ttl-expired`,
-  `orphan-reaped`, `hires-summary-missing`) are reported for triage; gates decide the outcome.
+  `orphan-reaped`, `hires-summary-missing`, `renderer-failure`) are reported
+  for triage; gates decide the outcome.
+- A session whose log shows a renderer failure (a pipeline or shader that
+  failed to compile, dropped draws or dispatches, a lost device) rendered less
+  than its content asked for. Its exit class is `renderer-failure` unless it
+  had already failed another way, so its exit gate fails and no expectation is
+  recorded from it. The patterns (`RENDERER_FAILURES` in `run_scenarios.py`)
+  cite the renderer source lines that print each message; the runner contract
+  fails when a cited line no longer prints it.
 
 Expectations are evidence for one runtime class. Re-record them only with a
 justification, and keep bundles under the

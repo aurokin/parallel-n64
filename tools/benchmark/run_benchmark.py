@@ -165,6 +165,9 @@ def parse_time(text):
 
 
 def qualify_log(text, engine, scale, pack, rsp):
+    failures = regression.renderer_failures(text)
+    if failures:
+        raise ValueError(regression.describe_renderer_failures(failures))
     selected = re.findall(r"Starting R4300 emulator: ([^\r\n]+)", text)
     if not selected or any(s.strip() != ENGINES[engine] for s in selected):
         raise ValueError(f"requested engine {engine} not confirmed in core log")
@@ -180,6 +183,14 @@ def qualify_log(text, engine, scale, pack, rsp):
     if pack and (hires["cache_load_failed"] or not hires["summary_count"]):
         raise ValueError("pack loading not confirmed")
     return {"engine_confirmed": True, "rsp_confirmed": True, "autoload_confirmed": True, "hires": hires}
+
+
+def qualified(out, engine, scale, pack, rsp):
+    """qualify_log on a run directory's retroarch.log; a rejection names the directory."""
+    try:
+        return qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack, rsp)
+    except ValueError as error:
+        raise ValueError(f"{error}; see {out}") from error
 
 
 def parse_status(reply, sent, received):
@@ -304,7 +315,7 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
     write_json(out / "result.json", result)
     if rc:
         raise ValueError(f"RetroArch exited {rc}; see {out}")
-    result.update(qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack, args.rsp))
+    result.update(qualified(out, engine, scale, pack, args.rsp))
     write_json(out / "result.json", result)
     return result
 
@@ -413,8 +424,7 @@ class Android:
                       resources_start=before, resources_end=after, ticks_per_second=ticks_per_second)
         self.shell("am", "force-stop", self.args.android_package)
         self.adb("pull", remote + "/logs/retroarch.log", str(out / "retroarch.log"))
-        result.update(qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack,
-                                  self.args.rsp))
+        result.update(qualified(out, engine, scale, pack, self.args.rsp))
         write_json(out / "result.json", result)
         return result
 

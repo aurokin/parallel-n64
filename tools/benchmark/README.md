@@ -66,7 +66,10 @@ unless `--rsp cxd4` asks for CXD4 (a core built without paraLLEl-RSP needs
 that). It keeps synchronous paraLLEl-RDP, native texrect and native texture
 LOD. Core-option entries select the engine, RSP and upscale. Each run must exit
 normally, report the requested engine and RSP and successful state autoload in
-its core/frontend log, and confirm upscaling above 1x. Every sample and cell
+its core/frontend log, confirm upscaling above 1x, and show no renderer
+failure (the shared patterns in `tools/regression/run_scenarios.py`). A run,
+warm-up included, that fails any of these stops the benchmark naming its run
+directory, and `summary.json` is left without `complete`. Every sample and cell
 records its `rsp`; summaries before schema 2 always measured CXD4 and compare
 as such. `--core-option parallel-n64-KEY=VALUE` (repeatable) adds a core option
 to every run and is recorded in the summary's `core_options`; it cannot

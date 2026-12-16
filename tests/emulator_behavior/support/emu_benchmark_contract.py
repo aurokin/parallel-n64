@@ -154,6 +154,21 @@ class BenchmarkContracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bench.qualify_log(candidate, engine, scale, None, rsp)
 
+    def test_log_qualification_rejects_renderer_failures(self):
+        text = ('Starting R4300 emulator: Dynamic Recompiler\nStarting RSP: paraLLEl-RSP\n'
+                'Auto-loading savestate succeeded\nEnabling upscaling: 4x\n')
+        # Lines from a passing session that resemble failures.
+        clean = text + ('[WARN]: Stalled compile (compute, 293b130906bb01eb): thread 0 - 6147.134 us '
+                        '(mode: sync, success: yes).\n[ERROR] failed_to_start_audio_driver\n')
+        self.assertTrue(bench.qualify_log(clean, "dynamic_recompiler", "4x", None, "parallel")["engine_confirmed"])
+        for name, line in (("compute-pipeline", "[ERROR]: Failed to create compute pipeline!"),
+                           ("dropped-work", "[ERROR]: Failed to flush render state, dispatch will be dropped."),
+                           ("compile-failed", "[WARN]: Stalled compile (compute, f79ba452e574021c): thread 0 - "
+                                              "7642.583 us (mode: sync, success: no)."),
+                           ("device-lost", "[ERROR] [Vulkan]: vkAcquireNextImageKHR returned VK_ERROR_DEVICE_LOST.")):
+            with self.subTest(pattern=name), self.assertRaisesRegex(ValueError, f"renderer failure.*{name} at log line 7"):
+                bench.qualify_log(clean + line + "\n", "dynamic_recompiler", "4x", None, "parallel")
+
     def test_default_rsp_is_parallel_and_reaches_the_core_options(self):
         args = bench.parser().parse_args([])
         self.assertEqual(args.rsp, "parallel")

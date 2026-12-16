@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -22,7 +23,8 @@ sys.modules[spec.name] = runner
 spec.loader.exec_module(runner)
 
 # Mimics the interactive adapter's CLI and outputs. FAKE_ADAPTER_PLAN selects
-# a fault: ram/capture overrides, or fail=step|load|orphan. With "watchdog" in
+# a fault: ram/capture overrides, or fail=step|load|orphan; "log" lines go into
+# the session log when the session starts. With "watchdog" in
 # the plan, start also leaves a TTL watchdog stand-in (and a child of it) that
 # names the bundle and outlives the session, and marks it as the real adapter
 # does in BUNDLE/session.watchdog.pid unless the value is "unmarked". With "frontend" in
@@ -103,6 +105,8 @@ if sub == "start":
     emit("[libretro INFO] Using 3 sync frames for parallel-RDP.")
     if scale is not None:
         emit(f"[libretro INFO] Using {scale} upscaling!")
+    for line in plan.get("log", []):
+        emit(line)
     config = Path(opts["--extra-append-config"]).read_text()
     assert 'video_font_enable = "false"' in config
     if opts["--mode"] == "on":
@@ -224,6 +228,47 @@ state_file.write_text(json.dumps(st))
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+# One session-log line per renderer-failure pattern, as the core prints it.
+FAILURE_LINES = {
+    "compute-pipeline": "[ERROR]: Failed to create compute pipeline!",
+    "graphics-pipeline": "[ERROR]: Failed to create graphics pipeline!",
+    "group-pipeline": "[ERROR]: Failed to compile group pipeline.",
+    "subgroup-size": "[ERROR]: Subgroup size configuration not supported.",
+    "compile-failed": "[WARN]: Stalled compile (compute, f79ba452e574021c): thread 0 - 7642.583 us "
+                      "(mode: sync, success: no).",
+    "shader-module": "[ERROR]: Failed to create shader module.",
+    "shader-reflection": "[ERROR]: Failed to reflect resource layout.",
+    "pipeline-layout": "[ERROR]: Failed to create pipeline layout.",
+    "update-template": "[ERROR]: Failed to create descriptor update template.",
+    "set-layout": "[ERROR]: Failed to create descriptor set layout.",
+    "render-pass": "[ERROR]: Failed to create render pass.",
+    "framebuffer": "[ERROR]: Failed to create framebuffer.",
+    "dropped-work": "[ERROR]: Failed to flush render state, dispatch will be dropped.",
+    "dropped-draw": "[ERROR]: VK_KHR_draw_indirect_count not supported, dropping draw call.",
+    "descriptor-pool": "[ERROR]: Failed to create descriptor pool.",
+    "descriptor-sets": "[ERROR]: Failed to allocate descriptors on a fresh descriptor pool!",
+    "hires-unavailable": "[WARN]: Hi-res resources unavailable (descriptor pool or frame-context limit).",
+    "vi-image": "[ERROR]: Failed to allocate deinterlace image.",
+    "queue-submit": "[ERROR]: vkQueueSubmit2 failed (code: -4).",
+    "device-wait-idle": "[ERROR]: vkDeviceWaitIdle failed with code: -4",
+    "fence-wait": "[ERROR]: Failed to wait for timeline semaphore!",
+    "end-command-buffer": "[ERROR]: Failed to end command buffer.",
+    "device-lost": "[ERROR] [Vulkan]: vkAcquireNextImageKHR returned VK_ERROR_DEVICE_LOST.",
+    "vulkan-assert": "[ERROR]: Vulkan error at vulkan/command_buffer.cpp:2709.",
+}
+# Lines from passing sessions that resemble failures and must not reject them.
+LOOKALIKE_LINES = (
+    "[WARN]: Stalled compile (graphics, 293b130906bb01eb): thread 0 - 6147.134 us (mode: sync, success: yes).",
+    # VK_PIPELINE_COMPILE_REQUIRED is not an error; the pipeline is then compiled another way.
+    "[WARN]: Stalled compile (compute, 293b130906bb01eb): thread 1 - 12.000 us "
+    "(mode: fail-on-compile-required, success: no).",
+    "[ERROR] failed_to_start_audio_driver",
+    "[INFO]: Hi-res rule counters: alpha_kill_draws=3456 formatsize_mismatch_drops=0 overlap_binding_drops=38.",
+    "[INFO]: Disabling hi-res replacement shader path (device lacks a required feature).",
+    "[libretro INFO] mupen64plus: Starting R4300 emulator: Dynamic Recompiler",
+)
 
 
 class RegressionRunnerContract(unittest.TestCase):
@@ -964,6 +1009,95 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(self.gates(record)["load"], "fail")
         self.assertIn("state-load-failed", record["log_flags"])
         self.assertEqual(records["boot-power-on"]["exit_class"], "clean")
+
+    def test_renderer_failure_rejects_the_session_and_records_no_expectation(self):
+        plan = {"log": [FAILURE_LINES["compute-pipeline"], FAILURE_LINES["dropped-work"]] * 2}
+        result, records = self.run_runner("renderfail", "--select", "field-state", "--record-expectations",
+                                          plan=plan)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        record = records["field-state"]
+        self.assertEqual(record["frames_run"], 150)  # every step ran; only the log shows the failure
+        self.assertEqual(record["exit_class"], "renderer-failure")
+        self.assertIn("renderer-failure", record["log_flags"])
+        self.assertEqual(self.gates(record)["exit"], "fail")
+        self.assertEqual([(h["pattern"], h["count"]) for h in record["renderer_failures"]],
+                         [("compute-pipeline", 2), ("dropped-work", 2)])
+        self.assertIn("compute-pipeline at log line", record["error"])
+        self.assertIn("Failed to create compute pipeline!", record["error"])
+        self.assertFalse((self.root / "renderfail/expectations").exists())
+
+    def test_lookalike_log_lines_leave_the_session_clean(self):
+        result, records = self.run_runner("lookalike", "--select", "field-state", "--record-expectations",
+                                          plan={"log": list(LOOKALIKE_LINES)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        record = records["field-state"]
+        self.assertEqual((record["exit_class"], record["renderer_failures"]), ("clean", []))
+        self.assertNotIn("renderer-failure", record["log_flags"])
+        self.assertTrue((self.root / "lookalike/expectations/field-state.expect.json").is_file())
+
+    def test_renderer_failure_outranks_shutdown_failures_but_not_earlier_ones(self):
+        # A step timeout ended the run early: that stays the class, flagged.
+        result, records = self.run_runner("step-renderfail", "--select", "field-state",
+                                          plan={"fail": "step", "log": [FAILURE_LINES["device-lost"]]})
+        self.assertEqual(result.returncode, 1)
+        record = records["field-state"]
+        self.assertEqual(record["exit_class"], "step-timeout")
+        self.assertIn("renderer-failure", record["log_flags"])
+        self.assertEqual([h["pattern"] for h in record["renderer_failures"]], ["device-lost"])
+        # Every step ran and only the shutdown left an orphan: the renderer failure is the class.
+        result, records = self.run_runner("orphan-renderfail", "--select", "boot-power-on",
+                                          plan={"fail": "orphan", "log": [FAILURE_LINES["fence-wait"]]})
+        self.assertEqual(result.returncode, 1)
+        record = records["boot-power-on"]
+        self.assertEqual(record["exit_class"], "renderer-failure")
+        self.assertTrue({"orphan-reaped", "renderer-failure"} <= set(record["log_flags"]), record["log_flags"])
+
+
+class RendererFailureContract(unittest.TestCase):
+    """The renderer-failure patterns against the renderer source and sample session logs."""
+
+    LITERAL_RE = re.compile(r'"((?:[^"\\]|\\.)*)"')
+    CONVERSION_RE = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?(?:ll|l|z)?([dusxf])")
+    NUMBERS = {"d": "4", "u": "0", "x": "f79ba452e574021c", "f": "7642.583"}
+    # Values for each cited message's %s conversions, in order.
+    STRINGS = {"compile-failed": ("compute", "sync", "no"), "vulkan-assert": ("vulkan/command_buffer.cpp",)}
+
+    def printed(self, name, fmt):
+        strings = iter(self.STRINGS.get(name, ()))
+        return self.CONVERSION_RE.sub(lambda m: next(strings) if m[1] == "s" else self.NUMBERS[m[1]],
+                                      fmt).replace("\\n", "")
+
+    def test_every_cited_source_line_prints_what_its_pattern_matches(self):
+        root = REPO / runner.RENDERER_SOURCE_ROOT
+        for failure in runner.RENDERER_FAILURES:
+            self.assertTrue(failure.sources, failure.name)
+            for source in failure.sources:
+                with self.subTest(pattern=failure.name, source=source):
+                    path, line_no = source.rsplit(":", 1)
+                    lines = (root / path).read_text(errors="replace").splitlines()
+                    self.assertLessEqual(int(line_no), len(lines), f"{source} is past the end of the file")
+                    line = lines[int(line_no) - 1]
+                    literal = self.LITERAL_RE.search(line)
+                    # A message is checked as printed; a cited declaration (the
+                    # VkResult name) is matched in the source text itself.
+                    text = self.printed(failure.name, literal[1]) if literal else line
+                    self.assertRegex(text, failure.regex,
+                                     f"{source} no longer prints what {failure.name} matches; it reads: {line.strip()}")
+
+    def test_each_failure_line_is_rejected_with_its_pattern(self):
+        self.assertEqual(set(FAILURE_LINES), {f.name for f in runner.RENDERER_FAILURES})
+        clean = "\n".join(LOOKALIKE_LINES)
+        for name, line in FAILURE_LINES.items():
+            with self.subTest(pattern=name):
+                hits = runner.renderer_failures(f"{clean}\n{line}\n{clean}\n")
+                self.assertEqual([(h["pattern"], h["line_no"], h["line"]) for h in hits],
+                                 [(name, len(LOOKALIKE_LINES) + 1, line)])
+                reason = runner.describe_renderer_failures(hits)
+                self.assertIn(f"{name} at log line {len(LOOKALIKE_LINES) + 1}", reason)
+                self.assertIn(line, reason)
+
+    def test_clean_log_with_lookalikes_is_accepted(self):
+        self.assertEqual(runner.renderer_failures("\n".join(LOOKALIKE_LINES)), [])
 
 
 class LivenessContract(unittest.TestCase):

@@ -162,6 +162,9 @@ def classify(observation: dict[str, Any], plan: dict[str, Any],
         return verdict("load-fail", None, "frontend could not load the content")
     if exit_class in HARNESS_FAILURES:
         return verdict("error", exit_class, observation.get("error") or exit_class)
+    # The renderer dropped work, so the captures are not the game's picture.
+    if exit_class == "renderer-failure":
+        return verdict("error", exit_class, observation.get("error") or exit_class)
     if complete:
         if exit_class == "clean" and screen["screen"] == "pass" and advance["progress"] == "stalled":
             changes, missed = advance["scene_change_frames"], advance["missed_scene_change_frames"]

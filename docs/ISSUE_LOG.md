@@ -436,8 +436,12 @@ VStart, YScale and field bit, so both fields present the same picture and
 modes whose fields sit a fraction of a line apart (Resident Evil 2) do not
 shimmer at 60 Hz. Any other field-1 scanout uses its own registers and is
 counted in `CommandProcessor::Statistics::serrated_own_register_scanouts`,
-logged at shutdown when non-zero; none of the interlaced titles' saved states
-examined reads its two fields from different buffers. A mode with an odd YScale
+logged at every shutdown, zero included (`RDP: <n> upscaled interlaced
+scanouts used their own field's registers.`), so a log without the line is
+never read as zero. A buffer swap between a field-0 and the next field-1
+scanout takes this path, as does a mode entered on field 1; none of the
+interlaced titles' saved states examined reads its two fields from different
+buffers. A mode with an odd YScale
 step keeps the weave. The remembered field-0 registers are presentation
 state: never saved, and rebuilt on load from the loaded VI registers, so a
 load continues with the saving run's images ([savestate

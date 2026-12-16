@@ -640,11 +640,13 @@ void deinit()
 		       "%llu worker idle timeouts.\n",
 		       (unsigned long long)stats.render_passes, (unsigned long long)stats.queue_submits,
 		       (unsigned long long)stats.worker_wakes, (unsigned long long)stats.worker_idle_timeouts);
-		// Interlaced titles that read their two fields from different buffers
-		// show up here (VideoInterface::get_serrated_own_register_scanouts).
-		if (stats.serrated_own_register_scanouts)
-			log_cb(RETRO_LOG_INFO, "RDP: %llu upscaled interlaced scanouts used their own field's registers.\n",
-			       (unsigned long long)stats.serrated_own_register_scanouts);
+		// Field-1 scanouts of an upscaled interlaced mode drawn from their own
+		// registers (VideoInterface::get_serrated_own_register_scanouts): a buffer
+		// swap between the fields, a mode entered on field 1. Logged at every
+		// shutdown, zero included, so a log without this line is never read as
+		// a count of zero.
+		log_cb(RETRO_LOG_INFO, "RDP: %llu upscaled interlaced scanouts used their own field's registers.\n",
+		       (unsigned long long)stats.serrated_own_register_scanouts);
 	}
 	// The renderer's outstanding work goes away with it.
 	rdram_guard_drain();

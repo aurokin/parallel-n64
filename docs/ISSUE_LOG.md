@@ -23,6 +23,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Super Mario 64 attract frame 3 looks native with hi-res on (Android)](#super-mario-64-attract-frame-3-looks-native-with-hi-res-on-android) | Open, October 29, 2026; cause unknown. |
 | [Android startup timeout with a lost log](#android-startup-timeout-with-a-lost-log) | Open, October 29, 2026; cause unknown, not reproduced. |
 | [Apple arm64 CXD4 shuffles are unqualified](#apple-arm64-cxd4-shuffles-are-unqualified) | Open, October 30, 2026; untested, not a known defect. |
+| [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -373,6 +374,29 @@ them equivalent, but they have never run on AArch64.
 Accepting both spellings in `su.c`, as `rsp.c` already does, would move the
 measured Android path onto the unmeasured one, so it was not merged. Qualify
 one path on Apple hardware, then make both platforms use it.
+
+### Machine-time switches freeze or blank some titles
+
+Status: open, December 16, 2026; switches off by default, no failure with
+nothing set.
+
+The machine-time landing adds device time and RSP timing as development
+switches ([ADR-0026](adr/0026-device-time-from-hardware-state.md)). Each
+title below passes with nothing set and fails with the switch named (4,800
+frames; Cruis'n Exotica and Indiana Jones on both RSP implementations, Tetris
+64 on paraLLEl-RSP):
+
+| Title | Switch | Result |
+|-------|--------|--------|
+| Cruis'n Exotica | `PARALLEL_N64_RSP_TIMESLICE=1` without `pi` | Freezes (advances, then static). `pi` fixes it. |
+| Cruis'n Exotica | `PARALLEL_N64_DEVICE_TIME=vi` | Freezes. The field is 3.4 to 3.8% shorter in Count; a CPU-charge fix candidate. |
+| Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count; cause open. |
+| Tetris 64 (Japan) | `PARALLEL_N64_DEVICE_TIME=si` | Freezes. |
+
+`pi` itself fails no title tested but costs 1.745 times the default frame
+time (geometric mean over four titles), almost all of it host overhead of the
+RSP time slice and stall timing it switches on. The ADR's "Known issues at
+landing" section has the detail.
 
 ## Resolved
 

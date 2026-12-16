@@ -110,6 +110,38 @@ unit test. Savestates follow the resolved setting through the existing slice
 and stall flags (`PRTS` version 2), as they would had both RSP switches been
 set by hand.
 
+## Known issues at landing (2026-12-16)
+
+The members landed as development switches, off by default. With nothing set
+the core keeps its flat timing, and none of the titles below fails. Each
+issue appears only with a switch set. Each title ran 4,800 frames with the
+recompiler. Cruis'n Exotica and Indiana Jones ran on both RSP
+implementations (paraLLEl-RSP and CXD4) with the same result; Tetris 64 ran
+on paraLLEl-RSP.
+
+- **Cruis'n Exotica runs at the default.** With the RSP time slice switched
+  on without `pi` (`PARALLEL_N64_RSP_TIMESLICE=1`, stalls on or off) it
+  freezes: the picture advances, then stays static. `pi`, which implies the
+  slice and stalls (the 2026-12-14 amendment), fixes it.
+- **Under `vi`, Cruis'n Exotica freezes and Indiana Jones and the Infernal
+  Machine shows a blank screen.** The VI model is not at fault: the
+  device-time field is shorter in Count than the legacy setting gave each
+  title (Exotica by 3.4 to 3.8%, Indiana by 32%), and stretching the field
+  back to the legacy length cures both. Exotica fits the CPU charge of
+  decision 7: halving its instruction cost under `vi` also cures it. Indiana
+  already runs at one Count per instruction, so its cause is still open.
+- **Tetris 64 (Japan) freezes under `si`.** It boots with nothing set.
+- **`pi` costs frame time.** Paired frame times put `pi` at 1.745 times the
+  default (geometric mean over four titles; Super Mario 64 2.19 times). PI
+  device time itself costs almost nothing. At least 98% of the cost is host
+  overhead of the RSP time slice and stall timing that `pi` switches on, most
+  of it in the RSP stall accounting. `pi` stays a development switch until
+  that cost is reduced.
+
+Under `pi`, the public conformance suites gain 13 subtests (cartridge
+write-then-read sequences and "RSP running in parallel to the CPU") in six
+of the seven conformance lanes, and lose none in any lane.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

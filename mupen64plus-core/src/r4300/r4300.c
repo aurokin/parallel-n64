@@ -29,6 +29,7 @@
 #include "bjit/bjit.h"
 #include "cached_interp.h"
 #include "exception.h"
+#include "idle_yield.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
 #include "interrupt.h"
@@ -114,6 +115,7 @@ void r4300_init(void)
     skip_jump = 0;
     dyna_interp = 0;
     clear_deferred_frame_end();
+    idle_yield_init();
 
     if (r4300emu == CORE_PURE_INTERPRETER)
     {

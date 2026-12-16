@@ -30,6 +30,11 @@ void bjit_shutdown(void);
 /* Runs until `stop` is set (or the frontend asks for the frame to end). */
 void bjit_execute(void);
 
+/* An interpreter step for the yield-loop probe (r4300/idle_yield.h) while
+ * this engine runs: a store it makes drops the blocks made from its bytes,
+ * as the engine's own interpreter steps do. */
+int bjit_idle_yield_step(void);
+
 /* Something other than the running program wrote `size` bytes at virtual
  * address `address` (size 0: anything may have changed). */
 void bjit_invalidate(uint32_t address, size_t size);

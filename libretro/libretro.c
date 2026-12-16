@@ -12,6 +12,7 @@
 #include "api/m64p_types.h"
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
+#include "r4300/idle_yield.h"
 #include "memory/memory.h"
 #include "main/main.h"
 #include "main/device.h"
@@ -1305,6 +1306,12 @@ void retro_unload_game(void)
              (unsigned long long)rsp_slice_stats.wakes, (unsigned long long)rsp_slice_stats.syncs,
              (unsigned long long)rsp_slice_stats.idle_batches, (unsigned long long)rsp_slice_stats.idle_skipped,
              (unsigned long long)rsp_slice_stats.idle_issued);
+    if (idle_yield_stats.probes && log_cb)
+       log_cb(RETRO_LOG_INFO, "Idle yield: %llu turns traced, %llu qualified, %llu skips over %llu turns "
+             "(%llu Count).\n",
+             (unsigned long long)idle_yield_stats.probes, (unsigned long long)idle_yield_stats.qualified,
+             (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.turns,
+             (unsigned long long)idle_yield_stats.count);
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }

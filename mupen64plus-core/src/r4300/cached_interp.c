@@ -38,6 +38,7 @@
 #include "cp0_private.h"
 #include "cp1_private.h"
 #include "exception.h"
+#include "idle_yield.h"
 #include "interrupt.h"
 #include "macros.h"
 #include "main/device.h"
@@ -854,6 +855,45 @@ int dynarec_jump_after_interrupt_check(uint32_t target)
    return 0;
 #endif
 }
+
+#ifdef HAVE_DYNAREC_HACKTARUX
+/* A step of the yield-loop probe under the recompiler: one instruction
+ * through its cached-interpreter function, as an interpreted instruction
+ * (dyna_interp, so a fault in a delay slot suppresses its branch). Like
+ * FIN_BLOCK, it refuses a decoded word that is no longer the one in memory;
+ * the native code then finds the change itself. */
+static int dynarec_yield_step(void)
+{
+#if defined(__x86_64__) || defined(__LIBRETRO_WIN64__)
+   const uint32_t *word = fast_mem_access(PC->addr);
+   if (word == NULL)
+      return 0;
+   if (PC->ops != current_instruction_table.NOTCOMPILED
+         && PC->ops != current_instruction_table.NOTCOMPILED2
+         && PC->reg_cache_infos.decoded_word != word[0])
+      return 0;
+   if ((PC->addr & 0xFFF) != 0xFFC
+         && (PC + 1)->ops != current_instruction_table.NOTCOMPILED
+         && (PC + 1)->ops != current_instruction_table.NOTCOMPILED2
+         && (PC + 1)->reg_cache_infos.decoded_word != word[1])
+      return 0;
+#endif
+   dyna_interp = 1;
+   PC->ops();
+   return 1;
+}
+
+void dynarec_yield_jump(void)
+{
+   const uint32_t head = PC->addr - 8;
+   cached_interpreter_table.J();
+   idle_yield_after_jump(head, dynarec_yield_step);
+   /* The trace's jumps have pointed the native return elsewhere; resume at
+    * PC, as gencallinterp's own tail would. */
+   dyna_interp = 0;
+   dyna_jump();
+}
+#endif
 
 void init_blocks(void)
 {

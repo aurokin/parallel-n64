@@ -35,6 +35,7 @@
 #include "cp0_private.h"
 #include "dd/dd_controller.h"
 #include "exception.h"
+#include "idle_yield.h"
 #include "main/main.h"
 #include "main/device.h"
 #include "main/master_clock.h"
@@ -117,6 +118,11 @@ void clear_deferred_frame_end(void)
    frame_end_forced = 0;
 }
 
+int frame_end_waiting(void)
+{
+   return frame_end_pending || frame_end_forced;
+}
+
 /***************************************************************************
  * Machine time
  *
@@ -126,8 +132,17 @@ void clear_deferred_frame_end(void)
  * this file keeps next_interrupt at the Count where the next event is due.
  **************************************************************************/
 
+/* Defined here, where most of its writers are, so that tests linking this
+ * file alone need nothing more (see idle_yield.h). */
+int idle_yield_disturbed;
+
 static struct master_clock master_clock;
 static struct scheduler q;
+
+const struct scheduler *interrupt_queue(void)
+{
+   return &q;
+}
 
 /* Credits the clock with what the engine has run and returns the time. */
 static mclock_t fold_clock(void)
@@ -852,6 +867,7 @@ static unsigned run_idle_private(void)
 
 void gen_interrupt(void)
 {
+   idle_yield_disturbed = 1;
    fold_clock();
 
    if (stop == 1)

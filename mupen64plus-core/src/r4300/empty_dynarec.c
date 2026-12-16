@@ -479,6 +479,10 @@ void genj_idle()
 {
 }
 
+void genj_yield()
+{
+}
+
 void genjal()
 {
 }

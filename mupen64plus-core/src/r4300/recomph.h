@@ -140,6 +140,7 @@ void genneg_s(void);
 void genc_le_d(void);
 void genbgezal_idle(void);
 void genj_idle(void);
+void genj_yield(void);
 void genbeq_idle(void);
 void genlh(void);
 void genmov_d(void);

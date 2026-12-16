@@ -33,14 +33,21 @@
 #define AI_STATUS_FIFO_FULL	0x80000000		/* Bit 31: full */
 #define AI_STATUS_DMA_BUSY	   0x40000000		/* Bit 30: busy */
 
-#define read_word_in_memory() readmem[address>>16]()
-#define read_byte_in_memory() readmemb[address>>16]()
-#define read_hword_in_memory() readmemh[address>>16]()
-#define read_dword_in_memory() readmemd[address>>16]()
-#define write_word_in_memory() writemem[address>>16]()
-#define write_byte_in_memory() writememb[address >>16]()
-#define write_hword_in_memory() writememh[address >>16]()
-#define write_dword_in_memory() writememd[address >>16]()
+/* While the yield-loop probe traces a turn (r4300/idle_yield.h), every access
+ * through these is reported to it before the handler runs. */
+extern int idle_yield_tracing;
+void idle_yield_trace_access(void (*handler)(void), unsigned size, int store);
+#define IDLE_YIELD_TRACE(table, size, store) \
+   (idle_yield_tracing ? idle_yield_trace_access(table[address >> 16], (size), (store)) : (void)0)
+
+#define read_word_in_memory() (IDLE_YIELD_TRACE(readmem, 4, 0), readmem[address>>16]())
+#define read_byte_in_memory() (IDLE_YIELD_TRACE(readmemb, 1, 0), readmemb[address>>16]())
+#define read_hword_in_memory() (IDLE_YIELD_TRACE(readmemh, 2, 0), readmemh[address>>16]())
+#define read_dword_in_memory() (IDLE_YIELD_TRACE(readmemd, 8, 0), readmemd[address>>16]())
+#define write_word_in_memory() (IDLE_YIELD_TRACE(writemem, 4, 1), writemem[address>>16]())
+#define write_byte_in_memory() (IDLE_YIELD_TRACE(writememb, 1, 1), writememb[address >>16]())
+#define write_hword_in_memory() (IDLE_YIELD_TRACE(writememh, 2, 1), writememh[address >>16]())
+#define write_dword_in_memory() (IDLE_YIELD_TRACE(writememd, 8, 1), writememd[address >>16]())
 
 extern uint32_t address, cpu_word;
 extern uint8_t cpu_byte;
@@ -117,6 +124,19 @@ void write_rdramFB(void);
 void write_rdramFBb(void);
 void write_rdramFBh(void);
 void write_rdramFBd(void);
+
+/* What a handler in the tables above reaches: plain RDRAM (read_rdram* and
+ * write_rdram*), the MI registers, a TLB-mapped page (the handler translates
+ * and dispatches again), or anything else (other devices, the frame-buffer
+ * and RDRAM-guard wrappers, unmapped space). */
+enum memory_handler_kind
+{
+   MEMORY_HANDLER_OTHER,
+   MEMORY_HANDLER_RDRAM,
+   MEMORY_HANDLER_MI,
+   MEMORY_HANDLER_MAPPED
+};
+enum memory_handler_kind memory_handler_kind(void (*handler)(void));
 
 /* Returns a pointer to a block of contiguous memory
  * Can access RDRAM, SP_DMEM, SP_IMEM and ROM, using TLB if necessary

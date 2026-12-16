@@ -25,6 +25,10 @@ uint32_t address;
 uint64_t *rdword;
 void (*readmem[0x10000])(void);
 void (*readmemd[0x10000])(void);
+/* The yield-loop probe never traces here (memory/memory.h). */
+int idle_yield_tracing;
+void idle_yield_trace_access(void (*handler)(void), unsigned size, int store)
+{ (void)handler; (void)size; (void)store; }
 
 static void read_word_stub(void) { *rdword = 0x89abcdef; }
 static void read_dword_stub(void) { *rdword = UINT64_C(0x0123456789abcdef); }

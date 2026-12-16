@@ -1825,6 +1825,22 @@ void map_region(uint16_t region,
    map_region_w(region, write8, write16, write32, write64);
 }
 
+enum memory_handler_kind memory_handler_kind(void (*handler)(void))
+{
+   if (handler == read_rdram || handler == read_rdramb || handler == read_rdramh
+         || handler == read_rdramd || handler == write_rdram || handler == write_rdramb
+         || handler == write_rdramh || handler == write_rdramd)
+      return MEMORY_HANDLER_RDRAM;
+   if (handler == read_mi || handler == read_mib || handler == read_mih || handler == read_mid
+         || handler == write_mi || handler == write_mib || handler == write_mih || handler == write_mid)
+      return MEMORY_HANDLER_MI;
+   if (handler == read_nomem || handler == read_nomemb || handler == read_nomemh
+         || handler == read_nomemd || handler == write_nomem || handler == write_nomemb
+         || handler == write_nomemh || handler == write_nomemd)
+      return MEMORY_HANDLER_MAPPED;
+   return MEMORY_HANDLER_OTHER;
+}
+
 uint32_t *fast_mem_access(uint32_t address)
 {
    /* This code is performance critical, specially on pure interpreter mode.

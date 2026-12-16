@@ -1,0 +1,110 @@
+/* Idle skip for the yield-loop form of an idle thread.
+ *
+ * A libultra idle thread written as `for (;;) osYieldThread();` spins in
+ *
+ *     H:      JAL  f        (osYieldThread)
+ *     H + 4:  NOP
+ *     H + 8:  J    H
+ *     H + 12: NOP
+ *
+ * Each call goes through the thread switch and comes back to the same thread,
+ * a few hundred instructions that load and store memory, so the branch-to-
+ * itself skip (the engines' _IDLE forms) never applies to it.
+ *
+ * This skip is exact. When an engine's J at H + 8 lands on H, the next turn of
+ * the loop runs through the interpreter with its memory accesses traced. It is
+ * the turn the engine would run anyway, so nothing is undone when it does not
+ * qualify. It qualifies when
+ *   - it came back to H within IDLE_YIELD_MAX_STEPS instructions with no
+ *     event, exception or interrupt taken and no event queued;
+ *   - it read nothing that depends on the time (no MFC0 of Count or Random)
+ *     and wrote no timer, TLB or Wired state (see probe_allows);
+ *   - its loads and stores reached only RDRAM (through the plain RDRAM
+ *     handlers) and the MI registers;
+ *   - afterwards every GPR, HI, LO, LLbit, COP0 register but Count, COP1
+ *     register, MI register and RDRAM word it stored is as it was before.
+ * Such a turn depends on that state alone, which it leaves as it found it,
+ * so each later turn repeats it exactly and lasts the same T Count. Count
+ * then moves on by the whole turns that end before next_interrupt; the turn
+ * in which the event falls runs on the engine, as it would have without the
+ * skip. Interrupt checks inside a skipped turn would all have seen Count
+ * below next_interrupt, so none is missed.
+ *
+ * Engines: the pure interpreter and the block JIT (whose J of such a loop goes
+ * to the interpreter) trace with the interpreter's step; the x86-64 recompiler
+ * runs the J through the cached interpreter's and traces with its
+ * instructions. The cached interpreter as an engine of its own and
+ * new_dynarec do not take the skip. */
+#ifndef M64P_R4300_IDLE_YIELD_H
+#define M64P_R4300_IDLE_YIELD_H
+
+#include <stdint.h>
+
+/* Instructions a traced turn may take (a branch and its slot are one). */
+#define IDLE_YIELD_MAX_STEPS 1024
+/* Distinct RDRAM words a traced turn may store to. */
+#define IDLE_YIELD_MAX_STORES 256
+
+/* Whether the J `jump` at `addr`, with `slot` in its delay slot, closes the
+ * loop above when `head` and `head_slot` are the two words at addr - 8. The
+ * four words must share one 4 KiB page. Inline so the recompiler's analysis
+ * needs no other part of the skip. */
+static inline int idle_yield_form(uint32_t addr, uint32_t jump, uint32_t slot,
+      uint32_t head, uint32_t head_slot)
+{
+   const uint32_t head_addr = addr - 8;
+   const uint32_t jump_target = ((jump & UINT32_C(0x3FFFFFF)) << 2) | ((addr + 4) & UINT32_C(0xF0000000));
+   const uint32_t call_target = ((head & UINT32_C(0x3FFFFFF)) << 2) | ((head_addr + 4) & UINT32_C(0xF0000000));
+
+   if ((jump >> 26) != 2 || (head >> 26) != 3 || slot != 0 || head_slot != 0)
+      return 0;
+   if (jump_target != head_addr)
+      return 0;
+   /* One page: the recompiler's J stays inside its block. */
+   if ((addr & 0xFFF) < 8 || (addr & 0xFFF) == 0xFFC)
+      return 0;
+   /* A call into the loop itself is not the idle form. */
+   if (call_target - head_addr < 16)
+      return 0;
+   return 1;
+}
+
+/* idle_yield_form with the words read from memory at addr - 8 ... addr + 4;
+ * `addr` must be the address of the J being executed (so its page
+ * translates). */
+int idle_yield_jump_at(uint32_t addr, uint32_t jump);
+
+/* Called by an engine right after it has executed the J of a yield loop
+ * (with its delay slot and interrupt check). If PC is at `head`, runs one
+ * traced turn with `step` and, when the turn qualifies, moves Count on by
+ * whole turns. `step` executes the instruction at PC (a branch with its delay
+ * slot) and returns 1, or executes nothing and returns 0 to end the trace.
+ * Returns with PC wherever execution has got to. */
+void idle_yield_after_jump(uint32_t head, int (*step)(void));
+
+/* 0 turns the skip off (PARALLEL_N64_IDLE_YIELD=0 at r4300_init). */
+extern int idle_yield_enabled;
+
+/* Nonzero while a turn is traced: memory/memory.h then reports every access. */
+extern int idle_yield_tracing;
+void idle_yield_trace_access(void (*handler)(void), unsigned size, int store);
+
+/* Set by gen_interrupt and the exception paths (defined in interrupt.c); a
+ * traced turn that sees it does not qualify. */
+extern int idle_yield_disturbed;
+
+struct idle_yield_stats
+{
+   uint64_t probes;        /* turns traced */
+   uint64_t qualified;     /* of those, turns that qualified */
+   uint64_t skips;         /* times Count moved on */
+   uint64_t turns;         /* turns skipped */
+   uint64_t count;         /* Count skipped */
+};
+extern struct idle_yield_stats idle_yield_stats;
+
+/* Reads PARALLEL_N64_IDLE_YIELD and clears the probe's memory of earlier
+ * runs (r4300_init). */
+void idle_yield_init(void);
+
+#endif /* M64P_R4300_IDLE_YIELD_H */

@@ -947,6 +947,13 @@ void genj(void)
 #endif
 }
 
+/* The J that closes a yield loop (idle_yield.h): the cached interpreter's J,
+ * then the probe (dynarec_yield_jump). */
+void genj_yield(void)
+{
+   gencallinterp((native_type)dynarec_yield_jump, 1);
+}
+
 void genj_out(void)
 {
 #ifdef INTERPRET_J_OUT

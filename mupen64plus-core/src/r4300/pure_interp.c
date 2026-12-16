@@ -37,6 +37,8 @@
 #include "cp1_private.h"
 #include "cpu_timing_instrument.h"
 #include "exception.h"
+#include "idle_yield.h"
+#include "bjit/bjit.h"
 #include "interrupt.h"
 #include "main/main.h"
 #include "memory/memory.h"
@@ -182,6 +184,23 @@ static void InterpretOpcode(void);
 #endif
 
 #include "mips_instructions.def"
+
+/* The J that closes a yield loop (idle_yield.h): the jump, then the probe,
+ * which traces with this interpreter's steps. The block JIT sends this J
+ * here; its steps also drop the blocks made from bytes a traced store
+ * changes. */
+static int yield_step(void)
+{
+	InterpretOpcode();
+	return 1;
+}
+
+static void J_YIELD(uint32_t op)
+{
+	const uint32_t head = interp_PC.addr - 8;
+	J(op);
+	idle_yield_after_jump(head, r4300_block_jit ? bjit_idle_yield_step : yield_step);
+}
 
 void InterpretOpcode(void)
 {
@@ -400,6 +419,7 @@ void InterpretOpcode(void)
 		break;
 	case 2: /* Major opcode 2: J */
 		if (IS_ABSOLUTE_IDLE_LOOP(op, PC->addr)) J_IDLE(op);
+		else if (idle_yield_jump_at(PC->addr, op)) J_YIELD(op);
 		else                                     J(op);
 		break;
 	case 3: /* Major opcode 3: JAL */

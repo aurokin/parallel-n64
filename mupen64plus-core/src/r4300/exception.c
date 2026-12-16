@@ -24,6 +24,7 @@
 #include "cp0_private.h"
 #include "cpu_timing_instrument.h"
 #include "exception.h"
+#include "idle_yield.h"
 #include "main/main.h"
 #include "main/device.h"
 #include "memory/memory.h"
@@ -79,6 +80,7 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
 {
    int exl;
 
+   idle_yield_disturbed = 1;
    if (w != 2) update_count_before_faulting_access();
    set_exception_cause(exccode);
    CPU_TIMING_EXCEPTION();
@@ -204,6 +206,7 @@ int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
 
 void exception_general(void)
 {
+   idle_yield_disturbed = 1;
    cp0_update_count();
    CPU_TIMING_EXCEPTION();
 

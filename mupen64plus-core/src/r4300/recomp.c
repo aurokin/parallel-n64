@@ -49,6 +49,7 @@
 #include "r4300.h"
 #include "r4300_core.h"
 #include "recomp.h"
+#include "idle_yield.h"
 #include "recomph.h" //include for function prototypes
 #include "tlb.h"
 
@@ -1624,6 +1625,13 @@ static void RJ(void)
       dst->ops = current_instruction_table.J_OUT;
       recomp_func = genj_out;
    }
+   /* The J that closes a yield loop (idle_yield.h): the two head words are
+    * the two before it on this page. The instruction stays a J, so the
+    * cached interpreter, and everything that asks which kind of jump it is,
+    * see no change; only the recompiler's code for it differs. */
+   else if ((dst->addr & 0xFFF) >= 8 && check_nop
+         && idle_yield_form(dst->addr, src, SRC[1], SRC[-2], SRC[-1]))
+      recomp_func = genj_yield;
 }
 
 static void RJAL(void)

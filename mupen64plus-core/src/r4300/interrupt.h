@@ -45,6 +45,14 @@ void take_deferred_frame_end(void);
 /* Drops a pending frame end left by an earlier run (power-on). */
 void clear_deferred_frame_end(void);
 
+/* Whether a frame end is waiting for its switch to the frontend (taken at the
+ * next whole-instruction point, or forced through the next interrupt check). */
+int frame_end_waiting(void);
+
+/* The pending events, for code that must tell whether running something
+ * queued or took one (the yield-loop probe, r4300/idle_yield.c). */
+const struct scheduler *interrupt_queue(void);
+
 void raise_maskable_interrupt(uint32_t cause);
 
 /* What a CPU engine owes the clock. It adds the Count ticks of what it has

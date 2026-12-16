@@ -25,6 +25,7 @@
 #include "r4300/exception.h"
 #include "r4300/fpu.h"
 #include "r4300/fpu_ops.h"
+#include "r4300/idle_yield.h"
 #include "r4300/interrupt.h"
 #include "r4300/pure_interp.h"
 #include "r4300/r4300.h"
@@ -336,11 +337,16 @@ static int decode_branch(uint32_t op, uint32_t addr, struct bjit_insn *insn)
    return 1;
 }
 
-/* The interpreter's idle-loop test (IS_RELATIVE_IDLE_LOOP and
+/* The interpreter's idle-loop tests (IS_RELATIVE_IDLE_LOOP and
  * IS_ABSOLUTE_IDLE_LOOP): a branch to itself over a NOP skips Count to the
- * next event. Those branches stay with the interpreter. */
-static int is_idle_loop(uint32_t op, uint32_t addr, uint32_t slot)
+ * next event. Those branches stay with the interpreter, as does the J that
+ * closes a yield loop (idle_yield.h), whose head words are the two at
+ * addr - 8 on the same page; `at` points to the branch in the page's source.
+ * The interpreter tests the form again when it runs the J. */
+static int is_idle_loop(uint32_t op, uint32_t addr, uint32_t slot, const uint32_t *at)
 {
+   if ((addr & 0xFFF) >= 8 && idle_yield_form(addr, op, slot, at[-2], at[-1]))
+      return 1;
    if (slot != 0)
       return 0;
    switch (op >> 26)
@@ -389,7 +395,7 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
             if ((bjit_config.inline_mask & BJIT_INLINE_BRANCH)
                   && !has_delay_slot(slot_op)
                   && decode_plain(slot_op) != BJ_INTERP_END
-                  && !is_idle_loop(op, insn->addr, slot_op)
+                  && !is_idle_loop(op, insn->addr, slot_op, &words[n])
                   && decode_branch(op, insn->addr, insn))
             {
                struct bjit_insn *slot = &insns[n + 1];
@@ -691,6 +697,19 @@ static int bjit_step_store(uint32_t next)
    pure_interpreter_step();
    note_store();
    return must_leave(next);
+}
+
+int bjit_idle_yield_step(void)
+{
+   const uint32_t *word = fast_mem_access(*pc_addr);
+   /* The probe has checked that PC translates. A slot on the next page may
+    * not follow in memory: count it as a store. */
+   const int stores = !word || may_store(word[0]) || (has_delay_slot(word[0])
+         && ((*pc_addr & 0xFFF) == 0xFFC || may_store(word[1])));
+   pure_interpreter_step();
+   if (stores)
+      note_store();
+   return 1;
 }
 
 static void bjit_slot(void)

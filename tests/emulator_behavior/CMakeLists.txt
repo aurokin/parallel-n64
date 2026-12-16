@@ -1567,6 +1567,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/r4300/cp0.c ${CPU_HARNESS_CORE}/r4300/cp1.c
     ${CPU_HARNESS_CORE}/r4300/fpu_ops.c
     ${CPU_HARNESS_CORE}/r4300/exception.c ${CPU_HARNESS_CORE}/r4300/instr_counters.c
+    ${CPU_HARNESS_CORE}/r4300/idle_yield.c
     ${CPU_HARNESS_CORE}/r4300/interrupt.c ${CPU_HARNESS_CORE}/r4300/mi_controller.c
     ${CPU_HARNESS_CORE}/r4300/pure_interp.c ${CPU_HARNESS_CORE}/r4300/r4300_core.c
     ${CPU_HARNESS_CORE}/r4300/recomp.c ${CPU_HARNESS_CORE}/r4300/reset.c
@@ -1652,7 +1653,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
   endif()
   foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
-    reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate)
+    reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
     if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
       continue()
     endif()

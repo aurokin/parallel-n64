@@ -45,6 +45,11 @@ void dynarec_finish_branch_after_code_store(void);
 int dynarec_fetch_faults(uint32_t target);
 int dynarec_jump_after_interrupt_check(uint32_t target);
 
+/* The recompiler's J of a yield loop (genj_yield): runs the J, lets the
+ * probe trace the loop's next turn (r4300/idle_yield.h) and continues at
+ * PC's native code. */
+void dynarec_yield_jump(void);
+
 /* Jumps to the given address. This is for the cached interpreter / dynarec. */
 #define jump_to(a) { jump_to_address = a; jump_to_func(); }
 

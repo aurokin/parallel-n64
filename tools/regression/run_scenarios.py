@@ -681,7 +681,7 @@ RENDERER_FAILURES = tuple(RendererFailure(name, re.compile(regex), tuple(sources
      ("vulkan/descriptor_set.cpp:333", "vulkan/descriptor_set.cpp:521")),
     # The pack's replacement is dropped, so a pack-on session renders pack-off work.
     ("hires-unavailable", r"Hi-res resources unavailable \(descriptor pool or frame-context limit\)\.",
-     ("parallel-rdp/rdp_hires.cpp:471",)),
+     ("parallel-rdp/rdp_hires.cpp:411",)),
     # The VI pass is skipped.
     ("vi-image", r"Failed to allocate (?:scale|downscale|deinterlace) image\.",
      ("parallel-rdp/video_interface.cpp:796", "parallel-rdp/video_interface.cpp:1051",

@@ -4,6 +4,7 @@
 #include "rdp_renderer.hpp"
 #include "rdp_hires_ci_palette_policy.hpp"
 #include "rdp_hires_cutout_policy.hpp"
+#include "rdp_hires_mip_chain.hpp"
 #include "rdp_hires_load_origin_policy.hpp"
 #include "rdp_hires_runtime_policy.hpp"
 #include "rdp_hires_tex_rect_policy.hpp"
@@ -271,18 +272,6 @@ static bool zero_transparent_replacement_rgb(std::vector<uint8_t> &rgba8)
 	return changed;
 }
 
-static unsigned hires_replacement_mip_levels(unsigned w, unsigned h)
-{
-	unsigned levels = 1;
-	while (w > 1 || h > 1)
-	{
-		w = std::max(w >> 1, 1u);
-		h = std::max(h >> 1, 1u);
-		levels++;
-	}
-	return levels;
-}
-
 static uint64_t hires_replacement_mip_chain_bytes(unsigned w, unsigned h)
 {
 	uint64_t total = 0;
@@ -295,55 +284,6 @@ static uint64_t hires_replacement_mip_chain_bytes(unsigned w, unsigned h)
 		h = std::max(h >> 1, 1u);
 	}
 	return total;
-}
-
-// Alpha-weighted 2x2 box reduce. Transparent texels carry zeroed RGB, so a
-// plain average would pull cutout mip levels toward black; weight RGB by
-// alpha and renormalize, while alpha itself takes the plain average.
-static void downsample_replacement_rgba8_alpha_weighted(
-		const std::vector<uint8_t> &src, unsigned sw, unsigned sh,
-		std::vector<uint8_t> &dst, unsigned dw, unsigned dh)
-{
-	dst.resize(size_t(dw) * size_t(dh) * 4u);
-	for (unsigned y = 0; y < dh; y++)
-	{
-		unsigned sy0 = std::min(2u * y, sh - 1u);
-		unsigned sy1 = std::min(2u * y + 1u, sh - 1u);
-		for (unsigned x = 0; x < dw; x++)
-		{
-			unsigned sx0 = std::min(2u * x, sw - 1u);
-			unsigned sx1 = std::min(2u * x + 1u, sw - 1u);
-			const uint8_t *taps[4] = {
-				&src[4u * (size_t(sy0) * sw + sx0)],
-				&src[4u * (size_t(sy0) * sw + sx1)],
-				&src[4u * (size_t(sy1) * sw + sx0)],
-				&src[4u * (size_t(sy1) * sw + sx1)],
-			};
-			uint32_t rsum = 0, gsum = 0, bsum = 0, asum = 0;
-			for (auto *t : taps)
-			{
-				uint32_t a = t[3];
-				rsum += t[0] * a;
-				gsum += t[1] * a;
-				bsum += t[2] * a;
-				asum += a;
-			}
-			uint8_t *d = &dst[4u * (size_t(y) * dw + x)];
-			if (asum != 0)
-			{
-				d[0] = uint8_t((rsum + asum / 2) / asum);
-				d[1] = uint8_t((gsum + asum / 2) / asum);
-				d[2] = uint8_t((bsum + asum / 2) / asum);
-			}
-			else
-			{
-				d[0] = 0;
-				d[1] = 0;
-				d[2] = 0;
-			}
-			d[3] = uint8_t((asum + 2) / 4);
-		}
-	}
 }
 
 static bool should_alias_hires_tile_binding(const TileMeta &source_meta, const TileMeta &target_meta)
@@ -520,7 +460,8 @@ void HiresReplacement::set_filter(unsigned mode)
 
 // Worker side of a load: clears RGB under zero alpha and builds the mip chain.
 // Level 0 reuses the decoded payload; lower levels use the alpha-weighted
-// reduce so cutout mips stay halo-free.
+// area reduce (rdp_hires_mip_chain.hpp), so cutout mips stay halo-free and
+// odd sizes keep their last row and column.
 bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded)
 {
 	decoded.width = replacement.meta.repl_w;
@@ -529,19 +470,9 @@ bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, 
 		return false;
 	decoded.transparent_rgb_zeroed = zero_transparent_replacement_rgb(replacement.rgba8);
 
-	const unsigned levels = hires_replacement_mip_levels(decoded.width, decoded.height);
-	decoded.levels.resize(levels);
+	decoded.levels.resize(1);
 	decoded.levels[0] = std::move(replacement.rgba8);
-	unsigned prev_w = decoded.width, prev_h = decoded.height;
-	for (unsigned level = 1; level < levels; level++)
-	{
-		const unsigned mip_w = std::max(prev_w >> 1, 1u);
-		const unsigned mip_h = std::max(prev_h >> 1, 1u);
-		downsample_replacement_rgba8_alpha_weighted(decoded.levels[level - 1], prev_w, prev_h,
-		                                            decoded.levels[level], mip_w, mip_h);
-		prev_w = mip_w;
-		prev_h = mip_h;
-	}
+	detail::build_replacement_mip_chain(decoded.levels, decoded.width, decoded.height);
 	return true;
 }
 

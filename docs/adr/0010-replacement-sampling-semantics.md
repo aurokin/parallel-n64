@@ -341,3 +341,36 @@ behaviour as far as it can be established today, and it stays.
   draw without it computes its own LOD, so it can step to the last
   replacement level at a wrap where native output has no seam. That is a
   separate question and is not settled here.
+
+## Amendment (2026-12-16) — area mips for odd sizes
+
+Decision 4's 2x2 reduce read texels 2i and 2i+1 of each row and column. On an
+odd size the last row or column was never read, so every replacement whose
+side is not a power of two lost texels at the first odd level and below. Level
+n was also addressed as if it covered the whole image, while its content
+covered only `2^n · (dim >> n)` level-0 texels, so coarse levels were
+stretched towards the far edge.
+
+- **The reduce is an exact area filter.** Level dimensions stay the floor
+  halvings `max(dim >> 1, 1)` that the shaders address. Output texel i of a
+  side covers source texels `[i · src / dst, (i + 1) · src / dst)`. On an even
+  side that is texels 2i and 2i+1, equally weighted. On an odd side
+  `2m + 1` it is texels 2i, 2i+1 and 2i+2 with integer weights `m − i`, `m` and
+  `i + 1`, so every source texel contributes the same total and the last row
+  and column are kept. The two sides' weights multiply.
+- **Alpha weighting and rounding are unchanged in kind.** RGB is weighted by
+  area times alpha and renormalized; alpha is the area-weighted mean. Both
+  round to nearest, half up, in exact 64-bit integers.
+- **POT is unchanged byte for byte.** Where both sides of a level are even (or
+  1) the weights are equal and the reduce is the previous 2x2 box. A
+  power-of-two replacement therefore keeps its whole chain, and an even NPOT
+  side keeps every level down to its first odd one.
+- **What moves.** Only trilinear samples that read a level built, directly or
+  through coarser levels, from a level with an odd side above 1. Nearest and
+  linear read level 0 and do not move. Shaders and the shader bank do not
+  change.
+- **Checks.** `emu.unit.hires_mip_chain` compares every NPOT level with a
+  reference area filter built from interval overlaps and with the real-valued
+  area mean (within half a step), every POT chain with the previous reduce,
+  keeps constant images constant, checks the chain's dimensions, and checks
+  that the last column and row of an odd level reach the next level.

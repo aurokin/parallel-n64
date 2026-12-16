@@ -60,9 +60,9 @@ Status values:
 | [0030](0030-drop-the-32-bit-x86-recompiler.md) | Drop the 32-bit x86 recompiler; i686 runs the cached interpreter | Accepted |
 | [0031](0031-replacement-rasterizer-selection.md) | Select the replacement rasterizer per tile work list | Proposed |
 | [0033](0033-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |
-| [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) | Accurate and Enhanced are conditions of the upscale factor | Accepted |
+| [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) | Accurate and Enhanced are conditions of the upscale factor | Accepted, amended |
 | [0036](0036-interlaced-modes-scan-progressively-above-1x.md) | Interlaced modes are scanned progressively above 1x | Accepted |
-| [0037](0037-provenance-masks-gate-upscaled-capture-movers.md) | Provenance masks gate the fixes that move upscaled captures | Accepted |
+| [0037](0037-provenance-masks-gate-upscaled-capture-movers.md) | Provenance masks gate the fixes that move upscaled captures | Accepted, amended |
 
 ## Reserved Numbers
 

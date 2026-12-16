@@ -1,6 +1,6 @@
 # ADR-0035: Accurate and Enhanced are conditions of the upscale factor
 
-- Status: Accepted (2026-12-16)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -429,3 +429,51 @@ Each landing named here states which of these it ran:
   section 5 is read from the clamp as implemented, which is not landed and
   was not run for this record; the narrowing of `disabled` in step 2 is not
   implemented.
+
+## Amendment 2026-12-16: section 5 step 1, the edge clamp's landing
+
+Step 1 lands with the texture rectangle edge clamp (ADR-0011, amendments of
+2026-12-16). Section 5 stands except where this amendment says otherwise.
+
+- **The landing also changes copy-mode rectangles.** Step 1's scope says
+  copy-mode rectangles never reach the clamp, and they still do not. A test
+  of the copy path under `disabled` found something else: an unsnapped copy
+  rectangle with a fractional T origin showed, at 2x and 4x, a texel row its
+  1x image never shows. Copy mode took S once per native pixel but T at
+  every upscaled row. The same landing makes it take T at its native line,
+  under the clamp's conditions: above 1x, unsnapped, no replacement bound.
+- **What `disabled` does from this landing**, at factor N above 1, for draws
+  with no TEXEL0 replacement bound:
+
+  | Primitive | `disabled` before | `disabled` from this landing |
+  |---|---|---|
+  | Texture Rectangle, 1-cycle or 2-cycle | unsnapped, no clamp | unsnapped, edge clamp |
+  | Texture Rectangle, copy mode | unsnapped; S per native pixel, T per upscaled row | unsnapped; S per native pixel, T per native line |
+  | Fill Rectangle; Texture Rectangle Flip | snapped | snapped |
+
+  - A copy rectangle's edges are placed exactly where they were. Its S still
+    advances one texel step per native pixel width, counted from the
+    rectangle's left edge. Its T is the native pass's T for the line.
+  - No sample shows a texel outside the rectangle's 1x texel range, and
+    every sample shows its native line's T: at 2x and 4x, nine copy
+    rectangles with fractional edges and fractional S and T origins
+    (`emu.unit.tex_rect_copy_bleed_lavapipe`). 8x was not run for copy mode.
+  - The option keeps its meaning: `disabled` unsnaps the same rectangles as
+    before, and `enabled` snaps them all. No option is added.
+- **Replaced rectangles are unchanged** in every row, including a replaced
+  copy rectangle, which keeps the upscaled row's T for the replacement path
+  (ADR-0011 decisions 1 and 2). Clamping replaced rectangles is a separate,
+  queued change.
+- **At the shipped defaults the landing moves no capture.** Snapped
+  rectangles reach neither change. The copy test pins its snapped 4x images
+  to digests the renderer drew before the landing, and they match on the
+  shader banks before and after it.
+- **Class E covers both changes** ([ADR-0037](0037-provenance-masks-gate-upscaled-capture-movers.md),
+  amendment of 2026-12-16).
+- **Step 2 is not part of this landing**, and this amendment does not change
+  it. Until step 2 lands, `disabled` keeps unreplaced copy rectangles
+  unsnapped, as in the table above.
+- **Out of scope:** with the option `enabled`, a copy rectangle with a
+  fractional top or left edge is drawn at upscale one native pixel late, and
+  loses its first row or column, against its 1x image. That is a fault of the
+  snapped path, observed by the same test, and is left to its own change.

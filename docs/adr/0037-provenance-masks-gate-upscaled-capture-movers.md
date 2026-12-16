@@ -1,6 +1,6 @@
 # ADR-0037: Provenance masks gate the fixes that move upscaled captures
 
-- Status: Accepted (2026-12-16)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (class E)
 - Date: 2026-12-16
 
 This record is not in force, and no landing may cite a mask rule from it,
@@ -413,3 +413,58 @@ one item of its own. Nothing has been measured for E, S, F or R.
   condition is met.
 - **[ADR-0028](0028-one-machine-two-outputs.md) decision 10.** Classes F and
   R are reserved for its tiles.
+
+## Amendment 2026-12-16: class E, the edge clamp's landing
+
+The texture rectangle edge clamp's landing narrows class E as section 3
+requires, and adds to it the landing's second change: copy mode's T at the
+native line (ADR-0035 section 5, amendment of 2026-12-16).
+
+- **Class E's condition is now: the landing's change alters a sampled
+  texel.** A write sets E when, above 1x, on an unsnapped texture rectangle
+  with no replacement bound to the tile it reads:
+  - the edge clamp would change a texel that its TEXEL0 or TEXEL1 samples,
+    bilinear weights included; or
+  - copy mode's native-line T would change the texel it copies.
+
+  This replaces the E row of section 3's table ("at least one texture tap of
+  the write, before any clamp, lies outside its primitive's native
+  footprint") and the native footprint bullet.
+- **Why not the footprint.** The footprint counts bilinear neighbours, so it
+  is not the fix's reach. At 1x the last sample of a row at S = 9.0 reads
+  texels 9 and 10, weight zero on 10; unclamped at 4x a sample at S = 9.25
+  reads the same two texels, weight a quarter on 10. Every tap is inside the
+  footprint, so E as reserved is clear, yet the clamp changes the pixel. A
+  condition on the changed texel is exactly what the landing changes.
+- **Copy-T movers are class E**, not a class of their own. Both changes land
+  together, act on the same draws, run on the same lanes under the same
+  switch, and the taint variant marks both. A mover from either change that
+  E does not cover blocks the landing (section 1).
+- **Factor 1.** Both changes act only above 1x, so E is empty at factor 1 by
+  construction, and any 1x mover fails (section 1).
+- **The taint variant** is the clamp's landing plus diagnostic commits that
+  never land, switched at run time: `PARALLEL_RDP_HIRES_X=0x600` (provenance
+  plus E). Upscaled passes render without both changes, as the base does, and
+  seed E where either would change a sampled or copied texel.
+  - A copy write takes its own seed as its taint instead of clearing it. A
+    fill, and every write in class L mode, has no seed and still clears it.
+  - Only the rasterizer path seeds E. The ubershader, which no lane enables,
+    seeds nothing.
+  - Its log line names both changes. The classifier refuses a run of a
+    variant whose line names the clamp alone, and mask directories of that
+    variant's schema.
+- **Tests, as section 9 asks of a class.**
+  - The variant's E test draws seven 1- and 2-cycle rectangles and one copy
+    rectangle with a fractional T origin. Each is drawn at 1x, 2x and 4x
+    unsnapped and at 4x snapped, with the switch off and on. E equals the
+    samples that differ, exactly, and is empty at 1x and when snapped.
+  - With the copy seed removed, or a copy write clearing the taint, the copy
+    rectangle fails at 2x and 4x.
+  - The classifier's tests pass, and each of six mutants fails at least one
+    of them. Among the mutants: a classifier that accepts the clamp-only
+    line, and one that accepts the old schema.
+- **Not shown.**
+  - 8x: the E test runs at 1x, 2x and 4x only.
+  - Section 7's 8x checks.
+  - The variant and the classifier are not tracked in this repository, which
+    the preamble of this record asks before a landing cites a mask rule.

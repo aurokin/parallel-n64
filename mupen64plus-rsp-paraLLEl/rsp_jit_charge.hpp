@@ -401,9 +401,16 @@ private:
 	static_assert(BlockTiming::width * RSP_TIMING_VECTOR_LATENCY <= 0xffff, "A block's clocks fit an entry.");
 	static_assert(IMEM_WORDS <= 1 << 10 && BlockTiming::width < 1 << 5, "The key packs pc and prefix.");
 
+	// Every part of the key has to move the bucket. A bit of a product
+	// depends only on the bits of the key at or below it, and pc, the
+	// branch key and the prefix sit in the key's high half: taken from the
+	// middle of the product, the bucket saw one bit of the prefix, and a
+	// block and its cuts of the same parity shared two entries. So the high
+	// half is folded into the low one first, and the bucket comes from
+	// product bits that all 32 folded bits reach.
 	ChargeEntry *bucket(uint64_t key) const
 	{
-		return &entries[2 * (uint32_t((key * 0x9e3779b97f4a7c15ull) >> 32) & bucket_mask)];
+		return &entries[2 * (uint32_t(((key ^ (key >> 32)) * 0x9e3779b97f4a7c15ull) >> 40) & bucket_mask)];
 	}
 
 	// The newest entry of a bucket is its first; a third pushes out the

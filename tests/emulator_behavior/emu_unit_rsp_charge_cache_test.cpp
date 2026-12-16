@@ -663,6 +663,41 @@ static void rewinds()
 	}
 }
 
+/* One block cut at every length from the same state, as slice budgets cut
+ * it: the block and its fifteen prefixes are sixteen entries that differ
+ * only in the prefix part of the key. A table with room for thousands keeps
+ * them all, so going over the same cuts again simulates nothing. */
+static void cuts_of_one_block()
+{
+	Program program;
+	for (unsigned i = 0; i < 15; i++)
+		program.push_back(ori(T0 + i % 4, 0, i + 1));
+	program.push_back(BREAK);
+	start(cxd4, program);
+	const Snapshot initial = capture(cxd4);
+
+	begin(RSP::JIT::CHARGE_TABLE);
+	empty_table();
+	uint64_t first = 0;
+	for (unsigned pass = 0; pass < 2; pass++)
+	{
+		for (unsigned budget = 1; budget <= 15; budget++)
+		{
+			restore(parallel, initial);
+			parallelRSPRunSlice(budget);
+		}
+		const ChargeStats now = stats();
+		if (pass == 0)
+		{
+			first = now.blocks_built + now.prefixes_built;
+			if (now.prefixes_built < 12)
+				fail("the budgets did not cut the block at enough lengths");
+		}
+		else if (now.blocks_built + now.prefixes_built != first || now.evictions)
+			fail("cuts of one block pushed each other out of a table with room");
+	}
+}
+
 /* Tables too small for any program: entries are pushed out and the ids run
  * out all the time, and every charge is still the model's. */
 static void tiny_tables()
@@ -816,6 +851,7 @@ int main()
 	aliasing();
 	invalidation();
 	rewinds();
+	cuts_of_one_block();
 	tiny_tables();
 	flushes();
 	std::printf("charge table: %llu runs, %llu charges checked against the model, %llu cuts checked against CXD4\n",

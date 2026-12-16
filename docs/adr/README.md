@@ -60,6 +60,9 @@ Status values:
 | [0030](0030-drop-the-32-bit-x86-recompiler.md) | Drop the 32-bit x86 recompiler; i686 runs the cached interpreter | Accepted |
 | [0031](0031-replacement-rasterizer-selection.md) | Select the replacement rasterizer per tile work list | Proposed |
 | [0033](0033-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |
+| [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) | Accurate and Enhanced are conditions of the upscale factor | Accepted |
+| [0036](0036-interlaced-modes-scan-progressively-above-1x.md) | Interlaced modes are scanned progressively above 1x | Accepted |
+| [0037](0037-provenance-masks-gate-upscaled-capture-movers.md) | Provenance masks gate the fixes that move upscaled captures | Accepted |
 
 ## Reserved Numbers
 
@@ -78,10 +81,10 @@ Read the records for the area being changed.
 
 | Area | Records |
 |------|---------|
-| Strategy and order of work | [0028](0028-one-machine-two-outputs.md) |
+| Strategy and order of work | [0028](0028-one-machine-two-outputs.md), [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) |
 | What must never regress | [0002](0002-protected-feature-off-property.md), [0020](0020-replacement-stays-out-of-rdram.md), [0003](0003-architecture-boundaries.md) |
-| Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
-| Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md) |
+| Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0037](0037-provenance-masks-gate-upscaled-capture-movers.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
+| Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md), [0036](0036-interlaced-modes-scan-progressively-above-1x.md) |
 | CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0030](0030-drop-the-32-bit-x86-recompiler.md) |
 | Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md) |
 | Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0033](0033-replacement-addressing-constants-per-tile-level.md) |

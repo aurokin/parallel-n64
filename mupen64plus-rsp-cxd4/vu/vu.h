@@ -42,7 +42,6 @@
  * The divides and VSAW need bit-wise information from the instruction word.
  */
 extern u32 inst_word;
-extern int cxd4_budgeted;
 
 /*
  * RSP virtual registers (of vector unit)

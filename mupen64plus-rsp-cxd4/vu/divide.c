@@ -1114,9 +1114,8 @@ NOINLINE static void do_div(i32 input, int sqrt, int precision)
     shift ^= 31; /* flipping shift direction from left- to right- */
     shift >>= (sqrt == SP_DIV_SQRT_YES);
     DivOut = (0x40000000UL | ((u32)div_ROM[addr] << 14)) >> shift;
-    /* High reciprocal instructions own the input latch. Legacy exports
-     * used the last numerator, even when the double-precision flag was clear. */
-    if (!cxd4_budgeted) DivIn = input;
+    /* The input latch belongs to VRCPH and VRSQH alone; a divide leaves it,
+     * in either run mode. */
     if (input == 0) /* corner case:  overflow via division by zero */
         DivOut = +0x7FFFFFFFl;
     else if (input == -32768) /* corner case:  signed underflow barrier */

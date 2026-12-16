@@ -312,6 +312,31 @@ void vmadl_vmadn_clamp()
 	clamp_case("VMADL clamp", 0x0c, expect);
 	clamp_case("VMADN clamp", 0x0e, expect);
 }
+
+/* The divide input latch (div_in, saved in the savestate) changes only on
+ * VRCPH and VRSQH. CXD4 in task mode overwrote it with every divide input. */
+void divide_latch()
+{
+	static const struct { const char *name; std::vector<uint32_t> code; uint16_t div_in; } cases[] = {
+		{ "VRCP keeps div_in", { cop2(0x30, 3, 0, 2, 0), BREAK }, 0x5555 },
+		{ "VRSQ keeps div_in", { cop2(0x34, 3, 0, 2, 0), BREAK }, 0x5555 },
+		{ "VRCPL with dp clear keeps div_in", { cop2(0x31, 3, 0, 2, 0), BREAK }, 0x5555 },
+		{ "VRCPH; VRCP; VRCPL keeps the VRCPH latch",
+		  { cop2(0x32, 3, 0, 2, 0), cop2(0x30, 3, 1, 2, 1), cop2(0x31, 3, 2, 2, 2), BREAK }, 0x8123 },
+	};
+	for (auto &d : cases)
+	{
+		Case c;
+		static const uint16_t v2[8] = { 0x8123, 0x0123, 0x4567, 0xffff, 0x0000, 0x8000, 0x7fff, 0x0001 };
+		std::memcpy(c.state.vr[2], v2, sizeof(v2));
+		c.state.div_in = 0x5555;
+		c.state.div_out = 0x6666;
+		c.code = d.code;
+		each_config(d.name, c, [&](const char *config, const Result &r) {
+			check(r.state.div_in == d.div_in, config, d.name, "div_in " + hex(r.state.div_in).substr(4));
+		});
+	}
+}
 } // namespace
 
 int main()
@@ -320,6 +345,7 @@ int main()
 	dma_past_rdram();
 	vmacu_clamp();
 	vmadl_vmadn_clamp();
+	divide_latch();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

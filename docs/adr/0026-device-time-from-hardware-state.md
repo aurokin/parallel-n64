@@ -190,31 +190,53 @@ because the cost is gone; the default is unchanged.
   logs `Accurate timing (core option): members 0x1, RSP time slice on,
   stalls on.`
 - **When.** It is read once at content load; changing it takes a restart.
-- **Cost.** About 1.75 times the default frame time (geometric mean over four
-  titles; Super Mario 64 2.19 times), almost all of it host overhead of the
-  RSP time slice and stall accounting. The option's label gives the figure
-  only, since frontends truncate long labels; this bullet is its source.
+- **Cost.** That of `pi` (known issues above, "`pi` costs frame time"):
+  with the stall charge table, about 1.4 to 1.6 times the default frame time
+  on average and up to about 1.7 times in the heaviest scene measured,
+  Conker's Bad Fur Day, at native resolution on one host class (a six-core
+  virtual machine on an AMD Ryzen 9 7900X with an Intel Arc Pro B50, Vulkan,
+  Mesa ANV). The latest paired measurement, of 2026-12-20, read 1.42 times on
+  average and 1.63 times in Conker's Bad Fur Day. The figures are a range
+  because the same core reads differently from one day to the next. Almost
+  all of the cost is host overhead of the RSP time slice and stall
+  accounting. The option's label is kept short, since frontends truncate
+  long labels: it says only that a restart is needed and "about 1.4-1.7x
+  slower". The average, the heaviest scene, the host class and what the
+  option covers (PI bus time with the RSP time slice and stalls) are given
+  here and in "What it sets" above.
 - **What it leaves out.** `si`, `ai` and `vi` each have an open title or no
   evidence yet (known issues above), and the CPU cost model of decision 7 is
-  not built. For `vi` the open title is now Cruis'n Exotica alone: Indiana
+  not built. The option must not knowingly break a title, so `vi` joins it
+  only once Cruis'n Exotica passes under `vi`, now its one open title: Indiana
   Jones passes under `vi` once the RSP time slice is on (`vi` with the slice,
   `pi,vi` and `all`, CXD4, one 4,800-frame run each, 2026-12-16), so its
   failure belongs to the synchronous RSP path the option already replaces.
   Indiana is a required pass of the option's hard-title check.
   `main/device_time.h` marks where the cost model's switch joins the option.
-- **Savestates.** No new chunk. A state follows the resolved slice and stall
-  flags, as under the switches: one made with the option carries the slice
-  position and the stall history (`PRTS` version 2); a core with the option
-  off refuses it while a slice is due; a state made with the option off loads
-  under it, and the RSP resumes with an idle pipeline. ADR-0028's 2026-12-12
-  amendment asks for the option to be a machine setting recorded in the
-  state. That is not done: a state saved with the option and no slice due
-  loads silently into a core with it off.
+- **Savestates.** A state made with the option records it in a `PRAT`
+  chunk (the members the option adds), written only while the option is on,
+  so states made without it are byte for byte what a core without the option
+  writes. A state also follows the resolved slice and stall flags, as under
+  the switches: one made with the option carries the slice position and the
+  stall history (`PRTS` version 2); a state made with the option off loads
+  under it, and the RSP resumes with an idle pipeline. A load never changes
+  the setting, which was chosen before content loaded. When the state's
+  setting is not the running one, the core logs one warning line naming both
+  and goes on, or, for a state made with the option and loaded with it off
+  while a slice is due, says it refuses and why. This is the machine setting
+  ADR-0028's 2026-12-12 amendment asks a state to record.
 - **Verification.** Lanes run it as a condition of its own
-  (`tools/regression/run_scenarios.py --accurate-timing`, condition
-  `<mode>:<runtime class>:accurate-timing`), with its own goldens and a gate
-  that fails a row whose core did not log the option. Conformance under the
-  option is compared with the default lane, as the G3pi run did.
+  (`tools/regression/run_scenarios.py --accurate-timing`, which appends the
+  `accurate-timing` option profile; condition
+  `<mode>:<runtime class>:accurate-timing`), with its own goldens, a gate
+  that fails a row whose core did not log the option, and the options gate. Conformance runs it as
+  a condition of its own too (`tools/conformance/run_test_roms.py
+  --accurate-timing`, condition `<engine>/<rsp>/accurate-timing`), gated by
+  its own expectations: the 13 subtests PI bus time makes pass are expected
+  to pass there and gate, and a session whose core did not apply the option
+  fails. Those expectations were first recorded from the G3pi records (the
+  same switches through `PARALLEL_N64_DEVICE_TIME=pi`); the option's own G3
+  run confirms them.
 
 Decision 6 still governs the epoch: the default keeps one flat model until
 the epoch lands, and the development switches are still deleted then. This

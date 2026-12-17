@@ -99,7 +99,7 @@ add_test(
 )
 add_test(
   NAME tools.masks.edge_classify_mutants
-  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/edge_classify_mutants.py"
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" edge_classify_mutants
 )
 set_tests_properties(tools.masks.edge_classify tools.masks.edge_classify_mutants PROPERTIES SKIP_RETURN_CODE 77
   LABELS optional-deps)

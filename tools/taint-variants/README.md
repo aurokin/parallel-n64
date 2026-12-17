@@ -11,6 +11,7 @@ and shader bank are the same with or without the patch (ADR-0037 section 2).
 | Variant | Switch | Marks |
 |---|---|---|
 | `edge` | `PARALLEL_RDP_HIRES_X=0x600`, dumps under `PARALLEL_RDP_HIRES_DIAG_DIR` | class E: the texture rectangle edge clamp and copy mode's native-line T (ADR-0011 and ADR-0035 amendments of 2026-12-16) |
+| `lod` | `PARALLEL_RDP_HIRES_X=512`, with dumps under `PARALLEL_RDP_HIRES_DIAG_DIR`. `256` is the paint. | Class L: samples reached by a replaced texel whose clamped LOD the denominator fix changes. |
 
 ## Build a variant
 
@@ -29,7 +30,51 @@ bank is generated, never patched.
 The `edge` variant adds its own lavapipe test, `emu.unit.edge_clamp_taint_lavapipe`. It draws texture rectangles
 with the switch off and on, and checks that the mask equals the samples that differ. It also brings in
 `emu.unit.hires_lod_paint_lavapipe` from the provenance taint it builds on. That test renders at 8x and needs more
-than 4 GB on lavapipe.
+than 4 GB on lavapipe. On a tree with the replacement LOD
+fix, it renders the fixed LOD and computes the base LOD only as the LOD-change source, so with its switch unset it
+still draws what the tree draws.
+
+## The `lod` variant
+
+The denominator fix in `hires_mip_filter.h` uses 32·O instead of 32·k·O, so it moves pack-on captures at 2x and
+above. The variant:
+
+- **Renders as the landing's base.** It restores the old denominator. Unset, the switch changes nothing: the
+  variant draws what the base draws.
+- **Tracks provenance.** With the switch set to `512`, the variant keeps a taint bit per upscaled sample. A write
+  taints its sample in two cases:
+  - a replaced sample whose clamped LOD differs between the two denominators reached it;
+  - it read a tainted sample's Z, coverage or colour.
+
+  A write that reads no memory clears the bit. The variant dumps the taint at every scanout.
+  [../masks/lod_classify.py](../masks/lod_classify.py) maps the dumps onto captures and classifies movers.
+- **Reverts the formula test.** The unit test of the fixed formula goes back to its base version, and the
+  landing's own LOD lavapipe test is not built.
+- **Adds the paint test.** `emu.unit.hires_lod_paint_lavapipe` runs at 1x, 2x, 4x and 8x in one process.
+- **Adds the VI footprint probe.** `emu_unit_vi_footprint_lavapipe_test` measures how far the VI filters spread a
+  framebuffer change.
+  - It is a measurement, not a ctest.
+  - For its single-sample plants it uses `CommandProcessor::debug_write_upscaled`, a test-only write into the
+    upscaled RDRAM copies that the patch adds and nothing else calls.
+  - [../masks/vifp_analyse.py](../masks/vifp_analyse.py) turns its records into the classifier's `VI_FOOTPRINT`
+    table.
+- **Checks itself.** `emu.support.taint_variant_lod` checks that the tree is exactly the patch applied.
+
+## Why a patch and not a build option
+
+Most of the diagnostic code is shader code. The renderer's shaders ship precompiled in the generated
+`slangmosh.hpp`, so a build option would need one of two things:
+
+- a second bank in the tree;
+- a single bank that carries the diagnostic programs into every build.
+
+A patch keeps them out of the shipped tree. On every shipped tree, `emu.support.taint_variant_lod` checks three
+things:
+
+- `apply.sh --check lod` passes;
+- no core source reads `PARALLEL_RDP_HIRES_X` or `PARALLEL_RDP_HIRES_DIAG_*`, so no build can turn the tracking
+  on;
+- no shipped build file names this directory or `tools/masks`.
 
 ## Keep a variant current
 
@@ -42,5 +87,20 @@ git diff --full-index <landing commit> <variant commit> -- . ':(exclude)*/slangm
 
 A refreshed variant is a new build: the masks it writes are gated again (ADR-0037 section 2). That means its
 switch-unset run equals its base, and each mask-writing run reproduces the base's captures and end states.
+
+For `lod`: `emu.support.taint_variant_lod` fails once the tree moves under the patch. To refresh `lod.patch`:
+
+1. Rebuild the variant branch on the new landing commit. Take the renderer from the landing's base and add the
+   provenance changes.
+2. Write the diff again without the bank:
+
+   ```sh
+   git diff --full-index <landing commit> <variant commit> -- . ':(exclude)*/slangmosh.hpp' > tools/taint-variants/lod.patch
+   ```
+
+A refreshed variant is a new build, and the class L gate must pass on it again:
+
+- its NEUTRAL lanes, run with the switch unset, reproduce the base lanes byte for byte;
+- each provenance run reproduces the base's captures and end states.
 
 The classifiers that read the masks are in [../masks](../masks).

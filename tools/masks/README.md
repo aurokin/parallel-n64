@@ -7,10 +7,11 @@ variant ([../taint-variants](../taint-variants)). The lane runs that feed them a
 | File | What |
 |---|---|
 | `edge_classify.py` | class E: the edge clamp and copy mode's native-line T. Builds masks from an `edge` variant run (`PARALLEL_RDP_HIRES_X=0x600`) and classifies movers against them. |
-| `lod_classify.py` | class L's tool. `edge_classify.py` imports it for sidecars (dump decoding, the VI mapping and its footprint table `VI_FOOTPRINT`), the driver identity check and the hand-read crops. |
+| `lod_classify.py` | Class L, the replacement LOD denominator fix. From an `lod` variant run (`PARALLEL_RDP_HIRES_X=512`) it makes the taint sidecars, the masks, the movers report and the hand-read crops of tainted movers. Its docstring has the usage. `edge_classify.py` imports it for sidecars (dump decoding, the VI mapping and its footprint table `VI_FOOTPRINT`), the driver identity check and the hand-read crops. |
 | `test_edge_classify.py` | the class E rules (ADR-0037 sections 1, 5 and 9, the class E amendment). |
 | `test_lod_classify.py` | class L's tests; `test_edge_classify.py` uses its run-directory fixture. |
 | `edge_classify_mutants.py` | mutation check: six mutants of `edge_classify.py`, each must fail a test. |
+| `vifp_analyse.py` | Turns the `lod` variant's VI footprint probe records into the footprint per VI filter state, and compares it with `lod_classify.py`'s `VI_FOOTPRINT`. |
 | `run_tests.py` | runs a test module or the mutants check for ctest; see its docstring for `MASKS_PYTHON` and `MASKS_HOSTENV_DIR`. |
 
 The tests live beside the tools because each test module loads the tool beside itself, and the files are kept
@@ -31,3 +32,34 @@ cites class E or L must show a run on a host with numpy where its classifier's t
 `lod_classify.py` checks the driver and kernel identity of the two runs it compares with `hostenv.py`. That module
 belongs to the lane infrastructure and is not in this repository. Without it, the check is skipped with a warning,
 and the two tests of the check skip. Put `hostenv.py` beside the tool to run all 47.
+
+## Measuring the VI footprint
+
+The sidecars dilate the taint by the footprint of the VI filters that are on. `VI_FOOTPRINT` is measured on
+lavapipe, not read from the code. To measure it again:
+
+1. In an `lod` variant tree, build the probe.
+2. Run it once per factor and VI type, each run under a memory cap:
+
+   ```sh
+   VI_FOOTPRINT_OUT=DIR VI_FOOTPRINT_SCALES=4 VI_FOOTPRINT_FORMATS=2 VI_FOOTPRINT_ROUNDS=3 \
+       build/ctest/tests/emulator_behavior/emu_unit_vi_footprint_lavapipe_test
+   ```
+
+   At 2x and above, `VI_FOOTPRINT_SINGLE=1` plants single samples instead of whole native pixels.
+3. Compare the records with the table:
+
+   ```sh
+   uv run --no-project --with numpy --with pillow python3 tools/masks/vifp_analyse.py DIR [--per-factor] [--json OUT]
+   ```
+
+   It exits 1 when the measured box differs from `VI_FOOTPRINT` in either direction:
+
+   - a measured spread beyond the box is a mover that class L would miss;
+   - a box wider than measured is growth that nothing measured asks for.
+
+The classifier refuses a scanout above 4x with any VI filter on. 8x alone measured narrower than the table.
+
+**The limit of class L:** a mover passes as class L whenever all its moved pixels lie inside the taint, even if an
+unrelated regression moved them. So the re-mint hand-read looks at the tainted movers themselves
+(`lod_classify.py sample`), not only at their count.

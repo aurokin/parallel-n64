@@ -142,6 +142,12 @@ add_test(
   COMMAND python3 "${EMU_BEHAVIOR_SUPPORT_DIR}/emu_rdp_lod_frac_defined_contract.py"
 )
 
+# The class L taint variant still applies to this tree, and no shipped build carries a taint variant.
+add_test(
+  NAME emu.support.taint_variant_lod
+  COMMAND python3 "${EMU_BEHAVIOR_SUPPORT_DIR}/emu_taint_variant_lod_contract.py"
+)
+
 add_executable(emu_unit_input_analog_test
   emu_unit_input_analog_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/emulate_game_controller_via_libretro.c"

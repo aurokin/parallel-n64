@@ -281,7 +281,7 @@ class BenchmarkContracts(unittest.TestCase):
             rom_sha = bench.regression.sha256_file(archive)
             rom_map = root / 'rom-map.json'
             rom_map.write_text(json.dumps({rom_sha: str(archive)}))
-            args = argparse.Namespace(rom=None, rom_map=rom_map, blobs=root)
+            args = argparse.Namespace(rom=None, rom_map=rom_map, blobs=root, rom_cache=root / 'rom-cache')
             scene = {"scene": 'game', "scenario": 'group/anchor.json', "rom_sha256": rom_sha,
                          "state_sha256": state_sha, "savefile_sha256": save_sha}
             inputs = bench.prepare_scene(scene, args, root / 'staging')

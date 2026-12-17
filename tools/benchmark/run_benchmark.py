@@ -19,12 +19,13 @@ import subprocess
 import sys
 import time
 import uuid
-import zipfile
 from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from regression import run_scenarios as regression
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rom_cache
 
 ENGINES = {
     "dynamic_recompiler": "Dynamic Recompiler",
@@ -235,17 +236,12 @@ def prepare_scene(scene, args, root):
         program=(), checkpoints=(), save_end=False, tags={})
     ctx = regression.RunContext(args, Path(), root, "benchmark", {})
     inputs = regression.resolve_inputs(scenario, ctx, root)
-    rom = inputs.rom
-    if zipfile.is_zipfile(rom):
-        with zipfile.ZipFile(rom) as archive:
-            members = [m for m in archive.namelist() if m.lower().endswith((".z64", ".n64", ".v64"))]
-            if len(members) != 1:
-                raise ValueError(f"ROM archive must contain exactly one ROM: {rom}")
-            rom = root / Path(members[0]).name
-            with archive.open(members[0]) as source, rom.open("wb") as target:
-                shutil.copyfileobj(source, target)
-    return {"rom": rom, "state": inputs.state, "savefile": inputs.savefile,
-            "rom_content_sha256": regression.sha256_file(rom)}
+    # resolve_inputs verified the archive against rom_sha256, so it can key the cache.
+    staged = rom_cache.stage(inputs.rom, scene["rom_sha256"], root, args.rom_cache,
+                             log=lambda line: print(line, flush=True))
+    print(f'[benchmark] {scene["scene"]}: ROM {staged.method} {staged.path}', flush=True)
+    return {"rom": staged.path, "state": inputs.state, "savefile": inputs.savefile,
+            "rom_content_sha256": staged.content_sha256}
 
 
 def options(engine, scale, pack, rsp, extra=()):
@@ -452,6 +448,11 @@ def parser():
     p.add_argument("--base-config", type=Path)
     p.add_argument("--rom-map", type=Path)
     p.add_argument("--blobs", type=Path)
+    p.add_argument("--rom-cache", type=Path,
+                   help="host-wide read-only cache of extracted ROMs that cells hard-link to "
+                        "(default: $PARALLELISH_ROM_CACHE, else $XDG_CACHE_HOME/paralleish/rom-cache)")
+    p.add_argument("--no-rom-cache", action="store_true",
+                   help="extract a private ROM copy into each output directory instead")
     p.add_argument("--manifest", type=Path, default=Path(__file__).with_name("scenes.json"))
     p.add_argument("--scenes", nargs="+", help="scene IDs; default all")
     p.add_argument("--engines", nargs="+", choices=ENGINES, default=["dynamic_recompiler"])
@@ -506,6 +507,11 @@ def main(argv=None):
             p.error("RetroArch binary not found")
         args.retroarch_bin = Path(executable).resolve()
     args.rom = None  # regression resolve_inputs selects the explicit ROM map.
+    if args.no_rom_cache:
+        if args.rom_cache:
+            p.error("--rom-cache and --no-rom-cache conflict")
+    else:
+        args.rom_cache = (args.rom_cache or rom_cache.default_root()).resolve()
     manifest = json.loads(args.manifest.read_text())
     if manifest["schema"] != "paralleish-benchmark-scenes/1":
         p.error("unsupported scenes schema")

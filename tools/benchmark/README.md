@@ -40,9 +40,19 @@ The ROM map is the regression runner's SHA-256 → absolute filename JSON map.
 `resolve_inputs` verifies the mapped archive/file identity and decompresses and
 verifies content-addressed `blobs/states/<sha>.state[.gz]` and optional
 `blobs/savefiles/<sha>.srm[.gz]`. A ZIP must contain exactly one `.z64`, `.n64`
-or `.v64` ROM, which is streamed into the output directory. The extracted ROM
-has its own recorded hash. State autoload and persistent saves use that ROM's
-basename in fresh, unsorted per-process directories. Corpus files stay intact.
+or `.v64` ROM. It is extracted once per host into a read-only cache keyed by the
+extracted bytes' SHA-256 (`--rom-cache DIR`; default `$PARALLELISH_ROM_CACHE`,
+else `$XDG_CACHE_HOME/paralleish/rom-cache`), and each output directory gets a
+hard link to it under the archive member's name, so repeated runs do not each
+hold a copy. When the output directory is on another filesystem the run reads
+the read-only cache entry itself, or copies it if the names differ; when the
+cache cannot be written the ROM is extracted into the output directory. Each
+fallback is printed. `--no-rom-cache` always extracts a private copy, as before.
+The extracted ROM has its own recorded hash, computed from the bytes each run
+uses. State autoload and persistent saves use that ROM's basename in fresh,
+unsorted per-process directories, so neither the cache nor the link is written.
+Cache entries are never modified; delete the cache (after `chmod -R u+w`) only
+while no benchmark is starting. Corpus files stay intact.
 
 The manifest pins the eight stationary anchors used in the October 27, 2026
 benchmark: Kokiri Forest, Termina forest/tunnel, SM64 castle grounds, Luigi

@@ -229,7 +229,8 @@ case "$selected_profile" in
     ;;
   emu-required)
     ctest_args+=(-E "^emu\\.support\\.(interactive_load|interactive_lifecycle|adapter_config)_contract$")
-    ctest_args+=(-R "^emu\\.(unit\\.|support\\.)")
+    # tools.masks.*: the mask classifiers, labelled optional-deps (they skip without numpy or Pillow).
+    ctest_args+=(-R "^(emu\\.(unit\\.|support\\.)|tools\\.masks\\.)")
     ;;
   emu-conformance)
     ctest_args+=(-R "^emu\\.conformance\\.")

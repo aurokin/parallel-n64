@@ -21,11 +21,11 @@ uv run --no-project --with numpy --with pillow python3 tools/masks/run_tests.py 
 uv run --no-project --with numpy --with pillow python3 tools/masks/edge_classify_mutants.py
 ```
 
-ctest runs both as `tools.masks.edge_classify` and `tools.masks.edge_classify_mutants` in the default profile, and
-each skips (77) where numpy or Pillow can't be imported. They are left out of `emu-required`, which counts a skip as
-not passed: that profile must not depend on numpy.
+ctest runs them as `tools.masks.edge_classify`, `tools.masks.edge_classify_mutants` and
+`tools.masks.lod_classify`, in the emu-required profile. Each skips (77) where numpy or Pillow can't be imported.
+Their label, `optional-deps`, lets the emu-required gate name that skip instead of failing the run; a landing that
+cites class E or L must show a run on a host with numpy where its classifier's tests passed.
 
 `lod_classify.py` checks the driver and kernel identity of the two runs it compares with `hostenv.py`. That module
 belongs to the lane infrastructure and is not in this repository. Without it, the check is skipped with a warning,
-and two of `test_lod_classify.py`'s tests fail. ctest therefore does not run `test_lod_classify.py`, and class L's
-own landing owns it.
+and the two tests of the check skip. Put `hostenv.py` beside the tool to run all 47.

@@ -90,8 +90,9 @@ add_test(
 )
 set_tests_properties(emu.support.taint_variant_edge_applies PROPERTIES SKIP_RETURN_CODE 77)
 
-# Class E's mask classifier (tools/masks); both skip where numpy or Pillow is not importable. Named outside
-# emu.unit/emu.support so the emu-required profile, which counts a skip as not passed, does not depend on them.
+# Class E's mask classifier (tools/masks), in the emu-required profile. Both skip (77) where numpy or Pillow is not
+# importable; the label optional-deps lets the emu-required gate name that skip instead of failing the run, and a
+# landing that cites class E must show a run where they passed.
 add_test(
   NAME tools.masks.edge_classify
   COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" test_edge_classify
@@ -100,7 +101,8 @@ add_test(
   NAME tools.masks.edge_classify_mutants
   COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/edge_classify_mutants.py"
 )
-set_tests_properties(tools.masks.edge_classify tools.masks.edge_classify_mutants PROPERTIES SKIP_RETURN_CODE 77)
+set_tests_properties(tools.masks.edge_classify tools.masks.edge_classify_mutants PROPERTIES SKIP_RETURN_CODE 77
+  LABELS optional-deps)
 
 set(EMU_BEHAVIOR_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
 
@@ -1690,3 +1692,12 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
 endif()
+
+# Class L's mask classifier (tools/masks), in the emu-required profile. It skips (77) where numpy or Pillow is not
+# importable; the label optional-deps lets the emu-required gate name that skip instead of failing the run, and a
+# landing that cites class L must show a run where it passed.
+add_test(
+  NAME tools.masks.lod_classify
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" test_lod_classify
+)
+set_tests_properties(tools.masks.lod_classify PROPERTIES SKIP_RETURN_CODE 77 LABELS optional-deps)

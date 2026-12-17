@@ -65,6 +65,12 @@ class Fixture(unittest.TestCase):
 
     KEYS = (('sm64-1', 300), ('mk64-1', 300))
 
+    def needs_hostenv(self):
+        # The driver identity check is the lane infrastructure's hostenv.py, which is not in this repository. The
+        # tool warns and skips the check without it, so a test of the check needs it beside the tool.
+        if self.tool.hostenv is None:
+            self.skipTest('hostenv.py is not beside lod_classify.py')
+
     def setUp(self):
         self.tool = load_tool()
         self.root = Path(tempfile.mkdtemp(prefix='lod-classify-test-'))
@@ -223,6 +229,7 @@ class Mask(Fixture):
         self.refused('the provenance run must run one core', prov_cores={'mk64-1': 'other-core'})
 
     def test_provenance_under_another_driver_identity_builds_no_mask(self):
+        self.needs_hostenv()
         self.refused('different driver/kernel identities', prov_host='host-b')
 
     def test_no_mask_is_built_for_a_pack_off_lane(self):
@@ -354,6 +361,7 @@ class Classify(Fixture):
         self.assertIn('does not match index.tsv', err)
 
     def test_base_and_candidate_under_two_driver_identities_are_unclean(self):
+        self.needs_hostenv()
         base_run, masks = self.masks()
         cand = self.run_dir('cand', self.changed(self.base, (self.KEYS[0], 2, 3)), host='host-b')
         rc, _, err = self.call('classify', base_run, cand, masks)

@@ -466,5 +466,7 @@ native line (ADR-0035 section 5, amendment of 2026-12-16).
 - **Not shown.**
   - 8x: the E test runs at 1x, 2x and 4x only.
   - Section 7's 8x checks.
-  - The variant and the classifier are not tracked in this repository, which
-    the preamble of this record asks before a landing cites a mask rule.
+- **Tracked since.** The variant (`tools/taint-variants/edge.patch`) and the
+  classifier with its tests and mutants (`tools/masks`) are in this
+  repository, as the preamble of this record asks before a landing cites a
+  mask rule.

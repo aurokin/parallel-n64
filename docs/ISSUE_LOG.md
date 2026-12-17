@@ -394,10 +394,15 @@ frames; Cruis'n Exotica and Indiana Jones on both RSP implementations, Tetris
 | Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count; cause open. |
 | Tetris 64 (Japan) | `PARALLEL_N64_DEVICE_TIME=si` | Freezes. |
 
-`pi` itself fails no title tested but costs 1.745 times the default frame
-time (geometric mean over four titles), almost all of it host overhead of the
-RSP time slice and stall timing it switches on. The ADR's "Known issues at
-landing" section has the detail.
+`pi` itself fails no title tested but costs about 1.4 to 1.6 times the
+default frame time on average, and up to about 1.7 times in the heaviest
+scene measured (geometric mean over four titles, with the stall charge
+table; the measurement of 2026-12-17 read 1.42 times on average and 1.65
+times in Conker's Bad Fur Day, and the ratio moves from one run to the next;
+1.745 times before the table, in the landing's frame-time gate of 2026-12-15
+on a different test machine of the same hardware class), almost all of it
+host overhead of the RSP time slice and stall timing it switches on. The
+ADR's "Known issues at landing" section has the detail.
 
 ### 8x upscaling exceeds a 128 MiB maxStorageBufferRange
 

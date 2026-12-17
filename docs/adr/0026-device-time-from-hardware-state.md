@@ -131,12 +131,42 @@ on paraLLEl-RSP.
   decision 7: halving its instruction cost under `vi` also cures it. Indiana
   already runs at one Count per instruction, so its cause is still open.
 - **Tetris 64 (Japan) freezes under `si`.** It boots with nothing set.
-- **`pi` costs frame time.** Paired frame times put `pi` at 1.745 times the
-  default (geometric mean over four titles; Super Mario 64 2.19 times). PI
-  device time itself costs almost nothing. At least 98% of the cost is host
-  overhead of the RSP time slice and stall timing that `pi` switches on, most
-  of it in the RSP stall accounting. `pi` stays a development switch until
-  that cost is reduced.
+- **`pi` costs frame time.** With the stall charge table, paired frame times
+  put `pi` at about 1.4 to 1.6 times the default on average, and up to about
+  1.7 times in the heaviest scene measured, Conker's Bad Fur Day. The
+  measurement of 2026-12-17 (geometric mean over four titles, eight paired
+  rounds) read 1.42 times on average: Conker's Bad Fur Day 1.65 times, Super
+  Mario 64 1.54 times, Mario Kart 64 1.41 times and Paper Mario 1.13 times.
+  These figures come from one host class: a six-core virtual machine on an
+  AMD Ryzen 9 7900X with an Intel Arc Pro B50 (Vulkan, Mesa ANV), headless
+  at native resolution. Other hosts will differ. Take it as a range, not a
+  constant: the ratio moves from one run to the next, and the two halves of
+  a single run of one core differ by up to 6%. Measured before the stall
+  charge table: 1.745 times, Super Mario 64 2.19 times, in the landing's
+  frame-time gate of 2026-12-15 on a different test machine of the same
+  hardware class. On the machine of the new figures, the core without the
+  table read 1.51 times on 2026-12-16 and 1.69 times (Super Mario 64 1.99
+  times) on 2026-12-17, each in a run of its own. PI device time itself
+  costs almost nothing. In the earlier measurement at least 98% of the cost
+  was host overhead of the RSP time slice and stall timing that `pi`
+  switches on, most of it in the RSP stall accounting, which the charge
+  table remembers instead of repeating. With the table, stall timing read
+  1.20 times the time slice alone in the measurement of 2026-12-17. `pi`
+  stays a development switch until that cost is reduced.
+- **The charge table takes an entry's bucket from its whole key.** As first
+  built it took the bucket from too few bits of the key, so a block and the
+  shorter runs cut from it met in one bucket of two entries and pushed each
+  other out. A diagnostic build counted this over one long session of each
+  of four titles under `pi` (2026-12-17). The table simulated a timing
+  again for 2,829,115 charges in Super Mario 64, 3,955,316 in Mario Kart
+  64, 7,209,294 in Conker's Bad Fur Day and 1,838,203 in Paper Mario.
+  Between 99.3% and 99.97% of the entries it made went into a bucket
+  already in use, although in three of the four titles the table was never
+  more than a fifth full. With the bucket taken from the whole key, the
+  same sessions simulate again for 161,327, 92,909, 137,604 and 53,745
+  charges: 17 to 52 times fewer. The table landed in that form, and the
+  frame times above are measured with it. No charge differs between the
+  two forms; only how often a timing is worked out again.
 
 Under `pi`, the public conformance suites gain 13 subtests (cartridge
 write-then-read sequences and "RSP running in parallel to the CPU") in six

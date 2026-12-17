@@ -250,7 +250,8 @@ bool Renderer::init_caps()
 			features.vk11_props.subgroupSupportedOperations,
 			features.vk11_props.subgroupSupportedStages,
 			can_support_minimum_subgroup_size(32),
-			subgroup_size);
+			subgroup_size,
+			features.enabled_features.shaderStorageBufferArrayDynamicIndexing);
 
 	caps.subgroup_depth_blend =
 			caps.super_sample_readback &&
@@ -2134,9 +2135,10 @@ void Renderer::submit_tile_binning_combined(Vulkan::CommandBuffer &cmd, bool ups
 	{
 		cmd.set_storage_buffer(0, 5, *per_tile_offsets);
 		cmd.set_storage_buffer(0, 6, *indirect_dispatch_buffer);
-		// Bindings 7 to 10: the work list in consecutive ranges, each within
-		// maxStorageBufferRange where the whole list is not. Every entry keeps
-		// its offset in the buffer, which the rasterizer's slices read.
+		// Binding 7: the work list as an array of consecutive ranges, each
+		// within maxStorageBufferRange where the whole list is not. Every entry
+		// keeps its offset in the buffer, which the rasterizer's slices read.
+		// Granite takes element i of an arrayed binding from slot 7 + i.
 		const VkDeviceSize slice = sizeof(TileRasterWork) * caps.max_num_tile_instances;
 		for (unsigned i = 0; i < ImplementationConstants::WorkListBindings; i++)
 		{

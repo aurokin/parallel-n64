@@ -83,19 +83,21 @@ static void test_enable_subgroup_tile_binning()
 			VK_SUBGROUP_FEATURE_VOTE_BIT |
 			VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
 
-	check(enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 32),
+	check(enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 32, true),
 	      "subgroup tile binning should enable when all requirements are met");
-	check(!enable_subgroup_tile_binning(false, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 32),
+	check(!enable_subgroup_tile_binning(false, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 32, true),
 	      "subgroup tile binning should disable when subgroup use is overridden off");
 	check(!enable_subgroup_tile_binning(true, required_ops & ~VK_SUBGROUP_FEATURE_VOTE_BIT,
-	                                    VK_SHADER_STAGE_COMPUTE_BIT, true, 32),
+	                                    VK_SHADER_STAGE_COMPUTE_BIT, true, 32, true),
 	      "subgroup tile binning should disable when required subgroup operations are missing");
-	check(!enable_subgroup_tile_binning(true, required_ops, 0, true, 32),
+	check(!enable_subgroup_tile_binning(true, required_ops, 0, true, 32, true),
 	      "subgroup tile binning should disable when compute stage support is missing");
-	check(!enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, false, 32),
+	check(!enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, false, 32, true),
 	      "subgroup tile binning should disable when minimum subgroup size support is missing");
-	check(!enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 128),
+	check(!enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 128, true),
 	      "subgroup tile binning should disable for subgroup sizes above 64");
+	check(!enable_subgroup_tile_binning(true, required_ops, VK_SHADER_STAGE_COMPUTE_BIT, true, 32, false),
+	      "subgroup tile binning should disable without storage buffer array dynamic indexing");
 }
 
 static void test_derive_renderer_env_overrides()

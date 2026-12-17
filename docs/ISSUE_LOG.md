@@ -458,7 +458,12 @@ every binning dispatch at 4x. RADV and ANV report 4 GiB - 1 and accepted it.
 The rasterizer binds one slice per dispatch and was never over the limit.
 
 Fix: tile binning binds the list as four consecutive ranges of 16 states each
-(set 0, bindings 7 to 10; `shaders/work_list_binding.h`). The buffer, its
+(set 0, binding 7, an array of four; `shaders/work_list_binding.h`). On the
+subgroup path each store indexes the array by its range, with an index that
+is the same in every invocation of the loop iteration storing it (the store
+loop counts primitives from 0 for that). Four separate bindings and a
+four-way branch had cost ANV's binning kernel about 5% more cycles than one
+binding in a compile census; one arrayed store, under 1%. The buffer, its
 size, the flush points and every entry's byte offset are unchanged, so the
 rasterizer reads the same work. One range is the size of the per-tile shaded
 colour buffer at every factor: it fits up to 4x on every device, and at 8x

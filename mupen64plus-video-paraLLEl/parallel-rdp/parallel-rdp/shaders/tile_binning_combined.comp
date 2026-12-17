@@ -95,41 +95,36 @@ struct TileRasterWork
     uint primitive;
 };
 
-// The tile work list, in WORK_LIST_BINDINGS consecutive ranges (work_list_binding.h).
+// The tile work list, as one array of WORK_LIST_BINDINGS consecutive ranges (work_list_binding.h).
 #include "work_list_binding.h"
 
-layout(std430, set = 0, binding = 7) writeonly buffer WorkList0
+layout(std430, set = 0, binding = 7) writeonly buffer WorkList
 {
     uvec4 elems[];
-} tile_raster_work0;
-
-layout(std430, set = 0, binding = 8) writeonly buffer WorkList1
-{
-    uvec4 elems[];
-} tile_raster_work1;
-
-layout(std430, set = 0, binding = 9) writeonly buffer WorkList2
-{
-    uvec4 elems[];
-} tile_raster_work2;
-
-layout(std430, set = 0, binding = 10) writeonly buffer WorkList3
-{
-    uvec4 elems[];
-} tile_raster_work3;
+} tile_raster_work[WORK_LIST_BINDINGS];
 
 void store_tile_raster_work(uint variant_index, uint work_offset, uvec4 work)
 {
     uint part = work_list_binding(variant_index);
     uint element = work_list_element(variant_index, work_offset, uint(TILE_INSTANCE_STRIDE));
+#if SUBGROUP
+    // Iteration k of main()'s store loop handles primitive k in every invocation, so
+    // variant_index, and with it part, is dynamically uniform in the invocation group
+    // (SPIR-V 2.2: different loop iterations are different dynamic instances). One
+    // store site indexes the array, which needs shaderStorageBufferArrayDynamicIndexing.
+    tile_raster_work[part].elems[element] = work;
+#else
+    // Devices without that feature use this variant: the array is indexed only by
+    // constants.
     if (part == 0u)
-        tile_raster_work0.elems[element] = work;
+        tile_raster_work[0].elems[element] = work;
     else if (part == 1u)
-        tile_raster_work1.elems[element] = work;
+        tile_raster_work[1].elems[element] = work;
     else if (part == 2u)
-        tile_raster_work2.elems[element] = work;
+        tile_raster_work[2].elems[element] = work;
     else
-        tile_raster_work3.elems[element] = work;
+        tile_raster_work[3].elems[element] = work;
+#endif
 }
 #endif
 
@@ -283,10 +278,12 @@ void main()
     uint variant_mask = binned_mask;
 #endif
 
-    while (variant_mask != 0u)
+    // Primitives in ascending order, as before. The loop counts from 0, not from the
+    // mask's lowest bit, so iteration k is primitive k in every invocation of the
+    // workgroup: store_tile_raster_work relies on that for its array index.
+    int last_bit = findMSB(variant_mask);
+    for (int bit = 0; bit <= last_bit; bit++)
     {
-        int bit = findLSB(variant_mask);
-        variant_mask &= ~(1u << bit);
         int primitive_index = group_index * 32 + bit;
 
         if ((binned_mask & (1u << bit)) != 0u)

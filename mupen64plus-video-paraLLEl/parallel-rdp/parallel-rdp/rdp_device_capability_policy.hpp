@@ -110,11 +110,15 @@ inline bool enable_small_integer_arithmetic(bool allow_small_types,
 	return allow_small_types && shader_int16 && shader_int8;
 }
 
+// The subgroup variant of tile binning also indexes the work list's array of
+// storage buffers with a (subgroup-uniform) variable, which needs
+// shaderStorageBufferArrayDynamicIndexing; the other variant uses constants.
 inline bool enable_subgroup_tile_binning(bool allow_subgroup,
                                          VkSubgroupFeatureFlags supported_operations,
                                          VkShaderStageFlags supported_stages,
                                          bool supports_minimum_subgroup_size_32,
-                                         uint32_t subgroup_size)
+                                         uint32_t subgroup_size,
+                                         bool storage_buffer_array_dynamic_indexing)
 {
 	constexpr VkSubgroupFeatureFlags required =
 			VK_SUBGROUP_FEATURE_BALLOT_BIT |
@@ -126,6 +130,7 @@ inline bool enable_subgroup_tile_binning(bool allow_subgroup,
 	       (supported_operations & required) == required &&
 	       (supported_stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
 	       supports_minimum_subgroup_size_32 &&
-	       subgroup_size <= 64;
+	       subgroup_size <= 64 &&
+	       storage_buffer_array_dynamic_indexing;
 }
 }

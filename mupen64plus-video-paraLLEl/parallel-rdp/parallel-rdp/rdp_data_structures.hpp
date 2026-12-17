@@ -430,8 +430,8 @@ static_assert(WorkListBindings * WorkListStatesPerBinding == Limits::MaxStaticRa
               "The work list bindings must cover every static raster state.");
 }
 
-// The byte range of the tile work list that tile binning's work list binding
-// 'index' (set 0, binding 7 + index) covers, given one static raster state's
+// The byte range of the tile work list that element 'index' of tile binning's
+// work list array (set 0, binding 7) covers, given one static raster state's
 // slice of the list in bytes.
 struct WorkListRange
 {

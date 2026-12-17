@@ -50,7 +50,9 @@ above. The variant:
   [../masks/lod_classify.py](../masks/lod_classify.py) maps the dumps onto captures and classifies movers.
 - **Reverts the formula test.** The unit test of the fixed formula goes back to its base version, and the
   landing's own LOD lavapipe test is not built.
-- **Adds the paint test.** `emu.unit.hires_lod_paint_lavapipe` runs at 1x, 2x, 4x and 8x in one process.
+- **Adds the paint test.** `emu.unit.hires_lod_paint_lavapipe` runs at 1x, 2x and 4x. Its 8x case,
+  `emu.unit.hires_lod_paint_lavapipe.8x`, is labelled `heavy`, so only `run-tests.sh --profile emu-heavy`
+  runs it.
 - **Adds the VI footprint probe.** `emu_unit_vi_footprint_lavapipe_test` measures how far the VI filters spread a
   framebuffer change.
   - It is a measurement, not a ctest.

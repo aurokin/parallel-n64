@@ -1040,7 +1040,7 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..6ed0477d5b7be5d5d0b43a3cd7c5633152e53975 100644
+index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..671aa31dbd51fcec8ffb10dce7e46968674009ed 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -140,7 +140,7 @@ add_test(
@@ -1052,7 +1052,7 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..6ed0477d5b7be5d5d0b43a3cd7c56331
  )
  
  add_executable(emu_unit_input_analog_test
-@@ -645,15 +645,19 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
+@@ -645,15 +645,23 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
  add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
  set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
@@ -1062,17 +1062,20 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..6ed0477d5b7be5d5d0b43a3cd7c56331
 -add_test(NAME emu.unit.hires_lod_lavapipe COMMAND emu_unit_hires_lod_lavapipe_test --scales 124)
 -set_tests_properties(emu.unit.hires_lod_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 -# 8x alone peaks at about 4.8 GB on lavapipe, over the default suite's 4 GB cap:
--# the heavy tier (run-tests.sh --profile emu-heavy) runs it.
--add_test(NAME emu.unit.hires_lod_lavapipe.8x COMMAND emu_unit_hires_lod_lavapipe_test --scales 8)
--set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
 +# DIAG (never lands): the variant renders the landing's base LOD (the old denominator), so the landing's own
 +# LOD test, emu.unit.hires_lod_lavapipe, is not built here.
 +
 +# DIAG (never lands): the LOD-change paint (PARALLEL_RDP_HIRES_X=256), on lavapipe.
 +add_executable(emu_unit_hires_lod_paint_lavapipe_test emu_unit_hires_lod_paint_lavapipe_test.cpp)
 +target_link_libraries(emu_unit_hires_lod_paint_lavapipe_test PRIVATE emu_parallel_rdp)
-+add_test(NAME emu.unit.hires_lod_paint_lavapipe COMMAND emu_unit_hires_lod_paint_lavapipe_test)
++add_test(NAME emu.unit.hires_lod_paint_lavapipe COMMAND emu_unit_hires_lod_paint_lavapipe_test --scales 124)
 +set_tests_properties(emu.unit.hires_lod_paint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
++# 8x alone peaks at about 4.5 GB on lavapipe, over the default suite's 4 GB cap:
+ # the heavy tier (run-tests.sh --profile emu-heavy) runs it.
+-add_test(NAME emu.unit.hires_lod_lavapipe.8x COMMAND emu_unit_hires_lod_lavapipe_test --scales 8)
+-set_tests_properties(emu.unit.hires_lod_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
++add_test(NAME emu.unit.hires_lod_paint_lavapipe.8x COMMAND emu_unit_hires_lod_paint_lavapipe_test --scales 8)
++set_tests_properties(emu.unit.hires_lod_paint_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy)
 +
 +# DIAG (never lands): the VI filters' footprint for the class L mask, on lavapipe. A measurement, not a ctest: it
 +# writes records to $VI_FOOTPRINT_OUT for tools/masks/vifp_analyse.py; see the source.
@@ -1083,10 +1086,10 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..6ed0477d5b7be5d5d0b43a3cd7c56331
  # on lavapipe only. Skips without lavapipe.
 diff --git a/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a3740200b52bfb
+index 0000000000000000000000000000000000000000..7d008af81b165c033820d46c76c8027e51a7e65b
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
-@@ -0,0 +1,708 @@
+@@ -0,0 +1,793 @@
 +// SPDX-License-Identifier: MIT
 +//
 +// DIAG (never lands): the LOD-change paint of the mask core, through the real
@@ -1126,6 +1129,16 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +// tainted). It also checks that 1x taints nothing and 2x and above taint
 +// something. The exact check (taint == base vs landing-head difference) is
 +// across builds, like the paint's.
++//
++// --scales LIST (digits, e.g. 124 or 8) runs only those factors; with no
++// argument every factor runs. The ctest entry runs 1x, 2x and 4x (peak about
++// 1.4 GB). 8x alone peaks at about 4.5 GB, over the default suite's 4 GB cap,
++// so its own entry is in the heavy tier (run-tests.sh --profile emu-heavy). Every render
++// gets its own Vulkan device, so nothing a render allocated outlives it, and
++// RDRAM is 4 MB, the N64's base size and the smallest that holds the
++// texture (at 1 MB) and the framebuffer (at 2 MB); the renderer's upscaled
++// copies of RDRAM grow with it.
++// The process's resident and peak memory are printed after each render.
 +//
 +// Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 +// hardware driver.
@@ -1207,7 +1220,7 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +constexpr uint16_t GL_UNSIGNED_BYTE = 0x1401;
 +constexpr uint32_t PHRB_RECORD_FLAG_RUNTIME_READY = 1u << 0;
 +
-+constexpr size_t RDRAM_SIZE = 8 * 1024 * 1024;
++constexpr size_t RDRAM_SIZE = 4 * 1024 * 1024;
 +constexpr uint32_t TEXTURE_ADDR = 0x100000;
 +constexpr uint32_t FB_ADDR = 0x200000;
 +constexpr unsigned TEX_DIM = 32;
@@ -1412,6 +1425,41 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +	return colors;
 +}
 +
++// Resident and peak memory of this process, from /proc/self/status, in MiB.
++void print_memory(const std::string &what)
++{
++	std::ifstream status("/proc/self/status");
++	std::string line;
++	long rss = -1, hwm = -1;
++	while (std::getline(status, line))
++	{
++		if (line.rfind("VmRSS:", 0) == 0)
++			rss = std::atol(line.c_str() + 6) / 1024;
++		else if (line.rfind("VmHWM:", 0) == 0)
++			hwm = std::atol(line.c_str() + 6) / 1024;
++	}
++	printf("MEM %s rss %ld MiB peak %ld MiB\n", what.c_str(), rss, hwm);
++}
++
++// A lavapipe device of its own for one render. Granite defers destroying
++// released buffers and images until a frame context cycles, and these renders
++// cycle none, so a device shared across renders would keep every earlier
++// render's upscaled buffers alive under the next one.
++struct OwnDevice
++{
++	Vulkan::Context context;
++	Vulkan::Device device;
++
++	bool init()
++	{
++		context.set_system_handles({});
++		if (!context.init_instance_and_device(nullptr, 0, nullptr, 0))
++			return false;
++		device.set_context(context);
++		return true;
++	}
++};
++
 +struct Scale
 +{
 +	unsigned k;
@@ -1424,11 +1472,18 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +	std::vector<RGBA> pixels;
 +};
 +
-+// One CommandProcessor per run: the renderer reads PARALLEL_RDP_HIRES_X (and
-+// the dump directory) when it is created.
-+bool render(Vulkan::Device &device, uint8_t *rdram, const std::string &pack, const Scale &scale, const char *hires_x,
-+            const char *diag_dir, const std::vector<Case> &cases, Image &image)
++// One device and one CommandProcessor per run: the renderer reads
++// PARALLEL_RDP_HIRES_X (and the dump directory) when it is created.
++bool render(uint8_t *rdram, const std::string &pack, const Scale &scale, const char *hires_x, const char *diag_dir,
++            const std::vector<Case> &cases, Image &image)
 +{
++	OwnDevice own;
++	if (!own.init())
++	{
++		fail(std::to_string(scale.k) + "x: lavapipe device creation failed");
++		return false;
++	}
++	Vulkan::Device &device = own.device;
 +	if (hires_x)
 +		setenv("PARALLEL_RDP_HIRES_X", hires_x, 1);
 +	else
@@ -1464,6 +1519,8 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +	}
 +	draw(*cp, cases);
 +	image.pixels = scan(*cp, image.width, image.height);
++	cp.reset();
++	device.wait_idle();
 +	return !image.pixels.empty();
 +}
 +
@@ -1640,8 +1697,7 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +	return true;
 +}
 +
-+void run_scale(Vulkan::Device &device, uint8_t *rdram, const std::string &dir, uint32_t crc, const Scale &scale,
-+               const std::vector<Case> &cases)
++void run_scale(uint8_t *rdram, const std::string &dir, uint32_t crc, const Scale &scale, const std::vector<Case> &cases)
 +{
 +	const char *mode = getenv("HIRES_LOD_TEST_MODE");
 +	const bool prov = mode && strcmp(mode, "prov") == 0;
@@ -1656,9 +1712,10 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +	const std::string diag_dir = dir + "/diag-" + std::to_string(scale.k) + "x";
 +	if (prov)
 +		mkdir(diag_dir.c_str(), 0700);
-+	const bool ok = render(device, rdram, pack, scale, nullptr, nullptr, cases, neutral) &&
-+	                render(device, rdram, pack, scale, prov ? "512" : "256", prov ? diag_dir.c_str() : nullptr,
-+	                       cases, painted);
++	bool ok = render(rdram, pack, scale, nullptr, nullptr, cases, neutral);
++	print_memory(std::to_string(scale.k) + "x neutral");
++	ok = ok && render(rdram, pack, scale, prov ? "512" : "256", prov ? diag_dir.c_str() : nullptr, cases, painted);
++	print_memory(std::to_string(scale.k) + "x " + (prov ? "prov" : "paint"));
 +	unlink(pack.c_str());
 +	if (!ok)
 +		return;
@@ -1726,8 +1783,18 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +}
 +}
 +
-+int main()
++int main(int argc, char **argv)
 +{
++	// The factors to run, as digits; every factor by default.
++	std::string only = "1248";
++	if (argc == 3 && strcmp(argv[1], "--scales") == 0)
++		only = argv[2];
++	else if (argc != 1)
++	{
++		fprintf(stderr, "usage: %s [--scales DIGITS]\n", argv[0]);
++		return 2;
++	}
++
 +	const std::string icd = find_lavapipe_icd();
 +	if (icd.empty())
 +	{
@@ -1748,21 +1815,20 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +		return 1;
 +	}
 +
-+	Vulkan::Context context;
-+	Vulkan::Device device;
 +	if (!Vulkan::Context::init_loader(nullptr))
 +	{
 +		printf("SKIP: no Vulkan loader.\n");
 +		return 77;
 +	}
-+	context.set_system_handles({});
-+	if (!context.init_instance_and_device(nullptr, 0, nullptr, 0))
 +	{
-+		printf("SKIP: lavapipe device creation failed.\n");
-+		return 77;
++		OwnDevice probe;
++		if (!probe.init())
++		{
++			printf("SKIP: lavapipe device creation failed.\n");
++			return 77;
++		}
++		printf("device %s\n", probe.context.get_gpu_props().deviceName);
 +	}
-+	device.set_context(context);
-+	printf("device %s\n", context.get_gpu_props().deviceName);
 +
 +	auto *rdram = static_cast<uint8_t *>(aligned_alloc(64 * 1024, RDRAM_SIZE));
 +	memset(rdram, 0, RDRAM_SIZE);
@@ -1779,20 +1845,42 @@ index 0000000000000000000000000000000000000000..91936ef21949eb628706206214a37402
 +		{ "affine-lod1", 64.0, W0 },
 +		{ "perspective", 32.0, W0 / std::sqrt(2.0) },
 +	};
-+	const Scale scales[] = {
++	const Scale all_scales[] = {
 +		{ 1, CommandProcessorFlags(0) },
 +		{ 2, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT) },
 +		{ 4, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT) },
 +		{ 8, CommandProcessorFlags(COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT) },
 +	};
++	std::vector<Scale> scales;
++	std::string ran, painted;
++	for (const Scale &scale : all_scales)
++	{
++		if (only.find(char('0' + scale.k)) == std::string::npos)
++			continue;
++		scales.push_back(scale);
++		ran += (ran.empty() ? "" : ", ") + std::to_string(scale.k) + "x";
++		if (scale.k > 1)
++			painted += (painted.empty() ? "" : ", ") + std::to_string(scale.k) + "x";
++	}
++	// Every digit must name a factor, and a selection of nothing fails.
++	if (scales.empty() || only.find_first_not_of("1248") != std::string::npos)
++	{
++		fprintf(stderr, "--scales %s: give digits from 1, 2, 4 and 8\n", only.c_str());
++		free(rdram);
++		rmdir(dir);
++		return 2;
++	}
 +	for (const Scale &scale : scales)
-+		run_scale(device, rdram, dir, crc, scale, cases);
++		run_scale(rdram, dir, crc, scale, cases);
 +
 +	free(rdram);
 +	rmdir(dir);
 +	if (failures)
 +		return 1;
-+	printf("hires LOD paint on lavapipe: nothing painted at 1x, painted at 2x, 4x and 8x\n");
++	std::string verdict = only.find('1') != std::string::npos ? "nothing painted at 1x" : "";
++	if (!painted.empty())
++		verdict += (verdict.empty() ? "painted at " : ", painted at ") + painted;
++	printf("hires LOD paint on lavapipe (%s): %s\n", ran.c_str(), verdict.c_str());
 +	return 0;
 +}
 diff --git a/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp b/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp

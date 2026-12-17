@@ -24,6 +24,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Android startup timeout with a lost log](#android-startup-timeout-with-a-lost-log) | Open, October 29, 2026; cause unknown, not reproduced. |
 | [Apple arm64 CXD4 shuffles are unqualified](#apple-arm64-cxd4-shuffles-are-unqualified) | Open, October 30, 2026; untested, not a known defect. |
 | [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
+| [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -398,6 +399,45 @@ time (geometric mean over four titles), almost all of it host overhead of the
 RSP time slice and stall timing it switches on. The ADR's "Known issues at
 landing" section has the detail.
 
+### 8x upscaling exceeds a 128 MiB maxStorageBufferRange
+
+Status: known limitation, December 17, 2026. Up to 4x every buffer fits on
+every conformant device. 8x has not been run on a device whose limit is below
+512 MiB.
+
+Vulkan guarantees only 128 MiB for `maxStorageBufferRange`. lavapipe reports
+exactly that; RADV and ANV report 4 GiB - 1. Several renderer buffers grow
+with the square of the upscaling factor and are bound as one storage range,
+so at 8x they reach 512 MiB:
+
+| Buffer | Bound range | 4x | 8x |
+|--------|-------------|----|----|
+| `per-tile-shaded-color`, `-depth` | whole buffer | 128 MiB | 512 MiB |
+| `tile-work-list`, each of its four tile-binning ranges | one range | 128 MiB | 512 MiB |
+| `multisampled-rdram` (8 MiB RDRAM) | whole buffer | 128 MiB | 512 MiB |
+| `multisampled-hidden-rdram` (4 MiB hidden RDRAM) | whole buffer | 64 MiB | 256 MiB |
+
+On a device with a 128 MiB limit, 8x therefore binds ranges above the limit
+(`VUID-VkWriteDescriptorSet-descriptorType-00333`). What a driver does with
+such a binding is undefined. The renderer warns only for the tile work list
+(`Tile work list bindings of ... exceed maxStorageBufferRange`). It does not
+warn for the other buffers, and it does not refuse or lower the factor.
+
+The [tile work list fix](#tile-work-list-bound-above-maxstoragebufferrange)
+brought the work list down to the size of `per-tile-shaded-color`, so the work
+list is no longer the first buffer to overflow. It did not change the other
+buffers.
+
+Options, none chosen:
+
+- Lower the factor to the largest one whose buffers fit, as libretro's
+  parallel-n64 does in `54329e41c` (`fitting_upscaling_factor`). This changes
+  the presented resolution on those devices.
+- Refuse 8x on such a device with a clear message.
+
+Either way, the check should cover every buffer in the table, not only the
+work list.
+
 ## Resolved
 
 ### Tile work list bound above maxStorageBufferRange
@@ -418,7 +458,8 @@ size, the flush points and every entry's byte offset are unchanged, so the
 rasterizer reads the same work. One range is the size of the per-tile shaded
 colour buffer at every factor: it fits up to 4x on every device, and at 8x
 where the limit is at least 512 MiB. The renderer logs a warning where it
-does not. `emu.unit.tile_work_list_bindings` checks the addressing.
+does not; [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange)
+covers that case. `emu.unit.tile_work_list_bindings` checks the addressing.
 
 Upstream parallel-rdp (`1cecd042`) still binds the whole list. libretro's
 parallel-n64 fixed it in `54329e41c` by flushing after as many states as fit

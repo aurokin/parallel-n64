@@ -52,7 +52,8 @@ above. The variant:
   landing's own LOD lavapipe test is not built.
 - **Adds the paint test.** `emu.unit.hires_lod_paint_lavapipe` runs at 1x, 2x and 4x. Its 8x case,
   `emu.unit.hires_lod_paint_lavapipe.8x`, is labelled `heavy`, so only `run-tests.sh --profile emu-heavy`
-  runs it.
+  runs it. `emu.unit.hires_lod_paint_lavapipe.prov` runs the provenance switch at 1x, 2x and 4x. Its taint must be
+  exactly the pixels the paint changes, and it must render exactly the neutral image.
 - **Adds the VI footprint probe.** `emu_unit_vi_footprint_lavapipe_test` measures how far the VI filters spread a
   framebuffer change.
   - It is a measurement, not a ctest.

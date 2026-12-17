@@ -1040,7 +1040,7 @@ index d161441a0d440b49a0855368e860c4d902723b80..61ba2a144a5d7caa714139afdd2870f9
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..671aa31dbd51fcec8ffb10dce7e46968674009ed 100644
+index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..4816379455a190b7dd1198da291d359f93310970 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -140,7 +140,7 @@ add_test(
@@ -1052,7 +1052,7 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..671aa31dbd51fcec8ffb10dce7e46968
  )
  
  add_executable(emu_unit_input_analog_test
-@@ -645,15 +645,23 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
+@@ -645,15 +645,28 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
  add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
  set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
@@ -1070,6 +1070,11 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..671aa31dbd51fcec8ffb10dce7e46968
 +target_link_libraries(emu_unit_hires_lod_paint_lavapipe_test PRIVATE emu_parallel_rdp)
 +add_test(NAME emu.unit.hires_lod_paint_lavapipe COMMAND emu_unit_hires_lod_paint_lavapipe_test --scales 124)
 +set_tests_properties(emu.unit.hires_lod_paint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
++# The provenance switch (PARALLEL_RDP_HIRES_X=512) that class L's masks come from: its taint must be exactly the
++# pixels the paint changes.
++add_test(NAME emu.unit.hires_lod_paint_lavapipe.prov COMMAND emu_unit_hires_lod_paint_lavapipe_test --scales 124)
++set_tests_properties(emu.unit.hires_lod_paint_lavapipe.prov PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600
++  ENVIRONMENT HIRES_LOD_TEST_MODE=prov)
 +# 8x alone peaks at about 4.5 GB on lavapipe, over the default suite's 4 GB cap:
  # the heavy tier (run-tests.sh --profile emu-heavy) runs it.
 -add_test(NAME emu.unit.hires_lod_lavapipe.8x COMMAND emu_unit_hires_lod_lavapipe_test --scales 8)
@@ -1086,10 +1091,10 @@ index 36c2f493bde9e83c0c63f6f01ff1f517cc8a30f8..671aa31dbd51fcec8ffb10dce7e46968
  # on lavapipe only. Skips without lavapipe.
 diff --git a/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d008af81b165c033820d46c76c8027e51a7e65b
+index 0000000000000000000000000000000000000000..84c4b56df701060c3c0cdc9711972f9bbff670d8
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
-@@ -0,0 +1,793 @@
+@@ -0,0 +1,815 @@
 +// SPDX-License-Identifier: MIT
 +//
 +// DIAG (never lands): the LOD-change paint of the mask core, through the real
@@ -1126,13 +1131,15 @@ index 0000000000000000000000000000000000000000..7d008af81b165c033820d46c76c8027e
 +// neutral image. The renderer dumps its framebuffer colour and taint at the
 +// scanout; the test checks that the dumped colour maps onto the scanout, and
 +// writes the taint as a mask in scanout space to <k>x-taint.rgba (255 where
-+// tainted). It also checks that 1x taints nothing and 2x and above taint
-+// something. The exact check (taint == base vs landing-head difference) is
-+// across builds, like the paint's.
++// tainted). A third run paints, and the taint must be exactly the pixels the
++// paint changes: the class L mask is this taint, and in this scene every
++// changed LOD reaches the scanout through the sample it changes. So 1x taints
++// nothing and 2x and above taint exactly the painted pixels. The check against
++// the base vs landing-head difference is across builds, like the paint's.
 +//
 +// --scales LIST (digits, e.g. 124 or 8) runs only those factors; with no
-+// argument every factor runs. The ctest entry runs 1x, 2x and 4x (peak about
-+// 1.4 GB). 8x alone peaks at about 4.5 GB, over the default suite's 4 GB cap,
++// argument every factor runs. The ctest entries run 1x, 2x and 4x (peak about
++// 1.4 GB painting, 1.6 GB with provenance). 8x alone peaks at about 4.5 GB, over the default suite's 4 GB cap,
 +// so its own entry is in the heavy tier (run-tests.sh --profile emu-heavy). Every render
 +// gets its own Vulkan device, so nothing a render allocated outlives it, and
 +// RDRAM is 4 MB, the N64's base size and the smallest that holds the
@@ -1716,6 +1723,11 @@ index 0000000000000000000000000000000000000000..7d008af81b165c033820d46c76c8027e
 +	print_memory(std::to_string(scale.k) + "x neutral");
 +	ok = ok && render(rdram, pack, scale, prov ? "512" : "256", prov ? diag_dir.c_str() : nullptr, cases, painted);
 +	print_memory(std::to_string(scale.k) + "x " + (prov ? "prov" : "paint"));
++	// The provenance run's taint is checked against the paint: a third render, with the paint switch.
++	Image paint;
++	ok = ok && (!prov || render(rdram, pack, scale, "256", nullptr, cases, paint));
++	if (prov)
++		print_memory(std::to_string(scale.k) + "x paint");
 +	unlink(pack.c_str());
 +	if (!ok)
 +		return;
@@ -1746,20 +1758,33 @@ index 0000000000000000000000000000000000000000..7d008af81b165c033820d46c76c8027e
 +		if (!have_taint)
 +			return;
 +		dump(dump_dir, scale, "taint", taint);
-+		size_t differ = 0, tainted = 0;
++		if (paint.pixels.size() != neutral.pixels.size())
++		{
++			fail(std::to_string(scale.k) + "x: neutral and paint scanouts differ in size");
++			return;
++		}
++		size_t differ = 0, tainted = 0, painted_px = 0, taint_only = 0, paint_only = 0;
 +		for (size_t i = 0; i < neutral.pixels.size(); i++)
 +		{
 +			differ += memcmp(&neutral.pixels[i], &painted.pixels[i], sizeof(RGBA)) != 0;
-+			tainted += taint.pixels[i].r != 0;
++			const bool t = taint.pixels[i].r != 0;
++			const bool p = memcmp(&neutral.pixels[i], &paint.pixels[i], sizeof(RGBA)) != 0;
++			tainted += t;
++			painted_px += p;
++			taint_only += t && !p;
++			paint_only += p && !t;
 +		}
-+		printf("RESULT %ux scanout %ux%u tainted %zu prov-vs-neutral %zu\n", scale.k, neutral.width,
-+		       neutral.height, tainted, differ);
++		printf("RESULT %ux scanout %ux%u tainted %zu prov-vs-neutral %zu painted %zu taint-only %zu paint-only %zu\n",
++		       scale.k, neutral.width, neutral.height, tainted, differ, painted_px, taint_only, paint_only);
 +		if (differ != 0)
 +			fail(std::to_string(scale.k) + "x: the provenance run renders differently from the neutral run");
 +		if (scale.k == 1 && tainted != 0)
 +			fail("1x: the provenance run taints pixels");
 +		if (scale.k > 1 && tainted == 0)
 +			fail(std::to_string(scale.k) + "x: the provenance run taints nothing");
++		if (taint_only != 0 || paint_only != 0)
++			fail(std::to_string(scale.k) + "x: the taint is not the painted pixels (" + std::to_string(taint_only) +
++			     " tainted but unpainted, " + std::to_string(paint_only) + " painted but untainted)");
 +		return;
 +	}
 +	if (neutral.width != painted.width || neutral.height != painted.height)
@@ -1877,10 +1902,12 @@ index 0000000000000000000000000000000000000000..7d008af81b165c033820d46c76c8027e
 +	rmdir(dir);
 +	if (failures)
 +		return 1;
-+	std::string verdict = only.find('1') != std::string::npos ? "nothing painted at 1x" : "";
++	const char *mode = getenv("HIRES_LOD_TEST_MODE");
++	const bool prov = mode && strcmp(mode, "prov") == 0;
++	std::string verdict = only.find('1') != std::string::npos ? (prov ? "nothing tainted at 1x" : "nothing painted at 1x") : "";
 +	if (!painted.empty())
-+		verdict += (verdict.empty() ? "painted at " : ", painted at ") + painted;
-+	printf("hires LOD paint on lavapipe (%s): %s\n", ran.c_str(), verdict.c_str());
++		verdict += std::string(verdict.empty() ? "" : ", ") + (prov ? "the taint is the paint at " : "painted at ") + painted;
++	printf("hires LOD %s on lavapipe (%s): %s\n", prov ? "provenance" : "paint", ran.c_str(), verdict.c_str());
 +	return 0;
 +}
 diff --git a/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp b/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp

@@ -105,18 +105,14 @@ HiresAddress hires_address(TileInfo tile, uint tile_index, ivec2 coord_fp5)
 	return address;
 }
 
-// Replacement taps at one level and the per-axis wrap periods there, with the
-// clamp tap and period the CPU computed for this tile snapshot and level
-// (ADR-0033). Each axis reads its two words after the tap arithmetic, in a
+// Clamp one level's unclamped taps x and y and return the per-axis wrap periods
+// there, with the clamp tap and period the CPU computed for this tile snapshot
+// and level (ADR-0033). Each axis reads its two words after the tap arithmetic, in a
 // block of its own: one 16-byte read, or reads before the divisions, keep
 // more registers live, and ACO then lowers the occupancy of some states.
 // The block conditions are uniform and, for tiles from SetTile, always true.
-ivec2 hires_tap_positions(HiresAddress address, int level, bool native_bilinear, bool linear_filter,
-                          ivec2 dims, ivec2 orig, out uvec2 phase, out ivec2 period)
+ivec2 hires_clamped_taps(HiresAddress address, int level, HiresTap x, HiresTap y, out uvec2 phase, out ivec2 period)
 {
-	ivec2 coord = address.coord_fp5 + (native_bilinear ? 16 : 0);
-	HiresTap x = hires_scaled_tap(coord.x, dims.x, orig.x, linear_filter);
-	HiresTap y = hires_scaled_tap(coord.y, dims.y, orig.y, linear_filter);
 	int slot = hires_tile_level_slot(address.tile_index, level);
 	period = ivec2(1);
 	if (address.clamped.x || address.mode.x != HIRES_ADDRESS_CLAMP)
@@ -135,6 +131,20 @@ ivec2 hires_tap_positions(HiresAddress address, int level, bool native_bilinear,
 	}
 	phase = uvec2(x.phase, y.phase);
 	return ivec2(x.base, y.base);
+}
+
+ivec2 hires_tap_coord(HiresAddress address, bool native_bilinear)
+{
+	return address.coord_fp5 + (native_bilinear ? 16 : 0);
+}
+
+ivec2 hires_tap_positions(HiresAddress address, int level, bool native_bilinear, bool linear_filter,
+                          ivec2 dims, ivec2 orig, out uvec2 phase, out ivec2 period)
+{
+	ivec2 coord = hires_tap_coord(address, native_bilinear);
+	return hires_clamped_taps(address, level,
+	                          hires_scaled_tap(coord.x, dims.x, orig.x, linear_filter),
+	                          hires_scaled_tap(coord.y, dims.y, orig.y, linear_filter), phase, period);
 }
 
 ivec2 hires_address_texels(HiresAddress address, ivec2 period, ivec2 texel, ivec2 level_dims)
@@ -162,15 +172,17 @@ uvec4 hires_premultiplied(TileInfo tile, ivec2 coord, int level)
 	return uvec4(c.rgb * c.a, c.a);
 }
 
-uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, bool native_bilinear, int level)
+// x and y are the level's unclamped bilinear taps (hires_scaled_tap).
+uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, int level, ivec2 level_dims,
+                                 HiresTap x, HiresTap y)
 {
-	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
-	ivec2 level_dims = hires_level_dims(tile, level);
 	uvec2 f;
 	ivec2 period;
-	ivec2 base = hires_tap_positions(address, level, native_bilinear, true, level_dims, orig_dims, f, period);
-	ivec2 p0 = hires_address_texels(address, period, base, level_dims);
-	ivec2 p1 = hires_address_texels(address, period, base + ivec2(1), level_dims);
+	ivec2 base = hires_clamped_taps(address, level, x, y, f, period);
+	HiresTexelPair px = hires_address_texel_pair(base.x, level_dims.x, period.x, address.mode.x);
+	HiresTexelPair py = hires_address_texel_pair(base.y, level_dims.y, period.y, address.mode.y);
+	ivec2 p0 = ivec2(px.first, py.first);
+	ivec2 p1 = ivec2(px.second, py.second);
 
 	// Keep both Q8 weights until the final normalization. Transparent
 	// black texels contribute no RGB to a cutout edge.
@@ -205,10 +217,26 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, uint tile_index, ivec2 c
 	lod = min(lod, uint(max_level) << 8);
 	int level = int(lod >> 8);
 	uint fraction = lod & 255u;
-	uvec4 c = hires_filtered_fetch_level(tile, address, native_bilinear, level);
+	ivec2 level_dims = hires_level_dims(tile, level);
+	ivec2 coord = hires_tap_coord(address, native_bilinear);
+	HiresTap x = hires_scaled_tap(coord.x, level_dims.x, orig_dims.x, true);
+	HiresTap y = hires_scaled_tap(coord.y, level_dims.y, orig_dims.y, true);
+	uvec4 c = hires_filtered_fetch_level(tile, address, level, level_dims, x, y);
 	if (fraction != 0u)
 	{
-		uvec4 upper = hires_filtered_fetch_level(tile, address, native_bilinear, level + 1);
+		// An even dimension halves exactly, so its tap needs no division
+		// (hires_next_level_tap). The dimensions are per tile, so these
+		// branches are uniform for tiles from SetTile.
+		ivec2 upper_dims = hires_level_dims(tile, level + 1);
+		if ((level_dims.x & 1) == 0)
+			x = hires_next_level_tap(x);
+		else
+			x = hires_scaled_tap(coord.x, upper_dims.x, orig_dims.x, true);
+		if ((level_dims.y & 1) == 0)
+			y = hires_next_level_tap(y);
+		else
+			y = hires_scaled_tap(coord.y, upper_dims.y, orig_dims.y, true);
+		uvec4 upper = hires_filtered_fetch_level(tile, address, level + 1, upper_dims, x, y);
 		c = uvec4(hires_mip_mix(c.r, upper.r, fraction), hires_mip_mix(c.g, upper.g, fraction),
 		          hires_mip_mix(c.b, upper.b, fraction), hires_mip_mix(c.a, upper.a, fraction));
 	}

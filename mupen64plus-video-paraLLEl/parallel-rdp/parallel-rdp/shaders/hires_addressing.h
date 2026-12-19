@@ -100,6 +100,26 @@ HiresTap hires_scaled_tap(int coord_fp5, int level_dim, int orig_dim, bool linea
 	return tap;
 }
 
+// The bilinear tap of the next mip level from this level's, without dividing.
+// Exact only when this level's dimension L is even, so the next one is L / 2;
+// otherwise call hires_scaled_tap with the next level's dimension.
+//
+// A bilinear tap is t = c * L / (32 * orig_dim) - 1/2, returned as
+// base = floor(t) and phase = floor(256 * frac(t)). At L / 2 the same
+// coordinate gives t' = (t + 1/2) / 2 - 1/2 = (t - 1/2) / 2. Write
+// base = 2a + b with b in {0, 1} and frac(t) = f, so
+// 256 * t' = 256a + 128b - 64 + 128f, and floor(128f) = floor(phase / 2)
+// because floor(floor(x) / 2) = floor(x / 2). The sum after 256a lies in
+// [-64, 191], so a negative value borrows one from a.
+HiresTap hires_next_level_tap(HiresTap tap)
+{
+	int value = (tap.base & 1) * 128 + (tap.phase >> 1) - 64;
+	HiresTap next;
+	next.base = (tap.base >> 1) - (value < 0 ? 1 : 0);
+	next.phase = value & 255;
+	return next;
+}
+
 // The final replacement tap of a clamped axis: one replacement texel inside the
 // end of the native tile extent. It depends only on the tile and the level.
 HiresTap hires_clamp_last_tap(int extent_texels, int level_dim, int orig_dim)
@@ -305,6 +325,66 @@ int hires_address_texel(int texel, int level_dim, int period, int mode)
 			texel = period - 1 - texel;
 	}
 	return texel < 0 ? 0 : (texel > level_dim - 1 ? level_dim - 1 : texel);
+}
+
+// hires_address_texel for a bilinear pair, texel and texel + 1, with one
+// division per pair instead of one per texel.
+struct HiresTexelPair
+{
+	int first;
+	int second;
+};
+
+int hires_clamp_texel(int texel, int level_dim)
+{
+	return texel < 0 ? 0 : (texel > level_dim - 1 ? level_dim - 1 : texel);
+}
+
+// One texel from its magnitude's quotient and remainder by the period, as
+// hires_address_texel resolves it.
+int hires_resolve_texel(int remainder, int quotient, bool negative, int level_dim, int period, int mode)
+{
+	bool reflect = mode == HIRES_ADDRESS_MIRROR ? (quotient & 1) != 0 : negative;
+	return hires_clamp_texel(reflect ? period - 1 - remainder : remainder, level_dim);
+}
+
+HiresTexelPair hires_address_texel_pair(int texel, int level_dim, int period, int mode)
+{
+	HiresTexelPair pair;
+	if (mode == HIRES_ADDRESS_CLAMP)
+	{
+		pair.first = hires_clamp_texel(texel, level_dim);
+		pair.second = hires_clamp_texel(texel + 1, level_dim);
+		return pair;
+	}
+	bool negative = texel < 0;
+	int magnitude = negative ? -1 - texel : texel;
+	int quotient = magnitude / period;
+	int remainder = magnitude - quotient * period;
+	pair.first = hires_resolve_texel(remainder, quotient, negative, level_dim, period, mode);
+
+	// texel + 1 moves the magnitude up by one from texel >= 0, down by one
+	// from texel <= -2, and from texel == -1 to the non-negative texel 0.
+	bool next_negative = texel < -1;
+	int next_remainder = negative ? remainder - 1 : remainder + 1;
+	int next_quotient = quotient;
+	if (!negative && next_remainder == period)
+	{
+		next_remainder = 0;
+		next_quotient++;
+	}
+	else if (negative && next_remainder < 0)
+	{
+		next_remainder = period - 1;
+		next_quotient--;
+	}
+	if (negative && !next_negative)
+	{
+		next_remainder = 0;
+		next_quotient = 0;
+	}
+	pair.second = hires_resolve_texel(next_remainder, next_quotient, next_negative, level_dim, period, mode);
+	return pair;
 }
 
 #endif

@@ -67,6 +67,51 @@ int main()
 	check(hires_address_period(15, 65535, 1) == 2147450880, "maximum mask period");
 	check_texel(-2, 65535, 2147450880, HIRES_ADDRESS_MIRROR, 1, "wide mirrored period");
 
+	// The trilinear second level derives its taps from the first level's when
+	// that level's dimension is even. Pack dimensions are mostly not powers of
+	// two (224x280 halves to 112x140, 56x70, 28x35), so cover even NPOT sizes.
+	for (int original : { 1, 3, 8, 32, 56, 70, 320, 65535 })
+		for (int level : { 2, 4, 6, 30, 70, 112, 140, 224, 280, 4096, 65534 })
+			for (int coord = -2112; coord <= 2112; coord++)
+			{
+				const int c = coord * 37 + (coord & 31);
+				const HiresTap expected = hires_scaled_tap(c, level / 2, original, true);
+				const HiresTap next = hires_next_level_tap(hires_scaled_tap(c, level, original, true));
+				if (next.base != expected.base || next.phase != expected.phase)
+				{
+					std::cerr << "FAIL: next-level tap coord " << c << " level " << level << " original "
+					          << original << " expected " << expected.base << '+' << expected.phase << " got "
+					          << next.base << '+' << next.phase << '\n';
+					std::exit(1);
+				}
+			}
+
+	// A bilinear pair resolves both texels with one division; it must equal
+	// two hires_address_texel calls in every mode, across period boundaries
+	// and on both sides of zero.
+	for (int mode : { HIRES_ADDRESS_CLAMP, HIRES_ADDRESS_WRAP, HIRES_ADDRESS_MIRROR })
+		for (int period : { 1, 2, 3, 4, 7, 32, 35, 128, 2147450880 })
+			for (int level_dim : { 1, 2, 4, 35, 128, 65535 })
+			{
+				const int reach = period < 200 ? 3 * period + 3 : 300;
+				for (int i = -reach; i <= reach; i++)
+					for (int texel : { i, period < 200 ? i : 2147450880 - 151 + i % 151, -1 - (2147450880 - 151) + i % 151 })
+					{
+						if (texel == 2147483647)
+							continue;
+						const HiresTexelPair pair = hires_address_texel_pair(texel, level_dim, period, mode);
+						const int first = hires_address_texel(texel, level_dim, period, mode);
+						const int second = hires_address_texel(texel + 1, level_dim, period, mode);
+						if (pair.first != first || pair.second != second)
+						{
+							std::cerr << "FAIL: texel pair mode " << mode << " period " << period << " level "
+							          << level_dim << " texel " << texel << " expected " << first << ',' << second
+							          << " got " << pair.first << ',' << pair.second << '\n';
+							std::exit(1);
+						}
+					}
+			}
+
 	// Center an output pixel before reconstructing point-sampled art. Deltas
 	// are the RDP's fp5 attributes with 16 interpolation fraction bits.
 	const int texel_step = 32 << 16;

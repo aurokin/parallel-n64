@@ -114,6 +114,14 @@ struct Quirks
 class CommandProcessor
 {
 public:
+	// One processor per Vulkan device. Every command ring thread registers
+	// Granite thread index 0, and Granite's per-index pools (descriptor sets,
+	// command pools) take no lock, so two processors on one device race on
+	// them. A second live processor on a device is refused
+	// (device_is_supported() false) in debug builds (no NDEBUG) and builds
+	// that define PARALLEL_RDP_REFUSE_SHARED_DEVICE (the test build); a
+	// release build logs one warning per process and goes on. Checked at
+	// construction only.
 	CommandProcessor(Vulkan::Device &device,
 	                 void *rdram_ptr,
 	                 size_t rdram_offset,

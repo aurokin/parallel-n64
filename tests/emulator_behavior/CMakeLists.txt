@@ -747,6 +747,16 @@ target_link_libraries(emu_unit_vi_reuse_lavapipe_test PRIVATE emu_parallel_rdp)
 add_test(NAME emu.unit.vi_reuse_lavapipe COMMAND emu_unit_vi_reuse_lavapipe_test)
 set_tests_properties(emu.unit.vi_reuse_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 
+# One CommandProcessor per Vulkan device (rdp_device.hpp): the test build
+# refuses a second live processor on a device, as a debug build does; a release
+# build only warns. The test constructs two on one device and expects the
+# refusal. Lavapipe only; skips without it.
+target_compile_definitions(emu_parallel_rdp PRIVATE PARALLEL_RDP_REFUSE_SHARED_DEVICE=1)
+add_executable(emu_unit_processor_per_device_lavapipe_test emu_unit_processor_per_device_lavapipe_test.cpp)
+target_link_libraries(emu_unit_processor_per_device_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.processor_per_device_lavapipe COMMAND emu_unit_processor_per_device_lavapipe_test)
+set_tests_properties(emu.unit.processor_per_device_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
 add_executable(emu_unit_rdram_write_log_test emu_unit_rdram_write_log_test.cpp)
 target_include_directories(emu_unit_rdram_write_log_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"

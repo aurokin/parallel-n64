@@ -4,12 +4,13 @@
 // must return exactly what drawing it would.
 //
 // Two renderers run the same sequence of RDP draws, CPU writes and scanouts:
-// one with scanout reuse (the default), one with it off. After every step the
-// two images must be byte-identical, and the reusing renderer's counters must
-// show the expected outcome: reused, drawn, or drawn because the GPU or the CPU
-// wrote the scanned range or because no copy of the range had been kept (the
-// first repeat after a spell without one). The renderer without reuse must
-// never reuse.
+// one with scanout reuse (the default), one with it off, each on its own
+// Vulkan device (one CommandProcessor per device, rdp_device.hpp). After every
+// step the two images must be byte-identical, and the reusing renderer's
+// counters must show the expected outcome: reused, drawn, or drawn because the
+// GPU or the CPU wrote the scanned range or because no copy of the range had
+// been kept (the first repeat after a spell without one). The renderer without
+// reuse must never reuse.
 //
 // Cases, at 1x and 4x (VI_REUSE_2X=1 adds 2x), with the core's scanout options
 // (every VI filter on, previous-frame blending on):
@@ -21,10 +22,17 @@
 //   and masked off by the option; a hidden RDRAM load; a VI state restore;
 //   a scanout while the GPU write to the range may still be in flight; a
 //   title that never repeats a frame (60 Hz double buffering) stops copying.
+// The in-flight step runs in rounds (VI_REUSE_ROUNDS, default 8), each drawing
+// another colour: each renderer's scanout taken before the wait must equal
+// its scanout after it, and after the wait the two renderers' host RDRAM must
+// be identical. That last check sees native RDRAM, which an upscaled scanout
+// does not read, so it covers 2x and 4x.
 // Exit 0 on success, 1 on any failure, 77 without lavapipe.
 #include "rdp_device.hpp"
 #include "context.hpp"
 #include "device.hpp"
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -51,6 +59,8 @@ constexpr unsigned WIDE = 640;
 constexpr unsigned WIDE_ROWS = 480;
 
 unsigned failures = 0;
+// Rounds of the in-flight GPU write step (VI_REUSE_ROUNDS).
+unsigned rounds = 8;
 
 void fail(const std::string &what)
 {
@@ -236,14 +246,18 @@ const char *name(Expect e)
 	}
 }
 
-// One renderer with reuse, one without, driven in lockstep.
+using Devices = Vulkan::Device *const[2];
+using Images = std::array<Image, 2>;
+
+// One renderer with reuse, one without, each on its own device, driven in
+// lockstep.
 class Rig
 {
 public:
-	Rig(Vulkan::Device &device_, unsigned k_, const char *case_name)
-		: device(device_), k(k_), tag(std::string(case_name) + "-" + std::to_string(k_) + "x")
+	Rig(Devices &devices_, unsigned k_, const char *case_name)
+		: devices{ devices_[0], devices_[1] }, k(k_), tag(std::string(case_name) + "-" + std::to_string(k_) + "x")
 	{
-		ok = make(device, k, true, with) && make(device, k, false, without);
+		ok = make(*devices[0], k, true, with) && make(*devices[1], k, false, without);
 		if (!ok)
 			fail(tag + ": lavapipe does not support the renderer");
 	}
@@ -263,9 +277,10 @@ public:
 
 	// Scans both out as the core does (a timeline signal, then the scanout),
 	// checks the images agree and the reusing renderer did what was expected.
-	Image scan(const Registers &regs, const ScanoutOptions &opts, Expect expect, const std::string &what)
+	// Returns the images, the reusing renderer's first.
+	Images scan(const Registers &regs, const ScanoutOptions &opts, Expect expect, const std::string &what)
 	{
-		Image images[2];
+		Images images;
 		CommandProcessor::Statistics before[2], after[2];
 		Processor *ps[2] = { &with, &without };
 		for (unsigned i = 0; i < 2; i++)
@@ -278,7 +293,8 @@ public:
 			cp.scanout_sync(images[i].pixels, images[i].width, images[i].height, opts);
 			after[i] = cp.get_statistics();
 		}
-		device.next_frame_context();
+		for (Vulkan::Device *device : devices)
+			device->next_frame_context();
 
 		const std::string where = tag + ": " + what;
 		if (images[0].pixels.empty())
@@ -309,13 +325,31 @@ public:
 		if (expect != Expect::Any && got != expect)
 			fail(where + ": " + name(got) + ", expected " + name(expect));
 		total_reused += reused;
-		return images[0];
+		return images;
 	}
 
+	// After both renderers' work has landed, their host RDRAM must agree.
+	void check_rdram(const std::string &what)
+	{
+		const auto *a = reinterpret_cast<const uint16_t *>(with.rdram);
+		const auto *b = reinterpret_cast<const uint16_t *>(without.rdram);
+		size_t count = 0, first = 0;
+		for (size_t i = 0; i < RDRAM_SIZE / 2; i++)
+			if (a[i] != b[i] && count++ == 0)
+				first = i * 2;
+		if (count)
+		{
+			char addr[16];
+			snprintf(addr, sizeof(addr), "0x%06zx", first);
+			fail(tag + ": " + what + ": host RDRAM differs: " + std::to_string(count) + " halfwords, first at " + addr);
+		}
+	}
+
+	const std::string &label() const { return tag; }
 	uint64_t total_reused = 0;
 
 private:
-	Vulkan::Device &device;
+	Vulkan::Device *devices[2];
 	unsigned k;
 	std::string tag;
 	Processor with, without;
@@ -338,9 +372,9 @@ void cpu_write(Rig &rig, uint32_t addr, uint32_t value)
 	rig.both([&](CommandProcessor &, uint8_t *rdram) { memcpy(rdram + (addr & ~3u), &value, 4); }, false);
 }
 
-void run_progressive(Vulkan::Device &device, unsigned k)
+void run_progressive(Devices &devices, unsigned k)
 {
-	Rig rig(device, k, "progressive");
+	Rig rig(devices, k, "progressive");
 	if (!rig.ok)
 		return;
 	draw_scene(rig);
@@ -412,13 +446,25 @@ void run_progressive(Vulkan::Device &device, unsigned k)
 	rig.scan(a, opts, Expect::Reused, "repeat after the restore");
 
 	// A GPU write that may still be running when the scanout takes its copy:
-	// whatever is decided, the images must agree.
-	rig.both([](CommandProcessor &cp, uint8_t *) { draw(cp, FB_A, WIDTH, 0, ROWS, 0x200000, 0x7000, 0x20, 0x10); },
-	         false);
-	rig.scan(a, opts, Expect::GpuWritten, "GPU write, not waited for");
-	rig.scan(a, opts, Expect::Any, "repeat while it may be in flight");
-	rig.both([](CommandProcessor &, uint8_t *) {});
-	rig.scan(a, opts, Expect::Any, "repeat once it has landed");
+	// whatever is decided, the images must agree, and each renderer's image
+	// must be the one it shows once the write has landed. Each round draws
+	// another colour, so a lost or misdirected draw shows.
+	for (unsigned round = 0; round < rounds; round++)
+	{
+		const uint32_t g = (0x20 + 5 * round) & 0xff, b2 = (0x10 + 3 * round) & 0xff;
+		const std::string r = round ? " (round " + std::to_string(round) + ")" : "";
+		rig.both([&](CommandProcessor &cp, uint8_t *) { draw(cp, FB_A, WIDTH, 0, ROWS, 0x200000, 0x7000, g, b2); },
+		         false);
+		const Images unwaited = rig.scan(a, opts, Expect::GpuWritten, "GPU write, not waited for" + r);
+		rig.scan(a, opts, Expect::Any, "repeat while it may be in flight" + r);
+		rig.both([](CommandProcessor &, uint8_t *) {});
+		const Images landed = rig.scan(a, opts, Expect::Any, "repeat once it has landed" + r);
+		for (unsigned i = 0; i < 2; i++)
+			if (!same_image(unwaited[i], landed[i]))
+				fail(rig.label() + ": reuse " + (i ? "off" : "on") + ": GPU write, not waited for" + r +
+				     ": differs from the image once it has landed: " + difference(unwaited[i], landed[i]));
+		rig.check_rdram("GPU write, once it has landed" + r);
+	}
 	rig.scan(a, opts, Expect::Reused, "and again");
 
 	// A 60 Hz title, A and B alternating: no scanout repeats the one before,
@@ -433,9 +479,9 @@ void run_progressive(Vulkan::Device &device, unsigned k)
 	fflush(stdout);
 }
 
-void run_noise(Vulkan::Device &device, unsigned k)
+void run_noise(Devices &devices, unsigned k)
 {
-	Rig rig(device, k, "noise");
+	Rig rig(devices, k, "noise");
 	if (!rig.ok)
 		return;
 	draw_scene(rig);
@@ -444,8 +490,8 @@ void run_noise(Vulkan::Device &device, unsigned k)
 
 	// Gamma dither on: a new seed every frame, never reused.
 	const auto opts = core_options(true);
-	const Image first = rig.scan(noisy, opts, Expect::Drawn, "gamma dither, first");
-	const Image second = rig.scan(noisy, opts, Expect::Drawn, "gamma dither, second");
+	const Image first = rig.scan(noisy, opts, Expect::Drawn, "gamma dither, first")[0];
+	const Image second = rig.scan(noisy, opts, Expect::Drawn, "gamma dither, second")[0];
 	rig.scan(noisy, opts, Expect::Drawn, "gamma dither, third");
 	if (same_image(first, second))
 		fail("noise-" + std::to_string(k) + "x: consecutive gamma-dithered images are identical");
@@ -460,9 +506,9 @@ void run_noise(Vulkan::Device &device, unsigned k)
 	fflush(stdout);
 }
 
-void run_serrated(Vulkan::Device &device, unsigned k)
+void run_serrated(Devices &devices, unsigned k)
 {
-	Rig rig(device, k, "serrated");
+	Rig rig(devices, k, "serrated");
 	if (!rig.ok)
 		return;
 	draw_scene(rig);
@@ -511,34 +557,45 @@ int main()
 	setenv("VK_DRIVER_FILES", icd.c_str(), 1);
 	setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
 
-	Vulkan::Context context;
-	Vulkan::Device device;
 	if (!Vulkan::Context::init_loader(nullptr))
 	{
 		printf("SKIP: no Vulkan loader.\n");
 		return 77;
 	}
-	context.set_system_handles({});
-	if (!context.init_instance_and_device(nullptr, 0, nullptr, 0))
+	// A device per renderer: two CommandProcessors on one device race in
+	// Granite's per-thread pools (rdp_device.hpp). Devices die before their
+	// contexts.
+	Vulkan::Context contexts[2];
+	Vulkan::Device device_storage[2];
+	for (unsigned i = 0; i < 2; i++)
 	{
-		printf("SKIP: lavapipe device creation failed.\n");
-		return 77;
+		contexts[i].set_system_handles({});
+		if (!contexts[i].init_instance_and_device(nullptr, 0, nullptr, 0))
+		{
+			printf("SKIP: lavapipe device creation failed.\n");
+			return 77;
+		}
+		device_storage[i].set_context(contexts[i]);
 	}
-	device.set_context(context);
-	printf("device %s\n", context.get_gpu_props().deviceName);
+	Devices devices = { &device_storage[0], &device_storage[1] };
+	printf("device %s\n", contexts[0].get_gpu_props().deviceName);
+
+	if (const char *env = getenv("VI_REUSE_ROUNDS"))
+		rounds = std::max(1u, unsigned(strtoul(env, nullptr, 0)));
 
 	std::vector<unsigned> factors = { 1, 4 };
 	if (const char *env = getenv("VI_REUSE_2X"))
 		if (strcmp(env, "1") == 0)
 			factors.push_back(2);
 
-	// Each case's two renderers are gone when it returns, but the device frees
+	// Each case's two renderers are gone when it returns, but a device frees
 	// their memory only once it is idle; wait, so cases do not pile up.
 	for (unsigned k : factors)
 		for (auto run : { run_progressive, run_noise, run_serrated })
 		{
-			run(device, k);
-			device.wait_idle();
+			run(devices, k);
+			for (Vulkan::Device *device : devices)
+				device->wait_idle();
 		}
 
 	printf("VI scanout reuse: %u failures\n", failures);

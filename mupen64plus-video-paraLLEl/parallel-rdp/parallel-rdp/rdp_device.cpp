@@ -32,7 +32,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 
 #ifdef __SSE2__
 #include <emmintrin.h>
@@ -51,6 +53,62 @@ using namespace Vulkan;
 
 namespace RDP
 {
+namespace
+{
+// The one-processor-per-device contract (rdp_device.hpp, at the constructor):
+// refused in debug and test builds, one warning in release.
+constexpr bool refuse_shared_device =
+#if !defined(NDEBUG) || defined(PARALLEL_RDP_REFUSE_SHARED_DEVICE)
+		true;
+#else
+		false;
+#endif
+
+// Live processors per device, counted at construction and destruction only.
+struct DeviceProcessorCount
+{
+	std::mutex lock;
+	std::unordered_map<const Vulkan::Device *, unsigned> live;
+	bool warned = false;
+};
+
+DeviceProcessorCount &device_processor_count()
+{
+	static DeviceProcessorCount count;
+	return count;
+}
+
+// Counts a new processor on `device`. False when another one is live there,
+// after logging: an error where the caller refuses, else one warning per
+// process.
+bool register_processor(const Vulkan::Device &device)
+{
+	auto &count = device_processor_count();
+	std::lock_guard<std::mutex> holder{count.lock};
+	const unsigned live = ++count.live[&device];
+	if (live == 1)
+		return true;
+	if (refuse_shared_device)
+		LOGE("CommandProcessor: %u live on one Vulkan device; refused (one processor per device).\n", live);
+	else if (!count.warned)
+	{
+		LOGW("CommandProcessor: %u live on one Vulkan device; their command threads race in Granite's "
+		     "per-thread pools (one processor per device).\n", live);
+		count.warned = true;
+	}
+	return false;
+}
+
+void unregister_processor(const Vulkan::Device &device)
+{
+	auto &count = device_processor_count();
+	std::lock_guard<std::mutex> holder{count.lock};
+	auto it = count.live.find(&device);
+	if (it != count.live.end() && --it->second == 0)
+		count.live.erase(it);
+}
+} // namespace
+
 CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
                                    size_t rdram_offset_, size_t rdram_size_, size_t hidden_rdram_size,
                                    CommandProcessorFlags flags_)
@@ -61,6 +119,8 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	  timeline_worker(FenceExecutor{&device, &thread_timeline_value})
 #endif
 {
+	const bool shares_device = !register_processor(device);
+
 	if (rdram_ptr)
 		host_rdram = static_cast<uint8_t *>(rdram_ptr) + rdram_offset_;
 
@@ -152,6 +212,8 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	clear_hidden_rdram();
 	clear_tmem();
 	init_renderer();
+	if (shares_device && refuse_shared_device)
+		is_supported = false;
 
 	// Before the command ring's thread starts, which reads it.
 	coverage = RdpCoverage::from_environment();
@@ -203,6 +265,7 @@ CommandProcessor::~CommandProcessor()
 	if (coverage)
 		write_coverage(true);
 	renderer.get_hires().log_summary();
+	unregister_processor(device);
 }
 
 // Called only while the command ring is drained, so the renderer thread is

@@ -55,6 +55,9 @@ The limit of class E is class L's: it proves only that nothing moved where no ch
 
 Exit status: 2 if any capture is E-FORBIDDEN, E-NO-MASK or E-OUTSIDE; 1 for unclean input or a refused mask; else 0.
 An empty report exits 0: the result 1x pairs and default-option (snapped) pairs must give.
+
+Every subcommand first prints lod_classify's load proof line on stderr, naming this file and the lod_classify it
+loaded (resolved path and sha256 of the bytes that ran): "masks-tools: {...}".
 """
 from __future__ import annotations
 
@@ -81,11 +84,14 @@ def _load_lod():
     # A private module name: this tool's copy of class L's helpers is never the lod_classify another tool imports.
     loader = SourceFileLoader('lod_classify_for_edge', str(path))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
+    # Run the bytes that are hashed, so the load proof names exactly what ran.
+    source = path.read_bytes()
+    exec(compile(source, str(path), 'exec'), module.__dict__)
+    return module, module.source_proof(path, source)
 
 
-lod = _load_lod()
+lod, LOD_PROOF = _load_lod()
+SELF_PROOF = lod.source_proof(__file__, Path(__file__).read_bytes())
 Unclean = lod.Unclean
 read_run, load_rgb, shown = lod.read_run, lod.load_rgb, lod.shown
 SIDECAR_SCHEMA = lod.SIDECAR_SCHEMA
@@ -323,6 +329,7 @@ def sample_movers(base: Path, cand: Path, mask_dir: Path, out: Path, per_scenari
 
 
 def main(argv: list[str]) -> int:
+    lod.print_load_proof({'edge_classify': SELF_PROOF, 'lod_classify': LOD_PROOF})
     try:
         if argv[:1] == ['sidecars'] and len(argv) in (2, 3) and argv[1:-1] in ([], ['--resume']):
             lod.write_sidecars(Path(argv[-1]), resume=len(argv) == 3)

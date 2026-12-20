@@ -27,6 +27,16 @@ MUTANTS = [
     ('no check of the P log line', r'for marker in \(lod\.PROV_MARKER, P_MARKER\):',
      'for marker in (lod.PROV_MARKER,):'),
     ('masks written under the class E schema', r"^SCHEMA = 'rrect-mask/1'", "SCHEMA = 'edge-mask/2'"),
+    ('a refused capture read as an empty mask', r'^    if row\.mask == lod\.REFUSED_MASK:$', '    if False:'),
+    ('no load proof', r"^    lod\.print_load_proof\(\{'rrect_classify': SELF_PROOF, 'lod_classify': LOD_PROOF\}\)$",
+     '    pass'),
+    ('a load proof without the lod_classify it loaded',
+     r"^    lod\.print_load_proof\(\{'rrect_classify': SELF_PROOF, 'lod_classify': LOD_PROOF\}\)$",
+     "    lod.print_load_proof({'rrect_classify': SELF_PROOF})"),
+    ('a load proof naming the lod_classify beside the tool', r'^lod, LOD_PROOF = _load_lod\(\)$',
+     "lod, _loaded = _load_lod()\nLOD_PROOF = (str(Path(__file__).resolve().parent/'lod_classify.py'), _loaded[1])"),
+    ('a load proof of other bytes', r'^SELF_PROOF = lod\.source_proof\(__file__, Path\(__file__\)\.read_bytes\(\)\)$',
+     "SELF_PROOF = lod.source_proof(__file__, b'')"),
 ]
 
 

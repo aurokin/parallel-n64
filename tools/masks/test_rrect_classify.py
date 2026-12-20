@@ -18,6 +18,7 @@ RRECT_CLASSIFY_UNDER_TEST names the tool (default rrect_classify.py beside this 
 import importlib.util
 import os
 import unittest
+import unittest.mock
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -56,11 +57,12 @@ class Fixture(lodtest.Fixture):
     def prov_run(self, images, mode='on', scale='4x', env=None, log=LOG, **kw):
         return self.run_dir('prov', images, mode, scale, env={**NT, **TAINT} if env is None else env, log=log, **kw)
 
-    def masks(self, base=None, mode='on', scale='4x', taints=None):
+    def masks(self, base=None, mode='on', scale='4x', taints=None, refused=()):
         images = self.base if base is None else base
         b = self.run_dir('base', images, mode, scale, env=NT, core='base-core')
         p = self.prov_run(images, mode, scale)
         self.sidecars(p, self.region(self.KEYS) if taints is None else taints)
+        self.refuse(p, refused)
         out = self.root/'mask'
         rc, _, err = self.call('mask', b, p, out)
         self.assertEqual(rc, 0, err)
@@ -139,6 +141,19 @@ class Classify(Fixture):
         row = self.report(stdout)[self.KEYS[0]]
         self.assertEqual((row['class'], row['outside_px'], row['outside_bbox']), ('P-OUTSIDE', '1', '0,0,1,1'))
 
+    def test_a_capture_sidecars_refused_gets_a_refused_row_and_a_mover_there_is_p_no_mask(self):
+        # The boot frame before the first RDP frame (zzb0's pm-matrix-01-kmr-00-e0-boot-pre-init@3): no dump, so no
+        # taint, so nothing is predicted for it; an empty mask would say no clamped tap is predicted there.
+        b, out = self.masks(refused={self.KEYS[1]})
+        meta = lodtest.json.loads((out/'mask.json').read_text())
+        self.assertEqual([r['capture'] for r in meta['refused']], [f'{self.KEYS[1][0]}@{self.KEYS[1][1]}'])
+        self.assertEqual(self.report((out/'index.tsv').read_text())[self.KEYS[1]]['mask'], 'refused')
+        (y0, x0) = REGION[0].start, REGION[1].start
+        rc, stdout, err = self.classify(self.changed(self.base, (self.KEYS[1], y0, x0)), b, out)
+        self.assertEqual(rc, 2, err)
+        row = self.report(stdout)[self.KEYS[1]]
+        self.assertEqual((row['class'], row['reason']), ('P-NO-MASK', rrect.lod.REFUSED_PROBLEM))
+
     def test_any_1x_mover_is_forbidden(self):
         b = self.run_dir('base', self.base, 'on', '1x', env=NT, core='base-core')
         rc, stdout, err = self.classify(self.changed(self.base, (self.KEYS[0], 0, 0)), b, '-', mode='on', scale='1x')
@@ -187,6 +202,28 @@ class Sample(Fixture):
         self.assertEqual([r.split('\t')[0] for r in rows], [self.KEYS[0][0]])
         crop = np.asarray(Image.open(self.root/'sample'/rows[0].split('\t')[2]))
         self.assertEqual(crop.shape[:2], (H * 4, (3 * W + 4) * 4))
+
+
+class LoadProof(Fixture):
+    """Every subcommand names on stderr rrect_classify and the lod_classify it loaded, as they ran."""
+
+    def test_every_subcommand_logs_the_classifier_and_its_lod_classify(self):
+        want = {'rrect_classify': lodtest.proof_of(TOOL), 'lod_classify': lodtest.proof_of(rrect.lod.__file__)}
+        b, out = self.masks()
+        _, _, err = self.classify(self.base, b, out)
+        self.assertEqual(lodtest.load_proof(err), want)
+        _, _, err = self.call('bogus')
+        self.assertEqual(lodtest.load_proof(err), want)
+
+    def test_the_logged_lod_classify_is_the_one_loaded_not_the_one_beside(self):
+        copy = self.root/'elsewhere'/'lod_copy.py'
+        copy.parent.mkdir()
+        copy.write_bytes(Path(rrect.lod.__file__).read_bytes() + b'\n# a copy\n')
+        with unittest.mock.patch.dict(os.environ, RRECT_CLASSIFY_LOD=str(copy)):
+            tool = load('rrect_classify_other_lod', TOOL)
+        self.tool = tool
+        _, _, err = self.call('bogus')
+        self.assertEqual(lodtest.load_proof(err)['lod_classify'], lodtest.proof_of(copy))
 
 
 if __name__ == '__main__':

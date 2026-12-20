@@ -30,15 +30,17 @@ mask refuses, writing nothing, unless all of these hold:
   - BASE carries no runner env but COMMON_ENV; TAINT carries exactly BASE's env plus PARALLEL_RDP_HIRES_X=0xa00 and
     PARALLEL_RDP_HIRES_DIAG_DIR; TAINT ran one core and its retroarch.log has both the provenance line and P_MARKER;
   - TAINT reproduces every BASE capture byte for byte and ends in the BASE end state;
-  - every TAINT capture has its sidecar, made for that capture; the two runs' driver/kernel identities agree.
-MASK_DIR (new) gets mask.json (schema SCHEMA, so a class L or E mask directory is refused, and the reverse),
-index.tsv and masks/*.png, as class L's.
+  - every TAINT capture has its sidecar, made for that capture, or the refusal record sidecars wrote for it (a
+    capture older than every dump of its scenario); the two runs' driver/kernel identities agree.
+MASK_DIR (new) gets mask.json (schema SCHEMA, so a class L or E mask directory is refused, and the reverse; and the
+refused captures), index.tsv and masks/*.png, as class L's. A refused capture's row names lod's REFUSED_MASK, never
+an empty mask (which would say no clamped tap is predicted there), so a mover there is P-NO-MASK.
 
 classify lists every capture whose sha256 differs between BASE_RUN and CAND_RUN, in the first class that applies:
 
   P-FORBIDDEN  the capture is 1x or pack off: the clamp is off there, nothing may move.
   P-NO-MASK    MASK_DIR is -, has no row for the capture, or the row is for another scale or mode, or was made
-               against another base capture, or the mask is empty.
+               against another base capture, or sidecars refused the capture, or the mask is empty.
   P-OUTSIDE    at least one differing pixel lies outside the mask.
   P            every differing pixel lies inside the mask.
 
@@ -49,6 +51,9 @@ The limit of class P is class L's: it proves only that nothing moved where no ch
 
 Exit status: 2 if any capture is P-FORBIDDEN, P-NO-MASK or P-OUTSIDE; 1 for unclean input or a refused mask; else 0.
 An empty report exits 0: the result 1x pairs and pack-off pairs must give.
+
+Every subcommand first prints lod_classify's load proof line on stderr, naming this file and the lod_classify it
+loaded (resolved path and sha256 of the bytes that ran): "masks-tools: {...}".
 """
 from __future__ import annotations
 
@@ -75,11 +80,14 @@ def _load_lod():
     # A private module name: this tool's copy of class L's helpers is never the lod_classify another tool imports.
     loader = SourceFileLoader('lod_classify_for_rrect', str(path))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
+    # Run the bytes that are hashed, so the load proof names exactly what ran.
+    source = path.read_bytes()
+    exec(compile(source, str(path), 'exec'), module.__dict__)
+    return module, module.source_proof(path, source)
 
 
-lod = _load_lod()
+lod, LOD_PROOF = _load_lod()
+SELF_PROOF = lod.source_proof(__file__, Path(__file__).read_bytes())
 Unclean = lod.Unclean
 read_run, load_rgb, shown = lod.read_run, lod.load_rgb, lod.shown
 SIDECAR_SCHEMA = lod.SIDECAR_SCHEMA
@@ -148,31 +156,14 @@ def check_mask_inputs(base: Path, taint: Path) -> tuple[dict, dict, dict, dict]:
 
 def make_masks(base: Path, taint: Path, out: Path) -> int:
     bc, tc, br, tr = check_mask_inputs(base, taint)
-    taints = {key: lod.read_sidecar(tc[key]) for key in sorted(bc)}
-    out.mkdir(parents=True, exist_ok=False)
-    (out/'masks').mkdir()
-    rows, nonempty = [], 0
-    for key in sorted(bc):
-        b = bc[key]
-        mask, meta = taints[key]
-        if mask.shape != load_rgb(b.path, b.sha256).shape[:2]:
-            raise Unclean(f'{key[0]}@{key[1]}: sidecar {mask.shape} is not the capture\'s size')
-        name, digest = '-', '-'
-        if mask.any():
-            nonempty += 1
-            name = f'masks/{key[0]}@{key[1]}.png'
-            Image.fromarray(mask.astype(np.uint8) * 255, 'L').save(out/name)
-            digest = hashlib.sha256((out/name).read_bytes()).hexdigest()
-        rows.append((key[0], key[1], b.scale, b.mode, b.sha256, tc[key].sha256, name, digest, int(mask.sum()),
-                     mask.shape[1], mask.shape[0], Path(meta['dump']).name))
-    with (out/'index.tsv').open('w') as f:
-        f.write('\t'.join(INDEX_COLUMNS) + '\n')
-        f.writelines('\t'.join(map(str, r)) + '\n' for r in rows)
+    rows, nonempty, refused, _ = lod.mask_rows(bc, tc, out)
     (out/'mask.json').write_text(json.dumps(dict(
         schema=SCHEMA, base=str(base), taint=str(taint), taint_core_sha256=next(iter(tr.values())).core,
         switch=f'{SWITCH_ENV}={SWITCH:#x}', env=next(iter(br.values())).env, captures=len(rows),
-        nonempty=nonempty), indent=1) + '\n')
-    print(f'{len(rows)} captures, {nonempty} with a non-empty class P taint; masks in {out}', file=sys.stderr)
+        nonempty=nonempty, refused=refused), indent=1) + '\n')
+    print(f'{len(rows)} captures, {nonempty} with a non-empty class P taint'
+          + (f', {len(refused)} refused ({shown(r["capture"] for r in refused)})' if refused else '')
+          + f'; masks in {out}', file=sys.stderr)
     return 0
 
 
@@ -203,6 +194,8 @@ def mask_problem(row, base) -> str:
         return f'the mask is for {row.mode} {row.scale}, the capture is {base.mode} {base.scale}'
     if row.base_sha256 != base.sha256:
         return 'the mask was made against another base capture'
+    if row.mask == lod.REFUSED_MASK:
+        return lod.REFUSED_PROBLEM
     if not row.mask_px:
         return 'the mask is empty: no clamped tap is predicted here'
     return ''
@@ -323,6 +316,7 @@ def sample_movers(base: Path, cand: Path, mask_dir: Path, out: Path, per_scenari
 
 
 def main(argv: list[str]) -> int:
+    lod.print_load_proof({'rrect_classify': SELF_PROOF, 'lod_classify': LOD_PROOF})
     try:
         if argv[:1] == ['sidecars'] and len(argv) in (2, 3) and argv[1:-1] in ([], ['--resume']):
             lod.write_sidecars(Path(argv[-1]), resume=len(argv) == 3)

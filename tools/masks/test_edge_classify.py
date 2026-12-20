@@ -19,6 +19,7 @@ EDGE_CLASSIFY_UNDER_TEST names the tool (default edge_classify.py beside this fi
 import importlib.util
 import os
 import unittest
+import unittest.mock
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -178,6 +179,28 @@ class Sample(Fixture):
         self.assertEqual([r.split('\t')[0] for r in rows], [self.KEYS[0][0]])
         crop = np.asarray(Image.open(self.root/'sample'/rows[0].split('\t')[2]))
         self.assertEqual(crop.shape[:2], (H * 4, (3 * W + 4) * 4))
+
+
+class LoadProof(Fixture):
+    """Every subcommand names on stderr edge_classify and the lod_classify it loaded, as they ran."""
+
+    def test_every_subcommand_logs_the_classifier_and_its_lod_classify(self):
+        want = {'edge_classify': lodtest.proof_of(TOOL), 'lod_classify': lodtest.proof_of(edge.lod.__file__)}
+        b, out = self.masks()
+        _, _, err = self.classify(self.base, b, out)
+        self.assertEqual(lodtest.load_proof(err), want)
+        _, _, err = self.call('bogus')
+        self.assertEqual(lodtest.load_proof(err), want)
+
+    def test_the_logged_lod_classify_is_the_one_loaded_not_the_one_beside(self):
+        copy = self.root/'elsewhere'/'lod_copy.py'
+        copy.parent.mkdir()
+        copy.write_bytes(Path(edge.lod.__file__).read_bytes() + b'\n# a copy\n')
+        with unittest.mock.patch.dict(os.environ, EDGE_CLASSIFY_LOD=str(copy)):
+            tool = load('edge_classify_other_lod', TOOL)
+        self.tool = tool
+        _, _, err = self.call('bogus')
+        self.assertEqual(lodtest.load_proof(err)['lod_classify'], lodtest.proof_of(copy))
 
 
 if __name__ == '__main__':

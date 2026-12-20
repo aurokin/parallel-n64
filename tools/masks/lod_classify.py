@@ -32,7 +32,9 @@ empty sidecar that says so, so a mover there is explained by no class. It refuse
 scanout, downscaling with previous-frame blending, a
 1x scanout whose filters take the fetch-bug path (YScale below 1; not measured), and a scanout above 4x with any
 VI filter on (8x alone measured narrower than the table). Where the VI draws nothing, the
-previous scanout's drawn pixels persist and carry its taint, dilated by its own footprint.
+previous scanout's drawn pixels persist and carry its taint, dilated by its own footprint. A capture older than
+every dump of its scenario (a boot frame before the game's first RDP frame: the core dumps no scanout before it) has
+no taint to map: it gets a refusal record (<capture>.taint-refused.json) instead of a sidecar, and the run goes on.
 
 mask refuses, writing nothing, unless all of these hold:
   - BASE and PROV hold the same scenarios and capture checkpoints, every record clean;
@@ -42,10 +44,12 @@ mask refuses, writing nothing, unless all of these hold:
     env (records' env), BASE with none, and PROV's retroarch.log carries PROV_MARKER;
   - PROV reproduces every BASE capture byte for byte and ends in the BASE end state (the provenance core draws
     what the base core draws);
-  - every PROV capture has its sidecar, made for that capture;
+  - every PROV capture has its sidecar, made for that capture, or the refusal record sidecars wrote for it;
   - the two runs' driver/kernel identities agree (gates/hostenv.py; a field missing on a run only warns).
-MASK_DIR (new) gets mask.json (provenance), index.tsv (one row per capture, empty masks included) and masks/*.png
-(8-bit, 255 = in the mask; written only when the mask is not empty).
+MASK_DIR (new) gets mask.json (provenance, and the refused captures), index.tsv (one row per capture, empty masks
+included) and masks/*.png (8-bit, 255 = in the mask; written only when the mask is not empty). A refused capture's
+row names REFUSED_MASK, never an empty mask: an empty mask says no change is predicted there, a refused capture
+says nothing, so a mover there is L-NO-MASK.
 
 classify lists every capture whose sha256 differs between BASE_RUN and CAND_RUN, one TSV row each, in the first
 of these classes that applies:
@@ -53,7 +57,7 @@ of these classes that applies:
   L-FORBIDDEN  the capture's lane is pack-off, or its scale is 1x: nothing may move there, mask or not.
   L-NO-MASK    the capture is not in the predicted set: MASK_DIR has no row for it, or the row is for another
                scale or mode, or was made against another base capture (its base_sha256 is not this BASE capture's),
-               or the mask is empty.
+               or sidecars refused the capture, or the mask is empty.
   L-OUTSIDE    at least one pixel that differs (any channel, any amount) lies outside the mask.
   L            every pixel that differs lies inside the mask.
 
@@ -69,6 +73,12 @@ to N (default 6) crops of base | candidate | taint around tainted movers, with i
 
 Exit status: 2 if any capture is L-FORBIDDEN, L-OUTSIDE or L-NO-MASK; 1 for unclean input (or a refused mask or
 sidecar); else 0. An empty report (no movers) exits 0: that is the result pack-off and 1x lane pairs must give.
+
+Load proof: every subcommand (and a usage error) first prints one line on stderr naming each classifier module the
+run loaded, its resolved path and the sha256 of the bytes that ran (LOAD_PROOF; rrect_classify and edge_classify
+print theirs with the lod_classify they loaded):
+  masks-tools: {"lod_classify": {"path": "/abs/lod_classify.py", "sha256": "<64 hex>"}}
+state_gate.py's capture_class checks this line in the classify log against the declared tools.
 """
 from __future__ import annotations
 
@@ -101,10 +111,31 @@ INDEX_COLUMNS = ('scenario', 'after_frames', 'scale', 'mode', 'base_sha256', 'pr
 REPORT_COLUMNS = ('scenario', 'after_frames', 'class', 'changed_px', 'max_delta', 'scale', 'mode', 'mask_px',
                   'inside_px', 'outside_px', 'outside_bbox', 'mask_sha256', 'reason')
 SHOWN = 5
+LOAD_PROOF = 'masks-tools:'
+
+
+def source_proof(path, source: bytes) -> tuple[str, str]:
+    """(resolved path, sha256) of a classifier module, from the very bytes that ran."""
+    return str(Path(path).resolve()), hashlib.sha256(source).hexdigest()
+
+
+# This file as it ran: read again at import, just after Python compiled it from the same path.
+SELF_PROOF = source_proof(__file__, Path(__file__).read_bytes())
+
+
+def print_load_proof(modules: dict[str, tuple[str, str]]) -> None:
+    """The load proof line (module docstring) for {tree name: (resolved path, sha256)}."""
+    print(f'{LOAD_PROOF} ' + json.dumps({name: {'path': path, 'sha256': digest}
+                                         for name, (path, digest) in sorted(modules.items())}), file=sys.stderr)
 
 
 class Unclean(Exception):
     pass
+
+
+class NoDump(Unclean):
+    """A capture older than every provenance dump of its scenario: no scanout to map (write_sidecars refuses that
+    capture alone)."""
 
 
 class Capture(NamedTuple):
@@ -211,6 +242,9 @@ def check_mask_inputs(base: Path, prov: Path) -> tuple[dict, dict, dict, dict]:
 def read_sidecar(cap: Capture) -> tuple[np.ndarray, dict]:
     """A capture's taint sidecar (write_sidecars), checked against the capture and its own record."""
     png, meta = Path(str(cap.path) + SIDECAR_SUFFIX), Path(str(cap.path) + '.taint.json')
+    if refusal_path(cap.path).is_file():
+        reason = json.loads(refusal_path(cap.path).read_text()).get('reason')
+        raise Unclean(f'{cap.path}: sidecars refused it ({reason}); this mask takes no refused capture')
     if not png.is_file() or not meta.is_file():
         raise Unclean(f'{cap.path} has no taint sidecar ({png.name}); run `lod_classify.py sidecars` on the '
                       'provenance run')
@@ -222,16 +256,38 @@ def read_sidecar(cap: Capture) -> tuple[np.ndarray, dict]:
     return np.asarray(Image.open(png).convert('L')) > 0, m
 
 
-def make_masks(base: Path, prov: Path, out: Path) -> int:
-    bc, pc, br, pr = check_mask_inputs(base, prov)
-    taints = {key: read_sidecar(pc[key]) for key in sorted(bc)}
+def read_taint(cap: Capture) -> tuple[np.ndarray | None, dict]:
+    """read_sidecar, or (None, the record) for a capture write_sidecars refused (refusal_path)."""
+    ref = refusal_path(cap.path)
+    if not ref.is_file():
+        return read_sidecar(cap)
+    m = json.loads(ref.read_text())
+    if m.get('schema') != REFUSED_SCHEMA or m.get('capture_sha256') != cap.sha256:
+        raise Unclean(f'{ref} is not this capture\'s refusal record')
+    if Path(str(cap.path) + SIDECAR_SUFFIX).exists():
+        raise Unclean(f'{cap.path} has both a taint sidecar and a refusal record')
+    return None, m
+
+
+def mask_rows(bc: dict, pc: dict, out: Path) -> tuple[list, int, list, dict]:
+    """Makes MASK_DIR out with masks/*.png and returns (index.tsv rows, non-empty count, refused, sidecar records)
+    for every capture. A capture write_sidecars refused gets a REFUSED_MASK row without pixels and an entry in
+    refused: never an empty mask, which would say that no change is predicted there. mask_problem names the refusal,
+    so a mover there gets its class's no-mask class and blocks. Shared by every class whose masks take refusals."""
+    taints = {key: read_taint(pc[key]) for key in sorted(bc)}
     out.mkdir(parents=True, exist_ok=False)
     (out/'masks').mkdir()
-    rows, nonempty = [], 0
+    rows, nonempty, refused = [], 0, []
     for key in sorted(bc):
         b = bc[key]
         mask, meta = taints[key]
-        if mask.shape != load_rgb(b.path, b.sha256).shape[:2]:
+        shape = load_rgb(b.path, b.sha256).shape[:2]
+        if mask is None:
+            refused.append(dict(capture=f'{key[0]}@{key[1]}', reason=meta.get('reason')))
+            rows.append((key[0], key[1], b.scale, b.mode, b.sha256, pc[key].sha256, REFUSED_MASK, '-', 0,
+                         shape[1], shape[0], '-'))
+            continue
+        if mask.shape != shape:
             raise Unclean(f'{key[0]}@{key[1]}: sidecar {mask.shape} is not the capture\'s size')
         name, digest = '-', '-'
         if mask.any():
@@ -244,11 +300,19 @@ def make_masks(base: Path, prov: Path, out: Path) -> int:
     with (out/'index.tsv').open('w') as f:
         f.write('\t'.join(INDEX_COLUMNS) + '\n')
         f.writelines('\t'.join(map(str, r)) + '\n' for r in rows)
+    return rows, nonempty, refused, {key: meta for key, (_, meta) in taints.items()}
+
+
+def make_masks(base: Path, prov: Path, out: Path) -> int:
+    bc, pc, br, pr = check_mask_inputs(base, prov)
+    rows, nonempty, refused, metas = mask_rows(bc, pc, out)
     (out/'mask.json').write_text(json.dumps(dict(
         schema=SCHEMA, base=str(base), provenance=str(prov), provenance_core_sha256=next(iter(pr.values())).core,
-        switch=f'{PROV_ENV}={PROV_BIT}', captures=len(rows), nonempty=nonempty,
-        unattributable=[f'{k[0]}@{k[1]}' for k in sorted(bc) if taints[k][1].get('unattributable')]), indent=1) + '\n')
-    print(f'{len(rows)} captures, {nonempty} with a non-empty LOD-change taint; masks in {out}', file=sys.stderr)
+        switch=f'{PROV_ENV}={PROV_BIT}', captures=len(rows), nonempty=nonempty, refused=refused,
+        unattributable=[f'{k[0]}@{k[1]}' for k in sorted(bc) if metas[k].get('unattributable')]), indent=1) + '\n')
+    print(f'{len(rows)} captures, {nonempty} with a non-empty LOD-change taint'
+          + (f', {len(refused)} refused ({shown(r["capture"] for r in refused)})' if refused else '')
+          + f'; masks in {out}', file=sys.stderr)
     return 0
 
 
@@ -266,6 +330,12 @@ PROV_DIR_RE = re.compile(re.escape(PROV_MARKER) + r' \([^)]*\), dump (.+) \((tai
 DUMP_MAGIC = 0x564f5250
 SIDECAR_SCHEMA = 'lod-taint/1'
 SIDECAR_SUFFIX = '.taint.png'
+# A capture older than every dump of its scenario gets this record instead of a sidecar (write_sidecars), and its
+# index.tsv row names REFUSED_MASK instead of a mask file (mask_rows).
+REFUSED_SCHEMA = 'lod-taint-refused/1'
+REFUSED_SUFFIX = '.taint-refused.json'
+REFUSED_MASK = 'refused'
+REFUSED_PROBLEM = 'sidecars refused the capture (no provenance dump before it): nothing is predicted for it'
 # rdp_common.hpp
 VI_H_OFFSET = {False: 108, True: 128}
 VI_V_OFFSET = {False: 34, True: 44}
@@ -570,13 +640,23 @@ def dump_at(dumps: list[Path], capture: Path) -> tuple[Path, Path | None]:
     t = capture.stat().st_mtime_ns
     before = [p for p in dumps if p.stat().st_mtime_ns <= t]
     if not before:
-        raise Unclean(f'{capture}: no provenance dump was written before it')
+        raise NoDump(f'{capture}: no provenance dump was written before it')
     return before[-1], (before[-2] if len(before) > 1 else None)
 
 
+def refusal_path(capture: Path) -> Path:
+    return Path(str(capture) + REFUSED_SUFFIX)
+
+
 def sidecar_current(capture: Path, sha: str, dirs: list[Path]) -> bool:
-    """Whether the capture's sidecar is its own and was made from a dump in one of dirs (the directories the
-    scenario's retroarch.log names now: a scenario the runner ran again names new ones)."""
+    """Whether the capture's sidecar, or its refusal record, is its own and was made from a dump in one of dirs (the
+    directories the scenario's retroarch.log names now: a scenario the runner ran again names new ones). A refusal
+    names no dump; it must have been made with these very dirs."""
+    ref = refusal_path(capture)
+    if ref.is_file():
+        m = json.loads(ref.read_text())
+        return (m.get('schema') == REFUSED_SCHEMA and m.get('capture_sha256') == sha
+                and m.get('dirs') == [str(d) for d in dirs])
     png, meta = Path(str(capture) + SIDECAR_SUFFIX), Path(str(capture) + '.taint.json')
     if not png.is_file() or not meta.is_file():
         return False
@@ -586,14 +666,54 @@ def sidecar_current(capture: Path, sha: str, dirs: list[Path]) -> bool:
             and m.get('sidecar_sha256') == hashlib.sha256(png.read_bytes()).hexdigest())
 
 
+def capture_sidecar(capture: Path, sha: str, cur: Path, prev: Path | None) -> int:
+    """Writes the capture's sidecar from the dump of the scanout it shows (cur) and the one before it (prev); returns
+    its tainted pixel count."""
+    d = load_dump(cur)
+    cap_h, cap_w = np.asarray(Image.open(capture)).shape[:2]
+    if why := unattributable(d):
+        png = Path(str(capture) + SIDECAR_SUFFIX)
+        Image.fromarray(np.zeros((cap_h, cap_w), np.uint8), 'L').save(png)
+        meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=sha, dump=str(cur),
+                    previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
+                    reduction=None, taint_px=0, unattributable=why,
+                    sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(), vi=None)
+        Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
+        return 0
+    taint, g = presented_taint(d, load_dump(prev) if prev else None)
+    ph, pw = taint.shape
+    if ph % cap_h or pw % cap_w:
+        raise Unclean(f'{capture}: capture {cap_w}x{cap_h} is not an integer reduction of the presented '
+                      f'{pw}x{ph} image')
+    # The frontend reduces the presented image by (pw / cap_w, ph / cap_h): a capture pixel may show any
+    # presented pixel of its block.
+    side = block_any(taint, ph // cap_h, pw // cap_w)
+    png = Path(str(capture) + SIDECAR_SUFFIX)
+    Image.fromarray(side.astype(np.uint8) * 255, 'L').save(png)
+    meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=sha, dump=str(cur),
+                previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
+                reduction=[pw // cap_w, ph // cap_h], taint_px=int(side.sum()),
+                sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(),
+                vi={x: g[x] for x in ('k', 'h_start', 'h_end', 'v_start', 'v_res', 'x_start', 'x_add',
+                                      'y_start', 'y_add', 'crop', 'downscale', 'blend_previous',
+                                      'gamma_dither', 'filters', 'footprint')})
+    Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
+    return meta['taint_px']
+
+
 def write_sidecars(run: Path, resume: bool = False) -> int:
     """A sidecar beside every capture of a provenance run; returns the number of captures with one. With resume,
     a scenario whose sidecars are all current (sidecar_current) keeps them and needs no dumps: a resumed lane
-    removed the dumps of the scenarios it had finished."""
+    removed the dumps of the scenarios it had finished.
+
+    A capture older than every dump of its scenario gets a refusal record (refusal_path) instead, and the run goes
+    on: the core dumps a scanout only once a primitive pass bound the provenance buffers and the VI scanned a
+    non-empty range, so a boot capture before the game's first RDP frame has none to map. Every other Unclean still
+    stops the run."""
     path = run/'results.jsonl'
     if not path.is_file():
         raise Unclean(f'{path} is missing')
-    rows = []
+    done, refused = [], []
     for line in path.read_text().splitlines():
         r = json.loads(line)
         points = [cp for cp in r['checkpoints'] if cp.get('capture_path')]
@@ -602,45 +722,30 @@ def write_sidecars(run: Path, resume: bool = False) -> int:
         if not dirs:
             raise Unclean(f'{r["scenario"]}: {log} names no provenance dump directory')
         if resume and all(sidecar_current(run/cp['capture_path'], cp['capture_sha256'], dirs) for cp in points):
-            rows.extend((r['scenario'], cp['after_frames'], None, None) for cp in points)
+            for cp in points:
+                key = f'{r["scenario"]}@{cp["after_frames"]}'
+                (refused if refusal_path(run/cp['capture_path']).is_file() else done).append(key)
             continue
         dumps = sorted((p for d in dirs for p in d.glob('frame-*.bin')), key=lambda p: p.stat().st_mtime_ns)
         for cp in points:
-            capture = run/cp['capture_path']
-            cur, prev = dump_at(dumps, capture)
-            d = load_dump(cur)
-            cap_h, cap_w = np.asarray(Image.open(capture)).shape[:2]
-            if why := unattributable(d):
-                png = Path(str(capture) + SIDECAR_SUFFIX)
-                Image.fromarray(np.zeros((cap_h, cap_w), np.uint8), 'L').save(png)
-                meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=cp['capture_sha256'], dump=str(cur),
-                            previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
-                            reduction=None, taint_px=0, unattributable=why,
-                            sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(), vi=None)
-                Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
-                rows.append((r['scenario'], cp['after_frames'], 0, cur.name))
+            capture, key = run/cp['capture_path'], f'{r["scenario"]}@{cp["after_frames"]}'
+            try:
+                cur, prev = dump_at(dumps, capture)
+            except NoDump as e:
+                for stale in (Path(str(capture) + SIDECAR_SUFFIX), Path(str(capture) + '.taint.json')):
+                    stale.unlink(missing_ok=True)
+                refusal_path(capture).write_text(json.dumps(dict(
+                    schema=REFUSED_SCHEMA, capture_sha256=cp['capture_sha256'], dump=None,
+                    dirs=[str(d) for d in dirs], reason=str(e)), indent=1) + '\n')
+                refused.append(key)
                 continue
-            taint, g = presented_taint(d, load_dump(prev) if prev else None)
-            ph, pw = taint.shape
-            if ph % cap_h or pw % cap_w:
-                raise Unclean(f'{capture}: capture {cap_w}x{cap_h} is not an integer reduction of the presented '
-                              f'{pw}x{ph} image')
-            # The frontend reduces the presented image by (pw / cap_w, ph / cap_h): a capture pixel may show any
-            # presented pixel of its block.
-            side = block_any(taint, ph // cap_h, pw // cap_w)
-            png = Path(str(capture) + SIDECAR_SUFFIX)
-            Image.fromarray(side.astype(np.uint8) * 255, 'L').save(png)
-            meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=cp['capture_sha256'], dump=str(cur),
-                        previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
-                        reduction=[pw // cap_w, ph // cap_h], taint_px=int(side.sum()),
-                        sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(),
-                        vi={x: g[x] for x in ('k', 'h_start', 'h_end', 'v_start', 'v_res', 'x_start', 'x_add',
-                                              'y_start', 'y_add', 'crop', 'downscale', 'blend_previous',
-                                              'gamma_dither', 'filters', 'footprint')})
-            Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
-            rows.append((r['scenario'], cp['after_frames'], meta['taint_px'], cur.name))
-    print(f'{len(rows)} sidecars in {run}', file=sys.stderr)
-    return len(rows)
+            refusal_path(capture).unlink(missing_ok=True)
+            capture_sidecar(capture, cp['capture_sha256'], cur, prev)
+            done.append(key)
+    print(f'{len(done)} sidecars in {run}'
+          + (f'; {len(refused)} refused (no provenance dump before the capture): {" ".join(refused)}'
+             if refused else ''), file=sys.stderr)
+    return len(done)
 
 
 # ------------------------------------------------------------------ classify
@@ -655,7 +760,7 @@ class MaskRow(NamedTuple):
     shape: tuple
 
     def pixels(self, root: Path) -> np.ndarray:
-        if self.mask == '-':
+        if self.mask in ('-', REFUSED_MASK):
             return np.zeros(self.shape, bool)
         path = root/self.mask
         if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != self.mask_sha256:
@@ -688,6 +793,8 @@ def mask_problem(row: MaskRow | None, base: Capture) -> str:
         return f'the mask is for {row.mode} {row.scale}, the capture is {base.mode} {base.scale}'
     if row.base_sha256 != base.sha256:
         return 'the mask was made against another base capture'
+    if row.mask == REFUSED_MASK:
+        return REFUSED_PROBLEM
     if not row.mask_px:
         return 'the mask is empty: no LOD change is predicted here'
     return ''
@@ -834,6 +941,7 @@ def sample_movers(base: Path, cand: Path, mask_dir: Path, out: Path, per_scenari
 
 
 def main(argv: list[str]) -> int:
+    print_load_proof({'lod_classify': SELF_PROOF})
     try:
         if argv[:1] == ['sidecars'] and len(argv) in (2, 3) and argv[1:-1] in ([], ['--resume']):
             write_sidecars(Path(argv[-1]), resume=len(argv) == 3)

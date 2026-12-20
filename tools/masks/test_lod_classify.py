@@ -5,6 +5,9 @@
 - mark an interlaced scanout above 1x unattributable (an empty sidecar that says so: no class explains a mover
   there) and refuse a 1x one as before; without the guard, or with it at 1x too, those tests fail;
 - on resume, keep only sidecars made from the dumps the scenario's log names now;
+- give a capture older than every dump (no RDP frame yet) a refusal record instead of aborting, keep that record on
+  resume, and turn it into a refused mask row, never an empty mask, so a mover there is L-NO-MASK (NoDumpMutants:
+  the half-revert and the mutant each fail these tests);
 - build a capture's LOD-change mask only from the taint sidecar of a provenance run of one core that draws every
   base capture byte for byte, ran with exactly the provenance switch and its dump directory and logged it, on the
   base's driver identity; and never for a pack-off or 1x lane;
@@ -121,6 +124,21 @@ class Fixture(unittest.TestCase):
                     dump='/runs/prov-dumps/1-2/frame-000001.bin', taint_px=int(taint.sum()),
                     sidecar_sha256=sha(png))))
 
+    def refuse(self, run, keys):
+        """Refusal records in place of the sidecars of keys, as write_sidecars writes them for a capture older than
+        every dump."""
+        lod = getattr(self.tool, 'lod', self.tool)
+        for line in (run/'results.jsonl').read_text().splitlines():
+            r = json.loads(line)
+            for p in r['checkpoints']:
+                if (r['scenario'], p['after_frames']) in keys:
+                    cap = run/p['capture_path']
+                    for f in (str(cap) + '.taint.png', str(cap) + '.taint.json'):
+                        Path(f).unlink(missing_ok=True)
+                    lod.refusal_path(cap).write_text(json.dumps(dict(
+                        schema=lod.REFUSED_SCHEMA, capture_sha256=p['capture_sha256'], dump=None,
+                        dirs=['/runs/prov-dumps/1-2'], reason=f'{cap}: no provenance dump was written before it')))
+
     @staticmethod
     def region(keys):
         taint = np.zeros((H, W), bool)
@@ -145,12 +163,14 @@ class Fixture(unittest.TestCase):
             rc = self.tool.main([str(a) for a in argv])
         return rc, out.getvalue(), err.getvalue()
 
-    def masks(self, base=None, mode='on', scale='4x', taints=None):
-        """Base and provenance runs and their mask directory; returns (base run, mask dir)."""
+    def masks(self, base=None, mode='on', scale='4x', taints=None, refused=()):
+        """Base and provenance runs and their mask directory, with refusal records for the keys in refused; returns
+        (base run, mask dir)."""
         images = self.base if base is None else base
         b = self.run_dir('base', images, mode, scale, core='base-core')
         p = self.prov_run(images, mode, scale)
         self.sidecars(p, self.region(self.KEYS) if taints is None else taints)
+        self.refuse(p, refused)
         out = self.root/'mask'
         rc, _, err = self.call('mask', b, p, out)
         self.assertEqual(rc, 0, err)
@@ -182,6 +202,16 @@ class Mask(Fixture):
         empty = [r for r in rows if r.startswith('mk64-1\t')]
         self.assertEqual(len(empty), 1)
         self.assertIn('\t-\t-\t0\t', empty[0])
+
+    def test_a_refused_capture_gets_a_refused_row_never_an_empty_mask(self):
+        _, out = self.masks(refused={self.KEYS[1]})
+        rows = self.report((out/'index.tsv').read_text())
+        self.assertEqual((rows[self.KEYS[1]]['mask'], rows[self.KEYS[1]]['mask_px'], rows[self.KEYS[1]]['dump']),
+                         ('refused', '0', '-'))
+        self.assertEqual(rows[self.KEYS[0]]['mask_px'], str(4 * 6))
+        meta = json.loads((out/'mask.json').read_text())
+        self.assertEqual([r['capture'] for r in meta['refused']], ['mk64-1@300'])
+        self.assertIn('no provenance dump was written before it', meta['refused'][0]['reason'])
 
     def refused(self, why, prov=None, prov_env=PROV, prov_log=MARKER.format('/runs/prov-dumps/1-2'), base_env=None,
                 mode='on', scale='4x', prov_host='host-a', prov_cores=None, prov_end='end', sidecars=True,
@@ -303,6 +333,14 @@ class Classify(Fixture):
         rc, rows, err = self.classify(self.changed(self.base, (self.KEYS[1], 2, 3)), base_run, masks)
         self.assertEqual(rc, 2, err)
         self.assertEqual(rows[self.KEYS[1]]['class'], 'L-NO-MASK')
+
+    def test_a_mover_on_a_refused_capture_is_l_no_mask(self):
+        # Inside where a mask would be: a refused capture predicts nothing, so it explains no mover.
+        base_run, masks = self.masks(refused={self.KEYS[1]})
+        rc, rows, err = self.classify(self.changed(self.base, (self.KEYS[1], 2, 3)), base_run, masks)
+        self.assertEqual(rc, 2, err)
+        self.assertEqual((rows[self.KEYS[1]]['class'], rows[self.KEYS[1]]['reason']),
+                         ('L-NO-MASK', self.tool.REFUSED_PROBLEM))
 
     def test_a_mask_made_against_another_base_capture_explains_nothing(self):
         # The masks come from an older base whose mk64 capture differed; the mask covers the mover all the same.
@@ -555,6 +593,49 @@ class Sidecars(unittest.TestCase):
         mask, meta = self.sidecar(cap)
         self.assertEqual((self.only(mask), Path(meta['dump']).parent), ([(62, 60)], again))
 
+    def test_a_capture_older_than_every_dump_refuses_itself_alone(self):
+        # A boot capture taken before the core's first dump (no RDP frame yet) has nothing to map: it gets a refusal
+        # record, the run goes on, and a resumed run keeps the record (and the other sidecar) without the dumps.
+        self.at(write_dump(self.dumps/'frame-000001.bin', [(0, 10, 10)]), 1000)
+        cap3, cap300 = self.prov_run(frames=(3, 300))
+        self.at(cap3, 500)
+        self.at(cap300, 2000)
+        rc, err = self.write()
+        self.assertEqual(rc, 0, err)
+        self.assertIn('1 sidecars in', err)
+        self.assertIn('1 refused (no provenance dump before the capture): pm-1@3', err)
+        record = json.loads(self.tool.refusal_path(cap3).read_text())
+        self.assertEqual((record['schema'], record['dump'], record['dirs']),
+                         (self.tool.REFUSED_SCHEMA, None, [str(self.dumps)]))
+        self.assertIn('no provenance dump was written before it', record['reason'])
+        self.assertFalse(Path(str(cap3) + '.taint.png').exists())
+        self.assertFalse(self.tool.refusal_path(cap300).exists())
+        self.assertEqual(self.only(self.sidecar(cap300)[0]), [(22, 20)])
+        before = {p: p.read_bytes() for p in (self.tool.refusal_path(cap3), Path(str(cap300) + '.taint.png'),
+                                              Path(str(cap300) + '.taint.json'))}
+        shutil.rmtree(self.dumps)
+        rc, err = self.write(resume=True)
+        self.assertEqual(rc, 0, err)
+        self.assertIn('1 refused (no provenance dump before the capture): pm-1@3', err)
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+        self.assertFalse(self.tool.refusal_path(cap300).exists())
+
+    def test_a_refusal_made_with_other_dump_directories_is_not_kept_on_resume(self):
+        # The runner ran the scenario again (a new dump directory) and the capture now has a dump before it.
+        self.at(write_dump(self.dumps/'frame-000001.bin', [(0, 10, 10)]), 1000)
+        (cap,) = self.prov_run()
+        self.at(cap, 500)
+        self.assertEqual(self.write()[0], 0)
+        self.assertTrue(self.tool.refusal_path(cap).exists())
+        again = self.root/'dumps/200-1'
+        self.at(write_dump(again/'frame-000001.bin', [(0, 30, 30)]), 100)
+        self.prov_run(dump_dir=again)
+        self.at(cap, 500)
+        rc, err = self.write(resume=True)
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.tool.refusal_path(cap).exists())
+        self.assertEqual(self.only(self.sidecar(cap)[0]), [(62, 60)])
+
 
 # Filter states as Toad Town's VI sets them (status 0x13012: 16-bit, AA mode 0, divot, dither filter) and others.
 TOAD_TOWN = (0x13012, {'aa': 1, 'scale': 1, 'dither_filter': 1, 'divot_filter': 1})
@@ -734,6 +815,108 @@ class InterlacedGuardMutants(unittest.TestCase):
                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
                     self.assertEqual(r.returncode != 0, bool(want),
                                      f'{name}: {test} under {under.name} gave rc {r.returncode}: {r.stdout[-400:]}')
+
+
+class NoDumpMutants(unittest.TestCase):
+    """Each mutant of the no-dump refusal fails the tests written for it, and the tool passes them: without the
+    refusal (the old abort), with the half-revert (resume does not keep a refusal record), and with a refused capture
+    written as an empty mask row (it would read as "nothing predicted here")."""
+
+    MUTANTS = (
+        ('the old abort', r'^            except NoDump as e:$', '            except ZeroDivisionError as e:',
+         ('Sidecars.test_a_capture_older_than_every_dump_refuses_itself_alone',)),
+        ('half-revert: resume ignores refusal records', r'^    if ref\.is_file\(\):$', '    if False:',
+         ('Sidecars.test_a_capture_older_than_every_dump_refuses_itself_alone',)),
+        ('a refused capture as an empty mask row', r"pc\[key\]\.sha256, REFUSED_MASK, '-', 0,",
+         "pc[key].sha256, '-', '-', 0,",
+         ('Mask.test_a_refused_capture_gets_a_refused_row_never_an_empty_mask',
+          'Classify.test_a_mover_on_a_refused_capture_is_l_no_mask')),
+    )
+
+    def test_each_mutant_fails_its_tests(self):
+        if os.environ.get('LOD_CLASSIFY_MUTANT'):
+            self.skipTest('running under a mutant')
+        root = Path(tempfile.mkdtemp(prefix='lod-nodump-mutant-'))
+        self.addCleanup(shutil.rmtree, root)
+        source = TOOL.read_text()
+        for i, (name, pattern, replacement, tests) in enumerate(self.MUTANTS):
+            with self.subTest(mutant=name):
+                mutated, n = re.subn(pattern, replacement, source, flags=re.M)
+                self.assertEqual(n, 1, f'{name}: the pattern no longer matches the tool')
+                tool = root/f'm{i}-lod_classify.py'
+                tool.write_text(mutated)
+                for test in tests:
+                    for under, fails in ((TOOL, False), (tool, True)):
+                        env = dict(os.environ, LOD_CLASSIFY_UNDER_TEST=str(under), LOD_CLASSIFY_MUTANT='1',
+                                   PYTHONDONTWRITEBYTECODE='1')
+                        r = subprocess.run([sys.executable, '-m', 'unittest', f'test_lod_classify.{test}'],
+                                           cwd=GATES, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                           text=True)
+                        self.assertEqual(r.returncode != 0, fails,
+                                         f'{name}: {test} under {under.name} gave rc {r.returncode}: {r.stdout[-400:]}')
+
+
+def load_proof(err):
+    """The one load proof line's {module: {path, sha256}} in a tool's stderr; AssertionError unless exactly one."""
+    lines = [line for line in err.splitlines() if line.startswith('masks-tools: ')]
+    assert len(lines) == 1, f'{len(lines)} load proof lines in:\n{err}'
+    return json.loads(lines[0][len('masks-tools: '):])
+
+
+def proof_of(path):
+    return {'path': str(Path(path).resolve()), 'sha256': sha(path)}
+
+
+class LoadProof(Fixture):
+    """Every subcommand, and a usage error, names on stderr the module that ran: resolved path and sha256."""
+
+    def test_every_subcommand_logs_the_module_that_ran(self):
+        b = self.run_dir('base', self.base, core='base-core')
+        c = self.run_dir('cand', self.base, core='cand-core')
+        for argv in (('classify', b, c, '-'), ('sidecars', self.root/'absent'), ('bogus',)):
+            with self.subTest(argv=argv[0]):
+                _, _, err = self.call_unclean(*argv)
+                self.assertEqual(load_proof(err), {'lod_classify': proof_of(TOOL)})
+
+    def call_unclean(self, *argv):
+        """call() for a subcommand that may raise on its missing input: the load proof is printed before."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = self.tool.main([str(a) for a in argv])
+            except Exception:   # noqa: BLE001 (the input is absent on purpose)
+                rc = None
+        return rc, out.getvalue(), err.getvalue()
+
+
+class LoadProofMutants(unittest.TestCase):
+    """Each mutant of the load proof fails LoadProof, and the tool passes it."""
+
+    MUTANTS = (
+        ('no load proof', r"^    print_load_proof\(\{'lod_classify': SELF_PROOF\}\)$", '    pass'),
+        ('a load proof of other bytes', r'^SELF_PROOF = source_proof\(__file__, Path\(__file__\)\.read_bytes\(\)\)$',
+         "SELF_PROOF = source_proof(__file__, b'')"),
+    )
+
+    def test_each_mutant_fails_load_proof(self):
+        if os.environ.get('LOD_CLASSIFY_MUTANT'):
+            self.skipTest('running under a mutant')
+        root = Path(tempfile.mkdtemp(prefix='lod-proof-mutant-'))
+        self.addCleanup(shutil.rmtree, root)
+        source = TOOL.read_text()
+        for i, (name, pattern, replacement) in enumerate(self.MUTANTS):
+            with self.subTest(mutant=name):
+                mutated, n = re.subn(pattern, replacement, source, flags=re.M)
+                self.assertEqual(n, 1, f'{name}: the pattern no longer matches the tool')
+                tool = root/f'm{i}-lod_classify.py'
+                tool.write_text(mutated)
+                for under, fails in ((TOOL, False), (tool, True)):
+                    env = dict(os.environ, LOD_CLASSIFY_UNDER_TEST=str(under), LOD_CLASSIFY_MUTANT='1',
+                               PYTHONDONTWRITEBYTECODE='1')
+                    r = subprocess.run([sys.executable, '-m', 'unittest', 'test_lod_classify.LoadProof'], cwd=GATES,
+                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    self.assertEqual(r.returncode != 0, fails,
+                                     f'{name}: LoadProof under {under.name} gave rc {r.returncode}: {r.stdout[-400:]}')
 
 
 if __name__ == '__main__':

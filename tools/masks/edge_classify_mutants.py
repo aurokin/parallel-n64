@@ -27,6 +27,15 @@ MUTANTS = [
     ('a clamp-only taint core accepted', r'if E_MARKER_CLAMP_ONLY in text and E_MARKER not in text:', 'if False:'),
     ('the clamp-only log line taken for the E line', r'for marker in \(lod\.PROV_MARKER, E_MARKER\):',
      'for marker in (lod.PROV_MARKER, E_MARKER_CLAMP_ONLY):'),
+    ('no load proof', r"^    lod\.print_load_proof\(\{'edge_classify': SELF_PROOF, 'lod_classify': LOD_PROOF\}\)$",
+     '    pass'),
+    ('a load proof without the lod_classify it loaded',
+     r"^    lod\.print_load_proof\(\{'edge_classify': SELF_PROOF, 'lod_classify': LOD_PROOF\}\)$",
+     "    lod.print_load_proof({'edge_classify': SELF_PROOF})"),
+    ('a load proof naming the lod_classify beside the tool', r'^lod, LOD_PROOF = _load_lod\(\)$',
+     "lod, _loaded = _load_lod()\nLOD_PROOF = (str(Path(__file__).resolve().parent/'lod_classify.py'), _loaded[1])"),
+    ('a load proof of other bytes', r'^SELF_PROOF = lod\.source_proof\(__file__, Path\(__file__\)\.read_bytes\(\)\)$',
+     "SELF_PROOF = lod.source_proof(__file__, b'')"),
 ]
 
 

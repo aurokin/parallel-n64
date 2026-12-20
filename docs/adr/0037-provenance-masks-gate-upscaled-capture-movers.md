@@ -174,7 +174,10 @@ The tool refuses, and so gives no mask for:
   (ADR-0035 section 4) and the footprint probe did not measure it. This
   matters only where a mask exists at factor 1 (section 10);
 - Downsampling on (ADR-0035 section 8);
-- a degenerate frame, and a resample that is not a whole-number reduction.
+- a degenerate frame, and a resample that is not a whole-number reduction;
+- a capture taken before the core dumped any scanout (a boot frame before the
+  game's first RDP frame): sidecars writes it a refusal record and goes on,
+  and the mask gives it a refused row, never an empty mask.
 
 A refused capture is never counted as explained.
 
@@ -274,6 +277,13 @@ The tool that applies section 1 is tracked with tests that show it fails:
   its build included;
 - a footprint table one column narrower, and one column wider, than measured
   fails the probe.
+
+Each classifier also proves what ran. Every subcommand first prints one
+stderr line, `masks-tools: {...}`, naming each classifier module the run
+loaded (the classifier, and the lod_classify it loads) with its resolved
+path and the sha256 of the bytes that ran. A gate that admits movers by a
+class checks that line in the classify log against the tool copies it
+declares (orchestrator, 2026-12-20).
 
 ### 10. Factor 1 with a pack attached: the area-mip fix (class N)
 

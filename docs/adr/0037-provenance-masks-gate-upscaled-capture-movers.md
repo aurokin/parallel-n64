@@ -1,6 +1,7 @@
 # ADR-0037: Provenance masks gate the fixes that move upscaled captures
 
-- Status: Accepted (2026-12-16), amended 2026-12-16 (class E) and 2026-12-20 (class P)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (class E), 2026-12-20 (class P)
+  and 2026-12-20 (class E after `disabled` is narrowed)
 - Date: 2026-12-16
 
 This record is not in force, and no landing may cite a mask rule from it,
@@ -541,3 +542,27 @@ acts with the pack off, P never does.
 - **Tracked since.** The variant and the classifier with its tests and
   mutants are in this repository, as the preamble of this record asks before
   a landing cites a mask rule.
+
+## Amendment 2026-12-20: class E after `disabled` is narrowed
+
+ADR-0035 section 5 step 2 (its amendment of 2026-12-20) snaps every
+copy-mode texture rectangle under either value of the option. That landing
+cites no class: it moves nothing at the shipped default, where its lanes
+run.
+
+- **Class E's copy half marks nothing now.** Its condition needs an
+  unsnapped copy rectangle with no replacement bound, and none is drawn. The
+  condition and the variant's seed stay as the class E amendment states
+  them. They mark the clamp alone.
+- **The `edge` variant's test.** Its copy rectangle is now snapped under
+  both option values. The test checks that the switch neither changes nor
+  taints it at any factor, as for the snapped runs. It no longer shows a
+  copy-T seed, so the two mutants the class E amendment names for the copy
+  rectangle (the copy seed removed, a copy write clearing the taint) are no
+  longer caught by it. They change only a seed that no draw reaches.
+- **A class for the narrowing itself.** None of L, N, E or P covers a
+  change of snap. A lane that gated the narrowing with the option disabled
+  would need one: a sample marked where the snapped and unsnapped draws of a
+  copy rectangle differ in coverage or in the texel copied. Section 3
+  reserves S for the reverse change (step 4: the rectangles the base build
+  snaps). The narrowing defines no such class, and runs no such lane.

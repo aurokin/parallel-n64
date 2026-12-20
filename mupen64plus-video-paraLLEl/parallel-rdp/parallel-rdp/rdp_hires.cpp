@@ -1531,7 +1531,8 @@ void HiresDrawBinding::lift_tex_rect_snap(TriangleSetup &queued_setup, unsigned 
 		return;
 	if (lift.was_snapped && upscaling > 1)
 		rule_counters->texrect_snap_lifts++;
-	// Without a snap only copy-mode rects round up; counted apart.
+	// Counted apart: a round-up without a snap needs a copy-mode rect queued
+	// unsnapped, which build_texture_rectangle_policy no longer builds.
 	if (lift.rounds_up_bottom)
 		(lift.was_snapped ? rule_counters->texrect_bottom_round_ups : rule_counters->texrect_bottom_round_ups_unsnapped)++;
 }

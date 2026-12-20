@@ -11,16 +11,16 @@
 // its own 16-bit colour image, scanned out with every VI filter off.
 //
 // - 1x: the T each native row shows, and the rectangle's texel range.
-// - 2x and 4x unsnapped (native texture rectangles off): every drawn sample
-//   shows a texel inside the 1x range, and the T of its native row at 1x.
-//   Copy mode takes S at the native pixel and T at the native line; with a
-//   fractional T origin, T at the upscaled row would show the next texel row
-//   in the lower rows of each line, past the range in the last one.
+// - 2x and 4x with native texture rectangles off: every sample equals its 1x
+//   pixel. The option no longer unsnaps copy-mode rectangles (ADR-0035
+//   section 5, the narrowing), so these runs draw them snapped, and snapped
+//   rectangles take their span edges and first S from the native line. When
+//   the option unsnapped them, this test checked the weaker property of that
+//   path: every drawn sample inside the 1x texel range, on its native row's T.
 // - 4x snapped (native texture rectangles on, the default): the image is
 //   pinned by a digest per case, and the integer-edge case equals 1x pixel for
-//   pixel. Snapped rectangles take their span edges and first S from the
-//   native line, so they draw 1x scaled (emu.unit.tex_rect_copy_snap_lavapipe
-//   checks that equality).
+//   pixel (emu.unit.tex_rect_copy_snap_lavapipe checks that equality for
+//   every case).
 //
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
@@ -265,40 +265,25 @@ uint64_t digest(const Samples &s)
 	return h;
 }
 
-// Unsnapped: every drawn sample inside the 1x texel range, on its native row's T.
-void check_unsnapped(const std::string &where, const Samples &s, const Native &n, unsigned scale)
+// Every sample equals the 1x pixel of its native pixel.
+void check_equals_1x(const std::string &where, const Samples &s, const Samples &native, unsigned scale)
 {
-	unsigned drawn = 0, outside = 0, off_row = 0;
-	std::string first_outside, first_off_row;
+	unsigned differ = 0;
+	std::string first;
 	for (unsigned y = 0; y < s.height; y++)
 		for (unsigned x = 0; x < s.width; x++)
 		{
-			const Texel &t = s.at(x, y);
-			if (!t.drawn())
+			const Texel &got = s.at(x, y), &want = native.at(x / scale, y / scale);
+			if (got == want)
 				continue;
-			drawn++;
-			const bool out_of_range = t.s < n.s_lo || t.s > n.s_hi || t.t < n.t_lo || t.t > n.t_hi;
-			auto row = n.row_t.find(y / scale);
-			const bool wrong_row = row != n.row_t.end() && row->second != t.t;
-			if (!out_of_range && !wrong_row)
-				continue;
-			const std::string at = " (first at sample " + std::to_string(x) + "," + std::to_string(y) + ": texel " +
-			                       std::to_string(t.s) + "," + std::to_string(t.t) + ")";
-			if (out_of_range && !outside++)
-				first_outside = at;
-			if (wrong_row && !off_row++)
-				first_off_row = at;
+			if (!differ++)
+				first = " (first at sample " + std::to_string(x) + "," + std::to_string(y) + ": texel " +
+				        std::to_string(got.s) + "," + std::to_string(got.t) + ", 1x shows " + std::to_string(want.s) +
+				        "," + std::to_string(want.t) + ")";
 		}
-	printf("%s: %u samples drawn, %u outside S %d..%d T %d..%d, %u off their native row's T\n", where.c_str(), drawn,
-	       outside, n.s_lo, n.s_hi, n.t_lo, n.t_hi, off_row);
-	if (!drawn)
-		fail(where + ": nothing drawn");
-	if (outside)
-		fail(where + ": " + std::to_string(outside) + " samples show a texel outside the rectangle's 1x texel range" +
-		     first_outside);
-	if (off_row)
-		fail(where + ": " + std::to_string(off_row) + " samples show a T other than their native row's at 1x" +
-		     first_off_row);
+	printf("%s: %u samples differ from their 1x pixel\n", where.c_str(), differ);
+	if (differ)
+		fail(where + ": " + std::to_string(differ) + " samples differ from their 1x pixel" + first);
 }
 
 // A Vulkan device per run: lavapipe keeps the compiled pipelines of every
@@ -439,19 +424,12 @@ int main()
 					snprintf(buf, sizeof(buf), ": digest 0x%016" PRIx64 ", pinned 0x%016" PRIx64, d, c.snapped_digest);
 					fail(where + buf);
 				}
+				// Integer edges: every sample equals its 1x pixel, which checks the mapping.
 				if (i == 0)
-				{
-					// Integer edges: every sample equals its 1x pixel, which checks the mapping.
-					unsigned differ = 0;
-					for (unsigned y = 0; y < s.height; y++)
-						for (unsigned x = 0; x < s.width; x++)
-							differ += !(s.at(x, y) == native_samples[i].at(x / run.scale, y / run.scale));
-					if (differ)
-						fail(where + ": " + std::to_string(differ) + " samples differ from the 1x pixel");
-				}
+					check_equals_1x(where, s, native_samples[i], run.scale);
 				continue;
 			}
-			check_unsnapped(where, s, natives[i], run.scale);
+			check_equals_1x(where, s, native_samples[i], run.scale);
 		}
 	}
 
@@ -463,7 +441,7 @@ int main()
 		fprintf(stderr, "%u failures\n", failures);
 		return 1;
 	}
-	printf("copy-mode rectangles: %zu cases inside their texel range on their native rows' T at 2x and 4x, "
+	printf("copy-mode rectangles: %zu cases equal 1x scaled at 2x and 4x with the option off, "
 	       "the snapped path unchanged\n",
 	       std::size(cases));
 	return 0;

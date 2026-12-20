@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //
-// Snapped texture rectangles (native-tex-rect enabled, the default, and every
-// Texture Rectangle Flip) shown at 2x and 4x equal the 1x image scaled: every
+// Snapped texture rectangles (native-tex-rect enabled, the default; every
+// Texture Rectangle Flip; and every copy-mode rectangle, which the option no
+// longer unsnaps: ADR-0035 section 5, the narrowing) shown at 2x and 4x equal
+// the 1x image scaled: every
 // upscaled sample shows the texel of its native pixel, so the first pixel, the
 // extent and the texel of each pixel are the native ones. Through the real
 // renderer on lavapipe.
@@ -20,8 +22,11 @@
 //   texel (s0 + x - x0, t0 + y - y0) at every drawn pixel.
 // - 2x and 4x: RDRAM equals the 1x RDRAM, and every sample equals its native
 //   pixel at 1x.
-// - 4x with native-tex-rect disabled: the same for the flip cases, which are
-//   snapped regardless of the option.
+// - 2x and 4x with native-tex-rect disabled: the same for the copy-mode and
+//   flip cases, which are snapped regardless of the option. Before the
+//   narrowing the option unsnapped copy-mode rectangles too, and the copy
+//   cases did not equal 1x scaled there. The 1- and 2-cycle cases are
+//   unsnapped by the option and are not checked there.
 //
 // 8x is not run: an 8x renderer on lavapipe needs more than the 4 GB the unit
 // suite runs under. Exit 77 (skip) when no lavapipe ICD is installed. The test
@@ -367,8 +372,14 @@ struct Run
 	unsigned scale;
 	CommandProcessorFlags flags;
 	bool native_tex_rect;
-	bool flip_only;
 };
+
+// The cases a run draws snapped: all of them with the option enabled, else
+// the copy-mode and flip ones.
+bool snapped(const Case &c, const Run &run)
+{
+	return run.native_tex_rect || c.flip || c.cycle == Cycle::Copy;
+}
 }
 
 int main()
@@ -395,10 +406,11 @@ int main()
 			write16(rdram, TEXTURE_ADDR + 2 * (t * TEX_DIM + s), texel_color(s, t));
 
 	const Run runs[] = {
-		{ 1, CommandProcessorFlags(0), true, false },
-		{ 2, COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT, true, false },
-		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, true, false },
-		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, false, true },
+		{ 1, CommandProcessorFlags(0), true },
+		{ 2, COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT, true },
+		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, true },
+		{ 2, COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT, false },
+		{ 4, COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT, false },
 	};
 
 	int ox1 = 0, oy1 = 0;
@@ -433,7 +445,7 @@ int main()
 		for (size_t i = 0; i < std::size(cases); i++)
 		{
 			const Case &c = cases[i];
-			if (run.flip_only && !c.flip)
+			if (!snapped(c, run))
 				continue;
 			const std::string where = std::string(c.name) + " " + label;
 			const uint32_t fb = FB_BASE + uint32_t(i) * FB_STRIDE;

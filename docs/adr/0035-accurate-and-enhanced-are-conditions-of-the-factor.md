@@ -1,7 +1,8 @@
 # ADR-0035: Accurate and Enhanced are conditions of the upscale factor
 
 - Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1),
-  2026-12-20 (section 6, the texture LOD default) and 2026-12-20 (replaced rectangles)
+  2026-12-20 (section 6, the texture LOD default), 2026-12-20 (replaced rectangles)
+  and 2026-12-20 (section 5 step 2, `disabled` narrowed)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -522,3 +523,67 @@ rectangles are unchanged") lands as ADR-0011's amendment of 2026-12-20.
   amendment of 2026-12-20).
 - The table of the 2026-12-16 amendment is for draws with no replacement bound
   and does not change.
+
+## Amendment 2026-12-20: section 5 step 2, `disabled` is narrowed
+
+Step 2 lands on its own, after the edge clamp and before the seam check. From
+this landing `disabled` unsnaps only what section 5 calls unsnapping:
+unreplaced, non-flip texture rectangles in 1-cycle or 2-cycle mode.
+
+- **The change.** `P/rdp_tex_rect_policy.hpp` sets the snap on every
+  copy-mode texture rectangle, whatever the option. Before, it set the snap
+  on flipped rectangles and, with the option `enabled`, on every rectangle.
+  No shader changes, so the shader bank is the same.
+- **At factor N above 1, for draws with no TEXEL0 replacement bound**, the
+  2026-12-16 table becomes:
+
+  | Primitive | `enabled` (default) | `disabled` before | `disabled` from this landing |
+  |---|---|---|---|
+  | Texture Rectangle, 1-cycle or 2-cycle | snapped | unsnapped, edge clamp | unsnapped, edge clamp |
+  | Texture Rectangle, copy mode | snapped | unsnapped; S per native pixel, T per native line | snapped |
+  | Fill Rectangle; Texture Rectangle Flip | snapped | snapped | snapped |
+
+  - A snapped copy rectangle takes its span and its first S from the native
+    line, so it draws its 1x image scaled. That is the snapped path as it
+    stands, not a new one: a copy rectangle under `disabled` now draws what
+    it draws under `enabled`.
+  - Copy mode's T at the native line (amendment of 2026-12-16) acted only
+    on unsnapped copy rectangles with no replacement. None is drawn now. Its
+    code stays, so the shader bank is unchanged, but it no longer acts.
+- **Replaced rectangles are unchanged.** A copy rectangle whose TEXEL0
+  replacement is bound has its snap lifted under either value, as before
+  (ADR-0011 decision 2), and its fractional bottom edge is rounded up, as
+  before. The renderer's diagnostic counters count it differently under
+  `disabled`: as a lifted snap (`texrect_snap_lifts`, and a snapped
+  round-up), not as an unsnapped copy round-up.
+- **Where it changes nothing:**
+  - with the option `enabled`, which is the shipped default: every
+    rectangle is snapped there, before and after;
+  - at 1x: the snap is read only above 1x;
+  - in RDRAM and emulated state at any factor: the native pass of an
+    upscaled run does not read the snap (ADR-0020).
+- **Captures.** No capture taken at the shipped defaults moves. Above 1x
+  under `disabled`, unreplaced copy-mode rectangles move. No reference
+  capture is held with the option disabled. The lanes that set it, those of
+  the batch that landed the edge clamp, ran the base and the candidate side
+  by side, and no golden was taken from them. So nothing is re-minted.
+- **Evidence.**
+  - `emu.unit.rdp_tex_rect_policy` checks the snap for every cycle type,
+    flip and option value: only a non-flip 1-cycle, 2-cycle or fill
+    rectangle with the option disabled is unsnapped.
+  - `emu.unit.hires_tex_rect_lift` checks that a replaced copy rectangle
+    reports a lifted snap under both values.
+  - `emu.unit.tex_rect_copy_snap_lavapipe` checks that, with the option
+    disabled, every copy-mode and flip case at 2x and 4x equals its 1x image
+    scaled. The cases have fractional edges, and one has a fractional T
+    origin.
+  - `emu.unit.tex_rect_copy_bleed_lavapipe` checks that its nine copy
+    rectangles at 2x and 4x with the option disabled equal their 1x image
+    scaled. That is stronger than the bleed property it checked while they
+    were unsnapped.
+  - 8x is not run for copy mode.
+- **No mask class is cited.** The lanes run at the shipped default, where
+  this landing changes nothing, so a mover there fails the landing. Gating
+  the `disabled` change on game captures would need a class for a change of
+  snap. ADR-0037 reserves S for that, for step 4, and does not implement it.
+  Step 3's seam check takes its `disabled` captures from this build.

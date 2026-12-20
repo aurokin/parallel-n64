@@ -69,7 +69,8 @@ int main()
 					check(with_pack.yl == without_pack.yl, "the queued bottom edge must stay the game's");
 					check((with_pack.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0,
 					      "a lifted texrect must not snap in the presented pass");
-					check(lift.was_snapped == snap_option, "the lift must report the snap it cleared");
+					// Copy-mode rects are snapped under either option value (ADR-0035 section 5).
+					check(lift.was_snapped == (snap_option || copy), "the lift must report the snap it cleared");
 
 					const bool round_up = (with_pack.tile & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT) != 0;
 					check(round_up == lift.rounds_up_bottom, "the round-up report must match the setup");

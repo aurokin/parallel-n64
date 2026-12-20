@@ -3,7 +3,8 @@
 - Status: Accepted
 - Date: pre-reboot (default); exemptions 2026-06-10 and 2026-06-11; round-up
   amended 2026-11-20; edge clamp and copy-mode T amended 2026-12-16; replaced
-  rectangles' footprint clamp amended 2026-12-20
+  rectangles' footprint clamp amended 2026-12-20; unreplaced copy strips
+  snapped under either option value amended 2026-12-20
 
 ## Context
 
@@ -185,3 +186,26 @@ seams and bleed at rectangle edges.
 - **Mask class: P** ([ADR-0037](0037-provenance-masks-gate-upscaled-capture-movers.md),
   amendment of 2026-12-20). Its movers are pack-on captures above 1x; a 1x or
   pack-off mover is not this change's.
+
+## Amendment 2026-12-20: unreplaced copy strips keep the snap under either option value
+
+Decision 3 said unreplaced copy strips keep the snap, but only the default
+`native_resolution_tex_rect` gave them one: with the option off,
+`build_texture_rectangle_policy` left every non-flip rectangle unsnapped.
+It now sets the snap on every copy-mode rectangle, whatever the option.
+This is step 2 of [ADR-0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md)
+section 5; that record's amendment of 2026-12-20 states the change and its
+evidence.
+
+- **Decisions 1 to 3 hold under both option values.** With the option off,
+  only unreplaced, non-flip 1- and 2-cycle rectangles are unsnapped, and the
+  edge clamp covers exactly those.
+- **The lift is unchanged.** A replaced copy rectangle reaches it snapped
+  under either value, so the lift reports a cleared snap. Its bottom edge
+  rounds up as before. The lift's copy clause is now covered by its snapped
+  clause, and is kept.
+- **Copy-mode T at the native line** (amendment of 2026-12-16) has no draw
+  left to act on: it needs an unsnapped copy rectangle with no replacement.
+  Its shader code stays, so the bank is unchanged.
+  `emu.unit.tex_rect_copy_bleed_lavapipe` now checks that its copy
+  rectangles at 2x and 4x with the option off equal 1x scaled.

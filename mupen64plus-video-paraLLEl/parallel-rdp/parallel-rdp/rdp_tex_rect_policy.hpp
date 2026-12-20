@@ -40,12 +40,19 @@ inline TextureRectanglePolicyOutput build_texture_rectangle_policy(const Texture
 	out.setup.yh = in.rect.yh;
 	out.setup.tile = (in.word1 >> 24) & 0x7;
 
+	// The snap (DISABLE_UPSCALING, read only above 1x) draws the rectangle on
+	// the native pixel grid. Snapped are every Texture Rectangle Flip, every
+	// copy-mode rectangle, and with native-tex-rect enabled every rectangle:
+	// the option unsnaps only 1- and 2-cycle rectangles (ADR-0035 section 5,
+	// the narrowing). A rectangle whose TEXEL0 replacement is bound has the
+	// snap lifted afterwards, whatever the option (lift_hires_tex_rect_snap).
+	const bool copy = (in.raster_flags & RASTERIZATION_COPY_BIT) != 0;
 	out.setup.flags = TRIANGLE_SETUP_FLIP_BIT;
-	if (in.flip || in.native_resolution_tex_rect)
+	if (in.flip || copy || in.native_resolution_tex_rect)
 		out.setup.flags |= TRIANGLE_SETUP_DISABLE_UPSCALING_BIT;
 	if (in.native_texture_lod)
 		out.setup.flags |= TRIANGLE_SETUP_NATIVE_LOD_BIT;
-	if ((in.raster_flags & RASTERIZATION_COPY_BIT) != 0)
+	if (copy)
 		out.setup.flags |= TRIANGLE_SETUP_SKIP_XFRAC_BIT;
 
 	int32_t s = (in.word2 >> 16) & 0xffff;

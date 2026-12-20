@@ -1197,10 +1197,10 @@ index 6fa4320161510b6d1d67e15d60a2efac8ebdc039..726752c3407047ab358218d45f68dfc9
  # save/load. Lavapipe only; skips without it. The ctest runs 1x, 2x and 4x
 diff --git a/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09412fc76c
+index 0000000000000000000000000000000000000000..184ff8cd577cb68a07300353eb249dfa9e7f428d
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,557 @@
 +// SPDX-License-Identifier: MIT
 +//
 +// DIAG (never lands): mask bit E, the edge clamp taint, through the real
@@ -1221,6 +1221,12 @@ index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09
 +// - upscaled and unsnapped, the switch-on render shows the marker texels the
 +//   change removes, so it is the parent's rendering, and something is tainted.
 +// The dump's colour must equal the switch-on scanout sample for sample.
++//
++// The copy-mode rectangle is snapped under either option value since the
++// narrowing of native-tex-rect (ADR-0035 section 5), so neither change reaches
++// it: copy mode's native-line T acts only on an unsnapped copy rectangle with
++// no replacement, which that tree no longer draws. The case checks that the
++// switch leaves it alone at every factor.
 +//
 +// Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 +// hardware driver.
@@ -1320,9 +1326,10 @@ index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09
 +	{ "fractional edges", 34, 34, 66, 66, 1280, 48, 1 << 5, ONE, ONE, true, false, true, false },
 +	{ "scissored", 32, 32, 64, 64, 48, 2 << 5, 2 << 5, ONE, ONE, true, false, true, false },
 +	{ "point", 32, 32, 64, 64, 1280, 2 << 5, 2 << 5, ONE, ONE, false, false, false, false },
-+	// Copy mode steps S once per native pixel; T at the upscaled row reaches
-+	// marker row 10 in the last line's lower rows.
-+	{ "copy, T origin 2.5", 32, 33, 60, 61, 1280, 2 << 5, (2 << 5) | 16, FOUR, ONE, false, false, true, true },
++	// Copy mode steps S once per native pixel. Unsnapped, T at the upscaled row
++	// would reach marker row 10 in the last line's lower rows; snapped under
++	// either option, the copy is drawn from the native line.
++	{ "copy, T origin 2.5", 32, 33, 60, 61, 1280, 2 << 5, (2 << 5) | 16, FOUR, ONE, false, false, false, true },
 +};
 +
 +void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)
@@ -1727,11 +1734,13 @@ index 0000000000000000000000000000000000000000..5e48037500e7f84a6781acfebfa92d09
 +				fail(where + ": " + std::to_string(color_wrong) + " dumped colours differ from the scanout");
 +			if (upscaled_unsnapped && run.scale > 1 && !d.has_color)
 +				fail(where + ": a full dump without colour");
-+			if (!upscaled_unsnapped && (differ || tainted))
++			// Copy-mode rectangles are snapped under either option value.
++			const bool reached = upscaled_unsnapped && !c.copy;
++			if (!reached && (differ || tainted))
 +				fail(where + ": the switch changed or tainted a render the changes do not touch");
-+			if (upscaled_unsnapped && c.reaches_marker && (!marker || !differ))
++			if (reached && c.reaches_marker && (!marker || !differ))
 +				fail(where + ": the switch-on render does not show the parent's marker taps");
-+			if (upscaled_unsnapped && !c.reaches_marker && differ)
++			if (reached && !c.reaches_marker && differ)
 +				fail(where + ": the clamp changed a point-sampled rectangle");
 +		}
 +	}

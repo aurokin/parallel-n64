@@ -19,13 +19,14 @@ struct HiresTexRectLift
 // Patches the queued setup of a texture rectangle whose TEXEL0 replacement is
 // bound and sampled (or copied).
 //
-// native_resolution_tex_rect exists to keep copy-mode strips stable at
-// upscale, but it also snaps rasterization to the native pixel grid, capping
-// replacement detail for the texrects hi-res packs care about most (UI, text).
-// Clearing the snap lets the replacement rasterize at full scale. Copy-mode
-// rects qualify only when replaced: the replacement branch bypasses TMEM, so
-// the fragile raw-transport strips the option protects are exactly the
-// unreplaced ones, which keep the snap.
+// The snap keeps copy-mode strips stable at upscale, but it also puts
+// rasterization on the native pixel grid, capping replacement detail for the
+// texrects hi-res packs care about most (UI, text). Clearing the snap lets the
+// replacement rasterize at full scale. Copy-mode rects are snapped under
+// either native-tex-rect value (build_texture_rectangle_policy) and qualify
+// only when replaced: the replacement branch bypasses TMEM, so the fragile
+// raw-transport strips the snap protects are exactly the unreplaced ones,
+// which keep it.
 //
 // Unsnapped at upscale, a fractional bottom edge (yl & 3) clips the upscaled
 // rows of the rect's last native line that lie past it. The setup asks the
@@ -35,8 +36,9 @@ struct HiresTexRectLift
 // - the snap was lifted: the snapped draw covered the line, so lifting it
 //   alone would open a gap at seams with abutting snapped strips;
 // - copy mode: its bottom line is inclusive (yl |= 3) and has no coverage, the
-//   y analog of span setup's copy right-edge completion, and applies with the
-//   native-resolution option off too (Paper Mario's title strips are copy).
+//   y analog of span setup's copy right-edge completion (Paper Mario's title
+//   strips are copy). A copy rect is always snapped when queued, so this case
+//   is the first one too; it is kept for a setup built without the snap.
 // An unsnapped 1- or 2-cycle rect keeps its edge: its partial last line is
 // real geometry, which the same rect without a pack also presents and which
 // abutting unsnapped strips complete.

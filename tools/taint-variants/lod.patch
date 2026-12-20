@@ -1,8 +1,8 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index b8b63796d719b9256a77a93a931c72ca286dba8f..7c09a0f2f640de7a5e0008ac4e4de81115fdf498 100644
+index 316b49b774c2a132912b96ed4e44bc212a9c782f..d3ec776c9d9f80fbd61c617d5e2b31fbb873122a 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-@@ -1132,6 +1132,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
+@@ -1195,6 +1195,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
  	return vi.get_frame_state();
  }
  
@@ -30,7 +30,7 @@ index b8b63796d719b9256a77a93a931c72ca286dba8f..7c09a0f2f640de7a5e0008ac4e4de811
  void CommandProcessor::set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers)
  {
  	vi.restore_frame_state(state, loaded_vi_registers);
-@@ -1371,13 +1392,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+@@ -1434,13 +1455,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -109,10 +109,10 @@ index b8b63796d719b9256a77a93a931c72ca286dba8f..7c09a0f2f640de7a5e0008ac4e4de811
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index 69c6836a4fd5d2148dd3424e3ec29781aa38120b..c6536b7d7294ddb49368d56d22e17e562ac62d45 100644
+index 0fc9ba1bfd788d08a9f664440ec7e1f73c35a47f..d344ca2ee5cd09bc0c5d1c43b9b225f2ce53ced6 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-@@ -162,6 +162,21 @@ public:
+@@ -170,6 +170,21 @@ public:
  	// which also takes the loaded state's VI registers (or null).
  	const VIFrameState &get_vi_frame_state() const;
  	void set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers = nullptr);
@@ -134,7 +134,7 @@ index 69c6836a4fd5d2148dd3424e3ec29781aa38120b..c6536b7d7294ddb49368d56d22e17e56
  	// Returns the RDP and VI to the state a freshly constructed processor has:
  	// RDP registers, tiles, TMEM, hidden RDRAM, the noise count, the upscaled
  	// copies of RDRAM and the VI frame state with its previous image. Options,
-@@ -295,6 +310,8 @@ private:
+@@ -303,6 +318,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -910,10 +910,10 @@ index 6bf35a91ace9477b663f2fb34b220851c07c524c..9a4408ede4a32fc6324440a168006949
  }
 \ No newline at end of file
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
-index c0ed8427ae8d2ba28a8bd58e08921091b8785279..ed71d7744b5b9d4f8463a7bf2abbad135902b3ed 100644
+index 3620f36d45f4ede5491ce434bc246c4376b98796..0a15e7c2d86cacd5f7f32afa31af09d0a2632241 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
-@@ -38,6 +38,9 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
+@@ -41,6 +41,9 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
  
  bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  {
@@ -924,7 +924,7 @@ index c0ed8427ae8d2ba28a8bd58e08921091b8785279..ed71d7744b5b9d4f8463a7bf2abbad13
  	if ((y < (SCALING_FACTOR * span_offsets.ylo)) || (y > (span_offsets.yhi * SCALING_FACTOR + (SCALING_FACTOR - 1))))
  		return false;
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
-index 866f10dcc6ffc90f427213967ae46eccc8df8b8d..7936c2de9e6605c31e243a602ef7515fea8bc775 100644
+index 4623b8568663d8eaed29ff37b6fee8fa23e86884..99433f19bc904395a41903a68338ded0d4978b85 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 @@ -53,6 +53,10 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
@@ -938,7 +938,7 @@ index 866f10dcc6ffc90f427213967ae46eccc8df8b8d..7936c2de9e6605c31e243a602ef7515f
  #endif
  
  #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-@@ -817,6 +821,9 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+@@ -876,6 +880,9 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  		// minified replacements (repl much denser than the native art the
  		// scene was authored against) from aliasing into speckle.
  		uint hires_lod = 0u;
@@ -948,7 +948,7 @@ index 866f10dcc6ffc90f427213967ae46eccc8df8b8d..7936c2de9e6605c31e243a602ef7515f
  		if (hires_filter_mode() == HIRES_FILTER_TRILINEAR)
  		{
  			ivec2 ddx = ivec2(
-@@ -826,13 +833,28 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+@@ -885,8 +892,14 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  					shift_coord_delta(st_ddy.x, int(tile.shift_s)),
  					shift_coord_delta(st_ddy.y, int(tile.shift_t)));
  			uvec2 delta = uvec2(max(abs(ddx), abs(ddy)));
@@ -964,8 +964,10 @@ index 866f10dcc6ffc90f427213967ae46eccc8df8b8d..7936c2de9e6605c31e243a602ef7515f
 +			hires_lod_changed = min(hires_lod, hires_lod_cap) != min(hires_lod_new, hires_lod_cap);
  		}
  
+ 		// A replaced texture rectangle's footprint, in this tile's native
+@@ -911,6 +924,15 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
- 		                                             hires_lod);
+ 		                                             hires_lod, footprint, hires_rect_clamp);
  
 +		// DIAG (never lands): bit 1 of hires_replacement is the LOD-change
 +		// paint. The complement differs from the sample in every channel, so
@@ -1004,7 +1006,7 @@ index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db16
                      depth_blend(x, y, primitive_index, shaded);
              }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-index ac2f93381f209fa98cf064cc31a0f6d9c4ab5da9..b40d433b01666de4276a10dd1e93434540aec7d7 100644
+index ac2f93381f209fa98cf064cc31a0f6d9c4ab5da9..edb9c76b33e0512ef2a04879710e63e08af728cb 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 @@ -367,6 +367,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
@@ -1013,7 +1015,7 @@ index ac2f93381f209fa98cf064cc31a0f6d9c4ab5da9..b40d433b01666de4276a10dd1e934345
  
 +void VideoInterface::get_diag_scanout_info(uint32_t *info) const
 +{
-+	auto reg = decode_vi_registers(nullptr);
++	auto reg = decode_vi_registers(vi_registers, nullptr);
 +	const uint32_t words[16] = {
 +		uint32_t(reg.vi_width), uint32_t(reg.vi_offset), reg.status, uint32_t(reg.h_start), uint32_t(reg.h_res),
 +		uint32_t(reg.v_start), uint32_t(reg.v_res), uint32_t(reg.max_x), uint32_t(reg.max_y), uint32_t(reg.init_y_add),
@@ -1043,7 +1045,7 @@ index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index b28d97e29127b654824cccf080d66841dbecd9ac..98648d90ae118f50aa0ef9926f81a31a5c0124c3 100644
+index 6fa4320161510b6d1d67e15d60a2efac8ebdc039..a4b03e967871e61fc689b500d8e7f9e6cd2f0229 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
 @@ -145,7 +145,7 @@ add_test(
@@ -1055,7 +1057,7 @@ index b28d97e29127b654824cccf080d66841dbecd9ac..98648d90ae118f50aa0ef9926f81a31a
  )
  
  add_executable(emu_unit_input_analog_test
-@@ -663,18 +663,31 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
+@@ -719,18 +719,31 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
  add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
  set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  

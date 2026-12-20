@@ -1,6 +1,6 @@
 # ADR-0010: Replacement sampling: sub-texel fp5, direct sampling, CPU mips, trilinear
 
-- Status: Accepted, amended (latest 2026-12-15)
+- Status: Accepted, amended (latest 2026-12-20)
 - Date: 2026-06-10 (sequence of commits, each falsification-backed)
 
 ## Context
@@ -374,3 +374,13 @@ stretched towards the far edge.
   area mean (within half a step), every POT chain with the previous reduce,
   keeps constant images constant, checks the chain's dimensions, and checks
   that the last column and row of an odd level reach the next level.
+
+## Amendment (2026-12-20) — replaced rectangles stay inside their footprint
+
+Above 1x, the replacement taps of an unsnapped 1- or 2-cycle texture rectangle
+are clamped to the replacement texels of the native texels its native samples
+read, with rule 8's clamped-tile convention: linear taps in
+`[lo * r, hi * r - 1]`, nearest texels `floor(lo * r)` to `ceil(hi * r) - 1`,
+per mip level. Rule 8's addressing, the point reconstruction phase and the
+copy path are otherwise unchanged. The footprint, scope and evidence are in
+[ADR-0011](0011-texrect-rasterization-policy.md), amendment of 2026-12-20.

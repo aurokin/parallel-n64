@@ -257,6 +257,41 @@ int main()
 	check(position_at_scale(0, true, true, 0.25f, true, 2) == 0.0f,
 	      "a minified clamp limit cannot fall below the first texel");
 
+	// The footprint clamp of a replaced texture rectangle (hires_footprint_taps).
+	// Native texels [2, 10) at r = 2: linear taps stay in [4, 19], so the right
+	// tap of the last position (texel 20, the next native texel's block) has
+	// weight 0; nearest reads texels 4..19.
+	{
+		auto at = [](HiresTap tap) { return tap.base * 256 + tap.phase; };
+		const HiresFootprintTaps linear = hires_footprint_taps(2, 10, 32, 16, true);
+		check(at(linear.lo) == 4 * 256 && at(linear.hi) == 19 * 256, "linear footprint of texels 2..9 at r = 2");
+		const HiresTap past = hires_scaled_tap((9 * 32 + 16) + 16, 32, 16, true); // native bilinear past texel 9
+		check(at(past) > at(linear.hi) && at(hires_footprint_clamp_tap(past, linear)) == 19 * 256,
+		      "a tap reaching the next native texel's block is clamped to the last texel");
+		const HiresTap inside = hires_scaled_tap(5 * 32 + 16, 32, 16, true);
+		check(at(hires_footprint_clamp_tap(inside, linear)) == at(inside), "a tap inside the footprint is unchanged");
+		const HiresFootprintTaps nearest = hires_footprint_taps(2, 10, 32, 16, false);
+		check(nearest.lo.base == 4 && nearest.hi.base == 19, "nearest footprint of texels 2..9 at r = 2");
+		// r = 3/2: texels [1, 3) cover replacement [1.5, 4.5). Linear taps stay in
+		// [1.5, 3.5]; nearest reads texels 1..4, the ones that overlap it.
+		const HiresFootprintTaps third = hires_footprint_taps(1, 3, 24, 16, true);
+		check(at(third.lo) == 384 && at(third.hi) == 3 * 256 + 128, "linear footprint at r = 3/2");
+		const HiresFootprintTaps third_nearest = hires_footprint_taps(1, 3, 24, 16, false);
+		check(third_nearest.lo.base == 1 && third_nearest.hi.base == 4, "nearest footprint at r = 3/2");
+		// A pack below the native size: one native texel is half a replacement
+		// texel, and the low bound wins.
+		const HiresFootprintTaps narrow = hires_footprint_taps(3, 4, 8, 16, true);
+		check(at(hires_footprint_clamp_tap(hires_scaled_tap(0, 8, 16, true), narrow)) == at(narrow.lo),
+		      "a footprint narrower than the filter holds the low bound");
+		// Native texel bounds from the native samples' coordinates.
+		check(hires_footprint_lo_texel(2 * 32 + 31) == 2 && hires_footprint_lo_texel(-1) == -1,
+		      "the low texel is the floor of the smallest coordinate");
+		check(hires_footprint_hi_texel(9 * 32, false) == 10 && hires_footprint_hi_texel(9 * 32, true) == 10,
+		      "an integer largest coordinate ends the footprint after its texel");
+		check(hires_footprint_hi_texel(9 * 32 + 1, false) == 10 && hires_footprint_hi_texel(9 * 32 + 1, true) == 11,
+		      "a fractional largest coordinate takes the next texel under the native bilinear filter only");
+	}
+
 	std::cout << "emu_unit_hires_addressing_test: PASS\n";
 	return 0;
 }

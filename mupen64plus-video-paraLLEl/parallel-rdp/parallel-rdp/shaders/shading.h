@@ -33,6 +33,9 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
 #include "perspective.h"
 #include "texture.h"
 #include "tex_rect_edge_clamp.h"
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+#include "tex_rect_replaced_clamp.h"
+#endif
 #include "dither.h"
 #include "combiner.h"
 
@@ -261,6 +264,12 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	// rectangle's sample back onto its native footprint (tex_rect_edge_clamp.h).
 	ivec4 tex_stzw = span_setup.stzw;
 	int tex_dx = dx;
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+	// The native sample coordinates of a replaced, unsnapped texture
+	// rectangle above 1x, and whether its replaced taps are clamped to them.
+	ivec4 hires_rect_st = ivec4(0);
+	bool hires_rect_clamp = false;
+#endif
 	if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
 	    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
 	{
@@ -292,6 +301,24 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			if (tex_pos.y != y)
 				tex_stzw = tex_rect_row_stzw(rect_xh, rect_yh, attr.stzw, attr.dstzw_dx, attr.dstzw_de, tex_pos.y);
 		}
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		else
+		{
+			// A replaced rectangle: its replacement taps are clamped to the
+			// texels its native samples read (tex_rect_replaced_clamp.h).
+			int rect_xh = int(triangle_setup.elems[primitive_index].xh);
+			int rect_yh = int(triangle_setup.elems[primitive_index].yh);
+			TexRectFootprint footprint = tex_rect_footprint(
+					rect_xh, int(triangle_setup.elems[primitive_index].xl),
+					rect_yh, int(triangle_setup.elems[primitive_index].yl), aa_enable,
+					(setup_flags & TRIANGLE_SETUP_INTERLACE_FIELD_BIT) != 0u,
+					(setup_flags & TRIANGLE_SETUP_INTERLACE_KEEP_ODD_BIT) != 0u);
+			hires_rect_clamp = footprint.valid;
+			if (hires_rect_clamp)
+				hires_rect_st = tex_rect_native_st_bounds(footprint, rect_xh, rect_yh, attr.stzw, attr.dstzw_dx,
+				                                          attr.dstzw_de, span_setup.interpolation_base_x, perspective);
+		}
+#endif
 	}
 
 	// A texture rectangle has no Z or W gradient (rdp_tex_rect_policy.hpp), so
@@ -385,7 +412,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #endif
 		texel0 = sample_texture(tile_info0, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel, false, bilerp0, derived.factors, i16x4(0)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-		                        , hires_point_bias0, tile_info_index0
+		                        , hires_point_bias0, tile_info_index0, hires_rect_st, hires_rect_clamp
 #endif
 		                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
@@ -463,7 +490,10 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			texel1 = sample_texture(tile_info1, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel,
 			                        convert_one, bilerp1, derived.factors, texel0
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-			                        , hires_point_bias1, tile_info_index1
+			                        // Pipelined TEXEL1 reads the next pixel, past the footprint on the console
+			                        // too; it keeps its unclamped address.
+			                        , hires_point_bias1, tile_info_index1, hires_rect_st,
+			                        hires_rect_clamp && !uses_pipelined_texel1
 #endif
 			                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT

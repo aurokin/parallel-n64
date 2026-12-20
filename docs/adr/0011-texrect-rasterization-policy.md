@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: pre-reboot (default); exemptions 2026-06-10 and 2026-06-11; round-up
-  amended 2026-11-20; edge clamp and copy-mode T amended 2026-12-16
+  amended 2026-11-20; edge clamp and copy-mode T amended 2026-12-16; replaced
+  rectangles' footprint clamp amended 2026-12-20
 
 ## Context
 
@@ -76,7 +77,8 @@ per axis, to the rectangle's first and last native samples
   keeps the replacement addressing of ADR-0010; its last native texel's area is
   replacement detail, not past the footprint. Clamping replaced rectangles is
   a separate, queued change ("clamp for replaced rectangles under class L/N",
-  for seams in pack HUDs); this landing does not do it.
+  for seams in pack HUDs); this landing does not do it. *It landed as the
+  amendment of 2026-12-20 below, in replacement texel space.*
 - **The footprint** is the set of pixels the native pass shades for the
   rectangle: its edges, the anti-aliasing mode and the interlaced field decide
   it, the scissor does not. Only S and T move; coverage, shade, Z and dither
@@ -116,3 +118,67 @@ never shows for the rectangle: a neighbouring texel, though nothing filters.
   matches a digest the renderer drew before this change. On the shader banks
   without the change (the clamp's, and the one before it) the two fractional
   T origin cases fail at 2x and 4x and the snapped digests still match.
+
+## Amendment 2026-12-20: the footprint clamp of replaced rectangles
+
+A replaced, unsnapped 1- or 2-cycle texture rectangle still filtered
+replacement texels past its native footprint at upscale. The replacement
+filter's tap pair reached one replacement texel past the last native texel
+the rectangle shows, and upscaled samples past its last native sample (or
+before its first, at a fractional edge) took coordinates outside it. What they
+reached is the next native texel's replacement block: a neighbour in an atlas,
+or with wrap or mirror the opposite edge of the tile. Pack HUDs showed it as
+seams and bleed at rectangle edges.
+
+- **The change:** at upscale the replacement taps of such a rectangle are
+  clamped to its footprint in replacement texel space
+  (`shaders/tex_rect_replaced_clamp.h`; `hires_footprint_taps` in
+  `shaders/hires_addressing.h`). The edge clamp's screen-space clamp would
+  flatten the replacement detail inside the last native pixel; this one keeps
+  every sample's own coordinate and limits only which replacement texels its
+  filter reads.
+- **The footprint:** the native texels the rectangle's native samples read.
+  The native sample box is the edge clamp's (`tex_rect_footprint`: edges, AA
+  mode and interlaced field, not the scissor). S and T are taken at its four
+  corners as the native pass takes them there. Per sampled tile, after its
+  shift and origin, that is the half-open native texel range
+  `[floor(lo), floor(hi) + 1)` for point sampling and
+  `[floor(lo), ceil(hi) + 1)` under the native bilinear filter, which reads
+  the next texel at a fractional `hi`.
+- **In replacement texels,** per mip level with `r` = level size / native
+  size: linear taps stay in `[lo * r, hi * r - 1]`, the convention ADR-0010
+  rule 8 uses for a clamped tile (`[0, extent * r - 1]`): the last native
+  texel keeps its whole replacement block, and the far tap of the last
+  position has weight 0. Nearest reads texels `floor(lo * r)` to
+  `ceil(hi * r) - 1`. Trilinear clamps each level with its own `r`. The tile's
+  own clamp, wrap and mirror apply after it, unchanged; the bounds are
+  unmasked, so interior period seams of a rectangle that spans several
+  periods filter as before.
+- **Where it applies:** upscaled passes, draws carrying `INSTANCE_TEX_RECT_BIT`
+  drawn unsnapped, 1- and 2-cycle mode, each replaced tile that TEXEL0 or
+  TEXEL1 samples. Replaced 1- and 2-cycle rectangles are unsnapped by
+  decision 1, so this covers them at the default options. Pipelined TEXEL1
+  reads the next pixel, past the footprint on the console too, and keeps its
+  address. An unreplaced tile of the same draw keeps today's behaviour.
+- **Not changed:** copy mode (it reads one replacement texel inside the native
+  texel it shows; ADR-0010's centred copy addressing), fill and flipped
+  rectangles, triangles, LOD selection, and every unreplaced draw.
+- **1x and pack off are unchanged by construction.** The clamp runs only where
+  `SCALING_FACTOR > 1` and only in the replacement rasterizer variants, on a
+  replaced tile. Only `rasterizer_SMALL_TYPES0_HIRES_REPLACEMENT1` and
+  `rasterizer_SMALL_TYPES1_HIRES_REPLACEMENT1` change in the regenerated bank;
+  every other program is byte-identical. At 1x with a pack the presented pass
+  still reads past the footprint where the replacement coordinate does (a
+  trilinear level over an atlas, the point origin rebase at a fractional
+  edge); that is out of this change's reach.
+- **Evidence:** `emu.unit.replaced_rect_clamp_lavapipe` draws twelve replaced
+  rectangles (bilinear, 2-cycle, linear filter, point, negative and minified
+  rates, fractional edges under trilinear, linear and nearest, and one whole
+  period of a wrapping tile three ways) with a pack at twice the native size,
+  at 1x, 2x and 4x. Upscaled, pack on: no sample shows an atlas marker, a
+  wrap ramp never falls across the period's end, and the last native pixel
+  keeps replacement detail. Pack off at 1x, 2x and 4x and pack on at 1x match
+  48 digests pinned from the renderer before the change. On that renderer the
+  test fails 25 checks at 2x and 4x and matches every digest. In the heavy
+  tier `emu.unit.replaced_rect_clamp_lavapipe.8x` runs the same at 8x.
+  `emu.unit.hires_addressing` checks the integer bounds.

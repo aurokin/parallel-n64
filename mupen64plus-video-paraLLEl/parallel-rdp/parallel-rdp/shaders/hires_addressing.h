@@ -143,6 +143,70 @@ HiresTap hires_clamp_tap(HiresTap tap, HiresTap last)
 	return tap;
 }
 
+// The footprint clamp of a replaced texture rectangle (ADR-0011 amendment of
+// 2026-12-20). The rectangle's native samples read the native texels
+// [lo_texel, hi_texel) of the tile (tile-relative, after shift, unmasked, as
+// the replacement coordinate is). At one mip level of dimension level_dim
+// that is [lo_texel * r, hi_texel * r) replacement texels, r = level_dim /
+// orig_dim. The bounds below keep every texel the filter reads inside it:
+//
+// - linear: the tap t reads floor(t) and floor(t) + 1 with weight frac(t), so
+//   t stays in [lo_texel * r, hi_texel * r - 1], as hires_clamp_tap keeps a
+//   clamped tile in [0, extent * r - 1]. The last native texel keeps its whole
+//   replacement block; the far tap of the last position has weight 0.
+// - nearest: the tap reads texel floor(t) only, so its texel stays in
+//   [floor(lo_texel * r), ceil(hi_texel * r) - 1].
+//
+// Exact integers, as hires_scaled_tap; bounds are tap values (base, phase).
+struct HiresFootprintTaps
+{
+	HiresTap lo;
+	HiresTap hi;
+};
+
+HiresFootprintTaps hires_footprint_taps(int lo_texel, int hi_texel, int level_dim, int orig_dim, bool linear_filter)
+{
+	HiresFootprintTaps bounds;
+	bounds.lo = hires_scaled_tap(lo_texel * 32, level_dim, orig_dim, false);
+	bounds.hi = hires_scaled_tap(hi_texel * 32, level_dim, orig_dim, false);
+	if (linear_filter)
+		bounds.hi.base--;
+	else
+	{
+		// The last texel that overlaps the footprint; any phase in it reads it.
+		if (bounds.hi.phase == 0)
+			bounds.hi.base--;
+		bounds.hi.phase = 255;
+	}
+	return bounds;
+}
+
+// Clamp a tap to the footprint. The low bound wins when the footprint is
+// narrower than the filter (a pack below the native size).
+HiresTap hires_footprint_clamp_tap(HiresTap tap, HiresFootprintTaps bounds)
+{
+	if (tap.base > bounds.hi.base || (tap.base == bounds.hi.base && tap.phase > bounds.hi.phase))
+		tap = bounds.hi;
+	if (tap.base < bounds.lo.base || (tap.base == bounds.lo.base && tap.phase < bounds.lo.phase))
+		tap = bounds.lo;
+	return tap;
+}
+
+// The native texels a rectangle's native samples read on one axis, from the
+// smallest and largest coordinate of those samples (fp5, after the tile's
+// shift and origin): [floor(lo), floor(hi) + 1) for point sampling, and
+// [floor(lo), ceil(hi) + 1) for the native bilinear filter, which at a
+// fractional hi also reads the texel after floor(hi).
+int hires_footprint_lo_texel(int lo_fp5)
+{
+	return lo_fp5 >> 5;
+}
+
+int hires_footprint_hi_texel(int hi_fp5, bool native_bilinear)
+{
+	return ((native_bilinear ? hi_fp5 + 31 : hi_fp5) >> 5) + 1;
+}
+
 // Native bilinear coordinates center on integers.
 HiresTap hires_tap_position_clamped(int coord_fp5, bool native_bilinear, bool linear_filter,
                                     int level_dim, int orig_dim, bool clamp_bit, HiresTap last)

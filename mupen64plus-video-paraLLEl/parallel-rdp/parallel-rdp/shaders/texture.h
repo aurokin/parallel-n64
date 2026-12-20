@@ -192,24 +192,46 @@ uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, int level,
 	               hires_premultiplied(tile, p1, level) * f.x;
 	return top * (256u - f.y) + bottom * f.y;
 }
+
+// A replaced texture rectangle's taps at one level, clamped to its footprint
+// (hires_footprint_taps). footprint holds the native texel bounds
+// [lo_s, lo_t, hi_s, hi_t), half-open; clamp_on is false for every other draw.
+HiresTap hires_rect_footprint_tap(HiresTap tap, bool clamp_on, int lo_texel, int hi_texel, int level_dim, int orig_dim,
+                                  bool linear_filter)
+{
+	if (!clamp_on)
+		return tap;
+	return hires_footprint_clamp_tap(tap, hires_footprint_taps(lo_texel, hi_texel, level_dim, orig_dim, linear_filter));
+}
 #endif
 
 // coord_fp5 is the tile-relative native ST after tile shift and before the
 // N64 clamp/mask; replacement addressing applies both in replacement space.
-// tile_index is the snapshot index the tile was loaded from.
+// tile_index is the snapshot index the tile was loaded from. With
+// footprint_clamp, every tap is first clamped to the native texels
+// [footprint.xy, footprint.zw) of a replaced texture rectangle.
 i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, uint tile_index, ivec2 coord_fp5, bool native_bilinear,
-                                         bool linear_filter, uint lod)
+                                         bool linear_filter, uint lod
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+                                         , ivec4 footprint, bool footprint_clamp
+#endif
+                                         )
 {
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	ivec2 orig_dims = max(ivec2(tile.repl_orig_w, tile.repl_orig_h), ivec2(1));
 	ivec2 repl_dims = hires_level_dims(tile, 0);
 	HiresAddress address = hires_address(tile, tile_index, coord_fp5);
+	ivec2 coord = hires_tap_coord(address, native_bilinear);
 
 	if (!linear_filter)
 	{
 		uvec2 phase;
 		ivec2 period;
-		ivec2 base = hires_tap_positions(address, 0, native_bilinear, false, repl_dims, orig_dims, phase, period);
+		HiresTap x = hires_rect_footprint_tap(hires_scaled_tap(coord.x, repl_dims.x, orig_dims.x, false), footprint_clamp,
+		                                      footprint.x, footprint.z, repl_dims.x, orig_dims.x, false);
+		HiresTap y = hires_rect_footprint_tap(hires_scaled_tap(coord.y, repl_dims.y, orig_dims.y, false), footprint_clamp,
+		                                      footprint.y, footprint.w, repl_dims.y, orig_dims.y, false);
+		ivec2 base = hires_clamped_taps(address, 0, x, y, phase, period);
 		return i16x4(hires_bytes(tile, hires_address_texels(address, period, base, repl_dims), 0));
 	}
 
@@ -218,10 +240,13 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, uint tile_index, ivec2 c
 	int level = int(lod >> 8);
 	uint fraction = lod & 255u;
 	ivec2 level_dims = hires_level_dims(tile, level);
-	ivec2 coord = hires_tap_coord(address, native_bilinear);
 	HiresTap x = hires_scaled_tap(coord.x, level_dims.x, orig_dims.x, true);
 	HiresTap y = hires_scaled_tap(coord.y, level_dims.y, orig_dims.y, true);
-	uvec4 c = hires_filtered_fetch_level(tile, address, level, level_dims, x, y);
+	uvec4 c = hires_filtered_fetch_level(tile, address, level, level_dims,
+	                                     hires_rect_footprint_tap(x, footprint_clamp, footprint.x, footprint.z,
+	                                                              level_dims.x, orig_dims.x, true),
+	                                     hires_rect_footprint_tap(y, footprint_clamp, footprint.y, footprint.w,
+	                                                              level_dims.y, orig_dims.y, true));
 	if (fraction != 0u)
 	{
 		// An even dimension halves exactly, so its tap needs no division
@@ -236,7 +261,13 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, uint tile_index, ivec2 c
 			y = hires_next_level_tap(y);
 		else
 			y = hires_scaled_tap(coord.y, upper_dims.y, orig_dims.y, true);
-		uvec4 upper = hires_filtered_fetch_level(tile, address, level + 1, upper_dims, x, y);
+		// x and y are the unclamped taps of this level, so the footprint
+		// clamp is applied once, with this level's dimensions.
+		uvec4 upper = hires_filtered_fetch_level(tile, address, level + 1, upper_dims,
+		                                         hires_rect_footprint_tap(x, footprint_clamp, footprint.x, footprint.z,
+		                                                                  upper_dims.x, orig_dims.x, true),
+		                                         hires_rect_footprint_tap(y, footprint_clamp, footprint.y, footprint.w,
+		                                                                  upper_dims.y, orig_dims.y, true));
 		c = uvec4(hires_mip_mix(c.r, upper.r, fraction), hires_mip_mix(c.g, upper.g, fraction),
 		          hires_mip_mix(c.b, upper.b, fraction), hires_mip_mix(c.a, upper.a, fraction));
 	}
@@ -787,7 +818,7 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
                      bool tlut, bool tlut_type, bool sample_quad, bool mid_texel_state, bool convert_one,
                      bool bilerp, i16x4 conversion_factors, i16x4 prev_cycle
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-                     , ivec2 hires_point_bias, uint hires_tile_index
+                     , ivec2 hires_point_bias, uint hires_tile_index, ivec4 hires_rect_st, bool hires_rect_clamp
 #endif
                      )
 {
@@ -858,8 +889,27 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			                hires_lod_q8(delta.y, uint(tile.repl_h), max(uint(tile.repl_orig_h), 1u)));
 		}
 
+		// A replaced texture rectangle's footprint, in this tile's native
+		// texels: hires_rect_st holds the smallest and largest S and T of its
+		// native samples (tex_rect_replaced_clamp.h), shifted here as the
+		// coordinate is. shift_coord is monotonic except where a coordinate
+		// wraps 16 bits, so order the two ends again.
+		ivec4 footprint = ivec4(0);
+		if (hires_rect_clamp)
+		{
+			ivec2 lo = ivec2(shift_coord(hires_rect_st.x, int(tile.slo), int(tile.shift_s)),
+			                 shift_coord(hires_rect_st.y, int(tile.tlo), int(tile.shift_t)));
+			ivec2 hi = ivec2(shift_coord(hires_rect_st.z, int(tile.slo), int(tile.shift_s)),
+			                 shift_coord(hires_rect_st.w, int(tile.tlo), int(tile.shift_t)));
+			ivec2 lo_fp5 = min(lo, hi);
+			ivec2 hi_fp5 = max(lo, hi);
+			footprint = ivec4(hires_footprint_lo_texel(lo_fp5.x), hires_footprint_lo_texel(lo_fp5.y),
+			                  hires_footprint_hi_texel(hi_fp5.x, sample_quad),
+			                  hires_footprint_hi_texel(hi_fp5.y, sample_quad));
+		}
+
 		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
-		                                             hires_lod);
+		                                             hires_lod, footprint, hires_rect_clamp);
 
 		// Flag empty replacement samples for the shading loop to interpret
 		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in

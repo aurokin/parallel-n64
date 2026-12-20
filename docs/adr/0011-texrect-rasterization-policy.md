@@ -182,3 +182,6 @@ seams and bleed at rectangle edges.
   test fails 25 checks at 2x and 4x and matches every digest. In the heavy
   tier `emu.unit.replaced_rect_clamp_lavapipe.8x` runs the same at 8x.
   `emu.unit.hires_addressing` checks the integer bounds.
+- **Mask class: P** ([ADR-0037](0037-provenance-masks-gate-upscaled-capture-movers.md),
+  amendment of 2026-12-20). Its movers are pack-on captures above 1x; a 1x or
+  pack-off mover is not this change's.

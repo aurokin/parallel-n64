@@ -1,7 +1,7 @@
 # ADR-0035: Accurate and Enhanced are conditions of the upscale factor
 
 - Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1),
-  2026-12-20 (section 6, the texture LOD default)
+  2026-12-20 (section 6, the texture LOD default) and 2026-12-20 (replaced rectangles)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -503,3 +503,22 @@ default.
 - **Older cores under the new runner** take their own default, `disabled`. A
   comparison that runs a core from before this landing with the current
   adapters or benchmark runner names that difference.
+
+## Amendment 2026-12-20: replaced rectangles
+
+The queued clamp for replaced rectangles (amendment of 2026-12-16, "Replaced
+rectangles are unchanged") lands as ADR-0011's amendment of 2026-12-20.
+
+- **At factor N above 1, pack on,** a replaced, unsnapped 1- or 2-cycle texture
+  rectangle no longer filters replacement texels outside its native footprint.
+  The clamp acts on replacement taps, not on the sample position, so the
+  replacement detail inside the footprint stays.
+- **It moves pack-on captures at the shipped defaults.** Replaced 1- and
+  2-cycle rectangles are unsnapped with `native_resolution_tex_rect` on
+  (ADR-0011 decision 1), so the default options reach it at 2x, 4x and 8x.
+- **Factor 1 and pack off do not move** (section 2): the clamp runs only above
+  1x, on replaced tiles, in the replacement shader variants.
+- **Its mask class is P** ([ADR-0037](0037-provenance-masks-gate-upscaled-capture-movers.md),
+  amendment of 2026-12-20).
+- The table of the 2026-12-16 amendment is for draws with no replacement bound
+  and does not change.

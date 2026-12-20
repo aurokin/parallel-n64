@@ -104,6 +104,25 @@ add_test(
 set_tests_properties(tools.masks.edge_classify tools.masks.edge_classify_mutants PROPERTIES SKIP_RETURN_CODE 77
   LABELS optional-deps)
 
+# The class P taint variant (tools/taint-variants/rrect.patch, never ships): on this tree the patch applies; the
+# variant's tree passes --variant and checks that it is exactly the patch applied.
+add_test(
+  NAME emu.support.taint_variant_rrect
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_taint_variant_rrect_contract.py"
+)
+
+# Class P's mask classifier (tools/masks), as class E's: optional-deps, skips (77) without numpy or Pillow.
+add_test(
+  NAME tools.masks.rrect_classify
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" test_rrect_classify
+)
+add_test(
+  NAME tools.masks.rrect_classify_mutants
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" rrect_classify_mutants
+)
+set_tests_properties(tools.masks.rrect_classify tools.masks.rrect_classify_mutants PROPERTIES SKIP_RETURN_CODE 77
+  LABELS optional-deps)
+
 set(EMU_BEHAVIOR_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
 
 add_test(

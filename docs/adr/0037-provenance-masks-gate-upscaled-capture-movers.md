@@ -1,6 +1,6 @@
 # ADR-0037: Provenance masks gate the fixes that move upscaled captures
 
-- Status: Accepted (2026-12-16), amended 2026-12-16 (class E)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (class E) and 2026-12-20 (class P)
 - Date: 2026-12-16
 
 This record is not in force, and no landing may cite a mask rule from it,
@@ -45,8 +45,9 @@ and the fixed build:
   or the landing fails. The tolerance is zero pixels;
 - at factor 1 there is no mask, and any 1x mover fails (ADR-0035 section 2).
   The one exception is class N with a pack attached (section 10);
-- with the pack off there is no mask for class L or class N, at any factor.
-  Any pack-off mover fails a landing that declares only those;
+- with the pack off there is no mask for class L, class N or class P
+  (amendment of 2026-12-20), at any factor. Any pack-off mover fails a
+  landing that declares only those;
 - the landing reports, for each moved capture, the share of its pixels that
   the mask covers (section 8);
 - the re-mint is read by hand on the movers themselves (section 8).
@@ -477,3 +478,56 @@ native line (ADR-0035 section 5, amendment of 2026-12-16).
   classifier with its tests and mutants (`tools/masks`) are in this
   repository, as the preamble of this record asks before a landing cites a
   mask rule.
+
+## Amendment 2026-12-20: class P, the footprint clamp of replaced rectangles
+
+The footprint clamp of replaced texture rectangles (ADR-0011 and ADR-0010,
+amendments of 2026-12-20) moves pack-on captures above 1x. None of the
+classes of section 3 covers it: E is narrowed to rectangles with no
+replacement bound (amendment of 2026-12-16), and L and N mark LOD and mip
+changes. A new class is added rather than widening E, because the two
+changes act on disjoint draws and have different factor and pack rules: E
+acts with the pack off, P never does.
+
+- **Class P's condition.** A write sets P when, above 1x, on an unsnapped
+  1- or 2-cycle texture rectangle whose tile samples a replacement, the
+  footprint clamp would change a texel that its TEXEL0, or a TEXEL1 that is
+  not pipelined, samples, filter weights included. Pipelined TEXEL1 reads the
+  next pixel and is not clamped, so it seeds nothing.
+- **Rules.** Like class L: there is no mask at factor 1 and none with the
+  pack off, at any factor. Any 1x mover and any pack-off mover fails a
+  landing that declares P (section 1's pack-off bullet now names L, N and P).
+  At factor 1 the clamp is off by construction, and without a pack no tile is
+  replaced.
+- **The taint variant** is the landing plus `tools/taint-variants/rrect.patch`,
+  never landing, switched at run time: `PARALLEL_RDP_HIRES_X=0xa00`
+  (provenance 0x200 plus P 0x800, carried in bit 4 of the pass's replacement
+  word). Upscaled passes render replaced rectangles without the clamp, as the
+  base does, fetch each replaced texel a second time with the clamp, and seed
+  P where the two differ. The second fetch restores the cutout and LOD flags
+  it may set, so the switch changes no rendering.
+  - Propagation, dumps and sidecars are class L's. A fill or copy clears the
+    taint: neither samples a replaced rectangle's clamp.
+  - Only the rasterizer path seeds P. The ubershader, which no lane enables,
+    seeds nothing.
+  - The edge clamp and copy mode's T stay as the landing has them, so a P
+    mask holds no class E mover.
+- **Tests, as section 9 asks of a class.**
+  - The variant's P test draws the twelve rectangles of the landing's own
+    test, an atlas and a wrapping tile, pack off and on, at 1x, 2x and 4x,
+    with the switch off and on. P equals the samples that differ, exactly; it
+    is empty at 1x and with the pack off; and at 4x every pack-on rectangle
+    differs, so the switch-on render is the base's.
+  - The classifier (`tools/masks/rrect_classify.py`) refuses masks for 1x and
+    pack-off lanes, taint runs under the L or E switch or without the P line,
+    and L and E mask directories; it fails every 1x and pack-off mover. Its
+    tests pass, and each of six mutants fails at least one of them.
+  - `emu.support.taint_variant_rrect` checks that the patch applies to the
+    shipped tree, and in the variant that the tree is exactly the patch
+    applied.
+- **Not shown.**
+  - 8x: the P test runs at 1x, 2x and 4x only.
+  - Section 7's 8x checks.
+- **Tracked since.** The variant and the classifier with its tests and
+  mutants are in this repository, as the preamble of this record asks before
+  a landing cites a mask rule.

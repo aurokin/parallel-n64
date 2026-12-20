@@ -11,6 +11,7 @@ and shader bank are the same with or without the patch (ADR-0037 section 2).
 | Variant | Switch | Marks |
 |---|---|---|
 | `edge` | `PARALLEL_RDP_HIRES_X=0x600`, dumps under `PARALLEL_RDP_HIRES_DIAG_DIR` | class E: the texture rectangle edge clamp and copy mode's native-line T (ADR-0011 and ADR-0035 amendments of 2026-12-16) |
+| `rrect` | `PARALLEL_RDP_HIRES_X=0xa00`, dumps under `PARALLEL_RDP_HIRES_DIAG_DIR` | class P: the footprint clamp of replaced texture rectangles (ADR-0011 and ADR-0010 amendments of 2026-12-20) |
 | `lod` | `PARALLEL_RDP_HIRES_X=512`, with dumps under `PARALLEL_RDP_HIRES_DIAG_DIR`. `256` is the paint. | Class L: samples reached by a replaced texel whose clamped LOD the denominator fix changes. |
 
 ## Build a variant
@@ -33,6 +34,24 @@ with the switch off and on, and checks that the mask equals the samples that dif
 than 4 GB on lavapipe. On a tree with the replacement LOD
 fix, it renders the fixed LOD and computes the base LOD only as the LOD-change source, so with its switch unset it
 still draws what the tree draws.
+
+## The `rrect` variant
+
+It is the `edge` variant's provenance taint with class P's seed in place of class E's. With the switch at `0xa00`,
+upscaled passes render replaced texture rectangles without their footprint clamp, as the clamp's parent does, and
+seed the taint where the clamp would change a sampled texel: TEXEL0, or a TEXEL1 that is not pipelined, each fetched
+a second time with the clamp. The edge clamp and copy mode's T stay as the tree has them, so class E movers are not
+in a class P mask. Unset, the switch changes nothing.
+
+- **Adds its own lavapipe test.** `emu.unit.rrect_clamp_taint_lavapipe` draws the rectangles of
+  `emu.unit.replaced_rect_clamp_lavapipe` with the switch off and on, at 1x and 2x, and checks that the mask equals
+  the samples that differ, and that it is empty at 1x and with the pack off. Its 4x case,
+  `emu.unit.rrect_clamp_taint_lavapipe.4x`, needs about 3.8 GB on lavapipe and is labelled `heavy`.
+- **Leaves out the paint test.** `emu.unit.hires_lod_paint_lavapipe` is class L's and stays in the `lod` variant.
+- **Checks itself.** `emu.support.taint_variant_rrect` checks that the tree is exactly the patch applied. On a
+  shipped tree the same test checks that the patch applies.
+
+[../masks/rrect_classify.py](../masks/rrect_classify.py) builds the masks and classifies movers.
 
 ## The `lod` variant
 
@@ -81,12 +100,14 @@ things:
 
 ## Keep a variant current
 
-`emu.support.taint_variant_edge_applies` runs `apply.sh --check edge`, and it fails once the tree moves under the
-patch. To refresh the patch, rebase the variant branch onto the new tree and write the diff again without the bank:
+`emu.support.taint_variant_edge_applies` runs `apply.sh --check edge`, and `emu.support.taint_variant_rrect`
+runs `apply.sh --check rrect`; each fails once the tree moves under its patch. To refresh the patch, rebase the variant branch onto the new tree and write the diff again without the bank:
 
 ```sh
 git diff --full-index <landing commit> <variant commit> -- . ':(exclude)*/slangmosh.hpp' > tools/taint-variants/edge.patch
 ```
+
+`rrect.patch` is written the same way from its own variant branch.
 
 A refreshed variant is a new build: the masks it writes are gated again (ADR-0037 section 2). That means its
 switch-unset run equals its base, and each mask-writing run reproduces the base's captures and end states.

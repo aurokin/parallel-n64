@@ -7,10 +7,13 @@ variant ([../taint-variants](../taint-variants)). The lane runs that feed them a
 | File | What |
 |---|---|
 | `edge_classify.py` | class E: the edge clamp and copy mode's native-line T. Builds masks from an `edge` variant run (`PARALLEL_RDP_HIRES_X=0x600`) and classifies movers against them. |
+| `rrect_classify.py` | class P: the footprint clamp of replaced texture rectangles. Builds masks from an `rrect` variant run (`PARALLEL_RDP_HIRES_X=0xa00`), pack-on lanes above 1x only, and classifies movers against them. |
 | `lod_classify.py` | Class L, the replacement LOD denominator fix. From an `lod` variant run (`PARALLEL_RDP_HIRES_X=512`) it makes the taint sidecars, the masks, the movers report and the hand-read crops of tainted movers. Its docstring has the usage. `edge_classify.py` imports it for sidecars (dump decoding, the VI mapping and its footprint table `VI_FOOTPRINT`), the driver identity check and the hand-read crops. |
 | `test_edge_classify.py` | the class E rules (ADR-0037 sections 1, 5 and 9, the class E amendment). |
-| `test_lod_classify.py` | class L's tests; `test_edge_classify.py` uses its run-directory fixture. |
+| `test_rrect_classify.py` | the class P rules (ADR-0037, the class P amendment). |
+| `test_lod_classify.py` | class L's tests; `test_edge_classify.py` and `test_rrect_classify.py` use its run-directory fixture. |
 | `edge_classify_mutants.py` | mutation check: six mutants of `edge_classify.py`, each must fail a test. |
+| `rrect_classify_mutants.py` | mutation check: six mutants of `rrect_classify.py`, each must fail a test. |
 | `vifp_analyse.py` | Turns the `lod` variant's VI footprint probe records into the footprint per VI filter state, and compares it with `lod_classify.py`'s `VI_FOOTPRINT`. |
 | `run_tests.py` | runs a test module or the mutants check for ctest; see its docstring for `MASKS_PYTHON` and `MASKS_HOSTENV_DIR`. |
 
@@ -22,10 +25,10 @@ uv run --no-project --with numpy --with pillow python3 tools/masks/run_tests.py 
 uv run --no-project --with numpy --with pillow python3 tools/masks/edge_classify_mutants.py
 ```
 
-ctest runs them as `tools.masks.edge_classify`, `tools.masks.edge_classify_mutants` and
-`tools.masks.lod_classify`, in the emu-required profile. Each skips (77) where numpy or Pillow can't be imported.
+ctest runs them as `tools.masks.edge_classify`, `tools.masks.edge_classify_mutants`, `tools.masks.rrect_classify`,
+`tools.masks.rrect_classify_mutants` and `tools.masks.lod_classify`, in the emu-required profile. Each skips (77) where numpy or Pillow can't be imported.
 Their label, `optional-deps`, lets the emu-required gate name that skip instead of failing the run; a landing that
-cites class E or L must show a run on a host with numpy where its classifier's tests passed. All three go through
+cites class E, P or L must show a run on a host with numpy where its classifier's tests passed. All of them go through
 `run_tests.py`, so `MASKS_PYTHON` picks their interpreter (the gates set it to their own venv) and
 `MASKS_HOSTENV_DIR` supplies `hostenv.py`; the gate fails a run in which any test skipped inside them.
 

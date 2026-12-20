@@ -1,6 +1,7 @@
 # ADR-0035: Accurate and Enhanced are conditions of the upscale factor
 
-- Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1),
+  2026-12-20 (section 6, the texture LOD default)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -477,3 +478,28 @@ Step 1 lands with the texture rectangle edge clamp (ADR-0011, amendments of
   fractional top or left edge is drawn at upscale one native pixel late, and
   loses its first row or column, against its 1x image. That is a fault of the
   snapped path, observed by the same test, and is left to its own change.
+
+## Amendment 2026-12-20: section 6, the texture LOD default's landing
+
+The shipped default of `parallel-n64-parallel-rdp-native-texture-lod` is now
+`enabled`: it is the first value the core declares, and the value the core
+uses when the frontend reports none. Section 1's one dated exception ends
+here. No option now has an Enhanced value that differs from its shipped
+default.
+
+- **The gated configuration and the shipped default now match.** The capture
+  adapters and the benchmark runner no longer pin the option, so lanes and
+  fps runs take the core's default, the value a player at the defaults gets.
+  Section 6's rule that a lane pinning another value names it in its
+  condition applies from this landing.
+- **What a player sees.** Above 1x, LOD is computed over native pixels, as on
+  the console: mipmapped surfaces select the level their 1x pixel selects,
+  give or take the perspective difference section 6 describes, instead of a
+  level finer by log2 of the factor. At 1x the option does not act, so 1x
+  output and emulated state are unchanged by construction.
+- **Expected movers: none.** Every upscaled reference was taken with the
+  option pinned `enabled`, so with the pin removed each upscaled capture
+  equals its reference. No capture is re-minted.
+- **Older cores under the new runner** take their own default, `disabled`. A
+  comparison that runs a core from before this landing with the current
+  adapters or benchmark runner names that difference.

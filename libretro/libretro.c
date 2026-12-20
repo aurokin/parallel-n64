@@ -292,7 +292,7 @@ static void setup_variables(void)
       { "parallel-n64-parallel-rdp-downscaling",
          "(ParaLLEl-RDP) Downsampling; disable|1/2|1/4|1/8" },
       { "parallel-n64-parallel-rdp-native-texture-lod",
-         "(ParaLLEl-RDP) Use native texture LOD when upscaling; disabled|enabled" },
+         "(ParaLLEl-RDP) Use native texture LOD when upscaling; enabled|disabled" },
       { "parallel-n64-parallel-rdp-native-tex-rect",
          "(ParaLLEl-RDP) Use native resolution for TEX_RECT; enabled|disabled" },
       { "parallel-n64-parallel-rdp-hirestex",
@@ -936,7 +936,7 @@ void update_variables(bool startup)
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
        parallel_set_native_texture_lod(!strcmp(var.value, "enabled"));
    else
-       parallel_set_native_texture_lod(false);
+       parallel_set_native_texture_lod(true);
 
    var.key = "parallel-n64-parallel-rdp-native-tex-rect";
    var.value = NULL;

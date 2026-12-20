@@ -249,8 +249,7 @@ def options(engine, scale, pack, rsp, extra=()):
               "parallel-n64-rspplugin": rsp,
               "parallel-n64-parallel-rdp-upscaling": scale,
               "parallel-n64-parallel-rdp-hirestex": "enabled" if pack else "disabled",
-              "parallel-n64-parallel-rdp-native-tex-rect": "enabled",
-              "parallel-n64-parallel-rdp-native-texture-lod": "enabled"}
+              "parallel-n64-parallel-rdp-native-tex-rect": "enabled"}
     for key, value in extra:
         if key in chosen:
             raise ValueError(f"--core-option {key} is set by the runner; use its own option")

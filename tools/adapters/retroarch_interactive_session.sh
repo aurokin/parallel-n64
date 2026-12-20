@@ -733,7 +733,6 @@ EOF
 parallel-n64-parallel-rdp-upscaling = "$UPSCALING_VALUE"
 parallel-n64-parallel-rdp-hirestex = "$HIRES_VALUE"
 parallel-n64-parallel-rdp-native-tex-rect = "$NATIVE_TEXRECT_VALUE"
-parallel-n64-parallel-rdp-native-texture-lod = "enabled"
 EOF
     if [[ -n "$RSPPLUGIN_VALUE" ]]; then
       printf 'parallel-n64-rspplugin = "%s"\n' "$RSPPLUGIN_VALUE" >> "$CORE_OPTIONS_FILE"

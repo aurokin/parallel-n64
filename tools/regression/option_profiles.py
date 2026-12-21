@@ -63,6 +63,7 @@ ADAPTER_OPTION_ENV = {
     "PARALLEL_N64_CPUCORE_OVERRIDE": "parallel-n64-cpucore",
     "PARALLEL_N64_RSPPLUGIN_OVERRIDE": "parallel-n64-rspplugin",
     "PARALLEL_RDP_HIRES_DUMP_OVERRIDE": "parallel-n64-parallel-rdp-hirestex-dump",
+    "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE": "parallel-n64-accurate-timing",
 }
 
 # Environment switches whose effect the core logs. An entry maps the variable

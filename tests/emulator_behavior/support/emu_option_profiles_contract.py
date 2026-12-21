@@ -141,6 +141,12 @@ class OptionProfilesContract(unittest.TestCase):
         op.adapter_env_entries(decl, {"PARALLEL_RDP_HIRES_DUMP_OVERRIDE": "enabled"}, "--env")
         self.assertEqual(op.render_opt(decl.core_options), cases["enhanced-4x+pinned-defaults+cxd4"]
                          + f'{DUMP} = "enabled"\n')
+        # The accurate-timing condition (ADR-0026 amendment) adds its option
+        # last, after the dump override, as the adapters write it.
+        decl = op.resolve("enhanced-4x+pinned-defaults+cxd4+accurate-timing")
+        op.adapter_env_entries(decl, {"PARALLEL_RDP_HIRES_DUMP_OVERRIDE": "enabled"}, "--env")
+        self.assertEqual(op.render_opt(decl.core_options), cases["enhanced-4x+pinned-defaults+cxd4"]
+                         + f'{DUMP} = "enabled"\n' + 'parallel-n64-accurate-timing = "enabled"\n')
         with self.assertRaises(op.ProfileError):
             op.render_opt({SCALE: 'x"y'})
 

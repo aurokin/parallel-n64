@@ -81,6 +81,14 @@ RDP_COVERAGE_FILE = "rdp-coverage.json"
 HIRES_LOAD_ENV = "PARALLEL_RDP_HIRES_LOAD"
 UPSCALING_VALUES = ("1x", "2x", "4x", "8x")
 UPSCALING_RE = re.compile(r"Using (\d+)x upscaling!")
+# The accurate-timing core option (ADR-0026 amendment). A run turns it on with
+# the accurate-timing option profile (--accurate-timing appends it); the core
+# logs the line when it applied it. The adapters' variable is never inherited
+# and --env refuses it, so the condition has one spelling.
+ACCURATE_TIMING_KEY = "parallel-n64-accurate-timing"
+ACCURATE_TIMING_PROFILE = "accurate-timing"
+ACCURATE_TIMING_ENV = "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE"
+ACCURATE_TIMING_LINE = "Accurate timing (core option): members"
 RDP_INIT_LINE = "sync frames for parallel-RDP."
 RUNTIME_CLASS_SCALE_RE = re.compile(r"-(\d+x)$")
 STATE_LOAD_FAILED = "[State] Failed to load state"
@@ -980,7 +988,12 @@ def resolve_inputs(scenario: Scenario, ctx: RunContext, stage_dir: Path) -> Inpu
 
 # Variables the runner strips from the inherited environment; the rest reach the adapter.
 def stripped(name: str) -> bool:
-    return name.startswith(("PARALLEL_RDP_", "RDP_")) or name == "PARALLEL_N64_CPUCORE_OVERRIDE"
+    return name.startswith(("PARALLEL_RDP_", "RDP_")) or name in ("PARALLEL_N64_CPUCORE_OVERRIDE", ACCURATE_TIMING_ENV)
+
+
+def runs_accurate_timing(declaration: profiles.Declaration) -> bool:
+    """Whether the session turns accurate timing on: its own condition, last in the name."""
+    return declaration.core_options.get(ACCURATE_TIMING_KEY) == "enabled"
 
 
 def session_declaration(args: argparse.Namespace) -> profiles.Declaration:
@@ -1150,6 +1163,9 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         runtime_slug += f"__{tag}"
     if getattr(args, "env", {}):
         runtime_slug += "__env-" + sha256_bytes(json.dumps(args.env, sort_keys=True).encode())
+    accurate = runs_accurate_timing(declaration)
+    if accurate:
+        runtime_slug += "__accurate-timing"
     bundle = ctx.out / "bundles" / f"{scenario.id}__{args.mode}__{runtime_slug}"
     archive_bundle(bundle)
     (bundle / "logs").mkdir(parents=True)
@@ -1201,6 +1217,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         # The wait policy the session asked for and the one the core reported.
         "hires_load": {"requested": env[HIRES_LOAD_ENV], "core": None},
         "rdp_coverage": RDP_COVERAGE_FILE if coverage else None,
+        "accurate_timing": {"requested": True, "core": None} if accurate else None,
     }
     flags: set[str] = set()
     started = time.monotonic()
@@ -1253,6 +1270,8 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     if launched:
         record["upscaling"]["core"] = parse_upscaling(log_text)
+        if record["accurate_timing"]:
+            record["accurate_timing"]["core"] = ACCURATE_TIMING_LINE in log_text
         record["hires"] = parse_hires(log_text)
         record["hires_load"]["core"] = (record["hires"]["residency"] or {}).get("mode")
         record["options"] = options_gate(ctx, declaration, bundle, log_text)
@@ -1408,6 +1427,16 @@ def evaluate(scenario: Scenario, record: dict[str, Any], expected: dict[str, Any
         else:
             gates.append(gate("upscaling", "pass" if scale["core"] == scale["requested"] else "fail",
                               f"requested {scale['requested']}, core {scale['core']}"))
+    # A run of the accurate-timing condition must show the core applied the
+    # option, or its goldens would record the default machine.
+    timing = record.get("accurate_timing")
+    if timing:
+        if timing["core"] is None:
+            gates.append(gate("accurate_timing", "fail" if record["exit_class"] == "clean" else "skip",
+                              "no core log to read"))
+        else:
+            gates.append(gate("accurate_timing", "pass" if timing["core"] else "fail",
+                              "" if timing["core"] else "core did not log the accurate-timing option"))
     observed_by_frame = {cp["after_frames"]: cp for cp in record["checkpoints"]}
     expected_cps = expected.get("checkpoints") or {}
     gates.append(liveness(record, expected))
@@ -1677,6 +1706,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="seconds to wait for bundle processes to exit after stop")
     parser.add_argument("--hires-summary-interval", type=int, default=600,
                         help="frames between periodic hi-res summaries where the core supports them")
+    parser.add_argument("--accurate-timing", action="store_true",
+                        help="turn on the core's accurate-timing option (appends the accurate-timing option "
+                             "profile); a condition of its own")
     parser.add_argument("--rdp-coverage", action="store_true",
                         help=f"have the core write RDP feature coverage counters to <bundle>/{RDP_COVERAGE_FILE}")
     parser.add_argument("--rdp-coverage-interval", type=int, default=600,
@@ -1689,6 +1721,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
             parser.error("--env requires NAME=VALUE")
         overrides[name] = value
     args.env = overrides
+    if ACCURATE_TIMING_ENV in overrides:
+        parser.error(f"--env {ACCURATE_TIMING_ENV}: use --accurate-timing, which names its condition")
+    if args.accurate_timing and ACCURATE_TIMING_PROFILE not in (args.option_profile or "").split("+"):
+        args.option_profile = f"{args.option_profile or profiles.DEFAULT_PROFILE}+{ACCURATE_TIMING_PROFILE}"
     label = RUNTIME_CLASS_SCALE_RE.search(args.runtime_class)
     label_scale = label.group(1) if label else None
     requested = {name: value for name, value in (("--upscaling", args.upscaling),
@@ -1798,6 +1834,8 @@ def main(argv: list[str] | None = None) -> int:
         condition += f":{tag}"
     if args.env:
         condition += ":env-" + sha256_bytes(json.dumps(args.env, sort_keys=True).encode())
+    if runs_accurate_timing(declaration):
+        condition += ":accurate-timing"
     done = {(r["scenario"], r["condition"]) for r in read_results(results_path)
             if r.get("renderer_change", False) == args.renderer_change} if args.resume else set()
     pending = [s for s in selected if (s.id, condition) not in done]

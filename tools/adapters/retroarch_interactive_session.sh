@@ -43,6 +43,8 @@ write_override_options() {
     "parallel-n64-rspplugin=${PARALLEL_N64_RSPPLUGIN_OVERRIDE:-}"
     # Texture dump (ADR-0038): unset leaves the core default, off.
     "parallel-n64-parallel-rdp-hirestex-dump=${PARALLEL_RDP_HIRES_DUMP_OVERRIDE:-}"
+    # Accurate timing (ADR-0026 amendment): unset leaves the core default, off.
+    "parallel-n64-accurate-timing=${PARALLEL_N64_ACCURATE_TIMING_OVERRIDE:-}"
   )
   : > "$file"
   for pair in "${pairs[@]}"; do

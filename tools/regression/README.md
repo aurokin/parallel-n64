@@ -71,6 +71,16 @@ tools/regression/run_scenarios.py \
   [`rdp_coverage.py`](rdp_coverage.py) turns run directories into
   per-scenario coverage lines and a summary
   ([counters](../../docs/RDP_COVERAGE.md)).
+- `--accurate-timing` runs every session with the core's accurate-timing
+  option on: it appends the `accurate-timing` option profile, which writes
+  `parallel-n64-accurate-timing = "enabled"` into the session's options file
+  (naming the profile in `--option-profile` does the same). It moves machine
+  state, so it is a condition of its own,
+  `<mode>:<runtime class>:accurate-timing`, last in the name, with its own
+  goldens and bundles. Its `accurate_timing` gate fails a row whose core log
+  lacks the option's line, and the `options` gate checks the core applied
+  the option. An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` is
+  stripped, and `--env` refuses it.
 - With a network-mounted `--out`, pass `--local-bundles DIR` on a local
   filesystem. The runner keeps the FIFO, logs and other live artifacts there.
   After each frontend exits, it publishes the bundle to `--out` and appends

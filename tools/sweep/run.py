@@ -53,6 +53,7 @@ BASE_CONFIG = 'config_save_on_exit = "false"\n'
 ADAPTER_OPTION_ENV = {
     "PARALLEL_N64_CPUCORE_OVERRIDE": "parallel-n64-cpucore",
     "PARALLEL_N64_RSPPLUGIN_OVERRIDE": "parallel-n64-rspplugin",
+    "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE": "parallel-n64-accurate-timing",
     "PARALLEL_RDP_UPSCALING_OVERRIDE": "parallel-n64-parallel-rdp-upscaling",
     "PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE": "parallel-n64-parallel-rdp-native-tex-rect",
 }

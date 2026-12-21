@@ -9,7 +9,8 @@
     "parallel-n64-parallel-rdp-native-tex-rect",
     "parallel-n64-parallel-rdp-native-texture-lod",
     "parallel-n64-rspplugin",
-    "parallel-n64-parallel-rdp-hirestex-dump"
+    "parallel-n64-parallel-rdp-hirestex-dump",
+    "parallel-n64-accurate-timing"
   ],
   "profiles": {
     "shipped": {
@@ -146,6 +147,13 @@
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-cpucore", "value": "pure_interpreter",
          "reason": "Engine lanes: end states must not depend on the CPU engine."}
+      ]
+    },
+    "accurate-timing": {
+      "description": "The accurate-timing core option on (ADR-0026 amendment): PI bus time with the RSP time slice and stalls. It moves machine state, so the runner gives it a condition of its own, <mode>:<runtime class>:accurate-timing, last in the name, with its own bundles and goldens.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-accurate-timing", "value": "enabled",
+         "reason": "Declared accurate-timing condition: the option ships disabled; the condition runs the timing a player who turns it on gets."}
       ]
     },
     "sweep-port1-memory": {

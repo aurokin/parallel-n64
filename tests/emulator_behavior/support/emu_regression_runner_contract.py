@@ -124,6 +124,10 @@ if sub == "start":
         emit(line)
     if "PARALLEL_RDP_FORCE_SYNC_SHADER" in os.environ:
         emit(f"[libretro INFO] Overriding force sync shader = {os.environ['PARALLEL_RDP_FORCE_SYNC_SHADER']}.")
+    # The core logs this line when its options turn accurate timing on;
+    # "core_accurate" False simulates a core that did not apply it.
+    if effective.get("parallel-n64-accurate-timing") == "enabled" and plan.get("core_accurate", True):
+        emit("[libretro INFO] Accurate timing (core option): members 0x1, RSP time slice on, stalls on.")
     config = Path(opts["--extra-append-config"]).read_text()
     assert 'video_font_enable = "false"' in config
     if opts["--mode"] == "on":
@@ -312,6 +316,7 @@ CORE_OPTIONS = {
     "parallel-n64-parallel-rdp-native-texture-lod": ["enabled", "disabled"],
     "parallel-n64-rspplugin": ["auto", "parallel", "cxd4"],
     "parallel-n64-parallel-rdp-hirestex-dump": ["disabled", "enabled"],
+    "parallel-n64-accurate-timing": ["disabled", "enabled"],
     "parallel-n64-pak1": ["none", "memory", "rumble"],
 }
 
@@ -387,7 +392,8 @@ class RegressionRunnerContract(unittest.TestCase):
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(plan or {}), "FAKE_CORE_DEFAULTS": str(self.defaults),
                "PARALLEL_RDP_HIRES_GPU_BUDGET_MB": "1", "PARALLEL_RDP_HIRES_LOAD": "background",
                "PARALLEL_RDP_FORCE_SYNC_SHADER": "0",
-               "RDP_INHERITED": "bad", "PARALLEL_N64_CPUCORE_OVERRIDE": "bad"}
+               "RDP_INHERITED": "bad", "PARALLEL_N64_CPUCORE_OVERRIDE": "bad",
+               "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE": "enabled"}
         result = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
         results_path = self.root / out / "results.jsonl"
         records = [json.loads(line) for line in results_path.read_text().splitlines()] if results_path.is_file() else []
@@ -658,7 +664,8 @@ class RegressionRunnerContract(unittest.TestCase):
         rec = records["field-state"]
         env = json.loads((self.root / "isolated" / rec["bundle"] / "session-env.json").read_text())
         for name in ("PARALLEL_RDP_HIRES_GPU_BUDGET_MB",
-                     "PARALLEL_RDP_FORCE_SYNC_SHADER", "RDP_INHERITED", "PARALLEL_N64_CPUCORE_OVERRIDE"):
+                     "PARALLEL_RDP_FORCE_SYNC_SHADER", "RDP_INHERITED", "PARALLEL_N64_CPUCORE_OVERRIDE",
+                     "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE"):
             self.assertNotIn(name, env)
         # The inherited "background" is replaced by the runner's own pin.
         self.assertEqual(env["PARALLEL_RDP_HIRES_LOAD"], "sync")
@@ -668,6 +675,47 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(env["RDP_TEST"], "hello")
         self.assertEqual(rec["env"], {"RDP_TEST": "hello"})
         self.assertIn(":env-", rec["condition"])
+
+    def test_accurate_timing_is_a_named_condition_the_core_must_confirm(self):
+        # The inherited variable (run_runner sets it) is stripped: the default
+        # condition never runs the option by accident.
+        _, plain = self.run_runner("default-timing", "--select", "boot-power-on")
+        base = plain["boot-power-on"]
+        self.assertEqual(base["condition"], "off:fake-4x")
+        self.assertIsNone(base["accurate_timing"])
+        self.assertNotIn("accurate_timing", self.gates(base))
+        self.assertNotIn("accurate-timing", (self.root / "default-timing" / base["bundle"]
+                                             / "core-options.launch.opt").read_text())
+        result, records = self.run_runner("accurate", "--select", "boot-power-on", "--accurate-timing")
+        rec = records["boot-power-on"]
+        self.assertEqual(rec["condition"], "off:fake-4x:accurate-timing")
+        self.assertEqual(rec["option_profile"], "shipped+accurate-timing")
+        self.assertNotEqual(rec["bundle"], base["bundle"])
+        # The option reaches the core through the profile's options file, not
+        # the adapter variable, and the options gate sees the core apply it.
+        bundle = self.root / "accurate" / rec["bundle"]
+        self.assertIn('parallel-n64-accurate-timing = "enabled"\n', (bundle / "core-options.launch.opt").read_text())
+        env = json.loads((bundle / "session-env.json").read_text())
+        self.assertNotIn("PARALLEL_N64_ACCURATE_TIMING_OVERRIDE", env)
+        self.assertEqual(rec["accurate_timing"], {"requested": True, "core": True})
+        self.assertEqual(self.gates(rec)["accurate_timing"], "pass")
+        self.assertEqual(self.gates(rec)["options"], "pass")
+        # Naming the profile is the same condition as the flag.
+        _, records = self.run_runner("by-profile", "--select", "boot-power-on",
+                                     "--option-profile", "shipped+accurate-timing")
+        self.assertEqual((records["boot-power-on"]["condition"], records["boot-power-on"]["bundle"]),
+                         (rec["condition"], rec["bundle"]))
+        # A core that did not apply the option fails the row.
+        result, records = self.run_runner("ignored", "--select", "boot-power-on", "--accurate-timing",
+                                          plan={"core_accurate": False})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.gates(records["boot-power-on"])["accurate_timing"], "fail")
+        # The condition has one spelling.
+        result, records = self.run_runner("via-env", "--select", "boot-power-on",
+                                          "--env", "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE=enabled")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("use --accurate-timing", result.stderr)
+        self.assertEqual(records, {})
 
     def test_rdp_coverage_points_the_core_at_the_bundle_without_changing_the_condition(self):
         _, plain = self.run_runner("uncovered", "--select", "field-state")

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import contextlib
 import sys
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -275,6 +276,27 @@ class SweepRun(unittest.TestCase):
                          ("memory", "dynamic_recompiler"))
 
 
+    def test_the_core_log_is_checked_against_the_declared_options(self):
+        declared = {"parallel-n64-parallel-rdp-upscaling": {"default": "1x", "values": ["1x", "2x"]},
+                    "parallel-n64-pak1": {"default": "none", "values": ["none", "memory"]}}
+        fake = {"library": {"name": "Fake", "version": "1"}, "options": declared}
+        ran = "[libretro INFO] Core options [load 1/1]: parallel-n64-parallel-rdp-upscaling=1x(frontend) "
+        with mock.patch.object(run, "query_core", return_value=fake):
+            status, _ = self.sweep("--limit", "1", check_options=True,
+                                   plan={"log": ran + "parallel-n64-pak1=memory(frontend)\n"})
+        self.assertEqual(status, 0)
+        record = next(iter(self.records().values()))
+        self.assertEqual(record["options"]["gate"]["status"], "pass")
+        self.assertTrue(record["options"]["declaration_sha256"])
+        shutil.rmtree(self.out)
+        with mock.patch.object(run, "query_core", return_value=fake):
+            status, output = self.sweep("--limit", "1", "--gate", check_options=True,
+                                        plan={"log": ran + "parallel-n64-pak1=none(frontend)\n"})
+        self.assertEqual(status, 1)
+        self.assertIn("options gate failed", output)
+        self.assertEqual(next(iter(self.records().values()))["options"]["gate"]["status"], "fail")
+
+
 class Identity(unittest.TestCase):
     def identity(self, **change):
         args = {"profile_name": "paralleish", "requested": {"k": "v"}, "frontend": {"append_config": {}},
@@ -306,6 +328,22 @@ class Profiles(unittest.TestCase):
     def test_every_profile_sets_the_same_port1_accessory(self):
         profiles = run.load_profiles(run.PROFILES)["cores"]
         self.assertEqual({p["port1_accessory"]["value"] for p in profiles.values()}, {"memory"})
+
+    def test_the_port1_accessory_is_the_declared_sweep_profile(self):
+        sys.path.insert(0, str(Path(run.__file__).resolve().parents[1]))
+        from regression import option_profiles
+        paralleish = run.load_profiles(run.PROFILES)["cores"]["paralleish"]["port1_accessory"]
+        declared = option_profiles.resolve("sweep-port1-memory").core_options
+        self.assertEqual(declared, {paralleish["option"]: paralleish["value"]})
+
+    def test_profiles_without_reasons_are_refused(self):
+        data = json.loads(run.PROFILES.read_text())
+        del data["cores"]["paralleish"]["option_reasons"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profiles.json"
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(run.SetupError, "no reason"):
+                run.load_profiles(path)
 
     def test_profiles_match_recorded_core_option_metadata(self):
         # Declared options recorded from the cores swept on November 16.

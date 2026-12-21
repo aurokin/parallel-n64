@@ -44,6 +44,16 @@ add_test(
 )
 
 add_test(
+  NAME emu.support.option_profiles_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_option_profiles_contract.py"
+)
+
+add_test(
+  NAME emu.support.regression_compare_arms_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_compare_arms_contract.py"
+)
+
+add_test(
   NAME emu.support.regression_compare_modes_contract
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_compare_modes_contract.py"
 )

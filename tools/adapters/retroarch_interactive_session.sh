@@ -29,6 +29,31 @@ REPO_ROOT="${PN64_ROOT:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}"
 # `doctor` (session_chain_pids) still finds the flock leader.
 LOCK_FILE="${PARALLEL_N64_RUNTIME_LOCK:-/tmp/parallel-n64-retroarch-runtime.lock}"
 
+# Core options from the caller's override variables, in the order the
+# runners' option profiles render them (tools/regression/option_profiles.json).
+# No pin is hard-coded: an unset variable leaves the core's shipped default.
+write_override_options() {
+  local file="$1" hires="$2" pair key value
+  local -a pairs=(
+    "parallel-n64-cpucore=${PARALLEL_N64_CPUCORE_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-upscaling=${PARALLEL_RDP_UPSCALING_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-hirestex=$hires"
+    "parallel-n64-parallel-rdp-hirestex-filter=${PARALLEL_RDP_HIRES_FILTER_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-native-tex-rect=${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-}"
+    "parallel-n64-rspplugin=${PARALLEL_N64_RSPPLUGIN_OVERRIDE:-}"
+    # Texture dump (ADR-0038): unset leaves the core default, off.
+    "parallel-n64-parallel-rdp-hirestex-dump=${PARALLEL_RDP_HIRES_DUMP_OVERRIDE:-}"
+  )
+  : > "$file"
+  for pair in "${pairs[@]}"; do
+    key="${pair%%=*}"
+    value="${pair#*=}"
+    if [[ -n "$value" ]]; then
+      printf '%s = "%s"\n' "$key" "$value" >> "$file"
+    fi
+  done
+}
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -49,7 +74,9 @@ Usage:
 
 start options:
   --mode off|on                 Hi-res mode label for generated core options (default: off)
-  --core-options-template PATH  Use PATH as core options instead of parallel-n64 defaults
+  --core-options-template PATH  Use PATH as core options (runners render it from an option
+                                profile); without it only the *_OVERRIDE variables and
+                                --mode on are written, so every other option ships as is
   --extra-append-config PATH    Config loaded after generated settings (snapshot copied)
   --state-source DIR            Copy DIR's contents into the bundle states dir
   --savefile-source PATH        Copy a .srm file or savefile directory into the bundle savefiles dir
@@ -645,7 +672,7 @@ PY
 core_options_path = "$CORE_OPTIONS_FILE"
 global_core_options = "true"
 game_specific_options = "false"
-config_save_on_exit = "false"
+config_save_on_exit = "true"
 stdin_cmd_enable = "true"
 network_cmd_enable = "false"
 confirm_quit = "false"
@@ -726,30 +753,15 @@ EOF
   if [[ -n "$CORE_OPTIONS_TEMPLATE" ]]; then
     cp "$CORE_OPTIONS_TEMPLATE" "$CORE_OPTIONS_FILE"
   else
-    local HIRES_VALUE="disabled"
+    local HIRES_VALUE=""
     [[ "$MODE" == "on" ]] && HIRES_VALUE="enabled"
-    local UPSCALING_VALUE="${PARALLEL_RDP_UPSCALING_OVERRIDE:-4x}"
-    local NATIVE_TEXRECT_VALUE="${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-enabled}"
-    local CPUCORE_VALUE="${PARALLEL_N64_CPUCORE_OVERRIDE:-}"
-    local RSPPLUGIN_VALUE="${PARALLEL_N64_RSPPLUGIN_OVERRIDE:-}"
-    if [[ -n "$CPUCORE_VALUE" ]]; then
-      printf 'parallel-n64-cpucore = "%s"\n' "$CPUCORE_VALUE" > "$CORE_OPTIONS_FILE"
-    else
-      : > "$CORE_OPTIONS_FILE"
-    fi
-    cat >> "$CORE_OPTIONS_FILE" <<EOF
-parallel-n64-parallel-rdp-upscaling = "$UPSCALING_VALUE"
-parallel-n64-parallel-rdp-hirestex = "$HIRES_VALUE"
-parallel-n64-parallel-rdp-native-tex-rect = "$NATIVE_TEXRECT_VALUE"
-EOF
-    if [[ -n "$RSPPLUGIN_VALUE" ]]; then
-      printf 'parallel-n64-rspplugin = "%s"\n' "$RSPPLUGIN_VALUE" >> "$CORE_OPTIONS_FILE"
-    fi
-    # Texture dump (ADR-0038): unset leaves the core default, off.
-    if [[ -n "${PARALLEL_RDP_HIRES_DUMP_OVERRIDE:-}" ]]; then
-      printf 'parallel-n64-parallel-rdp-hirestex-dump = "%s"\n' "$PARALLEL_RDP_HIRES_DUMP_OVERRIDE" >> "$CORE_OPTIONS_FILE"
-    fi
+    write_override_options "$CORE_OPTIONS_FILE" "$HIRES_VALUE"
   fi
+  # RetroArch writes its effective settings back into this per-bundle copy of
+  # the base config on a clean exit (config_save_on_exit above); the shared
+  # base config is never written.
+  local EFFECTIVE_CONFIG="$BUNDLE_DIR/retroarch.effective.cfg"
+  cp "$BASE_CONFIG" "$EFFECTIVE_CONFIG"
   local CORE_OPTIONS_LAUNCH_FILE="$BUNDLE_DIR/core-options.launch.opt"
   cp "$CORE_OPTIONS_FILE" "$CORE_OPTIONS_LAUNCH_FILE"
   local BASE_CONFIG_SHA256 APPEND_CONFIG_SHA256 CORE_OPTIONS_FILE_SHA256
@@ -759,12 +771,18 @@ EOF
   CORE_OPTIONS_FILE_SHA256="$(sha256_file "$CORE_OPTIONS_LAUNCH_FILE")"
   HIRES_CACHE_PATH="${PARALLEL_RDP_HIRES_CACHE_PATH:-}"
   HIRES_CACHE_SHA256="${PARALLEL_RDP_HIRES_CACHE_SHA256:-}"
+  local HIRES_PACK_LOOKUP=""
   if [[ "$MODE" == "on" ]]; then
+    HIRES_PACK_LOOKUP="override"
     if [[ -z "$HIRES_CACHE_PATH" ]]; then
-      echo "--mode on requires PARALLEL_RDP_HIRES_CACHE_PATH to point at a staged .phrb package." >&2
-      exit 2
-    fi
-    if [[ ! -f "$HIRES_CACHE_PATH" ]]; then
+      # The shipped lookup: a pack the caller staged where the core searches.
+      if ! find -L "$BUNDLE_DIR/system/parallel-n64/hires" -name '*.phrb' -type f -print 2>/dev/null | grep -q .; then
+        echo "--mode on requires PARALLEL_RDP_HIRES_CACHE_PATH to point at a staged .phrb package," \
+             "or a pack staged under the bundle's system/parallel-n64/hires/<ident>/." >&2
+        exit 2
+      fi
+      HIRES_PACK_LOOKUP="system-directory"
+    elif [[ ! -f "$HIRES_CACHE_PATH" ]]; then
       echo "PARALLEL_RDP_HIRES_CACHE_PATH does not exist: $HIRES_CACHE_PATH" >&2
       exit 2
     fi
@@ -782,7 +800,7 @@ EOF
   local LAUNCH_EPOCH
   LAUNCH_EPOCH="$(date +%s)"
   start_session_leader "$PID_FILE" "$LOCK_FILE" "$TTL_SECONDS" "$RETROARCH_BIN" \
-      "$BASE_CONFIG" "$APPEND_CONFIG_ARGUMENT" "$CORE_PATH" "$ROM_PATH" \
+      "$EFFECTIVE_CONFIG" "$APPEND_CONFIG_ARGUMENT" "$CORE_PATH" "$ROM_PATH" \
       "$FIFO_PATH" "$RA_LOG" "$START_PAUSED" "$TTL_KILL_AFTER"
 
   local deadline=$(( $(date +%s) + 10 ))
@@ -801,11 +819,13 @@ SESSION_KIND=interactive
 SESSION_PGID=$PGID
 RETROARCH_BIN=$RETROARCH_BIN
 BASE_CONFIG=$BASE_CONFIG
+EFFECTIVE_CONFIG=$EFFECTIVE_CONFIG
 APPEND_CONFIG=$APPEND_CONFIG
 APPEND_CONFIG_ARGUMENT=$APPEND_CONFIG_ARGUMENT
 EXTRA_APPEND_CONFIG_SNAPSHOT=$EXTRA_APPEND_CONFIG_SNAPSHOT
 EXTRA_APPEND_CONFIG_SHA256=$EXTRA_APPEND_CONFIG_SHA256
 EXTRA_APPEND_CONFIG=$EXTRA_APPEND_CONFIG
+CORE_OPTIONS_TEMPLATE=$CORE_OPTIONS_TEMPLATE
 CORE_OPTIONS_FILE=$CORE_OPTIONS_FILE
 CORE_OPTIONS_LAUNCH_FILE=$CORE_OPTIONS_LAUNCH_FILE
 BASE_CONFIG_SHA256=$BASE_CONFIG_SHA256
@@ -819,6 +839,7 @@ ROM_SHA256=$(sha256_file "$ROM_PATH")
 CORE_SHA256=$(sha256_file "$CORE_PATH")
 HIRES_CACHE_PATH=$HIRES_CACHE_PATH
 HIRES_CACHE_SHA256=$HIRES_CACHE_SHA256
+HIRES_PACK_LOOKUP=$HIRES_PACK_LOOKUP
 SAVEFILE_SOURCE=$SAVEFILE_SOURCE
 SAVEFILE_SOURCE_SHA256=$(if [[ -n "$SAVEFILE_SOURCE" && -f "$SAVEFILE_SOURCE" ]]; then sha256_file "$SAVEFILE_SOURCE"; fi)
 MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=${MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS:-}

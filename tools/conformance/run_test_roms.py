@@ -217,7 +217,8 @@ def session_env(args: argparse.Namespace) -> dict[str, str]:
 def base_record(args: argparse.Namespace, ctx: rs.RunContext) -> dict[str, Any]:
     """The fields every record starts with: its condition and the identities of what ran."""
     return {"cpucore": args.cpucore, "rsp": args.rsp, "condition": conditions.condition(args.cpucore, args.rsp),
-            "runtime_class": args.runtime_class, **ctx.identities, **args.core_identity}
+            "runtime_class": args.runtime_class, "option_profile": args.option_profile,
+            **ctx.identities, **args.core_identity}
 
 
 def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunContext,
@@ -253,8 +254,9 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
         "core_sha256": record["core_sha256"], "frontend_sha256": record["frontend_sha256"],
         "exit_class": record["exit_class"], "wall_seconds": record["wall_seconds"],
         "bundle": record["bundle"], "log_flags": record["log_flags"], "verdict": None, "detail": "",
-        "observed": {},
+        "observed": {}, "options": record.get("options"),
     }
+    options_gate = (record.get("options") or {}).get("gate") or {}
     cond = result["condition"]
     known = known_failure(manifest, test["id"], cond)
     # A logged wrong engine or RSP gates even when the session then crashed or
@@ -267,6 +269,9 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     elif launch_options.is_file() and rsp_option != args.rsp:
         result.update(verdict="wrong-rsp", detail=f"session launched with RSP option {rsp_option!r}, "
                                                   f"expected {args.rsp!r}")
+    elif options_gate.get("status") == "fail":
+        # The session did not run the declared options (shipped plus engine and RSP).
+        result.update(verdict="wrong-options", detail=options_gate["detail"])
     elif record["exit_class"] != "clean":
         result.update(verdict="error", detail=f"{record['exit_class']}: {record['error'] or ''}".strip())
     elif engine is None:
@@ -280,8 +285,8 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
             result.update(verdict=verdict.status, detail=verdict.detail, observed=verdict.observed)
         except (IndexError, DecodeError, ValueError) as error:
             result.update(verdict="error", detail=f"end state unreadable: {error}")
-    # Session errors and wrong engines or RSPs never qualify for a waiver.
-    if result["verdict"] in ("wrong-engine", "wrong-rsp", "error"):
+    # Session errors and wrong engines, RSPs or options never qualify for a waiver.
+    if result["verdict"] in ("wrong-engine", "wrong-rsp", "wrong-options", "error"):
         result["outcome"] = "fail"
     elif result["verdict"] == "capture-only":
         result["outcome"] = "captured"
@@ -365,9 +370,21 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--keep-bundles", action="store_true",
                         help="keep bundles of passing tests too (failing bundles are always kept)")
     parser.add_argument("--no-capture", action="store_true", help="skip the final screenshot")
+    parser.add_argument("--option-profile", default=rs.profiles.DEFAULT_PROFILE, metavar="NAME[+NAME...]",
+                        help="option profile(s) from tools/regression/option_profiles.json (default: shipped, "
+                             "i.e. 1x); --cpucore and --rsp are added to it")
+    parser.add_argument("--core-defaults", type=Path, metavar="FILE",
+                        help="the core's options as tools/sweep/core_info.py prints them (default: query --core)")
     parser.add_argument("--adapter", type=Path, default=rs.DEFAULT_ADAPTER, help=argparse.SUPPRESS)
     parser.add_argument("--orphan-grace", type=float, default=3.0, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    try:
+        declared = rs.profiles.resolve(args.option_profile)
+        rs.profiles.adapter_env_entries(declared, session_env(args), "--cpucore/--rsp")
+    except rs.profiles.ProfileError as error:
+        parser.error(str(error))
+    if declared.core_options.get(rs.profiles.HIRES_KEY) == "enabled":
+        parser.error("conformance sessions run with hi-res off; pick a profile that leaves it off")
     for name in ("core", "retroarch_bin", "base_config"):
         if not getattr(args, name).is_file():
             parser.error(f"--{name.replace('_', '-')} not found: {getattr(args, name)}")
@@ -428,7 +445,8 @@ def main(argv: list[str] | None = None) -> int:
         env=session_env(args),
         extra_append_config=args.extra_append_config, mode="off", pack=None, pack_map=None,
         rom=None, rom_map=None, blobs=None, ttl=None, step_chunk=600, orphan_grace=args.orphan_grace,
-        hires_summary_interval=600, runtime_class=f"{args.runtime_class}.{args.cpucore}.{args.rsp}")
+        hires_summary_interval=600, runtime_class=f"{args.runtime_class}.{args.cpucore}.{args.rsp}",
+        option_profile=args.option_profile, core_defaults=args.core_defaults)
     ctx = rs.RunContext(args=runner_args, adapter=adapter, out=out, condition=f"off:{runner_args.runtime_class}",
                         identities={"core_sha256": rs.sha256_file(args.core),
                                     "frontend_sha256": rs.sha256_file(args.retroarch_bin)})

@@ -109,6 +109,25 @@ and a capture must not depend on how fast its loader ran. The policy is
 recorded in `retroarch.session.env`; the batch adapter also prints it. Pass
 `PARALLEL_RDP_HIRES_LOAD=async` to see what a player sees.
 
+RetroArch runs on `BUNDLE/retroarch.effective.cfg`, a copy of the base
+configuration; the generated settings turn on `config_save_on_exit`, so a clean
+exit writes the frontend's effective settings back into that copy and the base
+configuration is never written.
+
+Core options: with `--core-options-template PATH` (the interactive adapter;
+the regression runner renders it from an option profile, see
+`tools/regression/README.md`) the session's options file is that file. Without
+it, the adapters write only what the caller sets: `hirestex = "enabled"` in
+`--mode on`, and the value of each set override variable
+(`PARALLEL_N64_CPUCORE_OVERRIDE`, `PARALLEL_N64_RSPPLUGIN_OVERRIDE`,
+`PARALLEL_RDP_UPSCALING_OVERRIDE`, `PARALLEL_RDP_HIRES_FILTER_OVERRIDE`,
+`PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE`, `PARALLEL_RDP_HIRES_DUMP_OVERRIDE`).
+Every other option is the core's default; the adapters no longer pin 4x,
+native texture rectangles or the stdin adapter's trilinear filter. In `--mode on`
+the interactive adapter accepts either `PARALLEL_RDP_HIRES_CACHE_PATH` or a
+pack the caller staged under `BUNDLE/system/parallel-n64/hires/<ident>/`, where
+the shipped core looks for it.
+
 `--extra-append-config PATH` copies the supplied file to
 `BUNDLE/retroarch.extra.append.cfg`, records its SHA-256 in
 `retroarch.session.env`, and loads that snapshot after the generated

@@ -99,22 +99,49 @@ if sub == "start":
     (bundle / "start-options.json").write_text(json.dumps(opts))
     assert "--start-paused" in flags and opts["--mode"] in ("off", "on")
     (bundle / "session-env.json").write_text(json.dumps(dict(os.environ)))
-    # The real adapter defaults the scale to 4x; "core_scale" simulates a core
-    # that used another one, None a core that logs no scale line (old 1x).
-    scale = plan.get("core_scale", os.environ.get("PARALLEL_RDP_UPSCALING_OVERRIDE", "4x"))
+    # The core runs with its defaults plus the runner's options file, and logs
+    # the set it got. "effective" simulates a frontend that supplied something
+    # else, "options_log": False a core older than the line.
+    template = Path(opts["--core-options-template"]).read_text()
+    (bundle / "core-options.launch.opt").write_text(template)
+    given = {k.strip(): v.strip().strip('"') for k, _, v in
+             (line.partition("=") for line in template.splitlines()) if k.strip()}
+    defaults = json.loads(Path(os.environ["FAKE_CORE_DEFAULTS"]).read_text())["options"]
+    effective = {k: given.get(k, v["default"]) for k, v in defaults.items()}
+    effective.update(plan.get("effective", {}))
+    if plan.get("options_log", True):
+        emit("[libretro INFO] Core options [load 1/1]: "
+             + " ".join(f"{k}={v}(frontend)" for k, v in effective.items()))
+    for line in plan.get("extra_log", []):
+        emit(line)
+    # "core_scale" simulates a core that used another scale than its options
+    # say, None a core that logs no scale line (old 1x).
+    scale = plan.get("core_scale", effective["parallel-n64-parallel-rdp-upscaling"])
     emit("[libretro INFO] Using 3 sync frames for parallel-RDP.")
     if scale is not None:
         emit(f"[libretro INFO] Using {scale} upscaling!")
     for line in plan.get("log", []):
         emit(line)
+    if "PARALLEL_RDP_FORCE_SYNC_SHADER" in os.environ:
+        emit(f"[libretro INFO] Overriding force sync shader = {os.environ['PARALLEL_RDP_FORCE_SYNC_SHADER']}.")
     config = Path(opts["--extra-append-config"]).read_text()
     assert 'video_font_enable = "false"' in config
     if opts["--mode"] == "on":
-        assert os.environ["PARALLEL_RDP_HIRES_GPU_BUDGET_MB"] == str(plan.get("budget_mb", 8192))
-        assert os.environ["PARALLEL_RDP_HIRES_LOAD"] == plan.get("hires_load", "sync")
-        assert os.environ["PARALLEL_RDP_FORCE_SYNC_SHADER"] == "1"
-        config = Path(opts["--extra-append-config"]).read_text()
-        assert 'video_font_enable = "false"' in config
+        # hires-gating unless the plan names the environment it expects (None: unset).
+        wanted = plan.get("on_env", {"PARALLEL_RDP_HIRES_GPU_BUDGET_MB": str(plan.get("budget_mb", 8192)),
+                                     "PARALLEL_RDP_HIRES_LOAD": plan.get("hires_load", "sync"),
+                                     "PARALLEL_RDP_FORCE_SYNC_SHADER": "1"})
+        for name, value in wanted.items():
+            assert os.environ.get(name) == value, (name, os.environ.get(name), value)
+        budget = os.environ.get("PARALLEL_RDP_HIRES_GPU_BUDGET_MB")
+        emit(f"[libretro INFO] Hi-res memory budget: bytes={int(budget) << 20} basis=environment."
+             if budget else "[libretro INFO] Hi-res memory budget: bytes=1073741824 basis=heapBudget.")
+        emit(f"[libretro INFO] Hi-res loading: policy={os.environ.get('PARALLEL_RDP_HIRES_LOAD', 'sync')}.")
+        lookup = "override (PARALLEL_RDP_HIRES_CACHE_PATH)" if os.environ.get("PARALLEL_RDP_HIRES_CACHE_PATH") \
+            else "system-directory"
+        emit(f"[libretro INFO] Hi-res pack lookup: {plan.get('pack_lookup', lookup)}.")
+        if lookup == "system-directory":
+            assert any((bundle / "system/parallel-n64/hires").rglob("*.phrb")), "no pack staged for the shipped lookup"
     (bundle / "captures").mkdir(parents=True, exist_ok=True)
     if "--state-source" in opts:
         source = Path(opts["--state-source"])
@@ -275,6 +302,24 @@ LOOKALIKE_LINES = (
 )
 
 
+# The fake core's options, first value the default (as in the real core).
+CORE_OPTIONS = {
+    "parallel-n64-cpucore": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter", "block_jit"],
+    "parallel-n64-parallel-rdp-upscaling": ["1x", "2x", "4x", "8x"],
+    "parallel-n64-parallel-rdp-hirestex": ["disabled", "enabled"],
+    "parallel-n64-parallel-rdp-hirestex-filter": ["trilinear", "linear", "nearest"],
+    "parallel-n64-parallel-rdp-native-tex-rect": ["enabled", "disabled"],
+    "parallel-n64-parallel-rdp-native-texture-lod": ["enabled", "disabled"],
+    "parallel-n64-rspplugin": ["auto", "parallel", "cxd4"],
+    "parallel-n64-parallel-rdp-hirestex-dump": ["disabled", "enabled"],
+    "parallel-n64-pak1": ["none", "memory", "rumble"],
+}
+
+
+def rec_declaration(out: Path, record: dict) -> dict:
+    return json.loads((out / record["bundle"] / "option-declaration.json").read_text())
+
+
 class RegressionRunnerContract(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -284,6 +329,10 @@ class RegressionRunnerContract(unittest.TestCase):
         self.adapter.chmod(0o755)
         for name in ("core.so", "retroarch", "base.cfg", "pack.phrb"):
             (self.root / name).write_bytes(name.encode())
+        # The fake core's options as tools/sweep/core_info.py prints them.
+        self.defaults = self.root / "core-defaults.json"
+        self.defaults.write_text(json.dumps({"library": "fake", "options": {
+            key: {"default": values[0], "values": values} for key, values in CORE_OPTIONS.items()}}))
         rom = b"fake rom"
         self.state = state = b"M64+SAVE" + b"\x01" * 32
         self.srm = srm = b"\x00" * 64
@@ -330,10 +379,12 @@ class RegressionRunnerContract(unittest.TestCase):
                 "--retroarch-bin", str(self.root / "retroarch"), "--base-config", str(self.root / "base.cfg"),
                 "--runtime-class", "fake-4x", "--mode", mode, "--out", str(self.root / out),
                 "--adapter", str(adapter or self.adapter), *(["--orphan-grace", grace] if grace else []),
-                "--step-chunk", "50", *extra]
+                "--step-chunk", "50", "--core-defaults", str(self.defaults), *extra]
         if mode == "on":
             argv += packs if packs is not None else ["--pack", str(self.root / "pack.phrb")]
-        env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(plan or {}),
+            if "--option-profile" not in extra:
+                argv += ["--option-profile", "hires-gating"]
+        env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(plan or {}), "FAKE_CORE_DEFAULTS": str(self.defaults),
                "PARALLEL_RDP_HIRES_GPU_BUDGET_MB": "1", "PARALLEL_RDP_HIRES_LOAD": "background",
                "PARALLEL_RDP_FORCE_SYNC_SHADER": "0",
                "RDP_INHERITED": "bad", "PARALLEL_N64_CPUCORE_OVERRIDE": "bad"}
@@ -671,10 +722,19 @@ class RegressionRunnerContract(unittest.TestCase):
         # although inherited PARALLEL_RDP_* variables are stripped.
         _, records = self.run_runner("scale-1x", "--select", "boot-power-on", "--runtime-class", "fake-1x")
         rec = records["boot-power-on"]
-        env = json.loads((self.root / "scale-1x" / rec["bundle"] / "session-env.json").read_text())
-        self.assertEqual(env["PARALLEL_RDP_UPSCALING_OVERRIDE"], "1x")
+        # 1x is what ships, so the session runs with an empty options file.
+        self.assertEqual((self.root / "scale-1x" / rec["bundle"] / "core-options.launch.opt").read_text(), "")
         self.assertEqual(rec["upscaling"], {"requested": "1x", "core": "1x"})
         self.assertEqual(self.gates(rec)["upscaling"], "pass")
+        self.assertEqual(self.gates(rec)["options"], "pass")
+        _, records = self.run_runner("scale-4x", "--select", "boot-power-on")
+        rec = records["boot-power-on"]
+        self.assertEqual((self.root / "scale-4x" / rec["bundle"] / "core-options.launch.opt").read_text(),
+                         'parallel-n64-parallel-rdp-upscaling = "4x"\n')
+        # The scale and the runner's sync loading are the only entries of a shipped 4x session.
+        self.assertEqual([(e["source"], e["key"], e["value"]) for e in rec_declaration(self.root / "scale-4x", rec)["entries"]],
+                         [("axis:scale", "parallel-n64-parallel-rdp-upscaling", "4x"),
+                          ("axis:hires-load", "PARALLEL_RDP_HIRES_LOAD", "sync")])
         # A core that logs no scale line rendered at 1x.
         _, records = self.run_runner("scale-old", "--select", "boot-power-on", "--runtime-class", "fake-1x",
                                      plan={"core_scale": None})
@@ -700,6 +760,112 @@ class RegressionRunnerContract(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("scale", result.stderr)
                 self.assertFalse((self.root / "conflict" / "results.jsonl").exists())
+
+    def test_options_gate_fails_on_undeclared_and_unapplied_options(self):
+        cases = (
+            # The frontend ran LOD off although nothing declared it.
+            ((), {"effective": {"parallel-n64-parallel-rdp-native-texture-lod": "disabled"}}, "undeclared"),
+            # The LOD study arm declares LOD off, but the core ran with it.
+            (("--option-profile", "enhanced-4x+native-lod-off"),
+             {"effective": {"parallel-n64-parallel-rdp-native-texture-lod": "enabled"}}, "not applied"),
+            # A switch in effect that the run does not declare.
+            ((), {"extra_log": ["[libretro INFO] Overriding force sync shader = 1."]}, "PARALLEL_RDP_FORCE_SYNC_SHADER"),
+            # A development switch is never part of a lane condition.
+            ((), {"extra_log": ["[libretro INFO] Device time (development switch): members 0x3."]}, "development switch"),
+            # An option changed mid-session that no entry declares live.
+            ((), {"extra_log": ["[libretro INFO] Core options [change 1/1]: parallel-n64-cpucore=block_jit(frontend)"]},
+             "changed mid-session"),
+        )
+        for index, (extra, plan, needle) in enumerate(cases):
+            with self.subTest(needle=needle):
+                result, records = self.run_runner(f"options-{index}", "--select", "boot-power-on", *extra, plan=plan)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                rec = records["boot-power-on"]
+                self.assertEqual(self.gates(rec)["options"], "fail")
+                self.assertIn(needle, next(g["detail"] for g in rec["gates"] if g["name"] == "options"))
+                self.assertEqual(runner.outcome(rec), "fail")
+
+    def test_enhanced_profile_launch_file_is_byte_identical_with_the_old_pins(self):
+        # The 4x lanes' launch file before profiles: the adapter's fixed pins
+        # (native texture LOD ships enabled, so no lane pins it).
+        _, records = self.run_runner("enhanced", "--select", "boot-power-on",
+                                     "--option-profile", "enhanced-4x+pinned-defaults")
+        rec = records["boot-power-on"]
+        self.assertEqual(self.gates(rec)["options"], "pass")
+        self.assertEqual((self.root / "enhanced" / rec["bundle"] / "core-options.launch.opt").read_text(),
+                         'parallel-n64-parallel-rdp-upscaling = "4x"\n'
+                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n'
+                         'parallel-n64-parallel-rdp-native-tex-rect = "enabled"\n')
+        self.assertEqual(rec["condition"], "off:fake-4x")
+        self.assertEqual(rec["options"]["diff"], {
+            "parallel-n64-parallel-rdp-upscaling": {"default": "1x", "effective": "4x"}})
+
+    def test_a_core_without_the_options_line_skips_the_gate(self):
+        _, records = self.run_runner("old-core", "--select", "boot-power-on", plan={"options_log": False})
+        rec = records["boot-power-on"]
+        self.assertEqual(rec["exit_class"], "clean", rec["error"])
+        self.assertEqual(self.gates(rec)["options"], "skip")
+
+    def test_mode_and_profile_must_agree(self):
+        for mode, profile in (("on", "shipped"), ("off", "hires-gating"), ("off", "no-such-profile")):
+            with self.subTest(mode=mode, profile=profile):
+                argv = [sys.executable, str(RUNNER), "--scenarios", str(self.scenarios),
+                        "--blobs", str(self.root / "blobs"), "--core", str(self.root / "core.so"),
+                        "--retroarch-bin", str(self.root / "retroarch"), "--base-config", str(self.root / "base.cfg"),
+                        "--runtime-class", "fake-4x", "--mode", mode, "--out", str(self.root / "mismatch"),
+                        "--adapter", str(self.adapter), "--pack", str(self.root / "pack.phrb"),
+                        "--option-profile", profile]
+                result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+        # A profile whose scale contradicts the runtime class refuses to start too.
+        result, _ = self.run_runner("scale-profile", "--runtime-class", "fake-1x", "--option-profile", "enhanced-4x")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("conflicting scales", result.stderr)
+
+    def test_shipped_arm_finds_the_pack_through_the_system_directory(self):
+        header = bytearray(64)
+        header[:4] = b"\x80\x37\x12\x40"
+        header[0x20:0x29] = b"FAKE GAME"
+        header[0x3B:0x3F] = b"NFKE"
+        rom = bytes(header) + bytes(64)
+        (self.root / "blobs/roms" / f"{sha256(rom)}.z64").write_bytes(rom)
+        self.write_scenario({"schema": "n64-regression-scenario/1", "id": "shipped-boot",
+                             "game": {"rom_sha256": sha256(rom)}, "start": {"kind": "power-on"},
+                             "program": ["STEP_FRAME 30"], "checkpoints": [{"after_frames": 30, "capture": True}],
+                             "end": {"save_state": True}, "tags": {"tier": ["nightly"]}})
+        # The shipped arm sets none of the gating switches, but loads sync like every session.
+        unset = {**dict.fromkeys(("PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "PARALLEL_RDP_FORCE_SYNC_SHADER",
+                                  "PARALLEL_RDP_HIRES_CACHE_PATH")), "PARALLEL_RDP_HIRES_LOAD": "sync"}
+        result, records = self.run_runner("shipped", "--select", "shipped-boot", "--option-profile",
+                                          "enhanced-4x+pinned-defaults+hires-shipped", mode="on",
+                                          plan={"on_env": unset})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rec = records["shipped-boot"]
+        self.assertEqual(rec["condition"], "on:fake-4x:hires-shipped")
+        self.assertIsNone(rec["hires_budget_mb"])
+        self.assertEqual(rec["pack_staged"], "system/parallel-n64/hires/FAKE GAME/pack.phrb")
+        self.assertEqual(self.gates(rec)["options"], "pass")
+        self.assertIn("hires-shipped", rec["bundle"])
+        # The link to the pack does not outlive the session.
+        self.assertFalse((self.root / "shipped" / rec["bundle"] / rec["pack_staged"]).exists())
+        # A shipped-arm core that still read the override path fails the gate.
+        result, records = self.run_runner("shipped-wrong", "--select", "shipped-boot", "--option-profile",
+                                          "enhanced-4x+pinned-defaults+hires-shipped", mode="on",
+                                          plan={"on_env": unset, "pack_lookup": "override (PARALLEL_RDP_HIRES_CACHE_PATH)"})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(self.gates(records["shipped-boot"])["options"], "fail")
+
+    def test_one_x_pack_on_is_its_own_condition(self):
+        result, records = self.run_runner("pack-1x", "--select", "boot-power-on", "--runtime-class", "fake-1x",
+                                          "--option-profile", "shipped+hires-gating", "--record-expectations",
+                                          mode="on")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        rec = records["boot-power-on"]
+        self.assertEqual(rec["condition"], "on:fake-1x")
+        self.assertEqual((self.root / "pack-1x" / rec["bundle"] / "core-options.launch.opt").read_text(),
+                         'parallel-n64-parallel-rdp-hirestex = "enabled"\n')
+        self.assertEqual(self.gates(rec)["options"], "pass")
 
     def test_capture_failure_records_failure_and_continues(self):
         path = self.scenarios / "boot-power-on.json"
@@ -809,7 +975,8 @@ class RegressionRunnerContract(unittest.TestCase):
             argv = [sys.executable, str(RUNNER), "--scenarios", str(self.scenarios), "--blobs", str(self.root / "blobs"),
                     "--core", str(self.root / "core.so"), "--retroarch-bin", str(self.root / "retroarch"),
                     "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake-4x", "--mode", "on",
-                    "--out", str(self.root / "bad"), "--adapter", str(self.adapter), "--pack-map", str(path)]
+                    "--out", str(self.root / "bad"), "--adapter", str(self.adapter), "--pack-map", str(path),
+                    "--option-profile", "hires-gating"]
             result = subprocess.run(argv, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertNotIn("Traceback", result.stderr)

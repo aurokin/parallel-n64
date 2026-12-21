@@ -254,6 +254,31 @@ fi
 apply_macos_runtime_defaults "$MODE"
 apply_hires_load_default
 
+# Core options from the caller's override variables, in the order the
+# runners' option profiles render them (tools/regression/option_profiles.json).
+# No pin is hard-coded: an unset variable leaves the core's shipped default.
+write_override_options() {
+  local file="$1" hires="$2" pair key value
+  local -a pairs=(
+    "parallel-n64-cpucore=${PARALLEL_N64_CPUCORE_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-upscaling=${PARALLEL_RDP_UPSCALING_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-hirestex=$hires"
+    "parallel-n64-parallel-rdp-hirestex-filter=${PARALLEL_RDP_HIRES_FILTER_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-native-tex-rect=${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-}"
+    "parallel-n64-rspplugin=${PARALLEL_N64_RSPPLUGIN_OVERRIDE:-}"
+    # Texture dump (ADR-0038): unset leaves the core default, off.
+    "parallel-n64-parallel-rdp-hirestex-dump=${PARALLEL_RDP_HIRES_DUMP_OVERRIDE:-}"
+  )
+  : > "$file"
+  for pair in "${pairs[@]}"; do
+    key="${pair%%=*}"
+    value="${pair#*=}"
+    if [[ -n "$value" ]]; then
+      printf '%s = "%s"\n' "$key" "$value" >> "$file"
+    fi
+  done
+}
+
 sha256_file() {
   local path="$1"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -324,7 +349,7 @@ VIDEO_WINDOW_SIZE_CONFIG_VALUE="${RETROARCH_VIDEO_WINDOW_SIZE_CONFIG_OVERRIDE:-$
 VIDEO_WINDOW_WIDTH_VALUE="${RETROARCH_VIDEO_WINDOW_WIDTH_OVERRIDE:-1920}"
 VIDEO_WINDOW_HEIGHT_VALUE="${RETROARCH_VIDEO_WINDOW_HEIGHT_OVERRIDE:-1080}"
 
-HIRES_VALUE="disabled"
+HIRES_VALUE=""
 if [[ "$MODE" == "on" ]]; then
   HIRES_VALUE="enabled"
 fi
@@ -333,7 +358,7 @@ cat > "$APPEND_CONFIG" <<EOF
 core_options_path = "$CORE_OPTIONS_FILE"
 global_core_options = "true"
 game_specific_options = "false"
-config_save_on_exit = "false"
+config_save_on_exit = "true"
 stdin_cmd_enable = "true"
 network_cmd_enable = "false"
 confirm_quit = "false"
@@ -414,33 +439,13 @@ fi
 if [[ -n "$CORE_OPTIONS_TEMPLATE" ]]; then
   cp "$CORE_OPTIONS_TEMPLATE" "$CORE_OPTIONS_FILE"
 else
-  # Experiment overrides: default to the canonical runtime config (4x, native
-  # texrect on); scaling/sampler experiments sweep these per-session.
-  UPSCALING_VALUE="${PARALLEL_RDP_UPSCALING_OVERRIDE:-4x}"
-  NATIVE_TEXRECT_VALUE="${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-enabled}"
-  HIRES_FILTER_VALUE="${PARALLEL_RDP_HIRES_FILTER_OVERRIDE:-trilinear}"
-  CPUCORE_VALUE="${PARALLEL_N64_CPUCORE_OVERRIDE:-}"
-  RSPPLUGIN_VALUE="${PARALLEL_N64_RSPPLUGIN_OVERRIDE:-}"
-  if [[ -n "$CPUCORE_VALUE" ]]; then
-    printf 'parallel-n64-cpucore = "%s"\n' "$CPUCORE_VALUE" > "$CORE_OPTIONS_FILE"
-  else
-    : > "$CORE_OPTIONS_FILE"
-  fi
-
-  cat >> "$CORE_OPTIONS_FILE" <<EOF
-parallel-n64-parallel-rdp-upscaling = "$UPSCALING_VALUE"
-parallel-n64-parallel-rdp-hirestex = "$HIRES_VALUE"
-parallel-n64-parallel-rdp-hirestex-filter = "$HIRES_FILTER_VALUE"
-parallel-n64-parallel-rdp-native-tex-rect = "$NATIVE_TEXRECT_VALUE"
-EOF
-  if [[ -n "$RSPPLUGIN_VALUE" ]]; then
-    printf 'parallel-n64-rspplugin = "%s"\n' "$RSPPLUGIN_VALUE" >> "$CORE_OPTIONS_FILE"
-  fi
-  # Texture dump (ADR-0038): unset leaves the core default, off.
-  if [[ -n "${PARALLEL_RDP_HIRES_DUMP_OVERRIDE:-}" ]]; then
-    printf 'parallel-n64-parallel-rdp-hirestex-dump = "%s"\n' "$PARALLEL_RDP_HIRES_DUMP_OVERRIDE" >> "$CORE_OPTIONS_FILE"
-  fi
+  write_override_options "$CORE_OPTIONS_FILE" "$HIRES_VALUE"
 fi
+# RetroArch writes its effective settings back into this per-bundle copy of
+# the base config on a clean exit (config_save_on_exit above); the shared base
+# config is never written.
+EFFECTIVE_CONFIG="$BUNDLE_DIR/retroarch.effective.cfg"
+cp "$BASE_CONFIG" "$EFFECTIVE_CONFIG"
 
 BASE_CONFIG_SHA256="$(sha256_file "$BASE_CONFIG")"
 APPEND_CONFIG_SHA256="$(sha256_file "$APPEND_CONFIG")"
@@ -750,7 +755,7 @@ update_bundle_runtime runtime_attempted
 
 "$RETROARCH_BIN" \
   --verbose \
-  --config "$BASE_CONFIG" \
+  --config "$EFFECTIVE_CONFIG" \
   --appendconfig "$APPEND_CONFIG_ARGUMENT" \
   -L "$CORE_PATH" \
   "$ROM_PATH" \
@@ -761,6 +766,7 @@ cat > "$SESSION_ENV" <<EOF
 RETROARCH_PID=$RA_PID
 RETROARCH_BIN=$RETROARCH_BIN
 BASE_CONFIG=$BASE_CONFIG
+EFFECTIVE_CONFIG=$EFFECTIVE_CONFIG
 APPEND_CONFIG=$APPEND_CONFIG
 APPEND_CONFIG_ARGUMENT=$APPEND_CONFIG_ARGUMENT
 EXTRA_APPEND_CONFIG_SNAPSHOT=$EXTRA_APPEND_CONFIG_SNAPSHOT

@@ -3,8 +3,8 @@
 `run_scenarios.py` runs a matrix of portable scenarios
 ([format](SCENARIO_SCHEMA.md)) through
 [`retroarch_interactive_session.sh`](../adapters/retroarch_interactive_session.sh)
-and gates each run. It is emulator-facing: run it serially, at 4x, on a host
-with no other RetroArch process. It needs only Python 3's standard library.
+and gates each run. It is emulator-facing: run it serially on a host with no
+other RetroArch process. It needs only Python 3's standard library.
 
 ## Usage
 
@@ -15,10 +15,15 @@ tools/regression/run_scenarios.py \
   --base-config "$RETROARCH_BASE_CONFIG" \
   --extra-append-config "$CAPTURE_PROFILE" \
   --runtime-class linux-radv-headless-vk-4x --mode off \
+  --option-profile enhanced-4x+pinned-defaults \
   --expectations "$CORPUS/expectations" \
   --select tier=pre-merge --select lanes=pre-merge:off --out artifacts/regression/pre-merge-off
 ```
 
+- `--option-profile NAME[+NAME...]` names what the run sets
+  ([option profiles](#option-profiles-and-the-options-gate)); the default is
+  `shipped`. `--mode on` needs a profile that enables hi-res (`hires-gating`
+  for gating runs, `hires-shipped` for the shipped-config arm).
 - `--mode on` takes either `--pack PATH` (one `.phrb` package for every game) or
   `--pack-map JSON` (`{"<rom sha256>": "/path/package.phrb"}`), which gives each
   game its own pack in one run. Scenarios of games without a mapped pack are
@@ -282,23 +287,77 @@ and no applicable expectation is diagnostic and keeps its `no-coverage`
 outcome without failing the invocation. At-flag replays still require coverage.
 `--record-expectations` only records runs without failed gates.
 Inherited `PARALLEL_RDP_*`, `RDP_*`, and `PARALLEL_N64_CPUCORE_OVERRIDE` variables
-are stripped. Repeat `--env NAME=VALUE` for explicit overrides; these are recorded
-and included in the condition identity. Loading is always synchronous.
+are stripped. Repeat `--env NAME=VALUE` for explicit overrides; these are recorded,
+declared, and included in the condition identity. Loading is always synchronous:
+the runner sets `PARALLEL_RDP_HIRES_LOAD=sync` in every session and declares it
+as its own axis, whatever the profile (an explicit `--env` value replaces it and
+is its own condition).
 `--env PARALLEL_RDP_HIRES_DUMP_OVERRIDE=enabled` turns on the core's texture
 dump (ADR-0038) and `--env PARALLEL_RDP_HIRES_DUMP_PATH=DIR` names its
 directory; without the path the files land in the bundle's system directory.
 
-The renderer scale is requested explicitly: `--upscaling Nx`, else an
-`--env PARALLEL_RDP_UPSCALING_OVERRIDE=Nx`, else the runtime class's `-Nx`
-suffix, else 4x. These must agree, and an inherited
-`PARALLEL_RDP_UPSCALING_OVERRIDE` that disagrees refuses the run instead of
-being dropped. The runner sets the scale for every session and records
+The renderer scale is requested explicitly: `--upscaling Nx`, an
+`--env PARALLEL_RDP_UPSCALING_OVERRIDE=Nx`, the runtime class's `-Nx` suffix
+and the option profile's scale must agree; with none of them the run is 1x,
+the shipped default. An inherited `PARALLEL_RDP_UPSCALING_OVERRIDE` that
+disagrees refuses the run instead of being dropped. The scale reaches the core
+through the session's options file, and the runner records
 `upscaling.requested` and `upscaling.core`, the scale in the core's
 `Using Nx upscaling!` log line (a log with the renderer's init line and no
 scale line is 1x, as cores before that line logged nothing at 1x). The
 `upscaling` gate fails the row when the two differ or the core reported none.
 The line carries the scale the renderer uses, so a run whose factor the
 renderer lowered to fit the device's limits fails the gate.
+
+## Option profiles and the options gate
+
+Lanes run what ships unless they declare otherwise.
+[`option_profiles.json`](option_profiles.json) names every setting a run may
+change, each with its reason: `shipped` (nothing), `enhanced-4x` (4x; native
+texture LOD is the shipped default, `native-lod-off` its study arm), `pinned-defaults` (two pins equal to the defaults that
+keep today's 4x launch files byte-identical), `hires-gating` (hi-res on with
+sync shader compile, sync loads, an 8192 MiB budget and the pack named by
+path), `hires-shipped` (hi-res on as users get it: async compile, the budget
+from the GPU heap, the pack found in the system directory; it still loads
+sync, like every session), the RSP and
+engine variants, the filter and budget studies, and the sweep's port-1
+Controller Pak. `+` joins profiles; later ones win key by key. The runner adds
+its own axes (scale, `--env` adapter overrides, `--hires-budget-mb`, sync
+hi-res loading) with their reasons and refuses one that contradicts the profile.
+
+| Lane | Profile |
+|------|---------|
+| 4x off | `enhanced-4x+pinned-defaults` |
+| 4x on | `enhanced-4x+pinned-defaults+hires-gating` |
+| 1x (play group) | `shipped` |
+| 1x pack-on | `shipped+hires-gating` |
+| shipped-config arm | `enhanced-4x+pinned-defaults+hires-shipped` (condition tag `hires-shipped`) |
+| RSP / engine lanes | the lane's profile `+cxd4` / `+engine-<engine>` |
+
+Each bundle holds `option-declaration.json`. The core logs the set it runs with
+at load and on every change (`Core options [load i/n]: key=value(frontend)`,
+split into parts RetroArch's log buffer can hold). The `options` gate compares
+it with the declaration and with the defaults of the core under test
+(`tools/sweep/core_info.py`, cached under `OUT/core-defaults/<core sha256>.json`;
+`--core-defaults FILE` supplies them) and fails on an undeclared difference, a
+declared value that was not applied, a value the frontend did not supply, an
+option changed mid-session that is not declared live, an environment switch
+the log shows without a declaration (or declared without the log showing it),
+a development switch, or a pack found another way than declared. Cores older
+than the log line are judged from the options file RetroArch writes back on
+exit; with neither the gate is `skip`. The adapter launches RetroArch on a
+per-bundle copy of the base config with `config_save_on_exit`, so
+`retroarch.effective.cfg` holds the frontend's effective settings afterwards
+(report-only; the frontend profiles in the same file say why each capture and
+throughput setting is what it is).
+
+[`compare_arms.py`](compare_arms.py) compares two runs on one core that differ
+only in profile: captures (pixel counts), end state and RAM cues, effective
+options, hi-res evidence and timings. `--kind hires-shipped` classifies the
+shipped-config arm against the gating arm; `HIGH generic-fallback-in-replaced-draws`
+means captures differ while residency and keying match.
+`--require-same-state` and `--require-same-captures` make it a check (the LOD
+and scale A/B of a confirmation run).
 
 ## State ledger and differential
 

@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from regression import run_scenarios as regression
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rom_cache
+from regression import option_profiles as profiles
 
 ENGINES = {
     "dynamic_recompiler": "Dynamic Recompiler",
@@ -121,6 +122,11 @@ def summarize(samples):
         cell.update(savefile_sha256=rows[0].get("savefile_sha256"), state_sha256=rows[0]["state_sha256"],
                     rom_content_sha256=rows[0]["rom_content_sha256"], repetitions=len(rows), median_fps=statistics.median(fps),
                     min_fps=min(fps), max_fps=max(fps))
+        effective = {json.dumps(r.get("options"), sort_keys=True) for r in rows}
+        if len(effective) > 1:
+            raise ValueError(f"cell {cell_key(rows[0])} ran with different effective core options across repetitions")
+        if rows[0].get("options"):
+            cell["options"] = rows[0]["options"]
         for metric in ("cpu_percent", "max_rss_kib"):
             values = [r[metric] for r in rows if r[metric] is not None]
             cell[metric] = statistics.median(values) if values else None
@@ -151,12 +157,26 @@ def compare(a, b):
         else:
             if any(old.get(k) != new.get(k) for k in ("state_sha256", "savefile_sha256", "rom_content_sha256")):
                 raise ValueError(f"different input bytes for cell {key}")
+            moved = options_difference(old, new)
+            if moved:
+                raise ValueError(f"cell {key} ran with different core options: "
+                                 + ", ".join(f"{k}={a}->{b}" for k, (a, b) in moved.items()))
             delta = new["median_fps"] - old["median_fps"]
             row.update(status="matched", delta_fps=delta, delta_percent=100 * delta / old["median_fps"],
                        beyond_spread=(new["min_fps"] > old["max_fps"] or new["max_fps"] < old["min_fps"]),
                        before=old, after=new)
         result.append(row)
     return result
+
+
+def options_difference(old, new):
+    """Core options both cells ran with but with different values ({key: (old, new)}).
+
+    A key only one core offers is not a difference in how the cells ran. Cells
+    from summaries older than the options gate carry no record and compare as before.
+    """
+    a, b = ((cell.get("options") or {}).get("effective") or {} for cell in (old, new))
+    return {k: (a[k], b[k]) for k in sorted(a.keys() & b.keys()) if a[k] != b[k]}
 
 
 def parse_time(text):
@@ -177,7 +197,8 @@ def parse_time(text):
             "max_rss_kib": number(r"Maximum resident set size \(kbytes\): (\d+)")}
 
 
-def qualify_log(text, engine, scale, pack, rsp, hires_load="sync"):
+def qualify_log(text, engine, scale, pack, rsp, hires_load="sync", *, declaration=None, defaults=None,
+                written_back=None):
     failures = regression.renderer_failures(text)
     if failures:
         raise ValueError(regression.describe_renderer_failures(failures))
@@ -199,14 +220,25 @@ def qualify_log(text, engine, scale, pack, rsp, hires_load="sync"):
     ran = (hires["residency"] or {}).get("mode")
     if pack and ran is not None and ran != hires_load:
         raise ValueError(f"requested hi-res load policy {hires_load} not confirmed in core log (core ran {ran})")
-    return {"engine_confirmed": True, "rsp_confirmed": True, "autoload_confirmed": True, "hires": hires}
+    result = {"engine_confirmed": True, "rsp_confirmed": True, "autoload_confirmed": True, "hires": hires}
+    if declaration is not None:
+        if defaults is None:
+            gate, block = profiles.gate("skip", "no reference defaults for this core (pass --core-defaults)"), {}
+        else:
+            gate, block = profiles.check(declaration, defaults, text, written_back)
+        if gate["status"] == "fail":
+            raise ValueError(f"options gate failed: {gate['detail']}")
+        result["options"] = {"gate": gate, "profile": declaration.profile,
+                             "declaration_sha256": declaration.to_json()["sha256"],
+                             "effective": block.get("effective"), "effective_sha256": block.get("effective_sha256")}
+    return result
 
 
-def qualified(out, engine, scale, pack, rsp, hires_load="sync"):
+def qualified(out, engine, scale, pack, rsp, hires_load="sync", declaration=None, defaults=None, written_back=None):
     """qualify_log on a run directory's retroarch.log; a rejection names the directory."""
     try:
         return qualify_log((out / "retroarch.log").read_text(errors="replace"), engine, scale, pack, rsp,
-                           hires_load)
+                           hires_load, declaration=declaration, defaults=defaults, written_back=written_back)
     except ValueError as error:
         raise ValueError(f"{error}; see {out}") from error
 
@@ -252,17 +284,51 @@ def prepare_scene(scene, args, root):
             "rom_content_sha256": staged.content_sha256}
 
 
-def options(engine, scale, pack, rsp, extra=()):
-    chosen = {"parallel-n64-cpucore": engine,
-              "parallel-n64-rspplugin": rsp,
-              "parallel-n64-parallel-rdp-upscaling": scale,
-              "parallel-n64-parallel-rdp-hirestex": "enabled" if pack else "disabled",
-              "parallel-n64-parallel-rdp-native-tex-rect": "enabled"}
+def declaration(engine, scale, pack, rsp, extra=(), profile=None, declared_env=(), delivery="env-path",
+                hires_load=None):
+    """What a run sets: the option profile (default shipped) plus the cell's own axes.
+
+    Every cell names its engine, RSP and scale, so a default change cannot move
+    a number silently; a pack cell enables hi-res. A Linux run names its hi-res
+    load policy (--hires-load); Android runs keep the core's own (hires_load
+    None). --core-option extras and the caller's --declared-env (switches an
+    arm wrapper sets around the frontend) are declared with their own reasons.
+    """
+    decl = profiles.resolve(profile)
+    for key, value, what in (("parallel-n64-cpucore", engine, "engine"), ("parallel-n64-rspplugin", rsp, "RSP"),
+                             (profiles.UPSCALING_KEY, scale, "scale")):
+        decl.add_axis("core-option", key, value, f"benchmark cell {what}: named so a default change cannot "
+                      "move the number silently", f"cell:{what}")
+    if pack:
+        decl.add_axis("core-option", profiles.HIRES_KEY, "enabled", "benchmark pack cell", "cell:pack")
+        decl.put(profiles.Entry("pack", "delivery", delivery, "the benchmark stages the cell's pack itself", "cell:pack"))
+    cell = {k for (kind, k), e in decl.entries.items() if kind == "core-option" and e.source.startswith("cell:")}
     for key, value in extra:
-        if key in chosen:
+        if key in cell:
             raise ValueError(f"--core-option {key} is set by the runner; use its own option")
-        chosen[key] = value
-    return chosen
+        decl.add_axis("core-option", key, value, "--core-option from the caller (recorded in the summary)",
+                      f"--core-option:{key}")
+    for name, value in declared_env:
+        decl.put(profiles.Entry("env", name, value, "--declared-env: set around the frontend by the caller "
+                                "(fps arm wrapper)", f"--declared-env:{name}"))
+    if hires_load:
+        # The core's own default is async (ADR-0029); every Linux run selects a
+        # policy, so a pack cell cannot change policy with the core under test.
+        decl.add_axis("env", regression.HIRES_LOAD_ENV, hires_load, "benchmark --hires-load: every Linux run "
+                      "selects the hi-res load policy", "cell:hires-load")
+    return decl
+
+
+def options(engine, scale, pack, rsp, extra=(), profile=None):
+    return declaration(engine, scale, pack, rsp, extra, profile).core_options
+
+
+def declared_env(text):
+    """NAME=VALUE for --declared-env."""
+    name, sep, value = text.partition("=")
+    if not sep or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name):
+        raise argparse.ArgumentTypeError("expected NAME=VALUE")
+    return name, value
 
 
 def core_option(text):
@@ -296,7 +362,12 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
                video_window_auto_height_max="960", video_scale="4.0", aspect_ratio_index="22",
                video_force_aspect="true", custom_viewport_width="1280", custom_viewport_height="960",
                custom_viewport_x="0", custom_viewport_y="0")
-    (out / "core-options.opt").write_text(config_text(options(engine, scale, pack, args.rsp, args.core_option)))
+    decl = declaration(engine, scale, pack, args.rsp, args.core_option, args.option_profile, args.declared_env,
+                       hires_load=args.hires_load)
+    write_json(out / "option-declaration.json", decl.to_json())
+    launch = profiles.render_opt(decl.core_options)
+    (out / "core-options.opt").write_text(launch)
+    (out / "core-options.launch.opt").write_text(launch)
     (out / "append.cfg").write_text(config_text(cfg))
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("PARALLEL_", "RETROARCH_", "VK_", "MESA_"))}
@@ -331,7 +402,12 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
     write_json(out / "result.json", result)
     if rc:
         raise ValueError(f"RetroArch exited {rc}; see {out}")
-    result.update(qualified(out, engine, scale, pack, args.rsp, args.hires_load))
+    # RetroArch writes the full option set back on exit (global_core_options);
+    # the gate falls back to it for cores older than the options log line.
+    written = (out / "core-options.opt").read_text(errors="replace")
+    written_back = profiles.parse_opt(written) if written != launch else None
+    result.update(qualified(out, engine, scale, pack, args.rsp, args.hires_load, decl,
+                            getattr(args, "defaults", None), written_back))
     write_json(out / "result.json", result)
     return result
 
@@ -391,7 +467,10 @@ class Android:
         cfg.update(network_cmd_enable="true", network_cmd_port=str(self.args.status_port),
                    video_driver="vulkan", input_overlay_enable="false", log_to_file="true",
                    log_to_file_timestamp="false", video_gpu_screenshot="false")
-        opts = options(engine, scale, pack, self.args.rsp, self.args.core_option)
+        decl = declaration(engine, scale, pack, self.args.rsp, self.args.core_option, self.args.option_profile,
+                           self.args.declared_env, delivery="system-directory")
+        write_json(out / "option-declaration.json", decl.to_json())
+        opts = decl.core_options
         if pack:
             # The core searches this documented system-directory layout on Android.
             with inputs["rom"].open("rb") as rom_file:
@@ -404,7 +483,7 @@ class Android:
             self.adb("push", str(pack), dest)
         # Write a standalone copy with benchmark assignments replacing all old values.
         (out / "session.cfg").write_text(merged_config(self.args.base_config.read_text(), cfg))
-        (out / "core-options.opt").write_text(config_text(opts))
+        (out / "core-options.opt").write_text(profiles.render_opt(opts))
         for folder in ("states", "saves", "system", "logs", "cache", "screenshots", "playlists"):
             self.shell("mkdir", "-p", remote + "/" + folder)
         for name in ("states", "saves", "core-options.opt", "session.cfg"):
@@ -440,7 +519,8 @@ class Android:
                       resources_start=before, resources_end=after, ticks_per_second=ticks_per_second)
         self.shell("am", "force-stop", self.args.android_package)
         self.adb("pull", remote + "/logs/retroarch.log", str(out / "retroarch.log"))
-        result.update(qualified(out, engine, scale, pack, self.args.rsp))
+        result.update(qualified(out, engine, scale, pack, self.args.rsp, declaration=decl,
+                                defaults=getattr(self.args, "defaults", None)))
         write_json(out / "result.json", result)
         return result
 
@@ -472,6 +552,15 @@ def parser():
     p.add_argument("--core-option", type=core_option, action="append", default=[], metavar="KEY=VALUE",
                    help="extra core option for every run (repeatable); recorded in the summary")
     p.add_argument("--scales", nargs="+", choices=["1x", "2x", "4x", "8x"], default=["1x"])
+    p.add_argument("--option-profile", default=profiles.DEFAULT_PROFILE, metavar="NAME[+NAME...]",
+                   help="option profile(s) from tools/regression/option_profiles.json (default: shipped); "
+                        "the cell's engine, RSP, scale and pack are added to it")
+    p.add_argument("--declared-env", type=declared_env, action="append", default=[], metavar="NAME=VALUE",
+                   help="an environment switch the caller sets around the frontend (repeatable); "
+                        "declared so the options gate accepts the core's report of it")
+    p.add_argument("--core-defaults", type=Path, metavar="FILE",
+                   help="the core's options as tools/sweep/core_info.py prints them (default: query --core; "
+                        "Android runs without it skip the options gate)")
     p.add_argument("--pack-map", type=Path, help="JSON: ROM SHA-256 -> local .phrb; includes off and on cells")
     p.add_argument("--hires-load", choices=["sync", "async"], default="sync",
                    help="hi-res wait policy of every Linux run (default sync, as in the regression lanes); "
@@ -510,6 +599,12 @@ def main(argv=None):
         p.error("invalid repetition, frame or time bounds")
     if args.android and not args.status_host:
         p.error("--android needs --status-host (UDP device address)")
+    try:
+        for scale in args.scales:
+            for engine in args.engines:
+                declaration(engine, scale, None, args.rsp, args.core_option, args.option_profile, args.declared_env)
+    except ValueError as error:
+        p.error(str(error))
     for key in ("base_config", "rom_map", "blobs", "manifest", "out", "vulkan_icd"):
         value = getattr(args, key)
         if value:
@@ -520,6 +615,15 @@ def main(argv=None):
         if not executable:
             p.error("RetroArch binary not found")
         args.retroarch_bin = Path(executable).resolve()
+    args.defaults = None
+    try:
+        if args.core_defaults:
+            data = json.loads(args.core_defaults.read_text())
+            args.defaults = data if "defaults" in data else profiles.defaults_record(data, "given")
+        elif not args.android:
+            args.defaults = profiles.core_defaults(args.core)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        p.error(f"core option defaults unreadable: {error}")
     args.rom = None  # regression resolve_inputs selects the explicit ROM map.
     if args.no_rom_cache:
         if args.rom_cache:
@@ -555,6 +659,8 @@ def main(argv=None):
                     "base_config_sha256": regression.sha256_file(args.base_config),
                     "rsp": args.rsp, "core_options": dict(args.core_option),
                     "hires_load": None if android else args.hires_load,
+                    "option_profile": args.option_profile, "declared_env": dict(args.declared_env),
+                    "core_defaults_sha256": args.defaults and args.defaults.get("sha256"),
                     "short_frames": args.short_frames, "long_frames": args.long_frames,
                     "warmup_seconds": args.warmup_seconds, "window_seconds": args.window_seconds,
                     "core_sha256": android.shell("run-as", args.android_package, "sha256sum", str(args.core)).split()[0]
@@ -594,6 +700,9 @@ def main(argv=None):
                                 record(identity | {"kind": "process", "repetition": rep + 1, "raw": run})
                                 pair[frames] = run
                             metrics = paired(pair[args.short_frames], pair[args.long_frames])
+                            if pair[args.short_frames].get("options") != pair[args.long_frames].get("options"):
+                                raise ValueError(f"{tag}: short and long runs differ in effective core options")
+                            metrics["options"] = pair[args.long_frames].get("options")
                         row = identity | {"kind": "sample", "repetition": rep + 1} | metrics
                         record(row)
                         samples.append(row)

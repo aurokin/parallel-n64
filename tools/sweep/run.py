@@ -81,7 +81,32 @@ def load_profiles(path: Path) -> dict[str, Any]:
             raise SetupError(f"{path}: profile {name} must set port1_accessory.option and .value")
         if not all(isinstance(k, str) and isinstance(v, str) for k, v in profile.get("options", {}).items()):
             raise SetupError(f"{path}: profile {name} options must map strings to strings")
+        # Every option a sweep sets says why (option_profiles.json's rule for all runners).
+        reasons = profile.get("option_reasons", {})
+        missing = [k for k in profile.get("options", {}) if not str(reasons.get(k, "")).strip()]
+        if not str(accessory.get("reason", "")).strip():
+            missing.append(accessory["option"])
+        if missing:
+            raise SetupError(f"{path}: profile {name} gives no reason for {', '.join(missing)}")
     return data
+
+
+def declaration(profile_name: str, profile: dict[str, Any], requested: dict[str, str], from_env: dict[str, str],
+                from_args: dict[str, str]) -> "rs.profiles.Declaration":
+    """The requested options with their reasons, for the runner's options gate."""
+    decl = rs.profiles.Declaration(profile=f"sweep:{profile_name}")
+    accessory = profile["port1_accessory"]
+    for key, value in requested.items():
+        if key in from_args:
+            reason, source = "--option from the caller", f"--option:{key}"
+        elif key in from_env:
+            reason, source = "adapter override variable in the caller's environment", f"env:{key}"
+        elif key == accessory["option"]:
+            reason, source = accessory["reason"], f"sweep:{profile_name}:port1_accessory"
+        else:
+            reason, source = profile["option_reasons"][key], f"sweep:{profile_name}"
+        decl.put(rs.profiles.Entry("core-option", key, value, reason, source))
+    return decl
 
 
 def requested_options(profile: dict[str, Any], overrides: dict[str, str]) -> dict[str, str]:
@@ -308,6 +333,8 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
     run_dir.mkdir(parents=True)
     options_path = run_dir / "core-options.opt"
     options_path.write_text(option_file(sweep["requested"]))
+    # The launch copy lets the options gate tell RetroArch's write-back from what was asked for.
+    (run_dir / "core-options.launch.opt").write_text(option_file(sweep["requested"]))
     frontend_cfg = run_dir / "frontend.cfg"
     frontend_cfg.write_text(
         f'core_options_path = "{options_path}"\nglobal_core_options = "true"\ngame_specific_options = "false"\n'
@@ -329,6 +356,7 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
     with tempfile.TemporaryDirectory(prefix="sweep-rom-") as stage:
         ctx.args.rom = stage_rom(rom, identity, Path(stage))
         ctx.args.extra_append_config = frontend_cfg
+        ctx.args.core_options_file = options_path
         ctx.out = run_dir
         stage_seconds = time.monotonic() - started
         record = rs.run_scenario(scenario, ctx)
@@ -355,7 +383,9 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
         "options": {"requested": sweep["requested"], "effective": sweep["effective"],
                     "declared": sweep["declared"] is not None,
                     # RetroArch rewrites the file on a clean exit with every option the core declared.
-                    "written_back": written_back if written_back != sweep["requested"] else None},
+                    "written_back": written_back if written_back != sweep["requested"] else None,
+                    "gate": (record.get("options") or {}).get("gate"),
+                    "declaration_sha256": (record.get("options") or {}).get("declaration_sha256")},
         "timings": {"stage_seconds": round(stage_seconds, 3), "session_seconds": record["wall_seconds"],
                     "fps": record["fps"], "wall_seconds": round(time.monotonic() - started, 3)},
         "started": record["started"], "ended": record["ended"], "bundle": record["bundle"],
@@ -434,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[sweep] options from the environment: {from_env}")
         requested = requested_options(profile, {**from_env, **args.option})
         default_pattern = input_pattern.load(args.input)
-        declared, library = None, {"library_name": None, "library_version": None}
+        declared, library, info = None, {"library_name": None, "library_version": None}, None
         if not args.no_option_check:
             info = query_core(args.core)
             declared = info["options"]
@@ -474,9 +504,13 @@ def main(argv: list[str] | None = None) -> int:
         env=dict(frontend["env"]), extra_append_config=None, mode="off", pack=None, pack_map=None, rom=None,
         rom_map=None, blobs=None, ttl=None, step_chunk=STEP_CHUNK, orphan_grace=3.0, hires_summary_interval=600,
         hires_budget_mb=8192, runtime_class=args.runtime_class, renderer_change=False,
-        transport=args.transport)
+        transport=args.transport, no_option_check=args.no_option_check,
+        option_declaration=declaration(args.profile, profile, requested, from_env, args.option))
     ctx = rs.RunContext(args=runner_args, adapter=adapter, out=out, condition=f"off:{args.runtime_class}",
                         identities={"core_sha256": core_sha, "frontend_sha256": frontend_sha})
+    if info is not None:
+        # The core was already asked for its options; the gate reuses that answer.
+        ctx.defaults_cache[core_sha] = rs.profiles.defaults_record(info, core_sha)
     sweep = {"profile": args.profile, "requested": requested, "declared": declared,
              "effective": effective_options(requested, declared) if declared is not None else None,
              "library": library, "frontend": frontend_settings, "config_hash": config_hash,
@@ -531,6 +565,10 @@ def main(argv: list[str] | None = None) -> int:
             continue
         counts["run"] += 1
         gate(rom.name, rom_id["sha256"], record["input_hash"], record["verdict"])
+        options_gate = record["options"]["gate"] or {}
+        if options_gate.get("status") == "fail":
+            print(f"[sweep] {rom.name}: options gate failed: {options_gate['detail']}", file=sys.stderr)
+            gated.append(f"{rom.name}: options gate failed")
         sub = f" ({record['sub_class']})" if record["sub_class"] else ""
         print(f"[sweep] {rom.name}: {record['verdict']}{sub} frames {record['frames_reached']}/"
               f"{record['frames_planned']} in {record['timings']['wall_seconds']}s", flush=True)

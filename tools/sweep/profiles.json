@@ -23,25 +23,48 @@
   "cores": {
     "paralleish": {
       "description": "This repository's core (ParaLLEish).",
-      "port1_accessory": {"option": "parallel-n64-pak1", "value": "memory"},
+      "port1_accessory": {
+        "option": "parallel-n64-pak1",
+        "value": "memory",
+        "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none (option_profiles.json sweep-port1-memory)."
+      },
       "options": {
         "parallel-n64-parallel-rdp-upscaling": "1x"
+      },
+      "option_reasons": {
+        "parallel-n64-parallel-rdp-upscaling": "Equal to the shipped default; named so a default change cannot move sweep verdicts silently."
       }
     },
     "parallel-n64": {
       "description": "Upstream libretro parallel-n64.",
-      "port1_accessory": {"option": "parallel-n64-pak1", "value": "memory"},
+      "port1_accessory": {
+        "option": "parallel-n64-pak1",
+        "value": "memory",
+        "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none (option_profiles.json sweep-port1-memory)."
+      },
       "options": {
         "parallel-n64-gfxplugin": "parallel",
         "parallel-n64-upscaling": "1x"
+      },
+      "option_reasons": {
+        "parallel-n64-gfxplugin": "Compares the paraLLEl-RDP renderer of the upstream core.",
+        "parallel-n64-upscaling": "Native resolution, as the ParaLLEish profile."
       }
     },
     "mupen64plus-next": {
       "description": "libretro mupen64plus-next built with ParaLLEl-RDP.",
-      "port1_accessory": {"option": "mupen64plus-pak1", "value": "memory"},
+      "port1_accessory": {
+        "option": "mupen64plus-pak1",
+        "value": "memory",
+        "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none (option_profiles.json sweep-port1-memory)."
+      },
       "options": {
         "mupen64plus-rdp-plugin": "parallel",
         "mupen64plus-parallel-rdp-upscaling": "1x"
+      },
+      "option_reasons": {
+        "mupen64plus-rdp-plugin": "Compares the paraLLEl-RDP renderer of mupen64plus-next.",
+        "mupen64plus-parallel-rdp-upscaling": "Native resolution, as the ParaLLEish profile."
       }
     }
   }

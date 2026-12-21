@@ -237,6 +237,83 @@ class BenchmarkContracts(unittest.TestCase):
         with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
             bench.parser().parse_args(["--core-option", "video_vsync=true"])
 
+    def test_cells_declare_their_axes_on_top_of_the_shipped_profile(self):
+        decl = bench.declaration("block_jit", "4x", Path("pack.phrb"), "cxd4")
+        self.assertEqual(decl.profile, "shipped")
+        self.assertEqual(decl.core_options, {"parallel-n64-cpucore": "block_jit", "parallel-n64-rspplugin": "cxd4",
+                                             "parallel-n64-parallel-rdp-upscaling": "4x",
+                                             "parallel-n64-parallel-rdp-hirestex": "enabled"})
+        self.assertEqual(decl.pack_delivery, "env-path")
+        # The legacy pins are gone unless a profile asks for them (native LOD ships enabled).
+        self.assertNotIn("parallel-n64-parallel-rdp-native-texture-lod", bench.options("dynamic_recompiler", "4x", None, "parallel"))
+        self.assertEqual(bench.options("dynamic_recompiler", "4x", None, "parallel", profile="enhanced-4x+native-lod-off")
+                         ["parallel-n64-parallel-rdp-native-texture-lod"], "disabled")
+        with self.assertRaises(ValueError):  # a profile scale the cell contradicts
+            bench.declaration("dynamic_recompiler", "1x", None, "parallel", profile="enhanced-4x")
+        with self.assertRaises(ValueError):  # an extra option the profile already sets otherwise
+            bench.declaration("dynamic_recompiler", "4x", None, "parallel",
+                              [("parallel-n64-parallel-rdp-native-texture-lod", "enabled")], profile="enhanced-4x+native-lod-off")
+        decl = bench.declaration("dynamic_recompiler", "1x", None, "parallel", declared_env=[("PARALLEL_X", "1")])
+        self.assertEqual(decl.env, {"PARALLEL_X": "1"})
+        args = bench.parser().parse_args(["--declared-env", "PARALLEL_N64_DEVICE_TIME=1"])
+        self.assertEqual(args.declared_env, [("PARALLEL_N64_DEVICE_TIME", "1")])
+        with self.assertRaises(SystemExit), patch("sys.stderr", io.StringIO()):
+            bench.parser().parse_args(["--declared-env", "lower=1"])
+
+    def test_log_qualification_runs_the_options_gate(self):
+        keys = {"parallel-n64-cpucore": "dynamic_recompiler", "parallel-n64-rspplugin": "auto",
+                "parallel-n64-parallel-rdp-upscaling": "1x", "parallel-n64-parallel-rdp-native-texture-lod": "enabled"}
+        info = {"options": {k: {"default": v, "values": [v]} for k, v in keys.items()}}
+        defaults = bench.profiles.defaults_record(info, "core")
+        base = 'Starting R4300 emulator: Dynamic Recompiler\nStarting RSP: paraLLEl-RSP\nAuto-loading savestate succeeded\nEnabling upscaling: 4x\n'
+        decl = bench.declaration("dynamic_recompiler", "4x", None, "parallel")
+        ran = {**keys, "parallel-n64-rspplugin": "parallel", "parallel-n64-parallel-rdp-upscaling": "4x"}
+        line = "Core options [load 1/1]: " + " ".join(f"{k}={v}(frontend)" for k, v in ran.items()) + "\n"
+        result = bench.qualify_log(base + line, "dynamic_recompiler", "4x", None, "parallel", declaration=decl,
+                                   defaults=defaults)
+        self.assertEqual(result["options"]["gate"]["status"], "pass")
+        self.assertEqual(result["options"]["effective"], ran)
+        lod = line.replace("lod=enabled", "lod=disabled")
+        with self.assertRaisesRegex(ValueError, "options gate failed: undeclared"):
+            bench.qualify_log(base + lod, "dynamic_recompiler", "4x", None, "parallel", declaration=decl,
+                              defaults=defaults)
+        # A Linux cell declares its load policy; the core logs it only with hi-res on.
+        synced = bench.declaration("dynamic_recompiler", "4x", None, "parallel", hires_load="sync")
+        self.assertEqual(synced.env, {"PARALLEL_RDP_HIRES_LOAD": "sync"})
+        self.assertEqual(bench.qualify_log(base + line, "dynamic_recompiler", "4x", None, "parallel",
+                                           declaration=synced, defaults=defaults)["options"]["gate"]["status"], "pass")
+        # Older cores: the written-back file, or no check when neither exists.
+        self.assertEqual(bench.qualify_log(base, "dynamic_recompiler", "4x", None, "parallel", declaration=decl,
+                                           defaults=defaults, written_back=ran)["options"]["gate"]["status"], "pass")
+        self.assertEqual(bench.qualify_log(base, "dynamic_recompiler", "4x", None, "parallel", declaration=decl)
+                         ["options"]["gate"]["status"], "skip")
+
+    def test_compare_refuses_cells_that_ran_different_options(self):
+        a, b = summary([100]), summary([110])
+        a["cells"][0]["options"] = {"effective": {"lod": "disabled", "only-old": "x"}}
+        b["cells"][0]["options"] = {"effective": {"lod": "disabled", "only-new": "y"}}
+        self.assertEqual(bench.compare(a, b)[0]["status"], "matched")
+        b["cells"][0]["options"]["effective"]["lod"] = "enabled"
+        with self.assertRaisesRegex(ValueError, "lod=disabled->enabled"):
+            bench.compare(a, b)
+        # A summary from before the gate compares as it always did.
+        del a["cells"][0]["options"]
+        self.assertEqual(bench.compare(a, b)[0]["status"], "matched")
+        with self.assertRaises(ValueError):
+            bench.summarize([sample(100) | {"options": {"effective": {"lod": "a"}}},
+                             sample(110) | {"options": {"effective": {"lod": "b"}}}])
+
+    def test_throughput_frontend_profile_matches_the_controls(self):
+        entries = bench.profiles.frontend_profile("throughput")["entries"]
+        for entry in entries:
+            with self.subTest(entry["key"]):
+                if entry["key"] == "video_context_driver":
+                    self.assertEqual(bench.parser().parse_args([]).video_context, entry["value"])
+                elif entry["key"] == "video_max_frame_latency":
+                    self.assertIn('video_max_frame_latency="1"', Path(bench.__file__).read_text())
+                else:
+                    self.assertEqual(bench.CONTROLS[entry["key"]], entry["value"])
+
     def test_cells_record_the_rsp_and_schema_1_reads_as_cxd4(self):
         cells = bench.summarize([sample(100), sample(200) | {"rsp": "cxd4"}])
         self.assertEqual(sorted(c["rsp"] for c in cells), ["cxd4", "parallel"])

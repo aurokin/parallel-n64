@@ -1,0 +1,207 @@
+{
+  "schema": "n64-option-profile/1",
+  "description": "Named option profiles for the runners. A run names one profile or several joined by '+'; later profiles override earlier ones key by key. Every override says why it differs from, or restates, what ships. With no profile the runners use `shipped`. Reference defaults are never written here: they come from the core binary under test (tools/sweep/core_info.py).",
+  "opt_key_order": [
+    "parallel-n64-cpucore",
+    "parallel-n64-parallel-rdp-upscaling",
+    "parallel-n64-parallel-rdp-hirestex",
+    "parallel-n64-parallel-rdp-hirestex-filter",
+    "parallel-n64-parallel-rdp-native-tex-rect",
+    "parallel-n64-parallel-rdp-native-texture-lod",
+    "parallel-n64-rspplugin",
+    "parallel-n64-parallel-rdp-hirestex-dump"
+  ],
+  "profiles": {
+    "shipped": {
+      "description": "What a user gets out of the box: every option at the core's own default, the pack (if any) found through the system directory, no environment switches.",
+      "overrides": []
+    },
+    "native-lod-off": {
+      "description": "Hardware texture LOD at scale turned off: the A/B arm of the LOD studies. Hardware LOD ships enabled; it is inert at 1x (the shader guards it with SCALING_FACTOR > 1).",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-native-texture-lod", "value": "disabled",
+         "reason": "Declared LOD study arm: the shipped default is enabled, so only the off arm differs from what ships."}
+      ]
+    },
+    "enhanced-2x": {
+      "description": "Enhanced at 2x: upscaling; native LOD is the shipped default.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-upscaling", "value": "2x",
+         "reason": "Enhanced profile at 2x (scaling study)."}
+      ]
+    },
+    "enhanced-4x": {
+      "description": "Enhanced at 4x, the scale of the legacy-group lanes, the 4x fps cell and live-toggle runs. Native LOD is the shipped default.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-upscaling", "value": "4x",
+         "reason": "Enhanced profile: the 4x lanes test the upscaled renderer, which the 1x default never reaches."}
+      ]
+    },
+    "enhanced-8x": {
+      "description": "Enhanced at 8x: upscaling; native LOD is the shipped default.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-upscaling", "value": "8x",
+         "reason": "Enhanced profile at 8x (scaling study)."}
+      ]
+    },
+    "pinned-defaults": {
+      "description": "Two pins today's 4x lane launch files carry that equal the shipped defaults. Declared rather than dropped so those launch files stay byte-identical with the bundles behind the recorded goldens.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex", "value": "disabled",
+         "reason": "Equal to the shipped default. Written explicitly so 4x launch files stay byte-identical with the bundles behind today's goldens; hires-gating and hires-shipped override it."},
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-native-tex-rect", "value": "enabled",
+         "reason": "Equal to the shipped default. Written explicitly so 4x launch files stay byte-identical with the bundles behind today's goldens."}
+      ]
+    },
+    "hires-gating": {
+      "description": "Hi-res replacement as the gating lanes run it: deterministic captures that do not depend on pipeline-worker speed or GPU heap size.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex", "value": "enabled",
+         "reason": "On-mode lanes are the hi-res feature lanes."},
+        {"kind": "env", "key": "PARALLEL_RDP_FORCE_SYNC_SHADER", "value": "1",
+         "reason": "Replaced draws are shaded in floating point; a gating capture waits for the specialized pipeline instead of depending on how fast the compile worker ran. Users get the async path, which the hires-shipped arm measures."},
+        {"kind": "env", "key": "PARALLEL_RDP_HIRES_LOAD", "value": "sync",
+         "reason": "The core's default is async (ADR-0029 amendment); a gating capture loads sync so it never depends on upload timing. The runner selects sync in every session anyway; the profile names it."},
+        {"kind": "env", "key": "PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "value": "8192",
+         "reason": "A fixed residency budget, so a capture does not depend on the GPU heap of the host that ran it. Shipped derives the budget from the heap (hires-shipped)."},
+        {"kind": "pack", "key": "delivery", "value": "env-path",
+         "reason": "The runner names each game's pack through PARALLEL_RDP_HIRES_CACHE_PATH, so a run cannot pick up a stray pack. Shipped finds the pack in the system directory (hires-shipped)."}
+      ]
+    },
+    "hires-shipped": {
+      "description": "Hi-res replacement as it ships: async pipeline compile with generic fallback, the budget derived from the heap, and the pack found through the system directory. Report-only arm beside the gating lanes. It loads sync like every runner session: async loading, what players get, makes captures depend on loader speed (ADR-0029 amendment) and is not a capture condition here.",
+      "condition": "hires-shipped",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex", "value": "enabled",
+         "reason": "The arm measures hi-res replacement as users get it."},
+        {"kind": "pack", "key": "delivery", "value": "system-directory",
+         "reason": "Stages the pack under system/parallel-n64/hires/<ident>/ so the shipped lookup finds it."}
+      ]
+    },
+    "hires-budget-64": {
+      "description": "Residency pressure study (hirespress).",
+      "overrides": [
+        {"kind": "env", "key": "PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "value": "64",
+         "reason": "Declared pressure study: a 64 MiB budget forces eviction and refusal."}
+      ]
+    },
+    "hires-budget-256": {
+      "description": "Residency pressure study (hirespress).",
+      "overrides": [
+        {"kind": "env", "key": "PARALLEL_RDP_HIRES_GPU_BUDGET_MB", "value": "256",
+         "reason": "Declared pressure study: a 256 MiB budget forces eviction."}
+      ]
+    },
+    "hires-filter-linear": {
+      "description": "Replacement filter study.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex-filter", "value": "linear",
+         "reason": "Declared filter study (stack-filter jobs)."}
+      ]
+    },
+    "hires-filter-nearest": {
+      "description": "Replacement filter study.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex-filter", "value": "nearest",
+         "reason": "Declared filter study (stack-filter jobs)."}
+      ]
+    },
+    "cxd4": {
+      "description": "The CXD4 RSP instead of paraLLEl-RSP.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-rspplugin", "value": "cxd4",
+         "reason": "RSP equality lanes: end states must not depend on the RSP implementation."}
+      ]
+    },
+    "rsp-parallel": {
+      "description": "paraLLEl-RSP named explicitly: what auto selects in a build that contains it.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-rspplugin", "value": "parallel",
+         "reason": "Equivalent to auto in builds with paraLLEl-RSP; named so a build without it fails instead of measuring CXD4."}
+      ]
+    },
+    "engine-dynamic_recompiler": {
+      "description": "The dynamic recompiler named explicitly (the x86_64 default).",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-cpucore", "value": "dynamic_recompiler",
+         "reason": "Benchmarks and conformance name the engine they measure, so a default change cannot move their numbers silently."}
+      ]
+    },
+    "engine-block_jit": {
+      "description": "Block JIT engine lanes.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-cpucore", "value": "block_jit",
+         "reason": "Engine lanes: end states must not depend on the CPU engine."}
+      ]
+    },
+    "engine-cached_interpreter": {
+      "description": "Cached interpreter engine lanes.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-cpucore", "value": "cached_interpreter",
+         "reason": "Engine lanes: end states must not depend on the CPU engine."}
+      ]
+    },
+    "engine-pure_interpreter": {
+      "description": "Pure interpreter engine lanes.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-cpucore", "value": "pure_interpreter",
+         "reason": "Engine lanes: end states must not depend on the CPU engine."}
+      ]
+    },
+    "sweep-port1-memory": {
+      "description": "The library sweep's port-1 accessory.",
+      "overrides": [
+        {"kind": "core-option", "key": "parallel-n64-pak1", "value": "memory",
+         "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none."}
+      ]
+    }
+  },
+  "frontend_profiles": {
+    "capture": {
+      "description": "How the lanes capture. These settings change what a lane sees or how fast it runs, not what the core emulates.",
+      "entries": [
+        {"key": "video_gpu_screenshot", "value": "true",
+         "reason": "Captures come from the GPU output, the only source with the upscaled frame."},
+        {"key": "video_vsync", "value": "false", "timing": true,
+         "reason": "Frames are stepped, so vsync would only throttle the session."},
+        {"key": "audio_sync", "value": "false", "timing": true,
+         "reason": "Frames are stepped, so audio sync only throttles the session (direct transport and play-lane capture configs)."},
+        {"key": "video_context_driver", "value": "headless_vk", "timing": true,
+         "reason": "Headless hosts have no display connector; no real swapchain or present."},
+        {"key": "custom_viewport_width", "value": "1280",
+         "reason": "Capture size: a 4x frame is downscaled 2:1 into it, so lanes see less detail than a 4x user does."},
+        {"key": "custom_viewport_height", "value": "960",
+         "reason": "Capture size (see custom_viewport_width)."},
+        {"key": "video_font_enable", "value": "false",
+         "reason": "Frontend notifications must not contaminate captures."},
+        {"key": "menu_enable_widgets", "value": "false",
+         "reason": "Frontend notifications must not contaminate captures."},
+        {"key": "pause_nonactive", "value": "false",
+         "reason": "A session must keep running without window focus."},
+        {"key": "config_save_on_exit", "value": "true",
+         "reason": "Applied to a per-bundle copy of the base config only, so RetroArch writes its effective settings back into the bundle (retroarch.effective.cfg); the shared base config is never written."}
+      ],
+      "timing_arm": "The paced (throttled) arm of the latency study, report-only. Pacing with vsync and audio sync on belongs to that arm; the capture profile keeps frames stepped and unthrottled."
+    },
+    "throughput": {
+      "description": "How run_benchmark measures unpaced throughput (its CONTROLS). Deliberately not what a user feels: no vsync, no audio cost.",
+      "entries": [
+        {"key": "video_vsync", "value": "false", "timing": true,
+         "reason": "Measures unpaced emulation throughput."},
+        {"key": "audio_sync", "value": "false", "timing": true,
+         "reason": "Measures unpaced emulation throughput."},
+        {"key": "audio_enable", "value": "false", "timing": true,
+         "reason": "No audio output or resampling cost in fps numbers."},
+        {"key": "audio_driver", "value": "null", "timing": true,
+         "reason": "No audio output or resampling cost in fps numbers."},
+        {"key": "video_threaded", "value": "false",
+         "reason": "Equal to the default; named so a default change cannot move fps numbers silently."},
+        {"key": "video_max_frame_latency", "value": "1",
+         "reason": "Equal to the default; named so a default change cannot move fps numbers silently."},
+        {"key": "video_context_driver", "value": "headless_vk", "timing": true,
+         "reason": "Headless hosts have no display connector; no real swapchain or present."}
+      ],
+      "timing_arm": "The paced (throttled) arm of the latency study, report-only. A paced fps cell (vsync on, audio on, real context) belongs to that arm; fps behaviour is unchanged here."
+    }
+  }
+}

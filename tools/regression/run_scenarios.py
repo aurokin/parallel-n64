@@ -40,6 +40,7 @@ from typing import Any
 TOOLS_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS_DIR))
 from savestate_bridge import unwrap  # noqa: E402
+from regression import option_profiles as profiles  # noqa: E402
 
 SCENARIO_SCHEMA = "n64-regression-scenario/1"
 EXPECT_SCHEMA = "n64-regression-expectations/1"
@@ -795,6 +796,25 @@ class RunContext:
     pack_map: dict[str, Path] = field(default_factory=dict)
     rom_sha_cache: dict[Path, str] = field(default_factory=dict)
     pack_sha_cache: dict[Path, str] = field(default_factory=dict)
+    defaults_cache: dict[str, dict[str, Any] | None] = field(default_factory=dict)
+
+    def core_defaults(self) -> dict[str, Any] | None:
+        """The core's option defaults (core_info.py), cached by core sha256; None when unreadable."""
+        args = self.args
+        digest = self.identities.get("core_sha256") or sha256_file(args.core)
+        if digest not in self.defaults_cache:
+            given = getattr(args, "core_defaults", None)
+            try:
+                if given:
+                    data = json.loads(Path(given).read_text())
+                    self.defaults_cache[digest] = (data if "defaults" in data
+                                                   else profiles.defaults_record(data, digest))
+                else:
+                    self.defaults_cache[digest] = profiles.core_defaults(args.core, self.out / "core-defaults", digest)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                print(f"[regression] core option defaults unreadable: {error}", file=sys.stderr)
+                self.defaults_cache[digest] = None
+        return self.defaults_cache[digest]
 
     def rom_sha(self, path: Path) -> str:
         if path not in self.rom_sha_cache:
@@ -958,13 +978,105 @@ def resolve_inputs(scenario: Scenario, ctx: RunContext, stage_dir: Path) -> Inpu
     return Inputs(rom, state, savefile)
 
 
+# Variables the runner strips from the inherited environment; the rest reach the adapter.
+def stripped(name: str) -> bool:
+    return name.startswith(("PARALLEL_RDP_", "RDP_")) or name == "PARALLEL_N64_CPUCORE_OVERRIDE"
+
+
+def session_declaration(args: argparse.Namespace) -> profiles.Declaration:
+    """Everything a session sets, with reasons: the option profile plus the runner's own axes.
+
+    Callers that build their own namespace (the sweep) may pass a finished
+    `option_declaration`; conformance passes its engine and RSP as --env.
+    """
+    given = getattr(args, "option_declaration", None)
+    declaration = given if given is not None else profile_declaration(args)
+    if HIRES_LOAD_ENV not in declaration.env:
+        # Every session loads replacements synchronously, whatever the core's
+        # default (async since ADR-0029's 2026-12-16 amendment): a capture must
+        # not depend on how fast the loader's worker ran. It is set in off mode
+        # too, so no session of any mode can run the default by accident. An
+        # async run is an explicit --env override, and so its own condition;
+        # the hires.load_policy gate checks that the core ran what was asked.
+        declaration.add_axis("env", HIRES_LOAD_ENV, "sync",
+                             "the runner loads hi-res replacements synchronously in every session, so a capture "
+                             "never depends on loader speed (ADR-0029 amendment)", "axis:hires-load")
+    return declaration
+
+
+def profile_declaration(args: argparse.Namespace) -> profiles.Declaration:
+    """The option profile plus the caller's --env overrides, the scale and the budget."""
+    declaration = profiles.resolve(getattr(args, "option_profile", None))
+    inherited = {k: v for k, v in os.environ.items() if k in profiles.ADAPTER_OPTION_ENV and not stripped(k)}
+    profiles.adapter_env_entries(declaration, inherited, "inherited")
+    explicit = getattr(args, "env", {}) or {}
+    profiles.adapter_env_entries(declaration, explicit, "--env")
+    for name, value in explicit.items():
+        if name not in profiles.ADAPTER_OPTION_ENV:
+            declaration.put(profiles.Entry("env", name, value, "explicit --env from the caller (part of the condition)",
+                                           f"--env:{name}"))
+    scale = getattr(args, "upscaling", None)
+    if scale and scale != declaration.core_options.get(profiles.UPSCALING_KEY, "1x"):
+        declaration.add_axis("core-option", profiles.UPSCALING_KEY, scale,
+                             "runtime-class scale (--upscaling or the -Nx suffix)", "axis:scale")
+    budget = getattr(args, "hires_budget_mb", None)
+    if args.mode == "on" and budget is not None:
+        declaration.put(profiles.Entry("env", profiles.BUDGET_ENV, str(budget), "explicit --hires-budget-mb",
+                                       "--hires-budget-mb"))
+    return declaration
+
+
+def stage_system_pack(pack: Path, rom: Path, bundle: Path) -> Path:
+    """Link the pack where the shipped core looks for it: system/parallel-n64/hires/<ident>/."""
+    from hires_pack_install import hires_game_ident, read_rom_header  # the pack tooling, only when needed
+    try:
+        ident = hires_game_ident(read_rom_header(rom))
+    except ValueError as error:
+        raise RunFailure("not-run", f"ROM {rom.name}: {error}") from error
+    if not ident:
+        raise RunFailure("not-run", f"ROM {rom.name} has no hi-res ident; the system-directory lookup cannot find a pack")
+    target = bundle / "system" / "parallel-n64" / "hires" / ident / pack.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.unlink(missing_ok=True)
+    target.symlink_to(pack.resolve())
+    return target
+
+
+def options_gate(ctx: RunContext, declaration: profiles.Declaration, bundle: Path, log_text: str) -> dict[str, Any]:
+    """The record's options block, with the gate under "gate".
+
+    A caller that points the frontend at its own options file (the sweep) names
+    it as `core_options_file`, with its launch copy beside it.
+    """
+    if getattr(ctx.args, "no_option_check", False):
+        return {"profile": declaration.profile, "declaration_sha256": declaration.to_json()["sha256"],
+                "gate": gate("options", "skip", "the caller turned the option check off")}
+    written = Path(getattr(ctx.args, "core_options_file", None) or bundle / "core-options.opt")
+    launch = written.with_name("core-options.launch.opt")
+    written_back = None
+    if written.is_file() and (not launch.is_file() or written.read_bytes() != launch.read_bytes()):
+        written_back = profiles.parse_opt(written.read_text(errors="replace"))
+    result, block = profiles.check(declaration, ctx.core_defaults(), log_text, written_back, bundle)
+    frontend = bundle / "retroarch.effective.cfg"
+    if frontend.is_file():
+        block["frontend_effective"] = "retroarch.effective.cfg"
+    return {**block, "gate": result}
+
+
 def execute(scenario: Scenario, ctx: RunContext, session: Session, record: dict[str, Any],
-            inputs: Inputs, stage_dir: Path) -> None:
+            inputs: Inputs, stage_dir: Path, declaration: profiles.Declaration) -> None:
     args = ctx.args
+    # The profile's core options, in the order the adapters used to write them,
+    # so today's conditions launch with byte-identical files.
+    template = stage_dir / "core-options.template.opt"
+    template.write_text(profiles.render_opt(declaration.core_options))
     start = ["--rom", str(inputs.rom), "--core", str(args.core), "--mode", args.mode,
              "--retroarch-bin", str(args.retroarch_bin), "--base-config", str(args.base_config),
              "--ttl-seconds", str(args.ttl or max(600, 180 + scenario.total_frames // 10)),
-             "--start-paused"]
+             "--core-options-template", str(template), "--start-paused"]
+    if declaration.pack_delivery == "system-directory" and record.get("pack_sha256"):
+        record["pack_staged"] = os.path.relpath(stage_system_pack(ctx.pack_for(scenario), inputs.rom, session.bundle),
+                                                session.bundle)
     # Frontend notifications must not contaminate captures in either mode.
     extra_config = stage_dir / "capture.cfg"
     extra_config.write_text((args.extra_append_config.read_text() if args.extra_append_config else "")
@@ -1029,44 +1141,38 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     args = ctx.args
     # One bundle per condition, so runs of another runtime class in the same
     # output directory never replace the evidence an earlier record points to.
+    declaration = session_declaration(args)
     runtime_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", args.runtime_class)
-    if args.mode == "on" and args.hires_budget_mb != 8192:
-        runtime_slug += f"__hires-budget-{args.hires_budget_mb}mb"
+    budget = budget_mb(declaration)
+    if args.mode == "on" and budget is not None and budget != 8192:
+        runtime_slug += f"__hires-budget-{budget}mb"
+    for tag in declaration.conditions:
+        runtime_slug += f"__{tag}"
     if getattr(args, "env", {}):
         runtime_slug += "__env-" + sha256_bytes(json.dumps(args.env, sort_keys=True).encode())
     bundle = ctx.out / "bundles" / f"{scenario.id}__{args.mode}__{runtime_slug}"
     archive_bundle(bundle)
     (bundle / "logs").mkdir(parents=True)
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("PARALLEL_RDP_", "RDP_")) and key != "PARALLEL_N64_CPUCORE_OVERRIDE"}
-    # Every session loads replacements synchronously, whatever the core's
-    # default (async since ADR-0029's 2026-12-16 amendment): a capture must not
-    # depend on how fast the loader's worker ran. It is pinned in off mode too,
-    # so no session of any mode can run the default by accident. An async run
-    # is an explicit --env override, and so its own condition; the
-    # hires.load_policy gate checks that the core ran what was asked.
-    env[HIRES_LOAD_ENV] = "sync"
-    if args.mode == "on":
-        env["PARALLEL_RDP_HIRES_GPU_BUDGET_MB"] = str(args.hires_budget_mb)
-        # A draw uses the generic rasterizer variant until the pipeline worker
-        # has compiled its specialized one. Replaced draws are shaded in
-        # floating point, so a gating capture waits for the specialized
-        # variant instead of depending on how fast that worker ran.
-        env["PARALLEL_RDP_FORCE_SYNC_SHADER"] = "1"
+    (bundle / "option-declaration.json").write_text(json.dumps(declaration.to_json(), indent=1) + "\n")
+    env = {key: value for key, value in os.environ.items() if not stripped(key)}
+    # The declaration's switches: sync hi-res loading in every session (the
+    # runner's own axis, see session_declaration) and the profile's
+    # (hires-gating: sync shader compile and a fixed budget, so gating captures
+    # depend on neither worker speed nor GPU heap). An explicit --env override
+    # replaces one and is its own condition.
+    env.update(declaration.env)
     pack = ctx.pack_for(scenario)
     pack_sha = ctx.pack_sha(pack) if pack else None
+    for key in ("PARALLEL_RDP_HIRES_CACHE_PATH", "PARALLEL_RDP_HIRES_CACHE_SHA256"):
+        env.pop(key, None)
     if pack:
-        env["PARALLEL_RDP_HIRES_CACHE_PATH"] = str(pack)
-        env["PARALLEL_RDP_HIRES_CACHE_SHA256"] = pack_sha or ""
+        if declaration.pack_delivery == "env-path":
+            env["PARALLEL_RDP_HIRES_CACHE_PATH"] = str(pack)
+            env["PARALLEL_RDP_HIRES_CACHE_SHA256"] = pack_sha or ""
         env["PARALLEL_RDP_HIRES_SUMMARY_INTERVAL_FRAMES"] = str(args.hires_summary_interval)
-    else:
-        for key in ("PARALLEL_RDP_HIRES_CACHE_PATH", "PARALLEL_RDP_HIRES_CACHE_SHA256"):
-            env.pop(key, None)
-    # Callers that build their own namespace (conformance, sweep) set the
-    # scale through their core options; only the core's report is recorded.
+    # The scale reaches the core through the profile's options file; it is
+    # recorded so the upscaling gate can compare it with the core's report.
     requested_scale = getattr(args, "upscaling", None)
-    if requested_scale:
-        env[UPSCALING_ENV] = requested_scale
     # Coverage counting changes no pixel or machine state, so it is not part
     # of the condition: a covered run pairs and resumes with an uncovered one.
     coverage = getattr(args, "rdp_coverage", False)
@@ -1084,6 +1190,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         "env": getattr(args, "env", {}),
         "renderer_change": getattr(args, "renderer_change", False),
         "runtime_class": args.runtime_class, **ctx.identities, "pack_sha256": pack_sha,
+        "option_profile": declaration.profile, "options": None, "pack_staged": None,
         "rom_sha256": scenario.rom_sha256,
         "scenario_file": str(scenario.path), "bundle": os.path.relpath(bundle, ctx.out),
         "start_kind": scenario.start["kind"], "started": utc_now(), "ended": None,
@@ -1102,7 +1209,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     try:
         inputs = resolve_inputs(scenario, ctx, stage_dir)
         launched = True
-        execute(scenario, ctx, session, record, inputs, stage_dir)
+        execute(scenario, ctx, session, record, inputs, stage_dir, declaration)
     except (OSError, ValueError, EOFError, zlib.error, struct.error) as failure:
         record["exit_class"] = "artifact-failed"
         record["error"] = str(failure)
@@ -1133,6 +1240,9 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
             if remaining:
                 flags.add("orphan-survived")
                 record["orphans_remaining"] = remaining
+        if record["pack_staged"]:
+            # A link to a multi-gigabyte pack must not be copied when the bundle is published.
+            (bundle / record["pack_staged"]).unlink(missing_ok=True)
 
     record["ended"] = utc_now()
     record["wall_seconds"] = round(time.monotonic() - started, 3)
@@ -1145,6 +1255,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         record["upscaling"]["core"] = parse_upscaling(log_text)
         record["hires"] = parse_hires(log_text)
         record["hires_load"]["core"] = (record["hires"]["residency"] or {}).get("mode")
+        record["options"] = options_gate(ctx, declaration, bundle, log_text)
         if record["hires"]["cache_load_failed"]:
             flags.add("hires-cache-load-failed")
         if args.mode == "on" and not record["hires"]["summary_count"]:
@@ -1214,6 +1325,12 @@ def load_expectation(scenario: Scenario, ctx: RunContext) -> tuple[dict[str, Any
     return (entry, "scenario") if entry else ({}, None)
 
 
+def budget_mb(declaration: profiles.Declaration) -> int | None:
+    """The declared hi-res budget in MiB, or None when the core derives it (shipped)."""
+    value = declaration.env.get(profiles.BUDGET_ENV)
+    return int(value) if value is not None else None
+
+
 def gate(name: str, status: str, detail: str = "") -> dict[str, str]:
     return {"name": name, "status": status, "detail": detail}
 
@@ -1281,6 +1398,8 @@ def evaluate(scenario: Scenario, record: dict[str, Any], expected: dict[str, Any
         load = record["load"]
         gates.append(gate("load", {"ok": "pass", "failed": "fail"}.get(load, "skip"),
                           {"ok": "", "failed": record["error"] or ""}.get(load, "not reached")))
+    if record.get("options"):
+        gates.append(dict(record["options"]["gate"]))
     scale = record.get("upscaling")
     if scale and scale["requested"]:
         if scale["core"] is None:
@@ -1517,8 +1636,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--renderer-change", action="store_true",
                         help="review changed hi-res-on captures instead of failing")
     parser.add_argument("--mode", choices=("off", "on"), default="off")
-    parser.add_argument("--hires-budget-mb", type=int, default=8192,
-                        help="hi-res memory budget in MiB for on-mode runs (default 8192)")
+    parser.add_argument("--hires-budget-mb", type=int,
+                        help="hi-res memory budget in MiB for on-mode runs (default: the profile's; "
+                             "hires-gating sets 8192, shipped derives it from the GPU heap)")
+    parser.add_argument("--option-profile", metavar="NAME[+NAME...]",
+                        help="option profile(s) from tools/regression/option_profiles.json (default: shipped); "
+                             "--mode on needs one that enables hi-res, e.g. hires-gating")
+    parser.add_argument("--core-defaults", type=Path, metavar="FILE",
+                        help="the core's options as tools/sweep/core_info.py prints them "
+                             "(default: query --core and cache under OUT/core-defaults)")
     packs = parser.add_mutually_exclusive_group()
     packs.add_argument("--pack", type=Path, help="hi-res .phrb package for every game (--mode on)")
     packs.add_argument("--pack-map", type=Path,
@@ -1527,7 +1653,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--runtime-class", required=True, help="caller-declared runtime class label")
     parser.add_argument("--upscaling", choices=UPSCALING_VALUES,
                         help="paraLLEl-RDP scale for every session (default: the runtime class's "
-                             "-Nx suffix, else 4x); must agree with that suffix")
+                             "-Nx suffix, else the profile's, else 1x); must agree with both")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--local-bundles", type=Path, metavar="DIR",
                         help="stage live bundles in local scratch DIR and publish to OUT after stop")
@@ -1568,9 +1694,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     requested = {name: value for name, value in (("--upscaling", args.upscaling),
                                                  (f"--env {UPSCALING_ENV}", overrides.get(UPSCALING_ENV)),
                                                  ("--runtime-class", label_scale)) if value}
+    try:
+        profile = profiles.resolve(args.option_profile)
+    except (profiles.ProfileError, OSError, ValueError) as error:
+        parser.error(str(error))
+    profile_scale = profile.core_options.get(profiles.UPSCALING_KEY)
+    if profile_scale:
+        requested[f"--option-profile {args.option_profile}"] = profile_scale
     if len(set(requested.values())) > 1:
         parser.error("conflicting scales: " + ", ".join(f"{name} {value}" for name, value in requested.items()))
-    args.upscaling = next(iter(requested.values()), "4x")
+    args.upscaling = next(iter(requested.values()), "1x")
+    hires = profile.core_options.get(profiles.HIRES_KEY)
+    if args.mode == "on" and hires != "enabled":
+        parser.error(f"--mode on needs an option profile that enables hi-res (hires-gating for gating runs, "
+                     f"hires-shipped for the shipped-config arm); {profile.profile} does not")
+    if args.mode == "off" and hires == "enabled":
+        parser.error(f"option profile {profile.profile} enables hi-res; use --mode on")
     if args.upscaling not in UPSCALING_VALUES:
         parser.error(f"unsupported scale {args.upscaling} (one of {', '.join(UPSCALING_VALUES)})")
     # Inherited PARALLEL_RDP_* variables are stripped from sessions; an
@@ -1581,7 +1720,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                      f"{args.upscaling}; pass --upscaling or a matching --runtime-class")
     if args.step_chunk < 1:
         parser.error("--step-chunk must be positive")
-    if args.hires_budget_mb < 1:
+    if args.hires_budget_mb is not None and args.hires_budget_mb < 1:
         parser.error("--hires-budget-mb must be positive")
     if args.rdp_coverage_interval < 0:
         parser.error("--rdp-coverage-interval must not be negative")
@@ -1647,8 +1786,16 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     results_path = out / "results.jsonl"
     condition = f"{args.mode}:{args.runtime_class}"
-    if args.mode == "on" and args.hires_budget_mb != 8192:
-        condition += f":hires-budget-{args.hires_budget_mb}mb"
+    try:
+        declaration = session_declaration(args)
+    except profiles.ProfileError as err:
+        print(f"[regression] {err}", file=sys.stderr)
+        return 2
+    budget = budget_mb(declaration)
+    if args.mode == "on" and budget is not None and budget != 8192:
+        condition += f":hires-budget-{budget}mb"
+    for tag in declaration.conditions:
+        condition += f":{tag}"
     if args.env:
         condition += ":env-" + sha256_bytes(json.dumps(args.env, sort_keys=True).encode())
     done = {(r["scenario"], r["condition"]) for r in read_results(results_path)
@@ -1661,8 +1808,11 @@ def main(argv: list[str] | None = None) -> int:
     ctx = RunContext(args=args, adapter=adapter, out=out, condition=condition, pack_map=pack_map, identities={
         "core_sha256": sha256_file(args.core),
         "frontend_sha256": sha256_file(args.retroarch_bin),
-        "hires_budget_mb": args.hires_budget_mb if args.mode == "on" else None,
+        "hires_budget_mb": budget if args.mode == "on" else None,
     })
+    print(f"[regression] option profile {declaration.profile} "
+          f"(declaration {declaration.to_json()['sha256'][:12]}): "
+          + (", ".join(f"{k}={v}" for k, v in declaration.core_options.items()) or "no core option overrides"))
     if pending:
         doctor = subprocess.run([str(adapter), "doctor"], capture_output=True, text=True, check=False)
         if doctor.returncode != 0:

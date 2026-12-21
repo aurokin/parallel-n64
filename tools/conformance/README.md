@@ -143,7 +143,7 @@ wrap, about 5,400 frames, for each.
 ```sh
 EMU_CONFORMANCE_ROMS=assets/conformance-roms \
 RETROARCH_BIN=... RETROARCH_BASE_CONFIG=... RETROARCH_EXTRA_APPEND_CONFIG=... \
-EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-4x \
+EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-1x \
   ./run-tests.sh --profile emu-conformance-roms
 ```
 
@@ -161,15 +161,23 @@ One condition directly:
 ```sh
 tools/conformance/run_test_roms.py --roms assets/conformance-roms \
   --core paralleish_libretro.so --retroarch-bin "$RETROARCH_BIN" \
-  --base-config "$RETROARCH_BASE_CONFIG" --runtime-class linux-radv-headless-vk-4x \
+  --base-config "$RETROARCH_BASE_CONFIG" --runtime-class linux-radv-headless-vk-1x \
   --cpucore cached_interpreter --rsp cxd4 --select suite=krom --out artifacts/conformance-roms/krom-cached
 ```
 
 `--select` takes an id glob or `suite=a,b`. A condition is written
 `<engine>/<rsp>` (`cached_interpreter/cxd4`). Each session sets
-`PARALLEL_N64_CPUCORE_OVERRIDE` and `PARALLEL_N64_RSPPLUGIN_OVERRIDE`, which
-the adapter writes into the session's core options; every record states
-`cpucore`, `rsp` and `condition`. The engine is checked against the core
+`PARALLEL_N64_CPUCORE_OVERRIDE` and `PARALLEL_N64_RSPPLUGIN_OVERRIDE`; the
+runner declares them on top of the option profile (`--option-profile`,
+default `shipped`: every other option at the core's default, so 1x; see
+`tools/regression/option_profiles.json`) and writes that set into the
+session's core options. Every record states `cpucore`, `rsp`, `condition` and
+`option_profile`, and a session whose core log shows other options than
+declared fails as `wrong-options` (the `options` gate,
+`tools/regression/option_profiles.py`). Before option profiles the adapter
+pinned 4x and native texture rectangles for every session whatever the
+runtime class said; `--option-profile enhanced-4x+pinned-defaults` reproduces
+that. The engine is checked against the core
 log's `Starting R4300 emulator:` line. The RSP is checked four ways: `--rsp`
 is required; a session whose core log's `Starting RSP:` line names another RSP
 (`CXD4` or `paraLLEl-RSP`) fails as `wrong-rsp` (cores older than that line log

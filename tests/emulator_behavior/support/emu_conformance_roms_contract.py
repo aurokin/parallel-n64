@@ -532,6 +532,8 @@ if sub == "start":
     log = f"[libretro INFO] mupen64plus: Starting R4300 emulator: {engine}\n"
     if rsp_name:
         log += f"[libretro INFO] mupen64plus: Starting RSP: {rsp_name}\n"
+    if stem in plan.get("options_line", {}):
+        log += "[libretro INFO] Core options [load 1/1]: " + plan["options_line"][stem] + "\n"
     if os.environ.get("PARALLEL_N64_ISVIEWER") == "1":
         log += "".join(f"[libretro INFO] mupen64plus: isviewer: {line}\n" for line in plan.get("isviewer", {}).get(stem, []))
     (bundle / "logs/retroarch.log").write_text(log)
@@ -567,6 +569,11 @@ class RunnerContract(unittest.TestCase):
         # The strings a core built with both RSPs exports, and its library version.
         (self.root / "core.so").write_bytes(b"\x00cxd4DoRspCycles\x00parallelRSPDoRspCycles\x002.0-rc2 1234abcd\x00")
         (self.root / "cxd4-only.so").write_bytes(b"\x00cxd4DoRspCycles\x00")
+        # The stub cores cannot be loaded, so their option defaults come from a file.
+        self.defaults = self.root / "core-defaults.json"
+        self.defaults.write_text(json.dumps({"library": "stub", "options": {
+            "parallel-n64-cpucore": {"default": "dynamic_recompiler", "values": ["dynamic_recompiler", "pure_interpreter"]},
+            "parallel-n64-rspplugin": {"default": "auto", "values": ["auto", "parallel", "cxd4"]}}}))
         self.roms = self.root / "roms"
         (self.roms / "dillon").mkdir(parents=True)
         tests, bodies = [], {}
@@ -593,12 +600,25 @@ class RunnerContract(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_session_that_ran_other_options_fails_and_is_never_waived(self):
+        self.plan["options_line"] = {
+            "good": "parallel-n64-cpucore=dynamic_recompiler(frontend) parallel-n64-rspplugin=cxd4(frontend)",
+            "known": "parallel-n64-cpucore=pure_interpreter(frontend) parallel-n64-rspplugin=cxd4(frontend)"}
+        _, records = self.run_runner("options", "dillon.[gk]*")
+        self.assertEqual((records["dillon.good"]["outcome"], records["dillon.good"]["options"]["gate"]["status"]),
+                         ("pass", "pass"))
+        self.assertEqual(records["dillon.good"]["option_profile"], "shipped")
+        known = records["dillon.known"]
+        self.assertEqual((known["verdict"], known["outcome"]), ("wrong-options", "fail"))
+        self.assertIn("parallel-n64-cpucore", known["detail"])
+
     def run_runner(self, out, *select, rsp="cxd4", core="core.so", extra=()):
         argv = [sys.executable, str(RUNNER), "--manifest", str(self.manifest), "--roms", str(self.roms),
                 "--core", str(self.root / core), "--retroarch-bin", str(self.root / "retroarch"),
                 "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake", "--rsp", rsp,
                 "--out", str(self.root / out), "--adapter", str(self.adapter), "--orphan-grace", "0.2",
-                "--no-capture", "--expectations", str(self.root / "expectations"), *extra]
+                "--no-capture", "--expectations", str(self.root / "expectations"),
+                "--core-defaults", str(self.defaults), *extra]
         for selector in select:
             argv += ["--select", selector]
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(self.plan)}

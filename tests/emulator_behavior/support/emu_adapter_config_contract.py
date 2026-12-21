@@ -42,6 +42,7 @@ Path(os.environ["FAKE_FRONTEND_REPORT"]).write_text(json.dumps({
         "MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "PARALLEL_RDP_DISABLE_HIRES_SHADER")
         if key in os.environ},
     "append_files": [(path, Path(path).read_text()) for path in append.split("|")],
+    "config_text": Path(argv[argv.index("--config") + 1]).read_text(),
 }))
 for command in sys.stdin:
     if command.strip() == "PING":
@@ -165,8 +166,13 @@ class AdapterConfigContract(unittest.TestCase):
                       (bundle / "retroarch.session.env").read_text().splitlines())
         self.assertEqual(fields["RETROARCH_BIN"], str(binary))
         argv = report["argv"]
+        # The frontend runs on a per-bundle copy of the base config, which it
+        # may write its effective settings back to; the base is never written.
+        effective = bundle / "retroarch.effective.cfg"
         self.assertEqual(argv.count("--config"), 1)
-        self.assertEqual(argv[argv.index("--config") + 1], str(self.base))
+        self.assertEqual(argv[argv.index("--config") + 1], str(effective))
+        self.assertEqual(fields["EFFECTIVE_CONFIG"], str(effective))
+        self.assertEqual(report["config_text"], 'video_driver = "base-value"\n')
         self.assertEqual(argv.count("--appendconfig"), 1)
         generated = bundle / "retroarch.append.cfg"
         expected_paths = [str(generated)]
@@ -193,6 +199,7 @@ class AdapterConfigContract(unittest.TestCase):
         self.assertEqual(fields["APPEND_CONFIG_SHA256"],
                          hashlib.sha256(generated.read_bytes()).hexdigest())
         self.assertIn('video_driver = "vulkan"', generated.read_text())
+        self.assertIn('config_save_on_exit = "true"', generated.read_text())
         self.assertIn(f'video_fullscreen = "{"false" if platform == "Darwin" else "true"}"',
                       generated.read_text())
         self.assertEqual(self.base.read_text(), 'video_driver = "base-value"\n')

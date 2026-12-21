@@ -14,7 +14,9 @@
 #   EMU_CONFORMANCE_RSPS               RSPs (default: every RSP the core contains:
 #                                      cxd4 and parallel in a default x86-64 Linux
 #                                      build, cxd4 in a HAVE_PARALLEL_RSP=0 build)
-#   EMU_CONFORMANCE_RUNTIME_CLASS      runtime class label (default local-4x)
+#   EMU_CONFORMANCE_RUNTIME_CLASS      runtime class label (default local-1x)
+#   EMU_CONFORMANCE_OPTION_PROFILE     option profile (default shipped: every option at the
+#                                      core's default, so 1x; engine and RSP are added)
 #   EMU_CONFORMANCE_OUT                output root (default artifacts/conformance-roms)
 #   RETROARCH_BIN, RETROARCH_BASE_CONFIG, RETROARCH_EXTRA_APPEND_CONFIG (optional)
 set -euo pipefail
@@ -40,7 +42,8 @@ if [[ "$SUITE" == krom_rdp ]]; then
     RSPS="parallel"
   fi
 fi
-RUNTIME_CLASS="${EMU_CONFORMANCE_RUNTIME_CLASS:-local-4x}"
+RUNTIME_CLASS="${EMU_CONFORMANCE_RUNTIME_CLASS:-local-1x}"
+OPTION_PROFILE="${EMU_CONFORMANCE_OPTION_PROFILE:-shipped}"
 OUT_ROOT="${EMU_CONFORMANCE_OUT:-$REPO_ROOT/artifacts/conformance-roms}"
 RETROARCH_BIN="${RETROARCH_BIN:-$(command -v retroarch || true)}"
 RETROARCH_BASE_CONFIG="${RETROARCH_BASE_CONFIG:-}"
@@ -91,7 +94,8 @@ for cpucore in $CPUCORES; do
     python3 "$REPO_ROOT/tools/conformance/run_test_roms.py" \
       --roms "$ROMS" --select "suite=$SUITE" --cpucore "$cpucore" --rsp "$rsp" \
       --core "$CORE_PATH" --retroarch-bin "$RETROARCH_BIN" --base-config "$RETROARCH_BASE_CONFIG" \
-      "${extra[@]}" --runtime-class "$RUNTIME_CLASS" --out "$out/$rsp/$cpucore"
+      "${extra[@]}" --runtime-class "$RUNTIME_CLASS" --option-profile "$OPTION_PROFILE" \
+      --out "$out/$rsp/$cpucore"
     status=$?
     set -e
     case "$status" in

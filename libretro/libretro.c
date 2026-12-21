@@ -297,7 +297,7 @@ static const struct retro_variable core_option_definitions[] = {
       { "parallel-n64-parallel-rdp-native-texture-lod",
          "(ParaLLEl-RDP) Use native texture LOD when upscaling; enabled|disabled" },
       { "parallel-n64-parallel-rdp-native-tex-rect",
-         "(ParaLLEl-RDP) Use native resolution for TEX_RECT; enabled|disabled" },
+         "(ParaLLEl-RDP) Native-res TEX_RECT (disabled: text/HUD halos or seams at 2x+); enabled|disabled" },
       { "parallel-n64-parallel-rdp-hirestex",
          "(ParaLLEl-RDP) Hi-res texture replacement; disabled|enabled" },
       { "parallel-n64-parallel-rdp-hirestex-filter",

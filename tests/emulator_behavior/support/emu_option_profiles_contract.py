@@ -196,6 +196,21 @@ class OptionProfilesContract(unittest.TestCase):
                 self.assertEqual(gate["status"], "fail")
                 self.assertIn(needle, gate["detail"])
 
+    def test_a_declared_device_time_switch_is_accepted(self):
+        decl = op.resolve("shipped")
+        decl.put(op.Entry("env", "PARALLEL_N64_DEVICE_TIME", "pi", "fps arm", "--declared-env"))
+        line = load_line(defaults()["defaults"]) + "Device time (development switch): members 0x1.\n"
+        self.assertEqual(op.check(decl, defaults(), line)[0]["status"], "pass")
+        # Each switch needs its own declaration: the CPU cost model's line is not covered by device time.
+        cpu = line + "[libretro INFO] CPU time (development switch): model on, parameters 0a1b2c3d: x.\n"
+        gate, _ = op.check(decl, defaults(), cpu)
+        self.assertEqual(gate["status"], "fail")
+        self.assertIn("does not declare PARALLEL_N64_CPU_TIME", gate["detail"])
+        decl.put(op.Entry("env", "PARALLEL_N64_CPU_TIME", "on", "fps arm", "--declared-env"))
+        self.assertEqual(op.check(decl, defaults(), cpu)[0]["status"], "pass")
+        unknown = line + "Some time (development switch): on.\n"
+        self.assertIn("no run declares", op.check(decl, defaults(), unknown)[0]["detail"])
+
     def test_gate_checks_the_budget_the_core_derived(self):
         gating = {HIRES: "enabled"}
         lines = ("Overriding force sync shader = 1.\nHi-res loading: policy=sync.\n"

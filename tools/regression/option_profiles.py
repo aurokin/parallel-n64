@@ -78,8 +78,11 @@ ENV_EVIDENCE = {
 # Switches the core reads only when hi-res replacement is on: without it the
 # log never shows them, so their evidence is checked on hi-res sessions only.
 HIRES_ONLY_ENV = {"PARALLEL_RDP_HIRES_LOAD"}
-# Development switches the core logs when set (device_time.h). None is declared by any profile.
+# The development switches log "<name> (development switch)" when they act
+# (libretro.c: main/device_time.h, r4300/cpu_time_model.h). No profile declares
+# one; an fps arm that sets one declares it (run_benchmark.py --declared-env).
 DEV_SWITCH_LINE = "(development switch)"
+DEV_SWITCH_ENV = {"Device time": "PARALLEL_N64_DEVICE_TIME", "CPU time": "PARALLEL_N64_CPU_TIME"}
 
 LOG_LINE_RE = re.compile(r"Core options \[(load|change) (\d+)/(\d+)\]: ?(.*)$")
 LOG_ENTRY_RE = re.compile(r"(\S+?)=(\S*)\((frontend|fallback)\)")
@@ -372,9 +375,19 @@ def env_evidence(log_text: str, declared_env: dict[str, str], hires: bool = True
                 problems.append(f"{name}={value} declared, the core log shows a {match.group(1)}-byte budget")
         elif when_unset and re.search(when_unset, log_text):
             problems.append(f"the core log shows {name} in effect, but the run does not declare it")
-    if DEV_SWITCH_LINE in log_text:
-        problems.append("the core log shows a development switch (device time / RSP timeslice / stalls) "
-                        "that no profile declares")
+    for line in log_text.splitlines():
+        if DEV_SWITCH_LINE not in line:
+            continue
+        name = next((n for n in DEV_SWITCH_ENV if f"{n} {DEV_SWITCH_LINE}" in line), None)
+        if name is None:
+            problem = f"the core log shows a development switch no run declares: {line.strip()[:160]}"
+        elif DEV_SWITCH_ENV[name] not in declared_env:
+            problem = (f"the core log shows the {name.lower()} development switch, but the run does not declare "
+                       f"{DEV_SWITCH_ENV[name]}")
+        else:
+            continue
+        if problem not in problems:
+            problems.append(problem)
     return problems
 
 

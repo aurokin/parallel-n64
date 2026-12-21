@@ -56,7 +56,7 @@ Status values:
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in one epoch | Proposed |
 | [0027](0027-rdp-effects-at-acceptance.md) | RDP memory effects take place at acceptance | Proposed |
 | [0028](0028-one-machine-two-outputs.md) | One machine, two outputs: technical strategy and order of work | Proposed |
-| [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Accepted, amended (`async` default); runtime qualification pending |
+| [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Accepted, amended (`async` default); the long 4x pack-on session open |
 | [0030](0030-drop-the-32-bit-x86-recompiler.md) | Drop the 32-bit x86 recompiler; i686 runs the cached interpreter | Accepted |
 | [0031](0031-replacement-rasterizer-selection.md) | Select the replacement rasterizer per tile work list | Proposed |
 | [0033](0033-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |

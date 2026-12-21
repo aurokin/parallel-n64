@@ -3,7 +3,8 @@
 - Status: Accepted; the `sync` qualification passed on 2026-12-12 (see
   Runtime qualification). `sync` stays the default wait policy until the
   `async` gates pass. Amended 2026-12-16: `async` is the default, every
-  harness run selects `sync` (see the amendment)
+  harness run selects `sync` (see the amendment); the long 4x pack-on session
+  stays open
 - Date: 2026-12-11
 
 ## Context
@@ -258,10 +259,16 @@ presents the whole native texture and is counted unsettled, and the next
 presents the whole replacement, counted settled, equal to the `sync` draw.
 The runner, benchmark and adapter contracts cover the forcing.
 
-Not verified: settled-panel capture equality on a running core, the long
-session at 4x under the automatic budget, and whether the GPU can ever read
-an uploaded image before its copy completes under `async`. That ordering is
-Granite's upload synchronisation, the same as under `sync`; only the moment
-of upload differs, so synchronisation validation should run once under
-`async`.
+Not verified: settled-panel capture equality on a running core, and whether
+the GPU can ever read an uploaded image before its copy completes under
+`async`. That ordering is Granite's upload synchronisation, the same as under
+`sync`; only the moment of upload differs, so synchronisation validation
+should run once under `async`. The landing gates both with one RADV `async`
+session under the validation layer and synchronization validation, whose
+settled captures must equal `sync`'s, and gates the frame time of `async`
+against `sync` over settled frames only.
+
+Open: the long pack-on session at 4x under the automatic budget. It is not a
+gate for this amendment, which was decided without it, and it stays open
+after the amendment lands.
 

@@ -22,12 +22,14 @@
 
 #include "main/device.h"
 #include "main/device_time.h"
+#include "main/savestates.h"
 
 /* Puts resolved machine-time switches (main/device_time.h) into the machine.
  * Content load calls it once, before any state loads; the flags then decide
  * which savestate chunks are written and accepted, so a state belongs to the
- * setting it was made under. Kept apart from device_time.h, which the device
- * headers include and so cannot include main/device.h. */
+ * setting it was made under, and the option is recorded in the states made
+ * with it ("PRAT"). Kept apart from device_time.h, which the device headers
+ * include and so cannot include main/device.h. */
 static inline void machine_time_apply(struct device *dev, const struct device_time_switches *sw)
 {
    dev->sp.timeslice   = sw->timeslice;
@@ -36,6 +38,7 @@ static inline void machine_time_apply(struct device *dev, const struct device_ti
    dev->si.device_time = (sw->members & DEVICE_TIME_SI) != 0;
    dev->vi.device_time = (sw->members & DEVICE_TIME_VI) != 0;
    dev->ai.device_time = (sw->members & DEVICE_TIME_AI) != 0;
+   savestate_accurate_timing = sw->accurate ? ACCURATE_TIMING_MEMBERS : 0;
 }
 
 #endif

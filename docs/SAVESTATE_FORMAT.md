@@ -49,9 +49,10 @@ trailer reading is bounded by the state's size, so this is safe.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
-   `PRSI`, `PRVT`, `PRAI` and `PRSP`, then, when ParaLLEl-RDP is the renderer,
-   `PRVI`, `PRDC` and `PRHR`, then `PRCT` while the CPU time development
-   switch is on, and last `PRIQ`.
+   `PRSI`, `PRVT`, `PRAI` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
+   time slice, `PRAT` with the accurate-timing option, then, when
+   ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
+   while the CPU time development switch is on, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -505,3 +506,17 @@ zero. Renderer streams and Vulkan resource handles are reconstructed or
 derived. This chunk adds 5,132 bytes including its header. With ParaLLEl-RDP
 the total increase is 5,156 bytes with version 1 of `PRTS` and 5,184 bytes
 with version 2.
+
+## `PRAT` version 1: the accurate-timing option
+
+Written only while the core option `parallel-n64-accurate-timing` is on,
+after `PRTS` and `PRRG`: 16 bytes, `"PRAT"`, version 1, payload length 4,
+and the device-time members the option adds as a little-endian `u32` (1, PI
+device time; the option also turns on the RSP time slice and stall timing,
+which `PRTS` version 2 carries). A state made with the option off has no
+`PRAT` and is byte for byte the state of a core without the option. A load
+compares the chunk with the running setting and never changes the setting.
+When they differ the core logs one warning line naming both and loads, or,
+for a state made with the option loaded with it off while an RSP time slice
+is due, logs why it refuses. Cores from before the chunk skip it by its
+length.

@@ -22,6 +22,7 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -225,6 +226,16 @@ static size_t hidden_chunk_size(void)
    return savestate_hidden_rdram_get ? 12 + hidden_payload_size() : 0;
 }
 
+static const char accurate_chunk_magic[4] = { 'P', 'R', 'A', 'T' };
+#define ACCURATE_CHUNK_VERSION 1u
+uint32_t savestate_accurate_timing = 0;
+void (*savestate_warning)(const char *message) = NULL;
+
+static size_t accurate_chunk_size(void)
+{
+   return savestate_accurate_timing ? SAVESTATE_ACCURATE_CHUNK_SIZE : 0;
+}
+
 /* "PRMC": the master clock and each pending event's master time, written in
  * every state after "PRCP". The queue section before the trailers keeps
  * listing the events in order as (type, Count). */
@@ -272,7 +283,8 @@ static int all_zero(const unsigned char *p, size_t n)
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
  * "PRVT", "PRAI", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
- * then "PRVI", "PRDC" and "PRHR" when the renderer provides them. Returns the
+ * "PRAT" with the accurate-timing option on, then "PRVI", "PRDC" and "PRHR"
+ * when the renderer provides them. Returns the
  * offset, from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
 {
@@ -348,6 +360,40 @@ static const unsigned char *find_chunk(const unsigned char *chunks, size_t lengt
    return payload && size == payload_size ? payload : NULL;
 }
 
+/* The accurate-timing members a state was made with (its "PRAT" chunk; 0
+ * without one), from the queue section at `queue`. */
+static uint32_t state_accurate_timing(const unsigned char *queue, size_t remaining)
+{
+   const size_t at = trailer_chunks_offset(queue, remaining);
+   const unsigned char *payload = at > remaining ? NULL :
+         find_chunk(queue + at, remaining - at, accurate_chunk_magic,
+            ACCURATE_CHUNK_VERSION, SAVESTATE_ACCURATE_PAYLOAD);
+   return payload ? read_le32(payload) : 0;
+}
+
+/* One line for a load whose accurate-timing setting is not the running one.
+ * The running setting is kept either way: it was chosen before content
+ * loaded and takes a restart to change. */
+static void warn_accurate_timing(uint32_t state, uint32_t running, int refused)
+{
+   char line[256];
+   if (!savestate_warning)
+      return;
+   if (refused)
+      snprintf(line, sizeof(line), "Savestate: made with accurate timing enabled; it cannot load with "
+            "the option disabled while its RSP time slice is due. Enable the option and restart to load it.");
+   else if (state && running)
+      snprintf(line, sizeof(line), "Savestate: made with accurate timing members 0x%x, loaded with members "
+            "0x%x; the running setting is kept, so timing may differ from the run that saved it.",
+            (unsigned)state, (unsigned)running);
+   else
+      snprintf(line, sizeof(line), "Savestate: made with accurate timing %s, loaded with it %s; the option "
+            "stays %s, so timing may differ from the run that saved it.",
+            state ? "enabled" : "disabled", running ? "enabled" : "disabled",
+            running ? "enabled" : "disabled");
+   savestate_warning(line);
+}
+
 int savestates_load_m64p(const unsigned char *data, size_t size)
 {
    char queue[1024];
@@ -357,6 +403,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    uint32_t FCR31;
    uint32_t* cp0_regs = r4300_cp0_regs();
    unsigned char *curr = (unsigned char*)data; // < HACK
+   uint32_t made_accurate = 0;
 
    /* Every section before the event queue is fixed-length; the queue
     * section is EVENT_QUEUE_SAVE_SIZE bytes, or in states saved before it
@@ -371,18 +418,24 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
-         slice_chunk_size() + vi_chunk_size() + dp_chunk_size() + hidden_chunk_size() + CPU_CHUNK_SIZE +
-         SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE + cpu_time_chunk_size();
+         slice_chunk_size() + accurate_chunk_size() + vi_chunk_size() + dp_chunk_size() +
+         hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
+         cpu_time_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
       /* A legacy engine cannot resume a slice event. Check before touching
        * machine state. Idle prototype states have no such dependency. */
       size_t prefix = full - qlen;
       size_t offset = 0;
+      made_accurate = state_accurate_timing(data + prefix, size - prefix);
       while (offset + 8 <= size - prefix) {
          uint32_t type = read_le32(data + prefix + offset);
          if (type == UINT32_MAX) break;
-         if (type == RSP_SLICE_INT && !g_dev.sp.timeslice) return 0;
+         if (type == RSP_SLICE_INT && !g_dev.sp.timeslice) {
+            if (made_accurate != savestate_accurate_timing)
+               warn_accurate_timing(made_accurate, savestate_accurate_timing, 1);
+            return 0;
+         }
          offset += 8;
       }
    }
@@ -768,6 +821,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       savestate_cpu_time_set(chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, cpu_time_chunk_magic,
                CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD));
+
+   if (made_accurate != savestate_accurate_timing)
+      warn_accurate_timing(made_accurate, savestate_accurate_timing, 0);
 
    /* deliver callback to indicate 
     * completion of state loading operation */
@@ -1176,6 +1232,15 @@ static int savestates_write_m64p(savestate_writer *writer)
             savestate_live_rdp_get(render + 12);
          WRITEARRAY(writer, render, unsigned char, sizeof(render));
       }
+   }
+
+   if (savestate_accurate_timing) {
+      unsigned char chunk[SAVESTATE_ACCURATE_CHUNK_SIZE];
+      memcpy(chunk, accurate_chunk_magic, 4);
+      write_le32(chunk + 4, ACCURATE_CHUNK_VERSION);
+      write_le32(chunk + 8, SAVESTATE_ACCURATE_PAYLOAD);
+      write_le32(chunk + 12, savestate_accurate_timing);
+      WRITEARRAY(writer, chunk, unsigned char, SAVESTATE_ACCURATE_CHUNK_SIZE);
    }
 
    if (savestate_vi_state_get)

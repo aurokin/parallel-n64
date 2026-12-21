@@ -22,6 +22,14 @@ def function_body(name: str) -> str:
     return match.group(1)
 
 
+def function_body_args(name: str) -> str:
+    """The text of a static C function taking arguments, to its closing brace at column 0."""
+    match = re.search(rf"^static [^\n;]*\b{name}\([^)]+\)\n\{{\n(.*?)^\}}", SOURCE, re.S | re.M)
+    if not match:
+        raise AssertionError(f"{name} not found in libretro.c")
+    return match.group(1)
+
+
 class AccurateTimingOptionContract(unittest.TestCase):
     def declaration(self) -> tuple[str, list[str]]:
         # The option table is at file scope (the core logs its option set from it).
@@ -40,8 +48,10 @@ class AccurateTimingOptionContract(unittest.TestCase):
     def test_label_states_restart_and_cost(self):
         label, _ = self.declaration()
         self.assertIn("restart", label)
-        self.assertRegex(label, r"about \d+(\.\d+)?(-\d+(\.\d+)?)?x slower")
-        # Frontends truncate long labels: the figures behind it live in ADR-0026.
+        # A range, not one figure: the same core reads differently from day to
+        # day. Frontends truncate long labels, so the average, the worst title
+        # and the host class live in ADR-0026, not here.
+        self.assertRegex(label, r"about \d\.\d-\d\.\dx slower")
         self.assertLessEqual(len(label), 60, label)
 
     def test_read_once_at_content_load_through_the_resolver(self):
@@ -50,6 +60,9 @@ class AccurateTimingOptionContract(unittest.TestCase):
         self.assertIn(f'"{KEY}"', apply)
         self.assertIn("accurate_timing_switches(accurate_timing_enabled(", apply)
         self.assertIn("machine_time_apply(&g_dev, &sw)", apply)
+        # A load under the other setting is reported, not silent (main/savestates.c).
+        self.assertIn("savestate_warning = log_savestate_warning;", apply)
+        self.assertIn("RETRO_LOG_WARN", function_body_args("log_savestate_warning"))
         load = re.search(r"^bool retro_load_game\(.*?^\}", SOURCE, re.S | re.M).group(0)
         self.assertIn("apply_machine_time_switches();", load)
 

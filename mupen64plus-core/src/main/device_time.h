@@ -136,7 +136,8 @@ static inline struct device_time_switches device_time_switches(
  * ACCURATE_TIMING_MEMBERS through the same rule as the environment: with
  * "pi" that is PI device time, the RSP time slice and its stall timing, the
  * set whose cause and cost are known. The si, ai and vi members are not in
- * it; each has a title that fails under it. */
+ * it: each has a title that fails under it or no evidence yet, and the option
+ * must not knowingly break a title (vi waits on Cruis'n Exotica). */
 #define ACCURATE_TIMING_MEMBERS DEVICE_TIME_PI
 
 /* The option's value as the frontend reports it: on only for "enabled". */

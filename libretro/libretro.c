@@ -333,10 +333,12 @@ static const struct retro_variable core_option_definitions[] = {
 
       /* Read once at content load (main/device_time.h). The label stays
        * short, since frontends truncate long labels: the restart cue and the
-       * measured cost. ADR-0026's amendment gives the figures behind it, the
-       * host class and what the option covers. */
+       * cost as a range, from the average to the costliest title, since runs
+       * differ from day to day. ADR-0026's amendment ("Cost") gives the
+       * average, the costliest title, the host class and what the option
+       * covers. */
       { "parallel-n64-accurate-timing",
-         "Accurate timing (restart, about 1.75x slower); disabled|enabled" },
+         "Accurate timing (restart, about 1.4-1.7x slower); disabled|enabled" },
 
       { "parallel-n64-boot-device",
          "Boot Device; Default|64DD IPL" },
@@ -1226,6 +1228,13 @@ static void format_saved_memory(void)
  * Pipeline stall timing comes with the time slice; PARALLEL_N64_RSP_STALLS=0
  * keeps one clock per instruction, for comparing the two. PI device time,
  * which the option turns on, forces both on. */
+/* A savestate whose accurate-timing setting is not the running one. */
+static void log_savestate_warning(const char *message)
+{
+   if (log_cb)
+      log_cb(RETRO_LOG_WARN, "%s\n", message);
+}
+
 static void apply_machine_time_switches(void)
 {
    struct retro_variable option = { "parallel-n64-accurate-timing", NULL };
@@ -1237,6 +1246,7 @@ static void apply_machine_time_switches(void)
    sw = accurate_timing_switches(accurate_timing_enabled(option.value), device_time,
          getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
    machine_time_apply(&g_dev, &sw);
+   savestate_warning = log_savestate_warning;
    if (!log_cb)
       return;
    /* The option's line names everything it resolved to; the development

@@ -85,6 +85,34 @@ static unsigned set_calls;
 static int get_state(struct rsp_arch_state* state) { *state = plugin; return plugin_clean; }
 static void set_state(const struct rsp_arch_state* state) { loaded = *state; ++set_calls; }
 
+/* Lines the core reports for a load under the other accurate-timing setting. */
+static unsigned warnings;
+static char last_warning[256];
+static void record_warning(const char *message)
+{
+    ++warnings;
+    strncpy(last_warning, message, sizeof(last_warning) - 1);
+}
+
+/* Whether a "PRAT" chunk header appears anywhere in a state. */
+static int has_accurate_chunk(const unsigned char *data, size_t size)
+{
+    size_t i;
+    for (i = 0; i + 4 <= size; i++)
+        if (memcmp(data + i, "PRAT\1\0\0\0\4\0\0\0", 12) == 0)
+            return 1;
+    return 0;
+}
+
+/* Loads a state and returns how many warning lines the load reported. */
+static unsigned load_warnings(const unsigned char *data, size_t size, int expect_loaded)
+{
+    unsigned before = warnings;
+    last_warning[0] = '\0';
+    assert(savestates_load_m64p(data, size) == expect_loaded);
+    return warnings - before;
+}
+
 static unsigned char* save(size_t* size)
 {
     unsigned char* data;
@@ -248,12 +276,72 @@ int main(void)
      * with the option carries the slice position and the stall history and
      * continues exactly; a core with the option off refuses it while a slice
      * is due, before touching machine state; a state made with the option off
-     * loads under it, and the RSP resumes with an idle pipeline. */
+     * loads under it, and the RSP resumes with an idle pipeline. States made
+     * with the option record it ("PRAT"); a load under the other setting
+     * reports one line and keeps the running setting. */
     {
         const struct device_time_switches accurate = accurate_timing_switches(1, NULL, NULL, NULL);
         const struct device_time_switches plain = accurate_timing_switches(0, NULL, NULL, NULL);
+        unsigned char *before_option, *idle_on;
+        size_t before_size, idle_size;
+
+        savestate_warning = record_warning;
+        pc = 0x80000400;
+        slice_due = 0;
+        g_dev.sp.active = 0;
+
+        /* Off is the default: the same moment gives the same bytes before the
+         * option was ever applied, with it applied off, and after it was on. */
+        assert(savestate_accurate_timing == 0 && !g_dev.sp.timeslice && !g_dev.sp.stalls);
+        before_option = save(&before_size);
+        assert(!has_accurate_chunk(before_option, before_size));
+        machine_time_apply(&g_dev, &plain);
+        assert(savestate_accurate_timing == 0);
+        old = save(&size2);
+        assert(size2 == before_size && memcmp(old, before_option, size2) == 0);
+        free(old);
 
         machine_time_apply(&g_dev, &accurate);
+        assert(savestate_accurate_timing == ACCURATE_TIMING_MEMBERS);
+        idle_on = save(&idle_size);
+        assert(has_accurate_chunk(idle_on, idle_size));
+        machine_time_apply(&g_dev, &plain);
+        old = save(&size2);
+        assert(size2 == before_size && memcmp(old, before_option, size2) == 0);
+        free(old);
+        assert(load_warnings(before_option, before_size, 1) == 0);
+
+        /* Made with the option, no slice due, loaded with it off: it loads,
+         * reports one line, and the option stays off. */
+        assert(load_warnings(idle_on, idle_size, 1) == 1);
+        assert(strstr(last_warning, "made with accurate timing enabled, loaded with it disabled") != NULL);
+        assert(strstr(last_warning, "option stays disabled") != NULL && strchr(last_warning, '\n') == NULL);
+        assert(savestate_accurate_timing == 0 && !g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time);
+
+        /* Made with it off, loaded with it on: the same, the other way round. */
+        machine_time_apply(&g_dev, &accurate);
+        assert(load_warnings(before_option, before_size, 1) == 1);
+        assert(strstr(last_warning, "made with accurate timing disabled, loaded with it enabled") != NULL);
+        assert(strstr(last_warning, "option stays enabled") != NULL);
+        assert(savestate_accurate_timing == ACCURATE_TIMING_MEMBERS && g_dev.sp.timeslice && g_dev.sp.stalls);
+        assert(g_dev.pi.device_time);
+        /* A matching load reports nothing. */
+        assert(load_warnings(idle_on, idle_size, 1) == 0);
+        /* A state from an option with other members is named by its members. */
+        {
+            unsigned char *other = malloc(idle_size);
+            size_t at;
+            memcpy(other, idle_on, idle_size);
+            for (at = 0; memcmp(other + at, "PRAT", 4) != 0; at++)
+                ;
+            other[at + 12] = (unsigned char)(ACCURATE_TIMING_MEMBERS | DEVICE_TIME_VI);
+            assert(load_warnings(other, idle_size, 1) == 1);
+            assert(strstr(last_warning, "members 0x9, loaded with members 0x1") != NULL);
+            free(other);
+        }
+        free(idle_on);
+        free(before_option);
+
         assert(g_dev.sp.timeslice && g_dev.sp.stalls && g_dev.pi.device_time);
         assert(!g_dev.si.device_time && !g_dev.ai.device_time && !g_dev.vi.device_time);
         g_dev.sp.active = 1;
@@ -275,8 +363,9 @@ int main(void)
         machine_time_apply(&g_dev, &plain);
         assert(!g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time);
         pc = 0x80000400;
-        assert(!savestates_load_m64p(data, size));
-        assert(pc == 0x80000400);
+        assert(load_warnings(data, size, 0) == 1);
+        assert(strstr(last_warning, "cannot load with the option disabled") != NULL);
+        assert(pc == 0x80000400 && savestate_accurate_timing == 0);
 
         slice_due = 0;
         old = save(&size2);
@@ -284,7 +373,7 @@ int main(void)
         machine_time_apply(&g_dev, &accurate);
         g_dev.sp.active = 1;
         memset(&loaded.pipeline, 0xff, sizeof(loaded.pipeline));
-        assert(savestates_load_m64p(old, size2));
+        assert(load_warnings(old, size2, 1) == 1);
         assert(!g_dev.sp.active && pc == 0x80000400);
         for (i = 0; i < sizeof(loaded.pipeline); i++)
             assert(((const unsigned char*)&loaded.pipeline)[i] == 0);

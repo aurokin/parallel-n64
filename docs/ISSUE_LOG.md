@@ -407,8 +407,12 @@ ADR's "Known issues at landing" section has the detail.
 
 The **Accurate timing** core option (`parallel-n64-accurate-timing`, off by
 default, takes effect at the next content load) turns on exactly the `pi`
-set, so it carries that cost and none of the failures in the table, all of
-which need another switch.
+set, so it carries that cost (about 1.4 to 1.6 times the frame time on
+average and up to about 1.7 times, on the host class above; the option's
+label, kept short because frontends truncate long labels, says "about
+1.4-1.7x slower") and none of the failures in the table, all of which need
+another switch. `vi` stays out of it until Cruis'n Exotica passes
+under `vi`.
 
 Indiana Jones under `vi` (December 16, CXD4, recompiler, one 4,800-frame run
 per setting): blank with `vi` alone, a pass with `vi` and the RSP time slice,
@@ -419,9 +423,12 @@ path, not the field length alone; the likeliest cause is the yield quantum of
 a task run inside the CPU's status write, which the slice does not use. Not
 yet repeated on paraLLEl-RSP.
 
-A savestate made with the option on is refused by
-a core with it off while an RSP time slice is due, and loads otherwise; keep
-the option as it was when the state was made.
+A savestate records whether it was made with the option (`PRAT`, written
+only with the option on, so other states are unchanged). Loading it under
+the other setting keeps the running setting and logs one warning line naming
+both; a state made with the option is refused by a core with it off while an
+RSP time slice is due, and the warning says so. Keep the option as it was
+when the state was made.
 
 ### RSP corners without a console reference
 

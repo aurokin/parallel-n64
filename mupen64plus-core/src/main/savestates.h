@@ -132,5 +132,21 @@ extern void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t si
 extern void (*savestate_cpu_time_get)(unsigned char *payload);
 extern void (*savestate_cpu_time_set)(const unsigned char *payload);
 
+/* "PRAT" chunk, written only while the accurate-timing core option is on
+ * (main/device_time.h), after "PRSP" and the time-slice chunks: the
+ * device-time members the option adds, little-endian. Without the option
+ * nothing is written, so those states are byte for byte what a core without
+ * the option writes. A load compares the chunk with the running setting and
+ * never changes the setting: on a mismatch it reports one line through
+ * savestate_warning and goes on (or reports why it refuses). */
+#define SAVESTATE_ACCURATE_PAYLOAD 4u
+#define SAVESTATE_ACCURATE_CHUNK_SIZE (12u + SAVESTATE_ACCURATE_PAYLOAD)
+/* The members the running option adds; 0 with the option off. Set with the
+ * other machine-time flags (main/machine_time.h) before any state loads. */
+extern uint32_t savestate_accurate_timing;
+/* Receives one line, without a newline, when a load's accurate-timing
+ * setting differs from the running one. NULL: not reported. */
+extern void (*savestate_warning)(const char *message);
+
 
 #endif /* __SAVESTAVES_H__ */

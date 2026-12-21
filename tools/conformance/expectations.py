@@ -5,7 +5,9 @@ A ROM whose decoder lists every sub-test it ran (n64-systemtest through the
 IS-Viewer) is not gated as one verdict. Its expectation file,
 `expectations/<test id>.json`, holds the ROM's sub-test inventory and, per
 condition, the sub-tests expected to fail with a digest of their failure
-messages. A condition is `<cpu engine>/<rsp>`, e.g. `pure_interpreter/parallel`.
+messages. A condition is `<cpu engine>/<rsp>`, e.g. `pure_interpreter/parallel`,
+with `/accurate-timing` appended for a run with the core's accurate-timing
+option on (conditions.py); its expectation is kept beside the default's.
 
 Comparing a run record with its expectation sorts every difference into one
 class:
@@ -43,7 +45,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from conformance.conditions import ALL, ConditionError, condition, record_condition  # noqa: E402
+from conformance.conditions import ALL, ConditionError, parse, record_condition  # noqa: E402
 from conformance.decoders import SUBTEST_DECODERS  # noqa: E402
 
 SCHEMA = "n64-conformance-expectations/1"
@@ -98,8 +100,7 @@ def validate(expectation: dict[str, Any], where: Path | str = "expectation") -> 
         raise ExpectationError(f"{where}: schema must be {SCHEMA!r}")
     conditions = expectation.get("conditions") or []
     for cond in conditions:
-        engine, _, rsp = cond.partition("/")
-        condition(engine, rsp)
+        parse(cond)
     names = [entry["name"] for entry in expectation["subtests"]]
     if names != sorted(set(names)):
         raise ExpectationError(f"{where}: sub-tests must be unique and sorted")
@@ -302,7 +303,8 @@ def read_records(paths: list[Path]) -> list[dict[str, Any]]:
         for line in path.read_text().splitlines():
             if line.strip():
                 record = json.loads(line)
-                rows[(record["test"], record.get("cpucore"), record.get("rsp"))] = record
+                rows[(record["test"], record.get("cpucore"), record.get("rsp"),
+                      bool(record.get("accurate_timing")))] = record
     return list(rows.values())
 
 
@@ -346,7 +348,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def check(records: list[dict[str, Any]], directory: Path) -> int:
     status = 0
-    for record in sorted(records, key=lambda r: (r["test"], r.get("cpucore") or "", r.get("rsp") or "")):
+    for record in sorted(records, key=lambda r: (r["test"], r.get("cpucore") or "", r.get("rsp") or "",
+                                                 bool(r.get("accurate_timing")))):
         comparison = compare(load(record["test"], directory), record)
         print(f"[expectations] {record['test']} [{comparison['condition']}]: {comparison['status']}")
         for line in describe(record["test"], comparison):

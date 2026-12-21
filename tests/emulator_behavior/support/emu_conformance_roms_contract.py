@@ -527,13 +527,22 @@ if sub == "start":
     engine = plan.get("engine", {}).get(stem, engines[os.environ["PARALLEL_N64_CPUCORE_OVERRIDE"]])
     (bundle / "logs").mkdir(parents=True, exist_ok=True)
     rsp = plan.get("rsp", {}).get(stem, os.environ.get("PARALLEL_N64_RSPPLUGIN_OVERRIDE", ""))
-    (bundle / "core-options.launch.opt").write_text(f'parallel-n64-rspplugin = "{rsp}"\n')
+    # The runner's options file carries the timing (the accurate-timing
+    # profile); the real adapter copies it and ignores its override variables.
+    template = Path(opts["--core-options-template"]).read_text() if "--core-options-template" in opts else ""
+    timing = next((line.split("=", 1)[1].strip().strip('"') for line in template.splitlines()
+                   if line.split("=", 1)[0].strip() == "parallel-n64-accurate-timing"), None)
+    (bundle / "core-options.launch.opt").write_text(
+        f'parallel-n64-rspplugin = "{rsp}"\n' + (f'parallel-n64-accurate-timing = "{timing}"\n' if timing else ""))
     rsp_name = plan.get("rsp_log", {}).get(stem, {"cxd4": "CXD4", "parallel": "paraLLEl-RSP"}.get(rsp))
     log = f"[libretro INFO] mupen64plus: Starting R4300 emulator: {engine}\n"
     if rsp_name:
         log += f"[libretro INFO] mupen64plus: Starting RSP: {rsp_name}\n"
     if stem in plan.get("options_line", {}):
         log += "[libretro INFO] Core options [load 1/1]: " + plan["options_line"][stem] + "\n"
+    # The core applies the option unless the plan says it did not (a core without it).
+    if plan.get("timing_log", {}).get(stem, timing == "enabled"):
+        log += "[libretro INFO] Accurate timing (core option): members 0x1, RSP time slice on, stalls on.\n"
     if os.environ.get("PARALLEL_N64_ISVIEWER") == "1":
         log += "".join(f"[libretro INFO] mupen64plus: isviewer: {line}\n" for line in plan.get("isviewer", {}).get(stem, []))
     (bundle / "logs/retroarch.log").write_text(log)
@@ -612,7 +621,7 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual((known["verdict"], known["outcome"]), ("wrong-options", "fail"))
         self.assertIn("parallel-n64-cpucore", known["detail"])
 
-    def run_runner(self, out, *select, rsp="cxd4", core="core.so", extra=()):
+    def run_runner(self, out, *select, rsp="cxd4", core="core.so", extra=(), inherited=None):
         argv = [sys.executable, str(RUNNER), "--manifest", str(self.manifest), "--roms", str(self.roms),
                 "--core", str(self.root / core), "--retroarch-bin", str(self.root / "retroarch"),
                 "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake", "--rsp", rsp,
@@ -624,6 +633,8 @@ class RunnerContract(unittest.TestCase):
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(self.plan)}
         env.pop("PARALLEL_N64_CPUCORE_OVERRIDE", None)
         env.pop("PARALLEL_N64_RSPPLUGIN_OVERRIDE", None)
+        env.pop("PARALLEL_N64_ACCURATE_TIMING_OVERRIDE", None)
+        env.update(inherited or {})
         result = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=120)
         path = self.root / out / "results.jsonl"
         records = [json.loads(l) for l in path.read_text().splitlines()] if path.is_file() else []
@@ -721,6 +732,65 @@ class RunnerContract(unittest.TestCase):
                          ("cxd4", "paraLLEl-RSP", "wrong-rsp", "fail"))
         self.assertIn("RSP 'paraLLEl-RSP' started, expected 'CXD4'", good["detail"])
         self.assertEqual((bad["rsp_logged"], bad["verdict"]), ("CXD4", "fail"))
+
+    def test_accurate_timing_is_a_condition_the_core_must_confirm(self):
+        # The same ROMs on the option path: their own condition and bundles,
+        # and the manifest's engine/RSP patterns apply on either timing.
+        result, records = self.run_runner("accurate", "dillon.[gk]*", rsp="parallel", extra=("--accurate-timing",))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        good = records["dillon.good"]
+        self.assertEqual((good["condition"], good["accurate_timing"], good["accurate_timing_option"],
+                          good["accurate_timing_logged"], good["outcome"]),
+                         ("dynamic_recompiler/parallel/accurate-timing", True, "enabled", True, "pass"))
+        self.assertEqual(records["dillon.known"]["outcome"], "known-fail")
+        self.assertIn("timing `accurate-timing`", (self.root / "accurate" / "report.md").read_text())
+        # The option runs through its profile; naming the profile is the same condition.
+        self.assertEqual(good["option_profile"], "shipped+accurate-timing")
+        _, named = self.run_runner("named", "dillon.good", rsp="parallel",
+                                   extra=("--option-profile", "shipped+accurate-timing"))
+        self.assertEqual((named["dillon.good"]["condition"], named["dillon.good"]["outcome"]),
+                         ("dynamic_recompiler/parallel/accurate-timing", "pass"))
+        _, plain = self.run_runner("plain", "dillon.good", rsp="parallel")
+        self.assertEqual((plain["dillon.good"]["condition"], plain["dillon.good"]["accurate_timing"],
+                          plain["dillon.good"]["accurate_timing_logged"]),
+                         ("dynamic_recompiler/parallel", False, False))
+
+    def test_session_whose_core_did_not_apply_the_timing_fails(self):
+        # A core without the option runs the default timing under the option's label.
+        self.plan["timing_log"] = {"good": False}
+        result, records = self.run_runner("ignored", "dillon.good", rsp="parallel", extra=("--accurate-timing",))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual((records["dillon.good"]["verdict"], records["dillon.good"]["outcome"]), ("wrong-timing", "fail"))
+        self.assertIn("did not log", records["dillon.good"]["detail"])
+        # And a default run whose core applied the option is not a default record.
+        self.plan["timing_log"] = {"good": True}
+        result, records = self.run_runner("stray", "dillon.good", rsp="parallel")
+        self.assertEqual((result.returncode, records["dillon.good"]["verdict"]), (1, "wrong-timing"))
+
+    def test_inherited_option_override_does_not_change_the_condition(self):
+        result, records = self.run_runner("inherited", "dillon.good", rsp="parallel",
+                                          inherited={"PARALLEL_N64_ACCURATE_TIMING_OVERRIDE": "enabled"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((records["dillon.good"]["condition"], records["dillon.good"]["accurate_timing_option"]),
+                         ("dynamic_recompiler/parallel", None))
+
+    def test_core_options_that_disagree_on_timing_are_refused(self):
+        options = self.root / "lane.opt"
+        extra = self.root / "extra.cfg"
+        extra.write_text(f'core_options_path = "{options}"\n')
+        options.write_text('parallel-n64-rspplugin = "parallel"\n')
+        result, _ = self.run_runner("noopt", "dillon.good", rsp="parallel",
+                                    extra=("--extra-append-config", str(extra), "--accurate-timing"))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("sets parallel-n64-accurate-timing to None, but the run is with --accurate-timing", result.stderr)
+        options.write_text('parallel-n64-rspplugin = "parallel"\nparallel-n64-accurate-timing = "enabled"\n')
+        result, _ = self.run_runner("nopflag", "dillon.good", rsp="parallel", extra=("--extra-append-config", str(extra)))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("but the run is without --accurate-timing", result.stderr)
+        result, records = self.run_runner("agree", "dillon.good", rsp="parallel",
+                                          extra=("--extra-append-config", str(extra), "--accurate-timing"))
+        self.assertEqual((result.returncode, records["dillon.good"]["outcome"]), (0, "pass"),
+                         result.stdout + result.stderr)
 
     def test_partially_staged_suite_fails(self):
         result, records = self.run_runner("partial", "dillon.[gu]*")

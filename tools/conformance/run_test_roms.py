@@ -7,12 +7,15 @@ state and stop. The suite's decoder (tools/conformance/decoders.py) reads the
 verdict from the saved state, so no screenshot comparison enters a gate.
 
 Every session runs one condition, a CPU engine and an RSP (`--cpucore`,
-`--rsp`), and every record states both. Outcomes per test and condition:
+`--rsp`) on the default timing or, with `--accurate-timing`, with the core's
+accurate-timing option on (tools/conformance/conditions.py). Every record
+states all three, and the core's log must confirm the timing it ran on.
+Outcomes per test and condition:
 
   pass             the decoder found the suite's pass evidence
   fail             failing evidence, an unfinished test, a session error, a
-                   wrong engine, or (sub-test ROMs) any gating difference from
-                   the expectation
+                   wrong engine, RSP or timing, or (sub-test ROMs) any gating
+                   difference from the expectation
   known-fail       a decoded failure the manifest lists for this condition, or
                    (sub-test ROMs) exactly the expected sub-test failures
   fixed            a listed known failure that now passes (stale: update the manifest)
@@ -74,6 +77,11 @@ RSP_NAMES = {"cxd4": "CXD4", "parallel": "paraLLEl-RSP"}
 assert tuple(RSP_NAMES) == conditions.RSPS
 # libretro.c library_version: "<version> <short commit>" when built in a git checkout.
 CORE_VERSION_RE = re.compile(rb"\x00(\d+\.\d+[0-9A-Za-z.\-]*) ([0-9a-f]{7,40})\x00")
+# The core option of the accurate-timing condition and the line its core logs
+# when it applied it (libretro.c apply_machine_time_switches).
+ACCURATE_TIMING_OPTION = rs.ACCURATE_TIMING_KEY
+ACCURATE_TIMING_PROFILE = rs.ACCURATE_TIMING_PROFILE
+ACCURATE_TIMING_LINE = rs.ACCURATE_TIMING_LINE
 GATING_FAILURES = {"fail"}
 STALE = {"fixed", "improved", "message-changed"}
 
@@ -122,12 +130,13 @@ def config_value(path: Path, key: str) -> str | None:
     return value
 
 
-def rsp_conflict(extra_append_config: Path | None, rsp: str) -> str | None:
-    """Why a session would not run `rsp`, if the caller's config redirects the core options.
+def options_conflict(extra_append_config: Path | None, rsp: str, accurate_timing: bool) -> str | None:
+    """Why a session would not run `rsp` on the requested timing, if the caller's config redirects the core options.
 
-    The adapter writes the requested RSP into its own core options file; an
-    extra append config that sets core_options_path replaces that file, so
-    the replacement must select the same RSP.
+    The adapter writes the requested RSP and timing into its own core options
+    file; an extra append config that sets core_options_path replaces that
+    file, so the replacement must select the same RSP and the same
+    accurate-timing setting (absent is the option's default, disabled).
     """
     if extra_append_config is None:
         return None
@@ -137,9 +146,13 @@ def rsp_conflict(extra_append_config: Path | None, rsp: str) -> str | None:
     path = Path(options).expanduser()
     if not path.is_file():
         return f"{extra_append_config} points core_options_path at {path}, which does not exist"
+    where = f"{path} (core_options_path of {extra_append_config})"
     selected_rsp = config_value(path, "parallel-n64-rspplugin")
     if selected_rsp != rsp:
-        return f"{path} (core_options_path of {extra_append_config}) selects RSP {selected_rsp!r}, not {rsp!r}"
+        return f"{where} selects RSP {selected_rsp!r}, not {rsp!r}"
+    if (config_value(path, ACCURATE_TIMING_OPTION) == "enabled") != accurate_timing:
+        return f"{where} sets {ACCURATE_TIMING_OPTION} to {config_value(path, ACCURATE_TIMING_OPTION)!r}, " \
+               f"but the run is {'with' if accurate_timing else 'without'} --accurate-timing"
     return None
 
 
@@ -216,7 +229,8 @@ def session_env(args: argparse.Namespace) -> dict[str, str]:
 
 def base_record(args: argparse.Namespace, ctx: rs.RunContext) -> dict[str, Any]:
     """The fields every record starts with: its condition and the identities of what ran."""
-    return {"cpucore": args.cpucore, "rsp": args.rsp, "condition": conditions.condition(args.cpucore, args.rsp),
+    return {"cpucore": args.cpucore, "rsp": args.rsp, "accurate_timing": args.accurate_timing,
+            "condition": conditions.condition(args.cpucore, args.rsp, args.accurate_timing),
             "runtime_class": args.runtime_class, "option_profile": args.option_profile,
             **ctx.identities, **args.core_identity}
 
@@ -230,7 +244,8 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
         # The menu as booted, to confirm which entry the cursor moved to.
         capture = (rs.Checkpoint(int(suite["menu"]["boot_frames"]), True, ()),) + capture
     scenario = rs.Scenario(
-        path=args.manifest, data={}, id=f"{test['id']}.{args.cpucore}.{args.rsp}", rom_sha256=test["sha256"],
+        path=args.manifest, data={}, rom_sha256=test["sha256"],
+        id=f"{test['id']}.{args.cpucore}.{args.rsp}" + (".accurate-timing" if args.accurate_timing else ""),
         start={"kind": "power-on"}, program=steps, checkpoints=capture,
         save_end=True, tags={"suite": test["suite"]}, modes=("off",))
     # Frames are VI-paced: a suite that keeps the CPU busy between VI interrupts
@@ -246,11 +261,14 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     log_text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     engine = engine_started(log_text) if log_text else None
     rsp_logged = rsp_started(log_text) if log_text else None
+    timing_logged = ACCURATE_TIMING_LINE in log_text if log_text else None
     launch_options = bundle / "core-options.launch.opt"
     rsp_option = config_value(launch_options, "parallel-n64-rspplugin") if launch_options.is_file() else None
+    timing_option = config_value(launch_options, ACCURATE_TIMING_OPTION) if launch_options.is_file() else None
     result: dict[str, Any] = {
         "test": test["id"], "suite": test["suite"], **base_record(args, ctx), "engine_logged": engine,
-        "rsp_option": rsp_option, "rsp_logged": rsp_logged, "rom_sha256": test["sha256"], "frames": frames,
+        "rsp_option": rsp_option, "rsp_logged": rsp_logged, "accurate_timing_option": timing_option,
+        "accurate_timing_logged": timing_logged, "rom_sha256": test["sha256"], "frames": frames,
         "core_sha256": record["core_sha256"], "frontend_sha256": record["frontend_sha256"],
         "exit_class": record["exit_class"], "wall_seconds": record["wall_seconds"],
         "bundle": record["bundle"], "log_flags": record["log_flags"], "verdict": None, "detail": "",
@@ -269,8 +287,16 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
     elif launch_options.is_file() and rsp_option != args.rsp:
         result.update(verdict="wrong-rsp", detail=f"session launched with RSP option {rsp_option!r}, "
                                                   f"expected {args.rsp!r}")
+    # The timing is checked the same two ways; a core that never logs the
+    # option's line (one without the option) cannot pass as accurate.
+    elif timing_logged is not None and timing_logged != args.accurate_timing:
+        result.update(verdict="wrong-timing", detail="the core " + ("did not log" if args.accurate_timing else "logged")
+                      + f" {ACCURATE_TIMING_LINE!r}")
+    elif launch_options.is_file() and (timing_option == "enabled") != args.accurate_timing:
+        result.update(verdict="wrong-timing", detail=f"session launched with {ACCURATE_TIMING_OPTION} "
+                                                     f"{timing_option!r}")
     elif options_gate.get("status") == "fail":
-        # The session did not run the declared options (shipped plus engine and RSP).
+        # The session did not run the declared options (the profile plus engine and RSP).
         result.update(verdict="wrong-options", detail=options_gate["detail"])
     elif record["exit_class"] != "clean":
         result.update(verdict="error", detail=f"{record['exit_class']}: {record['error'] or ''}".strip())
@@ -285,8 +311,8 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
             result.update(verdict=verdict.status, detail=verdict.detail, observed=verdict.observed)
         except (IndexError, DecodeError, ValueError) as error:
             result.update(verdict="error", detail=f"end state unreadable: {error}")
-    # Session errors and wrong engines, RSPs or options never qualify for a waiver.
-    if result["verdict"] in ("wrong-engine", "wrong-rsp", "wrong-options", "error"):
+    # Session errors and wrong engines, RSPs, timing or options never qualify for a waiver.
+    if result["verdict"] in ("wrong-engine", "wrong-rsp", "wrong-timing", "wrong-options", "error"):
         result["outcome"] = "fail"
     elif result["verdict"] == "capture-only":
         result["outcome"] = "captured"
@@ -316,6 +342,7 @@ def write_report(out: Path, results: list[dict[str, Any]], missing: list[dict[st
         first = results[0]
         lines += [f"Core `{first['core_sha256']}` ({first.get('core_version') or 'no embedded version'}), "
                   f"frontend `{first['frontend_sha256']}`, engine `{first['cpucore']}`, RSP `{first['rsp']}`, "
+                  f"timing `{'accurate-timing' if first.get('accurate_timing') else 'default'}`, "
                   f"runtime class `{first['runtime_class']}`.", ""]
     lines += ["Outcomes: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items()))
               + (f", missing {len(missing)}" if missing else "") + ".", ""]
@@ -361,6 +388,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="parallel-n64-cpucore for every session (default dynamic_recompiler)")
     parser.add_argument("--rsp", choices=sorted(RSP_SYMBOLS), required=True,
                         help="parallel-n64-rspplugin for every session; the core must contain it")
+    parser.add_argument("--accurate-timing", action="store_true",
+                        help=f"turn on the core option {ACCURATE_TIMING_OPTION} for every session; "
+                             "the records name the accurate-timing condition")
     parser.add_argument("--expectations", type=Path, default=expectations.DEFAULT_DIR,
                         help="per-sub-test expectation directory (default tools/conformance/expectations)")
     parser.add_argument("--out", type=Path, required=True)
@@ -378,11 +408,17 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--adapter", type=Path, default=rs.DEFAULT_ADAPTER, help=argparse.SUPPRESS)
     parser.add_argument("--orphan-grace", type=float, default=3.0, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    # The accurate-timing condition runs the option through its profile, so
+    # the options gate holds the core to it like any other declared option.
+    if args.accurate_timing and ACCURATE_TIMING_PROFILE not in args.option_profile.split("+"):
+        args.option_profile += f"+{ACCURATE_TIMING_PROFILE}"
     try:
         declared = rs.profiles.resolve(args.option_profile)
         rs.profiles.adapter_env_entries(declared, session_env(args), "--cpucore/--rsp")
     except rs.profiles.ProfileError as error:
         parser.error(str(error))
+    # A profile that names the option is the accurate-timing condition too.
+    args.accurate_timing = declared.core_options.get(ACCURATE_TIMING_OPTION) == "enabled"
     if declared.core_options.get(rs.profiles.HIRES_KEY) == "enabled":
         parser.error("conformance sessions run with hi-res off; pick a profile that leaves it off")
     for name in ("core", "retroarch_bin", "base_config"):
@@ -393,7 +429,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     if args.rsp not in args.core_identity["core_rsps"]:
         parser.error(f"--rsp {args.rsp}: {args.core} contains only {args.core_identity['core_rsps'] or 'no known RSP'}"
                      " (paraLLEl-RSP needs a HAVE_PARALLEL_RSP=1 build)")
-    conflict = rsp_conflict(args.extra_append_config, args.rsp)
+    conflict = options_conflict(args.extra_append_config, args.rsp, args.accurate_timing)
     if conflict:
         parser.error(f"--rsp {args.rsp}: {conflict}")
     return args
@@ -417,7 +453,8 @@ def main(argv: list[str] | None = None) -> int:
     present = [(t, path) for t, path in staged if ready(t, path)]
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    print(f"[conformance] {len(present)} of {len(tests)} selected ROMs staged; engine {args.cpucore}, RSP {args.rsp}")
+    print(f"[conformance] {len(present)} of {len(tests)} selected ROMs staged; engine {args.cpucore}, RSP {args.rsp}"
+          + (", accurate timing" if args.accurate_timing else ""))
     if missing:
         print(f"[conformance] not staged (skipped): {', '.join(t['id'] for t in missing[:12])}"
               + (" ..." if len(missing) > 12 else "")
@@ -447,7 +484,8 @@ def main(argv: list[str] | None = None) -> int:
         rom=None, rom_map=None, blobs=None, ttl=None, step_chunk=600, orphan_grace=args.orphan_grace,
         hires_summary_interval=600, runtime_class=f"{args.runtime_class}.{args.cpucore}.{args.rsp}",
         option_profile=args.option_profile, core_defaults=args.core_defaults)
-    ctx = rs.RunContext(args=runner_args, adapter=adapter, out=out, condition=f"off:{runner_args.runtime_class}",
+    condition = f"off:{runner_args.runtime_class}" + (":accurate-timing" if args.accurate_timing else "")
+    ctx = rs.RunContext(args=runner_args, adapter=adapter, out=out, condition=condition,
                         identities={"core_sha256": rs.sha256_file(args.core),
                                     "frontend_sha256": rs.sha256_file(args.retroarch_bin)})
     suites = manifest["suites"]

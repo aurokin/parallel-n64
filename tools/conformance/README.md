@@ -188,12 +188,24 @@ selects another RSP; and a session whose launch-time core options name another
 RSP fails as `wrong-rsp`. Records also carry the core's embedded version and
 build commit (`core_version`, `core_build_commit`).
 
+`--accurate-timing` runs every session with the core option
+`parallel-n64-accurate-timing` on (PI device time with the RSP time slice and
+its stall timing, ADR-0026's 2026-12-16 amendment). That is a condition of
+its own, `<engine>/<rsp>/accurate-timing`, with its own expectations; the
+default-timing condition keeps the two-part form. Records state
+`accurate_timing`, and the timing is checked like the RSP: a session whose
+core log lacks the option's `Accurate timing (core option): members` line
+under `--accurate-timing`, or has it without, fails as `wrong-timing`, as
+does one whose launch-time core options disagree, and the runner refuses an
+`--extra-append-config` whose `core_options_path` sets the option otherwise.
+An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` never reaches a session.
+
 ## Outcomes
 
 | Outcome | Meaning | Exit |
 |---|---|---|
 | `pass` | the suite's pass evidence was found | 0 |
-| `fail` | failing evidence, an unfinished test, a crash or hang, the wrong engine or RSP, or a gating sub-test difference | 1 |
+| `fail` | failing evidence, an unfinished test, a crash or hang, the wrong engine, RSP or timing, or a gating sub-test difference | 1 |
 | `known-fail` | a failure `known_failures` lists for this condition, or exactly the expected sub-test failures | 0 |
 | `fixed` | a listed known failure now passes; remove its entry | 4 (stale) |
 | `improved` | an expected sub-test failure now passes; update the expectation | 4 (stale) |
@@ -209,7 +221,9 @@ and report but never changes the exit status.
 
 A `known_failures` entry is a whole-ROM waiver. It names the test, the
 conditions it covers as `<engine>/<rsp>` patterns (`"*"` for all,
-`"*/parallel"`, `"cached_interpreter/*"`) and a diagnosis. `cause` says what
+`"*/parallel"`, `"cached_interpreter/*"`), which match on either timing, or
+`<engine>/<rsp>/<timing>` patterns (`"*/*/accurate-timing"`, `"*/*/default"`)
+for one, and a diagnosis. `cause` says what
 is at fault when the repository's evidence establishes it: `reference` (the
 ROM's reference is wrong and the ROM is never expected to pass, e.g. krom's
 EverDrive64 Status value) or `emulator` (a core defect expected to be fixed);
@@ -231,6 +245,14 @@ their full text and an excerpt. Conditions with the same result share a
 group, so the 284 failures shared by all six conditions are written once and
 only the differences (e.g. `Wired OOB/Random`, which fails on both
 interpreters with paraLLEl-RSP only) name conditions.
+
+The files also cover accurate-timing conditions, recorded from runs with
+`PARALLEL_N64_DEVICE_TIME=pi` (the option's switches): `systemtest.base` in
+all six, where 13 sub-tests (the cartridge write-then-read sequences, `cart:
+Read32` and `RSP running in parallel to the CPU`) pass and so gate; the
+timing, cycle and cop0hazard files in `dynamic_recompiler/parallel/accurate-timing`,
+where three Random sub-tests that fail on either timing fail with other
+values. Nothing that passes on the default timing fails there.
 
 Each run is compared with its condition's expectation, and every difference
 is named with the sub-test, the condition and the message:

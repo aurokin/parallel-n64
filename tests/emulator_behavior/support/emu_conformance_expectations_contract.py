@@ -12,6 +12,7 @@ import unittest
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools"))
 from conformance import expectations  # noqa: E402
+from conformance import conditions  # noqa: E402
 from conformance.conditions import ENGINES, RSPS, ConditionError  # noqa: E402
 
 ROM = "ab" * 32
@@ -133,6 +134,83 @@ class ComparisonContract(unittest.TestCase):
         exp = expectations.build([record("dynamic_recompiler", "cxd4", tests)], None, "s 1234abcd", "d", "1234abcd")
         names = {e["name"]: "fail" in e for e in exp["subtests"]}
         self.assertEqual((names["Index (masking)"], names["Index (masking) #2"]), (False, True))
+
+
+def accurate(rec):
+    """The same record from a run with the core's accurate-timing option on."""
+    return {**rec, "accurate_timing": True}
+
+
+# The sub-tests PI bus time makes pass in every lane (G3pi, 2026-12-15): the
+# accurate-timing option exists to deliver them, so they gate under it.
+PI_SUBTESTS = (
+    "RSP running in parallel to the CPU", "cart-writing: Temp value  decay", "cart-writing: Write16, Read32",
+    "cart-writing: Write32 (outside of ROM), Read32", "cart-writing: Write32, Read16",
+    "cart-writing: Write32, Read32 (beginning of rom)", "cart-writing: Write32, Read32 (different location, nearby)",
+    "cart-writing: Write32, Read32 (end of rom)", "cart-writing: Write32, Read32 (same location)",
+    "cart-writing: Write32, Read8", "cart-writing: Write64, Read32", "cart-writing: Write8, Read32", "cart: Read32",
+)
+
+
+class TimingAxisContract(unittest.TestCase):
+    def test_condition_forms_and_patterns(self):
+        on = "dynamic_recompiler/parallel/accurate-timing"
+        self.assertEqual(conditions.parse("pure_interpreter/cxd4"), ("pure_interpreter", "cxd4", "default"))
+        self.assertEqual(conditions.parse(on), ("dynamic_recompiler", "parallel", "accurate-timing"))
+        for bad in ("pure_interpreter/cxd4/default", "pure_interpreter/cxd4/fast", "pure_interpreter", "a/b/c/d"):
+            with self.assertRaises(ConditionError):
+                conditions.parse(bad)
+        # Two parts name an engine and an RSP on either timing; a third names the timing.
+        self.assertTrue(conditions.matches("*/parallel", on) and conditions.matches("*/parallel", "pure_interpreter/parallel"))
+        self.assertFalse(conditions.matches("*/cxd4", on))
+        self.assertTrue(conditions.matches("*/*/accurate-timing", on))
+        self.assertFalse(conditions.matches("*/*/accurate-timing", "dynamic_recompiler/parallel"))
+        self.assertFalse(conditions.matches("*/*/default", on))
+        self.assertTrue(conditions.valid_pattern("*/*/accurate-timing") and not conditions.valid_pattern("*/*/fast"))
+
+    def test_accurate_records_are_compared_with_their_own_condition(self):
+        # A sub-test the option fixes fails on the default timing and passes with it.
+        default = record("dynamic_recompiler", "parallel", {**BASE, "Wired OOB/Random": RANDOM_FAIL})
+        on = accurate(record("dynamic_recompiler", "parallel", BASE))
+        exp = expectations.build([default, on], None, "seed 1234abcd", "2026-12-16", "1234abcd")
+        self.assertEqual(exp["conditions"], ["dynamic_recompiler/parallel", "dynamic_recompiler/parallel/accurate-timing"])
+        self.assertEqual((expectations.compare(exp, default)["status"], expectations.compare(exp, on)["status"]),
+                         ("known-fail", "known-fail"))
+        # Failing again under the option is a regression there, not a known failure.
+        back = expectations.compare(exp, accurate(default))
+        self.assertEqual((back["status"], [r["name"] for r in back["regressed"]]), ("fail", ["Wired OOB/Random"]))
+        self.assertIn("[dynamic_recompiler/parallel/accurate-timing]: REGRESSED", expectations.describe("t", back)[0])
+        # A file that has no accurate-timing condition does not cover the record.
+        result = expectations.compare(seeded(), on)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("does not cover dynamic_recompiler/parallel/accurate-timing", result["problems"][0])
+
+    def test_both_timings_of_a_test_are_read_as_two_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "r.jsonl"
+            default = record("dynamic_recompiler", "parallel", BASE)
+            path.write_text(json.dumps(default) + "\n" + json.dumps(accurate(default)) + "\n")
+            rows = expectations.read_records([path])
+        self.assertEqual(sorted(bool(r.get("accurate_timing")) for r in rows), [False, True])
+
+    def test_tracked_pi_subtests_gate_under_the_option(self):
+        exp = expectations.load("systemtest.base")
+        entries = {e["name"]: e for e in exp["subtests"]}
+        on = [c for c in exp["conditions"] if c.endswith("/accurate-timing")]
+        self.assertEqual(sorted(c.rsplit("/", 1)[0] for c in on),
+                         sorted(f"{e}/{r}" for e in ENGINES for r in RSPS))
+        for name in PI_SUBTESTS:
+            for cond in on:
+                self.assertIsNone(expectations.expected_failure(entries[name], cond), (name, cond))
+                self.assertIsNotNone(expectations.expected_failure(entries[name], cond.rsplit("/", 1)[0]), (name, cond))
+        # Nothing else differs between a condition and its accurate-timing twin.
+        for name, entry in entries.items():
+            if name in PI_SUBTESTS:
+                continue
+            for cond in on:
+                twin = cond.rsplit("/", 1)[0]
+                self.assertEqual(expectations.expected_failure(entry, cond) is None,
+                                 expectations.expected_failure(entry, twin) is None, (name, cond))
 
 
 class UpdateContract(unittest.TestCase):

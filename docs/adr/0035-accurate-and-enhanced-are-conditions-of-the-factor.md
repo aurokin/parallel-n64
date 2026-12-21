@@ -1,8 +1,9 @@
 # ADR-0035: Accurate and Enhanced are conditions of the upscale factor
 
 - Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1),
-  2026-12-20 (section 6, the texture LOD default), 2026-12-20 (replaced rectangles)
-  and 2026-12-20 (section 5 step 2, `disabled` narrowed)
+  2026-12-20 (section 6, the texture LOD default), 2026-12-20 (replaced rectangles),
+  2026-12-20 (section 5 step 2, `disabled` narrowed) and 2026-12-21 (section 5
+  step 3: the seam check fails, so unsnapping stays an opt-in)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -387,8 +388,9 @@ between a sample and a blend at every pixel (Evidence).
   or says it did not (section 6).
 - A user who set native texture rectangles to `disabled` loses unsnapped copy
   strips when `disabled` is narrowed (section 5, step 2).
-- Enhanced carries one opt-in that is not part of it (unsnapping) until the
-  order of section 5 is complete.
+- Enhanced carries one opt-in that is not part of it (unsnapping). The seam
+  check of section 5 step 3 failed, so the order stops after step 2 and step 4
+  does not land (amendment 2026-12-21).
 
 ## Verification
 
@@ -587,3 +589,56 @@ unreplaced, non-flip texture rectangles in 1-cycle or 2-cycle mode.
   the `disabled` change on game captures would need a class for a change of
   snap. ADR-0037 reserves S for that, for step 4, and does not implement it.
   Step 3's seam check takes its `disabled` captures from this build.
+
+## Amendment 2026-12-21: section 5 step 3, the seam check fails
+
+The seam check ran once, and it failed. Unsnapping does not join Enhanced:
+step 4 does not land, the shipped default stays `enabled`, and `disabled`
+stays a user's opt-in with the narrowed meaning of step 2.
+
+- **What ran.** The check took every censused scenario that draws textured
+  1-cycle or 2-cycle rectangles. That is 131 scenes, where a scene is a
+  selection and a scenario. It captured each scene with the option `enabled`
+  (E) and `disabled` (D) at 1x, 2x and 4x, pack off, on RADV, with the core
+  built from `46b86f0fe` (the build of step 2). n came from the measured VI
+  scale of each scene's 1x capture. A seam is a connected run of pixels where
+  D leaves the hull of E and of the 1x capture scaled by n. 8x was not run.
+- **Result.** There were 456 valid pairs and 0 invalid, and the check found
+  885 seams in 39 scenes: 415 distinct features. Each is one-sided: none
+  appears with E tested against D. By kind there were 492 on text, 250 on
+  HUD and menu icons and 143 on menu panels and pictures. They span Ocarina
+  of Time, Majora's Mask, Paper Mario, Mario Kart 64, Pokemon Stadium 2 and
+  the play corpus. Six titles had none.
+- **What the seams are.** Two things were seen by eye in the enlarged E, D and
+  1x triplets.
+  - **Broken rectangle joins.** These are the seams step 3 is about. Examples
+    are the top row of Mario Kart 64's game-select text boxes, the joins
+    between course-thumbnail strips, the bottom edge of a Paper Mario menu
+    picture, the joins between Pokemon Stadium 2 panels, and the edges of
+    Ocarina of Time's minimap and rupee icon.
+  - **Bright halos around glyphs and icons.**
+- **Mechanism.** Unsnapped, an affected rectangle is sampled per upscaled
+  sample instead of per native pixel. Bilinear filtering of alpha textures at
+  sub-texel positions makes the halos. Rectangles placed edge to edge stop
+  meeting on the upscaled grid. In one Pokemon Stadium 2 scene this changed
+  1.09M of 1.23M pixels. The halo mechanism is inferred from the captures.
+- **Detector.** Detecting again from the stored captures reproduced all 885
+  seams, and E against itself gave none. The detector is not specific to
+  rectangle edges: two factors of E against each other give seams too. So the
+  ruling rests on what the triplets show, not on the count.
+- **No narrower flip.** Every component class has seams D adds, so no class
+  can be unsnapped alone. A rule the renderer could state, such as unsnapping
+  only point-sampled rectangles or only rectangles that touch no other,
+  would need a census per draw. That census is not run.
+- **Not reviewed.** The GoldenEye scenes (VI horizontal scale 2.909) and the
+  Resident Evil 2 scene with mixed framebuffer widths could not be checked
+  from their geometry. Their pairs went to review by eye. They were not
+  reviewed, because the check had already failed.
+- **Record.** The contact sheet of the 20 worst seams and 5 random ones has
+  sha256 `747ff9caf2f93508ae86a32feb399476cb8a0dabc0ec6225abbe0888901f3631`.
+  The sheet of the unreviewed pairs has sha256
+  `315e56c099c5f4b226ef58b0188501f3428a15253935e7fb8b615f2bc897db27`. Both
+  are kept with the integration records, not in this repository.
+- **The opt-in.** The description of `native-tex-rect=disabled` gains a
+  warning that it may add halos or seams on text and HUD at 2x and above.
+  That text lands with a later core change, not with this record.

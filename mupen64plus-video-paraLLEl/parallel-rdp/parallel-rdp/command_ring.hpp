@@ -23,10 +23,7 @@
 #pragma once
 
 #include <thread>
-#include <atomic>
-#include <mutex>
-#include <condition_variable>
-#include <vector>
+#include "command_queue.hpp"
 
 #ifdef PARALLEL_RDP_SHADER_DIR
 #include "global_managers.hpp"
@@ -44,27 +41,20 @@ public:
 #endif
 			CommandProcessor *processor, unsigned count);
 	~CommandRing();
+	// enqueue_command and drain are for one thread, the one that runs the emulated
+	// CPU: the queue has a single producer.
 	void drain();
-
 	void enqueue_command(unsigned num_words, const uint32_t *words);
 
-	// Statistics: commands that found the worker asleep on an empty ring, and
-	// its 500 us idle timeouts.
-	uint64_t get_wakes() const { return wakes.load(std::memory_order_relaxed); }
-	uint64_t get_idle_timeouts() const { return idle_timeouts.load(std::memory_order_relaxed); }
+	// Statistics: how often the worker slept on an empty ring until commands came,
+	// and its 500 us idle timeouts.
+	uint64_t get_wakes() const { return queue.get_wakes(); }
+	uint64_t get_idle_timeouts() const { return queue.get_idle_timeouts(); }
 
 private:
 	CommandProcessor *processor = nullptr;
 	std::thread thr;
-	std::mutex lock;
-	std::condition_variable cond;
-
-	std::vector<uint32_t> ring;
-	uint64_t write_count = 0;
-	uint64_t read_count = 0;
-	uint64_t completed_count = 0;
-	std::atomic<uint64_t> wakes{0};
-	std::atomic<uint64_t> idle_timeouts{0};
+	detail::CommandQueue queue;
 
 	void thread_loop();
 	void teardown_thread();

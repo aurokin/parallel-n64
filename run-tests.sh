@@ -245,7 +245,7 @@ case "$selected_profile" in
     ;;
   emu-tsan)
     enable_tsan=1
-    ctest_args+=(-R "^emu\\.unit\\.(command_ring_policy|worker_thread)$")
+    ctest_args+=(-R "^emu\\.unit\\.(command_ring_policy|command_queue|worker_thread)$")
     ;;
   emu-heavy)
     run_heavy=1
@@ -302,7 +302,7 @@ fi
 declare -a build_args
 build_args=(--parallel "$PARALLEL_JOBS")
 if (( enable_tsan )); then
-  build_args+=(--target emu_unit_command_ring_policy_test emu_unit_worker_thread_test)
+  build_args+=(--target emu_unit_command_ring_policy_test emu_unit_command_queue_test emu_unit_worker_thread_test)
 fi
 
 echo "[tests] profile: $selected_profile"

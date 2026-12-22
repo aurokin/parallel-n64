@@ -22,7 +22,6 @@
 
 #include <chrono>
 #include "command_ring.hpp"
-#include "command_ring_policy.hpp"
 #include "rdp_device.hpp"
 #include "thread_id.hpp"
 #include <assert.h>
@@ -38,9 +37,7 @@ void CommandRing::init(
 	assert((count & (count - 1)) == 0);
 	teardown_thread();
 	processor = processor_;
-	ring.resize(count);
-	write_count = 0;
-	read_count = 0;
+	queue.reset(count);
 #ifdef PARALLEL_RDP_SHADER_DIR
 	global_handles = std::move(global_handles_);
 #endif
@@ -63,23 +60,21 @@ CommandRing::~CommandRing()
 
 void CommandRing::drain()
 {
-	std::unique_lock<std::mutex> holder{lock};
-	cond.wait(holder, [this]() {
-		return write_count == completed_count;
-	});
+	queue.drain();
+}
+
+// Commands whose execution the emulation thread may go on to wait for.
+static bool wakes_at_once(unsigned num_words, const uint32_t *words)
+{
+	if (num_words == 0)
+		return true;
+	const Op op = Op((words[0] >> 24) & 63);
+	return op == Op::SyncFull || op == Op::MetaSignalTimeline || op == Op::MetaFlush;
 }
 
 void CommandRing::enqueue_command(unsigned num_words, const uint32_t *words)
 {
-	std::unique_lock<std::mutex> holder{lock};
-	cond.wait(holder, [this, num_words]() {
-		return detail::can_enqueue_ring_words(write_count, read_count, ring.size(), num_words);
-	});
-
-	size_t mask = ring.size() - 1;
-	detail::write_ring_command(ring.data(), mask, write_count, num_words, words);
-
-	cond.notify_one();
+	queue.enqueue(num_words, words, wakes_at_once(num_words, words));
 }
 
 void CommandRing::thread_loop()
@@ -95,29 +90,17 @@ void CommandRing::thread_loop()
 
 	std::vector<uint32_t> tmp_buffer;
 	tmp_buffer.reserve(64);
-	size_t mask = ring.size() - 1;
 
 	for (;;)
 	{
-		bool is_idle = false;
+		const bool is_idle =
+		    queue.next(tmp_buffer, std::chrono::microseconds(500)) == detail::CommandQueue::Next::Idle;
+		if (is_idle)
 		{
-			std::unique_lock<std::mutex> holder{lock};
-			const bool was_empty = write_count == read_count;
-			if (cond.wait_for(holder, std::chrono::microseconds(500), [this]() { return write_count > read_count; }))
-			{
-				if (was_empty)
-					wakes.fetch_add(1, std::memory_order_relaxed);
-				detail::read_ring_command(ring.data(), mask, read_count, tmp_buffer);
-			}
-			else
-			{
-				idle_timeouts.fetch_add(1, std::memory_order_relaxed);
-				// If we don't receive commands at a steady pace,
-				// notify rendering thread that we should probably kick some work.
-				tmp_buffer.resize(1);
-				tmp_buffer[0] = uint32_t(Op::MetaIdle) << 24;
-				is_idle = true;
-			}
+			// If we don't receive commands at a steady pace,
+			// notify rendering thread that we should probably kick some work.
+			tmp_buffer.resize(1);
+			tmp_buffer[0] = uint32_t(Op::MetaIdle) << 24;
 		}
 
 		if (tmp_buffer.empty())
@@ -125,11 +108,7 @@ void CommandRing::thread_loop()
 
 		processor->enqueue_command_direct(tmp_buffer.size(), tmp_buffer.data());
 		if (!is_idle)
-		{
-			std::lock_guard<std::mutex> holder{lock};
-			completed_count = read_count;
-			cond.notify_one();
-		}
+			queue.complete();
 	}
 }
 }

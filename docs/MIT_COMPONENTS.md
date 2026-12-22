@@ -18,6 +18,7 @@ files that contain local modifications.
 
 | File with a new MIT SPDX header | Local addition commit |
 | --- | --- |
+| `parallel-rdp/command_queue.hpp` | Command queue without a lock per command (2026-12-22) |
 | `parallel-rdp/command_ring_policy.hpp` | `5aaa5e19` |
 | `parallel-rdp/rdp_coverage.cpp` | RDP feature coverage counters (2026-12-12) |
 | `parallel-rdp/rdp_coverage.hpp` | RDP feature coverage counters (2026-12-12) |

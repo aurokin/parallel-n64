@@ -1138,6 +1138,18 @@ target_include_directories(emu_unit_command_ring_policy_test PRIVATE
 target_compile_features(emu_unit_command_ring_policy_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.command_ring_policy COMMAND emu_unit_command_ring_policy_test)
 
+add_executable(emu_unit_command_queue_test
+  emu_unit_command_queue_test.cpp
+)
+target_include_directories(emu_unit_command_queue_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+)
+target_compile_features(emu_unit_command_queue_test PRIVATE cxx_std_17)
+target_link_libraries(emu_unit_command_queue_test PRIVATE Threads::Threads)
+add_test(NAME emu.unit.command_queue COMMAND emu_unit_command_queue_test)
+# A lost wake hangs the test.
+set_tests_properties(emu.unit.command_queue PROPERTIES TIMEOUT 120)
+
 add_executable(emu_unit_luts_hash_test
   emu_unit_luts_hash_test.cpp
 )

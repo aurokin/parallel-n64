@@ -1,5 +1,7 @@
-// What the recompiler's dispatcher charges for a block under stall timing
-// (rsp/rsp_timing.h), and the table that remembers it.
+// What the recompiler charges for a block under stall timing
+// (rsp/rsp_timing.h), and the table that remembers it. The dispatcher charges
+// from the table; compiled regions charge themselves from copies of its
+// entries (ChargeHead).
 //
 // The charge is a pure function of four things:
 //
@@ -190,7 +192,40 @@ struct ChargeStats
 	uint64_t state_resets;     // the state ids ran out
 	uint64_t window_resets;    // the window ids ran out
 	uint64_t code_resets;      // compiled code was flushed
+	uint64_t region_runs;      // times the dispatcher entered a timed region
+	uint64_t cells_filled;     // charges a region asked for
+	uint64_t regions_compiled;
 };
+
+// One remembered charge inside a compiled region: from pipeline state `from`
+// the run costs `clocks` and leaves state `after`. `from` 0 names no state,
+// so a zeroed cell never hits.
+struct ChargeCell
+{
+	uint16_t from;
+	uint16_t after;
+	uint32_t clocks;
+};
+
+// A region compiled for stall timing charges at its heads: the instructions
+// where a straight run begins (BlockCompiler::is_head). Each head has a set
+// of cells per branch key, picked by the low bits of the state's id, because
+// the states a head is entered with are few and mostly the same ones. The
+// generated code tests one cell (emit_charge_head); a miss leaves the region
+// and the dispatcher fills the cell from the ChargeTable. So a cell is only
+// ever a copy of what the table says, for the words the region was compiled
+// from, and it dies with the table's state ids.
+struct ChargeHead
+{
+	static constexpr unsigned ways = 4;
+	static constexpr unsigned keys = 3;
+	ChargeCell cells[keys][ways];
+	uint16_t index;   // the head's instruction in the region
+	uint8_t count;    // words up to the next head: the run without a taken branch pending
+	bool enter_clean; // control can start here with no branch pending
+	bool guarded;     // a private run may have to stop in the run, so it stops here
+};
+static_assert(sizeof(ChargeCell) == 8, "Generated code scales by 8.");
 
 // How much the table holds. Running out of any of the three only costs
 // rebuilds.
@@ -315,6 +350,24 @@ public:
 	const uint16_t *prefix_clocks(const ChargeEntry *entry) const
 	{
 		return prefixes[entry - entries.get()].clocks;
+	}
+
+	// The state's id, as the regions keep it; 0: it has none yet.
+	uint16_t id() const
+	{
+		return current;
+	}
+
+	void set_id(uint32_t id)
+	{
+		current = uint16_t(id);
+	}
+
+	// Gives the state its id if it has none.
+	void name_state()
+	{
+		if (!current)
+			current = uint16_t(intern_state(timing.state));
 	}
 
 	void take(const ChargeEntry *entry)

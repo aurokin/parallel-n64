@@ -19,7 +19,8 @@ struct ChargeStats;
 
 enum ChargeMode
 {
-	CHARGE_TABLE,   // as the core runs: charges come from the table
+	CHARGE_REGIONS, // as the core runs: compiled regions charge themselves
+	CHARGE_TABLE,   // every block goes through the dispatcher, charged from the table
 	CHARGE_REBUILD, // no table: every charge simulates its block
 	CHARGE_SHADOW   // the table, and every charge checked against a rebuild; a difference aborts
 };

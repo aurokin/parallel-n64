@@ -151,7 +151,10 @@ enum ReturnMode
 	MODE_BREAK = 2,
 	MODE_DMA_READ = 3,
 	MODE_CHECK_FLAGS = 4,
-	MODE_BUDGET
+	MODE_BUDGET,
+	// A timed region stopped at a head whose charge it does not know or
+	// cannot pay. Only the dispatcher sees this.
+	MODE_CHARGE
 };
 
 } // namespace RSP

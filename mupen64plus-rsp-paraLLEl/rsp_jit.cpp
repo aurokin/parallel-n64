@@ -105,12 +105,37 @@ struct CPU::Impl
 	JitRuntime runtime;
 	size_t code_bytes = 0;
 	unsigned level = 0;
+
+	// A region compiled for stall timing, which charges itself.
+	struct TimedRegion
+	{
+		BlockFn fn;
+		unsigned start;
+		std::vector<ChargeHead> heads;
+	};
+	// Where a timed region can be entered. Live while `timed_regions` still
+	// has the region at its first word.
+	struct TimedEntry
+	{
+		TimedRegion *region;
+		const ChargeHead *head;
+	};
+	// Every timed region compiled so far, by content hash; null for words
+	// none can start at. The other two are cleared with `blocks`.
+	std::unordered_map<uint64_t, std::unique_ptr<TimedRegion>> cached_regions;
+	TimedRegion *timed_regions[IMEM_WORDS] = {};
+	TimedEntry timed_entries[IMEM_WORDS] = {};
+	// The ChargeTable::generation the regions' cells belong to.
+	uint32_t cell_generation = 0;
+	// The last charge ended inside a block, so the state is at a PC no
+	// region should start at: the rest of the block runs on its own first.
+	bool inside_block = false;
 	size_t code_cache_limit = CODE_CACHE_LIMIT;
 	// Stall timing: the pipeline model and what its blocks cost. It lives
 	// outside Context, so none of the offsets in generated code change.
 	std::unique_ptr<ChargeTable> timed;
 #ifdef RSP_CHARGE_TEST_HOOKS
-	ChargeMode charge_mode = CHARGE_TABLE;
+	ChargeMode charge_mode = CHARGE_REGIONS;
 	ChargeLimits charge_limits;
 	void (*charge_trace)(const ChargeRecord &) = nullptr;
 	// Words of the block the last charge issued.
@@ -150,6 +175,9 @@ struct CPU::Impl
 		memset(blocks, 0, sizeof(blocks));
 		for (auto &map : cached_blocks)
 			map.clear();
+		memset(timed_regions, 0, sizeof(timed_regions));
+		memset(timed_entries, 0, sizeof(timed_entries));
+		cached_regions.clear();
 		// A hard reset: asmjit 1.25.0's soft reset re-inserts the block it
 		// keeps with stale tree links, and the next allocation crashes.
 		runtime.reset(ResetPolicy::kHard);
@@ -173,6 +201,7 @@ struct CPU::Impl
 			if (state.dirty_blocks & (1 << i))
 			{
 				memset(blocks + i * CODE_BLOCK_WORDS, 0, CODE_BLOCK_WORDS * sizeof(blocks[0]));
+				memset(timed_regions + i * CODE_BLOCK_WORDS, 0, CODE_BLOCK_WORDS * sizeof(timed_regions[0]));
 				memcpy(cached_imem + i * CODE_BLOCK_WORDS, state.imem + i * CODE_BLOCK_WORDS, CODE_BLOCK_SIZE);
 			}
 		}
@@ -180,21 +209,21 @@ struct CPU::Impl
 		state.dirty_blocks = 0;
 	}
 
-	// FNV-1 over the region's words, its position, its length and whether
-	// it is compiled for the instruction budget.
-	uint64_t hash_imem(unsigned pc, unsigned count, bool budgeted) const
+	// FNV-1 over the region's words, its position, its length and how it is
+	// compiled.
+	uint64_t hash_imem(unsigned pc, unsigned count, BlockKind kind) const
 	{
 		const uint32_t *data = ctx.state.imem + pc;
 		uint64_t h = 0xcbf29ce484222325ull;
 		h = (h * 0x100000001b3ull) ^ pc;
-		h = (h * 0x100000001b3ull) ^ (count | (unsigned(budgeted) << 16));
+		h = (h * 0x100000001b3ull) ^ (count | (unsigned(kind) << 16));
 		for (unsigned i = 0; i < count; i++)
 			h = (h * 0x100000001b3ull) ^ data[i];
 		return h;
 	}
 
 	unsigned analyze_static_end(unsigned pc, unsigned end) const;
-	BlockFn compile(unsigned word_pc, unsigned count, bool budgeted);
+	BlockFn compile(unsigned word_pc, unsigned count, BlockKind kind, std::vector<ChargeHead> *heads = nullptr);
 
 	// The region a budgeted run stopped inside, to enter again; null when
 	// the run continues from state.pc through the dispatcher. Either way the
@@ -223,23 +252,143 @@ struct CPU::Impl
 			end = std::min(end, unsigned(IMEM_SIZE >> 2));
 			end = analyze_static_end(word_pc, end);
 
-			block = cached_block(word_pc, end - word_pc, ctx.state.budgeted);
+			block = cached_block(word_pc, end - word_pc, ctx.state.budgeted ? BLOCK_BUDGETED : BLOCK_PLAIN);
 		}
 		return block;
 	}
 
-	BlockFn cached_block(unsigned pc, unsigned count, bool budgeted)
+	BlockFn cached_block(unsigned pc, unsigned count, BlockKind kind)
 	{
-		uint64_t hash = hash_imem(pc, count, budgeted);
+		uint64_t hash = hash_imem(pc, count, kind);
 		auto itr = cached_blocks[pc].find(hash);
 		if (itr != cached_blocks[pc].end())
 			return itr->second;
 		// Only between blocks, so no compiled code is on the stack.
 		if (code_bytes > code_cache_limit)
 			flush_code();
-		BlockFn block = compile(pc, count, budgeted);
+		BlockFn block = compile(pc, count, kind);
 		cached_blocks[pc][hash] = block;
 		return block;
+	}
+
+	// The timed region starting at `pc`, compiled when it is new; null when
+	// there can be none.
+	TimedRegion *timed_region(unsigned pc)
+	{
+		// The region stops a group short of the end of the next code block:
+		// the word behind it takes part in its last charge, and an IMEM
+		// change drops only regions that start in the changed code block or
+		// the one before.
+		unsigned end = ((pc / CODE_BLOCK_WORDS) + 2) * CODE_BLOCK_WORDS;
+		end = std::min(end, unsigned(IMEM_WORDS)) - BlockTiming::width;
+		if (end <= pc)
+			return nullptr;
+		end = analyze_static_end(pc, end);
+		// A branch in a delay slot leaves its charge to the dispatcher.
+		rsp_timing_op op;
+		rsp_timing_decode(ctx.state.imem[pc], &op);
+		for (unsigned i = pc; i < end; i++)
+		{
+			const bool branch = (op.flags & RSP_TIMING_BRANCH) != 0;
+			rsp_timing_decode(ctx.state.imem[i + 1], &op);
+			if (branch && (op.flags & RSP_TIMING_BRANCH))
+				end = i;
+		}
+		if (end == pc)
+			return nullptr;
+
+		// One more word: see above.
+		const uint64_t hash = hash_imem(pc, end - pc + 1, BLOCK_TIMED);
+		auto itr = cached_regions.find(hash);
+		if (itr != cached_regions.end())
+			return itr->second.get();
+		if (code_bytes > code_cache_limit)
+			flush_code();
+		std::unique_ptr<TimedRegion> region(new TimedRegion{ nullptr, pc, {} });
+		++timed->stats.regions_compiled;
+		region->fn = compile(pc, end - pc, BLOCK_TIMED, &region->heads);
+		return (cached_regions[hash] = std::move(region)).get();
+	}
+
+	// Where to enter a timed region for `pc` with no branch pending.
+	const TimedEntry *timed_entry(unsigned pc)
+	{
+		TimedEntry &entry = timed_entries[pc];
+		if (entry.region && timed_regions[entry.region->start] == entry.region)
+			return &entry;
+		TimedRegion *region = timed_region(pc);
+		if (!region)
+			return nullptr;
+		timed_regions[pc] = region;
+		for (const ChargeHead &head : region->heads)
+		{
+			TimedEntry &at = timed_entries[pc + head.index];
+			if (head.enter_clean && (!head.index || !at.region || timed_regions[at.region->start] != at.region))
+				at = { region, &head };
+		}
+		return &entry;
+	}
+
+	// The region to go on in, or null when charge_block has to take the next
+	// step: with the budget spent, for a pending delay slot, and for the rest
+	// of a block a slice ended in.
+	const TimedEntry *next_region()
+	{
+#ifdef RSP_CHARGE_TEST_HOOKS
+		if (charge_mode != CHARGE_REGIONS)
+			return nullptr;
+#endif
+		const CPUState &state = ctx.state;
+		if (inside_block || state.has_delay_slot || !state.remaining)
+			return nullptr;
+		return timed_entry((state.pc & 0xffc) >> 2);
+	}
+
+	// The state ids the cells name were given out afresh.
+	void refresh_cells()
+	{
+		if (cell_generation != timed->generation())
+			clear_cells();
+	}
+
+	void clear_cells()
+	{
+		cell_generation = timed ? timed->generation() : 0;
+		for (auto &cached : cached_regions)
+			for (ChargeHead &head : cached.second->heads)
+				memset(static_cast<void *>(head.cells), 0, sizeof(head.cells));
+	}
+
+	// Runs timed regions from the state's PC until control leaves them or
+	// the budget cannot pay for the next run whole, which is MODE_CHARGE:
+	// charge_block takes it from there.
+	uint32_t run_region(const TimedEntry &entry)
+	{
+		CPUState &state = ctx.state;
+		ChargeTable &table = *timed;
+		const BlockFn fn = entry.region->fn;
+		ctx.resume_index = entry.head->index;
+		++table.stats.region_runs;
+		table.name_state();
+		refresh_cells();
+		for (;;)
+		{
+			ctx.pipe = table.id();
+			const uint32_t ret = fn(&ctx);
+			table.set_id(ctx.pipe);
+			if (ret != MODE_CHARGE)
+				return ret;
+
+			++table.stats.cells_filled;
+			ChargeHead &head = *ctx.head;
+			const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+			const ChargeEntry *charge = table.resolve(state.imem, state.pc >> 2, key, key ? 0 : head.count);
+			refresh_cells();
+			head.cells[key][table.id() % ChargeHead::ways] = { table.id(), charge->after, charge->clocks };
+			if (charge->clocks > state.remaining || (state.private_only && head.guarded))
+				return MODE_CHARGE;
+			ctx.resume_index = head.index;
+		}
 	}
 
 	// The dispatcher charges the longest prefix that fits before running
@@ -257,6 +406,7 @@ struct CPU::Impl
 		if (!entry)
 			entry = table.resolve(state.imem, pc, key, 0);
 
+		inside_block = false;
 		if (entry->clocks > state.remaining || (state.private_only && entry->private_count < entry->count))
 		{
 			unsigned count = entry->count;
@@ -272,6 +422,7 @@ struct CPU::Impl
 				rsp_timing_idle(&table.settle(), &state.remaining, std::min(state.remaining, wait));
 				return nullptr;
 			}
+			inside_block = true;
 			// A cut block is charged as an entry of its own.
 			entry = table.find(table.key_of(pc, key, count));
 			if (!entry)
@@ -288,7 +439,7 @@ struct CPU::Impl
 		if (BlockFn fn = entry->code)
 			return fn;
 		const uint32_t generation = table.generation();
-		BlockFn fn = cached_block(pc, entry->count, false);
+		BlockFn fn = cached_block(pc, entry->count, BLOCK_PLAIN);
 		// A flush inside the lookup has dropped the entry.
 		if (table.generation() == generation)
 			entry->code = fn;
@@ -322,7 +473,7 @@ struct CPU::Impl
 		state.remaining -= block.clocks[count - 1];
 		timing.state = block.after[count - 1];
 		charged_words = count;
-		return cached_block(pc, count, false);
+		return cached_block(pc, count, BLOCK_PLAIN);
 	}
 
 	[[noreturn]] void charge_mismatch(const char *what, unsigned pc, unsigned key, uint32_t remaining) const
@@ -494,7 +645,7 @@ unsigned CPU::Impl::analyze_static_end(unsigned pc, unsigned end) const
 	return std::min(max_static_pc, end);
 }
 
-BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count, bool budgeted)
+BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count, BlockKind kind, std::vector<ChargeHead> *heads)
 {
 	const CodegenLevel &lv = levels()[level];
 
@@ -508,7 +659,7 @@ BlockFn CPU::Impl::compile(unsigned word_pc, unsigned count, bool budgeted)
 	uc.init_vec_width(VecWidth::k128);
 
 	FuncNode *func = uc.add_func(FuncSignature::build<uint32_t, void *>());
-	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count, budgeted);
+	BlockCompiler compiler(uc, func, lv, ctx.state.imem, word_pc, count, kind, heads);
 	compiler.emit();
 	uc.end_func();
 	uc.finalize();
@@ -582,6 +733,7 @@ void CPU::set_stalls(bool enabled)
 #else
 	impl->timed.reset(enabled ? new ChargeTable : nullptr);
 #endif
+	impl->clear_cells();
 }
 
 #ifdef RSP_CHARGE_TEST_HOOKS
@@ -601,6 +753,7 @@ void CPU::set_charge_limits(unsigned entries, unsigned states, unsigned windows)
 		const rsp_pipeline_state pipeline = impl->timed->timing.state;
 		impl->timed.reset(new ChargeTable(impl->charge_limits));
 		impl->timed->timing.state = pipeline;
+		impl->clear_cells();
 	}
 }
 
@@ -651,19 +804,30 @@ ReturnMode CPU::dispatch()
 	BlockFn block = impl->take_resume();
 	for (;;)
 	{
+		uint32_t ret = MODE_CHARGE;
 		if (Timed)
 		{
+			const Impl::TimedEntry *entry = impl->next_region();
+			if (entry)
+				ret = impl->run_region(*entry);
+			if (ret == MODE_CHARGE)
+			{
 #ifdef RSP_CHARGE_TEST_HOOKS
-			block = impl->charge_block_hooked();
+				block = impl->charge_block_hooked();
 #else
-			block = impl->charge_block();
+				block = impl->charge_block();
 #endif
-			if (!block)
-				return MODE_BUDGET;
+				if (!block)
+					return MODE_BUDGET;
+				ret = block(&impl->ctx);
+			}
 		}
-		else if (!block)
-			block = impl->get_block(state->pc);
-		uint32_t ret = block(&impl->ctx);
+		else
+		{
+			if (!block)
+				block = impl->get_block(state->pc);
+			ret = block(&impl->ctx);
+		}
 		switch (ret)
 		{
 		case MODE_BREAK:
@@ -744,12 +908,14 @@ static inline int32_t sr_offset(unsigned r)
 #define STATE_OFFSET(field) int32_t(offsetof(CPUState, field))
 
 BlockCompiler::BlockCompiler(UniCompiler &uc_, FuncNode *func_, const CodegenLevel &level_, const uint32_t *imem,
-                             unsigned base_word_, unsigned count_, bool budgeted_)
-    : uc(uc_), func(func_), level(level_), budgeted(budgeted_), base_word(base_word_), count(count_)
+                             unsigned base_word_, unsigned count_, BlockKind kind, std::vector<ChargeHead> *heads_)
+    : uc(uc_), func(func_), level(level_), budgeted(kind == BLOCK_BUDGETED), timed(kind == BLOCK_TIMED), heads(heads_)
+    , base_word(base_word_), count(count_)
 {
 	if (count == 0 || count > MAX_REGION)
 		abort();
 	memcpy(words, imem + base_word, count * sizeof(uint32_t));
+	next_word = imem[(base_word + count) % IMEM_WORDS];
 	base_pc = base_word << 2;
 	end_pc = (base_word + count) << 2;
 
@@ -962,7 +1128,8 @@ BlockCompiler::Flow BlockCompiler::flow_after(unsigned i) const
 // Reachability from the region's entry, and liveness of the vector units.
 // A path that leaves the region reads everything, since the state must be
 // complete in memory there. Under the instruction budget the region can be
-// left before any instruction, so every unit is live everywhere.
+// left before any instruction, so every unit is live everywhere, and under
+// stall timing it can be left at every head.
 void BlockCompiler::analyze()
 {
 	std::vector<unsigned> work;
@@ -1004,7 +1171,7 @@ void BlockCompiler::analyze()
 			if (flow.jumps)
 				out |= live_in[flow.target];
 
-			UnitMask in = budgeted ? UNIT_ALL : effect[n].use | (out & ~effect[n].kill);
+			UnitMask in = budgeted || head[n] ? UNIT_ALL : effect[n].use | (out & ~effect[n].kill);
 			if (out != live_out[n] || in != live_in[n])
 			{
 				live_out[n] = out;
@@ -1012,6 +1179,41 @@ void BlockCompiler::analyze()
 				changed = true;
 			}
 		}
+	}
+}
+
+// The heads of a timed region: where control can arrive from elsewhere, and
+// where BlockTiming::build ends a block, so that the run from one head to the
+// next is always a prefix of the block the ChargeTable knows at that PC.
+void BlockCompiler::find_heads()
+{
+	unsigned flags[MAX_REGION + 1];
+	for (unsigned i = 0; i <= count; i++)
+	{
+		rsp_timing_op op;
+		rsp_timing_decode(i < count ? words[i] : next_word, &op);
+		flags[i] = op.flags;
+	}
+	for (unsigned i = 0; i < count; i++)
+		head[i] = !i || entry[i] || !((base_word + i) % BlockTiming::width) ||
+		          (flags[i - 1] & (RSP_TIMING_BRANCH | RSP_TIMING_VISIBLE)) || info[i - 1].branch;
+
+	for (unsigned i = 0; i < count; i++)
+	{
+		if (!head[i])
+			continue;
+		ChargeHead h = {};
+		h.index = uint16_t(i);
+		h.count = 1;
+		while (i + h.count < count && !head[i + h.count])
+			h.count++;
+		// An unconditional branch's delay slot is compiled for the taken
+		// branch only.
+		h.enter_clean = !i || !info[i - 1].branch || info[i - 1].conditional;
+		// The word behind the run counts: its last word may pair with it.
+		for (unsigned n = 0; n <= h.count; n++)
+			h.guarded = h.guarded || (flags[i + n] & RSP_TIMING_VISIBLE);
+		heads->push_back(h);
 	}
 }
 
@@ -1163,7 +1365,14 @@ void BlockCompiler::emit_chain(uint32_t pc)
 void BlockCompiler::emit()
 {
 	decode();
+	if (timed)
+		find_heads();
 	analyze();
+	// What nothing in the region leads to, as the code behind a call, has no
+	// host code and so no resume point.
+	if (timed)
+		for (ChargeHead &h : *heads)
+			h.enter_clean = h.enter_clean && reach[h.index];
 
 	st = uc.new_gpz("state");
 	func->set_arg(0, st);
@@ -1187,26 +1396,9 @@ void BlockCompiler::emit()
 		uc.load_u32(credit, mem_ptr(st, STATE_OFFSET(remaining)));
 		uc.mov(poll_head, Imm(-1));
 		uc.mov(poll_credit, Imm(0));
-
-		// A region suspended at one of its later instructions continues
-		// there (emit_budget_check). The first instruction has no resume
-		// point: the dispatcher enters the region for it.
-		bool resumable = false;
-		for (unsigned i = 1; i < count; i++)
-			resumable = resumable || reach[i];
-		if (resumable)
-		{
-			Gp index = uc.new_gp32("resume");
-			Label dispatch = uc.new_label();
-			uc.load_u32(index, mem_ptr(st, int32_t(offsetof(Context, resume_index))));
-			uc.j(dispatch, test_nz(index));
-			deferred.push_back([this, index, dispatch] {
-				uc.bind(dispatch);
-				uc.store_zero_u32(mem_ptr(st, int32_t(offsetof(Context, resume_index))));
-				emit_resume_dispatch(index, 0, resume_points.size());
-			});
-		}
 	}
+	if (budgeted || timed)
+		emit_resume_entry();
 
 	for (unsigned i = 0; i < count; i++)
 		if (entry[i] && reach[i])
@@ -1241,6 +1433,8 @@ void BlockCompiler::emit()
 		cur = i;
 		if (budgeted)
 			emit_budget_check(i);
+		else if (head[i])
+			emit_charge_head(i);
 		emit_instruction(i);
 
 		const Info &inf = info[i];
@@ -1248,7 +1442,12 @@ void BlockCompiler::emit()
 		if (!inf.exits)
 		{
 			if (i == 0)
-				emit_latent_check();
+			{
+				// The dispatcher starts a timed region only with no branch
+				// pending.
+				if (!timed)
+					emit_latent_check();
+			}
 			else if (inf.branch && last.branch)
 				emit_impossible_delay_slot(i);
 			else if (last.branch)
@@ -1266,6 +1465,28 @@ void BlockCompiler::emit()
 	// Cold paths go after the region's body.
 	for (size_t n = 0; n < deferred.size(); n++)
 		deferred[n]();
+}
+
+// A region suspended at one of its later instructions continues there
+// (emit_budget_check, emit_charge_head). The first instruction has no resume
+// point: the dispatcher enters the region for it.
+void BlockCompiler::emit_resume_entry()
+{
+	bool resumable = false;
+	for (unsigned i = 1; i < count; i++)
+		resumable = resumable || (reach[i] && (budgeted || head[i]));
+	if (!resumable)
+		return;
+
+	Gp index = uc.new_gp32("resume");
+	Label dispatch = uc.new_label();
+	uc.load_u32(index, mem_ptr(st, int32_t(offsetof(Context, resume_index))));
+	uc.j(dispatch, test_nz(index));
+	deferred.push_back([this, index, dispatch] {
+		uc.bind(dispatch);
+		uc.store_zero_u32(mem_ptr(st, int32_t(offsetof(Context, resume_index))));
+		emit_resume_dispatch(index, 0, resume_points.size());
+	});
 }
 
 // After the first instruction: if the previous region ended on a branch whose
@@ -1473,7 +1694,6 @@ static bool is_observable(uint32_t instr)
 // they were here, then continues at this check.
 void BlockCompiler::emit_budget_check(unsigned i)
 {
-	uint32_t pc = (base_word + i) << 2;
 	bool observable = is_observable(words[i]);
 
 	Label resume;
@@ -1497,8 +1717,41 @@ void BlockCompiler::emit_budget_check(unsigned i)
 	Label spent = uc.new_label();
 	uc.j(spent, sub_c(credit, Imm(1)));
 
-	// What the exit stores, and what the stub loads: everything cached here.
 	SyncSet dirty = capture(UNIT_ALL);
+	SyncSet cached = cached_registers();
+	Info last = i ? info[i - 1] : Info();
+	unsigned first = run_start;
+
+	deferred.push_back([this, i, observable, resume, stub, barrier, spent, dirty, cached, last, first] {
+		if (i != 0)
+			emit_resume_stub(stub, resume, last, cached);
+
+		uc.bind(spent);
+		// The subtraction that found the budget empty wrapped it.
+		uc.mov(credit, Imm(0));
+		if (observable)
+			uc.bind(barrier);
+
+		if (i > first)
+			charge_run(first, i - 1);
+		emit_stop(i, last, dirty);
+		if (i != 0)
+		{
+			Gp value = uc.new_gp32("value");
+			uc.mov(value, Imm(i));
+			uc.store_u32(mem_ptr(st, int32_t(offsetof(Context, resume_index))), value);
+		}
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), credit);
+
+		Gp mode = uc.new_gp32("mode");
+		uc.mov(mode, Imm(MODE_BUDGET));
+		uc.ret(mode);
+	});
+}
+
+// Everything the register caches hold here: what a resume stub loads.
+BlockCompiler::SyncSet BlockCompiler::cached_registers() const
+{
 	SyncSet cached;
 	cached.scalars = svalid;
 	for (unsigned u = 0; u < UNIT_COUNT; u++)
@@ -1509,54 +1762,144 @@ void BlockCompiler::emit_budget_check(unsigned i)
 			cached.regs[u] = vslot[u].reg;
 		}
 	}
+	return cached;
+}
+
+// Puts back the pending branch `last` and the registers cached at a stopping
+// point from the state, then goes on there.
+void BlockCompiler::emit_resume_stub(const Label &stub, const Label &resume, const Info &last, const SyncSet &cached)
+{
+	uc.bind(stub);
+	if (last.branch)
+	{
+		if (last.conditional)
+			uc.load_u32(cond, mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+		if (last.indirect)
+			uc.load_u32(indirect, mem_ptr(st, STATE_OFFSET(branch_target)));
+		uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
+	}
+	for (unsigned r = 1; r < 32; r++)
+		if (cached.scalars & (1u << r))
+			uc.load_u32(sreg[r], mem_ptr(st, sr_offset(r)));
+	for (unsigned u = 0; u < UNIT_COUNT; u++)
+		if (cached.units & unit_bit(u))
+			uc.v_loada128(cached.regs[u], mem_ptr(st, unit_offset(u)));
+	uc.j(resume);
+}
+
+// Makes the state in memory complete with instruction `i` still to run.
+void BlockCompiler::emit_stop(unsigned i, const Info &last, const SyncSet &dirty)
+{
+	emit_sync(dirty);
+	if (i != 0)
+		emit_pending_branch(last);
+
+	Gp value = uc.new_gp32("value");
+	uc.mov(value, Imm((base_word + i) << 2));
+	uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), value);
+}
+
+// Stall timing. At a head the region pays for the whole run up to the next
+// one, before the run's first instruction: Context::pipe names the pipeline
+// state, and the cell of the head that belongs to it says what the run costs
+// and which state it leaves. A delay slot is charged for the branch it
+// belongs to: alone when the branch is taken, else as the start of the run
+// that goes on behind it.
+//
+// The region stops here with MODE_CHARGE, and with nothing charged, when the
+// cell holds another state, when the budget is short of the whole run, or in
+// a private run that may have to end inside it. The dispatcher then fills the
+// cell and comes back, or charges the part that fits as a block of its own.
+void BlockCompiler::emit_charge_head(unsigned i)
+{
+	ChargeHead *h = nullptr;
+	for (ChargeHead &candidate : *heads)
+		if (candidate.index == i)
+			h = &candidate;
+
 	Info last = i ? info[i - 1] : Info();
-	unsigned first = run_start;
+	Label resume, stub;
+	if (i != 0)
+	{
+		resume = uc.new_label();
+		stub = uc.new_label();
+		resume_points.push_back({ i, stub });
+		uc.bind(resume);
+	}
+	Label stop = uc.new_label();
 
-	deferred.push_back([this, i, pc, observable, resume, stub, barrier, spent, dirty, cached, last, first] {
-		if (i != 0)
+	if (h->guarded)
+	{
+		Gp private_only = uc.new_gp32("private");
+		uc.load_u8(private_only, mem_ptr(st, STATE_OFFSET(private_only)));
+		uc.j(stop, test_nz(private_only));
+	}
+
+	const uint32_t set_bytes = sizeof(h->cells[0]);
+	Gp cells = uc.new_gpz("cells");
+	const bool fixed = last.branch && !last.conditional && !last.indirect;
+	const unsigned fixed_key = fixed ? rsp_timing_branch_key(1, last.target) : 0;
+	uc.mov(cells, Imm(uint64_t(uintptr_t(h->cells[fixed_key]))));
+	if (last.branch && last.indirect)
+	{
+		// Keys 1 and 2: bit 2 of the target (rsp_timing_branch_key).
+		static_assert(sizeof(ChargeCell) * ChargeHead::ways == 32, "A target's bit 2 picks the set.");
+		Gp offset = uc.new_gp32("offset");
+		uc.and_(offset, indirect, Imm(4));
+		uc.shl(offset, offset, Imm(3));
+		uc.add(offset, offset, Imm(set_bytes));
+		if (last.conditional)
 		{
-			uc.bind(stub);
-			if (last.branch)
-			{
-				if (last.conditional)
-					uc.load_u32(cond, mem_ptr(st, STATE_OFFSET(has_delay_slot)));
-				if (last.indirect)
-					uc.load_u32(indirect, mem_ptr(st, STATE_OFFSET(branch_target)));
-				uc.store_zero_u32(mem_ptr(st, STATE_OFFSET(has_delay_slot)));
-			}
-			for (unsigned r = 1; r < 32; r++)
-				if (cached.scalars & (1u << r))
-					uc.load_u32(sreg[r], mem_ptr(st, sr_offset(r)));
-			for (unsigned u = 0; u < UNIT_COUNT; u++)
-				if (cached.units & unit_bit(u))
-					uc.v_loada128(cached.regs[u], mem_ptr(st, unit_offset(u)));
-			uc.j(resume);
+			Gp none = uc.new_gp32("none");
+			uc.mov(none, Imm(0));
+			uc.select(offset, offset, none, test_nz(cond));
 		}
+		uc.add(cells, cells, offset.r64());
+	}
+	else if (last.branch && last.conditional)
+	{
+		Gp offset = uc.new_gp32("offset");
+		uc.shl(offset, cond, Imm(rsp_timing_branch_key(1, last.target) == 2 ? 6 : 5));
+		uc.add(cells, cells, offset.r64());
+	}
 
-		uc.bind(spent);
-		// The subtraction that found the budget empty wrapped it.
-		uc.mov(credit, Imm(0));
-		if (observable)
-			uc.bind(barrier);
+	Gp pipe = uc.new_gp32("pipe");
+	Gp way = uc.new_gp32("way");
+	Gp value = uc.new_gp32("cell");
+	Gp left = uc.new_gp32("left");
+	uc.load_u32(pipe, mem_ptr(st, int32_t(offsetof(Context, pipe))));
+	uc.and_(way, pipe, Imm(ChargeHead::ways - 1));
+	uc.shl(way, way, Imm(3));
+	uc.add(cells, cells, way.r64());
+	uc.load_u16(value, mem_ptr(cells, int32_t(offsetof(ChargeCell, from))));
+	uc.j(stop, cmp_ne(value, pipe));
+	uc.load_u32(left, mem_ptr(st, STATE_OFFSET(remaining)));
+	uc.load_u32(value, mem_ptr(cells, int32_t(offsetof(ChargeCell, clocks))));
+	uc.j(stop, sub_c(left, value));
+	uc.load_u16(value, mem_ptr(cells, int32_t(offsetof(ChargeCell, after))));
+	uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), left);
+	uc.store_u32(mem_ptr(st, int32_t(offsetof(Context, pipe))), value);
 
-		if (i > first)
-			charge_run(first, i - 1);
-		emit_sync(dirty);
+	SyncSet dirty = capture(UNIT_ALL);
+	SyncSet cached = cached_registers();
+	// Two units in one host register are equal on every path the region has
+	// to here. Control from elsewhere may bring two values, and the stub would
+	// load one over the other.
+	for (unsigned u = 0; u < UNIT_COUNT; u++)
+		for (unsigned v = 0; v < u; v++)
+			if ((cached.units & unit_bit(u)) && (cached.units & unit_bit(v)) && cached.regs[u].id() == cached.regs[v].id())
+				h->enter_clean = false;
+	deferred.push_back([this, i, h, resume, stub, stop, dirty, cached, last] {
 		if (i != 0)
-			emit_pending_branch(last);
+			emit_resume_stub(stub, resume, last, cached);
 
-		Gp value = uc.new_gp32("value");
-		uc.mov(value, Imm(pc));
-		uc.store_u32(mem_ptr(st, STATE_OFFSET(pc)), value);
-		if (i != 0)
-		{
-			uc.mov(value, Imm(i));
-			uc.store_u32(mem_ptr(st, int32_t(offsetof(Context, resume_index))), value);
-		}
-		uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), credit);
-
+		uc.bind(stop);
+		emit_stop(i, last, dirty);
+		Gp address = uc.new_gpz("head");
+		uc.mov(address, Imm(uint64_t(uintptr_t(h))));
+		uc.store(mem_ptr(st, int32_t(offsetof(Context, head))), address);
 		Gp mode = uc.new_gp32("mode");
-		uc.mov(mode, Imm(MODE_BUDGET));
+		uc.mov(mode, Imm(MODE_CHARGE));
 		uc.ret(mode);
 	});
 }
@@ -1841,7 +2184,7 @@ void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
 
 	// Under the instruction budget only the semaphore has a read side
 	// effect (RSP_MFC0), and no read ends the slice.
-	if (budgeted && rs == 000 && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
+	if ((budgeted || timed) && rs == 000 && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
 	{
 		if (rt != 0)
 		{

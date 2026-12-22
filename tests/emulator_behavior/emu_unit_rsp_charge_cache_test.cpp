@@ -2,17 +2,19 @@
  * timing model it remembers (rsp/rsp_timing.h).
  *
  * The table is a memo: what it charges for a block must be what simulating
- * the block gives, on every call. This test runs paraLLEl-RSP three ways on
+ * the block gives, on every call. This test runs paraLLEl-RSP four ways on
  * the same programs and budgets:
  *
- *   table    as the core runs it;
+ *   regions  as the core runs it: compiled regions that pay for each
+ *            straight run themselves, from cells the table fills;
+ *   table    the dispatcher charging block by block;
  *   rebuild  with the table bypassed, every charge simulating its block;
  *   shadow   the table, each charge checked against a rebuild on the spot
  *            (a difference aborts), together with whether the table's idea
  *            of IMEM is still what IMEM holds.
  *
- * All three must make the same charges, one for one (pc, branch key, words
- * issued, clocks, pipeline state behind it), and at every budget cut their
+ * The last three must make the same charges, one for one (pc, branch key,
+ * words issued, clocks, pipeline state behind it), and at every budget cut all four
  * register file, DMEM, IMEM, SP registers and pipeline history must equal
  * CXD4's, which charges instruction by instruction and has no table. Every
  * charge is also recomputed here from rsp_timing_account with the model's
@@ -135,8 +137,12 @@ static void record(const ChargeRecord &r)
 	++total_charges;
 }
 
-static const RSP::JIT::ChargeMode modes[] = { RSP::JIT::CHARGE_TABLE, RSP::JIT::CHARGE_REBUILD, RSP::JIT::CHARGE_SHADOW };
-static const char *const mode_names[] = { "table", "rebuild", "shadow" };
+static const RSP::JIT::ChargeMode modes[] = { RSP::JIT::CHARGE_TABLE, RSP::JIT::CHARGE_REBUILD, RSP::JIT::CHARGE_REGIONS,
+                                                RSP::JIT::CHARGE_SHADOW };
+static const char *const mode_names[] = { "table", "rebuild", "regions", "shadow" };
+/* Regions charge themselves without a record, so for them the cuts are the
+ * evidence; the others make the same charges, one for one. */
+static const unsigned mode_count = 4, regions = 2;
 
 static void begin(RSP::JIT::ChargeMode mode)
 {
@@ -206,7 +212,7 @@ static void differential(const char *what, const Snapshot &initial, unsigned str
 	for (int reload = RUN_ON; reload <= (reloads ? LOAD_COLD : RUN_ON); reload++)
 	{
 		std::vector<ChargeRecord> table;
-		for (unsigned m = 0; m < 3; m++)
+		for (unsigned m = 0; m < mode_count; m++)
 		{
 			begin(modes[m]);
 			empty_table();
@@ -225,7 +231,7 @@ static void differential(const char *what, const Snapshot &initial, unsigned str
 			}
 			if (m == 0)
 				table = trace;
-			else
+			else if (m != regions)
 				same_charges(what, table, mode_names[m]);
 		}
 	}
@@ -328,7 +334,7 @@ static void private_runs()
 		std::snprintf(what, sizeof(what), "private runs, program %u", seed);
 		std::vector<ChargeRecord> table;
 		std::vector<unsigned> table_spent;
-		for (unsigned m = 0; m < 3; m++)
+		for (unsigned m = 0; m < mode_count; m++)
 		{
 			begin(modes[m]);
 			empty_table();
@@ -360,8 +366,8 @@ static void private_runs()
 			}
 			else
 			{
-				same_charges(what, table, mode_names[m]);
-				if (spent != table_spent) fail("private runs spent different clocks without the table");
+				if (m != regions) same_charges(what, table, mode_names[m]);
+				if (spent != table_spent) fail("private runs spent different clocks in another mode");
 			}
 		}
 	}
@@ -592,7 +598,7 @@ static void changing_sites(bool returns)
 				trace.clear();
 				const std::vector<Snapshot> expected = drive(cxd4, site, Route(route), stride, first, second);
 				std::vector<ChargeRecord> table;
-				for (unsigned m = 0; m < 3; m++)
+				for (unsigned m = 0; m < mode_count; m++)
 				{
 					begin(modes[m]);
 					empty_table();
@@ -607,7 +613,7 @@ static void changing_sites(bool returns)
 						site_window_resets += stats().window_resets;
 						if (returns && stride == 4096) content_returned(site, Route(route));
 					}
-					else
+					else if (m != regions)
 						same_charges(what, table, mode_names[m]);
 				}
 			}
@@ -617,6 +623,119 @@ static void changing_sites(bool returns)
 static void invalidation()
 {
 	changing_sites(true);
+}
+
+/* Programs with calls, returns through a register and loops around them, in
+ * slices of every length mixed: control enters regions at all their heads,
+ * with every state the cuts leave. Only the regions against CXD4. */
+static void region_programs(unsigned first, unsigned count)
+{
+	enum { OUTER = COUNTER + 1 };
+	uint64_t runs = 0, charges = 0, filled = 0, compiled = 0;
+	for (unsigned seed = first; seed < first + count; seed++)
+	{
+		Generator generator = { seed * 2654435761u, {} };
+		Program program = { j(0), NOP };
+		std::vector<int> routines;
+		for (unsigned n = 1 + generator.next(3); n; n--)
+		{
+			routines.push_back(int(program.size()));
+			generator.words.clear();
+			generator.generate(3 + generator.next(60));
+			generator.words.pop_back();
+			for (unsigned m = generator.next(4); m; m--)
+				generator.words.push_back(generator.next(2) ? generator.plain() : mtc0(4, 0));
+			/* The generated branches are relative. */
+			program.insert(program.end(), generator.words.begin(), generator.words.end());
+			program.push_back(jr(RA));
+			program.push_back(generator.plain());
+		}
+		const int main = int(program.size());
+		program[0] = j(main);
+		program.push_back(ori(OUTER, 0, 3 + generator.next(4)));
+		const int head = int(program.size());
+		for (unsigned n = 1 + generator.next(4); n; n--)
+		{
+			generator.words.clear();
+			generator.generate(1 + generator.next(40));
+			generator.words.pop_back();
+			program.insert(program.end(), generator.words.begin(), generator.words.end());
+			/* Half the time a branch goes round the call, so that one region
+			 * holds the call and what it returns to, a waiting loop: code
+			 * nothing in the region leads to. */
+			const bool round = generator.next(2) != 0;
+			size_t around = 0;
+			if (round)
+			{
+				around = program.size();
+				program.push_back(NOP);
+				program.push_back(generator.plain());
+			}
+			/* Or into the middle of the routine, at a group of 16: there a
+			 * region of the whole routine has a head that no branch of its
+			 * own leads to, and the registers hold what the code before it
+			 * would not have left. */
+			const unsigned which = generator.next(unsigned(routines.size()));
+			const int next = which + 1 < routines.size() ? routines[which + 1] : main;
+			const int middle = (routines[which] + 16) & ~15;
+			const bool inside = middle < next - 2 && generator.next(2);
+			if (inside) program.push_back(ori(COUNTER, 0, 2));
+			program.push_back(jal(inside ? middle : routines[which]));
+			program.push_back(generator.plain());
+			if (round)
+			{
+				const int wait = int(program.size());
+				program.push_back(mfc0(COUNTER, 6));
+				program.push_back(generator.plain());
+				program.push_back(bne(COUNTER, 0, wait + 2, wait));
+				program.push_back(NOP);
+				program[around] = beq(generator.scalar(), generator.scalar(), int(around), int(program.size()));
+			}
+		}
+		program.push_back(addiu(OUTER, OUTER, -1));
+		program.push_back(bne(OUTER, 0, int(program.size()), head));
+		program.push_back(generator.plain());
+		program.push_back(BREAK);
+
+		start(cxd4, program);
+		Snapshot now = capture(cxd4);
+		begin(RSP::JIT::CHARGE_REGIONS);
+		if (seed % 4 == 0) empty_table();
+		restore(parallel, now);
+		char what[48];
+		std::snprintf(what, sizeof(what), "region program %u", seed);
+		for (unsigned cut = 0; !halted(); cut++)
+		{
+			static const unsigned bounds[] = { 4, 30, 100, 600 };
+			const unsigned slice = 1 + generator.next(bounds[generator.next(4)]);
+			if (cut > 20000) fail("region program did not complete");
+			/* Every third one a private run, which stops before what another
+			 * processor can observe; CXD4 gets the clocks it spent, and the
+			 * ordinary slice that follows has to get past it. */
+			unsigned spent = slice;
+			if (cut % 3 == 1)
+			{
+				spent = parallelRSPRunPrivate(slice);
+				if (spent > slice) fail("a private run overspent");
+			}
+			else
+				parallelRSPRunSlice(slice);
+			const Snapshot jit = capture(parallel);
+			restore(cxd4, now);
+			if (spent) cxd4_run_slice(spent);
+			now = capture(cxd4);
+			same_cut(what, "regions", slice, cut, now, jit);
+			restore(parallel, now);
+		}
+		runs += stats().region_runs;
+		filled += stats().cells_filled;
+		compiled += stats().regions_compiled;
+		charges += trace.size();
+	}
+	std::printf("region programs: %llu region runs, %llu cells filled, %llu regions compiled, %llu charges by the dispatcher\n",
+	            (unsigned long long)runs, (unsigned long long)filled, (unsigned long long)compiled,
+	            (unsigned long long)charges);
+	if (!runs) fail("no region ever ran");
 }
 
 /* A state loaded from another moment of the same task, as a rewind loads
@@ -634,7 +753,7 @@ static void rewinds()
 		{
 			const std::vector<Snapshot> expected = reference_cuts(initial, stride);
 			std::vector<ChargeRecord> table;
-			for (unsigned m = 0; m < 3; m++)
+			for (unsigned m = 0; m < mode_count; m++)
 			{
 				begin(modes[m]);
 				empty_table();
@@ -656,7 +775,7 @@ static void rewinds()
 				}
 				if (m == 0)
 					table = trace;
-				else
+				else if (m != regions)
 					same_charges("rewind", table, mode_names[m]);
 			}
 		}
@@ -720,7 +839,7 @@ static void tiny_tables()
 			{
 				const std::vector<Snapshot> expected = reference_cuts(initial, stride);
 				std::vector<ChargeRecord> table;
-				for (unsigned m = 0; m < 3; m++)
+				for (unsigned m = 0; m < mode_count; m++)
 				{
 					begin(modes[m]);
 					empty_table();
@@ -738,7 +857,7 @@ static void tiny_tables()
 						sum.state_resets += now.state_resets;
 						sum.window_resets += now.window_resets;
 					}
-					else
+					else if (m != regions)
 						same_charges("tiny tables", table, mode_names[m]);
 				}
 			}
@@ -837,14 +956,22 @@ static void id_exactness()
 		fail("pipeline states do not get exact ids");
 }
 
-int main()
+/* Without arguments the test; with FIRST COUNT that many region programs. */
+int main(int argc, char **argv)
 {
 	initiate();
 	cxd4_set_stall_timing(1);
 	parallelRSPSetStallTiming(1);
 	RSP::cpu.set_charge_trace(record);
 
+	if (argc == 3)
+	{
+		region_programs(unsigned(std::strtoul(argv[1], nullptr, 10)), unsigned(std::strtoul(argv[2], nullptr, 10)));
+		return 0;
+	}
+
 	id_exactness();
+	region_programs(1, 300);
 	generated();
 	devices();
 	private_runs();

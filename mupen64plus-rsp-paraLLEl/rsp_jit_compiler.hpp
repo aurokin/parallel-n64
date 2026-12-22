@@ -13,17 +13,13 @@
 #include <vector>
 
 #include "rsp_op.hpp"
+#include "rsp_jit_charge.hpp"
 #include "state.hpp"
 
 namespace RSP
 {
 namespace JIT
 {
-// A compiled region. It runs from its first instruction until control leaves
-// the region and returns a ReturnMode; MODE_ENTER means "state.pc is set,
-// dispatch again".
-using BlockFn = uint32_t (*)(void *context);
-
 // Host constants that generated code reads through the state pointer, so no
 // instruction needs an absolute address or a register for a constant pool.
 struct alignas(16) Constants
@@ -46,6 +42,18 @@ struct alignas(64) Context
 	// state.resume_entry to continue at, written by the region when it runs
 	// out of budget and consumed by its entry. Zero means "from the start".
 	uint32_t resume_index = 0;
+	// Under stall timing: the id of the pipeline state in the ChargeTable
+	// while a timed region runs, and the head it left at (MODE_CHARGE).
+	uint32_t pipe = 0;
+	ChargeHead *head = nullptr;
+};
+
+// How a region is compiled.
+enum BlockKind : unsigned
+{
+	BLOCK_PLAIN,    // no budget: a task, or a prefix the dispatcher charged
+	BLOCK_BUDGETED, // one instruction per unit of budget (emit_budget_check)
+	BLOCK_TIMED     // stall timing charged at its heads (emit_charge_head)
 };
 
 struct CodegenLevel
@@ -102,10 +110,11 @@ enum : unsigned
 class BlockCompiler
 {
 public:
-	// `budgeted` compiles the region for the instruction budget
-	// (CPUState::remaining): see emit_budget_check.
+	// BLOCK_TIMED fills `heads`. The generated code holds addresses in it, so
+	// it must stay as it is for as long as the code lives.
 	BlockCompiler(asmjit::ujit::UniCompiler &uc, asmjit::FuncNode *func, const CodegenLevel &level,
-	              const uint32_t *imem, unsigned base_word, unsigned count, bool budgeted);
+	              const uint32_t *imem, unsigned base_word, unsigned count, BlockKind kind,
+	              std::vector<ChargeHead> *heads);
 
 	void emit();
 
@@ -150,9 +159,14 @@ private:
 	asmjit::FuncNode *func;
 	const CodegenLevel &level;
 	const bool budgeted;
+	const bool timed;
+	std::vector<ChargeHead> *const heads;
+	// Stall timing: whether a straight run begins at the instruction.
+	bool head[MAX_REGION] = {};
 
 	// Region.
 	uint32_t words[MAX_REGION];
+	uint32_t next_word; // the word behind the region, which its last one may pair with
 	unsigned base_word;
 	unsigned count;
 	uint32_t base_pc;
@@ -215,6 +229,7 @@ private:
 	Flow flow_after(unsigned i) const;
 	bool is_local(const Info &branch) const;
 	void analyze();
+	void find_heads();
 
 	// Control flow and exits (rsp_jit.cpp).
 	void emit_instruction(unsigned i);
@@ -224,6 +239,11 @@ private:
 	void emit_end_of_block();
 	void emit_pending_branch(const Info &last);
 	void emit_budget_check(unsigned i);
+	void emit_charge_head(unsigned i);
+	void emit_resume_entry();
+	SyncSet cached_registers() const;
+	void emit_resume_stub(const Label &stub, const Label &resume, const Info &last, const SyncSet &cached);
+	void emit_stop(unsigned i, const Info &last, const SyncSet &dirty);
 	void emit_resume_dispatch(const Gp &index, size_t first, size_t last);
 	void emit_polling_repeat(unsigned i);
 	unsigned polling_period(unsigned head, unsigned slot) const;

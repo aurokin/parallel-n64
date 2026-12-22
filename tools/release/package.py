@@ -21,8 +21,9 @@ REPOSITORY = "https://github.com/aurokin/parallel-n64"
 RDP = "mupen64plus-video-paraLLEl/parallel-rdp"
 
 # Platforms whose default build includes paraLLEl-RSP (Makefile, HAVE_PARALLEL_RSP=auto).
-# That changes the binary's license to GPLv3 and adds asmjit.
+# That changes the binary's license to GPLv3.
 WITH_PARALLEL_RSP = {"linux-x86_64"}
+PARALLEL_RSP_MARK = b"Starting RSP: paraLLEl-RSP"
 PLATFORMS = {"linux-x86_64": "so", "linux-aarch64": "so", "windows-x86_64": "dll"}
 
 # Archive name under licenses/ -> file that is itself the license text.
@@ -32,11 +33,11 @@ LICENSE_FILES = {
     "vulkan-headers.txt": f"{RDP}/vulkan-headers/LICENSE.txt",
     "xxHash.txt": f"{RDP}/parallel-rdp/xxhash.LICENSE",
     "cxd4-rsp.txt": "mupen64plus-rsp-cxd4/COPYING",
+    "asmjit.md": "third_party/asmjit/LICENSE.md",
 }
 PARALLEL_RSP_FILES = {
     "paraLLEl-RSP.txt": "mupen64plus-rsp-paraLLEl/LICENSE",
     "paraLLEl-RSP-MIT.txt": "mupen64plus-rsp-paraLLEl/LICENSE.MIT",
-    "asmjit.md": "third_party/asmjit/LICENSE.md",
 }
 # Components whose notice exists only as a comment in the source: (file, first
 # words of the comment that holds it).
@@ -109,8 +110,11 @@ def main() -> None:
     core = args.core.read_bytes()
     if commit[:8].encode() not in core:
         raise SystemExit(f"package.py: {args.core} was not built from {commit[:8]}")
-    # asmjit is linked in exactly when paraLLEl-RSP is, and the license follows from it.
-    if (b"asmjit" in core) != (args.platform in WITH_PARALLEL_RSP):
+    # The CPU recompiler brings asmjit in. A build that misses it still runs, but slowly.
+    if b"asmjit" not in core:
+        raise SystemExit(f"package.py: {args.core} was built without the CPU recompiler")
+    # The license follows from whether paraLLEl-RSP is in the binary.
+    if (PARALLEL_RSP_MARK in core) != (args.platform in WITH_PARALLEL_RSP):
         raise SystemExit(f"package.py: {args.core} does not have the RSPs {args.platform} is packaged with")
 
     members = {

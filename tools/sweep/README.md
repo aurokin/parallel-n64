@@ -184,7 +184,10 @@ mapping (A = RetroPad B, B = RetroPad Y, Z = L2, C buttons = right stick). A
 core that remaps controls per game can differ.
 
 A ROM that needs other input gets a file `<rom sha256>.json` with the same
-schema in the `--input-overrides` directory. A pattern has `frames`,
+schema in [`overrides`](overrides), or in the directory `--input-overrides`
+names instead. The hash is of the ROM itself, not of an archive around it. The
+tracked files are for titles that the default leaves at a prompt or a
+name-entry screen; each description names the title and says why. A pattern has `frames`,
 `captures` (increasing, at most `frames`), `hold_frames` and
 `frozen_min_captures`, plus `presses` of the form
 `{"frame": N, "input": "a" | ["down", "a"], "hold": optional}`. Presses must

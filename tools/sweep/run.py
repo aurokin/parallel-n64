@@ -40,6 +40,7 @@ import verdicts  # noqa: E402
 
 PROFILES = HERE / "profiles.json"
 DEFAULT_PATTERN = HERE / "patterns" / "default.json"
+DEFAULT_OVERRIDES = HERE / "overrides"
 RECORD_SCHEMA = "n64-sweep-record/1"
 CONFIG_SCHEMA = "n64-sweep-config/1"
 ROM_SUFFIXES = (".z64", ".v64", ".n64")
@@ -425,8 +426,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="frontend base config (default: OUT/base.cfg with config_save_on_exit off)")
     parser.add_argument("--profiles", type=Path, default=PROFILES)
     parser.add_argument("--input", type=Path, default=DEFAULT_PATTERN, help="input pattern for every ROM")
-    parser.add_argument("--input-overrides", type=Path,
-                        help="directory of <rom_sha256>.json patterns that replace --input for that ROM")
+    parser.add_argument("--input-overrides", type=Path, default=DEFAULT_OVERRIDES,
+                        help="directory of <rom_sha256>.json patterns that replace --input for that ROM "
+                             "(default: the tracked tools/sweep/overrides)")
     parser.add_argument("--option", action="append", default=[], metavar="KEY=VALUE",
                         help="core option applied after the profile (repeatable; part of the config hash)")
     parser.add_argument("--retry", action="append", default=[], choices=verdicts.VERDICTS,

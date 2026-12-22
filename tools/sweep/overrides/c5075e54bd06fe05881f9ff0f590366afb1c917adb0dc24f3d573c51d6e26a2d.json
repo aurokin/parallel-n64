@@ -1,0 +1,22 @@
+{
+  "schema": "n64-sweep-input/1",
+  "description": "Space Invaders (USA). No-pak prompt continues on B.",
+  "frames": 4800,
+  "captures": [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800],
+  "hold_frames": 6,
+  "frozen_min_captures": 5,
+  "presses": [
+    {"frame": 650, "input": "b"},
+    {"frame": 950, "input": "b"},
+    {"frame": 1250, "input": "a"},
+    {"frame": 1550, "input": "start"},
+    {"frame": 1850, "input": "a"},
+    {"frame": 2150, "input": "start"},
+    {"frame": 2450, "input": "a"},
+    {"frame": 2750, "input": "start"},
+    {"frame": 3050, "input": "a"},
+    {"frame": 3350, "input": "start"},
+    {"frame": 3650, "input": "a"},
+    {"frame": 4000, "input": ["a", "left"], "hold": 600}
+  ]
+}

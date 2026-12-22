@@ -112,6 +112,15 @@ class Validation(unittest.TestCase):
             self.assertEqual((chosen["presses"], source), (override["presses"], f"override:{'ab' * 32}.json"))
             self.assertEqual(input_pattern.for_rom(default, Path(directory), "cd" * 32), (default, "default"))
 
+    def test_tracked_overrides_load_and_differ_from_the_default(self):
+        # A misnamed file is never picked up, and nothing says so at run time.
+        default = input_pattern.load(DEFAULT)
+        files = sorted((DEFAULT.parent.parent / "overrides").iterdir())
+        self.assertTrue(files)
+        for path in files:
+            self.assertRegex(path.name, r"\A[0-9a-f]{64}\.json\Z")
+            self.assertNotEqual(input_pattern.digest(input_pattern.load(path)), input_pattern.digest(default), path.name)
+
 
 if __name__ == "__main__":
     unittest.main()

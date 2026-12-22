@@ -1,0 +1,20 @@
+{
+  "schema": "n64-sweep-input/1",
+  "description": "NBA in the Zone '98 (USA). The 600-frame input period puts every capture on a loading frame: presses move by 150.",
+  "frames": 4800,
+  "captures": [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800],
+  "hold_frames": 6,
+  "frozen_min_captures": 5,
+  "presses": [
+    {"frame": 1350, "input": "start", "hold": 3},
+    {"frame": 1650, "input": "a", "hold": 3},
+    {"frame": 1950, "input": "start", "hold": 3},
+    {"frame": 2250, "input": "a", "hold": 3},
+    {"frame": 2550, "input": "start", "hold": 3},
+    {"frame": 2850, "input": "a", "hold": 3},
+    {"frame": 3150, "input": "start", "hold": 3},
+    {"frame": 3450, "input": "a", "hold": 3},
+    {"frame": 3750, "input": "start", "hold": 3},
+    {"frame": 4050, "input": "a", "hold": 3}
+  ]
+}

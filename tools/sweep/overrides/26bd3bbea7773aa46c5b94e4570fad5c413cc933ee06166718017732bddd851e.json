@@ -1,0 +1,23 @@
+{
+  "schema": "n64-sweep-input/1",
+  "description": "Beetle Adventure Racing! (Japan). The no-pak prompt ignores a 3-frame press, and its \"Continue?\" defaults to No.",
+  "frames": 4800,
+  "captures": [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800],
+  "hold_frames": 6,
+  "frozen_min_captures": 5,
+  "presses": [
+    {"frame": 700, "input": "a", "hold": 30},
+    {"frame": 800, "input": "up", "hold": 10},
+    {"frame": 860, "input": "a", "hold": 30},
+    {"frame": 1200, "input": "start", "hold": 30},
+    {"frame": 1500, "input": "a", "hold": 30},
+    {"frame": 1800, "input": "start", "hold": 30},
+    {"frame": 2100, "input": "a", "hold": 30},
+    {"frame": 2400, "input": "start", "hold": 30},
+    {"frame": 2700, "input": "a", "hold": 30},
+    {"frame": 3000, "input": "start", "hold": 30},
+    {"frame": 3300, "input": "a", "hold": 30},
+    {"frame": 3600, "input": "start", "hold": 30},
+    {"frame": 4000, "input": "a", "hold": 700}
+  ]
+}

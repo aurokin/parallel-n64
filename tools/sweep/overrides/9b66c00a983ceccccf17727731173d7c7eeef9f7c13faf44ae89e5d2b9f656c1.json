@@ -1,0 +1,25 @@
+{
+  "schema": "n64-sweep-input/1",
+  "description": "Custom Robo (Japan). Name entry: A types, START confirms.",
+  "frames": 4800,
+  "captures": [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800],
+  "hold_frames": 6,
+  "frozen_min_captures": 5,
+  "presses": [
+    {"frame": 1250, "input": "start"},
+    {"frame": 1500, "input": "a"},
+    {"frame": 1900, "input": "a"},
+    {"frame": 2000, "input": "a"},
+    {"frame": 2100, "input": "start"},
+    {"frame": 2300, "input": "a"},
+    {"frame": 2500, "input": "a"},
+    {"frame": 2700, "input": "a"},
+    {"frame": 2900, "input": "a"},
+    {"frame": 3100, "input": "a"},
+    {"frame": 3300, "input": "a"},
+    {"frame": 3500, "input": "a"},
+    {"frame": 3700, "input": "a"},
+    {"frame": 3900, "input": "a"},
+    {"frame": 4100, "input": "a"}
+  ]
+}

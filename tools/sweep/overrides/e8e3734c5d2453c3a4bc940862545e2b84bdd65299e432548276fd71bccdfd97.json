@@ -1,0 +1,21 @@
+{
+  "schema": "n64-sweep-input/1",
+  "description": "World Driver Championship (USA). No-pak prompt defaults to Try Again: move down, then confirm.",
+  "frames": 4800,
+  "captures": [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800],
+  "hold_frames": 6,
+  "frozen_min_captures": 5,
+  "presses": [
+    {"frame": 650, "input": "down"},
+    {"frame": 700, "input": "a"},
+    {"frame": 1200, "input": "start"},
+    {"frame": 1500, "input": "start"},
+    {"frame": 1800, "input": "a"},
+    {"frame": 2100, "input": "a"},
+    {"frame": 2400, "input": "a"},
+    {"frame": 2700, "input": "a"},
+    {"frame": 3000, "input": "a"},
+    {"frame": 3300, "input": "a"},
+    {"frame": 3600, "input": "a", "hold": 900}
+  ]
+}

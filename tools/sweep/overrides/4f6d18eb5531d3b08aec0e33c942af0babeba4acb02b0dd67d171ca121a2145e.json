@@ -1,0 +1,24 @@
+{
+  "schema": "n64-sweep-input/1",
+  "description": "NFL Blitz 2000 (USA) (Rev 1). Controller select needs the controller moved to a team.",
+  "frames": 4800,
+  "captures": [600, 1200, 1800, 2400, 3000, 3600, 4200, 4800],
+  "hold_frames": 6,
+  "frozen_min_captures": 5,
+  "presses": [
+    {"frame": 1200, "input": "start", "hold": 3},
+    {"frame": 1500, "input": "a", "hold": 3},
+    {"frame": 1800, "input": "start", "hold": 3},
+    {"frame": 2100, "input": "a", "hold": 3},
+    {"frame": 2250, "input": "left"},
+    {"frame": 2400, "input": "start", "hold": 3},
+    {"frame": 2550, "input": "left"},
+    {"frame": 2700, "input": "a", "hold": 3},
+    {"frame": 3000, "input": "start", "hold": 3},
+    {"frame": 3300, "input": "a", "hold": 3},
+    {"frame": 3600, "input": "start", "hold": 3},
+    {"frame": 3900, "input": "a", "hold": 3},
+    {"frame": 4200, "input": "start", "hold": 3},
+    {"frame": 4500, "input": "a", "hold": 3}
+  ]
+}

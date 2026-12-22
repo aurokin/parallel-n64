@@ -330,6 +330,43 @@ static uint32_t xkphys_alias(uint32_t addresse)
     return (((high >> 27) & 7) == 2 ? UINT32_C(0xa0000000) : UINT32_C(0x80000000)) | addresse;
 }
 
+/* The lookup tables can only name physical addresses below 0x20000000, so
+ * tlb_map leaves the pages of an entry that maps higher out of them. Such a
+ * mapping is still valid and must not fault: no device answers there, and a
+ * write is ignored. libultra depends on it, because osInitialize maps the
+ * development board's debugger port (physical 0x80000000) at 0xC0000000 and
+ * osSyncPrintf stores to it, on retail consoles too.
+ * Returns an address inside the RCP's unmapped registers, where a write does
+ * nothing and a read gives 0 (a read at or above 0x80000000 would hang the
+ * console), or 0 when no valid entry covers the access. */
+static uint32_t unanswered_address(uint32_t addresse, int store)
+{
+    int i;
+    for (i = 0; i < 32; i++)
+    {
+        const tlb *e = &tlb_e[i];
+        uint32_t phys;
+        if (!tlb_entry_visible(e, current_asid()))
+            continue;
+        if (addresse >= e->start_even && addresse <= e->end_even)
+        {
+            if (!e->v_even || (store && !e->d_even))
+                return 0;
+            phys = e->phys_even + (addresse - e->start_even);
+        }
+        else if (addresse >= e->start_odd && addresse <= e->end_odd)
+        {
+            if (!e->v_odd || (store && !e->d_odd))
+                return 0;
+            phys = e->phys_odd + (addresse - e->start_odd);
+        }
+        else
+            continue;
+        return phys >= UINT32_C(0x20000000) ? UINT32_C(0xa4900000) | (addresse & UINT32_C(0xFFF)) : 0;
+    }
+    return 0;
+}
+
 uint32_t tlb_rom_address(const struct r4300_core *r4300, uint32_t addresse)
 {
     if (addresse >= UINT32_C(0x7f000000) && addresse < UINT32_C(0x80000000) && r4300->special_rom == GOLDEN_EYE)
@@ -379,6 +416,9 @@ uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse
     if (w != 2)
     {
         uint32_t alias = xkphys_alias(addresse);
+        if (alias)
+            return alias;
+        alias = unanswered_address(addresse, w == 1);
         if (alias)
             return alias;
     }

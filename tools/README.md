@@ -36,7 +36,7 @@ cost; this option makes no speed guarantee.
 The converter, its helpers listed below, `hires_pack_transport_policy.json`,
 the `hires_pack_curation_*.json` example policies, and the PHRB format and its
 converter documentation are MIT under [LICENSE-hires-converter](LICENSE-hires-converter).
-They may be copied and used independently of the GPLv2 ParaLLEish core. This
+They may be copied and used independently of the GPL ParaLLEish core. This
 license covers the tools and format; input texture artwork retains its own
 rights.
 

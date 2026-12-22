@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Pack one built core into the archive a release publishes (docs/RELEASE.md).
 
-The archive holds the core, how to install it, LICENSE, LICENSES.md, the
-license text of every component compiled into that binary, and SOURCE.txt with
-the exact revision. It is reproducible: the same inputs give the same bytes.
+The archive holds the core, how to install it, LICENSE-GPLv3 (the binary's
+license), LICENSE (the GPLv2 its sources refer to), LICENSES.md, the license
+text of every component compiled into that binary, and SOURCE.txt with the
+exact revision. It is reproducible: the same inputs give the same bytes.
 
   package.py --platform linux-x86_64 --core paralleish_libretro.so --version v0.1.0 --out dist
 """
@@ -21,7 +22,6 @@ REPOSITORY = "https://github.com/aurokin/parallel-n64"
 RDP = "mupen64plus-video-paraLLEl/parallel-rdp"
 
 # Platforms whose default build includes paraLLEl-RSP (Makefile, HAVE_PARALLEL_RSP=auto).
-# That changes the binary's license to GPLv3.
 WITH_PARALLEL_RSP = {"linux-x86_64"}
 PARALLEL_RSP_MARK = b"Starting RSP: paraLLEl-RSP"
 PLATFORMS = {"linux-x86_64": "so", "linux-aarch64": "so", "windows-x86_64": "dll"}
@@ -81,12 +81,10 @@ def license_texts(platform: str) -> dict[str, bytes]:
 
 
 def source_text(platform: str, commit: str, version: str) -> str:
-    parallel = platform in WITH_PARALLEL_RSP
-    terms = ("GNU GPL version 3 (LICENSE-GPLv3), because it contains paraLLEl-RSP;\n"
-             "the Mupen64Plus core in it is GPL version 2 or later (LICENSE)"
-             if parallel else "GNU GPL version 2 (LICENSE)")
     return (f"ParaLLEish {version}, {platform}\n\n"
-            f"This core is distributed under the {terms}.\n\n"
+            "This core is distributed under the GNU GPL version 3 (LICENSE-GPLv3).\n"
+            "The Mupen64Plus sources in it are GPL version 2 or any later version\n"
+            "(LICENSE); LICENSES.md lists every component.\n\n"
             f"The complete source of this exact binary is revision\n{commit}\nof {REPOSITORY}\n\n"
             f"  {REPOSITORY}/archive/{commit}.tar.gz\n\n"
             f"Build it with: tools/release/build.sh {platform}\n")
@@ -113,7 +111,7 @@ def main() -> None:
     # The CPU recompiler brings asmjit in. A build that misses it still runs, but slowly.
     if b"asmjit" not in core:
         raise SystemExit(f"package.py: {args.core} was built without the CPU recompiler")
-    # The license follows from whether paraLLEl-RSP is in the binary.
+    # paraLLEl-RSP's own license files are packed exactly when it is in the binary.
     if (PARALLEL_RSP_MARK in core) != (args.platform in WITH_PARALLEL_RSP):
         raise SystemExit(f"package.py: {args.core} does not have the RSPs {args.platform} is packaged with")
 
@@ -121,11 +119,10 @@ def main() -> None:
         f"paralleish_libretro.{PLATFORMS[args.platform]}": core,
         "INSTALL.md": (HERE / "INSTALL.md").read_bytes(),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
+        "LICENSE-GPLv3": (HERE / "GPL-3.0.txt").read_bytes(),
         "LICENSES.md": (ROOT / "LICENSES.md").read_bytes(),
         "SOURCE.txt": source_text(args.platform, commit, args.version).encode(),
     }
-    if args.platform in WITH_PARALLEL_RSP:
-        members["LICENSE-GPLv3"] = (HERE / "GPL-3.0.txt").read_bytes()
     members |= {f"licenses/{name}": text for name, text in license_texts(args.platform).items()}
 
     folder = f"paralleish-{args.version}-{args.platform}"

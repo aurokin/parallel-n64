@@ -1,13 +1,18 @@
 # Component Licenses And Provenance
 
-The combined ParaLLEish libretro core is distributed under GPLv2 because it
-contains the Mupen64Plus core. The full GPLv2 text is in [LICENSE](LICENSE).
-A build that includes paraLLEl-RSP (the default on x86-64 Linux, or
-`HAVE_PARALLEL_RSP=1`; not with `HAVE_PARALLEL_RSP=0`) is distributed under
-GPLv3. The Mupen64Plus sources' "version 2 or any later version" terms always
-allow GPLv3, and it stays the safe choice while the binary compatibility of
-the Apache-2.0 material listed below is unsettled: Apache-2.0 is compatible
-with GPLv3 but not with GPLv2.
+The combined ParaLLEish libretro core is under the GPL because it contains the
+Mupen64Plus core. **Every binary we distribute is under GPLv3**
+([text](tools/release/GPL-3.0.txt)), on every platform. The core also contains
+Apache-2.0 material (the Vulkan headers below), which GPLv3 can be combined
+with and GPLv2 cannot.
+
+The sources allow this. Every file compiled into the released cores that names
+the GPL says "version 2 of the License, or (at your option) any later version";
+none is limited to version 2. The source files keep those terms, and
+[LICENSE](LICENSE) is the GPLv2 text they refer to. Five inherited files carry
+no notice of their own and fall under their project's declaration:
+`mupen64plus.ini.h`, `safe_rdram.h`, `assem_arm64.h`, `libretro.c` and
+`libretro_memory.h`.
 
 The hi-res renderer (paraLLEl-RDP plus our replacement additions) and the pack
 converter, including the PHRB format, are MIT and may be used separately from
@@ -17,7 +22,7 @@ the [MIT file inventory](docs/MIT_COMPONENTS.md) and
 
 | Component | Existing declaration |
 |-----------|----------------------|
-| Mupen64Plus core | [`mupen64plus-core/LICENSES`](mupen64plus-core/LICENSES): GNU GPL version 2, with separately identified bundled components |
+| Mupen64Plus core | [`mupen64plus-core/LICENSES`](mupen64plus-core/LICENSES): GNU GPL version 2; the source files add "or (at your option) any later version". Separately identified bundled components |
 | Embedded Mupen64Plus ROM catalog | [`mupen64plus.ini.h`](mupen64plus-core/src/main/mupen64plus.ini.h), imported from libretro/parallel-n64 `a467ddaf`, under the core's GPLv2 declaration above; compiled into every platform's core through `rom.c`, with no external runtime data file |
 | CXD4 RSP | [`mupen64plus-rsp-cxd4/COPYING`](mupen64plus-rsp-cxd4/COPYING): CC0 1.0 Universal |
 | ParaLLEl RSP | [`mupen64plus-rsp-paraLLEl/LICENSE`](mupen64plus-rsp-paraLLEl/LICENSE): dual MIT or LGPLv3 |

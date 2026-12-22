@@ -24,17 +24,35 @@ def load_failure_logged(log_text: str) -> bool:
     return any(text in lowered for text in LOAD_FAILURE_TEXT)
 
 
-def static_from(captures: list[dict[str, Any]]) -> tuple[int | None, int]:
-    """Frame where the trailing run of identical captures starts, and its length.
+# The VI's dither filter moves a still picture by one level from field to field, so
+# captures of a screen that never changes are rarely byte-identical. In the December 22
+# library sweep, 16 of 409 titles stood still for five or more captures with a largest
+# difference of exactly 1 and passed; every one was waiting at a menu or prompt.
+DITHER_MAX_LEVEL = 1
 
-    The frame is None unless at least two trailing captures are identical.
+
+def same_picture(a: Any, b: Any) -> bool:
+    """Whether two Pillow images differ by VI dither at most, in every channel of every pixel."""
+    from PIL import ImageChops
+    if a.size != b.size:
+        return False
+    extrema = ImageChops.difference(a.convert("RGB"), b.convert("RGB")).getextrema()
+    return max(high for _, high in extrema) <= DITHER_MAX_LEVEL
+
+
+def static_from(captures: list[dict[str, Any]]) -> tuple[int | None, int]:
+    """Frame where the trailing run of unchanging captures starts, and its length.
+
+    A capture is unchanged from the last one when the files are identical or its
+    `matches_last` says they show the same_picture. The frame is None unless at
+    least two trailing captures are the same.
     """
     if not captures:
         return None, 0
     last = captures[-1]["sha256"]
     count = 0
     for capture in reversed(captures):
-        if capture["sha256"] != last:
+        if capture["sha256"] != last and not capture.get("matches_last"):
             break
         count += 1
     return (captures[-count]["frame"] if count >= 2 else None), count
@@ -111,7 +129,7 @@ def progress(captures: list[dict[str, Any]], reference: list[dict[str, Any]]) ->
 def screen_class(captures: list[dict[str, Any]], frozen_min_captures: int) -> dict[str, Any]:
     """Visual class of a complete capture series: blank, frozen or pass.
 
-    Besides byte-identical tails, two cases are not a pass: most captures blank,
+    Besides unchanging tails (static_from), two cases are not a pass: most captures blank,
     the last one included (`blank`/`mostly-blank`), and every capture the same
     picture apart from local motion (`frozen`/`near-static`). A run that shows
     progress and then waits at a screen with some motion stays a pass.
@@ -176,7 +194,7 @@ def classify(observation: dict[str, Any], plan: dict[str, Any],
             return verdict(screen["screen"], screen["screen_sub"], {
                 "blank": "every capture is blank" if screen["screen_sub"] is None
                          else "most captures are blank, the last one included",
-                "frozen": f"captures identical from frame {screen['static_from_frame']} to the end"
+                "frozen": f"picture unchanged from frame {screen['static_from_frame']} to the end"
                           if screen["screen_sub"] != "near-static"
                           else "every capture shows the same picture apart from local motion",
                 "pass": "all frames and captures completed; no failure signal"}[screen["screen"]])

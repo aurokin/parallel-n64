@@ -69,6 +69,29 @@ class SyntheticRuns(unittest.TestCase):
         # An earlier static stretch that ends does not count.
         self.assertEqual(self.classify(synthetic(["x"] * 7 + ["y"]))["verdict"], "pass")
 
+    def test_vi_dither_is_not_motion(self):
+        """A still screen whose captures differ only by dither is frozen, as Elmo's Number Journey was not."""
+        from PIL import Image
+
+        still = Image.frombytes("RGB", (64, 48), bytes(64 * 48 * 3 * [100]))
+        dithered = Image.frombytes("RGB", (64, 48), bytes(99 + 2 * (i * 7 % 2) for i in range(64 * 48 * 3)))
+        moved = still.copy()
+        moved.putpixel((5, 5), (100, 102, 100))
+        self.assertTrue(verdicts.same_picture(still, dithered))
+        self.assertFalse(verdicts.same_picture(still, moved))
+        self.assertFalse(verdicts.same_picture(still, still.resize((32, 24))))
+
+        def run(first_match):
+            observation = synthetic(list("abcdefgh"))
+            for i, capture in enumerate(observation["captures"]):
+                capture["matches_last"] = i >= first_match
+            return self.classify(observation)
+        five = run(3)
+        self.assertEqual((five["verdict"], five["sub_class"], five["static_from_frame"], five["static_captures"]),
+                         ("frozen", "advanced-then-static", 2400, 5))
+        self.assertEqual(run(4)["verdict"], "pass")
+        self.assertEqual(run(0)["sub_class"], "static-from-start")
+
     def test_all_blank_outranks_static(self):
         result = self.classify(synthetic(["k"] * 8, blank=PLAN["captures"]))
         self.assertEqual(result["verdict"], "blank")

@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [parallelish-reboot]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 keeps the glibc a downloaded core needs old (2.35).
+          - { name: linux-x86_64, os: ubuntu-22.04, file: paralleish_libretro.so }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm, file: paralleish_libretro.so }
+          - { name: windows-x86_64, os: ubuntu-24.04, file: paralleish_libretro.dll }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          if [ "${{ matrix.name }}" = windows-x86_64 ]; then
+            sudo apt-get install -qy g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+          else
+            sudo apt-get install -qy zlib1g-dev
+          fi
+      - name: Build
+        run: tools/release/build.sh ${{ matrix.name }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+          retention-days: 14
+
+  test:
+    name: Tests (emu-required)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil python3-numpy
+      - name: Run the required suite
+        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)"

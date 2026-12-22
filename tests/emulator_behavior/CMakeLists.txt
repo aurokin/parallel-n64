@@ -1255,6 +1255,16 @@ set(AUDIO_BACKEND_SOURCES
   "${CMAKE_SOURCE_DIR}/libretro-common/features/features_cpu.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/memmap/memalign.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/compat/compat_strl.c")
+# features_cpu.c reads /proc/cpuinfo through the file streams on ARM.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+  list(APPEND AUDIO_BACKEND_SOURCES
+    "${CMAKE_SOURCE_DIR}/libretro-common/streams/file_stream.c"
+    "${CMAKE_SOURCE_DIR}/libretro-common/vfs/vfs_implementation.c"
+    "${CMAKE_SOURCE_DIR}/libretro-common/file/file_path.c"
+    "${CMAKE_SOURCE_DIR}/libretro-common/string/stdstring.c"
+    "${CMAKE_SOURCE_DIR}/libretro-common/encodings/encoding_utf.c"
+    "${CMAKE_SOURCE_DIR}/libretro-common/compat/compat_strcasestr.c")
+endif()
 add_executable(emu_unit_audio_idle_test emu_unit_audio_idle_test.c ${AUDIO_BACKEND_SOURCES})
 target_include_directories(emu_unit_audio_idle_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"

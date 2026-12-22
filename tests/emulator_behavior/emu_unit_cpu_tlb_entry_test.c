@@ -11,7 +11,8 @@
  *   them back with the VPN2 bits under the page mask as 0, and TLBP matches
  *   only an EntryHi with the same region, a miss leaving Index 0x80000000;
  * - a store to a valid page whose D bit is clear raises Mod (ExcCode 1), one to
- *   an invalid page of a matching entry TLBS, both at the general vector.
+ *   an invalid page of a matching entry TLBS, both at the general vector;
+ * - a valid page whose physical address no device answers takes no exception.
  * The handlers count refill-vector (s6) and general-vector (s7) entries and
  * shift each ExcCode into s2. */
 #include <stdio.h>
@@ -152,6 +153,40 @@ static void mod_case(enum cpu_engine e)
    check(e, "stores to a clean and an invalid page: Mod then TLBS", cpu_harness_gpr(S2), (1u << 2 << 8) | (3u << 2));
 }
 
+/* libultra's osInitialize maps the development board's debugger port (physical
+ * 0x80000000) at 0xC0000000, and osSyncPrintf stores there on retail consoles
+ * too: Elmo's Number Journey froze when that raised an exception. The loop
+ * runs the accesses more than once, so generated code repeats them. */
+static void high_physical_case(enum cpu_engine e)
+{
+   struct mips_program p;
+   p.count = 0;
+   write_entry(&p, 31, 0, 0x02000017u, 1u, 0xC0000000u);
+   emit_li(&p, T1, 0xC0000000u);
+   emit_li(&p, T2, 4);
+   emit_li(&p, T3, 0x1234);
+   emit(&p, mips_sw(T3, 0, T1));                  /* loop: */
+   emit(&p, mips_i(0x28, T1, T3, 5));             /* sb t3, 5(t1) */
+   emit(&p, mips_i(0x3F, T1, T3, 8));             /* sd t3, 8(t1) */
+   emit(&p, mips_lw(S0, 0, T1));
+   emit(&p, mips_addiu(T2, T2, 0xFFFF));
+   emit(&p, mips_i(0x05, T2, R0, 0xFFFA));        /* bne t2, r0, loop */
+   emit(&p, mips_nop());
+   emit_stop(&p);
+   load_handler(0x000, S6);
+   load_handler(0x180, S7);
+   cpu_harness_set_gpr(S0, 0x5555);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s physical 0x80000000: did not stop\n", cpu_engine_names[e]);
+      failures++;
+      return;
+   }
+   check(e, "physical 0x80000000: refill-vector entries", cpu_harness_gpr(S6), 0);
+   check(e, "physical 0x80000000: general-vector entries", cpu_harness_gpr(S7), 0);
+   check(e, "physical 0x80000000: passes made", cpu_harness_gpr(T2), 0);
+   check(e, "physical 0x80000000: a load reads", cpu_harness_gpr(S0), 0);
+}
+
 int main(void)
 {
    enum cpu_engine e;
@@ -167,6 +202,7 @@ int main(void)
       entryhi_case(e, "TLBP with another region", UINT64_C(0x400000000DEA6001), 0,
                    UINT64_C(0x400000000DEA6001), UINT64_C(0x000000000DEA6001), 0);
       mod_case(e);
+      high_physical_case(e);
    }
    return failures ? 1 : 0;
 }

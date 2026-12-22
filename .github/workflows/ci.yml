@@ -75,3 +75,18 @@ jobs:
       # Apart from the rest: these start fake frontends and expect no other.
       - name: Run the adapter contracts
         run: ./run-tests.sh --profile emu-harness
+
+  # The CPU engines on an AArch64 processor. Elsewhere bjit_a64.cpp runs only
+  # under qemu-user, which does not model the instruction cache.
+  test-aarch64:
+    name: CPU tests (aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy zlib1g-dev
+      - name: Run the CPU, savestate and block JIT tests
+        run: ./run-tests.sh -R '^emu\.unit\.(cpu|cp0|fpu|tlb|xkphys|bjit|savestate|event_queue|rdram_guard)' -- -j"$(nproc)"

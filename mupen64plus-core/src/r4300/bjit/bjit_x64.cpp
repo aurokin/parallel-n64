@@ -235,6 +235,11 @@ private:
       bool in_slot;
       bool pc_is_current;   /* PC already names this instruction */
       CacheMap resume_map;  /* the copies the inline code holds at `resume` */
+      /* A load or store whose bank's handler is not the plain one goes to
+       * `guarded`, which goes on to `access`, the inline access, or `entry`. */
+      bool memory = false, store = false;
+      unsigned size = 0;
+      Label guarded, access;
    };
 
    /* What is known about a branch where its tail is emitted. */
@@ -265,7 +270,7 @@ private:
    struct MappedAccess
    {
       const bjit_insn *insn;
-      Label entry, resume, slow;
+      Label entry, resume, slow, guarded;
       bool store, unaligned;
       unsigned size;
    };
@@ -524,7 +529,9 @@ private:
    {
       a.bind(access.entry);
       a.mov(x86::ebp, x86::eax);
-      translate(access.store, access.unaligned, access.size, access.slow);
+      /* A mapped page beside a guard's mark takes the model's call: past
+       * slow.access the cost is that of the address in eax. */
+      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, access.slow);
       if (access.store)
          code_page_test(access.slow);
       cost_access(*access.insn, access.store, x86::ebp, access.resume);
@@ -1216,7 +1223,8 @@ private:
    /* A load or store. The inline path is taken when the interpreter's
     * instruction would do exactly this: the address is a sign-extended
     * 32-bit value, aligned for the access, and the handler for its 64 KiB
-    * region is the plain RDRAM one. (The table is consulted, not assumed:
+    * region is the plain RDRAM one, or the RDRAM guard's wrapper of it for a
+    * page that needs no check (guarded_access). (The table is consulted, not assumed:
     * regions change handler while a frame buffer is being tracked.) A store
     * also requires that no block was made from the page it writes.
     * Everything else goes to the interpreter's instruction, out of line.
@@ -1230,7 +1238,7 @@ private:
       const x86::Gp rax = x86::rax, eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx,
                     rdx = x86::rdx, edx = x86::edx;
       unsigned size;   /* log2 of the access size */
-      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
 
       switch (insn.kind)
       {
@@ -1243,6 +1251,11 @@ private:
       /* The partial forms take any address (data_address_error with mask 0)
        * and access the aligned word or doubleword that holds it. */
       const bool unaligned = BJIT_IS_UNALIGNED(insn.kind);
+      slow.memory = true;
+      slow.store = store;
+      slow.size = size;
+      slow.guarded = a.new_label();
+      slow.access = a.new_label();
       if (BJIT_IS_COP1(insn.kind))
          cu1_guard(slow);
 
@@ -1263,29 +1276,32 @@ private:
       {
          /* The checks first: from cost_access on the instruction is paid
           * for, and nothing after it may give up. */
-         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, store, unaligned, size };
+         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, slow.guarded, store, unaligned, size };
          if (be.env.inline_mapped)
          {
             access.entry = a.new_label();
             mapped_accesses.push_back(access);
          }
-         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.entry);
+         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.guarded);
+         a.bind(slow.access);
          if (store)
             code_page_test(slow.entry);
          cost_access(insn, store, x86::eax, access.resume);
          a.bind(access.resume);
       }
       else if (!be.env.inline_mapped)
-         rdram_handlers(store, unaligned, size, slow.entry);
+         rdram_handlers(store, unaligned, size, slow.guarded);
       else
       {
          Label mapped = a.new_label(), join = a.new_label();
          rdram_handlers(store, unaligned, size, mapped);
          a.jmp(join);
          a.bind(mapped);
-         translate(store, unaligned, size, slow.entry);
+         translate(store, unaligned, size, slow.entry, slow.guarded, slow.guarded);
          a.bind(join);
       }
+      if (!costed)
+         a.bind(slow.access);
       a.and_(eax, 0x7FFFFF);
 
       if (store && !costed)
@@ -1423,14 +1439,17 @@ private:
     * present entry of tlb_LUT_r (loads) or tlb_LUT_w (stores, also the
     * read of a partial store) gives the physical page; the access then
     * continues as the kseg0 one at that address would, if that page is
-    * plain RDRAM. Everything else goes to `slow` with nothing changed.
+    * plain RDRAM. Everything else goes to `slow` with nothing changed, or, with
+    * ecx the page index of the address in eax, to `guarded` for a bank that
+    * is not mapped and to `mapped_guarded` for the page a mapping gave.
     * Leaves the physical address, kseg0 form, in eax. */
-   void translate(bool store, bool unaligned, unsigned size, const Label &slow)
+   void translate(bool store, bool unaligned, unsigned size, const Label &slow, const Label &guarded,
+         const Label &mapped_guarded)
    {
       const x86::Gp eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx, rdx = x86::rdx, edx = x86::edx;
       a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_nomem[size] : be.env.read_nomem[size]));
       a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
-      a.jne(slow);
+      a.jne(guarded);
       a.lea(ecx, x86::ptr(x86::rax, -0x7F000000));
       a.cmp(ecx, 0x41000000);   /* 0x7F000000 up to 0xBFFFFFFF */
       a.jb(slow);
@@ -1444,7 +1463,7 @@ private:
       a.or_(eax, edx);
       a.mov(ecx, eax);
       a.shr(ecx, 16);
-      rdram_handlers(store, unaligned, size, slow);
+      rdram_handlers(store, unaligned, size, mapped_guarded);
    }
 
    /* LWL LWR LDL LDR (mips_instructions.def), with rax the RDRAM offset of
@@ -1586,9 +1605,40 @@ private:
       }
    }
 
+   /* The bank's handler (eax the address in kseg0 or kseg1 form, ecx its page
+    * index) is not the plain one. If it is the RDRAM guard's wrapper of the
+    * plain one and the page needs no check, the access goes on inline;
+    * otherwise this falls through to slow.entry. A store in MI repeat mode
+    * always does: its gate is NULL (rdram_handlers). */
+   void guarded_access(const SlowPath &slow)
+   {
+      const x86::Gp eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx, rdx = x86::rdx;
+      a.bind(slow.guarded);
+      a.mov(rdx, (uint64_t)(uintptr_t)(slow.store ? be.env.write_guarded[slow.size] : be.env.read_guarded[slow.size]));
+      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, slow.store ? be.writemem[slow.size] : be.readmem[slow.size]), rdx);
+      a.jne(slow.entry);
+      if (slow.store)
+      {
+         a.cmp(x86::qword_ptr(x86::rbx, be.rdram_store_handler + (int32_t)(slow.size * sizeof(void *))), 0);
+         a.je(slow.entry);
+      }
+      a.and_(ecx, 0x7F);
+      a.mov(rdx, (uint64_t)(uintptr_t)be.env.guard_over_plain);
+      a.cmp(x86::byte_ptr(rdx, rcx), 0);
+      a.je(slow.entry);
+      a.mov(ecx, eax);
+      a.shr(ecx, 12);
+      a.and_(ecx, 0x7FF);
+      a.mov(rdx, (uint64_t)(uintptr_t)be.env.guard_page);
+      a.test(x86::byte_ptr(rdx, rcx), slow.store ? be.env.guard_store_flags : be.env.guard_load_flags);
+      a.jz(slow.access);
+   }
+
    void slow_path(const SlowPath &slow)
    {
       const bjit_insn &insn = *slow.insn;
+      if (slow.memory)
+         guarded_access(slow);
       a.bind(slow.entry);
       if (costed)
       {

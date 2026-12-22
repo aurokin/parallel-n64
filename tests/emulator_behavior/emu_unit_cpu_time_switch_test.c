@@ -18,6 +18,7 @@
 #include "r4300/cpu_time_model.h"
 #include "ri/rdram_bus.h"
 #include "r4300/interrupt.h"
+#include "ri/rdram_guard.h"
 
 #define CODE 0x00001000u          /* starts an instruction cache line */
 #define DATA 0x80100000u          /* kseg0, cached */
@@ -454,6 +455,99 @@ static void test_bus(void)
    configure(NULL);
 }
 
+/* ---- beside a mark of the RDRAM guard ------------------------------------- */
+/* A mark in the bank changes how the block JIT reaches the memory beside it
+ * (ri/rdram_guard.h), never what the access costs. */
+static int marking;
+static void guard_nothing(void) {}
+static int guard_not_reached(uint64_t timeline) { (void)timeline; return 0; }
+static void guard_no_wait(uint64_t timeline) { (void)timeline; }
+static const struct rdram_guard_renderer guard_renderer = { guard_nothing, guard_not_reached, guard_no_wait };
+static void mark_hook(void) { if (marking) rdram_guard_mark_output(DATA & 0x7FFFFF, 8); }
+
+static void build_beside_program(struct mips_program *p, uint32_t segment)
+{
+   const uint32_t page = segment | ((DATA & 0x7FFFFF) + 0x2000);
+   size_t loop;
+
+   p->count = 0;
+   if (segment < 0x80000000u)
+   {
+      emit(p, mips_mtc0(R0, 5));                                      /* PageMask */
+      emit_li(p, T0, (((page & 0x7FFFFF) >> 12) << 6) | (3 << 3) | 7);   /* cached, D, V, G */
+      emit(p, mips_mtc0(T0, 2));                                      /* EntryLo0 */
+      emit_li(p, T0, 1);
+      emit(p, mips_mtc0(T0, 3));                                      /* EntryLo1 */
+      emit(p, mips_mtc0(T0, 0));                                      /* Index */
+      emit_li(p, T0, page);
+      emit(p, mips_mtc0(T0, 10));                                     /* EntryHi */
+      emit(p, mips_tlbwi());
+   }
+   emit(p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+   emit(p, mips_sw(R0, 0, K1));
+   emit_li(p, V1, page);
+   emit_li(p, S1, 32);
+   loop = p->count;
+   emit(p, mips_sw(S1, 0, V1));
+   emit(p, mips_lw(T1, 0, V1));
+   emit(p, mips_sd(T1, 0x18, V1));
+   emit(p, mips_ld(T2, 0x18, V1));
+   emit(p, mips_swl(T2, 0x21, V1));
+   emit(p, mips_lwr(T2, 0x22, V1));
+   emit(p, mips_addiu(V1, V1, 0x18));        /* new lines and old ones */
+   emit(p, mips_addiu(S1, S1, -1));
+   emit(p, mips_bne(S1, R0, (int16_t)((int)loop - (int)p->count - 1)));
+   emit(p, mips_nop());
+   emit_stop(p);
+}
+
+static void test_beside_mark(void)
+{
+   static const struct { const char *name; uint32_t segment; int inlined; } cases[] = {
+      { "kseg0", 0x80000000u, 1 }, { "kseg1", 0xA0000000u, 1 }, { "mapped", 0x20000000u, 0 },
+   };
+   size_t c, i;
+
+   rdram_guard_set_enabled(1);
+   rdram_guard_set_renderer(&guard_renderer);
+   cpu_harness_set_hook(mark_hook);
+   for (c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c)
+   {
+      uint32_t count[4];
+      unsigned char model[4][CPU_TIME_SAVESTATE_PAYLOAD];
+      uint64_t checks[4];
+      char name[96], detail[128];
+      int ok = 1;
+
+      for (i = 0; i < 4; ++i)
+      {
+         struct rdram_guard_stats before, after;
+         struct mips_program p;
+
+         marking = i >= 2;
+         configure("1");
+         build_beside_program(&p, cases[c].segment);
+         rdram_guard_get_stats(&before);
+         ok = cpu_harness_run(engines[i & 1], p.words, p.count, CODE) && ok;
+         rdram_guard_get_stats(&after);
+         checks[i] = after.cpu_checks - before.cpu_checks;
+         count[i] = cpu_harness_cp0(COP0_COUNT);
+         cpu_time_savestate_write(model[i]);
+         rdram_guard_retire();
+         ok = ok && count[i] == count[0] && !memcmp(model[i], model[0], sizeof(model[0]));
+      }
+      /* The interpreter's checks show that the mark was there. */
+      ok = ok && checks[2] >= 32 && (!cases[c].inlined || checks[3] == 0);
+      snprintf(name, sizeof(name), "%s: accesses beside a mark cost the same on both engines", cases[c].name);
+      snprintf(detail, sizeof(detail), "Count %u %u, marked %u %u, checks %u %u", (unsigned)count[0], (unsigned)count[1],
+               (unsigned)count[2], (unsigned)count[3], (unsigned)checks[2], (unsigned)checks[3]);
+      check(ok, name, detail);
+   }
+   cpu_harness_set_hook(NULL);
+   rdram_guard_set_enabled(0);
+   configure(NULL);
+}
+
 /* ---- the PRCT chunk --------------------------------------------------------- */
 enum resume { NONE, SAVE, LOAD };
 static enum resume mode;
@@ -612,6 +706,7 @@ int main(void)
    test_k0();
    test_c_field();
    test_bus();
+   test_beside_mark();
    test_savestate();
    return failures ? 1 : 0;
 }

@@ -1260,6 +1260,7 @@ static void read_run_switches(void)
 void bjit_init(void)
 {
    struct bjit_env env;
+   struct memory_guard_wrappers guard;
    size_t i;
 
    bjit_shutdown();
@@ -1297,6 +1298,13 @@ void bjit_init(void)
    env.read_rdram[0] = read_rdramb;   env.read_rdram[1] = read_rdramh;
    env.read_rdram[2] = read_rdram;    env.read_rdram[3] = read_rdramd;
    env.rdram_store_handler = g_dev.r4300.rdram_store_handler;
+   memory_get_guard_wrappers(&guard);
+   memcpy(env.read_guarded, guard.read, sizeof(guard.read));
+   memcpy(env.write_guarded, guard.write, sizeof(guard.write));
+   env.guard_over_plain = guard.over_plain;
+   env.guard_page = rdram_guard_page;
+   env.guard_load_flags = RDRAM_GUARD_PAGE_OUTPUT;
+   env.guard_store_flags = RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT;
    env.inline_mapped = (bjit_config.inline_mask & BJIT_INLINE_MAPPED) != 0;
    env.read_nomem[0] = read_nomemb;   env.read_nomem[1] = read_nomemh;
    env.read_nomem[2] = read_nomem;    env.read_nomem[3] = read_nomemd;

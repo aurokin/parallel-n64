@@ -37,7 +37,8 @@
  *    mark for stores, an output mark for loads) has its kseg0/kseg1 handlers
  *    wrapped, which the interpreters and TLB-mapped accesses call. The block
  *    JIT's inline accesses compare the handler table entry with the plain
- *    handler, so in such a bank they take the interpreter's instruction.
+ *    handler; where they find a wrapper they stay inline if the access's page
+ *    has no such mark, else they take the interpreter's instruction.
  *  - MI repeat mode: the handler fills up to 128 bytes and orders the fill
  *    as a DMA write (write_rdram_repeat).
  *  - Instruction fetch: marking RDP output drops the code decoded from it
@@ -66,7 +67,8 @@ extern "C" {
 #define RDRAM_GUARD_PAGE_SHIFT 12
 #define RDRAM_GUARD_PAGES      (RDRAM_GUARD_SIZE >> RDRAM_GUARD_PAGE_SHIFT)
 #define RDRAM_GUARD_BANKS      (RDRAM_GUARD_SIZE >> 16)
-/* Page flags: INPUT for any mark, OUTPUT for an output mark. */
+/* Page flags: INPUT for any mark, OUTPUT for an output mark. A store to a page
+ * without flags, or a load from one without OUTPUT, needs no check. */
 #define RDRAM_GUARD_PAGE_INPUT  1u
 #define RDRAM_GUARD_PAGE_OUTPUT 2u
 extern int rdram_guard_marked;   /* nonzero while anything is marked */

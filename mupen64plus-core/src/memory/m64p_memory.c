@@ -1382,6 +1382,7 @@ int get_memory_type(uint32_t address)
  * TLB-mapped accesses and the block JIT's slow path all dispatch through
  * these tables. */
 static void (*guard_saved_access[2][2][RDRAM_GUARD_BANKS][4])(void);
+static uint8_t guard_over_plain[RDRAM_GUARD_BANKS];
 
 void map_region_w(uint16_t region, void (*write8)(void), void (*write16)(void),
       void (*write32)(void), void (*write64)(void));
@@ -1442,6 +1443,15 @@ static void read_rdram_guardedd(void)
    guard_saved(1)[3]();
 }
 
+void memory_get_guard_wrappers(struct memory_guard_wrappers *wrappers)
+{
+   wrappers->read[0] = read_rdram_guardedb;   wrappers->read[1] = read_rdram_guardedh;
+   wrappers->read[2] = read_rdram_guarded;    wrappers->read[3] = read_rdram_guardedd;
+   wrappers->write[0] = write_rdram_guardedb; wrappers->write[1] = write_rdram_guardedh;
+   wrappers->write[2] = write_rdram_guarded;  wrappers->write[3] = write_rdram_guardedd;
+   wrappers->over_plain = guard_over_plain;
+}
+
 static void route_rdram_bank(unsigned bank, int loads, int guarded)
 {
    unsigned seg;
@@ -1499,6 +1509,9 @@ static void route_rdram_bank(unsigned bank, int loads, int guarded)
          }
          map_region_w(region, write_rdram_guardedb, write_rdram_guardedh,
                write_rdram_guarded, write_rdram_guardedd);
+         /* Stores are routed whenever loads are, and frame-buffer tracking
+          * replaces both, so the store handlers tell for either. */
+         guard_over_plain[bank] = saved[0] == write_rdramb && (!seg || guard_over_plain[bank]);
       }
    }
 }

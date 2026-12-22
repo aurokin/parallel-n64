@@ -218,6 +218,9 @@ private:
       bool in_slot;
       bool pc_is_current;
       CacheMap resume_map;  /* the copies the inline code holds at `resume` */
+      bool memory = false, store = false;   /* as in bjit_x64.cpp */
+      unsigned size = 0;
+      Label guarded, access;
    };
 
    enum class Taken { kNo, kYes, kByFlag /* w22 */ };
@@ -244,7 +247,7 @@ private:
    struct MappedAccess
    {
       const bjit_insn *insn;
-      Label entry, resume, slow;
+      Label entry, resume, slow, guarded;
       bool store, unaligned;
       unsigned size;
    };
@@ -573,7 +576,9 @@ private:
    {
       a.bind(access.entry);
       a.mov(kVaddr, a64::w0);
-      translate(access.store, access.unaligned, access.size, access.slow);
+      /* A mapped page beside a guard's mark takes the model's call: past
+       * slow.access the cost is that of the address in w0. */
+      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, access.slow);
       if (access.store)
          code_page_test(access.slow);
       cost_access(*access.insn, access.store, kVaddr, access.resume);
@@ -1171,7 +1176,7 @@ private:
       const Gp x0 = a64::x0, w0 = a64::w0, x1 = a64::x1, w1 = a64::w1,
                x2 = a64::x2, w2 = a64::w2, x3 = a64::x3, w3 = a64::w3;
       unsigned size;   /* log2 of the access size */
-      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
 
       switch (insn.kind)
       {
@@ -1182,6 +1187,11 @@ private:
          default: size = 2; break;
       }
       const bool unaligned = BJIT_IS_UNALIGNED(insn.kind);
+      slow.memory = true;
+      slow.store = store;
+      slow.size = size;
+      slow.guarded = a.new_label();
+      slow.access = a.new_label();
       if (BJIT_IS_COP1(insn.kind))
          cu1_guard(slow);
 
@@ -1199,29 +1209,32 @@ private:
       {
          /* The checks first: from cost_access on the instruction is paid
           * for, and nothing after it may give up. */
-         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, store, unaligned, size };
+         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, slow.guarded, store, unaligned, size };
          if (be.env.inline_mapped)
          {
             access.entry = a.new_label();
             mapped_accesses.push_back(access);
          }
-         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.entry);
+         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.guarded);
+         a.bind(slow.access);
          if (store)
             code_page_test(slow.entry);
          cost_access(insn, store, w0, access.resume);
          a.bind(access.resume);
       }
       else if (!be.env.inline_mapped)
-         rdram_handlers(store, unaligned, size, slow.entry);
+         rdram_handlers(store, unaligned, size, slow.guarded);
       else
       {
          Label mapped = a.new_label(), join = a.new_label();
          rdram_handlers(store, unaligned, size, mapped);
          a.b(join);
          a.bind(mapped);
-         translate(store, unaligned, size, slow.entry);
+         translate(store, unaligned, size, slow.entry, slow.guarded, slow.guarded);
          a.bind(join);
       }
+      if (!costed)
+         a.bind(slow.access);
       if (store && !costed)
          code_page_test(slow.entry);
       a.and_(w0, w0, 0x7FFFFF);
@@ -1360,12 +1373,13 @@ private:
 
    /* As bjit_x64.cpp's translate: w0 the virtual address, x1 its page
     * index; leaves the physical address, kseg0 form, in w0. */
-   void translate(bool store, bool unaligned, unsigned size, const Label &slow)
+   void translate(bool store, bool unaligned, unsigned size, const Label &slow, const Label &guarded,
+         const Label &mapped_guarded)
    {
       const Gp w0 = a64::w0, x1 = a64::x1, w1 = a64::w1, w2 = a64::w2;
       handler_is(store ? (const void *)be.env.writemem[size] : (const void *)be.env.readmem[size],
                  store ? (const void *)be.env.write_nomem[size] : (const void *)be.env.read_nomem[size],
-                 slow);
+                 guarded);
       a.mov(kImm.r32(), 0x7F000000u);
       a.sub(w1, w0, kImm.r32());
       a.mov(kImm.r32(), 0x41000000u);
@@ -1379,7 +1393,7 @@ private:
       a.and_(w0, w0, 0xFFF);
       a.orr(w0, w0, w2);
       a.lsr(w1, w0, 16);
-      rdram_handlers(store, unaligned, size, slow);
+      rdram_handlers(store, unaligned, size, mapped_guarded);
    }
 
    /* LWL LWR LDL LDR, as bjit_x64.cpp's partial_load: x0 the RDRAM offset;
@@ -1502,9 +1516,35 @@ private:
       a.str(w5, a64::ptr(x3));
    }
 
+   /* As bjit_x64.cpp's guarded_access: w0 the address, x1 its page index. */
+   void guarded_access(const SlowPath &slow)
+   {
+      const Gp x1 = a64::x1, w0 = a64::w0, w1 = a64::w1, w2 = a64::w2, x2 = a64::x2;
+      a.bind(slow.guarded);
+      handler_is(slow.store ? (const void *)be.env.writemem[slow.size] : (const void *)be.env.readmem[slow.size],
+                 slow.store ? (const void *)be.env.write_guarded[slow.size] : (const void *)be.env.read_guarded[slow.size],
+                 slow.entry);
+      if (slow.store)
+      {
+         a.ldr(x2, state64(be.env.rdram_store_handler + slow.size));
+         a.cbz(x2, slow.entry);
+      }
+      a.and_(w1, w1, 0x7F);
+      table(be.env.guard_over_plain);
+      a.ldrb(w2, a64::ptr(kAddr, x1));
+      a.cbz(w2, slow.entry);
+      a.ubfx(w1, w0, 12, 11);
+      table(be.env.guard_page);
+      a.ldrb(w2, a64::ptr(kAddr, x1));
+      a.tst(w2, slow.store ? be.env.guard_store_flags : be.env.guard_load_flags);
+      a.b_eq(slow.access);
+   }
+
    void slow_path(const SlowPath &slow)
    {
       const bjit_insn &insn = *slow.insn;
+      if (slow.memory)
+         guarded_access(slow);
       a.bind(slow.entry);
       if (costed)
       {

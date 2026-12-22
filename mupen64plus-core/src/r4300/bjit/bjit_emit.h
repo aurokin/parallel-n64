@@ -182,6 +182,16 @@ struct bjit_env
     * No table entry is NULL, so while repeat mode is set every store goes
     * to the interpreter's instruction, whose handler repeats it. */
    void (*const *rdram_store_handler)(void);
+   /* While the RDRAM guard holds a mark in a bank the tables hold these
+    * wrappers instead (ri/rdram_guard.h). Code still accesses RDRAM inline
+    * when the wrapper replaced a plain handler (guard_over_plain, a byte per
+    * bank) and the access's page needs no check (guard_page, a byte of
+    * flags per 4 KiB): one of guard_load_flags or guard_store_flags set
+    * sends the access to the interpreter's instruction. */
+   void (*read_guarded[4])(void);
+   void (*write_guarded[4])(void);
+   const uint8_t *guard_over_plain, *guard_page;
+   unsigned guard_load_flags, guard_store_flags;
    /* With inline_mapped nonzero, an access whose page has the handlers
     * that translate through the TLB (read_nomem ...) looks the page up in
     * tlb_LUT_r or tlb_LUT_w, 1 << 20 entries, as virtual_to_physical_address

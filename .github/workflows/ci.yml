@@ -58,3 +58,6 @@ jobs:
           sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil python3-numpy
       - name: Run the required suite
         run: ./run-tests.sh --profile emu-required -- -j"$(nproc)"
+      # Apart from the rest: these start fake frontends and expect no other.
+      - name: Run the adapter contracts
+        run: ./run-tests.sh --profile emu-harness

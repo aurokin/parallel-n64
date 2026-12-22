@@ -23,8 +23,9 @@ does not have.
   in Wine only, with RetroArch 1.21.0 and software graphics, and gave the same
   picture as on Linux.
 - **Linux on ARM**: no game has been run on a real ARM machine yet. The CPU tests
-  pass on one, and Super Mario 64 ran under ARM emulation with software
-  graphics and gave the same picture as on x86-64 Linux.
+  pass on one. Super Mario 64, Ocarina of Time and GoldenEye ran under ARM
+  emulation with software graphics and gave the same pictures as on x86-64
+  Linux.
 
 Texture packs, the two game speeds and where to get help are described at
 <https://github.com/aurokin/parallel-n64#playing>.

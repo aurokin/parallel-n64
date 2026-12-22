@@ -16,5 +16,5 @@ You need RetroArch with its video driver set to `vulkan`.
   console's own picture is one option away (**Upscaling: 1x**).
 - An installed `.phrb` texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
-  brings back much of the console's slowdown and load times for about 1.4 to
-  1.7 times the CPU work. It does not model all of the console's timing yet.
+  brings back much of the console's slowdown and load times for about twice
+  the CPU work. It does not model all of the console's timing yet.

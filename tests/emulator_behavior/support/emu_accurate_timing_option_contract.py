@@ -45,12 +45,11 @@ class AccurateTimingOptionContract(unittest.TestCase):
     def test_text_states_restart_cost_and_coverage(self):
         entry = self.declaration()
         self.assertIn("(Restart)", entry.splitlines()[0])
-        # A range, not one figure: the same core reads differently from day to
-        # day. The average, the worst title and the host class are in ADR-0026.
-        self.assertRegex(entry, r"about \d\.\d-\d\.\dx")
+        # A round figure: it differs by title and host. ADR-0026 has the numbers.
+        self.assertIn("about twice the CPU work", entry)
         self.assertIn("Not everything is timed yet", entry)
         # A frontend without v2 shows raw values, so its label carries both.
-        self.assertRegex(TABLE, r'return "N64 speed \(restart, about \d\.\d-\d\.\dx more CPU work\)";')
+        self.assertIn('return "N64 speed (restart, about twice the CPU work)";', TABLE)
 
     def test_read_once_at_content_load_through_the_resolver(self):
         self.assertEqual(SOURCE.count(f'"{KEY}"'), 1, "read once")

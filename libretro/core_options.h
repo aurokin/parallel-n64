@@ -44,16 +44,15 @@ static struct retro_core_option_v2_category core_option_categories[] = {
 
 static struct retro_core_option_v2_definition core_option_definitions[] = {
    /* Outside any category, so it is the first thing in the menu. Read once at
-    * content load (main/device_time.h). The cost is a range, from the average
-    * to the costliest title measured, since runs differ from day to day;
-    * ADR-0026's amendment ("Cost") has the hosts and titles. */
+    * content load (main/device_time.h). The cost is a round figure, since
+    * it differs by title and host; ADR-0026's amendments have the numbers. */
    {
       "parallel-n64-accurate-timing",
       "Game Speed (Restart)",
       NULL,
       "Full speed: games run at full speed, even where the console slowed down. "
       "N64 speed: cartridge loading and the graphics/audio processor take the time they took on the console, "
-      "so much of its slowdown and its load times return. Needs about 1.4-1.7x the CPU work. "
+      "so much of its slowdown and its load times return. Needs about twice the CPU work. "
       "Not everything is timed yet: it covers cartridge transfers (PI bus) and the RSP's run time and stalls, "
       "but not the CPU's own memory delays, controller (SI), audio (AI) or video (VI) timing.",
       NULL,
@@ -611,7 +610,7 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
 static inline const char *core_option_v0_desc(const struct retro_core_option_v2_definition *def)
 {
    if (!strcmp(def->key, "parallel-n64-accurate-timing"))
-      return "N64 speed (restart, about 1.4-1.7x more CPU work)";
+      return "N64 speed (restart, about twice the CPU work)";
    return def->desc;
 }
 

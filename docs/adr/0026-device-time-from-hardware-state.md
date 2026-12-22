@@ -253,7 +253,14 @@ the restart cue, the cost range, what is timed (PI bus time, the RSP's run
 time and stalls) and what is not yet (CPU memory delays, `si`, `ai`, `vi`).
 This replaces the label described under "Cost" above. A frontend without core
 options v2 shows raw values, so there the label is "N64 speed (restart, about
-1.4-1.7x more CPU work)". The key, the values and the behaviour are unchanged.
+twice the CPU work)". The key, the values and the behaviour are unchanged.
+
+The cost stated is a round figure since a measurement with the block JIT, now
+the default engine: CPU time per frame, process total, N64 speed over full
+speed, on the host class above at native resolution, the best of two rounds
+each, was 2.2x for Super Mario 64, 1.8x for Conker's Bad Fur Day and 1.7x for Mario
+Kart 64. Rounds of one title differed by up to 1.5x, so the ratios are rough.
+The earlier 1.4-1.7x compared frame times under the previous default engine.
 
 ## Amendment (2026-12-22): one title's graphics tasks take at least a field
 

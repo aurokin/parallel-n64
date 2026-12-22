@@ -24,6 +24,11 @@ draft release with the archives, their checksums and
 [`NOTES.md`](../tools/release/NOTES.md). It never publishes: the owner reviews
 the draft and publishes it by hand.
 
+The version is one line, in
+[`libretro/core_version.h`](../libretro/core_version.h). The core reports it
+with its commit, and the workflow's version must be the same with a `v` in
+front; packaging stops otherwise. Raise it after publishing a release.
+
 `NOTES.md`, `INSTALL.md` and the README say what was tested on each platform.
 Update all three when that changes.
 

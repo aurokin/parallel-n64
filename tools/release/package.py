@@ -11,6 +11,7 @@ exact revision. It is reproducible: the same inputs give the same bytes.
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 import zipfile
@@ -96,6 +97,14 @@ def source_text(platform: str, commit: str, version: str) -> str:
             f"Build it with: tools/release/build.sh {platform}\n")
 
 
+def source_version() -> str:
+    """The version in libretro/core_version.h, which the core reports with its commit."""
+    match = re.search(r'^#define PARALLEISH_VERSION "([^"]+)"$', (ROOT / "libretro/core_version.h").read_text(), re.M)
+    if not match:
+        raise SystemExit("package.py: libretro/core_version.h does not define PARALLEISH_VERSION")
+    return match[1]
+
+
 def git(*args: str) -> str:
     return subprocess.run(["git", "-C", str(ROOT), *args], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
@@ -104,16 +113,19 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--platform", choices=PLATFORMS, required=True)
     p.add_argument("--core", type=Path, required=True)
-    p.add_argument("--version", required=True)
+    p.add_argument("--version", required=True, help="the release tag, or dev-NAME for a build that is no release")
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
 
+    version = source_version()
+    if args.version != f"v{version}" and not args.version.startswith("dev-"):
+        raise SystemExit(f"package.py: this source is v{version} (libretro/core_version.h), not {args.version}")
     commit = git("rev-parse", "HEAD")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise SystemExit("package.py: tracked files are modified, so no revision is this binary's source")
     core = args.core.read_bytes()
-    if commit[:8].encode() not in core:
-        raise SystemExit(f"package.py: {args.core} was not built from {commit[:8]}")
+    if f"\0{version} {commit[:8]}\0".encode() not in core:
+        raise SystemExit(f"package.py: {args.core} does not report version {version} {commit[:8]}")
     # The CPU recompiler brings asmjit in. A build that misses it still runs, but slowly.
     if b"asmjit" not in core:
         raise SystemExit(f"package.py: {args.core} was built without the CPU recompiler")

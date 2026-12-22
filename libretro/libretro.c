@@ -31,6 +31,7 @@
 #include "libretro_memory.h"
 #include "core_options.h"
 #include "core_options_log.h"
+#include "core_version.h"
 
 /* Cxd4 RSP */
 #include "../mupen64plus-rsp-cxd4/config.h"
@@ -650,7 +651,7 @@ void retro_get_system_info(struct retro_system_info *info)
 #ifndef GIT_VERSION
 #define GIT_VERSION ""
 #endif
-   info->library_version = "2.0-rc2" GIT_VERSION;
+   info->library_version = PARALLEISH_VERSION GIT_VERSION;
    info->valid_extensions = "n64|v64|z64|bin|u1|ndd";
    info->need_fullpath = false;
    info->block_extract = false;

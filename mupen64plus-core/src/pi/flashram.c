@@ -41,66 +41,56 @@ void init_flashram(struct flashram* flashram,
    flashram->data = data;
 }
 
-static void flashram_command(struct pi_controller *pi, uint32_t command)
+/* Commands take effect at once: the chip is never seen busy. The model follows
+ * upstream mupen64plus-core's and ares' (n64/cartridge/flash.cpp). */
+static void flashram_command(struct flashram *flashram, uint32_t command)
 {
    unsigned int i;
-   struct flashram *flashram = &pi->flashram;
-   uint8_t *dram             = (uint8_t*)pi->ri->rdram.dram;
+   /* A page number: 1024 pages of 128 bytes. */
+   const unsigned int page_offset = (command & 0x3ff) * FLASHRAM_PAGE_SIZE;
 
    switch (command & 0xff000000)
    {
+      case 0x3c000000:
+         flashram->mode = FLASHRAM_MODE_CHIP_ERASE;
+         break;
       case 0x4b000000:
-         flashram->erase_offset = (command & 0xffff) * 128;
+         flashram->mode = FLASHRAM_MODE_SECTOR_ERASE;
+         flashram->erase_offset = page_offset;
          break;
       case 0x78000000:
-         flashram->mode = FLASHRAM_MODE_ERASE;
+         if (flashram->mode == FLASHRAM_MODE_CHIP_ERASE)
+            memset(flashram->data, 0xff, FLASHRAM_SIZE);
+         else if (flashram->mode == FLASHRAM_MODE_SECTOR_ERASE)
+            memset(flashram->data + (flashram->erase_offset & (FLASHRAM_SIZE - FLASHRAM_SECTOR_SIZE)),
+                  0xff, FLASHRAM_SECTOR_SIZE);
+         else
+         {
+            DebugMessage(M64MSG_WARNING, "flashram erase without a setup (mode %x)", (int)flashram->mode);
+            break;
+         }
+         flashram_save(flashram);
+         flashram->mode = FLASHRAM_MODE_STATUS;
          flashram->status = 0x1111800800c20000LL;
          break;
       case 0xa5000000:
-         flashram->erase_offset = (command & 0xffff) * 128;
+         flashram->erase_offset = page_offset;
+         /* Programming can only clear bits; an erase sets them. */
+         for (i = 0; i < FLASHRAM_PAGE_SIZE; ++i)
+            flashram->data[(page_offset + i) ^ S8] &= flashram->page_buf[i];
+         memset(flashram->page_buf, 0xff, FLASHRAM_PAGE_SIZE);
+         flashram_save(flashram);
+         flashram->mode = FLASHRAM_MODE_STATUS;
          flashram->status = 0x1111800400c20000LL;
          break;
       case 0xb4000000:
-         flashram->mode = FLASHRAM_MODE_WRITE;
+         flashram->mode = FLASHRAM_MODE_PAGE_PROGRAM;
          break;
-      case 0xd2000000:  // execute
-         switch (flashram->mode)
-         {
-            case FLASHRAM_MODE_NOPES:
-            case FLASHRAM_MODE_READ:
-               break;
-            case FLASHRAM_MODE_ERASE:
-               {
-                  for (i=flashram->erase_offset; i<(flashram->erase_offset+128); ++i)
-                  {
-                     if ((i^S8) < (unsigned)FLASHRAM_SIZE)
-                        flashram->data[i^S8] = 0xff;
-                  }
-                  flashram_save(flashram);
-               }
-               break;
-            case FLASHRAM_MODE_WRITE:
-               {
-                  rdram_guard_before_dma_read(flashram->write_pointer, 128);
-                  for(i = 0; i < 128; ++i)
-                  {
-                     const unsigned int flash_i = (flashram->erase_offset+i)^S8;
-                     if (flash_i >= (unsigned)FLASHRAM_SIZE) continue;
-                     flashram->data[flash_i] = rdram_safe_read_byte(dram, (flashram->write_pointer+i)^S8);
-                  }
-                  flashram_save(flashram);
-               }
-               break;
-            case FLASHRAM_MODE_STATUS:
-               break;
-            default:
-               DebugMessage(M64MSG_WARNING, "unknown flashram command with mode:%x", (int)flashram->mode);
-               break;
-         }
-         flashram->mode = FLASHRAM_MODE_NOPES;
+      case 0xd2000000:
+         flashram->mode = FLASHRAM_MODE_STATUS;
          break;
       case 0xe1000000:
-         flashram->mode = FLASHRAM_MODE_STATUS;
+         flashram->mode = FLASHRAM_MODE_SILICON_ID;
          flashram->status = 0x1111800100c20000LL;
          flashram->status |= 0x01; /* Needed for Pokemon Puzzle League */
          break;
@@ -116,10 +106,11 @@ static void flashram_command(struct pi_controller *pi, uint32_t command)
 
 void poweron_flashram(struct flashram* flashram)
 {
-   flashram->mode          = FLASHRAM_MODE_NOPES;
+   flashram->mode          = FLASHRAM_MODE_STATUS;
    flashram->status        = 0;
    flashram->erase_offset  = 0;
    flashram->write_pointer = 0;
+   memset(flashram->page_buf, 0xff, FLASHRAM_PAGE_SIZE);
 }
 
 void flashram_save(struct flashram* flashram)
@@ -156,7 +147,7 @@ int write_flashram_command(void* opaque, uint32_t address, uint32_t value, uint3
       return -1;
    }
    pi->use_flashram = 1;
-   flashram_command(pi, value & mask);
+   flashram_command(&pi->flashram, value & mask);
    return 0;
 }
 
@@ -170,7 +161,7 @@ void dma_read_flashram(struct pi_controller *pi)
 
    switch (flashram->mode)
    {
-      case FLASHRAM_MODE_STATUS:
+      case FLASHRAM_MODE_SILICON_ID:
          rdram_guard_before_dma(pi->regs[PI_DRAM_ADDR_REG], 8);
          invalidate_rdram_dma(pi->regs[PI_DRAM_ADDR_REG] & ~3u, 8);
          rdram_safe_write_word(dram, pi->regs[PI_DRAM_ADDR_REG], (uint32_t)(flashram->status >> 32));
@@ -195,17 +186,33 @@ void dma_read_flashram(struct pi_controller *pi)
    }
 }
 
+static void load_page(struct flashram *flashram, const uint32_t *dram)
+{
+   unsigned int i;
+
+   for (i = 0; i < FLASHRAM_PAGE_SIZE; ++i)
+      flashram->page_buf[i] = rdram_safe_read_byte((const uint8_t*)dram, (flashram->write_pointer + i) ^ S8);
+}
+
 void dma_write_flashram(struct pi_controller *pi)
 {
    struct flashram *flashram = &pi->flashram;
 
-   switch (flashram->mode)
+   if (flashram->mode != FLASHRAM_MODE_PAGE_PROGRAM)
    {
-      case FLASHRAM_MODE_WRITE:
-         flashram->write_pointer = pi->regs[PI_DRAM_ADDR_REG];
-         break;
-      default:
-         DebugMessage(M64MSG_ERROR, "unknown dma_write_flashram: %x", flashram->mode);
-         break;
+      DebugMessage(M64MSG_ERROR, "unknown dma_write_flashram: %x", flashram->mode);
+      return;
    }
+   flashram->write_pointer = pi->regs[PI_DRAM_ADDR_REG];
+   load_page(flashram, pi->ri->rdram.dram);
+}
+
+void flashram_after_load(struct pi_controller *pi)
+{
+   struct flashram *flashram = &pi->flashram;
+
+   if (flashram->mode == FLASHRAM_MODE_PAGE_PROGRAM)
+      load_page(flashram, pi->ri->rdram.dram);
+   else
+      memset(flashram->page_buf, 0xff, FLASHRAM_PAGE_SIZE);
 }

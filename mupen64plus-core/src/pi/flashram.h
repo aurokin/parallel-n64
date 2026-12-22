@@ -27,15 +27,22 @@
 
 struct pi_controller;
 
-enum { FLASHRAM_SIZE = 0x20000 };
+enum
+{
+   FLASHRAM_SIZE        = 0x20000,
+   FLASHRAM_SECTOR_SIZE = 0x4000,
+   FLASHRAM_PAGE_SIZE   = 0x80
+};
 
+/* The values are stored in savestates. */
 enum flashram_mode
 {
-   FLASHRAM_MODE_NOPES = 0,
-   FLASHRAM_MODE_ERASE,
-   FLASHRAM_MODE_WRITE,
-   FLASHRAM_MODE_READ,
-   FLASHRAM_MODE_STATUS
+   FLASHRAM_MODE_STATUS       = 0,
+   FLASHRAM_MODE_SECTOR_ERASE = 1, /* set up; 0x78 executes it */
+   FLASHRAM_MODE_PAGE_PROGRAM = 2, /* DMA fills the page buffer */
+   FLASHRAM_MODE_READ         = 3,
+   FLASHRAM_MODE_SILICON_ID   = 4,
+   FLASHRAM_MODE_CHIP_ERASE   = 5  /* set up; 0x78 executes it */
 };
 
 struct flashram
@@ -48,7 +55,11 @@ struct flashram
    enum flashram_mode mode;
    uint64_t status;
    unsigned int erase_offset;
+   /* RDRAM address of the last page loaded. States hold it in place of the
+    * page: flashram_after_load reads the page again. */
    unsigned int write_pointer;
+   /* The chip's own copy of the page to program, all ones when none is loaded. */
+   uint8_t page_buf[FLASHRAM_PAGE_SIZE];
 };
 
 void init_flashram(struct flashram* flashram,
@@ -61,6 +72,9 @@ void poweron_flashram(struct flashram* flashram);
 void flashram_save(struct flashram* flashram);
 
 void format_flashram(uint8_t* flash);
+
+/* After a state load has restored RDRAM and the fields above. */
+void flashram_after_load(struct pi_controller* pi);
 
 int read_flashram_status(void* opaque, uint32_t address, uint32_t* value);
 int write_flashram_command(void* opaque, uint32_t address, uint32_t value, uint32_t mask);

@@ -596,6 +596,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.pi.flashram.status = GETDATA(curr, unsigned long long);
    g_dev.pi.flashram.erase_offset = GETDATA(curr, unsigned int);
    g_dev.pi.flashram.write_pointer = GETDATA(curr, unsigned int);
+   flashram_after_load(&g_dev.pi);
 
    COPYARRAY(tlb_LUT_r, curr, unsigned int, 0x100000);
    COPYARRAY(tlb_LUT_w, curr, unsigned int, 0x100000);

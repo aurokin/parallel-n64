@@ -49,7 +49,7 @@ static uint32_t ram[(0x800000 + 16) / 4];
 static void flash_status(struct pi_controller* pi, uint32_t address)
 {
     pi->regs[PI_DRAM_ADDR_REG] = address;
-    pi->flashram.mode = FLASHRAM_MODE_STATUS;
+    pi->flashram.mode = FLASHRAM_MODE_SILICON_ID;
     pi->flashram.status = UINT64_C(0x0123456789abcdef);
     notices = 0;
     dma_read_flashram(pi);

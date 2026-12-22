@@ -79,7 +79,7 @@ _NOT_FULL_LANES = bytes(sum(((b >> (2 * lane)) & 3) != 3 for lane in range(4)) f
 # mupen64plus-next flashram modes and their closest equivalents here. This core
 # keeps a 64-bit status whose high word is the chip status register.
 NEXT_FLASH_READ_ARRAY, NEXT_FLASH_SILICON_ID, NEXT_FLASH_STATUS = 0, 1, 2
-OURS_FLASH_ERASE, OURS_FLASH_WRITE, OURS_FLASH_READ, OURS_FLASH_STATUS = 1, 2, 3, 4
+OURS_FLASH_ERASE, OURS_FLASH_WRITE, OURS_FLASH_READ, OURS_FLASH_STATUS, OURS_FLASH_CHIP_ERASE = 1, 2, 3, 4, 5
 OURS_FLASH_IDLE_STATUS = 0x11118004F0000000
 
 # Offsets inside next's 1.3+ extra block (main/savestates.c writer order).
@@ -207,7 +207,7 @@ def to_gliden64(data: bytes) -> bytes:
     if not u32(raw, SP_STATUS) & SP_STATUS_HALT:
         raise BridgeError("RSP was running when the state was saved; save again at another frame")
     use_flashram, flash_mode = struct.unpack_from("<2i", raw, FLASH)
-    if use_flashram == 1 and flash_mode in (OURS_FLASH_ERASE, OURS_FLASH_WRITE):
+    if use_flashram == 1 and flash_mode in (OURS_FLASH_ERASE, OURS_FLASH_WRITE, OURS_FLASH_CHIP_ERASE):
         raise BridgeError("flashram was mid-erase or mid-program; save again at another frame")
     events = [event for event in read_queue(raw, HEADER_SIZE + OURS_BASE_SIZE, len(raw))
               if event[0] != CART_INT]

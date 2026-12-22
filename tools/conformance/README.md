@@ -194,8 +194,9 @@ build commit (`core_version`, `core_build_commit`).
 
 `--accurate-timing` runs every session with the core option
 `parallel-n64-accurate-timing` on (PI device time with the RSP time slice and
-its stall timing, ADR-0026's 2026-12-16 amendment, and RDP time,
-[RDP_TIME.md](../../docs/RDP_TIME.md)). That is a condition of
+its stall timing, ADR-0026's 2026-12-16 amendment, RDP time,
+[RDP_TIME.md](../../docs/RDP_TIME.md), and the CPU cost model,
+[CPU_TIMING_INSTRUMENT.md](../../docs/CPU_TIMING_INSTRUMENT.md)). That is a condition of
 its own, `<engine>/<rsp>/accurate-timing`, with its own expectations; the
 default-timing condition keeps the two-part form. Records state
 `accurate_timing`, and the timing is checked like the RSP: a session whose

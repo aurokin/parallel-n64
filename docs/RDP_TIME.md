@@ -190,9 +190,8 @@ and 9%).
 
 ## The CPU on the bus
 
-Only with the CPU cost model, a development switch
-(`docs/CPU_TIMING_INSTRUMENT.md`), and the RSP, the RDP and the VI on times of
-their own. The cost model charges an RDRAM access what it takes in an open page
+Only with the CPU cost model (`docs/CPU_TIMING_INSTRUMENT.md`) and the RSP, the
+RDP and the VI on times of their own, as N64 speed has them. The cost model charges an RDRAM access what it takes in an open page
 on a free bus; `ri/rdram_bus.c` adds what it waits for. All of it is from Accu64
 (revision 213c6c3b), tests 900 to 992 and 2840, and in whole RCP cycles:
 

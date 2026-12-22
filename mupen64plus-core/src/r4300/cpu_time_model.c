@@ -180,6 +180,17 @@ static int apply_list(uint32_t *cost, const char *list, const char *source,
    return 1;
 }
 
+const char *cpu_time_resolve(const char *variable, int option)
+{
+#ifdef BJIT_NATIVE_BACKEND
+   if (option && (!variable || !*variable || !strcmp(variable, "0")))
+      return "1";
+#else
+   (void)option;
+#endif
+   return variable;
+}
+
 int cpu_time_configure(const char *setting, char *error, size_t error_size)
 {
    uint32_t cost[CPU_TIME_P_COUNT];

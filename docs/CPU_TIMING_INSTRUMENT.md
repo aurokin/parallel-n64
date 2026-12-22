@@ -139,10 +139,10 @@ never interlocks.
 
 ## Driving Count: the CPU time switch
 
-A development switch, not an option: no core option sets it, and it is off
-unless the environment variable `PARALLEL_N64_CPU_TIME` is set when content
-loads. With it on, the cost model drives COP0 Count in place of the flat
-`count_per_op` charge and the per-cartridge table behind it: Count is half
+The core option `parallel-n64-accurate-timing` turns the switch on with the
+build's values. The environment variable `PARALLEL_N64_CPU_TIME`, read when
+content loads, turns it on alone or names other values. With it on, the cost
+model drives COP0 Count in place of the flat `count_per_op` charge and the per-cartridge table behind it: Count is half
 the PClock the model has charged, rounded down, wherever the core brings
 Count up to date (a read of Count, a branch's end, an exception, a
 savestate). COP0 Random goes down by one for each instruction executed, as it
@@ -152,7 +152,7 @@ from Count.
 
 | Setting | Meaning |
 |---|---|
-| unset, empty or `0` | off; the core charges as it always has |
+| unset, empty or `0` | off; the core charges as it always has. With the option, the same as `1` |
 | `1` | on, with the build's parameter values |
 | a comma-separated list | on; each item is a table name, which sets every parameter, or `name=value` for one; items apply in order over the build's values |
 
@@ -168,6 +168,9 @@ The build's values are the nominal table with the make variable
 `CPU_TIME_COSTS` applied, which takes the same list
 (`make CPU_TIME_COSTS=high`, `make CPU_TIME_COSTS=icache_fill=46,store_busy=0`).
 It changes nothing while the switch is off.
+
+With the option the line starts `Accurate timing (core option): CPU time`
+instead of the switch's name, unless the variable names values.
 
 A setting the core cannot read leaves the switch off and logs an error; it
 never runs with values other than the ones it logs.
@@ -221,7 +224,7 @@ switches the inline costs off for a comparison. The cached interpreter and
 AArch64's `new_dynarec` do not report. With the switch on the core therefore runs the
 pure interpreter if that is the engine asked for, and otherwise the block JIT
 (without a host backend it runs its blocks through the interpreter, which
-reports).
+reports, so there the option leaves the switch off).
 
 **Log.** At content load: `CPU time (development switch): model on, parameters
 <digest>: base=1 nullified=1 …`, every value in use and a 32-bit digest of

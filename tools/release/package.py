@@ -38,6 +38,7 @@ LICENSE_FILES = {
 PARALLEL_RSP_FILES = {
     "paraLLEl-RSP.txt": "mupen64plus-rsp-paraLLEl/LICENSE",
     "paraLLEl-RSP-MIT.txt": "mupen64plus-rsp-paraLLEl/LICENSE.MIT",
+    "CEN64.txt": "mupen64plus-rsp-paraLLEl/LICENSE.CEN64",
 }
 # Components whose notice exists only as a comment in the source: (file, first
 # words of the comment that holds it).
@@ -47,6 +48,10 @@ LICENSE_COMMENTS = {
     "libretro-common.txt": ("libretro-common/include/libretro.h", "Copyright (C) 2010-2018 The RetroArch team"),
     "md5.txt": ("mupen64plus-core/src/main/md5.c", "Copyright (C) 1999, 2000, 2002 Aladdin Enterprises"),
     "n64-cic-nus-6105.txt": ("mupen64plus-core/src/si/n64_cic_nus_6105.c", "Copyright 2011 X-Scale"),
+}
+# CXD4's vector unit is written for SSE2 and reaches NEON through sse2neon.
+AARCH64_COMMENTS = {
+    "sse2neon.txt": ("mupen64plus-rsp-cxd4/sse2neon/SSE2NEON.h", "sse2neon is freely redistributable under the MIT"),
 }
 # Libraries the MinGW link puts into the DLL, from the build host's packages.
 WINDOWS_STATIC = {
@@ -71,7 +76,8 @@ def license_texts(platform: str) -> dict[str, bytes]:
     if platform in WITH_PARALLEL_RSP:
         files |= PARALLEL_RSP_FILES
     texts = {name: (ROOT / path).read_bytes() for name, path in files.items()}
-    texts |= {name: comment_starting(*where).encode() for name, where in LICENSE_COMMENTS.items()}
+    comments = LICENSE_COMMENTS | (AARCH64_COMMENTS if platform.endswith("-aarch64") else {})
+    texts |= {name: comment_starting(*where).encode() for name, where in comments.items()}
     if platform.startswith("windows-"):
         for name, path in WINDOWS_STATIC.items():
             if not Path(path).is_file():

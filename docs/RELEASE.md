@@ -12,7 +12,7 @@ GPLv2 must not go into the core.
 
 paraLLEl-RSP is in every default x86-64 Linux build (`HAVE_PARALLEL_RSP`
 resolves to 1 there) and in any build with `HAVE_PARALLEL_RSP=1`; its license
-goes into the `licenses/` directory of those archives. All three platforms
+and CEN64's, whose code it carries, go into the `licenses/` directory of those archives. All three platforms
 contain the CPU recompiler and with it asmjit; `package.py` refuses a core that
 lacks them.
 
@@ -24,6 +24,9 @@ draft release with the archives, their checksums and
 [`NOTES.md`](../tools/release/NOTES.md). It never publishes: the owner reviews
 the draft and publishes it by hand.
 
+`NOTES.md`, `INSTALL.md` and the README say what was tested on each platform.
+Update all three when that changes.
+
 Every published core archive contains, next to the core binary:
 
 - `LICENSE-GPLv3` (the binary's license), `LICENSE` (GPLv2, which the source
@@ -31,8 +34,8 @@ Every published core archive contains, next to the core binary:
 - a `licenses/` directory with the license text of every component compiled
   into that binary: paraLLEl-RDP (MIT), the Vulkan headers (Apache-2.0,
   with their notices), volk (MIT), xxHash (BSD-2-Clause), CXD4 RSP
-  (CC0), libretro-common, asmjit (Zlib), and, for Windows, the statically
-  linked zlib, mingw-w64 and GCC runtimes;
+  (CC0), libretro-common, asmjit (Zlib), for ARM sse2neon (MIT), and, for
+  Windows, the statically linked zlib, mingw-w64 and GCC runtimes;
 - a pointer to the exact source revision (GPLv3 section 6).
 
 The hi-res renderer and the pack converter are also published separately under

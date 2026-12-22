@@ -77,7 +77,36 @@ struct bjit_insn
     * inline instruction that gives up to the interpreter's has been
     * reported: it goes through bjit_env.slow_*. */
    uint8_t charge;
+
+   /* The same for a costed block (BJIT_CODE_COSTED), which has `charge` zero
+    * and adds the cycles itself. All of it is known when the block is made;
+    * bjit.c, plan_costs, says what each part assumes. */
+   uint8_t cost_flags;    /* BJIT_COST_* */
+   uint8_t index;         /* its place in the block */
+   int8_t gpr_load, fpr_load, fpu_result;   /* what it leaves in the pipeline (struct cpu_time_pipe) */
+   uint32_t cost_before;  /* cycles of the instructions before it in the block */
+   uint32_t cost;         /* its own */
+   uint32_t itag;         /* the I-cache tag its line has when it hits */
 };
+
+/* Not the block's first instruction, and the first of its I-cache line. */
+#define BJIT_COST_LINE        1
+/* A store that the next instruction, or whatever runs after the block,
+ * needs the outcome of: it leaves in the pipeline's flags whether it wrote
+ * the data cache. */
+#define BJIT_COST_MARK        2
+/* `cost` includes the wait for the data cache after a cached store. */
+#define BJIT_COST_AFTER_STORE 4
+/* A COP1 instruction whose latency depends on its operands: not in `cost`,
+ * the block calls bjit_env.cost_fpu. */
+#define BJIT_COST_FPU         8
+#define BJIT_COST_DWORD       16
+/* A likely branch: the pipeline says so to the instruction after it. */
+#define BJIT_COST_LIKELY      32
+/* A store in the block before this instruction has BJIT_COST_MARK, so the
+ * pipeline's flags in memory may not be zero. */
+#define BJIT_COST_FLAGS_DIRTY 64
+#define BJIT_COST_LAST        128
 
 #define BJIT_IS_BRANCH(kind) ((kind) >= BJ_BEQ)
 #define BJIT_IS_TRAPPING(kind) ((kind) >= BJ_ADD && (kind) <= BJ_DADDI)
@@ -188,6 +217,33 @@ struct bjit_env
     * registers go. */
    void (*charge)(const struct bjit_insn *insns, uint32_t count);
 
+   /* For costed blocks. While one runs, the model's time lags by the cycles
+    * the block has not added yet, which are known at every instruction
+    * (cost_before), and the pipeline state in memory is that of a clean
+    * pipeline except for what BJIT_COST_MARK leaves. Each of these functions
+    * brings the state up to date, does its part, and puts the lag back if
+    * the block goes on.
+    *   cost_enter   the block's first instruction, unless the interpreter
+    *                runs it: when the inline entry test fails. Zero: leave
+    *   cost_step    the interpreter's instruction, for one it always runs
+    *                and for one that gives up. Nonzero: leave
+    *   cost_slot    the same as a delay slot; always followed by branch_tail
+    *   cost_fetch   the fetch of a line that is not in the I-cache
+    *   cost_data    a load or store at `vaddr` that is about to succeed, and
+    *                whose line is not in the data cache or is not known
+    *   cost_fpu     a COP1 instruction's operand-dependent latency
+    *   cost_cop1_exception  cop1_exception, after `insn` */
+   int (*cost_enter)(const struct bjit_insn *insn);
+   int (*cost_step)(const struct bjit_insn *insn);
+   void (*cost_slot)(const struct bjit_insn *insn);
+   void (*cost_fetch)(const struct bjit_insn *insn, uint32_t unused);
+   void (*cost_data)(const struct bjit_insn *insn, uint32_t vaddr);
+   void (*cost_fpu)(uint32_t op);
+   void (*cost_cop1_exception)(const struct bjit_insn *insn);
+   struct cpu_time_state *cost_state;
+   uint64_t *cost_instructions;       /* the session's count of them */
+   uint32_t *mapping_generation;      /* tlb_mapping_generation */
+
    /* For the end of a branch done inline (inline_tail nonzero): Count and
     * its lazy base, the next event, the delay-slot exception marker, the
     * Count units per instruction, and the function that takes an event. */
@@ -218,7 +274,12 @@ void bjit_backend_shutdown(void);
  * `insns` stays where it is until the code is released: code that calls
  * bjit_env.charge holds addresses inside it. */
 void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
-      const uint32_t *words, uint32_t mapping);
+      const uint32_t *words, uint32_t mapping, unsigned flags);
+/* How the block pays the cost model: not at all (0: the flat charge); each
+ * instruction reported through bjit_env.charge, every branch ending in
+ * branch_tail; or inline. */
+#define BJIT_CODE_REPORTS 1u
+#define BJIT_CODE_COSTED  2u
 void bjit_backend_release(void *code);
 
 /* Runs a block; returns when it leaves. PC is the block's address on entry

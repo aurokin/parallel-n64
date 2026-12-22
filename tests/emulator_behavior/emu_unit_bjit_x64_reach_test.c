@@ -37,6 +37,7 @@ static int init_with_table(uintptr_t offset)
    env.count = inside; env.last_addr = inside; env.next_interrupt = inside; env.skip_jump = inside;
    env.count_per_op = inside;
    env.source_changed = inside;
+   env.cost_state = inside; env.cost_instructions = inside; env.mapping_generation = inside;
    if (!bjit_backend_init(&env))
       return 0;
    bjit_backend_shutdown();

@@ -12,7 +12,9 @@
  * it, from the distance PC has moved. Under the cost model
  * (r4300/cpu_time_model.h) a block instead reports every inline instruction
  * to the model before it runs, as the interpreter does, and Count takes what
- * the model charged at the same points. */
+ * the model charged at the same points. Where the host's backend can, code
+ * in cached memory adds the model's cycles inline instead (bjit.c,
+ * plan_costs), with the same Count wherever the guest can look. */
 #ifndef M64P_R4300_BJIT_H
 #define M64P_R4300_BJIT_H
 
@@ -31,6 +33,13 @@
 #define BJIT_CHARGES_CPU_TIME 0
 #else
 #define BJIT_CHARGES_CPU_TIME 1
+#endif
+/* Whether it can also add the model's cycles inline (BJIT_CODE_COSTED). A
+ * build with the diagnostic instrument needs every report. */
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(CPU_TIMING_INSTRUMENT)
+#define BJIT_COSTS_INLINE 1
+#else
+#define BJIT_COSTS_INLINE 0
 #endif
 
 /* The CPU engine a build runs unless the user picks another, for its two
@@ -105,7 +114,8 @@ enum
    BJIT_INLINE_FPU_OTHER = 1 << 11, /* conversions and compares (direct calls), BC1F BC1T BC1FL BC1TL */
    BJIT_INLINE_UNALIGNED = 1 << 12, /* LWL LWR LDL LDR SWL SWR SDL SDR */
    BJIT_INLINE_MAPPED = 1 << 13,  /* loads and stores through a present TLB entry */
-   BJIT_INLINE_ALL    = 0x3FFF
+   BJIT_INLINE_COST   = 1 << 14,  /* the cost model's cycles; needs BJIT_INLINE_TAIL */
+   BJIT_INLINE_ALL    = 0x7FFF
 };
 
 struct bjit_config

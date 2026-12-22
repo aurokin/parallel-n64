@@ -23,6 +23,7 @@
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
 #include "r4300/cpu_time_model.h"
+#include "r4300/cpu_time_private.h"
 #include "r4300/exception.h"
 #include "r4300/fpu.h"
 #include "r4300/fpu_ops.h"
@@ -55,6 +56,7 @@ struct bjit_block
    uint32_t vaddr, paddr;
    uint32_t mapping;                /* exact entry guard, before physical address masking */
    uint32_t count;                  /* instructions, a branch's delay slot included */
+   int costed;                      /* the code adds the cost model's cycles itself */
    void *code;                      /* host code, or NULL: run by run_threaded */
    struct bjit_block *hash_next;
    struct bjit_block *page_next;    /* the other blocks on this physical page */
@@ -95,6 +97,12 @@ static int native;
 /* Blocks report their instructions to the cost model (cpu_time_model.h).
  * Decided when the engine starts; every block is made after that. */
 static int charging;
+/* The two states of kseg0 costed blocks are made for: cached or not
+ * (Config.K0). A change drops every block. */
+static int kseg0_cached;
+/* A costed block found that its code is fetched uncached now, and left with
+ * the first instruction still to run. */
+static int fetch_is_uncached;
 static struct bjit_chain_entry chain_table[1u << BJIT_CHAIN_BITS];
 
 static struct bjit_chain_entry *chain_slot(uint32_t vaddr)
@@ -388,6 +396,7 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
       insn->op = op;
       insn->addr = vaddr + 4 * n;
       insn->charge = 0;
+      insn->cost_flags = 0;
 
       if (has_delay_slot(op))
       {
@@ -408,6 +417,7 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
                slot->op = slot_op;
                slot->addr = insn->addr + 4;
                slot->charge = 0;
+               slot->cost_flags = 0;
                set_interp(slot, decode_plain(slot_op), may_store(slot_op));
                return n + 2;
             }
@@ -487,6 +497,90 @@ static void plan_charges(struct bjit_insn *insns, unsigned count)
          n = 1;
       insns[i].charge = (uint8_t)n;
       i += n;
+   }
+}
+
+/* The cost model's part of a costed block, settled when the block is made:
+ * for each instruction what cpu_time_instruction() would charge, given that
+ * its line and the one it loads or stores are in the caches. The numbers and
+ * the rules are the model's own (cpu_time_decode, cpu_time_interlock). What
+ * depends on the run is left to the code:
+ *
+ *   the first instruction        what the block before it left in the
+ *                                pipeline (bjit_env.cost_enter)
+ *   the first in each I-cache line, every load and store
+ *                                a compare with the tag, and a call when it
+ *                                is another line (cost_fetch, cost_data)
+ *   after a store in the block   the data cache is taken to be busy; an
+ *                                uncached store takes that back
+ *   COP1 arithmetic              cost_fpu where the operands matter
+ *   the interpreter's own        report themselves; their cost here is 0
+ *
+ * Nothing in a block sees the time between two instructions except the
+ * calls, so the code adds it once, at the end; a call is given its
+ * instruction and adds the part before it from here. */
+static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
+{
+   const uint32_t *const cost = cpu_time_settings.cost;
+   struct cpu_time_pipe pipe = { 0, CPU_TIME_NO_REGISTER, CPU_TIME_NO_REGISTER, 0, 0 };
+   const unsigned access = CPU_TIME_OP_LOAD | CPU_TIME_OP_STORE;
+   uint32_t total = 0;
+   unsigned i;
+   int marked = 0;
+
+   for (i = 0; i < count; ++i)
+   {
+      struct bjit_insn *insn = &insns[i];
+      struct cpu_time_op op;
+      const int after_store = i && insns[i - 1].may_store && !BJIT_IS_BRANCH(insns[i - 1].kind);
+      unsigned flags = 0;
+
+      cpu_time_decode(insn->op, &op);
+      insn->index = (uint8_t)i;
+      insn->itag = itag;
+      insn->cost = 0;
+      insn->cost_before = total;
+      if (i && !(insn->addr & 31))
+         flags |= BJIT_COST_LINE;
+      if (i == count - 1)
+         flags |= BJIT_COST_LAST;
+      if (op.flags & CPU_TIME_OP_DWORD)
+         flags |= BJIT_COST_DWORD;
+      if (op.flags & CPU_TIME_OP_LIKELY)
+         flags |= BJIT_COST_LIKELY;
+      if (!BJIT_IS_INTERP(insn->kind))
+      {
+         insn->cost = cost[CPU_TIME_P_base] + op.latency;
+         if (op.flags & CPU_TIME_OP_FPU)
+         {
+            enum cpu_timing_class cls;
+            if (cpu_time_fpu_reads_operands(insn->op))
+               flags |= BJIT_COST_FPU;
+            else
+               insn->cost += cpu_time_fpu_latency(insn->op, &cls);
+         }
+         if (i)
+            insn->cost += cpu_time_interlock(&pipe, &op);
+         if (after_store && (op.flags & access))
+         {
+            flags |= BJIT_COST_AFTER_STORE;
+            insn->cost += cost[CPU_TIME_P_store_busy];
+         }
+      }
+      if (after_store && ((flags & BJIT_COST_AFTER_STORE) || BJIT_IS_INTERP(insn->kind)))
+      {
+         insns[i - 1].cost_flags |= BJIT_COST_MARK;
+         marked = 1;
+      }
+      if (marked)
+         flags |= BJIT_COST_FLAGS_DIRTY;
+      if (i == count - 1 && insn->may_store)
+         flags |= BJIT_COST_MARK;
+      insn->cost_flags = (uint8_t)flags;
+      insn->gpr_load = pipe.gpr_load = op.gpr_load;
+      insn->fpr_load = pipe.fpr_load = op.fpr_load;
+      insn->fpu_result = pipe.fpu_result = op.fpu_result;
+      total += insn->cost;
    }
 }
 
@@ -659,15 +753,25 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
    block->paddr = paddr;
    block->mapping = mapping;
    block->count = count;
+   block->costed = 0;
    if (charging)
-      plan_charges(plan, count);
+   {
+      uint32_t itag = 0;
+      block->costed = native && BJIT_COSTS_INLINE && (bjit_config.inline_mask & BJIT_INLINE_COST)
+         && (bjit_config.inline_mask & BJIT_INLINE_TAIL) && cpu_time_code_line(vaddr, &itag);
+      if (block->costed)
+         plan_costs(plan, count, itag);
+      else
+         plan_charges(plan, count);
+   }
    memcpy(block->insns, plan, count * sizeof(plan[0]));
    block->code = NULL;
    if (native)
    {
       /* The block's own copy of the plan: host code keeps addresses in it
        * (bjit_env.charge) for as long as the block lives. */
-      block->code = bjit_backend_compile(block->insns, count, words, mapping);
+      block->code = bjit_backend_compile(block->insns, count, words, mapping,
+            block->costed ? BJIT_CODE_COSTED : charging ? BJIT_CODE_REPORTS : 0);
       if (!block->code)
          ++bjit_stats.native_failures;
    }
@@ -755,6 +859,8 @@ static void note_store(void)
  * taken after an MTC0), when the machine was told to stop, and when a block
  * was dropped. The interpreter's loop tests the same two stop conditions
  * after every instruction. */
+static void bjit_cop1_exception(void);
+
 static int must_leave(uint32_t next)
 {
    return (*pc_addr != next) | stop | exit_request | retro_stop_stepping();
@@ -830,6 +936,135 @@ static void bjit_charge(const struct bjit_insn *insns, uint32_t count)
    uint32_t i;
    for (i = 0; i < count; ++i)
       cpu_time_instruction(insns[i].addr, insns[i].op);
+}
+
+/* ---- costed blocks (bjit_env.cost_*) ---- */
+
+/* The model's state as cpu_time_instruction() finds it before `insn`. */
+static void cost_sync(const struct bjit_insn *insn)
+{
+   struct cpu_time_state *const s = &cpu_time_state;
+
+   if (insn->index)
+   {
+      const struct bjit_insn *const before = insn - 1;
+
+      if ((insn->cost_flags & BJIT_COST_AFTER_STORE) && !(s->pipe.flags & CPU_TIME_PIPE_CACHED_STORE))
+         s->now += cpu_time_settings.cost[CPU_TIME_P_store_busy];   /* cost_resume, cost_data */
+      s->now += insn->cost_before;
+      cpu_time_totals.instructions += insn->index;
+      s->pipe.gpr_load = before->gpr_load;
+      s->pipe.fpr_load = before->fpr_load;
+      s->pipe.fpu_result = before->fpu_result;
+      if (!(before->cost_flags & BJIT_COST_MARK))
+         s->pipe.flags = before->cost_flags & BJIT_COST_LIKELY ? CPU_TIME_PIPE_LIKELY : 0;
+      s->pipe.pc = before->addr;
+   }
+   else if (BJIT_IS_INTERP(insn->kind))
+      return;   /* nothing has happened: the state is as the block found it */
+   /* The code has fetched the line of an inline instruction; one that the
+    * interpreter runs fetches its own. */
+   s->fetch.line = (BJIT_IS_INTERP(insn->kind) ? insn->addr - 4 : insn->addr) >> 5;
+   s->fetch.valid = s->fetch.cached = 1;
+}
+
+/* After the interpreter ran `insn` and fell through: back to what the code
+ * of the next instruction expects. Nonzero if the block has to leave. */
+static int cost_resume(const struct bjit_insn *insn)
+{
+   struct cpu_time_state *const s = &cpu_time_state;
+   const struct bjit_insn *const next = insn + 1;
+   const int cached_store = s->pipe.flags & CPU_TIME_PIPE_CACHED_STORE;
+
+   if (insn->cost_flags & BJIT_COST_LAST)
+      return 1;
+   /* A CACHE instruction may have hit this very line. */
+   if (!(next->cost_flags & BJIT_COST_LINE) && !cpu_time_fetch_line(next->addr))
+      return 1;
+   s->pipe.gpr_load = 0;
+   s->pipe.fpr_load = s->pipe.fpu_result = CPU_TIME_NO_REGISTER;
+   s->pipe.flags = insn->cost_flags & BJIT_COST_MARK ? cached_store : 0;
+   if ((next->cost_flags & BJIT_COST_AFTER_STORE) && !cached_store)
+      s->now -= cpu_time_settings.cost[CPU_TIME_P_store_busy];
+   s->now -= insn->cost_before + insn->cost;
+   cpu_time_totals.instructions -= insn->index + 1;
+   return 0;
+}
+
+static int cost_enter(const struct bjit_insn *insn)
+{
+   if (cpu_time_enter(insn->addr, insn->op))
+      return 1;
+   fetch_is_uncached = 1;
+   return 0;
+}
+
+static int cost_step(const struct bjit_insn *insn)
+{
+   cost_sync(insn);
+   *pc_addr = insn->addr;
+   pure_interpreter_step();
+   if (insn->may_store)
+      note_store();
+   if (insn->kind == BJ_INTERP_END || BJIT_IS_BRANCH(insn->kind) || must_leave(insn->addr + 4))
+      return 1;
+   return cost_resume(insn);
+}
+
+static void cost_slot(const struct bjit_insn *insn)
+{
+   cost_sync(insn);
+   *pc_addr = insn->addr;
+   g_dev.r4300.delay_slot = 1;
+   pure_interpreter_step();
+   if (insn->may_store)
+      note_store();
+}
+
+static void cost_fetch(const struct bjit_insn *insn, uint32_t unused)
+{
+   struct cpu_time_state *const s = &cpu_time_state;
+   uint32_t early = 0;
+
+   (void)unused;
+   if ((insn->cost_flags & BJIT_COST_AFTER_STORE) && !(s->pipe.flags & CPU_TIME_PIPE_CACHED_STORE))
+      early = cpu_time_settings.cost[CPU_TIME_P_store_busy];
+   s->now += insn->cost_before + early;
+   s->fetch.valid = 0;   /* it still names a line the code has left */
+   cpu_time_fetch_line(insn->addr);
+   s->now -= insn->cost_before + early;
+}
+
+static void cost_data(const struct bjit_insn *insn, uint32_t vaddr)
+{
+   struct cpu_time_state *const s = &cpu_time_state;
+   const uint32_t busy = cpu_time_settings.cost[CPU_TIME_P_store_busy];
+   const uint32_t lag = insn->cost_before + insn->cost;
+   int cached_store;
+
+   s->now += lag;
+   if (!(insn->cost_flags & BJIT_COST_AFTER_STORE))
+      s->pipe.flags = 0;
+   else if (s->pipe.flags & CPU_TIME_PIPE_CACHED_STORE)
+      s->now -= busy;   /* it is in `cost`; the model decides now */
+   cached_store = cpu_time_access(vaddr, BJIT_IS_STORE(insn->kind),
+         (insn->cost_flags & BJIT_COST_DWORD) != 0);
+   s->pipe.flags = cached_store && (insn->cost_flags & BJIT_COST_MARK) ? CPU_TIME_PIPE_CACHED_STORE : 0;
+   if (!cached_store && !(insn->cost_flags & BJIT_COST_LAST) && (insn[1].cost_flags & BJIT_COST_AFTER_STORE))
+      s->now -= busy;
+   s->now -= lag;
+}
+
+static void cost_cop1_exception(const struct bjit_insn *insn)
+{
+   struct cpu_time_state *const s = &cpu_time_state;
+
+   s->now += insn->cost_before + insn->cost;
+   cpu_time_totals.instructions += insn->index + 1;
+   s->fetch.line = insn->addr >> 5;
+   s->fetch.valid = s->fetch.cached = 1;
+   s->pipe.pc = insn->addr;
+   bjit_cop1_exception();   /* clears the rest of the pipeline */
 }
 
 /* The end of a branch, after its delay slot: DECLARE_JUMP from the call to
@@ -967,7 +1202,23 @@ void bjit_execute(void)
       struct bjit_block *block;
       if (dead_blocks)
          release_dead_blocks();
+      if (charging)
+      {
+         const int cached = (g_cp0_regs[CP0_CONFIG_REG] & 7) != 2;
+         if (cached != kseg0_cached)
+         {
+            kseg0_cached = cached;
+            invalidate_everything();
+            release_dead_blocks();
+         }
+      }
       block = find_block(*pc_addr);
+      /* A line first fetched uncached stays so for the model until another
+       * one is fetched, whatever has changed since. */
+      if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid
+                  && !cpu_time_state.fetch.cached && cpu_time_state.fetch.line == *pc_addr >> 5)))
+         block = NULL;
+      fetch_is_uncached = 0;
       if (!block)
       {
          ++bjit_stats.interpreter_steps;
@@ -1059,10 +1310,19 @@ void bjit_init(void)
    env.slow_slot = charging ? bjit_slot_charged : bjit_slot;
    env.slow_slot_store = charging ? bjit_slot_store_charged : bjit_slot_store;
    env.charge = bjit_charge;
-   /* The inline tail and the chain add Count from the distance PC moved.
-    * Under the cost model every branch ends through bjit_branch_tail, where
-    * cp0_update_count() gives Count what the model charged. */
-   env.inline_tail = !charging && (bjit_config.inline_mask & BJIT_INLINE_TAIL) != 0;
+   env.cost_enter = cost_enter;
+   env.cost_step = cost_step;
+   env.cost_slot = cost_slot;
+   env.cost_fetch = cost_fetch;
+   env.cost_data = cost_data;
+   env.cost_fpu = cpu_time_charge_fpu;
+   env.cost_cop1_exception = cost_cop1_exception;
+   env.cost_state = &cpu_time_state;
+   env.cost_instructions = &cpu_time_totals.instructions;
+   env.mapping_generation = &tlb_mapping_generation;
+   kseg0_cached = 1;
+   fetch_is_uncached = 0;
+   env.inline_tail = (bjit_config.inline_mask & BJIT_INLINE_TAIL) != 0;
    env.count = &g_cp0_regs[CP0_COUNT_REG];
    env.last_addr = &last_addr;
    env.next_interrupt = &next_interrupt;

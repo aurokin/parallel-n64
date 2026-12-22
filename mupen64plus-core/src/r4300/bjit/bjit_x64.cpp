@@ -5,6 +5,7 @@
  *         addressed from it by a 32-bit displacement
  *   r15   RDRAM
  *   r14   where a block jumps to leave
+ *   ebp   in a costed block, the virtual address of a mapped access
  *   r12d  a branch's condition, r13d a register jump's target: both must
  *         survive the delay slot, which may call the interpreter
  *   rax, rcx, rdx are scratch; rsi, rdi and r8-r11 hold the register
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "bjit_emit.h"
+#include "r4300/cpu_time_private.h"
 
 using namespace asmjit;
 
@@ -82,6 +84,10 @@ struct Backend
    int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
    int32_t tlb_lut_r, tlb_lut_w, rdram_store_handler;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain, source_changed;
+   int32_t cost_state, cost_instructions, mapping_generation;
+   /* cost_fetch and cost_data behind a stub that keeps every register the
+    * block may have in use (build_cost_stub). */
+   void *cost_fetch_stub = nullptr, *cost_data_stub = nullptr;
 };
 
 Backend *backend;
@@ -103,7 +109,8 @@ inline uint32_t uimm_of(uint32_t op) { return (uint16_t)op; }
 class BlockEmitter
 {
 public:
-   BlockEmitter(x86::Assembler &assembler, const Backend &b) : a(assembler), be(b) {}
+   BlockEmitter(x86::Assembler &assembler, const Backend &b, unsigned flags) : a(assembler), be(b),
+      reports((flags & BJIT_CODE_REPORTS) != 0), costed((flags & BJIT_CODE_COSTED) != 0) {}
 
    void emit(const bjit_insn *insns, unsigned count,
       const uint32_t *words, uint32_t mapping)
@@ -124,11 +131,14 @@ public:
       }
       if (be.env.check_source)
          check_source(insns, count, words, source_changed);
+      if (costed && !BJIT_IS_INTERP(insns[0].kind))
+         cost_entry(insns[0]);
 
       for (unsigned i = 0; i < count && falls_through; ++i)
       {
          const bjit_insn &insn = insns[i];
          charge(insn);
+         cost_line(insn);
          if (BJIT_IS_BRANCH(insn.kind))
          {
             branch(insn, insns[i + 1]);
@@ -151,10 +161,20 @@ public:
             plain(insn, false, Label());
       }
       if (falls_through)
+      {
+         if (costed)
+            cost_leave(insns[count - 1]);
          set_pc(end);
+      }
       a.bind(leave);
       a.jmp(x86::r14);
 
+      if (cost_entry_used)
+         cost_entry_cold(insns[0]);
+      for (const MappedAccess &access : mapped_accesses)
+         mapped_access(access);
+      for (const CostCall &cold : cost_calls)
+         cost_call(cold);
       for (const SlowPath &slow : slow_paths)
          slow_path(slow);
       for (const Cop1Failure &failure : cop1_failures)
@@ -225,14 +245,39 @@ private:
     * set PC itself (to an exception vector, if the slot raised one). */
    struct CTail
    {
-      const bjit_insn *insn;
+      const bjit_insn *insn, *slot;
       Label set_pc, entry;
       uint32_t after;
       Taken taken;
    };
 
+   /* A costed block's call to cost_fetch or cost_data, out of line. `vaddr`
+    * is the register with the address, for cost_data. */
+   struct CostCall
+   {
+      const bjit_insn *insn;
+      Label entry, resume;
+      x86::Gp vaddr;
+      bool data;
+   };
+
+   /* A costed block's load or store through the TLB, out of line. */
+   struct MappedAccess
+   {
+      const bjit_insn *insn;
+      Label entry, resume, slow;
+      bool store, unaligned;
+      unsigned size;
+   };
+
    x86::Assembler &a;
    const Backend &be;
+   /* How the block pays the cost model: BJIT_CODE_*. */
+   const bool reports, costed;
+   Label cost_cold, cost_ready;
+   bool cost_entry_used = false;
+   std::vector<CostCall> cost_calls;
+   std::vector<MappedAccess> mapped_accesses;
    Label leave, event;
    bool event_used = false;
    std::vector<SlowPath> slow_paths;
@@ -366,9 +411,188 @@ private:
       forget_cache();
    }
 
+   /* ---- costed blocks (bjit_insn.cost_flags, bjit_env.cost_*) ---- */
+
+   int32_t cost_field(size_t offset) const { return be.cost_state + (int32_t)offset; }
+   x86::Mem cost32(size_t offset) const { return state32(cost_field(offset)); }
+   x86::Mem cost64(size_t offset) const { return x86::qword_ptr(x86::rbx, cost_field(offset)); }
+
+   x86::Mem itag(uint32_t addr) const
+   {
+      return cost32(offsetof(struct cpu_time_state, itag) + 4 * ((addr >> 5) & (CPU_TIME_ICACHE_LINES - 1)));
+   }
+
+   /* The block starts with a clean pipeline, in a line that is in the
+    * I-cache, and for mapped code in the page whose lookup the model did
+    * last; or cost_enter does what else there is to do. */
+   void cost_entry(const bjit_insn &insn)
+   {
+      cost_entry_used = true;
+      cost_cold = a.new_label();
+      cost_ready = a.new_label();
+      if ((insn.addr & 0xC0000000u) != 0x80000000u)
+      {
+         a.cmp(cost32(offsetof(struct cpu_time_state, fetch_vpn)), (int32_t)(insn.addr >> 12));
+         a.jne(cost_cold);
+         a.mov(x86::eax, state32(be.mapping_generation));
+         a.cmp(cost32(offsetof(struct cpu_time_state, fetch_generation)), x86::eax);
+         a.jne(cost_cold);
+      }
+      a.cmp(cost32(offsetof(struct cpu_time_state, pipe)), (int32_t)CPU_TIME_PIPE_CLEAN);
+      a.jne(cost_cold);
+      a.cmp(itag(insn.addr), (int32_t)insn.itag);
+      a.jne(cost_cold);
+      a.bind(cost_ready);
+   }
+
+   void cost_entry_cold(const bjit_insn &insn)
+   {
+      a.bind(cost_cold);
+      a.mov(kArgs[0], (uint64_t)(uintptr_t)&insn);
+      call((const void *)be.env.cost_enter);
+      a.test(x86::eax, x86::eax);
+      a.jnz(cost_ready);
+      a.jmp(x86::r14);
+   }
+
+   /* An instruction that starts an I-cache line. Between instructions, so
+    * only the register cache is in use. */
+   void cost_line(const bjit_insn &insn)
+   {
+      if (!costed || !(insn.cost_flags & BJIT_COST_LINE) || BJIT_IS_INTERP(insn.kind))
+         return;
+      CostCall cold = { &insn, a.new_label(), a.new_label(), x86::eax, false };
+      a.cmp(itag(insn.addr), (int32_t)insn.itag);
+      a.jne(cold.entry);
+      a.bind(cold.resume);
+      cost_calls.push_back(cold);
+   }
+
+   /* A load or store that will be done inline, at `vaddr`, with its
+    * physical address in kseg0 form in eax, or, for kseg0 and kseg1, still
+    * that address. The D-cache is tagged with kseg0 addresses
+    * (CPU_TIME_DTAG), so a kseg1 address matches no tag. rcx and rdx go. */
+   void cost_access(const bjit_insn &insn, bool store, const x86::Gp &vaddr, const Label &resume)
+   {
+      CostCall cold = { &insn, a.new_label(), resume, vaddr, true };
+      if (vaddr != x86::eax)
+      {
+         /* Mapped: a page the model knows to be cached. */
+         a.mov(x86::ecx, vaddr);
+         a.shr(x86::ecx, 12);
+         a.movzx(x86::edx, x86::cl);
+         static_assert(CPU_TIME_DATA_PAGES == 256, "the index is the page's low byte");
+         a.cmp(x86::dword_ptr(x86::rbx, x86::rdx, 2, cost_field(offsetof(struct cpu_time_state, data_pages))), x86::ecx);
+         a.jne(cold.entry);
+         a.mov(x86::edx, state32(be.mapping_generation));
+         a.cmp(cost32(offsetof(struct cpu_time_state, data_generation)), x86::edx);
+         a.jne(cold.entry);
+      }
+      a.mov(x86::ecx, vaddr);
+      a.shr(x86::ecx, 4);
+      a.mov(x86::edx, x86::eax);
+      a.and_(x86::ecx, CPU_TIME_DCACHE_LINES - 1);
+      a.and_(x86::edx, -4096);
+      a.cmp(x86::dword_ptr(x86::rbx, x86::rcx, 2, cost_field(offsetof(struct cpu_time_state, dtag))), x86::edx);
+      a.jne(cold.entry);
+      if (store)
+      {
+         a.mov(x86::byte_ptr(x86::rbx, x86::rcx, 0, cost_field(offsetof(struct cpu_time_state, ddirty))), 1);
+         if (insn.cost_flags & BJIT_COST_MARK)
+            a.mov(x86::byte_ptr(x86::rbx, cost_field(offsetof(struct cpu_time_state, pipe)
+                        + offsetof(cpu_time_pipe, flags))), CPU_TIME_PIPE_CACHED_STORE);
+      }
+      cost_calls.push_back(cold);
+   }
+
+   void cost_call(const CostCall &cold)
+   {
+      a.bind(cold.entry);
+      a.push(x86::rax);
+      if (cold.data)
+         a.mov(x86::edx, cold.vaddr);
+      a.mov(x86::rcx, (uint64_t)(uintptr_t)cold.insn);
+      a.mov(x86::rax, (uint64_t)(uintptr_t)(cold.data ? be.cost_data_stub : be.cost_fetch_stub));
+      a.call(x86::rax);
+      a.pop(x86::rax);
+      a.jmp(cold.resume);
+   }
+
+   /* translate() and the cost of the access, which the model looks up by
+    * the virtual address. */
+   void mapped_access(const MappedAccess &access)
+   {
+      a.bind(access.entry);
+      a.mov(x86::ebp, x86::eax);
+      translate(access.store, access.unaligned, access.size, access.slow);
+      if (access.store)
+         code_page_test(access.slow);
+      cost_access(*access.insn, access.store, x86::ebp, access.resume);
+      a.jmp(access.resume);
+   }
+
+   /* No block was made from the page the store at eax writes. */
+   void code_page_test(const Label &otherwise)
+   {
+      a.mov(x86::ecx, x86::eax);
+      a.and_(x86::ecx, 0x7FFFFF);
+      a.shr(x86::ecx, 12);
+      a.cmp(x86::byte_ptr(x86::rbx, x86::rcx, 0, be.code_page), 0);
+      a.jne(otherwise);
+   }
+
+   /* The state the model has after `last`, the last instruction of the block
+    * that ran, all but its time. What the block found clean or left so is
+    * not written again; a store has left its own mark. */
+   void cost_state_after(const bjit_insn &last)
+   {
+      const uint32_t word = CPU_TIME_PIPE_WORD(last.gpr_load, last.fpr_load, last.fpu_result,
+            last.cost_flags & BJIT_COST_LIKELY ? CPU_TIME_PIPE_LIKELY : 0);
+      if (!(last.cost_flags & BJIT_COST_MARK)
+            && (word != CPU_TIME_PIPE_CLEAN || (last.cost_flags & BJIT_COST_FLAGS_DIRTY)))
+         a.mov(cost32(offsetof(struct cpu_time_state, pipe)), (int32_t)word);
+      a.mov(cost32(offsetof(struct cpu_time_state, pipe) + offsetof(cpu_time_pipe, pc)), (int32_t)last.addr);
+      a.mov(cost32(offsetof(struct cpu_time_state, fetch) + offsetof(cpu_time_fetch, line)), (int32_t)(last.addr >> 5));
+      a.mov(cost32(offsetof(struct cpu_time_state, fetch) + offsetof(cpu_time_fetch, valid)), 0x00010001);
+      a.add(x86::qword_ptr(x86::rbx, be.cost_instructions), last.index + 1);
+   }
+
+   /* The same with its time: everything as the interpreter would have it. */
+   void cost_leave(const bjit_insn &last)
+   {
+      cost_state_after(last);
+      a.add(cost64(offsetof(struct cpu_time_state, now)), (int32_t)(last.cost_before + last.cost));
+   }
+
+   /* cost_state_after, the block's cycles, and cpu_time_fold(). Leaves Count
+    * in eax. `folded` is even, so what is left of `now` is its low bit. */
+   void cost_fold(const bjit_insn &last)
+   {
+      const x86::Gp rax = x86::rax, rdx = x86::rdx;
+      cost_state_after(last);
+      a.mov(rdx, cost64(offsetof(struct cpu_time_state, now)));
+      a.add(rdx, (int32_t)(last.cost_before + last.cost));
+      a.mov(cost64(offsetof(struct cpu_time_state, now)), rdx);
+      a.mov(rax, rdx);
+      a.and_(rdx, -2);
+      a.sub(rax, cost64(offsetof(struct cpu_time_state, folded)));
+      a.mov(cost64(offsetof(struct cpu_time_state, folded)), rdx);
+      a.shr(rax, 1);
+      a.add(x86::eax, state32(be.count));
+      a.mov(state32(be.count), x86::eax);
+   }
+
    /* The interpreter's instruction at insn.addr. eax: nonzero to leave. */
    void interpreter_call(const bjit_insn &insn)
    {
+      if (costed)
+      {
+         a.mov(kArgs[0], (uint64_t)(uintptr_t)&insn);
+         call((const void *)be.env.cost_step);
+         pc_known = false;
+         forget_cache();
+         return;
+      }
       set_pc(insn.addr);
       a.mov(kArg0, insn.addr + 4);
       call(insn.may_store ? (const void *)be.env.step_store : (const void *)be.env.step);
@@ -630,6 +854,16 @@ private:
       a.jz(slow.entry);
    }
 
+   /* A latency that depends on the operands. The instruction's own call
+    * follows, so the register cache is about to go anyway. */
+   void cost_fpu(const bjit_insn &insn)
+   {
+      if (!costed || !(insn.cost_flags & BJIT_COST_FPU))
+         return;
+      a.mov(kArgs[0].r32(), insn.op);
+      call((const void *)be.env.cost_fpu);
+   }
+
    /* The pointer for FPU register `index` in one of the view tables. */
    void fpr_pointer(const x86::Gp &dst, int32_t table, unsigned index)
    {
@@ -708,10 +942,25 @@ private:
    void cop1_branch(const Cop1Branch &branch)
    {
       a.bind(branch.entry);
+      if (costed)
+      {
+         a.mov(kArgs[0], (uint64_t)(uintptr_t)branch.insn);
+         call((const void *)be.env.cost_step);
+         a.jmp(leave);
+         return;
+      }
       a.mov(pc(), branch.insn->addr);
       a.mov(kArg0, 1);   /* no PC matches: the step always reports a leave */
       call((const void *)be.env.slow_step);
       a.jmp(leave);
+   }
+
+   /* The exception itself, with the model's state after the instruction. */
+   void cop1_exception(const Cop1Failure &failure)
+   {
+      if (costed)
+         a.mov(kArgs[0], (uint64_t)(uintptr_t)failure.insn);
+      call(costed ? (const void *)be.env.cost_cop1_exception : (const void *)be.env.cop1_exception);
    }
 
    void cop1_failure(const Cop1Failure &failure)
@@ -721,12 +970,12 @@ private:
       if (failure.in_slot)
       {
          a.mov(state32(be.delay_slot), 1);
-         call((const void *)be.env.cop1_exception);
+         cop1_exception(failure);
          a.jmp(failure.slot_join);
       }
       else
       {
-         call((const void *)be.env.cop1_exception);
+         cop1_exception(failure);
          a.jmp(leave);
       }
    }
@@ -752,6 +1001,7 @@ private:
    {
       const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
       cu1_guard(slow);
+      cost_fpu(insn);
       a.mov(kArgs[0].r32(), insn.op);
       call(insn.kind == BJ_FCONVERT ? (const void *)be.env.fpu_convert : (const void *)be.env.fpu_compare);
       forget_cache();
@@ -775,6 +1025,7 @@ private:
       const bool single = insn.kind == BJ_FARITH_S;
       const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
       cu1_guard(slow);
+      cost_fpu(insn);
 
       fpr_pointer(x86::rax, single ? be.fpr_fs_simple : be.fpr_double, fs);
       if (single) a.mov(kArgs[1].r32(), x86::dword_ptr(x86::rax));
@@ -1008,7 +1259,23 @@ private:
       }
       a.mov(ecx, eax);
       a.shr(ecx, 16);
-      if (!be.env.inline_mapped)
+      if (costed)
+      {
+         /* The checks first: from cost_access on the instruction is paid
+          * for, and nothing after it may give up. */
+         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, store, unaligned, size };
+         if (be.env.inline_mapped)
+         {
+            access.entry = a.new_label();
+            mapped_accesses.push_back(access);
+         }
+         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.entry);
+         if (store)
+            code_page_test(slow.entry);
+         cost_access(insn, store, x86::eax, access.resume);
+         a.bind(access.resume);
+      }
+      else if (!be.env.inline_mapped)
          rdram_handlers(store, unaligned, size, slow.entry);
       else
       {
@@ -1021,7 +1288,7 @@ private:
       }
       a.and_(eax, 0x7FFFFF);
 
-      if (store)
+      if (store && !costed)
       {
          a.mov(ecx, eax);
          a.shr(ecx, 12);
@@ -1323,6 +1590,19 @@ private:
    {
       const bjit_insn &insn = *slow.insn;
       a.bind(slow.entry);
+      if (costed)
+      {
+         a.mov(kArgs[0], (uint64_t)(uintptr_t)&insn);
+         call(slow.in_slot ? (const void *)be.env.cost_slot : (const void *)be.env.cost_step);
+         if (!slow.in_slot)
+         {
+            a.test(x86::eax, x86::eax);
+            a.jnz(leave);
+            reload(slow.resume_map);
+         }
+         a.jmp(slow.resume);
+         return;
+      }
       if (!slow.pc_is_current)
          a.mov(pc(), insn.addr);
       if (slow.in_slot)
@@ -1408,26 +1688,36 @@ private:
        * runs, once the condition is out of the flags, and after the link
        * register is written, as the slot finds it. */
       charge(slot);
+      cost_line(slot);
 
       if (slot.kind == BJ_INTERP)
       {
-         set_pc(slot.addr);
-         a.mov(state32(be.delay_slot), 1);
-         call(slot.may_store ? (const void *)be.env.slot_store : (const void *)be.env.slot);
+         if (costed)
+         {
+            a.mov(kArgs[0], (uint64_t)(uintptr_t)&slot);
+            call((const void *)be.env.cost_slot);
+         }
+         else
+         {
+            set_pc(slot.addr);
+            a.mov(state32(be.delay_slot), 1);
+            call(slot.may_store ? (const void *)be.env.slot_store : (const void *)be.env.slot);
+         }
          c_tail_call(insn, slot_taken);
       }
       else
       {
          CTail tail;
          tail.insn = &insn;
+         tail.slot = &slot;
          tail.set_pc = a.new_label();
          tail.entry = a.new_label();
          tail.after = after;
          tail.taken = slot_taken;
          plain(slot, true, tail.entry);
-         if (be.env.inline_tail)
+         if (be.env.inline_tail && !reports)
          {
-            inline_tail(insn, after, slot_taken, tail.set_pc);
+            inline_tail(insn, slot, after, slot_taken, tail.set_pc);
             c_tails.push_back(tail);
          }
          else
@@ -1438,8 +1728,8 @@ private:
       {
          /* Not taken: the slot is skipped. */
          a.bind(skipped);
-         if (be.env.inline_tail)
-            inline_tail(insn, after, Taken::kNo, Label());
+         if (be.env.inline_tail && !reports)
+            inline_tail(insn, insn, after, Taken::kNo, Label());
          else
          {
             a.mov(pc(), after);
@@ -1452,6 +1742,8 @@ private:
    void c_tail(const CTail &tail)
    {
       a.bind(tail.set_pc);
+      if (costed)
+         cost_leave(*tail.slot);
       a.mov(pc(), tail.after);
       a.bind(tail.entry);
       c_tail_call(*tail.insn, tail.taken);
@@ -1473,15 +1765,16 @@ private:
     * exception in an earlier delay slot still holds back (skip_jump), and a
     * register jump to an unaligned address.
     *
-    * Count advances by the instructions since last_addr, PC and last_addr
-    * become the next address, and a due event is taken through the
+    * Count advances by the instructions since last_addr, or in a costed
+    * block by what they cost, up to `last`, the last one that ran. PC and
+    * last_addr become the next address, and a due event is taken through the
     * interpreter's function. Otherwise the next block is entered directly
     * if the chain table has it. Nothing can have dropped a block or asked
     * to stop since this block last checked: the only C code that runs
     * inline without that check is the COP1 arithmetic, conversions and
     * compares (bjit_env.fpu_*), which change FCR31 and fd and nothing
     * else. */
-   void inline_tail(const bjit_insn &insn, uint32_t after, Taken taken, const Label &general)
+   void inline_tail(const bjit_insn &insn, const bjit_insn &last, uint32_t after, Taken taken, const Label &general)
    {
       const x86::Gp eax = x86::eax;
 
@@ -1495,12 +1788,17 @@ private:
             a.jnz(general);
          }
       }
-      a.mov(eax, after);
-      a.sub(eax, state32(be.last_addr));
-      a.shr(eax, 2);
-      a.imul(eax, state32(be.count_per_op));
-      a.add(eax, state32(be.count));
-      a.mov(state32(be.count), eax);
+      if (costed)
+         cost_fold(last);
+      else
+      {
+         a.mov(eax, after);
+         a.sub(eax, state32(be.last_addr));
+         a.shr(eax, 2);
+         a.imul(eax, state32(be.count_per_op));
+         a.add(eax, state32(be.count));
+         a.mov(state32(be.count), eax);
+      }
 
       if (taken == Taken::kByFlag)
       {
@@ -1564,6 +1862,37 @@ private:
          a.jmp(x86::r14);
    }
 };
+
+/* Called with a bjit_insn in rcx and an address in edx, and the stack one
+ * push past a block's (BlockEmitter::cost_call): passes both to
+ * `function` and keeps the register cache. */
+bool build_cost_stub(Backend &b, void (*function)(const struct bjit_insn *, uint32_t), void **stub)
+{
+   CodeHolder code;
+   FailureFlag failure;
+   if (code.init(b.runtime.environment(), b.runtime.cpu_features()) != Error::kOk)
+      return false;
+   code.set_error_handler(&failure);
+   x86::Assembler a(&code);
+   static_assert(kCacheSize % 2 == 0, "the pushes keep the stack aligned");
+   for (int i = 0; i < kCacheSize; ++i)
+      a.push(kCache[i]);
+#if defined(_WIN32)
+   a.sub(x86::rsp, 32);   /* the arguments are where the caller wants them */
+#else
+   a.mov(x86::rdi, x86::rcx);
+   a.mov(x86::esi, x86::edx);
+#endif
+   a.mov(x86::rax, (uint64_t)(uintptr_t)function);
+   a.call(x86::rax);
+#if defined(_WIN32)
+   a.add(x86::rsp, 32);
+#endif
+   for (int i = kCacheSize - 1; i >= 0; --i)
+      a.pop(kCache[i]);
+   a.ret();
+   return !failure.failed && b.runtime.add(stub, &code) == Error::kOk && *stub;
+}
 
 /* void enter(void *code): saves what the convention above uses, sets rbx,
  * r15 and r14, and jumps to the block with the stack aligned for a call
@@ -1642,6 +1971,10 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
       ok = displacement(env->reg + kBaseReg, env->tlb_lut_r + ((1u << 20) - 1), &last_page)
         && displacement(env->reg + kBaseReg, env->rdram_store_handler + 3, &last_gate);
    }
+   ok = ok && displacement(env->reg + kBaseReg, env->cost_state, &b->cost_state)
+     && displacement(env->reg + kBaseReg, env->cost_state + 1, &b->mapping_generation)
+     && displacement(env->reg + kBaseReg, env->cost_instructions, &b->cost_instructions)
+     && displacement(env->reg + kBaseReg, env->mapping_generation, &b->mapping_generation);
    b->chain = 0;
    if (ok && env->chain)
    {
@@ -1653,7 +1986,8 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
    for (int i = 0; i < 4 && ok; ++i)
       ok = displacement(env->reg + kBaseReg, env->readmem[i], &b->readmem[i])
         && displacement(env->reg + kBaseReg, env->writemem[i], &b->writemem[i]);
-   if (!ok || !build_trampoline(*b))
+   if (!ok || !build_trampoline(*b) || !build_cost_stub(*b, env->cost_fetch, &b->cost_fetch_stub)
+         || !build_cost_stub(*b, env->cost_data, &b->cost_data_stub))
    {
       delete b;
       return 0;
@@ -1669,7 +2003,7 @@ extern "C" void bjit_backend_shutdown(void)
 }
 
 extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
-      const uint32_t *words, uint32_t mapping)
+      const uint32_t *words, uint32_t mapping, unsigned flags)
 {
    CodeHolder code;
    FailureFlag failure;
@@ -1680,7 +2014,7 @@ extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned co
       return nullptr;
    code.set_error_handler(&failure);
    x86::Assembler a(&code);
-   BlockEmitter(a, *backend).emit(insns, count, words, mapping);
+   BlockEmitter(a, *backend, flags).emit(insns, count, words, mapping);
    if (failure.failed || backend->runtime.add(&entry, &code) != Error::kOk)
       return nullptr;
    return entry;

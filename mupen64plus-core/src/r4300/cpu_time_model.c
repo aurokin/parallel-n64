@@ -84,7 +84,6 @@ static void charge(enum cpu_timing_bucket bucket, uint64_t pclock)
 {
    (void)bucket;
    cm.now += pclock;
-   cpu_time_totals.pclock += pclock;
    CPU_TIMING_OBSERVE_CHARGE(bucket, pclock);
 }
 
@@ -205,7 +204,7 @@ int cpu_time_configure(const char *setting, char *error, size_t error_size)
       }
    }
    memset(&cpu_time_totals, 0, sizeof(cpu_time_totals));
-   cm.now = cm.folded = 0;
+   cm.now = cm.folded = cm.uncharged = 0;
    /* The chunk comes and goes with the switch, here, so that the size of a
     * state is known from content load on. */
    savestate_cpu_time_get = cpu_time_settings.requested ? cpu_time_savestate_write : NULL;
@@ -256,12 +255,17 @@ unsigned int cpu_time_count_step(void)
 
 static void forget_state(void)
 {
-   const uint64_t now = cm.now;
+   const uint64_t now = (cm.now + 1) & ~UINT64_C(1), uncharged = cm.uncharged + (now - cm.now);
+   unsigned i;
 
    memset(&cm, 0, sizeof(cm));
    cm.now = cm.folded = now;
+   cm.uncharged = uncharged;
    clear_pipeline();
-   cm.itlb[0] = cm.itlb[1] = UINT32_MAX;
+   for (i = 0; i < DCACHE_LINES; ++i)
+      cm.dtag[i] = CPU_TIME_DTAG(0, 0);
+   cm.itlb[0] = cm.itlb[1] = cm.fetch_vpn = UINT32_MAX;
+   memset(cm.data_pages, 0xFF, sizeof(cm.data_pages));
    cm.fetch_page.vpn = cm.data_page.vpn = UINT32_MAX;
 }
 
@@ -278,9 +282,14 @@ void cpu_time_poweron(void)
 #endif
 }
 
+static void total_pclock(void)
+{
+   cpu_time_totals.pclock = cm.now - cm.uncharged;
+}
+
 void cpu_time_log_session(void)
 {
-   const uint64_t charged = cpu_time_totals.pclock;
+   const uint64_t charged = cm.now - cm.uncharged;
    const uint64_t steps = cpu_time_totals.instructions + cpu_time_totals.nullified;
 
    if (!cpu_time_driving)
@@ -301,6 +310,7 @@ void cpu_time_fold(void)
 
    g_cp0_regs[CP0_COUNT_REG] += (uint32_t)(pending >> 1);
    cm.folded += pending & ~UINT64_C(1);
+   total_pclock();
 }
 
 void cpu_time_idle_skip(uint32_t count)
@@ -311,6 +321,7 @@ void cpu_time_idle_skip(uint32_t count)
    CPU_TIMING_OBSERVE_IDLE_SKIP(count);
    cpu_time_totals.idle_pclock += pclock;
    cm.now += pclock;
+   cm.uncharged += pclock;
    /* The interpreter added `count` to Count itself. */
    if (cpu_time_driving)
       cm.folded += pclock;
@@ -487,6 +498,8 @@ static void fetch_new_line(uint32_t pc)
       }
       else
          cm.itlb_oldest = cm.itlb[0] == vpn;
+      cm.fetch_vpn = cached ? vpn : UINT32_MAX;
+      cm.fetch_generation = tlb_mapping_generation;
    }
    cm.fetch.valid = 1;
    cm.fetch.line = pc >> 5;
@@ -540,7 +553,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
    if (cached)
    {
       const unsigned index = (vaddr >> 4) & (DCACHE_LINES - 1);
-      const uint32_t tag = ((paddr >> 12) << 1) | 1;
+      const uint32_t tag = CPU_TIME_DTAG(paddr >> 12, 1);
 
       if (cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE)
       {
@@ -550,7 +563,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
       CPU_TIMING_OBSERVE_EVENT(store ? CT_E_DCACHE_STORE : CT_E_DCACHE_LOAD);
       if (cm.dtag[index] != tag)
       {
-         const int evicts_dirty = (cm.dtag[index] & 1) && cm.ddirty[index];
+         const int evicts_dirty = !(cm.dtag[index] & CPU_TIME_DTAG_INVALID) && cm.ddirty[index];
 
          CPU_TIMING_OBSERVE_EVENT(store ? CT_E_DCACHE_STORE_MISS : CT_E_DCACHE_LOAD_MISS);
          write_buffer_flush();
@@ -588,7 +601,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
 
 static void dcache_write_back(unsigned index)
 {
-   if ((cm.dtag[index] & 1) && cm.ddirty[index])
+   if (!(cm.dtag[index] & CPU_TIME_DTAG_INVALID) && cm.ddirty[index])
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_CACHE_OP_WRITEBACK);
       line_write_back();
@@ -605,25 +618,24 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
    const uint32_t taglo = g_cp0_regs[CP0_TAGLO_REG];
    /* TagLo: PTagLo in bits 27:8 is physical address bits 31:12, PState in
     * bits 7:6 is valid when its upper bit is set. */
-   const uint32_t stored_tag = (((taglo >> 8) & UINT32_C(0xFFFFF)) << 1) | ((taglo >> 7) & 1);
-   uint32_t paddr = 0, tag = 0;
+   const uint32_t stored_page = (taglo >> 8) & UINT32_C(0xFFFFF), stored_valid = (taglo >> 7) & 1;
+   uint32_t paddr = 0;
    int cached, mapped;
    const int translated = translate(vaddr, 0, &cm.data_page, &paddr, &cached, &mapped);
 
    CPU_TIMING_OBSERVE_EVENT(CT_E_CACHE_OP);
    charge(CT_B_CACHE_OP, COST(cache_op));
-   if (translated)
-      tag = ((paddr >> 12) << 1) | 1;
 
    if ((selector & 3) == 0)
    {
       const unsigned index = (vaddr >> 5) & (ICACHE_LINES - 1);
+      const uint32_t tag = ((paddr >> 12) << 1) | 1;
       const int hit = translated && cm.itag[index] == tag;
 
       switch (operation)
       {
          case 0: cm.itag[index] &= ~UINT32_C(1); break;           /* Index_Invalidate */
-         case 2: cm.itag[index] = stored_tag; break;              /* Index_Store_Tag */
+         case 2: cm.itag[index] = stored_page << 1 | stored_valid; break;              /* Index_Store_Tag */
          case 4: if (hit) cm.itag[index] &= ~UINT32_C(1); break;  /* Hit_Invalidate */
          case 5:                                                  /* Fill */
             if (translated)
@@ -648,15 +660,16 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
    else if ((selector & 3) == 1)
    {
       const unsigned index = (vaddr >> 4) & (DCACHE_LINES - 1);
+      const uint32_t tag = CPU_TIME_DTAG(paddr >> 12, 1);
       const int hit = translated && cm.dtag[index] == tag;
 
       switch (operation)
       {
          case 0:                                                  /* Index_Write_Back_Invalidate */
             dcache_write_back(index);
-            cm.dtag[index] &= ~UINT32_C(1);
+            cm.dtag[index] |= CPU_TIME_DTAG_INVALID;
             break;
-         case 2: cm.dtag[index] = stored_tag; break;              /* Index_Store_Tag */
+         case 2: cm.dtag[index] = CPU_TIME_DTAG(stored_page, stored_valid); break;              /* Index_Store_Tag */
          case 3:                                                  /* Create_Dirty_Exclusive */
             if (translated)
             {
@@ -666,12 +679,12 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
                cm.ddirty[index] = 1;
             }
             break;
-         case 4: if (hit) cm.dtag[index] &= ~UINT32_C(1); break;  /* Hit_Invalidate */
+         case 4: if (hit) cm.dtag[index] |= CPU_TIME_DTAG_INVALID; break;  /* Hit_Invalidate */
          case 5:                                                  /* Hit_Write_Back_Invalidate */
             if (hit)
             {
                dcache_write_back(index);
-               cm.dtag[index] &= ~UINT32_C(1);
+               cm.dtag[index] |= CPU_TIME_DTAG_INVALID;
             }
             break;
          case 6: if (hit) dcache_write_back(index); break;        /* Hit_Write_Back */
@@ -782,6 +795,14 @@ unsigned cpu_time_fpu_latency(uint32_t op, enum cpu_timing_class *cls)
       return COST(fpu_trivial);
    }
    return full;
+}
+
+int cpu_time_fpu_reads_operands(uint32_t op)
+{
+   const unsigned format = (op >> 21) & 31, function = op & 63;
+   const int real = format == 16 || format == 17;
+
+   return real ? function < 5 : function == 32 || function == 33;
 }
 
 /* ---- instruction ------------------------------------------------------ */
@@ -927,6 +948,25 @@ void cpu_time_decode(uint32_t op, struct cpu_time_op *out)
    }
 }
 
+static int load_interlock(const struct cpu_time_pipe *pipe, const struct cpu_time_op *op)
+{
+   return (pipe->gpr_load && (op->rs_field == pipe->gpr_load || op->rt_field == pipe->gpr_load))
+       || (pipe->fpr_load != NO_REGISTER
+           && (op->fpu_use_a == pipe->fpr_load || op->fpu_use_b == pipe->fpr_load));
+}
+
+static int fpu_interlock(const struct cpu_time_pipe *pipe, const struct cpu_time_op *op)
+{
+   return pipe->fpu_result != NO_REGISTER
+       && (op->fpu_use_a == pipe->fpu_result || op->fpu_use_b == pipe->fpu_result);
+}
+
+unsigned cpu_time_interlock(const struct cpu_time_pipe *pipe, const struct cpu_time_op *op)
+{
+   return (load_interlock(pipe, op) ? COST(load_interlock) : 0)
+        + (fpu_interlock(pipe, op) ? COST(fpu_interlock) : 0);
+}
+
 static enum cpu_timing_class execute(uint32_t op)
 {
    struct cpu_time_op d;
@@ -943,15 +983,12 @@ static enum cpu_timing_class execute(uint32_t op)
    if (d.latency_bucket == CT_B_COP0)
       CPU_TIMING_OBSERVE_EVENT(CT_E_MTC0);
 
-   if ((cm.pipe.gpr_load && (d.rs_field == cm.pipe.gpr_load || d.rt_field == cm.pipe.gpr_load))
-       || (cm.pipe.fpr_load != NO_REGISTER
-           && (d.fpu_use_a == cm.pipe.fpr_load || d.fpu_use_b == cm.pipe.fpr_load)))
+   if (load_interlock(&cm.pipe, &d))
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_LOAD_INTERLOCK);
       charge(CT_B_LOAD_INTERLOCK, COST(load_interlock));
    }
-   if (cm.pipe.fpu_result != NO_REGISTER
-       && (d.fpu_use_a == cm.pipe.fpu_result || d.fpu_use_b == cm.pipe.fpu_result))
+   if (fpu_interlock(&cm.pipe, &d))
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_FPU_INTERLOCK);
       charge(CT_B_FPU_INTERLOCK, COST(fpu_interlock));
@@ -974,12 +1011,10 @@ static enum cpu_timing_class execute(uint32_t op)
    return cls;
 }
 
-void cpu_time_instruction(uint32_t pc, uint32_t op)
+/* A likely branch that was not taken skipped its delay slot, which the
+ * pipeline still spends a cycle on. */
+static void skipped_slot(uint32_t pc)
 {
-   enum cpu_timing_class cls;
-
-   /* A likely branch that was not taken skipped its delay slot, which the
-    * pipeline still spends a cycle on. */
    if ((cm.pipe.flags & CPU_TIME_PIPE_LIKELY) && pc == cm.pipe.pc + 8)
    {
       ++cpu_time_totals.nullified;
@@ -988,7 +1023,13 @@ void cpu_time_instruction(uint32_t pc, uint32_t op)
       clear_pipeline();
       CPU_TIMING_OBSERVE_STEP();
    }
+}
 
+void cpu_time_instruction(uint32_t pc, uint32_t op)
+{
+   enum cpu_timing_class cls;
+
+   skipped_slot(pc);
    ++cpu_time_totals.instructions;
    CPU_TIMING_OBSERVE_FETCH();
    fetch(pc);
@@ -999,6 +1040,95 @@ void cpu_time_instruction(uint32_t pc, uint32_t op)
    CPU_TIMING_OBSERVE_CLASS(cls);
    cm.pipe.pc = pc;
    CPU_TIMING_OBSERVE_STEP();
+}
+
+/* ---- for the block JIT ------------------------------------------------- */
+
+int cpu_time_fetch_line(uint32_t pc)
+{
+   if (!cm.fetch.valid || cm.fetch.line != pc >> 5)
+      fetch_new_line(pc);
+   return cm.fetch.valid && cm.fetch.cached;
+}
+
+int cpu_time_enter(uint32_t pc, uint32_t op)
+{
+   struct cpu_time_op d;
+
+   skipped_slot(pc);
+   if (!cpu_time_fetch_line(pc))
+      return 0;
+   cpu_time_decode(op, &d);
+   charge(CT_B_LOAD_INTERLOCK, cpu_time_interlock(&cm.pipe, &d));
+   if ((cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE) && (d.flags & (CPU_TIME_OP_LOAD | CPU_TIME_OP_STORE)))
+   {
+      const uint32_t vaddr = (uint32_t)reg[(op >> 21) & 31] + (uint32_t)(int32_t)(int16_t)op;
+      uint32_t paddr;
+      int cached, mapped;
+      if (translate(vaddr, (d.flags & CPU_TIME_OP_STORE) != 0, &cm.data_page, &paddr, &cached, &mapped) && cached)
+         charge(CT_B_STORE_BUSY, COST(store_busy));
+   }
+   clear_pipeline();
+   return 1;
+}
+
+int cpu_time_access(uint32_t vaddr, int store, int dword)
+{
+   uint32_t paddr;
+   int cached, mapped;
+
+   /* Note the page for the block's own test. */
+   if (translate(vaddr, store, &cm.data_page, &paddr, &cached, &mapped) && mapped && cached)
+   {
+      if (cm.data_generation != tlb_mapping_generation)
+      {
+         memset(cm.data_pages, 0xFF, sizeof(cm.data_pages));
+         cm.data_generation = tlb_mapping_generation;
+      }
+      cm.data_pages[(vaddr >> 12) % CPU_TIME_DATA_PAGES] = vaddr >> 12;
+   }
+   return data_access(vaddr, store, dword);
+}
+
+/* Neither zero, denormal, infinite nor NaN; for `product`, no power of two
+ * either: no operand that ends an operation early. */
+static int ordinary_single(uint32_t bits, int product)
+{
+   return (((bits >> 23) + 1) & 0xFF) > 1 && (!product || (bits & UINT32_C(0x7FFFFF)));
+}
+
+void cpu_time_charge_fpu(uint32_t op)
+{
+   const unsigned function = op & 63;
+   enum cpu_timing_class cls;
+
+   if (((op >> 21) & 31) == 16 && function < 4)
+   {
+      /* What most of these are, without the general classification. */
+      const int product = function == 2;
+      uint32_t fs, ft;
+      memcpy(&fs, reg_cop1_simple[(op >> 11) & 31], sizeof(fs));
+      memcpy(&ft, reg_cop1_simple[(op >> 16) & 31], sizeof(ft));
+      if (ordinary_single(fs, product) && ordinary_single(ft, product))
+      {
+         charge(CT_B_FPU, function < 2 ? COST(fpu_add) : product ? COST(fpu_mul_s) : COST(fpu_div_s));
+         return;
+      }
+   }
+   charge(CT_B_FPU, cpu_time_fpu_latency(op, &cls));
+}
+
+int cpu_time_code_line(uint32_t pc, uint32_t *tag)
+{
+   struct cpu_time_mapped_page page;
+   uint32_t paddr;
+   int cached, mapped;
+
+   page.vpn = UINT32_MAX;
+   if (!translate(pc, 0, &page, &paddr, &cached, &mapped))
+      return 0;
+   *tag = ((paddr >> 12) << 1) | 1;
+   return cached;
 }
 
 void cpu_time_exception(void)
@@ -1095,6 +1225,7 @@ void cpu_time_savestate_write(unsigned char *payload)
     * most the odd cycle is left. Writes that have left the bus by now are
     * dropped here as every user of the buffer drops them first. */
    write_buffer_expire();
+   total_pclock();
    flags = (cm.now - cm.folded ? SAVE_FLAG_CARRY : 0)
          | (cm.fetch.valid ? SAVE_FLAG_FETCH_VALID : 0)
          | (cm.fetch.cached ? SAVE_FLAG_FETCH_CACHED : 0)
@@ -1107,7 +1238,8 @@ void cpu_time_savestate_write(unsigned char *payload)
    put_le32(payload + SAVE_FLAGS, flags);
    put_le32(payload + SAVE_PREV_PC, cm.pipe.pc);
    put_le32(payload + SAVE_FETCH_LINE, cm.fetch.valid ? cm.fetch.line : 0);
-   put_le32(payload + SAVE_FETCH_COST, cm.fetch.valid ? cm.fetch_cost : 0);
+   /* Zero for a cached line, whatever an earlier line left there. */
+   put_le32(payload + SAVE_FETCH_COST, cm.fetch.valid && !cm.fetch.cached ? cm.fetch_cost : 0);
    put_le32(payload + SAVE_ITLB, cm.itlb[0]);
    put_le32(payload + SAVE_ITLB + 4, cm.itlb[1]);
    payload[SAVE_PREV_GPR_LOAD] = (unsigned char)cm.pipe.gpr_load;
@@ -1125,7 +1257,9 @@ void cpu_time_savestate_write(unsigned char *payload)
       put_le32(payload + SAVE_ITAG + 4 * i, cm.itag[i]);
    for (i = 0; i < DCACHE_LINES; ++i)
    {
-      put_le32(payload + SAVE_DTAG + 4 * i, cm.dtag[i]);
+      /* In the chunk, as an instruction tag: (page << 1) | valid. */
+      put_le32(payload + SAVE_DTAG + 4 * i,
+               CPU_TIME_DTAG_PAGE(cm.dtag[i]) << 1 | !(cm.dtag[i] & CPU_TIME_DTAG_INVALID));
       payload[SAVE_DDIRTY + i] = cm.ddirty[i] != 0;
    }
 }
@@ -1145,7 +1279,10 @@ void cpu_time_savestate_load(const unsigned char *payload)
    flags = get_le32(payload + SAVE_FLAGS);
    cm.folded = cm.now;
    if (flags & SAVE_FLAG_CARRY)
+   {
       cm.now += 1;
+      cm.uncharged += 1;
+   }
    cm.fetch.valid = (flags & SAVE_FLAG_FETCH_VALID) != 0;
    cm.fetch.cached = (flags & SAVE_FLAG_FETCH_CACHED) != 0;
    cm.pipe.flags = flags & SAVE_FLAG_PREV_CACHED_STORE ? CPU_TIME_PIPE_CACHED_STORE
@@ -1168,7 +1305,8 @@ void cpu_time_savestate_load(const unsigned char *payload)
       cm.itag[i] = get_le32(payload + SAVE_ITAG + 4 * i);
    for (i = 0; i < DCACHE_LINES; ++i)
    {
-      cm.dtag[i] = get_le32(payload + SAVE_DTAG + 4 * i);
+      const uint32_t tag = get_le32(payload + SAVE_DTAG + 4 * i);
+      cm.dtag[i] = CPU_TIME_DTAG((tag >> 1) & UINT32_C(0xFFFFF), tag & 1);
       cm.ddirty[i] = payload[SAVE_DDIRTY + i] != 0;
    }
 }

@@ -181,12 +181,17 @@ Every parameter is a number of PClock:
 | `exception_syscall`, `exception_other`, `exception_interrupt` | 4, 5, 5 | exception entry |
 
 **Engines.** The pure interpreter reports every instruction to the model
-before running it. The block JIT makes the same reports in the same order for
-the instructions it runs inline (one call for a run of instructions whose
-charge does not depend on the registers; one call each for loads, stores and
-COP1) and ends every branch through the interpreter's own tail, so the two
-charge alike by construction; `emu.unit.cpu_time_fuzz_*` compares them on
-generated programs, the model's state included. The cached interpreter and
+before running it. The block JIT on x86-64 works out what an instruction's
+word and its neighbours decide when it compiles a block (base cycles, the
+interlocks between two known instructions, multiply and divide, floating
+point), and tests the rest inline: the instruction-cache line at a line's
+first instruction, the data-cache tag at a load or store, the operands a
+floating-point shortcut depends on. A test that fails calls the model. Code
+in uncached memory and instrumented builds make the interpreter's reports
+instead. Count, the interrupts and the model's saved state are the
+interpreter's wherever the program can see them; `emu.unit.cpu_time_fuzz_*`
+compares the two on generated programs. `PARALLEL_N64_BJIT_INLINE=0x3FFF`
+switches the inline costs off for a comparison. The cached interpreter and
 AArch64's `new_dynarec` do not report. With the switch on the core therefore runs the
 pure interpreter if that is the engine asked for, and otherwise the block JIT
 on x86-64 and the pure interpreter elsewhere (the AArch64 backend does not

@@ -15,8 +15,9 @@ void bjit_backend_shutdown(void)
 }
 
 void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
-      const uint32_t *words, uint32_t mapping)
+      const uint32_t *words, uint32_t mapping, unsigned flags)
 {
+   (void)flags;
    (void)insns;
    (void)count;
    (void)words;

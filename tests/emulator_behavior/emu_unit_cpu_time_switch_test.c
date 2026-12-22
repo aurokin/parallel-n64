@@ -20,6 +20,7 @@
 #define DATA 0x80100000u          /* kseg0, cached */
 #define UNCACHED 0xA0100000u      /* kseg1 alias of the same RDRAM */
 #define COP0_COUNT 9
+#define COP0_CONFIG 16
 
 static const enum cpu_engine engines[2] = { ENGINE_PURE, ENGINE_BLOCK_JIT };
 static int failures;
@@ -162,6 +163,74 @@ static void test_count(void)
             name, detail);
    }
    cpu_harness_set_prepare_hook(NULL);
+}
+
+/* ---- Config.K0 -------------------------------------------------------------- */
+/* K0 = 2 makes kseg0 uncached. The block JIT compiles the cached case into
+ * its blocks, so one block that runs under both values has to cost what the
+ * pure interpreter says each time. The loads sit on the cache line of the MTC0
+ * before them: that line is already fetched, so the code goes on as cached code
+ * while its data no longer is. */
+static void build_k0_program(struct mips_program *p, uint16_t toggle)
+{
+   size_t loop;
+
+   p->count = 0;
+   emit_li(p, V1, DATA);
+   emit(p, mips_mfc0(S2, COP0_CONFIG));
+   emit(p, mips_ori(S2, S2, 7));
+   emit(p, mips_addiu(S2, S2, -4));           /* K0 = 3 */
+   emit_li(p, S1, 8);
+   while (p->count % 8)
+      emit(p, mips_nop());
+   loop = p->count;                             /* CODE starts a cache line, so this does */
+   emit(p, mips_mfc0(T0, COP0_COUNT));
+   emit(p, mips_mtc0(S2, COP0_CONFIG));
+   emit(p, mips_lw(T1, 0, V1));
+   emit(p, mips_lw(T1, 8, V1));
+   emit(p, mips_sw(T1, 4, V1));
+   emit(p, mips_mfc0(T1, COP0_COUNT));
+   emit(p, mips_nop());
+   emit(p, mips_nop());
+   emit(p, mips_or(T2, T3, R0));              /* the pass before: cached at the end */
+   emit(p, mips_r(T1, T0, T3, 0, 0x23));      /* SUBU: this pass */
+   emit(p, mips_i(0x0E, S2, S2, toggle));     /* XORI: K0 = 3, 2, 3, ... with toggle 1 */
+   emit(p, mips_addiu(S1, S1, -1));
+   emit(p, mips_bne(S1, R0, (int16_t)((int)loop - (int)p->count - 1)));
+   emit(p, mips_nop());
+   emit_stop(p);
+}
+
+static void test_k0(void)
+{
+   struct mips_program p;
+   uint32_t steady, cached[2], uncached[2], count[2];
+   unsigned char model[2][CPU_TIME_SAVESTATE_PAYLOAD];
+   size_t e;
+   int ran;
+   char detail[96];
+
+   configure("1");
+   build_k0_program(&p, 0);
+   ran = cpu_harness_run(ENGINE_PURE, p.words, p.count, CODE);
+   steady = (uint32_t)cpu_harness_gpr(T3);
+   build_k0_program(&p, 1);
+   for (e = 0; e < 2; ++e)
+   {
+      configure("1");
+      ran = cpu_harness_run(engines[e], p.words, p.count, CODE) && ran;
+      cached[e] = (uint32_t)cpu_harness_gpr(T2);
+      uncached[e] = (uint32_t)cpu_harness_gpr(T3);
+      count[e] = cpu_harness_cp0(COP0_COUNT);
+      cpu_time_savestate_write(model[e]);
+   }
+   snprintf(detail, sizeof(detail), "Count +%u, with K0 left at 3 +%u", (unsigned)uncached[0], (unsigned)steady);
+   check(ran && uncached[0] > steady + 20, "pure_interpreter: K0 = 2 makes kseg0 loads uncached", detail);
+   snprintf(detail, sizeof(detail), "+%u, +%u, Count %u; pure +%u, +%u, Count %u", (unsigned)cached[1],
+            (unsigned)uncached[1], (unsigned)count[1], (unsigned)cached[0], (unsigned)uncached[0], (unsigned)count[0]);
+   check(ran && cached[0] == cached[1] && uncached[0] == uncached[1] && count[0] == count[1]
+         && !memcmp(model[0], model[1], sizeof(model[0])), "both engines cost a K0 change alike", detail);
+   configure(NULL);
 }
 
 /* ---- the PRCT chunk --------------------------------------------------------- */
@@ -318,6 +387,7 @@ int main(void)
    setvbuf(stdout, NULL, _IONBF, 0);
    test_settings();
    test_count();
+   test_k0();
    test_savestate();
    return failures ? 1 : 0;
 }

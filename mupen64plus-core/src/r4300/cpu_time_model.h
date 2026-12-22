@@ -13,9 +13,12 @@
  *
  * Engines. The pure interpreter is the definition: it calls
  * cpu_time_instruction() before each instruction it executes. The block JIT
- * makes the same calls, in the same order, for the instructions it runs
- * inline (bjit.c, bjit_charge), so the two charge identically by
- * construction. The cached interpreter and new_dynarec do not charge
+ * on x86-64 settles what an instruction's word and its neighbours decide
+ * when it compiles a block and leaves the rest to a few inline tests
+ * (bjit.c, plan_costs, on cpu_time_private.h); code it cannot do that for,
+ * uncached code above all, makes the same calls as the interpreter. Either
+ * way Count and the model's saved state are the interpreter's wherever they
+ * can be seen, which the fuzzer checks (emu.unit.cpu_time_fuzz_*). The cached interpreter and new_dynarec do not charge
  * the model: under the switch the core runs the block JIT, or the pure
  * interpreter when that is the engine asked for or the host's block JIT
  * backend does not charge (cpu_time_engine).

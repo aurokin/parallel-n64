@@ -1498,8 +1498,10 @@ extern "C" void bjit_backend_shutdown(void)
 }
 
 extern "C" void *bjit_backend_compile(const struct bjit_insn *insns, unsigned count,
-      const uint32_t *words, uint32_t mapping)
+      const uint32_t *words, uint32_t mapping, unsigned flags)
 {
+   /* This backend does not pay the cost model (BJIT_CHARGES_CPU_TIME). */
+   (void)flags;
    CodeHolder code;
    FailureFlag failure;
    void *entry = nullptr;

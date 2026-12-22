@@ -181,6 +181,12 @@ public:
 	                              uint32_t palette_crc,
 	                              uint64_t selector_checksum64,
 	                              ReplacementResolution *out) const;
+	// Rice names may leave out half of a CI texture's key (`#$#<fmt>#<siz>#<PALCRC>`
+	// for any texels, `#<CRC>#<fmt>#<siz>#$` or no palette field for any palette).
+	// Such records are stored under the half they do name. Call this only after the
+	// exact key misses, with the palette the draw uses: at upload the palette may
+	// not be loaded yet, and a match would hide the exact record.
+	bool resolve_wildcard_candidate(uint64_t checksum64, uint16_t formatsize, ReplacementResolution *out) const;
 	bool lookup_sampled_with_selector(uint32_t sampled_fmt,
 	                                  uint32_t sampled_siz,
 	                                  uint32_t sampled_tex_offset,

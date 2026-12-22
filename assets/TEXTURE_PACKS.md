@@ -167,6 +167,9 @@ would write to a cache from that folder:
   `a.png` or `a.bmp`, or a `$` wildcard form (`#<CRC>#<fmt>#<siz>#$_`,
   `#$#<fmt>#<siz>#<PALCRC>_`). The key is `PALCRC << 32 | CRC` (the
   palette-only form keys on `PALCRC`) and the formatsize is `fmt | siz << 8`.
+  A CI texture with no palette field, or with `$` there, keys on `CRC` alone.
+  At a CI draw the core looks for the full key, then the palette alone, then
+  the texels alone, the order GLideNHQ uses.
 - `<ROM>` defaults to the most common prefix in the folder. Rice-era packs
   often use Rice's game names (`Mario Kart 64`) instead of the ROM header
   name; the key does not depend on it. Override it with `--rom-name`.

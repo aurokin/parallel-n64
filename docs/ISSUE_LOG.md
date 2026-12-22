@@ -469,6 +469,21 @@ a task does and is a separate decision.
 
 ## Resolved
 
+### CI replacements that name half of the key never appeared
+
+Status: resolved 2026-12-22.
+
+Rice names may give a CI texture's texels without its palette
+(`#<CRC>#2#<siz>#$`, or no palette field) or its palette without its texels
+(`#$#2#<siz>#<PALCRC>`). The converter kept such records under the half they
+name, but the core asked for the full key only, so none could match: 2,332 of
+the 15,053 CI records of Mario Kart 64 Reloaded, 480 of Ocarina of Time
+Reloaded's 6,480 and one tile of every level picture in the Shadows of the
+Empire pack. Indexed records without a palette were already served
+([ADR-0021](adr/0021-indexed-replacements-resolve-against-live-palette.md)).
+The draw-time lookup now tries the palette alone, then the texels alone, after
+the full key, and counts the hits as `compat_wildcard_hits`.
+
 ### Interlaced modes woven one upscaled row apart at 2x, 4x and 8x
 
 Status: resolved, December 16, 2026. Interlaced screens change at 2x, 4x and

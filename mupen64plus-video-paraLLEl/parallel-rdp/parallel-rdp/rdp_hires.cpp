@@ -769,7 +769,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     "strong_crc_draw_hits=%llu load_origin_recoveries=%llu sampled_duplicate_reordered_keys=%llu "
 	     "compat_lookups_unkeyed=%llu compat_lookups_after_miss=%llu compat_lookups_rekey=%llu "
 	     "compat_rekey_confirmed=%llu compat_gate_skipped_misses=%llu compat_ci_live_palette_textures=%llu "
-	     "repoint_origin_adoptions=%llu source_layout_retires=%llu.\n",
+	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu.\n",
 	     label, u(c.alpha_kill_draws), u(c.transparent_rgb_zeroed_textures),
 	     u(provider_stats.jabo_intensity_alpha_textures), u(c.ci8_as_ci4_hits), u(c.formatsize_mismatch_drops),
 	     u(c.view_exceeds_key_draws), u(c.stale_binding_drops), u(c.overlap_binding_drops),
@@ -778,7 +778,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     u(hires_strong_draw_hits), u(c.load_origin_recoveries), u(provider_stats.sampled_duplicate_reordered_keys),
 	     u(c.compat_lookups_unkeyed), u(c.compat_lookups_after_miss), u(c.compat_lookups_rekey),
 	     u(c.compat_rekey_confirmed), u(c.compat_gate_skipped_misses), u(provider_stats.compat_ci_live_palette_textures),
-	     u(c.repoint_origin_adoptions), u(c.source_layout_retires));
+	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits));
 	if (hires_jabo_lane_enabled)
 		LOGI("Hi-res Jabo summary%s: entries=%u hits=%llu misses=%llu md5=%llu memo_hits=%llu.\n",
 		     label,
@@ -1359,6 +1359,13 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 					uint32_t(resolve_meta.fmt), uint32_t(resolve_meta.size),
 					resolve_meta.offset, resolve_meta.stride,
 					0, 0, compat_low32, compat_palette_crc, 0, &compat_resolution);
+				const auto resolve_wildcard = [&](uint64_t key) {
+					const bool found = replacement_provider->resolve_wildcard_candidate(
+						key, compat_formatsize, &compat_resolution);
+					rule_counters.compat_wildcard_hits += found;
+					return found;
+				};
+				compat_hit = compat_hit || resolve_wildcard(compat_checksum64);
 				// GLideN64 tries StrongCRC32 only after the Rice source-view miss.
 				uint64_t lookup_checksum64 = compat_checksum64;
 				bool strong_hit = false;
@@ -1374,7 +1381,8 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 						strong_hit = replacement_provider->resolve_upload_candidate(
 							compat_formatsize, uint32_t(resolve_meta.fmt), uint32_t(resolve_meta.size),
 							resolve_meta.offset, resolve_meta.stride, 0, 0,
-							uint32_t(strong), uint32_t(strong >> 32), 0, &compat_resolution);
+							uint32_t(strong), uint32_t(strong >> 32), 0, &compat_resolution) ||
+						    resolve_wildcard(strong);
 						if (strong_hit)
 							lookup_checksum64 = strong;
 					}

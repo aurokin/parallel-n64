@@ -1007,6 +1007,20 @@ bool ReplacementProvider::resolve_upload_candidate(uint16_t formatsize,
 	return populate_resolution_from_entry(compat_entry, ReplacementResolutionKind::GenericCompat, false, out);
 }
 
+bool ReplacementProvider::resolve_wildcard_candidate(uint64_t checksum64, uint16_t formatsize, ReplacementResolution *out) const
+{
+	const uint32_t texture_crc = uint32_t(checksum64), palette_crc = uint32_t(checksum64 >> 32);
+	const bool ci = formatsize == 2 || formatsize == 258;
+	if (!enabled_ || !out || !ci || palette_crc == 0)
+		return false;
+
+	// GLideNHQ's order: the palette alone, then the texture alone.
+	for (const uint32_t key : { palette_crc, texture_crc })
+		if (const Entry *entry = key ? find_compat_entry(key, formatsize, 0) : nullptr)
+			return populate_resolution_from_entry(entry, ReplacementResolutionKind::GenericCompat, false, out);
+	return false;
+}
+
 bool ReplacementProvider::lookup_sampled_with_selector(uint32_t sampled_fmt,
                                                        uint32_t sampled_siz,
                                                        uint32_t sampled_tex_offset,

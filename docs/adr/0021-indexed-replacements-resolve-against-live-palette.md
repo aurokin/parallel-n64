@@ -25,7 +25,11 @@ Monopoly 64 (A011) consists only of valid CI BMPs and converted to an empty pack
 2. The Rice key (texture CRC, and palette CRC only when the record carries one)
    selects the record. The existing exact-checksum probe is followed by a
    texture-only probe for indexed CI records without a palette CRC. Pre-coloured
-   records retain their existing lookup policy.
+   records retain their existing lookup policy. *Amended 2026-12-22:* that
+   policy never served a pre-coloured record that names only half of the key
+   (the `$` forms, or no palette field). A draw whose full key misses now tries
+   the palette alone, then the texels alone, as GLideNHQ does. Uploads do not:
+   the palette may still change before the draw.
 3. On a hit for an indexed record, the runtime expands indices to RGBA8 with the
    palette that the draw uses — the TMEM TLUT shadow already available at identity
    time (`tlut_tmem_shadow`, not the separate GLideN64 keying shadow): CI8 uses

@@ -659,6 +659,45 @@ static void test_indexed_replacements()
 		auto invalid = ReplacementPalette::from_tmem(nullptr, 0, siz == 0, 0, false);
 		check(!provider.decode_rgba8_compat_with_selector(0x12345678, fs, 0, &image, &invalid), "invalid TLUT must fail");
 	}
+	// A colour record that names only the palette, or only the texels, serves a
+	// CI draw after the exact key misses, and never through the exact lookup.
+	{
+		const uint32_t texels = 0x12345678, palette_crc = 0xaabbccdd;
+		const uint64_t draw_key = (uint64_t(palette_crc) << 32) | texels;
+		const auto write = [&](const std::string &name, uint64_t key, uint8_t red) {
+			const auto package = dir + "/" + name + ".phrb";
+			write_single_asset_phrb(package, name, name, "family", 0, 0, 0, 0, 0, 0,
+									258, uint32_t(key), uint32_t(key >> 32), 0, 1, 1, {red, 0, 0, 255},
+									PHRB_RECORD_FLAG_RUNTIME_READY, key);
+			return package;
+		};
+		const auto by_palette = write("by-palette", palette_crc, 1);
+		const auto by_texels = write("by-texels", texels, 2);
+		const auto resolved = [&](const std::vector<std::string> &packages, uint64_t key, uint16_t fs) {
+			ReplacementProvider provider;
+			provider.set_enabled(true);
+			for (const auto &package : packages)
+				check(provider.load_cache_dir(package, true), "wildcard PHRB should load");
+			ReplacementResolution resolution;
+			check(!provider.resolve_upload_candidate(fs, 2, fs >> 8, 0, 0, 0, 0, uint32_t(key), uint32_t(key >> 32), 0, &resolution),
+				  "the exact lookup must not serve a wildcard record");
+			ReplacementImage image;
+			if (!provider.resolve_wildcard_candidate(key, fs, &resolution))
+				return 0;
+			check(provider.decode_rgba8_compat_with_selector(resolution.resolved_checksum64, fs, 0, &image),
+				  "a wildcard resolution must name the record to decode");
+			return int(image.rgba8[0]);
+		};
+		check(resolved({by_palette}, draw_key, 258) == 1, "any texels with the named palette");
+		check(resolved({by_texels}, draw_key, 258) == 2, "the named texels with any palette");
+		check(resolved({by_palette, by_texels}, draw_key, 258) == 1, "the palette record comes first");
+		check(resolved({by_texels, by_palette}, draw_key, 258) == 1, "the palette record comes first in any load order");
+		check(resolved({by_palette}, draw_key ^ 1, 258) == 1, "the texels do not matter to a palette record");
+		check(resolved({by_texels}, draw_key ^ (1ull << 32), 258) == 2, "the palette does not matter to a texel record");
+		check(resolved({by_palette}, draw_key ^ (1ull << 32), 258) == 0, "another palette must miss");
+		check(resolved({by_texels}, draw_key ^ 1, 258) == 0, "other texels must miss");
+		check(resolved({by_palette}, draw_key, 2) == 0, "a CI4 draw must not take a CI8 record");
+	}
 	const auto qualified_path = dir + "/qualified.phrb";
 	write_single_asset_phrb(qualified_path, "ci-pal", "ci-pal", "family", 0, 0, 0, 0, 0, 0,
 							2, 0x87654321, 0xaabbccdd, 0, 2, 2, {0, 1, 0, 1},

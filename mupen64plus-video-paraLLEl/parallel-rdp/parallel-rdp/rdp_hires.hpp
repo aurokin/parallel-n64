@@ -134,6 +134,9 @@ struct HiresRuleCounters
 	// Draws with an upload miss on a sampled tile that skipped the compat lane
 	// only because no loaded pack has compat or Jabo entries.
 	uint64_t compat_gate_skipped_misses = 0;
+	// Draw-time lookups served by a record that names only the palette or only
+	// the texels of a CI texture.
+	uint64_t compat_wildcard_hits = 0;
 };
 
 // The hi-res bindless set. The backend's BindlessDescriptorPool only writes a

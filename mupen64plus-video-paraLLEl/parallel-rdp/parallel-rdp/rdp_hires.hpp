@@ -93,7 +93,6 @@ struct HiresRuleCounters
 	// Draws flagged for the shading stage's HLE-style ~0-alpha kill.
 	uint64_t alpha_kill_draws = 0;
 	// Uploaded replacement images with nonzero RGB under a zero-alpha texel.
-	uint64_t transparent_rgb_zeroed_textures = 0;
 	// Upload-time hits found only by re-keying a CI8 load as CI4.
 	uint64_t ci8_as_ci4_hits = 0;
 	// Draw slots whose hit was dropped for a tile format/size mismatch.
@@ -281,7 +280,6 @@ private:
 		unsigned width = 0, height = 0;
 		std::vector<std::vector<uint8_t>> levels;
 		// A zero-alpha texel carried RGB, which decoding cleared.
-		bool transparent_rgb_zeroed = false;
 	};
 	static bool build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded);
 	// Loader callbacks, on the drawing thread.

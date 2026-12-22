@@ -385,6 +385,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	i16x4 texel0, texel1;
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	hires_replacement_cutout = false;
+	hires_raw_colour = (static_state_flags & RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT) != 0;
 #endif
 
 	if (uses_texel0)
@@ -505,7 +506,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	}
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-	// The CPU evaluates the empty-texel combiner once per draw (ADR-0018).
+	// The CPU decides once per draw whether an empty texel cuts (ADR-0018).
 	if (hires_replacement_cutout && (static_state_flags & RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT) == 0)
 		return false;
 #endif

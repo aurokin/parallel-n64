@@ -78,9 +78,8 @@ void old_box_reduce(const std::vector<uint8_t> &src, unsigned sw, unsigned sh, s
 			}
 			else
 			{
-				d[0] = 0;
-				d[1] = 0;
-				d[2] = 0;
+				for (int c = 0; c < 3; c++)
+					d[c] = uint8_t((taps[0][c] + taps[1][c] + taps[2][c] + taps[3][c] + 2) / 4);
 			}
 			d[3] = uint8_t((asum + 2) / 4);
 		}
@@ -131,7 +130,7 @@ std::vector<uint8_t> reference_reduce(const std::vector<uint8_t> &src, unsigned 
 	for (unsigned y = 0; y < dh; y++)
 		for (unsigned x = 0; x < dw; x++)
 		{
-			uint64_t sum[3] = {}, asum = 0, den = 0;
+			uint64_t sum[3] = {}, plain[3] = {}, asum = 0, den = 0;
 			for (size_t jy = 0; jy < wy[y].weight.size(); jy++)
 				for (size_t jx = 0; jx < wx[x].weight.size(); jx++)
 				{
@@ -143,12 +142,15 @@ std::vector<uint8_t> reference_reduce(const std::vector<uint8_t> &src, unsigned 
 					den += w;
 					asum += w * t[3];
 					for (int c = 0; c < 3; c++)
+					{
 						sum[c] += w * t[3] * t[c];
+						plain[c] += w * t[c];
+					}
 				}
 			uint8_t *d = &dst[4 * (size_t(y) * dw + x)];
 			for (int c = 0; c < 3; c++)
 			{
-				d[c] = asum ? uint8_t((sum[c] + asum / 2) / asum) : 0;
+				d[c] = asum ? uint8_t((sum[c] + asum / 2) / asum) : uint8_t((plain[c] + den / 2) / den);
 				if (asum)
 					check(std::fabs(double(d[c]) - double(sum[c]) / double(asum)) <= 0.5,
 					      dims(sw, sh) + ": colour more than half a step from the area average");
@@ -160,8 +162,7 @@ std::vector<uint8_t> reference_reduce(const std::vector<uint8_t> &src, unsigned 
 	return dst;
 }
 
-// Random RGBA with every fourth texel transparent (RGB zeroed, as the loader
-// leaves it) and the rest at varied alpha.
+// Random RGBA with every fourth texel transparent and the rest at varied alpha.
 std::vector<uint8_t> random_image(std::mt19937 &rng, unsigned w, unsigned h)
 {
 	std::vector<uint8_t> rgba(size_t(w) * h * 4);
@@ -171,7 +172,7 @@ std::vector<uint8_t> random_image(std::mt19937 &rng, unsigned w, unsigned h)
 		const unsigned kind = rng() & 3;
 		p[3] = kind == 0 ? 0 : kind == 1 ? 255 : uint8_t(1 + rng() % 255);
 		for (int c = 0; c < 3; c++)
-			p[c] = p[3] ? uint8_t(rng()) : 0;
+			p[c] = uint8_t(rng());
 	}
 	return rgba;
 }
@@ -300,11 +301,12 @@ void check_last_column_kept()
 	check(n.size() == 2 && n[1].size() == 4 && n[1][0] == 120 && n[1][3] == 255, "3x3: level 1 is the plain mean");
 }
 
-// Weighted alpha: a transparent texel gives no colour, and alpha averages by area.
+// Weighted alpha: a transparent texel gives no colour beside an opaque one, and
+// alpha averages by area. With no opacity at all, the stored colours average.
 void check_alpha_weighting()
 {
 	// 3x1: transparent, opaque red, half-alpha blue. Weights 1/3 each.
-	const std::vector<uint8_t> row = { 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255, 128 };
+	const std::vector<uint8_t> row = { 0, 90, 0, 0, 255, 0, 0, 255, 0, 0, 255, 128 };
 	const auto levels = chain(row, 3, 1);
 	// alpha = (0 + 255 + 128) / 3 = 127.67 -> 128; red = 255 * 255 / 383 = 169.8 -> 170;
 	// blue = 255 * 128 / 383 = 85.2 -> 85.
@@ -312,7 +314,9 @@ void check_alpha_weighting()
 	check(levels[1].size() == 4 && std::equal(want, want + 4, levels[1].begin()), "3x1: alpha-weighted area reduce");
 	const std::vector<uint8_t> clear(3 * 4, 0);
 	const auto cl = chain(clear, 3, 1);
-	check(cl[1] == std::vector<uint8_t>(4, 0), "3x1: fully transparent stays transparent black");
+	check(cl[1] == std::vector<uint8_t>(4, 0), "3x1: transparent black stays transparent black");
+	const auto kept = chain({ 30, 0, 9, 0, 60, 0, 9, 0, 90, 3, 9, 0 }, 3, 1);
+	check(kept[1] == std::vector<uint8_t>{ 60, 1, 9, 0 }, "3x1: a fully transparent block keeps its stored colour");
 }
 }
 

@@ -64,10 +64,11 @@ inline uint32_t hires_mip_axis_denominator(unsigned src_dim)
 	return (src_dim & 1u) ? src_dim : 2;
 }
 
-// Alpha-weighted area reduce of one RGBA8 level to the next. Transparent
-// texels carry zeroed RGB, so RGB is weighted by area times alpha and
-// renormalized, while alpha takes the area-weighted average. Both round to
-// nearest, half up, in exact integers. Where both sides are even (or 1) the
+// Alpha-weighted area reduce of one RGBA8 level to the next. RGB is weighted by
+// area times alpha and renormalized, so transparent texels add none, while alpha
+// takes the area-weighted average. A block with no opacity at all takes the
+// plain average of its RGB, for draws that never read texture alpha. All round
+// to nearest, half up, in exact integers. Where both sides are even (or 1) the
 // weights are all equal and this is the alpha-weighted 2x2 box, byte for byte.
 inline void downsample_replacement_rgba8_area(const std::vector<uint8_t> &src, unsigned sw, unsigned sh,
                                               std::vector<uint8_t> &dst)
@@ -104,9 +105,14 @@ inline void downsample_replacement_rgba8_area(const std::vector<uint8_t> &src, u
 			}
 			else
 			{
-				d[0] = 0;
-				d[1] = 0;
-				d[2] = 0;
+				for (unsigned c = 0; c < 3; c++)
+				{
+					uint64_t sum = 0;
+					for (unsigned j = 0; j < ty.count; j++)
+						for (unsigned i = 0; i < tx.count; i++)
+							sum += uint64_t(tx.weight[i]) * ty.weight[j] * src[4u * (size_t(ty.first + j) * sw + tx.first + i) + c];
+					d[c] = uint8_t((sum + den / 2) / den);
+				}
 			}
 			d[3] = uint8_t((asum + den / 2) / den);
 		}

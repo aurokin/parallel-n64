@@ -27,6 +27,11 @@ Replacement sampling operates in replacement-texel space, with these rules:
    fringes when mip opacities differed. Interpolated alpha stays linear. The
    shared production helper is exercised by `emu.unit.hires_mip_filter`;
    feature-off rasterizer SPIR-V remains byte-identical after regeneration.
+   Since December 22, 2026 a draw that never reads texture alpha (ADR-0018,
+   surface rule) filters RGB unweighted, and the loader keeps the colour a pack
+   stores under transparent texels instead of clearing it. Weighting already
+   gives those texels no part in any other draw, so the clearing no longer
+   prevented halos; it only turned kept pixels black.
 3. **Replaced tiles are truly direct-sampled** (e647e357): the N64 3-point combine
    is reduced to `t_base` on replaced draws (frac/sum_frac zeroed, TLUT draws
    included) so hi-res taps are not re-blended at native-texel spacing. This was

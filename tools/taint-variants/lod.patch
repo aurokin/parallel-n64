@@ -1,8 +1,8 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index 316b49b774c2a132912b96ed4e44bc212a9c782f..d3ec776c9d9f80fbd61c617d5e2b31fbb873122a 100644
+index e2adc4273..1d336fd20 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-@@ -1195,6 +1195,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
+@@ -1202,6 +1202,27 @@ const VIFrameState &CommandProcessor::get_vi_frame_state() const
  	return vi.get_frame_state();
  }
  
@@ -30,7 +30,7 @@ index 316b49b774c2a132912b96ed4e44bc212a9c782f..d3ec776c9d9f80fbd61c617d5e2b31fb
  void CommandProcessor::set_vi_frame_state(const VIFrameState &state, const uint32_t *loaded_vi_registers)
  {
  	vi.restore_frame_state(state, loaded_vi_registers);
-@@ -1434,13 +1455,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+@@ -1441,13 +1462,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -109,7 +109,7 @@ index 316b49b774c2a132912b96ed4e44bc212a9c782f..d3ec776c9d9f80fbd61c617d5e2b31fb
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index 0fc9ba1bfd788d08a9f664440ec7e1f73c35a47f..d344ca2ee5cd09bc0c5d1c43b9b225f2ce53ced6 100644
+index 331cb149b..00c4fd1ce 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 @@ -170,6 +170,21 @@ public:
@@ -134,7 +134,7 @@ index 0fc9ba1bfd788d08a9f664440ec7e1f73c35a47f..d344ca2ee5cd09bc0c5d1c43b9b225f2
  	// Returns the RDP and VI to the state a freshly constructed processor has:
  	// RDP registers, tiles, TMEM, hidden RDRAM, the noise count, the upscaled
  	// copies of RDRAM and the VI frame state with its previous image. Options,
-@@ -303,6 +318,8 @@ private:
+@@ -311,6 +326,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -144,7 +144,7 @@ index 0fc9ba1bfd788d08a9f664440ec7e1f73c35a47f..d344ca2ee5cd09bc0c5d1c43b9b225f2
  #define OP(x) void op_##x(const uint32_t *words)
  	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
-index 43be8c42048d8ee61a63b3b3c8bfd95b1d31d151..b5c5a3b228d0283a1c6918fd8b50686db075d9e8 100644
+index 43be8c420..b5c5a3b22 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 @@ -28,8 +28,17 @@
@@ -454,7 +454,7 @@ index 43be8c42048d8ee61a63b3b3c8bfd95b1d31d151..b5c5a3b228d0283a1c6918fd8b50686d
  {
  	return upscaling_multisampled_rdram.get();
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-index a11d827717a2fc935aab0083a59a8844e0fd6da8..4eabad178cae42587ace1a4bb4b134bc688f0037 100644
+index a11d82771..4eabad178 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 @@ -30,6 +30,8 @@
@@ -531,7 +531,7 @@ index a11d827717a2fc935aab0083a59a8844e0fd6da8..4eabad178cae42587ace1a4bb4b134bc
  		// Framebuffers have an upscaled-domain copy rendered by a second, presented pass.
  		bool upscaled_domain = false;
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
-index 37342735677b1e225c66e167110281db6d0bb192..b3729365bc837b41c2b0085c68fc9096120acf38 100644
+index 373427356..b3729365b 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
 @@ -66,6 +66,13 @@ layout(std430, set = 0, binding = 7) readonly buffer TileInstanceOffset
@@ -582,7 +582,7 @@ index 37342735677b1e225c66e167110281db6d0bb192..b3729365bc837b41c2b0085c68fc9096
              tile_instance++;
          }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h
-index af43e7873db1534c5201a8773894dba557ab5018..152560319f47abd517963a92422f66cad873d6ff 100644
+index af43e7873..152560319 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_mip_filter.h
 @@ -16,16 +16,12 @@ uint hires_filter_select(int specialization, uint frame_filter)
@@ -609,7 +609,7 @@ index af43e7873db1534c5201a8773894dba557ab5018..152560319f47abd517963a92422f66ca
  	{
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e765b225668a1758170835bafbe95e10bfdf34e
+index 000000000..7e765b225
 --- /dev/null
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h
 @@ -0,0 +1,214 @@
@@ -828,7 +828,7 @@ index 0000000000000000000000000000000000000000..7e765b225668a1758170835bafbe95e1
 +
 +#endif
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
-index 918673bbdb6a20f98ff796fed9c1813c57a47501..a79a0a2f8f79222e8060702c5be917be671e4840 100644
+index 918673bbd..a79a0a2f8 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
 @@ -46,6 +46,8 @@ const uint RDRAM_MASK_32 = RDRAM_MASK_8 >> 2u;
@@ -877,7 +877,7 @@ index 918673bbdb6a20f98ff796fed9c1813c57a47501..a79a0a2f8f79222e8060702c5be917be
  	if (z_pass && (!aa_enable || coverage_count != 0))
  	{
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
-index 6bf35a91ace9477b663f2fb34b220851c07c524c..9a4408ede4a32fc6324440a1680069498774314e 100644
+index 6bf35a91a..9a4408ede 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
 @@ -160,6 +160,13 @@ layout(set = 0, binding = 12, std430) writeonly buffer Coverage
@@ -910,7 +910,7 @@ index 6bf35a91ace9477b663f2fb34b220851c07c524c..9a4408ede4a32fc6324440a168006949
  }
 \ No newline at end of file
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
-index 3620f36d45f4ede5491ce434bc246c4376b98796..0a15e7c2d86cacd5f7f32afa31af09d0a2632241 100644
+index 9628622f8..318cbc5d9 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
 @@ -41,6 +41,9 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
@@ -924,13 +924,13 @@ index 3620f36d45f4ede5491ce434bc246c4376b98796..0a15e7c2d86cacd5f7f32afa31af09d0
  	if ((y < (SCALING_FACTOR * span_offsets.ylo)) || (y > (span_offsets.yhi * SCALING_FACTOR + (SCALING_FACTOR - 1))))
  		return false;
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
-index 4623b8568663d8eaed29ff37b6fee8fa23e86884..99433f19bc904395a41903a68338ded0d4978b85 100644
+index 0643efdc1..46f818435 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
-@@ -53,6 +53,10 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
- // matches the pack contract is no write at all.
- #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+@@ -55,6 +55,10 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
  bool hires_replacement_cutout = false;
+ // The draw never reads texture alpha: filter RGB as stored, not weighted by it.
+ bool hires_raw_colour = false;
 +// DIAG (never lands): some replacement sample of this pixel has a clamped
 +// LOD that the denominator fix changes. Read by the provenance tracking
 +// (bit 2 of hires_replacement); reset by shade_pixel.
@@ -938,7 +938,7 @@ index 4623b8568663d8eaed29ff37b6fee8fa23e86884..99433f19bc904395a41903a68338ded0
  #endif
  
  #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-@@ -876,6 +880,9 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+@@ -879,6 +883,9 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  		// minified replacements (repl much denser than the native art the
  		// scene was authored against) from aliasing into speckle.
  		uint hires_lod = 0u;
@@ -948,7 +948,7 @@ index 4623b8568663d8eaed29ff37b6fee8fa23e86884..99433f19bc904395a41903a68338ded0
  		if (hires_filter_mode() == HIRES_FILTER_TRILINEAR)
  		{
  			ivec2 ddx = ivec2(
-@@ -885,8 +892,14 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+@@ -888,8 +895,14 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  					shift_coord_delta(st_ddy.x, int(tile.shift_s)),
  					shift_coord_delta(st_ddy.y, int(tile.shift_t)));
  			uvec2 delta = uvec2(max(abs(ddx), abs(ddy)));
@@ -965,7 +965,7 @@ index 4623b8568663d8eaed29ff37b6fee8fa23e86884..99433f19bc904395a41903a68338ded0
  		}
  
  		// A replaced texture rectangle's footprint, in this tile's native
-@@ -911,6 +924,15 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
+@@ -914,6 +927,15 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx,
  		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
  		                                             hires_lod, footprint, hires_rect_clamp);
  
@@ -982,7 +982,7 @@ index 4623b8568663d8eaed29ff37b6fee8fa23e86884..99433f19bc904395a41903a68338ded0
  		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in
  		// hires_filtered_fetch_level guarantees filtered alpha == 0 iff
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
-index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db1667568c2a 100644
+index 756be5a82..de7e52ee4 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
 @@ -87,10 +87,19 @@ void main()
@@ -1006,7 +1006,7 @@ index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db16
                      depth_blend(x, y, primitive_index, shaded);
              }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-index ac2f93381f209fa98cf064cc31a0f6d9c4ab5da9..edb9c76b33e0512ef2a04879710e63e08af728cb 100644
+index 6ecbfc737..f2cb02ca5 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 @@ -367,6 +367,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
@@ -1031,7 +1031,7 @@ index ac2f93381f209fa98cf064cc31a0f6d9c4ab5da9..edb9c76b33e0512ef2a04879710e63e0
  {
  	uint32_t regs[unsigned(VIRegister::Count)];
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da150bceef 100644
+index 3b03bbbbf..3fd8ead21 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 @@ -107,6 +107,9 @@ public:
@@ -1045,10 +1045,10 @@ index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 6fa4320161510b6d1d67e15d60a2efac8ebdc039..a4b03e967871e61fc689b500d8e7f9e6cd2f0229 100644
+index f79799039..4f5a3ce1a 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
-@@ -145,7 +145,7 @@ add_test(
+@@ -174,7 +174,7 @@ add_test(
  # The class L taint variant still applies to this tree, and no shipped build carries a taint variant.
  add_test(
    NAME emu.support.taint_variant_lod
@@ -1057,7 +1057,7 @@ index 6fa4320161510b6d1d67e15d60a2efac8ebdc039..a4b03e967871e61fc689b500d8e7f9e6
  )
  
  add_executable(emu_unit_input_analog_test
-@@ -719,18 +719,31 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
+@@ -778,18 +778,31 @@ target_link_libraries(emu_unit_tex_rect_copy_snap_lavapipe_test PRIVATE emu_para
  add_test(NAME emu.unit.tex_rect_copy_snap_lavapipe COMMAND emu_unit_tex_rect_copy_snap_lavapipe_test)
  set_tests_properties(emu.unit.tex_rect_copy_snap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
@@ -1099,7 +1099,7 @@ index 6fa4320161510b6d1d67e15d60a2efac8ebdc039..a4b03e967871e61fc689b500d8e7f9e6
  add_executable(emu_unit_native_lod_wrap_lavapipe_test emu_unit_native_lod_wrap_lavapipe_test.cpp)
 diff --git a/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..98f8b5aa6dc57256fa9b35ffb7bb120a1176ff5d
+index 000000000..98f8b5aa6
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 @@ -0,0 +1,858 @@
@@ -1962,7 +1962,7 @@ index 0000000000000000000000000000000000000000..98f8b5aa6dc57256fa9b35ffb7bb120a
 +	return 0;
 +}
 diff --git a/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp b/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp
-index cb0eb16a067cfd89ec48ce5647e6c2670a9a1b42..fc27d531ba511dc965680f35aea96497096fa508 100644
+index cb0eb16a0..fc27d531b 100644
 --- a/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp
 +++ b/tests/emulator_behavior/emu_unit_hires_mip_filter_test.cpp
 @@ -56,33 +56,19 @@ int main()
@@ -2011,7 +2011,7 @@ index cb0eb16a067cfd89ec48ce5647e6c2670a9a1b42..fc27d531ba511dc965680f35aea96497
  	return 0;
 diff --git a/tests/emulator_behavior/emu_unit_vi_footprint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_vi_footprint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..26bfcce89e92035fee6b6a8fdd3faaf9d41829d9
+index 000000000..26bfcce89
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_vi_footprint_lavapipe_test.cpp
 @@ -0,0 +1,526 @@

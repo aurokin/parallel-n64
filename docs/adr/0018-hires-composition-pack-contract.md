@@ -128,8 +128,10 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    only with a replacement provider attached and the check is compiled only into
    hi-res variants, so native passes are unchanged.
 
-   *Known limit:* the loader clears RGB under fully transparent texels, so a
-   kept pixel is black there even when the pack stored a colour.
+   A kept pixel shows the colour the pack stores under the transparent texel.
+   For these draws the sampler filters RGB unweighted (ADR-0010 rule 2), as the
+   console and an HLE renderer do. Reduced mip levels are the exception: a
+   block that mixes opaque and transparent texels holds the opaque colour.
 
 2. **HLE alpha kill** (RASTERIZATION_HIRES_ALPHA_KILL_BIT): draws that
    sample a replaced texture and whose final blend cycle is a

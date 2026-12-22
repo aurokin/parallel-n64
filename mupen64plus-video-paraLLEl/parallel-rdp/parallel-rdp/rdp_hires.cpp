@@ -255,23 +255,6 @@ static uint16_t emulate_load_tlut_entry_word(const uint8_t *rdram, size_t rdram_
 	return uint16_t(b1) | (uint16_t(b0) << 8);
 }
 
-// Returns whether any zero-alpha texel carried nonzero RGB.
-static bool zero_transparent_replacement_rgb(std::vector<uint8_t> &rgba8)
-{
-	bool changed = false;
-	for (size_t i = 0; i + 3 < rgba8.size(); i += 4)
-	{
-		if (rgba8[i + 3] == 0)
-		{
-			changed = changed || (rgba8[i + 0] | rgba8[i + 1] | rgba8[i + 2]) != 0;
-			rgba8[i + 0] = 0;
-			rgba8[i + 1] = 0;
-			rgba8[i + 2] = 0;
-		}
-	}
-	return changed;
-}
-
 static uint64_t hires_replacement_mip_chain_bytes(unsigned w, unsigned h)
 {
 	uint64_t total = 0;
@@ -540,7 +523,8 @@ void HiresReplacement::set_filter(unsigned mode)
 	LOGI("Hi-res replacement filter mode: %u (0=nearest, 1=bilinear, 2=trilinear).\n", mode);
 }
 
-// Worker side of a load: clears RGB under zero alpha and builds the mip chain.
+// Worker side of a load: builds the mip chain. Colours the pack stores under
+// transparent texels are kept for draws that never read texture alpha.
 // Level 0 reuses the decoded payload; lower levels use the alpha-weighted
 // area reduce (rdp_hires_mip_chain.hpp), so cutout mips stay halo-free and
 // odd sizes keep their last row and column.
@@ -550,7 +534,6 @@ bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, 
 	decoded.height = replacement.meta.repl_h;
 	if (replacement.rgba8.size() != size_t(decoded.width) * decoded.height * 4u || replacement.rgba8.empty())
 		return false;
-	decoded.transparent_rgb_zeroed = zero_transparent_replacement_rgb(replacement.rgba8);
 
 	decoded.levels.resize(1);
 	decoded.levels[0] = std::move(replacement.rgba8);
@@ -561,9 +544,6 @@ bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, 
 // Drawing-thread side of a load: the staging copy and the descriptor write.
 bool HiresReplacement::upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded)
 {
-	if (decoded.transparent_rgb_zeroed)
-		rule_counters.transparent_rgb_zeroed_textures++;
-
 	std::vector<Vulkan::ImageInitialData> initial(decoded.levels.size());
 	unsigned level_w = decoded.width, level_h = decoded.height;
 	for (size_t level = 0; level < decoded.levels.size(); level++)
@@ -761,7 +741,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	// tools/regression/run_scenarios.py into a result record's hires.rules.
 	const auto &c = rule_counters;
 	const auto u = [](uint64_t value) { return static_cast<unsigned long long>(value); };
-	LOGI("Hi-res rule counters%s: alpha_kill_draws=%llu transparent_rgb_zeroed_textures=%llu "
+	LOGI("Hi-res rule counters%s: alpha_kill_draws=%llu "
 	     "jabo_intensity_alpha_textures=%llu ci8_as_ci4_hits=%llu formatsize_mismatch_drops=%llu "
 	     "view_exceeds_key_draws=%llu stale_binding_drops=%llu overlap_binding_drops=%llu "
 	     "overlap_origin_drops=%llu tlut_image_base_loads=%llu texrect_snap_lifts=%llu "
@@ -770,7 +750,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     "compat_lookups_unkeyed=%llu compat_lookups_after_miss=%llu compat_lookups_rekey=%llu "
 	     "compat_rekey_confirmed=%llu compat_gate_skipped_misses=%llu compat_ci_live_palette_textures=%llu "
 	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu.\n",
-	     label, u(c.alpha_kill_draws), u(c.transparent_rgb_zeroed_textures),
+	     label, u(c.alpha_kill_draws),
 	     u(provider_stats.jabo_intensity_alpha_textures), u(c.ci8_as_ci4_hits), u(c.formatsize_mismatch_drops),
 	     u(c.view_exceeds_key_draws), u(c.stale_binding_drops), u(c.overlap_binding_drops),
 	     u(c.overlap_origin_drops), u(c.tlut_image_base_loads), u(c.texrect_snap_lifts),

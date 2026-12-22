@@ -53,6 +53,8 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
 // matches the pack contract is no write at all.
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 bool hires_replacement_cutout = false;
+// The draw never reads texture alpha: filter RGB as stored, not weighted by it.
+bool hires_raw_colour = false;
 #endif
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
@@ -169,7 +171,7 @@ uvec4 hires_bytes(TileInfo tile, ivec2 coord, int level)
 uvec4 hires_premultiplied(TileInfo tile, ivec2 coord, int level)
 {
 	uvec4 c = hires_bytes(tile, coord, level);
-	return uvec4(c.rgb * c.a, c.a);
+	return uvec4(c.rgb * (hires_raw_colour ? 255u : c.a), c.a);
 }
 
 // x and y are the level's unclamped bilinear taps (hires_scaled_tap).
@@ -185,7 +187,7 @@ uvec4 hires_filtered_fetch_level(TileInfo tile, HiresAddress address, int level,
 	ivec2 p1 = ivec2(px.second, py.second);
 
 	// Keep both Q8 weights until the final normalization. Transparent
-	// black texels contribute no RGB to a cutout edge.
+	// texels contribute no RGB to a cutout edge.
 	uvec4 top = hires_premultiplied(tile, p0, level) * (256u - f.x) +
 	            hires_premultiplied(tile, ivec2(p1.x, p0.y), level) * f.x;
 	uvec4 bottom = hires_premultiplied(tile, ivec2(p0.x, p1.y), level) * (256u - f.x) +
@@ -272,8 +274,9 @@ i16x4 sample_hires_replacement_texel_fp5(TileInfo tile, uint tile_index, ivec2 c
 		          hires_mip_mix(c.b, upper.b, fraction), hires_mip_mix(c.a, upper.a, fraction));
 	}
 
-	return i16x4(hires_straight_channel(c.r, c.a), hires_straight_channel(c.g, c.a),
-	             hires_straight_channel(c.b, c.a), (c.a + 32768u) >> 16);
+	uint opacity = hires_raw_colour ? 255u << 16 : c.a;
+	return i16x4(hires_straight_channel(c.r, opacity), hires_straight_channel(c.g, opacity),
+	             hires_straight_channel(c.b, opacity), (c.a + 32768u) >> 16);
 #else
 	return i16x4(0);
 #endif

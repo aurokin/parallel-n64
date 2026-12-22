@@ -298,9 +298,14 @@ class LoosePngLoad(unittest.TestCase):
     def test_sixteen_bit_gray_keeps_its_transparency_key(self):
         image = Image.new('I;16', (2, 2), 0x12FF)
         image.putpixel((1, 1), 0xABCD)
-        image.save(self.root.parent / 'gray16.png', transparency=0xABCD)
         self.root.mkdir(parents=True)
-        (self.root.parent / 'gray16.png').rename(self.root / f'{ROM}#11111111#0#2_all.png')
+        path = self.root / f'{ROM}#11111111#0#2_all.png'
+        image.save(path)
+        # Distribution Pillow versions read a tRNS chunk in this mode but cannot write one, so add it here.
+        key = b'tRNS' + struct.pack('>H', 0xABCD)
+        png, end_of_header = path.read_bytes(), 8 + 25  # signature, IHDR
+        path.write_bytes(png[:end_of_header] + struct.pack('>I', 2) + key + struct.pack('>I', zlib.crc32(key))
+                         + png[end_of_header:])
         entries, _ = self.scan()
         self.assertEqual(rgba(entries[(0x11111111, 512)]), bytes((0x12, 0x12, 0x12, 0xFF)) * 3 + bytes((0xAB, 0xAB, 0xAB, 0)))
 

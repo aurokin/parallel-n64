@@ -496,6 +496,10 @@ draws them opaque: the texture reaches only the colour, and the combined alpha
 is a constant one. The pack stores alpha zero where the original palette entry
 was transparent, and the replacement cutout discarded those pixels.
 
+Carnivale's player character had no torso for a second reason: the combiner
+does select the texture's alpha, but the render mode then puts coverage in its
+place, so the console never sees it.
+
 A texture's alpha now cuts only when the draw reads it (ADR-0018, surface rule,
 which has a table of every draw kind). The fix is on the CPU side; no shader
 changed. `emu.unit.hires_cutout_policy` has a case per kind.

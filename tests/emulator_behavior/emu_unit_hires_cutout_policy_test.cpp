@@ -34,6 +34,8 @@ constexpr unsigned Texel1 = RASTERIZATION_USES_TEXEL1_BIT;
 constexpr unsigned PipelinedTexel1 = RASTERIZATION_USES_PIPELINED_TEXEL1_BIT;
 constexpr unsigned TwoCycle = RASTERIZATION_MULTI_CYCLE_BIT;
 constexpr unsigned AlphaTest = RASTERIZATION_ALPHA_TEST_BIT;
+constexpr unsigned CoverageAsAlpha = RASTERIZATION_ALPHA_CVG_SELECT_BIT;
+constexpr unsigned CoverageTimesAlpha = RASTERIZATION_CVG_TIMES_ALPHA_BIT;
 
 const auto ONE = alpha(6, 6, 7, 6);
 const auto SHADE = alpha(7, 7, 7, 4);
@@ -96,6 +98,10 @@ int main()
 	cases.push_back(one_cycle("texture conversion", true, TEXTURE, ONE, Texel0 | RASTERIZATION_CONVERT_ONE_BIT));
 
 	// Kept: the texture alpha is selected but has no effect.
+	cases.push_back(two_cycle("coverage replaces the alpha (Carnivale's player character)", true, LIT_TEXTURE, TEXEL0,
+	                          PASS, COMBINED, Texel0 | CoverageAsAlpha));
+	cases.push_back(one_cycle("coverage replaces the compared alpha", true, TEXTURE, TEXEL0,
+	                          Texel0 | CoverageAsAlpha | AlphaTest));
 	cases.push_back(one_cycle("texture alpha multiplied by zero", true, DECAL, alpha(6, 6, 1, 6)));
 	cases.push_back(one_cycle("equal alpha constants cancel", true, DECAL, alpha(7, 7, 1, 6)));
 	cases.back().constants[1].muladd[3] = cases.back().constants[1].mulsub[3] = 80;
@@ -107,10 +113,9 @@ int main()
 
 	// Cut: a texture reaches the alpha that blends, covers or is compared.
 	cases.push_back(one_cycle("ordinary sprite", false, TEXTURE, TEXEL0));
-	cases.push_back(one_cycle("coverage replaces the texture alpha (open in ADR-0018)", false, TEXTURE, TEXEL0,
-	                          Texel0 | RASTERIZATION_ALPHA_CVG_SELECT_BIT));
-	cases.push_back(one_cycle("texture alpha scales coverage", false, TEXTURE, TEXEL0,
-	                          Texel0 | RASTERIZATION_CVG_TIMES_ALPHA_BIT));
+	cases.push_back(one_cycle("texture alpha scales coverage", false, TEXTURE, TEXEL0, Texel0 | CoverageTimesAlpha));
+	cases.push_back(one_cycle("texture alpha scales the coverage used as alpha", false, TEXTURE, TEXEL0,
+	                          Texel0 | CoverageAsAlpha | CoverageTimesAlpha));
 	cases.push_back(one_cycle("sprite faded by SHADE", false, TEXTURE, alpha(1, 7, 4, 7)));
 	cases.push_back(two_cycle("redraw effect TEXEL0 * TEXEL1 * SHADE (ADR-0018 dark boxes)", false,
 	                          rgb(1, 8, 2, 7), TEXEL0, rgb(0, 8, 4, 7), COMBINED, Texel0 | Texel1));

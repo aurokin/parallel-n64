@@ -74,8 +74,10 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    *Surface rule (2026-10-31, simplified 2026-12-22):* keep the pixel when no
    texture reaches an alpha the draw consumes. The consumed alphas are the
    final cycle's, which blends and scales coverage, and with alpha compare on
-   also cycle 0's reference. The console never looks at such a texture's alpha,
-   and an HLE renderer blends it by the same combined alpha, so an empty texel
+   also cycle 0's reference. A render mode that puts coverage in place of the
+   combined alpha (`alpha_cvg_select` without `cvg_times_alpha`, the usual
+   opaque modes) consumes neither. The console never looks at such a texture's
+   alpha, and an HLE renderer does not blend by it either, so an empty texel
    says nothing about the pixel. RGB plays no part.
 
    The rule first also asked for a texture-free RGB term, to keep the black
@@ -83,6 +85,12 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    opaque objects: Batman Beyond draws its figures and pillars with a lit
    texture and a constant alpha of one, and its pack is transparent where the
    game's palette is.
+
+   Coverage in place of alpha was checked against GLideN64 with the original
+   pack (ADR-0005), which keeps these pixels too. In Paper Mario's battle scene
+   that is the game's own black outline on the leaves, which the cutout had
+   removed. On the roof beams of its story scene and one sewer wall the pack stores black under
+   the empty texels, and GLideN64 shows the same black.
 
    *Combined alpha rule (2026-12-22):* also keep the pixel when the draw is
    under the alpha kill (rule 2) and no texture reaches its RGB. Textures then
@@ -99,13 +107,13 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    |---|---|---|
    | Texture in RGB only; alpha is ONE, a constant or SHADE | kept | Nothing reads the texture's alpha |
    | Texture alpha selected but cancelled, or in a first cycle nobody reads | kept | It has no effect on the pixel |
+   | Texture alpha selected, but the render mode replaces it with coverage | kept | The combined alpha is thrown away, also for alpha compare |
    | Alpha compare on a texture-free alpha | kept | The compare does not see the texture |
    | Textures shape only the alpha, blended over memory | combined alpha decides | Rule 2 drops the pixel when the result is empty |
    | Sprite: RGB and alpha from one texture | cut | The pack marks "nothing here", and the HLE blend shows nothing |
    | Redraw effect: `T0 * T1 * SHADE` with a texture alpha | cut | Without force_blend the RDP would write the product as black |
    | Alpha compare on a texture alpha, in either cycle | cut | The console rejects an empty texel too |
    | Coverage multiplied by a texture alpha | cut | The console's coverage becomes zero too |
-   | Texture alpha selected, but the render mode replaces it with coverage | cut | **Open:** the console draws these pixels. Keeping them restores the torso of Carnivale's player character, but gives Paper Mario's leaves and beams black edges |
    | Two pictures cross-faded in RGB and alpha | cut where either is empty | **Not shown to be right:** the other picture may still be visible |
    | Two textures in RGB, alpha from one | cut where either is empty | **Not shown to be right:** the empty one's alpha may be unread |
    | Inverted texture alpha (`1 - T0`) | cut | **Not shown to be right:** the combined alpha is full there |

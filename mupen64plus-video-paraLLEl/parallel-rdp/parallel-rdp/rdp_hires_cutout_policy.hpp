@@ -135,15 +135,20 @@ inline bool samples_through_combiner(StaticRasterizationFlags flags)
 
 // True when no texture reaches an alpha this draw consumes: the final cycle's,
 // which blends and scales coverage, and with alpha compare on also cycle 0's
-// reference. The console never looks at such a texture's alpha, so an empty
-// replacement texel must not cut the surface. Muxes are evaluated at draw
-// enqueue with the constants uploaded for this draw.
+// reference. A render mode that puts coverage in place of the combined alpha
+// (alpha_cvg_select without cvg_times_alpha) consumes neither. The console
+// never looks at such a texture's alpha, so an empty replacement texel must not
+// cut the surface. Muxes are evaluated at draw enqueue with the constants
+// uploaded for this draw.
 inline bool hires_cutout_preserves_surface(const StaticRasterizationState &state,
                                            const ConstantCombinerInputs (&constants)[2], bool replacements_enabled)
 {
 	using namespace HiresCutout;
 	if (!replacements_enabled || !samples_through_combiner(state.flags))
 		return false;
+	if ((state.flags & (RASTERIZATION_ALPHA_CVG_SELECT_BIT | RASTERIZATION_CVG_TIMES_ALPHA_BIT)) ==
+	    RASTERIZATION_ALPHA_CVG_SELECT_BIT)
+		return true;
 	const bool multi = (state.flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0;
 	const bool alpha_test = (state.flags & RASTERIZATION_ALPHA_TEST_BIT) != 0;
 	Value first = multi ? alpha_cycle(state.combiner[0].alpha, constants[0], {}, 0, false) : Value{};

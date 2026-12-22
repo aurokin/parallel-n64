@@ -112,6 +112,8 @@ struct CPU::Impl
 		BlockFn fn;
 		unsigned start;
 		std::vector<ChargeHead> heads;
+		// What it was compiled from: its instructions and the word behind.
+		std::vector<uint32_t> words;
 	};
 	// Where a timed region can be entered. Live while `timed_regions` still
 	// has the region at its first word.
@@ -120,9 +122,9 @@ struct CPU::Impl
 		TimedRegion *region;
 		const ChargeHead *head;
 	};
-	// Every timed region compiled so far, by content hash; null for words
-	// none can start at. The other two are cleared with `blocks`.
-	std::unordered_map<uint64_t, std::unique_ptr<TimedRegion>> cached_regions;
+	// Every timed region compiled so far, by its first word, the last one
+	// used in front. The other two are cleared with `blocks`.
+	std::vector<std::unique_ptr<TimedRegion>> cached_regions[IMEM_WORDS];
 	TimedRegion *timed_regions[IMEM_WORDS] = {};
 	TimedEntry timed_entries[IMEM_WORDS] = {};
 	// The ChargeTable::generation the regions' cells belong to.
@@ -177,7 +179,8 @@ struct CPU::Impl
 			map.clear();
 		memset(timed_regions, 0, sizeof(timed_regions));
 		memset(timed_entries, 0, sizeof(timed_entries));
-		cached_regions.clear();
+		for (auto &regions : cached_regions)
+			regions.clear();
 		// A hard reset: asmjit 1.25.0's soft reset re-inserts the block it
 		// keeps with stale tree links, and the next allocation crashes.
 		runtime.reset(ResetPolicy::kHard);
@@ -275,39 +278,51 @@ struct CPU::Impl
 	// there can be none.
 	TimedRegion *timed_region(unsigned pc)
 	{
+		// Overlays bring the same few contents back many times a frame. Where
+		// a region ends follows from its words, so one that still matches is
+		// the one to run.
+		const uint32_t *imem = ctx.state.imem;
+		auto &known = cached_regions[pc];
+		for (auto &region : known)
+		{
+			if (!memcmp(region->words.data(), imem + pc, region->words.size() * sizeof(uint32_t)))
+			{
+				std::swap(region, known.front());
+				return known.front().get();
+			}
+		}
+
 		// The region stops a group short of the end of the next code block:
 		// the word behind it takes part in its last charge, and an IMEM
 		// change drops only regions that start in the changed code block or
-		// the one before.
+		// the one before. At the end of IMEM one word short is enough for
+		// both, and microcode does keep code there.
 		unsigned end = ((pc / CODE_BLOCK_WORDS) + 2) * CODE_BLOCK_WORDS;
-		end = std::min(end, unsigned(IMEM_WORDS)) - BlockTiming::width;
+		end = end < IMEM_WORDS ? end - BlockTiming::width : IMEM_WORDS - 1;
 		if (end <= pc)
 			return nullptr;
 		end = analyze_static_end(pc, end);
 		// A branch in a delay slot leaves its charge to the dispatcher.
 		rsp_timing_op op;
-		rsp_timing_decode(ctx.state.imem[pc], &op);
+		rsp_timing_decode(imem[pc], &op);
 		for (unsigned i = pc; i < end; i++)
 		{
 			const bool branch = (op.flags & RSP_TIMING_BRANCH) != 0;
-			rsp_timing_decode(ctx.state.imem[i + 1], &op);
+			rsp_timing_decode(imem[i + 1], &op);
 			if (branch && (op.flags & RSP_TIMING_BRANCH))
 				end = i;
 		}
 		if (end == pc)
 			return nullptr;
 
-		// One more word: see above.
-		const uint64_t hash = hash_imem(pc, end - pc + 1, BLOCK_TIMED);
-		auto itr = cached_regions.find(hash);
-		if (itr != cached_regions.end())
-			return itr->second.get();
 		if (code_bytes > code_cache_limit)
 			flush_code();
-		std::unique_ptr<TimedRegion> region(new TimedRegion{ nullptr, pc, {} });
+		std::unique_ptr<TimedRegion> region(new TimedRegion{ nullptr, pc, {}, { imem + pc, imem + end + 1 } });
 		++timed->stats.regions_compiled;
 		region->fn = compile(pc, end - pc, BLOCK_TIMED, &region->heads);
-		return (cached_regions[hash] = std::move(region)).get();
+		known.push_back(std::move(region));
+		std::swap(known.back(), known.front());
+		return known.front().get();
 	}
 
 	// Where to enter a timed region for `pc` with no branch pending.
@@ -354,9 +369,10 @@ struct CPU::Impl
 	void clear_cells()
 	{
 		cell_generation = timed ? timed->generation() : 0;
-		for (auto &cached : cached_regions)
-			for (ChargeHead &head : cached.second->heads)
-				memset(static_cast<void *>(head.cells), 0, sizeof(head.cells));
+		for (auto &regions : cached_regions)
+			for (auto &region : regions)
+				for (ChargeHead &head : region->heads)
+					memset(static_cast<void *>(head.cells), 0, sizeof(head.cells));
 	}
 
 	// Runs timed regions from the state's PC until control leaves them or

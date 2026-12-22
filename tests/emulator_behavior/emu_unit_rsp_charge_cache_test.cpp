@@ -441,6 +441,8 @@ struct Site
 	const char *place;
 	unsigned at;
 	bool runs_through;
+	/* NOPs between the loop's head and the instructions around the word. */
+	unsigned lead = 0;
 };
 
 enum { DRIVER = 512, ROUND = DRIVER + 1, NEXT = DRIVER + 4, DMA = DRIVER + 12, PASSES = 6 };
@@ -458,15 +460,16 @@ static void load_image()
 static void build_image(const Site &site, Route route, uint32_t first, uint32_t second)
 {
 	const auto at = [&site](int offset) -> uint32_t & { return image[(site.at + 1024 + offset) & 1023]; };
-	const unsigned loop = (site.at + 1024 - 3) & 1023;
+	const unsigned loop = (site.at + 1024 - 3 - site.lead) & 1023;
 
 	std::memset(image, 0, sizeof(image));
 	at(-3) = lw(T0, 0);
-	at(-2) = site.runs_through ? addu(T1, T0, T0) : ori(T1, 0, 3);
+	/* Behind a region the VADD has to be free to pair with the word. */
+	at(-2) = site.lead ? vadd(5, 1, 2) : site.runs_through ? addu(T1, T0, T0) : ori(T1, 0, 3);
 	at(-1) = site.runs_through ? vadd(3, 1, 2) : mtc0(0, 7);
 	at(0) = first;
 	at(1) = addiu(COUNTER, COUNTER, -1);
-	at(2) = bne(COUNTER, 0, 2, -3);
+	at(2) = bne(COUNTER, 0, 2, -3 - int(site.lead));
 	at(3) = sw(T1, 0x40);
 	at(4) = route == RSP_DMA ? j(NEXT) : BREAK;
 
@@ -581,6 +584,8 @@ static void changing_sites(bool returns)
 		{ "the word behind the block, in the next group", 144, false },
 		{ "the word behind the block, in the next code block", 320, false },
 		{ "the word behind the block, across the wrap", 0, false },
+		/* From two code blocks back a region ends just before this one. */
+		{ "the word behind a region", 176, true, 70 },
 	};
 	for (const Site &site : sites)
 		for (int route = RSP_DMA; route <= STATE_LOAD; route++)
@@ -593,7 +598,9 @@ static void changing_sites(bool returns)
 			char what[112];
 			std::snprintf(what, sizeof(what), "%s, %s", route_names[route], site.place);
 			build_image(site, Route(route), first, second);
-			for (unsigned stride : { 1u, 3u, 17u, 4096u })
+			/* 64 pays for whole runs inside a region and still cuts the round,
+			 * which shows a run charged for the content before. */
+			for (unsigned stride : { 1u, 3u, 17u, 64u, 4096u })
 			{
 				trace.clear();
 				const std::vector<Snapshot> expected = drive(cxd4, site, Route(route), stride, first, second);
@@ -636,6 +643,7 @@ static void region_programs(unsigned first, unsigned count)
 	{
 		Generator generator = { seed * 2654435761u, {} };
 		Program program = { j(0), NOP };
+		Program high;
 		std::vector<int> routines;
 		for (unsigned n = 1 + generator.next(3); n; n--)
 		{
@@ -649,6 +657,15 @@ static void region_programs(unsigned first, unsigned count)
 			program.insert(program.end(), generator.words.begin(), generator.words.end());
 			program.push_back(jr(RA));
 			program.push_back(generator.plain());
+		}
+		/* A third of the programs have their routines against the end of
+		 * IMEM, where the last region stops short of the last word. */
+		if (seed % 3 == 0)
+		{
+			const int base = int(1024 - program.size() + 2 - generator.next(3));
+			high.assign(program.begin() + 2, program.end());
+			program.resize(2);
+			for (int &routine : routines) routine += base - 2;
 		}
 		const int main = int(program.size());
 		program[0] = j(main);
@@ -676,7 +693,8 @@ static void region_programs(unsigned first, unsigned count)
 			 * own leads to, and the registers hold what the code before it
 			 * would not have left. */
 			const unsigned which = generator.next(unsigned(routines.size()));
-			const int next = which + 1 < routines.size() ? routines[which + 1] : main;
+			const int next = which + 1 < routines.size() ? routines[which + 1] :
+			                 high.empty() ? main : routines[0] + int(high.size());
 			const int middle = (routines[which] + 16) & ~15;
 			const bool inside = middle < next - 2 && generator.next(2);
 			if (inside) program.push_back(ori(COUNTER, 0, 2));
@@ -696,6 +714,12 @@ static void region_programs(unsigned first, unsigned count)
 		program.push_back(bne(OUTER, 0, int(program.size()), head));
 		program.push_back(generator.plain());
 		program.push_back(BREAK);
+		if (!high.empty())
+		{
+			if (int(program.size()) > routines[0]) fail("a region program does not fit IMEM");
+			program.resize(routines[0], NOP);
+			program.insert(program.end(), high.begin(), high.end());
+		}
 
 		start(cxd4, program);
 		Snapshot now = capture(cxd4);

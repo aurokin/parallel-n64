@@ -14,6 +14,7 @@
 
 #include "main/savestates.h"
 #include "r4300/bjit/bjit.h"
+#include "r4300/cp0_private.h"
 #include "r4300/cpu_time_model.h"
 
 #define CODE 0x00001000u          /* starts an instruction cache line */
@@ -233,6 +234,102 @@ static void test_k0(void)
    configure(NULL);
 }
 
+/* ---- a TLB entry's C field -------------------------------------------------- */
+/* Two pages, one of data and one of code, stay mapped to the same frames while
+ * the entry's C field makes them cached and uncached in turn. The block JIT
+ * remembers pages it found cached, for the data and for the code it enters,
+ * and both have to go when the entry is written, though the translation is the
+ * same as before. */
+#define MAPPED_DATA 0x00400000u
+#define MAPPED_CODE 0x00401000u      /* CODE's frame, at the same I-cache lines */
+#define C_CACHED_TO_UNCACHED 8       /* 3 to 2, in EntryLo */
+static void build_c_field_program(struct mips_program *p, uint16_t toggle_data, uint16_t toggle_code)
+{
+   size_t function, loop, skip;
+
+   p->count = 0;
+   skip = p->count;
+   emit(p, 0);
+   emit(p, mips_nop());
+   while (p->count % 8)
+      emit(p, mips_nop());
+   function = p->count;
+   emit(p, mips_addiu(T2, T2, 1));
+   emit(p, mips_addiu(T2, T2, 1));
+   emit(p, mips_r(31, R0, R0, 0, 8));         /* JR ra */
+   emit(p, mips_addiu(T2, T2, 1));
+   p->words[skip] = mips_i(4, R0, R0, (uint16_t)(p->count - skip - 1));   /* BEQ: over it */
+
+   emit_li(p, V1, MAPPED_DATA);
+   emit_li(p, S5, MAPPED_CODE + 4 * (uint32_t)function);
+   emit(p, mips_mtc0(V1, CP0_ENTRYHI_REG));
+   emit(p, mips_mtc0(R0, CP0_PAGEMASK_REG));
+   emit(p, mips_mtc0(R0, CP0_INDEX_REG));
+   emit_li(p, S2, ((DATA & 0x1FFFFFFF) >> 12) << 6 | 0x1F);   /* C = 3, D, V, G */
+   emit_li(p, S3, (CODE >> 12) << 6 | 0x1F);
+   emit_li(p, S1, 8);
+   loop = p->count;
+   emit(p, mips_mtc0(S2, CP0_ENTRYLO0_REG));
+   emit(p, mips_mtc0(S3, CP0_ENTRYLO1_REG));
+   emit(p, mips_nop());
+   emit(p, mips_tlbwi());
+   emit(p, mips_nop());
+   emit(p, mips_nop());
+   emit(p, mips_mfc0(T0, COP0_COUNT));
+   emit(p, mips_lw(T1, 0, V1));
+   emit(p, mips_lw(T1, 8, V1));
+   emit(p, mips_sw(T1, 4, V1));
+   emit(p, mips_r(S5, R0, 31, 0, 9));         /* JALR */
+   emit(p, mips_nop());
+   emit(p, mips_mfc0(T1, COP0_COUNT));
+   emit(p, mips_r(T1, T0, T3, 0, 0x23));      /* SUBU: this pass */
+   emit(p, mips_i(0x0E, S2, S2, toggle_data));
+   emit(p, mips_i(0x0E, S3, S3, toggle_code));
+   emit(p, mips_addiu(S1, S1, -1));
+   emit(p, mips_bne(S1, R0, (int16_t)((int)loop - (int)p->count - 1)));
+   emit(p, mips_nop());
+   emit_stop(p);
+}
+
+static void test_c_field(void)
+{
+   static const struct { const char *what; uint16_t data, code; } cases[2] = {
+      { "data", C_CACHED_TO_UNCACHED, 0 }, { "code", 0, C_CACHED_TO_UNCACHED },
+   };
+   struct mips_program p;
+   uint32_t steady, last[2], count[2];
+   unsigned char model[2][CPU_TIME_SAVESTATE_PAYLOAD];
+   size_t c, e;
+   int ran;
+   char name[96], detail[96];
+
+   configure("1");
+   build_c_field_program(&p, 0, 0);
+   ran = cpu_harness_run(ENGINE_PURE, p.words, p.count, CODE) && (uint32_t)cpu_harness_gpr(T2) == 8 * 3;
+   steady = (uint32_t)cpu_harness_gpr(T3);
+   for (c = 0; c < 2; ++c)
+   {
+      build_c_field_program(&p, cases[c].data, cases[c].code);
+      for (e = 0; e < 2; ++e)
+      {
+         configure("1");
+         ran = cpu_harness_run(engines[e], p.words, p.count, CODE) && ran;
+         last[e] = (uint32_t)cpu_harness_gpr(T3);   /* the eighth pass: uncached */
+         count[e] = cpu_harness_cp0(COP0_COUNT);
+         cpu_time_savestate_write(model[e]);
+      }
+      snprintf(name, sizeof(name), "pure_interpreter: C = 2 makes a mapped page's %s uncached", cases[c].what);
+      snprintf(detail, sizeof(detail), "Count +%u, with C left at 3 +%u", (unsigned)last[0], (unsigned)steady);
+      check(ran && last[0] > steady + 20, name, detail);
+      snprintf(name, sizeof(name), "both engines cost a C field change alike (%s)", cases[c].what);
+      snprintf(detail, sizeof(detail), "+%u, Count %u; pure +%u, Count %u", (unsigned)last[1], (unsigned)count[1],
+               (unsigned)last[0], (unsigned)count[0]);
+      check(ran && last[0] == last[1] && count[0] == count[1] && !memcmp(model[0], model[1], sizeof(model[0])),
+            name, detail);
+   }
+   configure(NULL);
+}
+
 /* ---- the PRCT chunk --------------------------------------------------------- */
 enum resume { NONE, SAVE, LOAD };
 static enum resume mode;
@@ -388,6 +485,7 @@ int main(void)
    test_settings();
    test_count();
    test_k0();
+   test_c_field();
    test_savestate();
    return failures ? 1 : 0;
 }

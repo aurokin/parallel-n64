@@ -2,7 +2,7 @@
 
 The core's Makefile sets BJIT_NATIVE_BACKEND where it builds a block JIT
 backend that generates code, and that flag makes the block JIT the default
-unless new_dynarec is built too (AArch64 Linux; r4300/bjit/bjit.h). The flag must follow the backend: a platform that builds
+(r4300/bjit/bjit.h). The flag must follow the backend: a platform that builds
 bjit_none.c runs block JIT blocks through the interpreter and keeps its old
 default. emu_unit_cpu_core_default_test is built once per flag set below
 (native, native_dynarec, dynarec, none); this checks that each platform gets

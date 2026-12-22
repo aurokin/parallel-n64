@@ -1391,7 +1391,7 @@ function(emu_cpu_core_default_test name expected)
   add_test(NAME emu.unit.cpu_core_default.${name} COMMAND emu_unit_cpu_core_default_${name}_test)
 endfunction()
 emu_cpu_core_default_test(native block_jit BJIT_NATIVE_BACKEND)
-emu_cpu_core_default_test(native_dynarec dynamic_recompiler BJIT_NATIVE_BACKEND NEW_DYNAREC=4)
+emu_cpu_core_default_test(native_dynarec block_jit BJIT_NATIVE_BACKEND NEW_DYNAREC=4)
 emu_cpu_core_default_test(dynarec dynamic_recompiler NEW_DYNAREC=4)
 emu_cpu_core_default_test(none cached_interpreter)
 add_test(

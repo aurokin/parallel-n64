@@ -204,10 +204,10 @@ endif
 
 # The block JIT (r4300/bjit). The portable engine is always built; where no
 # host backend is, its blocks run through the interpreter. A backend is built
-# where it has been tested: x86-64 Linux natively, x86-64 Windows (MinGW-w64)
-# under wine, AArch64 Linux under qemu-user. Where one is, the build sets
-# BJIT_NATIVE_BACKEND, which makes the block JIT the default CPU engine unless
-# new_dynarec is built too (r4300/bjit/bjit.h, ADR-0032).
+# where it has been tested: x86-64 and AArch64 Linux natively, x86-64 Windows
+# (MinGW-w64) under wine. Where one is, the build sets BJIT_NATIVE_BACKEND,
+# which makes the block JIT the default CPU engine (r4300/bjit/bjit.h,
+# ADR-0032).
 # (platform is `win` on a Windows host and `win64` in the release cross-build.)
 SOURCES_C += $(CORE_DIR)/src/r4300/bjit/bjit.c
 ifeq ($(platform)/$(ARCH),$(filter $(platform)/$(ARCH),unix/x86_64 win/x86_64 win64/x86_64))

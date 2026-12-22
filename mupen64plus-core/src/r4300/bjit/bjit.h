@@ -37,18 +37,15 @@
  * readers: the default of the frontend's CPU option (libretro/core_options.h),
  * by name, and the R4300Emulator fallback (main.c), by mode.
  *
- * It is the block JIT on x86-64 Linux and Windows, where the build has a
- * backend that generates code for the host (BJIT_NATIVE_BACKEND). AArch64
- * Linux has one too (bjit_a64.cpp), but it has only run under qemu-user, which
- * does not show a missing instruction cache flush: there new_dynarec
- * (NEW_DYNAREC) stays the default until the backend has run on hardware.
+ * It is the block JIT where the build has a backend that generates code for
+ * the host (BJIT_NATIVE_BACKEND): x86-64 Linux and Windows, and AArch64 Linux.
  * Elsewhere the block JIT runs its blocks through the interpreter
  * (bjit_none.c), so the default stays new_dynarec ("dynamic_recompiler",
- * AArch64 only) where the build has it, else the cached interpreter. The
+ * Android arm64-v8a) where the build has it, else the cached interpreter. The
  * option values keep their names, so a saved config that names an engine keeps
  * it; one that names a recompiler the build does not have gets the default
  * (r4300_emumode_available). See docs/adr/0032. */
-#if defined(BJIT_NATIVE_BACKEND) && !defined(NEW_DYNAREC)
+#if defined(BJIT_NATIVE_BACKEND)
 #define R4300_EMUMODE_DEFAULT R4300_EMUMODE_BLOCK_JIT
 #define R4300_ENGINE_DEFAULT "block_jit"
 #elif defined(NEW_DYNAREC)

@@ -41,9 +41,10 @@ block JIT does not.
    this; the block JIT now does, under the same conditions, except when the
    CPU time model drives the clock.
 5. **AArch64's `new_dynarec` stays for now.** It is the only recompiler
-   Android arm64-v8a has. The block JIT's AArch64 backend has run under
-   qemu-user on Linux only: it has not been built for Android, where
-   executable memory is allocated under other rules, or run on hardware.
+   Android arm64-v8a has. The block JIT's AArch64 backend is the default on
+   Linux ([ADR-0032](0032-block-jit-is-the-default-cpu-engine.md)), but it has
+   not been built for Android, where executable memory is allocated under other
+   rules.
    Removing `new_dynarec` first would leave those builds on an interpreter.
 
 ## Consequences
@@ -58,5 +59,5 @@ block JIT does not.
   name, for AArch64 builds and older cores.
 - Tests of the recompiler's own code went with it. Tests of emulated behaviour
   that ran on it now run on the interpreters and the block JIT.
-- `new_dynarec` can go once the block JIT has run on an AArch64 device and is
-  built for Android.
+- `new_dynarec` can go once the block JIT is built for Android and has run on a
+  device there.

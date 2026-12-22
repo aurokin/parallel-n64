@@ -35,14 +35,15 @@ Evidence weighed for the switch:
 
 ## Decision
 
-1. **The block JIT is the default CPU engine on x86-64 Linux and x86-64
-   Windows (MinGW-w64).**
-   - The Makefile builds `bjit_x64.cpp` there and sets `BJIT_NATIVE_BACKEND`.
-   - AArch64 Linux builds a backend too (`bjit_a64.cpp`) and offers the
-     engine, but `new_dynarec` stays its default. Its backend has only run
-     under qemu-user, which does not model the instruction cache, so a
-     missing flush of generated code would not show. The default moves when
-     the backend has passed its tests on hardware.
+1. **The block JIT is the default CPU engine where the build has a backend
+   that generates code for the host.**
+   - These builds are x86-64 Linux, x86-64 Windows (MinGW-w64) and AArch64
+     Linux: the Makefile builds `bjit_x64.cpp` or `bjit_a64.cpp` there and
+     sets `BJIT_NATIVE_BACKEND`.
+   - AArch64 Linux moved after the others, on 2026-12-22, once its backend had
+     passed the CPU tests and the fuzz gate on an AArch64 processor. Until then
+     it had only run under qemu-user, which does not model the instruction
+     cache. `new_dynarec` stays selectable there as `dynamic_recompiler`.
    - `block_jit` is the default value of the `parallel-n64-cpucore` option.
      It is also the `R4300Emulator` fallback when the frontend gives no
      value. Both come from one place
@@ -155,12 +156,11 @@ phase, so it does not cover this case.
     the block JIT agree and the dynamic recompiler does not, that is the
     recompiler's inexactness. Its sub-test expectations are recorded from
     real runs, under the same rule.
-- **AArch64 and Win64 coverage is cross-built and run under qemu-user and
-  wine only, not on hardware.** That coverage is the CPU unit tests and the
-  block JIT fuzz gate, built for AArch64 Linux and MinGW-w64 on an x86-64
-  host. No game lane runs on either target, and no frame rate has been
-  measured there. The Win64 build's generated code does run on an x86-64
-  processor; the AArch64 build's is emulated.
+- **AArch64 and Win64 coverage is the CPU unit tests and the block JIT fuzz
+  gate.** AArch64 Linux runs them on an Arm processor in CI
+  (`test-aarch64`), Win64 cross-built under wine. No game lane runs on either
+  target, and no frame rate has been measured there. On AArch64 that includes
+  the comparison with `new_dynarec`: the switch is for correctness.
 - **The default lane of [ADR-0025](0025-tiered-verification-and-state-relations.md)
   is now the block JIT** (amended there).
 

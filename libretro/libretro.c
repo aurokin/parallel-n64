@@ -82,8 +82,14 @@ struct retro_rumble_interface rumble;
 
 #define SUBSYSTEM_CART_DISK 0x0101
 
+/* For content of several files a frontend saves only the memory listed here,
+ * under the name of the file it is listed with. */
+static const struct retro_subsystem_memory_info n64_cart_memory[] = {
+   { "srm", RETRO_MEMORY_SAVE_RAM },
+};
+
 static const struct retro_subsystem_rom_info n64_cart_disk[] = {
-   { "Cartridge", "n64|z64|v64|bin", false, false, false, NULL, 0 },
+   { "Cartridge", "n64|z64|v64|bin", false, false, false, n64_cart_memory, 1 },
    { "Disk",      "ndd|bin",         false, false, false, NULL, 0 },
    { NULL }
 };

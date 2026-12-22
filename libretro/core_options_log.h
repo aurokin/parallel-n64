@@ -10,7 +10,7 @@
  *
  * One set is split over numbered lines of at most CORE_OPTIONS_LOG_LINE_MAX
  * bytes, because some RetroArch builds format log lines into a fixed buffer:
- *   Core options [load 1/3]: parallel-n64-cpucore=dynamic_recompiler(frontend) ...
+ *   Core options [load 1/3]: parallel-n64-cpucore=cached_interpreter(frontend) ...
  * tools/regression/option_profiles.py parses these lines for the runners'
  * `options` gate. */
 #ifndef PARALLEL_N64_CORE_OPTIONS_LOG_H

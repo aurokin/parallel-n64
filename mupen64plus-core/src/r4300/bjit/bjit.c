@@ -1041,7 +1041,7 @@ void bjit_init(void)
    env.writemem[2] = writemem;  env.writemem[3] = writememd;
    env.read_rdram[0] = read_rdramb;   env.read_rdram[1] = read_rdramh;
    env.read_rdram[2] = read_rdram;    env.read_rdram[3] = read_rdramd;
-   env.rdram_store_handler = g_dev.r4300.recomp.rdram_store_handler;
+   env.rdram_store_handler = g_dev.r4300.rdram_store_handler;
    env.inline_mapped = (bjit_config.inline_mask & BJIT_INLINE_MAPPED) != 0;
    env.read_nomem[0] = read_nomemb;   env.read_nomem[1] = read_nomemh;
    env.read_nomem[2] = read_nomem;    env.read_nomem[3] = read_nomemd;

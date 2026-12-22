@@ -1,7 +1,6 @@
 /* Every RDRAM writer the CPU can drive is ordered against marked RDP input
- * (ri/rdram_guard.h) on all three engines: the pure and cached interpreters
- * and the x86-64 recompiler, whose inline stores test rdram_guard_fast_tag
- * and rdram_guard_page. A store to CPU_HARNESS_HOOK marks a span, as the
+ * (ri/rdram_guard.h) on every engine: the pure and cached interpreters and
+ * the block JIT, whose inline accesses test the bank's handler. A store to CPU_HARNESS_HOOK marks a span, as the
  * renderer does when it accepts a command. The drain callback records the
  * watched word, which must still hold its old value: the write waits for the
  * drain. Stores that do not change marked bytes, and stores with nothing
@@ -142,9 +141,8 @@ static void check_lwc1(enum cpu_engine e)
 }
 
 /* ---- FPU loads and stores ----
- * The recompiler's LWC1, LDC1, SWC1 and SDC1 each have a slow path that,
- * before the guard, ran only outside RDRAM; the guard sends accesses to
- * marked pages through it. Each case runs in FR=0 (singles pair up as halves
+ * An inline LWC1, LDC1, SWC1 or SDC1 leaves its inline path for a marked
+ * bank. Each case runs in FR=0 (singles pair up as halves
  * of a 64-bit register) and, where the instruction differs, FR=1. */
 static uint32_t mips_ldc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x35, base, ft, (uint16_t)off); }
 static uint32_t mips_swc1(unsigned ft, int16_t off, unsigned base) { return mips_i(0x39, base, ft, (uint16_t)off); }
@@ -445,12 +443,8 @@ static void begin(struct mips_program *p, int marked)
    }
 }
 
-/* While MI repeat mode is set the recompiler's inline stores mask the address
- * with rdram_store_mask, which keeps bit 29, so a kuseg address from
- * 0x20000000 to 0x207FFFFF masks to 0x20000000. While anything is marked the
- * store tag is the guard's busy value, which no masked address may equal: an
- * address that did would take the inline RDRAM store at its low 23 bits and
- * skip the TLB. Here kuseg 0x20110000 maps to physical 0x120000, and each
+/* A kuseg address whose low 23 bits name marked RDRAM still goes through the
+ * TLB while the guard is busy and MI repeat mode is set. Here kuseg 0x20110000 maps to physical 0x120000, and each
  * store, made with the guard busy and repeat mode set, must write only there
  * (a TLB-mapped store does not repeat) and leave physical 0x110000 alone. */
 #define KUSEG_VA     0x20110000u
@@ -560,7 +554,7 @@ int main(void)
    rdram_guard_set_renderer(&renderer);
    cpu_harness_set_hook(mark);
 
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {
       /* Loads of pending RDP output wait and see the RDP's result; loads of
        * RDP input, or beside the output, do not wait. */

@@ -99,7 +99,7 @@ int main(void)
    unsigned cond;
    enum operand a, b;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       const int before = failures;
       for (is_double = 0; is_double < 2; ++is_double)
          for (cond = 0; cond < 16; ++cond)

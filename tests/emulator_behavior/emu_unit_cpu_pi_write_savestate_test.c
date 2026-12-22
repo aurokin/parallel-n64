@@ -192,7 +192,7 @@ int main(void)
    if (sh == MAP_FAILED)
       return 2;
 
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       const struct record *s = &sh->end[SAVER];
       struct mips_program p;
       const char *why;

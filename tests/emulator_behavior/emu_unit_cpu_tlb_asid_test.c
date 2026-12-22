@@ -143,12 +143,11 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
       run(e);
    for (int replacement=0; replacement<=1; ++replacement) {
       switch_on_trace(ENGINE_PURE,replacement);
       switch_on_trace(ENGINE_CACHED,replacement);
-      switch_on_trace(ENGINE_DYNAREC,replacement);
    }
    return failures ? 1 : 0;
 }

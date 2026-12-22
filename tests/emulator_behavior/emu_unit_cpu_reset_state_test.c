@@ -7,8 +7,7 @@
  * every general register, HI/LO, LLbit (LL), the FPU registers and FCR31, and
  * the CP0 latch (MTC0 to unimplemented register 7, which MFC0 of it returns),
  * bits 63:32 of the 64-bit CP0 registers (DMTC0 to EPC, ErrorEPC, XContext,
- * EntryHi), a TLB entry with VPN2 39:32 set, and FCR31 enables, from which
- * the recompiler's inline FPU state is derived.
+ * EntryHi), a TLB entry with VPN2 39:32 set, and FCR31 enables.
  * It then asks for a reset, which swaps the cartridge's boot code for program
  * B and runs reset_hard inside the store, as gen_interrupt runs it inside the
  * CPU. B reads the CP0 latch and stops. A forked fresh process runs B from a
@@ -32,7 +31,7 @@ struct cpu_state
    uint64_t gpr[32], hi, lo, fpr[32];
    uint32_t llbit, fcr0, fcr31, cp0[32], cp0_hi[32];
    uint64_t latch;
-   uint32_t fpu_guest_mxcsr, fpu_slow_mask, tlb_vpn2[32], tlb_r[32];
+   uint32_t tlb_vpn2[32], tlb_r[32];
    int completed;
 };
 
@@ -104,8 +103,6 @@ static void capture(struct cpu_state *s)
       s->tlb_r[i] = (uint32_t)tlb_e[i].r;
    }
    s->latch = cp0_latch;
-   s->fpu_guest_mxcsr = fpu_guest_mxcsr;
-   s->fpu_slow_mask = fpu_slow_mask;
    s->hi = (uint64_t)*r4300_mult_hi();
    s->lo = (uint64_t)*r4300_mult_lo();
    s->llbit = *r4300_llbit();
@@ -171,8 +168,6 @@ static int compare(const char *engine, const struct cpu_state *fresh, const stru
       FIELD(name, fresh->tlb_r[i], reset->tlb_r[i]);
    }
    FIELD("latch", fresh->latch, reset->latch);
-   FIELD("fpumxcsr", fresh->fpu_guest_mxcsr, reset->fpu_guest_mxcsr);
-   FIELD("fpuslow", fresh->fpu_slow_mask, reset->fpu_slow_mask);
    FIELD("hi", fresh->hi, reset->hi);
    FIELD("lo", fresh->lo, reset->lo);
    FIELD("llbit", fresh->llbit, reset->llbit);
@@ -189,7 +184,7 @@ int main(void)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    build_b(&program_b);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {
       struct cpu_state fresh, reset;
       int f;

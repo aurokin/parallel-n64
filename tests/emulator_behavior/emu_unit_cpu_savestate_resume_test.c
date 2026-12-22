@@ -79,7 +79,7 @@ int main(void)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    cpu_harness_set_hook(resume_hook);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       uint64_t count[3];
       for (mode = NONE; mode <= LOAD; ++mode) {
          int stopped, ok;

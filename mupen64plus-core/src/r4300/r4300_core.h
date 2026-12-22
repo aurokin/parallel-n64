@@ -36,32 +36,10 @@ struct r4300_core
 {
    unsigned int delay_slot;
 
-   /* from recomp.c.
-    * XXX: more work is needed to correctly encapsulate these */
-   struct
-   {
-      int init_length;
-      struct precomp_instr* dst;          /* destination structure for the recompiled instruction */
-      int code_length;                    /* current real recompiled code length */
-      int max_code_length;                /* current recompiled code's buffer length */
-      unsigned char **inst_pointer;       /* output buffer for recompiled code */
-      struct precomp_block *dst_block;    /* the current block that we are recompiling */
-      uint32_t src;                       /* the current recompiled instruction */
-      int fast_memory;
-      int no_compiled_jump;               /* use cached interpreter instead of recompiler for jumps */
-      void (*recomp_func)(void);          /* pointer to the dynarec's generator
-                                             function for the latest decoded opcode */
-      const uint32_t *SRC;                /* currently recompiled instruction in the input stream */
-      int check_nop;                      /* next instruction is nop ? */
-      int delay_slot_compiled;
-      /* The inline RDRAM store gates of the x86-64 recompiler and the
-       * block JIT, indexed by log2 of the access size and derived from
-       * MI_MODE's repeat bit by mi_repeat_mode_changed: the address mask
-       * of the recompiler's fast path, and the handler an inline store
-       * stands in for (NULL while repeat mode is set). */
-      uint32_t rdram_store_mask[4];
-      void (*rdram_store_handler[4])(void);
-   } recomp;
+   /* The RDRAM handlers the block JIT's inline stores stand in for, indexed
+    * by log2 of the access size; NULL while MI repeat mode is set, so that
+    * every store then takes its handler (mi_repeat_mode_changed). */
+   void (*rdram_store_handler[4])(void);
 
    struct mi_controller mi;
 

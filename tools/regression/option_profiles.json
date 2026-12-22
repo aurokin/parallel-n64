@@ -122,7 +122,7 @@
       ]
     },
     "engine-dynamic_recompiler": {
-      "description": "The dynamic recompiler named explicitly (the x86_64 default).",
+      "description": "The dynamic recompiler named explicitly (AArch64 builds, and x86_64 cores from before ADR-0039).",
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-cpucore", "value": "dynamic_recompiler",
          "reason": "Benchmarks and conformance name the engine they measure, so a default change cannot move their numbers silently."}

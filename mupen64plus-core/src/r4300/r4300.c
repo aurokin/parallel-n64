@@ -43,7 +43,6 @@
 #include "r4300.h"
 #include "r4300_core.h"
 #include "recomp.h"
-#include "recomph.h"
 #include "tlb.h"
 
 #ifdef DBG
@@ -62,9 +61,7 @@ int64_t reg[32], hi, lo;
 uint32_t next_interrupt;
 struct precomp_instr *PC;
 #endif
-long long int local_rs;
 uint32_t skip_jump = 0;
-unsigned int dyna_interp = 0;
 uint32_t last_addr;
 
 cpu_instruction_table current_instruction_table;
@@ -90,31 +87,15 @@ void generic_jump_to(uint32_t address)
    }
 }
 
-#if !defined(NO_ASM)
-static void dynarec_setup_code(void)
-{
-   // The dynarec jumps here after we call dyna_start and it prepares
-   // Here we need to prepare the initial code block and jump to it
-   jump_to(UINT32_C(0xa4000040));
-
-   // Prevent segfault on failed jump_to
-   if (!actual->block || !actual->code)
-      dyna_stop();
-}
-#endif
-
 void r4300_init(void)
 {
     current_instruction_table = cached_interpreter_table;
 
     stop = 0;
     /* Every engine starts from the same state: execution begins at the boot
-     * address with nothing pending from an earlier run in this process. The
-     * interpreters set last_addr below; the recompiler did not, so its first
-     * Count update added (PC - 0) / 4 * count_per_op, about 0x52000000. */
+     * address with nothing pending from an earlier run in this process. */
     last_addr = UINT32_C(0xa4000040);
     skip_jump = 0;
-    dyna_interp = 0;
     clear_deferred_frame_end();
     idle_yield_init();
     guest_faults_init();
@@ -130,18 +111,13 @@ void r4300_init(void)
         if (r4300_block_jit)
             bjit_init();
     }
-#if defined(DYNAREC)
-    else if (r4300emu >= 2)
+#ifdef NEW_DYNAREC
+    else if (r4300emu >= CORE_DYNAREC)
     {
         DebugMessage(M64MSG_INFO, "Starting R4300 emulator: Dynamic Recompiler");
         r4300emu = CORE_DYNAREC;
         init_blocks();
-
-#if NEW_DYNAREC
         new_dynarec_init();
-#else
-        dyna_start(dynarec_setup_code);
-#endif
     }
 #endif
     else /* if (r4300emu == CORE_INTERPRETER) */
@@ -172,20 +148,15 @@ void r4300_execute(void)
         else
             pure_interpreter();
     }
-#if defined(DYNAREC)
-    else if (r4300emu >= 2)
+#ifdef NEW_DYNAREC
+    else if (r4300emu >= CORE_DYNAREC)
     {
-#if NEW_DYNAREC
         new_dyna_start();
         if (stop)
+        {
             new_dynarec_cleanup();
-#else
-        dyna_start(dynarec_setup_code);
-        if (stop)
-            PC++;
-#endif
-        if (stop)
             free_blocks();
+        }
     }
 #endif
     else /* if (r4300emu == CORE_INTERPRETER) */

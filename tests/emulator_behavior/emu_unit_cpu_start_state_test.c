@@ -1,6 +1,6 @@
 /* Every engine starts from the same emulated state: a fixed boot program
  * reads the same Count on the pure interpreter, the cached interpreter and
- * the recompiler at power-on, after a hard reset (reset_hard) and after a
+ * the block JIT at power-on, after a hard reset (reset_hard) and after a
  * soft reset (the NMI that reset_soft schedules). Each engine runs in its own
  * forked process, so nothing left by another engine's run in this process
  * (last_addr, skip_jump, ...) can mask a missing initialisation, exactly as
@@ -83,7 +83,7 @@ int main(void)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    boot_program(&p);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       int fds[2], status;
       pid_t child;
       if (pipe(fds) != 0)
@@ -110,7 +110,7 @@ int main(void)
       }
    }
    for (k = 0; k < PHASES; ++k)
-      for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+      for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
          const int ok = results[e][k][0] == results[ENGINE_PURE][k][0]
                      && results[e][k][1] == results[ENGINE_PURE][k][1];
          printf("%s %-18s %-24s Count %llu, %llu after the loop\n", ok ? "ok  " : "FAIL",

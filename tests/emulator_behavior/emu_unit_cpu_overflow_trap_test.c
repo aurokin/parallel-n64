@@ -3,8 +3,8 @@
  * even when the destination is r0, and in a delay slot set BD with EPC = the
  * branch (n64-systemtest overflow_exception/mod.rs; ares). Results that fit
  * are written as before, and not at all into r0. Registers the code modified
- * just before the instruction (a 32-bit and a 64-bit value the recompiler
- * still holds in host registers) survive the trap and the return. The
+ * just before the instruction (a 32-bit and a 64-bit value a block engine
+ * may still hold in host registers) survive the trap and the return. The
  * handler counts entries in s7, records EPC in s1 and Cause in s2, and
  * returns past the faulting instruction. */
 #include <stdio.h>
@@ -122,7 +122,7 @@ int main(void)
    int failures = 0;
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       int bad = 0;
       for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
          bad += run_case(e, &cases[i], 0);

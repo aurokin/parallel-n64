@@ -22,7 +22,7 @@ int main(void)
    unsigned i, segment;
    int failures = 0;
 
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       for (segment = 0; segment < 2; ++segment) {
          p.count = 0;
          emit(&p, mips_nop());

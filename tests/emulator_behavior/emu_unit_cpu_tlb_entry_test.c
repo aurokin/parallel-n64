@@ -156,7 +156,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       readback(e, "PageMask 0x2000 (lower bit alone)", 0x2000u, 0x3FFFFFFFu, 0x3FFFFFFEu, 0, 0x03FFFFFEu, 0x03FFFFFEu);
       readback(e, "PageMask 0x6000 (pair)", 0x6000u, 0x3FFFFFFFu, 0x3FFFFFFFu, 0x6000u, 0x03FFFFFFu, 0x03FFFFFFu);
       readback(e, "PageMask 0x1FFE000 (all pairs)", 0x1FFE000u, 0x00000006u, 0x00000006u, 0x1FFE000u, 0x6u, 0x6u);

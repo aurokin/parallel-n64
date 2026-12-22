@@ -66,8 +66,8 @@ static uint32_t mi_reg(uint32_t address)
 
 void poweron_mi(struct mi_controller* mi);
 
-/* Re-derives what follows MI_MODE's repeat bit (the x86-64 recompiler's
- * inline RDRAM store gates) after anything sets MI_INIT_MODE_REG. Defined
+/* Re-derives what follows MI_MODE's repeat bit (the block JIT's inline RDRAM
+ * store gates) after anything sets MI_INIT_MODE_REG. Defined
  * with the RDRAM handlers it gates (m64p_memory.c). */
 void mi_repeat_mode_changed(struct r4300_core* r4300);
 

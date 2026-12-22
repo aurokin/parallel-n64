@@ -1,8 +1,7 @@
 /* Count at the entry of a load/store TLB exception covers the instructions
  * before the faulting access, exactly as for BREAK, SYSCALL and the other
  * exceptions, on every engine (n64-systemtest's timing build, "Timing:
- * Exceptions" JustFire, measured LLD/LWC1/LDC1 faults two instructions apart
- * between the interpreters and the recompiler). The program zeroes Count,
+ * Exceptions" JustFire, measures it). The program zeroes Count,
  * jumps to a block, runs one NOP and the faulting instruction; the handler
  * reads Count first. */
 #include <stdio.h>
@@ -49,7 +48,7 @@ int main(void)
    size_t i;
    int failures = 0;
 
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       const uint64_t reference = count_at_handler(e, 0x0000000Du);   /* BREAK */
       for (i = 0; i < sizeof(faults) / sizeof(faults[0]); ++i) {
          const uint64_t got = count_at_handler(e, faults[i].insn);

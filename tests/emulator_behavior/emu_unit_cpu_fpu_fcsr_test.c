@@ -115,7 +115,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       ctc1_case(e, "FCSR write mask", 0xFFFDF07Fu, 0, 0, 0xFFFDF07Fu & 0x0183FFFFu);
       ctc1_case(e, "flags and enables without a cause", 0x00000FFCu, 0, 0, 0x00000FFCu);
       ctc1_case(e, "Invalid cause with Invalid enabled", 0x00010800u, 0, 1, 0);

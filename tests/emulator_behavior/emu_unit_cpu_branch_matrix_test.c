@@ -67,7 +67,7 @@ int main(void)
                   uint64_t expected[4] = {0}, got[4] = {0};
                   if (!run(ENGINE_PURE, forms[f], pc, targets[t], input, nop, expected))
                      return 1;
-                  for (int e = ENGINE_CACHED; e <= ENGINE_DYNAREC; ++e)
+                  for (int e = ENGINE_CACHED; e <= ENGINE_CACHED; ++e)
                      if (!run(e, forms[f], pc, targets[t], input, nop, got) ||
                          memcmp(expected, got, sizeof(expected))) {
                         fprintf(stderr, "op %u/%u pc %x target %x input %d nop %d engine %d\n",

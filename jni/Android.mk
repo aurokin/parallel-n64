@@ -17,16 +17,19 @@ HAVE_PARALLEL := 1
 # GPLv3, see docs/RELEASE.md.
 HAVE_PARALLEL_RSP := 0
 
-# Every other ABI, 32-bit x86 included, runs the cached interpreter.
+# Every other ABI runs the cached interpreter: the block JIT's backends are not
+# built for Android (Makefile.common).
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
   WITH_DYNAREC := aarch64
-else ifeq ($(TARGET_ARCH_ABI),x86_64)
-  WITH_DYNAREC := x86_64
+endif
+ifeq ($(TARGET_ARCH_ABI),x86_64)
+  CFLAGS   += -DARCH_MIN_SSE2
+  CXXFLAGS += -DARCH_MIN_SSE2
 endif
 
 include $(ROOT_DIR)/Makefile.common
 
-COREFLAGS := -ffast-math -DM64P_CORE_PROTOTYPES -D_ENDUSER_RELEASE -DM64P_PLUGIN_API -D__LIBRETRO__ -DINLINE="inline" -DANDROID -DARM_FIX $(INCFLAGS) $(DYNAFLAGS)
+COREFLAGS := -ffast-math -DM64P_CORE_PROTOTYPES -D_ENDUSER_RELEASE -DM64P_PLUGIN_API -D__LIBRETRO__ -DINLINE="inline" -DANDROID $(INCFLAGS) $(DYNAFLAGS)
 
 GIT_VERSION := " $(shell git rev-parse --short=8 HEAD || echo unknown)"
 ifneq ($(GIT_VERSION)," unknown")

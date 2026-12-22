@@ -15,8 +15,7 @@ domain 2 slots; they load, and domain 2 (save memory, the 64DD) uses the
 cartridge's timing until the game writes its registers again.
 
 MI repeat mode is in the body: MI_MODE's repeat bit and count are bits 7
-and 6:0 of the MI init mode word. A load derives the x86-64 recompiler's
-inline store gates from it, so a state saved between the MI_MODE write and
+and 6:0 of the MI init mode word, so a state saved between the MI_MODE write and
 the store it repeats continues as the saving run did.
 
 ## Event queue section
@@ -100,9 +99,8 @@ and a TLB entry for 0x80000000 and up with VPN2 39:32 and the region 0 gets
 VPN2 39:32 all ones and region 3 (earlier cores kept VPN2 31:13 only and
 wrote the region as 0).
 
-The FPU needs nothing here: the state the recompiler derives from FCR31 for
-its inline arithmetic is derived again on load, and FCR31 (with its causes,
-flags and enables) is in the body.
+The FPU needs nothing here: FCR31 (with its causes, flags and enables) is in
+the body.
 
 ## `PRMC` version 1: the master clock
 
@@ -154,10 +152,10 @@ Written in every state, the last chunk, 1 payload byte:
 
 With `PRIQ` the event queue section is an exact checkpoint: the queue the
 saving run goes on with, in its order, and `next_interrupt` in the body is
-that queue's. A load restores the queue as listed and the phase. The x86-64
-recompiler goes on with its live queue after a save. Every other engine
+that queue's. A load restores the queue as listed and the phase. Every engine
 queues its events again one by one before the state is written, as a load
-without the phase does, and goes on with that queue; its state records it.
+without the phase does, and goes on with that queue. (The former x86-64
+recompiler went on with its live queue; its states load the same way.)
 
 The phase matters below Count 0x10000000: a new event goes ahead of the
 marker only once the marker has been serviced, and the marker refuses
@@ -166,9 +164,9 @@ saving run's could put the next VI behind a serviced marker, where it waits
 a whole turn of Count (2^32 Count, about 92 s of emulated time). Above Count
 0x80000000 queueing an event sets the phase to 0.
 
-States from earlier cores have payload 2 (every engine but the x86-64
-recompiler) or no `PRIQ` (builds without that recompiler, and cores before
-the chunk). Such a load queues the events again one by one under the phase
+States from earlier cores have payload 2 (every engine but the former
+x86-64 recompiler) or no `PRIQ` (builds without that recompiler, and cores
+before the chunk). Such a load queues the events again one by one under the phase
 the state implies:
 
 - Count above 0x80000000: 0.

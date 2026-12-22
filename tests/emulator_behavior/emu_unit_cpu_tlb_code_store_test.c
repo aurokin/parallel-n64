@@ -75,7 +75,7 @@ int main(void)
    emit_stop(&b);
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       cpu_harness_load(ROUTINE, routine, 3);
       check(e, "TLB store into code run through kseg0", &a);
       cpu_harness_load(F0 + 0x1000 - 8, last_words, 2);

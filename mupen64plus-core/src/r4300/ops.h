@@ -110,8 +110,7 @@ typedef struct _cpu_instruction_table
 	void (*J)(void);
 	void (*J_OUT)(void);
 	void (*J_IDLE)(void);
-	/* The J that closes a yield loop (idle_yield.h), as the cached
-	 * interpreter runs it; the recompiler keeps J for it. */
+	/* The J that closes a yield loop (idle_yield.h). */
 	void (*J_YIELD)(void);
 	void (*JAL)(void);
 	void (*JAL_OUT)(void);

@@ -42,9 +42,6 @@ void init_r4300(struct r4300_core* r4300, unsigned int emumode, unsigned int cou
 
     init_cp0(count_per_op);
 
-#if 0
-    r4300->recomp.no_compiled_jump = no_compiled_jump;
-#endif
     r4300->special_rom = special_rom;
 }
 
@@ -63,8 +60,6 @@ void poweron_r4300(struct r4300_core* r4300)
 
    r4300->delay_slot = 0;
 
-   r4300->recomp.fast_memory = 1;
-   r4300->recomp.delay_slot_compiled = 0;
 
    /* set COP0 registers */
    poweron_cp0();
@@ -136,7 +131,7 @@ void invalidate_r4300_cached_code(uint32_t address, size_t size)
       invalidate_cached_code_new_dynarec(address, size);
    else
 #endif
-      invalidate_cached_code_hacktarux(address, size);
+      invalidate_cached_interp_code(address, size);
 }
 
 void r4300_frontend_wrote_rdram(void)

@@ -5,8 +5,7 @@
  * CACHE fill tests) writes a new instruction a few words ahead of the running
  * one, or into a routine that already ran, through the uncached kseg1 alias
  * or the cached kseg0 one, and expects the new instruction whenever its I-cache
- * line was not loaded yet. The recompiler emits each store kind separately and
- * runs SWL through the interpreter, so every kind is exercised; so are a store
+ * line was not loaded yet. The block JIT emits each store kind separately, so every kind is exercised; so are a store
  * in a delay slot (branch taken and not taken) and TLB-mapped code. SD and
  * SDC1 also patch a routine whose entry is the second word they write (the
  * first is not code, so only a check of both words sees it), and code running
@@ -247,7 +246,7 @@ int main(void)
    char name[96];
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       for (k = ST_SW; k <= ST_SDC1; ++k) {
          snprintf(name, sizeof(name), "uncached %s 8 words ahead in the running block", store_names[k]);
          straight_line(&p, 0xA0000000u, k, 8);

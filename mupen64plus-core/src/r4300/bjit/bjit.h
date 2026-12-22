@@ -43,24 +43,32 @@
  * does not show a missing instruction cache flush: there new_dynarec
  * (NEW_DYNAREC) stays the default until the backend has run on hardware.
  * Elsewhere the block JIT runs its blocks through the interpreter
- * (bjit_none.c), so the default stays the dynamic recompiler where there is
- * one, else the cached interpreter. iOS offers the cached interpreter as the
- * default and keeps its old fallback. The option values keep their names, so a
- * saved config that names an engine keeps it. See docs/adr/0032. */
+ * (bjit_none.c), so the default stays new_dynarec ("dynamic_recompiler",
+ * AArch64 only) where the build has it, else the cached interpreter. The
+ * option values keep their names, so a saved config that names an engine keeps
+ * it; one that names a recompiler the build does not have gets the default
+ * (r4300_emumode_available). See docs/adr/0032. */
 #if defined(BJIT_NATIVE_BACKEND) && !defined(NEW_DYNAREC)
 #define R4300_EMUMODE_DEFAULT R4300_EMUMODE_BLOCK_JIT
 #define R4300_ENGINE_DEFAULT "block_jit"
-#elif defined(DYNAREC)
+#elif defined(NEW_DYNAREC)
 #define R4300_EMUMODE_DEFAULT 2
-#if defined(IOS)
-#define R4300_ENGINE_DEFAULT "cached_interpreter"
-#else
 #define R4300_ENGINE_DEFAULT "dynamic_recompiler"
-#endif
 #else
 #define R4300_EMUMODE_DEFAULT 1
 #define R4300_ENGINE_DEFAULT "cached_interpreter"
 #endif
+
+/* The engine to run for the R4300Emulator value `asked`. 2 and 3 name a
+ * dynamic recompiler; configs saved on hosts that had one may still ask. */
+static inline unsigned int r4300_emumode_available(unsigned int asked)
+{
+#if !defined(NEW_DYNAREC)
+   if (asked == 2 || asked == 3)
+      return R4300_EMUMODE_DEFAULT;
+#endif
+   return asked;
+}
 
 /* Nonzero while the block JIT is the selected engine. r4300emu stays
  * CORE_PURE_INTERPRETER, so every site that asks which state model is in use

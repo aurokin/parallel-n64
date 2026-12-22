@@ -216,11 +216,11 @@ int main(void)
    enum branch b;
    int status;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
       for (b = NO_BRANCH; b <= BEQL_TAKEN; ++b)
          for (status = 0; status < 2; ++status)
             run(e, b, status);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       for (b = NO_BRANCH; b <= BEQL_TAKEN; ++b)
          run_count(e, b, 1);
       run_count(e, NO_BRANCH, 0);

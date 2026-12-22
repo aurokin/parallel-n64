@@ -1,16 +1,11 @@
 /* A TLB refill raised by a load in the delay slot of a compiled branch enters
- * the handler once, from its first instruction, even right after a branch the
- * recompiler ran through the interpreter. The recompiler interprets a branch
- * in the last word of a page (gencallinterp with dyna_interp set). That branch
- * left through jump_to into native code, which skipped the clearing of
- * dyna_interp after the call, and the flag stayed set. The next fault in a
- * native delay slot was then taken as an interpreted one: it returned to the
- * vector natively and also armed skip_jump. The vector's code up to its first
- * branch ran, then the branch's interrupt check re-entered the vector and it
- * ran again. In Conker's Bad Fur Day that cost 12 extra Count cycles before
- * the refill handler's TLBWR, so Random picked another slot.
+ * the handler once, from its first instruction, even right after a branch a
+ * block engine leaves to the interpreter (one in the last word of a page). The
+ * former x86-64 recompiler ran the vector's code twice, which in Conker's Bad
+ * Fur Day cost 12 extra Count cycles before the refill handler's TLBWR, so
+ * Random picked another slot.
  *
- * Layout (kseg0): a J_OUT at the end of the first page, interpreted, to a
+ * Layout (kseg0): a J_OUT at the end of the first page, to a
  * third page whose compiled J has a load from an unmapped kuseg address in its
  * delay slot. The refill handler counts entries in s7 before a branch, then
  * records EPC (s1) and Cause (s2) and stops. */
@@ -45,7 +40,7 @@ int main(void)
    struct mips_program h;
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       h.count = 0;
       emit(&h, mips_addiu(S7, S7, 1));
       emit(&h, mips_mfc0(S1, 14));

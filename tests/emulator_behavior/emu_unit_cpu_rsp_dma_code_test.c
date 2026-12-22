@@ -118,7 +118,7 @@ static void check(enum cpu_engine e)
 int main(void)
 {
    static const enum cpu_engine engines[] = {
-      ENGINE_PURE, ENGINE_CACHED, ENGINE_DYNAREC, ENGINE_BLOCK_JIT };
+      ENGINE_PURE, ENGINE_CACHED, ENGINE_BLOCK_JIT };
    static const enum rsp_plugin_type rsps[] = {
       RSP_CXD4,
 #ifdef CPU_HARNESS_PARALLEL_RSP

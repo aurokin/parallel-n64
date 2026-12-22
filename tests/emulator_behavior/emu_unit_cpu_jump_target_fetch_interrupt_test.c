@@ -12,9 +12,8 @@
  * an MTC0 that sets Cause.IP0 in the delay slot: the interrupt becomes due
  * there and is checked at the end of the JR. Both vectors record the first
  * exception (entries in s7, EPC in s1, Cause in s2) and stop. The JR runs once
- * in the middle of a page and once in the last word of one, where the
- * recompiler runs it through the interpreter (gencallinterp) instead of its
- * own code, which checks interrupts before jump_to. */
+ * in the middle of a page and once in the last word of one, whose
+ * delay slot is on the next page. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -79,7 +78,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       run(e, 0);
       run(e, 1);
    }

@@ -149,7 +149,7 @@ struct bjit_env
    void (*read_rdram[4])(void);
    /* The same for a store, as four entries read at run time: the plain
     * RDRAM handler while MI repeat mode is clear, NULL while it is set
-    * (r4300 recomp.rdram_store_handler, kept by mi_repeat_mode_changed).
+    * (r4300_core.rdram_store_handler, kept by mi_repeat_mode_changed).
     * No table entry is NULL, so while repeat mode is set every store goes
     * to the interpreter's instruction, whose handler repeats it. */
    void (*const *rdram_store_handler)(void);

@@ -32,20 +32,11 @@
  * SyncFull ahead of the GPU. Nothing polls the GPU otherwise.
  *
  * Who reaches the checks:
- *  - CPU stores and loads, all three engines: a 64 KiB bank holding a mark
- *    (any mark for stores, an output mark for loads) has its kseg0/kseg1
- *    handlers wrapped, which interpreters, TLB-mapped accesses and the
- *    recompiler's slow path call. The x86 recompiler's inline access first
- *    compares the masked address with rdram_guard_fast_tag (stores) or
- *    rdram_guard_read_tag (loads): while nothing relevant is marked that is
- *    the plain RDRAM test it always made. Otherwise it consults
- *    rdram_guard_page / rdram_guard_read_page and calls the handler only for
- *    a marked 4 KiB page. Loads, and 32-bit x86 stores, mask with
- *    RDRAM_GUARD_SEGMENT_MASK. x86-64 stores mask with rdram_store_mask, the
- *    MI repeat mode gate (mi_repeat_mode_changed). It is
- *    RDRAM_GUARD_REPEAT_SEGMENT_MASK while repeat mode is set, so bit 29
- *    survives and a kseg1 store fails both compares and reaches its handler.
- *    Whatever a tag holds while busy must have a bit outside every mask.
+ *  - CPU stores and loads, every engine: a 64 KiB bank holding a mark (any
+ *    mark for stores, an output mark for loads) has its kseg0/kseg1 handlers
+ *    wrapped, which the interpreters and TLB-mapped accesses call. The block
+ *    JIT's inline accesses compare the handler table entry with the plain
+ *    handler, so in such a bank they take the interpreter's instruction.
  *  - MI repeat mode: the handler fills up to 128 bytes and orders the fill
  *    as a DMA write (write_rdram_repeat).
  *  - DMA: rdram_guard_before_dma (writes) and rdram_guard_before_dma_read
@@ -68,27 +59,11 @@ extern "C" {
 #define RDRAM_GUARD_PAGE_SHIFT 12
 #define RDRAM_GUARD_PAGES      (RDRAM_GUARD_SIZE >> RDRAM_GUARD_PAGE_SHIFT)
 #define RDRAM_GUARD_BANKS      (RDRAM_GUARD_SIZE >> 16)
-/* Address masks of the x86 recompiler's inline RDRAM tests, each used with
- * up to RDRAM_GUARD_ALIGN_MASK alignment bits. The plain mask drops bit 29,
- * so kseg0 and kseg1 RDRAM both mask to 0x80000000. The repeat mask keeps it,
- * so a kseg1 store masks to 0xA0000000. */
-#define RDRAM_GUARD_SEGMENT_MASK        0xDF800000u
-#define RDRAM_GUARD_REPEAT_SEGMENT_MASK 0xFF800000u
-#define RDRAM_GUARD_ALIGN_MASK          7u
-/* Value of the tags while nothing relevant is marked: the result of
- * (address & RDRAM_GUARD_SEGMENT_MASK) for a kseg0/kseg1 RDRAM address. A
- * busy tag must have a bit outside every mask, so that no address, kuseg ones
- * included, can match it (rdram_guard.c checks its own at compile time). */
-#define RDRAM_GUARD_IDLE_TAG   0x80000000u
-
-/* Page flags: rdram_guard_page holds INPUT (any mark) and OUTPUT bits;
- * rdram_guard_read_page is nonzero for pages holding an output mark. */
+/* Page flags: INPUT for any mark, OUTPUT for an output mark. */
 #define RDRAM_GUARD_PAGE_INPUT  1u
 #define RDRAM_GUARD_PAGE_OUTPUT 2u
-extern uint32_t rdram_guard_fast_tag;   /* stores: idle unless anything is marked */
-extern uint32_t rdram_guard_read_tag;   /* loads: idle unless output is marked */
+extern int rdram_guard_marked;   /* nonzero while anything is marked */
 extern uint8_t rdram_guard_page[RDRAM_GUARD_PAGES];
-extern uint8_t rdram_guard_read_page[RDRAM_GUARD_PAGES];
 /* Nonzero while marks are accepted (rdram_guard_set_enabled). */
 extern int rdram_guard_on;
 
@@ -172,8 +147,7 @@ void rdram_guard_before_cpu_load(uint32_t address, unsigned size);
 void rdram_guard_end_ingest(void);
 
 /* For differential tests: with `on`, every bank's CPU loads and stores go
- * through the guarded handlers and every page fails the recompiler's inline
- * test, while nothing is marked. Every RDRAM access then takes its slow path
+ * through the guarded handlers, while nothing is marked. Every RDRAM access then takes its slow path
  * and finds nothing to wait for, so results must equal an unguarded run. Call
  * right after the memory map is built and while nothing is marked; it does
  * not survive a map rebuild. */
@@ -194,7 +168,7 @@ void rdram_guard_get_stats(struct rdram_guard_stats *stats);
 
 static inline int rdram_guard_pending(void)
 {
-   return rdram_guard_fast_tag != RDRAM_GUARD_IDLE_TAG;
+   return rdram_guard_marked;
 }
 
 static inline int rdram_guard_enabled(void)

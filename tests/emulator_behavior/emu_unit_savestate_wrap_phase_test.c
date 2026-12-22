@@ -6,7 +6,7 @@
  * at Count 0) has been serviced. Below Count 0x10000000 it decides whether a
  * new event goes ahead of the marker, and the marker refuses service above
  * 0x10000000. Engines that queue their events again on save (every engine but
- * the x86-64 recompiler) used to write no phase; a load then kept the loading
+ * the former x86-64 recompiler) used to write no phase; a load then kept the loading
  * session's. A session past Count 0x80000000 has phase 0, so loading a state
  * saved just below 0x10000000 put the next VI behind a serviced marker and
  * held it for a whole turn of Count (2^32, about 92 s of emulated time).
@@ -43,7 +43,6 @@ uint32_t g_cp0_regs[CP0_REGS_COUNT];
 uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 struct precomp_instr *PC;
 uint32_t skip_jump;
-unsigned int dyna_interp;
 unsigned int r4300emu = CORE_PURE_INTERPRETER;
 uint32_t next_interrupt;
 uint32_t last_addr;
@@ -58,7 +57,6 @@ uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; r
 unsigned int tlb_extended_entries;
 void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
 void exception_general(void) {}
-void dyna_stop(void) {}
 void init_blocks(void) {}
 void free_blocks(void) {}
 void reset_hard(void) {}
@@ -114,7 +112,6 @@ void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVEST
 void cp0_savestate_load(const unsigned char *payload) { (void)payload; }
 void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status) { (void)old_status; (void)new_status; }
-void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
@@ -128,13 +125,7 @@ static void set_rsp(const struct rsp_arch_state *state) { (void)state; }
 #define FIELD 781250u          /* one NTSC field in Count */
 #define CLOCK_CHUNK (12 + SCHEDULER_SAVE_SIZE)
 
-/* Builds with the x86-64 recompiler have an engine that goes on with its live
- * queue after a save (savestates.c, engine_keeps_live_queue). */
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-static const unsigned int engines[] = { CORE_PURE_INTERPRETER, CORE_DYNAREC };
-#else
 static const unsigned int engines[] = { CORE_PURE_INTERPRETER };
-#endif
 #define ENGINES (sizeof(engines) / sizeof(engines[0]))
 
 static const char *case_name = "start";
@@ -388,7 +379,6 @@ int main(void)
       for (saver = 0; saver < ENGINES; saver++)
       {
          struct taken saving;
-         char live[EVENT_QUEUE_SAVE_SIZE], after[EVENT_QUEUE_SAVE_SIZE];
          unsigned char *data;
          size_t size;
 
@@ -396,17 +386,9 @@ int main(void)
          case_name = name;
          poweron(engines[saver]);
          machines[m].setup();
-         memset(live, 0, sizeof(live));
-         memset(after, 0, sizeof(after));
-         save_eventqueue_infos(live);
          data = save(&size);
-         save_eventqueue_infos(after);
 
-         /* Every engine records its phase. The recompiler goes on with its
-          * live queue, untouched by the save. */
          CHECK(data[size - 1] == machines[m].phase);
-         if (engines[saver] == CORE_DYNAREC)
-            CHECK(memcmp(live, after, sizeof(live)) == 0);
          saving = run(0x30000000u);
          CHECK(saving.held == 0);
 

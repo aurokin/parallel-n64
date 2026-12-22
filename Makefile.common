@@ -101,42 +101,16 @@ DYNAFLAGS += -DWIN32
 endif
 
 ### DYNAREC ###
+# AArch64's new_dynarec is the only dynamic recompiler. The other hosts run the
+# block JIT (below) or the cached interpreter.
 ifdef WITH_DYNAREC
-	DYNAFLAGS += -DDYNAREC
-	ifeq ($(WITH_DYNAREC), aarch64)
-		DYNAFLAGS += -DNEW_DYNAREC=4
-		# recomp.c calls the Hacktarux assembler's init_assembler,
-		# free_assembler and passe2; empty_dynarec.c stubs them under ARM_FIX.
-		DYNAFLAGS += -DARM_FIX
-	endif
-
-	ifeq ($(WITH_DYNAREC), x86_64)
-		DYNAFLAGS += -D_M_X64
-		CFLAGS += -DARCH_MIN_SSE2
-		CXXFLAGS += -DARCH_MIN_SSE2
-	endif
-
-ifeq ($(WITH_DYNAREC), aarch64)
-		SOURCES_C += $(CORE_DIR)/src/r4300/new_dynarec/new_dynarec_64.c
-
-		SOURCES_ASM += \
-			$(CORE_DIR)/src/r4300/new_dynarec/arm64/linkage_$(WITH_DYNAREC).S
+ifneq ($(WITH_DYNAREC), aarch64)
+$(error only AArch64 has a dynamic recompiler; build without WITH_DYNAREC=$(WITH_DYNAREC))
 endif
-
-ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), i386 i686 x86))
-$(error 32-bit x86 has no recompiler; build without WITH_DYNAREC to use the cached interpreter)
+	DYNAFLAGS += -DNEW_DYNAREC=4
+	SOURCES_C += $(CORE_DIR)/src/r4300/new_dynarec/new_dynarec_64.c
+	SOURCES_ASM += $(CORE_DIR)/src/r4300/new_dynarec/arm64/linkage_aarch64.S
 endif
-
-ifeq ($(WITH_DYNAREC), $(filter $(WITH_DYNAREC), x86_64 x64))
-		DYNAFLAGS += -DHAVE_DYNAREC_HACKTARUX
-		CPUFLAGS += -msse -msse2
-		SOURCES_C += $(CORE_DIR)/src/r4300/hacktarux_dynarec/assemble.c \
-						 $(CORE_DIR)/src/r4300/hacktarux_dynarec/regcache.c \
-						 $(CORE_DIR)/src/r4300/hacktarux_dynarec/hacktarux_dynarec.c
-endif
-endif
-
-SOURCES_C += $(CORE_DIR)/src/r4300/empty_dynarec.c
 
 ifeq ($(NATIVE_MARCH), 1)
 	CPUFLAGS += -march=native

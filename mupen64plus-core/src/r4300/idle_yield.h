@@ -33,9 +33,7 @@
  * Engines: the pure interpreter and the block JIT (whose J of such a loop goes
  * to the interpreter) trace with the interpreter's step; the cached
  * interpreter gives the J its own instruction (J_YIELD) and traces with its
- * instructions; the x86-64 recompiler runs the J through the cached
- * interpreter's and traces with its instructions. new_dynarec does not take
- * the skip (nor count the loop's passes). */
+ * instructions. new_dynarec does not take the skip (nor count the loop's passes). */
 #ifndef M64P_R4300_IDLE_YIELD_H
 #define M64P_R4300_IDLE_YIELD_H
 
@@ -48,7 +46,7 @@
 
 /* Whether the J `jump` at `addr`, with `slot` in its delay slot, closes the
  * loop above when `head` and `head_slot` are the two words at addr - 8. The
- * four words must share one 4 KiB page. Inline so the recompiler's analysis
+ * four words must share one 4 KiB page. Inline so a decoder's analysis
  * needs no other part of the skip. */
 static inline int idle_yield_form(uint32_t addr, uint32_t jump, uint32_t slot,
       uint32_t head, uint32_t head_slot)
@@ -61,7 +59,7 @@ static inline int idle_yield_form(uint32_t addr, uint32_t jump, uint32_t slot,
       return 0;
    if (jump_target != head_addr)
       return 0;
-   /* One page: the recompiler's J stays inside its block. */
+   /* One page: the J stays inside its block. */
    if ((addr & 0xFFF) < 8 || (addr & 0xFFF) == 0xFFC)
       return 0;
    /* A call into the loop itself is not the idle form. */

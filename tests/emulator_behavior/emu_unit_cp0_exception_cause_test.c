@@ -32,7 +32,6 @@ struct device g_dev;
 uint32_t g_cp0_regs[CP0_REGS_COUNT];
 struct precomp_instr *PC;
 uint32_t skip_jump;
-unsigned int dyna_interp;
 unsigned int r4300emu = CORE_PURE_INTERPRETER;
 uint32_t next_interrupt;
 uint32_t last_addr;
@@ -66,8 +65,6 @@ uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 void cp0_set_fault_address(uint64_t vaddr) { g_cp0_regs[CP0_BADVADDR_REG] = (uint32_t)vaddr; }
 int tlb_entry_visible(const tlb *entry, uint32_t asid) { return entry->g || entry->asid == (asid & 0xFF); }
-void dyna_jump(void) {}
-void dyna_stop(void) {}
 void init_blocks(void) {}
 void free_blocks(void) {}
 void reset_hard(void) {}
@@ -199,8 +196,8 @@ int main(void)
          CP0_CAUSE_IP7 | CP0_CAUSE_IP2 | CP0_CAUSE_EXCCODE_TLBS);
    expect_eq("nested store refill: vector", jumped_to, UINT32_C(0x80000180));
 
-   /* An exception taken in a delay slot under an interpreter (pure, cached,
-    * or the recompiler's interpreted fallback) asks for an interrupt check
+   /* An exception taken in a delay slot under an interpreter (pure or
+    * cached) asks for an interrupt check
     * at once, so gen_interrupt can finish the jump through skip_jump. Every
     * check takes the next event when (int)(Count - next_interrupt) >= 0, so
     * the request must read as due with Count at or above 0x80000000 too, as

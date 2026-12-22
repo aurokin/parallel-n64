@@ -13,7 +13,7 @@ static void copy(struct mips_program *p, uint32_t source, uint32_t destination, 
    emit(p, mips_or(saved, T0, R0));
 }
 
-int main(void)
+static int run(enum cpu_engine e)
 {
    struct mips_program p = {0};
    const uint32_t input[] = {0x80000001, 0x12345678};
@@ -32,7 +32,7 @@ int main(void)
    emit(&p, mips_sw(T0, 0, T1));
    emit(&p, mips_jr(RA));
    emit(&p, mips_nop());
-   int ok = cpu_harness_run(ENGINE_DYNAREC, p.words, p.count, 0x1000)
+   int ok = cpu_harness_run(e, p.words, p.count, 0x1000)
          && cpu_harness_gpr(S0) == UINT64_C(0xffffffff80000001)
          && cpu_harness_gpr(S1) == UINT64_C(0xffffffffdeadbeef)
          && cpu_harness_gpr(S2) == cpu_harness_gpr(S1)
@@ -40,6 +40,13 @@ int main(void)
          && cpu_harness_read_word(0x5000) == input[0]
          && cpu_harness_read_word(0x5004) == 0xdeadbeef
          && cpu_harness_read_word(0x5008) == input[1];
-   printf("%s switching a cached base from RAM to SP and back\n", ok ? "ok" : "FAIL");
+   printf("%s %-18s switching a cached base from RAM to SP and back\n", ok ? "ok  " : "FAIL", cpu_engine_names[e]);
+   return ok;
+}
+
+int main(void)
+{
+   int ok = run(ENGINE_PURE);
+   ok &= run(ENGINE_CACHED);
    return !ok;
 }

@@ -76,7 +76,7 @@ int main(void)
    enum cpu_engine e;
    size_t i;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
       for (i = 0; i < sizeof(loads) / sizeof(loads[0]); ++i)
          run(e, loads[i].name, loads[i].opcode);
    return failures ? 1 : 0;

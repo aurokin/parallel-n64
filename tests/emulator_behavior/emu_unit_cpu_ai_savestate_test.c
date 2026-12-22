@@ -231,7 +231,7 @@ int main(void)
       return 2;
 
    for (device_time = 0; device_time <= 1; ++device_time)
-      for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+      for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
          const char *mode = device_time ? "device time" : "main line";
          const struct record *s = &sh->end[SAVER], *l = &sh->end[LOADER];
          struct mips_program p;

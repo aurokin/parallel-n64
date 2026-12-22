@@ -13,7 +13,7 @@
  * every GPR and Count at the stop, and on the thread record and stack.
  *
  * The skip must also take place where it applies (the pure interpreter, the
- * block JIT, the cached interpreter, the x86-64 recompiler), and nowhere
+ * block JIT, the cached interpreter), and nowhere
  * else: not when a turn changes memory or reads Count. The per-session count
  * of loop entries must be the same with the skip on and off, and nonzero on
  * every engine; the count of skipped turns zero with it off. Each case
@@ -279,7 +279,7 @@ static int form_cases(void)
 
 int main(void)
 {
-   static const enum cpu_engine engines[] = { ENGINE_PURE, ENGINE_BLOCK_JIT, ENGINE_DYNAREC, ENGINE_CACHED };
+   static const enum cpu_engine engines[] = { ENGINE_PURE, ENGINE_BLOCK_JIT, ENGINE_CACHED };
    static const char *const variants[] = { "idle", "busy", "reads-count" };
    int failures = form_cases();
    unsigned e, mapped, v;

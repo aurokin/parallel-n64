@@ -540,9 +540,7 @@ target_compile_features(emu_unit_event_queue_count_order_test PRIVATE c_std_99)
 add_test(NAME emu.unit.event_queue_count_order COMMAND emu_unit_event_queue_count_order_test)
 
 # Savestates record the queue's wrap phase and every load applies the saving
-# run's: the real savestates.c, interrupt.c and scheduler.c. With the x86-64
-# recompiler's configuration savestates.c also has an engine that keeps its
-# live queue, and the test covers both kinds of saver.
+# run's: the real savestates.c, interrupt.c and scheduler.c.
 add_executable(emu_unit_savestate_wrap_phase_test
   emu_unit_savestate_wrap_phase_test.c
   support/cpu_time_model_off.c
@@ -557,9 +555,6 @@ target_include_directories(emu_unit_savestate_wrap_phase_test PRIVATE
   "${CMAKE_SOURCE_DIR}/libretro"
   "${CMAKE_SOURCE_DIR}/libretro-common/include")
 target_compile_definitions(emu_unit_savestate_wrap_phase_test PRIVATE M64P_CORE_PROTOTYPES)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-  target_compile_definitions(emu_unit_savestate_wrap_phase_test PRIVATE HAVE_DYNAREC_HACKTARUX)
-endif()
 target_compile_features(emu_unit_savestate_wrap_phase_test PRIVATE c_std_99)
 add_test(NAME emu.unit.savestate_wrap_phase COMMAND emu_unit_savestate_wrap_phase_test)
 
@@ -1366,7 +1361,7 @@ foreach(variant full minimal)
   add_test(NAME emu.unit.core_options_${variant} COMMAND emu_unit_core_options_${variant}_test)
 endforeach()
 target_compile_definitions(emu_unit_core_options_full_test PRIVATE
-  BJIT_NATIVE_BACKEND DYNAREC HAVE_PARALLEL HAVE_PARALLEL_RSP)
+  BJIT_NATIVE_BACKEND NEW_DYNAREC=4 HAVE_PARALLEL HAVE_PARALLEL_RSP)
 
 # The default CPU engine under each flag set the core's Makefile gives a
 # platform (Makefile.common; emu_cpu_core_default_contract.py checks which
@@ -1385,9 +1380,9 @@ function(emu_cpu_core_default_test name expected)
   target_compile_features(emu_unit_cpu_core_default_${name}_test PRIVATE c_std_99)
   add_test(NAME emu.unit.cpu_core_default.${name} COMMAND emu_unit_cpu_core_default_${name}_test)
 endfunction()
-emu_cpu_core_default_test(native block_jit BJIT_NATIVE_BACKEND DYNAREC)
-emu_cpu_core_default_test(native_dynarec dynamic_recompiler BJIT_NATIVE_BACKEND DYNAREC NEW_DYNAREC=4)
-emu_cpu_core_default_test(dynarec dynamic_recompiler DYNAREC)
+emu_cpu_core_default_test(native block_jit BJIT_NATIVE_BACKEND)
+emu_cpu_core_default_test(native_dynarec dynamic_recompiler BJIT_NATIVE_BACKEND NEW_DYNAREC=4)
+emu_cpu_core_default_test(dynarec dynamic_recompiler NEW_DYNAREC=4)
 emu_cpu_core_default_test(none cached_interpreter)
 add_test(
   NAME emu.support.cpu_core_default_contract
@@ -1527,8 +1522,7 @@ add_test(NAME emu.unit.rsp_completion_irq COMMAND emu_unit_rsp_completion_irq_te
 
 add_executable(emu_unit_recomp_block_end_test
   emu_unit_recomp_block_end_test.c
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/recomp.c"
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/empty_dynarec.c")
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/recomp.c")
 target_include_directories(emu_unit_recomp_block_end_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
@@ -1639,74 +1633,10 @@ target_compile_features(emu_unit_is_viewer_test PRIVATE c_std_99)
 target_compile_definitions(emu_unit_is_viewer_test PRIVATE _POSIX_C_SOURCE=200112L)
 add_test(NAME emu.unit.is_viewer COMMAND emu_unit_is_viewer_test)
 
-# This target executes real emitted x86-64 code through a SysV ABI wrapper.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux"
-   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
-   AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-  add_executable(emu_unit_hacktarux_regcache_width_test
-    emu_unit_hacktarux_regcache_width_test.c
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/regcache.c"
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/hacktarux_dynarec.c"
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/assemble.c"
-  )
-  target_include_directories(emu_unit_hacktarux_regcache_width_test PRIVATE
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
-    "${CMAKE_SOURCE_DIR}/libretro-common/include"
-    "${CMAKE_SOURCE_DIR}/libretro"
-  )
-  target_compile_features(emu_unit_hacktarux_regcache_width_test PRIVATE c_std_99)
-  target_compile_definitions(emu_unit_hacktarux_regcache_width_test PRIVATE
-    DYNAREC HAVE_DYNAREC_HACKTARUX _M_X64 M64P_CORE_PROTOTYPES DEBUG)
-  target_compile_options(emu_unit_hacktarux_regcache_width_test PRIVATE
-    -m64 -fomit-frame-pointer -fno-strict-aliasing -fno-pie
-    -fcf-protection=none -ffunction-sections -fdata-sections)
-  target_link_options(emu_unit_hacktarux_regcache_width_test PRIVATE
-    -m64 -no-pie -Wl,--gc-sections -Wl,-z,noexecstack)
-  add_test(NAME emu.unit.hacktarux_regcache_width
-    COMMAND emu_unit_hacktarux_regcache_width_test)
-  set_tests_properties(emu.unit.hacktarux_regcache_width PROPERTIES TIMEOUT 10)
-
-  add_executable(emu_unit_hacktarux_interrupt_check_test
-    emu_unit_hacktarux_interrupt_check_test.c
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/regcache.c"
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/hacktarux_dynarec.c"
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/hacktarux_dynarec/assemble.c"
-  )
-  target_include_directories(emu_unit_hacktarux_interrupt_check_test PRIVATE
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
-    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
-    "${CMAKE_SOURCE_DIR}/libretro-common/include"
-    "${CMAKE_SOURCE_DIR}/libretro"
-  )
-  target_compile_features(emu_unit_hacktarux_interrupt_check_test PRIVATE c_std_99)
-  target_compile_definitions(emu_unit_hacktarux_interrupt_check_test PRIVATE
-    DYNAREC HAVE_DYNAREC_HACKTARUX _M_X64 M64P_CORE_PROTOTYPES DEBUG)
-  target_compile_options(emu_unit_hacktarux_interrupt_check_test PRIVATE
-    -m64 -fomit-frame-pointer -fno-strict-aliasing -fno-pie
-    -fcf-protection=none -ffunction-sections -fdata-sections)
-  target_link_options(emu_unit_hacktarux_interrupt_check_test PRIVATE
-    -m64 -no-pie -Wl,--gc-sections -Wl,-z,noexecstack)
-  add_test(NAME emu.unit.hacktarux_interrupt_check
-    COMMAND emu_unit_hacktarux_interrupt_check_test)
-  set_tests_properties(emu.unit.hacktarux_interrupt_check PROPERTIES TIMEOUT 10)
-else()
-  add_test(NAME emu.unit.hacktarux_regcache_width
-    COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: native Hacktarux test requires Linux x86-64 with GCC or Clang")
-  set_tests_properties(emu.unit.hacktarux_regcache_width PROPERTIES
-    SKIP_REGULAR_EXPRESSION "^SKIP:")
-  add_test(NAME emu.unit.hacktarux_interrupt_check
-    COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: native Hacktarux test requires Linux x86-64 with GCC or Clang")
-  set_tests_properties(emu.unit.hacktarux_interrupt_check PROPERTIES
-    SKIP_REGULAR_EXPRESSION "^SKIP:")
-endif()
-
 # CPU engine harness (support/cpu_harness.h): the core's r4300, memory and
 # device sources run short MIPS programs on the pure interpreter, the cached
-# interpreter, the Hacktarux recompiler and the block JIT, with frontend and
-# plugins stubbed. The recompiler's entry glue is GNU inline assembly for
-# x86-64 Linux, so it is in the x86-64 Linux harness only; the block JIT's
-# backend is the host's (x86-64 or AArch64). The AArch64 harness is for a
+# interpreter and the block JIT, with frontend and plugins stubbed. The block
+# JIT's backend is the host's (x86-64 or AArch64). The AArch64 harness is for a
 # cross build run under an emulator such as qemu-user, and the Windows one
 # (MinGW-w64, x86-64) for the block JIT's Win64 calling convention, run
 # under wine or on Windows.
@@ -1718,11 +1648,6 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   set(CPU_HARNESS_BJIT_BACKEND bjit_a64.cpp)
 else()
   set(CPU_HARNESS_HOST "")
-endif()
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST STREQUAL "x64")
-  set(CPU_HARNESS_DYNAREC ON)
-else()
-  set(CPU_HARNESS_DYNAREC OFF)
 endif()
 if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     OR (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CPU_HARNESS_HOST STREQUAL "x64"))
@@ -1756,7 +1681,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/r4300/interrupt.c ${CPU_HARNESS_CORE}/r4300/mi_controller.c
     ${CPU_HARNESS_CORE}/r4300/pure_interp.c ${CPU_HARNESS_CORE}/r4300/r4300_core.c
     ${CPU_HARNESS_CORE}/r4300/recomp.c ${CPU_HARNESS_CORE}/r4300/reset.c
-    ${CPU_HARNESS_CORE}/r4300/tlb.c ${CPU_HARNESS_CORE}/r4300/empty_dynarec.c
+    ${CPU_HARNESS_CORE}/r4300/tlb.c
     ${CPU_HARNESS_CORE}/r4300/bjit/bjit.c ${CPU_HARNESS_CORE}/r4300/bjit/${CPU_HARNESS_BJIT_BACKEND}
     ${CPU_HARNESS_CORE}/dd/dd_controller.c ${CPU_HARNESS_CORE}/dd/dd_rom.c
     ${CPU_HARNESS_CORE}/dd/dd_disk.c
@@ -1773,12 +1698,6 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     support/cpu_harness_rsp_stubs_cxd4.c
     support/cpu_harness_rsp_stubs_parallel.c
   )
-  if(CPU_HARNESS_DYNAREC)
-    list(APPEND CPU_HARNESS_SOURCES
-      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/assemble.c
-      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/regcache.c
-      ${CPU_HARNESS_CORE}/r4300/hacktarux_dynarec/hacktarux_dynarec.c)
-  endif()
   add_library(emu_cpu_harness STATIC ${CPU_HARNESS_SOURCES})
   target_include_directories(emu_cpu_harness PUBLIC
     "${CPU_HARNESS_CORE}" "${CPU_HARNESS_CORE}/api"
@@ -1786,21 +1705,11 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     "${CMAKE_CURRENT_SOURCE_DIR}")
   target_compile_definitions(emu_cpu_harness PUBLIC
     M64P_CORE_PROTOTYPES M64P_PLUGIN_API __LIBRETRO__ INLINE=inline
-    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION)
+    HAVE_PARALLEL HAVE_PARALLEL_RSP PARALLEL_INTEGRATION BJIT_NATIVE_BACKEND)
   target_compile_options(emu_cpu_harness PUBLIC -fcommon -w)
-  if(CPU_HARNESS_DYNAREC)
-    target_compile_definitions(emu_cpu_harness PUBLIC
-      DYNAREC _M_X64 HAVE_DYNAREC_HACKTARUX ARCH_MIN_SSE2)
+  if(CPU_HARNESS_HOST STREQUAL "x64")
+    target_compile_definitions(emu_cpu_harness PUBLIC ARCH_MIN_SSE2)
     target_compile_options(emu_cpu_harness PUBLIC -msse2)
-  endif()
-  # The recompiler's build-time switches (off by default, as in the core).
-  option(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION "Harness recompiler checks base bits 63:32 inline" OFF)
-  if(EMU_DYNAREC_CHECK_BASE_SIGN_EXTENSION)
-    target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_CHECK_BASE_SIGN_EXTENSION)
-  endif()
-  option(EMU_DYNAREC_FPU_INLINE "Harness recompiler runs common COP1 arithmetic inline" ON)
-  if(NOT EMU_DYNAREC_FPU_INLINE)
-    target_compile_definitions(emu_cpu_harness PUBLIC DYNAREC_FPU_INLINE=0)
   endif()
   # Every entry into block JIT code goes through the harness's check of the
   # callee-saved registers (cpu_harness.c, checked_call).
@@ -1810,17 +1719,10 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
   if(WIN32)
     target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit)
-  elseif(CPU_HARNESS_DYNAREC)
-    target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m z pthread dl)
   else()
     target_link_libraries(emu_cpu_harness PUBLIC emu_asmjit m pthread dl)
   endif()
 
-  # Tests of the x86-64 recompiler itself; elsewhere its runs would be the
-  # cached interpreter's (cpu_harness.c), which these tests do not describe.
-  set(CPU_TESTS_RECOMPILER_ONLY
-    code_store_interrupt opaque_resume interior_entry compile_history
-    dma_code_invalidation fpu_workload)
   # Tests that fork, which Windows cannot.
   set(CPU_TESTS_POSIX_ONLY
     compile_history opaque_resume frame_end_savestate reset_state start_state
@@ -1839,11 +1741,8 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     # rewriting its own code takes 2.4 s on an idle desktop, more on a busy host.
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
   endif()
-  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
+  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
     reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
-    if(NOT CPU_HARNESS_DYNAREC AND cpu_test IN_LIST CPU_TESTS_RECOMPILER_ONLY)
-      continue()
-    endif()
     if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
       continue()
     endif()
@@ -1965,19 +1864,6 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   if(CPU_TEST_TIMEOUT LESS 300)
     set_tests_properties(emu.unit.cpu_branch_matrix emu.unit.cpu_branch_matrix.block_jit
       emu.unit.cpu_branch_matrix.all_guarded PROPERTIES TIMEOUT 300)
-  endif()
-
-  # The plain cop1_fast_paths run is nearly all the x86-64 recompiler
-  # compiling section A's 155,360 operations (its code buffer grows 8 KB at
-  # a time, each step a new mapping and a copy): 25 s alone on an idle host,
-  # about twice that on a loaded one. 180 s is three times the loaded time.
-  # The .all_guarded variant does the same compiling (45-54 s alone under
-  # nice 19 at load 13-22 on 8 cores, against the default 60 s), so it gets
-  # the same limit. Its .block_jit variant compares with the pure
-  # interpreter instead and takes about 5-12 s.
-  if(CPU_TEST_TIMEOUT LESS 180)
-    set_tests_properties(emu.unit.cpu_cop1_fast_paths emu.unit.cpu_cop1_fast_paths.all_guarded
-      PROPERTIES TIMEOUT 180)
   endif()
 
   if(CPU_HARNESS_HOST STREQUAL "x64")

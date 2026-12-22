@@ -44,7 +44,7 @@
 #define PRESCALE_HEIGHT 625
 #endif
 
-#if defined(NO_LIBCO) && defined(DYNAREC)
+#if defined(NO_LIBCO) && defined(NEW_DYNAREC)
 #error cannot currently use dynarecs without libco
 #endif
 
@@ -1393,8 +1393,7 @@ void retro_unload_game(void)
  *
  * Writes through the pointer report nothing, so the cached interpreter and
  * the block JIT with its source check off (bjit_config.verify) cannot see
- * them; the x86-64 recompiler compares each instruction's source word before
- * running it. The contract: such writes are data. A frontend that
+ * them. The contract: such writes are data. A frontend that
  * changes code through the pointer must then call retro_cheat_reset,
  * retro_cheat_set, retro_unserialize or retro_reset before the next
  * retro_run; each drops all decoded code (r4300_frontend_wrote_rdram, a

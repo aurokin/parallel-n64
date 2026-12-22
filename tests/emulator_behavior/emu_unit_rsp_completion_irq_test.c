@@ -31,7 +31,7 @@ uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 struct precomp_instr *PC;
 uint32_t skip_jump, next_interrupt, last_addr;
-unsigned int dyna_interp, count_per_op = 2, r4300emu = CORE_INTERPRETER;
+unsigned int count_per_op = 2, r4300emu = CORE_INTERPRETER;
 int stop, reset_hard_job, g_gs_vi_counter;
 tlb tlb_e[32];
 
@@ -57,8 +57,6 @@ uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
 uint32_t *r4300_pc(void) { return &current.addr; }
 void exception_general(void) { ++exceptions; g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
 void generic_jump_to(uint32_t address) { current.addr = address; }
-void dyna_jump(void) {}
-void dyna_stop(void) {}
 void invalidate_r4300_cached_code(uint32_t address, size_t size) { (void)address; (void)size; }
 void init_blocks(void) {}
 void free_blocks(void) {}

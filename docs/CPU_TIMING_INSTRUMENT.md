@@ -186,8 +186,8 @@ the instructions it runs inline (one call for a run of instructions whose
 charge does not depend on the registers; one call each for loads, stores and
 COP1) and ends every branch through the interpreter's own tail, so the two
 charge alike by construction; `emu.unit.cpu_time_fuzz_*` compares them on
-generated programs, the model's state included. The cached interpreter and the
-recompilers do not report. With the switch on the core therefore runs the
+generated programs, the model's state included. The cached interpreter and
+AArch64's `new_dynarec` do not report. With the switch on the core therefore runs the
 pure interpreter if that is the engine asked for, and otherwise the block JIT
 on x86-64 and the pure interpreter elsewhere (the AArch64 backend does not
 make the calls yet).

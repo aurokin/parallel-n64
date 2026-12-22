@@ -166,7 +166,7 @@ int main(int argc, char **argv)
    setvbuf(stdout, NULL, _IONBF, 0);
    build_workload(&p);
    cpu_harness_set_frame_hook(frame_end);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {
       int i;
 

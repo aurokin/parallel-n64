@@ -43,7 +43,6 @@ uint32_t g_cp0_regs[CP0_REGS_COUNT];
 uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
 struct precomp_instr *PC;
 uint32_t skip_jump;
-unsigned int dyna_interp;
 unsigned int r4300emu = CORE_PURE_INTERPRETER;
 uint32_t next_interrupt;
 uint32_t last_addr;
@@ -58,7 +57,6 @@ uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; r
 unsigned int tlb_extended_entries;
 void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
 void exception_general(void) {}
-void dyna_stop(void) {}
 void init_blocks(void) {}
 void free_blocks(void) {}
 void reset_hard(void) {}
@@ -442,7 +440,7 @@ static void test_state_conversion(void)
          && time_of(COMPARE_INT) == saved_time[3]);
 
    /* The wrap marker stands at Count 0, and an older state does not say of
-    * which turn. A checkpoint (the dynamic recompiler's) has the wrap phase:
+    * which turn. A checkpoint has the wrap phase:
     * once the wrap behind is serviced the marker is for the one ahead.
     * Without the phase it is the nearest, here the one behind. */
    poweron();
@@ -1256,8 +1254,8 @@ static void both_save(struct saved_state *state)
    CHECK(length == ref_save_eventqueue_infos(theirs) && memcmp(state->queue, theirs, (size_t)length) == 0);
 }
 
-/* exact: the queue comes back as listed, with its wrap phase (a checkpoint
- * of the dynamic recompiler). Otherwise the events are queued again one by
+/* exact: the queue comes back as listed, with its wrap phase (a
+ * checkpoint). Otherwise the events are queued again one by
  * one. with_clock: the state has the clock chunk; without it the state is
  * from before the master clock. */
 static void both_load(const struct saved_state *state, int exact, int with_clock)

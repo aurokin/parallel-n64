@@ -6,8 +6,7 @@
  * mapping or through kseg0 made that page valid, and the first mapping then
  * ran the old instruction. Unmapping and mapping the first page again did not
  * help: the hash kept for revalidation (tlb_pages_unmapping) is of the
- * frame's bytes at the unmapping, not of the bytes it had decoded. (The
- * recompiler's mapped entries compare their decoded words with memory.)
+ * frame's bytes at the unmapping, not of the bytes it had decoded.
  *
  * The frame holds "addiu v0, zero, 1; jr ra". V1 and V2 both map it. The
  * program calls V1 (v0 = 1), stores "addiu v0, zero, 2" through kseg0, calls
@@ -59,7 +58,7 @@ int main(void)
    enum cpu_engine e;
    int c;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
       for (c = THROUGH_V2; c <= THROUGH_V2_REMAP; ++c) {
          struct mips_program p;
          p.count = 0;

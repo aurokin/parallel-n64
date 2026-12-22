@@ -28,15 +28,6 @@
 #include <inttypes.h>
 #endif
 
-#if defined(__GNUC__)
-#include <unistd.h>
-#ifdef VITA
-#include <psp2/kernel/sysmem.h>
-#elif !defined(__MINGW32__)
-#include <sys/mman.h>
-#endif
-#endif
-
 #include "api/callbacks.h"
 #include "api/m64p_types.h"
 #include "cached_interp.h"
@@ -50,45 +41,29 @@
 #include "r4300_core.h"
 #include "recomp.h"
 #include "idle_yield.h"
-#include "recomph.h" //include for function prototypes
 #include "tlb.h"
 
-static void *malloc_exec(size_t size);
-static void free_exec(void *ptr, size_t length);
 static uint32_t block_init_epoch;    /* last precomp_block init_epoch handed out */
 
-/* global variables : */
-struct precomp_instr *dst           = NULL; /* destination structure for the recompiled instruction */
-unsigned char **inst_pointer        = NULL; /* output buffer for recompiled code */
-struct precomp_block *dst_block     = NULL; /* the current block that we are recompiling */
-int no_compiled_jump = 0;            /* use cached interpreter instead of recompiler for jumps */
-int code_length;                     /* current real recompiled code length */
-int max_code_length;                 /* current recompiled code's buffer length */
-uint32_t src;                        /* the current recompiled instruction */
-
-static void (*recomp_func)(void); /* pointer to the dynarec's generator
-                                   * function for the latest decoded opcode */
-
-static const uint32_t *SRC  = NULL;  /* currently recompiled instruction in the input stream */
-static int delay_slot_compiled = 0;
+static struct precomp_instr *dst;    /* the instruction being decoded */
+static uint32_t src;                 /* its opcode */
+static const uint32_t *SRC;          /* where src was read, in the page's words */
+static struct precomp_block *dst_block; /* the page being decoded */
 static int check_nop;                /* next instruction is NOP ? */
 
 static void RSV(void)
 {
    dst->ops = current_instruction_table.RESERVED;
-   recomp_func = genreserved;
 }
 
 static void RFIN_BLOCK(void)
 {
    dst->ops = current_instruction_table.FIN_BLOCK;
-   recomp_func = genfin_block;
 }
 
 static void RNOTCOMPILED(void)
 {
    dst->ops = current_instruction_table.NOTCOMPILED;
-   recomp_func = gennotcompiled;
 }
 
 static void recompile_standard_i_type(void)
@@ -132,13 +107,11 @@ static void recompile_standard_cf_type(void)
 static void RNOP(void)
 {
    dst->ops = current_instruction_table.NOP;
-   recomp_func = gennop;
 }
 
 static void RSLL(void)
 {
    dst->ops = current_instruction_table.SLL;
-   recomp_func = gensll;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -146,7 +119,6 @@ static void RSLL(void)
 static void RSRL(void)
 {
    dst->ops = current_instruction_table.SRL;
-   recomp_func = gensrl;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -154,7 +126,6 @@ static void RSRL(void)
 static void RSRA(void)
 {
    dst->ops = current_instruction_table.SRA;
-   recomp_func = gensra;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -162,7 +133,6 @@ static void RSRA(void)
 static void RSLLV(void)
 {
    dst->ops = current_instruction_table.SLLV;
-   recomp_func = gensllv;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -170,7 +140,6 @@ static void RSLLV(void)
 static void RSRLV(void)
 {
    dst->ops = current_instruction_table.SRLV;
-   recomp_func = gensrlv;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -178,7 +147,6 @@ static void RSRLV(void)
 static void RSRAV(void)
 {
    dst->ops = current_instruction_table.SRAV;
-   recomp_func = gensrav;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -186,39 +154,33 @@ static void RSRAV(void)
 static void RJR(void)
 {
    dst->ops = current_instruction_table.JR;
-   recomp_func = genjr;
    recompile_standard_i_type();
 }
 
 static void RJALR(void)
 {
    dst->ops = current_instruction_table.JALR;
-   recomp_func = genjalr;
    recompile_standard_r_type();
 }
 
 static void RSYSCALL(void)
 {
    dst->ops = current_instruction_table.SYSCALL;
-   recomp_func = gensyscall;
 }
 
 static void RBREAK(void)
 {
    dst->ops = current_instruction_table.BREAK;
-   recomp_func = genbreak;
 }
 
 static void RSYNC(void)
 {
    dst->ops = current_instruction_table.SYNC;
-   recomp_func = gensync;
 }
 
 static void RMFHI(void)
 {
    dst->ops = current_instruction_table.MFHI;
-   recomp_func = genmfhi;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -226,14 +188,12 @@ static void RMFHI(void)
 static void RMTHI(void)
 {
    dst->ops = current_instruction_table.MTHI;
-   recomp_func = genmthi;
    recompile_standard_r_type();
 }
 
 static void RMFLO(void)
 {
    dst->ops = current_instruction_table.MFLO;
-   recomp_func = genmflo;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -241,14 +201,12 @@ static void RMFLO(void)
 static void RMTLO(void)
 {
    dst->ops = current_instruction_table.MTLO;
-   recomp_func = genmtlo;
    recompile_standard_r_type();
 }
 
 static void RDSLLV(void)
 {
    dst->ops = current_instruction_table.DSLLV;
-   recomp_func = gendsllv;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -256,7 +214,6 @@ static void RDSLLV(void)
 static void RDSRLV(void)
 {
    dst->ops = current_instruction_table.DSRLV;
-   recomp_func = gendsrlv;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -264,7 +221,6 @@ static void RDSRLV(void)
 static void RDSRAV(void)
 {
    dst->ops = current_instruction_table.DSRAV;
-   recomp_func = gendsrav;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -272,70 +228,60 @@ static void RDSRAV(void)
 static void RMULT(void)
 {
    dst->ops = current_instruction_table.MULT;
-   recomp_func = genmult;
    recompile_standard_r_type();
 }
 
 static void RMULTU(void)
 {
    dst->ops = current_instruction_table.MULTU;
-   recomp_func = genmultu;
    recompile_standard_r_type();
 }
 
 static void RDIV(void)
 {
    dst->ops = current_instruction_table.DIV;
-   recomp_func = gendiv;
    recompile_standard_r_type();
 }
 
 static void RDIVU(void)
 {
    dst->ops = current_instruction_table.DIVU;
-   recomp_func = gendivu;
    recompile_standard_r_type();
 }
 
 static void RDMULT(void)
 {
    dst->ops = current_instruction_table.DMULT;
-   recomp_func = gendmult;
    recompile_standard_r_type();
 }
 
 static void RDMULTU(void)
 {
    dst->ops = current_instruction_table.DMULTU;
-   recomp_func = gendmultu;
    recompile_standard_r_type();
 }
 
 static void RDDIV(void)
 {
    dst->ops = current_instruction_table.DDIV;
-   recomp_func = genddiv;
    recompile_standard_r_type();
 }
 
 static void RDDIVU(void)
 {
    dst->ops = current_instruction_table.DDIVU;
-   recomp_func = genddivu;
    recompile_standard_r_type();
 }
 
 static void RADD(void)
 {
    dst->ops = current_instruction_table.ADD;
-   recomp_func = genadd;
    recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RADDU(void)
 {
    dst->ops = current_instruction_table.ADDU;
-   recomp_func = genaddu;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -343,14 +289,12 @@ static void RADDU(void)
 static void RSUB(void)
 {
    dst->ops = current_instruction_table.SUB;
-   recomp_func = gensub;
    recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RSUBU(void)
 {
    dst->ops = current_instruction_table.SUBU;
-   recomp_func = gensubu;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -358,7 +302,6 @@ static void RSUBU(void)
 static void RAND(void)
 {
    dst->ops = current_instruction_table.AND;
-   recomp_func = genand;
    recompile_standard_r_type();
    if(dst->f.r.rd == reg) RNOP();
 }
@@ -366,7 +309,6 @@ static void RAND(void)
 static void ROR(void)
 {
    dst->ops = current_instruction_table.OR;
-   recomp_func = genor;
    recompile_standard_r_type();
    if(dst->f.r.rd == reg) RNOP();
 }
@@ -374,7 +316,6 @@ static void ROR(void)
 static void RXOR(void)
 {
    dst->ops = current_instruction_table.XOR;
-   recomp_func = genxor;
    recompile_standard_r_type();
    if(dst->f.r.rd == reg) RNOP();
 }
@@ -382,7 +323,6 @@ static void RXOR(void)
 static void RNOR(void)
 {
    dst->ops = current_instruction_table.NOR;
-   recomp_func = gennor;
    recompile_standard_r_type();
    if(dst->f.r.rd == reg) RNOP();
 }
@@ -390,7 +330,6 @@ static void RNOR(void)
 static void RSLT(void)
 {
    dst->ops = current_instruction_table.SLT;
-   recomp_func = genslt;
    recompile_standard_r_type();
    if(dst->f.r.rd == reg) RNOP();
 }
@@ -398,7 +337,6 @@ static void RSLT(void)
 static void RSLTU(void)
 {
    dst->ops = current_instruction_table.SLTU;
-   recomp_func = gensltu;
    recompile_standard_r_type();
    if(dst->f.r.rd == reg) RNOP();
 }
@@ -406,14 +344,12 @@ static void RSLTU(void)
 static void RDADD(void)
 {
    dst->ops = current_instruction_table.DADD;
-   recomp_func = gendadd;
    recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RDADDU(void)
 {
    dst->ops = current_instruction_table.DADDU;
-   recomp_func = gendaddu;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -421,14 +357,12 @@ static void RDADDU(void)
 static void RDSUB(void)
 {
    dst->ops = current_instruction_table.DSUB;
-   recomp_func = gendsub;
    recompile_standard_r_type();   /* traps on overflow even into r0 */
 }
 
 static void RDSUBU(void)
 {
    dst->ops = current_instruction_table.DSUBU;
-   recomp_func = gendsubu;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -436,49 +370,42 @@ static void RDSUBU(void)
 static void RTGE(void)
 {
    dst->ops = current_instruction_table.TGE;
-   recomp_func = gentge;
    recompile_standard_r_type();
 }
 
 static void RTGEU(void)
 {
    dst->ops = current_instruction_table.TGEU;
-   recomp_func = gentgeu;
    recompile_standard_r_type();
 }
 
 static void RTLT(void)
 {
    dst->ops = current_instruction_table.TLT;
-   recomp_func = gentlt;
    recompile_standard_r_type();
 }
 
 static void RTLTU(void)
 {
    dst->ops = current_instruction_table.TLTU;
-   recomp_func = gentltu;
    recompile_standard_r_type();
 }
 
 static void RTEQ(void)
 {
    dst->ops = current_instruction_table.TEQ;
-   recomp_func = genteq;
    recompile_standard_r_type();
 }
 
 static void RTNE(void)
 {
    dst->ops = current_instruction_table.TNE;
-   recomp_func = gentne;
    recompile_standard_r_type();
 }
 
 static void RDSLL(void)
 {
    dst->ops = current_instruction_table.DSLL;
-   recomp_func = gendsll;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -486,7 +413,6 @@ static void RDSLL(void)
 static void RDSRL(void)
 {
    dst->ops = current_instruction_table.DSRL;
-   recomp_func = gendsrl;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -494,7 +420,6 @@ static void RDSRL(void)
 static void RDSRA(void)
 {
    dst->ops = current_instruction_table.DSRA;
-   recomp_func = gendsra;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -502,7 +427,6 @@ static void RDSRA(void)
 static void RDSLL32(void)
 {
    dst->ops = current_instruction_table.DSLL32;
-   recomp_func = gendsll32;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -510,7 +434,6 @@ static void RDSLL32(void)
 static void RDSRL32(void)
 {
    dst->ops = current_instruction_table.DSRL32;
-   recomp_func = gendsrl32;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -518,7 +441,6 @@ static void RDSRL32(void)
 static void RDSRA32(void)
 {
    dst->ops = current_instruction_table.DSRA32;
-   recomp_func = gendsra32;
    recompile_standard_r_type();
    if (dst->f.r.rd == reg) RNOP();
 }
@@ -543,18 +465,15 @@ static void RBLTZ(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BLTZ;
-   recomp_func = genbltz;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BLTZ_IDLE;
-      recomp_func = genbltz_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BLTZ_OUT;
-      recomp_func = genbltz_out;
    }
 }
 
@@ -562,18 +481,15 @@ static void RBGEZ(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BGEZ;
-   recomp_func = genbgez;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BGEZ_IDLE;
-      recomp_func = genbgez_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BGEZ_OUT;
-      recomp_func = genbgez_out;
    }
 }
 
@@ -581,18 +497,15 @@ static void RBLTZL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BLTZL;
-   recomp_func = genbltzl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BLTZL_IDLE;
-      recomp_func = genbltzl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BLTZL_OUT;
-      recomp_func = genbltzl_out;
    }
 }
 
@@ -600,60 +513,51 @@ static void RBGEZL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BGEZL;
-   recomp_func = genbgezl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BGEZL_IDLE;
-      recomp_func = genbgezl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BGEZL_OUT;
-      recomp_func = genbgezl_out;
    }
 }
 
 static void RTGEI(void)
 {
    dst->ops = current_instruction_table.TGEI;
-   recomp_func = gentgei;
    recompile_standard_i_type();
 }
 
 static void RTGEIU(void)
 {
    dst->ops = current_instruction_table.TGEIU;
-   recomp_func = gentgeiu;
    recompile_standard_i_type();
 }
 
 static void RTLTI(void)
 {
    dst->ops = current_instruction_table.TLTI;
-   recomp_func = gentlti;
    recompile_standard_i_type();
 }
 
 static void RTLTIU(void)
 {
    dst->ops = current_instruction_table.TLTIU;
-   recomp_func = gentltiu;
    recompile_standard_i_type();
 }
 
 static void RTEQI(void)
 {
    dst->ops = current_instruction_table.TEQI;
-   recomp_func = genteqi;
    recompile_standard_i_type();
 }
 
 static void RTNEI(void)
 {
    dst->ops = current_instruction_table.TNEI;
-   recomp_func = gentnei;
    recompile_standard_i_type();
 }
 
@@ -661,18 +565,15 @@ static void RBLTZAL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BLTZAL;
-   recomp_func = genbltzal;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BLTZAL_IDLE;
-      recomp_func = genbltzal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BLTZAL_OUT;
-      recomp_func = genbltzal_out;
    }
 }
 
@@ -680,18 +581,15 @@ static void RBGEZAL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BGEZAL;
-   recomp_func = genbgezal;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BGEZAL_IDLE;
-      recomp_func = genbgezal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BGEZAL_OUT;
-      recomp_func = genbgezal_out;
    }
 }
 
@@ -699,18 +597,15 @@ static void RBLTZALL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BLTZALL;
-   recomp_func = genbltzall;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BLTZALL_IDLE;
-      recomp_func = genbltzall_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BLTZALL_OUT;
-      recomp_func = genbltzall_out;
    }
 }
 
@@ -718,18 +613,15 @@ static void RBGEZALL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BGEZALL;
-   recomp_func = genbgezall;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BGEZALL_IDLE;
-      recomp_func = genbgezall_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BGEZALL_OUT;
-      recomp_func = genbgezall_out;
    }
 }
 
@@ -748,31 +640,26 @@ static void (*const recomp_regimm[32])(void) =
 static void RTLBR(void)
 {
    dst->ops = current_instruction_table.TLBR;
-   recomp_func = gentlbr;
 }
 
 static void RTLBWI(void)
 {
    dst->ops = current_instruction_table.TLBWI;
-   recomp_func = gentlbwi;
 }
 
 static void RTLBWR(void)
 {
    dst->ops = current_instruction_table.TLBWR;
-   recomp_func = gentlbwr;
 }
 
 static void RTLBP(void)
 {
    dst->ops = current_instruction_table.TLBP;
-   recomp_func = gentlbp;
 }
 
 static void RERET(void)
 {
    dst->ops = current_instruction_table.ERET;
-   recomp_func = generet;
 }
 
 /* Reserved CO=1 functions are no-ops, except RFE (function 0x10). */
@@ -795,26 +682,21 @@ static void (*const recomp_tlb[64])(void) =
 static void RMFC0(void)
 {
    dst->ops = current_instruction_table.MFC0;
-   recomp_func = genmfc0;
    recompile_standard_r_type();
    dst->f.r.rd = (int64_t*) (g_cp0_regs + ((src >> 11) & 0x1F));
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RDMFC0(void)
 {
    dst->ops = current_instruction_table.DMFC0;
-   recomp_func = gendmfc0;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RMTC0(void)
 {
    dst->ops = current_instruction_table.MTC0;
-   recomp_func = genmtc0;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
 }
@@ -840,18 +722,15 @@ static void RBC1F(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BC1F;
-   recomp_func = genbc1f;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BC1F_IDLE;
-      recomp_func = genbc1f_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BC1F_OUT;
-      recomp_func = genbc1f_out;
    }
 }
 
@@ -859,18 +738,15 @@ static void RBC1T(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BC1T;
-   recomp_func = genbc1t;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BC1T_IDLE;
-      recomp_func = genbc1t_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BC1T_OUT;
-      recomp_func = genbc1t_out;
    }
 }
 
@@ -878,18 +754,15 @@ static void RBC1FL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BC1FL;
-   recomp_func = genbc1fl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BC1FL_IDLE;
-      recomp_func = genbc1fl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BC1FL_OUT;
-      recomp_func = genbc1fl_out;
    }
 }
 
@@ -897,18 +770,15 @@ static void RBC1TL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BC1TL;
-   recomp_func = genbc1tl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BC1TL_IDLE;
-      recomp_func = genbc1tl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BC1TL_OUT;
-      recomp_func = genbc1tl_out;
    }
 }
 
@@ -925,245 +795,210 @@ static void (*const recomp_bc[4])(void) =
 static void RADD_S(void)
 {
    dst->ops = current_instruction_table.ADD_S;
-   recomp_func = genadd_s;
    recompile_standard_cf_type();
 }
 
 static void RSUB_S(void)
 {
    dst->ops = current_instruction_table.SUB_S;
-   recomp_func = gensub_s;
    recompile_standard_cf_type();
 }
 
 static void RMUL_S(void)
 {
    dst->ops = current_instruction_table.MUL_S;
-   recomp_func = genmul_s;
    recompile_standard_cf_type();
 }
 
 static void RDIV_S(void)
 {
    dst->ops = current_instruction_table.DIV_S;
-   recomp_func = gendiv_s;
    recompile_standard_cf_type();
 }
 
 static void RSQRT_S(void)
 {
    dst->ops = current_instruction_table.SQRT_S;
-   recomp_func = gensqrt_s;
    recompile_standard_cf_type();
 }
 
 static void RABS_S(void)
 {
    dst->ops = current_instruction_table.ABS_S;
-   recomp_func = genabs_s;
    recompile_standard_cf_type();
 }
 
 static void RMOV_S(void)
 {
    dst->ops = current_instruction_table.MOV_S;
-   recomp_func = genmov_s;
    recompile_standard_cf_type();
 }
 
 static void RNEG_S(void)
 {
    dst->ops = current_instruction_table.NEG_S;
-   recomp_func = genneg_s;
    recompile_standard_cf_type();
 }
 
 static void RROUND_L_S(void)
 {
    dst->ops = current_instruction_table.ROUND_L_S;
-   recomp_func = genround_l_s;
    recompile_standard_cf_type();
 }
 
 static void RTRUNC_L_S(void)
 {
    dst->ops = current_instruction_table.TRUNC_L_S;
-   recomp_func = gentrunc_l_s;
    recompile_standard_cf_type();
 }
 
 static void RCEIL_L_S(void)
 {
    dst->ops = current_instruction_table.CEIL_L_S;
-   recomp_func = genceil_l_s;
    recompile_standard_cf_type();
 }
 
 static void RFLOOR_L_S(void)
 {
    dst->ops = current_instruction_table.FLOOR_L_S;
-   recomp_func = genfloor_l_s;
    recompile_standard_cf_type();
 }
 
 static void RROUND_W_S(void)
 {
    dst->ops = current_instruction_table.ROUND_W_S;
-   recomp_func = genround_w_s;
    recompile_standard_cf_type();
 }
 
 static void RTRUNC_W_S(void)
 {
    dst->ops = current_instruction_table.TRUNC_W_S;
-   recomp_func = gentrunc_w_s;
    recompile_standard_cf_type();
 }
 
 static void RCEIL_W_S(void)
 {
    dst->ops = current_instruction_table.CEIL_W_S;
-   recomp_func = genceil_w_s;
    recompile_standard_cf_type();
 }
 
 static void RFLOOR_W_S(void)
 {
    dst->ops = current_instruction_table.FLOOR_W_S;
-   recomp_func = genfloor_w_s;
    recompile_standard_cf_type();
 }
 
 static void RCVT_D_S(void)
 {
    dst->ops = current_instruction_table.CVT_D_S;
-   recomp_func = gencvt_d_s;
    recompile_standard_cf_type();
 }
 
 static void RCVT_W_S(void)
 {
    dst->ops = current_instruction_table.CVT_W_S;
-   recomp_func = gencvt_w_s;
    recompile_standard_cf_type();
 }
 
 static void RCVT_L_S(void)
 {
    dst->ops = current_instruction_table.CVT_L_S;
-   recomp_func = gencvt_l_s;
    recompile_standard_cf_type();
 }
 
 static void RC_F_S(void)
 {
    dst->ops = current_instruction_table.C_F_S;
-   recomp_func = genc_f_s;
    recompile_standard_cf_type();
 }
 
 static void RC_UN_S(void)
 {
    dst->ops = current_instruction_table.C_UN_S;
-   recomp_func = genc_un_s;
    recompile_standard_cf_type();
 }
 
 static void RC_EQ_S(void)
 {
    dst->ops = current_instruction_table.C_EQ_S;
-   recomp_func = genc_eq_s;
    recompile_standard_cf_type();
 }
 
 static void RC_UEQ_S(void)
 {
    dst->ops = current_instruction_table.C_UEQ_S;
-   recomp_func = genc_ueq_s;
    recompile_standard_cf_type();
 }
 
 static void RC_OLT_S(void)
 {
    dst->ops = current_instruction_table.C_OLT_S;
-   recomp_func = genc_olt_s;
    recompile_standard_cf_type();
 }
 
 static void RC_ULT_S(void)
 {
    dst->ops = current_instruction_table.C_ULT_S;
-   recomp_func = genc_ult_s;
    recompile_standard_cf_type();
 }
 
 static void RC_OLE_S(void)
 {
    dst->ops = current_instruction_table.C_OLE_S;
-   recomp_func = genc_ole_s;
    recompile_standard_cf_type();
 }
 
 static void RC_ULE_S(void)
 {
    dst->ops = current_instruction_table.C_ULE_S;
-   recomp_func = genc_ule_s;
    recompile_standard_cf_type();
 }
 
 static void RC_SF_S(void)
 {
    dst->ops = current_instruction_table.C_SF_S;
-   recomp_func = genc_sf_s;
    recompile_standard_cf_type();
 }
 
 static void RC_NGLE_S(void)
 {
    dst->ops = current_instruction_table.C_NGLE_S;
-   recomp_func = genc_ngle_s;
    recompile_standard_cf_type();
 }
 
 static void RC_SEQ_S(void)
 {
    dst->ops = current_instruction_table.C_SEQ_S;
-   recomp_func = genc_seq_s;
    recompile_standard_cf_type();
 }
 
 static void RC_NGL_S(void)
 {
    dst->ops = current_instruction_table.C_NGL_S;
-   recomp_func = genc_ngl_s;
    recompile_standard_cf_type();
 }
 
 static void RC_LT_S(void)
 {
    dst->ops = current_instruction_table.C_LT_S;
-   recomp_func = genc_lt_s;
    recompile_standard_cf_type();
 }
 
 static void RC_NGE_S(void)
 {
    dst->ops = current_instruction_table.C_NGE_S;
-   recomp_func = genc_nge_s;
    recompile_standard_cf_type();
 }
 
 static void RC_LE_S(void)
 {
    dst->ops = current_instruction_table.C_LE_S;
-   recomp_func = genc_le_s;
    recompile_standard_cf_type();
 }
 
 static void RC_NGT_S(void)
 {
    dst->ops = current_instruction_table.C_NGT_S;
-   recomp_func = genc_ngt_s;
    recompile_standard_cf_type();
 }
 
@@ -1186,245 +1021,210 @@ static void (*const recomp_s[64])(void) =
 static void RADD_D(void)
 {
    dst->ops = current_instruction_table.ADD_D;
-   recomp_func = genadd_d;
    recompile_standard_cf_type();
 }
 
 static void RSUB_D(void)
 {
    dst->ops = current_instruction_table.SUB_D;
-   recomp_func = gensub_d;
    recompile_standard_cf_type();
 }
 
 static void RMUL_D(void)
 {
    dst->ops = current_instruction_table.MUL_D;
-   recomp_func = genmul_d;
    recompile_standard_cf_type();
 }
 
 static void RDIV_D(void)
 {
    dst->ops = current_instruction_table.DIV_D;
-   recomp_func = gendiv_d;
    recompile_standard_cf_type();
 }
 
 static void RSQRT_D(void)
 {
    dst->ops = current_instruction_table.SQRT_D;
-   recomp_func = gensqrt_d;
    recompile_standard_cf_type();
 }
 
 static void RABS_D(void)
 {
    dst->ops = current_instruction_table.ABS_D;
-   recomp_func = genabs_d;
    recompile_standard_cf_type();
 }
 
 static void RMOV_D(void)
 {
    dst->ops = current_instruction_table.MOV_D;
-   recomp_func = genmov_d;
    recompile_standard_cf_type();
 }
 
 static void RNEG_D(void)
 {
    dst->ops = current_instruction_table.NEG_D;
-   recomp_func = genneg_d;
    recompile_standard_cf_type();
 }
 
 static void RROUND_L_D(void)
 {
    dst->ops = current_instruction_table.ROUND_L_D;
-   recomp_func = genround_l_d;
    recompile_standard_cf_type();
 }
 
 static void RTRUNC_L_D(void)
 {
    dst->ops = current_instruction_table.TRUNC_L_D;
-   recomp_func = gentrunc_l_d;
    recompile_standard_cf_type();
 }
 
 static void RCEIL_L_D(void)
 {
    dst->ops = current_instruction_table.CEIL_L_D;
-   recomp_func = genceil_l_d;
    recompile_standard_cf_type();
 }
 
 static void RFLOOR_L_D(void)
 {
    dst->ops = current_instruction_table.FLOOR_L_D;
-   recomp_func = genfloor_l_d;
    recompile_standard_cf_type();
 }
 
 static void RROUND_W_D(void)
 {
    dst->ops = current_instruction_table.ROUND_W_D;
-   recomp_func = genround_w_d;
    recompile_standard_cf_type();
 }
 
 static void RTRUNC_W_D(void)
 {
    dst->ops = current_instruction_table.TRUNC_W_D;
-   recomp_func = gentrunc_w_d;
    recompile_standard_cf_type();
 }
 
 static void RCEIL_W_D(void)
 {
    dst->ops = current_instruction_table.CEIL_W_D;
-   recomp_func = genceil_w_d;
    recompile_standard_cf_type();
 }
 
 static void RFLOOR_W_D(void)
 {
    dst->ops = current_instruction_table.FLOOR_W_D;
-   recomp_func = genfloor_w_d;
    recompile_standard_cf_type();
 }
 
 static void RCVT_S_D(void)
 {
    dst->ops = current_instruction_table.CVT_S_D;
-   recomp_func = gencvt_s_d;
    recompile_standard_cf_type();
 }
 
 static void RCVT_W_D(void)
 {
    dst->ops = current_instruction_table.CVT_W_D;
-   recomp_func = gencvt_w_d;
    recompile_standard_cf_type();
 }
 
 static void RCVT_L_D(void)
 {
    dst->ops = current_instruction_table.CVT_L_D;
-   recomp_func = gencvt_l_d;
    recompile_standard_cf_type();
 }
 
 static void RC_F_D(void)
 {
    dst->ops = current_instruction_table.C_F_D;
-   recomp_func = genc_f_d;
    recompile_standard_cf_type();
 }
 
 static void RC_UN_D(void)
 {
    dst->ops = current_instruction_table.C_UN_D;
-   recomp_func = genc_un_d;
    recompile_standard_cf_type();
 }
 
 static void RC_EQ_D(void)
 {
    dst->ops = current_instruction_table.C_EQ_D;
-   recomp_func = genc_eq_d;
    recompile_standard_cf_type();
 }
 
 static void RC_UEQ_D(void)
 {
    dst->ops = current_instruction_table.C_UEQ_D;
-   recomp_func = genc_ueq_d;
    recompile_standard_cf_type();
 }
 
 static void RC_OLT_D(void)
 {
    dst->ops = current_instruction_table.C_OLT_D;
-   recomp_func = genc_olt_d;
    recompile_standard_cf_type();
 }
 
 static void RC_ULT_D(void)
 {
    dst->ops = current_instruction_table.C_ULT_D;
-   recomp_func = genc_ult_d;
    recompile_standard_cf_type();
 }
 
 static void RC_OLE_D(void)
 {
    dst->ops = current_instruction_table.C_OLE_D;
-   recomp_func = genc_ole_d;
    recompile_standard_cf_type();
 }
 
 static void RC_ULE_D(void)
 {
    dst->ops = current_instruction_table.C_ULE_D;
-   recomp_func = genc_ule_d;
    recompile_standard_cf_type();
 }
 
 static void RC_SF_D(void)
 {
    dst->ops = current_instruction_table.C_SF_D;
-   recomp_func = genc_sf_d;
    recompile_standard_cf_type();
 }
 
 static void RC_NGLE_D(void)
 {
    dst->ops = current_instruction_table.C_NGLE_D;
-   recomp_func = genc_ngle_d;
    recompile_standard_cf_type();
 }
 
 static void RC_SEQ_D(void)
 {
    dst->ops = current_instruction_table.C_SEQ_D;
-   recomp_func = genc_seq_d;
    recompile_standard_cf_type();
 }
 
 static void RC_NGL_D(void)
 {
    dst->ops = current_instruction_table.C_NGL_D;
-   recomp_func = genc_ngl_d;
    recompile_standard_cf_type();
 }
 
 static void RC_LT_D(void)
 {
    dst->ops = current_instruction_table.C_LT_D;
-   recomp_func = genc_lt_d;
    recompile_standard_cf_type();
 }
 
 static void RC_NGE_D(void)
 {
    dst->ops = current_instruction_table.C_NGE_D;
-   recomp_func = genc_nge_d;
    recompile_standard_cf_type();
 }
 
 static void RC_LE_D(void)
 {
    dst->ops = current_instruction_table.C_LE_D;
-   recomp_func = genc_le_d;
    recompile_standard_cf_type();
 }
 
 static void RC_NGT_D(void)
 {
    dst->ops = current_instruction_table.C_NGT_D;
-   recomp_func = genc_ngt_d;
    recompile_standard_cf_type();
 }
 
@@ -1447,14 +1247,12 @@ static void (*recomp_d[64])(void) =
 static void RCVT_S_W(void)
 {
    dst->ops = current_instruction_table.CVT_S_W;
-   recomp_func = gencvt_s_w;
    recompile_standard_cf_type();
 }
 
 static void RCVT_D_W(void)
 {
    dst->ops = current_instruction_table.CVT_D_W;
-   recomp_func = gencvt_d_w;
    recompile_standard_cf_type();
 }
 
@@ -1477,14 +1275,12 @@ static void (*const recomp_w[64])(void) =
 static void RCVT_S_L(void)
 {
    dst->ops = current_instruction_table.CVT_S_L;
-   recomp_func = gencvt_s_l;
    recompile_standard_cf_type();
 }
 
 static void RCVT_D_L(void)
 {
    dst->ops = current_instruction_table.CVT_D_L;
-   recomp_func = gencvt_d_l;
    recompile_standard_cf_type();
 }
 
@@ -1507,35 +1303,28 @@ static void (*const recomp_l[64])(void) =
 static void RMFC1(void)
 {
    dst->ops = current_instruction_table.MFC1;
-   recomp_func = genmfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RDMFC1(void)
 {
    dst->ops = current_instruction_table.DMFC1;
-   recomp_func = gendmfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RCFC1(void)
 {
    dst->ops = current_instruction_table.CFC1;
-   recomp_func = gencfc1;
    recompile_standard_r_type();
    dst->f.r.nrd = (src >> 11) & 0x1F;
-   if (dst->f.r.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RMTC1(void)
 {
    dst->ops = current_instruction_table.MTC1;
    recompile_standard_r_type();
-   recomp_func = genmtc1;
    dst->f.r.nrd = (src >> 11) & 0x1F;
 }
 
@@ -1543,7 +1332,6 @@ static void RDMTC1(void)
 {
    dst->ops = current_instruction_table.DMTC1;
    recompile_standard_r_type();
-   recomp_func = gendmtc1;
    dst->f.r.nrd = (src >> 11) & 0x1F;
 }
 
@@ -1551,7 +1339,6 @@ static void RCTC1(void)
 {
    dst->ops = current_instruction_table.CTC1;
    recompile_standard_r_type();
-   recomp_func = genctc1;
    dst->f.r.nrd = (src >> 11) & 0x1F;
 }
 
@@ -1612,49 +1399,36 @@ static void RJ(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.J;
-   recomp_func = genj;
    recompile_standard_j_type();
    target = (dst->f.j.inst_index<<2) | (dst->addr & UINT32_C(0xF0000000));
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.J_IDLE;
-      recomp_func = genj_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.J_OUT;
-      recomp_func = genj_out;
    }
    /* The J that closes a yield loop (idle_yield.h): the two head words are
-    * the two before it on this page. The cached interpreter runs it as
-    * J_YIELD. Under the recompiler the instruction stays a J, so its
-    * interpreted uses (and the probe's own steps) see no change; only the
-    * native code for it differs. */
+    * the two before it on this page. */
    else if ((dst->addr & 0xFFF) >= 8 && check_nop
          && idle_yield_form(dst->addr, src, SRC[1], SRC[-2], SRC[-1]))
-   {
-      recomp_func = genj_yield;
-      if (r4300emu == CORE_INTERPRETER)
-         dst->ops = current_instruction_table.J_YIELD;
-   }
+      dst->ops = current_instruction_table.J_YIELD;
 }
 
 static void RJAL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.JAL;
-   recomp_func = genjal;
    recompile_standard_j_type();
    target = (dst->f.j.inst_index<<2) | (dst->addr & UINT32_C(0xF0000000));
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.JAL_IDLE;
-      recomp_func = genjal_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.JAL_OUT;
-      recomp_func = genjal_out;
    }
 }
 
@@ -1662,18 +1436,15 @@ static void RBEQ(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BEQ;
-   recomp_func = genbeq;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BEQ_IDLE;
-      recomp_func = genbeq_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BEQ_OUT;
-      recomp_func = genbeq_out;
    }
 }
 
@@ -1681,18 +1452,15 @@ static void RBNE(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BNE;
-   recomp_func = genbne;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BNE_IDLE;
-      recomp_func = genbne_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BNE_OUT;
-      recomp_func = genbne_out;
    }
 }
 
@@ -1700,18 +1468,15 @@ static void RBLEZ(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BLEZ;
-   recomp_func = genblez;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BLEZ_IDLE;
-      recomp_func = genblez_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BLEZ_OUT;
-      recomp_func = genblez_out;
    }
 }
 
@@ -1719,32 +1484,27 @@ static void RBGTZ(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BGTZ;
-   recomp_func = genbgtz;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BGTZ_IDLE;
-      recomp_func = genbgtz_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BGTZ_OUT;
-      recomp_func = genbgtz_out;
    }
 }
 
 static void RADDI(void)
 {
    dst->ops = current_instruction_table.ADDI;
-   recomp_func = genaddi;
    recompile_standard_i_type();   /* traps on overflow even into r0 */
 }
 
 static void RADDIU(void)
 {
    dst->ops = current_instruction_table.ADDIU;
-   recomp_func = genaddiu;
    recompile_standard_i_type();
    if(dst->f.i.rt == reg) RNOP();
 }
@@ -1752,7 +1512,6 @@ static void RADDIU(void)
 static void RSLTI(void)
 {
    dst->ops = current_instruction_table.SLTI;
-   recomp_func = genslti;
    recompile_standard_i_type();
    if(dst->f.i.rt == reg) RNOP();
 }
@@ -1760,7 +1519,6 @@ static void RSLTI(void)
 static void RSLTIU(void)
 {
    dst->ops = current_instruction_table.SLTIU;
-   recomp_func = gensltiu;
    recompile_standard_i_type();
    if(dst->f.i.rt == reg) RNOP();
 }
@@ -1768,7 +1526,6 @@ static void RSLTIU(void)
 static void RANDI(void)
 {
    dst->ops = current_instruction_table.ANDI;
-   recomp_func = genandi;
    recompile_standard_i_type();
    if(dst->f.i.rt == reg) RNOP();
 }
@@ -1776,7 +1533,6 @@ static void RANDI(void)
 static void RORI(void)
 {
    dst->ops = current_instruction_table.ORI;
-   recomp_func = genori;
    recompile_standard_i_type();
    if (dst->f.i.rt == reg) RNOP();
 }
@@ -1784,7 +1540,6 @@ static void RORI(void)
 static void RXORI(void)
 {
    dst->ops = current_instruction_table.XORI;
-   recomp_func = genxori;
    recompile_standard_i_type();
    if (dst->f.i.rt == reg) RNOP();
 }
@@ -1792,7 +1547,6 @@ static void RXORI(void)
 static void RLUI(void)
 {
    dst->ops = current_instruction_table.LUI;
-   recomp_func = genlui;
    recompile_standard_i_type();
    if (dst->f.i.rt == reg) RNOP();
 }
@@ -1811,18 +1565,15 @@ static void RBEQL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BEQL;
-   recomp_func = genbeql;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BEQL_IDLE;
-      recomp_func = genbeql_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BEQL_OUT;
-      recomp_func = genbeql_out;
    }
 }
 
@@ -1830,18 +1581,15 @@ static void RBNEL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BNEL;
-   recomp_func = genbnel;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BNEL_IDLE;
-      recomp_func = genbnel_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BNEL_OUT;
-      recomp_func = genbnel_out;
    }
 }
 
@@ -1849,18 +1597,15 @@ static void RBLEZL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BLEZL;
-   recomp_func = genblezl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BLEZL_IDLE;
-      recomp_func = genblezl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BLEZL_OUT;
-      recomp_func = genblezl_out;
    }
 }
 
@@ -1868,32 +1613,27 @@ static void RBGTZL(void)
 {
    uint32_t target;
    dst->ops = current_instruction_table.BGTZL;
-   recomp_func = genbgtzl;
    recompile_standard_i_type();
    target = dst->addr + dst->f.i.immediate*4 + 4;
    if (target == dst->addr && check_nop)
    {
       dst->ops = current_instruction_table.BGTZL_IDLE;
-      recomp_func = genbgtzl_idle;
    }
    else if (target < dst_block->start || target >= dst_block->end || dst->addr == (dst_block->end-4))
    {
       dst->ops = current_instruction_table.BGTZL_OUT;
-      recomp_func = genbgtzl_out;
    }
 }
 
 static void RDADDI(void)
 {
    dst->ops = current_instruction_table.DADDI;
-   recomp_func = gendaddi;
    recompile_standard_i_type();   /* traps on overflow even into r0 */
 }
 
 static void RDADDIU(void)
 {
    dst->ops = current_instruction_table.DADDIU;
-   recomp_func = gendaddiu;
    recompile_standard_i_type();
    if(dst->f.i.rt == reg) RNOP();
 }
@@ -1901,216 +1641,174 @@ static void RDADDIU(void)
 static void RLDL(void)
 {
    dst->ops = current_instruction_table.LDL;
-   recomp_func = genldl;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLDR(void)
 {
    dst->ops = current_instruction_table.LDR;
-   recomp_func = genldr;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLB(void)
 {
    dst->ops = current_instruction_table.LB;
-   recomp_func = genlb;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLH(void)
 {
    dst->ops = current_instruction_table.LH;
-   recomp_func = genlh;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWL(void)
 {
    dst->ops = current_instruction_table.LWL;
-   recomp_func = genlwl;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLW(void)
 {
    dst->ops = current_instruction_table.LW;
-   recomp_func = genlw;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLBU(void)
 {
    dst->ops = current_instruction_table.LBU;
-   recomp_func = genlbu;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLHU(void)
 {
    dst->ops = current_instruction_table.LHU;
-   recomp_func = genlhu;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWR(void)
 {
    dst->ops = current_instruction_table.LWR;
-   recomp_func = genlwr;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWU(void)
 {
    dst->ops = current_instruction_table.LWU;
-   recomp_func = genlwu;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSB(void)
 {
    dst->ops = current_instruction_table.SB;
-   recomp_func = gensb;
    recompile_standard_i_type();
 }
 
 static void RSH(void)
 {
    dst->ops = current_instruction_table.SH;
-   recomp_func = gensh;
    recompile_standard_i_type();
 }
 
 static void RSWL(void)
 {
    dst->ops = current_instruction_table.SWL;
-   recomp_func = genswl;
    recompile_standard_i_type();
 }
 
 static void RSW(void)
 {
    dst->ops = current_instruction_table.SW;
-   recomp_func = gensw;
    recompile_standard_i_type();
 }
 
 static void RSDL(void)
 {
    dst->ops = current_instruction_table.SDL;
-   recomp_func = gensdl;
    recompile_standard_i_type();
 }
 
 static void RSDR(void)
 {
    dst->ops = current_instruction_table.SDR;
-   recomp_func = gensdr;
    recompile_standard_i_type();
 }
 
 static void RSWR(void)
 {
    dst->ops = current_instruction_table.SWR;
-   recomp_func = genswr;
    recompile_standard_i_type();
 }
 
 static void RCACHE(void)
 {
-   recomp_func = gencache;
    dst->ops = current_instruction_table.CACHE;
    recompile_standard_i_type();
 }
 
 static void RLL(void)
 {
-   recomp_func = genll;
    dst->ops = current_instruction_table.LL;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RLWC1(void)
 {
    dst->ops = current_instruction_table.LWC1;
-   recomp_func = genlwc1;
    recompile_standard_lf_type();
 }
 
 static void RLLD(void)
 {
    dst->ops = current_instruction_table.LLD;
-   recomp_func = genlld;
    recompile_standard_i_type();
 }
 
 static void RLDC1(void)
 {
    dst->ops = current_instruction_table.LDC1;
-   recomp_func = genldc1;
    recompile_standard_lf_type();
 }
 
 static void RLD(void)
 {
    dst->ops = current_instruction_table.LD;
-   recomp_func = genld;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSC(void)
 {
    dst->ops = current_instruction_table.SC;
-   recomp_func = gensc;
    recompile_standard_i_type();
-   if (dst->f.i.rt == reg) recomp_func = gendiscarded_result;
 }
 
 static void RSWC1(void)
 {
    dst->ops = current_instruction_table.SWC1;
-   recomp_func = genswc1;
    recompile_standard_lf_type();
 }
 
 static void RSCD(void)
 {
    dst->ops = current_instruction_table.SCD;
-   recomp_func = genscd;
    recompile_standard_i_type();
 }
 
 static void RSDC1(void)
 {
    dst->ops = current_instruction_table.SDC1;
-   recomp_func = gensdc1;
    recompile_standard_lf_type();
 }
 
 static void RSD(void)
 {
    dst->ops = current_instruction_table.SD;
-   recomp_func = gensd;
    recompile_standard_i_type();
 }
 
 static void RCOP2(void)
 {
    dst->ops = current_instruction_table.COP2;
-   recomp_func = gencop2;
 }
 
 static void (*const recomp_ops[64])(void) =
@@ -2150,14 +1848,11 @@ static void init_frame_block(uint32_t paddr)
    if (!blocks[paddr>>12])
    {
       blocks[paddr>>12] = (struct precomp_block *) malloc(sizeof(struct precomp_block));
-      blocks[paddr>>12]->code = NULL;
       blocks[paddr>>12]->block = NULL;
-      blocks[paddr>>12]->jumps_table = NULL;
-      blocks[paddr>>12]->riprel_table = NULL;
       blocks[paddr>>12]->start = paddr & ~UINT32_C(0xFFF);
       blocks[paddr>>12]->end = (paddr & ~UINT32_C(0xFFF)) + UINT32_C(0x1000);
    }
-   if (!(valid && r4300emu == CORE_INTERPRETER))
+   if (!valid)
       init_block(blocks[paddr>>12]);
 }
 
@@ -2173,107 +1868,38 @@ void init_block(struct precomp_block *block)
 #endif
 
    block->code_hash = 0;
-   block->trace_words = 0;
    block->init_epoch = ++block_init_epoch;
    length = get_block_length(block);
 
    if (!block->block)
    {
       size_t memsize = get_block_memsize(block);
-#ifdef DYNAREC
-      if (r4300emu == CORE_DYNAREC)
+      block->block = (struct precomp_instr *) malloc(memsize);
+      if (!block->block)
       {
-         block->block = (struct precomp_instr *) malloc_exec(memsize);
-         if (!block->block)
-         {
-            DebugMessage(M64MSG_ERROR, "Memory error: couldn't allocate executable memory for dynamic recompiler. Try to use an interpreter mode.");
-            return;
-         }
-      }
-      else
-#endif
-      {
-         block->block = (struct precomp_instr *) malloc(memsize);
-         if (!block->block) {
-            DebugMessage(M64MSG_ERROR, "Memory error: couldn't allocate memory for cached interpreter.");
-            return;
-         }
+         DebugMessage(M64MSG_ERROR, "Memory error: couldn't allocate memory for cached interpreter.");
+         return;
       }
 
       memset(block->block, 0, memsize);
       already_exist = 0;
    }
 
-#ifdef DYNAREC
-   if (r4300emu == CORE_DYNAREC)
-   {
-      if (!block->code)
-      {
-         max_code_length = 32768;
-         block->code = (unsigned char *) malloc_exec(max_code_length);
-      }
-      else
-      {
-         max_code_length = block->max_code_length;
-      }
-      code_length = 0;
-      inst_pointer = &block->code;
-
-      if (block->jumps_table)
-      {
-         free(block->jumps_table);
-         block->jumps_table = NULL;
-      }
-      if (block->riprel_table)
-      {
-         free(block->riprel_table);
-         block->riprel_table = NULL;
-      }
-      init_assembler(NULL, 0, NULL, 0);
-      init_cache(block->block);
-   }
-#endif
-
    if (!already_exist)
    {
-
       for (i=0; i<length; i++)
       {
          dst = block->block + i;
          dst->addr = block->start + i*4;
-         dst->reg_cache_infos.need_map = 0;
-         dst->local_addr = code_length;
          RNOTCOMPILED();
-#ifdef DYNAREC
-         if (r4300emu == CORE_DYNAREC)
-            recomp_func();
-#endif
       }
-      block->stub_size = code_length / length;
    }
    else
    {
-      code_length = block->stub_size * length; /* recompile everything, overwrite old recompiled instructions */
+      /* Decode every word again. */
       for (i=0; i<length; i++)
-      {
-         dst = block->block + i;
-         dst->reg_cache_infos.need_map = 0;
-         dst->local_addr = i * block->stub_size;
-         dst->ops = current_instruction_table.NOTCOMPILED;
-      }
+         block->block[i].ops = current_instruction_table.NOTCOMPILED;
    }
-
-#ifdef DYNAREC
-   if (r4300emu == CORE_DYNAREC)
-   {
-      free_all_registers();
-      /* calling pass2 of the assembler is not necessary here because all of the code emitted by
-         gennotcompiled() and gendebug() is position-independent and contains no jumps . */
-      block->code_length = code_length;
-      block->max_code_length = max_code_length;
-      free_assembler(&block->jumps_table, &block->jumps_number, &block->riprel_table, &block->riprel_number);
-   }
-#endif
 
    /* here we're marking the block as a valid code even if it's not compiled
     * yet as the game should have already set up the code correctly.
@@ -2297,10 +1923,7 @@ void init_block(struct precomp_block *block)
          if (!blocks[alt_addr>>12])
          {
             blocks[alt_addr>>12] = (struct precomp_block *) malloc(sizeof(struct precomp_block));
-            blocks[alt_addr>>12]->code = NULL;
             blocks[alt_addr>>12]->block = NULL;
-            blocks[alt_addr>>12]->jumps_table = NULL;
-            blocks[alt_addr>>12]->riprel_table = NULL;
             blocks[alt_addr>>12]->start = alt_addr & ~UINT32_C(0xFFF);
             blocks[alt_addr>>12]->end = (alt_addr & ~UINT32_C(0xFFF)) + UINT32_C(0x1000);
          }
@@ -2312,21 +1935,8 @@ void init_block(struct precomp_block *block)
 
 void free_block(struct precomp_block *block)
 {
-   size_t memsize = get_block_memsize(block);
-
-   if (block->block)
-   {
-#ifdef DYNAREC
-      if (r4300emu == CORE_DYNAREC)
-         free_exec(block->block, memsize);
-      else
-#endif
-         free(block->block);
-      block->block = NULL;
-   }
-   if (block->code) { free_exec(block->code, block->max_code_length); block->code = NULL; }
-   if (block->jumps_table) { free(block->jumps_table); block->jumps_table = NULL; }
-   if (block->riprel_table) { free(block->riprel_table); block->riprel_table = NULL; }
+   free(block->block);
+   block->block = NULL;
 }
 
 /* Marks the word at kseg address `address` as code in its block when that
@@ -2347,10 +1957,8 @@ static void mark_code_alias(uint32_t address)
 }
 
 /**********************************************************************
- ********************* recompile a block of code **********************
+ *********************** decode a block of code ***********************
  **********************************************************************/
-static int is_jump(void);
-
 void recompile_block(const uint32_t *source, struct precomp_block *block, uint32_t func)
 {
    uint32_t i;
@@ -2360,22 +1968,6 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    dst_block = block;
 
    block->code_hash = 0;
-   if ((func & 0xfff) == 0)
-      block->first_word = *source;
-
-#ifdef DYNAREC
-   if (r4300emu == CORE_DYNAREC)
-   {
-      code_length = block->code_length;
-      max_code_length = block->max_code_length;
-      inst_pointer = &block->code;
-      init_assembler(block->jumps_table, block->jumps_number, block->riprel_table, block->riprel_number);
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-      block->block[(func & 0xfff) / 4].reg_cache_infos.native_entry = 1;
-#endif
-      init_cache(block->block + (func & 0xFFF) / 4);
-   }
-#endif
 
    for (i = (func & 0xFFF) / 4; finished != 2; i++)
    {
@@ -2394,49 +1986,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       check_nop = i + 1 < (uint32_t)length && source[i+1] == 0;
       dst = block->block + i;
       dst->addr = block->start + i*4;
-      dst->reg_cache_infos.need_map = 0;
-      dst->local_addr = code_length;
-      recomp_func = NULL;
       recomp_ops[((src >> 26) & 0x3F)]();
-#ifdef DYNAREC
-      if (r4300emu == CORE_DYNAREC)
-      {
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-         /* Lexical execution keeps its register cache. An external jump can
-          * use a native entry only after compiling it from a clean cache. */
-         struct precomp_instr *entry = dst;
-         unsigned int entry_offset;
-         entry->reg_cache_infos.decoded_word = src;
-         if (entry->reg_cache_infos.native_entry)
-            free_all_registers();
-         entry_offset = code_length;
-         gencheck_fetch(SRC, is_jump() && i + 1 < (uint32_t)length);
-         recomp_func();
-         entry->local_addr = entry->reg_cache_infos.native_entry ? entry_offset : i * block->stub_size;
-#else
-         recomp_func();
-#endif
-      }
-#endif
-      dst = block->block + i;
-
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-      /* Link a new lexical trace to a previously compiled clean successor.
-       * A delay slot still belongs to its branch until it is fully emitted. */
-      if (r4300emu == CORE_DYNAREC && !delay_slot_compiled &&
-          i + 1 < (unsigned)length && dst[1].reg_cache_infos.native_entry &&
-          dst[1].ops != current_instruction_table.NOTCOMPILED &&
-          dst[1].ops != current_instruction_table.NOTCOMPILED2)
-      {
-         ++i;
-         break;
-      }
-#endif
-      if (delay_slot_compiled) 
-      {
-         delay_slot_compiled--;
-         free_all_registers();
-      }
 
       /* A block ends at its page boundary in every segment: decoded words
        * always belong to the page whose invalidation drops them. (kseg0 and
@@ -2457,13 +2007,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
    {
       dst = block->block + i;
       dst->addr = block->start + i*4;
-      dst->reg_cache_infos.need_map = 0;
-      dst->local_addr = code_length;
       RFIN_BLOCK();
-#ifdef DYNAREC
-      if (r4300emu == CORE_DYNAREC)
-         recomp_func();
-#endif
       i++;
       /* A cutoff branch uses the first sentinel as its delay slot.
        * Initialize its fallthrough too, within the allocated block capacity. */
@@ -2471,213 +2015,13 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       {
          dst = block->block + i;
          dst->addr = block->start + i*4;
-         dst->reg_cache_infos.need_map = 0;
-         dst->local_addr = code_length;
          RFIN_BLOCK();
-#ifdef DYNAREC
-         if (r4300emu == CORE_DYNAREC)
-            recomp_func();
-#endif
          i++;
       }
    }
-#ifdef DYNAREC
-   else if (r4300emu == CORE_DYNAREC)
-      genlink_subblock();
-
-   if (r4300emu == CORE_DYNAREC)
-   {
-      free_all_registers();
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-      block->trace_words += i - (func & 0xfff) / 4;
-      finish_fetch_exits();
-      finish_cop1_exits();
-#endif
-      passe2(block->block, (func&0xFFF)/4, i, block);
-      block->code_length = code_length;
-      block->max_code_length = max_code_length;
-      free_assembler(&block->jumps_table, &block->jumps_number, &block->riprel_table, &block->riprel_number);
-   }
-#endif
 
 #ifdef CORE_DBG
-   DebugMessage(M64MSG_INFO, "block recompiled (%" PRIX32 "-%" PRIX32 ")", func, block->start+i*4);
+   DebugMessage(M64MSG_INFO, "block decoded (%" PRIX32 "-%" PRIX32 ")", func, block->start+i*4);
 #endif
    timed_section_end(TIMED_SECTION_COMPILER);
-}
-
-static int is_jump(void)
-{
-   return
-      (dst->ops == current_instruction_table.J ||
-       dst->ops == current_instruction_table.J_OUT ||
-       dst->ops == current_instruction_table.J_IDLE ||
-       dst->ops == current_instruction_table.J_YIELD ||
-       dst->ops == current_instruction_table.JAL ||
-       dst->ops == current_instruction_table.JAL_OUT ||
-       dst->ops == current_instruction_table.JAL_IDLE ||
-       dst->ops == current_instruction_table.BEQ ||
-       dst->ops == current_instruction_table.BEQ_OUT ||
-       dst->ops == current_instruction_table.BEQ_IDLE ||
-       dst->ops == current_instruction_table.BNE ||
-       dst->ops == current_instruction_table.BNE_OUT ||
-       dst->ops == current_instruction_table.BNE_IDLE ||
-       dst->ops == current_instruction_table.BLEZ ||
-       dst->ops == current_instruction_table.BLEZ_OUT ||
-       dst->ops == current_instruction_table.BLEZ_IDLE ||
-       dst->ops == current_instruction_table.BGTZ ||
-       dst->ops == current_instruction_table.BGTZ_OUT ||
-       dst->ops == current_instruction_table.BGTZ_IDLE ||
-       dst->ops == current_instruction_table.BEQL ||
-       dst->ops == current_instruction_table.BEQL_OUT ||
-       dst->ops == current_instruction_table.BEQL_IDLE ||
-       dst->ops == current_instruction_table.BNEL ||
-       dst->ops == current_instruction_table.BNEL_OUT ||
-       dst->ops == current_instruction_table.BNEL_IDLE ||
-       dst->ops == current_instruction_table.BLEZL ||
-       dst->ops == current_instruction_table.BLEZL_OUT ||
-       dst->ops == current_instruction_table.BLEZL_IDLE ||
-       dst->ops == current_instruction_table.BGTZL ||
-       dst->ops == current_instruction_table.BGTZL_OUT ||
-       dst->ops == current_instruction_table.BGTZL_IDLE ||
-       dst->ops == current_instruction_table.JR ||
-       dst->ops == current_instruction_table.JALR ||
-       dst->ops == current_instruction_table.BLTZ ||
-       dst->ops == current_instruction_table.BLTZ_OUT ||
-       dst->ops == current_instruction_table.BLTZ_IDLE ||
-       dst->ops == current_instruction_table.BGEZ ||
-       dst->ops == current_instruction_table.BGEZ_OUT ||
-       dst->ops == current_instruction_table.BGEZ_IDLE ||
-       dst->ops == current_instruction_table.BLTZL ||
-       dst->ops == current_instruction_table.BLTZL_OUT ||
-       dst->ops == current_instruction_table.BLTZL_IDLE ||
-       dst->ops == current_instruction_table.BGEZL ||
-       dst->ops == current_instruction_table.BGEZL_OUT ||
-       dst->ops == current_instruction_table.BGEZL_IDLE ||
-       dst->ops == current_instruction_table.BLTZAL ||
-       dst->ops == current_instruction_table.BLTZAL_OUT ||
-       dst->ops == current_instruction_table.BLTZAL_IDLE ||
-       dst->ops == current_instruction_table.BGEZAL ||
-       dst->ops == current_instruction_table.BGEZAL_OUT ||
-       dst->ops == current_instruction_table.BGEZAL_IDLE ||
-       dst->ops == current_instruction_table.BLTZALL ||
-       dst->ops == current_instruction_table.BLTZALL_OUT ||
-       dst->ops == current_instruction_table.BLTZALL_IDLE ||
-       dst->ops == current_instruction_table.BGEZALL ||
-       dst->ops == current_instruction_table.BGEZALL_OUT ||
-       dst->ops == current_instruction_table.BGEZALL_IDLE ||
-       dst->ops == current_instruction_table.BC1F ||
-       dst->ops == current_instruction_table.BC1F_OUT ||
-       dst->ops == current_instruction_table.BC1F_IDLE ||
-       dst->ops == current_instruction_table.BC1T ||
-       dst->ops == current_instruction_table.BC1T_OUT ||
-       dst->ops == current_instruction_table.BC1T_IDLE ||
-       dst->ops == current_instruction_table.BC1FL ||
-       dst->ops == current_instruction_table.BC1FL_OUT ||
-       dst->ops == current_instruction_table.BC1FL_IDLE ||
-       dst->ops == current_instruction_table.BC1TL ||
-       dst->ops == current_instruction_table.BC1TL_OUT ||
-       dst->ops == current_instruction_table.BC1TL_IDLE);
-}
-
-/**********************************************************************
- ************ recompile only one opcode (use for delay slot) **********
- **********************************************************************/
-void recompile_opcode(void)
-{
-   SRC++;
-   src = *SRC;
-   dst++;
-   dst->addr = (dst-1)->addr + 4;
-   dst->reg_cache_infos.need_map = 0;
-   recomp_ops[((src >> 26) & 0x3F)]();
-   if(!is_jump())
-   {
-      recomp_func = NULL;
-      recomp_ops[((src >> 26) & 0x3F)]();
-#ifdef DYNAREC
-      if (r4300emu == CORE_DYNAREC)
-         recomp_func();
-#endif
-   }
-   else
-   {
-      RNOP();
-#ifdef DYNAREC
-      if (r4300emu == CORE_DYNAREC)
-         recomp_func();
-#endif
-   }
-   delay_slot_compiled = 2;
-}
-
-/**********************************************************************
- ************** allocate memory with executable bit set ***************
- **********************************************************************/
-static void *malloc_exec(size_t size)
-{
-#if defined(WIN32)
-   return VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-#elif defined(VITA)
-   sceKernelOpenVMDomain();
-
-   SceUID block = sceKernelAllocMemBlockForVM("code", size);
-   void* res;
-   sceKernelGetMemBlockBase(block, &res);
-
-   sceKernelCloseVMDomain();
-
-   return res;
-#elif defined(__GNUC__)
-
-#ifndef  MAP_ANONYMOUS
-#ifdef MAP_ANON
-#define MAP_ANONYMOUS MAP_ANON
-#endif
-#endif
-
-   void *block = mmap(NULL, size, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-   if (block == MAP_FAILED)
-   { DebugMessage(M64MSG_ERROR, "Memory error: couldn't allocate %zi byte block of aligned RWX memory.", size); return NULL; }
-
-   return block;
-#else
-   return malloc(size);
-#endif
-}
-
-/**********************************************************************
- ************* reallocate memory with executable bit set **************
- **********************************************************************/
-void *realloc_exec(void *ptr, size_t oldsize, size_t newsize)
-{
-   void* block = malloc_exec(newsize);
-   if (block != NULL)
-   {
-      size_t copysize;
-      if (oldsize < newsize)
-         copysize = oldsize;
-      else
-         copysize = newsize;
-      memcpy(block, ptr, copysize);
-   }
-   free_exec(ptr, oldsize);
-   return block;
-}
-
-/**********************************************************************
- **************** frees memory with executable bit set ****************
- **********************************************************************/
-static void free_exec(void *ptr, size_t length)
-{
-#if defined(WIN32)
-   VirtualFree(ptr, 0, MEM_RELEASE);
-#elif defined(VITA)
-   SceUID block = sceKernelFindMemBlockByAddr(ptr, length);
-   sceKernelFreeMemBlock(block);
-#elif defined(__GNUC__)
-   munmap(ptr, length);
-#else
-   free(ptr);
-#endif
 }

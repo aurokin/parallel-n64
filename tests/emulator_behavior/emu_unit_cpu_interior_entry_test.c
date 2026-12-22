@@ -29,7 +29,7 @@ static int overlapping_operands(void)
    }
    emit_stop(&p);
    cpu_harness_set_hook(change_helper_operand);
-   return cpu_harness_run(ENGINE_DYNAREC,p.words,p.count,0x1000) &&
+   return cpu_harness_run(ENGINE_PURE,p.words,p.count,0x1000) &&
           cpu_harness_gpr(S1)==0x101 && cpu_harness_gpr(S2)==0x202 &&
           cpu_harness_gpr(S3)==0x101;
 }
@@ -55,7 +55,7 @@ int main(void)
    emit(&p, mips_addiu(S2, S2, 1));
    emit(&p, mips_jr(RA));
    emit(&p, mips_nop());
-   int ok = cpu_harness_run(ENGINE_DYNAREC, p.words, p.count, 0x1000);
+   int ok = cpu_harness_run(ENGINE_PURE, p.words, p.count, 0x1000);
    printf("delay slots %llu, unequal comparisons %llu\n",
          (unsigned long long)cpu_harness_gpr(S1), (unsigned long long)cpu_harness_gpr(S2));
    return !(ok && cpu_harness_gpr(S1) == 2 && cpu_harness_gpr(S2) == 1 && overlapping_operands());

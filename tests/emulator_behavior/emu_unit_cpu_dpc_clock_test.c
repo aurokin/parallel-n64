@@ -70,7 +70,7 @@ static int run(enum cpu_engine engine)
 int main(void)
 {
    int failures = 0;
-   for (enum cpu_engine engine = ENGINE_PURE; engine <= ENGINE_DYNAREC; ++engine)
+   for (enum cpu_engine engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine)
       failures += run(engine);
    return failures ? 1 : 0;
 }

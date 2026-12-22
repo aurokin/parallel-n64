@@ -34,7 +34,6 @@
 #include "r4300.h"
 #include "r4300_core.h"
 #include "recomp.h"
-#include "recomph.h"
 #include "tlb.h"
 
 /* Replaces ExcCode, CE and BD with `cause`, keeping the interrupt lines.
@@ -93,11 +92,8 @@ static void count_guest_fault(uint32_t pc)
 
 /* Count at a load/store TLB exception covers the instructions before the
  * faulting access, as exception_general's update does for every other
- * exception. Every engine has PC one instruction past the access here (the
- * interpreters advance it before the access, the recompiler's slow paths
- * set it to the next instruction). Before, the interpreters also counted the
- * access and the Hacktarux recompiler counted nothing since its last branch.
- * new_dynarec keeps its own Count. */
+ * exception. PC is one instruction past the access here (the interpreters
+ * advance it before the access). new_dynarec keeps its own Count. */
 static void update_count_before_faulting_access(void)
 {
    const uint32_t pc = PC->addr - 4;
@@ -178,23 +174,15 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
 
    last_addr = PC->addr;
 
-   if (r4300emu == CORE_DYNAREC) 
+   if (r4300emu == CORE_DYNAREC)
+      g_dev.r4300.delay_slot = 0;
+   else if (g_dev.r4300.delay_slot)
    {
-      dyna_jump();
-      if (!dyna_interp) g_dev.r4300.delay_slot = 0;
-   }
-
-   if (r4300emu != CORE_DYNAREC || dyna_interp)
-   {
-      dyna_interp = 0;
-      if (g_dev.r4300.delay_slot)
-      {
-         skip_jump = PC->addr;
-         /* Due now: interrupt checks take an event once
-          * (int)(Count - next_interrupt) >= 0, so 0 is not "now" while
-          * Count is at or above 0x80000000. */
-         next_interrupt = g_cp0_regs[CP0_COUNT_REG];
-      }
+      skip_jump = PC->addr;
+      /* Due now: interrupt checks take an event once
+       * (int)(Count - next_interrupt) >= 0, so 0 is not "now" while
+       * Count is at or above 0x80000000. */
+      next_interrupt = g_cp0_regs[CP0_COUNT_REG];
    }
 }
 
@@ -204,7 +192,7 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
  * gives Mod, and no matching entry gives a refill through vector 0 (ares
  * cpu/tlb.cpp load/store; n64-systemtest tlb/exceptions.rs "Store inside 4k
  * page which isn't dirty, expect Mod", "... TLBS wins over Mod"). kseg0 and
- * kseg1 addresses reach here only for an unmapped access the recompiler
+ * kseg1 addresses reach here only for an unmapped access new_dynarec
  * forwards, and keep the general vector. */
 void TLB_refill_exception(uint32_t address, int w)
 {
@@ -286,21 +274,14 @@ void exception_general(void)
    generic_jump_to(UINT32_C(0x80000180));
    last_addr = PC->addr;
    if (r4300emu == CORE_DYNAREC)
+      g_dev.r4300.delay_slot = 0;
+   else if (g_dev.r4300.delay_slot)
    {
-      dyna_jump();
-      if (!dyna_interp) g_dev.r4300.delay_slot = 0;
-   }
-   if (r4300emu != CORE_DYNAREC || dyna_interp)
-   {
-      dyna_interp = 0;
-      if (g_dev.r4300.delay_slot)
-      {
-         skip_jump = PC->addr;
-         /* Due now: interrupt checks take an event once
-          * (int)(Count - next_interrupt) >= 0, so 0 is not "now" while
-          * Count is at or above 0x80000000. */
-         next_interrupt = g_cp0_regs[CP0_COUNT_REG];
-      }
+      skip_jump = PC->addr;
+      /* Due now: interrupt checks take an event once
+       * (int)(Count - next_interrupt) >= 0, so 0 is not "now" while
+       * Count is at or above 0x80000000. */
+      next_interrupt = g_cp0_regs[CP0_COUNT_REG];
    }
 }
 

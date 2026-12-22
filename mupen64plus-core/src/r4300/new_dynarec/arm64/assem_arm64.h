@@ -23,6 +23,11 @@
 #define ARG3_REG 2
 #define ARG4_REG 3
 
+/* Scratch registers w0, w1 and w3, by the x86 names the portable part uses. */
+#define EAX 0
+#define ECX 1
+#define EBX 3
+
 /* GCC register naming convention:
    x16 = ip0 (scratch)
    x17 = ip1 (scratch)

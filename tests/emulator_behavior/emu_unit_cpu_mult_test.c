@@ -83,7 +83,7 @@ int main(void)
    emit(&p, mips_nop());
    emit_stop(&p);
 
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       int bad = 0;
       cpu_harness_load(TABLE, words, N * 4);
       if (!cpu_harness_run(e, p.words, p.count, CODE)) {

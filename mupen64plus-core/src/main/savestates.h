@@ -81,8 +81,8 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 /* "PRIQ" version 1, the last chunk of every state: the event queue section is
  * an exact checkpoint, the queue the saving run goes on with, and the one-byte
  * payload is its wrap phase (0 or 1). Cores before every engine wrote it
- * wrote 2 (queue the events again on load) for every engine but the x86-64
- * recompiler, and builds without that recompiler wrote no PRIQ; a load then
+ * wrote 2 (queue the events again on load) for every engine but the former
+ * x86-64 recompiler, and builds without that recompiler wrote no PRIQ; a load then
  * derives the phase from the queue (load_eventqueue_infos). */
 #define SAVESTATE_IRQ_CHUNK_SIZE 13u
 

@@ -411,7 +411,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       pi_case(e, "back by 0x4000", WRITE_RELATIVE, (uint32_t)-0x4000);
       pi_case(e, "to 0 (IPL3)", WRITE_ABSOLUTE, 0);
       pi_case(e, "forward by 0x40", WRITE_RELATIVE, 0x40);

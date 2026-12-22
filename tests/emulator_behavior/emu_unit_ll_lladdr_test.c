@@ -1,7 +1,6 @@
 /* LL and LLD record the load's physical address, shifted right by four, in
  * CP0 LLAddr (n64-systemtest arithmetic/ll_sc.rs; ares interpreter-ipu.cpp
- * sets scc.ll = paddr >> 4). The dynamic recompiler calls these same
- * interpreter functions for LL and LLD. Also checks the power-on PRId. */
+ * sets scc.ll = paddr >> 4). Also checks the power-on PRId. */
 #include "../../mupen64plus-core/src/r4300/cached_interp.c"
 #undef NDEBUG
 #include <assert.h>

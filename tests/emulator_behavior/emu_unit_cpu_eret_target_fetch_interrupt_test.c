@@ -2,9 +2,8 @@
  * fetched. With EPC on a page the TLB does not map, the interrupt comes first,
  * with EPC unchanged, and the TLB refill only after the handler returns there.
  * The pure interpreter sets PC to EPC, checks interrupts, then fetches (ares
- * CPU::instruction tests for interrupts before it fetches). The recompiler
- * runs ERET through the interpreter, whose jump_to translated EPC at once and
- * took the refill first. A refill handler that evicts the page of a branch
+ * CPU::instruction tests for interrupts before it fetches). The former
+ * x86-64 recompiler translated EPC at once and took the refill first. A refill handler that evicts the page of a branch
  * whose delay slot missed returns to exactly such a page (Conker's Bad Fur Day
  * does). Hardware order is not measured yet; this pins the reference model's.
  *
@@ -37,7 +36,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       struct mips_program p;
       uint32_t cause;
       p.count = 0;

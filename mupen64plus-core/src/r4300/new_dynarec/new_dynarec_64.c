@@ -43,7 +43,7 @@
 #include "../ops.h"
 #include "../r4300.h"
 #include "../recomp.h"
-#include "../recomph.h"
+#include "api/callbacks.h"
 #include "../tlb.h"
 #include "../fpu.h"
 

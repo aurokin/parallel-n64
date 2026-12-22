@@ -111,7 +111,7 @@ int main(void)
    enum mapping mapping;
    size_t i;
 
-   for (engine = ENGINE_PURE; engine <= ENGINE_DYNAREC; ++engine)
+   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine)
       for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
          for (mapping = UNMAPPED; mapping <= CLEAN_ALIAS; ++mapping)
             run(engine, &cases[i], mapping);

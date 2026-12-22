@@ -24,31 +24,14 @@
 
 #include <stdint.h>
 
-#if defined(__LIBRETRO_WIN64__)
-#define __x86_64__
-#endif
-
 #include <stddef.h>
 
 #include "recomp_types.h"
 
+/* The cached interpreter's decoder: turns words of a page into precomp_instrs. */
 void recompile_block(const uint32_t *source, struct precomp_block *block, uint32_t func);
 void init_block(struct precomp_block *block);
 void free_block(struct precomp_block *block);
-void recompile_opcode(void);
-void dyna_jump(void);
-void dyna_start(void *code);
-void dyna_stop(void);
-void *realloc_exec(void *ptr, size_t oldsize, size_t newsize);
-
-extern struct precomp_instr *dst; /* precomp_instr structure for instruction being recompiled */
-
-extern int no_compiled_jump;
-
-#ifdef DYNAREC
-#include "hacktarux_dynarec/assemble.h"
-#endif
-#include "hacktarux_dynarec/regcache.h"
 
 #endif /* M64P_R4300_RECOMP_H */
 

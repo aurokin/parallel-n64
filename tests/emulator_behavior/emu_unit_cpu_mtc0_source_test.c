@@ -13,7 +13,7 @@ int main(void)
    enum cpu_engine e;
    int failures = 0;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       struct mips_program p;
       const uint64_t value = UINT64_C(0xFFFFFFFF340800F0); /* sign-extended, bit 19 set, IE clear */
       p.count = 0;

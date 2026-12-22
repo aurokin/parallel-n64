@@ -7,8 +7,8 @@
  * The rewrite is made by the harness hook, inside a store of the running
  * program, straight into RDRAM.
  *
- * The cached interpreter and the dynamic recompiler do not check their
- * code against memory, so they are not run here. */
+ * The cached interpreter does not check its code against memory, so it is
+ * not run here. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"

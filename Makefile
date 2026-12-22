@@ -51,19 +51,18 @@ ifeq (,$(ARCH))
    ARCH = $(shell uname -m)
 endif
 
-# Target Dynarec. 32-bit x86 has no recompiler and runs the cached
-# interpreter (docs/adr/0030-drop-the-32-bit-x86-recompiler.md); it keeps the
-# SSE2 baseline the removed recompiler required, which CXD4's vector paths and
-# the FPU's host rounding (fpu_ops.c) use.
-WITH_DYNAREC = $(ARCH)
+# Target Dynarec: AArch64 only (Makefile.common).
+WITH_DYNAREC =
+ifeq ($(ARCH), aarch64)
+   WITH_DYNAREC = aarch64
+endif
 
-ifeq ($(ARCH), $(filter $(ARCH), i386 i686))
-   WITH_DYNAREC =
+# x86 builds require SSE2: CXD4's vector paths and the FPU's host rounding
+# (fpu_ops.c) use it.
+ifeq ($(ARCH), $(filter $(ARCH), i386 i686 x86_64))
    CPUFLAGS += -msse -msse2
    CFLAGS += -DARCH_MIN_SSE2
    CXXFLAGS += -DARCH_MIN_SSE2
-else ifeq ($(ARCH), $(filter $(ARCH), aarch64))
-   WITH_DYNAREC = aarch64
 endif
 
 ifeq ($(HAVE_VULKAN_DEBUG),1)
@@ -111,11 +110,6 @@ else ifneq (,$(findstring osx,$(platform)))
 	CFLAGS += -DDONT_WANT_ARM_OPTIMIZATIONS
    endif
 
-   # Target Dynarec
-   ifeq ($(ARCH), $(filter $(ARCH), ppc))
-      WITH_DYNAREC =
-   endif
-
    ifeq ($(CROSS_COMPILE),1)
 		TARGET_RULE   = -target $(LIBRETRO_APPLE_PLATFORM) -isysroot $(LIBRETRO_APPLE_ISYSROOT)
 		CFLAGS   += $(TARGET_RULE)
@@ -147,7 +141,7 @@ endif
 # and other architectures stay CXD4-only until someone builds and tests them.
 # Pass HAVE_PARALLEL_RSP=1 to opt in. (Android builds from jni/Android.mk.)
 ifeq ($(HAVE_PARALLEL_RSP),auto)
-   ifeq ($(platform)/$(WITH_DYNAREC),unix/x86_64)
+   ifeq ($(platform)/$(ARCH),unix/x86_64)
       override HAVE_PARALLEL_RSP = 1
    else
       override HAVE_PARALLEL_RSP = 0
@@ -214,17 +208,6 @@ CFLAGS += -fcommon
 # LTO
 ifeq ($(HAVE_LTCG),1)
   CPUFLAGS += -flto
-endif
-
-# 1: the recompiler also checks bits 63:32 of load/store base registers on its
-# inline RDRAM path (off by default; see hacktarux_dynarec.c genbase_sign_check).
-ifeq ($(DYNAREC_CHECK_BASE_SIGN_EXTENSION), 1)
-  DYNAFLAGS += -DDYNAREC_CHECK_BASE_SIGN_EXTENSION
-endif
-# 0: the recompiler calls the shared COP1 implementation for every arithmetic
-# operation instead of running the common case inline (see gen_fpu_binary).
-ifeq ($(DYNAREC_FPU_INLINE), 0)
-  DYNAFLAGS += -DDYNAREC_FPU_INLINE=0
 endif
 
 ASFLAGS     := $(ASFLAGS) $(CFLAGS) $(CPUFLAGS)

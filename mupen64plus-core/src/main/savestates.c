@@ -46,9 +46,6 @@
 #include "../pi/pi_controller.h"
 #include "../plugin/plugin.h"
 #include "../r4300/r4300_core.h"
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-#include "../r4300/r4300.h"
-#endif
 #include "../rdp/rdp_core.h"
 #include "../ri/ri_controller.h"
 #include "../rsp/rsp_core.h"
@@ -222,20 +219,6 @@ size_t savestate_rdram_size = 0;
 static size_t hidden_payload_size(void)
 {
    return (g_dev.ri.rdram.dram_size ? g_dev.ri.rdram.dram_size : savestate_rdram_size) / 8;
-}
-
-/* Whether the running engine goes on with its live event queue after a save.
- * The x86-64 recompiler does (its native entries check themselves on fetch).
- * Every other engine redispatches as a load would and goes on with the queue
- * queued again event by event, so a load that queues them again too ends
- * where the saving run does. */
-static int engine_keeps_live_queue(void)
-{
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-   return get_r4300_emumode() == CORE_DYNAREC;
-#else
-   return 0;
-#endif
 }
 
 static size_t hidden_chunk_size(void)
@@ -634,7 +617,6 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    *r4300_cp1_fcr0() = GETDATA(curr, uint32_t);
    FCR31 = GETDATA(curr, uint32_t);
    *r4300_cp1_fcr31() = FCR31;
-   update_x86_rounding_mode(FCR31);
 
    for (i = 0; i < 32; i++)
    {
@@ -1368,27 +1350,21 @@ int savestates_save_m64p(unsigned char *data, size_t size)
    cp0_update_count();
    rdp_sync_clock(&g_dev.dp, r4300_cp0_regs()[CP0_COUNT_REG]);
 
-   /* An engine that goes on with the queue queued again does that before the
-    * state is written, so the state records that queue, next_interrupt and
-    * wrap phase, and a load restores them exactly (PRIQ). The run itself is
-    * as it was when the queue was queued again after writing: the input is
-    * the same queue at the same Count. */
-   if (!engine_keeps_live_queue())
-   {
-      /* A save refused for a short buffer leaves the run as it was. */
-      if (size < savestates_get_m64p_size())
-         return 0;
-      requeue_eventqueue();
-   }
+   /* The run redispatches after a save as a load would, and goes on with the
+    * queue queued again event by event, so a load that queues them again too
+    * ends where the saving run does. That happens before the state is
+    * written, so the state records that queue, next_interrupt and wrap phase,
+    * and a load restores them exactly (PRIQ). A save refused for a short
+    * buffer leaves the run as it was. */
+   if (size < savestates_get_m64p_size())
+      return 0;
+   requeue_eventqueue();
 
    if (!savestates_write_m64p(&writer))
       return 0;
 
-   if (!engine_keeps_live_queue())
-   {
-      savestates_load_set_pc(*r4300_pc());
-      *r4300_last_addr() = *r4300_pc();
-   }
+   savestates_load_set_pc(*r4300_pc());
+   *r4300_last_addr() = *r4300_pc();
 
    /* Deliver callback to indicate completion
     * of state saving operation */

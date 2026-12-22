@@ -556,7 +556,7 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       "advanced",
       {
          { "block_jit", "Block JIT" },
-#ifdef DYNAREC
+#ifdef NEW_DYNAREC
          { "dynamic_recompiler", "Dynamic Recompiler" },
 #endif
          { "cached_interpreter", "Cached Interpreter" },

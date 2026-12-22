@@ -1,9 +1,8 @@
 /* The default CPU engine, as a build's flags choose it (r4300/bjit/bjit.h).
  * Built once per flag set the core's Makefile gives a platform:
- * BJIT_NATIVE_BACKEND and DYNAREC on x86-64 Linux and Windows, both with
- * NEW_DYNAREC on AArch64 Linux, DYNAREC alone on other recompiler hosts
- * (armv7), neither on the rest (i686).
- * EXPECT_DEFAULT names the engine that build must default to.
+ * BJIT_NATIVE_BACKEND on x86-64 Linux and Windows, with NEW_DYNAREC on
+ * AArch64 Linux, NEW_DYNAREC alone on Android arm64-v8a, neither on the rest
+ * (i686, armv7). EXPECT_DEFAULT names the engine that build must default to.
  *
  * The frontend offers the CPU option's default value (core_options.h), and
  * config.c turns that value into the R4300Emulator mode the core runs. The
@@ -85,11 +84,17 @@ int main(void)
     /* The block JIT and the interpreters are on every build; the dynamic
      * recompiler stays selectable wherever it is built. */
     assert(listed[0] && listed[1] && listed[3]);
-#if defined(DYNAREC)
+#if defined(NEW_DYNAREC)
     assert(listed[2]);
+    assert(r4300_emumode_available(2) == 2);
 #else
     assert(!listed[2]);
+    /* A config saved where there was a recompiler gets the default engine. */
+    assert(r4300_emumode_available(mode_of(core, "dynamic_recompiler")) == R4300_EMUMODE_DEFAULT);
 #endif
+    for (i = 0; i < sizeof(engines) / sizeof(engines[0]); i++)
+        if (listed[i])
+            assert(r4300_emumode_available(engines[i].mode) == (unsigned)engines[i].mode);
 
     assert(ConfigShutdown() == M64ERR_SUCCESS);
     printf("cpu core default: %s\n", option->default_value);

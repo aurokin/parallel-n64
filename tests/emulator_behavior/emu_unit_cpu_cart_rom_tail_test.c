@@ -57,7 +57,7 @@ static void run(enum cpu_engine engine)
 int main(void)
 {
    enum cpu_engine engine;
-   for (engine = ENGINE_PURE; engine <= ENGINE_DYNAREC; ++engine)
+   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine)
       run(engine);
    if (!failures)
       printf("ok cart ROM tail reads on all engines\n");

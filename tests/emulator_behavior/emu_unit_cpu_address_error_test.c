@@ -172,7 +172,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       access_case(e, "LW +2", 0x23, T0, 2, 0x10);
       access_case(e, "LW +2 into r0", 0x23, R0, 2, 0x10);
       access_case(e, "LH +1", 0x21, T0, 1, 0x10);
@@ -195,14 +195,7 @@ int main(void)
       /* SP DMEM through kseg1: every engine's slow path. */
       not_sign_extended_case(e, "LW, base 0x00000000_A4000000", 0xA4000000u, 0x23, 0x10);
       not_sign_extended_case(e, "SW, base 0x00000000_A4000000", 0xA4000000u, 0x2B, 0x14);
-      /* RDRAM through kseg0: the recompiler's inline RDRAM path takes the low
-       * 32 bits of the base without checking bits 63:32 unless built with
-       * DYNAREC_CHECK_BASE_SIGN_EXTENSION, so by default only the
-       * interpreters are checked. */
-#ifndef DYNAREC_CHECK_BASE_SIGN_EXTENSION
-      if (e != ENGINE_DYNAREC)
-#endif
-         not_sign_extended_case(e, "LW, base 0x00000000_80001F00", DATA, 0x23, 0x10);
+      not_sign_extended_case(e, "LW, base 0x00000000_80001F00", DATA, 0x23, 0x10);
       unaligned_jump_case(e);
    }
    return failures ? 1 : 0;

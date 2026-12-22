@@ -2,7 +2,7 @@
  * the delay slot reads the new RA (n64-systemtest jumps/j_and_jal.rs "JAL:
  * Read RA within delay slot", jr_and_jalr.rs "JALR: Read RA within delay
  * slot"; ares writes the link when it decodes the jump). Covers in-page and
- * out-of-page targets, which the recompiler compiles differently, and JALR
+ * out-of-page targets, which block engines compile differently, and JALR
  * with rd = rs, whose target is the old register value. Each program starts
  * with a NOP because the block engines interpret the first instruction after
  * compiling a block. */
@@ -42,7 +42,7 @@ int main(void)
    size_t jal, target;
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       /* JAL to the next-but-one word: the delay slot copies RA into v0. */
       p.count = 0;
       emit(&p, mips_nop());

@@ -4,9 +4,8 @@
  * count plus one, each byte taking its lane of the store's bus data, wrapping
  * within the 2 KiB row, and repeat mode then clears itself. The expected
  * bytes restate the nemu64-test "MI Repeat" sub-tests (SB, SH, SW, SD,
- * Wrap2KiB). Also checked: a cached store leaves repeat mode set, the
- * recompiler keeps its inline store while repeat mode is clear and leaves it
- * while it is set, and a savestate carries repeat mode both ways. */
+ * Wrap2KiB). Also checked: a cached store leaves repeat mode set, stores
+ * with repeat mode clear write only their bytes, and a savestate carries repeat mode both ways. */
 #include <stdio.h>
 #include <string.h>
 
@@ -157,26 +156,6 @@ static void check_wrap(enum cpu_engine e)
    printf("%s %-18s wrap within the 2 KiB row\n", bad ? "FAIL" : "ok  ", cpu_engine_names[e]);
 }
 
-/* Counts handler calls for the kseg1 region of BUF: the recompiler reaches
- * them only from its slow path. Installed by a hook at the program's start,
- * after the harness has built the memory map. */
-static unsigned handler_calls;
-static void (*saved_handlers[4])(void);
-static void counted_b(void) { handler_calls++; saved_handlers[0](); }
-static void counted_h(void) { handler_calls++; saved_handlers[1](); }
-static void counted_w(void) { handler_calls++; saved_handlers[2](); }
-static void counted_d(void) { handler_calls++; saved_handlers[3](); }
-
-static void install_counters(void)
-{
-   const uint32_t region = (KSEG1 | BUF) >> 16;
-   saved_handlers[0] = writememb[region]; writememb[region] = counted_b;
-   saved_handlers[1] = writememh[region]; writememh[region] = counted_h;
-   saved_handlers[2] = writemem[region];  writemem[region] = counted_w;
-   saved_handlers[3] = writememd[region]; writememd[region] = counted_d;
-   handler_calls = 0;
-}
-
 static void emit_hook(struct mips_program *p)
 {
    emit_li(p, K0, CPU_HARNESS_HOOK);
@@ -219,7 +198,6 @@ static void check_clears(enum cpu_engine e)
 
    emit_prologue(&p);
    emit_fill(&p, BUF, 3 * 256);
-   emit_hook(&p);
    emit_arm(&p, 16);
    emit(&p, mips_lw(S0, 0, S7));                        /* MI_MODE while set */
    emit_li(&p, T1, KSEG0 | BUF);
@@ -231,7 +209,6 @@ static void check_clears(enum cpu_engine e)
    emit(&p, mips_lw(S1, 0, S7));                        /* MI_MODE after */
    emit_stop(&p);
 
-   cpu_harness_set_hook(install_counters);
    ok = check_value(e, "program stopped", (uint64_t)cpu_harness_run(e, p.words, p.count, CODE), 1);
    cpu_harness_set_hook(NULL);
    ok &= check_value(e, "MI_MODE while set", cpu_harness_gpr(S0), 0x8F);
@@ -239,18 +216,13 @@ static void check_clears(enum cpu_engine e)
    ok &= check_buffer(e, "cached SW", 0, 4, (uint64_t)(uint32_t)VALUE << 32, 0);
    ok &= check_buffer(e, "first uncached SD", 1, 16, VALUE, VALUE);
    ok &= check_buffer(e, "second uncached SD", 2, 8, VALUE, 0);
-   /* The interpreters always call the handlers; the recompiler calls them
-    * only for the repeated store. In the *.all_guarded run the RDRAM guard
-    * routes every store to them, so the count shows nothing there. */
-   if (e == ENGINE_DYNAREC && !cpu_harness_all_guarded())
-      ok &= check_value(e, "recompiler handler calls", handler_calls, 1);
    failures += !ok;
    printf("%s %-18s a cached store leaves repeat mode set; the next uncached one clears it\n",
           ok ? "ok  " : "FAIL", cpu_engine_names[e]);
 }
 
 /* With repeat mode clear (a count alone, or set and cleared again) stores
- * write their own bytes, and the recompiler stays on its inline path. */
+ * write their own bytes. */
 static void check_inactive(enum cpu_engine e)
 {
    struct mips_program p;
@@ -258,7 +230,6 @@ static void check_inactive(enum cpu_engine e)
 
    emit_prologue(&p);
    emit_fill(&p, BUF, 6 * 256);
-   emit_hook(&p);
    emit(&p, mips_ori(T0, R0, 0x7F));                    /* count only */
    emit(&p, mips_sw(T0, 0, S7));
    emit(&p, mips_lw(S0, 0, S7));
@@ -277,7 +248,6 @@ static void check_inactive(enum cpu_engine e)
    emit(&p, mips_sd(T2, 0, T1));
    emit_stop(&p);
 
-   cpu_harness_set_hook(install_counters);
    ok = check_value(e, "program stopped", (uint64_t)cpu_harness_run(e, p.words, p.count, CODE), 1);
    cpu_harness_set_hook(NULL);
    ok &= check_value(e, "MI_MODE with a count alone", cpu_harness_gpr(S0), 0x7F);
@@ -288,8 +258,6 @@ static void check_inactive(enum cpu_engine e)
    ok &= check_buffer(e, "SD", 3, 8, VALUE, 0);
    ok &= check_buffer(e, "SD after set and clear", 4, 8, VALUE, 0);
    ok &= check_buffer(e, "cached SD", 5, 8, VALUE, 0);
-   if (e == ENGINE_DYNAREC && !cpu_harness_all_guarded())   /* as above */
-      ok &= check_value(e, "recompiler handler calls", handler_calls, 0);
    failures += !ok;
    printf("%s %-18s stores with repeat mode clear write only their bytes\n",
           ok ? "ok  " : "FAIL", cpu_engine_names[e]);
@@ -354,7 +322,7 @@ int main(void)
    unsigned size;
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       for (size = 1; size <= 8; size *= 2)
          check_lengths(e, size);
       check_wrap(e);

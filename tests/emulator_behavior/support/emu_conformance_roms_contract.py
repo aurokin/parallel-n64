@@ -936,10 +936,10 @@ class WrapperContract(unittest.TestCase):
 
     WRAPPER = REPO / "tests/emulator_behavior/support/emu_conformance_test_roms.sh"
 
-    def test_default_engines_are_every_condition_engine(self):
+    def test_default_engines_are_every_engine_an_x86_64_build_has(self):
         text = self.WRAPPER.read_text()
         default = re.search(r'^CPUCORES="\$\{EMU_CONFORMANCE_CPUCORES:-([a-z_ ]+)\}"', text, re.M).group(1).split()
-        self.assertEqual(sorted(default), sorted(conditions.ENGINES))
+        self.assertEqual(set(default), set(conditions.ENGINES) - {"dynamic_recompiler"})  # AArch64 only
         self.assertIn(conditions.REFERENCE, default)
         self.assertTrue(set(conditions.EXACT) <= set(default))
         self.assertIn("tools/conformance/engine_parity.py\" check", text)

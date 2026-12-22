@@ -30,7 +30,7 @@ static double now(void)
 
 int main(int argc, char **argv)
 {
-   static const enum cpu_engine engines[] = { ENGINE_PURE, ENGINE_CACHED, ENGINE_DYNAREC, ENGINE_BLOCK_JIT };
+   static const enum cpu_engine engines[] = { ENGINE_PURE, ENGINE_CACHED, ENGINE_BLOCK_JIT };
    const uint32_t iterations = argc > 1 ? (uint32_t)strtoul(argv[1], NULL, 0) : 1000000;
    struct mips_program setup = { { 0 }, 0 };
    const char *mode = argc > 2 ? argv[2] : "direct";

@@ -92,7 +92,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       cop1_case(e, "MFC1 r0, f2 with CU1 clear", 0x44000000u | (2u << 11));
       cop1_case(e, "DMFC1 r0, f2 with CU1 clear", 0x44200000u | (2u << 11));
       cop1_case(e, "CFC1 r0, $31 with CU1 clear", 0x44400000u | (31u << 11));

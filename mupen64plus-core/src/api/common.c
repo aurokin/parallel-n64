@@ -51,7 +51,7 @@ EXPORT m64p_error CALL PluginGetVersion(m64p_plugin_type *PluginType, int *Plugi
 #if defined(DBG)
         *Capabilities |= M64CAPS_DEBUGGER;
 #endif
-#if defined(DYNAREC)
+#if defined(NEW_DYNAREC)
         *Capabilities |= M64CAPS_DYNAREC;
 #endif
     }

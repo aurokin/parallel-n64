@@ -25,8 +25,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "hacktarux_dynarec/assemble_struct.h"
-
 struct precomp_instr
 {
    void (*ops)(void);
@@ -64,8 +62,6 @@ struct precomp_instr
       } cf;
      } f;
    uint32_t addr; /* word-aligned instruction address in r4300 address space */
-   unsigned int local_addr; /* byte offset to start of corresponding x86_64 instructions, from start of code block */
-   reg_cache_struct reg_cache_infos;
 };
 
 struct precomp_block
@@ -73,16 +69,6 @@ struct precomp_block
    struct precomp_instr *block;
    uint32_t start;
    uint32_t end;
-   unsigned char *code;
-   unsigned int code_length;
-   unsigned int max_code_length;
-   unsigned int stub_size; /* bytes in one native cold-entry stub */
-   unsigned int trace_words; /* guest words emitted since page initialization */
-   uint32_t first_word;    /* decoded opcode for an interpreted page-crossing slot */
-   void *jumps_table;
-   int jumps_number;
-   void *riprel_table;
-   int riprel_number;
    /* Host-only TLB code-page fingerprint; zero disables reuse. Not serialized. */
    uint32_t code_frame;
    uint64_t code_hash;

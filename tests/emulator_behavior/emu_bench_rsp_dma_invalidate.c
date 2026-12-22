@@ -124,7 +124,7 @@ static void build(unsigned tasks, unsigned rows, int mixed)
 
 int main(int argc, char **argv)
 {
-   static const enum cpu_engine engines[] = { ENGINE_CACHED, ENGINE_DYNAREC, ENGINE_BLOCK_JIT };
+   static const enum cpu_engine engines[] = { ENGINE_CACHED, ENGINE_BLOCK_JIT };
    static const enum rsp_plugin_type rsps[] = {
       RSP_CXD4,
 #ifdef CPU_HARNESS_PARALLEL_RSP

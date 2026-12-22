@@ -72,7 +72,6 @@ static void test_idle(void)
 {
    reset();
    CHECK(!rdram_guard_pending());
-   CHECK(rdram_guard_fast_tag == RDRAM_GUARD_IDLE_TAG);
    CHECK(!rdram_guard_overlaps(0, RDRAM_GUARD_SIZE));
    rdram_guard_before_dma(0, RDRAM_GUARD_SIZE);
    rdram_guard_before_cpu_store(0x1000, 4, 0xdeadbeef);
@@ -93,7 +92,6 @@ static void test_exact_overlap(void)
    reset();
    rdram_guard_mark(0x12345, 0x20); /* doublewords 0x12340 .. 0x12367 */
    CHECK(rdram_guard_pending());
-   CHECK(rdram_guard_fast_tag != RDRAM_GUARD_IDLE_TAG);
    CHECK(rdram_guard_page[0x12] && !rdram_guard_page[0x11] && !rdram_guard_page[0x13]);
    CHECK(routed[0][1] && routed_banks() == 1 && route_calls == 1 && !routed_for(1));
    CHECK(!rdram_guard_overlaps(0x12338, 8));
@@ -171,22 +169,21 @@ static void test_reads(void)
    reset();
    /* Input marks do not hold up readers and route no loads. */
    rdram_guard_mark(0x100000, 0x100);
-   CHECK(rdram_guard_read_tag == RDRAM_GUARD_IDLE_TAG && !routed_for(1));
+   CHECK(!routed_for(1));
    rdram_guard_before_cpu_load(0x100000, 4);
    rdram_guard_before_dma_read(0x100000, 0x100);
    CHECK(drains == 0);
 
-   /* An output mark routes loads for its bank only and sets the read tag. */
+   /* An output mark routes loads for its bank only. */
    rdram_guard_mark_output(0x210000, 0x1000);
-   CHECK(rdram_guard_read_tag != RDRAM_GUARD_IDLE_TAG);
    CHECK(routed[1][0x21] && routed_for(1) == 1);
-   CHECK(rdram_guard_read_page[0x210] && !rdram_guard_read_page[0x100]);
+   CHECK((rdram_guard_page[0x210] & RDRAM_GUARD_PAGE_OUTPUT) && !(rdram_guard_page[0x100] & RDRAM_GUARD_PAGE_OUTPUT));
    rdram_guard_before_cpu_load(0x211000, 8);   /* just past it */
    rdram_guard_before_dma_read(0x20f000, 0x1000);
    CHECK(drains == 0);
    rdram_guard_before_cpu_load(0x210ffe, 2);
    CHECK(drains == 1 && !rdram_guard_pending());
-   CHECK(rdram_guard_read_tag == RDRAM_GUARD_IDLE_TAG && !routed_for(1) && !routed_for(0));
+   CHECK(!routed_for(1) && !routed_for(0));
 
    rdram_guard_mark_output(0x210000, 8);
    rdram_guard_before_dma_read(0x20fff8, 9);

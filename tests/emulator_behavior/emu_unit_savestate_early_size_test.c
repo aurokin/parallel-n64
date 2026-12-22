@@ -54,7 +54,6 @@ uint32_t* r4300_cp1_fcr31(void) { return &fcr31; }
 void set_fpr_pointers(uint32_t status) { (void)status; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { assert(started); (void)old_status; (void)new_status; }
-void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void cp0_update_count(void) { }
 /* The PRCP chunk's CPU-side hooks (cp0.c, tlb.c), not linked here. */
 void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVESTATE_PAYLOAD); }

@@ -197,31 +197,21 @@ static int mi_repeat_pending(uint32_t address)
       && (address & UINT32_C(0xE0000000)) == UINT32_C(0xA0000000);
 }
 
-/* While repeat mode is set the x86-64 recompiler must not take its inline
- * RDRAM store path for kseg1 addresses. The inline path tests the address
- * against a mask it reads from memory, so these masks are the gate: with
- * repeat mode clear they accept kseg0 and kseg1 RDRAM (bit 29 masked out),
- * with it set they keep bit 29 and kseg1 stores reach the handlers below.
- * No block is recompiled, and the inactive case runs the same instructions
- * as the immediate mask did. With fast_memory off the inline path instead
- * compares the handler table entry with these handlers, and NULL fails every
- * compare. The block JIT's inline stores always compare with the handlers
- * (bjit_env.rdram_store_handler), so while repeat mode is set all of them,
- * cached or not, take the interpreter's instruction. Indexed by log2 of the
- * access size; the low bits of each mask refuse misaligned addresses. */
+/* While repeat mode is set no RDRAM store may be made inline: the handlers
+ * below decide which ones fill. The block JIT's inline stores compare the
+ * handler table entry with these handlers (bjit_env.rdram_store_handler), and
+ * NULL fails every compare, so all of them, cached or not, then take the
+ * interpreter's instruction. No block is recompiled. Indexed by log2 of the
+ * access size. */
 void mi_repeat_mode_changed(struct r4300_core* r4300)
 {
    static void (*const handlers[4])(void) =
       { write_rdramb, write_rdramh, write_rdram, write_rdramd };
    const int armed = (r4300->mi.regs[MI_INIT_MODE_REG] & MI_MODE_REPEAT) != 0;
-   const uint32_t segment = armed ? RDRAM_GUARD_REPEAT_SEGMENT_MASK : RDRAM_GUARD_SEGMENT_MASK;
    unsigned int size;
 
    for (size = 0; size < 4; ++size)
-   {
-      r4300->recomp.rdram_store_mask[size] = segment | ((1u << size) - 1);
-      r4300->recomp.rdram_store_handler[size] = armed ? NULL : handlers[size];
-   }
+      r4300->rdram_store_handler[size] = armed ? NULL : handlers[size];
 }
 
 static void mi_repeat_clear(void)
@@ -272,7 +262,7 @@ static void write_rdram_repeat(writefn write_word, void *opaque, uint32_t addres
 }
 
 /* The 32-bit bus word of an SB or SH: cpu_word holds the source register's
- * low word (the interpreter and the recompilers' store stubs set it), shifted
+ * low word (the interpreter sets it), shifted
  * like the stored bytes; the stored bytes themselves come from cpu_byte or
  * cpu_hword, so a caller that sets only those still writes its own bytes. */
 static uint32_t repeat_bus_word(uint32_t address, unsigned int size)
@@ -1389,7 +1379,7 @@ int get_memory_type(uint32_t address)
  * the guard holds a mark in a bank it installs these over the bank's kseg0
  * and kseg1 write handlers (any mark) or read handlers (an RDP output mark);
  * they check the access, then call the handlers they replaced. Interpreters,
- * TLB-mapped accesses and the recompiler's slow path all dispatch through
+ * TLB-mapped accesses and the block JIT's slow path all dispatch through
  * these tables. */
 static void (*guard_saved_access[2][2][RDRAM_GUARD_BANKS][4])(void);
 

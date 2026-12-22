@@ -48,7 +48,7 @@ int main(void)
    size_t i;
    int failures = 0;
 
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
       for (i = 0; i < sizeof(wired_values) / sizeof(wired_values[0]); ++i) {
          const uint32_t w = wired_values[i] & 63;
          uint64_t lo, hi;

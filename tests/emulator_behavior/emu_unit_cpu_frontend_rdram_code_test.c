@@ -60,7 +60,7 @@ static void build(struct mips_program *p)
 int main(void)
 {
    static const enum cpu_engine engines[] = {
-      ENGINE_PURE, ENGINE_CACHED, ENGINE_DYNAREC, ENGINE_BLOCK_JIT };
+      ENGINE_PURE, ENGINE_CACHED, ENGINE_BLOCK_JIT };
    struct mips_program p;
    unsigned i;
 

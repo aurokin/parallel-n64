@@ -175,7 +175,7 @@ int main(void)
    setvbuf(stdout, NULL, _IONBF, 0);
    build_b(&program_b);
    poweron_renderer = reset_seen;
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {
       struct frames fresh;
       enum situation s;

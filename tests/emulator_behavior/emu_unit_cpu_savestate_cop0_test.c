@@ -129,7 +129,7 @@ int main(void)
    setvbuf(stdout, NULL, _IONBF, 0);
    build(&p);
    cpu_harness_set_hook(resume_hook);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
       for (mode = NONE; mode <= LOAD; ++mode) {
          const int stopped = cpu_harness_run(e, p.words, p.count, CODE);
          int ok = stopped;

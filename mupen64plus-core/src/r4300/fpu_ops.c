@@ -32,7 +32,6 @@
 #include "cp1_private.h"
 #include "fpu_ops.h"
 
-uint64_t fpu_ops_calls;
 
 /* FCR31 fields. Causes, enables and flags share the order I, U, O, Z, V. */
 enum
@@ -78,7 +77,6 @@ static int is_nan(enum fpu_class c) { return c == CLASS_QNAN || c == CLASS_SNAN;
 /* fpuCheckStart: every operation starts with the causes cleared. */
 static void start(void)
 {
-   fpu_ops_calls++;
    FCR31 &= ~(uint32_t)FCSR_CAUSE_MASK;
 }
 

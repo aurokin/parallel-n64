@@ -1515,7 +1515,6 @@ static void prepare(void)
    lo = (int64_t)current.lo;
    memcpy(reg_cop1_fgr_64, current.fpr, sizeof(current.fpr));
    FCR31 = current.fcr31;
-   update_x86_rounding_mode(FCR31);
    cop2_latch = current.cop2;
    cp0_latch = current.cp0_latch_value;
    llbit = current.llbit_value;
@@ -1581,8 +1580,7 @@ static uint64_t hash_words(const uint32_t *words, size_t count)
 }
 
 /* `with_pc`: the engine leaves a readable program counter behind. The cached
- * interpreter and the recompiler free their blocks, and the counter with
- * them, when they stop. */
+ * interpreter frees its blocks, and the counter with them, when it stops. */
 static void capture(struct snapshot *s, int result, int with_pc)
 {
    unsigned i;

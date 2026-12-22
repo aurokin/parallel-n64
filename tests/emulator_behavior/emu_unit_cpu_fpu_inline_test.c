@@ -1,4 +1,4 @@
-/* The recompiler's inline arithmetic and conversions must give
+/* The block JIT's inline arithmetic and conversions must give
  * exactly what the shared implementation gives (fpu_ops.c, used as is by the
  * pure interpreter): the same fd, FCSR and exception for every operand class
  * and FCSR setting. Random operands: normal values over the whole exponent
@@ -6,7 +6,7 @@
  * infinities, subnormals and both NaN kinds, under every rounding mode, with
  * FS on or off and random enables. Each run stores FCSR and fd after every
  * operation, and the handler stores FCSR when an exception is taken; the
- * three engines' stores must match. The rules themselves are checked by
+ * engines' stores must match. The rules themselves are checked by
  * emu.unit.cpu_fpu_arith. */
 #include <stdio.h>
 #include <string.h>
@@ -204,7 +204,7 @@ static int run(enum cpu_engine e, uint32_t *out, int batch)
    emit_li(&p, S5, 0x80000000u | DATA);
    emit_li(&p, S4, 0x80000000u | OUT);
 #ifdef __SSE2__
-   if (batch >= SINGLE_CASES && e == ENGINE_DYNAREC) {
+   if (batch >= SINGLE_CASES && e == ENGINE_PURE) {
       requested_host = 0x1f80u | (((unsigned)batch & 3) << 13)
          | ((batch & 1) ? 0x8040u : 0) | ((batch & 2) ? 0x11u : 0);
       host_hooks = 0;
@@ -231,7 +231,7 @@ static int run(enum cpu_engine e, uint32_t *out, int batch)
       emit(&p, mips_addiu(S4, S4, 24));
    }
 #ifdef __SSE2__
-   if (batch >= SINGLE_CASES && e == ENGINE_DYNAREC)
+   if (batch >= SINGLE_CASES && e == ENGINE_PURE)
       emit(&p, mips_sw(R0, 0, S3));
 #endif
    emit_stop(&p);
@@ -239,7 +239,7 @@ static int run(enum cpu_engine e, uint32_t *out, int batch)
    if (!cpu_harness_run(e, p.words, p.count, CODE))
       return 0;
 #ifdef __SSE2__
-   if (batch >= SINGLE_CASES && e == ENGINE_DYNAREC) {
+   if (batch >= SINGLE_CASES && e == ENGINE_PURE) {
       cpu_harness_set_hook(NULL);
       if (host_hooks != 2 || observed_host != requested_host) {
          printf("FAIL batch %d host MXCSR %08x, want %08x, hooks %u\n",
@@ -260,12 +260,12 @@ int main(void)
    setvbuf(stdout, NULL, _IONBF, 0);
    for (r = 0; r < RUNS; ++r) {
       build(r);
-      for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+      for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
          if (!run(e, results[e][r], r)) {
             printf("FAIL %-18s run %d did not stop\n", cpu_engine_names[e], r);
             return 1;
          }
-      for (e = ENGINE_CACHED; e <= ENGINE_DYNAREC; ++e) {
+      for (e = ENGINE_CACHED; e <= ENGINE_CACHED; ++e) {
          size_t i;
          for (i = 0; i < OPS; ++i)
             if (memcmp(&results[e][r][6 * i], &results[ENGINE_PURE][r][6 * i], 24)) {
@@ -280,6 +280,6 @@ int main(void)
       }
    }
    if (!failures)
-      printf("ok   %d operations: recompiler and cached interpreter match the shared implementation\n", RUNS * OPS);
+      printf("ok   %d operations: engines match the shared implementation\n", RUNS * OPS);
    return failures ? 1 : 0;
 }

@@ -62,7 +62,7 @@ struct precomp_block *actual           = NULL;
 uint32_t jump_to_address;
 
 // -----------------------------------------------------------
-// Cached interpreter functions (and fallback for dynarec).
+// Cached interpreter functions
 // -----------------------------------------------------------
 #ifdef DBG
 #define UPDATE_DEBUGGER() if (g_DebuggerActive) update_debugger(PC->addr)
@@ -74,16 +74,6 @@ uint32_t jump_to_address;
 #define ADD_TO_PC(x) PC += x;
 #define DECLARE_INSTRUCTION(name) static void name(void)
 
-/* The recompiler runs these through gencallinterp(..., 1), which sets
- * dyna_interp so that an exception in the delay slot is handled as an
- * interpreted one. Once the slot is done the flag is cleared here: the branch
- * may leave through jump_to, whose dyna_jump returns straight into the
- * target's native code, past gencallinterp's own clearing. A flag left set
- * made a later fault in a native delay slot both return to the vector and
- * arm skip_jump, so the vector's first instructions ran twice.
- * Under the recompiler a target that does not translate goes through
- * dynarec_jump_after_interrupt_check, which also runs the branch's interrupt
- * check; the branch then ends there. */
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(void) \
    { \
@@ -103,10 +93,8 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
-         dyna_interp = 0; \
          if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
-            if (dynarec_jump_after_interrupt_check(take_jump ? jump_target : PC->addr)) return; \
             jump_to(take_jump ? jump_target : PC->addr); \
          } \
          else if (take_jump && !skip_jump) \
@@ -141,15 +129,12 @@ uint32_t jump_to_address;
          PC->ops(); \
          cp0_update_count(); \
          g_dev.r4300.delay_slot=0; \
-         dyna_interp = 0; \
          if (take_jump && !skip_jump) \
          { \
-            if (dynarec_jump_after_interrupt_check(jump_target)) return; \
             jump_to(jump_target); \
          } \
          else if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
-            if (dynarec_jump_after_interrupt_check(PC->addr)) return; \
             jump_to(PC->addr); \
          } \
       } \
@@ -195,10 +180,7 @@ static uint32_t code_frame(uint32_t page)
  * its I-cache line is not loaded yet, which is the case the pure interpreter
  * (no decoded copy) always models; n64-systemtest's icache group checks it.
  * A store in a delay slot cannot leave yet: the branch does, after the slot
- * (DECLARE_JUMP here and for the recompiler's interpreted branches,
- * dynarec_finish_branch_after_code_store for its native ones). The
- * recompiler calls this for its inline stores with PC set to the next
- * instruction. */
+ * (DECLARE_JUMP). */
 void code_store_hit(uint32_t page)
 {
    if (actual == NULL || code_frame(page) != code_frame(actual->start >> 12))
@@ -208,10 +190,6 @@ void code_store_hit(uint32_t page)
    {
       jump_to(PC->addr);
    }
-#ifdef HAVE_DYNAREC_HACKTARUX
-   else if (r4300emu == CORE_DYNAREC && !dyna_interp)
-      dynarec_finish_branch_after_code_store();
-#endif
 }
 
 #define CHECK_MEMORY() \
@@ -240,18 +218,7 @@ static void FIN_BLOCK(void)
    if (!g_dev.r4300.delay_slot)
    {
       jump_to((PC-1)->addr+4);
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-      if (r4300emu == CORE_DYNAREC)
-         return;  /* jump_to installed the checked native entry */
-#endif
-#if 0
-#ifdef DBG
-      if (g_DebuggerActive) update_debugger(PC->addr);
-#endif
-      /* Used by dynarec only, check should be unnecessary */
-#endif
       PC->ops();
-      if (r4300emu == CORE_DYNAREC) dyna_jump();
    }
    else
    {
@@ -259,38 +226,16 @@ static void FIN_BLOCK(void)
       struct precomp_instr *inst = PC;
       jump_to((PC-1)->addr+4);
 
-#if 0
-#ifdef DBG
-      if (g_DebuggerActive) update_debugger(PC->addr);
-#endif
-      /* Used by dynarec only, check should be unnecessary */
-#endif
       /* When fetching the delay slot raised an exception (a TLB miss on the
        * next page), PC is already the vector and skip_jump makes the branch
        * finish the exception entry; nothing executes here, or the vector's
        * first instruction would run twice. */
       if (!skip_jump)
       {
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-         /* C executes this slot while its branch is pending, bypassing the
-          * native fetch check. Validate its decoded word before calling it. */
-         if (r4300emu == CORE_DYNAREC && PC->ops != current_instruction_table.NOTCOMPILED &&
-             PC->ops != current_instruction_table.NOTCOMPILED2)
-         {
-            uint32_t *word = fast_mem_access(PC->addr);
-            if (word == NULL || actual->first_word != *word)
-            {
-               invalid_code[PC->addr >> 12] = 1;
-               jump_to(PC->addr);
-            }
-         }
-#endif
          PC->ops();
          actual = blk;
          PC = inst+1;
       }
-
-      if (r4300emu == CORE_DYNAREC) dyna_jump();
    }
 }
 
@@ -310,86 +255,19 @@ static int compile_at_pc(void)
    {
       DebugMessage(M64MSG_ERROR, "No executable memory at %08x", PC->addr);
       stop = 1;
-      if (r4300emu == CORE_DYNAREC)
-         dyna_stop();
       return 0;
    }
    mem -= (fetch_address & 0xfff) / 4;
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-   if (r4300emu == CORE_DYNAREC)
-   {
-      struct precomp_block *block = blocks[PC->addr >> 12];
-      unsigned i;
-      /* A helper may read operands via the shared instruction descriptor.
-       * Do not rewrite one beneath an older lexical trace with different
-       * bytes, even if a raw writer later changes the bytes back. */
-      /* A sequence of ascending interior targets can duplicate a long
-       * suffix quadratically. Allow two pages of emitted words before
-       * compacting. The learned clean boundaries survive init_block. */
-      if (block->trace_words >= 2 * 1024)
-         init_block(block);
-      for (i = (PC->addr & 0xfff) / 4; block->trace_words && i < 1024; ++i)
-      {
-         struct precomp_instr *inst = &block->block[i];
-         if (inst->ops != current_instruction_table.NOTCOMPILED &&
-             inst->ops != current_instruction_table.NOTCOMPILED2 &&
-             inst->reg_cache_infos.decoded_word != mem[i])
-         {
-            init_block(block);
-            break;
-         }
-      }
-   }
-#endif
    recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
    return 1;
 }
 
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-/* A native miss resumes at the new native entry. C callers such as the
- * page-end delay-slot handler still need one interpreted instruction. */
-void dynarec_compile_entry(void)
-{
-   if ((PC->reg_cache_infos.native_entry || PC->reg_cache_infos.generic_word_access) &&
-       PC->ops != current_instruction_table.NOTCOMPILED &&
-       PC->ops != current_instruction_table.NOTCOMPILED2)
-   {
-      /* An existing public entry missed its guard, or a direct access needs
-       * its generic implementation. Replace its published code and links. */
-      PC->reg_cache_infos.native_entry = 1;
-      invalid_code[PC->addr >> 12] = 1;
-      jump_to(PC->addr);
-      return;
-   }
-   if (compile_at_pc())
-      dyna_jump();
-}
-#endif
 
 static void NOTCOMPILED(void)
 {
    if (!compile_at_pc())
       return;
-#if defined(HAVE_DYNAREC_HACKTARUX) && (defined(__x86_64__) || defined(__LIBRETRO_WIN64__))
-   /* Only interpreted callers arrive here. A miss has the same effect on
-    * their pending branch and exception state as a decoded slot. */
    PC->ops();
-#else
-   /* The recompiler runs the first instruction of a fresh block here, in the
-    * interpreter, so mark it as an interpreted instruction (as gencallinterp
-    * with a jump does): a branch's delay slot that raises an exception must
-    * suppress the branch through skip_jump rather than be treated as native
-    * code that the exception has already left. */
-   if (r4300emu == CORE_DYNAREC)
-   {
-      dyna_interp = 1;
-      PC->ops();
-      dyna_interp = 0;
-      dyna_jump();
-   }
-   else
-      PC->ops();
-#endif
 }
 
 static void NOTCOMPILED2(void)
@@ -736,9 +614,8 @@ static unsigned int update_invalid_addr(unsigned int addr)
           * this page's decoded words. Once it has been decoded again (by
           * kseg0 code or another mapping of the frame), those marks are gone
           * and a store since then may have changed them unseen, so decode
-          * this page again. The recompiler's mapped entries compare their
-          * decoded words with memory instead (gencheck_fetch). */
-         if (r4300emu == CORE_INTERPRETER && !invalid_code[addr>>12]
+          * this page again. */
+         if (!invalid_code[addr>>12]
                && (!blocks[beg_paddr>>12]
                   || blocks[beg_paddr>>12]->init_epoch != blocks[addr>>12]->frame_epoch))
             invalid_code[addr>>12] = 1;
@@ -790,9 +667,8 @@ void jump_to_func(void)
     * Translating here raised a fetch TLB exception ahead of that interrupt.
     * The cached interpreter therefore enters a target that does not translate
     * through fetch_fault_instr. A delay slot is fetched within its branch, with
-    * no check in between, so its fault is still raised here; the recompiler
-    * keeps its own order (it checks interrupts before jump_to). */
-   if (r4300emu == CORE_INTERPRETER && !g_dev.r4300.delay_slot && !fetch_translates(addr))
+    * no check in between, so its fault is still raised here. */
+   if (!g_dev.r4300.delay_slot && !fetch_translates(addr))
    {
       fetch_fault_instr.addr = addr;
       fetch_fault_instr.ops = FETCH_FAULT;
@@ -813,103 +689,14 @@ static void enter_block(uint32_t addr)
       {
          blocks[addr>>12] = (struct precomp_block *) malloc(sizeof(struct precomp_block));
          actual = blocks[addr>>12];
-         blocks[addr>>12]->code = NULL;
          blocks[addr>>12]->block = NULL;
-         blocks[addr>>12]->jumps_table = NULL;
-         blocks[addr>>12]->riprel_table = NULL;
       }
       blocks[addr>>12]->start = addr & ~0xFFF;
       blocks[addr>>12]->end = (addr & ~0xFFF) + 0x1000;
       init_block(blocks[addr>>12]);
    }
    PC=actual->block+((addr-actual->start)>>2);
-
-   if (r4300emu == CORE_DYNAREC) dyna_jump();
 }
-
-/* The recompiler runs some jumps through this file's interpreter: branches in
- * the last word of a page (gencallinterp) and ERET. Their target is fetched as
- * the next instruction, after the jump's interrupt check, as in the pure
- * interpreter and in the recompiler's own branches, which check before
- * jump_to. jump_to translates at once, so for a target that does not translate
- * the fetch exception came ahead of a due interrupt. For such a target this
- * runs the check first, with PC standing at the target as the recompiler's
- * fake_instr does, then jumps; the fetch exception follows only if nothing
- * else took over. Returns 1 when it has done both, so the caller ends without
- * its own check; 0 when the target translates, is unaligned (the address
- * error is raised by the jump itself in every engine) or another engine runs. */
-static struct precomp_instr interrupt_check_instr;
-
-int dynarec_fetch_faults(uint32_t target)
-{
-#ifdef HAVE_DYNAREC_HACKTARUX
-   return r4300emu == CORE_DYNAREC && !(target & 3) && !fetch_translates(target);
-#else
-   (void)target;
-   return 0;
-#endif
-}
-
-int dynarec_jump_after_interrupt_check(uint32_t target)
-{
-#ifdef HAVE_DYNAREC_HACKTARUX
-   if (!dynarec_fetch_faults(target))
-      return 0;
-   last_addr = target;
-   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
-   {
-      interrupt_check_instr.addr = target;
-      PC = &interrupt_check_instr;
-      gen_interrupt();
-      if (PC != &interrupt_check_instr)
-         return 1;   /* an interrupt, reset or state load moved on */
-   }
-   jump_to(target);
-   return 1;
-#else
-   (void)target;
-   return 0;
-#endif
-}
-
-#ifdef HAVE_DYNAREC_HACKTARUX
-/* A step of the yield-loop probe under the recompiler: one instruction
- * through its cached-interpreter function, as an interpreted instruction
- * (dyna_interp, so a fault in a delay slot suppresses its branch). Like
- * FIN_BLOCK, it refuses a decoded word that is no longer the one in memory;
- * the native code then finds the change itself. */
-static int dynarec_yield_step(void)
-{
-#if defined(__x86_64__) || defined(__LIBRETRO_WIN64__)
-   const uint32_t *word = fast_mem_access(PC->addr);
-   if (word == NULL)
-      return 0;
-   if (PC->ops != current_instruction_table.NOTCOMPILED
-         && PC->ops != current_instruction_table.NOTCOMPILED2
-         && PC->reg_cache_infos.decoded_word != word[0])
-      return 0;
-   if ((PC->addr & 0xFFF) != 0xFFC
-         && (PC + 1)->ops != current_instruction_table.NOTCOMPILED
-         && (PC + 1)->ops != current_instruction_table.NOTCOMPILED2
-         && (PC + 1)->reg_cache_infos.decoded_word != word[1])
-      return 0;
-#endif
-   dyna_interp = 1;
-   PC->ops();
-   return 1;
-}
-
-void dynarec_yield_jump(void)
-{
-   const uint32_t head = PC->addr - 8;
-   cached_interpreter_table.J();
-   idle_yield_after_jump(head, dynarec_yield_step);
-   /* The trace's jumps have pointed the native return elsewhere; resume at
-    * PC, as gencallinterp's own tail would. */
-   dyna_interp = 0;
-   dyna_jump();
-}
-#endif
 
 void init_blocks(void)
 {
@@ -935,7 +722,7 @@ void free_blocks(void)
    }
 }
 
-void invalidate_cached_code_hacktarux(uint32_t address, size_t size)
+void invalidate_cached_interp_code(uint32_t address, size_t size)
 {
    size_t i;
    uint32_t addr;

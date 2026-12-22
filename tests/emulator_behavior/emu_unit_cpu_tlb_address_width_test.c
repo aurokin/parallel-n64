@@ -166,7 +166,7 @@ static void run(void)
 int main(void)
 {
    cpu_harness_set_hook(examine_mappings);
-   for (engine = ENGINE_PURE; engine <= ENGINE_DYNAREC; ++engine)
+   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine)
       run();
    cpu_harness_set_hook(NULL);
    return failures != 0;

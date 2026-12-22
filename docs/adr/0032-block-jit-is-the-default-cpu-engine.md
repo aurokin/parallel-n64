@@ -63,7 +63,8 @@ Evidence weighed for the switch:
    chose one moves to the new default.
 4. **The hacktarux recompiler stays selectable** as `dynamic_recompiler`
    wherever it is built. Removing it is a later decision, under ADR-0028
-   decision 7.
+   decision 7. (Since taken:
+   [ADR-0039](0039-remove-the-x86-64-dynamic-recompiler.md).)
 5. **R0: code written by paraLLEl-RDP is left to verify.** No other change
    is made for it. Together with the frontend case below, this gives a
    two-part contract:

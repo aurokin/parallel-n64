@@ -6,7 +6,8 @@ unless new_dynarec is built too (AArch64 Linux; r4300/bjit/bjit.h). The flag mus
 bjit_none.c runs block JIT blocks through the interpreter and keeps its old
 default. emu_unit_cpu_core_default_test is built once per flag set below
 (native, native_dynarec, dynarec, none); this checks that each platform gets
-the set its variant stands for. Evaluates the Makefile only (make print-VAR); builds
+the set its variant stands for. (dynarec is Android arm64-v8a, which
+jni/Android.mk builds.) Evaluates the Makefile only (make print-VAR); builds
 nothing.
 """
 from pathlib import Path
@@ -20,13 +21,12 @@ PLATFORMS = {
     ("win", "x86_64"): "native",
     ("win64", "x86_64"): "native",  # tools/release/build.sh
     ("unix", "aarch64"): "native_dynarec",
-    ("unix", "armv7"): "dynarec",
+    ("unix", "armv7"): "none",
     ("unix", "i686"): "none",
 }
 VARIANT_FLAGS = {
-    "native": {"BJIT_NATIVE_BACKEND", "DYNAREC"},
-    "native_dynarec": {"BJIT_NATIVE_BACKEND", "DYNAREC", "NEW_DYNAREC=4"},
-    "dynarec": {"DYNAREC"},
+    "native": {"BJIT_NATIVE_BACKEND"},
+    "native_dynarec": {"BJIT_NATIVE_BACKEND", "NEW_DYNAREC=4"},
     "none": set(),
 }
 
@@ -50,7 +50,7 @@ def main():
         backends = {Path(s).name for s in sources if Path(s).name.startswith("bjit_")} - {"bjit.c"}
         assert len(backends) == 1, (where, backends)
         native = backends != {"bjit_none.c"}
-        flags = {flag[2:] for flag in cflags if flag in ("-DBJIT_NATIVE_BACKEND", "-DDYNAREC", "-DNEW_DYNAREC=4")}
+        flags = {flag[2:] for flag in cflags if flag in ("-DBJIT_NATIVE_BACKEND", "-DNEW_DYNAREC=4")}
         assert ("-DBJIT_NATIVE_BACKEND" in cflags) == native, (where, backends)
         assert ("-DBJIT_NATIVE_BACKEND" in cxxflags) == native, (where, backends)
         assert flags == VARIANT_FLAGS[variant], (where, flags, variant)

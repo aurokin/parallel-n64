@@ -1,6 +1,6 @@
-/* FPU loads and stores outside RDRAM, on all three engines. The recompiler
+/* FPU loads and stores outside RDRAM, on every engine. The block JIT
  * reaches these addresses (cartridge ROM, SP DMEM, TLB-mapped pages) only
- * through its slow path, which calls the memory map's handlers. Each must
+ * through the interpreter's instruction, which calls the memory map's handlers. Each must
  * behave as the interpreters do:
  *  - LWC1 writes its 32-bit register and nothing else. In FR=0 the next
  *    single is the other half of the same 64-bit register; in FR=1 the upper
@@ -77,7 +77,7 @@ int main(void)
    };
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e)
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {
       for (fr = 0; fr < 2; ++fr)
       {

@@ -305,8 +305,7 @@ static int is_load_store(uint32_t op)
  * the physical address when bits 58:32 are zero. This core forms data
  * addresses from the low 32 bits of the base register, so such an access
  * arrives here as a kuseg address the TLB does not map. Every engine has
- * already stepped PC past the access (exceptions take EPC from PC - 4), and
- * the recompiler writes its cached registers back before this slow path, so
+ * already stepped PC past the access (exceptions take EPC from PC - 4), so
  * the full address can be rebuilt from that instruction. A sign-extended
  * 32-bit base, which is what all 32-bit code uses, never has bits 63:62 = 10.
  * Returns the matching kseg1/kseg0 alias, or 0 when the access is not an

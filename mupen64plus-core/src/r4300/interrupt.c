@@ -489,7 +489,7 @@ int interrupt_wrap_marker_serviced(void)
 }
 
 /* The wrap phase of a state that does not record one: saved by a core that
- * wrote PRIQ's phase for the recompiler only (payload 2), or before PRIQ.
+ * wrote PRIQ's phase for the x86-64 recompiler it had only (payload 2), or before PRIQ.
  * Such a core queued the events again on load with whatever phase the loading
  * session had, so a session past Count 0x80000000 (phase 0) loading a state
  * just below 0x10000000 could put the next VI behind a serviced marker, which
@@ -759,14 +759,13 @@ static void nmi_int_handler(void)
       free_blocks();
       init_blocks();
    }
-   /* adjust ErrorEPC if we were in a delay slot, and clear the delay_slot and dyna_interp flags */
+   /* adjust ErrorEPC if we were in a delay slot, and clear the delay_slot flag */
    if(g_dev.r4300.delay_slot==1 || g_dev.r4300.delay_slot==3)
    {
       g_cp0_regs[CP0_ERROREPC_REG]-=4;
    }
    g_cp0_regs_hi[CP0_ERROREPC_REG] = cp0_upper_half_of(CP0_ERROREPC_REG, g_cp0_regs[CP0_ERROREPC_REG]);
    g_dev.r4300.delay_slot = 0;
-   dyna_interp = 0;
    /* set next instruction address to reset vector */
    last_addr = UINT32_C(0xa4000040);
    generic_jump_to(UINT32_C(0xa4000040));
@@ -784,15 +783,17 @@ static void nmi_int_handler(void)
 }
 
 
-#if defined(__x86_64__) && defined(DYNAREC) && !defined(NEW_DYNAREC)
+#ifdef BJIT_NATIVE_BACKEND
 #define RSP_IDLE_BATCHING 1
+#include "bjit/bjit.h"
+#include "cpu_time_model.h"
 #include "plugin/plugin.h"
 
 /* Count-budgeted RSP work across idle CPU wakes.
  *
  * The regular schedule wakes the RSP every 48 Count (rsp_slice_event). While
- * the x86-64 recompiler sits in an idle self-branch (BEQ zero, zero or J to
- * itself, NOP slot) those wakes are evenly spaced: each dispatch comes
+ * the block JIT sits in an idle self-branch (BEQ zero, zero or J to itself,
+ * NOP slot; the interpreter's instruction runs it) those wakes are evenly spaced: each dispatch comes
  * 48 + 2 * CountPerOp Count after the last, the 48 the wake asks for plus the
  * branch and its slot. The loop touches no memory, so until the next queued
  * event nothing can observe the RSP. Its private instructions (everything but
@@ -814,21 +815,17 @@ static unsigned run_idle_private(void)
    unsigned stride, steps, maximum, consumed;
 
    if (!sp->active || !rsp.runPrivate ||
-       r4300emu != CORE_DYNAREC || frame_end_pending || frame_end_forced ||
-       g_dev.r4300.delay_slot || interrupt_unsafe_state || dyna_interp ||
-       no_compiled_jump || stop || !PC || PC->addr != last_addr ||
-       !(PC->ops == current_instruction_table.BEQ_IDLE ||
-         PC->ops == current_instruction_table.J_IDLE))
+       !r4300_block_jit || cpu_time_driving || frame_end_pending || frame_end_forced ||
+       g_dev.r4300.delay_slot || interrupt_unsafe_state || stop || PC->addr != last_addr)
       return 0;
    pc = PC->addr;
    if ((pc & 0xc0000000) != 0x80000000 || (pc & 0x1fffffffu) >= 0x7ffffc ||
-       (pc & 0xfff) == 0xffc || invalid_code[pc >> 12] ||
+       (pc & 0xfff) == 0xffc ||
        q.count == 0 || !next_interrupt || next_interrupt <= now ||
        next_interrupt - now > 0x40000000 || now - sp->last_count > 1024 ||
        count_per_op == 0 || count_per_op > 16)
       return 0;
-   /* The words themselves, not just the decoded op: BEQ zero, zero, -1 or
-    * J to itself, then a NOP. */
+   /* BEQ zero, zero, -1 or J to itself, then a NOP. */
    op = g_dev.ri.rdram.dram + ((pc & 0x7fffff) >> 2);
    if (op[1] || (op[0] != 0x1000ffff && op[0] != (0x08000000 | ((pc >> 2) & 0x3ffffff))))
       return 0;
@@ -872,10 +869,7 @@ void gen_interrupt(void)
    fold_clock();
 
    if (stop == 1)
-   {
       g_gs_vi_counter = 0; /* debug */
-      dyna_stop();
-   }
 
    if (frame_end_forced)
    {

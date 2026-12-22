@@ -21,7 +21,7 @@ python3 tools/benchmark/run_benchmark.py \
   --retroarch-bin /path/to/retroarch \
   --base-config /path/to/base.cfg \
   --rom-map /path/to/rom-map.json --blobs /path/to/blobs \
-  --scenes oot sm64 mk64 --engines block_jit dynamic_recompiler \
+  --scenes oot sm64 mk64 --engines block_jit \
   --scales 1x --repetitions 3 \
   --vulkan-icd /path/to/selected_icd.json \
   --out artifacts/benchmark/baseline
@@ -32,7 +32,9 @@ all eight. `--engines` is required and accepts `block_jit`,
 `dynamic_recompiler`, `cached_interpreter` and `pure_interpreter`: a run names
 its engines and never measures "the core's default". A run of both `block_jit`
 (the default engine where the build has a block JIT backend) and
-`dynamic_recompiler` (the engine it replaced) carries their paired cell.
+`dynamic_recompiler` (the engine it replaced) carries their paired cell; only
+AArch64 builds and x86-64 cores from before
+[ADR-0039](../../docs/adr/0039-remove-the-x86-64-dynamic-recompiler.md) have both.
 `--scales` accepts `1x`, `2x`, `4x`, `8x`. Select several values after either
 flag to expand the matrix. Within each scene the engines run back to back. Optional `--pack-map` is a JSON
 object mapping ROM archive SHA-256 to an absolute local `.phrb` path, like the

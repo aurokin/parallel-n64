@@ -32,7 +32,7 @@
 #include "plugin/plugin.h"
 #include "pifbootrom/pifbootrom.h"
 
-const char *const cpu_engine_names[5] = { "pure_interpreter", "cached_interpreter", "dynamic_recompiler", NULL, "block_jit" };
+const char *const cpu_engine_names[5] = { "pure_interpreter", "cached_interpreter", NULL, NULL, "block_jit" };
 
 /* ---- frontend and plugin stubs ---------------------------------------- */
 /* The core's option lookups go through the frontend's environment callback;
@@ -220,8 +220,6 @@ static void stop_handler(void)
 {
    stopped = 1;
    stop = 1;
-   if (r4300emu == CORE_DYNAREC)
-      dyna_stop();
 }
 
 volatile int cpu_harness_hung;
@@ -538,18 +536,6 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
     * runs that ask for the interpreter get the block JIT. */
    if (engine == ENGINE_PURE && pure_as_block_jit())
       engine = ENGINE_BLOCK_JIT;
-#ifndef DYNAREC
-   /* A host without the recompiler (it is x86-64 only): its runs use the
-    * cached interpreter, so that every test still runs its other engines. */
-   if (engine == ENGINE_DYNAREC)
-   {
-      static int told;
-      if (!told)
-         fprintf(stderr, "cpu_harness: no dynamic_recompiler on this host; cached_interpreter runs in its place\n");
-      told = 1;
-      engine = ENGINE_CACHED;
-   }
-#endif
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
          harness_rom, HARNESS_ROM_SIZE,
@@ -611,10 +597,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    cpu_harness_hung = 0;
    start_alarm(run_alarm_seconds());
    r4300_init();
-   if (engine != ENGINE_DYNAREC)
-      r4300_execute();
-   else
-      free_blocks();
+   r4300_execute();
    if (engine == ENGINE_CACHED && !stop)
       free_blocks();
    start_alarm(0);

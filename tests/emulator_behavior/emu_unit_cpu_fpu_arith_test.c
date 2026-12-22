@@ -221,7 +221,7 @@ int main(void)
    size_t i;
    int failures = 0;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       int before = failures;
       for (i = 0; i < sizeof(vectors) / sizeof(vectors[0]); ++i)
          failures += run(e, &vectors[i]);

@@ -50,7 +50,6 @@ void cp0_savestate_load(const unsigned char *payload) { (void)payload; }
 void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
-void update_x86_rounding_mode(uint32_t value) { (void)value; }
 void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 int save_eventqueue_infos(char* data) { memset(data, 0xff, 4); return 4; }

@@ -1,4 +1,4 @@
-/* Count-budgeted RSP wakes while the x86-64 recompiler idles
+/* Count-budgeted RSP wakes while the block JIT idles
  * (run_idle_private in r4300/interrupt.c) give the same machine as taking
  * every 48-Count wake. A scripted RSP stands in for the plugin: every 257th
  * instruction is one a private run must stop before, and an optional BREAK
@@ -107,7 +107,7 @@ static int run(int batch, int jump, unsigned busy, struct frame out[FRAMES])
    /* Blocks are translated with the CountPerOp in force then, which may be
     * before the hook runs. */
    count_per_op = cpo;
-   if (!cpu_harness_run(ENGINE_DYNAREC, p.words, p.count, 0x1000) || frame_count != FRAMES)
+   if (!cpu_harness_run(ENGINE_BLOCK_JIT, p.words, p.count, 0x1000) || frame_count != FRAMES)
       return 0;
    memcpy(out, frames, sizeof(frames));
    return 1;

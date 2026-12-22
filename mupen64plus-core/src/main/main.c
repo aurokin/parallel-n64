@@ -167,8 +167,7 @@ int main_set_core_defaults(void)
 
    /* parameters controlling the operation of the core */
    ConfigSetDefaultFloat(g_CoreConfig, "Version", (float) CONFIG_PARAM_VERSION,  "Mupen64Plus Core config parameter set version number.  Please don't change this version number.");
-   ConfigSetDefaultInt(g_CoreConfig, "R4300Emulator", R4300_EMUMODE_DEFAULT, "Use Pure Interpreter if 0, Cached Interpreter if 1, Dynamic Recompiler if 2 or 3, or Block JIT if 4");
-   ConfigSetDefaultBool(g_CoreConfig, "NoCompiledJump", 0, "Disable compiled jump commands in dynamic recompiler (should be set to False) ");
+   ConfigSetDefaultInt(g_CoreConfig, "R4300Emulator", R4300_EMUMODE_DEFAULT, "Use Pure Interpreter if 0, Cached Interpreter if 1, Dynamic Recompiler if 2 or 3 (AArch64 only), or Block JIT if 4");
    ConfigSetDefaultBool(g_CoreConfig, "DisableExtraMem", 0, "Disable 4MB expansion RAM pack. May be necessary for some games");
    ConfigSetDefaultBool(g_CoreConfig, "EnableDebugger", 0, "Activate the R4300 debugger when ROM execution begins, if core was built with Debugger support");
 
@@ -314,13 +313,12 @@ m64p_error main_init(void)
          ROM_SETTINGS.savetype == EEPROM_4KB ? 0x200 : 0,
          saved_memory.eeprom);
    /* take the r4300 emulator mode from the config file at this point and cache it in a global variable */
-   const unsigned int asked_emumode = ConfigGetParamInt(g_CoreConfig, "R4300Emulator");
+   const unsigned int asked_emumode =
+         r4300_emumode_available(ConfigGetParamInt(g_CoreConfig, "R4300Emulator"));
    /* With the CPU time switch on, an engine that charges the cost model. */
    const unsigned int emumode = cpu_time_engine(asked_emumode);
 
    /* set some other core parameters based on the config file values */
-   no_compiled_jump = ConfigGetParamBool(g_CoreConfig, "NoCompiledJump");
-
    if (count_per_op <= 0)
       count_per_op = 2;
    if (cpu_time_settings.requested)

@@ -65,7 +65,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       /* FR | KSU | EXL (cleared by the ERET); CU0 clear. */
       run(e, "MFC0 in user mode", 0x04000012u, mips_mfc0(T1, 12), 1);
       run(e, "MTC0 in supervisor mode", 0x0400000Au, mips_mtc0(R0, 11), 1);

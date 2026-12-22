@@ -3,9 +3,7 @@
  * the branch and BadVAddr = the slot, and the handler runs once from its
  * first instruction (n64-systemtest tlb/exceptions.rs "Execute mapped branch
  * with has a non-mapped delay slot"; the handler there returns 4 instructions
- * before EPC). The block engines fetch such a slot in FIN_BLOCK. The branch
- * is entered right after its page is compiled, where the recompiler runs the
- * first instruction through the interpreter. The handler counts its entries
+ * before EPC). The block engines fetch such a slot in FIN_BLOCK. The handler counts its entries
  * in s7 with its first instruction and returns to EPC - 16. */
 #include <stdio.h>
 
@@ -41,7 +39,7 @@ int main(void)
       mips_addiu(V0, V0, 4), mips_jr(A0), mips_nop(), mips_jalr(A2, V1) };
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       h.count = 0;
       emit(&h, mips_addiu(S7, S7, 1));   /* entries */
       emit(&h, mips_mfc0(S1, 14));

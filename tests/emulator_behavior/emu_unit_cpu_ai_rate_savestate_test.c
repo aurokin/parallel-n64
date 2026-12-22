@@ -166,7 +166,7 @@ int main(void)
 
    setvbuf(stdout, NULL, _IONBF, 0);
    for (device_time = 0; device_time <= 1; ++device_time)
-      for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+      for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
          struct mips_program p;
          int status;
          pid_t pid;

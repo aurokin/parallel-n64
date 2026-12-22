@@ -76,7 +76,7 @@ int main(void)
 {
    enum cpu_engine e;
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = ENGINE_PURE; e <= ENGINE_DYNAREC; ++e) {
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       run(e, "IP0 enabled", STATUS_BASE | 0x101, 0x100, STATUS_BASE, 1, 0);
       run(e, "IP1 enabled", STATUS_BASE | 0x201, 0x200, STATUS_BASE, 1, 0);
       run(e, "IP0+IP1 enabled", STATUS_BASE | 0x301, 0x300, STATUS_BASE, 1, 0);

@@ -43,84 +43,11 @@ int64_t reg_cop1_fgr_64[32];
 float *reg_cop1_fs_simple[32];
 int64_t *reg_cop1_fgr[32];
 
-/* This is the x86 version of the rounding mode contained in FCR31.
- * It should not really be here. Its size should also really be uint16_t,
- * because FLDCW (Floating-point LoaD Control Word) loads 16-bit control
- * words. However, x86/gcop1.c and x86-64/gcop1.c update this variable
- * using 32-bit stores. */
-uint32_t rounding_mode = UINT32_C(0x33F);
-
-#define FPU_MXCSR_IE 0x01u
-#define FPU_MXCSR_DE 0x02u
-#define FPU_MXCSR_ZE 0x04u
-#define FPU_MXCSR_OE 0x08u
-#define FPU_MXCSR_UE 0x10u
-#define FPU_MXCSR_PE 0x20u
-/* MXCSR flags that always send an inline operation to the shared
- * implementation, whatever FCR31 enables. */
-#define FPU_ALWAYS_SLOW (FPU_MXCSR_IE | FPU_MXCSR_DE | FPU_MXCSR_ZE | FPU_MXCSR_UE)
-/* MXCSR flags that fpu_fcsr_of_mxcsr has no FCR31 translation for. */
-#define FPU_TABLE_UNMAPPED (FPU_MXCSR_IE | FPU_MXCSR_DE | FPU_MXCSR_ZE | FPU_MXCSR_UE)
-
-/* XXX: This shouldn't really be here, but rounding_mode is used by the
- * Hacktarux JIT and updated by CTC1 and saved states. Figure out a better
- * place for this. */
-/* For the recompiler's inline FPU arithmetic (gen_fpu_binary): the MXCSR an
- * operation runs under (FCSR's rounding, exceptions masked, flags clear, no
- * FTZ/DAZ, as fpu_ops.c guest_mxcsr), the MXCSR flags that send it to the
- * shared implementation (invalid, denormal operand, divide-by-zero and
- * underflow always; overflow and inexact when enabled), and FCR31's cause and
- * flag bits for each combination of MXCSR flags. Derived from FCR31 wherever
- * its control bits change (CTC1, power-on, savestate load). */
-uint32_t fpu_guest_mxcsr = 0x1F80, fpu_slow_mask = FPU_ALWAYS_SLOW;
-uint32_t fpu_host_mxcsr, fpu_mxcsr_after;
-/* The inline arithmetic path has already rejected IE, DE, ZE and UE.
- * Only OE and PE can remain. The causes and sticky flag positions are
- * constants independent of rounding mode or exception enables. */
-const uint64_t fpu_fcsr_of_mxcsr[64] = {
-   [0x08] = 0x4010, [0x20] = 0x1004, [0x28] = 0x5014
-};
-/* An unmapped flag that reached the fast path would lose its FCR31 cause and
- * sticky flag, so every unmapped flag must always be slow. Compile-time check
- * in a form older MSVC C compilers also accept. */
-typedef char fpu_fcsr_table_unmapped_flags_must_be_slow[
-   (FPU_ALWAYS_SLOW & FPU_TABLE_UNMAPPED) == FPU_TABLE_UNMAPPED ? 1 : -1];
-
-static void update_fpu_inline_state(uint32_t fcr31)
-{
-   static const uint32_t rc[4] = { 0, 3, 2, 1 };
-   fpu_guest_mxcsr = 0x1F80u | (rc[fcr31 & 3] << 13);
-   fpu_slow_mask = FPU_ALWAYS_SLOW
-      | ((fcr31 & 0x200) ? FPU_MXCSR_OE : 0)
-      | ((fcr31 & 0x080) ? FPU_MXCSR_PE : 0);
-}
-
-void update_x86_rounding_mode(uint32_t FCR31)
-{
-   update_fpu_inline_state(FCR31);
-   switch (FCR31 & 3)
-   {
-      case 0: /* Round to nearest, or to even if equidistant */
-         rounding_mode = UINT32_C(0x33F);
-         break;
-      case 1: /* Truncate (toward 0) */
-         rounding_mode = UINT32_C(0xF3F);
-         break;
-      case 2: /* Round up (toward +Inf) */
-         rounding_mode = UINT32_C(0xB3F);
-         break;
-      case 3: /* Round down (toward -Inf) */
-         rounding_mode = UINT32_C(0x73F);
-         break;
-   }
-}
-
 void poweron_cp1(void)
 {
    memset(reg_cop1_fgr_64, 0, 32 * sizeof(reg_cop1_fgr_64[0]));
    FCR0 = UINT32_C(0xA00);
    FCR31=0;
-   update_x86_rounding_mode(FCR31);
 }
 
 int64_t* r4300_cp1_regs(void)

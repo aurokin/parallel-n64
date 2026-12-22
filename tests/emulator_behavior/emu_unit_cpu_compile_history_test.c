@@ -204,7 +204,7 @@ static int run(enum run_kind k, int from, int to)
       else
          build_idle(&p);
       cpu_harness_set_hook(checkpoint);
-      int stopped = cpu_harness_run(ENGINE_DYNAREC, p.words, p.count, 0x1000);
+      int stopped = cpu_harness_run(ENGINE_PURE, p.words, p.count, 0x1000);
       int correct = stopped && point == to + 1;
       if (program == MAPPED)
          correct &= cpu_harness_gpr(S7) == (unsigned)(1 + 7 * to) &&

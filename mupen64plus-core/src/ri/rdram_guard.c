@@ -11,25 +11,14 @@
 #define GUARD_S16 2
 #endif
 
-/* A value no masked address can equal. The inline tests keep address bits
- * 31 to 23 and up to three alignment bits: bit 29 too while MI repeat mode
- * is set, when x86-64 stores use the mask in rdram_store_mask (see
- * mi_repeat_mode_changed). Bit 22 is never kept, so no address matches. */
-#define PENDING_TAG 0x00400000u
-/* Fails to compile unless PENDING_TAG has a bit outside every inline mask. */
-typedef char pending_tag_outside_every_mask[(PENDING_TAG & ~(RDRAM_GUARD_SEGMENT_MASK
-   | RDRAM_GUARD_REPEAT_SEGMENT_MASK | RDRAM_GUARD_ALIGN_MASK)) ? 1 : -1];
-
 #define DOUBLEWORDS     (RDRAM_GUARD_SIZE >> 3)
 #define BITMAP_WORDS    (DOUBLEWORDS / 64)
 #define DW_PER_PAGE     (1u << (RDRAM_GUARD_PAGE_SHIFT - 3))
 #define WORDS_PER_PAGE  (DW_PER_PAGE / 64)
 #define PAGES_PER_BANK  (RDRAM_GUARD_PAGES / RDRAM_GUARD_BANKS)
 
-uint32_t rdram_guard_fast_tag = RDRAM_GUARD_IDLE_TAG;
-uint32_t rdram_guard_read_tag = RDRAM_GUARD_IDLE_TAG;
+int rdram_guard_marked;
 uint8_t rdram_guard_page[RDRAM_GUARD_PAGES];
-uint8_t rdram_guard_read_page[RDRAM_GUARD_PAGES];
 int rdram_guard_on;
 
 /* One set of marks: a bit per doubleword the RDP may access (`any`) and may
@@ -50,7 +39,7 @@ static unsigned open_set;
 #define OPEN (&sets[open_set])
 #define CLOSED (&sets[open_set ^ 1])
 
-/* Union bookkeeping over both sets, for routing and the tags. */
+/* Union bookkeeping over both sets, for routing. */
 static uint8_t bank_any[RDRAM_GUARD_BANKS], bank_out[RDRAM_GUARD_BANKS];
 static unsigned output_pages;
 
@@ -110,7 +99,6 @@ static void update_union(unsigned page)
    if (old == now)
       return;
    rdram_guard_page[page] = now;
-   rdram_guard_read_page[page] = (now & RDRAM_GUARD_PAGE_OUTPUT) != 0;
    if (!old && now)
    {
       if (bank_any[bank]++ == 0)
@@ -135,10 +123,9 @@ static void update_union(unsigned page)
    }
 }
 
-static void update_tags(void)
+static void update_marked(void)
 {
-   rdram_guard_fast_tag = (sets[0].count || sets[1].count) ? PENDING_TAG : RDRAM_GUARD_IDLE_TAG;
-   rdram_guard_read_tag = output_pages ? PENDING_TAG : RDRAM_GUARD_IDLE_TAG;
+   rdram_guard_marked = sets[0].count || sets[1].count;
 }
 
 static void retire_set(struct mark_set *s)
@@ -156,7 +143,7 @@ static void retire_set(struct mark_set *s)
       update_union(page);
    }
    s->count = 0;
-   update_tags();
+   update_marked();
 }
 
 static int reached(uint64_t timeline)
@@ -225,8 +212,7 @@ void rdram_guard_route_all(int on)
    }
    memset(rdram_guard_page, on ? RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT : 0,
          sizeof(rdram_guard_page));
-   memset(rdram_guard_read_page, on ? 1 : 0, sizeof(rdram_guard_read_page));
-   rdram_guard_fast_tag = rdram_guard_read_tag = on ? PENDING_TAG : RDRAM_GUARD_IDLE_TAG;
+   rdram_guard_marked = on != 0;
 }
 
 /* ---- marking ---- */
@@ -299,7 +285,7 @@ static void mark_span(uint32_t address, uint32_t length, uint8_t kind)
    marking_set = OPEN;
    marking_kind = kind;
    for_each_run(address, length, mark_run);
-   update_tags();
+   update_marked();
 }
 
 void rdram_guard_mark(uint32_t address, uint32_t length)

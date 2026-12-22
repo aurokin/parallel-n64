@@ -998,8 +998,8 @@ DECLARE_INSTRUCTION(MTC0)
        * pending interrupt before it executes anything): EPC is this MTC0, or
        * the branch with BD set in a delay slot, nothing is written, and the
        * handler's ERET runs the write. PC is the vector by then, so the
-       * operand, which the cached interpreter and the recompiler read
-       * through PC, is read first and PC is not advanced. */
+       * operand, which the cached interpreter reads through PC,
+       * is read first and PC is not advanced. */
       const uint32_t count = (uint32_t)rrt32;
       const uint32_t this_instruction = PCADDR;
       cp0_update_count();
@@ -1118,15 +1118,8 @@ DECLARE_INSTRUCTION(MTC0)
   }
   ADD_TO_PC(1);
   /* An ASID or width change can hide the page executing MTC0. */
-  if (refetch && !skip_jump)
-  {
-     if (!g_dev.r4300.delay_slot && invalid_code[PCADDR >> 12])
-        generic_jump_to(PCADDR);
-#ifdef HAVE_DYNAREC_HACKTARUX
-     else if (g_dev.r4300.delay_slot && r4300emu == CORE_DYNAREC && !dyna_interp)
-        dynarec_finish_branch_after_code_store();
-#endif
-  }
+  if (refetch && !skip_jump && !g_dev.r4300.delay_slot && invalid_code[PCADDR >> 12])
+     generic_jump_to(PCADDR);
   /* A VI taken by the Count, Status or Cause check above ends the frame
    * only now that the write is complete and PC is the next instruction. */
   take_deferred_frame_end();
@@ -1197,7 +1190,6 @@ DECLARE_INSTRUCTION(CTC1)
    if (rfs==31)
    {
       FCR31 = rrt32 & FCR31_WRITE_MASK;
-      update_x86_rounding_mode(FCR31);
       if (((FCR31 >> 12) & (FCR31 >> 7) & 0x1F) || (FCR31 & UINT32_C(0x20000)))
       {
          set_exception_cause(CP0_CAUSE_EXCCODE_FPE);
@@ -2771,16 +2763,6 @@ DECLARE_INSTRUCTION(ERET)
    {
      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] & ~CP0_STATUS_EXL);
      target = g_cp0_regs[CP0_EPC_REG];
-   }
-   /* An interrupt ERET unmasks is taken before the instruction at the target
-    * is fetched. The recompiler's ERET is this one, and its jump_to would
-    * fetch at once: see dynarec_jump_after_interrupt_check. */
-   if (dynarec_fetch_faults(target))
-   {
-     llbit = 0;
-     check_interrupt();
-     dynarec_jump_after_interrupt_check(target);
-     return;
    }
    generic_jump_to(target);
    llbit = 0;

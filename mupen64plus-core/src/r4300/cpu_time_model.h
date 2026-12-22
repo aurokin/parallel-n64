@@ -15,7 +15,7 @@
  * cpu_time_instruction() before each instruction it executes. The block JIT
  * makes the same calls, in the same order, for the instructions it runs
  * inline (bjit.c, bjit_charge), so the two charge identically by
- * construction. The cached interpreter and the recompilers do not charge
+ * construction. The cached interpreter and new_dynarec do not charge
  * the model: under the switch the core runs the block JIT, or the pure
  * interpreter when that is the engine asked for or the host's block JIT
  * backend does not charge (cpu_time_engine).

@@ -191,8 +191,12 @@ ifeq ($(HAVE_PARALLEL),1)
 	SOURCES_CXX += $(PARALLEL_RDP_SOURCES_CXX) $(VIDEODIR_PARALLEL)/parallel.cpp $(VIDEODIR_PARALLEL)/rdp.cpp
 	SOURCES_C += $(PARALLEL_RDP_SOURCES_C)
 	LDFLAGS += $(PARALLEL_RDP_LDFLAGS)
+# zlib reads PHRB packages and writes texture dumps. Windows has no system
+# copy, so it is linked in there.
 ifeq (,$(findstring win,$(platform)))
 	LDFLAGS += -lz
+else
+	LDFLAGS += -Wl,-Bstatic -lz -Wl,-Bdynamic
 endif
 endif
 

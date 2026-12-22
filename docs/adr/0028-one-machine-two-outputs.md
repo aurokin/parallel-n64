@@ -245,6 +245,21 @@ title does. The machine's AI rate still decides when buffers end and when the
 AI interrupt is raised; only the libretro boundary is fixed. The field rate
 reported at load is not changed by this amendment.
 
+## Amendment (2026-12-22): RDP time, first version
+
+Decision 5's busy time is implemented for the DP interrupt at Sync Full, the
+busy bits of `DPC_STATUS` and the busy counters, as part of the accurate-timing option
+([RDP_TIME.md](../RDP_TIME.md)). An immediate interrupt is not only fast: a
+title can finish an update in the video field it began in. RDP time alone does
+not end Donkey Kong 64's zero divisors (ADR-0026, 2026-12-22): the game computes
+while the RDP draws, so that also needs CPU time.
+
+The model is coarse on purpose. Its pixel costs are console measurements; what
+small primitives, loads and 32-bit images cost is inferred. It is a separate
+device-time member (`dp`) that needs neither the RSP time slice nor PI time, so
+it can later serve default play as a lower bound on how fast a list finishes.
+`DPC_CURRENT` still reaches `DPC_END` at once.
+
 ## Relation to other records
 
 If this record is accepted:

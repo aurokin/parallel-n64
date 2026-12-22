@@ -1,0 +1,351 @@
+/* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
+ *   Mupen64plus - rdp_time.h                                              *
+ *                                                                         *
+ *   This program is free software; you can redistribute it and/or modify  *
+ *   it under the terms of the GNU General Public License as published by  *
+ *   the Free Software Foundation; either version 2 of the License, or     *
+ *   (at your option) any later version.                                   *
+ *                                                                         *
+ *   This program is distributed in the hope that it will be useful,       *
+ *   but WITHOUT ANY WARRANTY; without even the implied warranty of        *
+ *   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the         *
+ *   GNU General Public License for more details.                          *
+ *                                                                         *
+ *   You should have received a copy of the GNU General Public License     *
+ *   along with this program; if not, write to the                         *
+ *   Free Software Foundation, Inc.,                                       *
+ *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
+ * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
+
+
+#ifndef M64P_RDP_RDP_TIME_H
+#define M64P_RDP_RDP_TIME_H
+
+#include <stdint.h>
+#include <string.h>
+
+#include "main/master_clock.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct rdp_core;
+
+/* How long the RDP takes (ADR-0028 decision 5).
+ *
+ * Commands still take effect when DPC_END is written (ADR-0027). This model
+ * only decides when the machine sees them finished: every command accepted
+ * adds its cost to the time the RDP is busy until, and a Sync Full raises the
+ * DP interrupt and drops the busy bits at that time instead of at once, and
+ * the busy counters of the DPC count the same time. The
+ * cost is integer arithmetic over the command words, never host or GPU time,
+ * so it is the same on every host.
+ *
+ * It is a coarse model. It knows the geometry, the cycle type, what the
+ * modes read and write, and the size of a load. It does not know which pixels
+ * pass the depth test (all of them are taken to), RDRAM rows, or what the
+ * CPU, the RSP and a load take from the bus. docs/RDP_TIME.md gives the
+ * source of each constant and how far it is from a measurement. */
+
+/* Costs are in 1/256 RCP cycle. */
+#define RDP_COST_CYCLE 256u
+
+/* One 16-bit pixel by [cycle type 2][Z update][Z compare][colour read], from
+ * console timings of a full 320x240 rectangle less its cycle per line. */
+static const uint16_t rdp_pixel_cost[2][2][2][2] = {
+   { { { 269, 580 }, { 584,  776 } },    /* 1-cycle */
+     { { 463, 739 }, { 818, 1032 } } },
+   { { { 527, 558 }, { 609,  718 } },    /* 2-cycle */
+     { { 539, 715 }, { 798, 1011 } } }
+};
+/* What a 32-bit colour image adds to each colour access of a pixel: another
+ * two bytes, at what the colour read costs above. */
+#define RDP_COST_WIDE_ACCESS 214u
+
+/* The span buffers move whole groups of this many pixels. */
+#define RDP_SPAN_PIXELS 8
+
+#define RDP_COST_SYNC_PIPE (50u * RDP_COST_CYCLE)
+#define RDP_COST_SYNC_TILE (33u * RDP_COST_CYCLE)
+#define RDP_COST_SYNC_LOAD (25u * RDP_COST_CYCLE)
+
+/* The commands whose state later costs depend on, as last received. */
+struct rdp_time_registers
+{
+   uint32_t other_modes[2];
+   uint32_t scissor[2];
+   uint32_t color_image;
+   uint32_t texture_image;
+};
+
+struct rdp_time
+{
+   struct rdp_time_registers registers;
+   uint32_t cost;       /* accepted, not yet part of busy_until */
+   uint32_t load_cycles; /* of the loads accepted, not yet in DPC_TMEM_BUSY */
+   uint32_t open;       /* commands were accepted after the last Sync Full */
+   mclock_t busy_until; /* when everything accepted is finished */
+   mclock_t counted;    /* the busy counters hold the work up to here */
+   mclock_t next_sync;  /* a Sync Full behind the one DP_INT is queued for; 0: none */
+};
+
+static inline int32_t rdp_time_signed(uint32_t value, unsigned int bits)
+{
+   const uint32_t sign = UINT32_C(1) << (bits - 1);
+   value &= (sign << 1) - 1;
+   return (int32_t)(value ^ sign) - (int32_t)sign;
+}
+
+/* What the pixels [left, right) of one line cost. */
+static inline uint32_t rdp_time_line(uint32_t pixel_cost, int grouped, int left, int right)
+{
+   if (left >= right)
+      return 0;
+   if (grouped)
+   {
+      left &= ~(RDP_SPAN_PIXELS - 1);
+      right = (right + RDP_SPAN_PIXELS - 1) & ~(RDP_SPAN_PIXELS - 1);
+   }
+   return RDP_COST_CYCLE + pixel_cost * (uint32_t)(right - left);
+}
+
+static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, int *grouped)
+{
+   const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
+   const unsigned int size = (r->color_image >> 19) & 3;
+   const unsigned int read = (r->other_modes[1] >> 6) & 1;
+   const unsigned int compare = (r->other_modes[1] >> 4) & 1;
+   const unsigned int update = (r->other_modes[1] >> 5) & 1;
+   uint32_t cost, wide;
+
+   *grouped = cycle_type < 2;
+   /* Copy and Fill write 64 bits a cycle. */
+   if (cycle_type >= 2)
+      return size ? RDP_COST_CYCLE >> (4 - size) : RDP_COST_CYCLE >> 3;
+
+   cost = rdp_pixel_cost[cycle_type][update][compare][read];
+   if (size < 3)
+      return cost;
+   wide = rdp_pixel_cost[0][update][compare][read] + RDP_COST_WIDE_ACCESS * (1 + read);
+   return wide > cost ? wide : cost;
+}
+
+struct rdp_time_clip { int left, right, top, bottom, field, odd; };
+
+static inline struct rdp_time_clip rdp_time_scissor(const struct rdp_time_registers *r)
+{
+   struct rdp_time_clip clip;
+   clip.left   = (r->scissor[0] >> 14) & 0x3ff;
+   clip.top    = (r->scissor[0] >> 2) & 0x3ff;
+   clip.right  = (((r->scissor[1] >> 12) & 0xfff) + 3) >> 2;
+   clip.bottom = ((r->scissor[1] & 0xfff) + 3) >> 2;
+   clip.field  = (r->scissor[1] >> 25) & 1;
+   clip.odd    = (r->scissor[1] >> 24) & 1;
+   return clip;
+}
+
+static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, const uint32_t *w)
+{
+   struct rdp_time_clip clip = rdp_time_scissor(r);
+   int grouped, left, right, top, bottom, lines;
+   const uint32_t pixel = rdp_time_pixel(r, &grouped);
+
+   left = (w[1] >> 14) & 0x3ff;
+   top  = (w[1] >> 2) & 0x3ff;
+   if (grouped)
+   {
+      right  = (((w[0] >> 12) & 0xfff) + 3) >> 2;
+      bottom = ((w[0] & 0xfff) + 3) >> 2;
+   }
+   else /* Copy and Fill include the lower right edge. */
+   {
+      right  = ((w[0] >> 14) & 0x3ff) + 1;
+      bottom = ((w[0] >> 2) & 0x3ff) + 1;
+   }
+   if (left < clip.left)     left = clip.left;
+   if (right > clip.right)   right = clip.right;
+   if (top < clip.top)       top = clip.top;
+   if (bottom > clip.bottom) bottom = clip.bottom;
+   if (top >= bottom)
+      return 0;
+   lines = bottom - top;
+   if (clip.field)
+      lines = (lines + ((top & 1) == clip.odd)) >> 1;
+   return (uint32_t)lines * rdp_time_line(pixel, grouped, left, right);
+}
+
+/* The span of each line is taken between the edges at the line's centre. */
+static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, const uint32_t *w)
+{
+   const struct rdp_time_clip clip = rdp_time_scissor(r);
+   const int yl = rdp_time_signed(w[0], 14);
+   const int ym = rdp_time_signed(w[1] >> 16, 14);
+   const int yh = rdp_time_signed(w[1], 14);
+   const int64_t xl = rdp_time_signed(w[2], 28), dxl = rdp_time_signed(w[3], 30);
+   const int64_t xh = rdp_time_signed(w[4], 28), dxh = rdp_time_signed(w[5], 30);
+   const int64_t xm = rdp_time_signed(w[6], 28), dxm = rdp_time_signed(w[7], 30);
+   const int first = yh >> 2;
+   int grouped, y = first, end = (yl + 3) >> 2;
+   const uint32_t pixel = rdp_time_pixel(r, &grouped);
+   uint32_t cost = 0;
+
+   if (y < clip.top)      y = clip.top;
+   if (end > clip.bottom) end = clip.bottom;
+   for (; y < end; y++)
+   {
+      const int centre = 4 * y + 2;  /* quarter lines, as the vertices are */
+      int64_t major, minor;
+      int left, right;
+
+      if (clip.field && (y & 1) != clip.odd)
+         continue;
+      major = xh + ((dxh * (centre - 4 * first)) >> 2);
+      minor = centre < ym ? xm + ((dxm * (centre - 4 * first)) >> 2)
+                          : xl + ((dxl * (centre - ym)) >> 2);
+      if (major > minor)
+      {
+         const int64_t swap = major;
+         major = minor;
+         minor = swap;
+      }
+      if (major >= (int64_t)clip.right << 16 || minor < (int64_t)clip.left << 16)
+         continue;
+      left  = major < (int64_t)clip.left << 16 ? clip.left : (int)(major >> 16);
+      right = minor >= (int64_t)clip.right << 16 ? clip.right : (int)(minor >> 16) + 1;
+      cost += rdp_time_line(pixel, grouped, left, right);
+   }
+   return cost;
+}
+
+/* A load moves 64 bits a cycle into TMEM, with a cycle for each line. A
+ * palette load writes one entry, four times over, a cycle. */
+static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigned int op, const uint32_t *w)
+{
+   const unsigned int size = (r->texture_image >> 19) & 3;
+   const unsigned int sl = (w[0] >> 12) & 0xfff, tl = w[0] & 0xfff;
+   const unsigned int sh = (w[1] >> 12) & 0xfff, th = w[1] & 0xfff;
+   uint32_t texels, lines = 1;
+
+   if (op == 0x33) /* Load Block: whole texels, th is dxt */
+   {
+      texels = (sh - sl + 1) & 0xfff;
+      if (texels > 2048)
+         return 0;
+   }
+   else
+   {
+      if (sh < sl || (th >> 2) < (tl >> 2))
+         return 0;
+      texels = (sh >> 2) - (sl >> 2) + 1;
+      if (op == 0x30)
+         return (1 + texels) * RDP_COST_CYCLE;
+      lines = (th >> 2) - (tl >> 2) + 1;
+   }
+   return lines * (1 + (((texels << size) + 15) >> 4)) * RDP_COST_CYCLE;
+}
+
+/* The cost of one command, given whole; keeps the registers up to date. */
+static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, const uint32_t *w)
+{
+   /* Doublewords, which the RDP reads one a cycle. */
+   static const uint8_t length[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
+   const unsigned int op = (w[0] >> 24) & 63;
+
+   switch (op)
+   {
+      case 0x08: case 0x09: case 0x0a: case 0x0b:
+      case 0x0c: case 0x0d: case 0x0e: case 0x0f:
+         return length[op - 8] * RDP_COST_CYCLE + rdp_time_triangle(r, w);
+      case 0x24: case 0x25: /* Texture Rectangle, and flipped */
+         return 2 * RDP_COST_CYCLE + rdp_time_rectangle(r, w);
+      case 0x36: /* Fill Rectangle */
+         return RDP_COST_CYCLE + rdp_time_rectangle(r, w);
+      case 0x26: return RDP_COST_SYNC_LOAD;
+      case 0x27: return RDP_COST_SYNC_PIPE;
+      case 0x28: return RDP_COST_SYNC_TILE;
+      case 0x30: case 0x33: case 0x34:
+         return RDP_COST_CYCLE + rdp_time_load(r, op, w);
+      case 0x2d: r->scissor[0] = w[0]; r->scissor[1] = w[1]; break;
+      case 0x2f: r->other_modes[0] = w[0]; r->other_modes[1] = w[1]; break;
+      case 0x3d: r->texture_image = w[0]; break;
+      case 0x3f: r->color_image = w[0]; break;
+      default: break;
+   }
+   return RDP_COST_CYCLE;
+}
+
+/* For the renderer, on the emulation thread while it takes a list. With the
+ * model off the renderer raises the DP interrupt itself. */
+int rdp_time_enabled(void);
+/* Each whole command, before the renderer has it; Sync Full included. */
+void rdp_time_command(const uint32_t *words);
+/* After rdp_time_command for a Sync Full, in place of raising the interrupt. */
+void rdp_time_sync_full(void);
+/* The list has been taken. */
+void rdp_time_list_end(void);
+
+/* Brings DPC_BUFBUSY, DPC_PIPEBUSY and DPC_TMEM_BUSY up to now. They count
+ * RCP cycles of work; a load's count from the start of the work in progress. */
+void rdp_time_count(struct rdp_core *dp);
+
+/* The DP_INT event: work up to a Sync Full is finished. */
+void rdp_time_finished(struct rdp_core *dp);
+
+/* Savestate payload ("PRDT", docs/SAVESTATE_FORMAT.md). */
+#define RDP_TIME_SAVE_SIZE 60u
+
+static inline void rdp_time_put(unsigned char *p, uint32_t v)
+{
+   p[0] = v & 0xff; p[1] = (v >> 8) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 24) & 0xff;
+}
+
+static inline uint32_t rdp_time_get(const unsigned char *p)
+{
+   return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void rdp_time_save(const struct rdp_time *time, unsigned char *payload)
+{
+   rdp_time_put(payload +  0, time->registers.other_modes[0]);
+   rdp_time_put(payload +  4, time->registers.other_modes[1]);
+   rdp_time_put(payload +  8, time->registers.scissor[0]);
+   rdp_time_put(payload + 12, time->registers.scissor[1]);
+   rdp_time_put(payload + 16, time->registers.color_image);
+   rdp_time_put(payload + 20, time->registers.texture_image);
+   rdp_time_put(payload + 24, time->cost);
+   rdp_time_put(payload + 28, time->open);
+   rdp_time_put(payload + 32, (uint32_t)(uint64_t)time->busy_until);
+   rdp_time_put(payload + 36, (uint32_t)((uint64_t)time->busy_until >> 32));
+   rdp_time_put(payload + 40, (uint32_t)(uint64_t)time->next_sync);
+   rdp_time_put(payload + 44, (uint32_t)((uint64_t)time->next_sync >> 32));
+   rdp_time_put(payload + 48, (uint32_t)(uint64_t)time->counted);
+   rdp_time_put(payload + 52, (uint32_t)((uint64_t)time->counted >> 32));
+   rdp_time_put(payload + 56, time->load_cycles);
+}
+
+/* payload NULL: a state without the chunk, nothing in progress. */
+static inline void rdp_time_load_state(struct rdp_time *time, const unsigned char *payload)
+{
+   memset(time, 0, sizeof(*time));
+   if (!payload)
+      return;
+   time->registers.other_modes[0] = rdp_time_get(payload + 0);
+   time->registers.other_modes[1] = rdp_time_get(payload + 4);
+   time->registers.scissor[0]     = rdp_time_get(payload + 8);
+   time->registers.scissor[1]     = rdp_time_get(payload + 12);
+   time->registers.color_image    = rdp_time_get(payload + 16);
+   time->registers.texture_image  = rdp_time_get(payload + 20);
+   time->cost       = rdp_time_get(payload + 24);
+   time->open       = rdp_time_get(payload + 28);
+   time->busy_until = (mclock_t)(rdp_time_get(payload + 32) | ((uint64_t)rdp_time_get(payload + 36) << 32));
+   time->next_sync  = (mclock_t)(rdp_time_get(payload + 40) | ((uint64_t)rdp_time_get(payload + 44) << 32));
+   time->counted    = (mclock_t)(rdp_time_get(payload + 48) | ((uint64_t)rdp_time_get(payload + 52) << 32));
+   time->load_cycles = rdp_time_get(payload + 56);
+}
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

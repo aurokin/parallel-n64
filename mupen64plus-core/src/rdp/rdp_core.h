@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "fb.h"
+#include "rdp_time.h"
 
 #ifndef DPC_REG
 #define DPC_REG(a)   ((a & 0xffff) >> 2)
@@ -101,6 +102,11 @@ struct rdp_core
     uint32_t dpc_clock_last_count;
     uint8_t dpc_clock_phase; /* Thirds of an RCP cycle. */
 
+    /* Set once at content load (main/device_time.h): Sync Full takes the time
+     * rdp_time.h gives it. Clear, it is immediate. */
+    uint8_t device_time;
+    struct rdp_time time;
+
     struct fb fb;
 
     struct r4300_core* r4300;
@@ -132,7 +138,7 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 int read_dps_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_dps_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
-/* RDP time is not modelled: a graphics task's drawing is done when the RSP has
+/* Without device_time RDP time is not modelled: a graphics task's drawing is done when the RSP has
  * written its commands. For titles that need it to take time
  * (ROM_PARAMS.rdp_field_floor) the task's DP interrupt comes no earlier than
  * one video field after the task started; a task that takes longer is not

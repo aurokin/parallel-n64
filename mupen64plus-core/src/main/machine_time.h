@@ -38,6 +38,7 @@ static inline void machine_time_apply(struct device *dev, const struct device_ti
    dev->si.device_time = (sw->members & DEVICE_TIME_SI) != 0;
    dev->vi.device_time = (sw->members & DEVICE_TIME_VI) != 0;
    dev->ai.device_time = (sw->members & DEVICE_TIME_AI) != 0;
+   dev->dp.device_time = (sw->members & DEVICE_TIME_DP) != 0;
    savestate_accurate_timing = sw->accurate ? ACCURATE_TIMING_MEMBERS : 0;
 }
 

@@ -4,6 +4,7 @@
 #include "rdp_init_policy.hpp"
 #include "rdp_rdram_access.hpp"
 #include "ri/rdram_guard.h"
+#include "rdp/rdp_time.h"
 #include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
 #include "rdp_hires_dump_writer.hpp"
@@ -381,7 +382,15 @@ void process_commands()
 			rdram_guard_retire();
 		}
 	};
+	const bool timed = rdp_time_enabled();
+	if (timed)
+		hooks.observe_command = [](void *, const uint32_t *words) { rdp_time_command(words); };
 	hooks.raise_dp_interrupt = [](void *) {
+		if (rdp_time_enabled())
+		{
+			rdp_time_sync_full();
+			return;
+		}
 		*gfx_info.MI_INTR_REG |= DP_INTERRUPT;
 		gfx_info.CheckInterrupts();
 	};
@@ -407,6 +416,8 @@ void process_commands()
 
 	cmd_cur = state.cmd_cur;
 	cmd_ptr = state.cmd_ptr;
+	if (timed)
+		rdp_time_list_end();
 	rdram_guard_end_ingest();
 }
 

@@ -3,9 +3,9 @@
  *
  * Off, the option must leave today's behaviour untouched: for every spelling
  * of the three variables the result equals device_time_switches(). On, it
- * must set exactly the documented switches, PI device time with the RSP time
- * slice and stall timing, and leave the other members to the variables:
- * the same result as naming "pi" in PARALLEL_N64_DEVICE_TIME. */
+ * must set exactly the documented switches, PI and RDP device time with the RSP
+ * time slice and stall timing, and leave the other members to the variables:
+ * the same result as naming "pi" and "dp" in PARALLEL_N64_DEVICE_TIME. */
 #include "main/device_time.h"
 #undef NDEBUG
 #include <assert.h>
@@ -27,16 +27,16 @@ static int same(struct device_time_switches a, struct device_time_switches b)
       a.pi_implied == b.pi_implied && a.pi_refused == b.pi_refused && a.accurate == b.accurate;
 }
 
-/* PARALLEL_N64_DEVICE_TIME with "pi" added, as a user of the variable would
- * write it: unchanged when it already names the PI ("1" and "all" are whole
- * values and cannot take a list), "pi" when unset or empty. */
-static const char *with_pi(const char *device_time, char *buffer, size_t size)
+/* PARALLEL_N64_DEVICE_TIME with "pi" and "dp" added, as a user of the variable
+ * would write it: unchanged when it already names both ("1" and "all" are
+ * whole values and cannot take a list). */
+static const char *with_option_members(const char *device_time, char *buffer, size_t size)
 {
-   if (device_time_members(device_time) & DEVICE_TIME_PI)
+   if ((device_time_members(device_time) & ACCURATE_TIMING_MEMBERS) == ACCURATE_TIMING_MEMBERS)
       return device_time;
    if (!device_time || !*device_time)
-      return "pi";
-   snprintf(buffer, size, "%s,pi", device_time);
+      return "pi,dp";
+   snprintf(buffer, size, "%s,pi,dp", device_time);
    return buffer;
 }
 
@@ -53,10 +53,10 @@ int main(void)
    assert(!accurate_timing_enabled("enabled "));
    assert(accurate_timing_enabled("enabled"));
 
-   /* The documented set: PI device time, the slice and stalls, nothing else. */
-   assert(ACCURATE_TIMING_MEMBERS == DEVICE_TIME_PI);
+   /* The documented set: PI and RDP device time, the slice and stalls, nothing else. */
+   assert(ACCURATE_TIMING_MEMBERS == (DEVICE_TIME_PI | DEVICE_TIME_DP));
    on = accurate_timing_switches(1, NULL, NULL, NULL);
-   assert(on.members == DEVICE_TIME_PI && on.timeslice == 1 && on.stalls == 1);
+   assert(on.members == ACCURATE_TIMING_MEMBERS && on.timeslice == 1 && on.stalls == 1);
    assert(on.accurate == 1 && on.pi_implied == 1 && on.pi_refused == 0);
 
    for (d = 0; d < COUNT(device_times); d++)
@@ -73,20 +73,20 @@ int main(void)
             assert(same(off, env));
             assert(off.accurate == 0);
 
-            /* On: the variables' members plus the PI, the slice and stalls
+            /* On: the variables' members plus the option's, the slice and stalls
              * always on, and an explicit RSP off refused as beside "pi". */
             on = accurate_timing_switches(1, dt, sl, st);
             assert(on.accurate == 1);
-            assert(on.members == (env.members | DEVICE_TIME_PI));
+            assert(on.members == (env.members | ACCURATE_TIMING_MEMBERS));
             assert(on.timeslice == 1 && on.stalls == 1);
-            as_pi = device_time_switches(with_pi(dt, buffer, sizeof(buffer)), sl, st);
+            as_pi = device_time_switches(with_option_members(dt, buffer, sizeof(buffer)), sl, st);
             as_pi.accurate = 1;
             assert(same(on, as_pi));
          }
 
    /* The variables still add a member the option does not carry. */
    on = accurate_timing_switches(1, "vi", NULL, NULL);
-   assert(on.members == (DEVICE_TIME_PI | DEVICE_TIME_VI));
+   assert(on.members == (ACCURATE_TIMING_MEMBERS | DEVICE_TIME_VI));
    /* ... and cannot take the RSP timing away. */
    on = accurate_timing_switches(1, NULL, "0", "0");
    assert(on.timeslice == 1 && on.stalls == 1 && on.pi_refused == 1);

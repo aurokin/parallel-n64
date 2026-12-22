@@ -20,6 +20,9 @@ struct CommandIngestHooks
 	bool frontend_available = false;
 	void *userdata = nullptr;
 
+	// Every complete command, with or without a renderer: what the machine
+	// sees of the list must not depend on one.
+	void (*observe_command)(void *userdata, const uint32_t *words) = nullptr;
 	void (*enqueue_command)(void *userdata, unsigned num_words, const uint32_t *words) = nullptr;
 	uint64_t (*signal_timeline)(void *userdata) = nullptr;
 	void (*wait_for_timeline)(void *userdata, uint64_t timeline) = nullptr;
@@ -105,6 +108,8 @@ inline void process_command_ingest(CommandIngestState &state,
 			return;
 		}
 
+		if (hooks.observe_command)
+			hooks.observe_command(hooks.userdata, &state.cmd_data[2 * state.cmd_cur]);
 		if (command >= 8 && hooks.frontend_available && hooks.enqueue_command)
 			hooks.enqueue_command(hooks.userdata, cmd_length * 2, &state.cmd_data[2 * state.cmd_cur]);
 

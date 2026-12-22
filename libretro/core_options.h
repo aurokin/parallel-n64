@@ -51,9 +51,9 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       "Game Speed (Restart)",
       NULL,
       "Full speed: games run at full speed, even where the console slowed down. "
-      "N64 speed: cartridge loading and the graphics/audio processor take the time they took on the console, "
+      "N64 speed: cartridge loading, the graphics/audio processor and drawing take about the time they took on the console, "
       "so much of its slowdown and its load times return. Needs about twice the CPU work. "
-      "Not everything is timed yet: it covers cartridge transfers (PI bus) and the RSP's run time and stalls, "
+      "Not everything is timed yet: it covers cartridge transfers (PI bus), the RSP's run time and stalls and the RDP's drawing time, "
       "but not the CPU's own memory delays, controller (SI), audio (AI) or video (VI) timing.",
       NULL,
       NULL,

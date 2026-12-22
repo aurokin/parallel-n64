@@ -22,13 +22,13 @@
 
 #include <string.h>
 
-/* Device time: how long the PI, SI, AI and VI take, from hardware state.
+/* Device time: how long the PI, SI, AI, VI and RDP take, from hardware state.
  *
  * DEVELOPMENT SWITCH; the accurate-timing core option below turns a vetted
- * subset of it on for users. Each of the four devices carries a
+ * subset of it on for users. Each of the five devices carries a
  * `device_time` flag, set once when content loads from the environment
  * variable PARALLEL_N64_DEVICE_TIME: "1" or "all" for every device, or a
- * comma-separated list of pi, si, ai and vi. With its flag clear a device
+ * comma-separated list of pi, si, ai, vi and dp. With its flag clear a device
  * keeps the durations and per-game tables it has always had, so each
  * device's effect can be told apart on the integration branch. The flags
  * and everything they keep alive are deleted when the timing epoch lands.
@@ -56,12 +56,13 @@ enum
    DEVICE_TIME_SI  = 2,
    DEVICE_TIME_AI  = 4,
    DEVICE_TIME_VI  = 8,
-   DEVICE_TIME_ALL = 15
+   DEVICE_TIME_DP  = 16,  /* the RDP (rdp/rdp_time.h) */
+   DEVICE_TIME_ALL = 31
 };
 
 static inline unsigned int device_time_members(const char *setting)
 {
-   static const char names[4][3] = { "pi", "si", "ai", "vi" };
+   static const char names[5][3] = { "pi", "si", "ai", "vi", "dp" };
    unsigned int members = 0, i;
 
    if (!setting)
@@ -72,7 +73,7 @@ static inline unsigned int device_time_members(const char *setting)
    while (*setting)
    {
       const size_t length = strcspn(setting, ",");
-      for (i = 0; i < 4; i++)
+      for (i = 0; i < 5; i++)
          if (length == 2 && !memcmp(setting, names[i], 2))
             members |= 1u << i;
       setting += length;
@@ -134,11 +135,11 @@ static inline struct device_time_switches device_time_switches(
  * default and read once at content load. It is a user option, not a
  * development switch (ADR-0026's 2026-12-16 amendment), and turns on
  * ACCURATE_TIMING_MEMBERS through the same rule as the environment: with
- * "pi" that is PI device time, the RSP time slice and its stall timing, the
- * set whose cause and cost are known. The si, ai and vi members are not in
+ * "pi" and "dp" that is PI device time, the RSP time slice and its stall
+ * timing, and RDP time, the set whose cause and cost are known. The si, ai and vi members are not in
  * it: each has a title that fails under it or no evidence yet, and the option
  * must not knowingly break a title (vi waits on Cruis'n Exotica). */
-#define ACCURATE_TIMING_MEMBERS DEVICE_TIME_PI
+#define ACCURATE_TIMING_MEMBERS (DEVICE_TIME_PI | DEVICE_TIME_DP)
 
 /* The option's value as the frontend reports it: on only for "enabled". */
 static inline int accurate_timing_enabled(const char *value)

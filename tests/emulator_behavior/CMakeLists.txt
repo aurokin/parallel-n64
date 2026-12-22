@@ -1573,6 +1573,7 @@ add_executable(emu_unit_rsp_completion_irq_test
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_time.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
@@ -1584,6 +1585,23 @@ target_include_directories(emu_unit_rsp_completion_irq_test PRIVATE
 target_compile_definitions(emu_unit_rsp_completion_irq_test PRIVATE M64P_CORE_PROTOTYPES)
 target_compile_features(emu_unit_rsp_completion_irq_test PRIVATE c_std_99)
 add_test(NAME emu.unit.rsp_completion_irq COMMAND emu_unit_rsp_completion_irq_test)
+
+add_executable(emu_unit_rdp_time_test
+  emu_unit_rdp_time_test.c
+  support/cpu_time_model_off.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_time.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
+target_include_directories(emu_unit_rdp_time_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_definitions(emu_unit_rdp_time_test PRIVATE M64P_CORE_PROTOTYPES)
+target_compile_features(emu_unit_rdp_time_test PRIVATE c_std_99)
+add_test(NAME emu.unit.rdp_time COMMAND emu_unit_rdp_time_test)
 
 add_executable(emu_unit_recomp_block_end_test
   emu_unit_recomp_block_end_test.c
@@ -1753,7 +1771,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
     ${CPU_HARNESS_CORE}/ri/rdram_detection_hack.c ${CPU_HARNESS_CORE}/ri/rdram_guard.c
     ${CPU_HARNESS_CORE}/vi/vi_controller.c
-    ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/fb.c
+    ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/rdp_time.c ${CPU_HARNESS_CORE}/rdp/fb.c
     ${CPU_HARNESS_CORE}/rsp/rsp_core.c ${CPU_HARNESS_CORE}/rsp/rsp_state.c
     ${CPU_HARNESS_CORE}/ai/ai_controller.c
     ${CPU_HARNESS_CORE}/pi/pi_controller.c ${CPU_HARNESS_CORE}/pi/sram.c

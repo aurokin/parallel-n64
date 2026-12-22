@@ -97,6 +97,11 @@ static int update_dpc_status(struct rdp_core* dp, uint32_t w)
    if (w & DPC_STATUS_SET_FLUSH) dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_FLUSH;
 
    /* clear hardware counters */
+   if (dp->device_time && (w & (DPC_STATUS_CLR_TMEM_CTR | DPC_STATUS_CLR_PIPE_CTR | DPC_STATUS_CLR_CMD_CTR)))
+   {
+      cp0_update_count();
+      rdp_time_count(dp);
+   }
    if (w & DPC_STATUS_CLR_TMEM_CTR)  dp->dpc_regs[DPC_TMEM_REG]     = 0;
    if (w & DPC_STATUS_CLR_PIPE_CTR)  dp->dpc_regs[DPC_PIPEBUSY_REG] = 0;
    if (w & DPC_STATUS_CLR_CMD_CTR)   dp->dpc_regs[DPC_BUFBUSY_REG]  = 0;
@@ -131,6 +136,7 @@ void poweron_rdp(struct rdp_core* dp)
     dp->dpc_cpu_clock = 0;
     dp->dpc_clock_last_count = r4300_cp0_regs()[CP0_COUNT_REG];
     dp->dpc_clock_phase = 0;
+    rdp_time_load_state(&dp->time, NULL);
     poweron_fb(&dp->fb);
 }
 
@@ -147,6 +153,11 @@ int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value)
         rdp_sync_clock(dp, r4300_cp0_regs()[CP0_COUNT_REG]);
         *value = dp->dpc_cpu_clock;
         return 0;
+    }
+    if (dp->device_time && (reg == DPC_BUFBUSY_REG || reg == DPC_PIPEBUSY_REG || reg == DPC_TMEM_REG))
+    {
+        cp0_update_count();
+        rdp_time_count(dp);
     }
     *value = (reg < DPC_REGS_COUNT) ? dp->dpc_regs[reg] : 0u;
 
@@ -194,6 +205,8 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
          if (dp->sp->timeslice) {
             if (!(dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE))
                process_sliced_list(dp);
+         } else if (dp->device_time) {
+            gfx.processRDPList();
          } else {
             gfx.processRDPList();
             signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
@@ -231,5 +244,7 @@ int write_dps_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 
 void rdp_interrupt_event(struct rdp_core* dp)
 {
+   if (dp->device_time)
+      rdp_time_finished(dp);
    raise_rcp_interrupt(dp->r4300, MI_INTR_DP);
 }

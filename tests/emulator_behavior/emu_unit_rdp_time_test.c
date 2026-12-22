@@ -1,0 +1,343 @@
+/* RDP time (rdp/rdp_time.h): what a command list costs, held to published
+ * console timings, and when the machine sees a Sync Full. */
+#undef NDEBUG
+#include <assert.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <boolean.h>
+#include "api/m64p_types.h"
+#include "main/device.h"
+#include "main/rom.h"
+#include "plugin/plugin.h"
+#include "rdp/rdp_core.h"
+#include "rsp/rsp_core.h"
+#include "r4300/cp0_private.h"
+#include "r4300/exception.h"
+#include "r4300/interrupt.h"
+#include "r4300/r4300.h"
+#include "r4300/tlb.h"
+
+struct device g_dev;
+rom_params ROM_PARAMS;
+gfx_plugin_functions gfx;
+uint32_t g_cp0_regs[CP0_REGS_COUNT];
+uint32_t g_cp0_regs_hi[CP0_REGS_COUNT];
+uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
+unsigned int tlb_extended_entries;
+void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
+struct precomp_instr *PC;
+uint32_t skip_jump, next_interrupt, last_addr;
+unsigned int dyna_interp, count_per_op = 2, r4300emu = CORE_INTERPRETER;
+int stop, reset_hard_job, g_gs_vi_counter;
+tlb tlb_e[32];
+static struct precomp_instr current;
+static unsigned warnings;
+
+void DebugMessage(int level, const char *message, ...) { (void)message; warnings += level <= M64MSG_WARNING; }
+void cp0_update_count(void) {}
+uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
+uint32_t *r4300_pc(void) { return &current.addr; }
+void exception_general(void) { g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
+void generic_jump_to(uint32_t address) { current.addr = address; }
+void dyna_jump(void) {}
+void dyna_stop(void) {}
+void invalidate_r4300_cached_code(uint32_t address, size_t size) { (void)address; (void)size; }
+void init_blocks(void) {}
+void free_blocks(void) {}
+void reset_hard(void) {}
+int retro_return(bool flipping) { (void)flipping; return 0; }
+void pifbootrom_hle_execute(struct device *dev) { (void)dev; }
+int vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; return 1; }
+void vi_restart(struct vi_controller *vi) { (void)vi; }
+void si_end_of_dma_event(struct si_controller *si) { (void)si; }
+void si_drop_transfer(struct si_controller *si) { (void)si; }
+void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
+void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
+#define FIELD 700000u
+unsigned int vi_field_count(const struct vi_controller *vi) { (void)vi; return FIELD; }
+void poweron_fb(struct fb *fb) { (void)fb; }
+void mi_repeat_mode_changed(struct r4300_core *r4300) { (void)r4300; }
+void rsp_sync(struct rsp_core *sp) { (void)sp; }
+void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void rsp_interrupt_event(struct rsp_core *sp) { (void)sp; }
+void rsp_slice_event(struct rsp_core *sp) { (void)sp; }
+
+/* What the renderer does with a list: every command, Sync Full (0x29) last. */
+static const uint32_t (*list)[2];
+static unsigned list_length;
+static void process_list(void)
+{
+    unsigned i;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_PIPE_BUSY | DPC_STATUS_START_GCLK;
+    for (i = 0; i < list_length; i++) {
+        rdp_time_command(list[i]);
+        if ((list[i][0] >> 24 & 63) == 0x29) {
+            g_dev.dp.dpc_regs[DPC_STATUS_REG] &= ~(DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY | DPC_STATUS_START_GCLK);
+            rdp_time_sync_full();
+        }
+    }
+    rdp_time_list_end();
+}
+
+static void submit(const uint32_t (*commands)[2], unsigned length)
+{
+    list = commands;
+    list_length = length;
+    write_dpc_regs(&g_dev.dp, 0x0410000c - 0x8, 0x1000, 0xffffffffu); /* DPC_END */
+}
+
+static void reset(void)
+{
+    memset(&g_dev, 0, sizeof g_dev);
+    memset(g_cp0_regs, 0, sizeof g_cp0_regs);
+    g_cp0_regs[CP0_COUNT_REG] = 100;
+    g_cp0_regs[CP0_STATUS_REG] = UINT32_C(0x0400);
+    PC = &current;
+    skip_jump = 0;
+    warnings = 0;
+    init_interrupt();
+    remove_event(SPECIAL_INT);
+    init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+    g_dev.dp.device_time = 1;
+    poweron_rdp(&g_dev.dp);
+    gfx.processRDPList = process_list;
+}
+
+/* 320x240 at 16 bits, scissored to itself. `z`: 1 compare, 2 update. */
+static struct rdp_time_registers screen(unsigned cycle_type, unsigned read, unsigned z)
+{
+    struct rdp_time_registers r;
+    memset(&r, 0, sizeof r);
+    r.other_modes[0] = 0x2f000000u | cycle_type << 20;
+    r.other_modes[1] = read << 6 | z << 4;
+    r.scissor[0] = 0x2d000000u;
+    r.scissor[1] = (320u * 4) << 12 | (240u * 4);
+    r.color_image = 0x3f000000u | 2u << 19 | 319;
+    return r;
+}
+
+static const uint32_t full_rectangle[2] = { 0x36000000u | (320u * 4) << 12 | (240u * 4), 0 };
+
+/* Thar0's RDP-Timing-Tests, sample_results.txt, average PIPEBUSY time in
+ * nanoseconds: colour and depth images in separate banks, every pixel passing;
+ * with the VI on where the results have it (no depth, compare and update). */
+static void rectangles_take_what_a_console_takes(void)
+{
+    static const struct { unsigned cycle_type, read, z, ns; } measured[] = {
+        { 0, 0, 0, 1295902 }, { 0, 1, 0, 2785640 }, { 1, 0, 0, 2532041 }, { 1, 1, 0, 2682527 },
+        { 0, 0, 1, 2805074 }, { 0, 1, 1, 3726876 }, { 1, 0, 1, 2928314 }, { 1, 1, 1, 3452346 },
+        { 0, 0, 2, 2226264 }, { 0, 1, 2, 3551613 }, { 1, 0, 2, 2591184 }, { 1, 1, 2, 3434876 },
+        { 0, 0, 3, 3931665 }, { 0, 1, 3, 4957282 }, { 1, 0, 3, 3836456 }, { 1, 1, 3, 4856365 },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {
+        struct rdp_time_registers r = screen(measured[i].cycle_type, measured[i].read, measured[i].z);
+        const uint64_t ns = (uint64_t)rdp_time_command_cost(&r, full_rectangle) * 16 / RDP_COST_CYCLE;
+        const uint64_t off = ns > measured[i].ns ? ns - measured[i].ns : measured[i].ns - ns;
+        if (off * 200 > measured[i].ns) {
+            fprintf(stderr, "case %u: %u ns, measured %u\n", i, (unsigned)ns, measured[i].ns);
+            assert(0);
+        }
+    }
+}
+
+static uint32_t cycles(struct rdp_time_registers r, const uint32_t *words)
+{
+    return rdp_time_command_cost(&r, words) / RDP_COST_CYCLE;
+}
+
+static void geometry(void)
+{
+    struct rdp_time_registers r = screen(0, 1, 3), fill = screen(3, 0, 0);
+    /* Right-angled: (32,16) to (32,80) down the major edge, 64 pixels wide
+     * at the bottom; the minor edge is one line, so ym = yl. */
+    static const uint32_t triangle[8] = {
+        0x08800000u | 80 * 4, (80u * 4) << 16 | 16 * 4,
+        0, 0, 32u << 16, 0, 32u << 16, 1u << 16
+    };
+    uint32_t moved[8], area, whole;
+
+    /* Half of its 64x64 box, the partial groups of eight pixels at the
+     * slanted edge (four pixels a line on average) and the line cycles. */
+    area = cycles(r, triangle);
+    whole = (64 * 64 / 2 + 64 * 4) * 1032 / 256;
+    assert(area > whole * 97 / 100 && area < whole * 107 / 100);
+
+    /* Off the right of the screen only the command is left. */
+    memcpy(moved, triangle, sizeof moved);
+    moved[4] = moved[6] = 400u << 16;
+    assert(cycles(r, moved) == 4);
+    /* Half the lines of an interlaced scissor. */
+    r.scissor[1] |= 1u << 25;
+    assert(cycles(r, triangle) > area * 45 / 100 && cycles(r, triangle) < area * 55 / 100);
+
+    /* Fill writes four 16-bit pixels a cycle and includes the last line. */
+    {
+        static const uint32_t clear[2] = { 0x36000000u | (319u * 4) << 12 | (239u * 4), 0 };
+        assert(cycles(fill, clear) == 1 + 240 * (1 + 80));
+    }
+}
+
+static void loads(void)
+{
+    struct rdp_time_registers r = screen(0, 0, 0);
+    static const uint32_t block[2] = { 0x33000000u, 7u << 24 | 2047u << 12 };        /* 2048 texels */
+    static const uint32_t tile[2] = { 0x34000000u, 7u << 24 | (31u * 4) << 12 | (31u * 4) }; /* 32x32 */
+    static const uint32_t palette[2] = { 0x30000000u, 7u << 24 | (255u * 4) << 12 };
+    r.texture_image = 0x3d000000u | 2u << 19;
+    assert(cycles(r, block) == 1 + 1 + 4096 / 8);
+    assert(cycles(r, tile) == 1 + 32 * (1 + 8));
+    assert(cycles(r, palette) == 1 + 1 + 256);
+}
+
+static void run_to(int type)
+{
+    assert(get_next_event_type() == type);
+    g_cp0_regs[CP0_COUNT_REG] = get_event(type);
+    gen_interrupt();
+}
+
+#define DP_PENDING (g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_DP)
+#define BUSY (g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_PIPE_BUSY)
+#define SCREEN { 0x2f000000u, 0 }, { 0x2d000000u, (320u * 4) << 12 | (240u * 4) }, { 0x3f10013fu, 0 }
+#define FULL { 0x36000000u | (320u * 4) << 12 | (240u * 4), 0 }
+#define SYNC_FULL { 0x29000000u, 0 }
+/* One rectangle in Count ticks (three quarters of an RCP cycle). */
+#define FRAME_TICKS (1295902u / 1000 * 46875 / 1000)
+
+static const uint32_t frame[][2] = { SCREEN, FULL, SYNC_FULL };
+
+static void sync_full_waits_for_the_work(void)
+{
+    uint32_t due;
+    reset();
+    submit(frame, 5);
+    assert(!DP_PENDING && BUSY);
+    due = get_event(DP_INT) - 100;
+    assert(due > FRAME_TICKS * 99 / 100 && due < FRAME_TICKS * 101 / 100);
+    run_to(DP_INT);
+    assert(DP_PENDING && !BUSY && !has_interrupt_event(DP_INT));
+
+    /* The RDP works through a list as it arrives: what was sent earlier is
+     * under way or done when the Sync Full comes. */
+    reset();
+    submit(frame, 4);
+    assert(BUSY && !has_interrupt_event(DP_INT));
+    g_cp0_regs[CP0_COUNT_REG] += FRAME_TICKS / 2;
+    submit(frame + 4, 1);
+    assert(get_event(DP_INT) - 100 <= due + 1);
+}
+
+static void two_frames_queued(void)
+{
+    uint32_t first;
+    reset();
+    submit(frame, 5);
+    first = get_event(DP_INT);
+    submit(frame, 5);
+    run_to(DP_INT);
+    assert(DP_PENDING && BUSY);
+    g_dev.r4300.mi.regs[MI_INTR_REG] &= ~MI_INTR_DP;
+    assert(get_event(DP_INT) - first > FRAME_TICKS * 99 / 100);
+    run_to(DP_INT);
+    assert(DP_PENDING && !BUSY && !has_interrupt_event(DP_INT));
+    assert(!warnings);
+
+    /* Work behind the Sync Full keeps the pipe busy past its interrupt. */
+    reset();
+    submit(frame, 5);
+    submit(frame, 4);
+    run_to(DP_INT);
+    assert(DP_PENDING && BUSY);
+}
+
+static uint32_t dpc(uint32_t reg)
+{
+    uint32_t value;
+    read_dpc_regs(&g_dev.dp, 0x04100000 + reg * 4, &value);
+    return value;
+}
+
+/* The counters run while there is work, stop with it, and are cleared alone. */
+static void busy_counters(void)
+{
+    static const uint32_t with_load[][2] = {
+        SCREEN, { 0x3d100000u, 0 }, { 0x33000000u, 7u << 24 | 2047u << 12 }, FULL, SYNC_FULL };
+    const uint32_t screen_cycles = 1295902u / 16;
+    uint32_t end, pipe;
+    reset();
+    submit(with_load, 7);
+    end = get_event(DP_INT);
+    assert(!dpc(DPC_PIPEBUSY_REG));
+    g_cp0_regs[CP0_COUNT_REG] = 100 + 3000; /* 4000 RCP cycles */
+    assert(dpc(DPC_PIPEBUSY_REG) == 4000 && dpc(DPC_BUFBUSY_REG) == 4000);
+    assert(dpc(DPC_TMEM_REG) == 1 + 1 + 4096 / 8);
+    write_dpc_regs(&g_dev.dp, 0x0410000c, DPC_STATUS_CLR_PIPE_CTR, 0xffffffffu);
+    assert(!dpc(DPC_PIPEBUSY_REG) && dpc(DPC_BUFBUSY_REG) == 4000);
+    run_to(DP_INT);
+    pipe = dpc(DPC_PIPEBUSY_REG);
+    assert(pipe + 4000 > screen_cycles * 99 / 100 + 514 && pipe + 4000 < screen_cycles * 101 / 100 + 514);
+    /* Idle, and then new work: the gap is not counted. */
+    g_cp0_regs[CP0_COUNT_REG] = end + 50000;
+    assert(dpc(DPC_PIPEBUSY_REG) == pipe);
+    submit(frame, 1);
+    g_cp0_regs[CP0_COUNT_REG] += 50000;
+    assert(dpc(DPC_PIPEBUSY_REG) == pipe + 1);
+}
+
+static void state_round_trip(void)
+{
+    unsigned char payload[RDP_TIME_SAVE_SIZE], again[RDP_TIME_SAVE_SIZE];
+    struct rdp_time restored;
+    reset();
+    submit(frame, 5);
+    submit(frame, 5);
+    submit(frame, 4);
+    assert(g_dev.dp.time.next_sync && g_dev.dp.time.open);
+    rdp_time_save(&g_dev.dp.time, payload);
+    memset(&restored, 0xff, sizeof restored);
+    rdp_time_load_state(&restored, payload);
+    rdp_time_save(&restored, again);
+    assert(!memcmp(payload, again, sizeof payload));
+    assert(restored.busy_until == g_dev.dp.time.busy_until && restored.next_sync == g_dev.dp.time.next_sync);
+    rdp_time_load_state(&restored, NULL);
+    assert(!restored.busy_until && !restored.next_sync && !restored.open);
+}
+
+/* A title whose graphics tasks take at least a field: the later of the two. */
+static void title_floor(void)
+{
+    uint32_t due;
+    reset();
+    submit(frame, 5);
+    due = get_event(DP_INT);
+    reset();
+    ROM_PARAMS.rdp_field_floor = 1;
+    rdp_graphics_task_started(0);
+    submit(frame, 5);
+    assert(get_event(DP_INT) == 100 + FIELD && !has_interrupt_event(RDP_FLOOR_INT));
+    run_to(DP_INT);
+    assert(DP_PENDING && !BUSY);
+
+    reset();
+    rdp_graphics_task_started(0);
+    g_cp0_regs[CP0_COUNT_REG] = FIELD;
+    submit(frame, 5);
+    assert(get_event(DP_INT) == due - 100 + FIELD);
+    ROM_PARAMS.rdp_field_floor = 0;
+}
+
+int main(void)
+{
+    rectangles_take_what_a_console_takes();
+    geometry();
+    loads();
+    sync_full_waits_for_the_work();
+    two_frames_queued();
+    busy_counters();
+    state_round_trip();
+    title_floor();
+    return 0;
+}

@@ -341,7 +341,7 @@ int main(void)
                 ;
             other[at + 12] = (unsigned char)(ACCURATE_TIMING_MEMBERS | DEVICE_TIME_VI);
             assert(load_warnings(other, idle_size, 1) == 1);
-            assert(strstr(last_warning, "members 0x9, loaded with members 0x1") != NULL);
+            assert(strstr(last_warning, "members 0x19, loaded with members 0x11") != NULL);
             assert(last_player_text == NULL);
             free(other);
         }

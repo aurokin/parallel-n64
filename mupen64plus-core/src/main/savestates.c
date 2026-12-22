@@ -236,6 +236,16 @@ static size_t accurate_chunk_size(void)
    return savestate_accurate_timing ? SAVESTATE_ACCURATE_CHUNK_SIZE : 0;
 }
 
+/* "PRDT": RDP work in progress (rdp/rdp_time.h), written with RDP device time
+ * on, after "PRAT". */
+static const char rdp_time_chunk_magic[4] = { 'P', 'R', 'D', 'T' };
+#define RDP_TIME_CHUNK_VERSION 1u
+
+static size_t rdp_time_chunk_size(void)
+{
+   return g_dev.dp.device_time ? 12u + RDP_TIME_SAVE_SIZE : 0;
+}
+
 /* "PRMC": the master clock and each pending event's master time, written in
  * every state after "PRCP". The queue section before the trailers keeps
  * listing the events in order as (type, Count). */
@@ -283,7 +293,8 @@ static int all_zero(const unsigned char *p, size_t n)
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
  * "PRVT", "PRAI", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
- * "PRAT" with the accurate-timing option on, then "PRVI", "PRDC" and "PRHR"
+ * "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
+ * then "PRVI", "PRDC" and "PRHR"
  * when the renderer provides them. Returns the
  * offset, from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
@@ -427,7 +438,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
-         slice_chunk_size() + accurate_chunk_size() + vi_chunk_size() + dp_chunk_size() +
+         slice_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + vi_chunk_size() + dp_chunk_size() +
          hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
          cpu_time_chunk_size() + transferpak_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
@@ -822,6 +833,12 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    if (g_dev.sp.timeslice && savestate_live_rdp_set)
       savestate_live_rdp_set(chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD));
+   /* A state without a PRDT chunk was made with the RDP immediate, so it has
+    * no work in progress. */
+   if (g_dev.dp.device_time)
+      rdp_time_load_state(&g_dev.dp.time, chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, rdp_time_chunk_magic,
+               RDP_TIME_CHUNK_VERSION, RDP_TIME_SAVE_SIZE));
    /* Without a PRVI chunk the VI restarts from a fresh renderer's state rather
     * than keeping whatever this process last scanned out. */
    if (savestate_vi_state_set)
@@ -896,6 +913,13 @@ static int fill_cpu_time(unsigned char *payload, size_t size)
 {
    (void)size;
    savestate_cpu_time_get(payload);
+   return 1;
+}
+
+static int fill_rdp_time(unsigned char *payload, size_t size)
+{
+   (void)size;
+   rdp_time_save(&g_dev.dp.time, payload);
    return 1;
 }
 
@@ -1287,6 +1311,10 @@ static int savestates_write_m64p(savestate_writer *writer)
       write_le32(chunk + 12, savestate_accurate_timing);
       WRITEARRAY(writer, chunk, unsigned char, SAVESTATE_ACCURATE_CHUNK_SIZE);
    }
+
+   if (g_dev.dp.device_time &&
+         !write_chunk(writer, rdp_time_chunk_magic, RDP_TIME_CHUNK_VERSION, RDP_TIME_SAVE_SIZE, fill_rdp_time))
+      return 0;
 
    if (savestate_vi_state_get)
    {

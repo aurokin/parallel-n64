@@ -67,6 +67,9 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil python3-numpy ripgrep
+      # Runners differ, and the recompiler tests run generated code on them.
+      - name: Show the processor
+        run: lscpu | grep -E '^(Model name|CPU family|Model|Stepping|Flags)'
       - name: Run the required suite
         run: ./run-tests.sh --profile emu-required -- -j"$(nproc)"
       # Apart from the rest: these start fake frontends and expect no other.

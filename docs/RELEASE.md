@@ -14,6 +14,14 @@ binary compatibility of its Apache-2.0 material unsettled, and add the
 paraLLEl-RSP license and asmjit's `LICENSE.md` to its `licenses/` directory. A
 binary built without it stays GPLv2.
 
+[`tools/release/build.sh`](../tools/release/build.sh) builds a platform as it
+ships and [`package.py`](../tools/release/package.py) packs it; CI runs both on
+every push. The manual **Draft release** workflow
+(`.github/workflows/release.yml`) builds and tests a revision and creates a
+draft release with the archives, their checksums and
+[`NOTES.md`](../tools/release/NOTES.md). It never publishes: the owner reviews
+the draft and publishes it by hand.
+
 Every published core archive contains, next to the core binary:
 
 - `LICENSE` (GPLv2, the combined core; GPLv3 text as well when paraLLEl-RSP is
@@ -21,7 +29,8 @@ Every published core archive contains, next to the core binary:
 - a `licenses/` directory with the license text of every component compiled
   into that binary: paraLLEl-RDP (MIT), the Vulkan headers (Apache-2.0,
   with their notices), volk (MIT), xxHash (BSD-2-Clause), CXD4 RSP
-  (CC0), libretro-common, and zlib when it is linked statically;
+  (CC0), libretro-common, and, for Windows, the statically linked zlib,
+  mingw-w64 and GCC runtimes;
 - a pointer to the exact source revision (GPLv2 section 3).
 
 The hi-res renderer and the pack converter are also published separately under

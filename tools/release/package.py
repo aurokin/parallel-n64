@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Pack one built core into the archive a release publishes (docs/RELEASE.md).
+
+The archive holds the core, how to install it, LICENSE, LICENSES.md, the
+license text of every component compiled into that binary, and SOURCE.txt with
+the exact revision. It is reproducible: the same inputs give the same bytes.
+
+  package.py --platform linux-x86_64 --core paralleish_libretro.so --version v0.1.0 --out dist
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+REPOSITORY = "https://github.com/aurokin/parallel-n64"
+RDP = "mupen64plus-video-paraLLEl/parallel-rdp"
+
+# Platforms whose default build includes paraLLEl-RSP (Makefile, HAVE_PARALLEL_RSP=auto).
+# That changes the binary's license to GPLv3 and adds asmjit.
+WITH_PARALLEL_RSP = {"linux-x86_64"}
+PLATFORMS = {"linux-x86_64": "so", "linux-aarch64": "so", "windows-x86_64": "dll"}
+
+# Archive name under licenses/ -> file that is itself the license text.
+LICENSE_FILES = {
+    "mupen64plus-core.txt": "mupen64plus-core/LICENSES",
+    "paraLLEl-RDP.txt": f"{RDP}/LICENSE",
+    "vulkan-headers.txt": f"{RDP}/vulkan-headers/LICENSE.txt",
+    "xxHash.txt": f"{RDP}/parallel-rdp/xxhash.LICENSE",
+    "cxd4-rsp.txt": "mupen64plus-rsp-cxd4/COPYING",
+}
+PARALLEL_RSP_FILES = {
+    "paraLLEl-RSP.txt": "mupen64plus-rsp-paraLLEl/LICENSE",
+    "paraLLEl-RSP-MIT.txt": "mupen64plus-rsp-paraLLEl/LICENSE.MIT",
+    "asmjit.md": "third_party/asmjit/LICENSE.md",
+}
+# Components whose notice exists only as a comment in the source: (file, first
+# words of the comment that holds it).
+LICENSE_COMMENTS = {
+    "granite.txt": (f"{RDP}/util/logging.hpp", "Copyright (c) 2017-2023 Hans-Kristian Arntzen"),
+    "volk.txt": (f"{RDP}/volk/volk.h", "Copyright (c) 2018-2023 Arseny Kapoulkine"),
+    "libretro-common.txt": ("libretro-common/include/libretro.h", "Copyright (C) 2010-2018 The RetroArch team"),
+    "md5.txt": ("mupen64plus-core/src/main/md5.c", "Copyright (C) 1999, 2000, 2002 Aladdin Enterprises"),
+    "n64-cic-nus-6105.txt": ("mupen64plus-core/src/si/n64_cic_nus_6105.c", "Copyright 2011 X-Scale"),
+}
+# Libraries the MinGW link puts into the DLL, from the build host's packages.
+WINDOWS_STATIC = {
+    "zlib.txt": "/usr/share/doc/libz-mingw-w64-dev/copyright",
+    "mingw-w64-runtime.txt": "/usr/share/doc/mingw-w64-x86-64-dev/copyright",
+    "gcc-runtime.txt": "/usr/share/doc/gcc-mingw-w64-x86-64-posix-runtime/copyright",
+}
+
+
+def comment_starting(path: str, start: str) -> str:
+    """The C comment of path that begins with start, without its comment marks."""
+    for chunk in (ROOT / path).read_text(encoding="utf-8", errors="replace").split("/*")[1:]:
+        lines = [line.strip().removeprefix("*").rstrip() for line in chunk.split("*/")[0].splitlines()]
+        text = "\n".join(line[1:] if line.startswith(" ") else line for line in lines).strip()
+        if text.startswith(start):
+            return text + "\n"
+    raise SystemExit(f"package.py: {path} has no comment starting {start!r}")
+
+
+def license_texts(platform: str) -> dict[str, bytes]:
+    files = dict(LICENSE_FILES)
+    if platform in WITH_PARALLEL_RSP:
+        files |= PARALLEL_RSP_FILES
+    texts = {name: (ROOT / path).read_bytes() for name, path in files.items()}
+    texts |= {name: comment_starting(*where).encode() for name, where in LICENSE_COMMENTS.items()}
+    if platform.startswith("windows-"):
+        for name, path in WINDOWS_STATIC.items():
+            if not Path(path).is_file():
+                raise SystemExit(f"package.py: {path} is missing; package on the host that built the DLL")
+            texts[name] = Path(path).read_bytes()
+    return texts
+
+
+def source_text(platform: str, commit: str, version: str) -> str:
+    parallel = platform in WITH_PARALLEL_RSP
+    terms = ("GNU GPL version 3 (LICENSE-GPLv3), because it contains paraLLEl-RSP;\n"
+             "the Mupen64Plus core in it is GPL version 2 or later (LICENSE)"
+             if parallel else "GNU GPL version 2 (LICENSE)")
+    return (f"ParaLLEish {version}, {platform}\n\n"
+            f"This core is distributed under the {terms}.\n\n"
+            f"The complete source of this exact binary is revision\n{commit}\nof {REPOSITORY}\n\n"
+            f"  {REPOSITORY}/archive/{commit}.tar.gz\n\n"
+            f"Build it with: tools/release/build.sh {platform}\n")
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(ROOT), *args], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--platform", choices=PLATFORMS, required=True)
+    p.add_argument("--core", type=Path, required=True)
+    p.add_argument("--version", required=True)
+    p.add_argument("--out", type=Path, required=True)
+    args = p.parse_args()
+
+    commit = git("rev-parse", "HEAD")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit("package.py: tracked files are modified, so no revision is this binary's source")
+    core = args.core.read_bytes()
+    if commit[:8].encode() not in core:
+        raise SystemExit(f"package.py: {args.core} was not built from {commit[:8]}")
+    # asmjit is linked in exactly when paraLLEl-RSP is, and the license follows from it.
+    if (b"asmjit" in core) != (args.platform in WITH_PARALLEL_RSP):
+        raise SystemExit(f"package.py: {args.core} does not have the RSPs {args.platform} is packaged with")
+
+    members = {
+        f"paralleish_libretro.{PLATFORMS[args.platform]}": core,
+        "INSTALL.md": (HERE / "INSTALL.md").read_bytes(),
+        "LICENSE": (ROOT / "LICENSE").read_bytes(),
+        "LICENSES.md": (ROOT / "LICENSES.md").read_bytes(),
+        "SOURCE.txt": source_text(args.platform, commit, args.version).encode(),
+    }
+    if args.platform in WITH_PARALLEL_RSP:
+        members["LICENSE-GPLv3"] = (HERE / "GPL-3.0.txt").read_bytes()
+    members |= {f"licenses/{name}": text for name, text in license_texts(args.platform).items()}
+
+    folder = f"paralleish-{args.version}-{args.platform}"
+    args.out.mkdir(parents=True, exist_ok=True)
+    archive = args.out / f"{folder}.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
+        for name in sorted(members):
+            info = zipfile.ZipInfo(f"{folder}/{name}")  # the fixed 1980 date
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            out.writestr(info, members[name])
+    print(archive)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

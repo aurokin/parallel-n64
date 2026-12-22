@@ -16,6 +16,47 @@ until it is built and tested with paraLLEl-RSP (`HAVE_PARALLEL_RSP=1` opts
 in); `HAVE_PARALLEL_RSP=0` or `./run-build.sh --no-parallel-rsp` builds CXD4
 only anywhere.
 
+## Playing
+
+ParaLLEish runs in [RetroArch](https://www.retroarch.com/) on Linux and
+Windows and needs a graphics card and driver with Vulkan.
+
+**Install.** Download the archive for your system from
+[Releases](https://github.com/aurokin/parallel-n64/releases). In RetroArch,
+set **Settings > Drivers > Video** to `vulkan` and restart it, then copy
+`paralleish_libretro.so` (Linux) or `paralleish_libretro.dll` (Windows) from
+the archive into RetroArch's `cores` folder. Choose **Load Core >
+ParaLLEish**, then **Load Content** and your game. There are no games
+included.
+
+**Picture.** 3D is drawn above the console's resolution by default: 4x on a
+graphics card with its own memory (4 GB or more), 2x on other graphics. For the
+console's own picture, set **Core Options > Picture > Upscaling** to
+`1x (Original)` and restart the game. If a game runs slowly, choose a lower
+factor.
+
+**Texture packs.** Packs are used when they are installed. They must be in
+`.phrb` form; [`tools/hts2phrb.py`](tools/README.md) converts GLideN64
+(`.hts`, `.htc`), Rice (PNG) and Project64/Jabo packs, checks a pack against
+your game and installs it:
+
+```sh
+python3 tools/hts2phrb.py --cache "pack folder or file" --rom "game.z64" \
+  --install "RetroArch system folder"
+```
+
+See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
+
+**Two speeds.** **Core Options > Game Speed** chooses between:
+
+- **Full speed** (default): games run at full speed, even where the console
+  slowed down.
+- **N64 speed**: cartridge loading and the graphics and audio processor take
+  the time they took on the console, so much of its slowdown and its load
+  times return. It needs about 1.4 to 1.7 times the CPU work, and a restart of
+  the game. It is not complete: the CPU's own memory delays and controller,
+  audio and video timing are not modelled yet.
+
 ## Current Capabilities
 
 - GlideN64/Rice-compatible draw-time texture identity.

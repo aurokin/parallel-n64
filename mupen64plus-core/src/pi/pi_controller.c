@@ -27,6 +27,7 @@
 #include "../api/m64p_types.h"
 #include "../main/main.h"
 #include "../main/device.h"
+#include "../main/rom.h"
 #include "../memory/memory.h"
 #include "../r4300/cp0.h"
 #include "../r4300/interrupt.h"
@@ -346,7 +347,12 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    /* mark both DMA and IO as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-   schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load), bus_cycles, duration);
+   /* Rat Attack's main thread uses a buffer that its low-priority loader
+    * thread allocates while the main thread waits for 64 KB of ROM loads. The
+    * loader needs about 11,000 instructions, more than the short main-line
+    * durations leave it, and the main thread then writes through NULL. */
+   schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load)
+         || g_dev.r4300.special_rom == RAT_ATTACK, bus_cycles, duration);
 }
 
 /* Copies data from the PI into RDRAM. */

@@ -791,10 +791,8 @@ void jump_to_func(void)
     * The cached interpreter therefore enters a target that does not translate
     * through fetch_fault_instr. A delay slot is fetched within its branch, with
     * no check in between, so its fault is still raised here; the recompiler
-    * keeps its own order (it checks interrupts before jump_to). Rat Attack's
-    * misses raise nothing and keep the immediate path. */
-   if (r4300emu == CORE_INTERPRETER && !g_dev.r4300.delay_slot && !fetch_translates(addr)
-         && g_dev.r4300.special_rom != RAT_ATTACK)
+    * keeps its own order (it checks interrupts before jump_to). */
+   if (r4300emu == CORE_INTERPRETER && !g_dev.r4300.delay_slot && !fetch_translates(addr))
    {
       fetch_fault_instr.addr = addr;
       fetch_fault_instr.ops = FETCH_FAULT;

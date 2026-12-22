@@ -10,6 +10,7 @@
  * the main line's are in Count. */
 #include "main/device.h"
 #include "main/device_time.h"
+#include "main/rom.h"
 #include "memory/memory.h"
 #undef NDEBUG
 #include <assert.h>
@@ -243,5 +244,9 @@ int main(void)
         assert(event_delay == mclock_from_count(((size + 1) & ~1u) / 8));
     }
     assert(from_cart(0x10000000, 4096) == mclock_from_count(4096 / 8));
+
+    /* Rat Attack's threads are ordered by how long its ROM loads take. */
+    g_dev.r4300.special_rom = RAT_ATTACK;
+    assert(from_cart(0x10000000, 1024) == mclock_from_rcp(12158));
     return 0;
 }

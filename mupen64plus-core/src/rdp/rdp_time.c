@@ -72,7 +72,7 @@ int rdp_time_enabled(void)
 void rdp_time_command(const uint32_t *words)
 {
    struct rdp_time *time = &g_dev.dp.time;
-   const uint32_t cost = rdp_time_command_cost(&time->registers, words);
+   const uint32_t cost = rdp_time_command_cost(&time->registers, g_dev.vi.regs[VI_ORIGIN_REG], words);
    const unsigned int op = (words[0] >> 24) & 63;
 
    if (cost > UINT32_MAX - time->cost)

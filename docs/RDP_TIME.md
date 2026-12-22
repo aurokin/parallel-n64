@@ -26,8 +26,9 @@ a measurement on a console.
 
 | Cost | Value | Basis |
 |------|-------|-------|
-| 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare and depth update | 1.05 to 4.03 cycles, 16 entries | **Measured.** The average times of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less the line cycle below. The unit test holds the model to them within 0.5% |
+| 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and which of the colour image, the depth image and the picture the VI reads share an RDRAM bank | 1.05 to 5.29 cycles, 64 entries | **Measured.** The average times of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less the line cycle below. The unit test holds the model to them within 0.5% |
 | A line of a primitive | 1 cycle | n64brew, RDP pipeline: one dead cycle a line. The timing tests have one width only, so they cannot separate it from the pixel cost |
+| A primitive in atomic mode | 35 cycles after its last span | Programming Manual 12.2: 30 to 40 null cycles. The middle is a **guess**; not measured |
 | Partly covered groups | a span is widened to groups of 8 pixels | **Inferred** from the span buffer size noted with the timing tests. Decides what small triangles cost; not measured |
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
 | Any other command | 1 cycle | n64brew, RDP commands |
@@ -39,9 +40,9 @@ a measurement on a console.
 
 The depth-tested and updated entries, and those without depth, are the
 measurements with the VI on; the compare-only and update-only entries exist only
-with it off. The colour and depth images are in separate RDRAM banks in all of
-them, as most games place them. In the same bank the tests ran up to
-35% slower.
+with it off, so for those the VI's bank changes nothing. A bank is a megabyte.
+The tests have no case with the VI in the depth image's bank alone; it is
+charged as three separate banks.
 
 ## What it leaves out
 

@@ -108,34 +108,71 @@ static void reset(void)
 /* 320x240 at 16 bits, scissored to itself. `z`: 1 compare, 2 update. */
 static struct rdp_time_registers screen(unsigned cycle_type, unsigned read, unsigned z)
 {
+    static const uint32_t color_image[2] = { 0x3f000000u | 2u << 19 | 319, 0x100000u };
     struct rdp_time_registers r;
     memset(&r, 0, sizeof r);
+    rdp_time_command_cost(&r, 0, color_image);
     r.other_modes[0] = 0x2f000000u | cycle_type << 20;
     r.other_modes[1] = read << 6 | z << 4;
     r.scissor[0] = 0x2d000000u;
     r.scissor[1] = (320u * 4) << 12 | (240u * 4);
-    r.color_image = 0x3f000000u | 2u << 19 | 319;
     return r;
 }
 
 static const uint32_t full_rectangle[2] = { 0x36000000u | (320u * 4) << 12 | (240u * 4), 0 };
 
+/* Where the images of a test lie: colour at 1 MB, and by RDP_BANKS_* the
+ * depth image and the picture the VI reads in the same bank or another. */
+#define SCAN(banks) ((banks) & RDP_BANKS_VI ? 0x180000u : 0x380000u)
+#define DEPTH(banks) ((banks) & RDP_BANKS_DEPTH ? 0x140000u : 0x240000u)
+
 /* Thar0's RDP-Timing-Tests, sample_results.txt, average PIPEBUSY time in
- * nanoseconds: colour and depth images in separate banks, every pixel passing;
- * with the VI on where the results have it (no depth, compare and update). */
+ * nanoseconds, every pixel passing; with the VI on where the results have it
+ * (no depth, compare and update). */
 static void rectangles_take_what_a_console_takes(void)
 {
-    static const struct { unsigned cycle_type, read, z, ns; } measured[] = {
-        { 0, 0, 0, 1295902 }, { 0, 1, 0, 2785640 }, { 1, 0, 0, 2532041 }, { 1, 1, 0, 2682527 },
-        { 0, 0, 1, 2805074 }, { 0, 1, 1, 3726876 }, { 1, 0, 1, 2928314 }, { 1, 1, 1, 3452346 },
-        { 0, 0, 2, 2226264 }, { 0, 1, 2, 3551613 }, { 1, 0, 2, 2591184 }, { 1, 1, 2, 3434876 },
-        { 0, 0, 3, 3931665 }, { 0, 1, 3, 4957282 }, { 1, 0, 3, 3836456 }, { 1, 1, 3, 4856365 },
+    static const struct { unsigned banks, cycle_type, read, z, ns; } measured[] = {
+        { 0, 0, 0, 0, 1295902 }, { 0, 0, 1, 0, 2785640 },
+        { 0, 0, 0, 1, 2805074 }, { 0, 0, 1, 1, 3726876 },
+        { 0, 0, 0, 2, 2226264 }, { 0, 0, 1, 2, 3551613 },
+        { 0, 0, 0, 3, 3931665 }, { 0, 0, 1, 3, 4957282 },
+        { 0, 1, 0, 0, 2532041 }, { 0, 1, 1, 0, 2682527 },
+        { 0, 1, 0, 1, 2928314 }, { 0, 1, 1, 1, 3452346 },
+        { 0, 1, 0, 2, 2591184 }, { 0, 1, 1, 2, 3434876 },
+        { 0, 1, 0, 3, 3836456 }, { 0, 1, 1, 3, 4856365 },
+        { 1, 0, 0, 0, 1309210 }, { 1, 0, 1, 0, 2881486 },
+        { 1, 0, 0, 1, 2805074 }, { 1, 0, 1, 1, 3726876 },
+        { 1, 0, 0, 2, 2226264 }, { 1, 0, 1, 2, 3551613 },
+        { 1, 0, 0, 3, 4145508 }, { 1, 0, 1, 3, 5438487 },
+        { 1, 1, 0, 0, 2543454 }, { 1, 1, 1, 0, 2822264 },
+        { 1, 1, 0, 1, 2928314 }, { 1, 1, 1, 1, 3452346 },
+        { 1, 1, 0, 2, 2591184 }, { 1, 1, 1, 2, 3434876 },
+        { 1, 1, 0, 3, 4058535 }, { 1, 1, 1, 3, 5329630 },
+        { 2, 0, 0, 0, 1295902 }, { 2, 0, 1, 0, 2785640 },
+        { 2, 0, 0, 1, 3192102 }, { 2, 0, 1, 1, 4217024 },
+        { 2, 0, 0, 2, 3002161 }, { 2, 0, 1, 2, 4353605 },
+        { 2, 0, 0, 3, 4790795 }, { 2, 0, 1, 3, 6292720 },
+        { 2, 1, 0, 0, 2532041 }, { 2, 1, 1, 0, 2682527 },
+        { 2, 1, 0, 1, 3019043 }, { 2, 1, 1, 1, 3925519 },
+        { 2, 1, 0, 2, 3072551 }, { 2, 1, 1, 2, 4436047 },
+        { 2, 1, 0, 3, 4865640 }, { 2, 1, 1, 3, 6352055 },
+        { 3, 0, 0, 0, 1309210 }, { 3, 0, 1, 0, 2881486 },
+        { 3, 0, 0, 1, 3192102 }, { 3, 0, 1, 1, 4217024 },
+        { 3, 0, 0, 2, 3002161 }, { 3, 0, 1, 2, 4353605 },
+        { 3, 0, 0, 3, 4938078 }, { 3, 0, 1, 3, 6423938 },
+        { 3, 1, 0, 0, 2543454 }, { 3, 1, 1, 0, 2822264 },
+        { 3, 1, 0, 1, 3019043 }, { 3, 1, 1, 1, 3925519 },
+        { 3, 1, 0, 2, 3072551 }, { 3, 1, 1, 2, 4436047 },
+        { 3, 1, 0, 3, 5008664 }, { 3, 1, 1, 3, 6507698 },
     };
     unsigned i;
     for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {
         struct rdp_time_registers r = screen(measured[i].cycle_type, measured[i].read, measured[i].z);
-        const uint64_t ns = (uint64_t)rdp_time_command_cost(&r, full_rectangle) * 16 / RDP_COST_CYCLE;
-        const uint64_t off = ns > measured[i].ns ? ns - measured[i].ns : measured[i].ns - ns;
+        const uint32_t depth_image[2] = { 0x3e000000u, DEPTH(measured[i].banks) };
+        uint64_t ns, off;
+        rdp_time_command_cost(&r, 0, depth_image);
+        ns = (uint64_t)rdp_time_command_cost(&r, SCAN(measured[i].banks), full_rectangle) * 16 / RDP_COST_CYCLE;
+        off = ns > measured[i].ns ? ns - measured[i].ns : measured[i].ns - ns;
         if (off * 200 > measured[i].ns) {
             fprintf(stderr, "case %u: %u ns, measured %u\n", i, (unsigned)ns, measured[i].ns);
             assert(0);
@@ -145,7 +182,7 @@ static void rectangles_take_what_a_console_takes(void)
 
 static uint32_t cycles(struct rdp_time_registers r, const uint32_t *words)
 {
-    return rdp_time_command_cost(&r, words) / RDP_COST_CYCLE;
+    return rdp_time_command_cost(&r, 0x380000u, words) / RDP_COST_CYCLE;
 }
 
 static void geometry(void)
@@ -169,6 +206,10 @@ static void geometry(void)
     memcpy(moved, triangle, sizeof moved);
     moved[4] = moved[6] = 400u << 16;
     assert(cycles(r, moved) == 4);
+    /* Atomic mode idles the pipe behind a primitive that drew something. */
+    r.other_modes[0] |= 1u << 23;
+    assert(cycles(r, triangle) == area + 35 && cycles(r, moved) == 4);
+    r.other_modes[0] &= ~(1u << 23);
     /* Half the lines of an interlaced scissor. */
     r.scissor[1] |= 1u << 25;
     assert(cycles(r, triangle) > area * 45 / 100 && cycles(r, triangle) < area * 55 / 100);
@@ -176,6 +217,8 @@ static void geometry(void)
     /* Fill writes four 16-bit pixels a cycle and includes the last line. */
     {
         static const uint32_t clear[2] = { 0x36000000u | (319u * 4) << 12 | (239u * 4), 0 };
+        assert(cycles(fill, clear) == 1 + 240 * (1 + 80));
+        fill.other_modes[0] |= 1u << 23; /* no span buffers to protect */
         assert(cycles(fill, clear) == 1 + 240 * (1 + 80));
     }
 }
@@ -201,7 +244,7 @@ static void run_to(int type)
 
 #define DP_PENDING (g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_DP)
 #define BUSY (g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_PIPE_BUSY)
-#define SCREEN { 0x2f000000u, 0 }, { 0x2d000000u, (320u * 4) << 12 | (240u * 4) }, { 0x3f10013fu, 0 }
+#define SCREEN { 0x2f000000u, 0 }, { 0x2d000000u, (320u * 4) << 12 | (240u * 4) }, { 0x3f10013fu, 0x100000u }
 #define FULL { 0x36000000u | (320u * 4) << 12 | (240u * 4), 0 }
 #define SYNC_FULL { 0x29000000u, 0 }
 /* One rectangle in Count ticks (three quarters of an RCP cycle). */
@@ -291,7 +334,9 @@ static void state_round_trip(void)
 {
     unsigned char payload[RDP_TIME_SAVE_SIZE], again[RDP_TIME_SAVE_SIZE];
     struct rdp_time restored;
+    static const uint32_t depth_image[][2] = { { 0x3e000000u, 0x240000u } };
     reset();
+    submit(depth_image, 1);
     submit(frame, 5);
     submit(frame, 5);
     submit(frame, 4);
@@ -301,6 +346,8 @@ static void state_round_trip(void)
     rdp_time_load_state(&restored, payload);
     rdp_time_save(&restored, again);
     assert(!memcmp(payload, again, sizeof payload));
+    assert(!memcmp(&restored.registers, &g_dev.dp.time.registers, sizeof restored.registers));
+    assert(restored.registers.color_address == 0x100000u && restored.registers.depth_address == 0x240000u);
     assert(restored.busy_until == g_dev.dp.time.busy_until && restored.next_sync == g_dev.dp.time.next_sync);
     rdp_time_load_state(&restored, NULL);
     assert(!restored.busy_until && !restored.next_sync && !restored.open);

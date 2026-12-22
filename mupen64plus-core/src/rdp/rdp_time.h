@@ -43,21 +43,37 @@ struct rdp_core;
  * so it is the same on every host.
  *
  * It is a coarse model. It knows the geometry, the cycle type, what the
- * modes read and write, and the size of a load. It does not know which pixels
- * pass the depth test (all of them are taken to), RDRAM rows, or what the
- * CPU, the RSP and a load take from the bus. docs/RDP_TIME.md gives the
+ * modes read and write, which images share an RDRAM bank, and the size of a
+ * load. It does not know which pixels pass the depth test (all of them are
+ * taken to), or what the CPU, the RSP and a load take from the bus. docs/RDP_TIME.md gives the
  * source of each constant and how far it is from a measurement. */
 
 /* Costs are in 1/256 RCP cycle. */
 #define RDP_COST_CYCLE 256u
 
-/* One 16-bit pixel by [cycle type 2][Z update][Z compare][colour read], from
- * console timings of a full 320x240 rectangle less its cycle per line. */
-static const uint16_t rdp_pixel_cost[2][2][2][2] = {
-   { { { 269, 580 }, { 584,  776 } },    /* 1-cycle */
-     { { 463, 739 }, { 818, 1032 } } },
-   { { { 527, 558 }, { 609,  718 } },    /* 2-cycle */
-     { { 539, 715 }, { 798, 1011 } } }
+/* RDRAM keeps one row open in each bank of a megabyte. Two buffers in one
+ * bank close each other's rows, so where the images lie changes the cost. */
+#define RDP_BANK(address) (((address) >> 20) & 15u)
+#define RDP_BANKS_VI    1u /* the VI scans out of the colour image's bank */
+#define RDP_BANKS_DEPTH 2u /* the depth image is in the colour image's bank */
+
+/* One 16-bit pixel by [banks][cycle type 2][Z update][Z compare][colour read],
+ * from console timings of a full 320x240 rectangle less its cycle per line.
+ * Compare alone and update alone were timed with the VI off only, so there
+ * the VI's bank changes nothing. */
+static const uint16_t rdp_pixel_cost[4][2][2][2][2] = {
+   { /* each in its own bank */
+     { { {  269,  580 }, {  584,  776 } }, { {  463,  739 }, {  818, 1032 } } },    /* 1-cycle */
+     { { {  527,  558 }, {  609,  718 } }, { {  539,  715 }, {  798, 1011 } } } },  /* 2-cycle */
+   { /* the VI reads the colour bank */
+     { { {  272,  600 }, {  584,  776 } }, { {  463,  739 }, {  863, 1132 } } },    /* 1-cycle */
+     { { {  529,  587 }, {  609,  718 } }, { {  539,  715 }, {  845, 1110 } } } },  /* 2-cycle */
+   { /* depth in the colour bank */
+     { { {  269,  580 }, {  664,  878 } }, { {  625,  906 }, {  997, 1310 } } },    /* 1-cycle */
+     { { {  527,  558 }, {  628,  817 } }, { {  639,  923 }, { 1013, 1323 } } } },  /* 2-cycle */
+   { /* all in one bank */
+     { { {  272,  600 }, {  664,  878 } }, { {  625,  906 }, { 1028, 1338 } } },    /* 1-cycle */
+     { { {  529,  587 }, {  628,  817 } }, { {  639,  923 }, { 1043, 1355 } } } }  /* 2-cycle */
 };
 /* What a 32-bit colour image adds to each colour access of a pixel: another
  * two bytes, at what the colour read costs above. */
@@ -65,6 +81,10 @@ static const uint16_t rdp_pixel_cost[2][2][2][2] = {
 
 /* The span buffers move whole groups of this many pixels. */
 #define RDP_SPAN_PIXELS 8
+
+/* What the pipe idles after the last span of a primitive in atomic mode. The
+ * programming manual gives 30 to 40 cycles; this is the middle. */
+#define RDP_COST_ATOMIC (35u * RDP_COST_CYCLE)
 
 #define RDP_COST_SYNC_PIPE (50u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_TILE (33u * RDP_COST_CYCLE)
@@ -77,6 +97,8 @@ struct rdp_time_registers
    uint32_t scissor[2];
    uint32_t color_image;
    uint32_t texture_image;
+   uint32_t color_address;
+   uint32_t depth_address;
 };
 
 struct rdp_time
@@ -110,13 +132,16 @@ static inline uint32_t rdp_time_line(uint32_t pixel_cost, int grouped, int left,
    return RDP_COST_CYCLE + pixel_cost * (uint32_t)(right - left);
 }
 
-static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, int *grouped)
+static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, uint32_t scan_address, int *grouped)
 {
    const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
    const unsigned int size = (r->color_image >> 19) & 3;
    const unsigned int read = (r->other_modes[1] >> 6) & 1;
    const unsigned int compare = (r->other_modes[1] >> 4) & 1;
    const unsigned int update = (r->other_modes[1] >> 5) & 1;
+   const unsigned int bank = RDP_BANK(r->color_address);
+   const unsigned int banks = (bank == RDP_BANK(scan_address) ? RDP_BANKS_VI : 0) |
+                              (bank == RDP_BANK(r->depth_address) ? RDP_BANKS_DEPTH : 0);
    uint32_t cost, wide;
 
    *grouped = cycle_type < 2;
@@ -124,10 +149,10 @@ static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, int *g
    if (cycle_type >= 2)
       return size ? RDP_COST_CYCLE >> (4 - size) : RDP_COST_CYCLE >> 3;
 
-   cost = rdp_pixel_cost[cycle_type][update][compare][read];
+   cost = rdp_pixel_cost[banks][cycle_type][update][compare][read];
    if (size < 3)
       return cost;
-   wide = rdp_pixel_cost[0][update][compare][read] + RDP_COST_WIDE_ACCESS * (1 + read);
+   wide = rdp_pixel_cost[banks][0][update][compare][read] + RDP_COST_WIDE_ACCESS * (1 + read);
    return wide > cost ? wide : cost;
 }
 
@@ -145,11 +170,11 @@ static inline struct rdp_time_clip rdp_time_scissor(const struct rdp_time_regist
    return clip;
 }
 
-static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, const uint32_t *w)
+static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w)
 {
    struct rdp_time_clip clip = rdp_time_scissor(r);
    int grouped, left, right, top, bottom, lines;
-   const uint32_t pixel = rdp_time_pixel(r, &grouped);
+   const uint32_t pixel = rdp_time_pixel(r, scan_address, &grouped);
 
    left = (w[1] >> 14) & 0x3ff;
    top  = (w[1] >> 2) & 0x3ff;
@@ -176,7 +201,7 @@ static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, co
 }
 
 /* The span of each line is taken between the edges at the line's centre. */
-static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, const uint32_t *w)
+static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w)
 {
    const struct rdp_time_clip clip = rdp_time_scissor(r);
    const int yl = rdp_time_signed(w[0], 14);
@@ -187,7 +212,7 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, con
    const int64_t xm = rdp_time_signed(w[6], 28), dxm = rdp_time_signed(w[7], 30);
    const int first = yh >> 2;
    int grouped, y = first, end = (yl + 3) >> 2;
-   const uint32_t pixel = rdp_time_pixel(r, &grouped);
+   const uint32_t pixel = rdp_time_pixel(r, scan_address, &grouped);
    uint32_t cost = 0;
 
    if (y < clip.top)      y = clip.top;
@@ -245,8 +270,17 @@ static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigne
    return lines * (1 + (((texels << size) + 15) >> 4)) * RDP_COST_CYCLE;
 }
 
-/* The cost of one command, given whole; keeps the registers up to date. */
-static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, const uint32_t *w)
+/* What a primitive whose spans cost `spans` adds in atomic mode: nothing if
+ * it drew none. Fill and Copy do not use the span buffers it protects. */
+static inline uint32_t rdp_time_atomic(const struct rdp_time_registers *r, uint32_t spans)
+{
+   const int atomic = (r->other_modes[0] >> 23) & 1, buffered = !((r->other_modes[0] >> 21) & 1);
+   return spans + (spans && atomic && buffered ? RDP_COST_ATOMIC : 0);
+}
+
+/* The cost of one command, given whole; keeps the registers up to date.
+ * `scan_address` is where the VI reads its picture. */
+static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w)
 {
    /* Doublewords, which the RDP reads one a cycle. */
    static const uint8_t length[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
@@ -256,11 +290,11 @@ static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, const
    {
       case 0x08: case 0x09: case 0x0a: case 0x0b:
       case 0x0c: case 0x0d: case 0x0e: case 0x0f:
-         return length[op - 8] * RDP_COST_CYCLE + rdp_time_triangle(r, w);
+         return length[op - 8] * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_triangle(r, scan_address, w));
       case 0x24: case 0x25: /* Texture Rectangle, and flipped */
-         return 2 * RDP_COST_CYCLE + rdp_time_rectangle(r, w);
+         return 2 * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_rectangle(r, scan_address, w));
       case 0x36: /* Fill Rectangle */
-         return RDP_COST_CYCLE + rdp_time_rectangle(r, w);
+         return RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_rectangle(r, scan_address, w));
       case 0x26: return RDP_COST_SYNC_LOAD;
       case 0x27: return RDP_COST_SYNC_PIPE;
       case 0x28: return RDP_COST_SYNC_TILE;
@@ -269,7 +303,8 @@ static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, const
       case 0x2d: r->scissor[0] = w[0]; r->scissor[1] = w[1]; break;
       case 0x2f: r->other_modes[0] = w[0]; r->other_modes[1] = w[1]; break;
       case 0x3d: r->texture_image = w[0]; break;
-      case 0x3f: r->color_image = w[0]; break;
+      case 0x3e: r->depth_address = w[1] & 0xffffff; break;
+      case 0x3f: r->color_image = w[0]; r->color_address = w[1] & 0xffffff; break;
       default: break;
    }
    return RDP_COST_CYCLE;
@@ -293,7 +328,7 @@ void rdp_time_count(struct rdp_core *dp);
 void rdp_time_finished(struct rdp_core *dp);
 
 /* Savestate payload ("PRDT", docs/SAVESTATE_FORMAT.md). */
-#define RDP_TIME_SAVE_SIZE 60u
+#define RDP_TIME_SAVE_SIZE 68u
 
 static inline void rdp_time_put(unsigned char *p, uint32_t v)
 {
@@ -322,6 +357,8 @@ static inline void rdp_time_save(const struct rdp_time *time, unsigned char *pay
    rdp_time_put(payload + 48, (uint32_t)(uint64_t)time->counted);
    rdp_time_put(payload + 52, (uint32_t)((uint64_t)time->counted >> 32));
    rdp_time_put(payload + 56, time->load_cycles);
+   rdp_time_put(payload + 60, time->registers.color_address);
+   rdp_time_put(payload + 64, time->registers.depth_address);
 }
 
 /* payload NULL: a state without the chunk, nothing in progress. */
@@ -342,6 +379,8 @@ static inline void rdp_time_load_state(struct rdp_time *time, const unsigned cha
    time->next_sync  = (mclock_t)(rdp_time_get(payload + 40) | ((uint64_t)rdp_time_get(payload + 44) << 32));
    time->counted    = (mclock_t)(rdp_time_get(payload + 48) | ((uint64_t)rdp_time_get(payload + 52) << 32));
    time->load_cycles = rdp_time_get(payload + 56);
+   time->registers.color_address = rdp_time_get(payload + 60);
+   time->registers.depth_address = rdp_time_get(payload + 64);
 }
 
 #ifdef __cplusplus

@@ -999,6 +999,31 @@ target_include_directories(emu_obj_rdp_renderer_compile PRIVATE
 target_compile_features(emu_obj_rdp_renderer_compile PRIVATE cxx_std_17)
 add_custom_target(emu_compile_rdp_renderer DEPENDS emu_obj_rdp_renderer_compile)
 
+# The files that join the core to the frontend and to the renderer. No test
+# links them, so they are only compiled here, with every build of the suite: a
+# compile error in them fails the suite, not just the next build of the core.
+add_library(emu_obj_core_glue_compile OBJECT
+  "${CMAKE_SOURCE_DIR}/libretro/libretro.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/rdp.cpp"
+)
+target_include_directories(emu_obj_core_glue_compile PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/include"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/audio_libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/volk"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/vulkan"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/vulkan-headers/include"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util")
+target_compile_definitions(emu_obj_core_glue_compile PRIVATE
+  HAVE_PARALLEL __LIBRETRO__ M64P_PLUGIN_API M64P_CORE_PROTOTYPES)
+target_compile_options(emu_obj_core_glue_compile PRIVATE -fcommon)
+target_compile_features(emu_obj_core_glue_compile PRIVATE cxx_std_11)
+
 add_executable(emu_unit_rdp_init_policy_test
   emu_unit_rdp_init_policy_test.cpp
 )

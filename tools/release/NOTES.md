@@ -33,3 +33,19 @@ Reports from Windows and ARM are welcome.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
   the CPU work. It does not model all of the console's timing yet.
+
+**Known texture pack limits**
+
+These don't affect the game itself, and setting **Use Texture Packs** to off
+avoids all four.
+
+- Some packs were made with GLideN64's alternative palette checksum setting,
+  which isn't supported yet. With those, some textures stay original or show the
+  wrong image. Seen with a Star Fox 64 pack: wrong letters in the dialogue.
+- A texture with several replacement images for different color palettes can show
+  the wrong one. Seen in Resident Evil 2: a menu entry that is too bright.
+- Large background pictures that the game loads in strips can stay original.
+  Seen in Resident Evil 2: the title screen and room backgrounds.
+- Some small textures can stay original even though the pack has them. Seen in
+  Castlevania: Legacy of Darkness: the STATUS and GOLD labels and the frame of
+  the health bar.

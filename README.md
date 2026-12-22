@@ -21,6 +21,17 @@ only anywhere.
 ParaLLEish runs in [RetroArch](https://www.retroarch.com/) on Linux and
 Windows and needs a graphics card and driver with Vulkan.
 
+**What has been tested.** Not every platform has had the same testing:
+
+- **Linux on x86-64** is where ParaLLEish is developed: the full test suite and
+  many games run there, on real graphics cards.
+- **Windows**: no game has been run on a real Windows PC yet. Super Mario 64 ran
+  in Wine only, with RetroArch 1.21.0 and software graphics, and gave the same
+  picture as on Linux.
+- **Linux on ARM**: no game has been run on a real ARM machine yet. The CPU tests
+  pass on one, and Super Mario 64 ran under ARM emulation with software
+  graphics and gave the same picture as on x86-64 Linux.
+
 **Install.** Download the archive for your system from
 [Releases](https://github.com/aurokin/parallel-n64/releases). In RetroArch,
 set **Settings > Drivers > Video** to `vulkan` and restart it, then copy
@@ -53,8 +64,9 @@ See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
   slowed down.
 - **N64 speed**: cartridge loading and the graphics and audio processor take
   the time they took on the console, so much of its slowdown and its load
-  times return. It needs about twice the CPU work, and a restart of the game. It is not complete: the CPU's own memory delays and controller,
-  audio and video timing are not modelled yet.
+  times return. It needs about twice the CPU work, and a restart of the game.
+  It is not complete: the CPU's own memory delays and controller, audio and
+  video timing are not modelled yet.
 
 ## Current Capabilities
 

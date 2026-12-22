@@ -10,5 +10,21 @@ It needs a graphics card and driver with Vulkan.
    shows where that is.
 3. Choose **Load Core > ParaLLEish**, then **Load Content** and your game.
 
+If there is no picture, or RetroArch closes when the game starts, update the
+graphics driver first and check that step 1 took effect. Under Wine, use
+RetroArch 1.21.0: versions 1.22.0 to 1.22.2 need a Vulkan extension that Wine
+does not have.
+
+## What has been tested
+
+- **Linux on x86-64** is where ParaLLEish is developed: the full test suite and
+  many games run there, on real graphics cards.
+- **Windows**: no game has been run on a real Windows PC yet. Super Mario 64 ran
+  in Wine only, with RetroArch 1.21.0 and software graphics, and gave the same
+  picture as on Linux.
+- **Linux on ARM**: no game has been run on a real ARM machine yet. The CPU tests
+  pass on one, and Super Mario 64 ran under ARM emulation with software
+  graphics and gave the same picture as on x86-64 Linux.
+
 Texture packs, the two game speeds and where to get help are described at
 <https://github.com/aurokin/parallel-n64#playing>.

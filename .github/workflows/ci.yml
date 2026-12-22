@@ -55,7 +55,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil python3-numpy
+          sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil python3-numpy ripgrep
       - name: Run the required suite
         run: ./run-tests.sh --profile emu-required -- -j"$(nproc)"
       # Apart from the rest: these start fake frontends and expect no other.

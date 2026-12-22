@@ -321,6 +321,29 @@ target_compile_features(emu_unit_cxd4_dma_test PRIVATE c_std_99)
 add_test(NAME emu.unit.cxd4_dma COMMAND emu_unit_cxd4_dma_test)
 set_tests_properties(emu.unit.cxd4_dma PROPERTIES TIMEOUT 10)
 
+# CXD4's SIMD vector unit against its plain C one, on the two processors whose
+# cores are built with SIMD (Makefile, rsp.c).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
+  foreach(variant scalar simd)
+    set(target "emu_unit_cxd4_vector_unit_${variant}")
+    add_executable(${target} emu_unit_cxd4_vector_unit_test.c)
+    target_include_directories(${target} PRIVATE
+      "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4"
+      "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+      "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+      "${CMAKE_SOURCE_DIR}/include")
+    target_compile_options(${target} PRIVATE -O2 -fcommon)
+  endforeach()
+  target_compile_definitions(emu_unit_cxd4_vector_unit_scalar PRIVATE CXD4_VU_SCALAR)
+  target_compile_definitions(emu_unit_cxd4_vector_unit_simd PRIVATE __LIBRETRO__ M64P_PLUGIN_API)
+  if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    target_compile_definitions(emu_unit_cxd4_vector_unit_simd PRIVATE ARCH_MIN_SSE2)
+  endif()
+  add_test(NAME emu.unit.cxd4_vector_unit
+    COMMAND emu_unit_cxd4_vector_unit_simd $<TARGET_FILE:emu_unit_cxd4_vector_unit_scalar>)
+  set_tests_properties(emu.unit.cxd4_vector_unit PROPERTIES TIMEOUT 60)
+endif()
+
 # paraLLEl-RSP's JIT (asmjit) is built here for x86_64 only.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
   include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")

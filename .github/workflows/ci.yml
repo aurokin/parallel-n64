@@ -76,8 +76,9 @@ jobs:
       - name: Run the adapter contracts
         run: ./run-tests.sh --profile emu-harness
 
-  # The CPU engines on an AArch64 processor. Elsewhere bjit_a64.cpp runs only
-  # under qemu-user, which does not model the instruction cache.
+  # The CPU engines and CXD4's NEON vector unit on an AArch64 processor.
+  # Elsewhere bjit_a64.cpp runs only under qemu-user, which does not model the
+  # instruction cache.
   test-aarch64:
     name: CPU tests (aarch64)
     runs-on: ubuntu-24.04-arm
@@ -88,5 +89,5 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy zlib1g-dev
-      - name: Run the CPU, savestate and block JIT tests
-        run: ./run-tests.sh -R '^emu\.unit\.(cpu|cp0|fpu|tlb|xkphys|bjit|savestate|event_queue|rdram_guard)' -- -j"$(nproc)"
+      - name: Run the CPU, RSP, savestate and block JIT tests
+        run: ./run-tests.sh -R '^emu\.unit\.(cpu|cp0|cxd4|fpu|tlb|xkphys|bjit|savestate|event_queue|rdram_guard)' -- -j"$(nproc)"

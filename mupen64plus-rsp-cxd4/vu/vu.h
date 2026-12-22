@@ -87,7 +87,17 @@ ALIGNED extern i16 V_result[N];
 #define ACC_H(i)    (VACC_H)[i]
 
 #ifdef ARCH_MIN_SSE2
+#if defined(__GNUC__)
+/*
+ * The operations write a register file of i16 through v16 pointers and read
+ * it back as i16.  x86 compilers mark __m128i as allowed to alias any type;
+ * the NEON type behind it on ARM is not, and without this the compiler drops
+ * those stores.
+ */
+typedef __m128i v16 __attribute__((__may_alias__));
+#else
 typedef __m128i v16;
+#endif
 #else
 typedef pi16 v16;
 #endif

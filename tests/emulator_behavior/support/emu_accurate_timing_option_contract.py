@@ -63,7 +63,8 @@ class AccurateTimingOptionContract(unittest.TestCase):
         self.assertIn("RETRO_LOG_WARN", function_body_args("report_savestate_warning"))
         self.assertIn("show_warning(player);", function_body_args("report_savestate_warning"))
         load = re.search(r"^bool retro_load_game\(.*?^\}", SOURCE, re.S | re.M).group(0)
-        self.assertIn("apply_machine_time_switches();", load)
+        # What the option resolves to also decides the CPU cost model.
+        self.assertIn("apply_cpu_time_switch(apply_machine_time_switches());", load)
 
 
 if __name__ == "__main__":

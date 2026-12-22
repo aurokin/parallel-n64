@@ -5,7 +5,8 @@
  * of the three variables the result equals device_time_switches(). On, it
  * must set exactly the documented switches, PI, RDP and VI device time with the RSP
  * time slice and stall timing, and leave the other members to the variables:
- * the same result as naming "pi", "dp" and "vi" in PARALLEL_N64_DEVICE_TIME. */
+ * the same result as naming "pi", "dp" and "vi" in PARALLEL_N64_DEVICE_TIME. On
+ * also asks for the CPU cost model, which those variables never do. */
 #include "main/device_time.h"
 #undef NDEBUG
 #include <assert.h>
@@ -24,7 +25,8 @@ static const char *const stalls[]  = { NULL, "", "0", "1" };
 static int same(struct device_time_switches a, struct device_time_switches b)
 {
    return a.members == b.members && a.timeslice == b.timeslice && a.stalls == b.stalls &&
-      a.pi_implied == b.pi_implied && a.pi_refused == b.pi_refused && a.accurate == b.accurate;
+      a.pi_implied == b.pi_implied && a.pi_refused == b.pi_refused && a.accurate == b.accurate &&
+      a.cpu_time == b.cpu_time;
 }
 
 /* PARALLEL_N64_DEVICE_TIME with "pi", "dp" and "vi" added, as a user of the variable
@@ -57,7 +59,7 @@ int main(void)
    assert(ACCURATE_TIMING_MEMBERS == (DEVICE_TIME_PI | DEVICE_TIME_DP | DEVICE_TIME_VI));
    on = accurate_timing_switches(1, NULL, NULL, NULL);
    assert(on.members == ACCURATE_TIMING_MEMBERS && on.timeslice == 1 && on.stalls == 1);
-   assert(on.accurate == 1 && on.pi_implied == 1 && on.pi_refused == 0);
+   assert(on.accurate == 1 && on.pi_implied == 1 && on.pi_refused == 0 && on.cpu_time == 1);
 
    for (d = 0; d < COUNT(device_times); d++)
       for (s = 0; s < COUNT(slices); s++)
@@ -71,7 +73,7 @@ int main(void)
 
             /* Off: exactly the development switches, and never "accurate". */
             assert(same(off, env));
-            assert(off.accurate == 0);
+            assert(off.accurate == 0 && off.cpu_time == 0);
 
             /* On: the variables' members plus the option's, the slice and stalls
              * always on, and an explicit RSP off refused as beside "pi". */
@@ -80,7 +82,7 @@ int main(void)
             assert(on.members == (env.members | ACCURATE_TIMING_MEMBERS));
             assert(on.timeslice == 1 && on.stalls == 1);
             as_pi = device_time_switches(with_option_members(dt, buffer, sizeof(buffer)), sl, st);
-            as_pi.accurate = 1;
+            as_pi.accurate = as_pi.cpu_time = 1;
             assert(same(on, as_pi));
          }
 

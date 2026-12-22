@@ -1231,8 +1231,9 @@ static void report_savestate_warning(const char *log, const char *player)
  * core option and the development switches; see main/device_time.h.
  * Pipeline stall timing comes with the time slice; PARALLEL_N64_RSP_STALLS=0
  * keeps one clock per instruction, for comparing the two. PI device time,
- * which the option turns on, forces both on. */
-static void apply_machine_time_switches(void)
+ * which the option turns on, forces both on. Returns nonzero when the option
+ * asks for the CPU cost model. */
+static int apply_machine_time_switches(void)
 {
    struct retro_variable option = { "parallel-n64-accurate-timing", NULL };
    const char *device_time = getenv("PARALLEL_N64_DEVICE_TIME");
@@ -1245,7 +1246,7 @@ static void apply_machine_time_switches(void)
    machine_time_apply(&g_dev, &sw);
    savestate_warning = report_savestate_warning;
    if (!log_cb)
-      return;
+      return sw.cpu_time;
    /* The option's line names everything it resolved to; the development
     * switch's line keeps its meaning (members the variable named). */
    if (sw.accurate)
@@ -1259,31 +1260,36 @@ static void apply_machine_time_switches(void)
             "PARALLEL_N64_RSP_TIMESLICE or PARALLEL_N64_RSP_STALLS off, both stay enabled.\n");
    else if (sw.pi_implied)
       log_cb(RETRO_LOG_INFO, "Device time: pi implies RSP time slice and stalls; enabled.\n");
+   return sw.cpu_time;
 }
 
-/* Development switch for the CPU cost model, read once at content load; see
+/* The CPU cost model, on with the accurate-timing option or its own
+ * development switch, read once at content load; see
  * r4300/cpu_time_model.h for the setting's syntax. The log line states every
  * parameter value the run uses. PARALLEL_N64_CPU_BUS=0 leaves the waits for
  * the RDRAM bus out (ri/rdram_bus.h). A setting that cannot be read leaves the
  * switch off and says so: a run then never uses values other than the ones
  * it logged. */
-static void apply_cpu_time_switch(void)
+static void apply_cpu_time_switch(int option)
 {
    const char *bus = getenv("PARALLEL_N64_CPU_BUS");
+   const char *variable = getenv("PARALLEL_N64_CPU_TIME");
+   const char *setting = cpu_time_resolve(variable, option);
+   const char *source = setting == variable ? "CPU time (development switch)" : "Accurate timing (core option): CPU time";
    char text[1024];
 
    rdram_bus_wanted = !bus || strcmp(bus, "0") != 0;
-   if (!cpu_time_configure(getenv("PARALLEL_N64_CPU_TIME"), text, sizeof(text)))
+   if (!cpu_time_configure(setting, text, sizeof(text)))
    {
       if (log_cb)
-         log_cb(RETRO_LOG_ERROR, "CPU time (development switch): %s; the switch stays off.\n", text);
+         log_cb(RETRO_LOG_ERROR, "%s: %s; the switch stays off.\n", source, text);
       return;
    }
    if (!cpu_time_settings.requested || !log_cb)
       return;
    cpu_time_describe(text, sizeof(text));
-   log_cb(RETRO_LOG_INFO, "CPU time (development switch): model on, parameters %08x: %s.\n",
-         (unsigned)cpu_time_parameter_digest(), text);
+   log_cb(RETRO_LOG_INFO, "%s: model on, parameters %08x: %s.\n",
+         source, (unsigned)cpu_time_parameter_digest(), text);
 }
 
 bool retro_load_game(const struct retro_game_info *game)
@@ -1326,8 +1332,7 @@ bool retro_load_game(const struct retro_game_info *game)
    first_context_reset = true;
    core_settings_set_defaults();
    core_settings_autoselect_rsp_plugin();
-   apply_machine_time_switches();
-   apply_cpu_time_switch();
+   apply_cpu_time_switch(apply_machine_time_switches());
    {
       /* The guard lets the CPU run one SyncFull ahead of the GPU. The time
        * slice needs it. PARALLEL_N64_RDRAM_GUARD=0 turns it off otherwise

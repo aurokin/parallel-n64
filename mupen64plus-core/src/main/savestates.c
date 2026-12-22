@@ -380,15 +380,14 @@ static void warn_accurate_timing(uint32_t state, uint32_t running, int refused)
    const char *player = NULL;
    if (!savestate_warning)
       return;
+   /* RetroArch's plain text display neither wraps nor scrolls, so a player's
+    * line fits a 1280-pixel window at its default size: 62 characters. */
    if (refused)
-      player = "This state was saved at N64 speed and cannot load at Full speed. "
-            "Set Game Speed to N64 speed and restart to load it.";
+      player = "This state needs N64 speed. Set Game Speed and restart.";
    else if (!state)
-      player = "This state was saved at Full speed. Some games may misbehave at N64 speed; "
-            "use an in-game save instead.";
+      player = "State saved at Full speed may misbehave. Use an in-game save.";
    else if (!running)
-      player = "This state was saved at N64 speed. Some games may misbehave at Full speed; "
-            "use an in-game save instead.";
+      player = "State saved at N64 speed may misbehave. Use an in-game save.";
    if (refused)
       snprintf(line, sizeof(line), "Savestate: made with accurate timing enabled; it cannot load with "
             "the option disabled while its RSP time slice is due. Enable the option and restart to load it.");

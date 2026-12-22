@@ -124,7 +124,7 @@ void *rdram_guard_trap_install(void *rdram)
    action.sa_sigaction = on_step;
    sigaction(SIGTRAP, &action, NULL);
    cpu_view = rdram;
-   fprintf(out, "RDRAM TRAP: on%s\n", broken ? ", DMA writes skip the guard" : "");
+   fprintf(out, "RDRAM TRAP: on%s\n", broken ? ", CPU stores and DMA writes skip the guard" : "");
    fflush(out);
    return renderer_view;
 }
@@ -145,6 +145,60 @@ int rdram_guard_trap_broken(void)
    return broken;
 }
 
+static int writes_mode = -1;
+static uint8_t *before, *may_write;
+static uint64_t ranges, changed, unmarked;
+
+int rdram_guard_trap_checks_writes(void)
+{
+   if (writes_mode < 0)
+   {
+      const char *mode = getenv("PARALLEL_N64_RDRAM_TRAP_WRITES");
+      writes_mode = mode ? atoi(mode) : 0;
+      if (writes_mode)
+      {
+         before = malloc(RDRAM_GUARD_SIZE);
+         may_write = malloc(RDRAM_GUARD_SIZE / 8);
+         if (!before || !may_write)
+            abort();
+      }
+   }
+   return cpu_view && writes_mode;
+}
+
+void rdram_guard_trap_begin_writes(void)
+{
+   memcpy(before, renderer_view, RDRAM_GUARD_SIZE);
+   memset(may_write, 0, RDRAM_GUARD_SIZE / 8);
+}
+
+void rdram_guard_trap_may_write(uint32_t address, uint32_t length)
+{
+   const uint32_t skip = writes_mode != 2 ? 0 : length < 2048 ? length : 2048;
+   const uint32_t end = address + length - skip;
+   for (address &= ~7u; address < end; address += 8)
+      may_write[(address & (RDRAM_GUARD_SIZE - 1)) >> 3] = 1;
+}
+
+void rdram_guard_trap_end_writes(void)
+{
+   const uint64_t *was = (const uint64_t *)before, *is = (const uint64_t *)renderer_view;
+   uint32_t dw;
+   ++ranges;
+   for (dw = 0; dw < RDRAM_GUARD_SIZE / 8; ++dw)
+   {
+      if (was[dw] == is[dw])
+         continue;
+      ++changed;
+      if (!may_write[dw] && unmarked++ < 40)
+      {
+         fprintf(out, "RDRAM TRAP: the renderer changed unmarked %06x in range %llu\n", dw << 3,
+               (unsigned long long)ranges);
+         fflush(out);
+      }
+   }
+}
+
 void rdram_guard_trap_report(void)
 {
    unsigned i;
@@ -155,6 +209,9 @@ void rdram_guard_trap_report(void)
             sites[i].store ? "store" : "load", (unsigned long long)sites[i].count);
    fprintf(out, "RDRAM TRAP: %llu accesses to marked pages checked, %llu violations\n",
          (unsigned long long)faults, (unsigned long long)violations);
+   if (ranges)
+      fprintf(out, "RDRAM TRAP: %llu command ranges changed %llu doublewords, %llu of them unmarked\n",
+            (unsigned long long)ranges, (unsigned long long)changed, (unsigned long long)unmarked);
    fflush(out);
 }
 #endif

@@ -462,6 +462,10 @@ void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t valu
    dw = address >> 3;
    word = dw >> 6;
    bit = UINT64_C(1) << (dw & 63);
+#ifdef RDRAM_GUARD_TRAP
+   if (rdram_guard_trap_broken())
+      return;
+#endif
    ++stats.cpu_checks;
    if (!((OPEN->any[word] | CLOSED->any[word]) & bit))
       return;

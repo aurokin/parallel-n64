@@ -5,6 +5,11 @@
 #include "rdp_rdram_access.hpp"
 #include "ri/rdram_guard.h"
 #include "rdp/rdp_time.h"
+#ifdef RDRAM_GUARD_TRAP
+extern "C" {
+#include "ri/rdram_guard_trap.h"
+}
+#endif
 #include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
 #include "rdp_hires_dump_writer.hpp"
@@ -349,15 +354,21 @@ void process_commands()
 		// Mark before handing over: from here on the renderer may access
 		// these bytes at any host time until a retire.
 		if (rdram_guard_enabled())
-			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length, bool output) {
-				if (output)
+			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length, detail::RdramAccess access) {
+				if (access == detail::RdramAccess::Write)
+				{
+#ifdef RDRAM_GUARD_TRAP
+					if (rdram_guard_trap_checks_writes())
+						rdram_guard_trap_may_write(address, length);
+#endif
 					rdram_guard_mark_output(address, length);
+				}
 				else
 				{
 					// Hi-res keying reads a load's source on this thread as soon
 					// as the command is handed over; RDP output still in flight
 					// there (a texture rendered last frame) must be complete.
-					if (hires_keying_inline)
+					if (hires_keying_inline && access == detail::RdramAccess::Load)
 						rdram_guard_before_dma_read(address, length);
 					rdram_guard_mark(address, length);
 				}
@@ -404,6 +415,15 @@ void process_commands()
 		if (end > current)
 			rdram_guard_before_dma_read(current, end - current);
 	}
+#ifdef RDRAM_GUARD_TRAP
+	const bool check_writes = frontend && rdram_guard_trap_checks_writes();
+	if (check_writes)
+	{
+		frontend->idle();
+		rdram_guard_retire();
+		rdram_guard_trap_begin_writes();
+	}
+#endif
 	detail::process_command_ingest(
 			state,
 			DRAM,
@@ -418,6 +438,14 @@ void process_commands()
 	cmd_ptr = state.cmd_ptr;
 	if (timed)
 		rdp_time_list_end();
+#ifdef RDRAM_GUARD_TRAP
+	if (check_writes)
+	{
+		frontend->idle();
+		rdram_guard_retire();
+		rdram_guard_trap_end_writes();
+	}
+#endif
 	rdram_guard_end_ingest();
 }
 

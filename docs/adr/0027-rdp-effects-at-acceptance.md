@@ -142,9 +142,22 @@ Linux, one RADV and one ANV host.
 - The checks cost under 1% of frame time: a recompiled store or load outside
   a marked 4 KiB page costs what it did before, and a DMA check that finds
   no conflict takes 4–6 ns about 2,000–2,500 times per frame.
+- With the checks on in every session (2026-12-22), frame time against
+  waiting at each Sync Full, one core, paired runs, on an Intel Arc host
+  whose frontend does not wait for the GPU every frame:
+
+  | Scene | 1x | 4x |
+  |---|---|---|
+  | Super Mario 64 | 0.65 [0.63, 0.75] | 0.86 [0.82, 0.93] |
+  | Mario Kart 64 | 0.76 [0.65, 0.80] | 0.75 [0.72, 0.88] |
+  | Conker's Bad Fur Day | 0.92 [0.82, 1.00] | 0.93 [0.88, 1.02] |
+  | Paper Mario | 0.68 [0.60, 0.72] | 0.63 [0.60, 0.67] |
+  | Paper Mario, texture pack | 0.49 [0.43, 0.58] | 0.71 [0.39, 0.73] |
+
+  A frontend that does wait for the GPU every frame hides most of this.
 - The time slice as a whole cost a median 19% at 1x and 22% at 4x on the
   headless ANV host before asynchronous Sync Full; that cost is in RSP
   scheduling, renderer command hand-off and GPU waits, not in the checks.
-- Not yet established: the cost with asynchronous Sync Full on a presenting
-  path, the 21 of 55 hard titles not yet run with the time slice on, and the
+- Not yet established: the gain with a display attached (the frontend above
+  is headless), the 21 of 55 hard titles not yet run with the time slice on, and the
   ARM and i386 recompilers.

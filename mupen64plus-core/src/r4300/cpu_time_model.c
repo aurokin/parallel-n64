@@ -35,6 +35,7 @@
 #include "cp0_private.h"
 #include "cp1_private.h"
 #include "cpu_time_model.h"
+#include "cpu_time_private.h"
 #include "cpu_timing_instrument.h"
 #include "main/device.h"
 #include "main/main.h"
@@ -43,10 +44,10 @@
 #include "r4300.h"
 #include "tlb.h"
 
-#define ICACHE_LINES 512   /* 16 KiB, 32-byte lines, direct mapped */
-#define DCACHE_LINES 512   /* 8 KiB, 16-byte lines, direct mapped */
-#define WRITE_BUFFER_ENTRIES 4
-#define NO_REGISTER (-1)
+#define ICACHE_LINES CPU_TIME_ICACHE_LINES
+#define DCACHE_LINES CPU_TIME_DCACHE_LINES
+#define WRITE_BUFFER_ENTRIES CPU_TIME_WRITE_BUFFER
+#define NO_REGISTER CPU_TIME_NO_REGISTER
 /* A parameter above this is a mistake, not a cost. */
 #define PARAMETER_LIMIT UINT32_C(1000000)
 
@@ -76,45 +77,8 @@ int cpu_time_active;
 
 #define COST(name) (cpu_time_settings.cost[CPU_TIME_P_##name])
 
-/* A page whose cacheability was looked up in the TLB entries: valid while
- * the lookup table word and the TLB's mappings are the ones it was made
- * from, so it never holds anything the entries would not give again. */
-struct mapped_page
-{
-   uint32_t vpn, lut, generation;
-   int cached;
-};
-
-static struct
-{
-   /* Tags are (physical page number << 1) | valid. Both caches are indexed
-    * by virtual address bits and tagged by the physical page. */
-   uint32_t itag[ICACHE_LINES];
-   uint32_t dtag[DCACHE_LINES];
-   uint8_t ddirty[DCACHE_LINES];
-
-   /* The I-cache line the last fetch came from. Fetches inside it need no
-    * lookup: only a fetch from another line, or a CACHE instruction that
-    * changes an I-cache tag (which clears fetch_valid), can replace it. */
-   int fetch_valid, fetch_cached;
-   uint32_t fetch_line, fetch_cost;
-   uint32_t itlb[2];
-   unsigned itlb_oldest;
-   struct mapped_page fetch_page, data_page;
-
-   /* Model time in PClock; the part of it Count has received (the rest is
-    * under two cycles after a fold); and when each buffered write leaves the
-    * bus, oldest first. `now` only moves forward: power-on and a loaded
-    * state keep it and place everything else relative to it. */
-   uint64_t now, folded;
-   uint64_t write_done[WRITE_BUFFER_ENTRIES];
-   unsigned write_pending;
-
-   /* What the previous instruction left in the pipeline. */
-   int prev_gpr_load, prev_fpr_load, prev_fpu_result, prev_cached_store;
-   int prev_likely;
-   uint32_t prev_pc;
-} cm;
+struct cpu_time_state cpu_time_state;
+#define cm cpu_time_state
 
 static void charge(enum cpu_timing_bucket bucket, uint64_t pclock)
 {
@@ -126,11 +90,10 @@ static void charge(enum cpu_timing_bucket bucket, uint64_t pclock)
 
 static void clear_pipeline(void)
 {
-   cm.prev_gpr_load = 0;
-   cm.prev_fpr_load = NO_REGISTER;
-   cm.prev_fpu_result = NO_REGISTER;
-   cm.prev_cached_store = 0;
-   cm.prev_likely = 0;
+   cm.pipe.gpr_load = 0;
+   cm.pipe.fpr_load = NO_REGISTER;
+   cm.pipe.fpu_result = NO_REGISTER;
+   cm.pipe.flags = 0;
 }
 
 /* ---- settings ---------------------------------------------------------- */
@@ -357,7 +320,7 @@ void cpu_time_idle_skip(uint32_t count)
 
 /* Whether the TLB entry mapping `vaddr` asks for cached access (EntryLo C
  * field other than 2). `lut` is the page's lookup-table word. */
-static int mapped_page_cached(struct mapped_page *memo, uint32_t vaddr, uint32_t lut)
+static int mapped_page_cached(struct cpu_time_mapped_page *memo, uint32_t vaddr, uint32_t lut)
 {
    int i;
 
@@ -389,7 +352,7 @@ static int mapped_page_cached(struct mapped_page *memo, uint32_t vaddr, uint32_t
 /* The physical address and cacheability of an access that will succeed.
  * Returns 0 for one the engine is about to turn into a TLB exception,
  * which then reaches cpu_time_exception. */
-static int translate(uint32_t vaddr, int write, struct mapped_page *memo, uint32_t *paddr,
+static int translate(uint32_t vaddr, int write, struct cpu_time_mapped_page *memo, uint32_t *paddr,
                      int *cached, int *mapped)
 {
    uint32_t lut;
@@ -509,7 +472,7 @@ static void fetch_new_line(uint32_t pc)
    uint32_t paddr;
    int cached, mapped;
 
-   cm.fetch_valid = 0;
+   cm.fetch.valid = 0;
    if (!translate(pc, 0, &cm.fetch_page, &paddr, &cached, &mapped))
       return;
    if (mapped)
@@ -525,9 +488,9 @@ static void fetch_new_line(uint32_t pc)
       else
          cm.itlb_oldest = cm.itlb[0] == vpn;
    }
-   cm.fetch_valid = 1;
-   cm.fetch_line = pc >> 5;
-   cm.fetch_cached = cached;
+   cm.fetch.valid = 1;
+   cm.fetch.line = pc >> 5;
+   cm.fetch.cached = cached;
    cm.fetch_cost = 0;
    if (cached)
    {
@@ -552,9 +515,9 @@ static void fetch_new_line(uint32_t pc)
 
 static void fetch(uint32_t pc)
 {
-   if (!cm.fetch_valid || cm.fetch_line != pc >> 5)
+   if (!cm.fetch.valid || cm.fetch.line != pc >> 5)
       fetch_new_line(pc);
-   if (cm.fetch_valid && !cm.fetch_cached)
+   if (cm.fetch.valid && !cm.fetch.cached)
    {
       /* Uncached code pays a bus read for every instruction. */
       CPU_TIMING_OBSERVE_EVENT(CT_E_UNCACHED_FETCH);
@@ -579,7 +542,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
       const unsigned index = (vaddr >> 4) & (DCACHE_LINES - 1);
       const uint32_t tag = ((paddr >> 12) << 1) | 1;
 
-      if (cm.prev_cached_store)
+      if (cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE)
       {
          CPU_TIMING_OBSERVE_EVENT(CT_E_STORE_BUSY);
          charge(CT_B_STORE_BUSY, COST(store_busy));
@@ -680,7 +643,7 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
          default: return;                                         /* Index_Load_Tag */
       }
       /* The next fetch looks its line up again. */
-      cm.fetch_valid = 0;
+      cm.fetch.valid = 0;
    }
    else if ((selector & 3) == 1)
    {
@@ -755,8 +718,7 @@ static struct fpu_operand fpu_operand(unsigned format, unsigned index)
    return o;
 }
 
-/* Extra cycles of a COP1 arithmetic instruction (format S, D, W or L). */
-static unsigned fpu_latency(uint32_t op, enum cpu_timing_class *cls)
+unsigned cpu_time_fpu_latency(uint32_t op, enum cpu_timing_class *cls)
 {
    const unsigned format = (op >> 21) & 31, ft = (op >> 16) & 31, fs = (op >> 11) & 31;
    const unsigned function = op & 63;
@@ -824,170 +786,191 @@ static unsigned fpu_latency(uint32_t op, enum cpu_timing_class *cls)
 
 /* ---- instruction ------------------------------------------------------ */
 
-static enum cpu_timing_class execute(uint32_t op)
+void cpu_time_decode(uint32_t op, struct cpu_time_op *out)
 {
    const unsigned opcode = op >> 26, rs = (op >> 21) & 31, rt = (op >> 16) & 31;
    const unsigned function = op & 63;
-   const uint32_t address = (uint32_t)reg[rs] + (uint32_t)(int32_t)(int16_t)op;
-   enum cpu_timing_class cls = CT_C_ALU;
+
+   out->cls = CT_C_ALU;
    /* The load interlock compares the previous load's target with this
     * instruction's rs and rt fields, used as sources or not. J, JAL and the
     * floating-point formats are the exceptions. */
-   int rs_field = (int)rs, rt_field = (int)rt;
-   int fpu_use_a = NO_REGISTER, fpu_use_b = NO_REGISTER;
-   int gpr_load = 0, fpr_load = NO_REGISTER, fpu_result = NO_REGISTER;
-   int likely = 0, load = 0, store = 0, dword = 0, cache_op = 0, cached_store = 0;
-   unsigned latency = 0;
-   enum cpu_timing_bucket latency_bucket = CT_B_MULT_DIV;
+   out->rs_field = (int8_t)rs;
+   out->rt_field = (int8_t)rt;
+   out->fpu_use_a = out->fpu_use_b = NO_REGISTER;
+   out->gpr_load = 0;
+   out->fpr_load = out->fpu_result = NO_REGISTER;
+   out->flags = 0;
+   out->latency = 0;
+   out->latency_bucket = CT_B_MULT_DIV;
 
    switch (opcode)
    {
       case 0:
          switch (function)
          {
-            case 8: case 9: cls = CT_C_BRANCH; break;
-            case 12: case 13: cls = CT_C_TRAP; break;
-            case 24: case 25: cls = CT_C_MULT; latency = COST(mult); break;
-            case 28: case 29: cls = CT_C_MULT; latency = COST(dmult); break;
-            case 26: case 27: cls = CT_C_DIV; latency = COST(div); break;
-            case 30: case 31: cls = CT_C_DIV; latency = COST(ddiv); break;
+            case 8: case 9: out->cls = CT_C_BRANCH; break;
+            case 12: case 13: out->cls = CT_C_TRAP; break;
+            case 24: case 25: out->cls = CT_C_MULT; out->latency = COST(mult); break;
+            case 28: case 29: out->cls = CT_C_MULT; out->latency = COST(dmult); break;
+            case 26: case 27: out->cls = CT_C_DIV; out->latency = COST(div); break;
+            case 30: case 31: out->cls = CT_C_DIV; out->latency = COST(ddiv); break;
             default: break;
          }
          break;
       case 1:
          if (rt < 4 || (rt >= 16 && rt < 20))
          {
-            cls = CT_C_BRANCH;
-            likely = (rt & 2) != 0;
+            out->cls = CT_C_BRANCH;
+            if (rt & 2)
+               out->flags |= CPU_TIME_OP_LIKELY;
          }
          break;
       case 2: case 3:
-         cls = CT_C_BRANCH;
-         rs_field = rt_field = NO_REGISTER;
+         out->cls = CT_C_BRANCH;
+         out->rs_field = out->rt_field = NO_REGISTER;
          break;
       case 4: case 5: case 6: case 7:
-         cls = CT_C_BRANCH;
+         out->cls = CT_C_BRANCH;
          break;
       case 20: case 21: case 22: case 23:
-         cls = CT_C_BRANCH;
-         likely = 1;
+         out->cls = CT_C_BRANCH;
+         out->flags |= CPU_TIME_OP_LIKELY;
          break;
       case 16:
-         cls = CT_C_COP0;
+         out->cls = CT_C_COP0;
          if (rs == 0 || rs == 1)
-            gpr_load = (int)rt;   /* a CP0 read is bypassed like a load */
+            out->gpr_load = (int8_t)rt;   /* a CP0 read is bypassed like a load */
          else if (rs == 4 || rs == 5)
          {
-            CPU_TIMING_OBSERVE_EVENT(CT_E_MTC0);
-            latency = COST(mtc0);
-            latency_bucket = CT_B_COP0;
+            out->latency = COST(mtc0);
+            out->latency_bucket = CT_B_COP0;
          }
          break;
       case 17:
-         rs_field = NO_REGISTER;
+         out->rs_field = NO_REGISTER;
          if (rs == 8)
          {
-            cls = CT_C_BRANCH;
-            likely = (rt & 2) != 0;
-            rt_field = NO_REGISTER;
+            out->cls = CT_C_BRANCH;
+            if (rt & 2)
+               out->flags |= CPU_TIME_OP_LIKELY;
+            out->rt_field = NO_REGISTER;
          }
          else if (rs < 8)
          {
-            cls = CT_C_FPU_MOVE;
+            out->cls = CT_C_FPU_MOVE;
             if (rs < 2)
-               fpu_use_a = (int)((op >> 11) & 31);
+               out->fpu_use_a = (int8_t)((op >> 11) & 31);
          }
          else
          {
-            rt_field = NO_REGISTER;
-            fpu_use_a = (int)((op >> 11) & 31);
-            fpu_use_b = (int)rt;
+            out->rt_field = NO_REGISTER;
+            out->fpu_use_a = (int8_t)((op >> 11) & 31);
+            out->fpu_use_b = (int8_t)rt;
             if (function < 48)
-               fpu_result = (int)((op >> 6) & 31);
-            cls = CT_C_FPU_MOVE;
-            if (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_CU1)
-               latency = fpu_latency(op, &cls);
-            latency_bucket = CT_B_FPU;
+               out->fpu_result = (int8_t)((op >> 6) & 31);
+            out->cls = CT_C_FPU_MOVE;
+            out->flags |= CPU_TIME_OP_FPU;
+            out->latency_bucket = CT_B_FPU;
          }
          break;
       case 26: case 27: case 52: case 55:
-         dword = 1;
+         out->flags |= CPU_TIME_OP_DWORD;
          /* fall through */
       case 32: case 33: case 34: case 35: case 36: case 37: case 38: case 39: case 48:
-         cls = CT_C_LOAD;
-         load = 1;
-         gpr_load = (int)rt;
+         out->cls = CT_C_LOAD;
+         out->flags |= CPU_TIME_OP_LOAD;
+         out->gpr_load = (int8_t)rt;
          break;
       case 53:
-         dword = 1;
+         out->flags |= CPU_TIME_OP_DWORD;
          /* fall through */
       case 49:
-         cls = CT_C_LOAD;
-         load = 1;
-         rt_field = NO_REGISTER;
-         fpr_load = (int)rt;
+         out->cls = CT_C_LOAD;
+         out->flags |= CPU_TIME_OP_LOAD;
+         out->rt_field = NO_REGISTER;
+         out->fpr_load = (int8_t)rt;
          break;
       case 44: case 45: case 63:
-         dword = 1;
+         out->flags |= CPU_TIME_OP_DWORD;
          /* fall through */
       case 40: case 41: case 42: case 43: case 46:
-         cls = CT_C_STORE;
-         store = 1;
+         out->cls = CT_C_STORE;
+         out->flags |= CPU_TIME_OP_STORE;
          break;
       case 60:
-         dword = 1;
+         out->flags |= CPU_TIME_OP_DWORD;
          /* fall through */
       case 56:
-         cls = CT_C_STORE;
-         store = llbit != 0;
+         out->cls = CT_C_STORE;
+         out->flags |= CPU_TIME_OP_STORE | CPU_TIME_OP_CONDITIONAL;
          break;
       case 61:
-         dword = 1;
+         out->flags |= CPU_TIME_OP_DWORD;
          /* fall through */
       case 57:
-         cls = CT_C_STORE;
-         store = 1;
-         rt_field = NO_REGISTER;
-         fpu_use_a = (int)rt;
+         out->cls = CT_C_STORE;
+         out->flags |= CPU_TIME_OP_STORE;
+         out->rt_field = NO_REGISTER;
+         out->fpu_use_a = (int8_t)rt;
          break;
       case 47:
-         cls = CT_C_CACHE;
-         cache_op = 1;
+         out->cls = CT_C_CACHE;
+         out->flags |= CPU_TIME_OP_CACHE;
          break;
       case 18: case 19: case 28: case 29: case 30: case 31:
       case 50: case 51: case 54: case 58: case 59: case 62:
-         cls = CT_C_TRAP;
+         out->cls = CT_C_TRAP;
          break;
       default:
          break;
    }
+}
 
-   if ((cm.prev_gpr_load && (rs_field == cm.prev_gpr_load || rt_field == cm.prev_gpr_load))
-       || (cm.prev_fpr_load != NO_REGISTER
-           && (fpu_use_a == cm.prev_fpr_load || fpu_use_b == cm.prev_fpr_load)))
+static enum cpu_timing_class execute(uint32_t op)
+{
+   struct cpu_time_op d;
+   enum cpu_timing_class cls;
+   uint32_t address;
+   unsigned latency;
+   int cached_store = 0;
+
+   cpu_time_decode(op, &d);
+   cls = (enum cpu_timing_class)d.cls;
+   latency = d.latency;
+   if ((d.flags & CPU_TIME_OP_FPU) && (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_CU1))
+      latency = cpu_time_fpu_latency(op, &cls);
+   if (d.latency_bucket == CT_B_COP0)
+      CPU_TIMING_OBSERVE_EVENT(CT_E_MTC0);
+
+   if ((cm.pipe.gpr_load && (d.rs_field == cm.pipe.gpr_load || d.rt_field == cm.pipe.gpr_load))
+       || (cm.pipe.fpr_load != NO_REGISTER
+           && (d.fpu_use_a == cm.pipe.fpr_load || d.fpu_use_b == cm.pipe.fpr_load)))
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_LOAD_INTERLOCK);
       charge(CT_B_LOAD_INTERLOCK, COST(load_interlock));
    }
-   if (cm.prev_fpu_result != NO_REGISTER
-       && (fpu_use_a == cm.prev_fpu_result || fpu_use_b == cm.prev_fpu_result))
+   if (cm.pipe.fpu_result != NO_REGISTER
+       && (d.fpu_use_a == cm.pipe.fpu_result || d.fpu_use_b == cm.pipe.fpu_result))
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_FPU_INTERLOCK);
       charge(CT_B_FPU_INTERLOCK, COST(fpu_interlock));
    }
 
-   if (load || store)
-      cached_store = data_access(address, store, dword);
-   else if (cache_op)
-      cache_instruction(address, rt);
+   address = (uint32_t)reg[(op >> 21) & 31] + (uint32_t)(int32_t)(int16_t)op;
+   if (d.flags & CPU_TIME_OP_CACHE)
+      cache_instruction(address, (op >> 16) & 31);
+   else if ((d.flags & CPU_TIME_OP_LOAD)
+         || ((d.flags & CPU_TIME_OP_STORE) && (!(d.flags & CPU_TIME_OP_CONDITIONAL) || llbit)))
+      cached_store = data_access(address, (d.flags & CPU_TIME_OP_STORE) != 0, (d.flags & CPU_TIME_OP_DWORD) != 0);
    if (latency)
-      charge(latency_bucket, latency);
+      charge((enum cpu_timing_bucket)d.latency_bucket, latency);
 
-   cm.prev_gpr_load = gpr_load;
-   cm.prev_fpr_load = fpr_load;
-   cm.prev_fpu_result = fpu_result;
-   cm.prev_cached_store = cached_store;
-   cm.prev_likely = likely;
+   cm.pipe.gpr_load = d.gpr_load;
+   cm.pipe.fpr_load = d.fpr_load;
+   cm.pipe.fpu_result = d.fpu_result;
+   cm.pipe.flags = cached_store ? CPU_TIME_PIPE_CACHED_STORE
+      : d.flags & CPU_TIME_OP_LIKELY ? CPU_TIME_PIPE_LIKELY : 0;
    return cls;
 }
 
@@ -997,7 +980,7 @@ void cpu_time_instruction(uint32_t pc, uint32_t op)
 
    /* A likely branch that was not taken skipped its delay slot, which the
     * pipeline still spends a cycle on. */
-   if (cm.prev_likely && pc == cm.prev_pc + 8)
+   if ((cm.pipe.flags & CPU_TIME_PIPE_LIKELY) && pc == cm.pipe.pc + 8)
    {
       ++cpu_time_totals.nullified;
       CPU_TIMING_OBSERVE_NULLIFIED();
@@ -1014,7 +997,7 @@ void cpu_time_instruction(uint32_t pc, uint32_t op)
    cls = execute(op);
    (void)cls;
    CPU_TIMING_OBSERVE_CLASS(cls);
-   cm.prev_pc = pc;
+   cm.pipe.pc = pc;
    CPU_TIMING_OBSERVE_STEP();
 }
 
@@ -1113,23 +1096,23 @@ void cpu_time_savestate_write(unsigned char *payload)
     * dropped here as every user of the buffer drops them first. */
    write_buffer_expire();
    flags = (cm.now - cm.folded ? SAVE_FLAG_CARRY : 0)
-         | (cm.fetch_valid ? SAVE_FLAG_FETCH_VALID : 0)
-         | (cm.fetch_cached ? SAVE_FLAG_FETCH_CACHED : 0)
-         | (cm.prev_cached_store ? SAVE_FLAG_PREV_CACHED_STORE : 0)
-         | (cm.prev_likely ? SAVE_FLAG_PREV_LIKELY : 0)
+         | (cm.fetch.valid ? SAVE_FLAG_FETCH_VALID : 0)
+         | (cm.fetch.cached ? SAVE_FLAG_FETCH_CACHED : 0)
+         | (cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE ? SAVE_FLAG_PREV_CACHED_STORE : 0)
+         | (cm.pipe.flags & CPU_TIME_PIPE_LIKELY ? SAVE_FLAG_PREV_LIKELY : 0)
          | (cm.itlb_oldest ? SAVE_FLAG_ITLB_OLDEST : 0);
 
    memset(payload, 0, CPU_TIME_SAVESTATE_PAYLOAD);
    put_le32(payload + SAVE_DIGEST, cpu_time_parameter_digest());
    put_le32(payload + SAVE_FLAGS, flags);
-   put_le32(payload + SAVE_PREV_PC, cm.prev_pc);
-   put_le32(payload + SAVE_FETCH_LINE, cm.fetch_valid ? cm.fetch_line : 0);
-   put_le32(payload + SAVE_FETCH_COST, cm.fetch_valid ? cm.fetch_cost : 0);
+   put_le32(payload + SAVE_PREV_PC, cm.pipe.pc);
+   put_le32(payload + SAVE_FETCH_LINE, cm.fetch.valid ? cm.fetch.line : 0);
+   put_le32(payload + SAVE_FETCH_COST, cm.fetch.valid ? cm.fetch_cost : 0);
    put_le32(payload + SAVE_ITLB, cm.itlb[0]);
    put_le32(payload + SAVE_ITLB + 4, cm.itlb[1]);
-   payload[SAVE_PREV_GPR_LOAD] = (unsigned char)cm.prev_gpr_load;
-   payload[SAVE_PREV_FPR_LOAD] = save_register(cm.prev_fpr_load);
-   payload[SAVE_PREV_FPU_RESULT] = save_register(cm.prev_fpu_result);
+   payload[SAVE_PREV_GPR_LOAD] = (unsigned char)cm.pipe.gpr_load;
+   payload[SAVE_PREV_FPR_LOAD] = save_register(cm.pipe.fpr_load);
+   payload[SAVE_PREV_FPU_RESULT] = save_register(cm.pipe.fpu_result);
    payload[SAVE_WRITE_PENDING] = (unsigned char)cm.write_pending;
    for (i = 0; i < cm.write_pending; ++i)
    {
@@ -1163,19 +1146,19 @@ void cpu_time_savestate_load(const unsigned char *payload)
    cm.folded = cm.now;
    if (flags & SAVE_FLAG_CARRY)
       cm.now += 1;
-   cm.fetch_valid = (flags & SAVE_FLAG_FETCH_VALID) != 0;
-   cm.fetch_cached = (flags & SAVE_FLAG_FETCH_CACHED) != 0;
-   cm.prev_cached_store = (flags & SAVE_FLAG_PREV_CACHED_STORE) != 0;
-   cm.prev_likely = (flags & SAVE_FLAG_PREV_LIKELY) != 0;
+   cm.fetch.valid = (flags & SAVE_FLAG_FETCH_VALID) != 0;
+   cm.fetch.cached = (flags & SAVE_FLAG_FETCH_CACHED) != 0;
+   cm.pipe.flags = flags & SAVE_FLAG_PREV_CACHED_STORE ? CPU_TIME_PIPE_CACHED_STORE
+      : flags & SAVE_FLAG_PREV_LIKELY ? CPU_TIME_PIPE_LIKELY : 0;
    cm.itlb_oldest = (flags & SAVE_FLAG_ITLB_OLDEST) != 0;
-   cm.prev_pc = get_le32(payload + SAVE_PREV_PC);
-   cm.fetch_line = get_le32(payload + SAVE_FETCH_LINE);
+   cm.pipe.pc = get_le32(payload + SAVE_PREV_PC);
+   cm.fetch.line = get_le32(payload + SAVE_FETCH_LINE);
    cm.fetch_cost = get_le32(payload + SAVE_FETCH_COST);
    cm.itlb[0] = get_le32(payload + SAVE_ITLB);
    cm.itlb[1] = get_le32(payload + SAVE_ITLB + 4);
-   cm.prev_gpr_load = payload[SAVE_PREV_GPR_LOAD] & 31;
-   cm.prev_fpr_load = load_register(payload[SAVE_PREV_FPR_LOAD]);
-   cm.prev_fpu_result = load_register(payload[SAVE_PREV_FPU_RESULT]);
+   cm.pipe.gpr_load = payload[SAVE_PREV_GPR_LOAD] & 31;
+   cm.pipe.fpr_load = load_register(payload[SAVE_PREV_FPR_LOAD]);
+   cm.pipe.fpu_result = load_register(payload[SAVE_PREV_FPU_RESULT]);
    cm.write_pending = payload[SAVE_WRITE_PENDING] <= WRITE_BUFFER_ENTRIES
       ? payload[SAVE_WRITE_PENDING] : WRITE_BUFFER_ENTRIES;
    for (i = 0; i < cm.write_pending; ++i)

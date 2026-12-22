@@ -53,6 +53,18 @@ static const uint64_t lut_delaysi[][2] = {
    { 0xe5e9f5fbe1c4551dULL, 0 }, /* Super Mario 64 60fps V2 */
 };
 
+/* Titles whose graphics tasks are not reported drawn until one video field
+ * after they start (rdp_graphics_task_started). A temporary exception to
+ * ADR-0026 decision 5, to go when RDP time is modelled.
+ *
+ * Donkey Kong 64 waits for its task, then divides by the fields since the last
+ * update with the divide-by-zero exception enabled. With a task that takes no
+ * time an update can end in the field it began in: the opening story stops at
+ * a black screen. */
+static const char lut_rdp_field_floor_id[][4] = {
+   "NDO", /* Donkey Kong 64 (the kiosk demo has another ID, shared with Dinosaur Planet) */
+};
+
 static const char lut_audiosignal_id[][4] = {
    "NHT", /* Hydro Thunder */
    "NRK", /* Rugrats in Paris - The Movie */

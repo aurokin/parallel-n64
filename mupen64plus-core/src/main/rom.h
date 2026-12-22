@@ -44,6 +44,7 @@ typedef struct _rom_params
    char headername[21];  /* ROM Name as in the header, removing trailing whitespace */
    int fixedaudiopos;
    int audiosignal;
+   int rdp_field_floor; /* see rdp_graphics_task_started */
    int special_rom;
    unsigned int disableextramem;
 } rom_params;

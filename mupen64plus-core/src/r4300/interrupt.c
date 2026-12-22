@@ -985,6 +985,11 @@ void gen_interrupt(void)
          rdp_interrupt_event(&g_dev.dp);
          break;
 
+      case RDP_FLOOR_INT:
+         /* Passed with the task still drawing: its full sync interrupts at once. */
+         remove_interrupt_event();
+         break;
+
       case HW2_INT:
          hw2_int_handler();
          break;

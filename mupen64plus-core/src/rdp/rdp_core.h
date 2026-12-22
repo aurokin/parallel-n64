@@ -132,6 +132,20 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 int read_dps_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_dps_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
+/* RDP time is not modelled: a graphics task's drawing is done when the RSP has
+ * written its commands. For titles that need it to take time
+ * (ROM_PARAMS.rdp_field_floor) the task's DP interrupt comes no earlier than
+ * one video field after the task started; a task that takes longer is not
+ * delayed. The deadline is the queued event RDP_FLOOR_INT, so a savestate made
+ * meanwhile carries it.
+ *
+ * rdp_graphics_task_started: the RSP begins a graphics task. `resumed` is a
+ * task that had yielded, whose field already runs.
+ * rdp_hold_full_sync: a full sync has just raised MI's DP bit. Before the
+ * deadline this clears the bit, queues DP_INT for the deadline and returns 1. */
+void rdp_graphics_task_started(int resumed);
+int rdp_hold_full_sync(struct rdp_core* dp);
+
 void rdp_interrupt_event(struct rdp_core* dp);
 
 #endif

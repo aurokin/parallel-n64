@@ -21,9 +21,13 @@
 
 #include "rdp_core.h"
 
+#include "../main/device.h"
+#include "../main/main.h"
+#include "../main/rom.h"
 #include "../memory/memory.h"
 #include "../plugin/plugin.h"
 #include "../r4300/cp0.h"
+#include "../r4300/interrupt.h"
 #include "../r4300/r4300_core.h"
 #include "../rsp/rsp_core.h"
 
@@ -32,12 +36,34 @@
 /* DPC_START, DPC_END and DPC_CURRENT hold a 24-bit, 8-byte-aligned address. */
 #define DPC_ADDRESS_MASK 0x00fffff8u
 
+void rdp_graphics_task_started(int resumed)
+{
+   if (!ROM_PARAMS.rdp_field_floor || resumed)
+      return;
+   remove_event(RDP_FLOOR_INT);
+   cp0_update_count();
+   add_interrupt_event(RDP_FLOOR_INT, vi_field_count(&g_dev.vi));
+}
+
+int rdp_hold_full_sync(struct rdp_core* dp)
+{
+   unsigned int deadline;
+
+   if (!has_interrupt_event(RDP_FLOOR_INT))
+      return 0;
+   deadline = get_event(RDP_FLOOR_INT);
+   remove_event(RDP_FLOOR_INT);
+   dp->r4300->mi.regs[MI_INTR_REG] &= ~MI_INTR_DP;
+   add_interrupt_event_count(DP_INT, deadline);
+   return 1;
+}
+
 /* FULL_SYNC in the submitted commands drives MI.DP. END alone only sets
  * the DMA limit, which can move repeatedly while the DPC is frozen. */
 static void process_sliced_list(struct rdp_core *dp)
 {
    gfx.processRDPList();
-   if (dp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP)
+   if ((dp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(dp))
       signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
 }
 

@@ -39,6 +39,9 @@
 #include <stdio.h>
 #include <string.h>
 
+/* OSTask flags: set by the OS in a task it restarts after a yield. */
+#define OS_TASK_YIELDED 0x1u
+
 /* Whether a microcode that halts itself without BREAK has been reported in
  * this run. Under the old yield handling such a task was resumed silently;
  * the warning lets game and boot-sweep logs show whether any shipped
@@ -463,6 +466,7 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
             new_frame();
         }
     }
+    if (~mi & sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) rdp_hold_full_sync(sp->dp);
     if (mi != sp->r4300->mi.regs[MI_INTR_REG]) check_interrupt();
 }
 
@@ -499,7 +503,10 @@ void do_SP_Task(struct rsp_core* sp)
     if (sp->timeslice) {
         if (!sp->active) {
             sp->graphics = task_type == 1;
-            if (sp->graphics) unprotect_framebuffers(sp->dp);
+            if (sp->graphics) {
+                unprotect_framebuffers(sp->dp);
+                rdp_graphics_task_started(sp->mem[0xfc4/4] & OS_TASK_YIELDED);
+            }
             cp0_update_count();
             sp->last_count = r4300_cp0_regs()[CP0_COUNT_REG];
             sp->phase = 0;
@@ -521,6 +528,7 @@ void do_SP_Task(struct rsp_core* sp)
 	}
 
         unprotect_framebuffers(sp->dp);
+        rdp_graphics_task_started(sp->mem[0xfc4/4] & OS_TASK_YIELDED);
 
         sp->regs2[SP_PC_REG] &= 0xfff;
         timed_section_start(TIMED_SECTION_GFX);
@@ -529,7 +537,7 @@ void do_SP_Task(struct rsp_core* sp)
         sp->regs2[SP_PC_REG] |= save_pc;
         new_frame();
 
-        if (sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP)
+        if ((sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(sp->dp))
 	{
 	    cp0_update_count();
             add_interrupt_event(DP_INT, 4000);

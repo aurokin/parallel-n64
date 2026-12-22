@@ -403,6 +403,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
    ROM_PARAMS.systemtype = rom_country_code_to_system_type(ROM_HEADER.destination_code);
    ROM_PARAMS.fixedaudiopos = DEFAULT_FIXED_AUDIO_POS;
    ROM_PARAMS.audiosignal = DEFAULT_AUDIO_SIGNAL;
+   ROM_PARAMS.rdp_field_floor = 0;
 
    memcpy(ROM_PARAMS.headername, ROM_HEADER.Name, 20);
    ROM_PARAMS.headername[20] = '\0';
@@ -540,6 +541,16 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
       {
          cartridge_cpop_matched = 1;
          count_per_op = lut_cpop_id[i].cpop;
+         break;
+      }
+   }
+
+   for (i = 0; i < sizeof(lut_rdp_field_floor_id)/sizeof(lut_rdp_field_floor_id[0]); ++i)
+   {
+      if (!strcmp(lut_rdp_field_floor_id[i], cart_id))
+      {
+         ROM_PARAMS.rdp_field_floor = 1;
+         DebugMessage(M64MSG_INFO, "Graphics tasks take at least one video field.");
          break;
       }
    }

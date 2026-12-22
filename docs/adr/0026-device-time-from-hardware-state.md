@@ -95,9 +95,11 @@ their meanings, and with nothing set the core is unchanged.
 
 Why: with the PI alone, IPL3's boot load takes console bus time while the RSP
 runs flat, without the stalls that make its wait loop as patient as a
-console's. The RSP gives up first. On the integration branch Donkey Kong 64
-booted to a blank screen and Banjo-Tooie froze near-static by frame 4,800
-with the PI alone, and both booted with every switch off. A console never has
+console's. The RSP gives up first. On the integration branch Banjo-Tooie
+froze near-static by frame 4,800 with the PI alone and booted with every
+switch off. (This paragraph first named Donkey Kong 64 beside it, for a blank
+screen. That was another fault, which the PI's timing only moved: see the
+amendment of 2026-12-22 on Donkey Kong 64.) A console never has
 the one without the other, so the combination shows nothing about a title
 and only produces false failures. The other three members have no such
 dependency.
@@ -252,6 +254,52 @@ time and stalls) and what is not yet (CPU memory delays, `si`, `ai`, `vi`).
 This replaces the label described under "Cost" above. A frontend without core
 options v2 shows raw values, so there the label is "N64 speed (restart, about
 1.4-1.7x more CPU work)". The key, the values and the behaviour are unchanged.
+
+## Amendment (2026-12-22): one title's graphics tasks take at least a field
+
+A temporary exception to decision 5. `lut_rdp_field_floor_id` in
+`main/rom_luts.c` names Donkey Kong 64, all three retail releases (USA, Europe
+and Japan, each with one revision). Its CountPerOp entry is unchanged.
+
+**The fault.** The game's main loop starts a graphics task, waits until the
+RDP has drawn it, and then divides by the number of fields since its last
+update, with the divide-by-zero exception enabled. The core has no RDP time:
+it reports a task drawn 4,000 Count after the RSP finishes it. An update that
+does little else, as the first after a scene load does, can then start and end
+in one field. The divisor is zero, the exception stops the game's thread, and
+the opening story ends at a black screen. On a console drawing takes time, so
+the wait is long enough; that is inferred from the game working there, not
+measured.
+
+**The rule.** For a title in the table, the RDP's done interrupt comes no
+earlier than one video field after the graphics task started. It is a floor: a
+task that already takes longer is not delayed. The field is the one the VI is
+programmed for, so it follows the region. A task resumed after a yield keeps
+its first deadline. The deadline is an entry in the event queue, so a
+savestate carries it (`RDP_FLOOR_INT`, `docs/SAVESTATE_FORMAT.md`).
+
+**Why not something smaller.** Donkey Kong 64's opening, on the pure
+interpreter with the game's divisor recorded:
+
+| Setting | Zero divisors |
+|---------|---------------|
+| Today | 5, 4 of them trapped |
+| CountPerOp 2 | none at two load offsets; at a third, one update missed zero by 12 Count |
+| CountPerOp 2 with accurate timing | 2, 1 of them trapped |
+| RDP done 400,000 Count after the RSP | 2 trapped |
+| The floor | none in 16 runs: four load offsets, both RSPs, default and `pi` |
+
+The other settings only move the update within the field. The floor makes a
+zero impossible as long as the loop waits for its task.
+
+**What removes it.** RDP time worked out from the command stream. That is part
+of the RDP busy time decision 6 already puts in the epoch. When a graphics task
+takes as long as its commands need, the table and `RDP_FLOOR_INT` go.
+
+**Correction.** The 2026-12-14 amendment gave Donkey Kong 64's blank screen
+under the PI alone as an example of the RSP giving up first. With the boot load
+exempted from PI time it still went blank, at this divide. The rule of that
+amendment stands on Banjo-Tooie.
 
 ## Consequences
 

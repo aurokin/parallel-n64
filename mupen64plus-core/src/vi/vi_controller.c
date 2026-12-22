@@ -423,6 +423,11 @@ static unsigned int vi_count_per_scanline(const struct vi_controller* vi)
    return cps != 0 ? cps : DEFAULT_CPU_COUNT_PER_SCANLINE;
 }
 
+unsigned int vi_field_count(const struct vi_controller* vi)
+{
+   return vi->regs[VI_V_SYNC_REG] == 0 ? 500000 : (vi->regs[VI_V_SYNC_REG] + 1) * vi_count_per_scanline(vi);
+}
+
 /* Reads a word from the VI MMIO register space. */
 int read_vi_regs(void* opaque, uint32_t address, uint32_t *word)
 {
@@ -534,10 +539,7 @@ int vi_vertical_interrupt_event(struct vi_controller* vi)
    vi->raster.field ^= (vi->regs[VI_STATUS_REG] >> 6) & 0x1;
 
    /* schedule next vertical interrupt */
-   if (vi->regs[VI_V_SYNC_REG] == 0)
-      vi->delay = 500000;
-   else
-      vi->delay = (vi->regs[VI_V_SYNC_REG] + 1) * vi_count_per_scanline(vi);
+   vi->delay = vi_field_count(vi);
 
    vi->next_vi += vi->delay;
 

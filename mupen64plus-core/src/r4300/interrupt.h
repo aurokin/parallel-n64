@@ -145,7 +145,8 @@ void requeue_eventqueue(void);
 #define DP_INT      0x100
 #define HW2_INT     0x200
 #define NMI_INT     0x400
-#define RSP_SLICE_INT 0x1000
 #define CART_INT    0x800
+#define RSP_SLICE_INT 0x1000
+#define RDP_FLOOR_INT 0x2000 /* earliest Count of a graphics task's DP interrupt (rdp_core.h) */
 
 #endif /* M64P_R4300_INTERUPT_H */

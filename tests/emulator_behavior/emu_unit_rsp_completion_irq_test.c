@@ -39,6 +39,7 @@ static struct precomp_instr current;
 static unsigned exceptions, runs;
 static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE, YIELD_ONCE } task;
 
+static int full_sync; /* The task's drawing ends in this run. */
 static unsigned warnings;
 static char last_warning[256];
 void DebugMessage(int level, const char *message, ...)
@@ -66,6 +67,8 @@ int retro_return(bool flipping) { (void)flipping; return 0; }
 void pifbootrom_hle_execute(struct device *dev) { (void)dev; }
 int vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; return 1; }
 void vi_restart(struct vi_controller *vi) { (void)vi; }
+#define FIELD 700000u
+unsigned int vi_field_count(const struct vi_controller *vi) { (void)vi; return FIELD; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
@@ -82,6 +85,8 @@ static unsigned int CALL run_task(unsigned int cycles)
     ++runs;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
+    if (full_sync)
+        g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
     if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
     else if (task != INCOMPLETE && !(task == YIELD_ONCE && runs == 1))
@@ -115,12 +120,15 @@ static void reset(void)
     rsp.getState = get_plugin_state;
     rsp.setState = set_plugin_state;
     init_rsp(&g_dev.sp, &g_dev.r4300, &g_dev.dp, &g_dev.ri, 0);
+    g_dev.dp.r4300 = &g_dev.r4300;
     poweron_rsp(&g_dev.sp);
     g_dev.sp.mem[0xfc0 / 4] = 2;
     g_dev.r4300.mi.regs[MI_INTR_MASK_REG] = MI_INTR_SP;
     rsp.doRspCycles = run_task;
     rsp.runSlice = run_slice;
     task = COMPLETE;
+    full_sync = 0;
+    ROM_PARAMS.rdp_field_floor = 0;
 }
 
 static void fire_completion(void)
@@ -131,8 +139,100 @@ static void fire_completion(void)
     assert(get_event(SP_INT) == 0);
 }
 
+static int dp_raised(void) { return (g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_DP) != 0; }
+
+static void fire(int type)
+{
+    assert(get_next_event_type() == type);
+    g_cp0_regs[CP0_COUNT_REG] = get_event(type);
+    gen_interrupt();
+}
+
+static void start_graphics(int timeslice, uint32_t flags)
+{
+    g_dev.sp.timeslice = timeslice;
+    g_dev.sp.mem[0xfc0 / 4] = 1;
+    g_dev.sp.mem[0xfc4 / 4] = flags;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+}
+
+/* When a graphics task's DP interrupt comes, with and without the title-wide
+ * minimum of one video field (ROM_PARAMS.rdp_field_floor). */
+static void check_field_floor(void)
+{
+    /* Without it, 4000 after a synchronous task and at once in a slice. */
+    reset();
+    full_sync = 1;
+    start_graphics(0, 0);
+    assert(get_event(DP_INT) == 100 + 4000 && !dp_raised() && !has_interrupt_event(RDP_FLOOR_INT));
+    reset();
+    full_sync = 1;
+    start_graphics(1, 0);
+    fire(RSP_SLICE_INT);
+    assert(dp_raised() && !has_interrupt_event(DP_INT));
+
+    /* A synchronous task: a field after its start. The RSP's own completion
+     * keeps its time. */
+    reset();
+    ROM_PARAMS.rdp_field_floor = full_sync = 1;
+    start_graphics(0, 0);
+    assert(get_event(DP_INT) == 100 + FIELD && !dp_raised() && !has_interrupt_event(RDP_FLOOR_INT));
+    assert(get_event(SP_INT) == 1100);
+    fire(SP_INT);
+    assert(!dp_raised());
+    /* The pending interrupt survives a savestate. */
+    {
+        char queue[EVENT_QUEUE_SAVE_SIZE];
+        save_eventqueue_infos(queue);
+        init_interrupt();
+        assert(!has_interrupt_event(DP_INT));
+        load_eventqueue_infos(queue, -1, NULL);
+        assert(get_event(DP_INT) == 100 + FIELD);
+    }
+    while (get_next_event_type() != DP_INT)
+        remove_event(get_next_event_type());
+    fire(DP_INT);
+    assert(dp_raised() && !has_interrupt_event(DP_INT));
+
+    /* In slices: counted from the start of the task, not from the sync. */
+    reset();
+    ROM_PARAMS.rdp_field_floor = 1;
+    task = INCOMPLETE;
+    start_graphics(1, 0);
+    assert(get_event(RDP_FLOOR_INT) == 100 + FIELD);
+    fire(RSP_SLICE_INT);
+    fire(RSP_SLICE_INT);
+    full_sync = 1;
+    fire(RSP_SLICE_INT);
+    assert(g_cp0_regs[CP0_COUNT_REG] > 100 && !dp_raised());
+    assert(get_event(DP_INT) == 100 + FIELD && !has_interrupt_event(RDP_FLOOR_INT));
+
+    /* A task that already took a field is not delayed further. */
+    reset();
+    ROM_PARAMS.rdp_field_floor = 1;
+    task = INCOMPLETE;
+    start_graphics(1, 0);
+    while (has_interrupt_event(RDP_FLOOR_INT))
+        fire(get_next_event_type());
+    assert(g_cp0_regs[CP0_COUNT_REG] == 100 + FIELD && !dp_raised() && !has_interrupt_event(DP_INT));
+    full_sync = 1;
+    fire(RSP_SLICE_INT);
+    assert(dp_raised() && !has_interrupt_event(DP_INT));
+
+    /* A task resumed after a yield keeps the deadline of its first start. */
+    reset();
+    ROM_PARAMS.rdp_field_floor = 1;
+    start_graphics(1, 0);
+    fire(RSP_SLICE_INT);
+    assert(get_event(RDP_FLOOR_INT) == 100 + FIELD && g_dev.sp.active == 0);
+    start_graphics(1, 1);
+    assert(g_cp0_regs[CP0_COUNT_REG] > 100 && get_event(RDP_FLOOR_INT) == 100 + FIELD);
+}
+
 int main(void)
 {
+    check_field_floor();
+
     reset();
     assert(!has_interrupt_event(PI_INT));
     add_interrupt_event_count(PI_INT, 0);
@@ -333,6 +433,7 @@ int main(void)
      * a fresh process's values, so a reset or a second game starts alike. */
     memset(&plugin_state, 0xa5, sizeof plugin_state);
     plugin_resets = 0;
+    g_dev.dp.r4300 = &g_dev.r4300;
     poweron_rsp(&g_dev.sp);
     assert(plugin_resets == 1 && plugin_state.status_timeout == RSP_STATE_STATUS_TIMEOUT);
     assert(plugin_state.sr[31] == 0 && plugin_state.vr[31][7] == 0 && plugin_state.acc[2][7] == 0);

@@ -96,6 +96,9 @@ unsigned int vi_expected_refresh_rate_from_tv_standard(m64p_system_type tv_stand
 
 void poweron_vi(struct vi_controller* vi);
 
+/* Count between the main line's VI interrupts at the current VI_V_SYNC. */
+unsigned int vi_field_count(const struct vi_controller* vi);
+
 int read_vi_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_vi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 

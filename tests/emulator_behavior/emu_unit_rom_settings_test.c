@@ -123,6 +123,16 @@ int main(void)
    expect_header("CDZJ", 0, 0x123456789ABCDEF0ULL, SRAM_96KB, 2, 0, 0);
    expect_header("NWRJ", 1, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    expect_header("NWRJ", 2, 0x123456789ABCDEF0ULL, EEPROM_4KB, 3, 0, 0);
+   /* Donkey Kong 64, every retail region, has the field floor for graphics
+    * tasks; Dinosaur Planet and a title opened later do not. */
+   expect_header("NDOE", 0, 0xEC58EABFAD7C7169ULL, EEPROM_16KB, 1, 0, 0);
+   assert(ROM_PARAMS.rdp_field_floor);
+   expect_header("NDOP", 0, 0x11936D8C6F2C4B43ULL, EEPROM_16KB, 1, 0, 0);
+   assert(ROM_PARAMS.rdp_field_floor);
+   expect_header("NDOJ", 0, 0x053C89A7A5064302ULL, EEPROM_16KB, 1, 0, 0);
+   assert(ROM_PARAMS.rdp_field_floor);
+   expect_header("NDPE", 0, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 0);
+   assert(!ROM_PARAMS.rdp_field_floor);
    /* Conflicting catalog entries must not replace cartridge save/timing rows. */
    assert(romdatabase_lookup(NULL, 0x34AEB154A4253B86ULL, &result));
    assert(result.countperop == 2); /* Conker translation inherits the catalog default. */

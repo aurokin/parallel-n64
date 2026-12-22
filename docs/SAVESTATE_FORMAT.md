@@ -492,7 +492,11 @@ time, which forces it on) on either LLE RSP, a 24-byte
 payload length is 12. The three u32 fields are elapsed Count since the
 last synchronization, unspent shared clock ticks (0–2), and a graphics
 task flag. Idle states write three zeros. A live task has event type
-0x1000 in the existing queue, at the Count of its next slice. Its PC,
+0x1000 in the existing queue, at the Count of its next slice. In a title
+whose graphics tasks have a minimum time (`rdp_graphics_task_started`) the
+queue can also hold event type 0x2000: the earliest Count of the running
+graphics task's DP interrupt. A core without that event type does not
+understand it. The task's PC,
 register file and any pending delay-slot target are in the existing
 fixed layout and PRSP. Legacy mode cannot resume a live slice. A
 legacy polling yield imported into slice mode resumes at its saved PC.

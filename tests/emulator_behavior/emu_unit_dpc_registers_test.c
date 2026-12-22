@@ -24,6 +24,16 @@ void rsp_sync(struct rsp_core *sp) { (void)sp; }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void poweron_fb(struct fb *fb) { (void)fb; }
 
+/* The graphics task's minimum time (emu_unit_rsp_completion_irq_test.c) stays off. */
+struct device g_dev;
+rom_params ROM_PARAMS;
+unsigned int vi_field_count(const struct vi_controller *vi) { (void)vi; return 0; }
+void add_interrupt_event(int type, unsigned int delay) { (void)type; (void)delay; }
+void add_interrupt_event_count(int type, unsigned int count) { (void)type; (void)count; }
+void remove_event(int type) { (void)type; }
+unsigned int get_event(int type) { (void)type; return 0; }
+int has_interrupt_event(int type) { (void)type; return 0; }
+
 static void process_list(void)
 {
     seen_current = dp.dpc_regs[DPC_CURRENT_REG];

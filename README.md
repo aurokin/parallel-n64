@@ -35,10 +35,11 @@ Windows and needs a graphics card and driver with Vulkan.
 
 **Install.** Download the archive for your system from
 [Releases](https://github.com/aurokin/parallel-n64/releases). In RetroArch,
-set **Settings > Drivers > Video** to `vulkan` and restart it, then copy
-`paralleish_libretro.so` (Linux) or `paralleish_libretro.dll` (Windows) from
-the archive into RetroArch's `cores` folder. Choose **Load Core >
-ParaLLEish**, then **Load Content** and your game. There are no games
+set **Settings > Drivers > Video** to `vulkan`. Copy `paralleish_libretro.so`
+(Linux) or `paralleish_libretro.dll` (Windows) from the archive into
+RetroArch's `cores` folder and `paralleish_libretro.info` into its `info`
+folder, and restart it. Choose **Load Core > Nintendo - Nintendo 64
+(ParaLLEish)**, then **Load Content** and your game. There are no games
 included.
 
 **Picture.** 3D is drawn above the console's resolution by default: 4x on a

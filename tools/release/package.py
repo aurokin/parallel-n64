@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack one built core into the archive a release publishes (docs/RELEASE.md).
 
-The archive holds the core, how to install it, LICENSE-GPLv3 (the binary's
+The archive holds the core, its RetroArch info file, how to install it, LICENSE-GPLv3 (the binary's
 license), LICENSE (the GPLv2 its sources refer to), LICENSES.md, the license
 text of every component compiled into that binary, and SOURCE.txt with the
 exact revision. It is reproducible: the same inputs give the same bytes.
@@ -135,6 +135,8 @@ def main() -> None:
 
     members = {
         f"paralleish_libretro.{PLATFORMS[args.platform]}": core,
+        "paralleish_libretro.info": (HERE / "paralleish_libretro.info").read_bytes()
+        + f'display_version = "{version}"\n'.encode(),
         "INSTALL.md": (HERE / "INSTALL.md").read_bytes(),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
         "LICENSE-GPLv3": (HERE / "GPL-3.0.txt").read_bytes(),

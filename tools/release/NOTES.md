@@ -7,7 +7,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - `linux-aarch64`: 64-bit ARM Linux
 - `windows-x86_64`: Windows, 64-bit
 
-Each archive has the core, `INSTALL.md`, the licenses and the source revision.
+Each archive has the core, its RetroArch info file, `INSTALL.md`, the licenses
+and the source revision.
 You need RetroArch with its video driver set to `vulkan`.
 
 **What has been tested**

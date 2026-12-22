@@ -34,6 +34,8 @@ Update all three when that changes.
 
 Every published core archive contains, next to the core binary:
 
+- `paralleish_libretro.info`, from which RetroArch takes the core's name and
+  the games it plays;
 - `LICENSE-GPLv3` (the binary's license), `LICENSE` (GPLv2, which the source
   files refer to) and `LICENSES.md`;
 - a `licenses/` directory with the license text of every component compiled

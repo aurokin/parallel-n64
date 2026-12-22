@@ -6,9 +6,11 @@ It needs a graphics card and driver with Vulkan.
 1. In RetroArch, open **Settings > Drivers > Video** and choose `vulkan`, then
    restart RetroArch.
 2. Copy the core (`paralleish_libretro.so`, or `paralleish_libretro.dll` on
-   Windows) into RetroArch's `cores` folder. **Settings > Directory > Cores**
-   shows where that is.
-3. Choose **Load Core > ParaLLEish**, then **Load Content** and your game.
+   Windows) into RetroArch's `cores` folder, and `paralleish_libretro.info`
+   into its `info` folder. **Settings > Directory** shows where they are, as
+   **Cores** and **Core Info**.
+3. Start RetroArch again. Choose **Load Core > Nintendo - Nintendo 64
+   (ParaLLEish)**, then **Load Content** and your game.
 
 If there is no picture, or RetroArch closes when the game starts, update the
 graphics driver first and check that step 1 took effect. Under Wine, use

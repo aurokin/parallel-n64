@@ -12,6 +12,7 @@
 #include "api/m64p_types.h"
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
+#include "r4300/exception.h"
 #include "r4300/idle_yield.h"
 #include "r4300/cpu_time_model.h"
 #include "memory/memory.h"
@@ -1354,6 +1355,17 @@ void retro_unload_game(void)
              idle_yield_enabled ? "on" : "off",
              (unsigned long long)idle_yield_stats.probes, (unsigned long long)idle_yield_stats.qualified,
              (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.count);
+    /* Always, for the same reason; see struct guest_fault_stats. */
+    if (log_cb)
+       log_cb(guest_faults.fpu + guest_faults.address_error + guest_faults.reserved_instruction ? RETRO_LOG_WARN : RETRO_LOG_INFO,
+             "Guest faults: FPU %llu (unimplemented %llu, invalid %llu, divide by zero %llu, overflow %llu, "
+             "underflow %llu, inexact %llu), address error %llu, reserved instruction %llu; first at PC %08x, FCR31 %08x.\n",
+             (unsigned long long)guest_faults.fpu,
+             (unsigned long long)guest_faults.fpu_cause[5], (unsigned long long)guest_faults.fpu_cause[4],
+             (unsigned long long)guest_faults.fpu_cause[3], (unsigned long long)guest_faults.fpu_cause[2],
+             (unsigned long long)guest_faults.fpu_cause[1], (unsigned long long)guest_faults.fpu_cause[0],
+             (unsigned long long)guest_faults.address_error, (unsigned long long)guest_faults.reserved_instruction,
+             guest_faults.first_pc, guest_faults.first_fcr31);
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }

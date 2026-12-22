@@ -21,9 +21,11 @@
  *   rounding leaves the W range (fpuCheckInputConv, CHECK_FPE_CONV);
  *   CVT.S.L/CVT.D.L outside [-2^55, 2^55) (FCVT_S_L).
  * The handler records FCSR (s3), counts entries (s7), clears FCSR and skips
- * the instruction. fd is preset to 0xDEADBEEF_DEADBEEF. */
+ * the instruction. fd is preset to 0xDEADBEEF_DEADBEEF. The core's own count
+ * of delivered faults must agree. */
 #include <stdio.h>
 
+#include "r4300/exception.h"
 #include "support/cpu_harness.h"
 
 #define CODE 0x00001000u
@@ -160,7 +162,9 @@ static void load_handler(void)
 static int run(enum cpu_engine e, const struct vector *v)
 {
    struct mips_program p;
-   uint64_t fd, fcsr;
+   uint64_t fd, fcsr, causes = 0;
+   uint32_t op_at;
+   unsigned i;
    const int to_word = v->funct >= F_ROUND_W && v->funct <= F_FLOOR_W ? 1 : v->funct == F_CVT_W;
    const int to_single = v->funct == F_CVT_S || (v->fmt == S && v->funct < F_ROUND_L);
    p.count = 0;
@@ -171,6 +175,7 @@ static int run(enum cpu_engine e, const struct vector *v)
    emit(&p, mips_dmtc1(T1, 2));
    emit(&p, mips_dmtc1(T2, 4));
    emit(&p, mips_dmtc1(T3, 6));
+   op_at = CODE + p.count * 4;
    emit(&p, 0x44000000u | (v->fmt << 21) | (4u << 16) | (2u << 11) | (6u << 6) | v->funct);
    emit(&p, mips_cfc1(S0, 31));
    emit(&p, mips_dmfc1(S1, 6));
@@ -179,6 +184,7 @@ static int run(enum cpu_engine e, const struct vector *v)
    cpu_harness_set_gpr(T1, v->fs);
    cpu_harness_set_gpr(T2, v->ft);
    cpu_harness_set_gpr(T3, UNTOUCHED);
+   guest_faults_init();
    if (!cpu_harness_run(e, p.words, p.count, CODE)) {
       printf("FAIL %-18s %s: did not stop\n", cpu_engine_names[e], v->name);
       return 1;
@@ -192,6 +198,18 @@ static int run(enum cpu_engine e, const struct vector *v)
       printf("FAIL %-18s %s: %llu exceptions (want %d), fd 0x%016llx (want 0x%016llx), FCSR 0x%08x (want 0x%08x)\n",
              cpu_engine_names[e], v->name, (unsigned long long)cpu_harness_gpr(S7), v->exception,
              (unsigned long long)fd, (unsigned long long)v->fd, (uint32_t)fcsr, v->fcsr_after);
+      return 1;
+   }
+   /* The session's fault count (exception.h) sees the same exception, with
+    * the enabled causes FCSR names, at the operation's own address. */
+   for (i = 0; i < 6; ++i)
+      causes |= (guest_faults.fpu_cause[i] ? UINT64_C(1) : 0) << i;
+   if (guest_faults.fpu != (uint64_t)v->exception || guest_faults.address_error || guest_faults.reserved_instruction
+         || (v->exception && ((guest_faults.first_pc & 0x1FFFFFFFu) != op_at || guest_faults.first_fcr31 != v->fcsr_after
+               || causes != ((v->fcsr_after >> 12) & (((v->fcsr_after >> 7) & 0x1F) | 0x20))))) {
+      printf("FAIL %-18s %s: fault count %llu, causes 0x%02llx, first at 0x%08x (operation at 0x%08x)\n",
+             cpu_engine_names[e], v->name, (unsigned long long)guest_faults.fpu, (unsigned long long)causes,
+             guest_faults.first_pc, op_at);
       return 1;
    }
    return 0;

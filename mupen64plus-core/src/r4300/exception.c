@@ -19,9 +19,12 @@
  *   51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.          *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include <string.h>
+
 #include "api/callbacks.h"
 #include "api/m64p_types.h"
 #include "cp0_private.h"
+#include "cp1_private.h"
 #include "cpu_time_model.h"
 #include "exception.h"
 #include "idle_yield.h"
@@ -46,6 +49,46 @@ void set_exception_cause(uint32_t cause)
       keep |= CP0_CAUSE_BD;
 
    g_cp0_regs[CP0_CAUSE_REG] = (g_cp0_regs[CP0_CAUSE_REG] & keep) | cause;
+}
+
+struct guest_fault_stats guest_faults;
+
+void guest_faults_init(void)
+{
+   memset(&guest_faults, 0, sizeof(guest_faults));
+}
+
+/* Called with Cause already set, for the exceptions that can be faults. */
+static void count_guest_fault(uint32_t pc)
+{
+   const uint64_t before = guest_faults.fpu + guest_faults.address_error + guest_faults.reserved_instruction;
+   unsigned i;
+
+   switch (g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_EXCCODE_MASK)
+   {
+      case CP0_CAUSE_EXCCODE_FPE:
+      {
+         const uint32_t taken = (FCR31 >> 12) & (((FCR31 >> 7) & 0x1F) | 0x20);
+         guest_faults.fpu++;
+         for (i = 0; i < 6; i++)
+            guest_faults.fpu_cause[i] += (taken >> i) & 1;
+         break;
+      }
+      case CP0_CAUSE_EXCCODE_ADEL:
+      case CP0_CAUSE_EXCCODE_ADES:
+         guest_faults.address_error++;
+         break;
+      case CP0_CAUSE_EXCCODE_RI:
+         guest_faults.reserved_instruction++;
+         break;
+      default:
+         return;
+   }
+   if (!before)
+   {
+      guest_faults.first_pc    = pc;
+      guest_faults.first_fcr31 = FCR31;
+   }
 }
 
 /* Count at a load/store TLB exception covers the instructions before the
@@ -91,6 +134,7 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
    idle_yield_disturbed = 1;
    if (w != 2) update_count_before_faulting_access();
    set_exception_cause(exccode);
+   count_guest_fault(w == 2 ? (uint32_t)vaddr : PC->addr - 4);
    if (cpu_time_active) cpu_time_exception();
    cp0_set_fault_address(vaddr);
    /* An exception taken inside a handler (EXL already set) goes to the
@@ -215,6 +259,7 @@ int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
 void exception_general(void)
 {
    idle_yield_disturbed = 1;
+   count_guest_fault(PC->addr);
    cp0_update_count();
    if (cpu_time_active) cpu_time_exception();
 

@@ -117,6 +117,7 @@ void r4300_init(void)
     dyna_interp = 0;
     clear_deferred_frame_end();
     idle_yield_init();
+    guest_faults_init();
 
     if (r4300emu == CORE_PURE_INTERPRETER)
     {

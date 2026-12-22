@@ -37,6 +37,7 @@ unsigned int r4300emu = CORE_PURE_INTERPRETER;
 uint32_t next_interrupt;
 uint32_t last_addr;
 unsigned int count_per_op = 2;
+uint32_t FCR31;
 int stop;
 int reset_hard_job;
 int g_gs_vi_counter;

@@ -34,6 +34,26 @@ void set_exception_cause(uint32_t cause);
 void TLB_refill_exception(uint32_t addresse, int w);
 void exception_general(void);
 
+/* Faults delivered to the guest in this session (cleared at r4300_init, never
+ * saved, read by nothing that emulates). libultra answers
+ * one by stopping the thread that caused it, so a retail game is not expected
+ * to take any on a console, and a count here names a title that may have lost
+ * a thread while its picture still moves. FPU causes are counted when enabled (unimplemented operation
+ * always is), in FCR31's order from bit 12: inexact, underflow, overflow,
+ * divide by zero, invalid, unimplemented. `first_*` describe the first fault
+ * of any kind. */
+struct guest_fault_stats
+{
+   uint64_t fpu;
+   uint64_t fpu_cause[6];
+   uint64_t address_error;
+   uint64_t reserved_instruction;
+   uint32_t first_pc;
+   uint32_t first_fcr31;
+};
+extern struct guest_fault_stats guest_faults;
+void guest_faults_init(void);
+
 /* Address error for a load (w 0, AdEL), store (w 1, AdES) or instruction
  * fetch (w 2, AdEL) of `vaddr`; entered like a TLB exception (see
  * access_exception in exception.c). */

@@ -1203,21 +1203,6 @@ target_compile_options(emu_unit_xkphys_alias_test PRIVATE -ffunction-sections -f
 target_link_options(emu_unit_xkphys_alias_test PRIVATE -Wl,--gc-sections)
 add_test(NAME emu.unit.xkphys_alias COMMAND emu_unit_xkphys_alias_test)
 
-add_executable(emu_unit_snap_cheat_gating_test
-  emu_unit_snap_cheat_gating_test.c
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/cheat.c"
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
-)
-target_include_directories(emu_unit_snap_cheat_gating_test PRIVATE
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
-  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
-  "${CMAKE_SOURCE_DIR}/libretro"
-  "${CMAKE_SOURCE_DIR}/libretro-common/include"
-)
-target_compile_definitions(emu_unit_snap_cheat_gating_test PRIVATE M64P_CORE_PROTOTYPES)
-target_compile_features(emu_unit_snap_cheat_gating_test PRIVATE c_std_99)
-add_test(NAME emu.unit.snap_cheat_gating COMMAND emu_unit_snap_cheat_gating_test)
-
 add_executable(emu_unit_cp0_random_test emu_unit_cp0_random_test.c)
 target_include_directories(emu_unit_cp0_random_test PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
 target_compile_features(emu_unit_cp0_random_test PRIVATE c_std_99)

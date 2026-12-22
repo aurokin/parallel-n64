@@ -1,4 +1,5 @@
-/* FlashRAM status and DD DMA must not reach outside their backing arrays. */
+/* FlashRAM status, SRAM and DD DMA stay inside their backing arrays, and a
+ * banked SRAM's addresses reach its three chips. */
 #include "main/device.h"
 #include "memory/memory.h"
 #include "ri/rdram_detection_hack.h"
@@ -62,6 +63,55 @@ static void flash_status(struct pi_controller* pi, uint32_t address)
     }
     for (unsigned int i = 0x800000 / 4; i < sizeof(ram) / 4; ++i)
         assert(ram[i] == 0x5a5a5a5a);
+}
+
+static void ignore_save(void* user) { (void)user; }
+
+static void sram_dma(struct pi_controller* pi, uint32_t length_reg, uint32_t cart, uint32_t dram, uint32_t length)
+{
+    pi->regs[PI_STATUS_REG] = 0;
+    pi->regs[PI_CART_ADDR_REG] = cart;
+    pi->regs[PI_DRAM_ADDR_REG] = dram;
+    assert(write_pi_regs(pi, 0x04600000 + 4 * length_reg, length - 1, UINT32_MAX) == 0);
+}
+
+/* Dezaemon 3D's 96 KiB: three 32 KiB banks, 256 KiB apart on the bus. */
+static void banked_sram(void)
+{
+    static struct pi_controller pi;
+    static struct ri_controller ri;
+    static uint8_t chip[SRAM_BANKED_SIZE + 16];
+    uint8_t* bytes = (uint8_t*)ram;
+    unsigned bank, i;
+
+    pi.ri = &ri;
+    ri.rdram.dram = ram;
+    ri.rdram.dram_size = 0x800000;
+    init_sram(&pi.sram, NULL, ignore_save, NULL);
+    attach_banked_sram(&pi.sram, chip);
+    memset(chip, 0xee, sizeof(chip));
+
+    for (bank = 0; bank < 3; ++bank) {
+        memset(bytes + 0x1000, 0x10 + bank, 0x8000);
+        sram_dma(&pi, PI_RD_LEN_REG, 0x08000000 + bank * 0x40000, 0x1000, 0x8000);
+    }
+    for (bank = 0; bank < 3; ++bank)
+        for (i = 0; i < 0x8000; ++i)
+            assert(chip[bank * 0x8000 + i] == 0x10 + bank);
+
+    for (bank = 0; bank < 3; ++bank) {
+        memset(bytes + 0x20000, 0, 0x100);
+        sram_dma(&pi, PI_WR_LEN_REG, 0x08000000 + bank * 0x40000 + 0x7f00, 0x20000, 0x100);
+        for (i = 0; i < 0x100; ++i)
+            assert(bytes[0x20000 + i] == 0x10 + bank);
+    }
+
+    /* There is no fourth bank, and nothing between two banks. */
+    sram_dma(&pi, PI_RD_LEN_REG, 0x080c0000, 0x1000, 0x8000);
+    sram_dma(&pi, PI_RD_LEN_REG, 0x08048000, 0x1000, 0x100);
+    assert(chip[0x10000] == 0x12);
+    for (i = 0; i < 16; ++i)
+        assert(chip[SRAM_BANKED_SIZE + i] == 0xee);
 }
 
 int main(void)
@@ -155,5 +205,6 @@ int main(void)
     assert(((uint8_t*)ram)[0 ^ S8] == 'S');
     assert(((uint8_t*)ram)[1 ^ S8] == 'e');
     assert(((uint8_t*)ram)[2 ^ S8] == 0x5a);
+    banked_sram();
     return 0;
 }

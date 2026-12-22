@@ -206,8 +206,7 @@ static void dma_pi_read(struct pi_controller *pi)
          rom[rom_i] = rdram_safe_read_byte(dram, (dram_address + i) ^ S8);
       }
    }
-   else if (pi->regs[PI_CART_ADDR_REG] >= 0x08000000
-         && pi->regs[PI_CART_ADDR_REG] < 0x08010000)
+   else if (sram_decodes(&pi->sram, pi->regs[PI_CART_ADDR_REG]))
    {
       if (pi->use_flashram != 1)
       {
@@ -368,7 +367,7 @@ static void dma_pi_write(struct pi_controller *pi)
    if (pi->regs[PI_CART_ADDR_REG] < 0x10000000 && !(pi->regs[PI_CART_ADDR_REG] >= 0x06000000 && pi->regs[PI_CART_ADDR_REG] < 0x08000000))
    {
       /* XXX: end of domain is wrong ? */
-      if (pi->regs[PI_CART_ADDR_REG] >= 0x08000000 && pi->regs[PI_CART_ADDR_REG] < 0x08010000)
+      if (sram_decodes(&pi->sram, pi->regs[PI_CART_ADDR_REG]))
       {
          if (pi->use_flashram != 1)
          {

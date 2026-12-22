@@ -26,7 +26,11 @@
 
 struct pi_controller;
 
-enum { SRAM_SIZE = 0x8000 };
+enum
+{
+   SRAM_SIZE        = 0x8000,
+   SRAM_BANKED_SIZE = 3 * SRAM_SIZE
+};
 
 struct sram
 {
@@ -34,9 +38,20 @@ struct sram
    void* user_data;
    void (*save)(void*);
    uint8_t* data;
+   /* SRAM_BANKED_SIZE bytes: three chips, 256 KiB apart in domain 2. */
+   int banked;
 };
 
 void init_sram(struct sram* sram, void* user_data, void (*save)(void*), uint8_t* data);
+
+/* Dezaemon 3D's 96 KiB cartridge, in place of the 32 KiB of init_sram. */
+void attach_banked_sram(struct sram* sram, uint8_t* data);
+
+/* Whether a DMA starting at this PI bus address is for the save chip. */
+static inline int sram_decodes(const struct sram* sram, uint32_t cart_addr)
+{
+   return cart_addr >= 0x08000000 && cart_addr < (sram->banked ? 0x080c0000u : 0x08010000u);
+}
 
 void sram_save(struct sram* sram);
 

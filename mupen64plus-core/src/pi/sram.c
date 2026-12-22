@@ -37,6 +37,24 @@ void init_sram(struct sram* sram, void* user_data, void (*save)(void*), uint8_t*
    sram->user_data = user_data;
    sram->save      = save;
    sram->data      = data;
+   sram->banked    = 0;
+}
+
+void attach_banked_sram(struct sram* sram, uint8_t* data)
+{
+   sram->data   = data;
+   sram->banked = 1;
+}
+
+/* The index in data of the byte `offset` bytes into domain 2; UINT32_MAX
+ * where no chip answers. */
+static uint32_t sram_index(const struct sram* sram, uint32_t offset)
+{
+   const uint32_t bank = offset >> 18;
+
+   if (!sram->banked)
+      return offset < SRAM_SIZE ? offset : UINT32_MAX;
+   return bank < 3 && (offset & 0x3ffff) < SRAM_SIZE ? bank * SRAM_SIZE + (offset & 0x3ffff) : UINT32_MAX;
 }
 
 void sram_save(struct sram* sram)
@@ -61,9 +79,9 @@ void dma_write_sram(struct pi_controller* pi)
 
    for(i = 0; i < length; ++i)
    {
-      const unsigned int sram_i = (cart_addr+i)^S8;
-      if (sram_i >= (unsigned)SRAM_SIZE) continue;
-      sram[sram_i] = rdram_safe_read_byte(dram, (dram_addr+i)^S8);
+      const uint32_t sram_i = sram_index(&pi->sram, (uint32_t)(cart_addr+i));
+      if (sram_i == UINT32_MAX) continue;
+      sram[sram_i^S8] = rdram_safe_read_byte(dram, (dram_addr+i)^S8);
    }
 
    sram_save(&pi->sram);
@@ -76,14 +94,14 @@ void dma_read_sram(struct pi_controller* pi)
 
    uint8_t* sram = pi->sram.data;
    uint8_t* dram = (uint8_t*)pi->ri->rdram.dram;
-   uint32_t cart_addr = (pi->regs[PI_CART_ADDR_REG] - 0x08000000) & 0xffff;
+   uint32_t cart_addr = pi->regs[PI_CART_ADDR_REG] - 0x08000000;
    uint32_t dram_addr = pi->regs[PI_DRAM_ADDR_REG];
 
    rdram_guard_before_dma(dram_addr, (uint32_t)length);
    invalidate_rdram_dma(dram_addr, length);
    for(i = 0; i < length; ++i)
    {
-      const unsigned int sram_i = (cart_addr+i)^S8;
-      rdram_safe_write_byte(dram, (dram_addr+i)^S8, (sram_i < (unsigned)SRAM_SIZE) ? sram[sram_i] : 0);
+      const uint32_t sram_i = sram_index(&pi->sram, (uint32_t)(cart_addr+i));
+      rdram_safe_write_byte(dram, (dram_addr+i)^S8, sram_i != UINT32_MAX ? sram[sram_i^S8] : 0);
    }
 }

@@ -120,6 +120,7 @@ int main(void)
    expect_header("NBOE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    expect_header("NK4J", 1, 0x123456789ABCDEF0ULL, SRAM, 2, 0, 0);
    expect_header("NK4J", 2, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);
+   expect_header("CDZJ", 0, 0x123456789ABCDEF0ULL, SRAM_96KB, 2, 0, 0);
    expect_header("NWRJ", 1, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    expect_header("NWRJ", 2, 0x123456789ABCDEF0ULL, EEPROM_4KB, 3, 0, 0);
    /* Conflicting catalog entries must not replace cartridge save/timing rows. */

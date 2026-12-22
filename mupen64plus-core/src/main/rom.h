@@ -82,7 +82,8 @@ enum
     SRAM,
     FLASH_RAM,
     CONTROLLER_PACK,
-    NONE
+    NONE,
+    SRAM_96KB
 };
 
 /*ROM specific hacks */

@@ -76,7 +76,7 @@ static const struct cart_sidma_entry { char id[4]; unsigned char sidmaduration; 
  * Matching cartridge rows win over catalog save types; the catalog supplies
  * a save type only when no cartridge row (or revision exception) matches. */
 static const struct cart_save_entry { char id[4]; char region; unsigned char savetype; } lut_cart_save[] = {
-   { "CDZ", 0  , SRAM        /* 96KiB unsupported; 32KiB attached */ }, /* Dezaemon 3D */
+   { "CDZ", 0  , SRAM_96KB }, /* Dezaemon 3D */
    { "CFZ", 0  , SRAM }, /* F-Zero X (J) */
    { "CLB", 0  , EEPROM_4KB }, /* Mario Party (NTSC) */
    { "CP2", 0  , FLASH_RAM }, /* Pocket Monsters Stadium 2 (J) */

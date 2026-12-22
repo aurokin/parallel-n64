@@ -327,6 +327,77 @@ void cpu_time_idle_skip(uint32_t count)
       cm.folded += pclock;
 }
 
+/* For run_idle_private (interrupt.c). The loop is pure_interp.c's
+ * name##_IDLE: a pass skips to within three ticks of the event, or, closer
+ * than that, runs the branch and its slot and checks. */
+int cpu_time_idle_laps(uint32_t pc, uint32_t interval, struct cpu_time_lap lap[2])
+{
+   const uint32_t slot = pc + 4, base = COST(base);
+   uint32_t tag[2], left_over;
+   unsigned passes;
+
+   if (cm.now - cm.folded > 1 || cm.pipe.gpr_load || cm.pipe.fpr_load != NO_REGISTER
+       || cm.pipe.fpu_result != NO_REGISTER || cm.pipe.flags || cm.pipe.pc != slot
+       || !cm.fetch.valid || !cm.fetch.cached || cm.fetch.line != slot >> 5
+       || (pc & UINT32_C(0xE0000000)) != UINT32_C(0x80000000)
+       || !cpu_time_code_line(pc, &tag[0]) || !cpu_time_code_line(slot, &tag[1])
+       || cm.itag[(pc >> 5) & (ICACHE_LINES - 1)] != tag[0]
+       || cm.itag[(slot >> 5) & (ICACHE_LINES - 1)] != tag[1])
+      return 0;
+   for (left_over = 0; left_over < 2; ++left_over)
+   {
+      struct cpu_time_lap l = { 0, 0, 0, left_over };
+
+      for (passes = 0; ; ++passes)
+      {
+         if (passes == 16)
+            return 0;
+         l.left_over += base;   /* the branch */
+         ++l.instructions;
+         l.ticks += l.left_over >> 1;
+         l.left_over &= 1;
+         if ((int32_t)(interval - l.ticks) > 3)
+         {
+            const uint32_t skip = (interval - l.ticks) & ~UINT32_C(3);
+            l.ticks += skip;
+            l.skipped += skip;
+            continue;
+         }
+         l.left_over += base;   /* its slot */
+         ++l.instructions;
+         l.ticks += l.left_over >> 1;
+         l.left_over &= 1;
+         if ((int32_t)(l.ticks - interval) >= 0)
+            break;
+      }
+      lap[left_over] = l;
+   }
+   return 1;
+}
+
+unsigned cpu_time_left_over(void)
+{
+   return (unsigned)(cm.now - cm.folded);
+}
+
+uint32_t cpu_time_idle_run(const struct cpu_time_lap lap[2], unsigned count)
+{
+   uint32_t ticks = 0;
+
+   while (count--)
+   {
+      const struct cpu_time_lap *l = &lap[cm.now - cm.folded];
+
+      ticks += l->ticks;
+      cm.folded += 2 * (uint64_t)l->ticks;
+      cm.now = cm.folded + l->left_over;
+      cm.uncharged += 2 * (uint64_t)l->skipped;
+      cpu_time_totals.idle_pclock += 2 * (uint64_t)l->skipped;
+      cpu_time_totals.instructions += l->instructions;
+   }
+   return ticks;
+}
+
 /* ---- address translation --------------------------------------------- */
 
 /* Whether the TLB entry mapping `vaddr` asks for cached access (EntryLo C

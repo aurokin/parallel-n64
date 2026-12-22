@@ -7,7 +7,10 @@
  * with and without a BREAK, and for a busy loop that must not batch, the
  * runs with and without runPrivate must agree on Count, the RSP budget
  * phase, the queued wake, SP and MI state and that hash at eight frame ends;
- * the idle runs must actually batch. */
+ * the idle runs must actually batch. The same under the CPU cost model
+ * (r4300/cpu_time_model.h), at three settings that make a loop take an even
+ * and an odd number of cycles, where the model's
+ * saved state and totals must agree too. */
 #include <stdio.h>
 #include <string.h>
 
@@ -15,6 +18,7 @@
 #include "main/device.h"
 #include "main/main.h"
 #include "plugin/plugin.h"
+#include "r4300/cpu_time_model.h"
 #include "r4300/interrupt.h"
 #include "r4300/r4300.h"
 #include "rsp/rsp_core.h"
@@ -26,12 +30,15 @@ struct frame
 {
    uint32_t count, work, status, mi, wake, phase;
    unsigned long long hash;
+   unsigned long long instructions, pclock, idle_pclock;
+   unsigned char cpu_time[CPU_TIME_SAVESTATE_PAYLOAD];
 };
 
 static struct frame frames[FRAMES];
 static unsigned frame_count;
 static unsigned total, target, cpo, private_calls, private_issued;
 static int batching;
+static const char *model;   /* the cost model's setting, or NULL */
 static unsigned long long hash;
 
 static unsigned run_private(unsigned max)
@@ -83,6 +90,13 @@ static void frame_end(void)
    f->wake = get_event(RSP_SLICE_INT);
    f->phase = g_dev.sp.phase;
    f->hash = hash;
+   if (model)
+   {
+      cpu_time_savestate_write(f->cpu_time);
+      f->instructions = cpu_time_totals.instructions;
+      f->pclock = cpu_time_totals.pclock;
+      f->idle_pclock = cpu_time_totals.idle_pclock;
+   }
    if (++frame_count == FRAMES)
       cpu_harness_stop();
 }
@@ -107,6 +121,10 @@ static int run(int batch, int jump, unsigned busy, struct frame out[FRAMES])
    /* Blocks are translated with the CountPerOp in force then, which may be
     * before the hook runs. */
    count_per_op = cpo;
+   {
+      char error[160];
+      cpu_time_configure(model, error, sizeof(error));
+   }
    if (!cpu_harness_run(ENGINE_BLOCK_JIT, p.words, p.count, 0x1000) || frame_count != FRAMES)
       return 0;
    memcpy(out, frames, sizeof(frames));
@@ -116,27 +134,30 @@ static int run(int batch, int jump, unsigned busy, struct frame out[FRAMES])
 int main(void)
 {
    static const unsigned targets[] = { 0, 91, 12287 };
+   static const char *const models[] = { NULL, "1", "high,base=3", "low,base=2" };
    int failures = 0;
-   unsigned t, jump, busy;
+   unsigned t, jump, busy, m;
 
    setvbuf(stdout, NULL, _IONBF, 0);
    cpu_harness_set_hook(start_task);
    cpu_harness_set_frame_hook(frame_end);
-   for (cpo = 1; cpo <= 3; ++cpo)
+   for (m = 0; m < sizeof(models) / sizeof(models[0]); ++m)
+   for (cpo = 1; cpo <= (models[m] ? 1 : 3); ++cpo)   /* the model takes its place */
       for (t = 0; t < sizeof(targets) / sizeof(targets[0]); ++t)
          for (jump = 0; jump < 2; ++jump)
             for (busy = 0; busy <= 7; busy += 7)
             {
-               struct frame reference[FRAMES], batched[FRAMES];
+               static struct frame reference[FRAMES], batched[FRAMES];
                int ok;
+               model = models[m];
                target = targets[t];
                ok = run(0, jump, busy, reference);
                ok = ok && run(1, jump, busy, batched);
                ok = ok && !memcmp(reference, batched, sizeof(reference));
                /* An idle loop batches; a busy one must not. */
                ok = ok && (busy ? private_calls == 0 : private_issued > 0);
-               printf("%s cpo=%u break=%u %s busy=%u: private calls=%u issued=%u work=%u\n",
-                     ok ? "ok  " : "FAIL", cpo, target, jump ? "J" : "BEQ", busy,
+               printf("%s model=%s cpo=%u break=%u %s busy=%u: private calls=%u issued=%u work=%u\n",
+                     ok ? "ok  " : "FAIL", model ? model : "off", cpo, target, jump ? "J" : "BEQ", busy,
                      private_calls, private_issued, batched[FRAMES - 1].work);
                failures += !ok;
             }

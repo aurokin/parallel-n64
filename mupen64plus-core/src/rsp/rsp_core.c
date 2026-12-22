@@ -485,7 +485,7 @@ void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid)
     ++rsp_slice_stats.wakes;
     sync_after_private(sp, prepaid);
     /* gen_interrupt has just dequeued this wake, so it is the only one. */
-    if (sp->active) add_unique_interrupt_event(RSP_SLICE_INT, 48);
+    if (sp->active) add_unique_interrupt_event(RSP_SLICE_INT, RSP_SLICE_COUNT);
 }
 
 void rsp_slice_event(struct rsp_core *sp)
@@ -511,7 +511,7 @@ void do_SP_Task(struct rsp_core* sp)
             sp->last_count = r4300_cp0_regs()[CP0_COUNT_REG];
             sp->phase = 0;
             sp->active = 1;
-            add_interrupt_event(RSP_SLICE_INT, 48);
+            add_interrupt_event(RSP_SLICE_INT, RSP_SLICE_COUNT);
         }
         return;
     }

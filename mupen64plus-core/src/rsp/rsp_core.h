@@ -121,6 +121,9 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 int read_rsp_regs2(void* opaque, uint32_t address, uint32_t* value);
 int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
+/* Count between the periodic wakes of a time-sliced RSP. */
+#define RSP_SLICE_COUNT 48
+
 /* Time-slice counters for the unload log; the frontend resets them per
  * session. */
 struct rsp_slice_stats

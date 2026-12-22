@@ -791,18 +791,19 @@ static void nmi_int_handler(void)
 
 /* Count-budgeted RSP work across idle CPU wakes.
  *
- * The regular schedule wakes the RSP every 48 Count (rsp_slice_event). While
- * the block JIT sits in an idle self-branch (BEQ zero, zero or J to itself,
- * NOP slot; the interpreter's instruction runs it) those wakes are evenly spaced: each dispatch comes
- * 48 + 2 * CountPerOp Count after the last, the 48 the wake asks for plus the
- * branch and its slot. The loop touches no memory, so until the next queued
- * event nothing can observe the RSP. Its private instructions (everything but
- * BREAK, MTC0 and a semaphore read; rsp_plugin_functions.runPrivate stops
- * before one) can therefore run ahead across those wakes, and Count can jump
- * to the wake at which the regular schedule would issue the first
- * instruction that is not private, or to the last wake before the next event.
- * rsp_idle_slice_event then performs that wake as usual. The RSP, CPU and
- * queue state afterwards are those of the regular schedule.
+ * The regular schedule wakes the RSP every RSP_SLICE_COUNT (rsp_slice_event).
+ * While the block JIT sits in an idle self-branch (BEQ zero, zero or J to
+ * itself, NOP slot; the interpreter's instruction runs it) the time from one
+ * wake to the next is known: the slice plus the branch and its slot, which
+ * take 2 * CountPerOp, or under the CPU cost model what cpu_time_idle_laps
+ * gives. The loop touches no memory, so until the next queued event nothing
+ * can observe the RSP. Its private instructions (everything but BREAK, MTC0
+ * and a semaphore read; rsp_plugin_functions.runPrivate stops before one) can
+ * therefore run ahead across those wakes, and Count can jump to the wake at
+ * which the regular schedule would issue the first instruction that is not
+ * private, or to the last wake before the next event. rsp_idle_slice_event
+ * then performs that wake as usual. The RSP, CPU and queue state afterwards
+ * are those of the regular schedule.
  *
  * Returns the instructions issued ahead (0 when the conditions do not hold:
  * another engine or RSP plugin, a pending frame end or delay slot, a branch
@@ -812,10 +813,15 @@ static unsigned run_idle_private(void)
    struct rsp_core *sp = &g_dev.sp;
    uint32_t now = g_cp0_regs[CP0_COUNT_REG];
    uint32_t pc, *op, initial_ticks;
-   unsigned stride, steps, maximum, consumed;
+   unsigned steps, maximum, consumed, i;
+   /* Count from one wake to the next, by the cycle the model had left over
+    * at the first: alike for the flat charge, which has none. */
+   struct cpu_time_lap lap[2];
+   uint32_t ahead[65];   /* Count from now to each wake */
+   unsigned left_over;
 
    if (!sp->active || !rsp.runPrivate ||
-       !r4300_block_jit || cpu_time_driving || frame_end_pending || frame_end_forced ||
+       !r4300_block_jit || frame_end_pending || frame_end_forced ||
        g_dev.r4300.delay_slot || interrupt_unsafe_state || stop || PC->addr != last_addr)
       return 0;
    pc = PC->addr;
@@ -830,15 +836,31 @@ static unsigned run_idle_private(void)
    if (op[1] || (op[0] != 0x1000ffff && op[0] != (0x08000000 | ((pc >> 2) & 0x3ffffff))))
       return 0;
 
-   stride = 48 + 2 * count_per_op;
-   steps = (next_interrupt - now - 1) / stride;
-   if (steps > 64)
-      steps = 64;
+   if (cpu_time_driving)
+   {
+      if (!cpu_time_idle_laps(pc, RSP_SLICE_COUNT, lap))
+         return 0;
+      left_over = cpu_time_left_over();
+   }
+   else
+   {
+      lap[0].ticks = RSP_SLICE_COUNT + 2 * count_per_op;
+      left_over = lap[0].left_over = 0;
+   }
+   ahead[0] = 0;
+   for (steps = 0; steps < 64; ++steps)
+   {
+      const uint32_t next = ahead[steps] + lap[left_over].ticks;
+      if (next >= next_interrupt - now)
+         break;
+      ahead[steps + 1] = next;
+      left_over = lap[left_over].left_over;
+   }
    if (!steps)
       return 0;
    /* Budget the regular schedule grants by the last of those wakes. */
    initial_ticks = 4 * (now - sp->last_count) + sp->phase;
-   maximum = (initial_ticks + 4 * stride * steps) / 3;
+   maximum = (initial_ticks + 4 * ahead[steps]) / 3;
    consumed = rsp.runPrivate(maximum);
    if (consumed != maximum)
    {
@@ -846,13 +868,16 @@ static unsigned run_idle_private(void)
        * stall timing the private run has already spent the clocks that
        * instruction waits, so it is one clock away there too. */
       unsigned first_barrier = 3 * (consumed + 1);
-      steps = first_barrier <= initial_ticks ? 0 :
-              (first_barrier - initial_ticks + 4 * stride - 1) / (4 * stride);
+      for (i = 0; initial_ticks + 4 * ahead[i] < first_barrier; ++i)
+         ;
+      steps = i;
    }
    /* The Count word moves as if the engine had run to that wake. To the
     * master clock that is time passing: it is credited at the next fold,
     * which the wake makes before it queues the one after. */
-   g_cp0_regs[CP0_COUNT_REG] = now + stride * steps;
+   if (cpu_time_driving)
+      cpu_time_idle_run(lap, steps);
+   g_cp0_regs[CP0_COUNT_REG] = now + ahead[steps];
    if (consumed)
    {
       ++rsp_slice_stats.idle_batches;

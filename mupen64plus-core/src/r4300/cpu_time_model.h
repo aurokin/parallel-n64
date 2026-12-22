@@ -155,6 +155,28 @@ void cpu_time_instruction(uint32_t pc, uint32_t op);
 void cpu_time_exception(void);
 void cpu_time_idle_skip(uint32_t count);
 
+/* The interpreter's idle loop (a branch to itself over a NOP) under the
+ * model, from one event check to the next: from the check that found Count at
+ * some time T, with an event due at T + `interval`, to the check that takes
+ * it. How long that is depends only on whether a cycle was left over at T.
+ *
+ * cpu_time_idle_laps fills one lap for no cycle left over, one for one, and
+ * returns nonzero when the loop at `pc` has settled: it has run through at
+ * least once, so its instructions are in the I-cache and nothing else is in
+ * the pipeline. cpu_time_idle_run then runs `count` laps at once, all but
+ * their effect on Count, and returns that. */
+struct cpu_time_lap
+{
+   uint32_t ticks;         /* Count from check to check */
+   uint32_t skipped;       /* the part of it that no instruction was charged */
+   uint32_t instructions;
+   uint32_t left_over;     /* cycles left over at its end, 0 or 1 */
+};
+int cpu_time_idle_laps(uint32_t pc, uint32_t interval, struct cpu_time_lap lap[2]);
+uint32_t cpu_time_idle_run(const struct cpu_time_lap lap[2], unsigned count);
+/* Cycles left over now, 0 or 1; Count is up to date. */
+unsigned cpu_time_left_over(void);
+
 /* Gives Count the whole ticks of the cycles charged since the last fold.
  * Only while cpu_time_driving. */
 void cpu_time_fold(void);

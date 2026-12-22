@@ -1874,6 +1874,13 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     FIXTURES_REQUIRED cpu_timing_instrument_output
     ENVIRONMENT "CPU_TIMING_INSTRUMENT_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/cpu_timing_count_trace.jsonl")
 
+  # 30 to 40 s each on an idle desktop, 60 to 85 s on a loaded one or a shared
+  # CI runner.
+  if(CPU_TEST_TIMEOUT LESS 300)
+    set_tests_properties(emu.unit.cpu_branch_matrix emu.unit.cpu_branch_matrix.block_jit
+      emu.unit.cpu_branch_matrix.all_guarded PROPERTIES TIMEOUT 300)
+  endif()
+
   # The plain cop1_fast_paths run is nearly all the x86-64 recompiler
   # compiling section A's 155,360 operations (its code buffer grows 8 KB at
   # a time, each step a new mapping and a copy): 25 s alone on an idle host,

@@ -44,6 +44,35 @@ inline CommandThreadChoice choose_command_thread(bool emulation_requested, bool 
 	return { CommandThread::Worker, nullptr };
 }
 
+// What the upscaling option's "auto" looks at: the kind of device and its
+// largest device-local heap.
+enum class GpuKind
+{
+	Discrete,
+	Integrated,
+	Software,
+	Other
+};
+
+// The factor "auto" stands for. 4x where a graphics card with memory of its
+// own runs it with room to spare; 2x on integrated graphics (a 2-CU one does
+// not hold full speed at 4x), on small cards and on anything unknown; 1x on a
+// software renderer, which cannot spare the work. The user's explicit factor
+// never comes here.
+inline unsigned choose_auto_upscaling(GpuKind kind, uint64_t device_local_bytes)
+{
+	switch (kind)
+	{
+	case GpuKind::Software:
+		return 1;
+	case GpuKind::Discrete:
+		// Cards sold as 4 GB report slightly less.
+		return device_local_bytes >= uint64_t(3584) * 1024 * 1024 ? 4 : 2;
+	default:
+		return 2;
+	}
+}
+
 inline bool init_prerequisites_met(const void *context_ptr, const void *vulkan_ptr)
 {
 	return context_ptr != nullptr && vulkan_ptr != nullptr;

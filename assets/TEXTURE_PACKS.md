@@ -11,8 +11,8 @@ its own rights.
 
 ## Format Contract
 
-- Runtime input is `.phrb` only. Enable hi-res textures in the core options,
-  then install packs under the frontend's system directory:
+- Runtime input is `.phrb` only. The "Texture Packs" core option is on by
+  default; install packs under the frontend's system directory:
   - `parallel-n64/hires/<ident>.phrb` for a single package, and/or
   - `parallel-n64/hires/<ident>/` for multiple top-level `*.phrb` files.
   Matching is ASCII case-insensitive. Matching files load first in byte order,

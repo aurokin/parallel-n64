@@ -260,7 +260,8 @@ class SweepRun(unittest.TestCase):
                          ("error", "capture-failed", "capture-failed"))
 
     def test_profile_options_the_core_does_not_declare_stop_the_sweep(self):
-        declared = {"parallel-n64-parallel-rdp-upscaling": {"default": "1x", "values": ["1x", "2x"]},
+        declared = {"parallel-n64-parallel-rdp-upscaling": {"default": "auto", "values": ["auto", "1x", "2x"]},
+                    "parallel-n64-parallel-rdp-hirestex": {"default": "enabled", "values": ["disabled", "enabled"]},
                     "parallel-n64-pak1": {"default": "none", "values": ["none", "rumble"]}}
         fake = {"library": {"name": "Fake", "version": "1"}, "options": declared}
         with mock.patch.object(run, "query_core", return_value=fake):
@@ -277,10 +278,12 @@ class SweepRun(unittest.TestCase):
 
 
     def test_the_core_log_is_checked_against_the_declared_options(self):
-        declared = {"parallel-n64-parallel-rdp-upscaling": {"default": "1x", "values": ["1x", "2x"]},
+        declared = {"parallel-n64-parallel-rdp-upscaling": {"default": "auto", "values": ["auto", "1x", "2x"]},
+                    "parallel-n64-parallel-rdp-hirestex": {"default": "enabled", "values": ["disabled", "enabled"]},
                     "parallel-n64-pak1": {"default": "none", "values": ["none", "memory"]}}
         fake = {"library": {"name": "Fake", "version": "1"}, "options": declared}
         ran = "[libretro INFO] Core options [load 1/1]: parallel-n64-parallel-rdp-upscaling=1x(frontend) "
+        ran += "parallel-n64-parallel-rdp-hirestex=disabled(frontend) "
         with mock.patch.object(run, "query_core", return_value=fake):
             status, _ = self.sweep("--limit", "1", check_options=True,
                                    plan={"log": ran + "parallel-n64-pak1=memory(frontend)\n"})

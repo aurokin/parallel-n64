@@ -24,6 +24,7 @@ extern const struct retro_hw_render_interface_vulkan *vulkan;
 
 extern unsigned width;
 extern unsigned height;
+// 1, 2, 4 or 8; 0 picks by device when the renderer starts (choose_auto_upscaling).
 extern unsigned upscaling;
 extern unsigned downscaling_steps;
 extern unsigned overscan;

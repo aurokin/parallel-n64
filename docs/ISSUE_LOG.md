@@ -800,7 +800,7 @@ Status: resolved, October 25, 2026, by the 1x presented pass
 ([ADR-0020](adr/0020-replacement-stays-out-of-rdram.md), decision 2).
 
 ADR-0020 keeps replacement out of the native pass only when an upscaled pass
-exists. At 1x, the core option's default, the native pass is the only pass, so
+exists. At 1x, then the core option's default, the native pass is the only pass, so
 it is presented and writes RDRAM. `submit_rasterization()` and
 `submit_depth_blend()` set `hires_replacement` whenever `caps.upscaling <= 1`,
 so a pack can change game state.

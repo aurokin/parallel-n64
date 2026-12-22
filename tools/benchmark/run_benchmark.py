@@ -288,8 +288,8 @@ def declaration(engine, scale, pack, rsp, extra=(), profile=None, declared_env=(
                 hires_load=None):
     """What a run sets: the option profile (default shipped) plus the cell's own axes.
 
-    Every cell names its engine, RSP and scale, so a default change cannot move
-    a number silently; a pack cell enables hi-res. A Linux run names its hi-res
+    Every cell names its engine, RSP, scale and hi-res setting, so a default
+    change cannot move a number silently; a pack cell enables hi-res. A Linux run names its hi-res
     load policy (--hires-load); Android runs keep the core's own (hires_load
     None). --core-option extras and the caller's --declared-env (switches an
     arm wrapper sets around the frontend) are declared with their own reasons.
@@ -308,6 +308,7 @@ def declaration(engine, scale, pack, rsp, extra=(), profile=None, declared_env=(
             raise ValueError(f"--core-option {key} is set by the runner; use its own option")
         decl.add_axis("core-option", key, value, "--core-option from the caller (recorded in the summary)",
                       f"--core-option:{key}")
+    decl.pin_presentation()  # a cell without a pack must not pick up an installed one unless the caller asks
     for name, value in declared_env:
         decl.put(profiles.Entry("env", name, value, "--declared-env: set around the frontend by the caller "
                                 "(fps arm wrapper)", f"--declared-env:{name}"))

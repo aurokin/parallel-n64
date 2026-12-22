@@ -69,17 +69,19 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       "Upscaling (Restart)",
       NULL,
       "Draws 3D at a multiple of the console's resolution. Higher is sharper and needs a faster graphics card. "
+      "Auto uses 4x on a graphics card with its own memory (4 GB or more) and 2x on others. "
       "1x is the console's own picture. Lowered automatically if the graphics card cannot do it.",
       NULL,
       "video",
       {
+         { "auto", "Auto" },
          { "1x", "1x (Original)" },
          { "2x", NULL },
          { "4x", NULL },
          { "8x", NULL },
          { NULL, NULL },
       },
-      "1x"
+      "auto"
    },
    {
       "parallel-n64-screensize",
@@ -140,7 +142,7 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       "Use Texture Packs",
       NULL,
       "Replaces game textures with those of an installed pack. Packs go in the system folder under "
-      "parallel-n64/hires and must be converted to .phrb first.",
+      "parallel-n64/hires and must be converted to .phrb first. Nothing changes when no pack is installed.",
       NULL,
       "textures",
       {
@@ -148,7 +150,7 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
          { "enabled", NULL },
          { NULL, NULL },
       },
-      "disabled"
+      "enabled"
    },
    {
       "parallel-n64-parallel-rdp-hirestex-filter",

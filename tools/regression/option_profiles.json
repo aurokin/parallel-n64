@@ -14,7 +14,7 @@
   ],
   "profiles": {
     "shipped": {
-      "description": "What a user gets out of the box: every option at the core's own default, the pack (if any) found through the system directory, no environment switches.",
+      "description": "Nothing overridden: every option at the core's own default, the pack (if any) found through the system directory, no environment switches. The default scale depends on the GPU and the default loads installed packs, so the runners add both as axes: a run that names neither a scale nor hi-res runs 1x with hi-res off (Declaration.pin_presentation). What a user gets is enhanced-4x (a graphics card) or enhanced-2x (integrated graphics), with hires-shipped where a pack is installed.",
       "overrides": []
     },
     "native-lod-off": {
@@ -28,14 +28,14 @@
       "description": "Enhanced at 2x: upscaling; native LOD is the shipped default.",
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-parallel-rdp-upscaling", "value": "2x",
-         "reason": "Enhanced profile at 2x (scaling study)."}
+         "reason": "Enhanced profile at 2x, the factor the default picks on integrated graphics."}
       ]
     },
     "enhanced-4x": {
       "description": "Enhanced at 4x, the scale of the legacy-group lanes, the 4x fps cell and live-toggle runs. Native LOD is the shipped default.",
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-parallel-rdp-upscaling", "value": "4x",
-         "reason": "Enhanced profile: the 4x lanes test the upscaled renderer, which the 1x default never reaches."}
+         "reason": "Enhanced profile: the 4x lanes test the upscaled renderer at the factor the default picks on a graphics card."}
       ]
     },
     "enhanced-8x": {
@@ -46,10 +46,10 @@
       ]
     },
     "pinned-defaults": {
-      "description": "Two pins today's 4x lane launch files carry that equal the shipped defaults. Declared rather than dropped so those launch files stay byte-identical with the bundles behind the recorded goldens.",
+      "description": "Two pins the 4x lanes run with: hi-res off, and native-resolution texture rectangles on (the shipped default). They keep the launch files byte-identical with the bundles behind the recorded goldens.",
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex", "value": "disabled",
-         "reason": "Equal to the shipped default. Written explicitly so 4x launch files stay byte-identical with the bundles behind today's goldens; hires-gating and hires-shipped override it."},
+         "reason": "The goldens are recorded without packs; the shipped default loads an installed one. hires-gating and hires-shipped override it."},
         {"kind": "core-option", "key": "parallel-n64-parallel-rdp-native-tex-rect", "value": "enabled",
          "reason": "Equal to the shipped default. Written explicitly so 4x launch files stay byte-identical with the bundles behind today's goldens."}
       ]

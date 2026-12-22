@@ -145,6 +145,18 @@ class Declaration:
         if not old:
             self.put(Entry(kind, key, value, reason, source))
 
+    def pin_presentation(self) -> None:
+        """Declare 1x and no hi-res replacement where nothing chose otherwise.
+
+        What ships depends on the machine: the scale is picked by the kind of
+        GPU, and an installed pack loads. A run that names neither must still
+        be the same run on every host, so runners always write both.
+        """
+        for key, value in ((UPSCALING_KEY, "1x"), (HIRES_KEY, "disabled")):
+            if ("core-option", key) not in self.entries:
+                self.put(Entry("core-option", key, value, "the shipped default depends on the host (GPU kind, "
+                               "installed packs); a run names it", "axis:presentation"))
+
     def of_kind(self, kind: str) -> dict[str, str]:
         return {k: e.value for (kd, k), e in self.entries.items() if kd == kind}
 

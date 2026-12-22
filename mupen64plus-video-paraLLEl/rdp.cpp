@@ -14,6 +14,7 @@
 #include "parallel-rdp/parallel-rdp/rdp_hires_capability_policy.hpp"
 #include <assert.h>
 #include <stdlib.h>
+#include <algorithm>
 #include <cstring>
 #include <chrono>
 #include <future>
@@ -128,12 +129,16 @@ static detail::HiresPackageSelection hires_selection;
 
 static unsigned hires_messages_sent = 0;
 
-enum HiresMessage { PackLoaded, NoPack, PackRejected, GPUUnsupported, BudgetFull, ReadErrors, PackOverlap };
+enum HiresMessage { PackLoaded, NoPack, PackRejected, GPUUnsupported, BudgetFull, ReadErrors, PackOverlap, PackNeedsRestart };
 
 void reset_hires_messages()
 {
 	hires_messages_sent = 0;
 }
+
+// Packs are on by default, so most sessions have none and that is no news.
+// Someone who turns the option on during a game gets an answer.
+static bool hires_enabled_live;
 
 static void hires_message_once(HiresMessage event, const char *text)
 {
@@ -195,11 +200,11 @@ struct PackageSearch
 	HiresPackages packages;
 };
 
-static PackageSearch find_hires_packages(string system_dir, string ident, string gliden_name, string override_path)
+// Which files belong to this game; reads directories, not packages.
+static detail::HiresPackageSelection select_hires_files(const string &system_dir, const string &ident,
+                                                        const string &gliden_name, const string &override_path)
 {
-	PackageSearch result;
-	auto &selection = result.selection;
-	selection = detail::resolve_hires_cache_path(true, system_dir, ident,
+	auto selection = detail::resolve_hires_cache_path(true, system_dir, ident,
 	                                             gliden_name, override_path.c_str(), {});
 	if (selection.paths.empty() && !system_dir.empty() && !ident.empty())
 	{
@@ -215,7 +220,14 @@ static PackageSearch find_hires_packages(string system_dir, string ident, string
 				selection.unconverted.push_back(source.path);
 		}
 	}
-	result.packages = load_hires_packages(selection.paths);
+	return selection;
+}
+
+static PackageSearch find_hires_packages(string system_dir, string ident, string gliden_name, string override_path)
+{
+	PackageSearch result;
+	result.selection = select_hires_files(system_dir, ident, gliden_name, override_path);
+	result.packages = load_hires_packages(result.selection.paths);
 	return result;
 }
 
@@ -276,6 +288,10 @@ static void show_hires_status()
 	else if (pack.state == HiresPackState::NotFound)
 	{
 		const char *override_path = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
+		const bool set_up = (override_path && *override_path) || !hires_selection.different_game.empty() ||
+		                    !hires_selection.near_misses.empty() || !hires_selection.unconverted.empty();
+		if (!set_up && !hires_enabled_live)
+			return;
 		if (override_path && *override_path)
 			std::snprintf(message, sizeof(message), "Hi-res textures: no pack in %s", override_path);
 		else if (!hires_selection.different_game.empty())
@@ -493,9 +509,12 @@ static void configure_hires(bool startup)
 
 	if (hires_textures && !hires_capabilities_ok)
 	{
-		hires_message_once(GPUUnsupported, legacy_negotiation ?
-		                   "Hi-res textures unavailable: the frontend lacks Vulkan context negotiation v2" :
-		                   "Hi-res textures unavailable: this GPU lacks descriptor indexing");
+		// Only news to someone who has a pack for this game or just asked.
+		if (!startup || !select_hires_files(hires_cache_path, hires_ident, hires_gliden_name,
+		                                    override_path ? override_path : "").paths.empty())
+			hires_message_once(GPUUnsupported, legacy_negotiation ?
+			                   "Hi-res textures unavailable: the frontend lacks Vulkan context negotiation v2" :
+			                   "Hi-res textures unavailable: this GPU lacks descriptor indexing");
 		log_cb(RETRO_LOG_WARN,
 		       "Hi-res textures requested, but disabled: %s (maxDescriptorSetUpdateAfterBindSampledImages=%u, required>=%u).\n",
 		       detail::describe_hires_descriptor_requirement(hires_requirement),
@@ -530,7 +549,10 @@ static void update_live_hires()
 	// Apply an option transition at a frame boundary. The command processor
 	// drains queued work before changing providers on the existing device.
 	if (configured_hires_textures != hires_textures)
+	{
+		hires_enabled_live = hires_textures;
 		configure_hires(false);
+	}
 	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) == future_status::ready)
 	{
 		auto result = pending_search.get();
@@ -544,6 +566,14 @@ static void update_live_hires()
 		}
 		else
 			indexed_pack.reset(new PackageSearch(std::move(result)));
+	}
+	// Keying under the RDRAM guard needs the emulation thread, and which thread
+	// processes commands is settled when the renderer starts.
+	if (indexed_pack && indexed_pack->packages.provider && rdram_guard_enabled() && !hires_keying_inline)
+	{
+		hires_message_once(PackNeedsRestart, "Hi-res textures: restart the game to use this pack at N64 speed");
+		log_cb(RETRO_LOG_WARN, "Hi-res pack found during the session under the RDRAM guard; it loads at the next start.\n");
+		indexed_pack.reset();
 	}
 	if (indexed_pack && (!indexed_pack->packages.provider || frontend->prepare_live_hires()))
 	{
@@ -652,7 +682,13 @@ bool init()
 	// it must do so on the emulation thread (ADR-0020 keeps the result out of
 	// RDRAM). Otherwise the core option chooses. PARALLEL_RDP_SINGLE_THREADED_COMMAND
 	// can still ask the command processor for the emulation thread.
-	hires_keying_inline = hires_textures && rdram_guard_enabled();
+	// Only a session with a pack needs that: the option is on by default, and
+	// without a pack nothing is keyed.
+	const char *hires_override = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
+	hires_keying_inline = hires_textures && rdram_guard_enabled() &&
+	                      !select_hires_files(hires_cache_path, hires_ident, hires_gliden_name,
+	                                          hires_override ? hires_override : "").paths.empty();
+	hires_enabled_live = false;
 	const detail::CommandThreadChoice command_thread =
 			detail::choose_command_thread(commands_on_emulation_thread, hires_keying_inline);
 	if (command_thread.thread == detail::CommandThread::Emulation)
@@ -660,7 +696,24 @@ bool init()
 		flags |= COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT;
 		log_cb(RETRO_LOG_INFO, "Processing RDP commands on the emulation thread (%s).\n", command_thread.reason);
 	}
-	switch (upscaling)
+	unsigned factor = upscaling;
+	if (!factor)
+	{
+		const auto &memory = device->get_memory_properties();
+		uint64_t heap = 0;
+		for (uint32_t i = 0; i < memory.memoryHeapCount; i++)
+			if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+				heap = std::max<uint64_t>(heap, memory.memoryHeaps[i].size);
+		const auto &gpu = device->get_gpu_properties();
+		const detail::GpuKind kind =
+				gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? detail::GpuKind::Discrete :
+				gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? detail::GpuKind::Integrated :
+				gpu.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? detail::GpuKind::Software : detail::GpuKind::Other;
+		factor = detail::choose_auto_upscaling(kind, heap);
+		log_cb(RETRO_LOG_INFO, "Upscaling: auto picks %ux (%s, device type %u, %llu MiB device-local).\n", factor,
+		       gpu.deviceName, unsigned(gpu.deviceType), (unsigned long long)(heap / (1024 * 1024)));
+	}
+	switch (factor)
 	{
 		case 2:
 			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT;

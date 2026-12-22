@@ -1029,13 +1029,14 @@ def profile_declaration(args: argparse.Namespace) -> profiles.Declaration:
             declaration.put(profiles.Entry("env", name, value, "explicit --env from the caller (part of the condition)",
                                            f"--env:{name}"))
     scale = getattr(args, "upscaling", None)
-    if scale and scale != declaration.core_options.get(profiles.UPSCALING_KEY, "1x"):
+    if scale:
         declaration.add_axis("core-option", profiles.UPSCALING_KEY, scale,
                              "runtime-class scale (--upscaling or the -Nx suffix)", "axis:scale")
     budget = getattr(args, "hires_budget_mb", None)
     if args.mode == "on" and budget is not None:
         declaration.put(profiles.Entry("env", profiles.BUDGET_ENV, str(budget), "explicit --hires-budget-mb",
                                        "--hires-budget-mb"))
+    declaration.pin_presentation()
     return declaration
 
 
@@ -1079,8 +1080,7 @@ def options_gate(ctx: RunContext, declaration: profiles.Declaration, bundle: Pat
 def execute(scenario: Scenario, ctx: RunContext, session: Session, record: dict[str, Any],
             inputs: Inputs, stage_dir: Path, declaration: profiles.Declaration) -> None:
     args = ctx.args
-    # The profile's core options, in the order the adapters used to write them,
-    # so today's conditions launch with byte-identical files.
+    # The declared core options, in the order the adapters write them.
     template = stage_dir / "core-options.template.opt"
     template.write_text(profiles.render_opt(declaration.core_options))
     start = ["--rom", str(inputs.rom), "--core", str(args.core), "--mode", args.mode,

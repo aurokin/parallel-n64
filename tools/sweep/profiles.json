@@ -29,10 +29,12 @@
         "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none (option_profiles.json sweep-port1-memory)."
       },
       "options": {
-        "parallel-n64-parallel-rdp-upscaling": "1x"
+        "parallel-n64-parallel-rdp-upscaling": "1x",
+        "parallel-n64-parallel-rdp-hirestex": "disabled"
       },
       "option_reasons": {
-        "parallel-n64-parallel-rdp-upscaling": "Equal to the shipped default; named so a default change cannot move sweep verdicts silently."
+        "parallel-n64-parallel-rdp-upscaling": "Native resolution: the shipped default picks a scale by GPU, and a sweep must be the same on every host.",
+        "parallel-n64-parallel-rdp-hirestex": "The shipped default loads installed packs; a sweep judges the games without them."
       }
     },
     "parallel-n64": {

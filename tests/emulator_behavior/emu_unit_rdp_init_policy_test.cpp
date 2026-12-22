@@ -170,8 +170,21 @@ static void test_command_thread_choice()
 	      "the keying requirement is reported when both apply");
 }
 
+// The "auto" upscaling factor: 4x only where there is a card with room for it.
+static void test_auto_upscaling()
+{
+	const uint64_t gib = uint64_t(1) << 30;
+	check(choose_auto_upscaling(GpuKind::Discrete, 16 * gib) == 4, "a graphics card runs 4x");
+	check(choose_auto_upscaling(GpuKind::Discrete, 4 * gib - (gib >> 4)) == 4, "a 4 GB card reports slightly less");
+	check(choose_auto_upscaling(GpuKind::Discrete, 2 * gib) == 2, "a small card runs 2x");
+	check(choose_auto_upscaling(GpuKind::Integrated, 32 * gib) == 2, "shared memory does not make a fast GPU");
+	check(choose_auto_upscaling(GpuKind::Other, 16 * gib) == 2, "unknown devices get the careful factor");
+	check(choose_auto_upscaling(GpuKind::Software, 16 * gib) == 1, "a software renderer stays at 1x");
+}
+
 int main()
 {
+	test_auto_upscaling();
 	test_init_prerequisite_checks();
 	test_sync_frame_counts();
 	test_host_memory_import_plan();

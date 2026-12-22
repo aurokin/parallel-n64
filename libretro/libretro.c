@@ -694,10 +694,26 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 {
    m64p_system_type region = rom_country_code_to_system_type(ROM_HEADER.destination_code);
 
+   /* The base size is what the frontend sizes its window from. The picture
+    * itself is the renderer's scanout, 640x240 (576 with PAL interlace) times
+    * the upscaling factor, whatever the base size is, so the maximum covers
+    * both. The factor is not known yet when the option leaves it to the
+    * renderer: "auto" goes up to 4x. */
    info->geometry.base_width   = screen_width;
    info->geometry.base_height  = screen_height;
    info->geometry.max_width    = screen_width;
    info->geometry.max_height   = screen_height;
+#ifdef HAVE_PARALLEL
+   {
+      unsigned factor = parallel_get_upscaling();
+      if (!factor)
+         factor = 4;
+      if (info->geometry.max_width < 640 * factor)
+         info->geometry.max_width = 640 * factor;
+      if (info->geometry.max_height < 576 * factor)
+         info->geometry.max_height = 576 * factor;
+   }
+#endif
    info->geometry.aspect_ratio = 4.0 / 3.0;
    info->timing.fps = frame_rate();
    info->timing.sample_rate = 44100.0;
@@ -896,9 +912,9 @@ void update_variables(bool startup)
    var.key = "parallel-n64-parallel-rdp-upscaling";
    var.value = NULL;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-       parallel_set_upscaling(strtol(var.value, NULL, 0));
+       parallel_set_upscaling(strtol(var.value, NULL, 0)); /* "auto" reads as 0 */
    else
-       parallel_set_upscaling(1);
+       parallel_set_upscaling(0);
 
    var.key = "parallel-n64-parallel-rdp-downscaling";
    var.value = NULL;
@@ -935,7 +951,7 @@ void update_variables(bool startup)
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
        parallel_set_hires_textures(!strcmp(var.value, "enabled"));
    else
-       parallel_set_hires_textures(false);
+       parallel_set_hires_textures(true);
 
    var.key = "parallel-n64-parallel-rdp-hirestex-memory";
    var.value = NULL;

@@ -309,8 +309,8 @@ LOOKALIKE_LINES = (
 # The fake core's options, first value the default (as in the real core).
 CORE_OPTIONS = {
     "parallel-n64-cpucore": ["dynamic_recompiler", "cached_interpreter", "pure_interpreter", "block_jit"],
-    "parallel-n64-parallel-rdp-upscaling": ["1x", "2x", "4x", "8x"],
-    "parallel-n64-parallel-rdp-hirestex": ["disabled", "enabled"],
+    "parallel-n64-parallel-rdp-upscaling": ["auto", "1x", "2x", "4x", "8x"],
+    "parallel-n64-parallel-rdp-hirestex": ["enabled", "disabled"],
     "parallel-n64-parallel-rdp-hirestex-filter": ["trilinear", "linear", "nearest"],
     "parallel-n64-parallel-rdp-native-tex-rect": ["enabled", "disabled"],
     "parallel-n64-parallel-rdp-native-texture-lod": ["enabled", "disabled"],
@@ -770,18 +770,22 @@ class RegressionRunnerContract(unittest.TestCase):
         # although inherited PARALLEL_RDP_* variables are stripped.
         _, records = self.run_runner("scale-1x", "--select", "boot-power-on", "--runtime-class", "fake-1x")
         rec = records["boot-power-on"]
-        # 1x is what ships, so the session runs with an empty options file.
-        self.assertEqual((self.root / "scale-1x" / rec["bundle"] / "core-options.launch.opt").read_text(), "")
+        # What ships picks a scale by GPU and loads installed packs, so the session names both.
+        self.assertEqual((self.root / "scale-1x" / rec["bundle"] / "core-options.launch.opt").read_text(),
+                         'parallel-n64-parallel-rdp-upscaling = "1x"\n'
+                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n')
         self.assertEqual(rec["upscaling"], {"requested": "1x", "core": "1x"})
         self.assertEqual(self.gates(rec)["upscaling"], "pass")
         self.assertEqual(self.gates(rec)["options"], "pass")
         _, records = self.run_runner("scale-4x", "--select", "boot-power-on")
         rec = records["boot-power-on"]
         self.assertEqual((self.root / "scale-4x" / rec["bundle"] / "core-options.launch.opt").read_text(),
-                         'parallel-n64-parallel-rdp-upscaling = "4x"\n')
-        # The scale and the runner's sync loading are the only entries of a shipped 4x session.
+                         'parallel-n64-parallel-rdp-upscaling = "4x"\n'
+                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n')
+        # The scale, hi-res off and the runner's sync loading are the only entries of a shipped 4x session.
         self.assertEqual([(e["source"], e["key"], e["value"]) for e in rec_declaration(self.root / "scale-4x", rec)["entries"]],
                          [("axis:scale", "parallel-n64-parallel-rdp-upscaling", "4x"),
+                          ("axis:presentation", "parallel-n64-parallel-rdp-hirestex", "disabled"),
                           ("axis:hires-load", "PARALLEL_RDP_HIRES_LOAD", "sync")])
         # A core that logs no scale line rendered at 1x.
         _, records = self.run_runner("scale-old", "--select", "boot-power-on", "--runtime-class", "fake-1x",
@@ -846,7 +850,8 @@ class RegressionRunnerContract(unittest.TestCase):
                          'parallel-n64-parallel-rdp-native-tex-rect = "enabled"\n')
         self.assertEqual(rec["condition"], "off:fake-4x")
         self.assertEqual(rec["options"]["diff"], {
-            "parallel-n64-parallel-rdp-upscaling": {"default": "1x", "effective": "4x"}})
+            "parallel-n64-parallel-rdp-upscaling": {"default": "auto", "effective": "4x"},
+            "parallel-n64-parallel-rdp-hirestex": {"default": "enabled", "effective": "disabled"}})
 
     def test_a_core_without_the_options_line_skips_the_gate(self):
         _, records = self.run_runner("old-core", "--select", "boot-power-on", plan={"options_log": False})
@@ -912,6 +917,7 @@ class RegressionRunnerContract(unittest.TestCase):
         rec = records["boot-power-on"]
         self.assertEqual(rec["condition"], "on:fake-1x")
         self.assertEqual((self.root / "pack-1x" / rec["bundle"] / "core-options.launch.opt").read_text(),
+                         'parallel-n64-parallel-rdp-upscaling = "1x"\n'
                          'parallel-n64-parallel-rdp-hirestex = "enabled"\n')
         self.assertEqual(self.gates(rec)["options"], "pass")
 

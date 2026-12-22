@@ -582,7 +582,9 @@ class RunnerContract(unittest.TestCase):
         self.defaults = self.root / "core-defaults.json"
         self.defaults.write_text(json.dumps({"library": "stub", "options": {
             "parallel-n64-cpucore": {"default": "dynamic_recompiler", "values": ["dynamic_recompiler", "pure_interpreter"]},
-            "parallel-n64-rspplugin": {"default": "auto", "values": ["auto", "parallel", "cxd4"]}}}))
+            "parallel-n64-rspplugin": {"default": "auto", "values": ["auto", "parallel", "cxd4"]},
+            "parallel-n64-parallel-rdp-upscaling": {"default": "auto", "values": ["auto", "1x"]},
+            "parallel-n64-parallel-rdp-hirestex": {"default": "enabled", "values": ["disabled", "enabled"]}}}))
         self.roms = self.root / "roms"
         (self.roms / "dillon").mkdir(parents=True)
         tests, bodies = [], {}
@@ -610,9 +612,12 @@ class RunnerContract(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_session_that_ran_other_options_fails_and_is_never_waived(self):
+        # The runner names the scale and hi-res, whose shipped defaults depend on the host.
+        rest = ("parallel-n64-rspplugin=cxd4(frontend) parallel-n64-parallel-rdp-upscaling=1x(frontend) "
+                "parallel-n64-parallel-rdp-hirestex=disabled(frontend)")
         self.plan["options_line"] = {
-            "good": "parallel-n64-cpucore=dynamic_recompiler(frontend) parallel-n64-rspplugin=cxd4(frontend)",
-            "known": "parallel-n64-cpucore=pure_interpreter(frontend) parallel-n64-rspplugin=cxd4(frontend)"}
+            "good": f"parallel-n64-cpucore=dynamic_recompiler(frontend) {rest}",
+            "known": f"parallel-n64-cpucore=pure_interpreter(frontend) {rest}"}
         _, records = self.run_runner("options", "dillon.[gk]*")
         self.assertEqual((records["dillon.good"]["outcome"], records["dillon.good"]["options"]["gate"]["status"]),
                          ("pass", "pass"))

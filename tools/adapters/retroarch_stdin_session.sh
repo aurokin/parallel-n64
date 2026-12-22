@@ -256,12 +256,14 @@ apply_hires_load_default
 
 # Core options from the caller's override variables, in the order the
 # runners' option profiles render them (tools/regression/option_profiles.json).
-# No pin is hard-coded: an unset variable leaves the core's shipped default.
+# The scale and hi-res replacement are always written: what ships picks the
+# scale by device and loads installed packs, and a session must run the same
+# on every host. Any other unset variable leaves the core's shipped default.
 write_override_options() {
   local file="$1" hires="$2" pair key value
   local -a pairs=(
     "parallel-n64-cpucore=${PARALLEL_N64_CPUCORE_OVERRIDE:-}"
-    "parallel-n64-parallel-rdp-upscaling=${PARALLEL_RDP_UPSCALING_OVERRIDE:-}"
+    "parallel-n64-parallel-rdp-upscaling=${PARALLEL_RDP_UPSCALING_OVERRIDE:-1x}"
     "parallel-n64-parallel-rdp-hirestex=$hires"
     "parallel-n64-parallel-rdp-hirestex-filter=${PARALLEL_RDP_HIRES_FILTER_OVERRIDE:-}"
     "parallel-n64-parallel-rdp-native-tex-rect=${PARALLEL_RDP_NATIVE_TEXRECT_OVERRIDE:-}"
@@ -351,7 +353,7 @@ VIDEO_WINDOW_SIZE_CONFIG_VALUE="${RETROARCH_VIDEO_WINDOW_SIZE_CONFIG_OVERRIDE:-$
 VIDEO_WINDOW_WIDTH_VALUE="${RETROARCH_VIDEO_WINDOW_WIDTH_OVERRIDE:-1920}"
 VIDEO_WINDOW_HEIGHT_VALUE="${RETROARCH_VIDEO_WINDOW_HEIGHT_OVERRIDE:-1080}"
 
-HIRES_VALUE=""
+HIRES_VALUE="disabled"
 if [[ "$MODE" == "on" ]]; then
   HIRES_VALUE="enabled"
 fi

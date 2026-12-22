@@ -401,8 +401,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="keep bundles of passing tests too (failing bundles are always kept)")
     parser.add_argument("--no-capture", action="store_true", help="skip the final screenshot")
     parser.add_argument("--option-profile", default=rs.profiles.DEFAULT_PROFILE, metavar="NAME[+NAME...]",
-                        help="option profile(s) from tools/regression/option_profiles.json (default: shipped, "
-                             "i.e. 1x); --cpucore and --rsp are added to it")
+                        help="option profile(s) from tools/regression/option_profiles.json (default: shipped; "
+                             "sessions run at 1x with hi-res off); --cpucore and --rsp are added to it")
     parser.add_argument("--core-defaults", type=Path, metavar="FILE",
                         help="the core's options as tools/sweep/core_info.py prints them (default: query --core)")
     parser.add_argument("--adapter", type=Path, default=rs.DEFAULT_ADAPTER, help=argparse.SUPPRESS)

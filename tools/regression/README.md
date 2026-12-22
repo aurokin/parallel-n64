@@ -321,7 +321,10 @@ renderer lowered to fit the device's limits fails the gate.
 
 ## Option profiles and the options gate
 
-Lanes run what ships unless they declare otherwise.
+Lanes run what ships unless they declare otherwise. Two shipped defaults
+depend on the machine, the scale (picked by GPU) and hi-res replacement (on
+when a pack is installed), so every run writes both: 1x and off unless its
+profile or an axis says otherwise.
 [`option_profiles.json`](option_profiles.json) names every setting a run may
 change, each with its reason: `shipped` (nothing), `enhanced-4x` (4x; native
 texture LOD is the shipped default, `native-lod-off` its study arm), `pinned-defaults` (two pins equal to the defaults that
@@ -339,7 +342,7 @@ hi-res loading) with their reasons and refuses one that contradicts the profile.
 |------|---------|
 | 4x off | `enhanced-4x+pinned-defaults` |
 | 4x on | `enhanced-4x+pinned-defaults+hires-gating` |
-| 1x (play group) | `shipped` |
+| 1x (play group) | `shipped`, plus the runner's 1x and hi-res off |
 | 1x pack-on | `shipped+hires-gating` |
 | shipped-config arm | `enhanced-4x+pinned-defaults+hires-shipped` (condition tag `hires-shipped`) |
 | RSP / engine lanes | the lane's profile `+cxd4` / `+engine-<engine>` |

@@ -84,7 +84,9 @@ directories, case-insensitively. The ident is the header Name through its first
 NUL, with trailing spaces trimmed and `:` and `/` replaced by `-`. CPSJ/CP2J
 and names unusable as filenames use the four-character game code instead.
 Packages load in name order, files before directories; later packages win.
-Notifications explain missing packs and warn about mostly hidden packages.
+Notifications name a pack that is there but not usable (wrong name, wrong game,
+not converted) and warn about mostly hidden packages; no pack at all is only
+logged.
 See [pack setup](assets/TEXTURE_PACKS.md#format-contract).
 Do not add machine names or personal
 checkout roots as product defaults.

@@ -244,6 +244,9 @@ class BenchmarkContracts(unittest.TestCase):
                                              "parallel-n64-parallel-rdp-upscaling": "4x",
                                              "parallel-n64-parallel-rdp-hirestex": "enabled"})
         self.assertEqual(decl.pack_delivery, "env-path")
+        # A cell without a pack turns replacement off: an installed pack would load by default.
+        self.assertEqual(bench.options("dynamic_recompiler", "4x", None, "parallel")
+                         ["parallel-n64-parallel-rdp-hirestex"], "disabled")
         # The legacy pins are gone unless a profile asks for them (native LOD ships enabled).
         self.assertNotIn("parallel-n64-parallel-rdp-native-texture-lod", bench.options("dynamic_recompiler", "4x", None, "parallel"))
         self.assertEqual(bench.options("dynamic_recompiler", "4x", None, "parallel", profile="enhanced-4x+native-lod-off")
@@ -262,12 +265,14 @@ class BenchmarkContracts(unittest.TestCase):
 
     def test_log_qualification_runs_the_options_gate(self):
         keys = {"parallel-n64-cpucore": "dynamic_recompiler", "parallel-n64-rspplugin": "auto",
-                "parallel-n64-parallel-rdp-upscaling": "1x", "parallel-n64-parallel-rdp-native-texture-lod": "enabled"}
+                "parallel-n64-parallel-rdp-upscaling": "auto", "parallel-n64-parallel-rdp-hirestex": "enabled",
+                "parallel-n64-parallel-rdp-native-texture-lod": "enabled"}
         info = {"options": {k: {"default": v, "values": [v]} for k, v in keys.items()}}
         defaults = bench.profiles.defaults_record(info, "core")
         base = 'Starting R4300 emulator: Dynamic Recompiler\nStarting RSP: paraLLEl-RSP\nAuto-loading savestate succeeded\nEnabling upscaling: 4x\n'
         decl = bench.declaration("dynamic_recompiler", "4x", None, "parallel")
-        ran = {**keys, "parallel-n64-rspplugin": "parallel", "parallel-n64-parallel-rdp-upscaling": "4x"}
+        ran = {**keys, "parallel-n64-rspplugin": "parallel", "parallel-n64-parallel-rdp-upscaling": "4x",
+               "parallel-n64-parallel-rdp-hirestex": "disabled"}
         line = "Core options [load 1/1]: " + " ".join(f"{k}={v}(frontend)" for k, v in ran.items()) + "\n"
         result = bench.qualify_log(base + line, "dynamic_recompiler", "4x", None, "parallel", declaration=decl,
                                    defaults=defaults)

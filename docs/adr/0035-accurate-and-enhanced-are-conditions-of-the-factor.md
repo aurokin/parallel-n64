@@ -2,8 +2,9 @@
 
 - Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1),
   2026-12-20 (section 6, the texture LOD default), 2026-12-20 (replaced rectangles),
-  2026-12-20 (section 5 step 2, `disabled` narrowed) and 2026-12-21 (section 5
-  step 3: the seam check fails, so unsnapping stays an opt-in)
+  2026-12-20 (section 5 step 2, `disabled` narrowed), 2026-12-21 (section 5
+  step 3: the seam check fails, so unsnapping stays an opt-in) and 2026-12-22
+  (the shipped factor is chosen by device)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -642,3 +643,50 @@ stays a user's opt-in with the narrowed meaning of step 2.
 - **The opt-in.** The description of `native-tex-rect=disabled` gains a
   warning that it may add halos or seams on text and HUD at 2x and above.
   That text lands with a later core change, not with this record.
+
+## Amendment (2026-12-22): the shipped factor is chosen by device
+
+The shipped default of the factor was 1x, so a player at the defaults got
+Accurate. It becomes `auto`, resolved once when the renderer starts:
+
+| Device | Factor | Condition |
+|---|---|---|
+| discrete GPU with 3.5 GiB of device-local memory or more | 4x | Enhanced |
+| integrated GPU, smaller discrete GPU, any other type | 2x | Enhanced |
+| software renderer (CPU device) | 1x | Accurate |
+
+- **Why not one factor.** A factor must hold full speed with room to spare,
+  and no single one suits both kinds of device. Unthrottled frames per second
+  on a 2-CU integrated GPU (RADV, dynamic recompiler, paraLLEl-RSP, one scene
+  per game, median of 2 runs of 600 frames):
+
+  | Scene | 1x | 2x | 4x |
+  |---|---|---|---|
+  | Ocarina of Time | 323 | 238 | 91 |
+  | Majora's Mask | 266 | 294 | 107 |
+  | Super Mario 64 | 426 | 211 | 59 |
+  | Mario Kart 64 | 337 | 226 | 72 |
+  | Banjo-Kazooie | 356 | 212 | 73 |
+  | Conker's Bad Fur Day | 281 | 193 | 71 |
+  | Perfect Dark | 303 | 163 | 50 |
+  | Paper Mario | 264 | 192 | 71 |
+  | Paper Mario with a pack | 211 | 141 | 51 |
+
+  At 4x three of nine rows miss 60; at 2x the slowest run was 138. A discrete
+  mid-range card ran 4x at about 170 to 280 in earlier measurements. 2x was
+  not measured on any other integrated GPU.
+- **Unchanged.** Accurate and Enhanced stay conditions of the active factor,
+  not options. `1x` is Accurate, one choice away. An explicit factor always
+  wins, and the fit to the device's limits still lowers a factor that does not
+  fit. The core logs what `auto` picked and from what.
+- **The memory limit is a judgement**, not a measurement: it keeps old
+  low-end cards at 2x. No card near it was measured.
+- **Hi-res replacement ships enabled.** Without a pack for the game nothing is
+  attached, so the output is that of the option off, and a missing pack is
+  only logged. Its cost is within the noise of the measurement: 251 against
+  258 frames per second (Ocarina of Time), 212 against 211 (Super Mario 64) and
+  228 against 227 (Mario Kart 64) at 2x, median of 4. A pack attaches the presented pass as before.
+- **Runs name both.** These two defaults depend on the host, so the runners,
+  the adapters, the benchmark, conformance and the sweep always write a scale
+  and a hi-res setting (`Declaration.pin_presentation`). No lane or golden
+  changed what it runs.

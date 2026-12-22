@@ -865,8 +865,9 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	push.info_y_shift = Util::floor_log2(scaling_factor);
 
 	// Progressive scan only: per-line information indexed by output line of the
-	// interlaced (480 or 576 line) grid rather than by field line.
-	HorizontalInfo progressive_lines[VI_V_RES_MAX];
+	// interlaced (480 or 576 line) grid rather than by field line, or by pair of
+	// output rows if YScale is odd.
+	std::vector<HorizontalInfo> progressive_lines;
 	const HorizontalInfo *info_lines = lines.lines;
 	size_t info_count = VI_MAX_OUTPUT_SCANLINES;
 
@@ -877,25 +878,38 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 		// most one upscaled framebuffer row per output row (YScale <= 0x800).
 		// On the rows a field owns at 1x this is the weave's value; the rows in
 		// between take the framebuffer rows the weave never shows at N > 1.
-		// scans_progressively() admits even y_add only, so the halving is exact.
+		// An odd y_add has no exact half, but two rows step by exactly y_add: an
+		// entry then covers two rows and starts at their first row's position.
+		const bool odd_step = (regs.init_y_add & 1) != 0;
 		const int select = int(regs.v_current_line == 0);
 		regs.v_start = 2 * regs.v_start + int(scaling_factor) * select;
 		regs.v_res *= 2;
 
+		if (odd_step)
+			push.info_y_shift = 1;
+		progressive_lines.resize((VI_V_RES_MAX * scaling_factor) >> push.info_y_shift);
+
 		// Output line g of the interlaced grid belongs to field line (g - select) / 2.
-		for (int g = 0; g < int(VI_V_RES_MAX); g++)
+		for (int i = 0; i < int(progressive_lines.size()); i++)
 		{
+			const int row = i << push.info_y_shift;
+			const int g = row / int(scaling_factor);
 			const int field_line = (g - select) >> 1;
 			HorizontalInfo info = {};
 			if (field_line >= 0 && field_line < int(VI_MAX_OUTPUT_SCANLINES))
 			{
 				info = lines.lines[field_line];
-				info.y_add /= 2;
+				if (odd_step)
+				{
+					info.y_base = row - regs.v_start;
+					info.y_start += (info.y_base * info.y_add) >> 1;
+				}
+				info.y_add >>= 1;
 			}
-			progressive_lines[g] = info;
+			progressive_lines[i] = info;
 		}
-		info_lines = progressive_lines;
-		info_count = VI_V_RES_MAX;
+		info_lines = progressive_lines.data();
+		info_count = progressive_lines.size();
 	}
 	else if (serrate)
 	{
@@ -1516,10 +1530,8 @@ void VideoInterface::restore_frame_state(const VIFrameState &state, const uint32
 
 bool VideoInterface::scans_progressively(const uint32_t *regs, unsigned scaling_factor)
 {
-	// An odd YScale step cannot be halved exactly; such a mode keeps the weave.
 	return scaling_factor > 1 &&
-	       (regs[unsigned(VIRegister::Control)] & VI_CONTROL_SERRATE_BIT) != 0 &&
-	       (regs[unsigned(VIRegister::YScale)] & 1) == 0;
+	       (regs[unsigned(VIRegister::Control)] & VI_CONTROL_SERRATE_BIT) != 0;
 }
 
 VideoInterface::SerratedField0 VideoInterface::record_field0(const uint32_t *regs)

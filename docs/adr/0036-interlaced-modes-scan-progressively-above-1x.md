@@ -140,8 +140,11 @@ what it is.
    [ADR-0019](0019-deterministic-emulation-state-gates.md)'s exemption.
    That landing amends this record.
 8. **Limits, by decision.**
-   - A mode with an odd Y step keeps the weave, because the step cannot be
-     halved exactly. No title with one is known.
+   - Amended 2026-12-22: a mode with an odd Y step kept the weave, because
+     the step cannot be halved exactly. Turok 2 and Armorines have one (0x68B),
+     as does Rogue Squadron (0x7B9), and showed a comb on every edge above 1x. Two output rows step by exactly the Y step,
+     so such a mode now takes its line positions every two output rows and
+     scans progressively like the others.
    - A Y step above 0x800 skips framebuffer rows, as it does at 1x.
    - A title that reads its two fields from two half-height buffers would
      show one field a scanout, each from its own registers (decision 6).

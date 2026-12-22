@@ -505,7 +505,10 @@ never read as zero. A buffer swap between a field-0 and the next field-1
 scanout takes this path, as does a mode entered on field 1; none of the
 interlaced titles' saved states examined reads its two fields from different
 buffers. A mode with an odd YScale
-step keeps the weave. The remembered field-0 registers are presentation
+step (Turok 2 and Armorines: 0x68B, Rogue Squadron: 0x7B9) kept the weave until 2026-12-22: at 4x its rows were out
+of order, with two black rows and a stray one under the picture. It now scans
+progressively too, its positions rebased every two output rows, where the step
+is whole. The remembered field-0 registers are presentation
 state: never saved, and rebuilt on load from the loaded VI registers, so a
 load continues with the saving run's images ([savestate
 trailers](SAVESTATE_FORMAT.md)).

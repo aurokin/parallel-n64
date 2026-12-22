@@ -137,6 +137,9 @@ const Pair pairs[] = {
 	  { { 0, 0x002501ff, 0x00000400 }, { 0, 0x002501ff, 0x00000400 } }, false },
 	{ "same-regs-field-held-0", 0x0000324e, 320, 0x006c02ec, 0x200,
 	  { { 0, 0x002501ff, 0x00000400 }, { 0, 0x002501ff, 0x00000400 } }, true },
+	// Turok 2: an odd YScale step, which has no exact half.
+	{ "turok2-w480-y68b", 0x00003246, 480, 0x008b02d1, 0x34c,
+	  { { 0, 0x003a01ef, 0x0200068b }, { 1, 0x003c01f1, 0x0200068b } }, false },
 };
 
 std::string find_lavapipe_icd()
@@ -980,6 +983,7 @@ int main()
 		{ 2, false }, // YScale 0x600: N/4
 		{ 3, false }, // YScale 0x500: 3N/8
 		{ 6, false }, // identical registers, field alternating: N/2
+		{ 8, false }, // Turok 2's odd step
 	};
 	for (unsigned k : scales)
 		for (const SwapCase &sc : swaps)

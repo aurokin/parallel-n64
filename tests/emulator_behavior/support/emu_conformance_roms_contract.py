@@ -26,7 +26,7 @@ from conformance import conditions, decoders, expectations, fetch_test_roms  # n
 from conformance.decoders import GPRS, PATTERNS, VI_ORIGIN, VI_STATUS, VI_WIDTH, VI_Y_SCALE  # noqa: E402
 from savestate_bridge import RDRAM  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from emu_conformance_expectations_contract import ComparisonContract, UpdateContract  # noqa: E402,F401
+from emu_conformance_expectations_contract import ComparisonContract, ParityContract, UpdateContract  # noqa: E402,F401
 
 RUNNER = TOOLS / "conformance" / "run_test_roms.py"
 MANIFEST = TOOLS / "conformance" / "test_roms.json"
@@ -523,7 +523,7 @@ state = bundle / "fake.json"
 if sub == "start":
     stem = Path(opts["--rom"]).stem
     engines = {"dynamic_recompiler": "Dynamic Recompiler", "cached_interpreter": "Cached Interpreter",
-               "pure_interpreter": "Pure Interpreter"}
+               "pure_interpreter": "Pure Interpreter", "block_jit": "Block JIT"}
     engine = plan.get("engine", {}).get(stem, engines[os.environ["PARALLEL_N64_CPUCORE_OVERRIDE"]])
     (bundle / "logs").mkdir(parents=True, exist_ok=True)
     rsp = plan.get("rsp", {}).get(stem, os.environ.get("PARALLEL_N64_RSPPLUGIN_OVERRIDE", ""))
@@ -626,13 +626,15 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual((known["verdict"], known["outcome"]), ("wrong-options", "fail"))
         self.assertIn("parallel-n64-cpucore", known["detail"])
 
-    def run_runner(self, out, *select, rsp="cxd4", core="core.so", extra=(), inherited=None):
+    def run_runner(self, out, *select, rsp="cxd4", core="core.so", extra=(), cpucore="dynamic_recompiler",
+                   inherited=None):
         argv = [sys.executable, str(RUNNER), "--manifest", str(self.manifest), "--roms", str(self.roms),
                 "--core", str(self.root / core), "--retroarch-bin", str(self.root / "retroarch"),
                 "--base-config", str(self.root / "base.cfg"), "--runtime-class", "fake", "--rsp", rsp,
                 "--out", str(self.root / out), "--adapter", str(self.adapter), "--orphan-grace", "0.2",
                 "--no-capture", "--expectations", str(self.root / "expectations"),
-                "--core-defaults", str(self.defaults), *extra]
+                "--core-defaults", str(self.defaults),
+                *(("--cpucore", cpucore) if cpucore else ()), *extra]
         for selector in select:
             argv += ["--select", selector]
         env = {**os.environ, "FAKE_ADAPTER_PLAN": json.dumps(self.plan)}
@@ -680,6 +682,21 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual((record["cpucore"], record["rsp"], record["condition"]),
                          ("dynamic_recompiler", "parallel", "dynamic_recompiler/parallel"))
         self.assertEqual((record["rsp_option"], record["core_build_commit"]), ("parallel", "1234abcd"))
+
+    def test_engine_is_named_never_the_cores_default(self):
+        result, records = self.run_runner("noengine", "dillon.good", cpucore=None)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--cpucore", result.stderr)
+        self.assertEqual(records, {})
+
+    def test_block_jit_condition_runs_and_its_engine_is_checked(self):
+        result, records = self.run_runner("bjit", "dillon.[gw]*", cpucore="block_jit")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        good, wrong = records["dillon.good"], records["dillon.wrongengine"]
+        self.assertEqual((good["condition"], good["engine_logged"], good["outcome"]),
+                         ("block_jit/cxd4", "Block JIT", "pass"))
+        self.assertEqual((wrong["verdict"], wrong["outcome"]), ("wrong-engine", "fail"))
+        self.assertIn("expected 'Block JIT'", wrong["detail"])
 
     def test_known_failure_can_name_one_rsp(self):
         manifest = json.loads(self.manifest.read_text())
@@ -912,6 +929,20 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
         self.assertEqual(records, {})
         self.assertRegex(result.stdout, re.compile(r"not staged \(skipped\): dillon.unstaged"))
+
+
+class WrapperContract(unittest.TestCase):
+    """The ctest wrapper runs every engine by name and holds the block JIT to the pure interpreter."""
+
+    WRAPPER = REPO / "tests/emulator_behavior/support/emu_conformance_test_roms.sh"
+
+    def test_default_engines_are_every_condition_engine(self):
+        text = self.WRAPPER.read_text()
+        default = re.search(r'^CPUCORES="\$\{EMU_CONFORMANCE_CPUCORES:-([a-z_ ]+)\}"', text, re.M).group(1).split()
+        self.assertEqual(sorted(default), sorted(conditions.ENGINES))
+        self.assertIn(conditions.REFERENCE, default)
+        self.assertTrue(set(conditions.EXACT) <= set(default))
+        self.assertIn("tools/conformance/engine_parity.py\" check", text)
 
 
 if __name__ == "__main__":

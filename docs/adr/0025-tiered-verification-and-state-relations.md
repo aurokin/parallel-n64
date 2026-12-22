@@ -1,6 +1,6 @@
 # ADR-0025: Tiered verification, observable expectations and state relations
 
-- Status: Accepted (decision; tooling and migration pending)
+- Status: Accepted, amended (decision; tooling and migration pending)
 - Date: 2026-12-11
 
 ## Context
@@ -54,8 +54,9 @@ tests (CPU ROMs on three engines, RSP and RDP ROMs on two RSPs,
 the default scenario lane; pack, RSP and repeat equality lanes; 1x
 performance; the state differential.
 
-The default lane is the shipped default configuration: dynamic recompiler,
-paraLLEl-RSP, 1x, no pack. Every other axis value runs an equality lane on a
+The default lane is the shipped default configuration: the default CPU
+engine (amended 2026-12-14: the block JIT, see below), paraLLEl-RSP, 1x, no
+pack. Every other axis value runs an equality lane on a
 subset; the full product runs in the deep tier. A landing whose diff touches
 the RSPs, the renderer or the savestate code adds that axis's full lane.
 
@@ -166,6 +167,19 @@ list live with the private corpus. Host assignment stays outside both.
   differential tool, the faster transport, per-ROM subjects and the paired
   statistics. [Emulator Testing](../EMU_TESTING.md) is rewritten when they
   land.
+
+## Amendment 2026-12-14: the default lane's CPU engine
+
+The default CPU engine of x86-64 builds is the block JIT, with verify on
+([ADR-0032](0032-block-jit-is-the-default-cpu-engine.md)). The default lane
+runs it there. The dynamic recompiler was the default lane's engine before
+this date and is now an engine of the equality lanes.
+
+The conformance product gains the block JIT as a fourth engine: CPU ROMs run
+on four engines and `systemtest.base` on eight conditions. Every block JIT
+result must equal the pure interpreter's in the same RSP and timing; a difference
+blocks until explained (ADR-0032). Every default-lane mover against the base must
+show block JIT == pure interpreter on that scenario.
 
 ## Evidence
 

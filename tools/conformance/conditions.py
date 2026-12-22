@@ -18,11 +18,16 @@ from __future__ import annotations
 import fnmatch
 from typing import Any
 
-ENGINES = ("dynamic_recompiler", "cached_interpreter", "pure_interpreter")
+ENGINES = ("dynamic_recompiler", "cached_interpreter", "pure_interpreter", "block_jit")
 RSPS = ("cxd4", "parallel")
 DEFAULT_TIMING = "default"
 ACCURATE_TIMING = "accurate-timing"
 TIMINGS = (DEFAULT_TIMING, ACCURATE_TIMING)
+# The exactness reference, and the engines held to it: every result of an
+# exact engine must equal the reference's in the same RSP and timing (engine_parity.py).
+# The dynamic recompiler and the cached interpreter are not held to it.
+REFERENCE = "pure_interpreter"
+EXACT = ("block_jit",)
 ALL = "*"
 
 

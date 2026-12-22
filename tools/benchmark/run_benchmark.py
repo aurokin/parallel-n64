@@ -34,6 +34,9 @@ ENGINES = {
     "pure_interpreter": "Pure Interpreter",
     "block_jit": "Block JIT",
 }
+# The default engine where the build has a block JIT backend, and the engine it
+# replaced. A run that measures both carries their frame-time ratio.
+PAIR = ("block_jit", "dynamic_recompiler")
 # RSP plugin option value -> the name the core logs when it starts that RSP.
 RSPS = {
     "parallel": "paraLLEl-RSP",
@@ -132,6 +135,28 @@ def summarize(samples):
             cell[metric] = statistics.median(values) if values else None
         cells.append(cell)
     return cells
+
+
+def engine_pairs(cells):
+    """Block JIT frame time relative to the dynamic recompiler's, per cell and as a geometric mean.
+
+    A cell's ratio is dynamic_recompiler median FPS / block_jit median FPS, so
+    below 1 means the block JIT is faster. Cells are paired by scene, RSP,
+    scale and pack; the geomean is taken per RSP, scale and pack on/off.
+    """
+    by_cell = defaultdict(dict)
+    for cell in cells:
+        by_cell[(cell["scene"], cell.get("rsp", "cxd4"), cell["scale"], cell["pack_sha256"])][cell["engine"]] = cell
+    groups = defaultdict(list)
+    for (scene, rsp, scale, pack), engines in sorted(by_cell.items(), key=str):
+        if all(engine in engines for engine in PAIR):
+            ratio = engines["dynamic_recompiler"]["median_fps"] / engines["block_jit"]["median_fps"]
+            groups[(rsp, scale, pack is not None)].append({"scene": scene, "pack_sha256": pack,
+                                                          "frame_time_ratio": ratio})
+    return [{"rsp": rsp, "scale": scale, "pack": pack, "scenes": len(rows),
+             "geomean_frame_time_ratio": math.exp(statistics.fmean(math.log(r["frame_time_ratio"]) for r in rows)),
+             "cells": rows}
+            for (rsp, scale, pack), rows in sorted(groups.items(), key=str)]
 
 
 def compare(a, b):
@@ -547,7 +572,8 @@ def parser():
                    help="extract a private ROM copy into each output directory instead")
     p.add_argument("--manifest", type=Path, default=Path(__file__).with_name("scenes.json"))
     p.add_argument("--scenes", nargs="+", help="scene IDs; default all")
-    p.add_argument("--engines", nargs="+", choices=ENGINES, default=["dynamic_recompiler"])
+    p.add_argument("--engines", nargs="+", choices=ENGINES,
+                   help="CPU engines, named (required; the core's default is never assumed)")
     p.add_argument("--rsp", choices=RSPS, default="parallel",
                    help="RSP plugin; default paraLLEl-RSP, which the core's auto setting selects")
     p.add_argument("--core-option", type=core_option, action="append", default=[], metavar="KEY=VALUE",
@@ -593,6 +619,8 @@ def main(argv=None):
     if args.compare:
         print(json.dumps(compare(*(json.loads(f.read_text()) for f in args.compare)), indent=2))
         return
+    if not args.engines:
+        p.error("--engines is required: name the engines to measure, e.g. --engines " + PAIR[0])
     if not all((args.core, args.base_config, args.rom_map, args.blobs, args.out)):
         p.error("--core, --base-config, --rom-map, --blobs and --out are required")
     if (args.repetitions < 1 or args.short_frames < 1 or args.long_frames <= args.short_frames
@@ -658,7 +686,7 @@ def main(argv=None):
                     "created": regression.utc_now(), "platform": platform.platform(),
                     "manifest_sha256": regression.sha256_file(args.manifest),
                     "base_config_sha256": regression.sha256_file(args.base_config),
-                    "rsp": args.rsp, "core_options": dict(args.core_option),
+                    "rsp": args.rsp, "core_options": dict(args.core_option), "engines": list(args.engines),
                     "hires_load": None if android else args.hires_load,
                     "option_profile": args.option_profile, "declared_env": dict(args.declared_env),
                     "core_defaults_sha256": args.defaults and args.defaults.get("sha256"),
@@ -708,10 +736,15 @@ def main(argv=None):
                         record(row)
                         samples.append(row)
                         metadata["cells"] = summarize(samples)
+                        metadata["engine_pairs"] = engine_pairs(metadata["cells"])
                         write_json(args.out / "summary.json", metadata)
                         print(f'{tag} r{rep + 1}: {row["fps"]:.2f} fps', flush=True)
         metadata["complete"] = True
         write_json(args.out / "summary.json", metadata)
+        for group in metadata.get("engine_pairs", []):
+            print(f'{" / ".join(PAIR)} frame time, {group["rsp"]} {group["scale"]} pack '
+                  f'{"on" if group["pack"] else "off"}: geomean {group["geomean_frame_time_ratio"]:.3f} '
+                  f'over {group["scenes"]} scene(s)', flush=True)
 
 
 if __name__ == "__main__":

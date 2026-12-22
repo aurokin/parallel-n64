@@ -380,6 +380,13 @@ def write_updates(records: list[dict[str, Any]], args: argparse.Namespace) -> in
         by_test.setdefault(record["test"], []).append(record)
     built = {test_id: build(rows, load(test_id, args.dir), reason, args.date, commit, args.replace)
              for test_id, rows in sorted(by_test.items())}
+    # An exact engine (the block JIT) is expected to fail exactly as the pure
+    # interpreter does; a difference is not recorded until it is explained.
+    from conformance.engine_parity import expectation_differences
+    unexplained = [line for expectation in built.values() for line in expectation_differences(expectation)]
+    if unexplained:
+        raise ExpectationError("an exact engine differs from the pure interpreter (explain it in "
+                               "engine_parity.json first):\n  " + "\n  ".join(unexplained[:40]))
     args.dir.mkdir(parents=True, exist_ok=True)
     for test_id, expectation in built.items():
         (args.dir / f"{test_id}.json").write_text(dump(expectation))

@@ -102,6 +102,9 @@ void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words,
  * CPU_HARNESS_FAULT. For generated programs, where the reference engine may
  * itself fault (a fetch from an address with no memory behind it). */
 #define CPU_HARNESS_FAULT (-1)
+/* After CPU_HARNESS_FAULT: 1 when the run hit the time limit
+ * (CPU_HARNESS_ALARM), 0 when it faulted. A slow host can cause the first. */
+extern volatile int cpu_harness_hung;
 void cpu_harness_set_fault_recovery(int enabled);
 
 /* Registers seeded before the run (cleared by every cpu_harness_run). */

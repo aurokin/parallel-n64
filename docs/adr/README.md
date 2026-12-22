@@ -52,13 +52,14 @@ Status values:
 | [0022](0022-strong-hash-lookup-after-rice-miss.md) | Strong-hash lookup after a Rice miss | Accepted |
 | [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted, amended; runtime qualification pending |
 | [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted; runtime qualification pending |
-| [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted; tooling pending |
+| [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted, amended; tooling pending |
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in one epoch | Proposed |
 | [0027](0027-rdp-effects-at-acceptance.md) | RDP memory effects take place at acceptance | Proposed |
 | [0028](0028-one-machine-two-outputs.md) | One machine, two outputs: technical strategy and order of work | Proposed |
 | [0029](0029-presented-pass-work-never-stalls-the-frame.md) | Presented-pass work never stalls the frame | Accepted, amended (`async` default); the long 4x pack-on session open |
 | [0030](0030-drop-the-32-bit-x86-recompiler.md) | Drop the 32-bit x86 recompiler; i686 runs the cached interpreter | Accepted |
 | [0031](0031-replacement-rasterizer-selection.md) | Select the replacement rasterizer per tile work list | Proposed |
+| [0032](0032-block-jit-is-the-default-cpu-engine.md) | block_jit is the default CPU engine on x86-64 Linux and Windows | Accepted |
 | [0033](0033-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |
 | [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) | Accurate and Enhanced are conditions of the upscale factor | Accepted, amended |
 | [0036](0036-interlaced-modes-scan-progressively-above-1x.md) | Interlaced modes are scanned progressively above 1x | Accepted |
@@ -73,7 +74,6 @@ record replaces its reservation with the index row above.
 
 | Number | Reserved for |
 |--------|--------------|
-| 0032 | block_jit is the default CPU engine where the build has its backend |
 | 0034 | Replacement LOD: single logarithm and fraction table |
 
 ## Reading Map
@@ -86,7 +86,7 @@ Read the records for the area being changed.
 | What must never regress | [0002](0002-protected-feature-off-property.md), [0020](0020-replacement-stays-out-of-rdram.md), [0003](0003-architecture-boundaries.md) |
 | Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0037](0037-provenance-masks-gate-upscaled-capture-movers.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
 | Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md), [0036](0036-interlaced-modes-scan-progressively-above-1x.md) |
-| CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0030](0030-drop-the-32-bit-x86-recompiler.md) |
+| CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0032](0032-block-jit-is-the-default-cpu-engine.md), [0030](0030-drop-the-32-bit-x86-recompiler.md) |
 | Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md) |
 | Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0033](0033-replacement-addressing-constants-per-tile-level.md) |
 | Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md), [0029](0029-presented-pass-work-never-stalls-the-frame.md) |

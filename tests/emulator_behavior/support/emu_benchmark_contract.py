@@ -437,6 +437,30 @@ class BenchmarkContracts(unittest.TestCase):
             for key in ('state_sha256', 'rom_sha256'):
                 self.assertRegex(scene[key], r'^[0-9a-f]{64}$')
 
+    def test_engine_pairs_give_block_jit_frame_time_against_the_recompiler(self):
+        rows = []
+        for scene, dyn, bjit in (("sm64", 100, 125), ("oot", 90, 90), ("pm", 80, 100)):
+            rows += [sample(dyn) | {"scene": scene}, sample(bjit) | {"scene": scene, "engine": "block_jit"}]
+        rows.append(sample(70) | {"scene": "mk64"})  # no block_jit counterpart: not paired
+        rows.append(sample(60) | {"scene": "sm64", "engine": "block_jit", "scale": "4x"})
+        groups = bench.engine_pairs(bench.summarize(rows))
+        self.assertEqual(len(groups), 1)
+        group = groups[0]
+        self.assertEqual((group["rsp"], group["scale"], group["pack"], group["scenes"]), ("parallel", "1x", False, 3))
+        ratios = {c["scene"]: c["frame_time_ratio"] for c in group["cells"]}
+        self.assertEqual(ratios, {"sm64": 0.8, "oot": 1.0, "pm": 0.8})
+        self.assertAlmostEqual(group["geomean_frame_time_ratio"], (0.8 * 1.0 * 0.8) ** (1 / 3))
+
+    def test_engines_are_named(self):
+        with patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as exit_:
+            bench.main([])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("--engines is required", err.getvalue())
+        # With an engine named, only the run inputs are missing.
+        with patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit):
+            bench.main(["--engines", "pure_interpreter"])
+        self.assertIn("--core, --base-config", err.getvalue())
+
     def test_compare_cli_needs_no_emulator_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'summary.json'

@@ -33,6 +33,35 @@
 #define BJIT_CHARGES_CPU_TIME 1
 #endif
 
+/* The CPU engine a build runs unless the user picks another, for its two
+ * readers: the default of the frontend's CPU option (libretro/core_options.h),
+ * by name, and the R4300Emulator fallback (main.c), by mode.
+ *
+ * It is the block JIT on x86-64 Linux and Windows, where the build has a
+ * backend that generates code for the host (BJIT_NATIVE_BACKEND). AArch64
+ * Linux has one too (bjit_a64.cpp), but it has only run under qemu-user, which
+ * does not show a missing instruction cache flush: there new_dynarec
+ * (NEW_DYNAREC) stays the default until the backend has run on hardware.
+ * Elsewhere the block JIT runs its blocks through the interpreter
+ * (bjit_none.c), so the default stays the dynamic recompiler where there is
+ * one, else the cached interpreter. iOS offers the cached interpreter as the
+ * default and keeps its old fallback. The option values keep their names, so a
+ * saved config that names an engine keeps it. See docs/adr/0032. */
+#if defined(BJIT_NATIVE_BACKEND) && !defined(NEW_DYNAREC)
+#define R4300_EMUMODE_DEFAULT R4300_EMUMODE_BLOCK_JIT
+#define R4300_ENGINE_DEFAULT "block_jit"
+#elif defined(DYNAREC)
+#define R4300_EMUMODE_DEFAULT 2
+#if defined(IOS)
+#define R4300_ENGINE_DEFAULT "cached_interpreter"
+#else
+#define R4300_ENGINE_DEFAULT "dynamic_recompiler"
+#endif
+#else
+#define R4300_EMUMODE_DEFAULT 1
+#define R4300_ENGINE_DEFAULT "cached_interpreter"
+#endif
+
 /* Nonzero while the block JIT is the selected engine. r4300emu stays
  * CORE_PURE_INTERPRETER, so every site that asks which state model is in use
  * gets the interpreter's answer. */

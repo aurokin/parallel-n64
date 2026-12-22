@@ -19,6 +19,8 @@
 
 #include <libretro.h>
 
+#include "r4300/bjit/bjit.h"
+
 #define CORE_OPTIONS_MAX 64
 /* Room for every option's v0 string. */
 #define CORE_OPTIONS_V0_TEXT_MAX 8192
@@ -553,19 +555,15 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       NULL,
       "advanced",
       {
+         { "block_jit", "Block JIT" },
 #ifdef DYNAREC
          { "dynamic_recompiler", "Dynamic Recompiler" },
 #endif
          { "cached_interpreter", "Cached Interpreter" },
          { "pure_interpreter", "Pure Interpreter" },
-         { "block_jit", "Block JIT" },
          { NULL, NULL },
       },
-#if defined(DYNAREC) && !defined(IOS)
-      "dynamic_recompiler"
-#else
-      "cached_interpreter"
-#endif
+      R4300_ENGINE_DEFAULT
    },
    {
       "parallel-n64-rspplugin",

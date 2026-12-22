@@ -224,6 +224,8 @@ static void stop_handler(void)
       dyna_stop();
 }
 
+volatile int cpu_harness_hung;
+
 /* Seconds a run may take before it counts as a hang: 5, or
  * CPU_HARNESS_ALARM, for hosts that run the harness slowly (an emulator
  * such as qemu-user). */
@@ -296,6 +298,7 @@ static DWORD WINAPI watchdog(void *unused)
          memset(&c, 0, sizeof(c));
          c.ContextFlags = CONTEXT_CONTROL;
          run_deadline = 0;
+         cpu_harness_hung = 1;
          if (GetThreadContext(harness_thread, &c))
          {
             redirect(&c);
@@ -331,6 +334,7 @@ static void hang_handler(int sig)
 {
    (void)sig;
    static const char msg[] = "cpu_harness: program did not stop (hang)\n";
+   cpu_harness_hung = 1;
    if (fault_recovery)
       siglongjmp(fault_jump, 1);
    if (write(2, msg, sizeof(msg) - 1)) {}
@@ -604,6 +608,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
          return CPU_HARNESS_FAULT;
       }
    }
+   cpu_harness_hung = 0;
    start_alarm(run_alarm_seconds());
    r4300_init();
    if (engine != ENGINE_DYNAREC)

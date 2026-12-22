@@ -64,6 +64,7 @@ ENGINES = {
     "dynamic_recompiler": "Dynamic Recompiler",
     "cached_interpreter": "Cached Interpreter",
     "pure_interpreter": "Pure Interpreter",
+    "block_jit": "Block JIT",
 }
 assert tuple(ENGINES) == conditions.ENGINES
 # The plugin prefix of each RSP's exported entry points (mupen64plus-core
@@ -384,8 +385,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--base-config", type=Path, required=True)
     parser.add_argument("--extra-append-config", type=Path)
     parser.add_argument("--runtime-class", required=True, help="caller-declared runtime class label")
-    parser.add_argument("--cpucore", choices=sorted(ENGINES), default="dynamic_recompiler",
-                        help="parallel-n64-cpucore for every session (default dynamic_recompiler)")
+    parser.add_argument("--cpucore", choices=sorted(ENGINES), required=True,
+                        help="parallel-n64-cpucore for every session; required, so a run never "
+                             "follows the core's default engine")
     parser.add_argument("--rsp", choices=sorted(RSP_SYMBOLS), required=True,
                         help="parallel-n64-rspplugin for every session; the core must contain it")
     parser.add_argument("--accurate-timing", action="store_true",

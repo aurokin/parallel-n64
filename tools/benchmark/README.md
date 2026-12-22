@@ -21,16 +21,20 @@ python3 tools/benchmark/run_benchmark.py \
   --retroarch-bin /path/to/retroarch \
   --base-config /path/to/base.cfg \
   --rom-map /path/to/rom-map.json --blobs /path/to/blobs \
-  --scenes oot sm64 mk64 --engines dynamic_recompiler \
+  --scenes oot sm64 mk64 --engines block_jit dynamic_recompiler \
   --scales 1x --repetitions 3 \
   --vulkan-icd /path/to/selected_icd.json \
   --out artifacts/benchmark/baseline
 ```
 
 `--manifest` defaults to the adjacent `scenes.json`; omit `--scenes` to select
-all eight. `--engines` accepts `dynamic_recompiler`, `cached_interpreter` and
-`pure_interpreter`. `--scales` accepts `1x`, `2x`, `4x`, `8x`. Select several
-values after either flag to expand the matrix. Optional `--pack-map` is a JSON
+all eight. `--engines` is required and accepts `block_jit`,
+`dynamic_recompiler`, `cached_interpreter` and `pure_interpreter`: a run names
+its engines and never measures "the core's default". A run of both `block_jit`
+(the default engine where the build has a block JIT backend) and
+`dynamic_recompiler` (the engine it replaced) carries their paired cell.
+`--scales` accepts `1x`, `2x`, `4x`, `8x`. Select several values after either
+flag to expand the matrix. Within each scene the engines run back to back. Optional `--pack-map` is a JSON
 object mapping ROM archive SHA-256 to an absolute local `.phrb` path, like the
 regression runner. Each mapped game receives both feature-off and pack-on
 cells. Package contents are hashed, used in place on Linux and never modified.
@@ -118,7 +122,7 @@ python3 tools/benchmark/run_benchmark.py \
   --core /data/data/com.retroarch/cores/paralleish_libretro_android.so \
   --base-config /path/to/android-base.cfg \
   --rom-map /path/to/rom-map.json --blobs /path/to/blobs \
-  --scenes sm64 --engines dynamic_recompiler --scales 1x \
+  --scenes sm64 --engines block_jit dynamic_recompiler --scales 1x \
   --warmup-seconds 5 --window-seconds 23 --repetitions 3 \
   --out artifacts/benchmark/android-baseline
 ```
@@ -164,6 +168,16 @@ may exist only in its directory; an incomplete summary is not a full matrix.
 Output can contain copyrighted extracted inputs and private config paths: keep
 it local and out of source control. Output directories must not already exist;
 there is no implicit resume or mixing of prior measurements.
+
+`summary.json`'s `engine_pairs` holds the paired cell: for each scene (and
+RSP, scale and pack) measured on both engines, the block JIT's frame time
+relative to the dynamic recompiler's (`dynamic_recompiler` median FPS /
+`block_jit` median FPS; below 1 is faster), and their geometric mean per RSP,
+scale and pack on/off, which the runner also prints at the end. The block JIT
+runs its shipped verify (on) unless the run declares
+`PARALLEL_N64_BJIT_VERIFY` (recorded in `declared_env`). For reference, the measurement behind
+[ADR-0032](../../docs/adr/0032-block-jit-is-the-default-cpu-engine.md) gave a
+geomean of 0.915 over 9 scenes at 1x on one x86-64 host with verify on.
 
 Linux FPS = `(long_frames - short_frames) / (long_wall - short_wall)` using
 GNU time's child elapsed value, which has 0.01-second resolution. CPU% uses the

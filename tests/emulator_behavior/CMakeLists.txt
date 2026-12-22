@@ -1360,12 +1360,38 @@ foreach(variant full minimal)
   add_executable(emu_unit_core_options_${variant}_test emu_unit_core_options_test.c)
   target_include_directories(emu_unit_core_options_${variant}_test PRIVATE
     "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
     "${CMAKE_SOURCE_DIR}/libretro-common/include")
   target_compile_features(emu_unit_core_options_${variant}_test PRIVATE c_std_99)
   add_test(NAME emu.unit.core_options_${variant} COMMAND emu_unit_core_options_${variant}_test)
 endforeach()
 target_compile_definitions(emu_unit_core_options_full_test PRIVATE
-  DYNAREC HAVE_PARALLEL HAVE_PARALLEL_RSP)
+  BJIT_NATIVE_BACKEND DYNAREC HAVE_PARALLEL HAVE_PARALLEL_RSP)
+
+# The default CPU engine under each flag set the core's Makefile gives a
+# platform (Makefile.common; emu_cpu_core_default_contract.py checks which
+# platforms get which).
+function(emu_cpu_core_default_test name expected)
+  add_executable(emu_unit_cpu_core_default_${name}_test
+    emu_unit_cpu_core_default_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api/config.c")
+  target_include_directories(emu_unit_cpu_core_default_${name}_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include")
+  target_compile_definitions(emu_unit_cpu_core_default_${name}_test PRIVATE
+    _GNU_SOURCE EXPECT_DEFAULT="${expected}" ${ARGN})
+  target_compile_features(emu_unit_cpu_core_default_${name}_test PRIVATE c_std_99)
+  add_test(NAME emu.unit.cpu_core_default.${name} COMMAND emu_unit_cpu_core_default_${name}_test)
+endfunction()
+emu_cpu_core_default_test(native block_jit BJIT_NATIVE_BACKEND DYNAREC)
+emu_cpu_core_default_test(native_dynarec dynamic_recompiler BJIT_NATIVE_BACKEND DYNAREC NEW_DYNAREC=4)
+emu_cpu_core_default_test(dynarec dynamic_recompiler DYNAREC)
+emu_cpu_core_default_test(none cached_interpreter)
+add_test(
+  NAME emu.support.cpu_core_default_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_cpu_core_default_contract.py")
 
 add_executable(emu_unit_savestate_rsp_lock_test
   emu_unit_savestate_rsp_lock_test.c
@@ -1809,7 +1835,9 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   else()
     set(CPU_TEST_TIMEOUT 60)
     set(CPU_FUZZ_TIMEOUT 300)
-    set(CPU_TEST_ENV "CPU_HARNESS_ALARM=5")
+    # Wall-clock seconds before a run counts as a hang. A fuzz case that keeps
+    # rewriting its own code takes 2.4 s on an idle desktop, more on a busy host.
+    set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
   endif()
   foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline fpu_workload cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault eret_target_fetch_interrupt tlb_alias_stale_code
     reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)

@@ -63,6 +63,7 @@
 #include "../r4300/cpu_time_model.h"
 #include "../r4300/r4300.h"
 #include "../r4300/r4300_core.h"
+#include "../r4300/bjit/bjit.h"
 #include "../r4300/reset.h"
 #include "../rdp/rdp_core.h"
 #include "../rsp/rsp_core.h"
@@ -166,11 +167,7 @@ int main_set_core_defaults(void)
 
    /* parameters controlling the operation of the core */
    ConfigSetDefaultFloat(g_CoreConfig, "Version", (float) CONFIG_PARAM_VERSION,  "Mupen64Plus Core config parameter set version number.  Please don't change this version number.");
-#if defined(DYNAREC)
-   ConfigSetDefaultInt(g_CoreConfig, "R4300Emulator", 2, "Use Pure Interpreter if 0, Cached Interpreter if 1, or Dynamic Recompiler if 2 or more");
-#else
-   ConfigSetDefaultInt(g_CoreConfig, "R4300Emulator", 1, "Use Pure Interpreter if 0, Cached Interpreter if 1, or Dynamic Recompiler if 2 or more");
-#endif
+   ConfigSetDefaultInt(g_CoreConfig, "R4300Emulator", R4300_EMUMODE_DEFAULT, "Use Pure Interpreter if 0, Cached Interpreter if 1, Dynamic Recompiler if 2 or 3, or Block JIT if 4");
    ConfigSetDefaultBool(g_CoreConfig, "NoCompiledJump", 0, "Disable compiled jump commands in dynamic recompiler (should be set to False) ");
    ConfigSetDefaultBool(g_CoreConfig, "DisableExtraMem", 0, "Disable 4MB expansion RAM pack. May be necessary for some games");
    ConfigSetDefaultBool(g_CoreConfig, "EnableDebugger", 0, "Activate the R4300 debugger when ROM execution begins, if core was built with Debugger support");

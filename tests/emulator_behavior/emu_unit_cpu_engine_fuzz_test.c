@@ -1749,6 +1749,8 @@ static int run_one(enum cpu_engine which, struct snapshot *s)
    return result;
 }
 
+static int engine_result;   /* of run_case's second run */
+
 /* 0 equal, 1 different, -1 the reference could not run the case. */
 static int run_case(int verbose, struct snapshot *reference)
 {
@@ -1757,7 +1759,7 @@ static int run_case(int verbose, struct snapshot *reference)
       return -1;
    memcpy(reference_rdram, g_dev.ri.rdram.dram, CPU_HARNESS_RDRAM_SIZE);
    reference_frames = frames;
-   run_one(engine, &other);
+   engine_result = run_one(engine, &other);
    return compare(reference, &other, verbose);
 }
 
@@ -1928,6 +1930,9 @@ int main(int argc, char **argv)
          continue;
       ++failed;
       printf("MISMATCH seed %" PRIu64 " (%s against pure_interpreter)\n", seed + i, cpu_engine_names[engine]);
+      if (engine_result == CPU_HARNESS_FAULT)
+         printf("  the engine did not finish: %s\n",
+                cpu_harness_hung ? "over the time limit (CPU_HARNESS_ALARM)" : "host fault");
       if (do_shrink)
          shrink();
       run_case(1, &reference);

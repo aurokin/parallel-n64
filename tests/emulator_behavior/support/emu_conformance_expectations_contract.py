@@ -11,8 +11,7 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools"))
-from conformance import expectations  # noqa: E402
-from conformance import conditions  # noqa: E402
+from conformance import conditions, engine_parity, expectations  # noqa: E402
 from conformance.conditions import ENGINES, RSPS, ConditionError  # noqa: E402
 
 ROM = "ab" * 32
@@ -53,8 +52,8 @@ def seeded(*conditions_with_random_failing):
 
 class ComparisonContract(unittest.TestCase):
     def setUp(self):
-        # The Random case: fails on both interpreters with paraLLEl-RSP only.
-        self.expectation = seeded("cached_interpreter/parallel", "pure_interpreter/parallel")
+        # The Random case: fails on the interpreters and the block JIT with paraLLEl-RSP only.
+        self.expectation = seeded("cached_interpreter/parallel", "pure_interpreter/parallel", "block_jit/parallel")
 
     def compare(self, engine, rsp, tests, **kwargs):
         return expectations.compare(self.expectation, record(engine, rsp, tests, **kwargs))
@@ -65,7 +64,8 @@ class ComparisonContract(unittest.TestCase):
 
     def test_failure_is_keyed_by_rsp(self):
         random = next(e for e in self.expectation["subtests"] if e["name"] == "Wired OOB/Random")
-        self.assertEqual([g["in"] for g in random["fail"]], [["cached_interpreter/parallel", "pure_interpreter/parallel"]])
+        self.assertEqual([g["in"] for g in random["fail"]],
+                         [["block_jit/parallel", "cached_interpreter/parallel", "pure_interpreter/parallel"]])
         unaligned = next(e for e in self.expectation["subtests"] if e["name"] == "Unaligned LW exception")
         self.assertEqual([g["in"] for g in unaligned["fail"]], ["*"])
         # The same failure is a regression with CXD4 and on the recompiler.
@@ -263,6 +263,116 @@ class UpdateContract(unittest.TestCase):
         # A changed sub-test list cannot keep conditions it was not re-recorded for.
         grown = self.results("c.jsonl", record("dynamic_recompiler", "cxd4", {**BASE, "DIV": None}))
         self.assertEqual(self.update("--reason", "ROM rebuilt at 9abcdef0", grown), 2)
+
+
+class ParityContract(unittest.TestCase):
+    """The block JIT is held to the pure interpreter, in records and in recorded expectations."""
+
+    DECODERS = {"systemtest.base": "systemtest", "dillon.add": "dillon"}
+
+    def dillon(self, engine, rsp, r30, verdict="fail"):
+        return {"test": "dillon.add", "cpucore": engine, "rsp": rsp, "verdict": verdict, "detail": f"r30 = {r30}",
+                "observed": {"r30": r30}, "core_sha256": "c" * 64}
+
+    def check(self, records, explained=()):
+        return engine_parity.check_records(records, self.DECODERS, list(explained))
+
+    def test_equal_results_pass_and_the_recompiler_is_not_held(self):
+        records = [record("pure_interpreter", "cxd4", BASE), record("block_jit", "cxd4", BASE),
+                   record("dynamic_recompiler", "cxd4", {**BASE, "MULT": ["failed: hi"]}),
+                   self.dillon("pure_interpreter", "cxd4", 3), self.dillon("block_jit", "cxd4", 3)]
+        self.assertEqual(self.check(records), ([], []))
+
+    def test_subtest_difference_names_subtest_condition_and_message(self):
+        findings, _ = self.check([record("pure_interpreter", "parallel", BASE),
+                                  record("block_jit", "parallel", {**BASE, "MULT": ["failed: hi differs"]})])
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("systemtest.base [block_jit/parallel vs pure_interpreter/parallel]", findings[0])
+        self.assertIn("'MULT': fail, reference pass", findings[0])
+        self.assertIn("failed: hi differs", findings[0])
+        # Failing differently is a difference too, and so is the RSP: cxd4 is compared with cxd4 only.
+        findings, _ = self.check([
+            record("pure_interpreter", "cxd4", BASE), record("pure_interpreter", "parallel", BASE),
+            record("block_jit", "cxd4", {**BASE, "Unaligned LW exception": ["failed: saw AdES"]}),
+            record("block_jit", "parallel", BASE)])
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("[block_jit/cxd4 vs pure_interpreter/cxd4]: 'Unaligned LW exception': failure messages differ",
+                      findings[0])
+
+    def test_each_timing_is_held_to_its_own_reference(self):
+        # Accurate timing passes a sub-test the default timing fails, so a
+        # comparison across timings would find a difference in both cells.
+        fixed = {**BASE, "Unaligned LW exception": None}
+        pair = [record("pure_interpreter", "cxd4", BASE), record("block_jit", "cxd4", BASE),
+                accurate(record("pure_interpreter", "cxd4", fixed))]
+        self.assertEqual(self.check([*pair, accurate(record("block_jit", "cxd4", fixed))]), ([], []))
+        findings, _ = self.check([*pair, accurate(record("block_jit", "cxd4", BASE))])
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("[block_jit/cxd4/accurate-timing vs pure_interpreter/cxd4/accurate-timing]", findings[0])
+        built = expectations.build([record("pure_interpreter", "cxd4", BASE), record("block_jit", "cxd4", BASE),
+                                    accurate(record("pure_interpreter", "cxd4", fixed)),
+                                    accurate(record("block_jit", "cxd4", BASE))], None, "r 1234abcd", "2026-12-22",
+                                   "1" * 40, False)
+        found = engine_parity.expectation_differences(built, [])
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("block_jit/cxd4/accurate-timing", found[0])
+
+    def test_whole_rom_difference_and_unpaired_record(self):
+        findings, _ = self.check([self.dillon("pure_interpreter", "cxd4", 3), self.dillon("block_jit", "cxd4", 4)])
+        self.assertEqual(len(findings), 1, findings)
+        self.assertIn("decoded evidence differs in r30", findings[0])
+        findings, _ = self.check([self.dillon("block_jit", "cxd4", -1, "pass")])
+        self.assertIn("no reference record", findings[0])
+        crashed = dict(self.dillon("block_jit", "cxd4", 3), verdict="error", detail="hang")
+        findings, _ = self.check([self.dillon("pure_interpreter", "cxd4", 3), crashed])
+        self.assertIn("gave no evidence", findings[0])
+
+    def test_explanation_must_cover_every_differing_subtest(self):
+        records = [record("pure_interpreter", "cxd4", BASE),
+                   record("block_jit", "cxd4", {**BASE, "MULT": ["failed: hi"], "ADD": ["failed: carry"]})]
+        mult_only = {"test": "systemtest.base", "conditions": ["block_jit/*"], "subtests": ["MULT"],
+                     "diagnosis": "pure interpreter defect, fixed by 1234abcd"}
+        findings, accepted = self.check(records, [mult_only])
+        self.assertEqual(len(findings), 2)
+        findings, accepted = self.check(records, [dict(mult_only, subtests=["ADD", "MULT"])])
+        self.assertEqual(findings, [])
+        self.assertIn("explained: pure interpreter defect", accepted[-1])
+
+    def test_explanations_file_is_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "parity.json"
+            path.write_text(json.dumps({"schema": engine_parity.SCHEMA, "explained": [
+                {"test": "dillon.add", "conditions": ["dynamic_recompiler/*"], "diagnosis": "x"}]}))
+            with self.assertRaisesRegex(engine_parity.ParityError, "not a condition of an exact engine"):
+                engine_parity.load_explained(path)
+            path.write_text(json.dumps({"schema": engine_parity.SCHEMA, "explained": [
+                {"test": "dillon.add", "conditions": ["block_jit/*"], "diagnosis": " "}]}))
+            with self.assertRaisesRegex(engine_parity.ParityError, "diagnosis"):
+                engine_parity.load_explained(path)
+
+    def test_update_refuses_an_unexplained_block_jit_expectation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({"suites": {"st": {"decoder": "systemtest"}},
+                                            "tests": [{"id": "systemtest.base", "suite": "st"}]}))
+            results = root / "r.jsonl"
+            rows = [record("pure_interpreter", "cxd4", BASE),
+                    record("block_jit", "cxd4", {**BASE, "MULT": ["failed: hi"]})]
+            results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            argv = ["update", "--dir", str(root / "exp"), "--manifest", str(manifest), "--date", "2026-12-14",
+                    "--reason", "block JIT conditions recorded at 1234abcd", str(results)]
+            self.assertEqual(expectations.main(argv), 2)
+            self.assertFalse((root / "exp" / "systemtest.base.json").exists())
+            rows[1] = record("block_jit", "cxd4", BASE)
+            results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            self.assertEqual(expectations.main(argv), 0)
+
+    def test_committed_expectations_hold_the_block_jit_to_the_reference(self):
+        explained = engine_parity.load_explained()
+        for path in sorted(expectations.DEFAULT_DIR.glob("*.json")):
+            expectation = expectations.load(path.stem)
+            self.assertEqual(engine_parity.expectation_differences(expectation, explained), [], path.name)
 
 
 if __name__ == "__main__":

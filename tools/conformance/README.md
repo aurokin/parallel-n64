@@ -119,8 +119,8 @@ counts, cache-miss latencies, Count and Random stepping, RSP/RDP clocks
 (`cop0hazard`). The core does not model these, so the suite is marked
 `"gating": false`: its runs are measurements and never fail the gate, though
 each is still compared with its sub-test expectation and reported (recorded
-so far for `dynamic_recompiler/parallel` and `pure_interpreter/parallel`
-only; other conditions report "does not cover"). It is not part of
+for every condition the files list; a condition a file does not list reports
+"does not cover"). It is not part of
 `--profile emu-conformance-roms`; run it with
 `run_test_roms.py --rsp <rsp> --select suite=systemtest_timing`.
 
@@ -148,12 +148,15 @@ EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-1x \
 ```
 
 The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
-`_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the three CPU engines
-times the RSPs the core contains (`cxd4` always, and `parallel` in the default
+`_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the four CPU engines
+(`dynamic_recompiler`, `cached_interpreter`, `pure_interpreter`, `block_jit`, each named, never the core's
+default) times the RSPs the core contains (`cxd4` always, and `parallel` in the default
 x86-64 Linux build; a `HAVE_PARALLEL_RSP=0` build runs the `cxd4` conditions
 only). `EMU_CONFORMANCE_CPUCORES` and
 `EMU_CONFORMANCE_RSPS` narrow them. A suite with no staged ROM skips; a
-partially staged suite fails after running what is staged. Reports go to
+partially staged suite fails after running what is staged. When the block JIT
+and the pure interpreter both ran, the suite also fails on any unexplained
+difference between them (see [Engine parity](#engine-parity)). Reports go to
 `artifacts/conformance-roms/<suite>-<time>/<rsp>/<engine>/`.
 
 One condition directly:
@@ -165,7 +168,8 @@ tools/conformance/run_test_roms.py --roms assets/conformance-roms \
   --cpucore cached_interpreter --rsp cxd4 --select suite=krom --out artifacts/conformance-roms/krom-cached
 ```
 
-`--select` takes an id glob or `suite=a,b`. A condition is written
+`--select` takes an id glob or `suite=a,b`. `--cpucore` is required: a run
+names its engine and never follows the core's default. A condition is written
 `<engine>/<rsp>` (`cached_interpreter/cxd4`). Each session sets
 `PARALLEL_N64_CPUCORE_OVERRIDE` and `PARALLEL_N64_RSPPLUGIN_OVERRIDE`; the
 runner declares them on top of the option profile (`--option-profile`,
@@ -199,6 +203,32 @@ under `--accurate-timing`, or has it without, fails as `wrong-timing`, as
 does one whose launch-time core options disagree, and the runner refuses an
 `--extra-append-config` whose `core_options_path` sets the option otherwise.
 An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` never reaches a session.
+
+## Engine parity
+
+The pure interpreter is the exactness reference. The block JIT is held to it:
+in every condition its result must equal the pure interpreter's in the same RSP
+and timing (the same verdict and decoded evidence; for a sub-test ROM, the same status and
+failure messages for every sub-test). The dynamic recompiler and the cached
+interpreter are not held to it: where the pure interpreter and the block JIT
+agree and the recompiler does not, that is the recompiler's inexactness.
+
+```sh
+tools/conformance/engine_parity.py check artifacts/conformance-roms/systemtest-*/*/*/results.jsonl
+```
+
+compares the records of one core and names every difference:
+
+```
+systemtest.base [block_jit/cxd4 vs pure_interpreter/cxd4]: 'COP1: SQRT.D': fail, reference pass (2 x '...')
+```
+
+A difference blocks until it is explained in
+[`engine_parity.json`](engine_parity.json): an entry names the test, the
+block JIT conditions it covers, optionally the sub-tests, and a diagnosis.
+The rule applies to recorded expectations too: `expectations.py update`
+refuses to record a block JIT condition whose expected failures differ from
+the pure interpreter's in the same RSP and timing, unless explained.
 
 ## Outcomes
 

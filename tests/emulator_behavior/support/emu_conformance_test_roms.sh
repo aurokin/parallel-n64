@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run one public conformance-ROM suite (tools/conformance/test_roms.json) on
 # every selected condition (CPU engine x RSP) and fail on any failure the
-# manifest or the sub-test expectations do not list, or on a stale one.
+# manifest or the sub-test expectations do not list, or on a stale one, or on
+# any result of the block JIT that differs from the pure interpreter's
+# (tools/conformance/engine_parity.py) without an explanation.
 #
 # Usage: emu_conformance_test_roms.sh <suite>
 #
@@ -10,7 +12,7 @@
 #   EMU_CONFORMANCE_ROMS               staged ROMs (default assets/conformance-roms;
 #                                      stage with tools/conformance/fetch_test_roms.py)
 #   EMU_CONFORMANCE_CORE               core (default ./paralleish_libretro.so)
-#   EMU_CONFORMANCE_CPUCORES           engines (default: all three; krom_rdp: cached_interpreter)
+#   EMU_CONFORMANCE_CPUCORES           engines (default: all four, named; krom_rdp: cached_interpreter)
 #   EMU_CONFORMANCE_RSPS               RSPs (default: every RSP the core contains:
 #                                      cxd4 and parallel in a default x86-64 Linux
 #                                      build, cxd4 in a HAVE_PARALLEL_RSP=0 build)
@@ -32,7 +34,8 @@ fi
 
 ROMS="${EMU_CONFORMANCE_ROMS:-$REPO_ROOT/assets/conformance-roms}"
 CORE_PATH="${EMU_CONFORMANCE_CORE:-$REPO_ROOT/paralleish_libretro.so}"
-CPUCORES="${EMU_CONFORMANCE_CPUCORES:-dynamic_recompiler cached_interpreter pure_interpreter}"
+# Every engine is named: a run never follows the core's default engine.
+CPUCORES="${EMU_CONFORMANCE_CPUCORES:-dynamic_recompiler cached_interpreter pure_interpreter block_jit}"
 RSPS="${EMU_CONFORMANCE_RSPS:-}"
 # krom_rdp checks RDP output, which neither the CPU engine nor the RSP changes,
 # so one condition is enough: the one its gating baseline was recorded on.
@@ -111,8 +114,29 @@ for cpucore in $CPUCORES; do
   done
 done
 
+# The block JIT must match the pure interpreter wherever both ran.
+parity=0
+if ((ran)) && [[ " $CPUCORES " == *" pure_interpreter "* && " $CPUCORES " == *" block_jit "* ]]; then
+  set +e
+  python3 "$REPO_ROOT/tools/conformance/engine_parity.py" check "$out"/*/*/results.jsonl
+  status=$?
+  set -e
+  case "$status" in
+    0) ;;
+    1) parity=1 ;;
+    *) echo "FAIL: engine parity check exited with status $status." >&2; exit 1 ;;
+  esac
+fi
+
+if ((parity)); then
+  echo "FAIL: $SUITE: the block JIT differs from the pure interpreter without an explanation" \
+    "(tools/conformance/engine_parity.json); reports under $out." >&2
+fi
 if ((failed)); then
   echo "FAIL: $SUITE conformance ROMs have unlisted failures; reports under $out." >&2
+  exit 1
+fi
+if ((parity)); then
   exit 1
 fi
 if ((stale)); then

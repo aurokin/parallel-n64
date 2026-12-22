@@ -204,6 +204,17 @@ target_include_directories(emu_unit_controller_pak_test PRIVATE
 target_compile_features(emu_unit_controller_pak_test PRIVATE c_std_99)
 add_test(NAME emu.unit.controller_pak COMMAND emu_unit_controller_pak_test)
 
+add_executable(emu_unit_transfer_pak_test
+  emu_unit_transfer_pak_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/transferpak.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/gb/gb_cart.c"
+)
+target_include_directories(emu_unit_transfer_pak_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+)
+target_compile_features(emu_unit_transfer_pak_test PRIVATE c_std_99)
+add_test(NAME emu.unit.transfer_pak COMMAND emu_unit_transfer_pak_test)
+
 add_executable(emu_unit_pif_bounds_test
   emu_unit_pif_bounds_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/pif.c"

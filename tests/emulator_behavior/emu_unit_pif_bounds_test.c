@@ -46,6 +46,7 @@ int egcvip_is_connected(void* opaque, enum pak_type* pak)
 }
 uint32_t egcvip_get_input(void* opaque) { (void)opaque; return 0; }
 void rvip_rumble(void* opaque, enum rumble_action action) { (void)opaque; (void)action; }
+void poweron_transferpak(struct transferpak* pak) { (void)pak; }
 void transferpak_read_command(struct transferpak* pak, uint16_t address, uint8_t* data, size_t size)
 { (void)pak; (void)address; (void)data; (void)size; assert(0); }
 void transferpak_write_command(struct transferpak* pak, uint16_t address, const uint8_t* data, size_t size)

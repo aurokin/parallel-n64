@@ -160,8 +160,12 @@ void init_pif(struct pif *pif,
 
 void poweron_pif(struct pif* pif)
 {
+   size_t i;
+
    memset(pif->ram, 0, PIF_RAM_SIZE);
    pif->cic_challenge = 0;
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      poweron_transferpak(&pif->controllers[i].transferpak);
 }
 
 int read_pif_ram(void* opaque, uint32_t address, uint32_t* value)

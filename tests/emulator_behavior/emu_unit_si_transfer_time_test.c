@@ -55,6 +55,7 @@ void init_game_controller(struct game_controller *cont, void *cont_user_data,
       void* rpk_user_data, void (*rpk_rumble)(void*, enum rumble_action))
 { (void)cont; (void)cont_user_data; (void)cont_is_connected; (void)cont_get_input; (void)mpk_user_data;
   (void)mpk_save; (void)mpk_data; (void)rpk_user_data; (void)rpk_rumble; }
+void poweron_transferpak(struct transferpak* pak) { (void)pak; }
 int egcvip_is_connected(void* opaque, enum pak_type* pak) { (void)opaque; (void)pak; return 0; }
 uint32_t egcvip_get_input(void* opaque) { (void)opaque; return 0; }
 void rvip_rumble(void* opaque, enum rumble_action action) { (void)opaque; (void)action; }

@@ -169,6 +169,23 @@ static const char vi_timing_chunk_magic[4] = { 'P', 'R', 'V', 'T' };
 static const char ai_chunk_magic[4] = { 'P', 'R', 'A', 'I' };
 #define AI_CHUNK_VERSION 1u
 
+/* The Transfer Pak and the mapper of its Game Boy cartridge, in sessions that
+ * have one. Its RAM is battery-backed like the cartridge saves, which no
+ * state holds either. */
+static const char transferpak_chunk_magic[4] = { 'P', 'R', 'T', 'P' };
+#define TRANSFERPAK_CHUNK_VERSION 1u
+#define TRANSFERPAK_PAYLOAD 12u
+static struct transferpak *plugged_transferpak(void)
+{
+   struct transferpak *tpk = &g_dev.si.pif.controllers[0].transferpak;
+   return tpk->gb_cart.rom ? tpk : NULL;
+}
+
+static size_t transferpak_chunk_size(void)
+{
+   return plugged_transferpak() ? 12u + TRANSFERPAK_PAYLOAD : 0;
+}
+
 void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
 void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
 
@@ -420,7 +437,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + accurate_chunk_size() + vi_chunk_size() + dp_chunk_size() +
          hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
-         cpu_time_chunk_size();
+         cpu_time_chunk_size() + transferpak_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
       /* A legacy engine cannot resume a slice event. Check before touching
@@ -764,6 +781,25 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          g_dev.ai.fifo[0].duration = duration < UINT32_MAX ? (uint32_t)duration : UINT32_MAX;
       }
    }
+   /* Without the chunk the pak is off, as a game finds it before it starts
+    * an exchange. */
+   if (plugged_transferpak())
+   {
+      struct transferpak *tpk = plugged_transferpak();
+      struct gb_cart *cart = &tpk->gb_cart;
+      const unsigned char *pak = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, transferpak_chunk_magic,
+               TRANSFERPAK_CHUNK_VERSION, TRANSFERPAK_PAYLOAD);
+
+      tpk->enabled      = pak ? pak[0] & 1 : 0;
+      tpk->bank         = pak ? pak[1] & 3 : 0;
+      tpk->cart_enabled = pak ? pak[2] & 1 : 0;
+      tpk->reset_state  = pak ? pak[3] & 3 : 3;
+      cart->rom_bank    = pak ? (pak[4] | pak[5] << 8) & 0x1ff : 1;
+      cart->ram_bank    = pak ? pak[6] & 0x0f : 0;
+      cart->ram_enabled = pak ? pak[7] & 1 : 0;
+      cart->mode        = pak ? pak[8] & 1 : 0;
+   }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
     * has: the lock is dropped and the live RSP registers are kept. */
@@ -899,6 +935,23 @@ static int fill_ai_state(unsigned char *payload, size_t size)
    write_le_time(payload + 8, g_dev.ai.dma_end);
    write_le32(payload + 16, g_dev.ai.remainder);
    write_le32(payload + 20, g_dev.ai.carry != 0);
+   return 1;
+}
+
+static int fill_transferpak(unsigned char *payload, size_t size)
+{
+   const struct transferpak *tpk = plugged_transferpak();
+
+   memset(payload, 0, size);
+   payload[0] = tpk->enabled;
+   payload[1] = tpk->bank;
+   payload[2] = tpk->cart_enabled;
+   payload[3] = tpk->reset_state;
+   payload[4] = (unsigned char)tpk->gb_cart.rom_bank;
+   payload[5] = (unsigned char)(tpk->gb_cart.rom_bank >> 8);
+   payload[6] = tpk->gb_cart.ram_bank;
+   payload[7] = tpk->gb_cart.ram_enabled;
+   payload[8] = tpk->gb_cart.mode;
    return 1;
 }
 
@@ -1268,6 +1321,11 @@ static int savestates_write_m64p(savestate_writer *writer)
    if (savestate_cpu_time_get &&
          !write_chunk(writer, cpu_time_chunk_magic, CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD,
             fill_cpu_time))
+      return 0;
+
+   if (plugged_transferpak() &&
+         !write_chunk(writer, transferpak_chunk_magic, TRANSFERPAK_CHUNK_VERSION, TRANSFERPAK_PAYLOAD,
+            fill_transferpak))
       return 0;
 
    {

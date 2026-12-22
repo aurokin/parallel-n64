@@ -52,9 +52,10 @@ trailer reading is bounded by the state's size, so this is safe.
    `PRSI`, `PRVT`, `PRAI` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
    time slice, `PRAT` with the accurate-timing option, then, when
    ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
-   while the CPU time development switch is on, and last `PRIQ`.
+   while the CPU time development switch is on, `PRTP` with a cartridge in the
+   Transfer Pak, and last `PRIQ`.
 
-Every state of a configuration (renderer, RDRAM size) has the same size, and
+Every state of a configuration (renderer, RDRAM size, Transfer Pak) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
 have fixed sizes. `retro_serialize_size` measures a state without calling the
 renderer or reading machine state, so it answers from content load on, before
@@ -427,6 +428,26 @@ state that has the chunk loads, skipping it. A state whose digest differs from
 this core's loads, continues with this core's values and logs a warning. The
 chunk's presence is decided at content load, so `retro_serialize_size` stays
 constant for the session.
+
+## `PRTP` version 1: the Transfer Pak
+
+Written only when content was loaded with a Game Boy cartridge. 12 payload
+bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 1 | the pak is on |
+| 1 | 1 | the 16 KiB of the cartridge its window shows, 0 to 3 |
+| 2 | 1 | the cartridge is on |
+| 3 | 1 | how far the cartridge's reset has come, as the status register gives it |
+| 4 | 2 | the mapper's ROM bank, little-endian |
+| 6 | 1 | the mapper's RAM bank or, for MBC3, clock register |
+| 7 | 1 | the cartridge's RAM is unlocked |
+| 8 | 1 | MBC1's banking mode |
+| 9 | 3 | zero |
+
+The cartridge's RAM is its save and, like the N64 cartridge's, is not in the
+state. A state without the chunk loads with the pak off.
 
 ## `PRHR` version 1: hidden RDRAM
 

@@ -63,6 +63,16 @@ texture packs still use `system/parallel-n64/hires/`.
 If you build from an existing checkout, run `make clean` once after updating:
 the removed renderers' headers are still listed in old dependency files.
 
+## Transfer Pak
+
+To play with a Game Boy cartridge in player 1's Transfer Pak, load both files
+as the "Cartridge and Game Boy Cartridge (Transfer Pak)" subsystem (RetroArch:
+Load Core, then the subsystem's entry in the main menu; or
+`--subsystem n64_cart_gb <n64 rom> <gb rom>`). Plain, MBC1, MBC3 and MBC5
+cartridges work, except for MBC3's clock and the camera. The Game Boy save is
+its own `.srm` file, named after the Game Boy ROM; another emulator's save
+works if it is copied there.
+
 ## Runtime Inputs
 
 ROMs, texture packs, savestates, binaries, and generated evidence are not

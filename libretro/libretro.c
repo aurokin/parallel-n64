@@ -81,6 +81,9 @@ retro_environment_t environ_cb                    = NULL;
 struct retro_rumble_interface rumble;
 
 #define SUBSYSTEM_CART_DISK 0x0101
+#define SUBSYSTEM_CART_GB   0x0102
+
+#define MEMORY_GB_SAVE_RAM  ((1 << 8) | RETRO_MEMORY_SAVE_RAM)
 
 /* For content of several files a frontend saves only the memory listed here,
  * under the name of the file it is listed with. */
@@ -94,12 +97,54 @@ static const struct retro_subsystem_rom_info n64_cart_disk[] = {
    { NULL }
 };
 
+static const struct retro_subsystem_memory_info gb_cart_memory[] = {
+   { "srm", MEMORY_GB_SAVE_RAM },
+};
+
+static const struct retro_subsystem_rom_info n64_cart_gb[] = {
+   { "Cartridge",          "n64|z64|v64|bin", false, false, true, n64_cart_memory, 1 },
+   { "Game Boy Cartridge", "gb|gbc",          false, false, true, gb_cart_memory, 1 },
+   { NULL }
+};
+
 static const struct retro_subsystem_info subsystems[] = {
    { "Cartridge and Disk", "n64_cart_disk", n64_cart_disk, 2, SUBSYSTEM_CART_DISK},
+   { "Cartridge and Game Boy Cartridge (Transfer Pak)", "n64_cart_gb", n64_cart_gb, 2, SUBSYSTEM_CART_GB},
    { NULL }
 };
 
 save_memory_data saved_memory;
+
+/* The Game Boy cartridge in player 1's Transfer Pak, if one was loaded. */
+static uint8_t* gb_rom;
+static uint8_t gb_save[GB_CART_MAX_RAM];
+
+static struct gb_cart* gb_cartridge(void)
+{
+   return &g_dev.si.pif.controllers[0].transferpak.gb_cart;
+}
+
+static void remove_gb_cartridge(void)
+{
+   memset(gb_cartridge(), 0, sizeof(struct gb_cart));
+   free(gb_rom);
+   gb_rom = NULL;
+}
+
+static bool insert_gb_cartridge(const struct retro_game_info *info)
+{
+   remove_gb_cartridge();
+   if (!info->data || info->size == 0 || !(gb_rom = malloc(info->size)))
+      return false;
+   memcpy(gb_rom, info->data, info->size);
+   memset(gb_save, 0xff, sizeof(gb_save));
+   if (init_gb_cart(gb_cartridge(), gb_rom, info->size, gb_save) == 0)
+      return true;
+   if (log_cb)
+      log_cb(RETRO_LOG_ERROR, "Transfer Pak: not a Game Boy cartridge with a supported mapper (plain, MBC1, MBC3 or MBC5).\n");
+   remove_gb_cartridge();
+   return false;
+}
 
 #ifdef NO_LIBCO
 static bool stop_stepping;
@@ -1150,6 +1195,8 @@ void update_variables(bool startup)
             p1_pak = PLUGIN_RAW;
          else if (!strcmp(pk1var.value, "memory"))
             p1_pak = PLUGIN_MEMPAK;
+         if (gb_cartridge()->rom)
+            p1_pak = PLUGIN_TRANSFER_PAK;
 
          /* If controller struct is not initialised yet, set pad_pak_types instead
           * which will be looked at when initialising the controllers. */
@@ -1357,7 +1404,15 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
 
       return retro_load_game(&info[0]);
    }
- 
+   if (game_type == SUBSYSTEM_CART_GB)
+   {
+      if (num_info < 2 || !insert_gb_cartridge(&info[1]))
+         return false;
+      if (retro_load_game(&info[0]))
+         return true;
+      remove_gb_cartridge();
+   }
+
    return false;
 }
 
@@ -1373,6 +1428,7 @@ void retro_unload_game(void)
 #endif
 
     CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
+    remove_gb_cartridge();
     emu_initialized = false;
     content_loaded = false;
     if (rdram_guard_enabled() && log_cb)
@@ -1540,6 +1596,7 @@ void *retro_get_memory_data(unsigned type)
       frontend_has_rdram = true;
       return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;
+   case MEMORY_GB_SAVE_RAM:      return gb_cartridge()->ram_size ? gb_save : NULL;
    }
 
    return NULL;
@@ -1560,6 +1617,9 @@ size_t retro_get_memory_size(unsigned type)
             return sizeof(saved_memory);
 
       return sizeof(saved_memory)-sizeof(saved_memory.disk);
+
+   case MEMORY_GB_SAVE_RAM:
+      return gb_cartridge()->ram_size;
    }
 
    return 0;

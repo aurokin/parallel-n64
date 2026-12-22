@@ -24,146 +24,101 @@
 #include "api/m64p_types.h"
 #include "api/callbacks.h"
 
-#include "gb/gb_cart.h"
-
 #include <string.h>
 
+enum { STATUS_CART_ENABLED = 0x01, STATUS_RESET_SHIFT = 2, STATUS_PAK_ENABLED = 0x80 };
 
-static uint16_t gb_cart_address(unsigned int bank, uint16_t address)
+/* The pak shows the cartridge's 64 KiB through a 16 KiB window. */
+static uint16_t gb_cart_address(const struct transferpak* tpk, uint16_t address)
 {
-    return (address & 0x3fff) | ((bank & 0x3) * 0x4000) ;
+    return (address & 0x3fff) | (tpk->bank * 0x4000);
 }
 
-
-int init_transferpak(struct transferpak* tpk, uint8_t *rom, size_t rom_size)
+void poweron_transferpak(struct transferpak* tpk)
 {
-    memset(tpk, 0, sizeof(*tpk));
-
-    tpk->access_mode = (init_gb_cart(&tpk->gb_cart, rom, rom_size) != 0)
-        ? CART_NOT_INSERTED
-        : CART_ACCESS_MODE_0;
-    tpk->access_mode_changed = 0x44;
-
-    return 0;
+    tpk->enabled      = 0;
+    tpk->bank         = 0;
+    tpk->cart_enabled = 0;
+    tpk->reset_state  = 3;
+    poweron_gb_cart(&tpk->gb_cart);
 }
 
-void release_transferpak(struct transferpak* tpk)
+static uint8_t read_status(struct transferpak* tpk)
 {
-    release_gb_cart(&tpk->gb_cart);
+    uint8_t status;
+
+    if (!tpk->enabled)
+        return 0;
+    status = STATUS_PAK_ENABLED | tpk->reset_state << STATUS_RESET_SHIFT
+        | (tpk->cart_enabled ? STATUS_CART_ENABLED : 0);
+
+    /* Each read sees the reset signal one step further: down to 2 while the
+     * cartridge is on, on to 0 once it is off. */
+    if (tpk->cart_enabled ? tpk->reset_state == 3 : tpk->reset_state == 2 || tpk->reset_state == 1)
+        --tpk->reset_state;
+    return status;
 }
 
 void transferpak_read_command(struct transferpak* tpk, uint16_t address, uint8_t* data, size_t size)
 {
-    uint8_t value;
-
-    DebugMessage(M64MSG_WARNING, "tpak read: %04x", address);
-
-    switch(address >> 12)
+    switch (address >> 12)
     {
     case 0x8:
-        /* get gb cart state (enabled/disabled) */
-        value = (tpk->enabled)
-              ? 0x84
-              : 0x00;
-
-        DebugMessage(M64MSG_WARNING, "tpak get cart state: %02x", value);
-        memset(data, value, size);
+        memset(data, tpk->enabled ? 0x84 : 0x00, size);
         break;
-
     case 0xb:
-        /* get gb cart access mode */
-        if (tpk->enabled)
-        {
-            DebugMessage(M64MSG_WARNING, "tpak get access mode: %02x", tpk->access_mode);
-            memset(data, tpk->access_mode, size);
-            if (tpk->access_mode != CART_NOT_INSERTED)
-            {
-                data[0] |= tpk->access_mode_changed;
-            }
-            tpk->access_mode_changed = 0;
-        }
+        memset(data, read_status(tpk), size);
         break;
-
-    case 0xc:
-    case 0xd:
-    case 0xe:
-    case 0xf:
-        /* read gb cart */
-        if (tpk->enabled)
+    case 0xc: case 0xd: case 0xe: case 0xf:
+        if (tpk->enabled && tpk->cart_enabled && tpk->gb_cart.rom)
         {
-            DebugMessage(M64MSG_WARNING, "tpak read cart: %04x", address);
-            read_gb_cart(&tpk->gb_cart, gb_cart_address(tpk->bank, address), data);
+            read_gb_cart(&tpk->gb_cart, gb_cart_address(tpk, address), data, size);
+            break;
         }
-        break;
-
+        /* fall through */
     default:
-        DebugMessage(M64MSG_WARNING, "Unknown tpak read: %04x", address);
+        memset(data, 0, size);
     }
 }
 
 void transferpak_write_command(struct transferpak* tpk, uint16_t address, const uint8_t* data, size_t size)
 {
-    DebugMessage(M64MSG_WARNING, "tpak write: %04x <- %02x", address, *data);
+    const uint8_t value = data[size - 1];
 
-    switch(address >> 12)
+    switch (address >> 12)
     {
     case 0x8:
-        /* enable / disable gb cart */
-        switch(*data)
-        {
-        case 0xfe:
+        if (value == 0xfe)
             tpk->enabled = 0;
-            DebugMessage(M64MSG_WARNING, "tpak disabled");
-            break;
-        case 0x84:
-            tpk->enabled = 1;
-            DebugMessage(M64MSG_WARNING, "tpak enabled");
-            break;
-        default:
-            DebugMessage(M64MSG_WARNING, "Unknown tpak write: %04x <- %02x", address, *data);
+        else if (value == 0x84 && !tpk->enabled)
+        {
+            tpk->enabled      = 1;
+            tpk->bank         = 3;
+            tpk->cart_enabled = 0;
+            tpk->reset_state  = 0;
         }
         break;
-
     case 0xa:
-        /* set gb cart bank */
         if (tpk->enabled)
-        {
-            tpk->bank = *data;
-            DebugMessage(M64MSG_WARNING, "tpak set bank %02x", tpk->bank);
-        }
+            tpk->bank = value > 3 ? 0 : value;
         break;
-
     case 0xb:
-        /* set gb cart access mode */
         if (tpk->enabled)
         {
-            tpk->access_mode_changed = 0x04;
-
-            tpk->access_mode = ((*data & 1) == 0)
-                              ? CART_ACCESS_MODE_0
-                              : CART_ACCESS_MODE_1;
-
-            if ((*data & 0xfe) != 0)
+            /* Bit 0 switches the cartridge, which starts from reset. */
+            if ((value & 1) && !tpk->cart_enabled)
             {
-                DebugMessage(M64MSG_WARNING, "Unknwon tpak write: %04x <- %02x", address, *data);
+                tpk->reset_state = 3;
+                poweron_gb_cart(&tpk->gb_cart);
             }
-
-            DebugMessage(M64MSG_WARNING, "tpak set access mode %02x", tpk->access_mode);
+            tpk->cart_enabled = value & 1;
         }
         break;
-
-    case 0xc:
-    case 0xd:
-    case 0xe:
-    case 0xf:
-        /* write gb cart */
-//        if (tpk->enabled)
-        {
-            DebugMessage(M64MSG_WARNING, "tpak write gb: %04x <- %02x", address, *data);
-            write_gb_cart(&tpk->gb_cart, gb_cart_address(tpk->bank, address), data);
-        }
+    case 0xc: case 0xd: case 0xe: case 0xf:
+        if (tpk->enabled && tpk->cart_enabled && tpk->gb_cart.rom)
+            write_gb_cart(&tpk->gb_cart, gb_cart_address(tpk, address), data, size);
         break;
     default:
-        DebugMessage(M64MSG_WARNING, "Unknown tpak write: %04x <- %02x", address, *data);
+        DebugMessage(M64MSG_WARNING, "Transfer Pak: unknown write %04x <- %02x", address, value);
     }
 }

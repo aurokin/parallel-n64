@@ -185,6 +185,41 @@ static void main_line_state_with_device_time(void)
     clear_device_time_state();
 }
 
+/* The Transfer Pak's switches and its cartridge's banks. A state from a
+ * session without the pak, which is smaller, loads with the pak off. */
+static void transfer_pak(void)
+{
+    static const uint8_t rom[1];
+    struct transferpak* pak = &g_dev.si.pif.controllers[0].transferpak;
+    struct transferpak saved;
+    unsigned char *without, *with;
+    size_t without_size, with_size;
+
+    without = save(&without_size);
+    pak->gb_cart.rom = rom;
+    pak->enabled = pak->cart_enabled = 1;
+    pak->bank = 2;
+    pak->reset_state = 2;
+    pak->gb_cart.rom_bank = 0x145;
+    pak->gb_cart.ram_bank = 9;
+    pak->gb_cart.ram_enabled = pak->gb_cart.mode = 1;
+    saved = *pak;
+    with = save(&with_size);
+    assert(with_size > without_size);
+
+    assert(savestates_load_m64p(without, without_size));
+    assert(!pak->enabled && !pak->cart_enabled && pak->gb_cart.rom_bank == 1);
+    assert(!pak->gb_cart.ram_enabled && pak->gb_cart.rom == rom);
+
+    assert(savestates_load_m64p(with, with_size));
+    assert(memcmp(pak, &saved, sizeof(saved)) == 0);
+
+    memset(pak, 0, sizeof(*pak));
+    assert(savestates_get_m64p_size() == without_size);
+    free(without);
+    free(with);
+}
+
 int main(void)
 {
     g_dev.ri.rdram.dram = ram;
@@ -197,6 +232,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    transfer_pak();
     device_times();
     main_line_state_with_device_time();
     return 0;

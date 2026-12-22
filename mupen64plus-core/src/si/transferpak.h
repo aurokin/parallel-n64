@@ -22,29 +22,23 @@
 #ifndef M64P_SI_TRANSFERPAK_H
 #define M64P_SI_TRANSFERPAK_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "gb/gb_cart.h"
 
-enum cart_access_mode
-{
-    CART_NOT_INSERTED = 0x40,
-    CART_ACCESS_MODE_0 = 0x80,
-    CART_ACCESS_MODE_1 = 0x89
-};
-
 struct transferpak
 {
-    unsigned int enabled;
-    unsigned int bank;
-    unsigned int access_mode;
-    unsigned int access_mode_changed;
+    uint8_t enabled;
+    uint8_t bank;
+    uint8_t cart_enabled;
+    /* How far the cartridge's reset has come, as the status reports it. */
+    uint8_t reset_state;
 
     struct gb_cart gb_cart;
 };
 
-int init_transferpak(struct transferpak* tpk, uint8_t *rom, size_t rom_size);
-void release_transferpak(struct transferpak* tpk);
+void poweron_transferpak(struct transferpak* tpk);
 
 void transferpak_read_command(struct transferpak* tpk, uint16_t address, uint8_t* data, size_t size);
 void transferpak_write_command(struct transferpak* tpk, uint16_t address, const uint8_t* data, size_t size);

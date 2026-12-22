@@ -25,26 +25,38 @@
 #include <stddef.h>
 #include <stdint.h>
 
+enum gb_mapper { GB_ROM_ONLY, GB_MBC1, GB_MBC3, GB_MBC5 };
+
+enum { GB_CART_MAX_RAM = 0x20000 };
+
+/* A Game Boy cartridge as the Transfer Pak sees it: its bus, not its console.
+ * MBC3's clock registers read 0 and ignore writes. */
 struct gb_cart
 {
-    uint8_t* rom;
-    uint8_t* ram;
+   const uint8_t* rom;      /* NULL without a cartridge */
+   size_t rom_size;
+   uint8_t* ram;
+   size_t ram_size;
+   enum gb_mapper mapper;
+   uint8_t ram_bank_mask;
 
-    size_t rom_size;
-    size_t ram_size;
-
-    unsigned int rom_bank;
-    unsigned int ram_bank;
-    unsigned int has_rtc;
-
-    int (*read_gb_cart)(struct gb_cart* gb_cart, uint16_t address, uint8_t* data);
-    int (*write_gb_cart)(struct gb_cart* gb_cart, uint16_t address, const uint8_t* data);
+   /* What the program wrote to the mapper. */
+   uint16_t rom_bank;
+   uint8_t ram_bank;
+   uint8_t ram_enabled;
+   uint8_t mode;            /* MBC1's banking mode */
 };
 
-int init_gb_cart(struct gb_cart* gb_cart, uint8_t *rom, size_t rom_size);
-void release_gb_cart(struct gb_cart* gb_cart);
+/* Takes `rom` and `ram` (GB_CART_MAX_RAM bytes, the battery-backed part of the
+ * save), which must outlive the cartridge. Returns 0, or -1 and leaves the
+ * slot empty if the image is no supported cartridge. */
+int init_gb_cart(struct gb_cart* cart, const uint8_t* rom, size_t rom_size, uint8_t* ram);
 
-int read_gb_cart(struct gb_cart* gb_cart, uint16_t address, uint8_t* data);
-int write_gb_cart(struct gb_cart* gb_cart, uint16_t address, const uint8_t* data);
+/* The cartridge's supply comes on: the mapper forgets its banks. */
+void poweron_gb_cart(struct gb_cart* cart);
+
+void read_gb_cart(const struct gb_cart* cart, uint16_t address, uint8_t* data, size_t size);
+/* `size` bytes from `address` on. A mapper register keeps the last one. */
+void write_gb_cart(struct gb_cart* cart, uint16_t address, const uint8_t* data, size_t size);
 
 #endif

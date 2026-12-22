@@ -73,9 +73,10 @@ inline unsigned choose_auto_upscaling(GpuKind kind, uint64_t device_local_bytes)
 	}
 }
 
-inline bool init_prerequisites_met(const void *context_ptr, const void *vulkan_ptr)
+// A context whose device request failed stays without a device.
+inline bool init_prerequisites_met(const void *context_ptr, bool has_device, const void *vulkan_ptr)
 {
-	return context_ptr != nullptr && vulkan_ptr != nullptr;
+	return context_ptr != nullptr && has_device && vulkan_ptr != nullptr;
 }
 
 inline SyncFrameCounts compute_sync_frame_counts(unsigned mask)

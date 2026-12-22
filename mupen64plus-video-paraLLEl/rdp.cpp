@@ -646,7 +646,7 @@ bool init()
 	const char *timing_env = getenv("PARALLEL_N64_SAVE_TIMING");
 	save_timing.enabled = timing_env && *timing_env && strcmp(timing_env, "0") != 0;
 
-	if (!detail::init_prerequisites_met(context.get(), vulkan))
+	if (!detail::init_prerequisites_met(context.get(), context && context->get_device() != VK_NULL_HANDLE, vulkan))
 		return false;
 
 	unsigned mask = vulkan->get_sync_index_mask(vulkan->handle);
@@ -1070,7 +1070,17 @@ bool parallel_create_device2(struct retro_vulkan_context *frontend_context, VkIn
 	::RDP::context->set_device_factory(nullptr);
 
 	if (!created)
+	{
+		// The last attempt. RetroArch crashes after it (seen in 1.22.2), so
+		// the log is the only place left to say what happened.
+		if (gpu == VK_NULL_HANDLE && ::log_cb)
+			::log_cb(RETRO_LOG_ERROR,
+			         "ParaLLEish got no Vulkan device, so there will be no picture and RetroArch may close. "
+			         "Update the graphics driver. If the lines above say that a device extension is missing, "
+			         "RetroArch itself asks for it: RetroArch 1.22.0 to 1.22.2 for Windows need "
+			         "VK_EXT_full_screen_exclusive, 1.21.0 does not.\n");
 		return false;
+	}
 
 	::RDP::legacy_negotiation = false;
 	hand_device_to_frontend(frontend_context);

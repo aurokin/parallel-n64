@@ -22,10 +22,11 @@ static void check(bool condition, const char *message)
 static void test_init_prerequisite_checks()
 {
 	int dummy = 1;
-	check(!init_prerequisites_met(nullptr, nullptr), "null context + null vulkan should fail");
-	check(!init_prerequisites_met(&dummy, nullptr), "null vulkan should fail");
-	check(!init_prerequisites_met(nullptr, &dummy), "null context should fail");
-	check(init_prerequisites_met(&dummy, &dummy), "non-null context + vulkan should pass");
+	check(!init_prerequisites_met(nullptr, false, nullptr), "null context + null vulkan should fail");
+	check(!init_prerequisites_met(&dummy, true, nullptr), "null vulkan should fail");
+	check(!init_prerequisites_met(nullptr, false, &dummy), "null context should fail");
+	check(!init_prerequisites_met(&dummy, false, &dummy), "a context whose device request failed should fail");
+	check(init_prerequisites_met(&dummy, true, &dummy), "non-null context + vulkan should pass");
 }
 
 static void test_sync_frame_counts()

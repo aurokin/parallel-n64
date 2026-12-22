@@ -525,8 +525,14 @@ static void attach_renderer_state(bool attach)
 #endif
 }
 
+static void show_warning(const char *text);
+
 void reinit_gfx_plugin(void)
 {
+#ifdef HAVE_PARALLEL
+    bool ready = false;
+#endif
+
     if(first_context_reset)
     {
         first_context_reset = false;
@@ -546,9 +552,13 @@ void reinit_gfx_plugin(void)
        /* The savestate hooks stay attached for the whole content session
         * (attach_renderer_state); without a renderer they report a fresh
         * renderer's state and keep what a load gives them for the next one. */
-       if (!parallel_init(vulkan) && log_cb)
+       ready = parallel_init(vulkan);
+       if (!ready && log_cb)
           log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
     }
+    /* The game keeps running, so without this the player gets a black screen. */
+    if (!ready)
+       show_warning("No picture: Vulkan did not start. Update the graphics driver.");
 #endif
 }
 
@@ -750,6 +760,7 @@ static bool retro_init_vulkan(void)
    {
       if (log_cb)
          log_cb(RETRO_LOG_ERROR, "mupen64plus: libretro frontend doesn't have Vulkan support.\n");
+      show_warning("ParaLLEish needs Vulkan. Set Drivers > Video to vulkan.");
       return false;
    }
 
@@ -1182,7 +1193,8 @@ static void format_saved_memory(void)
    format_disk(saved_memory.disk);
 }
 
-/* Shows a warning on screen for eight seconds. */
+/* Shows a warning on screen for eight seconds. RetroArch's plain text display
+ * fits 62 characters. */
 static void show_warning(const char *text)
 {
    struct retro_message_ext message = { 0 };

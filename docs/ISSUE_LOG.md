@@ -427,8 +427,9 @@ A savestate records whether it was made with the option (`PRAT`, written
 only with the option on, so other states are unchanged). Loading it under
 the other setting keeps the running setting and logs one warning line naming
 both; a state made with the option is refused by a core with it off while an
-RSP time slice is due, and the warning says so. Keep the option as it was
-when the state was made.
+RSP time slice is due, and the warning says so. The player sees the same on
+screen in plain words, with the advice to use an in-game save. Keep the option
+as it was when the state was made.
 
 Jet Force Gemini shows why (December 22): states made at "Full speed" and
 loaded at "N64 speed" end on the game's own "SP CRASHED" screen after about

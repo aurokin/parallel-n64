@@ -88,10 +88,12 @@ static void set_state(const struct rsp_arch_state* state) { loaded = *state; ++s
 /* Lines the core reports for a load under the other accurate-timing setting. */
 static unsigned warnings;
 static char last_warning[256];
-static void record_warning(const char *message)
+static const char *last_player_text;
+static void record_warning(const char *log, const char *player)
 {
     ++warnings;
-    strncpy(last_warning, message, sizeof(last_warning) - 1);
+    strncpy(last_warning, log, sizeof(last_warning) - 1);
+    last_player_text = player;
 }
 
 /* Whether a "PRAT" chunk header appears anywhere in a state. */
@@ -316,6 +318,7 @@ int main(void)
         assert(load_warnings(idle_on, idle_size, 1) == 1);
         assert(strstr(last_warning, "made with accurate timing enabled, loaded with it disabled") != NULL);
         assert(strstr(last_warning, "option stays disabled") != NULL && strchr(last_warning, '\n') == NULL);
+        assert(strstr(last_player_text, "saved at N64 speed. Some games may misbehave at Full speed") != NULL);
         assert(savestate_accurate_timing == 0 && !g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time);
 
         /* Made with it off, loaded with it on: the same, the other way round. */
@@ -323,6 +326,7 @@ int main(void)
         assert(load_warnings(before_option, before_size, 1) == 1);
         assert(strstr(last_warning, "made with accurate timing disabled, loaded with it enabled") != NULL);
         assert(strstr(last_warning, "option stays enabled") != NULL);
+        assert(strstr(last_player_text, "saved at Full speed. Some games may misbehave at N64 speed") != NULL);
         assert(savestate_accurate_timing == ACCURATE_TIMING_MEMBERS && g_dev.sp.timeslice && g_dev.sp.stalls);
         assert(g_dev.pi.device_time);
         /* A matching load reports nothing. */
@@ -337,6 +341,7 @@ int main(void)
             other[at + 12] = (unsigned char)(ACCURATE_TIMING_MEMBERS | DEVICE_TIME_VI);
             assert(load_warnings(other, idle_size, 1) == 1);
             assert(strstr(last_warning, "members 0x9, loaded with members 0x1") != NULL);
+            assert(last_player_text == NULL);
             free(other);
         }
         free(idle_on);
@@ -365,6 +370,7 @@ int main(void)
         pc = 0x80000400;
         assert(load_warnings(data, size, 0) == 1);
         assert(strstr(last_warning, "cannot load with the option disabled") != NULL);
+        assert(strstr(last_player_text, "cannot load at Full speed") != NULL);
         assert(pc == 0x80000400 && savestate_accurate_timing == 0);
 
         slice_due = 0;

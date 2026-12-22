@@ -229,7 +229,7 @@ static size_t hidden_chunk_size(void)
 static const char accurate_chunk_magic[4] = { 'P', 'R', 'A', 'T' };
 #define ACCURATE_CHUNK_VERSION 1u
 uint32_t savestate_accurate_timing = 0;
-void (*savestate_warning)(const char *message) = NULL;
+void (*savestate_warning)(const char *log, const char *player) = NULL;
 
 static size_t accurate_chunk_size(void)
 {
@@ -377,8 +377,18 @@ static uint32_t state_accurate_timing(const unsigned char *queue, size_t remaini
 static void warn_accurate_timing(uint32_t state, uint32_t running, int refused)
 {
    char line[256];
+   const char *player = NULL;
    if (!savestate_warning)
       return;
+   if (refused)
+      player = "This state was saved at N64 speed and cannot load at Full speed. "
+            "Set Game Speed to N64 speed and restart to load it.";
+   else if (!state)
+      player = "This state was saved at Full speed. Some games may misbehave at N64 speed; "
+            "use an in-game save instead.";
+   else if (!running)
+      player = "This state was saved at N64 speed. Some games may misbehave at Full speed; "
+            "use an in-game save instead.";
    if (refused)
       snprintf(line, sizeof(line), "Savestate: made with accurate timing enabled; it cannot load with "
             "the option disabled while its RSP time slice is due. Enable the option and restart to load it.");
@@ -391,7 +401,7 @@ static void warn_accurate_timing(uint32_t state, uint32_t running, int refused)
             "stays %s, so timing may differ from the run that saved it.",
             state ? "enabled" : "disabled", running ? "enabled" : "disabled",
             running ? "enabled" : "disabled");
-   savestate_warning(line);
+   savestate_warning(line, player);
 }
 
 int savestates_load_m64p(const unsigned char *data, size_t size)

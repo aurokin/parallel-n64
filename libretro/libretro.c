@@ -1182,18 +1182,39 @@ static void format_saved_memory(void)
    format_disk(saved_memory.disk);
 }
 
+/* Shows a warning on screen for eight seconds. */
+static void show_warning(const char *text)
+{
+   struct retro_message_ext message = { 0 };
+
+   message.msg      = text;
+   message.duration = 8000;
+   message.priority = 1;
+   message.level    = RETRO_LOG_WARN;
+   message.target   = RETRO_MESSAGE_TARGET_OSD;
+   message.type     = RETRO_MESSAGE_TYPE_NOTIFICATION;
+   message.progress = -1;
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message))
+   {
+      struct retro_message plain = { text, 480 };
+      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &plain);
+   }
+}
+
+/* A savestate whose accurate-timing setting is not the running one. */
+static void report_savestate_warning(const char *log, const char *player)
+{
+   if (log_cb)
+      log_cb(RETRO_LOG_WARN, "%s\n", log);
+   if (player)
+      show_warning(player);
+}
+
 /* Device time and RSP timing, read once at content load: the accurate-timing
  * core option and the development switches; see main/device_time.h.
  * Pipeline stall timing comes with the time slice; PARALLEL_N64_RSP_STALLS=0
  * keeps one clock per instruction, for comparing the two. PI device time,
  * which the option turns on, forces both on. */
-/* A savestate whose accurate-timing setting is not the running one. */
-static void log_savestate_warning(const char *message)
-{
-   if (log_cb)
-      log_cb(RETRO_LOG_WARN, "%s\n", message);
-}
-
 static void apply_machine_time_switches(void)
 {
    struct retro_variable option = { "parallel-n64-accurate-timing", NULL };
@@ -1205,7 +1226,7 @@ static void apply_machine_time_switches(void)
    sw = accurate_timing_switches(accurate_timing_enabled(option.value), device_time,
          getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
    machine_time_apply(&g_dev, &sw);
-   savestate_warning = log_savestate_warning;
+   savestate_warning = report_savestate_warning;
    if (!log_cb)
       return;
    /* The option's line names everything it resolved to; the development

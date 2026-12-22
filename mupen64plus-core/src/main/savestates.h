@@ -144,9 +144,11 @@ extern void (*savestate_cpu_time_set)(const unsigned char *payload);
 /* The members the running option adds; 0 with the option off. Set with the
  * other machine-time flags (main/machine_time.h) before any state loads. */
 extern uint32_t savestate_accurate_timing;
-/* Receives one line, without a newline, when a load's accurate-timing
- * setting differs from the running one. NULL: not reported. */
-extern void (*savestate_warning)(const char *message);
+/* Called when a load's accurate-timing setting differs from the running one:
+ * log is one line for the log, player a sentence to show on screen in the
+ * option's own terms (NULL when both ran at N64 speed and only the timed
+ * devices differ). Neither ends in a newline. NULL: not reported. */
+extern void (*savestate_warning)(const char *log, const char *player);
 
 
 #endif /* __SAVESTAVES_H__ */

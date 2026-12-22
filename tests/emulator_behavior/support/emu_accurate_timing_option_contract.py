@@ -59,8 +59,9 @@ class AccurateTimingOptionContract(unittest.TestCase):
         self.assertIn("accurate_timing_switches(accurate_timing_enabled(", apply)
         self.assertIn("machine_time_apply(&g_dev, &sw)", apply)
         # A load under the other setting is reported, not silent (main/savestates.c).
-        self.assertIn("savestate_warning = log_savestate_warning;", apply)
-        self.assertIn("RETRO_LOG_WARN", function_body_args("log_savestate_warning"))
+        self.assertIn("savestate_warning = report_savestate_warning;", apply)
+        self.assertIn("RETRO_LOG_WARN", function_body_args("report_savestate_warning"))
+        self.assertIn("show_warning(player);", function_body_args("report_savestate_warning"))
         load = re.search(r"^bool retro_load_game\(.*?^\}", SOURCE, re.S | re.M).group(0)
         self.assertIn("apply_machine_time_switches();", load)
 

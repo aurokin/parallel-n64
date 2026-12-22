@@ -541,5 +541,5 @@ which `PRTS` version 2 carries). A state made with the option off has no
 compares the chunk with the running setting and never changes the setting.
 When they differ the core logs one warning line naming both and loads, or,
 for a state made with the option loaded with it off while an RSP time slice
-is due, logs why it refuses. Cores from before the chunk skip it by its
-length.
+is due, logs why it refuses. Either way it also shows the player a sentence
+on screen. Cores from before the chunk skip it by its length.

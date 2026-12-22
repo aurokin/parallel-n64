@@ -23,11 +23,44 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Pages of a one-bank pak: the ID block with its copies, the page table, the
+ * table's copy, the directory of sixteen notes (two pages), then the data. */
+enum
+{
+   PAK_PAGE_SIZE   = 0x100,
+   PAK_PAGES       = MEMPAK_SIZE / PAK_PAGE_SIZE,
+   PAGE_TABLE      = 1 * PAK_PAGE_SIZE,
+   PAGE_TABLE_COPY = 2 * PAK_PAGE_SIZE,
+   DIRECTORY       = 3 * PAK_PAGE_SIZE,
+   FIRST_DATA_PAGE = 5,
+   NOTE_SIZE       = 0x20
+};
+
+/* format_mempak used to fill the directory with the page table's "free" mark,
+ * 0x0003. A game reads that as sixteen notes in use, with no room for its own.
+ * Save files written then still hold it, some beside real notes a game has
+ * put in their place, so each note is judged alone. None of the player's can
+ * be taken for one: this pattern puts the note's start page at 3, which is
+ * the directory itself (data begins at page 5), and has the status flag that
+ * marks a written note (0x02) clear. */
+static void empty_false_notes(uint8_t* data)
+{
+   size_t note, i;
+
+   for (note = DIRECTORY; note < FIRST_DATA_PAGE * PAK_PAGE_SIZE; note += NOTE_SIZE)
+   {
+      for (i = 0; i < NOTE_SIZE && data[note + i] == (i & 1 ? 0x03 : 0x00); ++i);
+      if (i == NOTE_SIZE)
+         memset(&data[note], 0, NOTE_SIZE);
+   }
+}
+
 void init_mempak(struct mempak* mpk, void* user_data, void (*save)(void*), uint8_t* data)
 {
    mpk->user_data = user_data;
    mpk->save = save;
    mpk->data = data;
+   empty_false_notes(data);
 }
 
 void mempak_save(struct mempak* mpk)
@@ -56,17 +89,20 @@ void format_mempak(uint8_t* mpk_data)
       0xff,0xff,0xff,0xff, 0x05,0x1a,0x5f,0x13, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
       0xff,0xff,0xff,0xff, 0xff,0xff,0xff,0xff, 0xff,0xff,0x01,0xff, 0x66,0x25,0x99,0xcd,
       0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
-      0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
-      0x00,0x71,0x00,0x03, 0x00,0x03,0x00,0x03, 0x00,0x03,0x00,0x03, 0x00,0x03,0x00,0x03
+      0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00
    };
 
-   memcpy(mpk_data, init, 272);
+   memset(mpk_data, 0, MEMPAK_SIZE);
+   memcpy(mpk_data, init, sizeof(init));
 
-   for(i = 272; i < MEMPAK_SIZE; i += 2)
+   /* Every data page is free (3). The first entry's low byte is the sum of
+    * the data pages' entries. */
+   for (i = FIRST_DATA_PAGE; i < PAK_PAGES; ++i)
    {
-      mpk_data[i]   = 0x00;
-      mpk_data[i+1] = 0x03;
+      mpk_data[PAGE_TABLE + 2 * i + 1] = 0x03;
+      mpk_data[PAGE_TABLE + 1] += 0x03;
    }
+   memcpy(&mpk_data[PAGE_TABLE_COPY], &mpk_data[PAGE_TABLE], PAK_PAGE_SIZE);
 }
 
 void mempak_read_command(struct mempak* mpk, uint16_t address, uint8_t *data, size_t size)

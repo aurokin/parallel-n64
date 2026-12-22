@@ -243,6 +243,16 @@ the epoch lands, and the development switches are still deleted then. This
 option is the first part of the accurate option of ADR-0028's 2026-12-12
 amendment, and stays when they go.
 
+## Amendment (2026-12-22): the option is presented as a choice of speed
+
+With core options v2 the option is shown as **Game Speed**, "Full speed"
+(`disabled`, the default) or "N64 speed" (`enabled`). Its info text carries
+the restart cue, the cost range, what is timed (PI bus time, the RSP's run
+time and stalls) and what is not yet (CPU memory delays, `si`, `ai`, `vi`).
+This replaces the label described under "Cost" above. A frontend without core
+options v2 shows raw values, so there the label is "N64 speed (restart, about
+1.4-1.7x more CPU work)". The key, the values and the behaviour are unchanged.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

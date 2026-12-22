@@ -405,12 +405,12 @@ on a different test machine of the same hardware class), almost all of it
 host overhead of the RSP time slice and stall timing it switches on. The
 ADR's "Known issues at landing" section has the detail.
 
-The **Accurate timing** core option (`parallel-n64-accurate-timing`, off by
-default, takes effect at the next content load) turns on exactly the `pi`
-set, so it carries that cost (about 1.4 to 1.6 times the frame time on
-average and up to about 1.7 times, on the host class above; the option's
-label, kept short because frontends truncate long labels, says "about
-1.4-1.7x slower") and none of the failures in the table, all of which need
+The **Game Speed** core option (`parallel-n64-accurate-timing`; "Full speed"
+is the default, "N64 speed" takes effect at the next content load) turns on
+exactly the `pi` set, so it carries that cost (about 1.4 to 1.6 times the
+frame time on average and up to about 1.7 times, on the host class above; the
+option's info text says "about 1.4-1.7x the CPU work" and what is not timed
+yet) and none of the failures in the table, all of which need
 another switch. `vi` stays out of it until Cruis'n Exotica passes
 under `vi`.
 

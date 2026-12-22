@@ -200,7 +200,7 @@ GLideNHQ defects:
 
 ## Dumping Textures
 
-The core option "Hi-res texture dump" (off by default) writes the textures
+The core option "Dump Textures" (off by default) writes the textures
 this core looks up and no loaded pack serves, as loose PNGs in the form above
 ([ADR-0038](../docs/adr/0038-core-owned-texture-dump.md)):
 

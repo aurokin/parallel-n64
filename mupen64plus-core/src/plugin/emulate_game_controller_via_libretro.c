@@ -77,34 +77,6 @@ static void inputGetKeys_default( int Control, BUTTONS *Keys );
 typedef void (*get_keys_t)(int, BUTTONS*);
 static get_keys_t getKeys = inputGetKeys_default;
 
-static void setup_control_variables(void)
-{
-   struct retro_variable variables[] = {
-      { "parallel-n64-alt-map",
-        "Independent C-button Controls; disabled|enabled" },
-      { NULL, NULL },
-   };
-
-   environ_cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables);
-}
-
-void update_control_variables(bool startup)
-{
-   struct retro_variable var;
-
-   var.key = "parallel-n64-alt-map";
-   var.value = NULL;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && startup)
-   {
-      if (!strcmp(var.value, "disabled"))
-         alternate_mapping = false;
-      else if (!strcmp(var.value, "enabled"))
-         alternate_mapping = true;
-      else alternate_mapping = false;
-   }
-}
-
 static void inputGetKeys_default_descriptor(void)
 {
    if (alternate_mapping){

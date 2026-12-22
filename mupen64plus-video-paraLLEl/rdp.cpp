@@ -298,7 +298,7 @@ static void show_hires_status()
 		hires_message_once(GPUUnsupported, "Hi-res textures unavailable: GPU descriptor or frame resources unsupported");
 	if (residency.refused_saturated)
 	{
-		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show at original resolution. Raise \"Hi-res texture memory\".",
+		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show at original resolution. Raise \"Texture Pack Memory\".",
 		              (unsigned long long)(residency.budget / (1024 * 1024)));
 		hires_message_once(BudgetFull, message);
 	}

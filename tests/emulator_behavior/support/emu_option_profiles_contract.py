@@ -18,19 +18,13 @@ DUMP = "parallel-n64-parallel-rdp-hirestex-dump"
 
 
 def core_option_table() -> dict[str, set[str]]:
-    """Every value each option offers in libretro.c's table, across all #ifdef branches."""
-    text = (REPO / "libretro/libretro.c").read_text()
+    """Every value each option offers in core_options.h's table, across all #ifdef branches."""
+    text = (REPO / "libretro/core_options.h").read_text()
     body = text.split("core_option_definitions[] = {", 1)[1].split("\n};", 1)[0]
-    body = re.sub(r'"\s*\n\s*"', "", body)  # adjacent literals
-    table: dict[str, set[str]] = {}
-    key = None
-    for literal in re.findall(r'"([^"]*)"', body):
-        if re.fullmatch(r"parallel-n64-[\w-]+", literal):
-            key = literal
-            table.setdefault(key, set())
-        elif key and ";" in literal:
-            table[key].update(v.strip() for v in literal.split(";", 1)[1].split("|"))
-    return table
+    entries = re.split(r'^   \{\n      "(parallel-n64-[\w-]+)",$', body, flags=re.M)[1:]
+    # Values are the entry's inner braces: { "value", "label" } or { "value", NULL }.
+    return {key: set(re.findall(r'\{ "([^"]*)", (?:NULL|"[^"]*") \}', entry))
+            for key, entry in zip(entries[::2], entries[1::2])}
 
 
 def defaults(**changed):

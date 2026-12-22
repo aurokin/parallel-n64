@@ -28,6 +28,7 @@
 #include "ri/rdram_guard.h"
 #include "si/pif.h"
 #include "libretro_memory.h"
+#include "core_options.h"
 #include "core_options_log.h"
 
 /* Cxd4 RSP */
@@ -286,118 +287,6 @@ static void core_settings_autoselect_rsp_plugin(void)
 
 }
 
-/* Every option the core defines, in SET_VARIABLES form: the first listed
- * value is the default RetroArch supplies. Also the list the core reports in
- * its "Core options" log lines (core_options_log.h). */
-static const struct retro_variable core_option_definitions[] = {
-      { "parallel-n64-cpucore",
-#ifdef DYNAREC
-#if defined(IOS)
-         "CPU Core; cached_interpreter|pure_interpreter|dynamic_recompiler|block_jit" },
-#else
-         "CPU Core; dynamic_recompiler|cached_interpreter|pure_interpreter|block_jit" },
-#endif
-#else
-         "CPU Core; cached_interpreter|pure_interpreter|block_jit" },
-#endif
-      {"parallel-n64-audio-buffer-size",
-         "Audio Buffer Size (restart); 2048|1024"},
-      {"parallel-n64-audio-idle",
-         "Audio While the AI Is Idle; hold|silence|off"},
-      {"parallel-n64-astick-deadzone",
-        "Analog Deadzone (percent); 15|20|25|30|0|5|10"},
-      {"parallel-n64-astick-sensitivity",
-        "Analog Sensitivity (percent); 100|105|110|115|120|125|130|135|140|145|150|200|50|55|60|65|70|75|80|85|90|95"},
-      { "parallel-n64-astick-snap-angle-active",
-      "Snap Controller Angle; disabled|enabled" },
-      { "parallel-n64-astick-snap-max-angle",
-         "Maximum Snap Angle (value of 5 would mean 85 to 95 degrees are snapped to 90); 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21" },
-      { "parallel-n64-astick-snap-min-displacement-percent",
-         "Which percentage of displacement of the stick from the center causes snap to activate (zero means always); 0|10|20|30|40|50|60|65|70|75|80|85|90|95" },
-      {"parallel-n64-pak1",
-#ifdef CLASSIC
-        "Player 1 Pak; memory|rumble|none"},
-#else
-        "Player 1 Pak; none|memory|rumble"},	
-#endif
-      {"parallel-n64-pak2",
-        "Player 2 Pak; none|memory|rumble"},
-      {"parallel-n64-pak3",
-        "Player 3 Pak; none|memory|rumble"},
-      {"parallel-n64-pak4",
-        "Player 4 Pak; none|memory|rumble"},
-      { "parallel-n64-disable_expmem",
-         "Enable Expansion Pak RAM; enabled|disabled" },
-#ifdef HAVE_PARALLEL
-      { "parallel-n64-parallel-rdp-overscan",
-         "(ParaLLEl-RDP) Crop pixel border pixels; 0|2|4|6|8|10|12|14|16|18|20|22|24|26|28|30|32|34|36|38|40|42|44|46|48|50|52|54|56|58|60|62|64" },
-      { "parallel-n64-parallel-rdp-divot-filter",
-         "(ParaLLEl-RDP) VI divot filter; enabled|disabled" },
-      { "parallel-n64-parallel-rdp-gamma-dither",
-         "(ParaLLEl-RDP) VI gamma dither; enabled|disabled" },
-      { "parallel-n64-parallel-rdp-vi-aa",
-         "(ParaLLEl-RDP) VI AA; enabled|disabled" },
-      { "parallel-n64-parallel-rdp-vi-bilinear",
-         "(ParaLLEl-RDP) VI bilinear; enabled|disabled" },
-      { "parallel-n64-parallel-rdp-dither-filter",
-         "(ParaLLEl-RDP) VI dither filter; enabled|disabled" },
-      { "parallel-n64-parallel-rdp-upscaling",
-         "(ParaLLEl-RDP) Upscaling factor (restart); 1x|2x|4x|8x" },
-      { "parallel-n64-parallel-rdp-downscaling",
-         "(ParaLLEl-RDP) Downsampling; disable|1/2|1/4|1/8" },
-      { "parallel-n64-parallel-rdp-native-texture-lod",
-         "(ParaLLEl-RDP) Use native texture LOD when upscaling; enabled|disabled" },
-      { "parallel-n64-parallel-rdp-native-tex-rect",
-         "(ParaLLEl-RDP) Native-res TEX_RECT (disabled: text/HUD halos or seams at 2x+); enabled|disabled" },
-      { "parallel-n64-parallel-rdp-hirestex",
-         "(ParaLLEl-RDP) Hi-res texture replacement; disabled|enabled" },
-      { "parallel-n64-parallel-rdp-hirestex-filter",
-         "(ParaLLEl-RDP) Hi-res texture filtering; trilinear|linear|nearest" },
-      { "parallel-n64-parallel-rdp-hirestex-dump",
-         "(ParaLLEl-RDP) Hi-res texture dump; disabled|enabled" },
-      { "parallel-n64-parallel-rdp-hirestex-memory",
-         "(ParaLLEl-RDP) Hi-res texture memory (restart); auto|512 MB|1 GB|2 GB|4 GB|8 GB" },
-      { "parallel-n64-parallel-rdp-commands",
-         "(ParaLLEl-RDP) Process RDP commands on (restart); worker|emulation" },
-#endif
-      /* The label says what "auto" (RSP_PLUGIN_AUTO) selects in this build. */
-      { "parallel-n64-rspplugin",
-#ifdef HAVE_PARALLEL_RSP
-         "RSP Plugin (auto = paraLLEl-RSP); auto|parallel|cxd4" },
-#else
-         "RSP Plugin (auto = CXD4, the only RSP in this build); auto|cxd4" },
-#endif
-
-#ifdef HAVE_PARALLEL
-      { "parallel-n64-screensize",
-#ifdef CLASSIC
-         "Resolution (restart); 320x240|640x480|960x720|1280x960|1440x1080|1600x1200|1920x1440|2240x1680|2880x2160|5760x4320" },
-#else
-         "Resolution (restart); 640x480|960x720|1280x960|1440x1080|1600x1200|1920x1440|2240x1680|2880x2160|5760x4320|320x240" },	
-#endif
-      { "parallel-n64-aspectratiohint",
-         "Aspect ratio hint (reinit); normal|widescreen" },
-#endif
-
-      { "parallel-n64-alt-map",
-        "Independent C-button Controls; disabled|enabled" },
-
-      /* Read once at content load (main/device_time.h). The label stays
-       * short, since frontends truncate long labels: the restart cue and the
-       * cost as a range, from the average to the costliest title, since runs
-       * differ from day to day. ADR-0026's amendment ("Cost") gives the
-       * average, the costliest title, the host class and what the option
-       * covers. */
-      { "parallel-n64-accurate-timing",
-         "Accurate timing (restart, about 1.4-1.7x slower); disabled|enabled" },
-
-      { "parallel-n64-boot-device",
-         "Boot Device; Default|64DD IPL" },
-      { "parallel-n64-64dd-hardware",
-         "64DD Hardware; disabled|enabled" },
-      { NULL, NULL },
-};
-
 static void setup_variables(void)
 {
 
@@ -415,7 +304,7 @@ static void setup_variables(void)
       { 0, 0 }
    };
 
-   environ_cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)core_option_definitions);
+   core_options_set(environ_cb);
    environ_cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*)ports);
    environ_cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)subsystems);
 }

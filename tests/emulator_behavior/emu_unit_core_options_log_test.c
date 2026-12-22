@@ -7,12 +7,12 @@
 #include <stdio.h>
 #include <string.h>
 
-static const struct retro_variable definitions[] = {
-   { "parallel-n64-cpucore", "CPU Core; dynamic_recompiler|cached_interpreter" },
-   { "parallel-n64-parallel-rdp-upscaling", "Upscaling; 1x|2x|4x|8x" },
-   { "parallel-n64-parallel-rdp-hirestex-memory", "Memory; auto|512 MB|1 GB" },
-   { "parallel-n64-pak1", "Player 1 Pak; none|memory|rumble" },
-   { NULL, NULL },
+static const struct retro_core_option_v2_definition definitions[] = {
+   { "parallel-n64-cpucore" },
+   { "parallel-n64-parallel-rdp-upscaling" },
+   { "parallel-n64-parallel-rdp-hirestex-memory" },
+   { "parallel-n64-pak1" },
+   { NULL },
 };
 
 /* The frontend supplies these; any other key gets no value. */
@@ -54,7 +54,7 @@ static void collect(void *ctx, const char *line)
 int main(void)
 {
    char snapshot[4096];
-   static struct retro_variable many[64];
+   static struct retro_core_option_v2_definition many[64];
    static char keys[64][48];
    char big[8192];
    unsigned i, n;
@@ -94,7 +94,6 @@ int main(void)
    {
       snprintf(keys[i], sizeof(keys[i]), "parallel-n64-option-number-%02u", i);
       many[i].key = keys[i];
-      many[i].value = "Label; a|b";
    }
    many[63].key = NULL;
    assert(core_options_snapshot(many, environment, big, sizeof(big)));
@@ -121,7 +120,7 @@ int main(void)
 
    /* An empty table still reports one (empty) line. */
    {
-      static const struct retro_variable none[] = { { NULL, NULL } };
+      static const struct retro_core_option_v2_definition none[] = { { NULL } };
       assert(core_options_snapshot(none, environment, snapshot, sizeof(snapshot)));
       count = 0;
       assert(core_options_emit(snapshot, "load", collect, lines) == 1);

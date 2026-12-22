@@ -1258,6 +1258,14 @@ enum retro_mod
                                             * 'data' points to an unsigned variable
                                             */
 
+#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2 67
+                                           /* const struct retro_core_options_v2 * --
+                                            * Core options with categories. For frontends whose
+                                            * RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION is 2 or more; called
+                                            * instead of RETRO_ENVIRONMENT_SET_VARIABLES. Returns true when the
+                                            * frontend shows categories; the options are set either way.
+                                            */
+
 #define RETRO_ENVIRONMENT_SET_MESSAGE_EXT 60
                                            /* const struct retro_message_ext * --
                                             * Queues a message; duration is in milliseconds.
@@ -2591,6 +2599,35 @@ struct retro_core_options_intl
     * - Implementation for current frontend language
     * - May be NULL */
    struct retro_core_option_definition *local;
+};
+
+/* Core options version 2: categories, plus separate labels for use inside a
+ * category. Interface as in upstream libretro.h. */
+struct retro_core_option_v2_category
+{
+   const char *key;
+   const char *desc;
+   const char *info;
+};
+
+struct retro_core_option_v2_definition
+{
+   const char *key;
+   const char *desc;
+   /* Shown instead of desc inside a category; NULL uses desc. */
+   const char *desc_categorized;
+   const char *info;
+   /* Shown instead of info inside a category; NULL uses info. */
+   const char *info_categorized;
+   const char *category_key;
+   struct retro_core_option_value values[RETRO_NUM_CORE_OPTION_VALUES_MAX];
+   const char *default_value;
+};
+
+struct retro_core_options_v2
+{
+   struct retro_core_option_v2_category *categories;
+   struct retro_core_option_v2_definition *definitions;
 };
 
 struct retro_game_info

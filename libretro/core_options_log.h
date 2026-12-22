@@ -4,7 +4,7 @@
  * logs every option it defines as key=value(source), where source is
  * "frontend" when the frontend supplied the value and "fallback" when it
  * supplied none (the core then uses its own built-in fallback, which for a few
- * options differs from the first listed value; the value is logged as "-").
+ * options differs from the default; the value is logged as "-").
  * Spaces and '%' in values are percent-encoded so entries stay
  * space-separated.
  *
@@ -37,14 +37,14 @@ static inline bool core_options_append(char *out, size_t size, size_t *len, cons
    return true;
 }
 
-/* Writes the space-separated entries of every option in definitions (a
- * SET_VARIABLES table ending in a NULL key) into out. Returns false when out
+/* Writes the space-separated entries of every option in definitions (a core
+ * options v2 table ending in a NULL key) into out. Returns false when out
  * is too small; out then holds a truncated, still terminated string. */
-static inline bool core_options_snapshot(const struct retro_variable *definitions,
+static inline bool core_options_snapshot(const struct retro_core_option_v2_definition *definitions,
       retro_environment_t env, char *out, size_t size)
 {
    size_t len = 0;
-   const struct retro_variable *def;
+   const struct retro_core_option_v2_definition *def;
    if (!size)
       return false;
    out[0] = '\0';

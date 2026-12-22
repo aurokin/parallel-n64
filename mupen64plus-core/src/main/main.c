@@ -373,6 +373,10 @@ m64p_error main_init(void)
    /* It has no flash chip, whose part of the save file holds all 96 KiB. */
    if (ROM_SETTINGS.savetype == SRAM_96KB)
       attach_banked_sram(&g_dev.pi.sram, saved_memory.flashram);
+   /* The one cartridge with a clock, Animal Forest, saves to FlashRAM: the
+    * clock's setting goes in the SRAM part of the save file. */
+   if (ROM_SETTINGS.savetype == FLASH_RAM)
+      g_dev.si.pif.af_rtc.saved_offset = saved_memory.sram;
 
 
    // Attach rom to plugins

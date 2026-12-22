@@ -31,6 +31,15 @@ struct af_rtc
    /* external time source */
    void* user_data;
    const struct tm* (*get_time)(void*);
+   /* Seconds the cartridge clock is ahead of the host's, little-endian:
+    * where the save file keeps them, or offset below without one. */
+   uint8_t* saved_offset;
+   uint8_t offset[8];
+   /* Block 0: byte 0 write-protects blocks 1 and 2 (bits 0 and 1), byte 1
+    * stops the clock (bit 2). */
+   uint8_t control[2];
+   /* What a stopped clock shows. */
+   int64_t stopped_at;
 };
 
 const struct tm* af_rtc_get_time(struct af_rtc* rtc);

@@ -72,7 +72,7 @@ static unsigned pif_command_footprint(const uint8_t* cmd, int channel)
       {
          case PIF_CMD_STATUS: case PIF_CMD_AF_RTC_STATUS: handler = 6; break;
          case PIF_CMD_EEPROM_READ: case PIF_CMD_EEPROM_WRITE: handler = 12; break;
-         case PIF_CMD_AF_RTC_READ: handler = 13; break;
+         case PIF_CMD_AF_RTC_READ: case PIF_CMD_AF_RTC_WRITE: handler = 13; break;
          default: handler = 3; break;
       }
    }

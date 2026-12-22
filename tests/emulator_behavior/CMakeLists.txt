@@ -1314,6 +1314,16 @@ target_include_directories(emu_unit_flashram_test PRIVATE
 target_compile_features(emu_unit_flashram_test PRIVATE c_std_99)
 add_test(NAME emu.unit.flashram COMMAND emu_unit_flashram_test)
 
+add_executable(emu_unit_af_rtc_test
+  emu_unit_af_rtc_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/af_rtc.c")
+target_include_directories(emu_unit_af_rtc_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_af_rtc_test PRIVATE c_std_99)
+add_test(NAME emu.unit.af_rtc COMMAND emu_unit_af_rtc_test)
+
 add_executable(emu_unit_expansion_pak_option_test
   emu_unit_expansion_pak_option_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api/config.c")

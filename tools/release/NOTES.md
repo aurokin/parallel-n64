@@ -66,13 +66,11 @@ a button also is: look at each one before naming it here. -->
 **Known texture pack limits**
 
 These don't affect the game itself, and setting **Use Texture Packs** to off
-avoids all four.
+avoids all three.
 
 - Some packs were made with GLideN64's alternative palette checksum setting,
   which isn't supported yet. With those, some textures stay original or show the
   wrong image. Seen with a Star Fox 64 pack: wrong letters in the dialogue.
-- A texture with several replacement images for different color palettes can show
-  the wrong one. Seen in Resident Evil 2: a menu entry that is too bright.
 - Large background pictures that the game loads in strips can stay original.
   Seen in Resident Evil 2: the title screen and room backgrounds.
 - Some small textures can stay original even though the pack has them. Seen in
@@ -88,9 +86,6 @@ avoids all four.
   such packs by itself; for any other, add `--ci4-palette-keys alternative`.
 -->
 
-<!-- When the palette re-check lands, delete the limit about several replacement images
-(Resident Evil 2 menu entry). -->
-
 <!-- When large pictures drawn in strips are replaced, delete the limit about background
 pictures (Resident Evil 2 title screen and rooms). -->
 
@@ -98,4 +93,4 @@ pictures (Resident Evil 2 title screen and rooms). -->
 textures (STATUS, GOLD, health bar frame). -->
 
 <!-- When all four are gone, delete the "Known texture pack limits" heading and its first
-paragraph; until then, keep "all four" equal to the number of limits listed. -->
+paragraph; until then, keep "all three" equal to the number of limits listed. -->

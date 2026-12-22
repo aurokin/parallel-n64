@@ -36,18 +36,8 @@ static void test_ci8_raw_palette_crc_matches_legacy_contract()
 		4);
 	check(entries == 8u, "CI8 entry count should follow cimax + 1");
 
-	const uint32_t palette_crc = RDP::detail::compute_hires_ci_palette_crc(
-		TextureSize::Bpp8,
-		0,
-		ci8_texels.data(),
-		ci8_texels.size(),
-		0,
-		4,
-		2,
-		4,
-		tlut_shadow.data(),
-		tlut_shadow.size(),
-		true);
+	const uint32_t palette_crc = RDP::detail::compute_hires_ci_palette_crc_for_entries(
+		TextureSize::Bpp8, 0, tlut_shadow.data(), tlut_shadow.size(), true, entries);
 	const uint32_t expected_crc = rice_crc32_wrapped(
 		tlut_shadow.data(),
 		tlut_shadow.size(),
@@ -85,18 +75,8 @@ static void test_ci4_raw_palette_crc_matches_legacy_contract()
 		2);
 	check(entries == 8u, "CI4 entry count should follow cimax + 1");
 
-	const uint32_t palette_crc = RDP::detail::compute_hires_ci_palette_crc(
-		TextureSize::Bpp4,
-		palette,
-		ci4_texels.data(),
-		ci4_texels.size(),
-		0,
-		4,
-		2,
-		2,
-		tlut_shadow.data(),
-		tlut_shadow.size(),
-		true);
+	const uint32_t palette_crc = RDP::detail::compute_hires_ci_palette_crc_for_entries(
+		TextureSize::Bpp4, palette, tlut_shadow.data(), tlut_shadow.size(), true, entries);
 	const uint32_t expected_crc = rice_crc32_wrapped(
 		tlut_shadow.data(),
 		tlut_shadow.size(),

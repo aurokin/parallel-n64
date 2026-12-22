@@ -73,34 +73,16 @@ inline uint32_t compute_hires_ci_palette_crc_for_entries(TextureSize size,
 	return 0;
 }
 
-inline uint32_t compute_hires_ci_palette_crc(TextureSize size,
-                                             uint32_t palette,
-                                             const uint8_t *cpu_rdram,
-                                             size_t rdram_size,
-                                             uint32_t src_base_addr,
-                                             uint32_t key_width_pixels,
-                                             uint32_t key_height_pixels,
-                                             uint32_t row_stride_bytes,
-                                             const uint8_t *tlut_shadow,
-                                             size_t tlut_shadow_size,
-                                             bool tlut_shadow_valid)
+// Whether a checksum64 found under `entries` entries of a palette no longer
+// names the palette in tlut_shadow. 0 entries: the key covers no palette.
+inline bool hires_palette_key_is_stale(uint64_t checksum64, uint16_t formatsize, uint32_t entries,
+                                       uint32_t ci4_bank, const uint8_t *tlut_shadow,
+                                       size_t tlut_shadow_size, bool tlut_shadow_valid)
 {
-	const uint32_t entries = compute_hires_ci_palette_entry_count(
-			size,
-			cpu_rdram,
-			rdram_size,
-			src_base_addr,
-			key_width_pixels,
-			key_height_pixels,
-			row_stride_bytes);
-	return compute_hires_ci_palette_crc_for_entries(
-			size,
-			palette,
-			tlut_shadow,
-			tlut_shadow_size,
-			tlut_shadow_valid,
-			entries);
+	if (entries == 0)
+		return false;
+	return uint32_t(checksum64 >> 32) != compute_hires_ci_palette_crc_for_entries(
+			TextureSize(formatsize >> 8), ci4_bank, tlut_shadow, tlut_shadow_size, tlut_shadow_valid, entries);
 }
-
 }
 }

@@ -1159,6 +1159,7 @@ void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input
 	}
 	if (input)
 	{
+		renderer.get_hires().tmem_restored(input + 1024);
 		void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
 		memcpy(mapped, input + 1024, 4096);
 		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);

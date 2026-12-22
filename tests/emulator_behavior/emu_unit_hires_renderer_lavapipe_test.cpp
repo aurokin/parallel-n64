@@ -26,6 +26,10 @@
 // draws frame after frame until the replacement settles: the settled-panel
 // gate of the ADR-0029 amendment, checked on the real renderer.
 //
+// A colour-indexed texture's pack image depends on its palette. A second pack
+// holds one image per palette for one CI8 texture, and the image drawn must be
+// the live palette's however the palette came to change after the upload.
+//
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
 #include "rdp_device.hpp"
@@ -153,52 +157,68 @@ std::string find_lavapipe_icd()
 	return {};
 }
 
-// One record keyed as LoadTile keys a 32x32 RGBA16 load at TMEM 0, one RGBA8 asset.
-bool write_pack(const std::string &path, uint32_t texture_crc, const std::vector<uint8_t> &rgba)
+struct PackImage
+{
+	uint32_t palette_crc;
+	std::vector<uint8_t> rgba; // TEX_DIM x TEX_DIM
+};
+
+// One record for a texture, one RGBA8 asset per image.
+bool write_pack(const std::string &path, PHRBRecordV4 record, const std::vector<PackImage> &images)
 {
 	const std::string strings = std::string("policy") + '\0' + "replacement" + '\0' + "sampled" + '\0';
 	PHRBHeader header = {};
 	memcpy(header.magic, "PHRB", 4);
 	header.version = 7;
 	header.record_count = 1;
-	header.asset_count = 1;
+	header.asset_count = uint32_t(images.size());
 	header.record_table_offset = sizeof(PHRBHeader);
 	header.asset_table_offset = header.record_table_offset + sizeof(PHRBRecordV4);
-	header.string_table_offset = header.asset_table_offset + sizeof(PHRBAssetV7);
+	header.string_table_offset = header.asset_table_offset + header.asset_count * sizeof(PHRBAssetV7);
 	header.blob_offset = header.string_table_offset + uint32_t(strings.size());
 
-	const uint16_t formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
-	PHRBRecordV4 record = {};
 	record.sampled_object_id_offset = uint32_t(strlen("policy") + 1 + strlen("replacement") + 1);
 	record.record_flags = PHRB_RECORD_FLAG_RUNTIME_READY;
-	record.fmt = uint32_t(TextureFormat::RGBA);
-	record.siz = uint32_t(TextureSize::Bpp16);
-	record.tex_offset = 0;
-	record.stride = TEX_DIM * 2;
-	record.width = TEX_DIM;
-	record.height = TEX_DIM;
-	record.formatsize = formatsize;
-	record.sampled_low32 = texture_crc;
-	record.asset_candidate_count = 1;
-
-	PHRBAssetV7 asset = {};
-	asset.replacement_id_offset = uint32_t(strlen("policy") + 1);
-	asset.width = TEX_DIM;
-	asset.height = TEX_DIM;
-	asset.format = GL_RGBA8;
-	asset.texture_format = GL_RGBA;
-	asset.pixel_type = GL_UNSIGNED_BYTE;
-	asset.legacy_formatsize = formatsize;
-	asset.legacy_checksum64 = texture_crc;
-	asset.rgba_blob_size = rgba.size();
+	record.asset_candidate_count = header.asset_count;
 
 	std::ofstream file(path, std::ios::binary);
 	file.write(reinterpret_cast<const char *>(&header), sizeof(header));
 	file.write(reinterpret_cast<const char *>(&record), sizeof(record));
-	file.write(reinterpret_cast<const char *>(&asset), sizeof(asset));
+	uint64_t blob_offset = 0;
+	for (const PackImage &image : images)
+	{
+		PHRBAssetV7 asset = {};
+		asset.replacement_id_offset = uint32_t(strlen("policy") + 1);
+		asset.width = TEX_DIM;
+		asset.height = TEX_DIM;
+		asset.format = GL_RGBA8;
+		asset.texture_format = GL_RGBA;
+		asset.pixel_type = GL_UNSIGNED_BYTE;
+		asset.legacy_formatsize = record.formatsize;
+		asset.legacy_checksum64 = (uint64_t(image.palette_crc) << 32) | record.sampled_low32;
+		asset.rgba_blob_offset = blob_offset;
+		asset.rgba_blob_size = image.rgba.size();
+		blob_offset += image.rgba.size();
+		file.write(reinterpret_cast<const char *>(&asset), sizeof(asset));
+	}
 	file.write(strings.data(), std::streamsize(strings.size()));
-	file.write(reinterpret_cast<const char *>(rgba.data()), std::streamsize(rgba.size()));
+	for (const PackImage &image : images)
+		file.write(reinterpret_cast<const char *>(image.rgba.data()), std::streamsize(image.rgba.size()));
 	return bool(file);
+}
+
+// Keyed as LoadTile keys a 32x32 RGBA16 load at TMEM 0.
+PHRBRecordV4 rgba16_record(uint32_t texture_crc)
+{
+	PHRBRecordV4 record = {};
+	record.fmt = uint32_t(TextureFormat::RGBA);
+	record.siz = uint32_t(TextureSize::Bpp16);
+	record.stride = TEX_DIM * 2;
+	record.width = TEX_DIM;
+	record.height = TEX_DIM;
+	record.formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
+	record.sampled_low32 = texture_crc;
+	return record;
 }
 
 struct Draw
@@ -361,6 +381,99 @@ void check_async_settles(CommandProcessor &cp, const Draw &d, uint32_t fb_addr, 
 	if (!native_frames)
 		fail("async: no frame presented native before the replacement settled");
 }
+
+constexpr uint32_t CI_TEXTURE_ADDR = 0x110000, PALETTE_A_ADDR = 0x111000, PALETTE_B_ADDR = 0x112000;
+
+void load_palette(CommandProcessor &cp, uint32_t addr)
+{
+	enqueue(cp, { (0x3du << 24) | (2u << 19) | 255u, addr });                 // SetTextureImage, RGBA16
+	enqueue(cp, { (0x35u << 24) | 0x100u, 6u << 24 });                        // SetTile 6, upper TMEM
+	enqueue(cp, { 0x31u << 24, 0 });                                          // SyncLoad
+	enqueue(cp, { 0x30u << 24, (6u << 24) | ((255u << 2) << 12) });           // LoadTlut 6
+}
+
+void load_ci8_texture(CommandProcessor &cp)
+{
+	const uint32_t ci8 = (2u << 21) | (1u << 19), line = (TEX_DIM / 8) << 9, hi = (TEX_DIM - 1) << 2;
+	enqueue(cp, { (0x3du << 24) | ci8 | (TEX_DIM - 1), CI_TEXTURE_ADDR });    // SetTextureImage
+	enqueue(cp, { (0x35u << 24) | ci8 | line, 7u << 24 });                    // SetTile 7
+	enqueue(cp, { 0x31u << 24, 0 });                                          // SyncLoad
+	enqueue(cp, { 0x34u << 24, (7u << 24) | (hi << 12) | hi });               // LoadTile 7
+	enqueue(cp, { 0x27u << 24, 0 });                                          // SyncPipe
+	enqueue(cp, { (0x35u << 24) | ci8 | line, (1u << 19) | (1u << 9) });      // SetTile 0, clamped
+	enqueue(cp, { 0x32u << 24, (hi << 12) | hi });                            // SetTileSize 0
+}
+
+// Draws tile 0 through the palette and expects one flat colour over the rectangle.
+void expect_palette_image(CommandProcessor &cp, const char *name, uint32_t fb_addr, uint8_t red, uint8_t green)
+{
+	enqueue(cp, { 0x27u << 24, 0 });                                          // SyncPipe
+	enqueue(cp, { (0x3fu << 24) | (2u << 19) | (FB_WIDTH - 1), fb_addr });    // SetColorImage, RGBA16
+	enqueue(cp, { (0x2du << 24), ((FB_DIM << 2) << 12) | (FB_DIM << 2) });    // SetScissor
+	// As in draw(), with the RGBA16 palette on.
+	enqueue(cp, { (0x2fu << 24) | (1u << 15) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
+	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
+	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
+	              (1u << 6) | (7u << 3) | 1u });
+	enqueue(cp, { (0x24u << 24) | ((FB_DIM << 2) << 12) | (FB_DIM << 2), 0, (32u << 16) | 32u, (0x100u << 16) | 0x100u });
+	enqueue(cp, { 0x29u << 24, 0 });                                          // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+
+	unsigned width = 0, height = 0, matching = 0;
+	for (const RGBA &c : scan(cp, fb_addr, width, height))
+		matching += c.r == (red & 0xf8) && c.g == (green & 0xf8) && c.b == (REPLACEMENT_B & 0xf8);
+	printf("palette change, %s: %u pixels of the live palette's image\n", name, matching);
+	if (matching < FB_DIM * FB_DIM)
+		fail(std::string("palette change, ") + name + ": not the live palette's image");
+}
+
+// One CI8 texture with an image for palette A and one for any other palette.
+void check_palette_change(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+{
+	for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
+		rdram[(CI_TEXTURE_ADDR + i) ^ 3u] = uint8_t(i);
+	for (unsigned i = 0; i < 256; i++)
+	{
+		write16(rdram, PALETTE_A_ADDR + i * 2, rgba16(i & 31, 0, NATIVE_B));
+		write16(rdram, PALETTE_B_ADDR + i * 2, rgba16(0, i & 31, NATIVE_B));
+	}
+	PHRBRecordV4 record = {};
+	record.formatsize = formatsize_key(TextureFormat::CI, TextureSize::Bpp8);
+	record.sampled_low32 = rice_crc32_wrapped(rdram, RDRAM_SIZE, CI_TEXTURE_ADDR, TEX_DIM, TEX_DIM,
+	                                          uint32_t(TextureSize::Bpp8), TEX_DIM);
+	const uint32_t palette_a = rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR, 256, 1, 2, 512);
+	const uint8_t a = 0xf8, other = 0x80;
+	const auto flat = [](uint8_t red, uint8_t green) {
+		std::vector<uint8_t> rgba;
+		for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
+			rgba.insert(rgba.end(), { red, green, REPLACEMENT_B, 0xff });
+		return rgba;
+	};
+	if (!write_pack(path, record, { { palette_a, flat(a, 0) }, { 0, flat(0, other) } }))
+	{
+		fail("writing the palette pack");
+		return;
+	}
+	cp.configure_hires_replacement(true, { path });
+	if (cp.get_hires_pack_status().state != HiresPackState::Loaded)
+	{
+		fail("palette change: pack did not load");
+		return;
+	}
+
+	load_palette(cp, PALETTE_A_ADDR);
+	load_ci8_texture(cp);
+	expect_palette_image(cp, "none", fb_addr, a, 0);
+	load_ci8_texture(cp);
+	load_palette(cp, PALETTE_B_ADDR);
+	expect_palette_image(cp, "between upload and draw", fb_addr, 0, other);
+	std::vector<uint8_t> state(CommandProcessor::live_state_size);
+	cp.save_live_state(state.data());
+	load_palette(cp, PALETTE_A_ADDR);
+	expect_palette_image(cp, "between two draws", fb_addr, a, 0);
+	cp.load_live_state(state.data());
+	expect_palette_image(cp, "by a savestate", fb_addr, 0, other);
+}
 }
 
 int main()
@@ -425,7 +538,7 @@ int main()
 	const uint32_t crc = rice_crc32_wrapped(rdram, RDRAM_SIZE, TEXTURE_ADDR, TEX_DIM, TEX_DIM,
 	                                        uint32_t(TextureSize::Bpp16), TEX_DIM * 2);
 	const std::string pack = std::string(dir) + "/test.phrb";
-	if (!write_pack(pack, crc, rgba))
+	if (!write_pack(pack, rgba16_record(crc), { { 0, rgba } }))
 	{
 		fail("writing the pack");
 		return 1;
@@ -518,6 +631,7 @@ int main()
 			}
 			if (!failures)
 				check_async_settles(*cp, draws[0], fb, pack);
+			check_palette_change(*cp, rdram, fb, pack);
 		}
 	}
 	free(rdram);
@@ -527,6 +641,7 @@ int main()
 		return status;
 	if (failures)
 		return 1;
-	printf("hires renderer on lavapipe: clamped and wrapping replacement draws match native addressing\n");
+	printf("hires renderer on lavapipe: clamped and wrapping replacement draws match native addressing, "
+	       "and a palette change selects its own image\n");
 	return 0;
 }

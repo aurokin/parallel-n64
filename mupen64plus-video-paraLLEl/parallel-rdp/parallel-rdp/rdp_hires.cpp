@@ -181,10 +181,9 @@ static uint64_t compute_gliden64_compat_checksum64(
 	const detail::HiresLoadTileSource &source,
 	const uint8_t *tlut_shadow,
 	bool tlut_shadow_valid,
-	uint64_t *alt_checksum64)
+	uint32_t &palette_entries)
 {
-	if (alt_checksum64)
-		*alt_checksum64 = 0;
+	palette_entries = 0;
 	if (!cpu_rdram || rdram_size == 0)
 		return 0;
 
@@ -212,6 +211,7 @@ static uint64_t compute_gliden64_compat_checksum64(
 			cpu_rdram, rdram_size, rdram_load_addr,
 			tile_width, tile_height, tile_size_enum, bpl);
 
+		palette_entries = cimax + 1;
 		uint32_t palette_crc = 0;
 		if (meta.size == TextureSize::Bpp8)
 		{
@@ -229,15 +229,6 @@ static uint64_t compute_gliden64_compat_checksum64(
 				palette_crc = rice_crc32_wrapped(
 					tlut_shadow, 512, bank_offset,
 					cimax + 1, 1, 2, 32);
-			}
-
-			if (alt_checksum64 && bank_offset != 0)
-			{
-				const uint32_t bank0_palette_crc = rice_crc32_wrapped(
-					tlut_shadow, 512, 0,
-					cimax + 1, 1, 2, 32);
-				if (bank0_palette_crc != palette_crc)
-					*alt_checksum64 = (uint64_t(bank0_palette_crc) << 32) | uint64_t(texture_crc);
 			}
 		}
 
@@ -749,7 +740,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     "strong_crc_draw_hits=%llu load_origin_recoveries=%llu sampled_duplicate_reordered_keys=%llu "
 	     "compat_lookups_unkeyed=%llu compat_lookups_after_miss=%llu compat_lookups_rekey=%llu "
 	     "compat_rekey_confirmed=%llu compat_gate_skipped_misses=%llu compat_ci_live_palette_textures=%llu "
-	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu.\n",
+	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu stale_palette_retires=%llu.\n",
 	     label, u(c.alpha_kill_draws),
 	     u(provider_stats.jabo_intensity_alpha_textures), u(c.ci8_as_ci4_hits), u(c.formatsize_mismatch_drops),
 	     u(c.view_exceeds_key_draws), u(c.stale_binding_drops), u(c.overlap_binding_drops),
@@ -758,7 +749,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     u(hires_strong_draw_hits), u(c.load_origin_recoveries), u(provider_stats.sampled_duplicate_reordered_keys),
 	     u(c.compat_lookups_unkeyed), u(c.compat_lookups_after_miss), u(c.compat_lookups_rekey),
 	     u(c.compat_rekey_confirmed), u(c.compat_gate_skipped_misses), u(provider_stats.compat_ci_live_palette_textures),
-	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits));
+	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits), u(c.stale_palette_retires));
 	if (hires_jabo_lane_enabled)
 		LOGI("Hi-res Jabo summary%s: entries=%u hits=%llu misses=%llu md5=%llu memo_hits=%llu.\n",
 		     label,
@@ -999,8 +990,15 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 			// image base address, ignoring the load tile's uls/ult offset; the pack keys
 			// were generated against that convention, so the keying shadow must match it.
 			// The TMEM mirror above keeps the offset address (real LoadTlut semantics).
+			bool palette_changed = false;
 			for (uint32_t i = 0; i < max_copy; i++)
-				tlut_shadow[tlut_shadow_offset + i] = wrapped_read_u8(cpu_rdram, rdram_size, info.tex_addr + i);
+			{
+				const uint8_t value = wrapped_read_u8(cpu_rdram, rdram_size, info.tex_addr + i);
+				uint8_t &shadow = tlut_shadow[tlut_shadow_offset + i];
+				palette_changed = palette_changed || shadow != value;
+				shadow = value;
+			}
+			tlut_serial += palette_changed || (!tlut_shadow_valid && max_copy > 0);
 			tlut_shadow_valid = tlut_shadow_valid || (max_copy > 0);
 			if (replacement_provider && max_copy > 0 && src_base_addr != info.tex_addr)
 				rule_counters.tlut_image_base_loads++;
@@ -1016,22 +1014,16 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 				uint32_t texture_crc = rice_crc32_wrapped(cpu_rdram, rdram_size, src_base_addr,
 				                                          key_width_pixels, key_height_pixels,
 				                                          uint32_t(info.size), row_stride_bytes);
-				uint32_t palette_crc = 0;
+				uint32_t palette_crc = 0, palette_entries = 0;
 
-				if (meta.fmt == TextureFormat::CI && tlut_shadow_valid)
+				if (meta.fmt == TextureFormat::CI)
 				{
-					palette_crc = detail::compute_hires_ci_palette_crc(
-							meta.size,
-							meta.palette,
-						cpu_rdram,
-						rdram_size,
-						src_base_addr,
-						key_width_pixels,
-						key_height_pixels,
-							row_stride_bytes,
-							tlut_shadow,
-							sizeof(tlut_shadow),
-							tlut_shadow_valid);
+					palette_entries = detail::compute_hires_ci_palette_entry_count(
+							meta.size, cpu_rdram, rdram_size, src_base_addr,
+							key_width_pixels, key_height_pixels, row_stride_bytes);
+					palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
+							meta.size, meta.palette, tlut_shadow, sizeof(tlut_shadow),
+							tlut_shadow_valid, palette_entries);
 				}
 
 			const uint64_t checksum64 = detail::compose_hires_checksum64(texture_crc, palette_crc);
@@ -1118,6 +1110,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 					ci4_reinterpreted = true;
 					lookup_checksum64 = detail::compose_hires_checksum64(texture_crc, ci4_palette_crc);
 					lookup_formatsize = ci4_formatsize;
+					palette_entries = ci4_entries;
 					lookup_key_w = ci4_width;
 					lookup_key_h = key_height_pixels;
 				}
@@ -1164,6 +1157,8 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 			repl_state.vk_image_index = repl_meta.vk_image_index;
 			repl_state.keyed_rdram_addr = info.tex_addr;
 			repl_state.source_layout_binding = false;
+			repl_state.palette_entries = uint16_t(palette_entries);
+			repl_state.tlut_serial = tlut_serial;
 			repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(
 				lookup_formatsize, detail::hires_ci4_lookup_palette(meta.size, meta.palette));
 			apply_hires_tile_binding(tile & (Limits::MaxNumTiles - 1), repl_state);
@@ -1283,17 +1278,33 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 			clear_hires_tile_binding(resolve_tile);
 			rule_counters.source_layout_retires++;
 		}
+		// The upload may have been keyed under the palette of an earlier texture,
+		// or the palette replaced between two draws of one texture. GLideN64 keys
+		// at the draw, so a hit found under another palette is looked up again.
+		if (compat_view_valid && binding.hit && binding.tlut_serial != tlut_serial)
+		{
+			binding.tlut_serial = tlut_serial;
+			if (detail::hires_palette_key_is_stale(binding.upload_checksum64, binding.formatsize,
+			        binding.palette_entries, binding.ci4_palette.palette,
+			        tlut_shadow, sizeof(tlut_shadow), tlut_shadow_valid))
+			{
+				binding = {};
+				clear_hires_tile_binding(resolve_tile);
+				rule_counters.stale_palette_retires++;
+			}
+		}
 		if (compat_view_valid &&
 		    (!replacement_tiles[resolve_tile].hit ||
 		     detail::hires_source_view_needs_rekey(compat_view,
 		         replacement_tiles[resolve_tile].key_w, replacement_tiles[resolve_tile].key_h)))
 		{
+			uint32_t compat_palette_entries = 0;
 			const uint64_t compat_checksum64 = compute_gliden64_compat_checksum64(
 				cpu_rdram, rdram_size,
 				hires_rdram_load_addr[resolve_tile],
 				resolve_meta, resolve_size, hires_load_tile_source[resolve_tile],
 				tlut_shadow, tlut_shadow_valid,
-				nullptr);
+				compat_palette_entries);
 			if (!replacement_provider)
 			{
 				// Dump only: the key a pack would be asked for; nothing to look up or bind.
@@ -1404,6 +1415,9 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 					repl_state.keyed_rdram_addr = hires_rdram_load_addr[resolve_tile];
 					repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(compat_formatsize, resolve_meta.palette);
 					repl_state.source_layout_binding = compat_view.source_layout;
+					// A Jabo binding has its own check, jabo_source_hash.
+					repl_state.palette_entries = jabo_hit ? 0 : uint16_t(compat_palette_entries);
+					repl_state.tlut_serial = tlut_serial;
 					repl_state.jabo_source_hash = jabo_hit ? jabo_source_hash : 0;
 					repl_state.indexed_palette_hash = compat_resolution.meta.indexed ? palette.hash() : 0;
 					apply_hires_tile_binding(resolve_tile, repl_state);
@@ -2080,6 +2094,28 @@ void HiresReplacement::power_on()
 	memset(tlut_shadow, 0, sizeof(tlut_shadow));
 	memset(tlut_tmem_shadow, 0, sizeof(tlut_tmem_shadow));
 	tlut_shadow_valid = false;
+}
+
+void HiresReplacement::tmem_restored(const uint8_t *tmem)
+{
+	// The renderer keeps TMEM as host-order halfwords and LoadTlut writes an
+	// entry to all four of its 8-byte word. An entry that is already tracked
+	// stays: its keying copy may come from the image base (see tmem_load).
+	bool changed = false;
+	for (unsigned i = 0; i < 256; i++)
+	{
+		const uint8_t *entry = tmem + 2048 + i * 8;
+		uint8_t *tracked = tlut_tmem_shadow + i * 8;
+		if (tracked[0] == entry[1] && tracked[1] == entry[0])
+			continue;
+		tracked[0] = entry[1];
+		tracked[1] = entry[0];
+		tlut_shadow[(i * 2) ^ 2] = entry[0];
+		tlut_shadow[((i * 2) ^ 2) + 1] = entry[1];
+		changed = true;
+	}
+	tlut_shadow_valid = tlut_shadow_valid || changed;
+	tlut_serial += changed;
 }
 
 void HiresReplacement::clear_hires_tile_binding(unsigned tile)

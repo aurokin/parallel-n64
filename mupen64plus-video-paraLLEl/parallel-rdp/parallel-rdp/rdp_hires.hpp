@@ -136,6 +136,8 @@ struct HiresRuleCounters
 	// Draw-time lookups served by a record that names only the palette or only
 	// the texels of a CI texture.
 	uint64_t compat_wildcard_hits = 0;
+	// Hits found under a palette that was replaced before the draw.
+	uint64_t stale_palette_retires = 0;
 };
 
 // The hi-res bindless set. The backend's BindlessDescriptorPool only writes a
@@ -237,6 +239,8 @@ public:
 	// Forgets what each tile and the TLUT were loaded from, as at power-on.
 	// Resident images and lookup counters are a cache and statistics and stay.
 	void power_on();
+	// A savestate replaced the 4 KB of TMEM: take over its palette.
+	void tmem_restored(const uint8_t *tmem);
 	// Start of one TMEM load iteration, before it is decomposed for upload.
 	void tmem_load_begin(unsigned tile);
 	// The same iteration once decomposed: tmem_address is where it writes TMEM
@@ -364,6 +368,10 @@ private:
 		// that hash still matches, since the Rice key does not cover them all.
 		uint64_t jabo_source_hash = 0;
 		uint64_t indexed_palette_hash = 0;
+		// The palette entries upload_checksum64 covers, 0 for a key without a
+		// palette, and the tlut_serial it was last known to match.
+		uint32_t tlut_serial = 0;
+		uint16_t palette_entries = 0;
 		detail::HiresCI4PaletteBinding ci4_palette;
 		// The key or live admission depended on qualified LoadTile source rows.
 		bool source_layout_binding = false;
@@ -380,6 +388,8 @@ private:
 	uint8_t tlut_shadow[512] = {};
 	uint8_t tlut_tmem_shadow[2048] = {};
 	bool tlut_shadow_valid = false;
+	// Counts the changes of tlut_shadow's contents.
+	uint32_t tlut_serial = 0;
 	uint64_t hires_lookup_total = 0;
 	uint64_t hires_lookup_hits = 0;
 	uint64_t hires_lookup_misses = 0;

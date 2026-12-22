@@ -487,6 +487,17 @@ a task does and is a separate decision.
 
 ## Resolved
 
+### A menu entry in another entry's colours
+
+Status: resolved 2026-12-23.
+
+Resident Evil 2's title menu drew NEW GAME as brightly as the selected entry
+with a pack that has one image per palette. The game loads the texels first and
+their palette second. The replacement was looked up at the first step, under the
+palette of the texture before, and kept. A hit is now looked up again at the
+draw when the palette changed in between. A savestate also hands its palette to
+the lookup, which until then kept the palette from before the load.
+
 ### Opaque objects lost pieces where the pack is transparent
 
 Status: resolved 2026-12-22.

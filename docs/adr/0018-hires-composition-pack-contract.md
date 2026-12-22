@@ -1,6 +1,6 @@
 # ADR-0018: Replaced-draw composition follows the HLE pack contract (cutout kill, alpha kill, view-keyed serving)
 
-- Status: Accepted, amended (latest 2026-12-11)
+- Status: Accepted, amended (latest 2026-12-22)
 - Date: 2026-06-13
 
 ## Context
@@ -106,6 +106,16 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    this bit when a replacement actually sampled alpha zero. The CPU bit is
    enabled only with a replacement provider attached, and the shader check is
    compiled only into hi-res variants. Native passes remain unchanged.
+
+   *Combined alpha rule (2026-12-22):* also preserve the pixel when the draw is
+   under the alpha kill (rule 2) and no texture reaches its RGB. Textures then
+   only shape the alpha, and rule 2 already drops every pixel whose combined
+   alpha is empty, so one empty sample must not decide alone. Ocarina of Time's
+   name-entry letters fade between two glyph masks,
+   `alpha = (T1 - T0) * PRIM_LOD_FRAC + T0` with `RGB = PRIM`. At a fraction of
+   zero T1 is invisible, yet its empty texels cut holes in the letter from T0.
+   Draws whose RGB reads a texture keep the cutout, since packs store black
+   under transparent texels.
 
 2. **HLE alpha kill** (RASTERIZATION_HIRES_ALPHA_KILL_BIT): draws that
    sample a replaced texture and whose final blend cycle is a

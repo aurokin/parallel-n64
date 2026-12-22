@@ -487,6 +487,22 @@ a task does and is a separate decision.
 
 ## Resolved
 
+### Letters lost pieces under a texture nobody sees
+
+Status: resolved 2026-12-22.
+
+With a pack on, Ocarina of Time's name-entry letters
+were full of holes ("P" was only its stem). Each letter fades between two glyph
+textures, and at rest the second one (a Japanese character) has weight zero. The
+replacement cutout still discarded a pixel wherever that invisible character was
+empty, so a letter survived only where both had ink. "U", paired with a blank
+that no pack replaces, was whole.
+
+When a draw blends by its combined alpha and no texture reaches its RGB, that
+alpha now decides (ADR-0018, combined alpha rule). The fix is on the CPU side;
+no shader changed. `emu.unit.hires_cutout_policy` holds the captured draw, the
+fade halfway, and the draws that keep the cutout.
+
 ### CI replacements that name half of the key never appeared
 
 Status: resolved 2026-12-22.

@@ -168,6 +168,22 @@ inline bool visible_rgb_term(const StaticRasterizationState &state,
 	return false;
 }
 
+// The texel slots this draw samples (bit 0 TEXEL0, bit 1 TEXEL1), or 0 when an
+// empty replacement sample would not reach the combiner as RGBA zero.
+inline unsigned empty_combiner_samples(StaticRasterizationFlags flags)
+{
+	if ((flags & (RASTERIZATION_FILL_BIT | RASTERIZATION_COPY_BIT | RASTERIZATION_CONVERT_ONE_BIT)) != 0)
+		return 0;
+	unsigned samples = ((flags & RASTERIZATION_USES_TEXEL0_BIT) != 0 ? 1u : 0u) |
+	                   ((flags & (RASTERIZATION_USES_TEXEL1_BIT | RASTERIZATION_USES_PIPELINED_TEXEL1_BIT)) != 0 ? 2u : 0u);
+	// Conversion can turn an empty RGBA sample into a nonzero combiner input.
+	if ((flags & RASTERIZATION_SAMPLE_MODE_BIT) == 0 &&
+	    (((samples & 1) != 0 && (flags & RASTERIZATION_BILERP_0_BIT) == 0) ||
+	     ((samples & 2) != 0 && (flags & (RASTERIZATION_TLUT_BIT | RASTERIZATION_BILERP_1_BIT)) == 0)))
+		return 0;
+	return samples;
+}
+
 }
 
 // Evaluate normalized muxes at draw enqueue, using the constants uploaded for
@@ -181,21 +197,11 @@ inline bool hires_cutout_preserves_surface(const StaticRasterizationState &state
                                            const ConstantCombinerInputs (&constants)[2], bool replacements_enabled)
 {
 	using namespace HiresCutout;
-	if (!replacements_enabled)
-		return false;
-	const auto flags = state.flags;
-	if ((flags & (RASTERIZATION_FILL_BIT | RASTERIZATION_COPY_BIT | RASTERIZATION_CONVERT_ONE_BIT)) != 0)
-		return false;
-	const bool multi = (flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0;
-	unsigned samples = ((flags & RASTERIZATION_USES_TEXEL0_BIT) != 0 ? 1u : 0u) |
-	                   ((flags & (RASTERIZATION_USES_TEXEL1_BIT | RASTERIZATION_USES_PIPELINED_TEXEL1_BIT)) != 0 ? 2u : 0u);
+	const unsigned samples = replacements_enabled ? empty_combiner_samples(state.flags) : 0;
 	if (samples == 0)
 		return false;
-	// Conversion can turn an empty RGBA sample into a nonzero combiner input.
-	if ((flags & RASTERIZATION_SAMPLE_MODE_BIT) == 0 &&
-	    (((samples & 1) != 0 && (flags & RASTERIZATION_BILERP_0_BIT) == 0) ||
-	     ((samples & 2) != 0 && (flags & (RASTERIZATION_TLUT_BIT | RASTERIZATION_BILERP_1_BIT)) == 0)))
-		return false;
+	const auto flags = state.flags;
+	const bool multi = (flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0;
 
 	Value first_alpha = multi ? alpha_cycle(state.combiner[0].alpha, constants[0], {}, 0, false) : Value{};
 	Value final_alpha = alpha_cycle(state.combiner[1].alpha, constants[1], first_alpha, 1, multi);
@@ -220,6 +226,30 @@ inline bool hires_cutout_preserves_surface(const StaticRasterizationState &state
 				surface = final.symbol == 0 ? expand(final.literal) > 0 : visible_rgb_term(state, constants, channel);
 		}
 		if (!surface)
+			return false;
+	}
+	return true;
+}
+
+// For draws under the HLE alpha kill, whose blend already drops every pixel
+// with an empty combined alpha. When no texture reaches RGB, textures only
+// shape that alpha, so the combined value decides and one empty sample must
+// not: a cross-fade between two masks (Ocarina's name-entry letters, TEXEL1
+// faded out over TEXEL0) keeps the mask it shows where the other is empty. RGB
+// that depends on a texture keeps the cutout, because packs store black under
+// transparent texels.
+inline bool hires_combined_alpha_decides(const StaticRasterizationState &state,
+                                         const ConstantCombinerInputs (&constants)[2])
+{
+	using namespace HiresCutout;
+	if (empty_combiner_samples(state.flags) == 0)
+		return false;
+	const bool multi = (state.flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0;
+	Value first_alpha = multi ? alpha_cycle(state.combiner[0].alpha, constants[0], {}, 0, false) : Value{};
+	for (unsigned channel = 0; channel < 3; channel++)
+	{
+		Value first = multi ? rgb_cycle(state.combiner[0].rgb, constants[0], {}, {}, channel, 0, 0, false) : Value{};
+		if (rgb_cycle(state.combiner[1].rgb, constants[1], first, first_alpha, channel, 1, 0, multi).textures != 0)
 			return false;
 	}
 	return true;

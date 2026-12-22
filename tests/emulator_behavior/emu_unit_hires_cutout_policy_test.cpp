@@ -266,5 +266,34 @@ int main()
 		}
 	}
 
-	std::cout << "emu_unit_hires_cutout_policy_test: PASS (" << cases.size() << " cutout cases; 8 NOISE rows)\n";
+	// Draws under the alpha kill: does the combined alpha decide, or one empty sample?
+	const auto fade = alpha(2, 1, 6, 1); // (TEXEL1 - TEXEL0) * constant + TEXEL0
+	const unsigned both = RASTERIZATION_MULTI_CYCLE_BIT | RASTERIZATION_USES_TEXEL0_BIT | RASTERIZATION_USES_TEXEL1_BIT;
+	std::vector<Case> blends;
+	auto two_cycle = [&](const char *name, bool decides, CombinerInputsRGB color, CombinerInputsAlpha opacity) {
+		Case test = single(name, decides, rgb(8, 8, 16, 0), alpha(7, 7, 7, 0), both);
+		test.state.combiner[0] = {color, opacity};
+		blends.push_back(test);
+	};
+	two_cycle("Ocarina name-entry letters: constant RGB, faded masks", true, rgb(8, 8, 16, 3), fade);
+	two_cycle("the same letters halfway through the fade", true, rgb(8, 8, 16, 3), fade);
+	blends.back().constants[0].mul[3] = 128;
+	two_cycle("cross-faded pictures keep the cutout", false, rgb(2, 1, 10, 1), fade);
+	two_cycle("RGB that reads the faded alpha keeps the cutout", false, rgb(8, 8, 16, 3), fade);
+	blends.back().state.combiner[1].rgb = rgb(3, 8, 7, 7);
+	blends.back().constants[1].muladd[0] = 255;
+	two_cycle("converted samples keep the cutout", false, rgb(8, 8, 16, 3), fade);
+	blends.back().state.flags |= RASTERIZATION_CONVERT_ONE_BIT;
+	blends.push_back(single("shaded RGB, texture alpha", true, rgb(8, 8, 16, 4), alpha(7, 7, 7, 1)));
+	blends.push_back(single("ordinary sprite keeps the cutout", false, rgb(8, 8, 16, 1), alpha(7, 7, 7, 1)));
+	for (const auto &test : blends)
+	{
+		if (detail::hires_combined_alpha_decides(test.state, test.constants) != test.preserves)
+		{
+			std::cerr << "FAIL: " << test.name << " expected " << test.preserves << '\n';
+			return EXIT_FAILURE;
+		}
+	}
+
+	std::cout << "emu_unit_hires_cutout_policy_test: PASS (" << cases.size() << " cutout cases; " << blends.size() << " blended cases; 8 NOISE rows)\n";
 }

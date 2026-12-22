@@ -1642,7 +1642,8 @@ StaticRasterizationFlags HiresDrawBinding::raster_flags(const StaticRasterizatio
                                                         const ConstantCombinerInputs (&constants)[2]) const
 {
 	StaticRasterizationFlags flags = 0;
-	if (detail::hires_cutout_preserves_surface(normalized, constants, replacements_attached))
+	if (detail::hires_cutout_preserves_surface(normalized, constants, replacements_attached) ||
+	    (alpha_kill && detail::hires_combined_alpha_decides(normalized, constants)))
 	{
 		flags |= RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT;
 		// The bit only matters where a replaced texel can come back empty.

@@ -292,9 +292,24 @@ interpreter with the game's divisor recorded:
 The other settings only move the update within the field. The floor makes a
 zero impossible as long as the loop waits for its task.
 
-**What removes it.** RDP time worked out from the command stream. That is part
-of the RDP busy time decision 6 already puts in the epoch. When a graphics task
-takes as long as its commands need, the table and `RDP_FLOOR_INT` go.
+**What removes it.** RDP time worked out from the command stream, together
+with the CPU cost of decision 7. RDP time alone is not enough: the game goes on
+computing while the RDP draws, so the two overlap instead of adding up. This
+was measured with a throwaway estimate of the drawing time (pixels by cycle
+type and memory traffic, not calibrated against a console; it averages 0.56
+field per picture and never reaches one). In place of the floor, over the same
+opening, two load offsets each:
+
+| Drawing time as estimated, with | Zero divisors per run |
+|---------------------------------|-----------------------|
+| nothing else | 2 and 1 |
+| `pi` | 3 and 1 |
+| the CPU cost model | 1 and 0 |
+| `pi` and the CPU cost model | 0 and 0 |
+
+Twice the estimate gave none either, alone or with both, in one run each. So
+the table and `RDP_FLOOR_INT` go when the opening passes this check without
+them, not merely when RDP time lands.
 
 **Correction.** The 2026-12-14 amendment gave Donkey Kong 64's blank screen
 under the PI alone as an example of the RSP giving up first. With the boot load

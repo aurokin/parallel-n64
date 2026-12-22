@@ -55,7 +55,7 @@ static const uint64_t lut_delaysi[][2] = {
 
 /* Titles whose graphics tasks are not reported drawn until one video field
  * after they start (rdp_graphics_task_started). A temporary exception to
- * ADR-0026 decision 5, to go when RDP time is modelled.
+ * ADR-0026 decision 5, which also says what removes it.
  *
  * Donkey Kong 64 waits for its task, then divides by the fields since the last
  * update with the divide-by-zero exception enabled. With a task that takes no

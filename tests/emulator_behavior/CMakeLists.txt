@@ -344,8 +344,15 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
   set_tests_properties(emu.unit.cxd4_vector_unit PROPERTIES TIMEOUT 60)
 endif()
 
-# paraLLEl-RSP's JIT (asmjit) is built here for x86_64 only.
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+# paraLLEl-RSP's JIT (asmjit) on the hosts it has a backend for.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(parallel_rsp_simd_options "")   # NEON, through SSE2NEON.h
+    set(parallel_rsp_simd_definitions "")
+  else()
+    set(parallel_rsp_simd_options -msse2)
+    set(parallel_rsp_simd_definitions ARCH_MIN_SSE2)
+  endif()
   include("${CMAKE_SOURCE_DIR}/third_party/asmjit/asmjit.cmake")
   set(parallel_rsp_dir "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-paraLLEl")
   file(GLOB parallel_rsp_core_sources "${parallel_rsp_dir}/rsp/*.cpp")
@@ -366,8 +373,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
     "${CMAKE_SOURCE_DIR}/libretro-common/include")
   target_compile_definitions(emu_unit_parallel_rsp_halt_gate_test PRIVATE
-    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2)
-  target_compile_options(emu_unit_parallel_rsp_halt_gate_test PRIVATE -msse2 -fcommon)
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions})
+  target_compile_options(emu_unit_parallel_rsp_halt_gate_test PRIVATE ${parallel_rsp_simd_options} -fcommon)
   target_link_libraries(emu_unit_parallel_rsp_halt_gate_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.parallel_rsp_halt_gate COMMAND emu_unit_parallel_rsp_halt_gate_test)
   set_tests_properties(emu.unit.parallel_rsp_halt_gate PROPERTIES TIMEOUT 10)
@@ -386,8 +393,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     "${CMAKE_SOURCE_DIR}/libretro-common/include"
     "${CMAKE_SOURCE_DIR}/libretro")
   target_compile_definitions(emu_unit_rsp_state_roundtrip_test PRIVATE
-    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
-  target_compile_options(emu_unit_rsp_state_roundtrip_test PRIVATE -msse2 -fcommon)
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_state_roundtrip_test PRIVATE ${parallel_rsp_simd_options} -fcommon)
   target_link_libraries(emu_unit_rsp_state_roundtrip_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_state_roundtrip COMMAND emu_unit_rsp_state_roundtrip_test)
   set_tests_properties(emu.unit.rsp_state_roundtrip PROPERTIES TIMEOUT 10)
@@ -409,8 +416,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     "${CMAKE_SOURCE_DIR}/libretro-common/include"
     "${CMAKE_SOURCE_DIR}/libretro")
   target_compile_definitions(emu_unit_rsp_jit_differential_test PRIVATE
-    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
-  target_compile_options(emu_unit_rsp_jit_differential_test PRIVATE -msse2 -fcommon -O2)
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_jit_differential_test PRIVATE ${parallel_rsp_simd_options} -fcommon -O2)
   target_link_libraries(emu_unit_rsp_jit_differential_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_jit_differential COMMAND emu_unit_rsp_jit_differential_test)
   set_tests_properties(emu.unit.rsp_jit_differential PROPERTIES TIMEOUT 120)
@@ -429,8 +436,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     "${CMAKE_SOURCE_DIR}/libretro-common/include"
     "${CMAKE_SOURCE_DIR}/libretro")
   target_compile_definitions(emu_unit_rsp_stall_timing_test PRIVATE
-    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
-  target_compile_options(emu_unit_rsp_stall_timing_test PRIVATE -msse2 -fcommon -O2)
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_stall_timing_test PRIVATE ${parallel_rsp_simd_options} -fcommon -O2)
   target_link_libraries(emu_unit_rsp_stall_timing_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_stall_timing COMMAND emu_unit_rsp_stall_timing_test)
   set_tests_properties(emu.unit.rsp_stall_timing PROPERTIES TIMEOUT 60)
@@ -459,9 +466,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
       "${CMAKE_SOURCE_DIR}/libretro-common/include"
       "${CMAKE_SOURCE_DIR}/libretro")
     target_compile_definitions(emu_unit_${charge_test}_test PRIVATE
-      PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__
+      PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__
       RSP_CHARGE_TEST_HOOKS)
-    target_compile_options(emu_unit_${charge_test}_test PRIVATE -msse2 -fcommon -O2)
+    target_compile_options(emu_unit_${charge_test}_test PRIVATE ${parallel_rsp_simd_options} -fcommon -O2)
     target_link_libraries(emu_unit_${charge_test}_test PRIVATE emu_asmjit pthread)
   endforeach()
   add_test(NAME emu.unit.rsp_charge_cache COMMAND emu_unit_rsp_charge_cache_test)
@@ -483,8 +490,8 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     "${CMAKE_SOURCE_DIR}/libretro-common/include"
     "${CMAKE_SOURCE_DIR}/libretro")
   target_compile_definitions(emu_unit_rsp_run_mode_semantics_test PRIVATE
-    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ARCH_MIN_SSE2 __LIBRETRO__)
-  target_compile_options(emu_unit_rsp_run_mode_semantics_test PRIVATE -msse2 -fcommon)
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_run_mode_semantics_test PRIVATE ${parallel_rsp_simd_options} -fcommon)
   target_link_libraries(emu_unit_rsp_run_mode_semantics_test PRIVATE emu_asmjit pthread)
   add_test(NAME emu.unit.rsp_run_mode_semantics COMMAND emu_unit_rsp_run_mode_semantics_test)
   set_tests_properties(emu.unit.rsp_run_mode_semantics PROPERTIES TIMEOUT 30)

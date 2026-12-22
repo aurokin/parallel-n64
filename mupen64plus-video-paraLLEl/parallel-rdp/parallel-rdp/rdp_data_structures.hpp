@@ -87,8 +87,8 @@ enum StaticRasterizationFlagBits
 	RASTERIZATION_NEED_NOISE_BIT = 1 << 28,
 	RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT = 1 << 29,
 	RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT = 1 << 30,
-	// An empty replacement sample does not erase the pixel: it leaves a texture-free
-	// surface, or the combined alpha decides (ADR-0018).
+	// An empty replacement sample does not erase the pixel: the draw never reads
+	// texture alpha, or its combined alpha decides (ADR-0018).
 	RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT = 1u << 31
 };
 using StaticRasterizationFlags = uint32_t;

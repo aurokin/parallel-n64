@@ -61,8 +61,8 @@ Three class-level rules, all hi-res-gated (feature-off provably inert,
 ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
 
 1. **Cutout kill** (shaders/texture.h + shading.h): if a sampled
-   replacement texel has filtered alpha == 0, reject the pixel unless the
-   general surface rule below preserves it (`hires_replacement_cutout` ->
+   replacement texel has filtered alpha == 0, reject the pixel unless one of
+   the two rules below keeps it (`hires_replacement_cutout` ->
    shade_pixel returns false). The
    alpha-weighted RGB filter (ADR-0010 rule 2) guarantees filtered alpha
    is 0 iff every contributing tap is transparent, so the kill region is
@@ -71,51 +71,57 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
 
    This fixed the dark-box/black-oval/blob family.
 
-   *General surface rule (2026-10-31):* preserve the pixel when the normalized
-   combiner, evaluated with the empty replacement sample set to `(0,0,0,0)`,
-   leaves a texture-free RGB term that can survive the output clamp and every
-   alpha consumer is texture-independent. Check final-cycle alpha for blending and coverage;
-   follow COMBINED back through cycle 0. When alpha compare is enabled, also
-   check cycle 0's alpha reference in two-cycle mode. Alpha independence is
-   evaluated before replacing the texel with zero, with dead arithmetic terms
-   eliminated. Equal normalized constant selectors are not enough to establish
-   cancellation: compare their resolved per-draw values.
+   *Surface rule (2026-10-31, simplified 2026-12-22):* keep the pixel when no
+   texture reaches an alpha the draw consumes. The consumed alphas are the
+   final cycle's, which blends and scales coverage, and with alpha compare on
+   also cycle 0's reference. The console never looks at such a texture's alpha,
+   and an HLE renderer blends it by the same combined alpha, so an empty texel
+   says nothing about the pixel. RGB plays no part.
 
-   A surviving term may be SHADE, a nonzero constant (including ONE), or
-   texture-free arithmetic. An all-zero RGB result is not a surface: ordinary
-   sprites with TEXEL0 RGB and SHADE alpha remain cutouts, as do product-only
-   redraw effects. This distinction matters because packs store black RGB
-   under transparent texels. Decals that reveal their shaded surface and biased
-   intensity materials that retain a shaded color are consequences of the same
-   rule; neither needs a mux-shape exception.
+   The rule first also asked for a texture-free RGB term, to keep the black
+   that packs store under transparent texels off the screen. That cut holes in
+   opaque objects: Batman Beyond draws its figures and pillars with a lit
+   texture and a constant alpha of one, and its pack is transparent where the
+   game's palette is.
 
-   The CPU performs conservative symbolic reduction at draw enqueue, using the
-   normalized mux and the same resolved constants uploaded to the combiner.
-   Fixed-point rounding and nine-bit conversion follow the shader. A symbolic
-   texture-free term must also produce non-black output at a valid numeric
-   witness (input corners and midtones, with NOISE restricted to its eight
-   shader encodings); a positive interval bound alone
-   is insufficient. This proof is conservative: unproven terms retain the
-   authored cutout rather than widening preservation. The evaluator checks
-   each sampled physical input separately (including TEXEL1-only and
-   pipelined use), tracks the two-cycle texel swap, and rejects any residual
-   texture dependency. Checking samples separately prevents one empty sample
-   from hiding a live dependency on another. Conversion remains conservative
-   because an empty RGBA sample need not stay zero after conversion. The result
-   is carried by `RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT`; the shader only checks
-   this bit when a replacement actually sampled alpha zero. The CPU bit is
-   enabled only with a replacement provider attached, and the shader check is
-   compiled only into hi-res variants. Native passes remain unchanged.
-
-   *Combined alpha rule (2026-12-22):* also preserve the pixel when the draw is
+   *Combined alpha rule (2026-12-22):* also keep the pixel when the draw is
    under the alpha kill (rule 2) and no texture reaches its RGB. Textures then
    only shape the alpha, and rule 2 already drops every pixel whose combined
    alpha is empty, so one empty sample must not decide alone. Ocarina of Time's
    name-entry letters fade between two glyph masks,
    `alpha = (T1 - T0) * PRIM_LOD_FRAC + T0` with `RGB = PRIM`. At a fraction of
    zero T1 is invisible, yet its empty texels cut holes in the letter from T0.
-   Draws whose RGB reads a texture keep the cutout, since packs store black
-   under transparent texels.
+
+   What an empty replacement texel does to each kind of draw.
+   `emu.unit.hires_cutout_policy` holds at least one case per row:
+
+   | Draw | Empty texel | Why |
+   |---|---|---|
+   | Texture in RGB only; alpha is ONE, a constant or SHADE | kept | Nothing reads the texture's alpha |
+   | Texture alpha selected but cancelled, or in a first cycle nobody reads | kept | It has no effect on the pixel |
+   | Alpha compare on a texture-free alpha | kept | The compare does not see the texture |
+   | Textures shape only the alpha, blended over memory | combined alpha decides | Rule 2 drops the pixel when the result is empty |
+   | Sprite: RGB and alpha from one texture | cut | The pack marks "nothing here", and the HLE blend shows nothing |
+   | Redraw effect: `T0 * T1 * SHADE` with a texture alpha | cut | Without force_blend the RDP would write the product as black |
+   | Alpha compare on a texture alpha, in either cycle | cut | The console rejects an empty texel too |
+   | Coverage multiplied by a texture alpha | cut | The console's coverage becomes zero too |
+   | Texture alpha selected, but the render mode replaces it with coverage | cut | **Open:** the console draws these pixels. Keeping them restores the torso of Carnivale's player character, but gives Paper Mario's leaves and beams black edges |
+   | Two pictures cross-faded in RGB and alpha | cut where either is empty | **Not shown to be right:** the other picture may still be visible |
+   | Two textures in RGB, alpha from one | cut where either is empty | **Not shown to be right:** the empty one's alpha may be unread |
+   | Inverted texture alpha (`1 - T0`) | cut | **Not shown to be right:** the combined alpha is full there |
+   | Copy and fill pipes | outside this rule | They bypass the combiner; copy keeps its alpha-bit test |
+
+   Mux inputs are followed symbolically at draw enqueue, with the constants
+   uploaded for the draw: equal selectors with different resolved constants do
+   not cancel, products by zero do, and COMBINED is followed back through cycle
+   0 with the two-cycle texel swap. Anything not proven texture-free counts as
+   read. The result is carried by `RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT`; the
+   shader only checks it when a replacement sampled alpha zero. The bit is set
+   only with a replacement provider attached and the check is compiled only into
+   hi-res variants, so native passes are unchanged.
+
+   *Known limit:* the loader clears RGB under fully transparent texels, so a
+   kept pixel is black there even when the pack stored a colour.
 
 2. **HLE alpha kill** (RASTERIZATION_HIRES_ALPHA_KILL_BIT): draws that
    sample a replaced texture and whose final blend cycle is a

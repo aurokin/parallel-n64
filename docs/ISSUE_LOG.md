@@ -487,6 +487,19 @@ a task does and is a separate decision.
 
 ## Resolved
 
+### Opaque objects lost pieces where the pack is transparent
+
+Status: resolved 2026-12-22.
+
+With a pack on, Batman Beyond's figures and dark pillars had holes. The game
+draws them opaque: the texture reaches only the colour, and the combined alpha
+is a constant one. The pack stores alpha zero where the original palette entry
+was transparent, and the replacement cutout discarded those pixels.
+
+A texture's alpha now cuts only when the draw reads it (ADR-0018, surface rule,
+which has a table of every draw kind). The fix is on the CPU side; no shader
+changed. `emu.unit.hires_cutout_policy` has a case per kind.
+
 ### Letters lost pieces under a texture nobody sees
 
 Status: resolved 2026-12-22.

@@ -245,7 +245,7 @@ unsigned int cpu_time_engine(unsigned int emumode)
 {
    if (!cpu_time_settings.requested || emumode == CORE_PURE_INTERPRETER)
       return emumode;
-   return BJIT_CHARGES_CPU_TIME ? R4300_EMUMODE_BLOCK_JIT : CORE_PURE_INTERPRETER;
+   return R4300_EMUMODE_BLOCK_JIT;
 }
 
 unsigned int cpu_time_count_step(void)

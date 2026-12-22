@@ -13,15 +13,15 @@
  *
  * Engines. The pure interpreter is the definition: it calls
  * cpu_time_instruction() before each instruction it executes. The block JIT
- * on x86-64 settles what an instruction's word and its neighbours decide
- * when it compiles a block and leaves the rest to a few inline tests
+ * settles what an instruction's word and its neighbours decide when it
+ * compiles a block and leaves the rest to a few inline tests
  * (bjit.c, plan_costs, on cpu_time_private.h); code it cannot do that for,
  * uncached code above all, makes the same calls as the interpreter. Either
  * way Count and the model's saved state are the interpreter's wherever they
- * can be seen, which the fuzzer checks (emu.unit.cpu_time_fuzz_*). The cached interpreter and new_dynarec do not charge
- * the model: under the switch the core runs the block JIT, or the pure
- * interpreter when that is the engine asked for or the host's block JIT
- * backend does not charge (cpu_time_engine).
+ * can be seen, which the fuzzer checks (emu.unit.cpu_time_fuzz_*). The
+ * cached interpreter and new_dynarec do not charge the model: under the
+ * switch the core runs the block JIT, or the pure interpreter when that is
+ * the engine asked for (cpu_time_engine).
  *
  * Time. The model counts whole PClock cycles; Count is one tick per two.
  * cpu_time_fold() gives Count the cycles charged since the last fold and
@@ -132,8 +132,7 @@ const char *cpu_time_parameter_name(unsigned index);
 
 /* The R4300Emulator mode to run for the mode the frontend asked for. With
  * the switch off, that mode. With it on: the pure interpreter if asked for,
- * otherwise the block JIT where its host backend charges the model, and the
- * pure interpreter elsewhere. */
+ * otherwise the block JIT. */
 unsigned int cpu_time_engine(unsigned int emumode);
 
 /* Power-on: every cache line invalid, an empty write buffer and pipeline,

@@ -24,19 +24,11 @@
 /* The R4300Emulator value (and init_r4300 mode) that selects this engine. */
 #define R4300_EMUMODE_BLOCK_JIT 4
 
-/* Whether host code made for this host reports to the cost model
- * (bjit_insn.charge). The x86-64 backend does; the AArch64 backend does not
- * yet, so there the model's blocks run through the interpreter and
- * cpu_time_engine() picks the pure interpreter outright. Where no backend is
- * built, blocks run through the interpreter anyway, which reports. */
-#if defined(__aarch64__) || defined(_M_ARM64)
-#define BJIT_CHARGES_CPU_TIME 0
-#else
-#define BJIT_CHARGES_CPU_TIME 1
-#endif
-/* Whether it can also add the model's cycles inline (BJIT_CODE_COSTED). A
- * build with the diagnostic instrument needs every report. */
-#if (defined(__x86_64__) || defined(_M_X64)) && !defined(CPU_TIMING_INSTRUMENT)
+/* Whether host code can add the cost model's cycles inline
+ * (BJIT_CODE_COSTED), which every backend does. A build with the diagnostic
+ * instrument needs every report. Where no backend is built, blocks run
+ * through the interpreter, which reports. */
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)) && !defined(CPU_TIMING_INSTRUMENT)
 #define BJIT_COSTS_INLINE 1
 #else
 #define BJIT_COSTS_INLINE 0

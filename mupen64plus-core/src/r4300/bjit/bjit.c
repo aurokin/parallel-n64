@@ -1338,14 +1338,6 @@ void bjit_init(void)
       chain_table[i].code = NULL;
    }
 
-   if (charging && !BJIT_CHARGES_CPU_TIME)
-   {
-      native = 0;
-      if (bjit_config.native)
-         DebugMessage(M64MSG_WARNING, "Block JIT: this host's backend does not report to the CPU cost model, "
-               "running blocks through the interpreter");
-      return;
-   }
    native = bjit_config.native && bjit_backend_init(&env);
    if (bjit_config.native && !native)
       DebugMessage(M64MSG_WARNING, "Block JIT: no host backend, running blocks through the interpreter");

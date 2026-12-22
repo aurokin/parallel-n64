@@ -370,9 +370,11 @@ m64p_error main_init(void)
          vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype),
          g_ddrom, g_ddrom_size, g_dd_disk, g_dd_disk_size);
 
-   /* It has no flash chip, whose part of the save file holds all 96 KiB. */
+   /* These have no flash chip, whose part of the save file holds them. */
    if (ROM_SETTINGS.savetype == SRAM_96KB)
       attach_banked_sram(&g_dev.pi.sram, saved_memory.flashram);
+   else if (ROM_SETTINGS.savetype == SRAM_128KB)
+      attach_large_sram(&g_dev.pi.sram, saved_memory.flashram);
    /* The one cartridge with a clock, Animal Forest, saves to FlashRAM: the
     * clock's setting goes in the SRAM part of the save file. */
    if (ROM_SETTINGS.savetype == FLASH_RAM)

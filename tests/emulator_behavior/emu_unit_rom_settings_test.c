@@ -151,6 +151,16 @@ int main(void)
    /* Loading an unknown ROM after patched titles must reset timing and memory. */
    expect_header("NZZE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    assert(!romdatabase_lookup(NULL, 0x123456789ABCDEF0ULL, &result));
+   /* Homebrew says in its header what it saves to; the low half of the byte
+    * has other flags, and values it does not define change nothing. */
+   expect_header("NEDE", 0x13, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
+   expect_header("NEDE", 0x20, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 2);
+   expect_header("NEDE", 0x32, 0x123456789ABCDEF0ULL, SRAM, 2, 0, 0);
+   expect_header("NEDE", 0x40, 0x123456789ABCDEF0ULL, SRAM_96KB, 2, 0, 0);
+   expect_header("NEDE", 0x51, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 4);
+   expect_header("NEDE", 0x60, 0x123456789ABCDEF0ULL, SRAM_128KB, 2, 0, 0);
+   expect_header("NEDE", 0x01, 0x123456789ABCDEF0ULL, NONE, 2, 0, 0);
+   expect_header("NEDE", 0x70, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    /* Iggy's CRC is duplicated in the catalog, so it cannot resolve alone. */
    assert(!romdatabase_lookup(NULL, 0xE616B5BCC9658B88ULL, &result));
    expect_eeprom();

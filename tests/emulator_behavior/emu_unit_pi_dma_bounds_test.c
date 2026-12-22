@@ -114,6 +114,35 @@ static void banked_sram(void)
         assert(chip[SRAM_BANKED_SIZE + i] == 0xee);
 }
 
+/* Homebrew's 128 KiB chip answers in one piece, and nothing answers past it. */
+static void large_sram(void)
+{
+    static struct pi_controller pi;
+    static struct ri_controller ri;
+    static uint8_t chip[SRAM_LARGE_SIZE + 16];
+    uint8_t* bytes = (uint8_t*)ram;
+    unsigned i;
+
+    pi.ri = &ri;
+    ri.rdram.dram = ram;
+    ri.rdram.dram_size = 0x800000;
+    init_sram(&pi.sram, NULL, ignore_save, NULL);
+    attach_large_sram(&pi.sram, chip);
+    memset(chip, 0xee, sizeof(chip));
+
+    memset(bytes + 0x1000, 0x21, 0x100);
+    sram_dma(&pi, PI_RD_LEN_REG, 0x08000000 + SRAM_LARGE_SIZE - 0x80, 0x1000, 0x100);
+    for (i = 0; i < 0x80; ++i)
+        assert(chip[SRAM_LARGE_SIZE - 0x80 + i] == 0x21);
+    for (i = 0; i < 16; ++i)
+        assert(chip[SRAM_LARGE_SIZE + i] == 0xee);
+
+    memset(bytes + 0x1000, 0, 0x100);
+    sram_dma(&pi, PI_WR_LEN_REG, 0x08000000 + SRAM_LARGE_SIZE - 0x80, 0x1000, 0x80);
+    for (i = 0; i < 0x80; ++i)
+        assert(bytes[0x1000 + i] == 0x21);
+}
+
 int main(void)
 {
     struct pi_controller* pi = &g_dev.pi;
@@ -206,5 +235,6 @@ int main(void)
     assert(((uint8_t*)ram)[1 ^ S8] == 'e');
     assert(((uint8_t*)ram)[2 ^ S8] == 0x5a);
     banked_sram();
+    large_sram();
     return 0;
 }

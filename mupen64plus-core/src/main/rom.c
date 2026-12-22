@@ -327,6 +327,20 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
    return 1;
 }
 
+/* The homebrew header (n64brew: "Advanced Homebrew ROM Header") has "ED" for a
+ * game code, and the save chip the program expects in the high half of its
+ * version byte. */
+static void homebrew_savetype(const unsigned char *header, unsigned char *savetype)
+{
+   static const unsigned char types[] = {
+      NONE, EEPROM_4KB, EEPROM_16KB, SRAM, SRAM_96KB, FLASH_RAM, SRAM_128KB
+   };
+   const unsigned type = header[0x3f] >> 4;
+
+   if (header[0x3c] == 'E' && header[0x3d] == 'D' && type < sizeof(types))
+      *savetype = types[type];
+}
+
 m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 {
 #include "rom_luts.c"
@@ -576,8 +590,13 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
          count_per_op = database.countperop;
       ROM_PARAMS.disableextramem = database.disableextramem;
    }
-   else if (patch_applied)
-      strcpy(ROM_SETTINGS.goodname, ROM_PARAMS.headername);
+   else
+   {
+      if (patch_applied)
+         strcpy(ROM_SETTINGS.goodname, ROM_PARAMS.headername);
+      if (!cartridge_save_matched)
+         homebrew_savetype(g_rom, &ROM_SETTINGS.savetype);
+   }
 
    DebugMessage(M64MSG_INFO, "CountPerOp set to %u.", count_per_op);
    DebugMessage(M64MSG_INFO, "Save type: %u; DisableExtraMem: %u; ROM catalog: %s.",

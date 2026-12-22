@@ -38,12 +38,19 @@ void init_sram(struct sram* sram, void* user_data, void (*save)(void*), uint8_t*
    sram->save      = save;
    sram->data      = data;
    sram->banked    = 0;
+   sram->size      = SRAM_SIZE;
 }
 
 void attach_banked_sram(struct sram* sram, uint8_t* data)
 {
    sram->data   = data;
    sram->banked = 1;
+}
+
+void attach_large_sram(struct sram* sram, uint8_t* data)
+{
+   sram->data = data;
+   sram->size = SRAM_LARGE_SIZE;
 }
 
 /* The index in data of the byte `offset` bytes into domain 2; UINT32_MAX
@@ -53,7 +60,7 @@ static uint32_t sram_index(const struct sram* sram, uint32_t offset)
    const uint32_t bank = offset >> 18;
 
    if (!sram->banked)
-      return offset < SRAM_SIZE ? offset : UINT32_MAX;
+      return offset < sram->size ? offset : UINT32_MAX;
    return bank < 3 && (offset & 0x3ffff) < SRAM_SIZE ? bank * SRAM_SIZE + (offset & 0x3ffff) : UINT32_MAX;
 }
 

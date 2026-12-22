@@ -430,6 +430,23 @@ both; a state made with the option is refused by a core with it off while an
 RSP time slice is due, and the warning says so. Keep the option as it was
 when the state was made.
 
+Jet Force Gemini shows why (December 22): states made at "Full speed" and
+loaded at "N64 speed" end on the game's own "SP CRASHED" screen after about
+170 to 200 frames, on both RSPs, while the same 17,484-frame session played
+from power-on at "N64 speed" runs clean. At power-on the game's RSP boot
+code tests registers that the cartridge boot program leaves behind and
+patches its own entry word with the result (`0x08000440` passed,
+`0x08000443` failed, at `0x8009F250`; US version). The word reads "passed"
+with the time slice and stall timing on, and "failed" at "Full speed", with
+CXD4, and with the slice alone. One tested register has the range of the
+wait loop's counter after a 1 MiB load at cartridge-bus speed (inferred from
+the code; the register was not read). A console marked "failed" loses the
+SP interrupt of a graphics task that is resumed after a yield. At "Full
+speed" no task yields, so the mark stays without effect there; both sessions
+play to their end. In-game saves are not affected. Passing the check at
+"Full speed" would need the boot load on bus time with stall timing, which
+moves the power-on timeline of every game with that boot program.
+
 ### RSP corners without a console reference
 
 Status: open, December 16, 2026; both RSPs follow one rule in both run modes,

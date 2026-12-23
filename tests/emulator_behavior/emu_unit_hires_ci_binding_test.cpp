@@ -127,5 +127,28 @@ int main()
 	      "nonoverlapping palette write preserves the index origin");
 	check(hires_tmem_spans_overlap(0xff0, 32, 0, 8, tmem_bytes),
 	      "wrapped load invalidates the beginning of TMEM");
+
+	detail::HiresResidentLoads loads;
+	const auto load = [&](uint32_t offset, uint32_t bytes, uint32_t address) {
+		loads.overwrite(offset, bytes, tmem_bytes);
+		loads.add(offset, bytes, address, {});
+	};
+	load(0x800, 0x200, 0x21e420);
+	load(0x000, 0x800, 0x21dc20);
+	check(loads.find(0x800) && loads.find(0x800)->address == 0x21e420 &&
+	      loads.find(0x000) && loads.find(0x000)->address == 0x21dc20,
+	      "loads side by side are both resident");
+	check(!loads.find(0x100), "an offset inside a load is not where one began");
+	load(0x800, 0x100, 0x300000);
+	check(loads.find(0x800)->address == 0x300000, "a load replaces the one at its offset");
+	loads.overwrite(0x7f8, 0x10, tmem_bytes);
+	check(!loads.find(0x800) && !loads.find(0x000), "a write ends every load it touches");
+	load(0xf00, 0x200, 0x400000);
+	loads.overwrite(0x080, 8, tmem_bytes);
+	check(!loads.find(0xf00), "a load that wraps ends when its wrapped part is written");
+	for (uint32_t i = 0; i < 40; i++)
+		load(i * 8, 8, 0x500000 + i);
+	check(!loads.find(7 * 8) && loads.find(8 * 8) && loads.find(39 * 8)->address == 0x500000 + 39,
+	      "the oldest loads make room for new ones");
 	std::cout << "emu_unit_hires_ci_binding_test: PASS\n";
 }

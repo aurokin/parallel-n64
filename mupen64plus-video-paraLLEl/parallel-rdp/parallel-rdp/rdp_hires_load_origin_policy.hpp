@@ -62,5 +62,60 @@ inline bool hires_tmem_spans_overlap(uint32_t a0, uint32_t an, uint32_t b0, uint
 	       (a_wrap != 0 && b0 < a_wrap) || (b_wrap != 0 && a0 < b_wrap) ||
 	       (a_wrap != 0 && b_wrap != 0);
 }
+
+// The texture loads whose texels are still whole in TMEM, by the offset they
+// began at. A tile can be set to a load after every tile that described it has
+// moved on, as when one tile loads a texture and then its mask.
+class HiresResidentLoads
+{
+public:
+	struct Load
+	{
+		uint32_t offset = 0;
+		uint32_t bytes = 0;
+		uint32_t address = 0;
+		HiresLoadTileSource source;
+	};
+
+	// Every write to TMEM, a palette's too, ends the loads it touches.
+	void overwrite(uint32_t offset, uint32_t bytes, uint32_t tmem_bytes)
+	{
+		unsigned kept = 0;
+		for (unsigned i = 0; i < count; i++)
+			if (!hires_tmem_spans_overlap(offset, bytes, loads[i].offset, loads[i].bytes, tmem_bytes))
+				loads[kept++] = loads[i];
+		count = kept;
+	}
+
+	// Call after overwrite() for the same span. The oldest load makes room.
+	void add(uint32_t offset, uint32_t bytes, uint32_t address, const HiresLoadTileSource &source)
+	{
+		if (count == MaxLoads)
+			std::copy(loads + 1, loads + count--, loads);
+		Load &load = loads[count++];
+		load.offset = offset;
+		load.bytes = bytes;
+		load.address = address;
+		load.source = source;
+	}
+
+	const Load *find(uint32_t offset) const
+	{
+		for (unsigned i = 0; i < count; i++)
+			if (loads[i].offset == offset)
+				return &loads[i];
+		return nullptr;
+	}
+
+	void clear()
+	{
+		count = 0;
+	}
+
+private:
+	static constexpr unsigned MaxLoads = 32;
+	Load loads[MaxLoads];
+	unsigned count = 0;
+};
 }
 }

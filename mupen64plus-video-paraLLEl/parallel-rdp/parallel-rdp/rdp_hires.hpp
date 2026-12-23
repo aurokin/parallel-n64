@@ -27,6 +27,7 @@
 #include "rdp_hires_compat_view.hpp"
 #include "rdp_hires_dump.hpp"
 #include "rdp_hires_jabo_key.hpp"
+#include "rdp_hires_load_origin_policy.hpp"
 #include "rdp_hires_loader.hpp"
 #include "rdp_hires_residency_policy.hpp"
 #include "rdp_hires_strong_hash.hpp"
@@ -396,6 +397,8 @@ private:
 	TileReplacementMeta pending_bindings[Limits::MaxNumTiles] = {};
 	uint32_t hires_rdram_load_addr[Limits::MaxNumTiles] = {};
 	detail::HiresLoadTileSource hires_load_tile_source[Limits::MaxNumTiles] = {};
+	// Kept only while keying is active.
+	detail::HiresResidentLoads hires_resident_loads;
 	uint8_t tlut_shadow[512] = {};
 	uint8_t tlut_tmem_shadow[2048] = {};
 	bool tlut_shadow_valid = false;

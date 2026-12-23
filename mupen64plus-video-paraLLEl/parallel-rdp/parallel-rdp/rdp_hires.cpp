@@ -438,6 +438,7 @@ void HiresReplacement::set_dump_sink(HiresDumpSink *sink)
 			hires_load_tile_source[i] = {};
 			clear_hires_tile_binding(i);
 		}
+		hires_resident_loads.clear();
 	}
 }
 
@@ -804,6 +805,15 @@ void HiresReplacement::tile_set(unsigned tile, const TileMeta &meta)
 				break;
 			}
 		}
+		if (hires_rdram_load_addr[tile] == 0)
+		{
+			if (const auto *load = hires_resident_loads.find(meta.offset))
+			{
+				hires_rdram_load_addr[tile] = load->address;
+				hires_load_tile_source[tile] = load->source;
+				rule_counters.repoint_origin_adoptions++;
+			}
+		}
 	}
 }
 
@@ -902,6 +912,13 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 			if (is_tlut_mode)
 				load_bytes = std::max<uint32_t>(load_bytes, key_width_pixels * key_height_pixels * bpp_bytes * 4u);
 			load_bytes = std::min<uint32_t>(std::max<uint32_t>(load_bytes, 8u), tmem_bytes);
+			hires_resident_loads.overwrite(load_begin, load_bytes, tmem_bytes);
+			// 32-bit texels are split between the two halves of TMEM, which one
+			// span does not describe: such a load only ends others.
+			if (meta.size == TextureSize::Bpp32 || info.size == TextureSize::Bpp32)
+				hires_resident_loads.overwrite(load_begin ^ (tmem_bytes / 2), load_bytes, tmem_bytes);
+			else if (!is_tlut_mode && load_begin == meta.offset)
+				hires_resident_loads.add(load_begin, load_bytes, info.tex_addr, hires_load_tile_source[tile & (Limits::MaxNumTiles - 1)]);
 			for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
 			{
 				if (i == (tile & (Limits::MaxNumTiles - 1)))
@@ -938,6 +955,8 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 				}
 			}
 		}
+		else
+			hires_resident_loads.clear();
 
 		if (detail::should_update_tlut_shadow(rdram_view_ok, is_tlut_mode))
 		{
@@ -2089,6 +2108,7 @@ void HiresReplacement::power_on()
 		hires_load_tile_source[i] = {};
 		clear_hires_tile_binding(i);
 	}
+	hires_resident_loads.clear();
 	memset(tlut_shadow, 0, sizeof(tlut_shadow));
 	memset(tlut_tmem_shadow, 0, sizeof(tlut_tmem_shadow));
 	tlut_shadow_valid = false;
@@ -2096,6 +2116,7 @@ void HiresReplacement::power_on()
 
 void HiresReplacement::tmem_restored(const uint8_t *tmem)
 {
+	hires_resident_loads.clear();
 	// The renderer keeps TMEM as host-order halfwords and LoadTlut writes an
 	// entry to all four of its 8-byte word. An entry that is already tracked
 	// stays: its keying copy may come from the image base (see tmem_load).

@@ -560,9 +560,9 @@ void check_blocks(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const 
 	}
 	const uint32_t ci16 = (2u << 21) | (2u << 19), ci4 = 2u << 21, line = (row_bytes / 8) << 9;
 	const uint32_t texels = row_bytes * TEX_DIM / 2, dxt = 2048 / (row_bytes / 8);
-	const auto load_block = [&](uint32_t addr) {
+	const auto load_block = [&](uint32_t addr, unsigned tmem_line = 0) {
 		enqueue(cp, { (0x3du << 24) | ci16, addr });                                       // SetTextureImage
-		enqueue(cp, { (0x35u << 24) | ci16, 7u << 24 });                                   // SetTile 7
+		enqueue(cp, { (0x35u << 24) | ci16 | tmem_line, 7u << 24 });                       // SetTile 7
 		enqueue(cp, { 0x31u << 24, 0 });                                                   // SyncLoad
 		enqueue(cp, { 0x33u << 24, (7u << 24) | ((texels - 1) << 12) | dxt });             // LoadBlock 7
 		enqueue(cp, { 0x27u << 24, 0 });                                                   // SyncPipe
@@ -584,6 +584,14 @@ void check_blocks(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const 
 	load_block(CI_TEXTURE_ADDR);
 	set_tile(0);
 	expect_palette_image(cp, "block loaded while the tile was elsewhere", fb_addr, 0, green);
+
+	// Two loads side by side, as for a texture and its mask. The load tile has
+	// moved on to the second when the tile is set to the first, so no other tile
+	// describes it any more.
+	load_block(CI_TEXTURE_ADDR, 64);
+	load_block(TEXTURE_ADDR);
+	set_tile(64);
+	expect_palette_image(cp, "block no tile points at any more", fb_addr, 0, green);
 }
 
 // One CI4 load drawn at two heights, which a pack holds as two textures.
@@ -603,7 +611,7 @@ void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, con
 	const uint32_t palette = rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR, 16, 1, 2, 32);
 	const uint8_t half = 0xc0, whole = 0x80;
 	const bool written = write_pack(path, record, { { palette, flat(half, 0) },
-	                                { palette, flat(0, whole), TEX_DIM, TEX_DIM, texture_crc(TEX_DIM) } });
+	                                { palette, flat(0, whole), texture_crc(TEX_DIM) } });
 	cp.configure_hires_replacement(true, { path });
 	if (!written || cp.get_hires_pack_status().state != HiresPackState::Loaded)
 	{

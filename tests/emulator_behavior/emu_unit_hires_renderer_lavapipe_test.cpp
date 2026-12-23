@@ -523,7 +523,7 @@ void check_ci4_key_kind(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, 
 
 // A CI4 texture whose rows do not fill their 8-byte lines, loaded as one block:
 // 12 bytes of texels in rows of 16.
-void check_padded_block(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+void check_blocks(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
 {
 	constexpr unsigned width = 24, row_bytes = 16;
 	for (unsigned i = 0; i < row_bytes * TEX_DIM; i++)
@@ -545,16 +545,30 @@ void check_padded_block(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, 
 	}
 	const uint32_t ci16 = (2u << 21) | (2u << 19), ci4 = 2u << 21, line = (row_bytes / 8) << 9;
 	const uint32_t texels = row_bytes * TEX_DIM / 2, dxt = 2048 / (row_bytes / 8);
+	const auto load_block = [&](uint32_t addr) {
+		enqueue(cp, { (0x3du << 24) | ci16, addr });                                       // SetTextureImage
+		enqueue(cp, { (0x35u << 24) | ci16, 7u << 24 });                                   // SetTile 7
+		enqueue(cp, { 0x31u << 24, 0 });                                                   // SyncLoad
+		enqueue(cp, { 0x33u << 24, (7u << 24) | ((texels - 1) << 12) | dxt });             // LoadBlock 7
+		enqueue(cp, { 0x27u << 24, 0 });                                                   // SyncPipe
+	};
+	const auto set_tile = [&](unsigned tmem_line) {
+		enqueue(cp, { (0x35u << 24) | ci4 | line | tmem_line, (1u << 19) | (1u << 9) });   // SetTile 0, clamped
+		enqueue(cp, { 0x32u << 24, (((width - 1) << 2) << 12) | ((TEX_DIM - 1) << 2) });   // SetTileSize 0
+	};
 	load_palette(cp, PALETTE_A_ADDR);
-	enqueue(cp, { (0x3du << 24) | ci16, CI_TEXTURE_ADDR });                             // SetTextureImage
-	enqueue(cp, { (0x35u << 24) | ci16, 7u << 24 });                                     // SetTile 7
-	enqueue(cp, { 0x31u << 24, 0 });                                                     // SyncLoad
-	enqueue(cp, { 0x33u << 24, (7u << 24) | ((texels - 1) << 12) | dxt });               // LoadBlock 7
-	enqueue(cp, { 0x27u << 24, 0 });                                                     // SyncPipe
-	enqueue(cp, { (0x35u << 24) | ci4 | line, (1u << 19) | (1u << 9) });                 // SetTile 0, clamped
-	enqueue(cp, { 0x32u << 24, (((width - 1) << 2) << 12) | ((TEX_DIM - 1) << 2) });     // SetTileSize 0
+	load_block(CI_TEXTURE_ADDR);
+	set_tile(0);
 	expect_palette_image(cp, "padded block, first draw", fb_addr, 0, green);
 	expect_palette_image(cp, "padded block, second draw", fb_addr, 0, green);
+
+	// The tile moves inside another load, where no load begins, and back after
+	// the texture was loaded again.
+	load_block(TEXTURE_ADDR);
+	set_tile(1);
+	load_block(CI_TEXTURE_ADDR);
+	set_tile(0);
+	expect_palette_image(cp, "block loaded while the tile was elsewhere", fb_addr, 0, green);
 }
 }
 
@@ -715,7 +729,7 @@ int main()
 				check_async_settles(*cp, draws[0], fb, pack);
 			check_palette_change(*cp, rdram, fb, pack);
 			check_ci4_key_kind(*cp, rdram, fb, pack);
-			check_padded_block(*cp, rdram, fb, pack);
+			check_blocks(*cp, rdram, fb, pack);
 		}
 	}
 	free(rdram);

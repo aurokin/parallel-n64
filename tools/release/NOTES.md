@@ -73,16 +73,13 @@ commits older. Replace them with the sweep of the 0.2.0 candidate. The sweep cal
 title "frozen" when its last five pictures are the same, which a menu waiting for
 a button also is: look at each one before naming it here. -->
 
-**Known texture pack limits**
+**Known texture pack limit**
 
-These don't affect the game itself, and setting **Use Texture Packs** to off
-avoids both.
+This doesn't affect the game itself, and setting **Use Texture Packs** to off
+avoids it.
 
 - Large background pictures that the game loads in strips can stay original.
-  Seen in Resident Evil 2: the title screen and room backgrounds.
-- Some small textures can stay original even though the pack has them. Seen in
-  Castlevania: Legacy of Darkness: the STATUS and GOLD labels and the frame of
-  the health bar.
+  Seen in Resident Evil 2 (title screen and rooms) and Ocarina of Time (houses).
 
 **If you use texture packs**
 
@@ -90,11 +87,5 @@ avoids both.
   must be converted again with this version's `tools/hts2phrb.py`. It knows three
   such packs by itself; for any other, add `--ci4-palette-keys alternative`.
 
-<!-- When large pictures drawn in strips are replaced, delete the limit about background
-pictures (Resident Evil 2 title screen and rooms). -->
-
-<!-- When both Castlevania: Legacy of Darkness fixes land, delete the limit about small
-textures (STATUS, GOLD, health bar frame). -->
-
-<!-- When all of them are gone, delete the "Known texture pack limits" heading and its first
-paragraph; until then, keep "both" equal to the number of limits listed. -->
+<!-- When large pictures drawn in strips are replaced, delete the "Known texture pack
+limit" heading with everything under it. -->

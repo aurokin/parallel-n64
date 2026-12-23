@@ -780,15 +780,16 @@ void HiresReplacement::tile_set(unsigned tile, const TileMeta &meta)
 	// against the stale meta), so stride/fmt/palette deltas here are the
 	// NEW texture's own descriptor and the binding must survive them.
 	// Hi-res-only state.
-	if (keying_active() && tiles[tile].meta.offset != meta.offset &&
-	    (replacement_tiles[tile].valid || hires_rdram_load_addr[tile] != 0))
+	if (keying_active() && tiles[tile].meta.offset != meta.offset)
 	{
 		replacement_tiles[tile] = {};
 		clear_hires_tile_binding(tile);
 		// The old load address describes the old window; adopt the address
 		// of a load already resident at the new offset if one is tracked
 		// (GlideN64's loadInfo is per-TMEM-address and survives re-points),
-		// else zero so the compat lane cannot CRC the wrong RDRAM region.
+		// else zero so the compat lane cannot CRC the wrong RDRAM region. A
+		// tile without an address adopts too: it may come back from an offset
+		// inside a load, where none is tracked, to one loaded meanwhile.
 		hires_rdram_load_addr[tile] = 0;
 		hires_load_tile_source[tile] = {};
 		for (unsigned other = 0; other < Limits::MaxNumTiles; other++)

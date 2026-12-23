@@ -86,19 +86,21 @@ static const uint16_t rdp_pixel_cost[4][2][2][2][2] = {
  * programming manual gives 30 to 40 cycles; this is the middle. */
 #define RDP_COST_ATOMIC (35u * RDP_COST_CYCLE)
 
-/* Fill, Copy and loads move 64 bits a cycle over the bus and nothing else
- * holds them up, so what an RDRAM transaction costs beside its data shows.
- * These are the least the RDRAM allows, in bus clocks of a quarter RCP cycle:
- *   a transaction: 4 to the first write data or 10 to the first read data, and
- *     2 behind it, for at most 128 bytes;
- *   a row of 2 KB: 30 to change it if it was written to, 22 if only read;
- *   refresh: 52 RCP cycles in each video line of 3972.
- * The last two are spread over the doublewords. docs/RDP_TIME.md. */
+/* Fill, Copy and loads cost by the doubleword. Both rates are what consoles
+ * take (Accu64 tests 386, 1100 and 1128), about two and three times what the
+ * RDRAM itself needs; docs/RDP_TIME.md.
+ *
+ * Fill was timed at one width, 320 16-bit pixels: 184.9 cycles a line. How
+ * that splits between the doublewords and the transactions of up to 128 bytes
+ * is not known, so a transaction has the least the RDRAM allows it. */
 #define RDP_BUS_WORDS 16u          /* doublewords in the largest transaction */
-#define RDP_COST_WRITE_WORD  267u  /* (256 + 256 * 7.5 / 256) * 3972 / 3920 */
+#define RDP_COST_WRITE_WORD  567u  /* (184.9 - 5 * 1.52) / 80 cycles */
 #define RDP_COST_WRITE       389u  /* 1.5 cycles, with refresh */
-#define RDP_COST_READ_WORD   265u  /* (256 + 256 * 5.5 / 256) * 3972 / 3920 */
-#define RDP_COST_READ        778u  /* 3 cycles, with refresh */
+/* A load of 16, 64 or 256 doublewords: 40.4 cycles, one of them the command,
+ * and 3.354 for each doubleword. */
+#define RDP_COST_LOAD      10086u
+#define RDP_COST_LOAD_WORD   859u
+#define RDP_COST_LOAD_LINE   778u  /* the least another line of a tile adds: a transaction */
 
 #define RDP_COST_SYNC_PIPE (50u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_TILE (33u * RDP_COST_CYCLE)
@@ -119,7 +121,7 @@ struct rdp_time
 {
    struct rdp_time_registers registers;
    uint32_t cost;       /* accepted, not yet part of busy_until */
-   uint32_t load_cycles; /* TMEM writes of the loads accepted, not yet in DPC_TMEM_BUSY */
+   uint32_t load_cycles; /* TMEM busy time of the loads accepted, not yet in DPC_TMEM_BUSY */
    uint32_t open;       /* commands were accepted after the last Sync Full */
    mclock_t busy_until; /* when everything accepted is finished */
    mclock_t counted;    /* the busy counters hold the work up to here */
@@ -265,17 +267,17 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, uin
    return cost;
 }
 
-/* A load reads each line in transactions of its own. A palette load writes one
- * entry, four times over, a cycle, which is slower than the bus. `words` is
- * what goes into TMEM. */
-static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigned int op, const uint32_t *w, uint32_t *words)
+/* What a load costs beside its command. A palette load writes one entry, four
+ * times over, a cycle. `busy` gets the cycles DPC_TMEM_BUSY counts: all but
+ * the fixed part, as on a console. */
+static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigned int op, const uint32_t *w, uint32_t *busy)
 {
    const unsigned int size = (r->texture_image >> 19) & 3;
    const unsigned int sl = (w[0] >> 12) & 0xfff, tl = w[0] & 0xfff;
    const unsigned int sh = (w[1] >> 12) & 0xfff, th = w[1] & 0xfff;
    uint32_t texels, line, lines = 1;
 
-   *words = 0;
+   *busy = 0;
 
    if (op == 0x33) /* Load Block: whole texels, th is dxt */
    {
@@ -290,14 +292,15 @@ static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigne
       texels = (sh >> 2) - (sl >> 2) + 1;
       if (op == 0x30)
       {
-         *words = texels;
+         *busy = texels;
          return (1 + texels) * RDP_COST_CYCLE;
       }
       lines = (th >> 2) - (tl >> 2) + 1;
    }
    line = ((texels << size) + 15) >> 4;
-   *words = lines * line;
-   return lines * (line * RDP_COST_READ_WORD + (line + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS * RDP_COST_READ);
+   line = lines * line * RDP_COST_LOAD_WORD + (lines - 1) * RDP_COST_LOAD_LINE;
+   *busy = line / RDP_COST_CYCLE;
+   return RDP_COST_LOAD + line;
 }
 
 /* What a primitive whose spans cost `spans` adds in atomic mode: nothing if
@@ -310,7 +313,7 @@ static inline uint32_t rdp_time_atomic(const struct rdp_time_registers *r, uint3
 
 /* The cost of one command, given whole; keeps the registers up to date.
  * `scan_address` is where the VI reads its picture. `loaded` gets the
- * doublewords a load writes into TMEM, 0 for any other command. */
+ * cycles a load keeps TMEM busy, 0 for any other command. */
 static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w, uint32_t *loaded)
 {
    /* Doublewords, which the RDP reads one a cycle. */

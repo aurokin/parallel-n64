@@ -217,34 +217,45 @@ static void geometry(void)
     r.scissor[1] |= 1u << 25;
     assert(cycles(r, triangle) > area * 45 / 100 && cycles(r, triangle) < area * 55 / 100);
 
-    /* Fill includes the last line. Each line is 80 doublewords in five
-     * transactions, and pays for its share of row changes and refreshes. */
+    /* Fill includes the last line. A console takes 198,854 to 200,494 Count
+     * (0.75 of a cycle) for 1440 lines more of 320 pixels: Accu64 test 386. */
     {
         static const uint32_t clear[2] = { 0x36000000u | (319u * 4) << 12 | (239u * 4), 0 };
         static const uint32_t sliver[2] = { 0x36000000u | (4u * 4) << 12, (3u * 4) << 12 };
-        const double line = (80 + 5 * 6 / 4. + 80 / 256. * 30 / 4.) * 3972 / 3920;
         const uint32_t cleared = cycles(fill, clear);
-        assert(cleared > 1 + 240 * line * .998 && cleared < 1 + 240 * line * 1.002);
+        assert(cleared * 6 > 198854 / .75 && cleared * 6 < 200494 / .75);
         fill.other_modes[0] |= 1u << 23; /* no span buffers to protect */
         assert(cycles(fill, clear) == cleared);
         /* Pixels 3 and 4 lie in two doublewords. */
-        assert(cycles(fill, sliver) == 1 + 3);
+        assert(cycles(fill, sliver) == 1 + 5);
     }
 }
 
 static void loads(void)
 {
     struct rdp_time_registers r = screen(0, 0, 0);
-    static const uint32_t block[2] = { 0x33000000u, 7u << 24 | 2047u << 12 };        /* 2048 texels */
     static const uint32_t tile[2] = { 0x34000000u, 7u << 24 | (31u * 4) << 12 | (31u * 4) }; /* 32x32 */
     static const uint32_t palette[2] = { 0x30000000u, 7u << 24 | (255u * 4) << 12 };
     r.texture_image = 0x3d000000u | 2u << 19;
-    /* 4 KB in 32 transactions; and a transaction for each line of a tile. */
+    /* Sixteen Load Blocks of 128, 512 and 2048 bytes in place of as many Load
+     * Syncs: what consoles take, in Count (Accu64 tests 1100 and 1128). */
     {
-        const double words = 512 + 32 * 12 / 4. + 2 * 22 / 4.;
-        const double lines = 32 * (8 + 12 / 4.) + 22 / 4.;
-        assert(cycles(r, block) > words * 1.0133 * .998 && cycles(r, block) < words * 1.0133 * 1.002 + 1);
-        assert(cycles(r, tile) > lines * 1.0133 * .998 && cycles(r, tile) < lines * 1.0133 * 1.002 + 1);
+        static const struct { uint32_t bytes, least, most; } measured[] = {
+            { 128, 711, 976 }, { 512, 2638, 3001 }, { 2048, 10344, 11017 },
+        };
+        unsigned int i;
+        for (i = 0; i < 3; i++)
+        {
+            const uint32_t load[2] = { 0x33000000u, 7u << 24 | (measured[i].bytes / 2 - 1) << 12 };
+            const double count = 16 * .75 * (cycles(r, load) - 25.);
+            assert(count > measured[i].least && count < measured[i].most);
+        }
+    }
+    /* A tile has the same rate and pays for each line's transaction. */
+    {
+        const uint32_t same[2] = { 0x33000000u, 7u << 24 | 1023u << 12 };
+        const uint32_t lines = cycles(r, tile) - cycles(r, same);
+        assert(lines >= 31 * 3 && lines <= 31 * 4);
     }
     assert(cycles(r, palette) == 1 + 1 + 256);
 }
@@ -322,7 +333,7 @@ static void busy_counters(void)
 {
     static const uint32_t with_load[][2] = {
         SCREEN, { 0x3d100000u, 0 }, { 0x33000000u, 7u << 24 | 2047u << 12 }, FULL, SYNC_FULL };
-    const uint32_t screen_cycles = 1295902u / 16;
+    const uint32_t screen_cycles = 1295902u / 16, load = 1758;
     uint32_t end, pipe;
     reset();
     submit(with_load, 7);
@@ -330,12 +341,13 @@ static void busy_counters(void)
     assert(!dpc(DPC_PIPEBUSY_REG));
     g_cp0_regs[CP0_COUNT_REG] = 100 + 3000; /* 4000 RCP cycles */
     assert(dpc(DPC_PIPEBUSY_REG) == 4000 && dpc(DPC_BUFBUSY_REG) == 4000);
-    assert(dpc(DPC_TMEM_REG) == 4096 / 8);
+    /* 3.2 to 3.4 a doubleword on a console: Accu64 tests 1100, 1128 and 1510. */
+    assert(dpc(DPC_TMEM_REG) > 512 * 3.2 && dpc(DPC_TMEM_REG) < 512 * 3.4);
     write_dpc_regs(&g_dev.dp, 0x0410000c, DPC_STATUS_CLR_PIPE_CTR, 0xffffffffu);
     assert(!dpc(DPC_PIPEBUSY_REG) && dpc(DPC_BUFBUSY_REG) == 4000);
     run_to(DP_INT);
     pipe = dpc(DPC_PIPEBUSY_REG);
-    assert(pipe + 4000 > screen_cycles * 99 / 100 + 514 && pipe + 4000 < screen_cycles * 101 / 100 + 514);
+    assert(pipe + 4000 > screen_cycles * 99 / 100 + load && pipe + 4000 < screen_cycles * 101 / 100 + load);
     /* Idle, and then new work: the gap is not counted. */
     g_cp0_regs[CP0_COUNT_REG] = end + 50000;
     assert(dpc(DPC_PIPEBUSY_REG) == pipe);

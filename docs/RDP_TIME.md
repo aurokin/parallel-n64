@@ -34,8 +34,9 @@ a measurement on a console.
 | Any other command | 1 cycle | n64brew, RDP commands |
 | Triangle and rectangle commands | 1 cycle per 64-bit word | **Inferred** from the width of the command bus. No measurement of edge setup was found |
 | 32-bit colour image | 0.84 cycles more per colour access of a pixel | **Inferred**: the colour read costs that much per 16 bits in the timing tests |
-| Fill and Copy | 1.04 cycles a doubleword touched and 1.52 a transaction of up to 16, for each line | **Derived** from the RDRAM's minimum times, below. A lower bound |
-| Load Block, Load Tile | 1.04 cycles a doubleword and 3.04 a transaction of up to 16, for each line | **Derived**, as above. A lower bound |
+| Fill and Copy | 184.9 cycles for a line of 320 16-bit pixels: 2.21 a doubleword touched and 1.52 a transaction of up to 16 | **Measured** for that line, by [Accu64](https://github.com/rcombs/Accu64) test 386. The split between the two is **inferred**, and so is Copy, which writes the same way |
+| Load Block | 40.4 cycles and 3.354 a doubleword | **Measured**: a line through Accu64's 128, 512 and 2,048 bytes (tests 1100, 1128), which it meets within 1% |
+| Load Tile | as Load Block, and 3.04 cycles for each line after the first | The rate is **inferred** from Load Block, the line is **derived** below |
 | Load TLUT | 1 cycle an entry | **Inferred**: an entry fills one 64-bit TMEM word |
 
 The depth-tested and updated entries, and those without depth, are the
@@ -46,26 +47,31 @@ charged as three separate banks.
 
 ## Fill, Copy and loads
 
-These move 64 bits a cycle over the RDRAM bus (Programming Manual 12.1,
-n64brew) and have no slower stage before or behind them, so whatever the bus
-does beside moving data adds to their time. The data sheet of the console's
-RDRAM type (OKI MSM5718B70) gives the least it can be, in clocks of a quarter
-RCP cycle:
+These move 64 bits a cycle over the RDRAM bus at best (Programming Manual 12.1,
+n64brew). A console is far from that. Accu64 (revision 213c6c3b), a test ROM
+whose figures were taken on NTSC consoles, times lists of fills and loads from
+the write of `DPC_END` to the DP interrupt. In Count, of which a cycle has 0.75:
 
-| Part | Clocks | Charged as |
-|------|--------|------------|
-| Start of a request to its first data, and the gap behind the data | 4 + 2 for a write, 10 + 2 for a read | each transaction, at most 128 bytes (n64brew, RDRAM interface) |
-| Another row of 2 KB in the bank | 30 if the old one was written to, 22 if not | spread over the row's 256 doublewords |
-| Refresh | 52 RCP cycles in each video line of 3972, as the boot code programs it | spread over everything |
+| List | Console | Model |
+|------|---------|-------|
+| Eight fills of 320x240, less eight of 320x60 | 198,854 to 200,494 | 199,568 |
+| 16 loads of 128 bytes, less 16 Load Syncs | 711 to 976 | 829 |
+| 16 loads of 512 bytes, less 16 Load Syncs | 2,638 to 3,001 | 2,762 |
+| 16 loads of 2,048 bytes, less 16 Load Syncs | 10,344 to 11,017 | 10,493 |
 
-A cleared line of 320 16-bit pixels takes 91.0 cycles, where the peak rate gives
-80. The RDP's own share of the hand-over between transactions is not known and
-not charged. An independent figure agrees: n64brew's measured clear of 1 MB by
-RSP DMA is 19.7 cycles for each 128 bytes; the same sum gives 18.2, and the
-peak rate 16.
+The RDRAM itself needs about half of that for a fill and a third for a load:
+the data sheet of the console's type (OKI MSM5718B70) gives 4 + 2 clocks of a
+quarter cycle around the data of a write and 10 + 2 around a read, for each
+transaction of at most 128 bytes (n64brew, RDRAM interface), up to 30 for
+another row of 2 KB, and the boot code spends 52 cycles in each 3,972 on
+refresh. What the RDP does with the rest is not known.
 
-`DPC_TMEM_BUSY` counts only the doublewords written to TMEM: n64brew has it
-stop while a load waits for RDRAM.
+The loads were timed with a picture on the screen or not, which the test does
+not say. By another of its tests the rate is 3.2 cycles a doubleword with the
+picture off and 3.7 with it on.
+
+`DPC_TMEM_BUSY` counts a load's time without the fixed part: 3.2 to 3.4 cycles
+a doubleword in the same tests.
 
 ## What needs a measurement
 
@@ -80,8 +86,8 @@ title's whole drawing time over 31 titles.
 2. **Rejected pixels**: up to -35% if every one were charged as rejected. The
    rate is measured; what is missing is which pixels are rejected, which the
    machine side does not know.
-3. **Fill and load rates above the derived minimum.** Measure Fill at widths of
-   4 to 320 pixels, and Load Block and Load Tile by size.
+3. **Fill at other widths, Copy, and Load Tile by lines.** Measure Fill at widths of
+   4 to 160 pixels.
 4. **Triangle setup**: a command word a cycle. Measure many triangles of one
    pixel.
 5. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in

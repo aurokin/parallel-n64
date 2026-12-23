@@ -393,7 +393,7 @@ frames; Cruis'n Exotica and Indiana Jones on both RSP implementations, Tetris
 | Cruis'n Exotica | `PARALLEL_N64_RSP_TIMESLICE=1` without `pi` | Freezes (advances, then static). `pi` fixes it. |
 | Cruis'n Exotica | `PARALLEL_N64_DEVICE_TIME=vi` | Froze. The field is 3.4 to 3.8% shorter in Count. Passes with RDP time as well, so `vi` now brings `pi` and `dp` (December 23). |
 | Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count. Passes with the RSP time slice on as well (`vi` with `PARALLEL_N64_RSP_TIMESLICE=1`, `pi,vi`, `all`), which `vi` now brings; see below. |
-| Tetris 64 (Japan) | `PARALLEL_N64_DEVICE_TIME=si` | Freezes. |
+| Tetris 64 (Japan) | `PARALLEL_N64_DEVICE_TIME=si` | Freezes. Passes with `pi,dp,si` since the PIF parses a joybus frame at the write (December 23); see below. |
 
 `pi` itself fails no title tested but costs about 1.4 to 1.6 times the
 default frame time on average, and up to about 1.7 times in the heaviest
@@ -421,6 +421,28 @@ entry, 2,200, passes). So the failure follows the RSP's synchronous task
 path, not the field length alone; the likeliest cause is the yield quantum of
 a task run inside the CPU's status write, which the slice does not use. Not
 yet repeated on paraLLEl-RSP.
+
+Tetris 64 freezes with `si` alone, and passes with PI and RDP time beside it by a
+small margin. At its first EEPROM access the game waits for the serial interface on the queue that also receives "graphics
+task done", and takes whichever message comes first for the EEPROM's. The
+EEPROM's reply has to win: it used to end about 50 microseconds after the
+graphics task, and now ends 50 to 81 before it (`pi,dp,si`, with and without
+`vi` and the development CPU cost model). RDP time decides the other side of
+that race, so a changed drawing cost can bring the freeze back
+([RDP_TIME.md](RDP_TIME.md) lists the numbers that are not measured).
+
+SI time leaves out the EEPROM's busy time: a console's chip works for up to
+about 6 ms after a block is written and reports itself busy meanwhile, and here
+it is ready at once. Games poll that status, so it should lengthen saving only.
+
+With `pi,dp,vi,si` all 31 titles of the RDP-time survey pass, 3,000 fields each
+(December 23). Against the same run without `si`, 21 keep their update rate
+within 1%, and GoldenEye, Mario Kart 64 and Indiana Jones move by 1%. The slower
+ones are Wipeout 64 (0.98), Banjo-Tooie (0.95), Super Mario 64 (0.94), Space
+Invaders (0.93) and Perfect Dark (0.92). Shadows of the Empire (1.06) and Triple
+Play 2000 (1.12) probably reach other scenes, as they do after other small
+changes. Whether a console is as slow there is not known, so `si` stays out of
+the option.
 
 A savestate records whether it was made with the option (`PRAT`, written
 only with the option on, so other states are unchanged). Loading it under

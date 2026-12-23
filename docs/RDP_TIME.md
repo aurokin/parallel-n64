@@ -89,10 +89,23 @@ title's whole drawing time over 31 titles.
 6. **32-bit colour images** and **the VI in the depth image's bank**: none of
    the 31 titles draws to one or shows the other.
 
-Low and high together change the update rate of South Park Rally (0.94 at the
-high end), Pro Mahjong Tsuwamono (0.98), Nintama Rantarou (0.98) and Shadows of
-the Empire (1.01 to 1.04); Indiana Jones, Super Mario 64 and Cruis'n Exotica
-stay within 0.5%.
+The first and third are the ones that change a game's speed. One at a time, over
+3,000 fields:
+
+| Title | Moves with | Update rate |
+|-------|------------|-------------|
+| South Park Rally | groups of 16 pixels | 0.96 |
+| Pro Mahjong Tsuwamono | Fill at twice its peak-rate cost | 0.98 |
+| Nintama Rantarou | Fill at twice its peak-rate cost | 0.99 |
+| Shadows of the Empire | any change, in no order | 0.97 to 1.07 |
+
+Shadows of the Empire takes another path through its menus after the smallest
+change, so it says nothing about a single number. Indiana Jones, Super Mario 64
+and Cruis'n Exotica stay within 0.5% with every guess at either end.
+
+Charging Fill and loads their derived minimum in place of the peak rate left 28
+of 31 titles within 0.7% of their update rate. Triple Play 2000 went to 0.96 and
+Yakouchuu II to 0.98.
 
 ## What it leaves out
 

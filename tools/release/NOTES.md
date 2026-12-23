@@ -6,6 +6,16 @@ that still have a comment, so delete this one last. -->
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
+**New since 0.1.0**
+
+- Less waiting between the CPU and the graphics code. On one AMD machine at 1x,
+  each frame took 23 to 25% less time in Paper Mario, 18 to 21% less in Conker
+  and 6 to 7% less in Super Mario 64. At 4x, where the graphics card sets the
+  speed, there was no measurable change.
+- Texture packs: a texture with several replacement images for different color
+  palettes now gets the right one, such as a menu entry in Resident Evil 2 that
+  was too bright.
+
 **Which file**
 
 - `linux-x86_64`: most Linux PCs (glibc 2.35 or newer, such as Ubuntu 22.04)
@@ -92,5 +102,5 @@ pictures (Resident Evil 2 title screen and rooms). -->
 <!-- When both Castlevania: Legacy of Darkness fixes land, delete the limit about small
 textures (STATUS, GOLD, health bar frame). -->
 
-<!-- When all four are gone, delete the "Known texture pack limits" heading and its first
+<!-- When all of them are gone, delete the "Known texture pack limits" heading and its first
 paragraph; until then, keep "all three" equal to the number of limits listed. -->

@@ -274,6 +274,23 @@ timing. `si` and `ai` stay out. Tetris 64 freezes under `si` alone and passes
 beside these members only by a small margin (docs/ISSUE_LOG.md), and `ai` has
 no evidence yet.
 
+## Amendment (2026-12-23): what the option costs in the heaviest scenes
+
+The option's text now adds "Heavy games may drop frames on slower devices."
+Measured on 2026-12-23 at native resolution, running freely, 1,500 fields per
+scene, one run each. The figure is the time of the slowest 1% of fields; a
+60 Hz field lasts 16.7 ms.
+
+| Scene | Ryzen 9 7900X VM, Intel Arc Pro B50: full speed, N64 speed | Ryzen 9 7900X VM, its integrated Radeon: full speed, N64 speed |
+|---|---:|---:|
+| GoldenEye 007 | 9.5 ms, 12.8 ms | 7.4 ms, 12.1 ms |
+| Perfect Dark | 8.6 ms, 12.6 ms | 5.6 ms, 9.1 ms |
+
+With N64 speed GoldenEye 007 had 0.27% and 0.07% of its fields over 16.7 ms,
+Perfect Dark none. That a slower device drops frames there is inferred from
+how little is left on this processor; no slower device was measured, and N64
+speed was not measured at 2x or 4x.
+
 ## Amendment (2026-12-22): one title's graphics tasks take at least a field
 
 A temporary exception to decision 5. `lut_rdp_field_floor_id` in

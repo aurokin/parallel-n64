@@ -47,6 +47,7 @@ class AccurateTimingOptionContract(unittest.TestCase):
         self.assertIn("(Restart)", entry.splitlines()[0])
         # A round figure: it differs by title and host. ADR-0026 has the numbers.
         self.assertIn("about twice the CPU work", entry)
+        self.assertIn("Heavy games may drop frames on slower devices.", entry)
         self.assertIn("Not everything is timed yet", entry)
         # A frontend without v2 shows raw values, so its label carries both.
         self.assertIn('return "N64 speed (restart, about twice the CPU work)";', TABLE)

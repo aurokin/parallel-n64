@@ -70,6 +70,29 @@ uint32_t jump_to_address;
 #define UPDATE_DEBUGGER() do { } while(0)
 #endif
 
+/* Whether the branch at PC, in the last word of its page, is an idle loop: to
+ * itself, with a NOP as its slot. The decoder marks the others as _IDLE, but it
+ * sees one page only, and a store to the next page does not decode this one
+ * again, so this looks each time. */
+static int idle_over_page_end(uint32_t target)
+{
+   const uint32_t addr = PC->addr;
+   return target == addr && (addr & 0xFFF) == 0xFFC && (addr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)
+      && (addr & UINT32_C(0x0FFFFFFF)) != UINT32_C(0x0FFFFFFC) && *fast_mem_access(addr + 4) == 0;
+}
+
+/* Skips the turns of an idle loop up to the next event, or returns 0. */
+static int skip_idle_turns(void)
+{
+   int skip;
+   cp0_update_count();
+   skip = next_interrupt - g_cp0_regs[CP0_COUNT_REG];
+   if (skip <= 3)
+      return 0;
+   g_cp0_regs[CP0_COUNT_REG] += (skip & UINT32_C(0xFFFFFFFC));
+   return 1;
+}
+
 #define PCADDR PC->addr
 #define ADD_TO_PC(x) PC += x;
 #define DECLARE_INSTRUCTION(name) static void name(void)
@@ -117,6 +140,7 @@ uint32_t jump_to_address;
       const uint32_t jump_target = (destination); \
       int64_t *link_register = (link); \
       if (cop1 && check_cop1_unusable()) return; \
+      if (take_jump && idle_over_page_end(jump_target) && skip_idle_turns()) return; \
       if (link_register != &reg[0]) \
       { \
          *link_register = SE32(PC->addr + 8); \
@@ -149,16 +173,8 @@ uint32_t jump_to_address;
    static void name##_IDLE(void) \
    { \
       const int take_jump = (condition); \
-      int skip; \
       if (cop1 && check_cop1_unusable()) return; \
-      if (take_jump) \
-      { \
-         cp0_update_count(); \
-         skip = next_interrupt - g_cp0_regs[CP0_COUNT_REG]; \
-         if (skip > 3) g_cp0_regs[CP0_COUNT_REG] += (skip & UINT32_C(0xFFFFFFFC)); \
-         else name(); \
-      } \
-      else name(); \
+      if (!take_jump || !skip_idle_turns()) name(); \
    }
 
 /* Physical 4 KiB frame of page index `page` (address >> 12); kseg0 and kseg1
@@ -233,8 +249,13 @@ static void FIN_BLOCK(void)
       if (!skip_jump)
       {
          PC->ops();
-         actual = blk;
-         PC = inst+1;
+         /* Nor when the slot itself raised one: PC is at the vector, and
+          * Count, already up to date there, would count from it to here. */
+         if (!skip_jump)
+         {
+            actual = blk;
+            PC = inst+1;
+         }
       }
    }
 }

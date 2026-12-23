@@ -43,14 +43,14 @@
    X(icache_fill, 48)          /* instruction cache line fill */ \
    X(itlb_miss, 3)             /* instruction micro-TLB refill */ \
    X(dcache_fill, 40)          /* data cache line fill */ \
-   X(line_drain, 40)           /* bus time of a dirty line in the write buffer */ \
+   X(line_drain, 34)           /* bus time of a dirty line in the write buffer */ \
    X(writeback_stall, 0)       /* nonzero: a dirty line's write-back stalls the pipeline this long instead of being buffered */ \
    X(uncached_rdram, 31)       /* uncached RDRAM read */ \
    X(uncached_rdram64, 34)     /* the same, a doubleword */ \
    X(uncached_rcp, 21)         /* RCP register read */ \
    X(uncached_pi, 216)         /* cartridge bus read */ \
    X(uncached_si, 2961)        /* PIF RAM read */ \
-   X(uncached_write_drain, 31) /* bus time of a buffered uncached store */ \
+   X(uncached_write_drain, 15) /* bus time of a buffered uncached store */ \
    X(load_interlock, 1) \
    X(store_busy, 1)            /* data cache access right after a cached store */ \
    X(fpu_interlock, 1) \

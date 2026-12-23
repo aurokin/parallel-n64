@@ -39,6 +39,9 @@ Sources:
   [`tools/conformance/expectations/systemtest.timing.json`](../tools/conformance/expectations/systemtest.timing.json).
 - *systembench*: [n64-systembench](https://github.com/rasky/n64-systembench)
   `src/main.c`, expected console results.
+- *accu64*: [Accu64](https://github.com/rcombs/Accu64), revision `213c6c3b`:
+  bounds and observations from an original NTSC console, by test number. Its
+  figures are for a whole window in Count or PClock; those here are per access.
 - *manual*: NEC, *VR4300, VR4305, VR4310 User's Manual*, document U10504EJ7V0UM00.
 - *n64brew*: the [VR4300 page](https://n64brew.dev/wiki/VR4300) of the N64brew wiki.
 - *ares*: [ares](https://github.com/ares-emulator/ares) `ares/n64/cpu`, read for
@@ -73,15 +76,15 @@ One PClock per instruction, plus:
 
 | Stall | Extra PClock | Evidence |
 |---|---:|---|
-| Data cache miss (line fill) | 40 | hw: systemtest "Load Miss", median 41 to 42 total, accepted range 38 to 103 |
-| Instruction cache miss (line fill) | 48 | model: ares. doc-consistent: manual Tables 11-1 and 11-2 put an instruction miss a few cycles above a data miss, 46 to 49 on this scale. No console test measures it |
-| Dirty line replaced or written back | 0 for the pipeline; the line occupies the bus for 40 | doc: manual 4.9 and 11.3.2, the line moves to the write buffer and the pipeline continues. Bus time: model (ares charges 40 per write-back) |
+| Data cache miss (line fill) | 40 | hw: systemtest "Load Miss", median 41 to 42 total, average 42.5 to 43.3, accepted range 38 to 103; accu64 #781 to #793, 41 alone or on another RDRAM page than the last access, 34 on the same page |
+| Instruction cache miss (line fill) | 48 | model: ares; inside the console's range. hw: accu64, 42 to 46 for one line (#39), 43 to 45 for 32 in a row (#936), about 51 where two lines on different pages evict each other (#1513) |
+| Dirty line replaced or written back | 0 for the pipeline; the line occupies the bus for 34 | doc: manual 4.9 and 11.3.2, the line moves to the write buffer and the pipeline continues. Bus time: hw, accu64 #912, 64 misses in a row take 32 to 33 longer each over a dirty line |
 | Uncached RDRAM read | 31; 34 for a doubleword | hw: systemtest "Load from uncached", median 32 total; systembench 34 and 37 against 3 cached |
 | RCP register read | 21 | hw: systembench, 24 against 3 |
 | Cartridge (PI bus) read | 216 | hw: systembench, 144 RCP cycles |
 | PIF (SI) read | 2961 | hw: systembench, 1974 RCP cycles |
 | Uncached store | 0 while one of four write-buffer entries is free | hw: systemtest "4 element write-buffer for uncached memory"; doc: manual 4.9 |
-| Buffered store on the bus | 31 each, in order | inferred: the same bus transaction as an uncached RDRAM read |
+| Buffered store on the bus | 15 each, in order | hw: accu64 #930, 64 uncached word stores in a row take 832 to 888 longer than cached ones. Measured on one RDRAM page; used for every address and size |
 | Write buffer full | wait for the oldest entry | doc: manual 4.9 |
 | Read or line fill with writes pending | wait for all of them | doc: manual 4.9 |
 | Instruction micro-TLB miss (two entries, least recently used replaced) | 3 | doc: manual 4.6.2 |
@@ -116,9 +119,17 @@ never interlocks.
 
 ### Not modelled
 
-- The RSP and RDP, which take no emulated time in this core.
-- Bus contention with the RCP (VI, AI, PI and SI DMA). The hardware ranges
-  above are wide for this reason; the model uses the medians.
+- Bus contention with the RCP. The costs above are those of an idle bus. On a
+  console 64 dependent uncached loads take longer by this much each, in PClock
+  (accu64, #948 to #991): during RSP DMA from RDRAM 25 to 33 and to RDRAM 27 to
+  34, against 32 on an idle bus; during an RDP fill 16 to 23; with VI scanout
+  -1 to 1; with AI or PI DMA -3 to 3.
+- RDRAM pages. An access to another page than the last costs 6 to 10 more
+  (accu64 #789 to #793 and #942). The data cache fill above is the dearer case and the
+  uncached read the cheaper one.
+- RDRAM refresh, which the averages above include and the medians do not.
+- The load interlock's one cycle is not spent after a load that missed
+  (accu64 #795); the model charges it.
 - Half-cycle effects and the exact phase of interrupts.
 - GoldenEye's `0x7F000000` code block: the core serves it straight from the
   cartridge, so the game's own TLB-miss handler, which pages that code in on a
@@ -170,11 +181,11 @@ Every parameter is a number of PClock:
 | `icache_fill` | 48 | instruction cache miss |
 | `itlb_miss` | 3 | instruction micro-TLB miss |
 | `dcache_fill` | 40 | data cache miss |
-| `line_drain` | 40 | bus time of a dirty line in the write buffer |
+| `line_drain` | 34 | bus time of a dirty line in the write buffer |
 | `writeback_stall` | 0 | nonzero: a dirty line's write-back stalls the pipeline this long instead of being buffered |
 | `uncached_rdram`, `uncached_rdram64` | 31, 34 | uncached RDRAM read, word and doubleword |
 | `uncached_rcp`, `uncached_pi`, `uncached_si` | 21, 216, 2961 | RCP register, cartridge and PIF reads |
-| `uncached_write_drain` | 31 | buffered store on the bus |
+| `uncached_write_drain` | 15 | buffered store on the bus |
 | `load_interlock`, `store_busy`, `fpu_interlock` | 1, 1, 1 | the three one-cycle interlocks |
 | `mult`, `dmult`, `div`, `ddiv` | 4, 7, 36, 68 | multiply and divide |
 | `mtc0`, `cache_op` | 1, 5 | MTC0 and DMTC0; CACHE |

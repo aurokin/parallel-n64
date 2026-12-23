@@ -3,6 +3,7 @@
  * measurement or document it comes from (docs/CPU_TIMING_INSTRUMENT.md):
  *   [systemtest] n64-systemtest's timing build, expectations measured on a
  *                console (src/tests/timing/mod.rs, cache.rs);
+ *   [accu64]     Accu64, bounds from an original console (src/memory/memory.c);
  *   [manual]     NEC VR4300 User's Manual U10504E.
  *
  * A sequence is timed the way n64-systemtest times it: the same program runs
@@ -346,6 +347,79 @@ static void test_data_cache_size(void)
    }
 }
 
+/* 64 accesses back to back, timed as [accu64] times them: the same code runs
+ * in two states and the difference is compared with the console's range, which
+ * has refresh off and nothing else on the bus. */
+enum lines { LINES_HIT, LINES_CLEAN_VICTIM, LINES_DIRTY_VICTIM };
+enum { TRAIN_ACCESSES = 64 };
+
+struct train
+{
+   uint32_t op;         /* at offset 0 from t7 */
+   unsigned step;       /* bytes from one access to the next */
+   uint32_t base;
+};
+
+static long long run_train(const struct train *t, enum lines state)
+{
+   struct mips_program p;
+   struct cpu_timing_window with, without;
+   unsigned pass, i;
+
+   for (pass = 0; pass < 2; ++pass)   /* 0: up to the train, 1: with it */
+   {
+      p.count = 0;
+      for (i = 0; i < TRAIN_ACCESSES && t->base < UNCACHED; ++i)
+      {
+         emit_li(&p, T0, t->base + i * t->step);
+         if (state == LINES_HIT)
+            emit(&p, mips_lw(R0, 0, T0));
+         else
+         {
+            emit(&p, mips_lw(R0, 0x2000, T0));
+            if (state == LINES_DIRTY_VICTIM)
+               emit(&p, mips_sw(R0, 0x2000, T0));
+         }
+      }
+      emit_li(&p, T7, t->base);
+      /* The victims' stores leave the write buffer. The train's own line
+       * fills are in both states and cancel. */
+      for (i = 0; i < 8; ++i)
+         emit(&p, 0x0000001Eu /* ddiv zero, zero */);
+      while ((CODE + 4 * p.count) & 31)
+         emit(&p, mips_nop());
+      for (i = 0; pass && i < TRAIN_ACCESSES; ++i)
+         emit(&p, t->op + i * t->step);
+      emit_stop(&p);
+      if (!run_cold(&p, pass ? &with : &without))
+         return -1;
+   }
+   return (long long)cpu_timing_window_pclock(&with) - (long long)cpu_timing_window_pclock(&without);
+}
+
+static void expect_between(const char *name, long long got, long long low, long long high)
+{
+   const int ok = got >= low && got <= high;
+
+   printf("%s %s: %lld, console %lld to %lld\n", ok ? "ok  " : "FAIL", name, got, low, high);
+   failures += !ok;
+}
+
+static void test_access_trains(void)
+{
+   const struct train lw_lines = { mips_lw(T1, 0, T7), 16, DATA };
+   const struct train lw_cached = { mips_lw(T1, 0, T7), 4, DATA }, lw_uncached = { mips_lw(T1, 0, T7), 4, UNCACHED };
+   const struct train sw_cached = { mips_sw(T1, 0, T7), 4, DATA }, sw_uncached = { mips_sw(T1, 0, T7), 4, UNCACHED };
+
+   /* #912, #924 and #930; the ROM's bounds are in Count, half these. */
+   expect_between("64 load misses: dirty victims over clean ones",
+                  run_train(&lw_lines, LINES_DIRTY_VICTIM) - run_train(&lw_lines, LINES_CLEAN_VICTIM), 2030, 2128);
+   expect_between("64 LW: kseg1 over cached",
+                  run_train(&lw_uncached, LINES_HIT) - run_train(&lw_cached, LINES_HIT), 1950, 2020);
+   expect_between("64 SW: kseg1 over cached",
+                  run_train(&sw_uncached, LINES_HIT) - run_train(&sw_cached, LINES_HIT), 832, 888);
+}
+
 /* The instruction cache: 16 KiB direct mapped, 32-byte lines. A routine
  * called in a loop costs fills only on the first call, unless it sits 16 KiB
  * from the loop's line, where the two evict each other on every call. */
@@ -408,8 +482,8 @@ static void test_cache_instruction(void)
              && event_delta(&r, CT_E_DCACHE_LOAD_MISS) == 1
              && bucket_delta(&r, CT_B_CACHE_OP) == 5
              && bucket_delta(&r, CT_B_DCACHE_FILL) == 40
-             && bucket_delta(&r, CT_B_WRITE_BUFFER) == 39,
-             bucket_delta(&r, CT_B_WRITE_BUFFER), 39);
+             && bucket_delta(&r, CT_B_WRITE_BUFFER) == 33,
+             bucket_delta(&r, CT_B_WRITE_BUFFER), 33);
 
    for (with_op = 0; with_op < 2; ++with_op)
    {
@@ -511,6 +585,7 @@ int main(void)
    test_multi_cycle();
    test_branches_and_exceptions();
    test_data_cache_size();
+   test_access_trains();
    test_instruction_cache();
    test_cache_instruction();
    test_fetch_segments();

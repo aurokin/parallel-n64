@@ -1,5 +1,7 @@
 """Check loose Rice PNG and Glide64 .dat ingestion against GLideNHQ load semantics."""
+import contextlib
 import gzip
+import io
 import json
 import struct
 import subprocess
@@ -16,6 +18,8 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'tools'))
 
 from hires_pack_ci4_keys import ALTERNATIVE_KEY_PACKS, ci4_key_hash, mark_ci4_keys  # noqa: E402
+import hires_pack_common  # noqa: E402
+import hts2phrb  # noqa: E402
 from hires_pack_common import parse_glide64_dat, read_entry_blob, resolve_legacy_cache_path  # noqa: E402
 from hires_pack_loose_png import (  # noqa: E402
     _apply_rice_alpha_fixup,
@@ -23,6 +27,7 @@ from hires_pack_loose_png import (  # noqa: E402
     parse_rice_texture_name,
     scan_loose_png_pack,
 )
+from hires_pack_known_bad import KNOWN_BAD_IMAGES, image_hash  # noqa: E402
 
 ROM = 'SUPER MARIO 64'
 
@@ -467,6 +472,29 @@ class Glide64DatAndConverter(unittest.TestCase):
             self.assertEqual(mark_ci4_keys(second, 'normal')['kind'], 'normal')
             self.assertEqual({r['record_flags'] for r in second}, {0})
             self.assertEqual(mark_ci4_keys([record(('0000000133333333', 2))])['kind'], 'normal')
+
+    def test_known_bad_image_is_left_out_by_key_and_picture_together(self):
+        bad, good = bytes((217, 160, 65, 255)) * 16, bytes((66, 124, 195, 255)) * 16
+
+        def convert(name, picture, *extra):
+            pack, out = self.dir / name / ROM, self.dir / f'{name}-out'
+            pack.mkdir(parents=True)
+            for crc, pixels in (('11111111', picture), ('22222222', bad)):
+                Image.frombytes('RGBA', (4, 4), pixels).save(pack / f'{ROM}#{crc}#0#2_all.png')
+            argv = ['hts2phrb.py', '--cache', str(pack), '--output-dir', str(out), '--all-families', *extra]
+            log = io.StringIO()
+            with unittest.mock.patch.dict(KNOWN_BAD_IMAGES, {(0x11111111, image_hash(4, 4, bad)): 'wrong level'}), \
+                    unittest.mock.patch.object(sys, 'argv', argv), \
+                    unittest.mock.patch.object(hires_pack_common, '_BLOB_SPOOL_DIR', None), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(log):
+                hts2phrb.main()
+            report = json.loads((out / 'hts2phrb-report.json').read_text())
+            return (report['binary_package']['record_count'], [item['checksum64'] for item in report['known_bad_images_left_out']],
+                    'wrong level' in log.getvalue())
+
+        self.assertEqual(convert('shipped', bad), (1, ['0000000011111111'], True))
+        self.assertEqual(convert('corrected', good), (2, [], False))
+        self.assertEqual(convert('kept', bad, '--keep-known-bad-images'), (2, [], False))
 
     def test_hts2phrb_requires_opt_in_for_glide64_dat(self):
         dat = self.dir / f'{ROM}_HIRESTEXTURES.dat'

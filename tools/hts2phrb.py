@@ -39,6 +39,7 @@ from hires_pack_common import (
     _validate_enrichment_fixture_bundle,
 )
 from hires_pack_ci4_keys import mark_ci4_keys
+from hires_pack_known_bad import leave_out_known_bad
 from hires_pack_emit_binary_package import emit_binary_package_from_manifest
 from hires_pack_emit_loader_manifest import build_canonical_loader_manifest, build_loader_manifest
 from hires_pack_emit_proxy_bindings import build_proxy_bindings, load_policy as load_transport_policy
@@ -715,6 +716,7 @@ def make_pre_request_signature(args, cache_resolution, bundle_resolution):
         "package_name": args.package_name,
         **({"compress_raw_rgba": args.compress_raw_rgba} if args.compress_raw_rgba != "off" else {}),
         **({"ci4_palette_keys": args.ci4_palette_keys} if args.ci4_palette_keys != "auto" else {}),
+        **({"keep_known_bad_images": True} if args.keep_known_bad_images else {}),
         "runtime_overlay_mode": args.runtime_overlay_mode,
         "all_families": bool(args.all_families),
         "low32": [normalize_low32(value) for value in (args.low32 or [])],
@@ -801,6 +803,7 @@ def make_request_signature(args, cache_resolution, request_mode, requested_pairs
         "package_name": args.package_name,
         **({"compress_raw_rgba": args.compress_raw_rgba} if args.compress_raw_rgba != "off" else {}),
         **({"ci4_palette_keys": args.ci4_palette_keys} if args.ci4_palette_keys != "auto" else {}),
+        **({"keep_known_bad_images": True} if args.keep_known_bad_images else {}),
         "runtime_overlay_mode": args.runtime_overlay_mode,
     }
 
@@ -4302,6 +4305,7 @@ def build_conversion(args):
             or canonical_family_selection_review_summary
         )
         entries = None
+        known_bad_images = reusable_progress.get("known_bad_images") or []
         bundle_context = {}
         bundle_sampled_context = {}
         request_mode = str(reusable_progress.get("request_mode") or migrate_result.get("request_mode") or "bundle-or-low32")
@@ -4336,8 +4340,14 @@ def build_conversion(args):
     else:
         stage_started = time.perf_counter()
         entries = parse_cache_entries(cache_path)
+        known_bad_images = []
+        if not args.keep_known_bad_images:
+            entries, known_bad_images = leave_out_known_bad(entries, cache_path)
+            for item in known_bad_images:
+                print(f"left out a known bad image, key {item['checksum64']}: {item['reason']} "
+                      "(--keep-known-bad-images keeps it)", file=sys.stderr)
         stage_timings_ms["parse_cache"] = round((time.perf_counter() - stage_started) * 1000.0, 3)
-        write_progress(entry_count=len(entries))
+        write_progress(entry_count=len(entries), known_bad_images=known_bad_images)
 
         stage_started = time.perf_counter()
         requested_pairs, bundle_context, bundle_sampled_context, request_mode, request_was_defaulted, bundle_resolution = resolve_requested_pairs(
@@ -4812,6 +4822,7 @@ def build_conversion(args):
 
     report = {
         "ci4_palette_keys": ci4_palette_keys,
+        "known_bad_images_left_out": known_bad_images,
         "cache_input_path": str(cache_input_path),
         "cache_input_kind": cache_resolution["input_kind"],
         "cache_path": str(cache_path),
@@ -5061,6 +5072,8 @@ def main():
     parser.add_argument("--ci4-palette-keys", choices=("auto", "normal", "alternative"), default="auto",
                         help="How the pack's 4-bit textures were keyed: 'alternative' for a pack made with GLideN64's txHresAltCRC on. "
                              "auto (default) knows the packs named in hires_pack_ci4_keys.py and takes every other pack as normal.")
+    parser.add_argument("--keep-known-bad-images", action="store_true",
+                        help="Convert the pack exactly as shipped, with the images hires_pack_known_bad.py lists as stored under another texture's key.")
     parser.add_argument("--runtime-overlay-mode", choices=("auto", "always", "never"), default="auto", help="Whether to build the runtime overlay artifacts. auto builds them when bundle or explicit runtime context is supplied.")
     parser.add_argument("--reuse-existing", action="store_true", help="If a complete prior conversion in --output-dir matches the same request signature, reuse its report/package instead of rebuilding.")
     parser.add_argument(

@@ -86,6 +86,10 @@ avoids it.
 - Packs made with GLideN64's alternative palette checksum setting now work, but
   must be converted again with this version's `tools/hts2phrb.py`. It knows three
   such packs by itself; for any other, add `--ci4-palette-keys alternative`.
+- **Paper Mario Redone HD** must be converted again with this version's
+  `tools/hts2phrb.py`. The pack has a wrong picture for the distant floor of Star
+  Haven, which turns it orange. That already showed in part of Star Haven and now
+  shows in more of it; the converter leaves the picture out.
 
 <!-- When large pictures drawn in strips are replaced, delete the "Known texture pack
 limit" heading with everything under it. -->

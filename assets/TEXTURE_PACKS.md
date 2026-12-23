@@ -320,6 +320,12 @@ python3 tools/hires_pack_apply_exclusion_review.py \
   --output-dir artifacts/hts2phrb-review/local-pm64-curated
 ```
 
+The converter itself leaves out one image: the second detail level of Star
+Haven's floor holds the colour of the fourth, which turns the floor orange
+halfway to the horizon. `tools/hires_pack_known_bad.py` names it by texture key
+and picture, so a corrected pack keeps its picture. `--keep-known-bad-images`
+converts the pack exactly as shipped.
+
 Run conversion commands from the repository root so relative source paths
 resolve consistently. Use `python3 tools/hts2phrb.py --help` for the
 current converter interface.

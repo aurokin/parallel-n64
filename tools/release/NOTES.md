@@ -76,25 +76,19 @@ a button also is: look at each one before naming it here. -->
 **Known texture pack limits**
 
 These don't affect the game itself, and setting **Use Texture Packs** to off
-avoids all three.
+avoids both.
 
-- Some packs were made with GLideN64's alternative palette checksum setting,
-  which isn't supported yet. With those, some textures stay original or show the
-  wrong image. Seen with a Star Fox 64 pack: wrong letters in the dialogue.
 - Large background pictures that the game loads in strips can stay original.
   Seen in Resident Evil 2: the title screen and room backgrounds.
 - Some small textures can stay original even though the pack has them. Seen in
   Castlevania: Legacy of Darkness: the STATUS and GOLD labels and the frame of
   the health bar.
 
-<!-- When the alternative palette keys land, delete the first limit above and use:
-
 **If you use texture packs**
 
 - Packs made with GLideN64's alternative palette checksum setting now work, but
   must be converted again with this version's `tools/hts2phrb.py`. It knows three
   such packs by itself; for any other, add `--ci4-palette-keys alternative`.
--->
 
 <!-- When large pictures drawn in strips are replaced, delete the limit about background
 pictures (Resident Evil 2 title screen and rooms). -->
@@ -103,4 +97,4 @@ pictures (Resident Evil 2 title screen and rooms). -->
 textures (STATUS, GOLD, health bar frame). -->
 
 <!-- When all of them are gone, delete the "Known texture pack limits" heading and its first
-paragraph; until then, keep "all three" equal to the number of limits listed. -->
+paragraph; until then, keep "both" equal to the number of limits listed. -->

@@ -12,6 +12,7 @@ RECORD_STRUCT = struct.Struct('<IIIIIIIIIIIIII')
 RECORD_KEY_STRUCT_V8 = struct.Struct('<I16s')
 ASSET_STRUCT = struct.Struct('<IIIIIIIIIIIQQQQ')
 RECORD_FLAG_RUNTIME_READY = 1 << 0
+RECORD_FLAG_ALTERNATIVE_CI4_KEYS = 1 << 1
 
 
 def read_c_string(blob, offset):
@@ -52,6 +53,7 @@ def inspect_binary_package(path: Path):
             'sampled_object_id': read_c_string(string_blob, sampled_object_id_off),
             'record_flags': record_flags,
             'runtime_ready': bool(record_flags & RECORD_FLAG_RUNTIME_READY),
+            'alternative_ci4_keys': bool(record_flags & RECORD_FLAG_ALTERNATIVE_CI4_KEYS),
             'canonical_identity': {
                 'fmt': fmt,
                 'siz': siz,

@@ -44,7 +44,7 @@ other with no gaps, in this order:
 | --- | --- | --- |
 | 0 | u32 | `policy_key_offset` (string) |
 | 4 | u32 | `sampled_object_id_offset` (string) |
-| 8 | u32 | `record_flags`: bit 0 = runtime-ready; other bits are ignored |
+| 8 | u32 | `record_flags`: bit 0 = runtime-ready; bit 1 = the package's CI4 keys are GLideN64's alternative ones (below); other bits are ignored |
 | 12 | u32 | `fmt`: N64 texel format of the sampled view |
 | 16 | u32 | `siz`: texel size |
 | 20 | u32 | `tex_offset`: TMEM offset |
@@ -58,6 +58,14 @@ other with no gaps, in this order:
 | 52 | u32 | `asset_candidate_count` |
 | 56 | u32 | v8 only: `key_kind`: 0 Rice, 1 Jabo MD5 |
 | 60 | u8[16] | v8 only: `key`: the MD5 digest bytes for kind 1, zero for kind 0 |
+
+Bit 1 is one mark for the whole package: every record has it or none does, and
+the core rejects a mix. Without it, the palette half of a CI4 key covers the
+texture's palette bank *k*. With it, the half covers bank 2*k* of a 512-entry
+table whose second half is zero, as GLideN64 keys with `txHresAltCRC` on. The
+core uses the package's kind only and never tries the other one. Packages
+loaded together must agree; a later one of the other kind is rejected. A core
+older than this mark ignores it and misses the keys of banks 1 to 15.
 
 A record owns the next `asset_candidate_count` assets: record *n*'s assets
 follow those of records 0 to *n*−1 in the asset table.

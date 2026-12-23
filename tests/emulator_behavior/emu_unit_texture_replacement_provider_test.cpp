@@ -132,6 +132,7 @@ constexpr uint16_t GL_UNSIGNED_SHORT_5_6_5 = 0x8363;
 constexpr uint32_t GL_RGB8 = 0x8051;
 constexpr uint32_t GL_RGBA8 = 0x8058;
 constexpr uint32_t PHRB_RECORD_FLAG_RUNTIME_READY = 1u << 0;
+constexpr uint32_t PHRB_RECORD_FLAG_ALTERNATIVE_CI4_KEYS = 1u << 1;
 constexpr int32_t TXCACHE_FORMAT_VERSION = 0x08000000;
 
 static void check(bool condition, const char *message)
@@ -728,7 +729,8 @@ struct OverlapKey
 	uint16_t formatsize = 258;
 };
 
-static void write_overlap_package(const std::string &path, const std::vector<OverlapKey> &keys)
+static void write_overlap_package(const std::string &path, const std::vector<OverlapKey> &keys,
+                                  const std::vector<bool> &alternative_ci4_keys = {})
 {
 	PHRBHeader header = {};
 	std::memcpy(header.magic, "PHRB", 4);
@@ -744,6 +746,8 @@ static void write_overlap_package(const std::string &path, const std::vector<Ove
 	{
 		PHRBRecordV8 record = {};
 		record.v4.record_flags = PHRB_RECORD_FLAG_RUNTIME_READY;
+		if (size_t(&key - keys.data()) < alternative_ci4_keys.size() && alternative_ci4_keys[&key - keys.data()])
+			record.v4.record_flags |= PHRB_RECORD_FLAG_ALTERNATIVE_CI4_KEYS;
 		record.v4.asset_candidate_count = 1;
 		record.key_kind = key.jabo ? 1 : 0;
 		for (unsigned i = 0; i < 8; i++)
@@ -828,6 +832,41 @@ static void test_package_overlap()
 	check(stats[0].hidden_by_later == 0, "Rice overlap requires checksum, selector and formatsize");
 	provider.clear();
 	check(provider.package_stats().empty(), "provider reset clears overlap accounting");
+	remove_tree(dir);
+}
+
+// The kind of a package's CI4 keys holds for all of it, and for every package loaded with it.
+static void test_ci4_key_kind()
+{
+	using Keys = RDP::detail::HiresCI4PaletteKeys;
+	const auto dir = make_temp_dir();
+	const auto a = dir + "/a.phrb", b = dir + "/b.phrb";
+	const std::vector<OverlapKey> one = { { false, 1 }, { false, 2 } }, two = { { false, 3 }, { false, 4 } };
+	ReplacementProvider provider;
+	write_overlap_package(a, one);
+	check(provider.load_cache_dir(a) && provider.ci4_palette_keys() == Keys::Normal, "an unmarked package has normal keys");
+	write_overlap_package(a, one, { true, true });
+	check(provider.load_cache_dir(a) && provider.ci4_palette_keys() == Keys::Alternative, "the mark is read");
+	write_overlap_package(b, two, { true, true });
+	check(provider.load_cache_dir(dir) && provider.entry_count() == 4 && provider.ci4_palette_keys() == Keys::Alternative,
+	      "two marked packages load together");
+	write_overlap_package(b, two);
+	provider.load_cache_dir(dir);
+	check(provider.entry_count() == 2 && provider.ci4_palette_keys() == Keys::Alternative && provider.rejected_path() == b,
+	      "an unmarked package after a marked one is rejected");
+	write_overlap_package(a, one);
+	write_overlap_package(b, two, { true, true });
+	provider.load_cache_dir(dir);
+	check(provider.entry_count() == 2 && provider.ci4_palette_keys() == Keys::Normal && provider.rejected_path() == b,
+	      "a marked package after an unmarked one is rejected");
+	for (bool first : { false, true })
+	{
+		write_overlap_package(a, one, { first, !first });
+		check(!provider.load_cache_dir(a) && provider.rejected_reason().find("another kind") != std::string::npos,
+		      "a package that mixes both kinds is rejected");
+	}
+	provider.clear();
+	check(provider.ci4_palette_keys() == Keys::Normal, "provider reset forgets the kind");
 	remove_tree(dir);
 }
 
@@ -1330,6 +1369,7 @@ int main()
 	test_package_mutations();
 	test_shared_string_table();
 	test_package_overlap();
+	test_ci4_key_kind();
 	test_rgba8_decode_payloads();
 	test_indexed_replacements();
 	if (const char *load_path = std::getenv("PARALLEL_N64_PROVIDER_LOAD_CACHE_PATH"))

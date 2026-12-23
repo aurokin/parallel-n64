@@ -30,6 +30,9 @@
 // holds one image per palette for one CI8 texture, and the image drawn must be
 // the live palette's however the palette came to change after the upload.
 //
+// A CI4 texture of bank 1 has two images, under the keys of banks 1 and 2. The
+// pack's own mark decides which of them is drawn.
+//
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
 #include "rdp_device.hpp"
@@ -105,6 +108,7 @@ constexpr uint32_t GL_RGBA8 = 0x8058;
 constexpr uint16_t GL_RGBA = 0x1908;
 constexpr uint16_t GL_UNSIGNED_BYTE = 0x1401;
 constexpr uint32_t PHRB_RECORD_FLAG_RUNTIME_READY = 1u << 0;
+constexpr uint32_t PHRB_RECORD_FLAG_ALTERNATIVE_CI4_KEYS = 1u << 1;
 
 constexpr size_t RDRAM_SIZE = 8 * 1024 * 1024;
 constexpr uint32_t TEXTURE_ADDR = 0x100000;
@@ -178,7 +182,7 @@ bool write_pack(const std::string &path, PHRBRecordV4 record, const std::vector<
 	header.blob_offset = header.string_table_offset + uint32_t(strings.size());
 
 	record.sampled_object_id_offset = uint32_t(strlen("policy") + 1 + strlen("replacement") + 1);
-	record.record_flags = PHRB_RECORD_FLAG_RUNTIME_READY;
+	record.record_flags |= PHRB_RECORD_FLAG_RUNTIME_READY;
 	record.asset_candidate_count = header.asset_count;
 
 	std::ofstream file(path, std::ios::binary);
@@ -427,6 +431,14 @@ void expect_palette_image(CommandProcessor &cp, const char *name, uint32_t fb_ad
 		fail(std::string("palette change, ") + name + ": not the live palette's image");
 }
 
+std::vector<uint8_t> flat(uint8_t red, uint8_t green)
+{
+	std::vector<uint8_t> rgba;
+	for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
+		rgba.insert(rgba.end(), { red, green, REPLACEMENT_B, 0xff });
+	return rgba;
+}
+
 // One CI8 texture with an image for palette A and one for any other palette.
 void check_palette_change(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
 {
@@ -443,12 +455,6 @@ void check_palette_change(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr
 	                                          uint32_t(TextureSize::Bpp8), TEX_DIM);
 	const uint32_t palette_a = rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR, 256, 1, 2, 512);
 	const uint8_t a = 0xf8, other = 0x80;
-	const auto flat = [](uint8_t red, uint8_t green) {
-		std::vector<uint8_t> rgba;
-		for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
-			rgba.insert(rgba.end(), { red, green, REPLACEMENT_B, 0xff });
-		return rgba;
-	};
 	if (!write_pack(path, record, { { palette_a, flat(a, 0) }, { 0, flat(0, other) } }))
 	{
 		fail("writing the palette pack");
@@ -473,6 +479,46 @@ void check_palette_change(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr
 	expect_palette_image(cp, "between two draws", fb_addr, a, 0);
 	cp.load_live_state(state.data());
 	expect_palette_image(cp, "by a savestate", fb_addr, 0, other);
+}
+
+// One CI4 texture drawn with bank 1, with an image under bank 1's key and one under bank 2's.
+void check_ci4_key_kind(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+{
+	for (unsigned i = 0; i < TEX_DIM * TEX_DIM / 2; i++)
+		rdram[(CI_TEXTURE_ADDR + i) ^ 3u] = uint8_t(i * 7);
+	for (unsigned i = 0; i < 256; i++)
+		write16(rdram, PALETTE_A_ADDR + i * 2, rgba16(i & 31, i >> 5, NATIVE_B));
+	PHRBRecordV4 record = {};
+	record.formatsize = formatsize_key(TextureFormat::CI, TextureSize::Bpp4);
+	record.sampled_low32 = rice_crc32_wrapped(rdram, RDRAM_SIZE, CI_TEXTURE_ADDR, TEX_DIM, TEX_DIM,
+	                                          uint32_t(TextureSize::Bpp4), TEX_DIM / 2);
+	const auto bank_key = [&](unsigned bank) {
+		return rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR + bank * 32, 16, 1, 2, 32);
+	};
+	const uint8_t one = 0x80, two = 0xf8;
+	for (bool alternative : { false, true })
+	{
+		record.record_flags = alternative ? PHRB_RECORD_FLAG_ALTERNATIVE_CI4_KEYS : 0;
+		const bool written = write_pack(path, record, { { bank_key(1), flat(0, one) }, { bank_key(2), flat(two, 0) } });
+		cp.configure_hires_replacement(true, { path });
+		if (!written || cp.get_hires_pack_status().state != HiresPackState::Loaded)
+		{
+			fail("CI4 key kind: the pack did not load");
+			return;
+		}
+		// Loaded as CI8 of half the width and drawn as CI4, the way games load 4-bit textures.
+		const uint32_t ci8 = (2u << 21) | (1u << 19), ci4 = 2u << 21, line = (TEX_DIM / 16) << 9, hi = (TEX_DIM - 1) << 2;
+		load_palette(cp, PALETTE_A_ADDR);
+		enqueue(cp, { (0x3du << 24) | ci8 | (TEX_DIM / 2 - 1), CI_TEXTURE_ADDR });        // SetTextureImage
+		enqueue(cp, { (0x35u << 24) | ci8 | line, 7u << 24 });                             // SetTile 7
+		enqueue(cp, { 0x31u << 24, 0 });                                                   // SyncLoad
+		enqueue(cp, { 0x34u << 24, (7u << 24) | (((TEX_DIM / 2 - 1) << 2) << 12) | hi });  // LoadTile 7
+		enqueue(cp, { 0x27u << 24, 0 });                                                   // SyncPipe
+		enqueue(cp, { (0x35u << 24) | ci4 | line, (1u << 20) | (1u << 19) | (1u << 9) });  // SetTile 0, bank 1, clamped
+		enqueue(cp, { 0x32u << 24, (hi << 12) | hi });                                     // SetTileSize 0
+		expect_palette_image(cp, alternative ? "alternative CI4 keys" : "normal CI4 keys", fb_addr,
+		                     alternative ? two : 0, alternative ? 0 : one);
+	}
 }
 }
 
@@ -632,6 +678,7 @@ int main()
 			if (!failures)
 				check_async_settles(*cp, draws[0], fb, pack);
 			check_palette_change(*cp, rdram, fb, pack);
+			check_ci4_key_kind(*cp, rdram, fb, pack);
 		}
 	}
 	free(rdram);
@@ -642,6 +689,6 @@ int main()
 	if (failures)
 		return 1;
 	printf("hires renderer on lavapipe: clamped and wrapping replacement draws match native addressing, "
-	       "and a palette change selects its own image\n");
+	       "a palette change selects its own image, and the pack's mark selects its CI4 keys\n");
 	return 0;
 }

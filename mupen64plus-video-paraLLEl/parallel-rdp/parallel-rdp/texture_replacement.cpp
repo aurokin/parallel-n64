@@ -124,6 +124,7 @@ struct PHRBRecordV8
 };
 
 constexpr uint32_t PHRB_RECORD_FLAG_RUNTIME_READY = 1u << 0;
+constexpr uint32_t PHRB_RECORD_FLAG_ALTERNATIVE_CI4_KEYS = 1u << 1;
 constexpr uint32_t PHRB_KEY_KIND_RICE = 0;
 constexpr uint32_t PHRB_KEY_KIND_JABO_MD5 = 1;
 
@@ -447,6 +448,7 @@ void ReplacementProvider::clear()
 	rejected_reason_.clear();
 	loaded_path_.clear();
 	entries_.clear();
+	ci4_palette_keys_ = detail::HiresCI4PaletteKeys::Normal;
 	string_tables_.clear();
 	native_checksum_index_.clear();
 	compat_checksum_index_.clear();
@@ -1505,6 +1507,12 @@ ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, st
 	{
 		package.reason = "there is not enough memory to read its tables";
 	}
+	// A key of one kind must never be looked up among keys of the other, where it could match by accident.
+	if (status == ReplacementLoadStatus::Loaded && !entries_.empty() && package.ci4_palette_keys != ci4_palette_keys_)
+	{
+		package.reason = "its CI4 palette keys are not of the kind that the packages loaded before it use";
+		status = ReplacementLoadStatus::Invalid;
+	}
 	reason = std::move(package.reason);
 	if (status != ReplacementLoadStatus::Loaded)
 	{
@@ -1517,6 +1525,7 @@ ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, st
 	{
 		entries_.reserve(entries_.size() + package.entries.size());
 		string_tables_.push_back(std::move(package.strings));
+		ci4_palette_keys_ = package.ci4_palette_keys;
 		for (auto &entry : package.entries)
 			add_entry(std::move(entry));
 	}
@@ -1645,6 +1654,13 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 			return reject(format_reason("record %u claims %u assets, but only %llu of the header's %u remain",
 			                            record_index, record.asset_candidate_count,
 			                            (unsigned long long)(header.asset_count - asset_index), header.asset_count));
+
+		const auto ci4_keys = (record.record_flags & PHRB_RECORD_FLAG_ALTERNATIVE_CI4_KEYS) != 0 ?
+			detail::HiresCI4PaletteKeys::Alternative : detail::HiresCI4PaletteKeys::Normal;
+		if (record_index == 0)
+			out.ci4_palette_keys = ci4_keys;
+		else if (ci4_keys != out.ci4_palette_keys)
+			return reject(format_reason("record %u has CI4 palette keys of another kind than record 0", record_index));
 
 		// Unknown key kinds come from a newer converter; their keys cannot match.
 		const bool loadable = (record.record_flags & PHRB_RECORD_FLAG_RUNTIME_READY) != 0 &&

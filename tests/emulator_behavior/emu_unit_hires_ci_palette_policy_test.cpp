@@ -1,6 +1,7 @@
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_ci_palette_policy.hpp"
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_texture_layout.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -37,7 +38,7 @@ static void test_ci8_raw_palette_crc_matches_legacy_contract()
 	check(entries == 8u, "CI8 entry count should follow cimax + 1");
 
 	const uint32_t palette_crc = RDP::detail::compute_hires_ci_palette_crc_for_entries(
-		TextureSize::Bpp8, 0, tlut_shadow.data(), tlut_shadow.size(), true, entries);
+		RDP::detail::HiresCI4PaletteKeys::Normal, TextureSize::Bpp8, 0, tlut_shadow.data(), tlut_shadow.size(), true, entries);
 	const uint32_t expected_crc = rice_crc32_wrapped(
 		tlut_shadow.data(),
 		tlut_shadow.size(),
@@ -76,7 +77,7 @@ static void test_ci4_raw_palette_crc_matches_legacy_contract()
 	check(entries == 8u, "CI4 entry count should follow cimax + 1");
 
 	const uint32_t palette_crc = RDP::detail::compute_hires_ci_palette_crc_for_entries(
-		TextureSize::Bpp4, palette, tlut_shadow.data(), tlut_shadow.size(), true, entries);
+		RDP::detail::HiresCI4PaletteKeys::Normal, TextureSize::Bpp4, palette, tlut_shadow.data(), tlut_shadow.size(), true, entries);
 	const uint32_t expected_crc = rice_crc32_wrapped(
 		tlut_shadow.data(),
 		tlut_shadow.size(),
@@ -88,6 +89,36 @@ static void test_ci4_raw_palette_crc_matches_legacy_contract()
 	check(palette_crc == expected_crc, "CI4 raw palette CRC should match legacy banked raw TLUT bytes");
 
 
+}
+
+static void test_alternative_ci4_keys_cover_bank_2k()
+{
+	using Keys = RDP::detail::HiresCI4PaletteKeys;
+	std::array<uint8_t, 512> palettes = {};
+	for (uint32_t i = 0; i < palettes.size(); i++)
+		palettes[i] = uint8_t((i * 19u + (i >> 8) + 7u) & 0xffu);
+	const auto key = [&](Keys keys, TextureSize size, uint32_t bank, uint32_t entries) {
+		return RDP::detail::compute_hires_ci_palette_crc_for_entries(keys, size, bank, palettes.data(), palettes.size(), true, entries);
+	};
+	// A dump made with that setting reads a 512-entry table with the palettes in its first half.
+	std::array<uint8_t, 1024> table = {};
+	std::copy(palettes.begin(), palettes.end(), table.begin());
+	for (uint32_t bank = 0; bank < 16; bank++)
+	{
+		for (uint32_t entries : { 1u, 8u, 16u })
+			check(key(Keys::Alternative, TextureSize::Bpp4, bank, entries) ==
+			      rice_crc32_wrapped(table.data(), table.size(), bank * 64u, entries, 1, 2, 32),
+			      "an alternative CI4 key covers entry 32k of a 512-entry table");
+		check(bank >= 8 || key(Keys::Alternative, TextureSize::Bpp4, bank, 16) == key(Keys::Normal, TextureSize::Bpp4, bank * 2, 16),
+		      "an alternative CI4 key is the normal key of bank 2k");
+	}
+	check(key(Keys::Alternative, TextureSize::Bpp8, 0, 256) == key(Keys::Normal, TextureSize::Bpp8, 0, 256),
+	      "CI8 keys are the same in both kinds");
+	const uint64_t bank_2_key = uint64_t(key(Keys::Normal, TextureSize::Bpp4, 2, 16)) << 32;
+	const uint16_t ci4 = uint16_t(uint16_t(TextureSize::Bpp4) << 8);
+	check(!RDP::detail::hires_palette_key_is_stale(Keys::Alternative, bank_2_key, ci4, 16, 1, palettes.data(), palettes.size(), true) &&
+	      RDP::detail::hires_palette_key_is_stale(Keys::Normal, bank_2_key, ci4, 16, 1, palettes.data(), palettes.size(), true),
+	      "a palette re-check compares keys of the pack's own kind");
 }
 
 static void test_ci4_row_bytes_round_up_for_odd_width()
@@ -134,6 +165,7 @@ int main()
 {
 	test_ci8_raw_palette_crc_matches_legacy_contract();
 	test_ci4_raw_palette_crc_matches_legacy_contract();
+	test_alternative_ci4_keys_cover_bank_2k();
 	test_ci4_row_bytes_round_up_for_odd_width();
 	test_ci4_odd_width_stride_reaches_second_row_palette_indices();
 

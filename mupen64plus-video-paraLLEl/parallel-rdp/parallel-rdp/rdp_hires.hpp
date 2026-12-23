@@ -259,6 +259,11 @@ public:
 	// bindings in the tiles' TileInfo::replacement and marks them used.
 	HiresDrawBinding prepare_draw(uint32_t tile, StaticRasterizationFlags raster_flags,
 	                              const DepthBlendState &depth_blend);
+	// Which palette bytes the loaded packages' CI4 keys cover.
+	detail::HiresCI4PaletteKeys ci4_palette_keys() const
+	{
+		return replacement_provider ? replacement_provider->ci4_palette_keys() : detail::HiresCI4PaletteKeys::Normal;
+	}
 	// Binds the replacement descriptor set for a rasterization pass.
 	void bind(Vulkan::CommandBuffer &cmd) const;
 

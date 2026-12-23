@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 import zlib
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / 'tools'))
 
+from hires_pack_ci4_keys import ALTERNATIVE_KEY_PACKS, ci4_key_hash, mark_ci4_keys  # noqa: E402
 from hires_pack_common import parse_glide64_dat, read_entry_blob, resolve_legacy_cache_path  # noqa: E402
 from hires_pack_loose_png import (  # noqa: E402
     _apply_rice_alpha_fixup,
@@ -434,6 +436,37 @@ class Glide64DatAndConverter(unittest.TestCase):
         candidate = next(item for item in candidates if item['legacy_checksum64'] == '0000000011111111')
         blob = blob_section[candidate['rgba_blob_offset']:candidate['rgba_blob_offset'] + candidate['rgba_blob_size']]
         self.assertEqual(zlib.decompress(blob), bytes((10, 20, 30, 128)) * 16)
+
+    def test_ci4_key_kind_marks_every_record_or_none(self):
+        pack = self.dir / 'hires_texture' / ROM
+        save(pack / f'{ROM}#11111111#0#2_all.png', 'RGBA', (4, 4), (10, 20, 30, 128))
+        save(pack / f'{ROM}#22222222#2#0#AAAABBBB_ciByRGBA.png', 'RGB', (4, 4), (200, 0, 0))
+        kinds = {}
+        for choice in ('auto', 'normal', 'alternative'):
+            out = self.dir / choice
+            result = self.run_hts2phrb(pack, out, '--ci4-palette-keys', choice)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads((out / 'hts2phrb-report.json').read_text())['ci4_palette_keys']
+            package = json.loads(subprocess.run(
+                [sys.executable, str(REPO / 'tools/hires_pack_inspect_binary_package.py'), '--package', str(out / 'package.phrb')],
+                capture_output=True, text=True, check=True).stdout)
+            kinds[choice] = (report['kind'], report['reason'], {r['alternative_ci4_keys'] for r in package['records']})
+        self.assertEqual(kinds, {'auto': ('normal', 'default', {False}), 'normal': ('normal', 'requested', {False}),
+                                 'alternative': ('alternative', 'requested', {True})})
+
+    def test_known_ci4_key_pack_is_recognised_by_its_ci4_keys_alone(self):
+        def record(*keys):
+            return {'asset_candidates': [{'legacy_checksum64': key, 'legacy_formatsize': size} for key, size in keys]}
+        first = [record(('aaaabbbb22222222', 2), ('0000000011111111', 512)), record(('0000000133333333', 2))]
+        # The same CI4 keys in another order, one of them twice, among other textures.
+        second = [record(('0000000133333333', 2)), record(('aaaabbbb22222222', 2), ('0000000133333333', 2), ('44444444', 258))]
+        self.assertEqual(ci4_key_hash(first), ci4_key_hash(second))
+        with unittest.mock.patch.dict(ALTERNATIVE_KEY_PACKS, {ci4_key_hash(first): 'a pack'}):
+            self.assertEqual(mark_ci4_keys(second), {'kind': 'alternative', 'reason': 'known pack: a pack'})
+            self.assertEqual({r['record_flags'] for r in second}, {2})
+            self.assertEqual(mark_ci4_keys(second, 'normal')['kind'], 'normal')
+            self.assertEqual({r['record_flags'] for r in second}, {0})
+            self.assertEqual(mark_ci4_keys([record(('0000000133333333', 2))])['kind'], 'normal')
 
     def test_hts2phrb_requires_opt_in_for_glide64_dat(self):
         dat = self.dir / f'{ROM}_HIRESTEXTURES.dat'

@@ -66,6 +66,7 @@ Status values:
 | [0037](0037-provenance-masks-gate-upscaled-capture-movers.md) | Provenance masks gate the fixes that move upscaled captures | Accepted, amended |
 | [0038](0038-core-owned-texture-dump.md) | The core dumps the textures its draw-time lookup misses, off by default, beside the packs | Proposed |
 | [0039](0039-remove-the-x86-64-dynamic-recompiler.md) | Remove the x86-64 dynamic recompiler; AArch64 keeps `new_dynarec` until Android builds the block JIT | Accepted |
+| [0041](0041-one-kind-of-ci4-palette-key-per-package.md) | A package has one kind of CI4 palette key, marked by the converter | Accepted |
 
 ## Reserved Numbers
 
@@ -76,6 +77,7 @@ record replaces its reservation with the index row above.
 | Number | Reserved for |
 |--------|--------------|
 | 0034 | Replacement LOD: single logarithm and fraction table |
+| 0040 | A picture copied to the screen in strips is replaced whole |
 
 ## Reading Map
 
@@ -88,7 +90,7 @@ Read the records for the area being changed.
 | Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0037](0037-provenance-masks-gate-upscaled-capture-movers.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
 | Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md), [0036](0036-interlaced-modes-scan-progressively-above-1x.md) |
 | CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0032](0032-block-jit-is-the-default-cpu-engine.md), [0030](0030-drop-the-32-bit-x86-recompiler.md), [0039](0039-remove-the-x86-64-dynamic-recompiler.md) |
-| Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md) |
+| Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md), [0041](0041-one-kind-of-ci4-palette-key-per-package.md) |
 | Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0033](0033-replacement-addressing-constants-per-tile-level.md) |
 | Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md), [0029](0029-presented-pass-work-never-stalls-the-frame.md) |
 | GlideN64 as a reference | [0005](0005-gliden64-oracle-policy.md), [0012](0012-gliden64-reference-rig-and-txdump.md) |

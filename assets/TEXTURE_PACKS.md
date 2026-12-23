@@ -57,6 +57,11 @@ its own rights.
     power-of-two size by edge replication and does not record the original
     size, so non-power-of-two textures convert at the wrong scale. Prefer the
     same pack's Rice PNG or GLideN64 release.
+- A pack whose 4-bit textures show the wrong picture or stay native may be made
+  with GLideN64's "alternative method for High-Res Checksums". Convert it with
+  `--ci4-palette-keys alternative`; `normal` forces the usual keys. The default,
+  `auto`, knows three such packs and takes every other pack as normal
+  ([ADR-0041](../docs/adr/0041-one-kind-of-ci4-palette-key-per-package.md)).
 - Rice `_ci.bmp` textures keep one byte per palette index (CI4 or CI8); the
   renderer colours them with the live TMEM TLUT, ignoring the BMP preview palette.
   In the existing v7 asset fields, `format=GL_COLOR_INDEX8_EXT (0x80e5)`

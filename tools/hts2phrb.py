@@ -38,6 +38,7 @@ from hires_pack_common import (
     _validate_direct_hires_evidence_path,
     _validate_enrichment_fixture_bundle,
 )
+from hires_pack_ci4_keys import mark_ci4_keys
 from hires_pack_emit_binary_package import emit_binary_package_from_manifest
 from hires_pack_emit_loader_manifest import build_canonical_loader_manifest, build_loader_manifest
 from hires_pack_emit_proxy_bindings import build_proxy_bindings, load_policy as load_transport_policy
@@ -713,6 +714,7 @@ def make_pre_request_signature(args, cache_resolution, bundle_resolution):
         ],
         "package_name": args.package_name,
         **({"compress_raw_rgba": args.compress_raw_rgba} if args.compress_raw_rgba != "off" else {}),
+        **({"ci4_palette_keys": args.ci4_palette_keys} if args.ci4_palette_keys != "auto" else {}),
         "runtime_overlay_mode": args.runtime_overlay_mode,
         "all_families": bool(args.all_families),
         "low32": [normalize_low32(value) for value in (args.low32 or [])],
@@ -798,6 +800,7 @@ def make_request_signature(args, cache_resolution, request_mode, requested_pairs
         ],
         "package_name": args.package_name,
         **({"compress_raw_rgba": args.compress_raw_rgba} if args.compress_raw_rgba != "off" else {}),
+        **({"ci4_palette_keys": args.ci4_palette_keys} if args.ci4_palette_keys != "auto" else {}),
         "runtime_overlay_mode": args.runtime_overlay_mode,
     }
 
@@ -4683,6 +4686,7 @@ def build_conversion(args):
     )
     # materialize_package_in_memory() already wrote package_dir/package-manifest.json.
     stage_started = time.perf_counter()
+    ci4_palette_keys = mark_ci4_keys(package_manifest["records"], args.ci4_palette_keys)
     streaming_asset_blob_loader = make_streaming_asset_blob_loader(package_manifest, asset_storage_mode="legacy")
     binary_result = emit_binary_package_from_manifest(
         package_manifest,
@@ -4807,6 +4811,7 @@ def build_conversion(args):
     source_input_report = write_source_input_report(output_dir, cache_path, cache_resolution)
 
     report = {
+        "ci4_palette_keys": ci4_palette_keys,
         "cache_input_path": str(cache_input_path),
         "cache_input_kind": cache_resolution["input_kind"],
         "cache_path": str(cache_path),
@@ -5053,6 +5058,9 @@ def main():
     parser.add_argument("--package-name", default="package.phrb", help="Binary package filename relative to --output-dir.")
     parser.add_argument("--compress-raw-rgba", choices=("off", "1", "6"), default="off",
                         help="Optionally zlib-compress exact raw RGBA8 blobs at this level when smaller (default: off).")
+    parser.add_argument("--ci4-palette-keys", choices=("auto", "normal", "alternative"), default="auto",
+                        help="How the pack's 4-bit textures were keyed: 'alternative' for a pack made with GLideN64's txHresAltCRC on. "
+                             "auto (default) knows the packs named in hires_pack_ci4_keys.py and takes every other pack as normal.")
     parser.add_argument("--runtime-overlay-mode", choices=("auto", "always", "never"), default="auto", help="Whether to build the runtime overlay artifacts. auto builds them when bundle or explicit runtime context is supplied.")
     parser.add_argument("--reuse-existing", action="store_true", help="If a complete prior conversion in --output-dir matches the same request signature, reuse its report/package instead of rebuilding.")
     parser.add_argument(

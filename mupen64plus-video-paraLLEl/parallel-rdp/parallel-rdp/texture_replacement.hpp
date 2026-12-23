@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include "texture_keying.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -162,6 +163,8 @@ public:
 	std::vector<ReplacementPackageStats> package_stats() const;
 	bool has_phrb_compat_entries() const;
 	bool has_jabo_entries() const;
+	// Every loaded package has CI4 keys of this kind: one of the other kind is rejected.
+	detail::HiresCI4PaletteKeys ci4_palette_keys() const { return ci4_palette_keys_; }
 	// Project64/Jabo packs key replacements by a 16-byte MD5 (rdp_hires_jabo_key.hpp).
 	// A hit reports the key's little-endian halves as resolved checksum/selector.
 	bool resolve_jabo_candidate(const uint8_t md5[16], ReplacementResolution *out) const;
@@ -388,6 +391,7 @@ private:
 	{
 		std::unique_ptr<std::string> strings;
 		std::vector<Entry> entries;
+		detail::HiresCI4PaletteKeys ci4_palette_keys = detail::HiresCI4PaletteKeys::Normal;
 		std::string reason;
 	};
 
@@ -487,6 +491,7 @@ private:
 	std::unordered_map<SampledFamilyLookupKey, SampledFamilySelectors, SampledFamilyLookupKeyHash> sampled_family_index_;
 	std::unordered_map<JaboKey, size_t, JaboKeyHash> jabo_index_;
 	std::unordered_set<SampledLookupKey, SampledLookupKeyHash> sampled_duplicate_reordered_;
+	detail::HiresCI4PaletteKeys ci4_palette_keys_ = detail::HiresCI4PaletteKeys::Normal;
 	// Decode-time rule counters. Decodes run on the hi-res loader's worker
 	// thread while the drawing thread resolves records.
 	mutable std::atomic<uint64_t> jabo_intensity_alpha_decodes_{0};

@@ -43,7 +43,8 @@ inline uint32_t compute_hires_ci_palette_entry_count(TextureSize size,
 	return 0;
 }
 
-inline uint32_t compute_hires_ci_palette_crc_for_entries(TextureSize size,
+inline uint32_t compute_hires_ci_palette_crc_for_entries(HiresCI4PaletteKeys ci4_keys,
+                                                         TextureSize size,
                                                          uint32_t palette,
                                                          const uint8_t *tlut_shadow,
                                                          size_t tlut_shadow_size,
@@ -67,6 +68,12 @@ inline uint32_t compute_hires_ci_palette_crc_for_entries(TextureSize size,
 		if (entries == 0)
 			return 0;
 		const uint32_t bank = std::min<uint32_t>(palette, 15u);
+		if (ci4_keys == HiresCI4PaletteKeys::Alternative)
+		{
+			static const uint8_t past_the_palettes[32] = {};
+			return bank < 8 ? rice_crc32_wrapped(tlut_shadow, tlut_shadow_size, bank * 64, entries, 1, 2, 32) :
+			                  rice_crc32_wrapped(past_the_palettes, sizeof(past_the_palettes), 0, entries, 1, 2, 32);
+		}
 		return rice_crc32_wrapped(tlut_shadow, tlut_shadow_size, bank * 32, entries, 1, 2, 32);
 	}
 
@@ -75,14 +82,14 @@ inline uint32_t compute_hires_ci_palette_crc_for_entries(TextureSize size,
 
 // Whether a checksum64 found under `entries` entries of a palette no longer
 // names the palette in tlut_shadow. 0 entries: the key covers no palette.
-inline bool hires_palette_key_is_stale(uint64_t checksum64, uint16_t formatsize, uint32_t entries,
+inline bool hires_palette_key_is_stale(HiresCI4PaletteKeys ci4_keys, uint64_t checksum64, uint16_t formatsize, uint32_t entries,
                                        uint32_t ci4_bank, const uint8_t *tlut_shadow,
                                        size_t tlut_shadow_size, bool tlut_shadow_valid)
 {
 	if (entries == 0)
 		return false;
 	return uint32_t(checksum64 >> 32) != compute_hires_ci_palette_crc_for_entries(
-			TextureSize(formatsize >> 8), ci4_bank, tlut_shadow, tlut_shadow_size, tlut_shadow_valid, entries);
+			ci4_keys, TextureSize(formatsize >> 8), ci4_bank, tlut_shadow, tlut_shadow_size, tlut_shadow_valid, entries);
 }
 }
 }

@@ -174,6 +174,7 @@ static uint32_t scan_rdram_ci_max_index(
 // Optional bank-zero identity is diagnostic evidence for CI4 palette-role
 // comparisons. It must not substitute for the current rendering tile's bank.
 static uint64_t compute_gliden64_compat_checksum64(
+	detail::HiresCI4PaletteKeys ci4_keys,
 	const uint8_t *cpu_rdram, size_t rdram_size,
 	uint32_t rdram_load_addr,
 	const TileMeta &meta,
@@ -207,32 +208,15 @@ static uint64_t compute_gliden64_compat_checksum64(
 	// checksum64 = (palette_crc << 32) | texture_crc
 	if (meta.fmt == TextureFormat::CI && tlut_shadow && tlut_shadow_valid)
 	{
-		const uint32_t cimax = scan_rdram_ci_max_index(
+		palette_entries = scan_rdram_ci_max_index(
 			cpu_rdram, rdram_size, rdram_load_addr,
-			tile_width, tile_height, tile_size_enum, bpl);
-
-		palette_entries = cimax + 1;
-		uint32_t palette_crc = 0;
-		if (meta.size == TextureSize::Bpp8)
-		{
-			// CI8: CRC over full palette, stride=512 (256 entries × 2 bytes)
-			palette_crc = rice_crc32_wrapped(
-				tlut_shadow, 512, 0,
-				cimax + 1, 1, 2, 512);
-		}
-		else
-		{
-			// CI4: CRC over 16-entry palette bank, stride=32 (16 entries × 2 bytes)
-			const uint32_t bank_offset = uint32_t(meta.palette) * 32u;
-			if (bank_offset + 32u <= 512u)
-			{
-				palette_crc = rice_crc32_wrapped(
-					tlut_shadow, 512, bank_offset,
-					cimax + 1, 1, 2, 32);
-			}
-		}
-
-		return (uint64_t(palette_crc) << 32) | uint64_t(texture_crc);
+			tile_width, tile_height, tile_size_enum, bpl) + 1;
+		// A CI tile of 16 or 32 bits has no key of its own: it is keyed by its bank over every index its bytes name.
+		const uint32_t palette_crc = meta.size == TextureSize::Bpp4 || meta.size == TextureSize::Bpp8 ?
+			detail::compute_hires_ci_palette_crc_for_entries(
+				ci4_keys, meta.size, meta.palette, tlut_shadow, 512, true, palette_entries) :
+			rice_crc32_wrapped(tlut_shadow, 512, uint32_t(meta.palette) * 32u, palette_entries, 1, 2, 32);
+		return detail::compose_hires_checksum64(texture_crc, palette_crc);
 	}
 
 	return uint64_t(texture_crc);
@@ -1022,7 +1006,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 							meta.size, cpu_rdram, rdram_size, src_base_addr,
 							key_width_pixels, key_height_pixels, row_stride_bytes);
 					palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
-							meta.size, meta.palette, tlut_shadow, sizeof(tlut_shadow),
+							ci4_palette_keys(), meta.size, meta.palette, tlut_shadow, sizeof(tlut_shadow),
 							tlut_shadow_valid, palette_entries);
 				}
 
@@ -1077,7 +1061,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 						key_height_pixels,
 						row_stride_bytes);
 				const uint32_t ci4_palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
-						TextureSize::Bpp4,
+						ci4_palette_keys(), TextureSize::Bpp4,
 						detail::hires_ci4_lookup_palette(meta.size, meta.palette),
 						tlut_shadow,
 						sizeof(tlut_shadow),
@@ -1284,7 +1268,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		if (compat_view_valid && binding.hit && binding.tlut_serial != tlut_serial)
 		{
 			binding.tlut_serial = tlut_serial;
-			if (detail::hires_palette_key_is_stale(binding.upload_checksum64, binding.formatsize,
+			if (detail::hires_palette_key_is_stale(ci4_palette_keys(), binding.upload_checksum64, binding.formatsize,
 			        binding.palette_entries, binding.ci4_palette.palette,
 			        tlut_shadow, sizeof(tlut_shadow), tlut_shadow_valid))
 			{
@@ -1300,7 +1284,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		{
 			uint32_t compat_palette_entries = 0;
 			const uint64_t compat_checksum64 = compute_gliden64_compat_checksum64(
-				cpu_rdram, rdram_size,
+				ci4_palette_keys(), cpu_rdram, rdram_size,
 				hires_rdram_load_addr[resolve_tile],
 				resolve_meta, resolve_size, hires_load_tile_source[resolve_tile],
 				tlut_shadow, tlut_shadow_valid,

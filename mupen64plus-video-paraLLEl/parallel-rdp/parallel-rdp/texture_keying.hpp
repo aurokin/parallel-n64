@@ -9,6 +9,19 @@
 
 namespace RDP
 {
+namespace detail
+{
+// Which bytes of the palette memory a CI4 texture of bank k is keyed by.
+// Packs made with GLideN64's txHresAltCRC setting were dumped from bank 2k of a
+// 512-entry table of which only the first 256 entries hold the palettes, so
+// banks 8 to 15 are keyed by zeros. A package says which kind its keys are.
+enum class HiresCI4PaletteKeys : uint8_t
+{
+	Normal,
+	Alternative
+};
+}
+
 inline uint16_t formatsize_key(TextureFormat fmt, TextureSize siz)
 {
 	return uint16_t(uint8_t(fmt)) | (uint16_t(uint8_t(siz)) << 8);

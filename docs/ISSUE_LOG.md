@@ -508,6 +508,16 @@ a task does and is a separate decision.
 
 ## Resolved
 
+### Three packs missed most of their 4-bit textures
+
+Razius's Star Fox 64 pack, vanit's English Sin and Punishment and gitech's
+Castlevania: Legacy of Darkness were made with GLideN64's `txHresAltCRC`, which
+keys a 4-bit texture by other palette bytes. Only textures of palette bank 0
+were found: menus stayed Japanese or showed another entry's letters. The
+converter now marks these packages and the core uses the marked kind of key
+([ADR-0041](adr/0041-one-kind-of-ci4-palette-key-per-package.md)). They must be
+converted again.
+
 ### A menu entry in another entry's colours
 
 Status: resolved 2026-12-23.

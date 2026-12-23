@@ -288,6 +288,11 @@ int main()
 	view.height = 32;
 	check(!hires_compat_view_fits_key(view, 15, 32, TextureSize::Bpp4, 8),
 	      "legacy odd CI4 widths retain their original packed-byte guard");
+	check(hires_compat_view_is_key(view, 15, 32, 8, 8),
+	      "a key made at the draw is its own view, row padding or not");
+	check(!hires_compat_view_is_key(view, 15, 32, 0, 8) && !hires_compat_view_is_key(view, 15, 32, 16, 8) &&
+	      !hires_compat_view_is_key(view, 15, 31, 8, 8) && !hires_compat_view_is_key(view, 16, 32, 8, 8),
+	      "an upload key, other lines or another view are not");
 	meta.stride = 32;
 	meta.mask_s = meta.mask_t = 0;
 	size.shi = 12 * 4;

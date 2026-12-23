@@ -53,6 +53,7 @@ inline void write_hires_lookup_tile_state(TileState &state,
 	state.orig_h = clamp_hires_dimension_u16(orig_h);
 	state.key_w = state.orig_w;
 	state.key_h = state.orig_h;
+	state.key_tmem_stride = 0;
 }
 
 inline bool hires_rdram_view_valid(const void *cpu_rdram, size_t rdram_size)
@@ -1399,6 +1400,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 					repl_state.keyed_rdram_addr = hires_rdram_load_addr[resolve_tile];
 					repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(compat_formatsize, resolve_meta.palette);
 					repl_state.source_layout_binding = compat_view.source_layout;
+					repl_state.key_tmem_stride = compat_view.source_layout ? 0 : uint16_t(resolve_meta.stride);
 					// A Jabo binding has its own check, jabo_source_hash.
 					repl_state.palette_entries = jabo_hit ? 0 : uint16_t(compat_palette_entries);
 					repl_state.tlut_serial = tlut_serial;
@@ -1503,9 +1505,10 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 			// buffers; serving the static repaint there replaces the dynamic
 			// stencil alpha and materializes the flash quad as a box). Drop
 			// the binding for this draw; the next in-window view rebases and
-			// rebinds. Draw-time compat hits key over the view itself, so
-			// they always pass.
-			if (!detail::hires_compat_view_fits_key(display_view, repl_state.key_w, repl_state.key_h,
+			// rebinds. A draw-time hit keyed over this very view passes.
+			if (!detail::hires_compat_view_is_key(display_view, repl_state.key_w, repl_state.key_h,
+			        repl_state.key_tmem_stride, tiles[t].meta.stride) &&
+			    !detail::hires_compat_view_fits_key(display_view, repl_state.key_w, repl_state.key_h,
 			        TextureSize(repl_state.formatsize >> 8), tiles[t].meta.stride))
 			{
 				rule_counters.view_exceeds_key_draws++;

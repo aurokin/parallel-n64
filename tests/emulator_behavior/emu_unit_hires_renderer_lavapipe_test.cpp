@@ -520,6 +520,42 @@ void check_ci4_key_kind(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, 
 		                     alternative ? two : 0, alternative ? 0 : one);
 	}
 }
+
+// A CI4 texture whose rows do not fill their 8-byte lines, loaded as one block:
+// 12 bytes of texels in rows of 16.
+void check_padded_block(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+{
+	constexpr unsigned width = 24, row_bytes = 16;
+	for (unsigned i = 0; i < row_bytes * TEX_DIM; i++)
+		rdram[(CI_TEXTURE_ADDR + i) ^ 3u] = uint8_t(i * 5);
+	for (unsigned i = 0; i < 256; i++)
+		write16(rdram, PALETTE_A_ADDR + i * 2, rgba16(i & 31, i >> 5, NATIVE_B));
+	PHRBRecordV4 record = {};
+	record.formatsize = formatsize_key(TextureFormat::CI, TextureSize::Bpp4);
+	record.sampled_low32 = rice_crc32_wrapped(rdram, RDRAM_SIZE, CI_TEXTURE_ADDR, width, TEX_DIM,
+	                                          uint32_t(TextureSize::Bpp4), row_bytes);
+	const uint8_t green = 0xc0;
+	const bool written = write_pack(path, record,
+	                                { { rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR, 16, 1, 2, 32), flat(0, green) } });
+	cp.configure_hires_replacement(true, { path });
+	if (!written || cp.get_hires_pack_status().state != HiresPackState::Loaded)
+	{
+		fail("padded block: the pack did not load");
+		return;
+	}
+	const uint32_t ci16 = (2u << 21) | (2u << 19), ci4 = 2u << 21, line = (row_bytes / 8) << 9;
+	const uint32_t texels = row_bytes * TEX_DIM / 2, dxt = 2048 / (row_bytes / 8);
+	load_palette(cp, PALETTE_A_ADDR);
+	enqueue(cp, { (0x3du << 24) | ci16, CI_TEXTURE_ADDR });                             // SetTextureImage
+	enqueue(cp, { (0x35u << 24) | ci16, 7u << 24 });                                     // SetTile 7
+	enqueue(cp, { 0x31u << 24, 0 });                                                     // SyncLoad
+	enqueue(cp, { 0x33u << 24, (7u << 24) | ((texels - 1) << 12) | dxt });               // LoadBlock 7
+	enqueue(cp, { 0x27u << 24, 0 });                                                     // SyncPipe
+	enqueue(cp, { (0x35u << 24) | ci4 | line, (1u << 19) | (1u << 9) });                 // SetTile 0, clamped
+	enqueue(cp, { 0x32u << 24, (((width - 1) << 2) << 12) | ((TEX_DIM - 1) << 2) });     // SetTileSize 0
+	expect_palette_image(cp, "padded block, first draw", fb_addr, 0, green);
+	expect_palette_image(cp, "padded block, second draw", fb_addr, 0, green);
+}
 }
 
 int main()
@@ -679,6 +715,7 @@ int main()
 				check_async_settles(*cp, draws[0], fb, pack);
 			check_palette_change(*cp, rdram, fb, pack);
 			check_ci4_key_kind(*cp, rdram, fb, pack);
+			check_padded_block(*cp, rdram, fb, pack);
 		}
 	}
 	free(rdram);

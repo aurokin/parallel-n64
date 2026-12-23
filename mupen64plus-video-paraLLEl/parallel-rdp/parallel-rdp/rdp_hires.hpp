@@ -360,6 +360,9 @@ private:
 		// rebased to the rendering view at draw time; these do not).
 		uint16_t key_w = 0;
 		uint16_t key_h = 0;
+		// TMEM bytes per row of a key made at the draw, 0 for one made at the upload
+		// or over LoadTile source rows.
+		uint16_t key_tmem_stride = 0;
 		uint16_t repl_w = 0;
 		uint16_t repl_h = 0;
 		uint32_t vk_image_index = 0xffffffffu;

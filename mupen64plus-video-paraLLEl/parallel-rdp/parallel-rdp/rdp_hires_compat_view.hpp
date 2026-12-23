@@ -110,6 +110,15 @@ inline bool hires_compat_view_fits_key(const HiresCompatView &view, uint32_t key
 	       ((uint64_t(key_width) << unsigned(key_size)) >> 1) * key_height;
 }
 
+// A key made at the draw covered one view of the loaded lines, padding included,
+// so the same view of the same lines is that key whatever its rows leave unused.
+inline bool hires_compat_view_is_key(const HiresCompatView &view, uint32_t key_width, uint32_t key_height,
+                                     uint32_t key_tmem_stride, uint32_t tmem_stride)
+{
+	return !view.source_layout && key_tmem_stride != 0 && key_tmem_stride == tmem_stride &&
+	       view.width == key_width && view.height == key_height;
+}
+
 // Mark only live bindings whose admission relies on distinguishing source rows
 // from TMEM alignment. Aligned raw uploads retain their existing reshape policy.
 inline bool hires_compat_binding_needs_source_layout(const HiresCompatView &view, uint32_t key_width,

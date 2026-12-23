@@ -729,6 +729,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
                SI_CHUNK_VERSION, SAVESTATE_SI_PAYLOAD);
       g_dev.si.read_pending = si_state ? si_state[0] & 1 : 0;
       g_dev.si.pif.cic_challenge = si_state ? si_state[1] & 1 : 0;
+      g_dev.si.frame_parsed = si_state ? master_clock_now() +
+            ((si_state[1] | (mclock_t)si_state[2] << 8 | (mclock_t)si_state[3] << 16) >> 1) : 0;
    }
    /* A state made without device time has no raster (no chunk, or one at its
     * idle values: a raster's next event is never at time zero) and one
@@ -925,9 +927,15 @@ static int fill_rdp_time(unsigned char *payload, size_t size)
 
 static int fill_si_state(unsigned char *payload, size_t size)
 {
+   /* The parse and the write before it are under 2^18 units together. */
+   const mclock_t left = g_dev.si.frame_parsed - master_clock_now();
+   const uint32_t parsing = left > 0 ? (uint32_t)left << 1 : 0;
+
    memset(payload, 0, size);
    payload[0] = g_dev.si.read_pending != 0;
-   payload[1] = g_dev.si.pif.cic_challenge != 0;
+   payload[1] = (parsing & 0xff) | (g_dev.si.pif.cic_challenge != 0);
+   payload[2] = (parsing >> 8) & 0xff;
+   payload[3] = (parsing >> 16) & 0xff;
    return 1;
 }
 

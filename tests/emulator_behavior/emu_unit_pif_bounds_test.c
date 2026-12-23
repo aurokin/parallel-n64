@@ -29,6 +29,7 @@ int g_delay_si;
 void cp0_update_count(void) {}
 void add_interrupt_event(int type, unsigned int delay) { (void)type; (void)delay; assert(0); }
 void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; assert(0); }
+mclock_t master_clock_now(void) { return 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
 void signal_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
 void clear_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }

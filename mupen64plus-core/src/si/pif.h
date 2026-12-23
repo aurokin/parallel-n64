@@ -89,6 +89,6 @@ int write_pif_ram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 
 void update_pif_write(struct si_controller* si);
 void update_pif_read(struct si_controller* si);
-uint32_t pif_read_cycles(const struct pif* pif);
+uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse);
 
 #endif

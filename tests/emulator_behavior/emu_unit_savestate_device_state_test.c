@@ -56,6 +56,8 @@ void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete;
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void cp0_update_count(void) { }
+static mclock_t now;
+mclock_t master_clock_now(void) { return now; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 static void vi_changed(void) {}
@@ -184,6 +186,32 @@ static void main_line_state_with_device_time(void)
     clear_device_time_state();
 }
 
+/* The time left of the PIF's parse of a joybus frame, whatever the clock says
+ * when the state is loaded, beside the flag it shares a byte with. */
+static void pif_parse(void)
+{
+    static const mclock_t left[] = { 0, 1, 196607 };
+    size_t i, size;
+
+    for (i = 0; i < 6; i++)
+    {
+        unsigned char* data;
+        now = INT64_C(0x123456789a);
+        /* A parse that is over leaves nothing to save. */
+        g_dev.si.frame_parsed = left[i / 2] ? now + left[i / 2] : now - 5000;
+        g_dev.si.pif.cic_challenge = i & 1;
+        data = save(&size);
+        now += 777;
+        g_dev.si.frame_parsed = 0;
+        g_dev.si.pif.cic_challenge = !(i & 1);
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.si.frame_parsed == now + left[i / 2] && g_dev.si.pif.cic_challenge == (i & 1));
+        free(data);
+    }
+    now = g_dev.si.frame_parsed = 0;
+    g_dev.si.pif.cic_challenge = 0;
+}
+
 /* The Transfer Pak's switches and its cartridge's banks. A state from a
  * session without the pak, which is smaller, loads with the pak off. */
 static void transfer_pak(void)
@@ -232,6 +260,7 @@ int main(void)
 
     pi_domain_registers();
     transfer_pak();
+    pif_parse();
     device_times();
     main_line_state_with_device_time();
     return 0;

@@ -61,6 +61,7 @@ void tlb_complete_loaded_entries(int entries_complete) { cpu_complete = entries_
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void cp0_update_count(void) { }
+mclock_t master_clock_now(void) { return 0; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 static void vi_changed(void) {}

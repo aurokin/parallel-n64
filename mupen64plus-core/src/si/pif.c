@@ -316,46 +316,61 @@ void update_pif_write(struct si_controller *si)
    input.controllerCommand(-1, NULL);
 }
 
-/* The PIF answers a 64-byte read only after running the joybus frame in its
- * RAM, so the read takes as long as the frame does. The figures are fitted to
- * n64-systembench's twelve "JOY" rows (a console with one controller, in
- * port 1) and reproduce each within 0.1%:
+/* The PIF parses a joybus frame when it is written, and runs it when a 64-byte
+ * read asks for the answers. pif_frame_cycles() gives the time of both, and
+ * `*parse` the part that starts at the end of the write: a read requested
+ * later waits only for what is left of it.
  *
- *   15030  the read itself (a frame that ends at once)
- *    1404  a skipped channel (0x00), 519 for the fifth, which ends the frame
+ * Both together are fitted to n64-systembench's twelve "JOY" rows (a console
+ * with one controller, in port 1, each frame read as soon as it was written)
+ * and reproduce each within 0.1%:
+ *
+ *   15030  a frame that ends at once
+ *    1404  a skipped channel (0x00)
  *     847  a padding byte (0xFF)
  *   12110  a command a device answers, plus 2000 for each byte sent and
  *          received (a joybus byte is 8 bits of 4 microseconds)
  *   17121  a command nothing answers, plus 2000 for each byte sent: the PIF
  *          waits for the reply before it gives up
+ *    -885  for the fifth channel, which ends the frame (its skip takes 519)
+ *
+ * The parse is counted in the PIF's program (GenericHeroGuy/pif-sm5-rom; an
+ * instruction word takes 64 cycles): 95 words for any frame and 91 for a
+ * command, and all of a skip and of a padding byte.
  *
  * Call it after update_pif_read: an unanswered command has the error bit set
  * in its receive length. The frame is walked as update_pif_read walks it. */
-uint32_t pif_read_cycles(const struct pif* pif)
+uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse)
 {
-   uint32_t cycles = 15030;
+   uint32_t run = 15030 - 95 * 64;
    int i = 0, channel = 0;
 
+   *parse = 95 * 64;
    while (i < PIF_RAM_SIZE && channel < 5)
    {
       const uint8_t tx = pif->ram[i++];
 
+      if (tx == 0xFF || tx == 0xB4 || tx == 0x56 || tx == 0xB8)
+      {
+         *parse += 847;
+         continue;
+      }
       if (tx == 0x00)
-         cycles += (channel++ < 4) ? 1404 : 519;
-      else if (tx == 0xFF || tx == 0xB4 || tx == 0x56 || tx == 0xB8)
-         cycles += 847;
+         *parse += 1404;
       else if (tx & 0xC0)
          break;
       else
       {
          const uint8_t rx = (i < PIF_RAM_SIZE) ? pif->ram[i] : 0;
 
-         cycles += (rx & 0x80) ? 17121 + 2000 * tx : 12110 + 2000 * (tx + (rx & 0x3F));
+         *parse += 91 * 64;
+         run += ((rx & 0x80) ? 17121 + 2000 * tx : 12110 + 2000 * (tx + (rx & 0x3F))) - 91 * 64;
          i += 1 + tx + (rx & 0x3F);
-         channel++;
       }
+      if (++channel == 5)
+         *parse -= 885;
    }
-   return cycles;
+   return *parse + run;
 }
 
 void update_pif_read(struct si_controller *si)

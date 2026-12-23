@@ -55,6 +55,7 @@ void set_fpr_pointers(uint32_t status) { (void)status; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { assert(started); (void)old_status; (void)new_status; }
 void cp0_update_count(void) { }
+mclock_t master_clock_now(void) { return 0; }
 /* The PRCP chunk's CPU-side hooks (cp0.c, tlb.c), not linked here. */
 void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVESTATE_PAYLOAD); }
 void cp0_savestate_load(const unsigned char *payload) { (void)payload; }

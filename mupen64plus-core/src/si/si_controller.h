@@ -24,6 +24,7 @@
 
 #include <stdint.h>
 
+#include "main/master_clock.h"
 #include "pif.h"
 
 #ifndef SI_REG
@@ -54,6 +55,9 @@ struct si_controller
     /* A DMA from the PIF is in flight: PIF RAM already holds the answers,
      * and RDRAM receives them when the transfer's SI event fires. */
     uint8_t read_pending;
+
+    /* When the PIF has parsed the frame last written to it. */
+    mclock_t frame_parsed;
 
     /* Development switch (main/device_time.h): transfers take a console's
      * time and a read delivers at its end. */

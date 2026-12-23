@@ -52,6 +52,7 @@ void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void cp0_update_count(void) { }
+mclock_t master_clock_now(void) { return 0; }
 static uint32_t slice_due;
 int save_eventqueue_infos(char* data) {
     uint32_t queue[] = {RSP_SLICE_INT, slice_due, UINT32_MAX};

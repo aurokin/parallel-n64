@@ -48,7 +48,7 @@ enum
 /* How long the SI is busy moving PIF RAM over its serial link, in RCP cycles,
  * as a console takes (n64-systembench's "SI DMA W RAM" and "SI IO W" rows):
  * the 64 bytes of a DMA to the PIF, and the one word of a CPU store. A DMA
- * from the PIF takes pif_read_cycles(). */
+ * from the PIF takes what the joybus frame takes, pif_frame_cycles(). */
 enum
 {
    SI_DMA_WRITE_CYCLES = 4065,
@@ -65,11 +65,23 @@ static int si_dma_accepted(struct si_controller* si)
    return 0;
 }
 
-static void start_si_transfer(struct si_controller* si, uint32_t busy, uint32_t cycles)
+static void start_si_transfer(struct si_controller* si, uint32_t busy, mclock_t duration)
 {
    si->regs[SI_STATUS_REG] |= busy;
    cp0_update_count();
-   schedule_event(SI_INT, mclock_from_rcp(cycles));
+   schedule_event(SI_INT, duration);
+}
+
+/* The PIF parses a frame when the transfer that brought it is over, if the
+ * command byte asks for it. */
+static void start_pif_parse(struct si_controller* si, uint32_t transfer)
+{
+   uint32_t parse;
+
+   if (!(si->pif.ram[0x3f] & 1))
+      return;
+   pif_frame_cycles(&si->pif, &parse);
+   si->frame_parsed = master_clock_now() + mclock_from_rcp(transfer + parse);
 }
 
 static void dma_si_write(struct si_controller* si)
@@ -92,7 +104,8 @@ static void dma_si_write(struct si_controller* si)
    }
 
    update_pif_write(si);
-   start_si_transfer(si, SI_STATUS_DMA_BUSY, SI_DMA_WRITE_CYCLES);
+   start_si_transfer(si, SI_STATUS_DMA_BUSY, mclock_from_rcp(SI_DMA_WRITE_CYCLES));
+   start_pif_parse(si, SI_DMA_WRITE_CYCLES);
 }
 
 /* A DMA from the PIF. The controllers are sampled and the frame answered
@@ -100,6 +113,9 @@ static void dma_si_write(struct si_controller* si)
  * completes, as the PIF sends them only after it has run the frame. */
 static void dma_si_read(struct si_controller* si)
 {
+   uint32_t cycles, parse;
+   mclock_t left;
+
    if (si->regs[SI_PIF_ADDR_RD64B_REG] != 0x1FC007C0)
    {
       DebugMessage(M64MSG_ERROR, "dma_si_read(): unknown SI use");
@@ -111,7 +127,9 @@ static void dma_si_read(struct si_controller* si)
    main_check_inputs();
    update_pif_read(si);
    si->read_pending = 1;
-   start_si_transfer(si, SI_STATUS_DMA_BUSY, pif_read_cycles(&si->pif));
+   cycles = pif_frame_cycles(&si->pif, &parse) - parse;
+   left = si->frame_parsed - master_clock_now();
+   start_si_transfer(si, SI_STATUS_DMA_BUSY, mclock_from_rcp(cycles) + (left > 0 ? left : 0));
 }
 
 static void deliver_pif_ram(struct si_controller* si)
@@ -133,7 +151,8 @@ void si_pif_ram_written(struct si_controller* si)
 {
    if (!si->device_time || (si->regs[SI_STATUS_REG] & SI_STATUS_BUSY))
       return;
-   start_si_transfer(si, SI_STATUS_BUSY, SI_IO_WRITE_CYCLES);
+   start_si_transfer(si, SI_STATUS_BUSY, mclock_from_rcp(SI_IO_WRITE_CYCLES));
+   start_pif_parse(si, SI_IO_WRITE_CYCLES);
 }
 
 /* The main line's transfers, kept while the development switch exists: the
@@ -233,6 +252,7 @@ void poweron_si(struct si_controller* si)
 {
     memset(si->regs, 0, SI_REGS_COUNT*sizeof(uint32_t));
     si->read_pending = 0;
+    si->frame_parsed = 0;
 
     poweron_pif(&si->pif);
 }

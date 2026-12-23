@@ -28,7 +28,8 @@ m64p_rom_settings ROM_SETTINGS;
 int g_delay_si;
 
 static unsigned pending, polls;
-static mclock_t event_delay;
+static mclock_t event_delay, now;
+mclock_t master_clock_now(void) { return now; }
 void cp0_update_count(void) {}
 void add_interrupt_event(int type, unsigned int delay) { assert(type == SI_INT); ++pending; event_delay = mclock_from_count(delay); }
 void schedule_event(int type, mclock_t delay) { assert(type == SI_INT); ++pending; event_delay = delay; }
@@ -39,7 +40,8 @@ void invalidate_r4300_cached_code(uint32_t addr, size_t size) { (void)addr; (voi
 void main_check_inputs(void) { ++polls; }
 void DebugMessage(int level, const char* fmt, ...) { (void)level; (void)fmt; }
 
-/* One controller, in port 1; nothing in the cartridge. */
+/* One controller, in port 1; nothing in the cartridge but where a test says. */
+static int eeprom_answers;
 void process_controller_command(struct game_controller* cont, uint8_t* cmd) { (void)cont; (void)cmd; }
 void read_controller(struct game_controller* cont, uint8_t* cmd)
 {
@@ -61,7 +63,7 @@ uint32_t egcvip_get_input(void* opaque) { (void)opaque; return 0; }
 void rvip_rumble(void* opaque, enum rumble_action action) { (void)opaque; (void)action; }
 void init_eeprom(struct eeprom* eeprom, void* user_data, void (*save)(void*), uint8_t* data, size_t size, uint16_t id)
 { (void)eeprom; (void)user_data; (void)save; (void)data; (void)size; (void)id; }
-void eeprom_status_command(struct eeprom* eeprom, uint8_t* cmd) { (void)eeprom; cmd[1] |= 0x80; }
+void eeprom_status_command(struct eeprom* eeprom, uint8_t* cmd) { (void)eeprom; if (!eeprom_answers) cmd[1] |= 0x80; }
 void eeprom_read_command(struct eeprom* eeprom, uint8_t* cmd) { (void)eeprom; cmd[1] |= 0x80; }
 void eeprom_write_command(struct eeprom* eeprom, uint8_t* cmd) { (void)eeprom; cmd[1] |= 0x80; }
 void init_af_rtc(struct af_rtc* rtc, void* user_data, const struct tm* (*get_time)(void*))
@@ -94,12 +96,14 @@ static void finish(void)
 {
     assert(pending == 1);
     --pending;
+    now += event_delay;
     si_end_of_dma_event(&g_dev.si);
 }
 
-/* Sends a frame of eight big-endian doublewords to the PIF and reads it back;
- * returns the time the read was busy for. */
-static mclock_t run_frame(const uint64_t frame[8])
+/* Sends a frame of eight big-endian doublewords to the PIF and reads it back
+ * `wait` after the write has finished; returns the time the read was busy
+ * for. */
+static mclock_t run_frame_after(const uint64_t frame[8], mclock_t wait)
 {
     const unsigned polls_before = polls;
     mclock_t read_time;
@@ -116,6 +120,8 @@ static mclock_t run_frame(const uint64_t frame[8])
     write_reg(SI_STATUS_REG, 0);
     assert(status() == 0);
 
+    now += wait;
+
     /* The controllers are sampled at the request; RDRAM waits for the end. */
     mark_input_buffer();
     write_reg(SI_DRAM_ADDR_REG, IN);
@@ -131,6 +137,7 @@ static mclock_t run_frame(const uint64_t frame[8])
     write_reg(SI_STATUS_REG, 0);
     return read_time;
 }
+static mclock_t run_frame(const uint64_t frame[8]) { return run_frame_after(frame, 0); }
 
 int main(void)
 {
@@ -169,6 +176,23 @@ int main(void)
         const double console = (double)mclock_from_rcp(rows[i].console_rcp_cycles);
         const mclock_t busy = run_frame(rows[i].frame);
         assert(busy >= console * 0.999 && busy <= console * 1.001);
+    }
+
+    /* The PIF parses a frame from the end of the write, and a read finds that
+     * much of it done. An EEPROM's status, as libultra asks for it: the PIF's
+     * program run on this frame takes 277.5 us to parse it and 368.3 us to
+     * run and send it, 23.0 thousand cycles. */
+    {
+        static const uint64_t eeprom_status[8] = { 0x00000000ff010300, 0xfffffffffe000000, 0, 0, 0, 0, 0, 1 };
+        mclock_t at_once, later, done;
+        eeprom_answers = 1;
+        at_once = run_frame(eeprom_status);
+        later = run_frame_after(eeprom_status, mclock_from_rcp(1200));
+        done = run_frame_after(eeprom_status, mclock_from_rcp(50000));
+        eeprom_answers = 0;
+        assert(at_once > mclock_from_rcp(40363) * 0.99 && at_once < mclock_from_rcp(40363) * 1.01);
+        assert(later == at_once - mclock_from_rcp(1200));
+        assert(done > mclock_from_rcp(23019) * 0.98 && done < mclock_from_rcp(23019) * 1.02);
     }
 
     /* The four-controller read answered port 1 and no other. */

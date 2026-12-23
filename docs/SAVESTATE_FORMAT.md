@@ -218,8 +218,7 @@ Written in every state, 4 payload bytes:
 | Offset | Size | Field |
 |---:|---:|---|
 | 0 | 1 | 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet |
-| 1 | 1 | 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame |
-| 2 | 2 | 0 |
+| 1 | 3 | little-endian. Bit 0: 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame. Bits 1 to 23: machine time until the PIF has parsed the frame last written to it, 0 if it has; bits 1 to 23 are 0 in states of cores that charged the parse to the read |
 
 A DMA from the PIF samples the controllers and answers the joybus frame when
 it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then

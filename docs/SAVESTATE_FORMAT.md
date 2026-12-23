@@ -535,8 +535,8 @@ with version 2.
 
 Written only while the core option `parallel-n64-accurate-timing` is on,
 after `PRTS` and `PRRG`: 16 bytes, `"PRAT"`, version 1, payload length 4,
-and the device-time members the option adds as a little-endian `u32` (17: 1, PI
-device time, and 16, RDP time; cores before RDP time wrote 1. The option also turns on the RSP time slice and stall timing,
+and the device-time members the option adds as a little-endian `u32` (25: 1, PI
+device time, 8, VI time, and 16, RDP time; cores before VI time wrote 17, and before RDP time 1. The option also turns on the RSP time slice and stall timing,
 which `PRTS` version 2 carries.) A state made with the option off has no
 `PRAT` and is byte for byte the state of a core without the option. A load
 compares the chunk with the running setting and never changes the setting.

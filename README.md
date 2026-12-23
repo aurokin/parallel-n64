@@ -64,11 +64,11 @@ See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
 
 - **Full speed** (default): games run at full speed, even where the console
   slowed down.
-- **N64 speed**: cartridge loading and the graphics and audio processor take
-  the time they took on the console, so much of its slowdown and its load
-  times return. It needs about twice the CPU work, and a restart of the game.
-  It is not complete: the CPU's own memory delays and controller, audio and
-  video timing are not modelled yet.
+- **N64 speed**: cartridge loading, the graphics and audio processor, drawing
+  and the video signal take about the time they took on the console, so much of
+  its slowdown and its load times return. It needs about twice the CPU work,
+  and a restart of the game. It is not complete: the CPU's own memory delays
+  and controller and audio timing are not modelled yet.
 
 ## Current Capabilities
 

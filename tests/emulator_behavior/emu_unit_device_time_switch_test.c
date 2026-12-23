@@ -42,12 +42,18 @@ int main(void)
    expect("pi", "0", "0", DEVICE_TIME_PI, 1, 1, 1, 1);
    expect("all", "0", NULL, DEVICE_TIME_ALL, 1, 1, 1, 1);
 
-   /* The SI, AI and VI alone leave the RSP switches as they are. */
+   /* The SI and AI alone leave the RSP switches as they are. */
    expect("si", NULL, NULL, DEVICE_TIME_SI, 0, 0, 0, 0);
    expect("ai", NULL, NULL, DEVICE_TIME_AI, 0, 0, 0, 0);
-   expect("vi", NULL, NULL, DEVICE_TIME_VI, 0, 0, 0, 0);
-   expect("si,ai,vi", NULL, NULL, DEVICE_TIME_SI | DEVICE_TIME_AI | DEVICE_TIME_VI, 0, 0, 0, 0);
-   expect("vi", "1", "0", DEVICE_TIME_VI, 1, 0, 0, 0);
+   expect("si,ai", NULL, NULL, DEVICE_TIME_SI | DEVICE_TIME_AI, 0, 0, 0, 0);
+   expect("ai", "1", "0", DEVICE_TIME_AI, 1, 0, 0, 0);
+
+   /* The VI is never timed without the PI, the RSP and the RDP: alone it froze
+    * Cruis'n Exotica and left Indiana Jones blank. */
+   expect("vi", NULL, NULL, DEVICE_TIME_VI | DEVICE_TIME_PI | DEVICE_TIME_DP, 1, 1, 1, 0);
+   expect("pi,vi", NULL, NULL, DEVICE_TIME_VI | DEVICE_TIME_PI | DEVICE_TIME_DP, 1, 1, 1, 0);
+   expect("si,ai,vi", NULL, NULL, DEVICE_TIME_ALL, 1, 1, 1, 0);
+   expect("vi", "1", "0", DEVICE_TIME_VI | DEVICE_TIME_PI | DEVICE_TIME_DP, 1, 1, 1, 1);
 
    /* Without the PI the RSP switches mean what they did: the slice for "1",
     * stalls with it unless "0", and no stalls without the slice. */

@@ -391,8 +391,8 @@ frames; Cruis'n Exotica and Indiana Jones on both RSP implementations, Tetris
 | Title | Switch | Result |
 |-------|--------|--------|
 | Cruis'n Exotica | `PARALLEL_N64_RSP_TIMESLICE=1` without `pi` | Freezes (advances, then static). `pi` fixes it. |
-| Cruis'n Exotica | `PARALLEL_N64_DEVICE_TIME=vi` | Freezes. The field is 3.4 to 3.8% shorter in Count; a CPU-charge fix candidate. |
-| Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count. Passes with the RSP time slice on as well (`vi` with `PARALLEL_N64_RSP_TIMESLICE=1`, `pi,vi`, `all`); see below. |
+| Cruis'n Exotica | `PARALLEL_N64_DEVICE_TIME=vi` | Froze. The field is 3.4 to 3.8% shorter in Count. Passes with RDP time as well, so `vi` now brings `pi` and `dp` (December 23). |
+| Indiana Jones and the Infernal Machine | `PARALLEL_N64_DEVICE_TIME=vi` | Blank screen. The field is 32% shorter in Count. Passes with the RSP time slice on as well (`vi` with `PARALLEL_N64_RSP_TIMESLICE=1`, `pi,vi`, `all`), which `vi` now brings; see below. |
 | Tetris 64 (Japan) | `PARALLEL_N64_DEVICE_TIME=si` | Freezes. |
 
 `pi` itself fails no title tested but costs about 1.4 to 1.6 times the
@@ -407,12 +407,11 @@ ADR's "Known issues at landing" section has the detail.
 
 The **Game Speed** core option (`parallel-n64-accurate-timing`; "Full speed"
 is the default, "N64 speed" takes effect at the next content load) turns on
-exactly the `pi` set, so it carries that cost (about 1.4 to 1.6 times the
+the `pi`, `dp` and `vi` members, so it carries that cost (about 1.4 to 1.6 times the
 frame time on average and up to about 1.7 times, on the host class above; the
 option's info text says "about twice the CPU work", after a later measurement in
 ADR-0026, and what is not timed yet) and none of the failures in the table, all of which need
-another switch. `vi` stays out of it until Cruis'n Exotica passes
-under `vi`.
+another switch or one member without the others.
 
 Indiana Jones under `vi` (December 16, CXD4, recompiler, one 4,800-frame run
 per setting): blank with `vi` alone, a pass with `vi` and the RSP time slice,

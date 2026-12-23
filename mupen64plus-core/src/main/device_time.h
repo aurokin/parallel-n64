@@ -40,6 +40,11 @@
  * without stalls gives up waiting for it; Donkey Kong 64 booted to a blank
  * screen and Banjo-Tooie froze with the PI alone.
  *
+ * Nor does the VI's: it brings the PI's and the RDP's. A real field is shorter
+ * than the main line's, and work that is given no time, or the RSP's
+ * synchronous path, then falls in the wrong field: with the VI alone Cruis'n
+ * Exotica froze and Indiana Jones stayed blank.
+ *
  * With the flag set, a duration is computed in the device's own clock from
  * emulated state only (its registers, the transfer, what is attached) and
  * becomes machine time at the master clock's conversions and nowhere else
@@ -96,6 +101,7 @@ struct device_time_switches
 
 /* The rule behind both entry points below, for a member set already parsed.
  * The slice is on for "1"; stalls come with it unless their setting is "0".
+ * The VI's member adds the PI's and the RDP's.
  * With the PI's member both are on whatever the other two say: a console
  * never has PI bus time without the RSP timing that waits for it. An
  * explicit off (a slice setting other than "1", or stalls "0") is refused
@@ -107,6 +113,8 @@ static inline struct device_time_switches device_time_resolve(
    const int slice_off  = timeslice && strcmp(timeslice, "1");
    const int stalls_off = stalls && !strcmp(stalls, "0");
 
+   if (members & DEVICE_TIME_VI)
+      members |= DEVICE_TIME_PI | DEVICE_TIME_DP;
    out.members    = members;
    out.timeslice  = timeslice && !slice_off;
    out.stalls     = out.timeslice && !stalls_off;
@@ -134,12 +142,11 @@ static inline struct device_time_switches device_time_switches(
 /* The accurate-timing core option (parallel-n64-accurate-timing), off by
  * default and read once at content load. It is a user option, not a
  * development switch (ADR-0026's 2026-12-16 amendment), and turns on
- * ACCURATE_TIMING_MEMBERS through the same rule as the environment: with
- * "pi" and "dp" that is PI device time, the RSP time slice and its stall
- * timing, and RDP time, the set whose cause and cost are known. The si, ai and vi members are not in
- * it: each has a title that fails under it or no evidence yet, and the option
- * must not knowingly break a title (vi waits on Cruis'n Exotica). */
-#define ACCURATE_TIMING_MEMBERS (DEVICE_TIME_PI | DEVICE_TIME_DP)
+ * ACCURATE_TIMING_MEMBERS through the same rule as the environment: PI device
+ * time with the RSP time slice and its stall timing, RDP time, and VI time.
+ * The si and ai members are not in it: Tetris 64 freezes under si, ai has no
+ * evidence yet, and the option must not knowingly break a title. */
+#define ACCURATE_TIMING_MEMBERS (DEVICE_TIME_PI | DEVICE_TIME_DP | DEVICE_TIME_VI)
 
 /* The option's value as the frontend reports it: on only for "enabled". */
 static inline int accurate_timing_enabled(const char *value)

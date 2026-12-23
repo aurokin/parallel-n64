@@ -262,6 +262,18 @@ each, was 2.2x for Super Mario 64, 1.8x for Conker's Bad Fur Day and 1.7x for Ma
 Kart 64. Rounds of one title differed by up to 1.5x, so the ratios are rough.
 The earlier 1.4-1.7x compared frame times under the previous default engine.
 
+## Amendment (2026-12-23): VI time joins the option
+
+`ACCURATE_TIMING_MEMBERS` is now `pi`, `dp` and `vi` (0x19). The condition
+above was that Cruis'n Exotica pass under `vi`. It froze with `vi` alone, and
+passes once drawing takes time as well (RDP time, ADR-0028's amendment of
+2026-12-22). The two known failures under `vi` both came from timing the field
+without the work done in it, so that can no longer be asked for: the `vi`
+member brings `pi`, with the RSP timing, and `dp`, as `pi` brings the RSP
+timing. `si` and `ai` stay out. Tetris 64 freezes under `si` alone and passes
+beside these members only by a small margin (docs/ISSUE_LOG.md), and `ai` has
+no evidence yet.
+
 ## Amendment (2026-12-22): one title's graphics tasks take at least a field
 
 A temporary exception to decision 5. `lut_rdp_field_floor_id` in

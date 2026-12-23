@@ -73,6 +73,7 @@ void poweron_r4300(struct r4300_core* r4300)
    /* The cost model: its caches start invalid, and it drives Count from
     * here on if the switch is on and this engine charges it. */
    cpu_time_poweron();
+   cp0_random_poweron();
 }
 
 int64_t* r4300_regs(void)

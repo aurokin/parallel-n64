@@ -887,7 +887,7 @@ static uint64_t read_cop0_register(unsigned int index)
    {
       case CP0_RANDOM_REG:
          cp0_update_count();
-         g_cp0_regs[CP0_RANDOM_REG] = cp0_random_value(g_cp0_regs);
+         g_cp0_regs[CP0_RANDOM_REG] = cp0_random();
          break;
       case CP0_COUNT_REG:
          cp0_update_count();
@@ -983,8 +983,9 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_PAGEMASK_REG] = rrt32 & UINT32_C(0x01FFE000);
       break;
     case CP0_WIRED_REG:
+      cp0_update_count();
+      cp0_random_wired_write();
       g_cp0_regs[CP0_WIRED_REG] = rrt32 & UINT32_C(0x0000003F);
-      g_cp0_regs[CP0_RANDOM_REG] = UINT32_C(31);
       break;
     case CP0_BADVADDR_REG:
       break;
@@ -2716,7 +2717,7 @@ DECLARE_INSTRUCTION(TLBWR)
 {
    if (check_cop0_unusable()) return;
    cp0_update_count();
-   g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index(g_cp0_regs);
+   g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index();
    TLBWrite(g_cp0_regs[CP0_RANDOM_REG]);
    ADD_TO_PC(1);
 }

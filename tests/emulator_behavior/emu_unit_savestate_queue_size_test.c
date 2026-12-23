@@ -57,6 +57,8 @@ void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVEST
 static const unsigned char *cpu_loaded;
 static int cpu_complete;
 void cp0_savestate_load(const unsigned char *payload) { cpu_loaded = payload; }
+uint32_t cp0_random_save(void) { return 31; }
+void cp0_random_load(uint32_t word) { (void)word; }
 void tlb_complete_loaded_entries(int entries_complete) { cpu_complete = entries_complete; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status)
 { (void)old_status; (void)new_status; }

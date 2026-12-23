@@ -110,6 +110,8 @@ uint32_t *r4300_cp1_fcr31(void) { return &fcr31; }
 void set_fpr_pointers(uint32_t status) { (void)status; }
 void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVESTATE_PAYLOAD); }
 void cp0_savestate_load(const unsigned char *payload) { (void)payload; }
+uint32_t cp0_random_save(void) { return 31; }
+void cp0_random_load(uint32_t word) { (void)word; }
 void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete; }
 void shuffle_fpr_data(uint32_t old_status, uint32_t new_status) { (void)old_status; (void)new_status; }
 void cp0_update_count(void) { }

@@ -59,6 +59,8 @@ mclock_t master_clock_now(void) { return 0; }
 /* The PRCP chunk's CPU-side hooks (cp0.c, tlb.c), not linked here. */
 void cp0_savestate_write(unsigned char *payload) { memset(payload, 0, CP0_SAVESTATE_PAYLOAD); }
 void cp0_savestate_load(const unsigned char *payload) { (void)payload; }
+uint32_t cp0_random_save(void) { return 31; }
+void cp0_random_load(uint32_t word) { (void)word; }
 void tlb_complete_loaded_entries(int entries_complete) { (void)entries_complete; }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }

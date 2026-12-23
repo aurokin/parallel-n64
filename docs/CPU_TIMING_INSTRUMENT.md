@@ -134,8 +134,10 @@ loads. With it on, the cost model drives COP0 Count in place of the flat
 `count_per_op` charge and the per-cartridge table behind it: Count is half
 the PClock the model has charged, rounded down, wherever the core brings
 Count up to date (a read of Count, a branch's end, an exception, a
-savestate). Nothing else about time changes: the event queue, the master
-clock and every device still run from Count.
+savestate). COP0 Random goes down by one for each instruction executed, as it
+does without the switch, whatever the instruction costs. Nothing else about
+time changes: the event queue, the master clock and every device still run
+from Count.
 
 | Setting | Meaning |
 |---|---|

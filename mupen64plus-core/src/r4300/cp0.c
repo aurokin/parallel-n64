@@ -25,6 +25,7 @@
 #include "cp0_private.h"
 #include "cpu_time_model.h"
 #include "exception.h"
+#include "interrupt.h"
 #include "new_dynarec/new_dynarec.h"
 #include "r4300.h"
 #include "recomp.h"
@@ -201,4 +202,96 @@ void cp0_update_count(void)
 #ifdef NEW_DYNAREC
    }
 #endif
+}
+
+/* ---- Random ---- */
+
+static struct
+{
+   int64_t start;      /* when Random is or was 31, in random_now()'s units */
+   int64_t old_start;  /* the countdown before a write to Wired, */
+   uint32_t old_wired; /* seen until `start` */
+} random_from;
+
+/* What one instruction and one tick add to random_now(). */
+static int64_t random_unit(void)
+{
+   return cpu_time_driving ? 1 : mclock_from_count(count_per_op);
+}
+
+static int64_t random_tick(void)
+{
+   return cpu_time_driving ? 1 : MCLOCK_PER_COUNT;
+}
+
+static int64_t random_now(void)
+{
+   return cpu_time_driving ? (int64_t)cpu_time_instructions_passed() : master_clock_now();
+}
+
+/* Which countdown Random follows at `now`, and how far that has come. */
+static int64_t random_elapsed(int64_t now, uint32_t *wired)
+{
+   const int restarted = now >= random_from.start;
+   *wired = restarted ? g_cp0_regs[CP0_WIRED_REG] : random_from.old_wired;
+   return now - (restarted ? random_from.start : random_from.old_start);
+}
+
+uint32_t cp0_random(void)
+{
+   uint32_t wired;
+   const int64_t elapsed = random_elapsed(random_now(), &wired);
+   return cp0_random_after(wired, elapsed / random_unit());
+}
+
+uint32_t cp0_random_index(void)
+{
+   const uint32_t value = cp0_random();
+   return value < 32 ? value : 31;
+}
+
+void cp0_random_poweron(void)
+{
+   random_from.start = random_now();
+}
+
+void cp0_random_wired_write(void)
+{
+   const int64_t now = random_now();
+   /* A second write right behind one leaves the countdown both follow. */
+   if (now >= random_from.start)
+   {
+      random_from.old_start = random_from.start;
+      random_from.old_wired = g_cp0_regs[CP0_WIRED_REG];
+   }
+   random_from.start = now + 2 * random_unit();
+}
+
+uint32_t cp0_random_save(void)
+{
+   const int64_t now = random_now(), left = random_from.start - now;
+   uint32_t wired, word;
+   const int64_t elapsed = random_elapsed(now, &wired);
+
+   word = cp0_random_after(wired, elapsed / random_unit())
+      | (uint32_t)(elapsed % random_unit() / random_tick()) << 8;
+   if (left > 0)
+      word |= (uint32_t)(left / random_tick()) << 16 | (wired & 63) << 24;
+   return word;
+}
+
+void cp0_random_load(uint32_t word)
+{
+   const int64_t now = random_now(), left = ((word >> 16) & 0xFF) * random_tick();
+   const uint32_t wired = (left ? word >> 24 : g_cp0_regs[CP0_WIRED_REG]) & 63;
+   uint32_t steps = (31 - word) & 63;
+   int64_t start;
+
+   /* A value this Wired does not lead to, from an older state. */
+   if (cp0_random_after(wired, steps) != (word & 63))
+      steps = 0;
+   start = now - steps * random_unit() - ((word >> 8) & 0xFF) * random_tick() % random_unit();
+   random_from.start = left ? now + left : start;
+   random_from.old_start = start;
+   random_from.old_wired = wired;
 }

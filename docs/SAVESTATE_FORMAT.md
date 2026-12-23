@@ -91,6 +91,19 @@ registers need their upper halves here. The body's TLB entries hold the whole
 VPN2 (39:13) and the region in a state with `PRCP`, and the load takes them as
 they are. A load reads `PRCP` before it sets PC, which goes through the TLB.
 
+The body's word for register 1, Random, also holds where its countdown is:
+
+| Bits | Content |
+|---|---|
+| 5:0 | the value |
+| 15:8 | how long it has been there: Count ticks, below the ticks an instruction is charged |
+| 23:16 | after a write to Wired, how long until Random restarts at 31, in Count ticks; 0 otherwise |
+| 29:24 | with 23:16 not 0, the Wired from before that write, which the countdown follows until then |
+
+With the CPU time switch on, the unit is instructions in place of Count ticks.
+Older states hold the last value the program read, or 31, and a load goes on
+from there.
+
 A state without `PRCP` (saved before it existed) loads as such states always
 have: each upper half is what a 32-bit program leaves there given the low half
 (the sign extension, for EntryHi the region and VPN2 39:32 from bit 31, for

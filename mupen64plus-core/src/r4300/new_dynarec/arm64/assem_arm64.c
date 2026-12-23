@@ -5323,7 +5323,7 @@ static void cop0_assemble(int i,struct regstat *i_regs)
         emit_movimm((source[i]>>11)&0x1f,1);
         emit_writeword64(0,(intptr_t)&PC);
         emit_writebyte(1,(intptr_t)&(fake_pc.f.r.nrd));
-        if(copr==9) {
+        if(copr==9||copr==1) { // Random follows Count
           emit_readword((intptr_t)&last_count,ECX);
           emit_loadreg(CCREG,HOST_CCREG); // TODO: do proper reg alloc
           emit_add(HOST_CCREG,ECX,HOST_CCREG);
@@ -5346,7 +5346,7 @@ static void cop0_assemble(int i,struct regstat *i_regs)
     emit_movimm((source[i]>>11)&0x1f,1);
     emit_writeword64(0,(intptr_t)&PC);
     emit_writebyte(1,(intptr_t)&(fake_pc.f.r.nrd));
-    if(copr==9||copr==11||copr==12) {
+    if(copr==9||copr==11||copr==12||copr==6) { // a write to Wired restarts Random
       emit_readword((intptr_t)&last_count,ECX);
       emit_loadreg(CCREG,HOST_CCREG); // TODO: do proper reg alloc
       emit_add(HOST_CCREG,ECX,HOST_CCREG);

@@ -176,6 +176,10 @@ uint32_t cpu_time_idle_run(const struct cpu_time_lap lap[2], unsigned count);
 /* Cycles left over now, 0 or 1; Count is up to date. */
 unsigned cpu_time_left_over(void);
 
+/* Instructions the machine has been through, for COP0 Random. An idle loop
+ * that was skipped would have run about one in each cycle. */
+uint64_t cpu_time_instructions_passed(void);
+
 /* Gives Count the whole ticks of the cycles charged since the last fold.
  * Only while cpu_time_driving. */
 void cpu_time_fold(void);

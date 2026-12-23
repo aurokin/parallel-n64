@@ -194,29 +194,45 @@ uint32_t* r4300_cp0_regs(void);
 
 void cp0_update_count(void);
 
-/* Savestates can supply any Wired value; Random must still name a TLB entry. */
-static inline uint32_t cp0_random_index(const uint32_t* regs)
+/* COP0 Random. It goes down by one with each instruction executed, from 31 to
+ * Wired and back to 31, and a write to Wired restarts it at 31 (VR4300 User's
+ * Manual 5.4.2, 5.4.4). From a Wired of 32 or more the 6-bit register passes 0
+ * and 63 on the way (n64-systemtest tlb "Wired OOB/Random"). The restart shows
+ * two instructions after the MTC0; the instruction in between still sees the
+ * old countdown (n64-systemtest cop0 "Random (decrement)", "Random (read
+ * early)").
+ *
+ * The flat charge counts instructions as time that has passed at count_per_op
+ * a piece, by the master clock, so a guest write to Count does not disturb
+ * Random. That takes the time an idle loop was skipped for instructions, and
+ * it is what the loop would have run. The CPU cost model counts them itself.
+ *
+ * Count must be up to date (cp0_update_count) for all of these. */
+
+/* The countdown's value `steps` instructions after 31. */
+static inline uint32_t cp0_random_after(uint32_t wired, uint64_t steps)
 {
-    uint32_t wired = regs[CP0_WIRED_REG];
-    if (wired >= 32)
-        return 31;
-    return (regs[CP0_COUNT_REG] / 2) % (32 - wired) + wired;
+    wired &= 63;
+    return (31 - (uint32_t)(steps % (wired < 32 ? 32 - wired : 96 - wired))) & 63;
 }
 
-/* Random as MFC0 reads it. With Wired below 32 it is the TLBWR index above.
- * With Wired 32-63 the 6-bit register counts down from 31 through 0, wraps to
- * 63 and reloads 31 when it reaches Wired, so reads span 0..63 (n64-systemtest
- * tlb "Wired OOB/Random"); the TLBWR index stays clamped to the 32 entries.
- * It is a strict countdown, as on hardware, so a reader whose loop length
- * depends on the value read can lock in phase with it; with this core's
- * instruction timing the systemtest reader can then miss part of the range. */
-static inline uint32_t cp0_random_value(const uint32_t* regs)
-{
-    uint32_t wired = regs[CP0_WIRED_REG] & 63;
-    if (wired < 32)
-        return cp0_random_index(regs);
-    return (31 - (regs[CP0_COUNT_REG] / 2) % (96 - wired)) & 63;
-}
+/* Random as MFC0 reads it. */
+uint32_t cp0_random(void);
+
+/* The entry TLBWR replaces: Random, or 31 where that names no entry. */
+uint32_t cp0_random_index(void);
+
+/* Puts Random at 31, now for power-on, or as a write to Wired does. The latter
+ * comes before the new Wired is stored. */
+void cp0_random_poweron(void);
+void cp0_random_wired_write(void);
+
+/* Random's word in a savestate. Bits 5:0 are its value; the rest places the
+ * next step (docs/SAVESTATE_FORMAT.md). Older states hold the last value read,
+ * and go on from there. The load needs the clock, Wired and the cost model in
+ * place. */
+uint32_t cp0_random_save(void);
+void cp0_random_load(uint32_t word);
 
 #endif /* M64P_R4300_CP0_H */
 

@@ -253,6 +253,11 @@ unsigned int cpu_time_count_step(void)
    return cpu_time_driving ? 1 : count_per_op;
 }
 
+uint64_t cpu_time_instructions_passed(void)
+{
+   return cpu_time_totals.instructions + cpu_time_totals.idle_pclock;
+}
+
 static void forget_state(void)
 {
    const uint64_t now = (cm.now + 1) & ~UINT64_C(1), uncharged = cm.uncharged + (now - cm.now);

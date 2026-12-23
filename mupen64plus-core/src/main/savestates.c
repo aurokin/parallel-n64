@@ -881,6 +881,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       savestate_cpu_time_set(chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, cpu_time_chunk_magic,
                CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD));
+   cp0_random_load(cp0_regs[CP0_RANDOM_REG]);
 
    if (made_accurate != savestate_accurate_timing)
       warn_accurate_timing(made_accurate, savestate_accurate_timing, 0);
@@ -1406,6 +1407,7 @@ int savestates_save_m64p(unsigned char *data, size_t size)
     * state. Bringing Count up to date first gives the run without the save
     * the same total. */
    cp0_update_count();
+   r4300_cp0_regs()[CP0_RANDOM_REG] = cp0_random_save();
    rdp_sync_clock(&g_dev.dp, r4300_cp0_regs()[CP0_COUNT_REG]);
 
    /* The run redispatches after a save as a load would, and goes on with the

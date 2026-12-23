@@ -250,7 +250,9 @@ owed. A write to Count moves none of these times.
 
 A state without a raster (no `PRVT`, a version this core does not know, or a
 next raster event at time 0, which is what a core without device time
-writes) loaded with device time starts a field at its pending VI event.
+writes) loaded with device time starts a field at its pending VI event. The
+body's field bit is then the field that event ends, so an interlaced picture
+(VI_STATUS bit 6) starts the other one.
 (`PRVI` is the renderer's scanout state.)
 
 ## `PRAI` version 1: AI buffers

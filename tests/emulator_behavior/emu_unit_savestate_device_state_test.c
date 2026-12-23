@@ -186,6 +186,47 @@ static void main_line_state_with_device_time(void)
     clear_device_time_state();
 }
 
+/* The field bit such a state carries is the field its VI event ends: the old
+ * timer turns it over there, for an interlaced picture only. The field that
+ * device time starts at that event is the other one. Starting the same field
+ * again showed every later field on the other field's lines. */
+static void main_line_state_starts_the_next_field(void)
+{
+    static const uint32_t status[2] = { 0x3216, 0x3256 };
+    unsigned int i;
+
+    for (i = 0; i < 4; i++)
+    {
+        const unsigned int field = i & 1, interlaced = i >> 1;
+        unsigned char* data;
+        size_t size;
+
+        clear_device_time_state();
+        g_dev.vi.regs[VI_STATUS_REG] = status[interlaced];
+        g_dev.vi.raster.field = field;
+        data = save(&size);
+        vi_event = INT64_C(0x500000004);
+
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.vi.raster.field == field);
+        g_dev.vi.device_time = 1;
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.vi.raster.field == (field ^ interlaced));
+
+        /* A state that has a raster has the raster's own field. */
+        free(data);
+        data = save(&size);
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.vi.raster.field == (field ^ interlaced));
+
+        free(data);
+        g_dev.vi.device_time = 0;
+        vi_event = 0;
+    }
+    g_dev.vi.regs[VI_STATUS_REG] = 0;
+    clear_device_time_state();
+}
+
 /* The time left of the PIF's parse of a joybus frame, whatever the clock says
  * when the state is loaded, beside the flag it shares a byte with. */
 static void pif_parse(void)
@@ -263,5 +304,6 @@ int main(void)
     pif_parse();
     device_times();
     main_line_state_with_device_time();
+    main_line_state_starts_the_next_field();
     return 0;
 }

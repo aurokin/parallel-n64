@@ -735,7 +735,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    /* A state made without device time has no raster (no chunk, or one at its
     * idle values: a raster's next event is never at time zero) and one
     * pending VI event, the vertical interrupt of a machine that had none.
-    * With device time a field starts there. */
+    * With device time a field starts there: the other field of an interlaced
+    * picture, which that interrupt would have turned over to. */
    {
       const unsigned char *raster = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, vi_timing_chunk_magic,
@@ -748,6 +749,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          raster = NULL;
          if (!scheduled_event_time(VI_INT, &field_start))
             field_start = 0;
+         g_dev.vi.raster.field ^= (g_dev.vi.regs[VI_STATUS_REG] >> 6) & 1;
       }
       flags = raster ? read_le32(raster + 24) : 0;
       g_dev.vi.raster.line       = raster ? read_le32(raster) : 0;

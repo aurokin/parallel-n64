@@ -43,6 +43,9 @@ jobs:
             sudo apt-get install -qy zlib1g-dev
           fi
       - name: Build
+        env:
+          # Only the release workflow passes a version; every other build is "-dev".
+          PARALLEISH_RELEASE: ${{ inputs.version && '1' || '0' }}
         run: tools/release/build.sh ${{ matrix.name }}
       - name: Package
         env:

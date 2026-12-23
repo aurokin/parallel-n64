@@ -81,6 +81,12 @@ ifneq ($(GIT_VERSION)," unknown")
    COREFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
 endif
 
+# 1 in the release workflow only: the version loses its "-dev" (libretro/core_version.h).
+PARALLEISH_RELEASE ?= 0
+ifeq ($(PARALLEISH_RELEASE),1)
+   COREFLAGS += -DPARALLEISH_RELEASE
+endif
+
 # Unix
 ifneq (,$(findstring unix,$(platform)))
    TARGET := $(TARGET_NAME)_libretro.so

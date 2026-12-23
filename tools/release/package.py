@@ -6,7 +6,7 @@ license), LICENSE (the GPLv2 its sources refer to), LICENSES.md, the license
 text of every component compiled into that binary, and SOURCE.txt with the
 exact revision. It is reproducible: the same inputs give the same bytes.
 
-  package.py --platform linux-x86_64 --core paralleish_libretro.so --version v0.1.0 --out dist
+  package.py --platform linux-x86_64 --core paralleish_libretro.so --version v0.2.0 --out dist
 """
 from __future__ import annotations
 
@@ -87,18 +87,19 @@ def license_texts(platform: str) -> dict[str, bytes]:
     return texts
 
 
-def source_text(platform: str, commit: str, version: str) -> str:
+def source_text(platform: str, commit: str, version: str, release: bool) -> str:
+    build = "PARALLEISH_RELEASE=1 " if release else ""
     return (f"ParaLLEish {version}, {platform}\n\n"
             "This core is distributed under the GNU GPL version 3 (LICENSE-GPLv3).\n"
             "The Mupen64Plus sources in it are GPL version 2 or any later version\n"
             "(LICENSE); LICENSES.md lists every component.\n\n"
             f"The complete source of this exact binary is revision\n{commit}\nof {REPOSITORY}\n\n"
             f"  {REPOSITORY}/archive/{commit}.tar.gz\n\n"
-            f"Build it with: tools/release/build.sh {platform}\n")
+            f"Build it with: {build}tools/release/build.sh {platform}\n")
 
 
 def source_version() -> str:
-    """The version in libretro/core_version.h, which the core reports with its commit."""
+    """The version in libretro/core_version.h. The core reports it, with "-dev" unless it is a release, and its commit."""
     match = re.search(r'^#define PARALLEISH_VERSION "([^"]+)"$', (ROOT / "libretro/core_version.h").read_text(), re.M)
     if not match:
         raise SystemExit("package.py: libretro/core_version.h does not define PARALLEISH_VERSION")
@@ -118,8 +119,11 @@ def main() -> None:
     args = p.parse_args()
 
     version = source_version()
-    if args.version != f"v{version}" and not args.version.startswith("dev-"):
+    release = args.version == f"v{version}"
+    if not release and not args.version.startswith("dev-"):
         raise SystemExit(f"package.py: this source is v{version} (libretro/core_version.h), not {args.version}")
+    if not release:
+        version += "-dev"
     commit = git("rev-parse", "HEAD")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise SystemExit("package.py: tracked files are modified, so no revision is this binary's source")
@@ -141,7 +145,7 @@ def main() -> None:
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
         "LICENSE-GPLv3": (HERE / "GPL-3.0.txt").read_bytes(),
         "LICENSES.md": (ROOT / "LICENSES.md").read_bytes(),
-        "SOURCE.txt": source_text(args.platform, commit, args.version).encode(),
+        "SOURCE.txt": source_text(args.platform, commit, args.version, release).encode(),
     }
     members |= {f"licenses/{name}": text for name, text in license_texts(args.platform).items()}
 

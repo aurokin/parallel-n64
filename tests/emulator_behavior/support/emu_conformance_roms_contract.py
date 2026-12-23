@@ -576,7 +576,7 @@ class RunnerContract(unittest.TestCase):
         for name in ("retroarch", "base.cfg"):
             (self.root / name).write_bytes(name.encode())
         # The strings a core built with both RSPs exports, and its library version.
-        (self.root / "core.so").write_bytes(b"\x00cxd4DoRspCycles\x00parallelRSPDoRspCycles\x000.1.0 1234abcd\x00")
+        (self.root / "core.so").write_bytes(b"\x00cxd4DoRspCycles\x00parallelRSPDoRspCycles\x000.2.0-dev 1234abcd\x00")
         (self.root / "cxd4-only.so").write_bytes(b"\x00cxd4DoRspCycles\x00")
         # The stub cores cannot be loaded, so their option defaults come from a file.
         self.defaults = self.root / "core-defaults.json"

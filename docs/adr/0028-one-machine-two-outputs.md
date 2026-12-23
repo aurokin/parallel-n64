@@ -1,6 +1,6 @@
 # ADR-0028: One machine, two outputs: technical strategy
 
-- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12 and 2026-12-16
+- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12, 2026-12-16, 2026-12-22 and 2026-12-23
 - Date: 2026-12-11
 
 ## Context
@@ -259,6 +259,38 @@ small primitives, loads and 32-bit images cost is inferred. It is a separate
 device-time member (`dp`) that needs neither the RSP time slice nor PI time, so
 it can later serve default play as a lower bound on how fast a list finishes.
 `DPC_CURRENT` still reaches `DPC_END` at once.
+
+## Amendment (2026-12-23): the RSP keeps its fixed slice
+
+Decision 4's scheduler, which wakes the RSP only when it does something the
+rest of the machine can see, was built as a prototype, timed and dropped. The
+RSP keeps running in slices of 48 Counts under the accurate-timing option.
+
+The prototype ran the RSP ahead on private state up to its next shared
+operation (a write to a CP0 register, a semaphore read, BREAK), never past a
+queued DP interrupt, and took the run back when a CPU access came first. CPU
+time per frame at 1x on an Intel host, prototype against slice, median of
+eight paired rounds:
+
+| | Super Mario 64 | Mario Kart 64 | Conker's Bad Fur Day |
+|---|---:|---:|---:|
+| CPU time, prototype / slice | 0.93 | 0.90 | 0.90 |
+| RSP wakes per frame, slice | 1,719 | 2,775 | 4,386 |
+| RSP wakes per frame, prototype | 1,275 | 1,754 | 1,560 |
+| CPU time, slice of 4,096 Counts / slice of 48 | 0.77 | 0.69 | 0.71 |
+
+The bar, set before the measurement, was 0.85 on all three. The last row is
+from an earlier run and bounds what fewer wakes can save: such a slice hardly
+ever stops, and gives up the timing. The prototype gets about a third of it,
+most likely because microcode reaches shared operations often and every run
+ahead first copies the RSP's registers and DMEM. The work also needs a rule for
+every device event that changes something the RSP can read, and a way back in
+savestates. That is not worth a tenth of the CPU time.
+
+Do not build it again unless one of these has changed: the copy costs next to
+nothing, or a title is found that needs exact order between RSP and CPU, which
+is a reason of accuracy and not of speed. The prototype was not tested for
+equal machine states, so these figures say nothing about its correctness.
 
 ## Relation to other records
 

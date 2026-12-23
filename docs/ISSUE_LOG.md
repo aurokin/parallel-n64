@@ -540,6 +540,17 @@ palette of the texture before, and kept. A hit is now looked up again at the
 draw when the palette changed in between. A savestate also hands its palette to
 the lookup, which until then kept the palette from before the load.
 
+### Room pictures stayed native with a pack on
+
+Status: resolved 2026-12-23.
+
+Resident Evil 2 and Ocarina of Time (houses and shops) copy a prerendered
+picture to the screen in strips. Their packs replace the whole picture, and the
+lookup only ever saw one strip. The strips are now followed and the picture is
+replaced as one ([ADR-0040](adr/0040-a-picture-copied-in-strips-is-replaced-whole.md)).
+A pause menu that the game draws over a copy of its own screen still shows the
+native room.
+
 ### Opaque objects lost pieces where the pack is transparent
 
 Status: resolved 2026-12-22.

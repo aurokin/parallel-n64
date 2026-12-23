@@ -1,0 +1,93 @@
+#version 450
+// SPDX-License-Identifier: MIT
+
+// Writes a replacement picture over the presented copy of a 16-bit colour
+// image, texel for pixel: what a COPY-mode rectangle over the whole picture
+// would leave there, without spans, bins and blending. One invocation writes
+// every sample of one native pixel.
+
+#extension GL_EXT_samplerless_texture_functions : require
+#include "small_types.h"
+#include "hires_addressing.h"
+
+layout(local_size_x_id = 2) in;
+
+layout(constant_id = 0) const int RDRAM_SIZE = 8 * 1024 * 1024;
+const uint RDRAM_MASK_16 = uint(RDRAM_SIZE >> 1) - 1u;
+layout(constant_id = 1) const int SCALING_LOG2 = 0;
+const int SCALING_FACTOR = 1 << SCALING_LOG2;
+
+layout(push_constant) uniform Registers
+{
+	uint fb_index;   // the picture's first pixel in RDRAM, in pixels
+	uint num_pixels; // may go past the picture's last row
+	int width, height;
+	int repl_width, repl_height;
+	uint alpha_test; // a texel with a clear alpha bit leaves the strips below
+} registers;
+
+layout(set = 0, binding = 0) writeonly buffer RDRAMUpscaled
+{
+	uint16_t elems[];
+} vram;
+
+layout(set = 0, binding = 1) writeonly buffer HiddenRDRAMUpscaled
+{
+	uint8_t elems[];
+} hidden_vram;
+
+// Holds what the native pass has just drawn.
+layout(set = 0, binding = 2) readonly buffer RDRAMReference
+{
+	uint16_t elems[];
+} vram_reference;
+
+layout(set = 1, binding = 0) uniform highp texture2D uPicture;
+
+void store(uint index, int slice, uint word)
+{
+	uint offset = uint(slice * (RDRAM_SIZE >> 1));
+	vram.elems[(index ^ 1u) + offset] = uint16_t(word);
+	hidden_vram.elems[index + offset] = uint8_t((word & 1u) * 3u);
+}
+
+void main()
+{
+	uint pixel = gl_GlobalInvocationID.x;
+	if (pixel >= registers.num_pixels)
+		return;
+
+	uint index = (registers.fb_index + pixel) & RDRAM_MASK_16;
+	int x = int(pixel) % registers.width;
+	int y = int(pixel) / registers.width;
+
+	// A copy may end inside a row. That part is no row of the picture and
+	// keeps the game's texels.
+	if (y >= registers.height)
+	{
+		uint word = uint(vram_reference.elems[index ^ 1u]);
+		for (int slice = 0; slice < SCALING_FACTOR * SCALING_FACTOR; slice++)
+			store(index, slice, word);
+		return;
+	}
+
+	int columns[SCALING_FACTOR];
+	for (int i = 0; i < SCALING_FACTOR; i++)
+		columns[i] = hires_copy_texel(hires_copy_subpixel_position(x, i, SCALING_LOG2),
+		                              registers.repl_width, registers.width);
+
+	for (int j = 0; j < SCALING_FACTOR; j++)
+	{
+		int row = hires_copy_texel(hires_copy_subpixel_position(y, j, SCALING_LOG2),
+		                           registers.repl_height, registers.height);
+		for (int i = 0; i < SCALING_FACTOR; i++)
+		{
+			uvec4 texel = uvec4(round(texelFetch(uPicture, ivec2(columns[i], row), 0) * 255.0));
+			if (registers.alpha_test != 0u && texel.a == 0u)
+				continue;
+			store(index, j * SCALING_FACTOR + i,
+			      ((texel.r & 0xf8u) << 8u) | ((texel.g & 0xf8u) << 3u) | ((texel.b & 0xf8u) >> 2u) |
+			      (texel.a != 0u ? 1u : 0u));
+		}
+	}
+}

@@ -794,8 +794,33 @@ bool Renderer::prepare_hires_pipeline(bool background)
 {
 	if (!hires.supported() || caps.ubershader || caps.super_sample_readback)
 		return true; // No replacement dispatch is possible.
-	if (hires_rasterizer)
-		return hires_rasterizer->get_pipeline(hires_generic_hash).pipeline != VK_NULL_HANDLE;
+	const bool rasterizer = prepare_hires_rasterizer(background);
+	// A live enable does not know the pack yet; an attach prepares the
+	// picture pass only for a pack that has pictures.
+	const bool picture = !background || prepare_picture_pipeline(true);
+	return rasterizer && picture;
+}
+
+bool Renderer::prepare_pipeline(PreparedPipeline &prepared, Vulkan::CommandBufferHandle &cmd, bool background)
+{
+	Vulkan::DeferredPipelineCompile compile;
+	cmd->extract_pipeline_state(compile);
+	device->submit_discard(cmd);
+	prepared.program = compile.program;
+	prepared.hash = compile.hash;
+	if (background)
+	{
+		pipeline_worker->push(std::move(compile));
+		return false;
+	}
+	return Vulkan::CommandBuffer::build_compute_pipeline(device, compile,
+	               Vulkan::CommandBuffer::CompileMode::Sync).pipeline != VK_NULL_HANDLE;
+}
+
+bool Renderer::prepare_hires_rasterizer(bool background)
+{
+	if (hires_rasterizer.program)
+		return hires_rasterizer.program->get_pipeline(hires_rasterizer.hash).pipeline != VK_NULL_HANDLE;
 
 	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 #ifdef PARALLEL_RDP_SHADER_DIR
@@ -817,18 +842,33 @@ bool Renderer::prepare_hires_pipeline(bool background)
 	cmd->set_specialization_constant(0, ImplementationConstants::TileWidth);
 	cmd->set_specialization_constant(1, ImplementationConstants::TileHeight);
 	cmd->set_specialization_constant(2, Util::trailing_zeroes(caps.upscaling) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET);
-	Vulkan::DeferredPipelineCompile compile;
-	cmd->extract_pipeline_state(compile);
-	device->submit_discard(cmd);
-	hires_rasterizer = compile.program;
-	hires_generic_hash = compile.hash;
-	if (background)
-	{
-		pipeline_worker->push(std::move(compile));
+	return prepare_pipeline(hires_rasterizer, cmd, background);
+}
+
+void Renderer::set_picture_pipeline(Vulkan::CommandBuffer &cmd) const
+{
+#ifdef PARALLEL_RDP_SHADER_DIR
+	cmd.set_program("rdp://picture_copy.comp");
+#else
+	cmd.set_program(shader_bank->picture_copy);
+#endif
+	cmd.set_specialization_constant_mask(7);
+	cmd.set_specialization_constant(0, uint32_t(rdram_size));
+	cmd.set_specialization_constant(1, Util::trailing_zeroes(caps.upscaling));
+	cmd.set_specialization_constant(2, ImplementationConstants::DefaultWorkgroupSize);
+}
+
+bool Renderer::prepare_picture_pipeline(bool background)
+{
+	if (picture_pipeline.program &&
+	    picture_pipeline.program->get_pipeline(picture_pipeline.hash).pipeline != VK_NULL_HANDLE)
+		return true;
+	if (picture_pipeline.program && background)
 		return false;
-	}
-	return Vulkan::CommandBuffer::build_compute_pipeline(device, compile,
-	               Vulkan::CommandBuffer::CompileMode::Sync).pipeline != VK_NULL_HANDLE;
+
+	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	set_picture_pipeline(*cmd);
+	return prepare_pipeline(picture_pipeline, cmd, background);
 }
 
 bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
@@ -850,6 +890,8 @@ bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
 		return false;
 	const bool was_attached = hires.attached();
 	const bool ready = hires.attach(provider) && !refused;
+	// The ubershader does not sample replacements.
+	picture_copy.enable(hires.replaces_pictures() && !caps.ubershader && prepare_picture_pipeline(false));
 	update_hires_presented_pass(was_attached);
 	return ready;
 }
@@ -903,7 +945,12 @@ void Renderer::flush_and_signal()
 void Renderer::set_color_framebuffer(uint32_t addr, uint32_t width, FBFormat fmt)
 {
 	if (fb.addr != addr || fb.width != width || fb.fmt != fmt)
+	{
+		// The picture may be as wide as the image that follows the copy.
+		picture_copy.view(addr, width);
+		finish_picture_copy();
 		flush_queues();
+	}
 
 	fb.addr = addr;
 	fb.width = width;
@@ -929,6 +976,7 @@ void Renderer::power_on(Vulkan::CommandBuffer &cmd)
 	stream.depth_blend_state = {};
 	base_primitive_index = 0;
 	hires.power_on();
+	picture_copy.forget();
 
 	// The upscaled copies resynchronize from RDRAM only where it differs from
 	// the reference copy, so samples from before a reset would survive where the
@@ -1718,6 +1766,21 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	if (validation_iface)
 		validate_draw_state();
 
+	if (picture_copy.enabled())
+	{
+		detail::HiresPictureCopy::Strip strip;
+		if (draw_class == HiresDrawClass::TexRect)
+			strip = picture_copy.strip(setup, attr, tiles[setup.tile & 7], stream.static_raster_state.flags,
+			                           stream.scissor_state, fb.addr, fb.width, fb.fmt);
+		if (!picture_copy.extends(strip))
+		{
+			finish_picture_copy();
+			picture_strips_buffered = 0;
+		}
+		picture_copy.add(strip, fb.addr, fb.width, stream.static_raster_state);
+		picture_strips_buffered += strip.bytes != 0;
+	}
+
 	fixup_triangle_setup(setup);
 
 	unsigned num_tiles = compute_conservative_max_num_tiles(setup);
@@ -2119,7 +2182,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 		{
 			if (dispatch.replace)
 			{
-				cmd.set_program(hires_rasterizer);
+				cmd.set_program(hires_rasterizer.program);
 				hires.bind(cmd);
 			}
 			else
@@ -2850,6 +2913,7 @@ void Renderer::reset_context()
 	stream.span_info_offsets.reset();
 	stream.span_info_jobs.reset();
 	stream.max_shaded_tiles = 0;
+	picture_strips_buffered = 0;
 
 	fb.deduced_height = 0;
 	fb.color_write_pending = false;
@@ -3283,11 +3347,99 @@ void Renderer::resolve_coherency_host_to_gpu(Vulkan::CommandBuffer &cmd)
 	cmd.end_region();
 }
 
-void Renderer::flush_queues()
+void Renderer::finish_picture_copy()
+{
+	if (picture_copy.pending())
+		picture_copy.take([this](const detail::HiresPictureCopy::Picture &picture) { return draw_picture(picture); });
+}
+
+bool Renderer::draw_picture(const detail::HiresPictureCopy::Picture &picture)
+{
+	const auto image = hires.picture_image(picture);
+	if (!image.view)
+		return false;
+
+	PictureDraw draw;
+	draw.image = image;
+	draw.first_pixel = picture.target >> 1;
+	draw.width = picture.width;
+	draw.height = picture.height;
+	draw.num_pixels = picture.width * picture.height;
+	draw.alpha_test = (picture_copy.raster().flags & RASTERIZATION_ALPHA_TEST_BIT) != 0;
+	// Nothing of the strips shows through an opaque picture. When no other
+	// draw is buffered with them, the presented image needs only the picture
+	// and the texels of a part row after it.
+	if (!draw.alpha_test && picture_strips_buffered == stream.triangle_setup.size())
+	{
+		draw.covers_batch = true;
+		draw.num_pixels = picture.bytes >> 1;
+	}
+	flush_queues(&draw);
+	return true;
+}
+
+void Renderer::submit_picture(Vulkan::CommandBuffer &cmd, const PictureDraw &draw)
+{
+	cmd.begin_region("picture-copy");
+	Vulkan::QueryPoolHandle start_ts, end_ts;
+	if (caps.timestamp >= 1)
+		start_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+	// After the strips in both images, and after the native pass's update of
+	// the reference copy.
+	cmd.barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+	            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+	            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+
+	set_picture_pipeline(cmd);
+	cmd.set_storage_buffer(0, 0, *upscaling_multisampled_rdram);
+	cmd.set_storage_buffer(0, 1, *upscaling_multisampled_hidden_rdram);
+	cmd.set_storage_buffer(0, 2, *upscaling_reference_rdram);
+	cmd.set_texture(1, 0, *draw.image.view);
+
+	struct Push
+	{
+		uint32_t fb_index, num_pixels;
+		int32_t width, height, repl_width, repl_height;
+		uint32_t alpha_test;
+	} push = {};
+	push.fb_index = draw.first_pixel;
+	push.num_pixels = draw.num_pixels;
+	push.width = int32_t(draw.width);
+	push.height = int32_t(draw.height);
+	push.repl_width = int32_t(draw.image.width);
+	push.repl_height = int32_t(draw.image.height);
+	push.alpha_test = draw.alpha_test;
+	cmd.push_constants(&push, 0, sizeof(push));
+	cmd.dispatch((draw.num_pixels + ImplementationConstants::DefaultWorkgroupSize - 1) /
+	             ImplementationConstants::DefaultWorkgroupSize, 1, 1);
+
+	if (caps.timestamp >= 1)
+	{
+		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+		device->register_time_interval("RDP GPU", std::move(start_ts), std::move(end_ts), "picture-copy");
+	}
+	cmd.end_region();
+}
+
+void Renderer::flush_queues(const PictureDraw *picture)
 {
 	if (stream.tmem_upload_infos.empty() && stream.span_info_jobs.empty())
 	{
-		base_primitive_index += stream.triangle_setup.size();
+		if (picture)
+		{
+			// Earlier flushes drew all the strips. As below, a wait for native
+			// RDRAM must not include the picture.
+			if (pending_render_passes)
+				submit_to_queue();
+			ensure_command_buffer();
+			submit_picture(*stream.cmd, *picture);
+			pending_render_passes_upscaled++;
+			submit_render_pass_end(*stream.cmd);
+			submit_to_queue();
+		}
+		else
+			base_primitive_index += stream.triangle_setup.size();
 		reset_context();
 		return;
 	}
@@ -3356,9 +3508,10 @@ void Renderer::flush_queues()
 	// right away. Otherwise a wait for native RDRAM also waits for presentation
 	// work that shared its submission or sat unsubmitted behind it. Only the
 	// submission boundaries change, not the recorded commands.
-	const bool presentation_only_pass = has_single_sampled_render_pass && render_pass_is_upscaled();
+	const bool upscaled_pass = render_pass_is_upscaled();
+	const bool presentation_only_pass = has_single_sampled_render_pass && (upscaled_pass || picture);
 
-	if (render_pass_is_upscaled())
+	if (upscaled_pass || picture)
 	{
 		if (has_single_sampled_render_pass)
 		{
@@ -3370,9 +3523,14 @@ void Renderer::flush_queues()
 			sync_indices_needs_flush |= 1u << buffer_instance;
 		}
 
-		submit_render_pass_upscaled(*stream.cmd);
+		if (upscaled_pass && !(picture && picture->covers_batch))
+		{
+			submit_render_pass_upscaled(*stream.cmd);
+			pending_primitives_upscaled += uint32_t(stream.triangle_setup.size());
+		}
+		if (picture)
+			submit_picture(*stream.cmd, *picture);
 		pending_render_passes_upscaled++;
-		pending_primitives_upscaled += uint32_t(stream.triangle_setup.size());
 	}
 
 	submit_render_pass_end(*stream.cmd);
@@ -3506,6 +3664,9 @@ void Renderer::load_tile(uint32_t tile, const LoadTileInfo &info)
 			                                   "Attempting to load multiple lines in TLUT.");
 		}
 	}
+
+	picture_copy.load(hires.host_rdram(), rdram_size, info, tiles[tile].meta,
+	                  (stream.static_raster_state.flags & RASTERIZATION_COPY_BIT) != 0);
 
 	const bool coherency_flush = tmem_upload_needs_flush(info.tex_addr);
 	if (coherency_flush)

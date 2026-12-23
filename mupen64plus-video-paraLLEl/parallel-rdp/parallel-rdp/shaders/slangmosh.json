@@ -81,6 +81,11 @@
 			"path": "vi_blend_fields.frag"
 		},
 		{
+			"name": "picture_copy",
+			"path": "picture_copy.comp",
+			"compute": true
+		},
+		{
 			"name": "extract_vram",
 			"path": "extract_vram.comp",
 			"compute": true

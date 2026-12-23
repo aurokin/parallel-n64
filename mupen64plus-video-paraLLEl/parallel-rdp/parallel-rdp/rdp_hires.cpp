@@ -727,7 +727,8 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     "strong_crc_draw_hits=%llu load_origin_recoveries=%llu sampled_duplicate_reordered_keys=%llu "
 	     "compat_lookups_unkeyed=%llu compat_lookups_after_miss=%llu compat_lookups_rekey=%llu "
 	     "compat_rekey_confirmed=%llu compat_gate_skipped_misses=%llu compat_ci_live_palette_textures=%llu "
-	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu stale_palette_retires=%llu.\n",
+	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu stale_palette_retires=%llu "
+	     "picture_draws=%llu.\n",
 	     label, u(c.alpha_kill_draws),
 	     u(provider_stats.jabo_intensity_alpha_textures), u(c.ci8_as_ci4_hits), u(c.formatsize_mismatch_drops),
 	     u(c.view_exceeds_key_draws), u(c.stale_binding_drops), u(c.overlap_binding_drops),
@@ -736,7 +737,8 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     u(hires_strong_draw_hits), u(c.load_origin_recoveries), u(provider_stats.sampled_duplicate_reordered_keys),
 	     u(c.compat_lookups_unkeyed), u(c.compat_lookups_after_miss), u(c.compat_lookups_rekey),
 	     u(c.compat_rekey_confirmed), u(c.compat_gate_skipped_misses), u(provider_stats.compat_ci_live_palette_textures),
-	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits), u(c.stale_palette_retires));
+	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits), u(c.stale_palette_retires),
+	     u(c.picture_draws));
 	if (hires_jabo_lane_enabled)
 		LOGI("Hi-res Jabo summary%s: entries=%u hits=%llu misses=%llu md5=%llu memo_hits=%llu.\n",
 		     label,
@@ -1188,6 +1190,28 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 
 			}
 		}
+}
+
+HiresReplacement::PictureImage HiresReplacement::picture_image(const detail::HiresPictureCopy::Picture &picture)
+{
+	const uint16_t formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
+	ReplacementMeta meta = {};
+	if (!replaces_pictures() || !replacement_provider->lookup(picture.checksum, formatsize, &meta) ||
+	    !resolve_hires_compat_replacement_descriptor(picture.checksum, formatsize, meta) ||
+	    !detail::hires_descriptor_index_valid(meta.vk_image_index) || !meta.repl_w || !meta.repl_h)
+		return {};
+
+	const uint32_t slot = meta.vk_image_index;
+	hires_loader.touch(slot, hires_frame);
+	if (!hires_loader.resident(slot) || !hires_resources.images[slot].image)
+		return {};
+
+	rule_counters.picture_draws++;
+	PictureImage image;
+	image.view = &hires_resources.images[slot].image->get_view();
+	image.width = meta.repl_w;
+	image.height = meta.repl_h;
+	return image;
 }
 
 HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizationFlags raster_flags,

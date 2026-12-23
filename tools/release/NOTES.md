@@ -19,6 +19,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   In Castlevania: Legacy of Darkness these are the STATUS and GOLD labels, the
   frame of the health bar and parts of the castle on the title screen; in Turok 3,
   the outlines of the controllers in the Controller Pak menu.
+- Texture packs: background pictures that a game copies to the screen in strips
+  now come from the pack: rooms and the title screen in Resident Evil 2, houses
+  and shops in Ocarina of Time. A pause menu that the game draws over a copy of
+  its own screen still has the original room behind it.
 - Texture packs made with GLideN64's alternative palette checksum setting now
   work, once converted again (see below). This corrects the wrong letters in the
   dialogue with a Star Fox 64 pack.
@@ -80,14 +84,6 @@ commits older. Replace them with the sweep of the 0.2.0 candidate. The sweep cal
 title "frozen" when its last five pictures are the same, which a menu waiting for
 a button also is: look at each one before naming it here. -->
 
-**Known texture pack limit**
-
-This doesn't affect the game itself, and setting **Use Texture Packs** to off
-avoids it.
-
-- Large background pictures that the game loads in strips can stay original.
-  Seen in Resident Evil 2 (title screen and rooms) and Ocarina of Time (houses).
-
 **If you use texture packs**
 
 The converter, `tools/hts2phrb.py`, is in the source code, not in the downloads
@@ -101,6 +97,3 @@ use it.
   `tools/hts2phrb.py`. The pack has a wrong picture for the distant floor of Star
   Haven, which turns it orange. That already showed in part of Star Haven and now
   shows in more of it; the converter leaves the picture out.
-
-<!-- When large pictures drawn in strips are replaced, delete the "Known texture pack
-limit" heading with everything under it. -->

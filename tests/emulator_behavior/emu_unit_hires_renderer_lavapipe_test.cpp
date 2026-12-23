@@ -33,12 +33,19 @@
 // A CI4 texture of bank 1 has two images, under the keys of banks 1 and 2. The
 // pack's own mark decides which of them is drawn.
 //
+// A picture larger than TMEM is copied to the screen in strips, and a pack
+// replaces it as one image. The presented image must hold the whole
+// replacement or the whole native picture, what the game draws next stays on
+// top, and native RDRAM holds the game's texels either way.
+//
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
 #include "rdp_device.hpp"
 #include "texture_keying.hpp"
 #include "context.hpp"
 #include "device.hpp"
+#include "logging.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -164,7 +171,8 @@ std::string find_lavapipe_icd()
 struct PackImage
 {
 	uint32_t palette_crc;
-	std::vector<uint8_t> rgba; // TEX_DIM x TEX_DIM
+	std::vector<uint8_t> rgba;
+	uint32_t width = TEX_DIM, height = TEX_DIM;
 	uint32_t texture_crc = 0; // Starts a record for another texture.
 };
 
@@ -208,8 +216,8 @@ bool write_pack(const std::string &path, PHRBRecordV4 record, const std::vector<
 		PHRBAssetV7 asset = {};
 		asset.record_index = record_of[i];
 		asset.replacement_id_offset = uint32_t(strlen("policy") + 1);
-		asset.width = TEX_DIM;
-		asset.height = TEX_DIM;
+		asset.width = image.width;
+		asset.height = image.height;
 		asset.format = GL_RGBA8;
 		asset.texture_format = GL_RGBA;
 		asset.pixel_type = GL_UNSIGNED_BYTE;
@@ -611,7 +619,7 @@ void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, con
 	const uint32_t palette = rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR, 16, 1, 2, 32);
 	const uint8_t half = 0xc0, whole = 0x80;
 	const bool written = write_pack(path, record, { { palette, flat(half, 0) },
-	                                { palette, flat(0, whole), texture_crc(TEX_DIM) } });
+	                                { palette, flat(0, whole), TEX_DIM, TEX_DIM, texture_crc(TEX_DIM) } });
 	cp.configure_hires_replacement(true, { path });
 	if (!written || cp.get_hires_pack_status().state != HiresPackState::Loaded)
 	{
@@ -636,6 +644,384 @@ void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, con
 	expect_palette_image(cp, "the whole load", fb_addr, 0, whole);
 	set_rows(TEX_DIM / 2);
 	expect_palette_image(cp, "half of the load again", fb_addr, half, 0);
+}
+
+constexpr uint32_t PICTURE_ADDR = 0x300000, PICTURE_2_ADDR = 0x320000, PICTURE_IMAGE = 0x400000;
+constexpr unsigned PICTURE_ROWS = 24, STRIP_ROWS = 6;
+
+void set_color_image(CommandProcessor &cp, uint32_t addr, unsigned width)
+{
+	enqueue(cp, { 0x27u << 24, 0 });                                          // SyncPipe
+	enqueue(cp, { (0x3fu << 24) | (2u << 19) | (width - 1), addr });          // SetColorImage, RGBA16
+	enqueue(cp, { (0x2du << 24), ((width << 2) << 12) | (240u << 2) });       // SetScissor
+}
+
+// Copies `rows` rows of `width` texels to the colour image, from `row` on.
+void copy_strip(CommandProcessor &cp, uint32_t source, unsigned width, unsigned row, unsigned rows, bool block,
+                bool alpha_compare = false)
+{
+	const uint32_t rgba16_bits = 2u << 19;
+	// Ocarina of Time leaves 24 bytes between the rows of a tile in TMEM.
+	const uint32_t line = (width * 2 / 8 + (block ? 0 : 3)) << 9;
+	enqueue(cp, { (0x2fu << 24) | (2u << 20), alpha_compare ? 1u : 0u });     // SetOtherModes: COPY
+	enqueue(cp, { (0x3du << 24) | rgba16_bits | (width - 1), source });       // SetTextureImage
+	enqueue(cp, { (0x35u << 24) | rgba16_bits | (block ? 0 : line), 7u << 24 }); // SetTile 7
+	enqueue(cp, { 0x31u << 24, 0 });                                          // SyncLoad
+	if (block)
+		enqueue(cp, { 0x33u << 24, (7u << 24) | ((width * rows - 1) << 12) | (2048 / (width * 2 / 8)) });
+	else
+		enqueue(cp, { 0x34u << 24, (7u << 24) | (((width - 1) << 2) << 12) | ((rows - 1) << 2) });
+	enqueue(cp, { 0x27u << 24, 0 });                                          // SyncPipe
+	enqueue(cp, { (0x35u << 24) | rgba16_bits | line, 0 });                   // SetTile 0
+	enqueue(cp, { 0x32u << 24, 0 });                                          // SetTileSize 0, as both games leave it
+	enqueue(cp, { (0x24u << 24) | (((width - 1) << 2) << 12) | ((row + rows - 1) << 2), (row << 2), 0,
+	              (4u << 26) | (1u << 10) });                                 // TextureRectangle
+}
+
+void copy_picture(CommandProcessor &cp, uint32_t source, unsigned first_row = 0, unsigned end_row = PICTURE_ROWS)
+{
+	for (unsigned row = first_row; row < end_row; row += STRIP_ROWS)
+		copy_strip(cp, source + row * FB_WIDTH * 2, FB_WIDTH, row, STRIP_ROWS, false);
+}
+
+void finish(CommandProcessor &cp)
+{
+	enqueue(cp, { 0x29u << 24, 0 });                                          // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+}
+
+// What the first `rows` rows present: every pixel must be one or the other.
+enum class Shown { Native, Replacement, Mixed };
+Shown shown(CommandProcessor &cp, uint32_t image, unsigned rows)
+{
+	unsigned width = 0, height = 0, native = 0, replacement = 0;
+	const std::vector<RGBA> pixels = scan(cp, image, width, height);
+	for (const RGBA &c : pixels)
+	{
+		native += c.b == NATIVE_B << 3;
+		replacement += c.b == (REPLACEMENT_B & 0xf8);
+	}
+	if (native >= rows * FB_WIDTH && !replacement)
+		return Shown::Native;
+	if (replacement >= rows * FB_WIDTH && !native)
+		return Shown::Replacement;
+	fprintf(stderr, "picture: %u native and %u replacement pixels of %u\n", native, replacement, rows * FB_WIDTH);
+	return Shown::Mixed;
+}
+
+void check_picture_copy(CommandProcessor &cp, uint8_t *rdram, const std::string &path)
+{
+	const auto texel = [](unsigned x, unsigned y) { return rgba16((x * 7 + y) & 31, (y * 5 + x / 32) & 31, NATIVE_B); };
+	const auto fill_source = [&](uint32_t addr, unsigned shift) {
+		for (unsigned y = 0; y < PICTURE_ROWS + 1; y++)
+			for (unsigned x = 0; x < FB_WIDTH; x++)
+				write16(rdram, addr + 2 * (y * FB_WIDTH + x), texel(x + shift, y));
+	};
+	fill_source(PICTURE_ADDR, 0);
+	fill_source(PICTURE_2_ADDR, 3);
+	const auto checksum = [&](uint32_t addr, unsigned rows) {
+		return rice_crc32_wrapped(rdram, RDRAM_SIZE, addr, FB_WIDTH, rows, uint32_t(TextureSize::Bpp16), FB_WIDTH * 2);
+	};
+	std::vector<uint8_t> flat;
+	for (unsigned i = 0; i < FB_WIDTH * PICTURE_ROWS; i++)
+		flat.insert(flat.end(), { 0x80, 0x40, REPLACEMENT_B, 0xff });
+	const auto load_pack = [&](uint32_t crc, unsigned rows) {
+		PHRBRecordV4 record = {};
+		record.formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
+		record.sampled_low32 = crc;
+		std::vector<uint8_t> image(flat.begin(), flat.begin() + 4 * FB_WIDTH * rows);
+		if (!write_pack(path, record, { { 0, image, FB_WIDTH, rows } }))
+			fail("picture: writing the pack");
+		cp.configure_hires_replacement(false, {});
+		cp.configure_hires_replacement(true, { path });
+		if (cp.get_hires_pack_status().state != HiresPackState::Loaded)
+			fail("picture: pack did not load");
+	};
+	uint32_t image = PICTURE_IMAGE;
+	const auto next_image = [&] {
+		image += 0x28000;
+		memset(rdram + image, 0, 0x28000);
+		set_color_image(cp, image, FB_WIDTH);
+	};
+	const auto expect_native_texels = [&](const char *name, uint32_t source, unsigned rows) {
+		unsigned diffs = 0;
+		for (uint32_t offset = 0; offset < rows * FB_WIDTH * 2; offset += 2)
+			diffs += read16(rdram, image + offset) != read16(rdram, source + offset);
+		if (diffs)
+			fail(std::string("picture, ") + name + ": native RDRAM differs from the game's texels in " +
+			     std::to_string(diffs) + " pixels");
+	};
+	const auto expect = [&](const char *name, Shown wanted, unsigned rows = PICTURE_ROWS) {
+		const bool ok = shown(cp, image, rows) == wanted;
+		printf("picture, %s: %s\n", name, ok ? (wanted == Shown::Native ? "native, whole" : "replaced, whole") : "WRONG");
+		if (!ok)
+			fail(std::string("picture, ") + name);
+	};
+
+	load_pack(checksum(PICTURE_ADDR, PICTURE_ROWS), PICTURE_ROWS);
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	finish(cp);
+	expect("ended by SyncFull", Shown::Replacement);
+	expect_native_texels("ended by SyncFull", PICTURE_ADDR, PICTURE_ROWS);
+
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	set_color_image(cp, 0x700000, FB_WIDTH);
+	finish(cp);
+	expect("ended by another colour image", Shown::Replacement);
+
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	cp.wait_for_timeline(cp.signal_timeline());
+	expect("ended by a scanout", Shown::Replacement);
+
+	// Two cases where a part stays as drawn: compared with the pack off, which
+	// pixels hold the replacement and which do not.
+	const auto expect_over_native = [&](const char *name, const std::vector<RGBA> &off, const auto &replaced_when) {
+		unsigned width = 0, height = 0, wrong = 0, replaced = 0, kept = 0;
+		const std::vector<RGBA> on = scan(cp, image, width, height);
+		for (size_t i = 0; i < on.size() && on.size() == off.size(); i++)
+		{
+			const bool want = off[i].b == NATIVE_B << 3 && replaced_when(unsigned(i % width), unsigned(i / width));
+			const bool is = on[i].b == (REPLACEMENT_B & 0xf8);
+			const bool same = on[i].r == off[i].r && on[i].g == off[i].g && on[i].b == off[i].b;
+			wrong += want ? !is : !same;
+			replaced += is;
+			kept += same && (off[i].r || off[i].g || off[i].b);
+		}
+		printf("picture, %s: %u pixels replaced, %u as with the pack off, %u wrong\n", name, replaced, kept, wrong);
+		if (on.empty() || on.size() != off.size() || wrong || !replaced || !kept)
+			fail(std::string("picture, ") + name);
+	};
+	const auto fill_over_picture = [&] {
+		next_image();
+		copy_picture(cp, PICTURE_ADDR);
+		enqueue(cp, { 0x27u << 24, 0 });
+		enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });                       // SetOtherModes: FILL
+		enqueue(cp, { 0x37u << 24, 0xf801f801u });                            // SetFillColor: red
+		enqueue(cp, { (0x36u << 24) | ((63u << 2) << 12) | (11u << 2), 0 });  // FillRectangle
+		finish(cp);
+	};
+	unsigned width = 0, height = 0;
+	cp.configure_hires_replacement(false, {});
+	fill_over_picture();
+	const std::vector<RGBA> filled = scan(cp, image, width, height);
+	cp.configure_hires_replacement(true, { path });
+	fill_over_picture();
+	expect_over_native("drawn over by the next draw", filled, [](unsigned, unsigned) { return true; });
+
+	next_image();
+	copy_picture(cp, PICTURE_ADDR, 0, PICTURE_ROWS - STRIP_ROWS);
+	finish(cp);
+	expect("stopped early", Shown::Native, PICTURE_ROWS - STRIP_ROWS);
+
+	next_image();
+	copy_picture(cp, PICTURE_ADDR + FB_WIDTH * 2);
+	finish(cp);
+	expect("scrolled by a row", Shown::Native);
+
+	// Two pictures in one frame; the pack has the first.
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	const uint32_t first = image;
+	next_image();
+	copy_picture(cp, PICTURE_2_ADDR);
+	finish(cp);
+	expect("the second of two in a frame", Shown::Native);
+	expect_native_texels("the second of two in a frame", PICTURE_2_ADDR, PICTURE_ROWS);
+	if (shown(cp, first, PICTURE_ROWS) != Shown::Replacement)
+		fail("picture, the first of two in a frame");
+
+	// A state saved after half of the strips, loaded before the other half.
+	next_image();
+	copy_picture(cp, PICTURE_ADDR, 0, PICTURE_ROWS / 2);
+	std::vector<uint8_t> state(CommandProcessor::live_state_size);
+	cp.save_live_state(state.data());
+	cp.load_live_state(state.data());
+	copy_picture(cp, PICTURE_ADDR, PICTURE_ROWS / 2, PICTURE_ROWS);
+	finish(cp);
+	expect("a savestate loaded between the strips", Shown::Native);
+	expect_native_texels("a savestate loaded between the strips", PICTURE_ADDR, PICTURE_ROWS);
+
+	// Saving alone changes nothing.
+	next_image();
+	copy_picture(cp, PICTURE_ADDR, 0, PICTURE_ROWS / 2);
+	cp.save_live_state(state.data());
+	copy_picture(cp, PICTURE_ADDR, PICTURE_ROWS / 2, PICTURE_ROWS);
+	finish(cp);
+	expect("a savestate saved between the strips", Shown::Replacement);
+
+	// The game draws into its copy of the picture, then restores it.
+	const uint16_t restored = read16(rdram, PICTURE_ADDR + 5000);
+	write16(rdram, PICTURE_ADDR + 5000, uint16_t(restored ^ 0x0800));
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	finish(cp);
+	expect("source drawn into", Shown::Native);
+	expect_native_texels("source drawn into", PICTURE_ADDR, PICTURE_ROWS);
+	write16(rdram, PICTURE_ADDR + 5000, restored);
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	finish(cp);
+	expect("source restored", Shown::Replacement);
+
+	// The CPU rewrites the source once the strips are loaded: the texels that
+	// were copied decide, and they are what native RDRAM shows.
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	cp.save_live_state(state.data()); // waits for the strips without ending the copy
+	fill_source(PICTURE_ADDR, 9);
+	finish(cp);
+	expect("source rewritten after the copy", Shown::Replacement);
+	fill_source(PICTURE_ADDR, 0);
+
+	// Resident Evil 2's shape: LoadBlock strips through a view 512 wide. The
+	// 9 rows copied are 14 rows of the image and a part of one.
+	const unsigned block_rows = 14;
+	const auto copy_blocks = [&] {
+		next_image();
+		set_color_image(cp, image, 512);
+		for (unsigned row = 0; row < 9; row += 4)
+			copy_strip(cp, PICTURE_ADDR + row * 1024, 512, row, std::min(4u, 9 - row), true);
+		set_color_image(cp, image, FB_WIDTH);
+		finish(cp);
+	};
+	cp.configure_hires_replacement(false, {});
+	copy_blocks();
+	const std::vector<RGBA> blocks = scan(cp, image, width, height);
+	unsigned last_line = 0; // of the part row, the last that shows any texel
+	for (size_t i = 0; i < blocks.size(); i++)
+		if (blocks[i].b)
+			last_line = unsigned(i / width);
+	load_pack(checksum(PICTURE_ADDR, block_rows), block_rows);
+	copy_blocks();
+	expect_over_native("block strips 512 wide", blocks, [=](unsigned, unsigned y) { return y != last_line; });
+	expect_native_texels("block strips 512 wide", PICTURE_ADDR, block_rows);
+
+	// While the image loads the native picture shows, whole.
+	setenv("PARALLEL_RDP_HIRES_LOAD", "async", 1);
+	load_pack(checksum(PICTURE_ADDR, PICTURE_ROWS), PICTURE_ROWS);
+	setenv("PARALLEL_RDP_HIRES_LOAD", "sync", 1);
+	unsigned native_frames = 0;
+	Shown now = Shown::Native;
+	for (unsigned frame = 0; frame < 2000 && now == Shown::Native; frame++)
+	{
+		set_color_image(cp, image, FB_WIDTH);
+		copy_picture(cp, PICTURE_ADDR);
+		finish(cp);
+		now = shown(cp, image, PICTURE_ROWS);
+		native_frames += now == Shown::Native;
+		cp.begin_frame_context();
+		if (now == Shown::Native)
+			usleep(1000);
+	}
+	printf("picture, still loading: %u native frame(s), then the replacement\n", native_frames);
+	if (now != Shown::Replacement || !native_frames)
+		fail("picture, still loading");
+	cp.configure_hires_replacement(false, {});
+}
+
+// Counts the shader compiles this thread waits for.
+struct CompileStalls : Util::LoggingInterface
+{
+	unsigned count = 0;
+	bool log(const char *, const char *fmt, va_list) override
+	{
+		count += strstr(fmt, "Stalled compile") != nullptr;
+		return false;
+	}
+	CompileStalls() { Util::set_thread_logging_interface(this); }
+	~CompileStalls() override { Util::set_thread_logging_interface(nullptr); }
+};
+
+// At 2x with a pack image twice the picture's size every output pixel shows one
+// texel of it. No frame waits for the picture's shader: the attach built it. Red and green repeat the native texel; blue tells the four texels
+// of a native pixel apart. With alpha compare, a transparent texel leaves what
+// the strips drew.
+void check_picture_scaled(CommandProcessor &cp, uint8_t *rdram, const std::string &path)
+{
+	constexpr uint8_t BLUE[4] = { 0x48, 0x58, 0x68, 0x78 };
+	const auto native = [](unsigned x, unsigned y) { return rgba16((x * 7 + y) & 31, (y * 5 + x / 32) & 31, NATIVE_B); };
+	const auto transparent = [](unsigned x, unsigned y) { return (x / 3 + y) % 5 == 0; };
+	std::vector<uint8_t> image;
+	for (unsigned y = 0; y < PICTURE_ROWS * 2; y++)
+		for (unsigned x = 0; x < FB_WIDTH * 2; x++)
+		{
+			const uint16_t texel = native(x / 2, y / 2);
+			image.insert(image.end(), { uint8_t((texel >> 11) << 3), uint8_t(((texel >> 6) & 31) << 3),
+			                            BLUE[(y & 1) * 2 + (x & 1)], uint8_t(transparent(x, y) ? 0 : 0xff) });
+		}
+	for (unsigned y = 0; y < PICTURE_ROWS; y++)
+		for (unsigned x = 0; x < FB_WIDTH; x++)
+			write16(rdram, PICTURE_ADDR + 2 * (y * FB_WIDTH + x), native(x, y));
+	PHRBRecordV4 record = {};
+	record.formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
+	record.sampled_low32 = rice_crc32_wrapped(rdram, RDRAM_SIZE, PICTURE_ADDR, FB_WIDTH, PICTURE_ROWS,
+	                                          uint32_t(TextureSize::Bpp16), FB_WIDTH * 2);
+	if (!write_pack(path, record, { { 0, image, FB_WIDTH * 2, PICTURE_ROWS * 2 } }))
+		fail("scaled picture: writing the pack");
+
+	uint32_t target = PICTURE_IMAGE;
+	const auto show = [&](bool alpha_compare, bool fill_first, unsigned &width, unsigned &height) {
+		target += 0x28000;
+		memset(rdram + target, 0, 0x28000);
+		set_color_image(cp, target, FB_WIDTH);
+		if (fill_first)
+		{
+			enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });                   // SetOtherModes: FILL
+			enqueue(cp, { 0x37u << 24, 0xf801f801u });                        // SetFillColor: red
+			enqueue(cp, { (0x36u << 24) | ((63u << 2) << 12) | (11u << 2), 0 }); // FillRectangle
+			enqueue(cp, { 0x27u << 24, 0 });
+		}
+		for (unsigned row = 0; row < PICTURE_ROWS; row += STRIP_ROWS)
+			copy_strip(cp, PICTURE_ADDR + row * FB_WIDTH * 2, FB_WIDTH, row, STRIP_ROWS, false, alpha_compare);
+		finish(cp);
+		return scan(cp, target, width, height);
+	};
+	const struct
+	{
+		const char *name;
+		bool alpha_compare, fill_first;
+	} cases[] = { { "opaque", false, false }, { "after another draw", false, true }, { "alpha compare", true, false } };
+	for (const auto &c : cases)
+	{
+		unsigned width = 0, height = 0;
+		cp.configure_hires_replacement(false, {});
+		const std::vector<RGBA> off = show(c.alpha_compare, c.fill_first, width, height);
+		cp.configure_hires_replacement(true, { path });
+		std::vector<RGBA> on;
+		{
+			CompileStalls stalls;
+			on = show(c.alpha_compare, c.fill_first, width, height);
+			if (stalls.count)
+				fail(std::string("picture at 2x, ") + c.name + ": the frame waited for " + std::to_string(stalls.count) +
+				     " shader compile(s)");
+		}
+		const unsigned step = width / (FB_WIDTH * 2); // The VI repeats samples across.
+		// The VI blanks some columns at the sides: look for the first line in the middle.
+		unsigned wrong = 0, checked = 0, kept = 0;
+		unsigned top = 0;
+		while (step && top < height && !off[size_t(top) * width + width / 2].b)
+			top++;
+		for (unsigned y = 0; step && on.size() == off.size() && y < PICTURE_ROWS * 2 && top + y < height; y++)
+			for (unsigned x = 0; x < FB_WIDTH * 2; x++)
+			{
+				const size_t i = size_t(top + y) * width + x * step;
+				if (off[i].b != NATIVE_B << 3)
+					continue; // outside the VI's active area
+				const bool keeps = c.alpha_compare && transparent(x, y);
+				const uint8_t blue = keeps ? uint8_t(NATIVE_B << 3) : BLUE[(y & 1) * 2 + (x & 1)];
+				wrong += on[i].b != blue || on[i].r != off[i].r || on[i].g != off[i].g;
+				kept += keeps;
+				checked++;
+			}
+		printf("picture at 2x, %s: scanout %ux%u, first line %u, %u pixels checked, %u of them native, %u wrong\n", c.name,
+		       width, height, top, checked, kept, wrong);
+		if (wrong || checked < FB_WIDTH * PICTURE_ROWS * 3 || (kept != 0) != c.alpha_compare)
+			fail(std::string("picture at 2x, ") + c.name);
+	}
+	cp.configure_hires_replacement(false, {});
 }
 }
 
@@ -798,6 +1184,27 @@ int main()
 			check_ci4_key_kind(*cp, rdram, fb, pack);
 			check_blocks(*cp, rdram, fb, pack);
 			check_two_views(*cp, rdram, fb, pack);
+			check_picture_copy(*cp, rdram, pack);
+		}
+	}
+	if (!status)
+	{
+		// One device serves one scale.
+		Vulkan::Context context_2x;
+		Vulkan::Device device_2x;
+		context_2x.set_system_handles({});
+		if (!context_2x.init_instance_and_device(nullptr, 0, nullptr, 0))
+			fail("a device for 2x");
+		else
+		{
+			device_2x.set_context(context_2x);
+			// Draws run on this thread, where CompileStalls listens.
+			CommandProcessor cp(device_2x, rdram, 0, RDRAM_SIZE, RDRAM_SIZE / 2,
+			                    COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT | COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT);
+			if (!cp.device_is_supported())
+				fail("the renderer at 2x");
+			else
+				check_picture_scaled(cp, rdram, pack);
 		}
 	}
 	free(rdram);
@@ -808,6 +1215,6 @@ int main()
 	if (failures)
 		return 1;
 	printf("hires renderer on lavapipe: clamped and wrapping replacement draws match native addressing, "
-	       "a palette change selects its own image, and the pack's mark selects its CI4 keys\n");
+	       "a palette change selects its own image, the pack's mark selects its CI4 keys, and a picture copied in strips is replaced whole\n");
 	return 0;
 }

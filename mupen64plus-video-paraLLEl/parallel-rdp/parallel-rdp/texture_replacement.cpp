@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "texture_replacement.hpp"
+#include "rdp_hires_picture_copy.hpp"
 #include "rdp_hires_runtime_policy.hpp"
 #include "logging.hpp"
 #include <algorithm>
@@ -392,6 +393,9 @@ void ReplacementProvider::add_entry(Entry &&entry)
 		jabo_index_[JaboKey{ stored.checksum64, stored.selector_checksum64 }] = index;
 		return;
 	}
+	if (!stored.has_native_sampled_identity && stored.width >= detail::HIRES_PICTURE_MIN_WIDTH &&
+	    (stored.formatsize == formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16) || !stored.formatsize))
+		has_picture_entries_ = true;
 	auto &checksum_index = stored.has_native_sampled_identity ? native_checksum_index_ : compat_checksum_index_;
 	checksum_index.latest[stored.checksum64] = index;
 	checksum_index.exact[ChecksumLookupKey{ stored.checksum64, stored.selector_checksum64, stored.formatsize }] = index;
@@ -448,6 +452,7 @@ void ReplacementProvider::clear()
 	rejected_reason_.clear();
 	loaded_path_.clear();
 	entries_.clear();
+	has_picture_entries_ = false;
 	ci4_palette_keys_ = detail::HiresCI4PaletteKeys::Normal;
 	string_tables_.clear();
 	native_checksum_index_.clear();

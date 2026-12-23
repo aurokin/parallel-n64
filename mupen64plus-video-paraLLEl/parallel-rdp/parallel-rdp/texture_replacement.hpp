@@ -163,6 +163,9 @@ public:
 	std::vector<ReplacementPackageStats> package_stats() const;
 	bool has_phrb_compat_entries() const;
 	bool has_jabo_entries() const;
+	// Whether a 16-bit replacement is wide enough to be a picture the game
+	// copies to the screen in strips (rdp_hires_picture_copy.hpp).
+	bool has_picture_entries() const { return has_picture_entries_; }
 	// Every loaded package has CI4 keys of this kind: one of the other kind is rejected.
 	detail::HiresCI4PaletteKeys ci4_palette_keys() const { return ci4_palette_keys_; }
 	// Project64/Jabo packs key replacements by a 16-byte MD5 (rdp_hires_jabo_key.hpp).
@@ -491,6 +494,7 @@ private:
 	std::unordered_map<SampledFamilyLookupKey, SampledFamilySelectors, SampledFamilyLookupKeyHash> sampled_family_index_;
 	std::unordered_map<JaboKey, size_t, JaboKeyHash> jabo_index_;
 	std::unordered_set<SampledLookupKey, SampledLookupKeyHash> sampled_duplicate_reordered_;
+	bool has_picture_entries_ = false;
 	detail::HiresCI4PaletteKeys ci4_palette_keys_ = detail::HiresCI4PaletteKeys::Normal;
 	// Decode-time rule counters. Decodes run on the hi-res loader's worker
 	// thread while the drawing thread resolves records.

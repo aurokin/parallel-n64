@@ -43,32 +43,6 @@ struct SyncObject
 	Vulkan::Fence fence;
 };
 
-enum class FBFormat : uint32_t
-{
-	I4 = 0,
-	I8 = 1,
-	RGBA5551 = 2,
-	IA88 = 3,
-	RGBA8888 = 4
-};
-
-enum class UploadMode : uint32_t
-{
-	Tile = 0,
-	TLUT = 1,
-	Block = 2
-};
-
-struct LoadTileInfo
-{
-	uint32_t tex_addr;
-	uint32_t tex_width;
-	uint16_t slo, tlo, shi, thi;
-	TextureFormat fmt;
-	TextureSize size;
-	UploadMode mode;
-};
-
 class CommandProcessor;
 
 struct RendererOptions
@@ -153,6 +127,14 @@ public:
 	bool prepare_hires_pipeline(bool background);
 	bool set_replacement_provider(const ReplacementProvider *provider);
 	void begin_frame_context();
+	// Ends a picture copy: where the pack replaces the picture, draws it whole
+	// over the strips, in the presented image only. Runs before anything is
+	// drawn over the picture, at SyncFull, when the colour image changes and
+	// before a scanout. A timeline signal shows nothing and does not end it:
+	// the host may wait for RDRAM between two strips.
+	void finish_picture_copy();
+	// Forgets the strips of a picture copy seen so far (HiresPictureCopy).
+	void forget_picture_copy() { picture_copy.forget(); }
 	// Running primitive count that offsets every primitive's noise seed. It is
 	// carried in savestates so a loaded state continues the saving run's noise.
 	uint32_t get_base_primitive_index() const { return base_primitive_index; }
@@ -245,8 +227,20 @@ private:
 	Vulkan::Buffer *hidden_rdram = nullptr;
 	Vulkan::Buffer *tmem = nullptr;
 	const ShaderBank *shader_bank = nullptr;
-	Vulkan::Program *hires_rasterizer = nullptr;
-	Util::Hash hires_generic_hash = 0;
+	// A pipeline built before its first use, so that no frame waits for it.
+	struct PreparedPipeline
+	{
+		Vulkan::Program *program = nullptr;
+		Util::Hash hash = 0;
+	};
+	PreparedPipeline hires_rasterizer;
+	PreparedPipeline picture_pipeline;
+	// Compiles what is set on `cmd`, which is then discarded. In the
+	// background, returns false until the pipeline is there.
+	bool prepare_pipeline(PreparedPipeline &prepared, Vulkan::CommandBufferHandle &cmd, bool background);
+	bool prepare_hires_rasterizer(bool background);
+	bool prepare_picture_pipeline(bool background);
+	void set_picture_pipeline(Vulkan::CommandBuffer &cmd) const;
 
 	bool init_caps();
 	void init_blender_lut();
@@ -394,7 +388,26 @@ private:
 	bool render_pass_is_upscaled() const;
 	bool should_render_upscaled() const;
 
-	void flush_queues();
+	// A replacement picture, written over the presented image by a pass of its
+	// own (picture_copy.comp). RDRAM and the game's primitives never see it.
+	struct PictureDraw
+	{
+		HiresReplacement::PictureImage image;
+		uint32_t first_pixel = 0, width = 0, height = 0;
+		uint32_t num_pixels = 0; // past the last row where the strips went further
+		bool alpha_test = false;
+		// The buffered draws are the picture's strips and it hides them all:
+		// the presented image does not need them.
+		bool covers_batch = false;
+	};
+
+	// Draws what is buffered, and then the picture, if any.
+	void flush_queues(const PictureDraw *picture = nullptr);
+	bool draw_picture(const detail::HiresPictureCopy::Picture &picture);
+	void submit_picture(Vulkan::CommandBuffer &cmd, const PictureDraw &draw);
+	detail::HiresPictureCopy picture_copy;
+	// The current copy's strips among the buffered draws.
+	uint32_t picture_strips_buffered = 0;
 	void submit_render_pass(Vulkan::CommandBuffer &cmd);
 	void submit_render_pass_upscaled(Vulkan::CommandBuffer &cmd);
 	void submit_render_pass_end(Vulkan::CommandBuffer &cmd);

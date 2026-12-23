@@ -385,6 +385,7 @@ void CommandProcessor::clear_buffer(Vulkan::Buffer &buffer, uint32_t value)
 
 void CommandProcessor::op_sync_full(const uint32_t *)
 {
+	renderer.finish_picture_copy();
 	renderer.flush_and_signal();
 }
 
@@ -1160,6 +1161,7 @@ void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input
 	if (input)
 	{
 		renderer.get_hires().tmem_restored(input + 1024);
+		renderer.forget_picture_copy();
 		void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
 		memcpy(mapped, input + 1024, 4096);
 		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
@@ -1432,6 +1434,7 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
 	// Block idle callbacks triggering while we're doing this.
 	renderer.lock_command_processing();
 	{
+		renderer.finish_picture_copy();
 		renderer.flush_and_signal();
 		if (!is_host_coherent)
 		{

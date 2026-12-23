@@ -29,6 +29,7 @@
 #include "rdp_hires_jabo_key.hpp"
 #include "rdp_hires_load_origin_policy.hpp"
 #include "rdp_hires_loader.hpp"
+#include "rdp_hires_picture_copy.hpp"
 #include "rdp_hires_residency_policy.hpp"
 #include "rdp_hires_strong_hash.hpp"
 #include "texture_replacement.hpp"
@@ -43,8 +44,6 @@
 
 namespace RDP
 {
-struct LoadTileInfo;
-
 namespace detail
 {
 // Parses PARALLEL_RDP_HIRES_SUMMARY_INTERVAL_FRAMES. Unset, non-numeric, zero,
@@ -139,6 +138,8 @@ struct HiresRuleCounters
 	uint64_t compat_wildcard_hits = 0;
 	// Hits found under a palette that was replaced before the draw.
 	uint64_t stale_palette_retires = 0;
+	// Pictures copied in strips and drawn whole from the pack.
+	uint64_t picture_draws = 0;
 };
 
 // The hi-res bindless set. The backend's BindlessDescriptorPool only writes a
@@ -199,6 +200,7 @@ public:
 	// Device support is fixed at initialization. Only a provider needs set 3.
 	void init(Vulkan::Device *device, bool descriptor_indexing);
 	void set_rdram(const uint8_t *host_rdram, size_t size);
+	const uint8_t *host_rdram() const { return cpu_rdram; }
 	// Attaching (or detaching, with nullptr) resets all bindings and counters.
 	// Returns false when resources for the provider are unavailable; the
 	// provider is then left detached.
@@ -260,11 +262,26 @@ public:
 	// bindings in the tiles' TileInfo::replacement and marks them used.
 	HiresDrawBinding prepare_draw(uint32_t tile, StaticRasterizationFlags raster_flags,
 	                              const DepthBlendState &depth_blend);
+	// Whether pictures copied in strips can have replacements.
+	bool replaces_pictures() const
+	{
+		return replacement_provider && replacement_provider->has_picture_entries();
+	}
 	// Which palette bytes the loaded packages' CI4 keys cover.
 	detail::HiresCI4PaletteKeys ci4_palette_keys() const
 	{
 		return replacement_provider ? replacement_provider->ci4_palette_keys() : detail::HiresCI4PaletteKeys::Normal;
 	}
+	// The replacement of a whole picture, named by the checksum of its rows.
+	// The view is null when the pack has none or it is still loading. It is
+	// valid until the next frame context.
+	struct PictureImage
+	{
+		const Vulkan::ImageView *view = nullptr;
+		uint32_t width = 0, height = 0;
+	};
+	PictureImage picture_image(const detail::HiresPictureCopy::Picture &picture);
+
 	// Binds the replacement descriptor set for a rasterization pass.
 	void bind(Vulkan::CommandBuffer &cmd) const;
 

@@ -49,6 +49,7 @@ introduced in this repository by the listed local addition commit.
 | [`hires_pack_apply_alias_group_review.py`](hires_pack_apply_alias_group_review.py) | `95433aa0` |
 | [`hires_pack_apply_duplicate_review.py`](hires_pack_apply_duplicate_review.py) | `95433aa0` |
 | [`hires_pack_apply_exclusion_review.py`](hires_pack_apply_exclusion_review.py) | `48369936` |
+| [`hires_pack_ci4_keys.py`](hires_pack_ci4_keys.py) | `d823da33` |
 | [`hires_pack_common.py`](hires_pack_common.py) | `f955759f` |
 | [`hires_pack_emit_binary_package.py`](hires_pack_emit_binary_package.py) | `a083afd9` |
 | [`hires_pack_emit_loader_manifest.py`](hires_pack_emit_loader_manifest.py) | `a50cb5a4` |

@@ -99,18 +99,23 @@ static uint64_t rnd64(void)
 static uint32_t rnd(uint32_t n) { return (uint32_t)(rnd64() % n); }
 static int chance(unsigned percent) { return rnd(100) < percent; }
 
+/* --cpu-time: the cost model's setting, or NULL for the flat charge. */
+static const char *cpu_time_setting;
+
 /* ---- coverage counters --------------------------------------------------- */
 enum item_class
 {
    ITEM_ALU, ITEM_ALU_IMM, ITEM_SHIFT, ITEM_MULDIV, ITEM_LOAD, ITEM_STORE,
    ITEM_BRANCH, ITEM_JUMP, ITEM_TRAP, ITEM_COP0, ITEM_TLB, ITEM_FPU_ARITH,
    ITEM_FPU_MOVE, ITEM_FPU_MEM, ITEM_POINTER, ITEM_CODE_STORE, ITEM_MISC,
-   ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_ALIAS_JUMP, ITEM_REMAP, ITEM_FRAME_END, ITEM_CLASSES
+   ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_ALIAS_JUMP, ITEM_REMAP, ITEM_FRAME_END,
+   ITEM_FPU_PAIR, ITEM_CLASSES
 };
 static const char *const item_names[ITEM_CLASSES] = {
    "alu", "alu_imm", "shift", "muldiv", "load", "store", "branch", "jump",
    "trap", "cop0", "tlb", "fpu_arith", "fpu_move", "fpu_mem", "pointer",
-   "code_store", "misc", "eret", "idle_loop", "wide", "alias_jump", "remap", "frame_end"
+   "code_store", "misc", "eret", "idle_loop", "wide", "alias_jump", "remap", "frame_end",
+   "fpu_pair"
 };
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
@@ -890,9 +895,44 @@ static void gen_wide(void)
    wrote(r);
 }
 
+/* An FPU load or result in the last instruction of one block, and an
+ * instruction that reads the register, or its neighbour, first in the next.
+ * The cost model charges an interlock across the two, which a block cannot
+ * know when it is made. */
+static void gen_fpu_pair(void)
+{
+   const unsigned value = rnd(32);
+   const unsigned other = rnd(32);
+   const unsigned read = chance(75) ? value : value ^ 1;
+   const unsigned result = rnd(32);
+   const unsigned size = chance(50) ? 4 : 8;
+   uint32_t producer;
+   item_counts[ITEM_FPU_PAIR]++;
+   if (chance(50))
+   {
+      const unsigned base = base_reg();
+      producer = mips_i(size == 4 ? 49 : 53, base, value, memory_offset(size));      /* lwc1, ldc1 */
+   }
+   else
+      producer = (0x11u << 26) | (16u << 21) | (other << 16) | (other << 11) | (value << 6);   /* add.s */
+   put(mips_beq(R0, R0, 1));
+   put(producer);
+   if (chance(50))
+      put((0x11u << 26) | (16u << 21) | (other << 16) | (read << 11) | (result << 6));         /* add.s, fs */
+   else
+      put((0x11u << 26) | (16u << 21) | (read << 16) | (other << 11) | (result << 6) | 2);     /* mul.s, ft */
+}
+
 static void gen_item(void)
 {
-   const unsigned pick = rnd(1000);
+   unsigned pick;
+   /* Only with the cost model, so that other runs' seeds keep their cases. */
+   if (cpu_time_setting && chance(3))
+   {
+      gen_fpu_pair();
+      return;
+   }
+   pick = rnd(1000);
    if (pick < 110) gen_branch();
    else if (pick < 140) gen_jump();
    else if (pick < 195) gen_pointer();
@@ -1729,9 +1769,6 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
 
 /* ---- running ------------------------------------------------------------------ */
 static enum cpu_engine engine = ENGINE_BLOCK_JIT;
-/* --cpu-time: the cost model's setting, or NULL for the flat charge. */
-static const char *cpu_time_setting;
-
 static int run_one(enum cpu_engine which, struct snapshot *s)
 {
    int result;

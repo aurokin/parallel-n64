@@ -18,6 +18,7 @@ extern "C" {
 #define CPU_TIME_DCACHE_LINES 512   /* 8 KiB, 16-byte lines, direct mapped */
 #define CPU_TIME_WRITE_BUFFER 4
 #define CPU_TIME_DATA_PAGES 256     /* cpu_time_state.data_pages */
+#define CPU_TIME_MAPPED_PAGES 64    /* cpu_time_state.pages */
 #define CPU_TIME_NO_REGISTER (-1)
 
 /* What an instruction does to the pipeline, from its word alone. What also
@@ -126,7 +127,6 @@ struct cpu_time_state
     * TLB generation it was looked up in. While both still hold, another
     * lookup in that page would find it cached and change nothing. */
    uint32_t fetch_vpn, fetch_generation;
-   struct cpu_time_mapped_page fetch_page, data_page;
    /* Virtual pages that data accesses found mapped and cached, each at its
     * number modulo the size, UINT32_MAX for none: good while the TLB's
     * mappings are those of data_generation. */
@@ -141,6 +141,9 @@ struct cpu_time_state
    uint32_t itag[CPU_TIME_ICACHE_LINES];
    uint32_t dtag[CPU_TIME_DCACHE_LINES];
    uint8_t ddirty[CPU_TIME_DCACHE_LINES];
+
+   /* Lookups of mapped pages, each at its number modulo the size. */
+   struct cpu_time_mapped_page pages[CPU_TIME_MAPPED_PAGES];
 };
 extern struct cpu_time_state cpu_time_state;
 

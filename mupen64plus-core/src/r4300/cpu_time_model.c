@@ -271,7 +271,8 @@ static void forget_state(void)
       cm.dtag[i] = CPU_TIME_DTAG(0, 0);
    cm.itlb[0] = cm.itlb[1] = cm.fetch_vpn = UINT32_MAX;
    memset(cm.data_pages, 0xFF, sizeof(cm.data_pages));
-   cm.fetch_page.vpn = cm.data_page.vpn = UINT32_MAX;
+   for (i = 0; i < CPU_TIME_MAPPED_PAGES; ++i)
+      cm.pages[i].vpn = UINT32_MAX;
 }
 
 void cpu_time_poweron(void)
@@ -407,8 +408,9 @@ uint32_t cpu_time_idle_run(const struct cpu_time_lap lap[2], unsigned count)
 
 /* Whether the TLB entry mapping `vaddr` asks for cached access (EntryLo C
  * field other than 2). `lut` is the page's lookup-table word. */
-static int mapped_page_cached(struct cpu_time_mapped_page *memo, uint32_t vaddr, uint32_t lut)
+static int mapped_page_cached(uint32_t vaddr, uint32_t lut)
 {
+   struct cpu_time_mapped_page *const memo = &cm.pages[(vaddr >> 12) % CPU_TIME_MAPPED_PAGES];
    int i;
 
    if (memo->vpn == vaddr >> 12 && memo->lut == lut && memo->generation == tlb_mapping_generation)
@@ -439,8 +441,7 @@ static int mapped_page_cached(struct cpu_time_mapped_page *memo, uint32_t vaddr,
 /* The physical address and cacheability of an access that will succeed.
  * Returns 0 for one the engine is about to turn into a TLB exception,
  * which then reaches cpu_time_exception. */
-static int translate(uint32_t vaddr, int write, struct cpu_time_mapped_page *memo, uint32_t *paddr,
-                     int *cached, int *mapped)
+static int translate(uint32_t vaddr, int write, uint32_t *paddr, int *cached, int *mapped)
 {
    uint32_t lut;
 
@@ -457,7 +458,7 @@ static int translate(uint32_t vaddr, int write, struct cpu_time_mapped_page *mem
    if (lut)
    {
       *paddr = (lut & UINT32_C(0x1FFFF000)) | (vaddr & UINT32_C(0xFFF));
-      *cached = mapped_page_cached(memo, vaddr, lut);
+      *cached = mapped_page_cached(vaddr, lut);
       return 1;
    }
    /* GoldenEye's 0x7F000000 block is served straight from the cartridge by
@@ -560,7 +561,7 @@ static void fetch_new_line(uint32_t pc)
    int cached, mapped;
 
    cm.fetch.valid = 0;
-   if (!translate(pc, 0, &cm.fetch_page, &paddr, &cached, &mapped))
+   if (!translate(pc, 0, &paddr, &cached, &mapped))
       return;
    if (mapped)
    {
@@ -624,7 +625,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
    uint32_t paddr;
    int cached, mapped;
 
-   if (!translate(vaddr, store, &cm.data_page, &paddr, &cached, &mapped))
+   if (!translate(vaddr, store, &paddr, &cached, &mapped))
       return 0;
    if (cached)
    {
@@ -697,7 +698,7 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
    const uint32_t stored_page = (taglo >> 8) & UINT32_C(0xFFFFF), stored_valid = (taglo >> 7) & 1;
    uint32_t paddr = 0;
    int cached, mapped;
-   const int translated = translate(vaddr, 0, &cm.data_page, &paddr, &cached, &mapped);
+   const int translated = translate(vaddr, 0, &paddr, &cached, &mapped);
 
    CPU_TIMING_OBSERVE_EVENT(CT_E_CACHE_OP);
    charge(CT_B_CACHE_OP, COST(cache_op));
@@ -1141,7 +1142,7 @@ int cpu_time_enter(uint32_t pc, uint32_t op)
       const uint32_t vaddr = (uint32_t)reg[(op >> 21) & 31] + (uint32_t)(int32_t)(int16_t)op;
       uint32_t paddr;
       int cached, mapped;
-      if (translate(vaddr, (d.flags & CPU_TIME_OP_STORE) != 0, &cm.data_page, &paddr, &cached, &mapped) && cached)
+      if (translate(vaddr, (d.flags & CPU_TIME_OP_STORE) != 0, &paddr, &cached, &mapped) && cached)
          charge(CT_B_STORE_BUSY, COST(store_busy));
    }
    clear_pipeline();
@@ -1154,7 +1155,7 @@ int cpu_time_access(uint32_t vaddr, int store, int dword)
    int cached, mapped;
 
    /* Note the page for the block's own test. */
-   if (translate(vaddr, store, &cm.data_page, &paddr, &cached, &mapped) && mapped && cached)
+   if (translate(vaddr, store, &paddr, &cached, &mapped) && mapped && cached)
    {
       if (cm.data_generation != tlb_mapping_generation)
       {
@@ -1196,12 +1197,10 @@ void cpu_time_charge_fpu(uint32_t op)
 
 int cpu_time_code_line(uint32_t pc, uint32_t *tag)
 {
-   struct cpu_time_mapped_page page;
    uint32_t paddr;
    int cached, mapped;
 
-   page.vpn = UINT32_MAX;
-   if (!translate(pc, 0, &page, &paddr, &cached, &mapped))
+   if (!translate(pc, 0, &paddr, &cached, &mapped))
       return 0;
    *tag = ((paddr >> 12) << 1) | 1;
    return cached;

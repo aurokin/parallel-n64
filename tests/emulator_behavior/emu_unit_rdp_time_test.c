@@ -199,11 +199,11 @@ static void geometry(void)
     };
     uint32_t moved[8], area, whole;
 
-    /* Half of its 64x64 box, the partial groups of eight pixels at the
-     * slanted edge (four pixels a line on average) and the line cycles. */
+    /* Half of its 64x64 box, half a pixel more a line, and 74 cycles a line,
+     * which the 1032/256 of a pixel hold too, spread over 320 pixels. */
     area = cycles(r, triangle);
-    whole = (64 * 64 / 2 + 64 * 4) * 1032 / 256;
-    assert(area > whole * 97 / 100 && area < whole * 107 / 100);
+    whole = (64 * 64 / 2 + 64 / 2) * (1032 - 58) / 256 + 64 * 74;
+    assert(area > whole * 97 / 100 && area < whole * 103 / 100);
 
     /* Off the right of the screen only the command is left. */
     memcpy(moved, triangle, sizeof moved);
@@ -228,6 +228,42 @@ static void geometry(void)
         assert(cycles(fill, clear) == cleared);
         /* Pixels 3 and 4 lie in two doublewords. */
         assert(cycles(fill, sliver) == 1 + 5);
+    }
+}
+
+/* Narrow lines cost far more a pixel than a full-width rectangle: cycles a
+ * line on consoles, from Accu64's lists of triangles `left` pixels wide at the
+ * top and `right` at the bottom. One rate for all cannot meet every list; the
+ * model is within a fifth of each. */
+static void narrow_lines(void)
+{
+    static const struct { unsigned banks, read, z, rows, left, right; double cycles; } measured[] = {
+        { 0, 0, 0,  80, 192,  0, 125.4 }, { 0, 1, 0,  80, 192, 0, 239.7 }, /* 1147 */
+        { 0, 0, 0,  80,  96,  0,  77.0 }, { 0, 1, 0,  80,  96, 0, 141.4 }, /* 1152 */
+        { 2, 0, 1,  64, 128,  0, 196.3 }, { 2, 1, 1,  64, 128, 0, 263.1 }, /* 1140 */
+        { 2, 1, 1,  64,   0,  0,  52.3 },
+        { 0, 1, 0, 108,   0,  0,  24.1 }, { 2, 1, 1, 108,  16, 0,  79.4 }, /* 1510, zero-width edges */
+        { 2, 1, 3,  16,  64,  0, 222.2 }, { 2, 0, 3,  16,  64, 0, 166.5 }, /* 1131, 1132 */
+        { 2, 1, 3,  16,  24, 24, 184.3 }, { 2, 1, 3,  16,  48, 48, 291.3 }, /* width and END cadence */
+        { 1, 1, 3,  20,  20, 20, 166.5 },                                  /* 1510, TPD1 */
+    };
+    unsigned i;
+    for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {
+        struct rdp_time_registers r = screen(0, measured[i].read, measured[i].z);
+        const unsigned rows = measured[i].rows, bottom = (16 + rows) * 4;
+        const uint32_t depth_image[2] = { 0x3e000000u, DEPTH(measured[i].banks) };
+        const uint32_t triangle[8] = {
+            0x08800000u | bottom, bottom << 16 | 16 * 4, 8u << 16, 0, 8u << 16, 0,
+            (8 + measured[i].left) << 16, 0u - ((measured[i].left - measured[i].right) << 16) / rows
+        };
+        uint32_t loaded;
+        double line;
+        rdp_time_command_cost(&r, 0, depth_image, &loaded);
+        line = (double)rdp_time_command_cost(&r, SCAN(measured[i].banks), triangle, &loaded) / RDP_COST_CYCLE / rows;
+        if (line < measured[i].cycles * .8 || line > measured[i].cycles * 1.2) {
+            fprintf(stderr, "case %u: %.1f cycles a line, measured %.1f\n", i, line, measured[i].cycles);
+            assert(0);
+        }
     }
 }
 
@@ -406,6 +442,7 @@ int main(void)
 {
     rectangles_take_what_a_console_takes();
     geometry();
+    narrow_lines();
     loads();
     sync_full_waits_for_the_work();
     two_frames_queued();

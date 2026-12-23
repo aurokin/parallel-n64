@@ -58,7 +58,8 @@ struct rdp_core;
 #define RDP_BANKS_DEPTH 2u /* the depth image is in the colour image's bank */
 
 /* One 16-bit pixel by [banks][cycle type 2][Z update][Z compare][colour read],
- * from console timings of a full 320x240 rectangle less its cycle per line.
+ * from console timings of a full 320x240 rectangle less a cycle per line. It
+ * holds each line's fixed cost below too, spread over the 320 pixels.
  * Compare alone and update alone were timed with the VI off only, so there
  * the VI's bank changes nothing. */
 static const uint16_t rdp_pixel_cost[4][2][2][2][2] = {
@@ -79,8 +80,14 @@ static const uint16_t rdp_pixel_cost[4][2][2][2][2] = {
  * two bytes, at what the colour read costs above. */
 #define RDP_COST_WIDE_ACCESS 214u
 
-/* The span buffers move whole groups of this many pixels. */
-#define RDP_SPAN_PIXELS 8
+/* What a line costs however few pixels it has: this, and more for each access
+ * the modes add. Fitted to 22 console timings of narrow lines (Accu64),
+ * most of them met within 10%; docs/RDP_TIME.md. */
+#define RDP_COST_LINE         (14u * RDP_COST_CYCLE)
+#define RDP_COST_LINE_READ    ( 8u * RDP_COST_CYCLE)
+#define RDP_COST_LINE_COMPARE (25u * RDP_COST_CYCLE)
+#define RDP_COST_LINE_UPDATE  (27u * RDP_COST_CYCLE)
+#define RDP_TIMED_WIDTH 320u
 
 /* What the pipe idles after the last span of a primitive in atomic mode. The
  * programming manual gives 30 to 40 cycles; this is the middle. */
@@ -135,19 +142,19 @@ static inline int32_t rdp_time_signed(uint32_t value, unsigned int bits)
    return (int32_t)(value ^ sign) - (int32_t)sign;
 }
 
+/* What a line and each of its pixels cost in 1-cycle or 2-cycle mode; 0 and 0
+ * in Fill and Copy, which cost by the doubleword. */
+struct rdp_time_rate { uint32_t line, pixel; };
+
 /* What the pixels [left, right) of one line cost. */
-static inline uint32_t rdp_time_line(const struct rdp_time_registers *r, uint32_t pixel_cost, int left, int right)
+static inline uint32_t rdp_time_line(const struct rdp_time_registers *r, struct rdp_time_rate rate, int left, int right)
 {
    uint32_t words;
 
    if (left >= right)
       return 0;
-   if (pixel_cost)
-   {
-      left &= ~(RDP_SPAN_PIXELS - 1);
-      right = (right + RDP_SPAN_PIXELS - 1) & ~(RDP_SPAN_PIXELS - 1);
-      return RDP_COST_CYCLE + pixel_cost * (uint32_t)(right - left);
-   }
+   if (rate.line)
+      return rate.line + rate.pixel * (uint32_t)(right - left);
    /* Fill and Copy: the doublewords the line touches. */
    {
       const unsigned int size = (r->color_image >> 19) & 3;
@@ -156,9 +163,7 @@ static inline uint32_t rdp_time_line(const struct rdp_time_registers *r, uint32_
    return words * RDP_COST_WRITE_WORD + (words + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS * RDP_COST_WRITE;
 }
 
-/* One pixel in 1-cycle or 2-cycle mode; 0 in Fill and Copy, which cost by the
- * doubleword. */
-static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, uint32_t scan_address)
+static inline struct rdp_time_rate rdp_time_rate(const struct rdp_time_registers *r, uint32_t scan_address)
 {
    const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
    const unsigned int size = (r->color_image >> 19) & 3;
@@ -168,16 +173,21 @@ static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, uint32
    const unsigned int bank = RDP_BANK(r->color_address);
    const unsigned int banks = (bank == RDP_BANK(scan_address) ? RDP_BANKS_VI : 0) |
                               (bank == RDP_BANK(r->depth_address) ? RDP_BANKS_DEPTH : 0);
-   uint32_t cost, wide;
+   struct rdp_time_rate rate = { 0, 0 };
 
    if (cycle_type >= 2)
-      return 0;
+      return rate;
 
-   cost = rdp_pixel_cost[banks][cycle_type][update][compare][read];
-   if (size < 3)
-      return cost;
-   wide = rdp_pixel_cost[banks][0][update][compare][read] + RDP_COST_WIDE_ACCESS * (1 + read);
-   return wide > cost ? wide : cost;
+   rate.pixel = rdp_pixel_cost[banks][cycle_type][update][compare][read];
+   if (size == 3)
+   {
+      const uint32_t wide = rdp_pixel_cost[banks][0][update][compare][read] + RDP_COST_WIDE_ACCESS * (1 + read);
+      if (wide > rate.pixel)
+         rate.pixel = wide;
+   }
+   rate.line = RDP_COST_LINE + read * RDP_COST_LINE_READ + compare * RDP_COST_LINE_COMPARE + update * RDP_COST_LINE_UPDATE;
+   rate.pixel -= (rate.line - RDP_COST_CYCLE + RDP_TIMED_WIDTH / 2) / RDP_TIMED_WIDTH;
+   return rate;
 }
 
 struct rdp_time_clip { int left, right, top, bottom, field, odd; };
@@ -198,11 +208,11 @@ static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, ui
 {
    struct rdp_time_clip clip = rdp_time_scissor(r);
    int left, right, top, bottom, lines;
-   const uint32_t pixel = rdp_time_pixel(r, scan_address);
+   const struct rdp_time_rate rate = rdp_time_rate(r, scan_address);
 
    left = (w[1] >> 14) & 0x3ff;
    top  = (w[1] >> 2) & 0x3ff;
-   if (pixel)
+   if (rate.line)
    {
       right  = (((w[0] >> 12) & 0xfff) + 3) >> 2;
       bottom = ((w[0] & 0xfff) + 3) >> 2;
@@ -221,7 +231,7 @@ static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, ui
    lines = bottom - top;
    if (clip.field)
       lines = (lines + ((top & 1) == clip.odd)) >> 1;
-   return (uint32_t)lines * rdp_time_line(r, pixel, left, right);
+   return (uint32_t)lines * rdp_time_line(r, rate, left, right);
 }
 
 /* The span of each line is taken between the edges at the line's centre. */
@@ -236,7 +246,7 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, uin
    const int64_t xm = rdp_time_signed(w[6], 28), dxm = rdp_time_signed(w[7], 30);
    const int first = yh >> 2;
    int y = first, end = (yl + 3) >> 2;
-   const uint32_t pixel = rdp_time_pixel(r, scan_address);
+   const struct rdp_time_rate rate = rdp_time_rate(r, scan_address);
    uint32_t cost = 0;
 
    if (y < clip.top)      y = clip.top;
@@ -262,7 +272,7 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, uin
          continue;
       left  = major < (int64_t)clip.left << 16 ? clip.left : (int)(major >> 16);
       right = minor >= (int64_t)clip.right << 16 ? clip.right : (int)(minor >> 16) + 1;
-      cost += rdp_time_line(r, pixel, left, right);
+      cost += rdp_time_line(r, rate, left, right);
    }
    return cost;
 }

@@ -26,10 +26,9 @@ a measurement on a console.
 
 | Cost | Value | Basis |
 |------|-------|-------|
-| 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and which of the colour image, the depth image and the picture the VI reads share an RDRAM bank | 1.05 to 5.29 cycles, 64 entries | **Measured.** The average times of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less the line cycle below. The unit test holds the model to them within 0.5% |
-| A line of a primitive | 1 cycle | n64brew, RDP pipeline: one dead cycle a line. The timing tests have one width only, so they cannot separate it from the pixel cost |
+| 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and which of the colour image, the depth image and the picture the VI reads share an RDRAM bank | 1.05 to 5.29 cycles, 64 entries, less a line's cost over 320 pixels | **Measured.** The average times of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less a cycle a line. The unit test holds the model to them within 0.5% |
+| A line of a primitive | 14 cycles, 8 more with colour read, 25 with depth compare, 27 with depth update | **Fitted** to 22 console timings in Accu64, below. The same in 2-cycle mode and for 32-bit images is a **guess**: all of them are in 1-cycle mode at 16 bits |
 | A primitive in atomic mode | 35 cycles after its last span | Programming Manual 12.2: 30 to 40 null cycles. The middle is a **guess**; not measured |
-| Partly covered groups | a span is widened to groups of 8 pixels | **Inferred** from the span buffer size noted with the timing tests. Decides what small triangles cost; not measured |
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
 | Any other command | 1 cycle | n64brew, RDP commands |
 | Triangle and rectangle commands | 1 cycle per 64-bit word | **Inferred** from the width of the command bus. No measurement of edge setup was found |
@@ -73,16 +72,47 @@ picture off and 3.7 with it on.
 `DPC_TMEM_BUSY` counts a load's time without the fixed part: 3.2 to 3.4 cycles
 a doubleword in the same tests.
 
+## Narrow lines
+
+The rectangle tests are 320 pixels wide. Accu64 has lists of narrow triangles,
+and there a line costs far more than its pixels at the full-width rate. Before
+2026-12-23 the model widened each line to groups of 8 pixels and charged one
+cycle for it, which came to 5% to 46% less than the console on every list here.
+Cycles a line, tapers from the width given to nothing:
+
+| Lines | Console | Model |
+|-------|---------|-------|
+| 192 pixels, plain | 125 | 112 |
+| 192, colour read | 240 | 234 |
+| 96, plain | 77 | 63 |
+| 96, colour read | 141 | 129 |
+| 128, compare | 196 | 200 |
+| 128, compare and read | 263 | 261 |
+| Zero width, compare and read | 52 | 50 |
+| Zero width, read | 24 | 24 |
+| 16, compare and read | 79 | 75 |
+| 64, compare, update and read | 222 | 236 |
+| 64, compare and update | 166 | 188 |
+| 24 on every line, compare, update and read | 184 | 197 |
+| 48 on every line, compare, update and read | 291 | 314 |
+| 20 on every line, compare, update and read, each image in its own bank | 166 | 162 |
+
+One rate and one line cost by mode cannot meet them all: a 32nd pixel can cost
+as much as ten others, and where a line starts in its 64 bytes changes its cost
+by about 25 cycles (Accu64's TEW5 and FSL1). Which rule does that is not known,
+so the model stays with the straight line. Some of the lists ran with a picture
+on the screen, most without.
+
 ## What needs a measurement
 
 No console was available. The numbers that are not measured, the one that
 matters most first. Update rates are from 3,000 fields of a title with every
 guess at its low end and then at its high end; costs are the change of a
-title's whole drawing time over 31 titles.
+title's whole drawing time over 31 titles, before the rates of 2026-12-23.
 
-1. **How partly covered groups are charged** (8 pixels; 1 to 16 tried): -32% to
-   +36% of the drawing time. Measure one triangle strip or rectangle at widths
-   of 1 to 17 pixels.
+1. **Lines in 2-cycle mode**, and with a 32-bit colour image: the fixed cost of
+   a line is known in 1-cycle mode only. Measure one triangle strip at widths of
+   1 to 64 pixels.
 2. **Rejected pixels**: up to -35% if every one were charged as rejected. The
    rate is measured; what is missing is which pixels are rejected, which the
    machine side does not know.
@@ -95,23 +125,22 @@ title's whole drawing time over 31 titles.
 6. **32-bit colour images** and **the VI in the depth image's bank**: none of
    the 31 titles draws to one or shows the other.
 
-The first and third are the ones that change a game's speed. One at a time, over
-3,000 fields:
+Updates a second over 3,000 fields, against the model before 2026-12-23, where
+Fill and loads cost about half and a line one cycle and whole groups of pixels:
 
-| Title | Moves with | Update rate |
-|-------|------------|-------------|
-| South Park Rally | groups of 16 pixels | 0.96 |
-| Pro Mahjong Tsuwamono | Fill at twice its peak-rate cost | 0.98 |
-| Nintama Rantarou | Fill at twice its peak-rate cost | 0.99 |
-| Shadows of the Empire | any change, in no order | 0.97 to 1.07 |
+| Title | Fill and loads | Lines as well |
+|-------|----------------|---------------|
+| Perfect Dark | 0.81 | 0.81 |
+| Yakouchuu II | 0.83 | 0.83 |
+| South Park Rally | 1.00 | 0.92 |
+| Nintama Rantarou | 0.99 | 0.93 |
+| Ocarina of Time | 0.96 | 0.94 |
+| GoldenEye 007, SD Hiryuu no Ken | 0.97 | 0.97 |
+| Pro Mahjong Tsuwamono | 0.98 | 0.97 |
+| Razor Freestyle Scooter | 1.00 | 0.99 |
 
-Shadows of the Empire takes another path through its menus after the smallest
-change, so it says nothing about a single number. Indiana Jones, Super Mario 64
-and Cruis'n Exotica stay within 0.5% with every guess at either end.
-
-Charging Fill and loads their derived minimum in place of the peak rate left 28
-of 31 titles within 0.7% of their update rate. Triple Play 2000 went to 0.96 and
-Yakouchuu II to 0.98.
+Of the other 22 titles 21 stay within 0.3%. Shadows of the Empire takes another
+path through its menus after the smallest change (1.07), so it says nothing.
 
 ## What it leaves out
 

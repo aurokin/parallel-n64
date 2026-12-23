@@ -18,6 +18,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   now come from the pack: rooms and the title screen in Resident Evil 2, houses
   and shops in Ocarina of Time. A pause menu that the game draws over a copy of
   its own screen still has the original room behind it.
+- Texture packs: the arrows on the road in AeroGauge are white again. With a pack,
+  0.1.0 showed them in red.
 - Texture packs made with GLideN64's alternative palette checksum setting now
   work, once converted again (see below). This corrects the wrong letters in the
   dialogue with a Star Fox 64 pack.

@@ -783,6 +783,10 @@ bool init()
 		return false;
 	}
 
+	// A key may read more than its load marked, or read it at a later draw.
+	if (hires_keying_inline)
+		frontend->set_hires_host_read_hook(rdram_guard_before_renderer_read);
+
 	RDP::Quirks quirks;
 	quirks.set_native_texture_lod(native_texture_lod);
 	quirks.set_native_resolution_tex_rect(native_tex_rect);

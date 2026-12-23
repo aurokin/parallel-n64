@@ -427,6 +427,15 @@ void rdram_guard_before_dma_read(uint32_t address, uint32_t length)
          RDRAM_GUARD_CAUSE_OUTPUT_READ);
 }
 
+void rdram_guard_before_renderer_read(uint32_t address, uint32_t length)
+{
+   if (!output_pages)
+      return;
+   ++stats.dma_checks;
+   if (set_overlaps(CLOSED, 1, address, length))
+      complete_closed(RDRAM_GUARD_CAUSE_OUTPUT_READ);
+}
+
 /* ---- CPU accesses (from the guarded bank handlers) ---- */
 
 static int store_changes_memory(uint32_t address, unsigned size, uint64_t value)

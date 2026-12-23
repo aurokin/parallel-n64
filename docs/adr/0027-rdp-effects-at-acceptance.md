@@ -124,6 +124,8 @@ MI.DP when it consumes Sync Full.
   through the guarded path on each CPU engine.
 - Hi-res keying that reads RDRAM while processing a command must run on the
   emulation thread until decision 7 is implemented.
+  It announces every span it hashes, at a load and at a draw: a draw may
+  hash more of a texture than its load covered.
   [ADR-0020](0020-replacement-stays-out-of-rdram.md) still keeps
   replacements out of RDRAM.
 - The ARM recompilers take the slow fallback in decision 4. Their cost is not

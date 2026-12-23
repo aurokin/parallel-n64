@@ -202,6 +202,8 @@ public:
 	bool prepare_live_hires() { return renderer.prepare_hires_pipeline(true); }
 	void apply_hires_packages(HiresPackages packages, unsigned budget_mb);
 	const HiresPackStatus &get_hires_pack_status() const { return hires_pack_status; }
+	// See HiresReplacement::set_host_read_hook. Set it before commands run.
+	void set_hires_host_read_hook(HiresReplacement::HostReadHook hook) { renderer.get_hires().set_host_read_hook(hook); }
 	const HiresResidencyStatus &get_hires_residency_status() const { return renderer.get_hires().residency_status(); }
 	void set_hires_filter(unsigned mode);
 	// Drains queued work, then hands the renderer the dump sink (or nullptr).

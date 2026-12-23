@@ -445,6 +445,33 @@ static void begin(struct mips_program *p, int marked)
    }
 }
 
+static void renderer_read(const char *name, int output, int closed, uint32_t address, unsigned want)
+{
+   int ok;
+   drains = 0;
+   if (output)
+      rdram_guard_mark_output(DATA, 8);
+   else
+      rdram_guard_mark(DATA, 8);
+   if (closed)
+      rdram_guard_close_epoch(1);
+   rdram_guard_before_renderer_read(address, 8);
+   ok = drains == want && rdram_guard_overlaps(DATA, 8) == !want;
+   printf("%s renderer read of %s: waits=%u\n", ok ? "ok  " : "FAIL", name, drains);
+   failures += !ok;
+   rdram_guard_retire();
+}
+
+/* The renderer reads RDRAM in the middle of a command: it waits for output of
+ * the closed list, and must not wait for the list it is working on. */
+static void check_renderer_read(void)
+{
+   renderer_read("the closed list's output", 1, 1, DATA, 1);
+   renderer_read("memory beside it", 1, 1, DATA + 8, 0);
+   renderer_read("the closed list's input", 0, 1, DATA, 0);
+   renderer_read("the open list's output", 1, 0, DATA, 0);
+}
+
 /* TLB entry 1 maps the 4 KiB page at `va` (an even page) to `pa`. Uses T0. */
 static void emit_map_page(struct mips_program *p, uint32_t va, uint32_t pa)
 {
@@ -665,6 +692,8 @@ int main(void)
    rdram_guard_set_enabled(1);
    rdram_guard_set_renderer(&renderer);
    cpu_harness_set_hook(mark);
+
+   check_renderer_read();
 
    for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {

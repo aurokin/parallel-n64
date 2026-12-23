@@ -48,6 +48,8 @@
  *    command list. The AI's samples count as a write: the audio backend swaps
  *    them in place. Other direct reads (the cached interpreter's page hashes,
  *    the idle checks) order themselves as a DMA read.
+ *  - Hi-res keying, which hashes RDRAM on this thread at a load or a later
+ *    draw: rdram_guard_before_renderer_read.
  *  - The VI: the span a scanout reads on the GPU is marked as input.
  *  - The frontend: once it holds the RDRAM pointer, the core drains at every
  *    return to it; savestates complete outstanding work themselves.
@@ -154,6 +156,12 @@ int rdram_guard_overlaps_output(uint32_t address, uint32_t length);
  * [address, address + length), physical, wrapping at 8 MiB. */
 void rdram_guard_before_dma(uint32_t address, uint32_t length);
 void rdram_guard_before_dma_read(uint32_t address, uint32_t length);
+
+/* The renderer itself is about to read [address, address + length) on this
+ * thread while it processes a command. Waits for output of the lists closed
+ * by the last SyncFull; it cannot wait for the list it is in the middle of,
+ * whose output was never promised to be there. */
+void rdram_guard_before_renderer_read(uint32_t address, uint32_t length);
 
 /* A CPU store of `size` bytes (1, 2, 4 or 8) at physical `address` whose new
  * big-endian value is `value`; a CPU load of `size` bytes. */

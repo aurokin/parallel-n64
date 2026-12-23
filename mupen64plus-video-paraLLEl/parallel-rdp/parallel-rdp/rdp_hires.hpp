@@ -381,6 +381,9 @@ private:
 		uint32_t tlut_serial = 0;
 		uint16_t palette_entries = 0;
 		detail::HiresCI4PaletteBinding ci4_palette;
+		// Found for a view larger than the load's first key, so each other view of
+		// the load is looked up under its own key too.
+		bool keyed_per_view = false;
 		// The key or live admission depended on qualified LoadTile source rows.
 		bool source_layout_binding = false;
 		bool valid = false;

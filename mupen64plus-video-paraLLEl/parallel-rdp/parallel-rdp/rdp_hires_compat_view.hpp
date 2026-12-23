@@ -119,6 +119,13 @@ inline bool hires_compat_view_is_key(const HiresCompatView &view, uint32_t key_w
 	       view.width == key_width && view.height == key_height;
 }
 
+inline bool hires_compat_key_serves_view(const HiresCompatView &view, uint32_t key_width, uint32_t key_height,
+                                         uint32_t key_tmem_stride, TextureSize key_size, uint32_t tmem_stride)
+{
+	return hires_compat_view_is_key(view, key_width, key_height, key_tmem_stride, tmem_stride) ||
+	       hires_compat_view_fits_key(view, key_width, key_height, key_size, tmem_stride);
+}
+
 // Mark only live bindings whose admission relies on distinguishing source rows
 // from TMEM alignment. Aligned raw uploads retain their existing reshape policy.
 inline bool hires_compat_binding_needs_source_layout(const HiresCompatView &view, uint32_t key_width,

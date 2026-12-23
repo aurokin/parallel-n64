@@ -54,6 +54,7 @@ inline void write_hires_lookup_tile_state(TileState &state,
 	state.key_w = state.orig_w;
 	state.key_h = state.orig_h;
 	state.key_tmem_stride = 0;
+	state.keyed_per_view = false;
 }
 
 inline bool hires_rdram_view_valid(const void *cpu_rdram, size_t rdram_size)
@@ -1279,8 +1280,15 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 				rule_counters.stale_palette_retires++;
 			}
 		}
+		// A load matched at one size and then drawn at another is another texture to
+		// a pack. What was bound stays for the views it covers if this one misses.
+		const bool other_view = compat_view_valid && binding.hit &&
+		    (binding.keyed_per_view ?
+		         compat_view.width != binding.key_w || compat_view.height != binding.key_h :
+		         !detail::hires_compat_key_serves_view(compat_view, binding.key_w, binding.key_h,
+		             binding.key_tmem_stride, TextureSize(binding.formatsize >> 8), resolve_meta.stride));
 		if (compat_view_valid &&
-		    (!replacement_tiles[resolve_tile].hit ||
+		    (!replacement_tiles[resolve_tile].hit || other_view ||
 		     detail::hires_source_view_needs_rekey(compat_view,
 		         replacement_tiles[resolve_tile].key_w, replacement_tiles[resolve_tile].key_h)))
 		{
@@ -1314,8 +1322,11 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 			if (prior_state.hit)
 			{
 				rule_counters.compat_lookups_rekey++;
-				prior_state = {};
-				clear_hires_tile_binding(resolve_tile);
+				if (!other_view)
+				{
+					prior_state = {};
+					clear_hires_tile_binding(resolve_tile);
+				}
 			}
 			else if (prior_state.valid)
 				rule_counters.compat_lookups_after_miss++;
@@ -1401,6 +1412,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 					repl_state.keyed_rdram_addr = hires_rdram_load_addr[resolve_tile];
 					repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(compat_formatsize, resolve_meta.palette);
 					repl_state.source_layout_binding = compat_view.source_layout;
+					repl_state.keyed_per_view = other_view;
 					repl_state.key_tmem_stride = compat_view.source_layout ? 0 : uint16_t(resolve_meta.stride);
 					// A Jabo binding has its own check, jabo_source_hash.
 					repl_state.palette_entries = jabo_hit ? 0 : uint16_t(compat_palette_entries);
@@ -1507,10 +1519,8 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 			// stencil alpha and materializes the flash quad as a box). Drop
 			// the binding for this draw; the next in-window view rebases and
 			// rebinds. A draw-time hit keyed over this very view passes.
-			if (!detail::hires_compat_view_is_key(display_view, repl_state.key_w, repl_state.key_h,
-			        repl_state.key_tmem_stride, tiles[t].meta.stride) &&
-			    !detail::hires_compat_view_fits_key(display_view, repl_state.key_w, repl_state.key_h,
-			        TextureSize(repl_state.formatsize >> 8), tiles[t].meta.stride))
+			if (!detail::hires_compat_key_serves_view(display_view, repl_state.key_w, repl_state.key_h,
+			        repl_state.key_tmem_stride, TextureSize(repl_state.formatsize >> 8), tiles[t].meta.stride))
 			{
 				rule_counters.view_exceeds_key_draws++;
 				clear_hires_tile_binding(t);

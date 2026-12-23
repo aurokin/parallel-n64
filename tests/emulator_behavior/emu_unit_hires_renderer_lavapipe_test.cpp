@@ -165,33 +165,48 @@ struct PackImage
 {
 	uint32_t palette_crc;
 	std::vector<uint8_t> rgba; // TEX_DIM x TEX_DIM
+	uint32_t texture_crc = 0; // Starts a record for another texture.
 };
 
-// One record for a texture, one RGBA8 asset per image.
+// One record for each texture, one RGBA8 asset per image.
 bool write_pack(const std::string &path, PHRBRecordV4 record, const std::vector<PackImage> &images)
 {
 	const std::string strings = std::string("policy") + '\0' + "replacement" + '\0' + "sampled" + '\0';
+	record.sampled_object_id_offset = uint32_t(strlen("policy") + 1 + strlen("replacement") + 1);
+	record.record_flags |= PHRB_RECORD_FLAG_RUNTIME_READY;
+	record.asset_candidate_count = 0;
+	std::vector<PHRBRecordV4> records = { record };
+	std::vector<uint32_t> record_of;
+	for (const PackImage &image : images)
+	{
+		if (image.texture_crc)
+		{
+			records.push_back(record);
+			records.back().sampled_low32 = image.texture_crc;
+		}
+		records.back().asset_candidate_count++;
+		record_of.push_back(uint32_t(records.size() - 1));
+	}
+
 	PHRBHeader header = {};
 	memcpy(header.magic, "PHRB", 4);
 	header.version = 7;
-	header.record_count = 1;
+	header.record_count = uint32_t(records.size());
 	header.asset_count = uint32_t(images.size());
 	header.record_table_offset = sizeof(PHRBHeader);
-	header.asset_table_offset = header.record_table_offset + sizeof(PHRBRecordV4);
+	header.asset_table_offset = header.record_table_offset + header.record_count * sizeof(PHRBRecordV4);
 	header.string_table_offset = header.asset_table_offset + header.asset_count * sizeof(PHRBAssetV7);
 	header.blob_offset = header.string_table_offset + uint32_t(strings.size());
 
-	record.sampled_object_id_offset = uint32_t(strlen("policy") + 1 + strlen("replacement") + 1);
-	record.record_flags |= PHRB_RECORD_FLAG_RUNTIME_READY;
-	record.asset_candidate_count = header.asset_count;
-
 	std::ofstream file(path, std::ios::binary);
 	file.write(reinterpret_cast<const char *>(&header), sizeof(header));
-	file.write(reinterpret_cast<const char *>(&record), sizeof(record));
+	file.write(reinterpret_cast<const char *>(records.data()), std::streamsize(records.size() * sizeof(PHRBRecordV4)));
 	uint64_t blob_offset = 0;
-	for (const PackImage &image : images)
+	for (size_t i = 0; i < images.size(); i++)
 	{
+		const PackImage &image = images[i];
 		PHRBAssetV7 asset = {};
+		asset.record_index = record_of[i];
 		asset.replacement_id_offset = uint32_t(strlen("policy") + 1);
 		asset.width = TEX_DIM;
 		asset.height = TEX_DIM;
@@ -199,7 +214,7 @@ bool write_pack(const std::string &path, PHRBRecordV4 record, const std::vector<
 		asset.texture_format = GL_RGBA;
 		asset.pixel_type = GL_UNSIGNED_BYTE;
 		asset.legacy_formatsize = record.formatsize;
-		asset.legacy_checksum64 = (uint64_t(image.palette_crc) << 32) | record.sampled_low32;
+		asset.legacy_checksum64 = (uint64_t(image.palette_crc) << 32) | records[record_of[i]].sampled_low32;
 		asset.rgba_blob_offset = blob_offset;
 		asset.rgba_blob_size = image.rgba.size();
 		blob_offset += image.rgba.size();
@@ -570,6 +585,50 @@ void check_blocks(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const 
 	set_tile(0);
 	expect_palette_image(cp, "block loaded while the tile was elsewhere", fb_addr, 0, green);
 }
+
+// One CI4 load drawn at two heights, which a pack holds as two textures.
+void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+{
+	constexpr unsigned row_bytes = TEX_DIM / 2;
+	for (unsigned i = 0; i < row_bytes * TEX_DIM; i++)
+		rdram[(CI_TEXTURE_ADDR + i) ^ 3u] = uint8_t(i * 3 + 1);
+	for (unsigned i = 0; i < 256; i++)
+		write16(rdram, PALETTE_A_ADDR + i * 2, rgba16(i & 31, i >> 5, NATIVE_B));
+	const auto texture_crc = [&](unsigned rows) {
+		return rice_crc32_wrapped(rdram, RDRAM_SIZE, CI_TEXTURE_ADDR, TEX_DIM, rows, uint32_t(TextureSize::Bpp4), row_bytes);
+	};
+	PHRBRecordV4 record = {};
+	record.formatsize = formatsize_key(TextureFormat::CI, TextureSize::Bpp4);
+	record.sampled_low32 = texture_crc(TEX_DIM / 2);
+	const uint32_t palette = rice_crc32_wrapped(rdram, RDRAM_SIZE, PALETTE_A_ADDR, 16, 1, 2, 32);
+	const uint8_t half = 0xc0, whole = 0x80;
+	const bool written = write_pack(path, record, { { palette, flat(half, 0) },
+	                                { palette, flat(0, whole), TEX_DIM, TEX_DIM, texture_crc(TEX_DIM) } });
+	cp.configure_hires_replacement(true, { path });
+	if (!written || cp.get_hires_pack_status().state != HiresPackState::Loaded)
+	{
+		fail("two views: the pack did not load");
+		return;
+	}
+	const uint32_t ci16 = (2u << 21) | (2u << 19), ci4 = 2u << 21;
+	const auto set_rows = [&](unsigned rows) {
+		enqueue(cp, { 0x27u << 24, 0 });                                                   // SyncPipe
+		enqueue(cp, { 0x32u << 24, (((TEX_DIM - 1) << 2) << 12) | ((rows - 1) << 2) });    // SetTileSize 0
+	};
+	load_palette(cp, PALETTE_A_ADDR);
+	enqueue(cp, { (0x3du << 24) | ci16, CI_TEXTURE_ADDR });                                // SetTextureImage
+	enqueue(cp, { (0x35u << 24) | ci16, 7u << 24 });                                       // SetTile 7
+	enqueue(cp, { 0x31u << 24, 0 });                                                       // SyncLoad
+	enqueue(cp, { 0x33u << 24, (7u << 24) | ((row_bytes * TEX_DIM / 2 - 1) << 12) | (2048 / (row_bytes / 8)) }); // LoadBlock 7
+	enqueue(cp, { 0x27u << 24, 0 });                                                       // SyncPipe
+	enqueue(cp, { (0x35u << 24) | ci4 | ((row_bytes / 8) << 9), (1u << 19) | (1u << 9) }); // SetTile 0, clamped
+	set_rows(TEX_DIM / 2);
+	expect_palette_image(cp, "half of the load", fb_addr, half, 0);
+	set_rows(TEX_DIM);
+	expect_palette_image(cp, "the whole load", fb_addr, 0, whole);
+	set_rows(TEX_DIM / 2);
+	expect_palette_image(cp, "half of the load again", fb_addr, half, 0);
+}
 }
 
 int main()
@@ -730,6 +789,7 @@ int main()
 			check_palette_change(*cp, rdram, fb, pack);
 			check_ci4_key_kind(*cp, rdram, fb, pack);
 			check_blocks(*cp, rdram, fb, pack);
+			check_two_views(*cp, rdram, fb, pack);
 		}
 	}
 	free(rdram);

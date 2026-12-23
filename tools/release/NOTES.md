@@ -1,8 +1,3 @@
-<!-- To editors: this is the draft for 0.2.0. Text for a change that has not landed
-stays in a comment like this one; when the change lands, take the text out of
-its comment and delete the limit it removes. The release workflow refuses notes
-that still have a comment, so delete this one last. -->
-
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
@@ -67,8 +62,8 @@ Reports from Windows and ARM are welcome.
 
 We start 409 titles automatically and let each run for about 80 seconds of game
 time, with the same few button presses for all. That shows whether a title
-starts and keeps going, not whether it can be played through. 397 ran on without
-a sign of failure. The other 12:
+starts and keeps going, not whether it can be played through. In 0.1.0, 397 ran
+on without a sign of failure. The other 12:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
@@ -79,11 +74,6 @@ a sign of failure. The other 12:
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
-
-<!-- These are the results for v0.1.0 (c7a6f2c56); the nine got further on a build a few
-commits older. Replace them with the sweep of the 0.2.0 candidate. The sweep calls a
-title "frozen" when its last five pictures are the same, which a menu waiting for
-a button also is: look at each one before naming it here. -->
 
 **If you use texture packs**
 

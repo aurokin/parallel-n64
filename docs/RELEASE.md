@@ -33,7 +33,9 @@ which are made with `PARALLEISH_RELEASE=1`.
 
 `NOTES.md` is written as changes land. Text for a change that has not landed
 waits there in an HTML comment (`<!-- -->`); the release workflow refuses notes
-that still have one.
+that still have one. The 409-title results come from the automatic sweep. It calls
+a title "frozen" when its last pictures are all the same, which a menu waiting for
+a button also is: look at each one before naming it.
 
 `NOTES.md`, `INSTALL.md` and the README say what was tested on each platform.
 Update all three when that changes.

@@ -66,9 +66,10 @@ See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
   slowed down.
 - **N64 speed**: cartridge loading, the graphics and audio processor, drawing
   and the video signal take about the time they took on the console, so much of
-  its slowdown and its load times return. It needs about twice the CPU work,
-  and a restart of the game. It is not complete: the CPU's own memory delays
-  and controller and audio timing are not modelled yet.
+  its slowdown and its load times return. It needs about twice the CPU work, so
+  heavy games may drop frames on slower devices, and a restart of the game. It
+  is not complete: the CPU's own memory delays and controller and audio timing
+  are not modelled yet.
 
 ## Current Capabilities
 

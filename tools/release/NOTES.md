@@ -58,9 +58,10 @@ Reports from Windows and ARM are welcome.
 - An installed `.phrb` texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
-  the CPU work. It now counts the time the console needed to draw, so some
-  games slow down more than in 0.1.0. Parts of that model are estimates, and
-  it does not cover all of the console's timing yet.
+  the CPU work. Heavy games may drop frames on slower devices. It now counts
+  the time the console needed to draw, so some games slow down more than in
+  0.1.0. Parts of that model are estimates, and it does not cover all of the
+  console's timing yet.
 
 **Games that did not run on by themselves**
 

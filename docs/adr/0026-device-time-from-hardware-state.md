@@ -291,6 +291,18 @@ Perfect Dark none. That a slower device drops frames there is inferred from
 how little is left on this processor; no slower device was measured, and N64
 speed was not measured at 2x or 4x.
 
+## Amendment (2026-12-23): the option text puts the player first
+
+What is timed and what is not moves from the option's info text to the README's
+"Two speeds". RetroArch's XMB menu shows about six short lines of the text at a
+time, so it now begins with what the option gives, its cost and the dropped
+frames, and only says that not everything is timed yet. A change to
+`ACCURATE_TIMING_MEMBERS` edits the README's list in the same commit.
+
+The text no longer says that games run at full speed under "Full speed", only
+that most of the console's slowdown is left out: every CPU instruction still
+takes a fixed time, so a game with too much to compute can slow down.
+
 ## Amendment (2026-12-22): one title's graphics tasks take at least a field
 
 A temporary exception to decision 5. `lut_rdp_field_floor_id` in

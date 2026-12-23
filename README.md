@@ -62,14 +62,16 @@ See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
 
 **Two speeds.** **Core Options > Game Speed** chooses between:
 
-- **Full speed** (default): games run at full speed, even where the console
-  slowed down.
-- **N64 speed**: cartridge loading, the graphics and audio processor, drawing
-  and the video signal take about the time they took on the console, so much of
-  its slowdown and its load times return. It needs about twice the CPU work, so
-  heavy games may drop frames on slower devices, and a restart of the game. It
-  is not complete: the CPU's own memory delays and controller and audio timing
-  are not modelled yet.
+- **Full speed** (default): most of the console's slowdown is left out.
+- **N64 speed**: much of the console's slowdown and load times return. It needs
+  about twice the CPU work, so heavy games may drop frames on slower devices,
+  and a restart of the game.
+  - These take about the time they took on the console: cartridge transfers (PI),
+    the graphics and audio processor's run time and stalls (RSP) and the length
+    of a video field (VI). Drawing time (RDP) is an estimate.
+  - Not timed yet: what each CPU instruction and memory access really costs (every
+    instruction counts as the same time), the controllers (SI) and audio output
+    (AI). These use simple fixed or calculated times.
 
 ## Current Capabilities
 

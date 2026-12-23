@@ -44,17 +44,19 @@ static struct retro_core_option_v2_category core_option_categories[] = {
 
 static struct retro_core_option_v2_definition core_option_definitions[] = {
    /* Outside any category, so it is the first thing in the menu. Read once at
-    * content load (main/device_time.h). The cost is a round figure, since
-    * it differs by title and host; ADR-0026's amendments have the numbers. */
+    * content load (main/device_time.h). XMB shows about six short lines of the
+    * text and Ozone wraps it at 80 characters, so what a player needs comes
+    * first and the list of what is timed is in the README. The cost is a round
+    * figure, since it differs by title and host; ADR-0026's amendments have the
+    * numbers. */
    {
       "parallel-n64-accurate-timing",
       "Game Speed (Restart)",
       NULL,
-      "Full speed: games run at full speed, even where the console slowed down. "
-      "N64 speed: cartridge loading, the graphics/audio processor, drawing and the video signal take about the time they took on the console, "
-      "so much of its slowdown and its load times return. Needs about twice the CPU work. Heavy games may drop frames on slower devices. "
-      "Not everything is timed yet: it covers cartridge transfers (PI bus), the RSP's run time and stalls, the RDP's drawing time and the length of a video field (VI), "
-      "but not the CPU's own memory delays, controller (SI) or audio (AI) timing.",
+      "N64 speed brings back much of the console's slowdown and load times. "
+      "Needs about twice the CPU work. Heavy games may drop frames on slower devices. "
+      "Full speed, the default, leaves most of that slowdown out. "
+      "Not everything is timed yet: the README has the list.",
       NULL,
       NULL,
       {

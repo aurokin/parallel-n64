@@ -239,7 +239,7 @@ static size_t accurate_chunk_size(void)
 /* "PRDT": RDP work in progress (rdp/rdp_time.h), written with RDP device time
  * on, after "PRAT". */
 static const char rdp_time_chunk_magic[4] = { 'P', 'R', 'D', 'T' };
-#define RDP_TIME_CHUNK_VERSION 1u
+#define RDP_TIME_CHUNK_VERSION 2u
 
 static size_t rdp_time_chunk_size(void)
 {
@@ -840,9 +840,20 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    /* A state without a PRDT chunk was made with the RDP immediate, so it has
     * no work in progress. */
    if (g_dev.dp.device_time)
-      rdp_time_load_state(&g_dev.dp.time, chunks > remaining ? NULL :
+   {
+      const unsigned char *work = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, rdp_time_chunk_magic,
-               RDP_TIME_CHUNK_VERSION, RDP_TIME_SAVE_SIZE));
+               RDP_TIME_CHUNK_VERSION, RDP_TIME_SAVE_SIZE);
+      const unsigned char *first = work || chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, rdp_time_chunk_magic, 1u, RDP_TIME_SAVE_SIZE_1);
+      unsigned char padded[RDP_TIME_SAVE_SIZE] = { 0 };
+
+      /* Version 1 is the start of version 2. With the rest zero, the work in
+       * progress ends when it did, whatever takes the bus. */
+      if (first)
+         memcpy(padded, first, RDP_TIME_SAVE_SIZE_1);
+      rdp_time_load_state(&g_dev.dp.time, first ? padded : work);
+   }
    /* Without a PRVI chunk the VI restarts from a fresh renderer's state rather
     * than keeping whatever this process last scanned out. */
    if (savestate_vi_state_set)

@@ -45,8 +45,9 @@ struct rdp_core;
  * It is a coarse model. It knows the geometry, the cycle type, what the
  * modes read and write, which images share an RDRAM bank, and the size of a
  * load. It does not know which pixels pass the depth test (all of them are
- * taken to), or what the CPU, the RSP and a load take from the bus. docs/RDP_TIME.md gives the
- * source of each constant and how far it is from a measurement. */
+ * taken to), or what the CPU and the PI take from the bus; the RSP's DMA it
+ * knows with the RSP time slice. docs/RDP_TIME.md gives the source of each
+ * constant and how far it is from a measurement. */
 
 /* Costs are in 1/256 RCP cycle. */
 #define RDP_COST_CYCLE 256u
@@ -109,6 +110,20 @@ static const uint16_t rdp_pixel_cost[4][2][2][2][2] = {
 #define RDP_COST_LOAD_WORD   859u
 #define RDP_COST_LOAD_LINE   778u  /* the least another line of a tile adds: a transaction */
 
+/* What a transfer over the RDRAM bus takes at least, with refresh. */
+#define RDP_BUS_WORD   265u  /* (256 + 256 * 5.5 / 256) * 3972 / 3920 */
+#define RDP_BUS_READ   778u  /* 3 cycles */
+#define RDP_BUS_WRITE  389u  /* 1.5 cycles */
+
+/* How much longer drawing takes for a cycle that someone else holds the bus,
+ * in 1/256, by [cycle type 2][depth: none, compared or updated, both][colour
+ * read]. Accu64 test 1162 has the two 1-cycle modes with depth and colour
+ * read; the others follow from the console's slowdown with the VI on.
+ * docs/RDP_TIME.md. */
+static const uint16_t rdp_bus_exposure[2][3][2] = {
+   { {  15, 161 }, { 149, 170 }, { 216, 247 } },   /* 1-cycle */
+   { {  14,  88 }, { 192, 155 }, { 279, 225 } } }; /* 2-cycle */
+
 #define RDP_COST_SYNC_PIPE (50u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_TILE (33u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_LOAD (25u * RDP_COST_CYCLE)
@@ -133,6 +148,12 @@ struct rdp_time
    mclock_t busy_until; /* when everything accepted is finished */
    mclock_t counted;    /* the busy counters hold the work up to here */
    mclock_t next_sync;  /* a Sync Full behind the one DP_INT is queued for; 0: none */
+   mclock_t sync_until; /* when the work before the queued one is finished */
+   /* The work since the RDP last idled, in the units of cost, and how much
+    * longer it would take if someone else held the bus all that time. */
+   uint64_t work, exposed;
+   uint32_t cost_exposed; /* the same for `cost` */
+   uint32_t late;       /* delay not yet part of busy_until, below one cycle */
 };
 
 static inline int32_t rdp_time_signed(uint32_t value, unsigned int bits)
@@ -321,13 +342,43 @@ static inline uint32_t rdp_time_atomic(const struct rdp_time_registers *r, uint3
    return spans + (spans && atomic && buffered ? RDP_COST_ATOMIC : 0);
 }
 
+/* The doublewords of each triangle command, which the RDP reads one a cycle. */
+static const uint8_t rdp_triangle_words[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
+
+/* How much longer the command that cost `cost` would take if someone else
+ * held the bus all that time. Its own words, atomic mode's idle cycles and
+ * the syncs do not wait for the bus. */
+static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsigned int op, uint32_t cost)
+{
+   const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
+   const unsigned int depth = ((r->other_modes[1] >> 4) & 1) + ((r->other_modes[1] >> 5) & 1);
+   uint32_t idle;
+
+   if (op >= 0x08 && op <= 0x0f)
+      idle = rdp_triangle_words[op - 8] * RDP_COST_CYCLE;
+   else if (op == 0x24 || op == 0x25)
+      idle = 2 * RDP_COST_CYCLE;
+   else if (op == 0x36)
+      idle = RDP_COST_CYCLE;
+   else if (op == 0x33 || op == 0x34) /* loads do nothing but read */
+      return cost - RDP_COST_CYCLE;
+   else
+      return 0;
+   if (cost <= idle)
+      return 0;
+   if (cycle_type >= 2) /* nor do Fill and Copy but write */
+      return cost - idle;
+   if ((r->other_modes[0] >> 23) & 1)
+      idle += RDP_COST_ATOMIC;
+   return (uint32_t)((uint64_t)(cost - idle) *
+         rdp_bus_exposure[cycle_type][depth][(r->other_modes[1] >> 6) & 1] / 256);
+}
+
 /* The cost of one command, given whole; keeps the registers up to date.
  * `scan_address` is where the VI reads its picture. `loaded` gets the
  * cycles a load keeps TMEM busy, 0 for any other command. */
 static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w, uint32_t *loaded)
 {
-   /* Doublewords, which the RDP reads one a cycle. */
-   static const uint8_t length[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
    const unsigned int op = (w[0] >> 24) & 63;
 
    *loaded = 0;
@@ -335,7 +386,7 @@ static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint3
    {
       case 0x08: case 0x09: case 0x0a: case 0x0b:
       case 0x0c: case 0x0d: case 0x0e: case 0x0f:
-         return length[op - 8] * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_triangle(r, scan_address, w));
+         return rdp_triangle_words[op - 8] * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_triangle(r, scan_address, w));
       case 0x24: case 0x25: /* Texture Rectangle, and flipped */
          return 2 * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_rectangle(r, scan_address, w));
       case 0x36: /* Fill Rectangle */
@@ -369,11 +420,17 @@ void rdp_time_list_end(void);
  * RCP cycles of work; a load's count from the start of the work in progress. */
 void rdp_time_count(struct rdp_core *dp);
 
-/* The DP_INT event: work up to a Sync Full is finished. */
-void rdp_time_finished(struct rdp_core *dp);
+/* The DP_INT event. Returns 1 if the work up to the Sync Full is finished, or
+ * queues the event again for when it will be. */
+int rdp_time_finished(struct rdp_core *dp);
+
+/* An RSP DMA is about to move `length` bytes of one row, to RDRAM if `write`:
+ * what the RDP is drawing takes longer. */
+void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write);
 
 /* Savestate payload ("PRDT", docs/SAVESTATE_FORMAT.md). */
-#define RDP_TIME_SAVE_SIZE 68u
+#define RDP_TIME_SAVE_SIZE 100u
+#define RDP_TIME_SAVE_SIZE_1 68u /* version 1 */
 
 static inline void rdp_time_put(unsigned char *p, uint32_t v)
 {
@@ -383,6 +440,17 @@ static inline void rdp_time_put(unsigned char *p, uint32_t v)
 static inline uint32_t rdp_time_get(const unsigned char *p)
 {
    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void rdp_time_put64(unsigned char *p, uint64_t v)
+{
+   rdp_time_put(p, (uint32_t)v);
+   rdp_time_put(p + 4, (uint32_t)(v >> 32));
+}
+
+static inline uint64_t rdp_time_get64(const unsigned char *p)
+{
+   return rdp_time_get(p) | (uint64_t)rdp_time_get(p + 4) << 32;
 }
 
 static inline void rdp_time_save(const struct rdp_time *time, unsigned char *payload)
@@ -404,6 +472,11 @@ static inline void rdp_time_save(const struct rdp_time *time, unsigned char *pay
    rdp_time_put(payload + 56, time->load_cycles);
    rdp_time_put(payload + 60, time->registers.color_address);
    rdp_time_put(payload + 64, time->registers.depth_address);
+   rdp_time_put64(payload + 68, (uint64_t)time->sync_until);
+   rdp_time_put64(payload + 76, time->work);
+   rdp_time_put64(payload + 84, time->exposed);
+   rdp_time_put(payload + 92, time->cost_exposed);
+   rdp_time_put(payload + 96, time->late);
 }
 
 /* payload NULL: a state without the chunk, nothing in progress. */
@@ -426,6 +499,11 @@ static inline void rdp_time_load_state(struct rdp_time *time, const unsigned cha
    time->load_cycles = rdp_time_get(payload + 56);
    time->registers.color_address = rdp_time_get(payload + 60);
    time->registers.depth_address = rdp_time_get(payload + 64);
+   time->sync_until   = (mclock_t)rdp_time_get64(payload + 68);
+   time->work         = rdp_time_get64(payload + 76);
+   time->exposed      = rdp_time_get64(payload + 84);
+   time->cost_exposed = rdp_time_get(payload + 92);
+   time->late         = rdp_time_get(payload + 96);
 }
 
 #ifdef __cplusplus

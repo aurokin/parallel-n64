@@ -59,7 +59,14 @@ static void rdp_time_start_work(struct rdp_core *dp)
 
    rdp_time_count(dp);
    if (time->busy_until < now)
+   {
       time->busy_until = time->counted = now;
+      time->work = time->exposed = 0;
+      time->late = 0;
+   }
+   time->work += time->cost;
+   time->exposed += time->cost_exposed;
+   time->cost_exposed = 0;
    time->busy_until += mclock_from_rcp(time->cost / RDP_COST_CYCLE);
    time->cost %= RDP_COST_CYCLE;
 }
@@ -78,6 +85,7 @@ void rdp_time_command(const uint32_t *words)
    if (cost > UINT32_MAX - time->cost)
       rdp_time_start_work(&g_dev.dp);
    time->cost += cost;
+   time->cost_exposed += rdp_time_exposed(&time->registers, (words[0] >> 24) & 63, cost);
    time->load_cycles += loaded;
    time->open = 1;
 }
@@ -90,6 +98,8 @@ void rdp_time_sync_full(void)
 
    rdp_time_start_work(dp);
    done = time->busy_until;
+   if (!has_interrupt_event(DP_INT))
+      time->sync_until = done;
    /* A title whose graphics tasks take at least a field (rdp_core.h). */
    if (scheduled_event_time(RDP_FLOOR_INT, &floor))
    {
@@ -113,11 +123,17 @@ void rdp_time_list_end(void)
    rdp_time_start_work(&g_dev.dp);
 }
 
-void rdp_time_finished(struct rdp_core *dp)
+int rdp_time_finished(struct rdp_core *dp)
 {
    struct rdp_time *time = &dp->time;
 
    rdp_time_count(dp);
+   if (time->sync_until > master_clock_now())
+   {
+      schedule_event_at(DP_INT, time->sync_until);
+      return 0;
+   }
+   time->sync_until = time->next_sync;
    if (time->next_sync)
    {
       schedule_event_at(DP_INT, time->next_sync);
@@ -125,4 +141,32 @@ void rdp_time_finished(struct rdp_core *dp)
    }
    else if (!time->open)
       dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_BUSY_BITS;
+   return 1;
+}
+
+void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write)
+{
+   struct rdp_time *time = &dp->time;
+   const uint32_t words = (length + 7) / 8, transactions = (words + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS;
+   mclock_t now, delay;
+   uint64_t late;
+
+   if (!dp->device_time || !time->exposed)
+      return;
+   now = master_clock_now();
+   if (now >= time->busy_until)
+      return;
+
+   /* The commands in progress at this moment are not known, only their sum. */
+   late = words * RDP_BUS_WORD + transactions * (write ? RDP_BUS_WRITE : RDP_BUS_READ);
+   late = time->late + late * time->exposed / time->work;
+   time->late = (uint32_t)(late % RDP_COST_CYCLE);
+   delay = mclock_from_rcp(late / RDP_COST_CYCLE);
+
+   /* The queued DP_INT stays where it is and finds out when it comes. */
+   time->busy_until += delay;
+   if (time->sync_until > now)
+      time->sync_until += delay;
+   if (time->next_sync)
+      time->next_sync += delay;
 }

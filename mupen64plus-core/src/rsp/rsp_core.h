@@ -142,6 +142,8 @@ void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid);
 void do_SP_Task(struct rsp_core* sp);
 /* RSP_INFO.BeforeDramWrite: microcode is about to DMA a row to RDRAM. */
 void rsp_before_dram_write(uint32_t address, uint32_t length);
+/* RSP_INFO.BeforeDramRead: microcode is about to DMA a row from RDRAM. */
+void rsp_before_dram_read(uint32_t address, uint32_t length);
 
 void rsp_interrupt_event(struct rsp_core* sp);
 

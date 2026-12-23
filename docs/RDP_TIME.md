@@ -36,6 +36,7 @@ a measurement on a console.
 | Fill and Copy | 184.9 cycles for a line of 320 16-bit pixels: 2.21 a doubleword touched and 1.52 a transaction of up to 16 | **Measured** for that line, by [Accu64](https://github.com/rcombs/Accu64) test 386. The split between the two is **inferred**, and so is Copy, which writes the same way |
 | Load Block | 40.4 cycles and 3.354 a doubleword | **Measured**: a line through Accu64's 128, 512 and 2,048 bytes (tests 1100, 1128), which it meets within 1% |
 | Load Tile | as Load Block, and 3.04 cycles for each line after the first | The rate is **inferred** from Load Block, the line is **derived** below |
+| The RSP's DMA while the RDP draws | the DMA's own bus time, times 0.05 to 1.09 by mode; Fill, Copy and loads times 1 | **Measured** for two modes in Accu64 test 1162, the others **derived** from the timing tests with the VI on and off, below |
 | Load TLUT | 1 cycle an entry | **Inferred**: an entry fills one 64-bit TMEM word |
 
 The depth-tested and updated entries, and those without depth, are the
@@ -103,6 +104,42 @@ by about 25 cycles (Accu64's TEW5 and FSL1). Which rule does that is not known,
 so the model stays with the straight line. Some of the lists ran with a picture
 on the screen, most without.
 
+## The RSP on the bus
+
+Accu64's test 1162 lets the RSP read 261 to 263 rows of 320 bytes while the RDP
+draws the rest of a list, with the VI off. The list ends 9,445 to 9,736 Count
+later: 48.8 cycles for each row. The row's own bus time, by the data sheet's
+minimum times above, is 50.5, so drawing with depth and colour read loses 0.97
+of what the RSP takes. Without the depth update it is 6,445 to 6,708 Count, or
+0.66.
+
+The other modes come from the timing tests, which ran with the VI off and with
+it on. With every image in its own bank the difference is what a second user of
+the bus costs the drawing. How much the VI fetched is not known, so only the
+proportions are taken, set to meet test 1162 where both have the mode; without
+the depth update, by the same 0.69 in every mode:
+
+| Mode | 1-cycle | 2-cycle |
+|------|---------|---------|
+| No depth, colour written | 0.06 | 0.05 |
+| No depth, colour read | 0.63 | 0.34 |
+| Depth compared or updated, colour written | 0.58 | 0.75 |
+| Depth compared or updated, colour read | 0.66 | 0.61 |
+| Depth compared and updated, colour written | 0.84 | 1.09 |
+| Depth compared and updated, colour read | 0.97 | 0.88 |
+
+An RSP DMA row that comes while the RDP draws puts the end of the drawing off by
+its bus time times this figure, averaged over the work since the RDP last idled:
+which command is being drawn at that moment is not known. Fill, Copy and loads
+do little but move data, so there the figure is 1, a **guess**. The images of
+test 1162 share a bank and those of the timing tests do not; that the figure
+does not depend on it is **inferred**.
+
+Over nine titles the RSP's DMA holds the bus for 1.3% (Donkey Kong 64) to 4.9%
+(Super Mario 64) of the drawing time. The PI's never reached 0.05% and is left
+out. The RSP's DMA has a time of its own only with the RSP time slice, so
+without it nothing is charged.
+
 ## What needs a measurement
 
 No console was available. The numbers that are not measured, the one that
@@ -118,11 +155,13 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
    machine side does not know.
 3. **Fill at other widths, Copy, and Load Tile by lines.** Measure Fill at widths of
    4 to 160 pixels.
-4. **Triangle setup**: a command word a cycle. Measure many triangles of one
+4. **What the RSP's DMA costs the drawing** in the modes Accu64's test 1162 does
+   not have, and Fill and loads. The same test with another mode would do.
+5. **Triangle setup**: a command word a cycle. Measure many triangles of one
    pixel.
-5. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in
+6. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in
    every title.
-6. **32-bit colour images** and **the VI in the depth image's bank**: none of
+7. **32-bit colour images** and **the VI in the depth image's bank**: none of
    the 31 titles draws to one or shows the other.
 
 Updates a second over 3,000 fields, against the model before 2026-12-23, where
@@ -147,8 +186,8 @@ path through its menus after the smallest change (1.07), so it says nothing.
 - **Rejected pixels.** Every pixel is taken to pass the depth test. A rejected
   one costs 44% to 96% as much, by mode, but which are rejected is known only on the
   GPU. Scenes with much hidden overdraw are charged too much.
-- **The bus.** The CPU, the RSP and the PI take nothing from the RDP, and it
-  takes nothing from them. Scenes that depend on this are charged too little.
+- **The CPU on the bus**, and what the RDP takes from the CPU and the RSP. Scenes
+  that depend on this are charged too little.
 - **The command FIFO.** `DPC_CURRENT` reaches `DPC_END` at once, so microcode
   never waits for room and a graphics task ends earlier than on a console.
 - **Which cycles stall.** `DPC_BUFBUSY` and `DPC_PIPEBUSY` read the same (they

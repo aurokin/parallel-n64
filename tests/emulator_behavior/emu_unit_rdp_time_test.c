@@ -411,8 +411,91 @@ static void state_round_trip(void)
     assert(!memcmp(&restored.registers, &g_dev.dp.time.registers, sizeof restored.registers));
     assert(restored.registers.color_address == 0x100000u && restored.registers.depth_address == 0x240000u);
     assert(restored.busy_until == g_dev.dp.time.busy_until && restored.next_sync == g_dev.dp.time.next_sync);
+    assert(restored.sync_until && restored.sync_until == g_dev.dp.time.sync_until);
+    assert(restored.work && restored.work == g_dev.dp.time.work && restored.exposed == g_dev.dp.time.exposed);
     rdp_time_load_state(&restored, NULL);
     assert(!restored.busy_until && !restored.next_sync && !restored.open);
+}
+
+/* What 262 rows of 320 bytes that the RSP reads cost a drawing with colour read,
+ * with and without the depth update: Accu64 test 1162, in Count. The other
+ * modes are in proportion to the timing tests' slowdown from the VI off to the
+ * VI on, every image in its own bank. */
+static void the_bus_holds_drawing_up(void)
+{
+    static const struct { unsigned cycle_type, depth, read; double off, on; } measured[] = {
+        { 0, 0, 0, 1.2879956, 1.2955808 }, { 0, 0, 1, 2.6168881, 2.7849509 },
+        { 1, 0, 0, 2.5182880, 2.5317828 }, { 1, 0, 1, 2.5933406, 2.6821616 },
+        { 0, 2, 0, 3.6108570, 3.9302227 }, { 0, 2, 1, 4.4941924, 4.9552894 },
+        { 1, 2, 0, 3.4344351, 3.8356241 }, { 1, 2, 1, 4.4451813, 4.8550267 },
+    };
+    const double rows = 262 * (40 * RDP_BUS_WORD + 3 * RDP_BUS_READ) / 256. * .75 / 256;
+    const double whole = rdp_bus_exposure[0][2][1], part = rdp_bus_exposure[0][1][1];
+    unsigned i;
+    assert(whole * rows > 9445 && whole * rows < 9736 && part * rows > 6445 && part * rows < 6708);
+    for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {
+        const double slowdown = (1 - measured[i].off / measured[i].on) / (1 - 4.4941924 / 4.9552894);
+        const uint16_t (*ours)[2] = rdp_bus_exposure[measured[i].cycle_type];
+        const double wanted = whole * slowdown;
+        assert(ours[measured[i].depth][measured[i].read] > wanted - 1.5 && ours[measured[i].depth][measured[i].read] < wanted + 1.5);
+        if (measured[i].depth)
+            assert(ours[1][measured[i].read] > wanted * part / whole - 1.5 && ours[1][measured[i].read] < wanted * part / whole + 1.5);
+    }
+}
+
+/* DMA rows of the RSP while a frame is drawn put its Sync Full off, by their
+ * bus time times what the frame's mode suffers from it. */
+static uint32_t frame_end(unsigned z_and_read, unsigned rows, uint32_t at)
+{
+    const uint32_t commands[][2] = { SCREEN, { 0x2f000000u, z_and_read }, { 0x3e000000u, 0x240000u }, FULL, SYNC_FULL };
+    unsigned i;
+    reset();
+    g_dev.vi.regs[VI_ORIGIN_REG] = 0x380000u;
+    submit(commands, 7);
+    g_cp0_regs[CP0_COUNT_REG] = at;
+    for (i = 0; i < rows; i++)
+        rdp_time_bus(&g_dev.dp, 128, 0);
+    while (!DP_PENDING)
+        run_to(DP_INT);
+    assert(!BUSY && !has_interrupt_event(DP_INT));
+    return g_cp0_regs[CP0_COUNT_REG];
+}
+
+static void rsp_dma_holds_drawing_up(void)
+{
+    static const struct { unsigned mode, exposure; } modes[] = { { 0, 15 }, { 1u << 6 | 3u << 4, 247 } };
+    unsigned i;
+    for (i = 0; i < 2; i++) {
+        const uint32_t alone = frame_end(modes[i].mode, 0, 5000);
+        const double row = (16 * RDP_BUS_WORD + RDP_BUS_READ) / 256.;
+        const double wanted = 1000 * row * modes[i].exposure / 256 * 3 / 4; /* in Count */
+        const double got = frame_end(modes[i].mode, 1000, 5000) - (double)alone;
+        assert(got > wanted * .99 - 1 && got < wanted * 1.01 + 1);
+        /* Nothing is being drawn any more: the next frame takes as long. */
+        rdp_time_bus(&g_dev.dp, 128, 1);
+        assert(frame_end(modes[i].mode, 0, 5000) == alone);
+    }
+
+    /* Two frames queued: both end later, and each has its interrupt. */
+    {
+        const double late = 1000 * (16 * RDP_BUS_WORD + RDP_BUS_READ) / 256. * 15 / 256 * 3 / 4;
+        uint32_t first, second;
+        reset();
+        submit(frame, 5);
+        first = get_event(DP_INT);
+        submit(frame, 5);
+        for (i = 0; i < 1000; i++)
+            rdp_time_bus(&g_dev.dp, 128, 0);
+        run_to(DP_INT);
+        assert(!DP_PENDING && BUSY);
+        run_to(DP_INT);
+        assert(DP_PENDING && BUSY && g_cp0_regs[CP0_COUNT_REG] > first + late * .99 - 1);
+        second = g_cp0_regs[CP0_COUNT_REG];
+        g_dev.r4300.mi.regs[MI_INTR_REG] &= ~MI_INTR_DP;
+        run_to(DP_INT);
+        assert(DP_PENDING && !BUSY && !has_interrupt_event(DP_INT));
+        assert(g_cp0_regs[CP0_COUNT_REG] - second > FRAME_TICKS * 99 / 100 && !warnings);
+    }
 }
 
 /* A title whose graphics tasks take at least a field: the later of the two. */
@@ -444,6 +527,8 @@ int main(void)
     geometry();
     narrow_lines();
     loads();
+    the_bus_holds_drawing_up();
+    rsp_dma_holds_drawing_up();
     sync_full_waits_for_the_work();
     two_frames_queued();
     busy_counters();

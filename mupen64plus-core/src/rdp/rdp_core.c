@@ -244,7 +244,7 @@ int write_dps_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 
 void rdp_interrupt_event(struct rdp_core* dp)
 {
-   if (dp->device_time)
-      rdp_time_finished(dp);
+   if (dp->device_time && !rdp_time_finished(dp))
+      return;
    raise_rcp_interrupt(dp->r4300, MI_INTR_DP);
 }

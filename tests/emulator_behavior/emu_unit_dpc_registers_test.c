@@ -24,7 +24,7 @@ void rsp_sync(struct rsp_core *sp) { (void)sp; }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void poweron_fb(struct fb *fb) { (void)fb; }
 void rdp_time_count(struct rdp_core *core) { (void)core; }
-void rdp_time_finished(struct rdp_core *core) { (void)core; }
+int rdp_time_finished(struct rdp_core *core) { (void)core; return 1; }
 
 /* The graphics task's minimum time (emu_unit_rsp_completion_irq_test.c) stays off. */
 struct device g_dev;

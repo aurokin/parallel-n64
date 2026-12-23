@@ -80,10 +80,12 @@ ENV_EVIDENCE = {
 # log never shows them, so their evidence is checked on hi-res sessions only.
 HIRES_ONLY_ENV = {"PARALLEL_RDP_HIRES_LOAD"}
 # The development switches log "<name> (development switch)" when they act
-# (libretro.c: main/device_time.h, r4300/cpu_time_model.h). No profile declares
-# one; an fps arm that sets one declares it (run_benchmark.py --declared-env).
+# (libretro.c: main/device_time.h, r4300/cpu_time_model.h, ri/rdram_guard.h).
+# No profile declares one; an fps arm that sets one declares it
+# (run_benchmark.py --declared-env).
 DEV_SWITCH_LINE = "(development switch)"
-DEV_SWITCH_ENV = {"Device time": "PARALLEL_N64_DEVICE_TIME", "CPU time": "PARALLEL_N64_CPU_TIME"}
+DEV_SWITCH_ENV = {"Device time": "PARALLEL_N64_DEVICE_TIME", "CPU time": "PARALLEL_N64_CPU_TIME",
+                  "RDRAM guard": "PARALLEL_N64_RDRAM_GUARD"}
 
 LOG_LINE_RE = re.compile(r"Core options \[(load|change) (\d+)/(\d+)\]: ?(.*)$")
 LOG_ENTRY_RE = re.compile(r"(\S+?)=(\S*)\((frontend|fallback)\)")

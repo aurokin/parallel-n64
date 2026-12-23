@@ -96,6 +96,7 @@ static void dma_si_write(struct si_controller* si)
    if (!si_dma_accepted(si))
       return;
 
+   rdram_guard_before_dma_read(si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC), PIF_RAM_SIZE);
    for (i = 0; i < PIF_RAM_SIZE; i += 4)
    {
       const uint32_t dram_i = (si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC))+i;
@@ -137,6 +138,7 @@ static void deliver_pif_ram(struct si_controller* si)
    const uint32_t dram = si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0x00FFFFFC);
    int i;
 
+   rdram_guard_before_dma(dram, PIF_RAM_SIZE);
    for (i = 0; i < PIF_RAM_SIZE; i += 4)
    {
       const uint32_t value = *(uint32_t*)(&si->pif.ram[i]);

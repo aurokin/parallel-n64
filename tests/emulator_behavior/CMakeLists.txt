@@ -1220,6 +1220,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
   add_executable(emu_unit_tlb_code_hash_test
     emu_unit_tlb_code_hash_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   )
   target_include_directories(emu_unit_tlb_code_hash_test PRIVATE
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1237,6 +1238,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
     emu_unit_ll_lladdr_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   )
   target_include_directories(emu_unit_ll_lladdr_test PRIVATE
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1254,6 +1256,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
     emu_unit_ll_lladdr_pure_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   )
   target_include_directories(emu_unit_ll_lladdr_pure_test PRIVATE
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1272,6 +1275,7 @@ add_executable(emu_unit_xkphys_alias_test
   emu_unit_xkphys_alias_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
 )
 target_include_directories(emu_unit_xkphys_alias_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1289,6 +1293,7 @@ add_executable(emu_unit_tlb_high_physical_test
   emu_unit_tlb_high_physical_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
 )
 target_include_directories(emu_unit_tlb_high_physical_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"

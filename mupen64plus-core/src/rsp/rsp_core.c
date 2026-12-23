@@ -582,6 +582,7 @@ static void pass_failed_console_test(struct rsp_core* sp)
         memcmp(&sp->mem[PASSED], choice_and_trap, sizeof choice_and_trap) != 0)
         return;
 
+    rdram_guard_before_dma_read(boot, 8);
     if (stored[0] == sp->mem[ENTRY] && stored[1] == sp->mem[ENTRY + 1])
     {
         rsp_before_dram_write(boot, 8);
@@ -623,10 +624,14 @@ static void resume_with_saved_microcode(struct rsp_core* sp)
     if (!(sp->mem[FLAGS] & OS_TASK_YIELDED) || sp->mem[YIELD_SIZE] != 0xc00 ||
         sp->mem[UCODE_DATA] != sp->mem[YIELD_DATA] || area > 0x800000 - 0xc00)
         return;
+    rdram_guard_before_dma_read(area + 0xbfc, 4);
     saved = dram[(area + 0xbfc) / 4];
     if ((saved & 0xff800007) != 0 || saved == ucode || saved > 0x800000 - 0x1000 ||
-        ucode > 0x800000 - 0x1000 ||
-        memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
+        ucode > 0x800000 - 0x1000)
+        return;
+    rdram_guard_before_dma_read(ucode + SWITCH, sizeof switch_code);
+    rdram_guard_before_dma_read(saved + SWITCH, sizeof switch_code);
+    if (memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
         memcmp(&dram[(saved + SWITCH) / 4], switch_code, sizeof switch_code) != 0)
         return;
     sp->mem[UCODE] = saved;

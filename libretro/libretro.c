@@ -28,6 +28,9 @@
 #include "dd/dd_disk.h"
 #include "pi/pi_controller.h"
 #include "ri/rdram_guard.h"
+#ifdef RDRAM_GUARD_TRAP
+#include "ri/rdram_guard_trap.h"
+#endif
 #include "si/pif.h"
 #include "libretro_memory.h"
 #include "core_options.h"
@@ -1325,9 +1328,20 @@ bool retro_load_game(const struct retro_game_info *game)
    core_settings_autoselect_rsp_plugin();
    apply_machine_time_switches();
    apply_cpu_time_switch();
-   /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
-    * outstanding, so only it needs RDRAM writes ordered against that work. */
-   rdram_guard_set_enabled(g_dev.sp.timeslice);
+   {
+      /* The guard lets the CPU run one SyncFull ahead of the GPU. The time
+       * slice needs it. PARALLEL_N64_RDRAM_GUARD=0 turns it off otherwise
+       * (development): SyncFull then waits for the renderer. */
+      const char *guard = getenv("PARALLEL_N64_RDRAM_GUARD");
+      const bool on = g_dev.sp.timeslice || !guard || !*guard || strtol(guard, NULL, 0) > 0;
+
+      rdram_guard_set_inside_tasks(g_dev.sp.timeslice);
+      rdram_guard_set_enabled(on);
+      if (log_cb)
+         log_cb(RETRO_LOG_INFO, on ?
+               "RDRAM guard: on, the CPU runs up to one SyncFull ahead of the renderer.\n" :
+               "RDRAM guard (development switch): off, SyncFull waits for the renderer.\n");
+   }
    memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
    attach_renderer_state(true);
    content_loaded = true;
@@ -1424,6 +1438,9 @@ void retro_unload_game(void)
              (unsigned long long)guest_faults.fpu_cause[1], (unsigned long long)guest_faults.fpu_cause[0],
              (unsigned long long)guest_faults.address_error, (unsigned long long)guest_faults.reserved_instruction,
              guest_faults.first_pc, guest_faults.first_fcr31);
+#ifdef RDRAM_GUARD_TRAP
+    rdram_guard_trap_report();
+#endif
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }
@@ -1551,6 +1568,9 @@ void *retro_get_memory_data(unsigned type)
    switch (type)
    {
    case RETRO_MEMORY_SYSTEM_RAM:
+      /* The frontend may use the pointer before the next retro_run. */
+      if (!frontend_has_rdram)
+         rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
       frontend_has_rdram = true;
       return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;

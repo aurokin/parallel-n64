@@ -12,6 +12,7 @@
 #include "main/main.h"
 #include "memory/memory.h"
 #include "r4300.h"
+#include "ri/rdram_guard.h"
 #include "rsp/rsp_core.h"
 #include "tlb.h"
 
@@ -96,6 +97,8 @@ static void note_store(unsigned size)
          return;
       }
       stored[stored_count].index = index;
+      /* The value before the store, read ahead of the store's own check. */
+      rdram_guard_before_dma_read(index * 4, 4);
       stored[stored_count].word = g_dev.ri.rdram.dram[index];
       ++stored_count;
    }

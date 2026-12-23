@@ -889,6 +889,14 @@ void complete_frame()
 
 	ScanoutOptions opts = detail::make_scanout_options(
 			vi_aa, vi_scale, dither_filter, divot_filter, gamma_dither, interlacing, downscaling_steps, overscan);
+	// The GPU reads the scanned-out image after this returns. Later RDRAM
+	// writers wait for it as they do for a command's input.
+	if (rdram_guard_enabled())
+	{
+		unsigned offset = 0, length = 0;
+		frontend->scanout_memory_range(offset, length);
+		rdram_guard_mark(offset & ~7u, length + (offset & 7u));
+	}
 	auto image = frontend->scanout(opts);
 	unsigned index = vulkan->get_sync_index(vulkan->handle);
 

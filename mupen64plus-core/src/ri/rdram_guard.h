@@ -3,9 +3,10 @@
  * The renderer accepts RDP commands on the emulation thread, inside the
  * DPC_END write that delivers them, but its worker thread and the host GPU
  * read and write RDRAM for those commands later, at a time that depends on
- * the host. Under the Count-budgeted RSP the CPU keeps running while that work
- * is outstanding between SyncFulls, so any unordered access could land before
- * or after the GPU's and the emulated result would depend on host timing.
+ * the host. The CPU keeps running meanwhile: past the last SyncFull always,
+ * and with the RSP time slice also between the commands of one task. An
+ * unordered access could then land before or after the GPU's, and the emulated
+ * result would depend on host timing.
  *
  * Invariant: an accepted RDP command runs at the moment it is accepted, as far
  * as anything emulated can tell. Before handing a command over, the renderer
@@ -39,8 +40,14 @@
  *    handler, so in such a bank they take the interpreter's instruction.
  *  - MI repeat mode: the handler fills up to 128 bytes and orders the fill
  *    as a DMA write (write_rdram_repeat).
+ *  - Instruction fetch: marking RDP output drops the code decoded from it
+ *    (rdram_guard_set_output_hook); decoding it again is checked as a read.
  *  - DMA: rdram_guard_before_dma (writes) and rdram_guard_before_dma_read
- *    (reads) for PI, SI, AI, CPU-started SP DMA, both RSPs, cheats.
+ *    (reads) for PI, SI, CPU-started SP DMA, both RSPs, cheats, the RDP's own
+ *    command list. The AI's samples count as a write: the audio backend swaps
+ *    them in place. Other direct reads (the cached interpreter's page hashes,
+ *    the idle checks) order themselves as a DMA read.
+ *  - The VI: the span a scanout reads on the GPU is marked as input.
  *  - The frontend: once it holds the RDRAM pointer, the core drains at every
  *    return to it; savestates complete outstanding work themselves.
  *
@@ -73,6 +80,12 @@ extern int rdram_guard_on;
 typedef void (*rdram_guard_bank_router)(unsigned bank, int loads, int guarded);
 void rdram_guard_set_bank_router(rdram_guard_bank_router router);
 
+/* Called with each span marked as RDP output. A write behind the CPU's back
+ * drops the code decoded from those bytes, as a DMA does; decoding them again
+ * then waits for the RDP (fast_mem_access, the block JIT's compile). */
+typedef void (*rdram_guard_output_hook)(uint32_t address, uint32_t length);
+void rdram_guard_set_output_hook(rdram_guard_output_hook hook);
+
 /* RDRAM contents, to tell whether a CPU store changes a marked byte. */
 void rdram_guard_set_memory(const uint32_t *dram);
 
@@ -91,6 +104,10 @@ void rdram_guard_set_renderer(const struct rdram_guard_renderer *renderer);
 /* Marking does nothing while disabled. Disabling drains; enabling starts a
  * new session's statistics. */
 void rdram_guard_set_enabled(int enabled);
+
+/* Whether the CPU also runs inside an RSP task (the time slice), so between
+ * the DPC ranges of one task and not only after its SyncFull. */
+void rdram_guard_set_inside_tasks(int inside);
 
 /* Physical span the next accepted command may read. Wraps at 8 MiB, the span
  * the renderer addresses. A length of 8 MiB or more marks everything. */
@@ -113,7 +130,7 @@ enum rdram_guard_cause
    RDRAM_GUARD_CAUSE_OUTPUT_WRITE, /* a write into RDP output */
    RDRAM_GUARD_CAUSE_OUTPUT_READ,  /* a read of RDP output */
    RDRAM_GUARD_CAUSE_EPOCH_LIMIT,  /* SyncFull with the previous set outstanding */
-   RDRAM_GUARD_CAUSE_FRONTEND,     /* return to a frontend holding RDRAM */
+   RDRAM_GUARD_CAUSE_FRONTEND,     /* a frontend holding RDRAM: its return, or first asking */
    RDRAM_GUARD_CAUSE_OTHER,        /* savestate, teardown, ARM ingest, ... */
    RDRAM_GUARD_CAUSES
 };

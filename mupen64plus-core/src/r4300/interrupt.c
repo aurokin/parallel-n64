@@ -51,6 +51,7 @@
 #include "rdp/rdp_core.h"
 #include "recomp.h"
 #include "reset.h"
+#include "ri/rdram_guard.h"
 #include "rsp/rsp_core.h"
 #include "si/si_controller.h"
 #include "vi/vi_controller.h"
@@ -832,6 +833,7 @@ static unsigned run_idle_private(void)
        count_per_op == 0 || count_per_op > 16)
       return 0;
    /* BEQ zero, zero, -1 or J to itself, then a NOP. */
+   rdram_guard_before_dma_read(pc & 0x7fffff, 8);
    op = g_dev.ri.rdram.dram + ((pc & 0x7fffff) >> 2);
    if (op[1] || (op[0] != 0x1000ffff && op[0] != (0x08000000 | ((pc >> 2) & 0x3ffffff))))
       return 0;

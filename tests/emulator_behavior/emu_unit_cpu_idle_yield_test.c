@@ -292,13 +292,7 @@ int main(void)
             {
                static struct outcome off, on;
                int expect_skip = v == IDLE;
-               int ok;
-               /* Every RDRAM access through the RDRAM guard's wrappers,
-                * which the trace does not accept (the core installs them
-                * only with the RSP time slice, which the probe declines). */
-               if (cpu_harness_all_guarded())
-                  expect_skip = 0;
-               ok = run(engines[e], (int)mapped, (enum variant)v, 0, &off)
+               int ok = run(engines[e], (int)mapped, (enum variant)v, 0, &off)
                   && run(engines[e], (int)mapped, (enum variant)v, 1, &on);
                ok = ok && same_machine(&off, &on) && off.stats.skips == 0 && off.stats.turns == 0
                   && off.stats.entries > 0 && off.stats.entries == on.stats.entries

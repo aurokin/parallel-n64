@@ -327,7 +327,8 @@ static void ai_push_span(struct ai_controller* ai, unsigned int diff, unsigned i
    if (length == 0)
       return;
 
-   rdram_guard_before_dma_read(start + diff, length);
+   /* The backend swaps the samples in place, so this is a write as well. */
+   rdram_guard_before_dma(start + diff, length);
    ai->push_audio_samples(&ai->backend,
          (unsigned char*)ai->ri->rdram.dram + start + diff, length);
 }

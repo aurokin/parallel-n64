@@ -33,7 +33,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
+#include <random>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 #ifdef __SSE2__
@@ -76,6 +78,21 @@ DeviceProcessorCount &device_processor_count()
 {
 	static DeviceProcessorCount count;
 	return count;
+}
+
+// PARALLEL_RDP_TEST_DELAY_US=N holds back work handed to the GPU and each
+// completed timeline signal by a varying 0..N microseconds, so a test can tell
+// whether anything emulated depends on when the GPU runs. 0 or unset: off.
+void test_delay()
+{
+	static const unsigned limit = [] {
+		const char *env = getenv("PARALLEL_RDP_TEST_DELAY_US");
+		return env ? unsigned(strtoul(env, nullptr, 0)) : 0u;
+	}();
+	if (!limit)
+		return;
+	thread_local std::minstd_rand random(std::random_device{}());
+	std::this_thread::sleep_for(std::chrono::microseconds(random() % (limit + 1)));
 }
 
 // Counts a new processor on `device`. False when another one is live there,
@@ -906,6 +923,9 @@ void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
 	{
 	case Op::MetaSignalTimeline:
 	{
+		// Late work: the commands since the last flush reach the GPU after it.
+		if (!single_threaded_processing)
+			test_delay();
 		renderer.flush_and_signal();
 		uint64_t val = words[1] | (uint64_t(words[2]) << 32);
 		// Everything flushed so far completes with this signal.
@@ -1575,6 +1595,8 @@ void CommandProcessor::FenceExecutor::perform_work(CoherencyOperation &work)
 {
 	if (work.fence)
 		work.fence->wait();
+	else if (!work.src)
+		test_delay(); // a late timeline signal
 
 	if (work.unlock_cookie)
 		work.unlock_cookie->fetch_sub(1, std::memory_order_relaxed);

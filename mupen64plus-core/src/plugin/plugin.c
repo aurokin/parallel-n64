@@ -23,6 +23,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef RDRAM_GUARD_TRAP
+#include "ri/rdram_guard_trap.h"
+#endif
 #include "plugin.h"
 
 #include "r4300/r4300_core.h"
@@ -116,7 +119,11 @@ static m64p_error plugin_start_gfx(void)
       //fill in regular N64 ROM header
       gfx_info.HEADER = (unsigned char *) g_rom;
    }
+#ifdef RDRAM_GUARD_TRAP
+   gfx_info.RDRAM = rdram_guard_trap_install(g_rdram);
+#else
    gfx_info.RDRAM = (unsigned char *) g_rdram;
+#endif
    gfx_info.DMEM = (unsigned char *) g_dev.sp.mem;
    gfx_info.IMEM = (unsigned char *) g_dev.sp.mem + 0x1000;
    gfx_info.MI_INTR_REG = &(g_dev.r4300.mi.regs[MI_INTR_REG]);

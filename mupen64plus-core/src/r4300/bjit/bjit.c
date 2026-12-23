@@ -32,6 +32,7 @@
 #include "r4300/pure_interp.h"
 #include "r4300/r4300.h"
 #include "r4300/tlb.h"
+#include "ri/rdram_guard.h"
 
 int retro_stop_stepping(void);
 
@@ -744,6 +745,9 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
     * the first word of cartridge code. */
    if (paddr >= CART_BASE && available > g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE))
       available = (unsigned)(g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE));
+   /* Decoding reads the page's words as a fetch does (fast_mem_access). */
+   if (paddr < CART_BASE)
+      rdram_guard_before_dma_read(paddr, available);
    const unsigned count = build_plan(vaddr, words, available / 4, plan);
    const unsigned index = hash_index(vaddr);
    struct bjit_block *block = malloc(sizeof(*block) + count * sizeof(plan[0]));

@@ -64,6 +64,25 @@ MI.DP when it consumes Sync Full.
    *Amendment (2026-12-14):* PI device time also turns the time slice on
    (ADR-0026's amendment of the same date). Selection is still fixed at
    content load and still a development switch.
+   *Amendment (2026-12-22):* the checks of decision 4 no longer depend on the
+   time slice. They are on in every session, so Sync Full returns to the guest
+   without waiting for the GPU and the CPU runs at most one Sync Full ahead of
+   it. `PARALLEL_N64_RDRAM_GUARD=0` (development) brings the wait back; the
+   emulated machine is the same either way. Making this the default closed
+   three paths that the time slice alone had left open:
+   - instruction fetch from pending RDP output, including code decoded before
+     the RDP command was accepted;
+   - the RDRAM a scanout reads on the GPU after the CPU has moved on, now
+     marked as input;
+   - the first request for the RDRAM pointer by a frontend, which completes
+     outstanding work before the pointer is handed out.
+
+   Two refinements keep the checks cheap. For drawing, decision 3's span down
+   to the scissor's lower edge is what a writer waits for; a reader waits only
+   for the rows a primitive covers, because no other byte changes. (One game
+   keeps vertex data in the row behind a small image that its scissor
+   includes, and waited there every frame.) And the block JIT stays inline in
+   a routed bank when the access's 4 KiB page carries no conflicting mark.
 7. **Direction.** Texture-load source bytes are to be captured on the
    emulation thread at acceptance, so that only RDP output needs marking.
    A load whose source is RDP output still in flight keeps the GPU-ordered

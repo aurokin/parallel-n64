@@ -165,7 +165,8 @@ static void dma_pi_read(struct pi_controller *pi)
       return;
    bus_cycles = pi_dma_cycles(pi, PI_RD_LEN_REG, 0);
 
-   /* Every RDRAM-to-cartridge path below reads at most this span. */
+   /* Every RDRAM-to-cartridge path below reads at most this span, but for the
+    * flash's, which orders its own page. */
    rdram_guard_before_dma_read(pi->regs[PI_DRAM_ADDR_REG], (pi->regs[PI_RD_LEN_REG] & 0xFFFFFF) + 1);
 
    /* XXX: end of domain is wrong ? */

@@ -15,6 +15,13 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - Texture packs: a texture with several replacement images for different color
   palettes now gets the right one, such as a menu entry in Resident Evil 2 that
   was too bright.
+- Texture packs: several textures that stayed original now come from the pack.
+  In Castlevania: Legacy of Darkness these are the STATUS and GOLD labels, the
+  frame of the health bar and parts of the castle on the title screen; in Turok 3,
+  the outlines of the controllers in the Controller Pak menu.
+- Texture packs made with GLideN64's alternative palette checksum setting now
+  work, once converted again (see below). This corrects the wrong letters in the
+  dialogue with a Star Fox 64 pack.
 
 **Which file**
 
@@ -83,9 +90,13 @@ avoids it.
 
 **If you use texture packs**
 
-- Packs made with GLideN64's alternative palette checksum setting now work, but
-  must be converted again with this version's `tools/hts2phrb.py`. It knows three
-  such packs by itself; for any other, add `--ci4-palette-keys alternative`.
+The converter, `tools/hts2phrb.py`, is in the source code, not in the downloads
+below; [the README](https://github.com/aurokin/parallel-n64#playing) shows how to
+use it.
+
+- Packs made with GLideN64's alternative palette checksum setting must be
+  converted again with this version's `tools/hts2phrb.py`. It knows three such
+  packs by itself; for any other, add `--ci4-palette-keys alternative`.
 - **Paper Mario Redone HD** must be converted again with this version's
   `tools/hts2phrb.py`. The pack has a wrong picture for the distant floor of Star
   Haven, which turns it orange. That already showed in part of Star Haven and now

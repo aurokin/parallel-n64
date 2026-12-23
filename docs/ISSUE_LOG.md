@@ -508,6 +508,17 @@ a task does and is a separate decision.
 
 ## Resolved
 
+### Single labels stayed native with a pack that replaces them
+
+Status: resolved 2026-12-23.
+
+Castlevania: Legacy of Darkness kept its own STATUS, GOLD and health bar frame.
+STATUS and the frame have rows that do not fill their 8-byte texture memory
+lines; the check for views larger than their key counted the unused bytes and
+dropped a correct match. GOLD is loaded while its tile points inside another
+load, and the tile's new address was only looked for if it had one before.
+Both can hide replacements in any game that loads textures as blocks.
+
 ### Three packs missed most of their 4-bit textures
 
 Razius's Star Fox 64 pack, vanit's English Sin and Punishment and gitech's

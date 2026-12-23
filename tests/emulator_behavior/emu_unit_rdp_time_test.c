@@ -110,8 +110,9 @@ static struct rdp_time_registers screen(unsigned cycle_type, unsigned read, unsi
 {
     static const uint32_t color_image[2] = { 0x3f000000u | 2u << 19 | 319, 0x100000u };
     struct rdp_time_registers r;
+    uint32_t loaded;
     memset(&r, 0, sizeof r);
-    rdp_time_command_cost(&r, 0, color_image);
+    rdp_time_command_cost(&r, 0, color_image, &loaded);
     r.other_modes[0] = 0x2f000000u | cycle_type << 20;
     r.other_modes[1] = read << 6 | z << 4;
     r.scissor[0] = 0x2d000000u;
@@ -170,8 +171,9 @@ static void rectangles_take_what_a_console_takes(void)
         struct rdp_time_registers r = screen(measured[i].cycle_type, measured[i].read, measured[i].z);
         const uint32_t depth_image[2] = { 0x3e000000u, DEPTH(measured[i].banks) };
         uint64_t ns, off;
-        rdp_time_command_cost(&r, 0, depth_image);
-        ns = (uint64_t)rdp_time_command_cost(&r, SCAN(measured[i].banks), full_rectangle) * 16 / RDP_COST_CYCLE;
+        uint32_t loaded;
+        rdp_time_command_cost(&r, 0, depth_image, &loaded);
+        ns = (uint64_t)rdp_time_command_cost(&r, SCAN(measured[i].banks), full_rectangle, &loaded) * 16 / RDP_COST_CYCLE;
         off = ns > measured[i].ns ? ns - measured[i].ns : measured[i].ns - ns;
         if (off * 200 > measured[i].ns) {
             fprintf(stderr, "case %u: %u ns, measured %u\n", i, (unsigned)ns, measured[i].ns);
@@ -182,7 +184,8 @@ static void rectangles_take_what_a_console_takes(void)
 
 static uint32_t cycles(struct rdp_time_registers r, const uint32_t *words)
 {
-    return rdp_time_command_cost(&r, 0x380000u, words) / RDP_COST_CYCLE;
+    uint32_t loaded;
+    return rdp_time_command_cost(&r, 0x380000u, words, &loaded) / RDP_COST_CYCLE;
 }
 
 static void geometry(void)
@@ -214,12 +217,18 @@ static void geometry(void)
     r.scissor[1] |= 1u << 25;
     assert(cycles(r, triangle) > area * 45 / 100 && cycles(r, triangle) < area * 55 / 100);
 
-    /* Fill writes four 16-bit pixels a cycle and includes the last line. */
+    /* Fill includes the last line. Each line is 80 doublewords in five
+     * transactions, and pays for its share of row changes and refreshes. */
     {
         static const uint32_t clear[2] = { 0x36000000u | (319u * 4) << 12 | (239u * 4), 0 };
-        assert(cycles(fill, clear) == 1 + 240 * (1 + 80));
+        static const uint32_t sliver[2] = { 0x36000000u | (4u * 4) << 12, (3u * 4) << 12 };
+        const double line = (80 + 5 * 6 / 4. + 80 / 256. * 30 / 4.) * 3972 / 3920;
+        const uint32_t cleared = cycles(fill, clear);
+        assert(cleared > 1 + 240 * line * .998 && cleared < 1 + 240 * line * 1.002);
         fill.other_modes[0] |= 1u << 23; /* no span buffers to protect */
-        assert(cycles(fill, clear) == 1 + 240 * (1 + 80));
+        assert(cycles(fill, clear) == cleared);
+        /* Pixels 3 and 4 lie in two doublewords. */
+        assert(cycles(fill, sliver) == 1 + 3);
     }
 }
 
@@ -230,8 +239,13 @@ static void loads(void)
     static const uint32_t tile[2] = { 0x34000000u, 7u << 24 | (31u * 4) << 12 | (31u * 4) }; /* 32x32 */
     static const uint32_t palette[2] = { 0x30000000u, 7u << 24 | (255u * 4) << 12 };
     r.texture_image = 0x3d000000u | 2u << 19;
-    assert(cycles(r, block) == 1 + 1 + 4096 / 8);
-    assert(cycles(r, tile) == 1 + 32 * (1 + 8));
+    /* 4 KB in 32 transactions; and a transaction for each line of a tile. */
+    {
+        const double words = 512 + 32 * 12 / 4. + 2 * 22 / 4.;
+        const double lines = 32 * (8 + 12 / 4.) + 22 / 4.;
+        assert(cycles(r, block) > words * 1.0133 * .998 && cycles(r, block) < words * 1.0133 * 1.002 + 1);
+        assert(cycles(r, tile) > lines * 1.0133 * .998 && cycles(r, tile) < lines * 1.0133 * 1.002 + 1);
+    }
     assert(cycles(r, palette) == 1 + 1 + 256);
 }
 
@@ -316,7 +330,7 @@ static void busy_counters(void)
     assert(!dpc(DPC_PIPEBUSY_REG));
     g_cp0_regs[CP0_COUNT_REG] = 100 + 3000; /* 4000 RCP cycles */
     assert(dpc(DPC_PIPEBUSY_REG) == 4000 && dpc(DPC_BUFBUSY_REG) == 4000);
-    assert(dpc(DPC_TMEM_REG) == 1 + 1 + 4096 / 8);
+    assert(dpc(DPC_TMEM_REG) == 4096 / 8);
     write_dpc_regs(&g_dev.dp, 0x0410000c, DPC_STATUS_CLR_PIPE_CTR, 0xffffffffu);
     assert(!dpc(DPC_PIPEBUSY_REG) && dpc(DPC_BUFBUSY_REG) == 4000);
     run_to(DP_INT);

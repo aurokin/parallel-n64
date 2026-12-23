@@ -86,6 +86,20 @@ static const uint16_t rdp_pixel_cost[4][2][2][2][2] = {
  * programming manual gives 30 to 40 cycles; this is the middle. */
 #define RDP_COST_ATOMIC (35u * RDP_COST_CYCLE)
 
+/* Fill, Copy and loads move 64 bits a cycle over the bus and nothing else
+ * holds them up, so what an RDRAM transaction costs beside its data shows.
+ * These are the least the RDRAM allows, in bus clocks of a quarter RCP cycle:
+ *   a transaction: 4 to the first write data or 10 to the first read data, and
+ *     2 behind it, for at most 128 bytes;
+ *   a row of 2 KB: 30 to change it if it was written to, 22 if only read;
+ *   refresh: 52 RCP cycles in each video line of 3972.
+ * The last two are spread over the doublewords. docs/RDP_TIME.md. */
+#define RDP_BUS_WORDS 16u          /* doublewords in the largest transaction */
+#define RDP_COST_WRITE_WORD  267u  /* (256 + 256 * 7.5 / 256) * 3972 / 3920 */
+#define RDP_COST_WRITE       389u  /* 1.5 cycles, with refresh */
+#define RDP_COST_READ_WORD   265u  /* (256 + 256 * 5.5 / 256) * 3972 / 3920 */
+#define RDP_COST_READ        778u  /* 3 cycles, with refresh */
+
 #define RDP_COST_SYNC_PIPE (50u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_TILE (33u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_LOAD (25u * RDP_COST_CYCLE)
@@ -105,7 +119,7 @@ struct rdp_time
 {
    struct rdp_time_registers registers;
    uint32_t cost;       /* accepted, not yet part of busy_until */
-   uint32_t load_cycles; /* of the loads accepted, not yet in DPC_TMEM_BUSY */
+   uint32_t load_cycles; /* TMEM writes of the loads accepted, not yet in DPC_TMEM_BUSY */
    uint32_t open;       /* commands were accepted after the last Sync Full */
    mclock_t busy_until; /* when everything accepted is finished */
    mclock_t counted;    /* the busy counters hold the work up to here */
@@ -120,19 +134,29 @@ static inline int32_t rdp_time_signed(uint32_t value, unsigned int bits)
 }
 
 /* What the pixels [left, right) of one line cost. */
-static inline uint32_t rdp_time_line(uint32_t pixel_cost, int grouped, int left, int right)
+static inline uint32_t rdp_time_line(const struct rdp_time_registers *r, uint32_t pixel_cost, int left, int right)
 {
+   uint32_t words;
+
    if (left >= right)
       return 0;
-   if (grouped)
+   if (pixel_cost)
    {
       left &= ~(RDP_SPAN_PIXELS - 1);
       right = (right + RDP_SPAN_PIXELS - 1) & ~(RDP_SPAN_PIXELS - 1);
+      return RDP_COST_CYCLE + pixel_cost * (uint32_t)(right - left);
    }
-   return RDP_COST_CYCLE + pixel_cost * (uint32_t)(right - left);
+   /* Fill and Copy: the doublewords the line touches. */
+   {
+      const unsigned int size = (r->color_image >> 19) & 3;
+      words = ((((uint32_t)right << size) + 15) >> 4) - (((uint32_t)left << size) >> 4);
+   }
+   return words * RDP_COST_WRITE_WORD + (words + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS * RDP_COST_WRITE;
 }
 
-static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, uint32_t scan_address, int *grouped)
+/* One pixel in 1-cycle or 2-cycle mode; 0 in Fill and Copy, which cost by the
+ * doubleword. */
+static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, uint32_t scan_address)
 {
    const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
    const unsigned int size = (r->color_image >> 19) & 3;
@@ -144,10 +168,8 @@ static inline uint32_t rdp_time_pixel(const struct rdp_time_registers *r, uint32
                               (bank == RDP_BANK(r->depth_address) ? RDP_BANKS_DEPTH : 0);
    uint32_t cost, wide;
 
-   *grouped = cycle_type < 2;
-   /* Copy and Fill write 64 bits a cycle. */
    if (cycle_type >= 2)
-      return size ? RDP_COST_CYCLE >> (4 - size) : RDP_COST_CYCLE >> 3;
+      return 0;
 
    cost = rdp_pixel_cost[banks][cycle_type][update][compare][read];
    if (size < 3)
@@ -173,12 +195,12 @@ static inline struct rdp_time_clip rdp_time_scissor(const struct rdp_time_regist
 static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w)
 {
    struct rdp_time_clip clip = rdp_time_scissor(r);
-   int grouped, left, right, top, bottom, lines;
-   const uint32_t pixel = rdp_time_pixel(r, scan_address, &grouped);
+   int left, right, top, bottom, lines;
+   const uint32_t pixel = rdp_time_pixel(r, scan_address);
 
    left = (w[1] >> 14) & 0x3ff;
    top  = (w[1] >> 2) & 0x3ff;
-   if (grouped)
+   if (pixel)
    {
       right  = (((w[0] >> 12) & 0xfff) + 3) >> 2;
       bottom = ((w[0] & 0xfff) + 3) >> 2;
@@ -197,7 +219,7 @@ static inline uint32_t rdp_time_rectangle(const struct rdp_time_registers *r, ui
    lines = bottom - top;
    if (clip.field)
       lines = (lines + ((top & 1) == clip.odd)) >> 1;
-   return (uint32_t)lines * rdp_time_line(pixel, grouped, left, right);
+   return (uint32_t)lines * rdp_time_line(r, pixel, left, right);
 }
 
 /* The span of each line is taken between the edges at the line's centre. */
@@ -211,8 +233,8 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, uin
    const int64_t xh = rdp_time_signed(w[4], 28), dxh = rdp_time_signed(w[5], 30);
    const int64_t xm = rdp_time_signed(w[6], 28), dxm = rdp_time_signed(w[7], 30);
    const int first = yh >> 2;
-   int grouped, y = first, end = (yl + 3) >> 2;
-   const uint32_t pixel = rdp_time_pixel(r, scan_address, &grouped);
+   int y = first, end = (yl + 3) >> 2;
+   const uint32_t pixel = rdp_time_pixel(r, scan_address);
    uint32_t cost = 0;
 
    if (y < clip.top)      y = clip.top;
@@ -238,19 +260,22 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, uin
          continue;
       left  = major < (int64_t)clip.left << 16 ? clip.left : (int)(major >> 16);
       right = minor >= (int64_t)clip.right << 16 ? clip.right : (int)(minor >> 16) + 1;
-      cost += rdp_time_line(pixel, grouped, left, right);
+      cost += rdp_time_line(r, pixel, left, right);
    }
    return cost;
 }
 
-/* A load moves 64 bits a cycle into TMEM, with a cycle for each line. A
- * palette load writes one entry, four times over, a cycle. */
-static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigned int op, const uint32_t *w)
+/* A load reads each line in transactions of its own. A palette load writes one
+ * entry, four times over, a cycle, which is slower than the bus. `words` is
+ * what goes into TMEM. */
+static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigned int op, const uint32_t *w, uint32_t *words)
 {
    const unsigned int size = (r->texture_image >> 19) & 3;
    const unsigned int sl = (w[0] >> 12) & 0xfff, tl = w[0] & 0xfff;
    const unsigned int sh = (w[1] >> 12) & 0xfff, th = w[1] & 0xfff;
-   uint32_t texels, lines = 1;
+   uint32_t texels, line, lines = 1;
+
+   *words = 0;
 
    if (op == 0x33) /* Load Block: whole texels, th is dxt */
    {
@@ -264,10 +289,15 @@ static inline uint32_t rdp_time_load(const struct rdp_time_registers *r, unsigne
          return 0;
       texels = (sh >> 2) - (sl >> 2) + 1;
       if (op == 0x30)
+      {
+         *words = texels;
          return (1 + texels) * RDP_COST_CYCLE;
+      }
       lines = (th >> 2) - (tl >> 2) + 1;
    }
-   return lines * (1 + (((texels << size) + 15) >> 4)) * RDP_COST_CYCLE;
+   line = ((texels << size) + 15) >> 4;
+   *words = lines * line;
+   return lines * (line * RDP_COST_READ_WORD + (line + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS * RDP_COST_READ);
 }
 
 /* What a primitive whose spans cost `spans` adds in atomic mode: nothing if
@@ -279,13 +309,15 @@ static inline uint32_t rdp_time_atomic(const struct rdp_time_registers *r, uint3
 }
 
 /* The cost of one command, given whole; keeps the registers up to date.
- * `scan_address` is where the VI reads its picture. */
-static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w)
+ * `scan_address` is where the VI reads its picture. `loaded` gets the
+ * doublewords a load writes into TMEM, 0 for any other command. */
+static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint32_t scan_address, const uint32_t *w, uint32_t *loaded)
 {
    /* Doublewords, which the RDP reads one a cycle. */
    static const uint8_t length[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
    const unsigned int op = (w[0] >> 24) & 63;
 
+   *loaded = 0;
    switch (op)
    {
       case 0x08: case 0x09: case 0x0a: case 0x0b:
@@ -299,7 +331,7 @@ static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, uint3
       case 0x27: return RDP_COST_SYNC_PIPE;
       case 0x28: return RDP_COST_SYNC_TILE;
       case 0x30: case 0x33: case 0x34:
-         return RDP_COST_CYCLE + rdp_time_load(r, op, w);
+         return RDP_COST_CYCLE + rdp_time_load(r, op, w, loaded);
       case 0x2d: r->scissor[0] = w[0]; r->scissor[1] = w[1]; break;
       case 0x2f: r->other_modes[0] = w[0]; r->other_modes[1] = w[1]; break;
       case 0x3d: r->texture_image = w[0]; break;

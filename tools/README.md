@@ -57,6 +57,7 @@ introduced in this repository by the listed local addition commit.
 | [`hires_pack_inspect_binary_package.py`](hires_pack_inspect_binary_package.py) | `1a776054` |
 | [`hires_pack_jabo.py`](hires_pack_jabo.py) | `14ec942e` |
 | [`hires_pack_install.py`](hires_pack_install.py) | `2af91ccb` |
+| [`hires_pack_known_bad.py`](hires_pack_known_bad.py) | `cfb8c5db` |
 | [`hires_pack_loose_png.py`](hires_pack_loose_png.py) | `88bad189` |
 | [`hires_pack_materialize_package.py`](hires_pack_materialize_package.py) | `ca99336b` |
 | [`hires_pack_migrate.py`](hires_pack_migrate.py) | `22d05626` |

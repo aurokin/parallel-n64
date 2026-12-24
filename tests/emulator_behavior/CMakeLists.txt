@@ -905,6 +905,13 @@ target_include_directories(emu_unit_tile_work_list_bindings_test PRIVATE "${CMAK
 target_compile_features(emu_unit_tile_work_list_bindings_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.tile_work_list_bindings COMMAND emu_unit_tile_work_list_bindings_test)
 
+add_executable(emu_unit_message_repeats_test
+  emu_unit_message_repeats_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api/callbacks.c")
+target_include_directories(emu_unit_message_repeats_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+add_test(NAME emu.unit.message_repeats COMMAND emu_unit_message_repeats_test)
+
 add_executable(emu_unit_x_range_test emu_unit_x_range_test.cpp)
 target_include_directories(emu_unit_x_range_test PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_features(emu_unit_x_range_test PRIVATE cxx_std_17)

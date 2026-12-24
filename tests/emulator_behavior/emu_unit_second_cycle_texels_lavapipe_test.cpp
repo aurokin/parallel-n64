@@ -8,7 +8,8 @@
 //
 // Tile 0 is a red ramp along S, tile 1 a green one. A point-sampled 8x8 texture
 // rectangle is drawn at 1x, 2x and 4x, with native texture rectangles off and
-// on. Every sample of a native pixel shows the 1x pixel.
+// on. Every sample of a native pixel shows the 1x pixel. The same block is drawn
+// as a triangle too, once with its spans left to right and once right to left.
 //
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
@@ -111,16 +112,42 @@ int cycle(unsigned a, unsigned b, unsigned c, unsigned d, int combined, int texe
 	return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
-// The colour a console shows at texel s: red comes from tile 0, green from tile 1.
-RGBA expected(const Case &c, int s)
+// A triangle's span runs away from its major edge, so "next" is the pixel to
+// the left where that edge is on the right.
+enum class Shape
 {
-	const int here = expand5(ramp5(s)), next = expand5(ramp5(s + 1));
+	Rectangle,
+	LeftToRight,
+	RightToLeft
+};
+
+const char *name(Shape shape)
+{
+	return shape == Shape::Rectangle ? "" : shape == Shape::LeftToRight ? "triangle, " : "triangle right to left, ";
+}
+
+// The colour a console shows at texel s: red comes from tile 0, green from tile 1.
+RGBA expected(const Case &c, Shape shape, int s)
+{
+	const int here = expand5(ramp5(s)), next = expand5(ramp5(shape == Shape::RightToLeft ? s - 1 : s + 1));
 	const int red = cycle(c.a1, c.b1, c.c1, c.d1, cycle(c.a0, c.b0, c.c0, c.d0, 0, here, 0), 0, next);
 	const int green = cycle(c.a1, c.b1, c.c1, c.d1, cycle(c.a0, c.b0, c.c0, c.d0, 0, 0, here), here, 0);
 	return { uint8_t(red), uint8_t(green), 0, 0xff };
 }
 
-void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)
+// The block of the texture rectangle as a triangle with two upright edges.
+void draw_triangle(CommandProcessor &cp, bool left_major)
+{
+	const uint32_t major = (left_major ? X0 : X0 + SIZE) << 16, minor = (left_major ? X0 + SIZE : X0) << 16;
+	const uint32_t bottom = (Y0 + SIZE) << 2, one_texel = 1u << 5;
+	const uint32_t s = (left_major ? S0 : S0 + SIZE) << 5;
+	enqueue(cp, { (0x0au << 24) | (uint32_t(left_major) << 23) | bottom, (bottom << 16) | (Y0 << 2),
+	              minor, 0, major, 0, minor, 0,                             // XL, XH, XM and their slopes
+	              s << 16, 0, one_texel << 16, 0, 0, 0, 0, 0,               // S, T, W; per pixel to the right
+	              one_texel, 0, one_texel, 0, 0, 0, 0, 0 });                // T per line, along the edge and down
+}
+
+void draw(CommandProcessor &cp, const Case &c, Shape shape, uint32_t fb_addr)
 {
 	const uint32_t rgba = 0, b16 = 2, b32 = 3, line = TEX_DIM * 2 / 8, hi = (TEX_DIM - 1) << 2;
 	enqueue(cp, { (0x3fu << 24) | (rgba << 21) | (b32 << 19) | (FB_WIDTH - 1), fb_addr });              // SetColorImage
@@ -144,8 +171,11 @@ void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)
 		enqueue(cp, { 0x32u << 24, (tile << 24) | (hi << 12) | hi });                                     // SetTileSize
 	}
 	enqueue(cp, { 0x28u << 24, 0 });                                                                     // SyncTile
-	enqueue(cp, { (0x24u << 24) | ((X0 + SIZE) << 14) | ((Y0 + SIZE) << 2), (X0 << 14) | (Y0 << 2),
-	              (S0 << 21) | (2u << 5), (0x400u << 16) | 0x400u });                                    // TextureRectangle
+	if (shape != Shape::Rectangle)
+		draw_triangle(cp, shape == Shape::LeftToRight);
+	else
+		enqueue(cp, { (0x24u << 24) | ((X0 + SIZE) << 14) | ((Y0 + SIZE) << 2), (X0 << 14) | (Y0 << 2),
+		              (S0 << 21) | (2u << 5), (0x400u << 16) | 0x400u });                                // TextureRectangle
 	enqueue(cp, { 0x29u << 24, 0 });                                                                     // SyncFull
 	cp.wait_for_timeline(cp.signal_timeline());
 }
@@ -264,12 +294,14 @@ int main()
 		Quirks quirks;
 		quirks.set_native_resolution_tex_rect(run.native_tex_rect);
 		cp->set_quirks(quirks);
-		for (size_t i = 0; i < std::size(cases); i++)
+		for (size_t i = 0; i < 3 * std::size(cases); i++)
 		{
-			const Case &c = cases[i];
+			const Case &c = cases[i % std::size(cases)];
+			const Shape shape = Shape(i / std::size(cases));
+			const std::string what = at + name(shape) + c.name;
 			const uint32_t fb = 0x200000 + uint32_t(i) * ((FB_BYTES + 0xffff) & ~0xffffu);
 			memset(rdram + fb, 0, FB_BYTES);
-			draw(*cp, c, fb);
+			draw(*cp, c, shape, fb);
 			unsigned w = 0, h = 0;
 			const std::vector<RGBA> colors = scan(*cp, fb, w, h);
 			// The drawn block is 2 * SIZE columns by SIZE rows of native pixels.
@@ -279,7 +311,7 @@ int main()
 				first++;
 			if (w != 640 * run.scale || first % w + cols > w || first / w + rows > h || first == colors.size())
 			{
-				fail(at + c.name + ": the rectangle is not in the scanout");
+				fail(what + ": the block is not in the scanout");
 				continue;
 			}
 			unsigned wrong = 0;
@@ -287,16 +319,16 @@ int main()
 				for (unsigned x = 0; x < cols; x++)
 				{
 					const int s = int(S0 + x / (2 * run.scale));
-					const RGBA got = colors[first + size_t(y) * w + x], want = expected(c, s);
+					const RGBA got = colors[first + size_t(y) * w + x], want = expected(c, shape, s);
 					if (got.r == want.r && got.g == want.g && got.b == want.b)
 						continue;
 					if (!wrong++)
-						fprintf(stderr, "%s%s: texel %d shows %02x%02x%02x, want %02x%02x%02x\n", at.c_str(), c.name, s,
+						fprintf(stderr, "%s: texel %d shows %02x%02x%02x, want %02x%02x%02x\n", what.c_str(), s,
 						        got.r, got.g, got.b, want.r, want.g, want.b);
 				}
-			printf("%s%s: %u of %u samples wrong\n", at.c_str(), c.name, wrong, cols * rows);
+			printf("%s: %u of %u samples wrong\n", what.c_str(), wrong, cols * rows);
 			if (wrong)
-				fail(at + c.name + ": wrong texels");
+				fail(what + ": wrong texels");
 		}
 	}
 	free(rdram);

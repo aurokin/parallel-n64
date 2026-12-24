@@ -13,7 +13,9 @@
  * EPC names that branch, wherever it is (Accu64 2327, on a console).
  *
  * Two jumps to the first of them are each other's slots for ever. The engine
- * must neither recurse nor stop taking interrupts. */
+ * must neither recurse nor stop taking interrupts.
+ *
+ * ERET in a slot replaces the branch as well: it goes to EPC. */
 #include <stdio.h>
 #include <string.h>
 
@@ -114,6 +116,31 @@ static void run_circle(enum cpu_engine engine)
    check(engine, "circle", "EPC", ((uint32_t)cpu_harness_gpr(S3) - first) & ~UINT32_C(4), 0);
 }
 
+/* ERET in the slot of `branch` to word 8: execution goes on at EPC, word 12,
+ * unless the branch is a likely one that is not taken and skips its slot: then
+ * words 6 to 8 run, the last as the slot of word 7. */
+static void run_eret(enum cpu_engine engine, const char *name, uint32_t branch, uint64_t trail)
+{
+   uint32_t words[25];
+
+   memset(words, 0, sizeof(words));
+   words[0] = mips_lui(T0, (uint16_t)(AT_WORD(12) >> 16));
+   words[1] = mips_ori(T0, T0, (uint16_t)AT_WORD(12));
+   words[2] = mips_mtc0(T0, CP0_EPC_REG);
+   words[4] = branch;
+   words[5] = mips_eret();
+   words[6] = mips_ori(S0, S0, 0x01);
+   words[7] = mips_beq(R0, R0, 12);
+   words[8] = mips_ori(S0, S0, 0x02);
+   words[9] = mips_beq(R0, R0, 10);
+   words[12] = mips_ori(S0, S0, 0x04);
+   words[13] = mips_beq(R0, R0, 6);
+   words[20] = mips_lui(K1, CPU_HARNESS_STOP >> 16);
+   words[21] = mips_sw(R0, 0, K1);
+   check(engine, name, "program stopped", cpu_harness_run(engine, words, 25, base & 0x1FFFFFFF), 1);
+   check(engine, name, "path", cpu_harness_gpr(S0), trail);
+}
+
 int main(void)
 {
    static const uint32_t bases[] = { 0x80001000, 0x80001FFC, 0x80001FF8 };
@@ -134,6 +161,10 @@ int main(void)
       run_exception(e, "BEQ, BEQ, SYSCALL", mips_beq(R0, R0, 7), mips_beq(R0, R0, 5));
       run_exception(e, "J, JAL, SYSCALL", mips_j(AT_WORD(8)), mips_jal(AT_WORD(13)));
       run_circle(e);
+      run_eret(e, "BEQ, ERET", mips_beq(R0, R0, 3), 0x04);
+      run_eret(e, "BNE not taken, ERET", mips_bne(R0, R0, 3), 0x04);
+      run_eret(e, "BNEL not taken, ERET", mips_i(0x15, R0, R0, 3), 0x03);
+      run_eret(e, "J, ERET", mips_j(AT_WORD(8)), 0x04);
    }
    if (!failures)
       printf("ok branches in the slot of a taken branch\n");

@@ -174,45 +174,6 @@ static void append_bytes(std::vector<uint8_t> &data, const T &value)
 	data.insert(data.end(), bytes, bytes + sizeof(T));
 }
 
-static void write_legacy_hts(const std::string &path,
-                             uint64_t checksum64,
-                             uint16_t formatsize,
-                             uint32_t width,
-                             uint32_t height,
-                             uint32_t format,
-                             uint16_t texture_format,
-                             uint16_t pixel_type,
-                             const std::vector<uint8_t> &blob)
-{
-	const int32_t version = TXCACHE_FORMAT_VERSION;
-	const int32_t config = 0;
-	const int64_t storage_pos = 16;
-	const int32_t storage_size = 1;
-	const uint64_t record_offset = 16 + 4 + 8 + 8;
-	const int64_t packed = int64_t(record_offset | (uint64_t(formatsize) << 48u));
-	const uint8_t is_hires = 1;
-	const uint32_t data_size = uint32_t(blob.size());
-
-	std::vector<uint8_t> data;
-	append_bytes(data, version);
-	append_bytes(data, config);
-	append_bytes(data, storage_pos);
-	append_bytes(data, storage_size);
-	append_bytes(data, checksum64);
-	append_bytes(data, packed);
-	append_bytes(data, width);
-	append_bytes(data, height);
-	append_bytes(data, format);
-	append_bytes(data, texture_format);
-	append_bytes(data, pixel_type);
-	append_bytes(data, is_hires);
-	append_bytes(data, formatsize);
-	append_bytes(data, data_size);
-	data.insert(data.end(), blob.begin(), blob.end());
-
-	write_file(path, data);
-}
-
 static void write_legacy_htc(const std::string &path,
                              uint64_t checksum64,
                              uint16_t formatsize,
@@ -544,7 +505,7 @@ static void test_rgba8_decode_payloads()
 	}
 	ReplacementProvider provider;
 	ReplacementProvider::Entry invalid;
-	invalid.inline_blob = true;
+	invalid.source_path = dir + "/invalid.bin";
 	invalid.format = GL_RGBA8;
 	invalid.texture_format = GL_RGBA;
 	invalid.pixel_type = GL_UNSIGNED_BYTE;
@@ -553,8 +514,8 @@ static void test_rgba8_decode_payloads()
 	{
 		invalid.width = dims.first;
 		invalid.height = dims.second;
-		invalid.blob = (dims.first == 0 || dims.second == 0) ?
-		               std::vector<uint8_t>{} : std::vector<uint8_t>{1, 2, 3, 4};
+		invalid.data_size = (dims.first == 0 || dims.second == 0) ? 0 : 4;
+		write_file(invalid.source_path, std::vector<uint8_t>(invalid.data_size, 1));
 		ReplacementImage image;
 		check(!provider.decode_entry_rgba8(invalid, &image), "zero or overflowing RGBA dimensions must fail");
 	}
@@ -1607,9 +1568,10 @@ int main()
 	compat_alias.sampled_entry_pcrc = 0;
 	compat_alias.sampled_sparse_pcrc = 0;
 	compat_alias.has_native_sampled_identity = false;
-	compat_alias.inline_blob = true;
-	compat_alias.blob.resize(compat_alias.data_size);
-	compat_alias.blob[0] = 0xfe;
+	std::vector<uint8_t> compat_blob(compat_alias.data_size);
+	compat_blob[0] = 0xfe;
+	write_file(compat_alias.source_path, compat_blob);
+	compat_alias.data_offset = 0;
 	provider.add_entry(std::move(compat_alias));
 
 	ReplacementMeta compat_meta = {};
@@ -1734,18 +1696,15 @@ int main()
 	const std::vector<uint8_t> legacy_blob = {
 		0x11, 0x22, 0x33, 0xff,
 	};
-	const std::string legacy_hts_path = legacy_cache_dir + "/legacy.hts";
 	const std::string legacy_htc_path = legacy_cache_dir + "/legacy.htc";
-	write_legacy_hts(legacy_hts_path, legacy_checksum64, legacy_formatsize, 1, 1, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, legacy_blob);
 	write_legacy_htc(legacy_htc_path, legacy_checksum64, legacy_formatsize, 1, 1, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, legacy_blob);
 
 	ReplacementProvider legacy_provider;
-	check(!legacy_provider.load_cache_dir(legacy_hts_path),
-	      "provider should reject legacy HTS runtime inputs");
-	check(!legacy_provider.load_cache_dir(legacy_htc_path),
-	      "provider should reject legacy HTC runtime inputs");
-	check(legacy_provider.entry_count() == 0,
-	      "provider should keep zero entries after rejecting legacy runtime inputs");
+	legacy_provider.set_enabled(true);
+	ReplacementImage legacy_image;
+	check(legacy_provider.load_cache_dir(legacy_htc_path) && legacy_provider.entry_count() == 1 &&
+	      legacy_provider.decode_rgba8(legacy_checksum64, legacy_formatsize, &legacy_image) &&
+	      legacy_image.rgba8 == legacy_blob, "provider should read a .htc as it is published");
 	remove_tree(legacy_cache_dir);
 
 	const std::string deferred_dir = make_temp_dir();

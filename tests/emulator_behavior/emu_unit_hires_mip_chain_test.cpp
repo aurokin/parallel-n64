@@ -171,6 +171,10 @@ std::vector<uint8_t> random_image(std::mt19937 &rng, unsigned w, unsigned h)
 		uint8_t *p = &rgba[4 * i];
 		const unsigned kind = rng() & 3;
 		p[3] = kind == 0 ? 0 : kind == 1 ? 255 : uint8_t(1 + rng() % 255);
+		// Half the 2x2 blocks have one alpha, as most of a real texture has.
+		const size_t block = (i / w / 2) * w + (i % w) / 2;
+		if (block % 2)
+			p[3] = uint8_t(block * 37);
 		for (int c = 0; c < 3; c++)
 			p[c] = uint8_t(rng());
 	}

@@ -51,10 +51,13 @@ console's own picture, set **Core Options > Picture > Upscaling** to
 `1x (Original)` and restart the game. If a game runs slowly, choose a lower
 factor.
 
-**Texture packs.** Packs are used when they are installed. They must be in
-`.phrb` form; [`tools/hts2phrb.py`](tools/README.md) converts GLideN64
-(`.hts`, `.htc`), Rice (PNG) and Project64/Jabo packs, checks a pack against
-your game and installs it:
+**Texture packs.** Extract a pack (`.hts`, `.htc` or a folder of pictures) into
+`parallel-n64/hires` in RetroArch's system folder and start the game; a message
+names the pack in use. A pack you keep in `Mupen64plus/cache` is found there.
+A Project64 (Jabo) pack needs a folder with the ROM's name, such as
+`SUPER MARIO 64`. Glide64 `.dat` packs have to be converted first, and any other pack
+can be, which makes it load faster: [`tools/hts2phrb.py`](tools/README.md)
+checks a pack against your game and installs it:
 
 ```sh
 python3 tools/hts2phrb.py --cache "pack folder or file" --rom "game.z64" \
@@ -84,7 +87,8 @@ a crash or a power cut loses everything since the game was started. Set
 ## Current Capabilities
 
 - GlideN64/Rice-compatible draw-time texture identity.
-- Offline `.hts`/`.htc` to `.phrb` conversion; runtime loading is `.phrb` only.
+- Texture packs from GLideN64 `.hts` files as published, and from `.phrb`
+  packages converted from other forms.
 - Replacement-aware texrect, sampling, mip, alpha, and view-key behavior.
 - Deterministic RetroArch control through the maintained `agent-control`
   frontend branch.
@@ -144,9 +148,10 @@ is copied there, with the clock if that emulator appends it.
 ROMs, texture packs, savestates, binaries, and generated evidence are not
 tracked. Scenario runners accept repository-relative inputs and existing
 environment overrides; the primary pack override is
-`PARALLEL_RDP_HIRES_CACHE_PATH`. Without that override, packs load only from
+`PARALLEL_RDP_HIRES_CACHE_PATH`. Without that override, packs load from
 `<system>/parallel-n64/hires/<ident>.phrb` and/or matching `<ident>/`
-directories, case-insensitively. The ident is the header Name through its first
+directories, case-insensitively; without one, from
+`<ident>_HIRESTEXTURES.hts` below `hires/` or in `<system>/Mupen64plus/cache/`. The ident is the header Name through its first
 NUL, with trailing spaces trimmed and `:` and `/` replaced by `-`. CPSJ/CP2J
 and names unusable as filenames use the four-character game code instead.
 Packages load in name order, files before directories; later packages win.

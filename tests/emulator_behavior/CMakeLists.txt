@@ -632,6 +632,7 @@ target_include_directories(emu_unit_utf8_file_test PRIVATE "${CMAKE_SOURCE_DIR}"
 target_compile_features(emu_unit_utf8_file_test PRIVATE cxx_std_11)
 add_test(NAME emu.unit.utf8_file COMMAND emu_unit_utf8_file_test)
 
+find_package(Threads REQUIRED)
 add_executable(emu_unit_texture_replacement_provider_test
   emu_unit_texture_replacement_provider_test.cpp
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.cpp"
@@ -652,8 +653,40 @@ target_include_directories(emu_unit_texture_replacement_provider_test PRIVATE
 )
 target_compile_options(emu_unit_texture_replacement_provider_test PRIVATE -fno-access-control)
 target_compile_features(emu_unit_texture_replacement_provider_test PRIVATE cxx_std_17)
-target_link_libraries(emu_unit_texture_replacement_provider_test PRIVATE z)
+target_link_libraries(emu_unit_texture_replacement_provider_test PRIVATE Threads::Threads z)
 add_test(NAME emu.unit.texture_replacement_provider COMMAND emu_unit_texture_replacement_provider_test)
+
+add_executable(emu_unit_hires_hts_cache_test
+  emu_unit_hires_hts_cache_test.cpp
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/utf8_file.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util/logging.cpp"
+)
+target_include_directories(emu_unit_hires_hts_cache_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util"
+)
+target_compile_options(emu_unit_hires_hts_cache_test PRIVATE -fno-access-control)
+target_compile_features(emu_unit_hires_hts_cache_test PRIVATE cxx_std_17)
+target_link_libraries(emu_unit_hires_hts_cache_test PRIVATE Threads::Threads z)
+add_test(NAME emu.unit.hires_hts_cache COMMAND emu_unit_hires_hts_cache_test)
+
+add_executable(emu_unit_hires_folder_pack_test
+  emu_unit_hires_folder_pack_test.cpp
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/utf8_file.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util/logging.cpp"
+)
+target_include_directories(emu_unit_hires_folder_pack_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util"
+)
+target_compile_options(emu_unit_hires_folder_pack_test PRIVATE -fno-access-control)
+target_compile_features(emu_unit_hires_folder_pack_test PRIVATE cxx_std_17)
+target_link_libraries(emu_unit_hires_folder_pack_test PRIVATE Threads::Threads z)
+add_test(NAME emu.unit.hires_folder_pack COMMAND emu_unit_hires_folder_pack_test)
 
 add_executable(emu_unit_hires_residency_test
   emu_unit_hires_residency_test.cpp
@@ -747,7 +780,6 @@ target_compile_features(emu_parallel_rdp PUBLIC cxx_std_17)
 # 8x. No shipped build defines it; emu.support.upscaling_fit_override_test_only
 # checks that.
 target_compile_definitions(emu_parallel_rdp PRIVATE PARALLEL_RDP_TEST_UPSCALING_FIT_OVERRIDE=1)
-find_package(Threads REQUIRED)
 target_link_libraries(emu_parallel_rdp PUBLIC Threads::Threads ${CMAKE_DL_LIBS} z)
 
 # The replacement rasterizer through the real renderer (upload, binding and

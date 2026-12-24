@@ -154,12 +154,16 @@ public:
 	bool enabled() const;
 	void set_enabled(bool enable);
 	// Append lets a game's standalone package and package directory share one provider.
-	bool load_cache_dir(const std::string &path, bool append = false);
+	// Setting `cancel` from another thread ends the read of a .hts early, with
+	// nothing loaded from it.
+	bool load_cache_dir(const std::string &path, bool append = false, const std::atomic<bool> *cancel = nullptr);
 	ReplacementLoadStatus load_error() const { return load_error_; }
 	const std::string &rejected_path() const { return rejected_path_; }
 	// Why the first rejected package failed, e.g. "asset 3 payload ... lies outside ...".
 	const std::string &rejected_reason() const { return rejected_reason_; }
 	const std::string &loaded_path() const { return loaded_path_; }
+	// The name GLideN64 gives the game, with which the files of a folder pack start.
+	void set_game_name(const std::string &name) { game_name_ = name; }
 	std::vector<ReplacementPackageStats> package_stats() const;
 	bool has_phrb_compat_entries() const;
 	bool has_jabo_entries() const;
@@ -261,6 +265,10 @@ private:
 		const char *phrb_policy_key = "";
 		const char *phrb_replacement_id = "";
 		const char *phrb_sampled_object_id = "";
+		// A texture of a folder pack: its file below source_path, and the one
+		// that holds its alpha. Both also point into a string table.
+		const char *file = nullptr, *alpha_file = nullptr;
+		bool opaque = false;
 		uint64_t checksum64 = 0;
 		uint64_t data_offset = 0;
 		uint32_t data_size = 0;
@@ -286,9 +294,6 @@ private:
 		// Jabo entries keep their MD5 halves in checksum64/selector_checksum64
 		// and live only in jabo_index_.
 		bool is_jabo = false;
-		bool is_hires = false;
-		bool inline_blob = false;
-		std::vector<uint8_t> blob;
 	};
 
 	struct SampledLookupKey
@@ -449,9 +454,29 @@ private:
 	                                                 bool allow_ordered_surface_selectors,
 	                                                 uint64_t *resolved_selector_checksum64 = nullptr,
 	                                                 bool *resolved_ordered_surface_singleton = nullptr) const;
-	ReplacementLoadStatus load_phrb(const std::string &path, std::string &reason);
+	// What tells one state of a .hts file from another.
+	struct HtsIdentity
+	{
+		uint64_t size = 0;
+		int64_t time = 0;
+		uint32_t index_crc32 = 0;
+	};
+
+	ReplacementLoadStatus load_package(const std::string &path, const std::atomic<bool> *cancel, std::string &reason);
 	static ReplacementLoadStatus parse_phrb(const std::string &path, ParsedPackage &out);
-	bool read_blob(const Entry &entry, std::vector<uint8_t> &blob) const;
+	static ReplacementLoadStatus parse_hts(const std::string &path, const std::atomic<bool> *cancel, ParsedPackage &out);
+	// Leaves the unpacked copy of a .htc beside it, unless it is there already.
+	static ReplacementLoadStatus unpack_htc(const std::string &path, const std::atomic<bool> *cancel, std::string &reason);
+	static bool is_usable_hts_entry(const Entry &entry, uint64_t file_size);
+	static bool read_hts_index(const std::string &path, const HtsIdentity &pack, std::vector<Entry> &entries, size_t &left_out);
+	static void write_hts_index(const std::string &path, const HtsIdentity &pack, const std::vector<Entry> &entries, size_t left_out);
+	static ReplacementLoadStatus parse_folder(const std::string &path, const std::string &game,
+	                                          const std::atomic<bool> *cancel, ParsedPackage &out);
+	static bool read_folder_texture(const Entry &entry, std::vector<uint8_t> &pixels);
+	// What the entries of a cache or folder have in common.
+	static void finish_cache_entries(const std::string &path, std::vector<Entry> entries, ParsedPackage &out);
+	static bool is_known_bad_image(const Entry &entry);
+	static bool read_blob(const Entry &entry, std::vector<uint8_t> &blob);
 	bool decode_entry_rgba8(const Entry &entry, ReplacementImage *out, const ReplacementPalette *palette = nullptr) const;
 	void populate_meta_from_entry(const Entry &entry, ReplacementMeta *out) const;
 	void populate_identity_from_entry(const Entry &entry, NativeSampledIdentity *out) const;
@@ -501,7 +526,7 @@ private:
 	mutable std::atomic<uint64_t> jabo_intensity_alpha_decodes_{0};
 	mutable std::atomic<uint64_t> compat_ci_live_palette_decodes_{0};
 	ReplacementLoadStatus load_error_ = ReplacementLoadStatus::NotFound;
-	std::string rejected_path_, rejected_reason_, loaded_path_;
+	std::string rejected_path_, rejected_reason_, loaded_path_, game_name_;
 };
 
 enum class HiresPackState { Disabled, NotFound, Rejected, Loaded, Unsupported };
@@ -510,7 +535,7 @@ struct HiresPackStatus
 {
 	HiresPackState state = HiresPackState::Disabled;
 	ReplacementLoadStatus load_error = ReplacementLoadStatus::NotFound;
-	std::string loaded_path, rejected_path;
+	std::string loaded_path, rejected_path, rejected_reason;
 	size_t entries = 0;
 	std::vector<ReplacementPackageStats> packages;
 };
@@ -522,5 +547,6 @@ struct HiresPackages
 	HiresPackStatus status;
 };
 
-HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths);
+HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths, const std::atomic<bool> *cancel = nullptr,
+                                  const std::string &game_name = {});
 }

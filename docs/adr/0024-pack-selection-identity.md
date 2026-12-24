@@ -1,6 +1,6 @@
 # ADR-0024: Pack selection identity
 
-- Status: Accepted (offline implementation; runtime and corpus proof pending)
+- Status: Accepted, amended (offline implementation; runtime and corpus proof pending)
 - Date: 2026-10-30
 
 ## Decision
@@ -62,3 +62,11 @@ and tiny PHRBs for full overlap, 5% add-on ordering, the strict 50% boundary,
 key uniqueness, selectors/formatsize and lane separation. Core build and the
 required offline gate do not establish live notification visibility, real-pack
 corpus selection, or feature-off capture parity. No emulator is launched here.
+
+## Amendment (2026-12-24)
+
+[ADR-0043](0043-packs-are-read-as-they-are-published.md) adds `.hts` caches to
+the selection, after packages, and names what is read from
+`Mupen64plus/cache`. The loaded text is now
+`Hi-res textures: "PAPER MARIO_HIRESTEXTURES.hts" from folder "hires" - 15066 textures, 4096 MB memory budget`,
+with `and 2 more` after the name when several packs load.

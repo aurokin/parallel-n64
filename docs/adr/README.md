@@ -34,7 +34,7 @@ Status values:
 | [0004](0004-hires-on-validation-methodology.md) | Hi-res-on validation methodology | Accepted, amended |
 | [0005](0005-gliden64-oracle-policy.md) | GlideN64 oracle policy | Accepted |
 | [0006](0006-replacement-identity.md) | Rice-compatible draw-time identity | Accepted |
-| [0007](0007-pack-pipeline-phrb-only.md) | PHRB-only runtime pack pipeline | Accepted, amended |
+| [0007](0007-pack-pipeline-phrb-only.md) | PHRB-only runtime pack pipeline | Superseded by 0043 |
 | [0008](0008-fixture-and-evidence-authority.md) | Fixture and evidence authority | Partially superseded |
 | [0009](0009-interactive-adapter-and-deterministic-play.md) | Bounded stdin control and paused stepping | Accepted, amended |
 | [0010](0010-replacement-sampling-semantics.md) | Replacement sampling semantics | Accepted, amended |
@@ -51,7 +51,7 @@ Status values:
 | [0021](0021-indexed-replacements-resolve-against-live-palette.md) | Indexed replacements resolve against the live palette | Accepted |
 | [0022](0022-strong-hash-lookup-after-rice-miss.md) | Strong-hash lookup after a Rice miss | Accepted |
 | [0023](0023-hires-residency-budget-and-descriptor-retirement.md) | Hi-res residency budget and descriptor retirement | Accepted, amended; runtime qualification pending |
-| [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted; runtime qualification pending |
+| [0024](0024-pack-selection-identity.md) | Pack selection identity | Accepted, amended; runtime qualification pending |
 | [0025](0025-tiered-verification-and-state-relations.md) | Tiered verification, observable expectations and state relations | Accepted, amended; tooling pending |
 | [0026](0026-device-time-from-hardware-state.md) | Device time from hardware state, changed in one epoch | Proposed |
 | [0027](0027-rdp-effects-at-acceptance.md) | RDP memory effects take place at acceptance | Proposed |
@@ -68,6 +68,7 @@ Status values:
 | [0039](0039-remove-the-x86-64-dynamic-recompiler.md) | Remove the x86-64 dynamic recompiler; AArch64 keeps `new_dynarec` until Android builds the block JIT | Accepted |
 | [0040](0040-a-picture-copied-in-strips-is-replaced-whole.md) | A picture copied to the screen in strips is replaced whole, in the presented image | Accepted |
 | [0041](0041-one-kind-of-ci4-palette-key-per-package.md) | A package has one kind of CI4 palette key, marked by the converter | Accepted |
+| [0043](0043-packs-are-read-as-they-are-published.md) | The core reads packs as they are published, in the background | Accepted |
 | [0045](0045-draws-of-the-games-own-picture-sample-its-upscaled-samples.md) | Draws of the game's own picture sample its upscaled samples | Proposed |
 
 ## Reserved Numbers
@@ -93,7 +94,7 @@ Read the records for the area being changed.
 | CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0032](0032-block-jit-is-the-default-cpu-engine.md), [0030](0030-drop-the-32-bit-x86-recompiler.md), [0039](0039-remove-the-x86-64-dynamic-recompiler.md) |
 | Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md), [0041](0041-one-kind-of-ci4-palette-key-per-package.md) |
 | Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0033](0033-replacement-addressing-constants-per-tile-level.md), [0040](0040-a-picture-copied-in-strips-is-replaced-whole.md) |
-| Packs | [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md), [0029](0029-presented-pass-work-never-stalls-the-frame.md) |
+| Packs | [0043](0043-packs-are-read-as-they-are-published.md), [0007](0007-pack-pipeline-phrb-only.md), [0015](0015-pack-content-curation-boundary.md), [0023](0023-hires-residency-budget-and-descriptor-retirement.md), [0024](0024-pack-selection-identity.md), [0029](0029-presented-pass-work-never-stalls-the-frame.md) |
 | GlideN64 as a reference | [0005](0005-gliden64-oracle-policy.md), [0012](0012-gliden64-reference-rig-and-txdump.md) |
 | Frontend control and tooling boundaries | [0009](0009-interactive-adapter-and-deterministic-play.md), [0017](0017-lab-repo-split.md), [0008](0008-fixture-and-evidence-authority.md) |
 | Background | [0001](0001-reboot-and-prior-attempt-closure.md) |

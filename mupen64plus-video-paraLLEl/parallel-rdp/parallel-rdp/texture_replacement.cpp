@@ -3,17 +3,27 @@
 #include "texture_replacement.hpp"
 #include "rdp_hires_picture_copy.hpp"
 #include "rdp_hires_runtime_policy.hpp"
+#include "texture_folder.hpp"
+#include "texture_image_file.hpp"
 #include "utf8_file.hpp"
 #include "logging.hpp"
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <iterator>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <new>
+#include <set>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <zlib.h>
 
@@ -22,6 +32,8 @@ namespace RDP
 namespace
 {
 constexpr uint32_t GL_TEXFMT_GZ = 0x80000000u;
+constexpr uint32_t GL_RGBA8 = 0x8058;
+constexpr uint32_t GL_COLOR_INDEX8_EXT = 0x80e5;
 
 constexpr uint16_t GL_COLOR_INDEX = 0x1900;
 constexpr uint16_t GL_RGB = 0x1907;
@@ -210,6 +222,66 @@ inline bool is_phrb_cache_path(const std::string &name)
 	return has_suffix(name, ".phrb");
 }
 
+// A GLideN64 texture storage file, which the core reads as it is.
+inline bool is_hts_cache_path(const std::string &name)
+{
+	return has_suffix(name, ".hts");
+}
+
+inline bool is_htc_cache_path(const std::string &name)
+{
+	return has_suffix(name, ".htc");
+}
+
+inline bool is_package_path(const std::string &name)
+{
+	return is_phrb_cache_path(name) || is_hts_cache_path(name) || is_htc_cache_path(name);
+}
+
+// Records of a .htc are read from its unpacked copy; everything a player sees
+// names the pack.
+constexpr char HTC_UNPACKED_SUFFIX[] = ".unpacked";
+
+inline std::string pack_of_source(const std::string &source)
+{
+	return has_suffix(source, HTC_UNPACKED_SUFFIX) ? source.substr(0, source.size() - (sizeof(HTC_UNPACKED_SUFFIX) - 1)) : source;
+}
+
+// FNV-1a over the distinct CI4 keys, sorted, each as eight little-endian bytes,
+// of the packs whose CI4 keys are GLideN64's alternative ones. The converter
+// knows the same packs (tools/hires_pack_ci4_keys.py, which names them); every
+// other pack has the usual keys. PHRB packages carry the answer in a flag.
+constexpr uint64_t HTS_ALTERNATIVE_CI4_KEY_PACKS[] = {
+	0x86ea1515cc74de63ull, 0x4e381ca7d4b3b0dfull, 0x31df7c7726308747ull,
+};
+
+inline uint64_t ci4_key_fingerprint(std::vector<uint64_t> keys)
+{
+	std::sort(keys.begin(), keys.end());
+	keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+	uint64_t hash = 0xcbf29ce484222325ull;
+	for (uint64_t key : keys)
+		for (unsigned i = 0; i < 8; i++)
+			hash = (hash ^ uint8_t(key >> (8 * i))) * 0x100000001b3ull;
+	return hash;
+}
+
+// What an extraction that failed leaves behind.
+constexpr const char *EMPTY_PACK_FILE = "the file is empty; extract the pack again";
+
+// Images a pack stores under another texture's key; the game's own texture
+// shows instead. tools/hires_pack_known_bad.py has the evidence for each. The
+// picture is part of the match, so a corrected release keeps its own.
+struct KnownBadImage
+{
+	uint64_t checksum64;
+	uint32_t width, height, rgba8_crc32;
+};
+// A change here must raise HTS_INDEX_VERSION.
+constexpr KnownBadImage KNOWN_BAD_IMAGES[] = {
+	{ 0x35b459bdull, 40, 40, 0xcc04ed57u },
+};
+
 inline uint8_t expand_4_to_8(uint32_t v)
 {
 	return static_cast<uint8_t>((v << 4) | v);
@@ -370,14 +442,6 @@ bool ReplacementProvider::prefer_sampled_duplicate_candidate(const Entry &active
 	if (cmp != 0)
 		return cmp < 0;
 
-	if (candidate.blob.size() != active.blob.size())
-		return candidate.blob.size() < active.blob.size();
-
-	if (std::lexicographical_compare(candidate.blob.begin(), candidate.blob.end(), active.blob.begin(), active.blob.end()))
-		return true;
-	if (std::lexicographical_compare(active.blob.begin(), active.blob.end(), candidate.blob.begin(), candidate.blob.end()))
-		return false;
-
 	return false;
 }
 
@@ -470,7 +534,7 @@ size_t ReplacementProvider::entry_count() const
 	return entries_.size();
 }
 
-bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
+bool ReplacementProvider::load_cache_dir(const std::string &path, bool append, const std::atomic<bool> *cancel)
 {
 	if (!append)
 		clear();
@@ -481,10 +545,10 @@ bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
 	if (utf8::list_directory(path, names))
 	{
 		for (const auto &name : names)
-			if (name[0] != '.' && is_phrb_cache_path(name))
+			if (name[0] != '.' && is_package_path(name))
 				files.push_back(path + "/" + name);
 	}
-	else if (is_phrb_cache_path(path))
+	else if (is_package_path(path))
 	{
 		files.push_back(path);
 	}
@@ -492,16 +556,24 @@ bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
 	{
 		return false;
 	}
+	if (files.empty())
+		files.push_back(path);
 
-	auto sort_files = [](std::vector<std::string> &candidate_files) {
-		std::sort(candidate_files.begin(), candidate_files.end());
-	};
-	sort_files(files);
+	// As in the system directory: a cache beside a package is most likely what
+	// the package was made from.
+	// Of its two forms the .hts can be read where it is.
+	for (const auto form : { is_phrb_cache_path, is_hts_cache_path })
+		if (std::any_of(files.begin(), files.end(), form))
+			files.erase(std::remove_if(files.begin(), files.end(), [form](const std::string &file) { return !form(file); }),
+			            files.end());
+	std::sort(files.begin(), files.end());
 
 	for (const auto &file : files)
 	{
+		if (cancel && *cancel)
+			return false;
 		std::string reason;
-		const auto status = load_phrb(file, reason);
+		const auto status = load_package(file, cancel, reason);
 		if (status == ReplacementLoadStatus::Loaded)
 		{
 			if (loaded_path_.empty())
@@ -526,7 +598,7 @@ std::vector<ReplacementPackageStats> ReplacementProvider::package_stats() const
 		if (package_ids.emplace(entry.source_path, packages.size()).second)
 		{
 			ReplacementPackageStats stats;
-			stats.path = entry.source_path;
+			stats.path = pack_of_source(entry.source_path);
 			packages.push_back(std::move(stats));
 		}
 
@@ -563,7 +635,7 @@ bool ReplacementProvider::has_phrb_compat_entries() const
 {
 	for (const auto &entry : entries_)
 	{
-		if (!entry.has_native_sampled_identity && !entry.is_jabo && is_phrb_cache_path(entry.source_path))
+		if (!entry.has_native_sampled_identity && !entry.is_jabo)
 			return true;
 	}
 
@@ -1278,14 +1350,10 @@ bool ReplacementProvider::decode_pixels_rgba8(const Entry &entry, const std::vec
 	return false;
 }
 
-bool ReplacementProvider::read_blob(const Entry &entry, std::vector<uint8_t> &blob) const
+bool ReplacementProvider::read_blob(const Entry &entry, std::vector<uint8_t> &blob)
 {
-	if (entry.inline_blob)
-	{
-		blob = entry.blob;
-		return true;
-	}
-
+	if (entry.file)
+		return read_folder_texture(entry, blob);
 	std::ifstream file = utf8::open_input(entry.source_path);
 	if (!file.good())
 		return false;
@@ -1487,15 +1555,267 @@ std::vector<SampledDuplicateDiagnostics> ReplacementProvider::get_sampled_duplic
 	return diagnostics;
 }
 
-// Publishes a package only after parse_phrb() accepted all of it, so a rejected
+// A .htc is the same records in one gzip stream, so nothing in it can be read
+// without everything before it. GLideN64 unpacks it into memory at every start;
+// here it is unpacked once, into a file beside it that has the .hts form. The
+// end of that file says which state of which pack it was made from. It is
+// written under another name and renamed, and can be deleted at any time.
+namespace
+{
+#pragma pack(push, 1)
+struct HtcUnpackedMark
+{
+	char magic[4];
+	uint32_t version;
+	uint64_t pack_size;
+	int64_t pack_time;
+};
+#pragma pack(pop)
+static_assert(sizeof(HtcUnpackedMark) == 24, "The unpacked file's mark is fixed.");
+constexpr uint32_t HTC_UNPACKED_VERSION = 1;
+// What must stay free on the disk while a pack is unpacked.
+constexpr uint64_t HTC_KEEP_FREE_BYTES = 1ull << 30;
+// Real packs unpack to about 1 to 3 times their size. A crafted one could reach
+// 1000 times and fill the disk from a few megabytes.
+constexpr uint64_t HTC_MOST_GROWTH = 50, HTC_ALWAYS_ALLOWED_BYTES = 64ull << 20;
+
+std::string htc_unpacked_path(const std::string &pack)
+{
+	return pack + HTC_UNPACKED_SUFFIX;
+}
+
+// A game closed by force while its pack was unpacked leaves gigabytes under a
+// temporary name. One written to in the last hour may belong to another game
+// that is running now.
+void remove_abandoned_copies(const std::string &unpacked)
+{
+	const size_t slash = unpacked.find_last_of("/\\");
+	const std::string folder = slash == std::string::npos ? "." : unpacked.substr(0, slash);
+	const std::string prefix = unpacked.substr(slash == std::string::npos ? 0 : slash + 1) + ".";
+	std::vector<std::string> names;
+	utf8::list_directory(folder, names);
+	for (const auto &name : names)
+	{
+		utf8::FileInfo info;
+		if (name.compare(0, prefix.size(), prefix) == 0 && has_suffix(name, ".tmp") &&
+		    utf8::file_info(folder + "/" + name, info) && info.kind == utf8::FileInfo::Kind::File &&
+		    info.modified < int64_t(time(nullptr)) - 3600)
+			utf8::remove_file(folder + "/" + name);
+	}
+}
+
+// Removes the file however the unpacking ends; once renamed there is none.
+struct TemporaryFile
+{
+	const std::string path;
+
+	~TemporaryFile()
+	{
+		utf8::remove_file(path);
+	}
+};
+
+class GzipReader
+{
+public:
+	explicit GzipReader(const std::string &path)
+		: file(utf8::open_input(path)), in(1u << 18)
+	{
+		open = file.good() && inflateInit2(&stream, 15 + 16) == Z_OK;
+	}
+
+	~GzipReader()
+	{
+		if (open)
+			inflateEnd(&stream);
+	}
+
+	GzipReader(const GzipReader &) = delete;
+	void operator=(const GzipReader &) = delete;
+
+	// How much there was; less than `size` only at the end of the stream or
+	// at damage, which `ended_well` tells apart.
+	size_t read(uint8_t *out, size_t size)
+	{
+		if (!open || done)
+			return 0;
+		stream.next_out = out;
+		stream.avail_out = uInt(size);
+		while (stream.avail_out != 0)
+		{
+			if (stream.avail_in == 0)
+			{
+				file.read(reinterpret_cast<char *>(in.data()), std::streamsize(in.size()));
+				stream.next_in = in.data();
+				stream.avail_in = uInt(file.gcount());
+				if (stream.avail_in == 0)
+				{
+					done = true;
+					break;
+				}
+			}
+			const int result = inflate(&stream, Z_NO_FLUSH);
+			if (result == Z_STREAM_END)
+				ended_well = true;
+			if (result != Z_OK)
+			{
+				done = true;
+				break;
+			}
+		}
+		return size - stream.avail_out;
+	}
+
+	bool ended_well = false;
+
+private:
+	std::ifstream file;
+	std::vector<uint8_t> in;
+	z_stream stream = {};
+	bool open = false, done = false;
+};
+}
+
+ReplacementLoadStatus ReplacementProvider::unpack_htc(const std::string &path, const std::atomic<bool> *cancel,
+                                                      std::string &reason)
+{
+	utf8::FileInfo pack;
+	if (!utf8::file_info(path, pack))
+		return ReplacementLoadStatus::NotFound;
+	if (pack.size == 0)
+	{
+		reason = EMPTY_PACK_FILE;
+		return ReplacementLoadStatus::Invalid;
+	}
+	const std::string unpacked = htc_unpacked_path(path);
+	{
+		std::ifstream file = utf8::open_input(unpacked);
+		HtcUnpackedMark mark = {};
+		if (file && file.seekg(-std::streamoff(sizeof(mark)), std::ios::end) && read_exact(file, mark) &&
+		    memcmp(mark.magic, "HTCX", 4) == 0 && mark.version == HTC_UNPACKED_VERSION &&
+		    mark.pack_size == pack.size && mark.pack_time == pack.modified)
+			return ReplacementLoadStatus::Loaded;
+	}
+
+	remove_abandoned_copies(unpacked);
+	// Declared before the stream, so that the stream is closed when the file is removed.
+	const TemporaryFile temporary = {
+		unpacked + "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp"
+	};
+	std::ofstream file = utf8::open_output(temporary.path);
+	const auto give_up = [&](const char *why) {
+		reason = why;
+		return ReplacementLoadStatus::Invalid;
+	};
+	if (!file)
+		return give_up("its folder cannot be written, which a .htc pack needs once to be unpacked; "
+		               "use the pack's .hts file");
+	const char *const no_space = "there is not enough free disk space to unpack it; use the pack's .hts file";
+	const char *const incomplete = "the file is incomplete or damaged";
+
+	GzipReader reader(path);
+	std::vector<uint8_t> chunk(1u << 20);
+	uint32_t version = 0;
+	if (reader.read(chunk.data(), 4) != 4)
+		return give_up("it is not a texture pack");
+	memcpy(&version, chunk.data(), 4);
+	const bool has_formatsize = version == 0x08000000u;
+	if (has_formatsize && reader.read(chunk.data(), 4) != 4)
+		return give_up(incomplete);
+
+	const auto write = [&file](const void *data, size_t size) {
+		file.write(static_cast<const char *>(data), std::streamsize(size));
+	};
+	const uint32_t header[4] = { 0x08000000u, 0, 0, 0 };
+	write(header, sizeof(header));
+	uint64_t offset = sizeof(header), checked_space = 0;
+	std::vector<uint8_t> index;
+	uint32_t count = 0;
+	for (;;)
+	{
+		if (cancel && *cancel)
+		{
+			give_up("");
+			return ReplacementLoadStatus::NotFound;
+		}
+		uint8_t key[8], record[23] = {};
+		const size_t got = reader.read(key, sizeof(key));
+		if (got == 0 && reader.ended_well)
+			break;
+		const size_t fixed = has_formatsize ? 19 : 17;
+		if (got != sizeof(key) || reader.read(record, fixed) != fixed || reader.read(record + 19, 4) != 4)
+			return give_up(incomplete);
+		if (++count > PHRB_MAX_ASSETS)
+			return give_up("it has more textures than a pack can have");
+		uint16_t formatsize = 0;
+		uint32_t left = 0;
+		memcpy(&formatsize, record + 17, 2);
+		memcpy(&left, record + 19, 4);
+		if (left > PHRB_MAX_PIXELS * 4)
+			return give_up(incomplete);
+		write(record, sizeof(record));
+		const uint64_t packed = offset | uint64_t(formatsize) << 48;
+		index.insert(index.end(), key, key + sizeof(key));
+		index.insert(index.end(), reinterpret_cast<const uint8_t *>(&packed), reinterpret_cast<const uint8_t *>(&packed + 1));
+		offset += sizeof(record) + left;
+		if (offset > std::max(HTC_ALWAYS_ALLOWED_BYTES, pack.size * HTC_MOST_GROWTH))
+			return give_up("it unpacks to far more than a pack of its size can hold");
+		while (left)
+		{
+			const uint32_t part = std::min<uint32_t>(left, uint32_t(chunk.size()));
+			if (reader.read(chunk.data(), part) != part)
+				return give_up(incomplete);
+			write(chunk.data(), part);
+			left -= part;
+		}
+		if (!file)
+			return give_up(no_space);
+		if (offset >= checked_space)
+		{
+			uint64_t free = 0;
+			if (utf8::free_space(temporary.path, free) && free < HTC_KEEP_FREE_BYTES)
+				return give_up(no_space);
+			checked_space = offset + HTC_KEEP_FREE_BYTES / 4;
+		}
+	}
+	if (!count)
+		return give_up("it has no textures");
+
+	write(&count, sizeof(count));
+	write(index.data(), index.size());
+	HtcUnpackedMark mark = { { 'H', 'T', 'C', 'X' }, HTC_UNPACKED_VERSION, pack.size, pack.modified };
+	write(&mark, sizeof(mark));
+	file.seekp(8);
+	write(&offset, sizeof(offset));
+	file.close();
+	if (!file)
+		return give_up(no_space);
+	if (!utf8::rename_file(temporary.path, unpacked))
+		return give_up("its old unpacked copy cannot be replaced; close other games that use the pack");
+	return ReplacementLoadStatus::Loaded;
+}
+
+// Publishes a package only after its parser accepted all of it, so a rejected
 // package leaves the provider exactly as it was.
-ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, std::string &reason)
+ReplacementLoadStatus ReplacementProvider::load_package(const std::string &path, const std::atomic<bool> *cancel,
+                                                        std::string &reason)
 {
 	ParsedPackage package;
 	ReplacementLoadStatus status = ReplacementLoadStatus::Invalid;
 	try
 	{
-		status = parse_phrb(path, package);
+		if (is_htc_cache_path(path))
+		{
+			status = unpack_htc(path, cancel, package.reason);
+			if (status == ReplacementLoadStatus::Loaded)
+				status = parse_hts(htc_unpacked_path(path), cancel, package);
+		}
+		else if (is_hts_cache_path(path))
+			status = parse_hts(path, cancel, package);
+		else if (is_phrb_cache_path(path) || !utf8::is_directory(path))
+			status = parse_phrb(path, package);
+		else
+			status = parse_folder(path, game_name_, cancel, package);
 	}
 	catch (const std::bad_alloc &)
 	{
@@ -1511,7 +1831,7 @@ ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, st
 	if (status != ReplacementLoadStatus::Loaded)
 	{
 		if (status == ReplacementLoadStatus::Invalid)
-			LOGW("Hi-res PHRB %s rejected: %s.\n", path.c_str(), reason.c_str());
+			LOGW("Hi-res pack %s rejected: %s.\n", path.c_str(), reason.c_str());
 		return status;
 	}
 
@@ -1528,7 +1848,7 @@ ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, st
 		// Indices may be half-updated; drop every package rather than keep a partial one.
 		clear();
 		reason = "there is not enough memory to index its entries, so all packages were unloaded";
-		LOGW("Hi-res PHRB %s rejected: %s.\n", path.c_str(), reason.c_str());
+		LOGW("Hi-res pack %s rejected: %s.\n", path.c_str(), reason.c_str());
 		return ReplacementLoadStatus::Invalid;
 	}
 	return ReplacementLoadStatus::Loaded;
@@ -1731,8 +2051,6 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 				entry.format = asset.format;
 				entry.texture_format = uint16_t(asset.texture_format);
 				entry.pixel_type = uint16_t(asset.pixel_type);
-				entry.is_hires = true;
-				entry.inline_blob = false;
 				return entry;
 			};
 
@@ -1800,7 +2118,583 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 	return ReplacementLoadStatus::Loaded;
 }
 
-HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
+bool ReplacementProvider::is_known_bad_image(const Entry &entry)
+{
+	for (const auto &bad : KNOWN_BAD_IMAGES)
+	{
+		if (entry.checksum64 != bad.checksum64 || entry.width != bad.width || entry.height != bad.height)
+			continue;
+		std::vector<uint8_t> blob, pixels, rgba8;
+		return read_blob(entry, blob) && decompress_if_needed(entry, blob, pixels) &&
+		       decode_pixels_rgba8(entry, pixels, rgba8) &&
+		       crc32(0, rgba8.data(), uInt(rgba8.size())) == bad.rgba8_crc32;
+	}
+	return false;
+}
+
+// The checks a texture's description must pass before anything uses it. All
+// fields come from a file, so sizes are bounded before they are multiplied.
+bool ReplacementProvider::is_usable_hts_entry(const Entry &entry, uint64_t file_size)
+{
+	if (entry.checksum64 == 0 || entry.width == 0 || entry.height == 0 ||
+	    entry.width > PHRB_MAX_DIMENSION || entry.height > PHRB_MAX_DIMENSION)
+		return false;
+	const uint64_t pixels = uint64_t(entry.width) * entry.height;
+	const uint32_t bytes_per_pixel = encoded_bytes_per_pixel(entry.texture_format, entry.pixel_type);
+	if (pixels > PHRB_MAX_PIXELS || bytes_per_pixel == 0)
+		return false;
+	const uint64_t decoded_bytes = pixels * bytes_per_pixel;
+	if (entry.data_offset > file_size || entry.data_size > file_size - entry.data_offset)
+		return false;
+	return (entry.format & GL_TEXFMT_GZ) ?
+	       entry.data_size != 0 && entry.data_size <= compressBound(uLong(decoded_bytes)) :
+	       entry.data_size == decoded_bytes;
+}
+
+// The index file: what a .hts says about its textures, gathered from all over
+// the pack into one place, so that later starts need one short read instead of
+// one per texture. It is only a copy: it is used while size, time and index of
+// the pack are the ones it was made from, and can be deleted at any time.
+namespace
+{
+#pragma pack(push, 1)
+struct HtsIndexHeader
+{
+	char magic[4];
+	uint32_t version;
+	uint64_t pack_size;
+	int64_t pack_time;
+	uint32_t pack_index_crc32;
+	uint32_t count;
+	uint32_t left_out;
+	uint32_t records_crc32;
+};
+
+struct HtsIndexRecord
+{
+	uint64_t checksum64;
+	uint64_t data_offset;
+	uint32_t data_size, width, height, format;
+	uint16_t texture_format, pixel_type, formatsize, reserved;
+};
+#pragma pack(pop)
+static_assert(sizeof(HtsIndexHeader) == 40 && sizeof(HtsIndexRecord) == 40, "The index file's layout is fixed.");
+
+// Raise it when the layout, is_usable_hts_entry() or KNOWN_BAD_IMAGES changes:
+// an index holds what those let through when it was written.
+constexpr uint32_t HTS_INDEX_VERSION = 1;
+// Below this an index file saves nothing a player would notice.
+constexpr double HTS_INDEX_WORTH_MS = 200.0;
+// Header reads wait for the disk, not for the CPU.
+constexpr unsigned HTS_READ_THREADS = 8;
+
+std::string pack_index_path(const std::string &pack)
+{
+	return pack + ".index";
+}
+}
+
+bool ReplacementProvider::read_hts_index(const std::string &path, const HtsIdentity &pack, std::vector<Entry> &entries,
+                                         size_t &left_out)
+{
+	std::ifstream file = utf8::open_input(pack_index_path(path));
+	HtsIndexHeader header = {};
+	if (!file || !read_exact(file, header) || memcmp(header.magic, "HTSX", 4) != 0 ||
+	    header.version != HTS_INDEX_VERSION || header.pack_size != pack.size || header.pack_time != pack.time ||
+	    header.pack_index_crc32 != pack.index_crc32 || header.count == 0 || header.count > PHRB_MAX_ASSETS)
+		return false;
+	std::vector<uint8_t> records(size_t(header.count) * sizeof(HtsIndexRecord));
+	if (!read_exact(file, records) || crc32(0, records.data(), uInt(records.size())) != header.records_crc32)
+		return false;
+	std::vector<Entry> read(header.count);
+	for (size_t i = 0; i < read.size(); i++)
+	{
+		HtsIndexRecord record = {};
+		read_pod_from_blob(records, i * sizeof(record), record);
+		Entry &entry = read[i];
+		entry.checksum64 = record.checksum64;
+		entry.data_offset = record.data_offset;
+		entry.data_size = record.data_size;
+		entry.width = record.width;
+		entry.height = record.height;
+		entry.format = record.format;
+		entry.texture_format = record.texture_format;
+		entry.pixel_type = record.pixel_type;
+		entry.formatsize = record.formatsize;
+		if (!is_usable_hts_entry(entry, pack.size))
+			return false;
+	}
+	entries = std::move(read);
+	left_out = header.left_out;
+	return true;
+}
+
+namespace
+{
+// Written under another name and renamed, so a reader never sees half a file.
+// Any failure, a folder that cannot be written among them, costs only the time
+// to index the pack again.
+void write_beside_pack(const std::string &path, const void *header, size_t header_size, const void *records, size_t records_size)
+{
+	const std::string temporary =
+		path + "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+	std::ofstream file = utf8::open_output(temporary);
+	if (!file)
+		return;
+	file.write(static_cast<const char *>(header), std::streamsize(header_size));
+	file.write(static_cast<const char *>(records), std::streamsize(records_size));
+	file.close();
+	if (!file.good() || !utf8::rename_file(temporary, path))
+		utf8::remove_file(temporary);
+}
+
+// Runs work(0) to work(HTS_READ_THREADS - 1), each to do every
+// HTS_READ_THREADS-th of `count` items. Waiting for a disk or a network share
+// is most of the work, so the number does not depend on the processor.
+template <typename Work>
+void read_on_threads(size_t count, const Work &work)
+{
+	std::vector<std::thread> threads;
+	size_t inline_from = 0;
+	try
+	{
+		threads.reserve(HTS_READ_THREADS);
+		for (; inline_from + 1 < std::min<size_t>(HTS_READ_THREADS, count); inline_from++)
+			threads.emplace_back(std::cref(work), inline_from);
+	}
+	catch (const std::exception &)
+	{
+		// Fewer threads than wanted: this one does their share.
+	}
+	for (; inline_from < HTS_READ_THREADS; inline_from++)
+		work(inline_from);
+	for (auto &thread : threads)
+		thread.join();
+}
+}
+
+void ReplacementProvider::write_hts_index(const std::string &path, const HtsIdentity &pack,
+                                          const std::vector<Entry> &entries, size_t left_out)
+{
+	std::vector<uint8_t> records(entries.size() * sizeof(HtsIndexRecord));
+	for (size_t i = 0; i < entries.size(); i++)
+	{
+		const Entry &entry = entries[i];
+		const HtsIndexRecord record = { entry.checksum64, entry.data_offset, entry.data_size, entry.width, entry.height,
+		                                entry.format, entry.texture_format, entry.pixel_type, entry.formatsize, 0 };
+		memcpy(records.data() + i * sizeof(record), &record, sizeof(record));
+	}
+	const HtsIndexHeader header = { { 'H', 'T', 'S', 'X' }, HTS_INDEX_VERSION, pack.size, pack.time, pack.index_crc32,
+	                                uint32_t(entries.size()), uint32_t(left_out),
+	                                uint32_t(crc32(0, records.data(), uInt(records.size()))) };
+	write_beside_pack(pack_index_path(path), &header, sizeof(header), records.data(), records.size());
+}
+
+// Indexes a GLideN64 texture storage file, the form most packs are published
+// in. Its keys, sizes and pixel encodings are the ones a PHRB family record
+// holds, so an entry here equals the one its conversion would give.
+//
+//   header   i32 version; if it is 0x08000000: i32 settings, i64 index offset;
+//            otherwise the older form, whose i64 index offset is at byte 4
+//   index    i32 count, then per texture u64 checksum and
+//            u64 record offset (low 48 bits) with the formatsize above it
+//   record   u32 width, height, format; u16 texture format, pixel type;
+//            u8 is_hires; u16 formatsize (newer form only); u32 size; pixels
+//
+// Files come from many tools and hands, so one record that cannot be used is
+// left out and counted rather than losing the pack.
+ReplacementLoadStatus ReplacementProvider::parse_hts(const std::string &path, const std::atomic<bool> *cancel,
+                                                     ParsedPackage &out)
+{
+	auto reject = [&](std::string reason) -> ReplacementLoadStatus {
+		out.reason = std::move(reason);
+		return ReplacementLoadStatus::Invalid;
+	};
+
+	const auto start = std::chrono::steady_clock::now();
+	std::ifstream file = utf8::open_input(path);
+	if (!file)
+		return errno == ENOENT ? ReplacementLoadStatus::NotFound : reject("the file cannot be opened");
+	file.seekg(0, std::ios::end);
+	const std::streamoff end = file.tellg();
+	if (end == 0)
+		return reject(EMPTY_PACK_FILE);
+	std::vector<uint8_t> header(16);
+	file.seekg(0, std::ios::beg);
+	if (end < 16 || !read_exact(file, header))
+		return reject("it is shorter than its header");
+	const uint64_t file_size = uint64_t(end);
+
+	uint32_t version = 0;
+	uint64_t index_offset = 0;
+	read_pod_from_blob(header, 0, version);
+	const bool has_record_formatsize = version == 0x08000000u;
+	read_pod_from_blob(header, has_record_formatsize ? 8 : 4, index_offset);
+	if (index_offset < 12 || index_offset > file_size - 4)
+		return reject("its index is missing; the file is incomplete or not a texture pack");
+
+	uint32_t count = 0;
+	file.seekg(std::streamoff(index_offset), std::ios::beg);
+	if (!read_exact(file, count) || count == 0)
+		return reject("its index is empty");
+	if (count > PHRB_MAX_ASSETS)
+		return reject(format_reason("its texture count %u exceeds the limit of %u", count, PHRB_MAX_ASSETS));
+	if (uint64_t(count) * 16 > file_size - index_offset - 4)
+		return reject("its index is cut off; the file is incomplete");
+	std::vector<uint8_t> index(size_t(count) * 16);
+	if (!read_exact(file, index))
+		return reject("its index cannot be read");
+
+	HtsIdentity pack;
+	pack.size = file_size;
+	utf8::FileInfo info;
+	if (utf8::file_info(path, info))
+		pack.time = info.modified;
+	pack.index_crc32 = uint32_t(crc32(crc32(0, header.data(), uInt(header.size())), index.data(), uInt(index.size())));
+
+	std::vector<Entry> entries;
+	size_t left_out = 0;
+	if (!read_hts_index(path, pack, entries, left_out))
+	{
+		struct Item
+		{
+			uint64_t checksum64, offset;
+			uint32_t position;
+			uint16_t formatsize;
+		};
+		std::vector<Item> items(count);
+		for (uint32_t i = 0; i < count; i++)
+		{
+			uint64_t packed = 0;
+			read_pod_from_blob(index, size_t(i) * 16, items[i].checksum64);
+			read_pod_from_blob(index, size_t(i) * 16 + 8, packed);
+			items[i].offset = packed & 0xffffffffffffull;
+			items[i].formatsize = uint16_t(packed >> 48);
+			items[i].position = i;
+		}
+		// In file order, which is what a disk with a head reads fastest.
+		std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.offset < b.offset; });
+
+		// An entry left without a size could not be used.
+		std::vector<Entry> read(count);
+		const size_t record_size = has_record_formatsize ? 23 : 21;
+		std::atomic<bool> stop{false}, failed{false};
+		const auto read_records = [&](size_t first) {
+			try
+			{
+				std::ifstream records = utf8::open_input(path);
+				std::vector<uint8_t> record(record_size);
+				for (size_t i = first; i < items.size() && !stop; i += HTS_READ_THREADS)
+				{
+					if (cancel && *cancel)
+						return;
+					const Item &item = items[i];
+					if (item.offset + record_size > file_size)
+						continue;
+					records.seekg(std::streamoff(item.offset), std::ios::beg);
+					if (!read_exact(records, record))
+					{
+						failed = stop = true;
+						return;
+					}
+					Entry entry = {};
+					read_pod_from_blob(record, 0, entry.width);
+					read_pod_from_blob(record, 4, entry.height);
+					read_pod_from_blob(record, 8, entry.format);
+					read_pod_from_blob(record, 12, entry.texture_format);
+					read_pod_from_blob(record, 14, entry.pixel_type);
+					entry.formatsize = item.formatsize;
+					if (has_record_formatsize && entry.formatsize == 0)
+						read_pod_from_blob(record, 17, entry.formatsize);
+					read_pod_from_blob(record, record_size - 4, entry.data_size);
+					entry.data_offset = item.offset + record_size;
+					entry.checksum64 = item.checksum64;
+					entry.source_path = path;
+					if (is_usable_hts_entry(entry, file_size) && !is_known_bad_image(entry))
+						read[item.position] = std::move(entry);
+				}
+			}
+			catch (...)
+			{
+				failed = stop = true;
+			}
+		};
+		read_on_threads(count, read_records);
+		if (cancel && *cancel)
+			return ReplacementLoadStatus::NotFound;
+		if (failed)
+			return reject("its textures cannot be read");
+
+		entries.reserve(count);
+		for (auto &entry : read)
+			if (entry.width != 0)
+				entries.push_back(std::move(entry));
+		left_out = count - entries.size();
+		if (entries.empty())
+			return reject("none of its textures can be used");
+		if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > HTS_INDEX_WORTH_MS)
+			write_hts_index(path, pack, entries, left_out);
+	}
+	if (left_out)
+		LOGW("Hi-res HTS %s: %zu of %u textures left out.\n", path.c_str(), left_out, count);
+	out.strings.reset(new std::string);
+	finish_cache_entries(path, std::move(entries), out);
+	return ReplacementLoadStatus::Loaded;
+}
+
+void ReplacementProvider::finish_cache_entries(const std::string &path, std::vector<Entry> entries, ParsedPackage &out)
+{
+	std::vector<uint64_t> ci4_keys;
+	for (auto &entry : entries)
+	{
+		entry.source_path = path;
+		if (entry.is_jabo)
+			continue;
+		entry.sampled_low32 = uint32_t(entry.checksum64);
+		entry.sampled_palette_crc = uint32_t(entry.checksum64 >> 32u);
+		entry.is_runtime_family_compat = true;
+		if (entry.formatsize == 2)
+			ci4_keys.push_back(entry.checksum64);
+	}
+	const uint64_t fingerprint = ci4_key_fingerprint(std::move(ci4_keys));
+	if (std::count(std::begin(HTS_ALTERNATIVE_CI4_KEY_PACKS), std::end(HTS_ALTERNATIVE_CI4_KEY_PACKS), fingerprint))
+		out.ci4_palette_keys = detail::HiresCI4PaletteKeys::Alternative;
+	out.entries = std::move(entries);
+}
+
+// The sizes of a folder pack's pictures, which stand in every file's header.
+// Kept beside the folder like the index of a .hts and under the same rules. It
+// belongs to the files by name; one replaced under its old name by a picture of
+// another size is noticed when it is decoded (read_folder_texture), and those
+// that could not be used are read again at every start.
+namespace
+{
+#pragma pack(push, 1)
+struct FolderIndexHeader
+{
+	char magic[4];
+	uint32_t version, count, names_hash, records_crc32;
+};
+struct FolderIndexRecord
+{
+	uint32_t width, height;
+};
+#pragma pack(pop)
+constexpr uint32_t FOLDER_INDEX_VERSION = 1;
+constexpr uint64_t FOLDER_MAX_FILE_BYTES = 256ull << 20;
+
+bool read_file(const std::string &path, size_t most, std::vector<uint8_t> &out)
+{
+	utf8::FileInfo info;
+	if (!utf8::file_info(path, info) || info.kind != utf8::FileInfo::Kind::File || info.size > FOLDER_MAX_FILE_BYTES)
+		return false;
+	std::ifstream file = utf8::open_input(path);
+	out.resize(size_t(std::min<uint64_t>(info.size, most)));
+	return file && read_exact(file, out);
+}
+
+bool read_picture_size(const std::string &path, detail::ImageFileInfo &info)
+{
+	std::vector<uint8_t> start;
+	if (!read_file(path, detail::IMAGE_FILE_HEADER_BYTES, start))
+		return false;
+	return detail::read_image_file_info(start.data(), start.size(), info) ||
+	       (detail::JpegDecoder::is_jpeg(start.data(), start.size()) && read_file(path, SIZE_MAX, start) &&
+	        detail::read_image_file_info(start.data(), start.size(), info));
+}
+
+// Whether a picture is of a kind the converter takes under such a name too.
+bool is_picture_of_its_pack(const detail::ImageFileInfo &info, bool is_jabo, bool indexed)
+{
+	using Format = detail::ImageFileFormat;
+	return info.indexed == indexed &&
+	       (is_jabo ? info.format != Format::Bmp : info.format == Format::Png || info.format == Format::Bmp);
+}
+
+// No size for a picture that cannot be used.
+FolderIndexRecord read_folder_texture_size(const std::string &root, const detail::FolderTexture &texture)
+{
+	detail::ImageFileInfo picture, alpha;
+	if (!read_picture_size(root + "/" + texture.file, picture) ||
+	    !is_picture_of_its_pack(picture, texture.is_jabo, texture.indexed) ||
+	    (!texture.is_jabo && uint64_t(picture.width) * picture.height < 4))
+		return {};
+	if (!texture.alpha.empty() &&
+	    (!read_picture_size(root + "/" + texture.alpha, alpha) || !is_picture_of_its_pack(alpha, false, false) ||
+	     alpha.width != picture.width || alpha.height != picture.height))
+		return {};
+	return { picture.width, picture.height };
+}
+
+bool read_folder_index(const std::string &path, const detail::TextureFolder &folder, std::vector<FolderIndexRecord> &sizes)
+{
+	std::ifstream file = utf8::open_input(path);
+	FolderIndexHeader header = {};
+	if (!file || !read_exact(file, header) || memcmp(header.magic, "PNGX", 4) != 0 ||
+	    header.version != FOLDER_INDEX_VERSION || header.count != folder.textures.size() ||
+	    header.names_hash != folder.names_hash)
+		return false;
+	std::vector<uint8_t> records(sizes.size() * sizeof(FolderIndexRecord));
+	if (!read_exact(file, records) || crc32(0, records.data(), uInt(records.size())) != header.records_crc32)
+		return false;
+	memcpy(sizes.data(), records.data(), records.size());
+	return std::all_of(sizes.begin(), sizes.end(), [](const FolderIndexRecord &size) {
+		return (!size.width && !size.height) || detail::image_file_size_ok(size.width, size.height);
+	});
+}
+}
+
+ReplacementLoadStatus ReplacementProvider::parse_folder(const std::string &path, const std::string &game,
+                                                        const std::atomic<bool> *cancel, ParsedPackage &out)
+{
+	const auto start = std::chrono::steady_clock::now();
+	detail::TextureFolder folder;
+	switch (folder.scan(path, game, cancel))
+	{
+	case detail::TextureFolder::Result::Found:
+		break;
+	case detail::TextureFolder::Result::TooLarge:
+		out.reason = "it has more files than a pack can have";
+		return ReplacementLoadStatus::Invalid;
+	default:
+		return ReplacementLoadStatus::NotFound;
+	}
+	if (folder.textures.size() > PHRB_MAX_ASSETS)
+	{
+		out.reason = format_reason("its texture count %zu exceeds the limit of %u", folder.textures.size(), PHRB_MAX_ASSETS);
+		return ReplacementLoadStatus::Invalid;
+	}
+
+	std::vector<FolderIndexRecord> sizes(folder.textures.size());
+	const auto index_path = pack_index_path(path);
+	const bool indexed = read_folder_index(index_path, folder, sizes);
+	// A picture that could not be used is looked at again: it may have been repaired under its name.
+	std::vector<size_t> unread;
+	for (size_t i = 0; i < sizes.size(); i++)
+		if (!indexed || !sizes[i].width)
+			unread.push_back(i);
+	if (!unread.empty())
+	{
+		std::atomic<bool> failed{false}, repaired{false};
+		read_on_threads(unread.size(), [&](size_t first) {
+			try
+			{
+				for (size_t i = first; i < unread.size() && !failed && !(cancel && *cancel); i += HTS_READ_THREADS)
+				{
+					auto &size = sizes[unread[i]];
+					size = read_folder_texture_size(path, folder.textures[unread[i]]);
+					if (size.width)
+						repaired = true;
+				}
+			}
+			catch (...)
+			{
+				failed = true;
+			}
+		});
+		if (cancel && *cancel)
+			return ReplacementLoadStatus::NotFound;
+		if (failed)
+		{
+			out.reason = "its textures cannot be read";
+			return ReplacementLoadStatus::Invalid;
+		}
+		const std::chrono::duration<double, std::milli> taken = std::chrono::steady_clock::now() - start;
+		if (indexed ? repaired.load() : taken.count() > HTS_INDEX_WORTH_MS)
+		{
+			const FolderIndexHeader header = { { 'P', 'N', 'G', 'X' }, FOLDER_INDEX_VERSION, uint32_t(sizes.size()), folder.names_hash,
+			                                   uint32_t(crc32(0, reinterpret_cast<const Bytef *>(sizes.data()),
+			                                                  uInt(sizes.size() * sizeof(sizes[0])))) };
+			write_beside_pack(index_path, &header, sizeof(header), sizes.data(), sizes.size() * sizeof(sizes[0]));
+		}
+	}
+
+	std::vector<Entry> entries;
+	std::vector<std::array<size_t, 2>> names;
+	std::set<std::tuple<uint64_t, uint64_t, uint16_t>> taken;
+	out.strings.reset(new std::string);
+	for (size_t i = 0; i < sizes.size(); i++)
+	{
+		const auto &texture = folder.textures[i];
+		// The first usable picture of a key counts.
+		if (!sizes[i].width || !taken.insert(std::make_tuple(texture.checksum64, texture.selector_checksum64, texture.formatsize)).second)
+			continue;
+		Entry entry = {};
+		entry.source_path = path;
+		entry.is_jabo = texture.is_jabo;
+		entry.checksum64 = texture.checksum64;
+		entry.selector_checksum64 = texture.selector_checksum64;
+		entry.formatsize = texture.formatsize;
+		entry.width = sizes[i].width;
+		entry.height = sizes[i].height;
+		entry.format = texture.indexed ? GL_COLOR_INDEX8_EXT : GL_RGBA8;
+		entry.texture_format = texture.indexed ? GL_COLOR_INDEX : GL_RGBA;
+		entry.pixel_type = GL_UNSIGNED_BYTE;
+		entry.opaque = texture.opaque;
+		names.push_back({ { out.strings->size(), 0 } });
+		out.strings->append(texture.file.c_str(), texture.file.size() + 1);
+		if (!texture.alpha.empty())
+		{
+			names.back()[1] = out.strings->size();
+			out.strings->append(texture.alpha.c_str(), texture.alpha.size() + 1);
+		}
+		entries.push_back(std::move(entry));
+	}
+	for (size_t i = 0; i < entries.size(); i++)
+	{
+		entries[i].file = out.strings->data() + names[i][0];
+		entries[i].alpha_file = names[i][1] ? out.strings->data() + names[i][1] : nullptr;
+	}
+	entries.erase(std::remove_if(entries.begin(), entries.end(), is_known_bad_image), entries.end());
+	if (entries.empty())
+	{
+		out.reason = "none of its textures can be used";
+		return ReplacementLoadStatus::Invalid;
+	}
+	finish_cache_entries(path, std::move(entries), out);
+	return ReplacementLoadStatus::Loaded;
+}
+
+// The pixels a conversion of the folder would have stored: RGBA8, or indices.
+bool ReplacementProvider::read_folder_texture(const Entry &entry, std::vector<uint8_t> &pixels)
+{
+	std::vector<uint8_t> file;
+	detail::ImageFileInfo info;
+	if (!read_file(entry.source_path + "/" + entry.file, SIZE_MAX, file) || !detail::decode_image_file(file, info, pixels))
+		return false;
+	if (info.width != entry.width || info.height != entry.height ||
+	    !is_picture_of_its_pack(info, entry.is_jabo, entry.texture_format == GL_COLOR_INDEX))
+	{
+		// Replaced under its old name since the sizes were noted: the next start reads them again.
+		utf8::remove_file(pack_index_path(entry.source_path));
+		return false;
+	}
+	if (info.indexed)
+		return true;
+	if (entry.alpha_file)
+	{
+		std::vector<uint8_t> alpha;
+		if (!read_file(entry.source_path + "/" + entry.alpha_file, SIZE_MAX, file) ||
+		    !detail::decode_image_file(file, info, alpha) || alpha.size() != pixels.size())
+			return false;
+		for (size_t i = 0; i < pixels.size(); i += 4)
+			pixels[i + 3] = alpha[i];
+	}
+	else if (entry.opaque)
+		for (size_t i = 3; i < pixels.size(); i += 4)
+			pixels[i] = 255;
+
+	// An intensity texture's alpha is its brightness; most tools save it opaque.
+	bool plain = (entry.formatsize & 0xff) == 4;
+	for (size_t i = 3; plain && i < pixels.size(); i += 4)
+		plain = pixels[i] >= 0xfe;
+	for (size_t i = 0; plain && i < pixels.size(); i += 4)
+		pixels[i + 3] = uint8_t((pixels[i] + pixels[i + 1] + pixels[i + 2]) / 3);
+	return true;
+}
+
+HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths, const std::atomic<bool> *cancel,
+                                  const std::string &game_name)
 {
 	HiresPackages packages;
 	auto &status = packages.status;
@@ -1815,10 +2709,11 @@ HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
 	packages.provider.reset(new ReplacementProvider);
 	auto &provider = *packages.provider;
 	provider.set_enabled(true);
+	provider.set_game_name(game_name);
 	for (const auto &path : cache_paths)
 	{
 		const auto previous_entries = provider.entry_count();
-		if (provider.load_cache_dir(path, true))
+		if (provider.load_cache_dir(path, true, cancel))
 			LOGI("Hi-res replacement cache loaded: %zu entries from %s\n",
 			     provider.entry_count() - previous_entries, path.c_str());
 		else if (!provider.rejected_path().empty())
@@ -1831,6 +2726,7 @@ HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
 	status.loaded_path = provider.loaded_path();
 	status.rejected_path = provider.rejected_path();
 	status.load_error = provider.load_error();
+	status.rejected_reason = provider.rejected_reason();
 	if (!status.rejected_path.empty())
 		status.state = HiresPackState::Rejected;
 	const auto outcome = detail::classify_hires_configure_outcome(true, first_path, provider.entry_count() != 0);

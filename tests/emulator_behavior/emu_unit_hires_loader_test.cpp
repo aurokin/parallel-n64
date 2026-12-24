@@ -1,5 +1,6 @@
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_loader.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -77,7 +78,7 @@ struct Rig
 	std::vector<uint32_t> decoded;
 	Loader loader;
 
-	Rig(uint32_t capacity, uint64_t budget, HiresLoadPolicy policy)
+	Rig(uint32_t capacity, uint64_t budget, HiresLoadPolicy policy, unsigned workers = 1)
 		: loader(status,
 		         { [this](uint32_t slot) { evicted.push_back(slot); },
 		           [this](uint32_t slot) { bound.push_back(slot); },
@@ -87,7 +88,7 @@ struct Rig
 				         return false;
 			         uploaded.push_back(slot);
 			         return true;
-		         })
+		         }, workers)
 	{
 		loader.reset(capacity, budget, policy);
 	}
@@ -145,10 +146,147 @@ void test_policy_parsing()
 }
 
 // The regression lanes' policy: the image is resident when the request returns.
+// Requests a key the way the renderer does: at the size the loader chooses.
+// Returns that size.
+unsigned load_sized(Rig &rig, uint32_t key, const std::vector<uint64_t> &sizes, uint64_t frame, Loader::Request *result = nullptr)
+{
+	const unsigned size = rig.loader.choose_size(key, sizes.data(), unsigned(sizes.size()), frame);
+	const auto request = rig.request(key, sizes[size], frame);
+	if (result)
+		*result = request;
+	return size;
+}
+
+void test_smaller_size_only_when_a_scene_does_not_fit()
+{
+	const std::vector<uint64_t> sizes = { 60, 15 };
+
+	// A scene change: the old image holds its room for a few frames, the new one
+	// waits for it and loads whole.
+	Rig change(8, 100, HiresLoadPolicy::Sync);
+	change.request(1, 60, 0);
+	Loader::Request request = {};
+	for (uint64_t frame = 1; frame < 8; frame++)
+	{
+		check(load_sized(change, 2, sizes, frame, &request) == 0 && request.slot == HiresInvalidSlot,
+		      "no smaller size while the old scene may still hold the room");
+	}
+	check(load_sized(change, 2, sizes, 8, &request) == 0 && request.resident && !change.status.outgrown,
+	      "the whole image loads once the old scene's has retired");
+
+	// The first image stays on the screen: the second has to shrink.
+	Rig full(8, 100, HiresLoadPolicy::Sync);
+	full.request(1, 60, 0);
+	for (uint64_t frame = 1; frame < 9; frame++)
+	{
+		full.loader.find(1, frame);
+		check(load_sized(full, 2, sizes, frame, &request) == 0 && request.slot == HiresInvalidSlot, "the wait");
+	}
+	full.loader.find(1, 9);
+	check(load_sized(full, 2, sizes, 9, &request) == 1 && request.resident && full.status.outgrown,
+	      "a smaller size loads when the budget is full of what is drawn");
+
+	// A slow animation draws its picture only now and then.
+	Rig animation(8, 100, HiresLoadPolicy::Sync);
+	animation.request(1, 60, 0);
+	unsigned size = 0;
+	for (uint64_t frame = 1; frame < 40; frame++)
+	{
+		animation.loader.find(1, frame);
+		if (frame % 16 == 0)
+			size = load_sized(animation, 2, sizes, frame, &request);
+	}
+	check(size == 1 && request.resident, "a picture drawn every sixteen frames shrinks too");
+
+	// An old refusal says nothing about the scene of now.
+	full.request(3, 60, 10);
+	for (uint64_t frame = 11; frame < 100; frame++)
+		full.loader.find(1, frame);
+	check(load_sized(full, 3, sizes, 100, &request) == 0 && request.slot == HiresInvalidSlot,
+	      "the wait starts again after a gap");
+
+	Rig huge(8, 50, HiresLoadPolicy::Sync);
+	check(load_sized(huge, 1, sizes, 0, &request) == 1 && request.resident && huge.status.outgrown,
+	      "an image larger than the budget shrinks without waiting");
+}
+
+void test_reduced_image_is_loaded_larger_when_there_is_room()
+{
+	const uint64_t sizes[] = { 60, 15 };
+	Gate gate;
+	Rig rig(8, 100, HiresLoadPolicy::Async);
+	const auto resident = [&](uint32_t slot) { return [&rig, slot]() { return rig.loader.resident(slot); }; };
+	const uint32_t other = rig.request(1, 60, 0).slot;
+	rig.pump_until(0, Unlimited, resident(other), "the other image loads");
+	const uint32_t small = rig.request(2, 15, 1).slot;
+	rig.pump_until(1, Unlimited, resident(small), "the reduced image loads");
+
+	rig.loader.find(2, HiresEnlargeUnusedFrames - 1);
+	check(rig.loader.choose_larger_size(2, sizes, 1, HiresEnlargeUnusedFrames - 1) == 1,
+	      "an image drawn not long ago keeps its room");
+	const uint64_t later = HiresEnlargeUnusedFrames;
+	rig.loader.find(2, later);
+	check(rig.loader.choose_larger_size(2, sizes, 1, later) == 0, "a long unused one gives it up");
+	const auto larger = rig.loader.enlarge(2, sizes[0], later, rig.decode(2, true, &gate));
+	check(larger.reserved_now && !larger.resident && larger.slot != small && rig.evicted == std::vector<uint32_t>({ other }),
+	      "the larger copy takes a slot of its own");
+	gate.wait_entered(1);
+	rig.loader.pump(later, Unlimited);
+	check(rig.loader.find(2, later + 1) == small && rig.loader.resident(small),
+	      "draws keep the smaller copy while the larger one loads");
+	check(rig.loader.choose_larger_size(2, sizes, 1, later + 1) == 1, "it is asked for once");
+	gate.release();
+	rig.pump_until(later + 1, Unlimited, resident(larger.slot), "the larger copy loads");
+	check(rig.loader.find(2, later + 2) == larger.slot, "then draws use the larger one");
+
+	// The smaller copy retires without taking the key with it.
+	rig.loader.find(2, later + 20);
+	check(rig.request(4, 40, later + 20).slot != HiresInvalidSlot && rig.evicted.back() == small &&
+	      rig.loader.find(2, later + 20) == larger.slot, "the retired copy leaves the key alone");
+}
+
+void test_larger_copy_leaves_room_for_newcomers()
+{
+	Rig rig(8, 100, HiresLoadPolicy::Sync);
+	const uint64_t sizes[] = { 30, 7 };
+	rig.request(1, 62, 0);
+	rig.request(2, 7, 0);
+	rig.loader.find(1, 1000);
+	rig.loader.find(2, 1000);
+	check(rig.loader.choose_larger_size(2, sizes, 1, 1000) == 1, "no better copy when it would fill the budget");
+	check(rig.request(3, 9, 1000).resident, "so an image that appears finds room");
+}
+
+void test_failed_larger_copy_leaves_the_smaller_one()
+{
+	Rig rig(8, 100, HiresLoadPolicy::Sync);
+	const uint64_t sizes[] = { 60, 15 };
+	const uint32_t small = rig.request(2, 15, 0).slot;
+	const auto larger = rig.loader.enlarge(2, 60, 1, rig.decode(2, false));
+	check(larger.slot == HiresInvalidSlot && rig.loader.find(2, 2) == small && rig.loader.resident(small),
+	      "the smaller copy stays in use");
+	check(rig.loader.choose_larger_size(2, sizes, 1, 3) == 1 && rig.loader.residency_policy().resident_bytes == 15,
+	      "the failed load is not repeated and holds no room");
+	check(rig.request(1, 100, 20).resident && rig.request(2, 15, 40).resident,
+	      "once evicted, the key loads again at a size that works");
+
+	Gate gate;
+	Rig drained(8, 100, HiresLoadPolicy::Async);
+	const uint32_t slot = drained.request(1, 15, 0).slot;
+	drained.pump_until(0, Unlimited, [&]() { return drained.loader.resident(slot); }, "the reduced image loads");
+	drained.loader.enlarge(1, 60, 1, drained.decode(1, true, &gate));
+	gate.wait_entered(1);
+	gate.release();
+	drained.loader.drain();
+	check(drained.loader.find(1, 2) == slot, "a drain returns the key to its smaller copy");
+}
+
 void test_sync_loads_inside_the_request()
 {
 	Rig rig(4, 1000, HiresLoadPolicy::Sync);
+	check(!rig.status.any_match(), "nothing has been asked for yet");
 	const auto first = rig.request(7, 100, 3);
+	check(rig.status.any_match(), "the pack matched something");
 	check(first.slot == 1 && first.resident && first.reserved_now, "a sync request returns a resident slot");
 	check(rig.uploaded == std::vector<uint32_t>({ 1 }) && rig.bound == std::vector<uint32_t>({ 1 }),
 	      "sync uploads and binds before the request returns");
@@ -233,6 +371,40 @@ void test_async_upload_budget_per_frame()
 	check(rig.uploaded == std::vector<uint32_t>({ 1, 2, 3, 4 }), "the first image of a frame is uploaded whatever its size");
 	check(rig.status.pending_frames_max == 3, "waiting frames are recorded per image");
 	gate.release();
+}
+
+// After a jump to another place the textures drawn now come before those only
+// the last place drew, however long those have waited.
+void test_async_decodes_what_is_drawn_now_first()
+{
+	Gate gate;
+	Rig rig(8, 0, HiresLoadPolicy::Async);
+	rig.request(1, 10, 0, true, &gate);
+	gate.wait_entered(1);
+	for (uint32_t key = 2; key <= 4; key++)
+		rig.request(key, 10, 0);
+	rig.request(5, 10, 3);
+	rig.loader.find(3, 3);
+	gate.release();
+	rig.pump_until(4, Unlimited, [&]() { return rig.uploaded.size() == 5; }, "everything asked for arrives");
+	check(rig.decoded == std::vector<uint32_t>({ 1, 3, 5, 2, 4 }), "newest wanted first, oldest request first among equals");
+}
+
+void test_several_workers()
+{
+	Gate gate;
+	Rig rig(8, 0, HiresLoadPolicy::Async, 3);
+	for (uint32_t key = 1; key <= 3; key++)
+		rig.request(key, 10, 0, true, &gate);
+	gate.wait_entered(3);
+	std::thread releaser([&]() {
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		gate.release();
+	});
+	rig.loader.drain();
+	releaser.join();
+	check(rig.decode_count() == 3 && rig.dropped.size() == 3 && rig.uploaded.empty(),
+	      "drain waits for every worker's decode and keeps none");
 }
 
 void test_async_pending_bytes_cap()
@@ -382,13 +554,17 @@ void test_resolution_is_independent_of_policy_and_timing()
 
 	const auto sync = run(Pace::Sync);
 	const auto prompt = run(Pace::AsyncPrompt);
-	const auto stalled = run(Pace::AsyncStalled);
+	auto stalled = run(Pace::AsyncStalled);
 
 	check(sync.resident_keys == std::set<uint32_t>({ 10, 11, 14, 16 }), "the script's settled images under sync");
 	check(prompt.resident_keys == sync.resident_keys && stalled.resident_keys == sync.resident_keys,
 	      "the settled resident set is the same under both policies and any worker pace");
-	check(prompt.decoded == sync.decoded && stalled.decoded == sync.decoded,
-	      "the same records are decoded, in the same order");
+	check(prompt.decoded == sync.decoded, "the same records are decoded, in the same order");
+	// A stalled worker takes the latest frame's jobs first.
+	std::sort(stalled.decoded.begin(), stalled.decoded.end());
+	auto any_order = sync.decoded;
+	std::sort(any_order.begin(), any_order.end());
+	check(stalled.decoded == any_order, "a stalled worker decodes the same records");
 	// A decode failure is known inside a sync request but only later under
 	// async, so compare the steps that do not ask for the failing key again.
 	for (size_t i = 0; i < script.size(); i++)
@@ -731,9 +907,15 @@ void test_settled_frames_present_what_sync_presents()
 int main()
 {
 	test_policy_parsing();
+	test_smaller_size_only_when_a_scene_does_not_fit();
+	test_reduced_image_is_loaded_larger_when_there_is_room();
+	test_larger_copy_leaves_room_for_newcomers();
+	test_failed_larger_copy_leaves_the_smaller_one();
 	test_sync_loads_inside_the_request();
 	test_async_reservation_is_neither_bound_nor_evictable();
 	test_async_upload_budget_per_frame();
+	test_async_decodes_what_is_drawn_now_first();
+	test_several_workers();
 	test_async_pending_bytes_cap();
 	test_async_failures_release_and_suppress_retries();
 	test_drain_with_jobs_in_flight();

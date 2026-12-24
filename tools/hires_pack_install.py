@@ -9,9 +9,11 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from hires_pack_common import JABO_STORAGE, LOOSE_PNG_STORAGE, resolve_legacy_cache_path
@@ -172,6 +174,24 @@ def prepare_install(args):
         "ident": ident, "target_path": str(target), "target_check": method,
         "forced": method == "forced", "other_packages": others,
     }
+
+
+@contextmanager
+def temporary_output_dir(install):
+    """A working folder on the disk that gets the pack, so that installing is a rename. The core ignores dotfiles."""
+    hires = Path(install["target_path"]).parent.parent
+    hires.mkdir(parents=True, exist_ok=True)
+    # A conversion that was killed leaves its folder; one touched within a day may belong to one that runs now.
+    for abandoned in hires.glob(".hts2phrb-*"):
+        with suppress(OSError):
+            if abandoned.stat().st_mtime < time.time() - 24 * 3600:
+                shutil.rmtree(abandoned, ignore_errors=True)
+    path = tempfile.mkdtemp(dir=hires, prefix=".hts2phrb-")
+    try:
+        yield path
+    finally:
+        # Windows keeps a file that is still open; the pack is installed all the same.
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def finish_install(report, install, replace=False):

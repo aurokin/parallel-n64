@@ -306,11 +306,12 @@ private:
 	{
 		unsigned width = 0, height = 0;
 		std::vector<std::vector<uint8_t>> levels;
-		// A zero-alpha texel carried RGB, which decoding cleared.
 	};
-	static bool build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded);
+	// Leaves out the `skip` largest levels.
+	static bool build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, HiresDecodedImage &decoded);
 	// Loader callbacks, on the drawing thread.
 	bool upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded);
+	void submit_hires_uploads();
 	void evict_hires_slot(uint32_t slot);
 	void bind_hires_slot(uint32_t slot);
 	void drop_hires_slot(uint32_t slot);
@@ -517,6 +518,8 @@ private:
 		Vulkan::ImageHandle image;
 		uint16_t repl_w = 0;
 		uint16_t repl_h = 0;
+		// How many of the replacement's largest levels were left out.
+		uint8_t skipped = 0;
 	};
 
 	struct HiresResources
@@ -532,10 +535,12 @@ private:
 	uint64_t hires_upload_bytes_per_frame = detail::HiresUploadBytesPerFrame;
 	uint64_t hires_frame = 0;
 	detail::HiresSettleTracker hires_settle;
+	// The uploads recorded since the last submission, if any.
+	Vulkan::CommandBufferHandle hires_upload_cmd;
 	unsigned hires_heap_index = 0;
 	bool hires_memory_budget_supported = false;
-	// Owns the slot table, the residency accounting and the decode worker.
-	// Declared last: its destructor waits for the worker, whose jobs read the
+	// Owns the slot table, the residency accounting and the decode workers.
+	// Declared last: its destructor waits for the workers, whose jobs read the
 	// provider but nothing else of this object.
 	detail::HiresLoader<HiresKey, HiresKeyHasher, HiresDecodedImage> hires_loader;
 };

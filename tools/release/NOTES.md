@@ -37,6 +37,15 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   - **Star Fox 64**: a few dropped pictures fewer.
   - **GoldenEye 007**: about 52 instead of 32.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
+- **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
+  of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
+  and start the game. A pack already in `Mupen64plus/cache` is found there. The
+  game starts without waiting for the pack, and a message names the pack in use.
+  A `.htc` pack is unpacked beside itself on its first start, which needs disk
+  space. Project64 (Jabo) packs work too; if none of the pack's folders has the
+  ROM's name, such as `SUPER MARIO 64`, put the pack into a folder with that name.
+- **Texture packs that need more memory than the budget** show some textures with
+  less detail instead of the game's own.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.
@@ -77,6 +86,7 @@ Reports from Windows and ARM are welcome.
   with a driver from late 2018 or later. On Linux, Intel graphics have them from
   Broadwell (2014) on. This comes from public driver reports, not from our own tests.
 - An installed `.phrb` texture pack is used without turning anything on.
+- An installed texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
   the CPU work. Heavy games may drop frames on slower devices. Parts of its

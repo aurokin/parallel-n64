@@ -17,6 +17,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <chrono>
 #include <future>
@@ -147,11 +148,18 @@ static detail::HiresPackageSelection hires_selection;
 
 static unsigned hires_messages_sent = 0;
 
-enum HiresMessage { PackLoaded, NoPack, PackRejected, GPUUnsupported, BudgetFull, ReadErrors, PackOverlap, PackNeedsRestart };
+enum HiresMessage { PackLoaded, NoPack, PackRejected, GPUUnsupported, BudgetFull, ReadErrors, PackOverlap, PackNeedsRestart, PackIndexing, PackUnmatched };
+
+// Frames a loaded pack has been in use without one of its textures being asked
+// for. Boot logos and menus are often missing from a pack, a whole minute of a
+// game is not.
+static unsigned hires_unmatched_frames = 0;
+constexpr unsigned HiresUnmatchedFramesLimit = 60 * 60;
 
 void reset_hires_messages()
 {
 	hires_messages_sent = 0;
+	hires_unmatched_frames = 0;
 }
 
 // Packs are on by default, so most sessions have none and that is no news.
@@ -176,10 +184,47 @@ static void hires_message_once(HiresMessage event, const char *text)
 	show_message(text);
 }
 
-// Only inspect immediate files of game-named directories. The root is listed
-// once, and all matching and ordering decisions remain in the MIT policy.
-static void read_hires_listing(const string &root, const string &ident, const string &gliden_name,
-                               vector<detail::HiresListingEntry> &listing)
+// The files below a pack directory, which may hold a whole extracted archive.
+// Its texture folders can have tens of thousands of files that no rule names
+// one by one, so of the pictures only the first of each sort is kept: one of
+// this game, one of another game, one of a Project64 pack, one that is no game
+// texture.
+static void read_hires_directory(const string &root, const string &below, unsigned depth, const string &game,
+                                 vector<string> &files, const std::atomic<bool> *cancel)
+{
+	vector<string> names;
+	utf8::list_directory(root + "/" + below, names);
+	bool seen[4] = {};
+	for (const auto &name : names)
+	{
+		if (cancel && *cancel)
+			return;
+		if (name[0] == '.')
+			continue;
+		const bool pack = detail::hires_has_suffix(name, ".phrb") || detail::hires_has_suffix(name, ".hts") ||
+		                  detail::hires_has_suffix(name, ".htc") || detail::hires_is_archive(name);
+		const bool md5 = detail::hires_is_md5_texture_name(name);
+		const bool texture = detail::hires_has_suffix(name, ".png") || detail::hires_has_suffix(name, ".dds") ||
+		                     detail::hires_has_suffix(name, ".bmp") || md5;
+		const unsigned sort = md5 ? 3 : !detail::hires_is_texture_name(name) ? 2 : detail::hires_is_texture_name(name, game) ? 0 : 1;
+		if (texture && seen[sort])
+			continue;
+		utf8::FileInfo info;
+		if (!utf8::file_info(root + "/" + below + name, info))
+			continue;
+		if (info.kind == utf8::FileInfo::Kind::Directory && depth > 1)
+			read_hires_directory(root, below + name + "/", depth - 1, game, files, cancel);
+		else if (info.kind == utf8::FileInfo::Kind::File && (pack || texture))
+		{
+			files.push_back(below + name);
+			seen[sort] = seen[sort] || texture;
+		}
+	}
+}
+
+// All matching and ordering decisions remain in the MIT policy.
+static void read_hires_listing(const string &root, const string &gliden_name, vector<detail::HiresListingEntry> &listing,
+                               const std::atomic<bool> *cancel)
 {
 	vector<string> entries;
 	utf8::list_directory(root, entries);
@@ -194,16 +239,8 @@ static void read_hires_listing(const string &root, const string &ident, const st
 		detail::HiresListingEntry item;
 		item.path = path;
 		item.directory = info.kind == utf8::FileInfo::Kind::Directory;
-		const auto name = detail::hires_ascii_fold(entry);
-		if (item.directory &&
-		    (name == detail::hires_ascii_fold(ident) || name == detail::hires_ascii_fold(gliden_name)))
-		{
-			vector<string> children;
-			utf8::list_directory(path, children);
-			for (auto &child : children)
-				if (child[0] != '.' && utf8::is_file(path + "/" + child))
-					item.files.push_back(std::move(child));
-		}
+		if (item.directory)
+			read_hires_directory(path, "", detail::HIRES_LISTING_DEPTH, detail::hires_ascii_fold(gliden_name), item.files, cancel);
 		listing.push_back(std::move(item));
 	}
 }
@@ -216,30 +253,37 @@ struct PackageSearch
 
 // Which files belong to this game; reads directories, not packages.
 static detail::HiresPackageSelection select_hires_files(const string &system_dir, const string &ident,
-                                                        const string &gliden_name, const string &override_path)
+                                                        const string &gliden_name, const string &override_path,
+                                                        const std::atomic<bool> *cancel = nullptr)
 {
 	auto selection = detail::resolve_hires_cache_path(true, system_dir, ident,
 	                                             gliden_name, override_path.c_str(), {});
 	if (selection.paths.empty() && !system_dir.empty() && !ident.empty())
 	{
 		vector<detail::HiresListingEntry> listing;
-		read_hires_listing(system_dir + "/parallel-n64/hires", ident, gliden_name, listing);
+		read_hires_listing(system_dir + "/parallel-n64/hires", gliden_name, listing, cancel);
 		selection = detail::resolve_hires_cache_path(true, system_dir, ident,
 		                                             gliden_name, override_path.c_str(), listing);
 		for (const auto &source : detail::hires_legacy_sources(system_dir, gliden_name))
 		{
 			if (source.directory ? utf8::is_directory(source.path) : utf8::is_file(source.path))
-				selection.unconverted.push_back(source.path);
+			{
+				const bool readable = !detail::hires_ident_is_shared(ident, gliden_name);
+				(readable && selection.paths.empty() ? selection.paths : selection.unconverted).push_back(source.path);
+			}
 		}
 	}
 	return selection;
 }
 
-static PackageSearch find_hires_packages(string system_dir, string ident, string gliden_name, string override_path)
+static PackageSearch find_hires_packages(string system_dir, string ident, string gliden_name, string override_path,
+                                         const std::atomic<bool> *cancel = nullptr, std::atomic<bool> *found = nullptr)
 {
 	PackageSearch result;
-	result.selection = select_hires_files(system_dir, ident, gliden_name, override_path);
-	result.packages = load_hires_packages(result.selection.paths);
+	result.selection = select_hires_files(system_dir, ident, gliden_name, override_path, cancel);
+	if (found)
+		*found = !result.selection.paths.empty();
+	result.packages = load_hires_packages(result.selection.paths, cancel, gliden_name);
 	return result;
 }
 
@@ -254,6 +298,9 @@ static void apply_hires_search(PackageSearch result)
 		log_cb(RETRO_LOG_WARN, "Hi-res near miss (not loaded): %s; expected ident=%s.\n", path.c_str(), hires_ident.c_str());
 	for (const auto &path : hires_selection.unconverted)
 		log_cb(RETRO_LOG_INFO, "Hi-res unconverted pack: %s.\n", path.c_str());
+	for (const auto &path : hires_selection.archives)
+		log_cb(RETRO_LOG_INFO, "Hi-res pack still in an archive: %s.\n", path.c_str());
+	hires_unmatched_frames = 0;
 	frontend->apply_hires_packages(std::move(result.packages), hires_memory_mb);
 	if (frontend->get_hires_pack_status().state == HiresPackState::Loaded)
 		log_cb(RETRO_LOG_INFO, "Hi-res textures enabled (path=%s, filter=%u).\n",
@@ -273,7 +320,8 @@ static void show_hires_status()
 		std::snprintf(message, sizeof(message), "Hi-res textures: %s not loaded (%s)",
 		              detail::hires_path_filename(pack.rejected_path).c_str(),
 		              pack.load_error == ReplacementLoadStatus::UnsupportedVersion ?
-		                  "unsupported PHRB version; reconvert the pack or use a newer core" : "unreadable or damaged");
+		                  "unsupported PHRB version; reconvert the pack or use a newer core" :
+		              pack.rejected_reason.empty() ? "unreadable or damaged" : pack.rejected_reason.c_str());
 		hires_message_once(PackRejected, message);
 	}
 	if (pack.state == HiresPackState::Loaded)
@@ -281,9 +329,11 @@ static void show_hires_status()
 		const string budget = residency.budget ?
 		    std::to_string(residency.budget / (1024 * 1024)) + " MB memory budget" : "unlimited memory budget";
 		const auto count = pack.packages.size();
-		const auto name = hires_ident.empty() ? detail::hires_path_filename(pack.loaded_path) : hires_ident;
-		std::snprintf(message, sizeof(message), "Hi-res textures: %zu pack%s for %s - %zu texture%s, %s",
-		              count, count == 1 ? "" : "s", name.c_str(), pack.entries,
+		const auto folder = pack.loaded_path.substr(0, pack.loaded_path.find_last_of("/\\"));
+		const auto others = count > 1 ? " and " + std::to_string(count - 1) + " more" : string();
+		std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\"%s from folder \"%s\" - %zu texture%s, %s",
+		              detail::hires_path_filename(pack.loaded_path).c_str(), others.c_str(),
+		              detail::hires_path_filename(folder).c_str(), pack.entries,
 		              pack.entries == 1 ? "" : "s", budget.c_str());
 		hires_message_once(PackLoaded, message);
 		for (const auto &package : pack.packages)
@@ -296,12 +346,20 @@ static void show_hires_status()
 				hires_message_once(PackOverlap, message);
 				break;
 			}
+		if (!residency.any_match() && ++hires_unmatched_frames == HiresUnmatchedFramesLimit)
+		{
+			std::snprintf(message, sizeof(message), "Hi-res textures: none of the textures in \"%s\" has matched this game yet. The pack may be for another game or version.",
+			              detail::hires_path_filename(pack.loaded_path).c_str());
+			hires_message_once(PackUnmatched, message);
+			log_cb(RETRO_LOG_WARN, "Hi-res pack in use for %u frames without a match: %s.\n", hires_unmatched_frames, pack.loaded_path.c_str());
+		}
 	}
 	else if (pack.state == HiresPackState::NotFound)
 	{
 		const char *override_path = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
 		const bool set_up = (override_path && *override_path) || !hires_selection.different_game.empty() ||
-		                    !hires_selection.near_misses.empty() || !hires_selection.unconverted.empty();
+		                    !hires_selection.near_misses.empty() || !hires_selection.unconverted.empty() ||
+		                    !hires_selection.archives.empty() || !hires_selection.unnamed.empty();
 		if (!set_up && !hires_enabled_live)
 			return;
 		if (override_path && *override_path)
@@ -313,8 +371,15 @@ static void show_hires_status()
 			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" was not loaded. This game's folder must be named \"%s\".",
 			              detail::hires_path_filename(hires_selection.near_misses.front()).c_str(), hires_ident.c_str());
 		else if (!hires_selection.unconverted.empty())
-			std::snprintf(message, sizeof(message), "Hi-res textures: found an unconverted pack (%s). Run python3 tools/hts2phrb.py --cache <pack> --rom <ROM> --install <system dir>.",
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. If the pack also comes as .hts, .htc or picture files, use those; tools/hts2phrb.py converts others.",
 			              detail::hires_path_filename(hires_selection.unconverted.front()).c_str());
+		// Before the archives: one of them may be what this folder came out of.
+		else if (!hires_selection.unnamed.empty())
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" does not say which game it is for. If it is for this one, name its folder \"%s\".",
+			              detail::hires_path_filename(hires_selection.unnamed.front()).c_str(), hires_ident.c_str());
+		else if (!hires_selection.archives.empty())
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is still an archive. Extract it where it is and start the game again.",
+			              detail::hires_path_filename(hires_selection.archives.front()).c_str());
 		else if (hires_ident.empty())
 			std::snprintf(message, sizeof(message), "Hi-res textures: this ROM has no name or game code in its header.");
 		else
@@ -324,9 +389,9 @@ static void show_hires_status()
 	}
 	else if (pack.state == HiresPackState::Unsupported)
 		hires_message_once(GPUUnsupported, "Hi-res textures: the graphics card cannot show them. It has too little free memory or lacks a feature they need.");
-	if (residency.refused_saturated)
+	if (residency.outgrown)
 	{
-		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show at original resolution. Raise \"Texture Pack Memory\".",
+		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show in lower or original resolution. Raise \"Texture Pack Memory\".",
 		              (unsigned long long)(residency.budget / (1024 * 1024)));
 		hires_message_once(BudgetFull, message);
 	}
@@ -480,11 +545,39 @@ void begin_frame()
 
 static bool configured_hires_textures;
 
-// A mid-game search owns its inputs and never touches the renderer. Keep at
-// most one in flight, even if the option changes again before it completes.
+// A search owns its inputs and never touches the renderer. Keep at most one in
+// flight, even if the option changes again before it completes. Setting
+// `cancel_search` makes the one in flight end soon, for a close that must wait
+// for it.
 static future<PackageSearch> pending_search;
+static std::atomic<bool> cancel_search{false};
+// The search in flight has files for this game and is reading them.
+static std::atomic<bool> search_found_pack{false};
 static bool discard_search;
 static unique_ptr<PackageSearch> indexed_pack;
+
+// How long a starting game waits for its pack. Most packs are ready well
+// within it and show from the first frame; the first start with a large .hts
+// on a slow disk plays on and gets its textures when they are ready.
+constexpr auto HiresStartupWait = chrono::milliseconds(250);
+
+static void start_hires_search(const char *override_path)
+{
+	cancel_search = false;
+	search_found_pack = false;
+	// Where no thread can be started the search runs when it is asked for,
+	// which is why a search that is not timed out counts as ready below.
+	pending_search = std::async(std::launch::async | std::launch::deferred, find_hires_packages, hires_cache_path, hires_ident,
+	                            hires_gliden_name, string(override_path ? override_path : ""), &cancel_search, &search_found_pack);
+}
+
+static void stop_hires_search()
+{
+	cancel_search = true;
+	pending_search = {};
+	discard_search = false;
+	indexed_pack.reset();
+}
 
 static void configure_hires(bool startup)
 {
@@ -553,16 +646,25 @@ static void configure_hires(bool startup)
 	if (!hires_capabilities_ok)
 	{
 		discard_search = pending_search.valid();
+		cancel_search = true;
 		indexed_pack.reset();
 		frontend->apply_hires_packages({}, hires_memory_mb);
 		note_hires_dump_scope();
 	}
 	else if (startup)
-		apply_hires_search(find_hires_packages(hires_cache_path, hires_ident, hires_gliden_name,
-		                                      override_path ? override_path : ""));
+	{
+		start_hires_search(override_path);
+		// A synchronous run must show the same textures on the same frames
+		// every time, so there the pack is always complete at the start.
+		const bool wait = detail::parse_hires_load_policy(getenv("PARALLEL_RDP_HIRES_LOAD"),
+		                                                  detail::HiresDefaultLoadPolicy) == detail::HiresLoadPolicy::Sync;
+		if (wait || pending_search.wait_for(HiresStartupWait) != future_status::timeout)
+			apply_hires_search(pending_search.get());
+		else
+			log_cb(RETRO_LOG_INFO, "Hi-res pack search continues in the background.\n");
+	}
 	else if (!pending_search.valid())
-		pending_search = std::async(std::launch::async, find_hires_packages, hires_cache_path,
-		                            hires_ident, hires_gliden_name, string(override_path ? override_path : ""));
+		start_hires_search(override_path);
 	frontend->set_hires_filter(hires_filter);
 }
 
@@ -575,7 +677,7 @@ static void update_live_hires()
 		hires_enabled_live = hires_textures;
 		configure_hires(false);
 	}
-	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) == future_status::ready)
+	if (pending_search.valid() && pending_search.wait_for(chrono::seconds(0)) != future_status::timeout)
 	{
 		auto result = pending_search.get();
 		if (discard_search)
@@ -589,6 +691,8 @@ static void update_live_hires()
 		else
 			indexed_pack.reset(new PackageSearch(std::move(result)));
 	}
+	else if (pending_search.valid() && !discard_search && search_found_pack)
+		hires_message_once(PackIndexing, "Hi-res textures: reading the pack. The textures appear when that is done.");
 	// Keying under the RDRAM guard needs the emulation thread, and which thread
 	// processes commands is settled when the renderer starts.
 	if (indexed_pack && indexed_pack->packages.provider && rdram_guard_enabled() && !hires_keying_inline)
@@ -846,9 +950,7 @@ void deinit()
 	rdram_guard_set_renderer(nullptr);
 	stop_hires_dump();
 	hires_dump_scope_notice = {};
-	pending_search = {};
-	discard_search = false;
-	indexed_pack.reset();
+	stop_hires_search();
 	auto timing = save_timing.report();
 	if (!timing.empty())
 	{

@@ -151,6 +151,16 @@ int main()
 	check(admit(100, 0).reason == HiresAdmission::Admitted, "initial load");
 	check(admit(1, 0).reason == HiresAdmission::Saturated, "budget refusal before decode");
 	check(admit(101, 0).reason == HiresAdmission::TooLarge, "oversized refusal before decode");
+	// Asking whether an image would fit answers as admitting it would, without
+	// evicting anything.
+	policy.reset(3, 100);
+	evicted.clear();
+	check(admit(60, 0).slot == 1, "image that fills most of the budget");
+	check(policy.fits(40, 0) && !policy.fits(41, 0), "only what is free counts while the image is in use");
+	check(!policy.fits(41, 7) && policy.fits(41, 8) && policy.fits(100, 8) && !policy.fits(101, 8),
+	      "an image unused long enough counts as free");
+	check(evicted.empty() && policy.resident_bytes == 60, "asking evicts nothing");
+
 	policy.reset(3, 100);
 	policy.release(policy.reserve(70, 0, evict).slot);
 	check(policy.resident_bytes == 0 && policy.resident_count == 0 && policy.reserved_count == 0,

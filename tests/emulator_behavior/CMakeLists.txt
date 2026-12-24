@@ -619,9 +619,18 @@ add_test(NAME emu.unit.hires_game_ident
     "$<TARGET_FILE:emu_unit_hires_cache_path_test>"
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/hires_game_ident.json")
 
+add_executable(emu_unit_utf8_file_test
+  emu_unit_utf8_file_test.cpp
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/utf8_file.cpp"
+)
+target_include_directories(emu_unit_utf8_file_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_utf8_file_test PRIVATE cxx_std_11)
+add_test(NAME emu.unit.utf8_file COMMAND emu_unit_utf8_file_test)
+
 add_executable(emu_unit_texture_replacement_provider_test
   emu_unit_texture_replacement_provider_test.cpp
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.cpp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/utf8_file.cpp"
   # LOGI/LOGW/LOGE route through Util::interface_log.
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util/logging.cpp"
 )
@@ -864,7 +873,10 @@ set_tests_properties(emu.support.upscaling_fit_override_test_only PROPERTIES SKI
 # Texture dump (ADR-0038): names, decode, directories and the writer without a
 # GPU; then dump, edit, convert with hts2phrb and reload through the renderer on
 # lavapipe. The round trip skips without lavapipe.
-add_executable(emu_unit_hires_dump_test emu_unit_hires_dump_test.cpp)
+add_executable(emu_unit_hires_dump_test
+  emu_unit_hires_dump_test.cpp
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/utf8_file.cpp"
+)
 target_include_directories(emu_unit_hires_dump_test PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_features(emu_unit_hires_dump_test PRIVATE cxx_std_17)
 target_link_libraries(emu_unit_hires_dump_test PRIVATE Threads::Threads z)

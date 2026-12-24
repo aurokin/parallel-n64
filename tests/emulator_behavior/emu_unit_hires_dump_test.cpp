@@ -169,9 +169,9 @@ static void test_writer(const std::string &root)
 	{
 		HiresDumpWriter writer(dir, "GAME");
 		writer.wait_idle();
-		check(!hires_dump_is_directory(root + "/a"), "nothing is created before the first texture");
+		check(!utf8::is_directory(root + "/a"), "nothing is created before the first texture");
 	}
-	check(!hires_dump_is_directory(root + "/a"), "a writer that wrote nothing leaves no directory");
+	check(!utf8::is_directory(root + "/a"), "a writer that wrote nothing leaves no directory");
 
 	check(hires_dump_make_directories(dir), "mkdir -p");
 	{

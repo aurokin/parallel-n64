@@ -160,7 +160,7 @@ int phase_dump(CommandProcessor &cp, uint8_t *rdram, const std::string &root)
 
 	draw(cp, 0x200000);
 	const auto off = scan(cp, 0x200000);
-	if (detail::hires_dump_is_directory(root + "/parallel-n64"))
+	if (utf8::is_directory(root + "/parallel-n64"))
 		fail("the dump-off draw created the dump directory");
 
 	{

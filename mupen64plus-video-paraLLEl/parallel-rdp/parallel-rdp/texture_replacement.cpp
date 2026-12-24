@@ -3,6 +3,7 @@
 #include "texture_replacement.hpp"
 #include "rdp_hires_picture_copy.hpp"
 #include "rdp_hires_runtime_policy.hpp"
+#include "utf8_file.hpp"
 #include "logging.hpp"
 #include <algorithm>
 #include <functional>
@@ -10,12 +11,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
 #include <fstream>
 #include <map>
 #include <new>
 #include <tuple>
-#include <sys/stat.h>
 #include <zlib.h>
 
 namespace RDP
@@ -478,22 +477,12 @@ bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
 	const auto previous_entries = entries_.size();
 
 	std::vector<std::string> files;
-	DIR *dir = opendir(path.c_str());
-	if (dir)
+	std::vector<std::string> names;
+	if (utf8::list_directory(path, names))
 	{
-		for (;;)
-		{
-			dirent *ent = readdir(dir);
-			if (!ent)
-				break;
-			if (ent->d_name[0] == '.')
-				continue;
-			const std::string name = ent->d_name;
-			if (!is_phrb_cache_path(name))
-				continue;
-			files.push_back(path + "/" + name);
-		}
-		closedir(dir);
+		for (const auto &name : names)
+			if (name[0] != '.' && is_phrb_cache_path(name))
+				files.push_back(path + "/" + name);
 	}
 	else if (is_phrb_cache_path(path))
 	{
@@ -1297,7 +1286,7 @@ bool ReplacementProvider::read_blob(const Entry &entry, std::vector<uint8_t> &bl
 		return true;
 	}
 
-	std::ifstream file(entry.source_path, std::ifstream::in | std::ifstream::binary);
+	std::ifstream file = utf8::open_input(entry.source_path);
 	if (!file.good())
 		return false;
 
@@ -1555,7 +1544,7 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 		return ReplacementLoadStatus::Invalid;
 	};
 
-	std::ifstream file(path, std::ios::binary);
+	std::ifstream file = utf8::open_input(path);
 	if (!file)
 		return errno == ENOENT ? ReplacementLoadStatus::NotFound : reject("the file cannot be opened");
 

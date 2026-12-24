@@ -11,19 +11,15 @@
 // first write, so an enabled dump that meets no texture creates nothing.
 
 #include "parallel-rdp/parallel-rdp/rdp_hires_dump.hpp"
+#include "parallel-rdp/parallel-rdp/utf8_file.hpp"
 #include <condition_variable>
 #include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <string>
-#include <sys/stat.h>
 #include <thread>
 #include <vector>
 #include <zlib.h>
-#ifdef _WIN32
-#include <direct.h>
-#endif
 
 namespace RDP
 {
@@ -74,18 +70,6 @@ inline std::vector<uint8_t> encode_png_rgba8(uint32_t width, uint32_t height, co
 	return png;
 }
 
-inline bool hires_dump_path_exists(const std::string &path)
-{
-	struct stat info;
-	return stat(path.c_str(), &info) == 0;
-}
-
-inline bool hires_dump_is_directory(const std::string &path)
-{
-	struct stat info;
-	return stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
-}
-
 // mkdir -p. True when the directory exists afterwards.
 inline bool hires_dump_make_directories(const std::string &path)
 {
@@ -94,15 +78,10 @@ inline bool hires_dump_make_directories(const std::string &path)
 		if (i < path.size() && path[i] != '/' && path[i] != '\\')
 			continue;
 		const std::string prefix = path.substr(0, i);
-		if (hires_dump_is_directory(prefix))
-			continue;
-#ifdef _WIN32
-		_mkdir(prefix.c_str());
-#else
-		mkdir(prefix.c_str(), 0777);
-#endif
+		if (!utf8::is_directory(prefix))
+			utf8::make_directory(prefix);
 	}
-	return hires_dump_is_directory(path);
+	return utf8::is_directory(path);
 }
 }
 
@@ -196,7 +175,8 @@ private:
 		if (name.empty())
 			return -1;
 		const std::string path = dir + "/" + name;
-		if (detail::hires_dump_path_exists(path))
+		utf8::FileInfo existing;
+		if (utf8::file_info(path, existing))
 			return 0;
 		if (!directory_ready && !(directory_ready = detail::hires_dump_make_directories(dir)))
 			return -1;
@@ -206,13 +186,14 @@ private:
 		// Written beside its final name and renamed, so a reader never sees a
 		// partial PNG under a key's name.
 		const std::string temporary = path + ".part";
-		FILE *file = fopen(temporary.c_str(), "wb");
+		std::ofstream file = utf8::open_output(temporary);
 		if (!file)
 			return -1;
-		const bool ok = fwrite(png.data(), 1, png.size(), file) == png.size();
-		if (fclose(file) != 0 || !ok || rename(temporary.c_str(), path.c_str()) != 0)
+		file.write(reinterpret_cast<const char *>(png.data()), std::streamsize(png.size()));
+		file.close();
+		if (!file || !utf8::rename_file(temporary, path))
 		{
-			remove(temporary.c_str());
+			utf8::remove_file(temporary);
 			return -1;
 		}
 		return 1;

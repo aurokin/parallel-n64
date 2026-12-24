@@ -13,6 +13,7 @@
 #include "z64.h"
 #include "parallel-rdp/parallel-rdp/rdp_hires_runtime_policy.hpp"
 #include "parallel-rdp/parallel-rdp/rdp_hires_capability_policy.hpp"
+#include "parallel-rdp/parallel-rdp/utf8_file.hpp"
 #include <assert.h>
 #include <stdlib.h>
 #include <algorithm>
@@ -20,8 +21,6 @@
 #include <chrono>
 #include <future>
 #include <cstdio>
-#include <dirent.h>
-#include <sys/stat.h>
 
 using namespace Vulkan;
 using namespace std;
@@ -159,40 +158,31 @@ static void hires_message_once(HiresMessage event, const char *text)
 static void read_hires_listing(const string &root, const string &ident, const string &gliden_name,
                                vector<detail::HiresListingEntry> &listing)
 {
-	DIR *dir = opendir(root.c_str());
-	if (!dir)
-		return;
-	while (auto *entry = readdir(dir))
+	vector<string> entries;
+	utf8::list_directory(root, entries);
+	for (const auto &entry : entries)
 	{
-		if (entry->d_name[0] == '.')
+		if (entry[0] == '.')
 			continue;
-		const string path = root + "/" + entry->d_name;
-		struct stat info;
-		if (stat(path.c_str(), &info) != 0 || (!S_ISDIR(info.st_mode) && !S_ISREG(info.st_mode)))
+		const string path = root + "/" + entry;
+		utf8::FileInfo info;
+		if (!utf8::file_info(path, info) || info.kind == utf8::FileInfo::Kind::Other)
 			continue;
 		detail::HiresListingEntry item;
 		item.path = path;
-		item.directory = S_ISDIR(info.st_mode);
-		const auto name = detail::hires_ascii_fold(entry->d_name);
+		item.directory = info.kind == utf8::FileInfo::Kind::Directory;
+		const auto name = detail::hires_ascii_fold(entry);
 		if (item.directory &&
 		    (name == detail::hires_ascii_fold(ident) || name == detail::hires_ascii_fold(gliden_name)))
 		{
-			if (DIR *children = opendir(path.c_str()))
-			{
-				while (auto *child = readdir(children))
-				{
-					if (child->d_name[0] == '.')
-						continue;
-					const auto child_path = path + "/" + child->d_name;
-					if (stat(child_path.c_str(), &info) == 0 && S_ISREG(info.st_mode))
-						item.files.emplace_back(child->d_name);
-				}
-				closedir(children);
-			}
+			vector<string> children;
+			utf8::list_directory(path, children);
+			for (auto &child : children)
+				if (child[0] != '.' && utf8::is_file(path + "/" + child))
+					item.files.push_back(std::move(child));
 		}
 		listing.push_back(std::move(item));
 	}
-	closedir(dir);
 }
 
 struct PackageSearch
@@ -215,9 +205,7 @@ static detail::HiresPackageSelection select_hires_files(const string &system_dir
 		                                             gliden_name, override_path.c_str(), listing);
 		for (const auto &source : detail::hires_legacy_sources(system_dir, gliden_name))
 		{
-			struct stat info;
-			if (stat(source.path.c_str(), &info) == 0 &&
-			    (source.directory ? S_ISDIR(info.st_mode) : S_ISREG(info.st_mode)))
+			if (source.directory ? utf8::is_directory(source.path) : utf8::is_file(source.path))
 				selection.unconverted.push_back(source.path);
 		}
 	}

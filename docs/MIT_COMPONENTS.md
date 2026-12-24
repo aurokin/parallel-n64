@@ -55,6 +55,8 @@ files that contain local modifications.
 | `parallel-rdp/texture_keying.hpp` | `7b1e276f` |
 | `parallel-rdp/texture_replacement.cpp` | `8d5f2d40` |
 | `parallel-rdp/texture_replacement.hpp` | `8d5f2d40` |
+| `parallel-rdp/utf8_file.cpp` | Files under UTF-8 paths (2026-12-24) |
+| `parallel-rdp/utf8_file.hpp` | Files under UTF-8 paths (2026-12-24) |
 
 The generated `parallel-rdp/shaders/slangmosh.hpp` is not an entirely local
 source file; it embeds upstream and local shaders. It receives no new SPDX

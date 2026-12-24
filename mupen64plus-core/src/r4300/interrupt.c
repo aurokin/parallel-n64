@@ -864,6 +864,7 @@ static unsigned run_idle_private(void)
    /* Budget the regular schedule grants by the last of those wakes. */
    initial_ticks = 4 * (now - sp->last_count) + sp->phase;
    maximum = (initial_ticks + 4 * ahead[steps]) / 3;
+   rsp_grant(sp, initial_ticks);
    consumed = rsp.runPrivate(maximum);
    if (consumed != maximum)
    {

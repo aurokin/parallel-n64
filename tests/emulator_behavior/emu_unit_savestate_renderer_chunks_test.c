@@ -18,6 +18,7 @@
 #include "r4300/cp0.h"
 #include "r4300/cp1.h"
 #include "r4300/tlb.h"
+#include "ri/rdram_bus.h"
 #include "rsp/rsp_state.h"
 #undef NDEBUG
 #include <assert.h>
@@ -232,7 +233,12 @@ int main(void)
 
     g_dev.sp.timeslice = 1;
     data = save_exact(&size);
-    assert(size == size4 + 24 + 12 + SAVESTATE_LIVE_RDP_PAYLOAD);
+    assert(size == size4 + 24 + 12 + SAVESTATE_LIVE_RDP_PAYLOAD + 12 + RDRAM_BUS_SAVE_SIZE);
+    /* The RSP's DMA on the RDRAM bus, last before PRIQ. */
+    {
+        const unsigned char* bus = data + size - SAVESTATE_IRQ_CHUNK_SIZE - 12 - RDRAM_BUS_SAVE_SIZE;
+        assert(memcmp(bus, "PRRB", 4) == 0 && le32(bus + 4) == 2 && le32(bus + 8) == RDRAM_BUS_SAVE_SIZE);
+    }
     assert(savestates_load_m64p(data, size));
     assert(live_loaded && live_loaded[0] == 0x75 && live_loaded[SAVESTATE_LIVE_RDP_PAYLOAD - 1] == 0x75);
     free(data);

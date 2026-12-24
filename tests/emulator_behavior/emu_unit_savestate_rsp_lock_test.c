@@ -377,6 +377,32 @@ int main(void)
         assert(size2 == size && memcmp(again, data, size) == 0);
         free(again);
 
+        /* The RSP is a slice behind the machine, for which an SP DMA and the
+         * one behind it are over. It still finds both busy after loading. */
+        {
+            const mclock_t behind = mclock_from_count(48) + 2, end = master_clock_now() - 3;
+            struct rdram_bus *bus = &g_dev.ri.bus, saved;
+            mclock_t at;
+
+            g_dev.sp.phase = 2;
+            g_dev.sp.last_count = cp0[CP0_COUNT_REG] - 48;
+            rdram_bus_reset(bus);
+            bus->sp_from = end - 900;
+            bus->sp_until = end - mclock_from_rcp(RDRAM_BUS_SP_SETUP);
+            bus->sp_queued = bus->sp_until - 90;
+            saved = *bus;
+            free(data);
+            data = save(&size);
+            rdram_bus_reset(bus);
+            g_dev.sp.active = g_dev.sp.phase = g_dev.sp.last_count = 0;
+            assert(savestates_load_m64p(data, size));
+            assert(rdram_bus_sp_busy(bus, end - 1) && rdram_bus_sp_full(bus, end - 91));
+            for (at = master_clock_now() - behind; at <= master_clock_now(); at++)
+                assert(rdram_bus_sp_busy(bus, at) == rdram_bus_sp_busy(&saved, at) &&
+                       rdram_bus_sp_full(bus, at) == rdram_bus_sp_full(&saved, at));
+            assert(bus->sp_from == saved.sp_from);
+        }
+
         machine_time_apply(&g_dev, &plain);
         assert(!g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time);
         pc = 0x80000400;

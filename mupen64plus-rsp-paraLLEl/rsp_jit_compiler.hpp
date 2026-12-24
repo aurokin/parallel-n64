@@ -163,6 +163,8 @@ private:
 	std::vector<ChargeHead> *const heads;
 	// Stall timing: whether a straight run begins at the instruction.
 	bool head[MAX_REGION] = {};
+	// Stall timing: reads of the DMA bits, which end a run.
+	bool clock_read[MAX_REGION] = {};
 	// Heads whose run the code that falls into them has paid for.
 	bool paid[MAX_REGION] = {};
 	// Heads at a delay slot that also pay for the run at the branch target.

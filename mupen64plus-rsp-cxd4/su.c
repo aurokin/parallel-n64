@@ -24,7 +24,7 @@
 u32 inst_word;
 int cxd4_budgeted;
 int cxd4_delay_pending;
-static unsigned remaining;
+static unsigned remaining, granted;
 int cxd4_task_budget = 0x7fffffff; /* RSP_TASK_UNLIMITED */
 
 /* With stall timing a slice's budget is RSP clocks and each instruction
@@ -87,6 +87,12 @@ void SP_CP0_MF(unsigned int rt, unsigned int rd)
     SR[rt] = value;
     SR[zero] = 0x00000000;
     if (cxd4_budgeted) {
+        if (rd >= 4 && rd <= 6 && GET_RSP_INFO(DmaStatus)) {
+            const u32 dma = GET_RSP_INFO(DmaStatus)((s32)(granted - remaining));
+            SR[rt] |= rd == 4 ? dma :
+                (dma & (rd == 6 ? SP_STATUS_DMA_BUSY : SP_STATUS_DMA_FULL)) != 0;
+            SR[zero] = 0x00000000;
+        }
         if (rd == 7) GET_RCP_REG(SP_SEMAPHORE_REG) = 1;
         return;
     }
@@ -310,6 +316,8 @@ static void SP_DMA(u32 length_reg, int to_dram)
     u32 dram = *CR[0x1] & 0x00FFFFF8ul;
     unsigned int row, i;
 
+    if (cxd4_budgeted && GET_RSP_INFO(BeforeDma))
+        GET_RSP_INFO(BeforeDma)((s32)(granted - remaining));
     for (row = 0; row < count; row++) {
         if (row != 0)
             dram += skip;
@@ -1327,7 +1335,7 @@ static void restore_branch_operand(u32 inst)
 void cxd4_run_slice(unsigned cycles)
 {
     if (!cycles) return;
-    remaining = cycles;
+    remaining = granted = cycles;
     cxd4_budgeted = 1;
     run_slice_task();
     cxd4_budgeted = 0;

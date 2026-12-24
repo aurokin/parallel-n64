@@ -12,6 +12,7 @@
  * load, which it does at seven clocks a pass and does not at one clock per
  * instruction (Donkey Kong 64 and Banjo-Tooie then fail to boot). */
 #include "support/rsp_stall_fixture.hpp"
+#include "ri/rdram_bus.h"
 
 #ifdef RSP_CHARGE_TEST_HOOKS
 /* Built a second time with the recompiler checking every charge of its
@@ -363,6 +364,115 @@ static void pair_waits_whole()
 		fail("a waiting pair took the wrong number of clocks");
 }
 
+/* A DMA takes time on the RSP's own clock, wherever a slice ends and in a
+ * private run too. The program starts a DMA of 128 bytes and one behind it,
+ * then waits for DMA_FULL and for DMA_BUSY. Every read that finds a bit set is
+ * logged with its clock: each engine must read the same at the same clocks under every
+ * stride, and the bits must end when the bus model says. */
+struct DmaRead
+{
+	mclock_t at;
+	uint32_t bits;
+	bool operator==(const DmaRead &other) const { return at == other.at && bits == other.bits; }
+};
+static struct rdram_bus dma_bus;
+static mclock_t dma_granted_at, dma_first_asked;
+static std::vector<DmaRead> dma_reads;
+
+static mclock_t dma_clock(int32_t clocks) { return dma_granted_at + (mclock_t)clocks * MCLOCK_PER_RCP; }
+
+static void dma_asked(int32_t clocks)
+{
+	if (!dma_first_asked) dma_first_asked = dma_clock(clocks);
+	rdram_bus_sp_dma(&dma_bus, dma_clock(clocks));
+	rdram_bus_sp_row(&dma_bus, dma_clock(clocks), 0, 128);
+}
+
+static uint32_t dma_bits(int32_t clocks)
+{
+	const mclock_t at = dma_clock(clocks);
+	const uint32_t bits = (rdram_bus_sp_busy(&dma_bus, at) ? 4 : 0) | (rdram_bus_sp_full(&dma_bus, at) ? 8 : 0);
+	/* No instruction reads at 0: the plugin asks whether a DMA is still running,
+	 * and if none is, it may leave out the reads. */
+	if (clocks && bits) dma_reads.push_back({ at, bits });
+	return bits;
+}
+
+static Snapshot dma_run(const Engine &engine, unsigned stride, bool ahead)
+{
+	const Program program = {
+		ori(T0, 0, 0x100), ori(T1, 0, 127), mtc0(T0, 0), mtc0(0, 1), mtc0(T1, 2), mtc0(T1, 2),
+		mfc0(T2, 5), bne(T2, 0, 7, 6), addiu(COUNTER, COUNTER, 1),
+		mfc0(T2, 6), bne(T2, 0, 10, 9), addiu(COUNTER + 1, COUNTER + 1, 1),
+		mfc0(T3, 4), BREAK,
+	};
+	start(engine, program);
+	dma_bus = {};
+	dma_reads.clear();
+	dma_first_asked = 0;
+	dma_granted_at = 3000;
+	for (unsigned passes = 0; !halted(); passes++)
+	{
+		unsigned left = stride;
+		if (passes > 10000) fail("the DMA program did not end");
+		if (ahead)
+		{
+			const unsigned spent = parallelRSPRunPrivate(stride);
+			dma_granted_at = dma_clock(int32_t(spent));
+			left -= spent;
+		}
+		if (left) engine.run(left);
+		dma_granted_at = dma_clock(int32_t(left));
+	}
+	return capture(engine);
+}
+
+static void dma_time()
+{
+	info.BeforeDma = dma_asked;
+	info.DmaStatus = dma_bits;
+	initiate();
+	const Snapshot want = dma_run(cxd4, 4096, false);
+	const std::vector<DmaRead> reads = dma_reads;
+	/* 12 clocks of setup once, and 16 doublewords and 3 clocks a DMA. */
+	const mclock_t queue_moves = dma_first_asked + mclock_from_rcp(12 + 19);
+	const mclock_t done = dma_first_asked + mclock_from_rcp(12 + 2 * 19);
+	const mclock_t pass = mclock_from_rcp(6);
+	mclock_t last_full = 0;
+	unsigned full = 0, busy = 0;
+	for (const DmaRead &read : reads)
+	{
+		if (((read.bits & 8) != 0) != (read.at < queue_moves) || ((read.bits & 4) != 0) != (read.at < done))
+			fail("DMA_FULL or DMA_BUSY ended at the wrong clock");
+		full += (read.bits & 8) != 0;
+		if (read.bits & 8) last_full = read.at;
+		busy += (read.bits & 12) == 4;
+	}
+	if (last_full < queue_moves - pass || reads.back().at < done - pass)
+		fail("a loop of six clocks a pass left early");
+	/* The first read with FULL clear leaves the first loop and finds BUSY set. */
+	if (full < 2 || busy < 3 || want.state.sr[COUNTER] != full + 1 || want.state.sr[COUNTER + 1] != busy ||
+	    (want.state.sr[T3] & 12) || (regs[STATUS] & 12))
+	{
+		std::fprintf(stderr, "full %u busy %u passes %u %u status %x %x\n", full, busy, want.state.sr[COUNTER],
+		             want.state.sr[COUNTER + 1], want.state.sr[T3], regs[STATUS]);
+		fail("the program did not see the DMA bits it was given");
+	}
+	for (unsigned stride : { 1u, 2u, 3u, 5u, 7u, 17u, 64u, 4096u })
+		for (unsigned mode = 0; mode < 3; mode++)
+		{
+			const Snapshot got = dma_run(mode ? parallel : cxd4, stride, mode == 2);
+			if (dma_reads != reads || std::memcmp(got.state.sr, want.state.sr, sizeof(want.state.sr)))
+			{
+				std::fprintf(stderr, "stride %u mode %u: %zu reads, expected %zu\n", stride, mode, dma_reads.size(), reads.size());
+				fail("a DMA's time depends on the engine or on where a slice ends");
+			}
+		}
+	info.BeforeDma = nullptr;
+	info.DmaStatus = nullptr;
+	initiate();
+}
+
 /* The x105 boot code's RSP wait: BLTZ, a semaphore read in its slot, BNE on
  * the value just read, the count in that branch's slot. Seven clocks a
  * pass: the BNE waits two clocks for the MFC0 and the taken branch adds one.
@@ -454,6 +564,7 @@ int main()
 	private_runs();
 	wrapped_pair();
 	imported_wait();
+	dma_time();
 	boot_wait_shape();
 	return 0;
 }

@@ -25,6 +25,7 @@
 #define RDRAM_BUS_PAGE           5u /* opening a row */
 #define RDRAM_BUS_CPU_WORD      12u /* the CPU's word keeps the bus from the RSP */
 #define RDRAM_BUS_CPU_AHEAD     12u /* the CPU has to ask this long before a packet ends to be next */
+#define RDRAM_BUS_SP_SETUP      12u /* what the RSP waits for its DMA beyond the packets; an estimate, 6 to 12 */
 #define RDRAM_BUS_REFRESH       52u /* RI_REFRESH as libultra sets it */
 #define RDRAM_BUS_RDP           13u /* the wait beside an RDP that does nothing but move data */
 
@@ -40,6 +41,7 @@ struct rdram_bus
 {
    mclock_t sp_from;      /* start of the packet that is counted from */
    mclock_t sp_until;     /* the RSP's DMA has the bus until then */
+   mclock_t sp_queued;    /* the DMA that waits behind another starts then; 0: none */
    uint32_t sp_address;
    uint32_t half;         /* half a PClock left over from the last answer */
    uint16_t row[16];      /* open in each megabyte: its number and one, 0 not known */
@@ -65,14 +67,35 @@ static inline void rdram_bus_sp_row(struct rdram_bus *bus, mclock_t now, uint32_
    bus->sp_address = address;
 }
 
+/* Someone asks for an RSP DMA at `now`; its rows follow. The registers hold one
+ * DMA behind the one that runs. */
+static inline void rdram_bus_sp_dma(struct rdram_bus *bus, mclock_t now)
+{
+   bus->sp_queued = bus->sp_until > now ? bus->sp_until : 0;
+}
+
+/* Whether at `now` an RSP DMA is not finished, and whether another waits behind
+ * it: DMA_BUSY and DMA_FULL. The setup keeps the RSP waiting, not the bus. */
+static inline int rdram_bus_sp_busy(const struct rdram_bus *bus, mclock_t now)
+{
+   return bus->sp_until && now < bus->sp_until + mclock_from_rcp(RDRAM_BUS_SP_SETUP);
+}
+
+static inline int rdram_bus_sp_full(const struct rdram_bus *bus, mclock_t now)
+{
+   return bus->sp_queued && now < bus->sp_queued + mclock_from_rcp(RDRAM_BUS_SP_SETUP);
+}
+
 /* The CPU asks for `bytes` at `address` at machine time `at`: the PClock it
  * waits beyond the access's own. `page` is 0 for an access whose own time
  * includes opening the row. */
 uint32_t rdram_bus_cpu_access(struct rdram_bus *bus, mclock_t at, uint32_t address, uint32_t bytes, int page,
       const struct rdram_bus_load *load);
 
-/* In a savestate, times count from `now`. NULL loads a bus at rest. */
-#define RDRAM_BUS_SAVE_SIZE 56u
+/* In a savestate, times count from `now`, and a DMA that is over by then is left
+ * out: nobody may ask about an earlier time after loading. NULL loads a bus at
+ * rest. */
+#define RDRAM_BUS_SAVE_SIZE 64u
 void rdram_bus_save(const struct rdram_bus *bus, mclock_t now, unsigned char *payload);
 void rdram_bus_load(struct rdram_bus *bus, mclock_t now, const unsigned char *payload);
 

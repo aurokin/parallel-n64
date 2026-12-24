@@ -95,10 +95,11 @@ static void oracle(const ChargeRecord &r)
 			if (i)
 			{
 				/* A block is the delay slot alone, or runs to the end of
-				 * its group of 16, a branch or an observable instruction. */
+				 * its group of 16, a branch, an observable instruction or a
+				 * read of the DMA bits. */
 				rsp_timing_op last;
 				rsp_timing_decode(imem[pc + i - 1], &last);
-				if (r.branch || (pc + i) % 16 == 0 || (last.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH)))
+				if (r.branch || (pc + i) % 16 == 0 || (last.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK | RSP_TIMING_BRANCH)))
 					break;
 			}
 			const rsp_pipeline_state before = model.state;

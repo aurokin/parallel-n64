@@ -51,7 +51,7 @@ trailer reading is bounded by the state's size, so this is safe.
    `PRSI`, `PRVT`, `PRAI` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
    time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
-   and `PRRB` while the CPU cost model is on, `PRTP` with a cartridge in the
+   while the CPU cost model is on, `PRRB` with that or the RSP time slice, `PRTP` with a cartridge in the
    Transfer Pak, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size, Transfer Pak) has the same size, and
@@ -442,14 +442,17 @@ this core's loads, continues with this core's values and logs a warning. The
 chunk's presence is decided at content load, so `retro_serialize_size` stays
 constant for the session.
 
-## `PRRB` version 1: the CPU on the RDRAM bus
+## `PRRB` version 2: the RDRAM bus
 
-Written after `PRCT`, only with the CPU cost model on
-(`ri/rdram_bus.h`): payload length 56, little-endian. Two `i64` in master clock
-units from now, both 0 when no RSP DMA has the bus: where its packets are counted
-from, and its end. Then `u32` the DMA's RDRAM address, `u32` a half PClock left
+Written after `PRCT`, with the CPU cost model or the RSP time slice on
+(`ri/rdram_bus.h`): payload length 64, little-endian. Three `i64` in master clock
+units, 0 when no RSP DMA is under way for the RSP: where its packets are counted
+from; when `DMA_BUSY` clears; and when `DMA_FULL` clears, 0 as well when none
+waits behind it. They count from one Count before the clocks the RSP has yet to
+run (`PRTS`), or from now when it is halted. Then `u32` the DMA's RDRAM address, `u32` a half PClock left
 over (0 or 1), and 16 `u16`, the open row in each megabyte: its number plus one,
-0 for not known. Without the chunk the bus is at rest and no row is open.
+0 for not known. Without the chunk the bus is at rest and no row is open. No
+release wrote version 1, which had no `DMA_FULL`; it is skipped.
 
 ## `PRTP` version 1: the Transfer Pak
 

@@ -2005,9 +2005,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "mapped reference fault at seed %" PRIu64 "\n", seed + i);
             return 1;
          }
+         /* Without a reference there is nothing to compare, and the emulator
+          * itself has crashed or hung on a program: a fault either way. */
          ++skipped;
-         if (trace_cases)
-            printf("  seed %" PRIu64 ": the reference faulted\n", seed + i);
+         printf("NO REFERENCE seed %" PRIu64 ": the pure interpreter %s\n", seed + i,
+                cpu_harness_hung ? "ran over the time limit (CPU_HARNESS_ALARM)" : "crashed");
          continue;
       }
       /* Only the three boot steps should be outside blocks here. A
@@ -2036,7 +2038,7 @@ int main(int argc, char **argv)
    }
 
    printf("%s: %" PRIu64 " cases from seed %" PRIu64 ", %" PRIu64 " mismatched, %" PRIu64
-         " skipped (reference fault), about %" PRIu64 " instructions\n",
+         " without a reference, about %" PRIu64 " instructions\n",
          cpu_engine_names[engine], i < count ? i + 1 : count, seed, failed, skipped, instructions_run);
    printf("  ended: stop %" PRIu64 ", watchdog %" PRIu64 ", exception limit %" PRIu64 ", other %" PRIu64 "\n",
          end_stop, end_watchdog, end_limit, end_other);
@@ -2068,5 +2070,5 @@ int main(int argc, char **argv)
       if (bjit_stats.verify_failures || (bjit_config.native && bjit_stats.native_failures))
          failed = 1;
    }
-   return failed ? 1 : 0;
+   return failed || skipped ? 1 : 0;
 }

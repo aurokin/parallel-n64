@@ -35,7 +35,7 @@ static uint32_t dmfc0(unsigned rt, unsigned rd) { return (0x10u << 26) | (1u << 
 
 /* Runs `access` with T0 = `vaddr` and one global entry for WIDE's page. An
  * exception leaves its vector's number in S1 and its Cause and BadVAddr in S2
- * and S3. */
+ * and S3; without one LLAddr is in S4. */
 static void run_in(enum cpu_engine engine, uint32_t status, uint64_t vaddr, uint32_t access)
 {
    static const uint16_t vectors[] = { 0x000, 0x080, 0x180 };
@@ -69,6 +69,7 @@ static void run_in(enum cpu_engine engine, uint32_t status, uint64_t vaddr, uint
    emit(&p, mips_nop());
    emit(&p, mips_nop());
    emit(&p, access);
+   emit(&p, mips_mfc0(S4, CP0_LLADDR_REG));
    emit_stop(&p);
    check(engine, "program stopped", cpu_harness_run(engine, p.words, p.count, 0x1000), 1);
 }
@@ -95,7 +96,7 @@ static void faults(enum cpu_engine engine, const char *what, uint64_t vaddr, uin
 /* A subroutine fetched through the entry, by the low 32 bits, which are all PC
  * has here. The cached interpreter translates again for each word it decodes;
  * that must not count as a load from the 32-bit address, which has no entry.
- * The slot of the call is the first word of the stop sequence. */
+ * The slot of the call is the MFC0 behind it. */
 static void call_through_wide_entry(enum cpu_engine engine)
 {
    const uint32_t code[] = { mips_ori(S0, S0, 1), mips_ori(S0, S0, 2), mips_jr(RA), mips_ori(S0, S0, 4) };
@@ -175,6 +176,11 @@ int main(void)
       faults(e, "another region", WIDE | UINT64_C(0x4000000000000000), mips_lw(S0, 0, T0), XTLB, TLBL);
       faults(e, "store without an entry", WIDE + 0x10000000, mips_sw(S0, 0, T0), XTLB, TLBS);
       faults(e, "past the 40 bits of a region", UINT64_C(0x0000010000000000), mips_lw(S0, 0, T0), GENERAL, ADEL);
+
+      run(e, UINT64_C(0x900000007FFFFFF8), mips_i(0x30, T0, S0, 0));
+      check(e, "LLAddr of LL in xkphys", cpu_harness_gpr(S4), 0x7FFFFFF);
+      run(e, WIDE, mips_i(0x34, T0, S0, 0));
+      check(e, "LLAddr of LLD through a 64-bit entry", cpu_harness_gpr(S4), PAGE >> 4);
 
       run_in(e, STATUS, WIDE, mips_lw(S0, 4, T0));
       check(e, "32-bit kernel, LW through the entry", cpu_harness_gpr(S0), 0x55667788);

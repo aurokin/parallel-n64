@@ -702,6 +702,12 @@ DECLARE_INSTRUCTION(CACHE)
       resolve_data_address(lsvaddr, 3, 0);
 }
 
+/* LLAddr holds bits 35:4 of the load's physical address. An xkphys address
+ * (bits 63:62 10) names it itself, also where `addr`, which stands for it,
+ * cannot (n64-systemtest tlb64 "Loads from 64 bit address (limits)"). */
+#define LLADDR_OF_LOAD(vaddr, addr) \
+   ((((vaddr) >> 62) == 2 ? (uint32_t)(vaddr) : physical_address_of_load(addr)) >> 4)
+
 DECLARE_INSTRUCTION(LL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
@@ -717,8 +723,7 @@ DECLARE_INSTRUCTION(LL)
      {
     *lsrtp = SE32(*lsrtp);
     llbit = 1;
-    /* LLAddr holds bits 35:4 of the load's physical address. */
-    g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
+    g_cp0_regs[CP0_LLADDR_REG] = LLADDR_OF_LOAD(lsvaddr, lsaddr);
      }
 }
 
@@ -736,7 +741,7 @@ DECLARE_INSTRUCTION(LLD)
    if (address)
    {
       llbit = 1;
-      g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
+      g_cp0_regs[CP0_LLADDR_REG] = LLADDR_OF_LOAD(lsvaddr, lsaddr);
    }
 }
 

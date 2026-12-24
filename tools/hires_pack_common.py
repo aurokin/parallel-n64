@@ -134,6 +134,13 @@ def resolve_legacy_cache_path(cache_input_path: Path):
 HTS_RECORD_HEADER = struct.Struct("<IIIHHB")
 
 
+def damaged_cache_error(cache_path: Path):
+    """The refusal for a cache that ends early or is something else: a partial package would hide what is missing."""
+    if Path(cache_path).stat().st_size == 0:
+        return ValueError(f"{cache_path} is empty. Extract the pack again.")
+    return ValueError(f"{cache_path} is incomplete or not a texture pack. Download or extract it again.")
+
+
 def parse_hts_entries(cache_path: Path):
     """Index a GLideNHQ .hts cache without loading its blobs.
 
@@ -143,7 +150,7 @@ def parse_hts_entries(cache_path: Path):
     """
     file_size = cache_path.stat().st_size
     if file_size < 16:
-        return []
+        raise damaged_cache_error(cache_path)
 
     with cache_path.open("rb") as fp:
         header = fp.read(16)
@@ -156,12 +163,13 @@ def parse_hts_entries(cache_path: Path):
             old_version = True
 
         if storage_pos <= 0 or storage_pos + 4 > file_size:
-            return []
+            raise damaged_cache_error(cache_path)
 
         fp.seek(storage_pos)
         storage_size = struct.unpack("<i", fp.read(4))[0]
-        index_count = min(max(storage_size, 0), (file_size - storage_pos - 4) // 16)
-        index = fp.read(index_count * 16)
+        if storage_size <= 0 or storage_size > (file_size - storage_pos - 4) // 16:
+            raise damaged_cache_error(cache_path)
+        index = fp.read(storage_size * 16)
         # The size word is followed by the format size in new-version records.
         record_header_size = HTS_RECORD_HEADER.size + (2 if not old_version else 0) + 4
         entries = []
@@ -169,7 +177,7 @@ def parse_hts_entries(cache_path: Path):
         for checksum64, packed in struct.iter_unpack("<Qq", index):
             record_offset = packed & 0x0000FFFFFFFFFFFF
             formatsize = (packed >> 48) & 0xFFFF
-            if record_offset + 17 > file_size:
+            if record_offset + record_header_size > file_size:
                 continue
 
             fp.seek(record_offset)
@@ -182,6 +190,8 @@ def parse_hts_entries(cache_path: Path):
                 if formatsize == 0:
                     formatsize = record_formatsize
             data_size = struct.unpack_from("<I", record_header, pos)[0]
+            if record_offset + record_header_size + data_size > file_size:
+                continue
 
             entries.append(
                 {
@@ -203,48 +213,59 @@ def parse_hts_entries(cache_path: Path):
                 }
             )
 
+    if not entries:
+        raise damaged_cache_error(cache_path)
     return entries
 
 
 def parse_htc_entries(cache_path: Path, spool=None):
     """Read a gzip .htc cache, moving each payload to `spool` so entries hold offsets, not bytes."""
-    spool = spool if spool is not None else BlobSpool()
+    try:
+        entries = _read_htc_entries(cache_path, spool if spool is not None else BlobSpool())
+    except (EOFError, zlib.error, gzip.BadGzipFile, struct.error) as exc:
+        raise damaged_cache_error(cache_path) from exc
+    if not entries:
+        raise damaged_cache_error(cache_path)
+    return entries
+
+
+def _read_htc_entries(cache_path: Path, spool):
     entries = []
     with gzip.open(cache_path, "rb") as fp:
         version_raw = fp.read(4)
         if len(version_raw) != 4:
-            return []
+            raise EOFError
         version = struct.unpack("<i", version_raw)[0]
         old_version = version != TXCACHE_FORMAT_VERSION
         if not old_version:
             if len(fp.read(4)) != 4:
-                return []
+                raise EOFError
 
         while True:
             checksum_raw = fp.read(8)
             if not checksum_raw:
                 break
             if len(checksum_raw) != 8:
-                break
+                raise EOFError
             checksum64 = struct.unpack("<Q", checksum_raw)[0]
 
             header = fp.read(struct.calcsize("<IIIHHB"))
             if len(header) != struct.calcsize("<IIIHHB"):
-                break
+                raise EOFError
             width, height, fmt, texture_format, pixel_type, is_hires = struct.unpack("<IIIHHB", header)
             formatsize = 0
             if not old_version:
                 formatsize_raw = fp.read(2)
                 if len(formatsize_raw) != 2:
-                    break
+                    raise EOFError
                 formatsize = struct.unpack("<H", formatsize_raw)[0]
             data_size_raw = fp.read(4)
             if len(data_size_raw) != 4:
-                break
+                raise EOFError
             data_size = struct.unpack("<I", data_size_raw)[0]
             payload = fp.read(data_size)
             if len(payload) != data_size:
-                break
+                raise EOFError
 
             entries.append(
                 {

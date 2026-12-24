@@ -19,6 +19,7 @@ from PIL import Image
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools"))
 
+from hires_pack_common import parse_hts_entries
 from hires_pack_install import (
     check_pairing,
     finish_install,
@@ -50,9 +51,49 @@ def cache_fixture(path):
         fp.write(payload)
 
 
+def hts_fixture(count):
+    """A .hts of `count` 2x2 textures, and where its index starts."""
+    records, index = bytearray(16), b""
+    for i in range(count):
+        index += struct.pack("<QQ", 0x1000 + i, len(records) | 0x200 << 48)
+        records += struct.pack("<IIIHHBHI", 2, 2, 0x8058, 0x1908, 0x1401, 1, 0x200, 16) + bytes(16)
+    struct.pack_into("<iiq", records, 0, 0x08000000, 0, len(records))
+    return bytes(records) + struct.pack("<i", count) + index, len(records)
+
+
 def image(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGBA", (2, 2), (10, 20, 30, 255)).save(path)
+
+
+class HtsIndex(unittest.TestCase):
+    def test_damage(self):
+        whole, index = hts_fixture(10)
+
+        def parse(data):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "pack.hts"
+                path.write_bytes(data)
+                return parse_hts_entries(path)
+
+        self.assertEqual(len(parse(whole)), 10)
+        for size in (index - 1, index + 2, index + 4, index + 4 + 3 * 16 + 5, len(whole) - 1):
+            with self.subTest(cut_at=size), self.assertRaisesRegex(ValueError, "is incomplete"):
+                parse(whole[:size])
+        for count in (0, -1, 11, 0x7FFFFFFF):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "is incomplete"):
+                parse(whole[:index] + struct.pack("<i", count) + whole[index + 4:])
+        # A record, or its pixels, past the end of the file: only that texture is left out.
+        for before_end in (0, 10, 18, 22):
+            with self.subTest(before_end=before_end):
+                moved = bytearray(whole)
+                struct.pack_into("<Q", moved, index + 4 + 8, (len(whole) - before_end) | 0x200 << 48)
+                self.assertEqual(len(parse(bytes(moved))), 9)
+        size_of_first = 16 + 19
+        self.assertEqual(struct.unpack_from("<I", whole, size_of_first)[0], 16)
+        for size, count in ((len(whole) - size_of_first - 4, 10), (len(whole) - size_of_first - 3, 9), (0xFFFFFFFF, 9)):
+            with self.subTest(pixels=size):
+                self.assertEqual(len(parse(whole[:size_of_first] + struct.pack("<I", size) + whole[size_of_first + 4:])), count)
 
 
 class Identity(unittest.TestCase):
@@ -222,6 +263,11 @@ class InstallCLI(unittest.TestCase):
 
     def test_plain_install_leaves_only_the_pack(self):
         before = {p.name for p in self.root.iterdir()}
+        # Left by conversions that were killed: one long ago, one that may still run.
+        old, recent = (self.system / "parallel-n64/hires" / name for name in (".hts2phrb-old", ".hts2phrb-recent"))
+        for folder in (old, recent):
+            folder.mkdir(parents=True)
+        os.utime(old, (1e9, 1e9))
         command = [sys.executable, str(REPO / "tools/hts2phrb.py"), "--cache", str(self.cache),
                    "--rom", str(self.rom), "--install", str(self.system), "--loose-png-workers", "1"]
         result = subprocess.run(command, cwd=self.root, text=True, capture_output=True, check=False)
@@ -230,18 +276,26 @@ class InstallCLI(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines()[0], f"installed: {target}")
         self.assertLessEqual(len(result.stdout.splitlines()), 3)
         self.assertEqual([p for p in self.system.rglob("*") if p.is_file()], [target])
-        self.assertEqual(list(target.parent.parent.iterdir()), [target.parent])
+        self.assertEqual(set(target.parent.parent.iterdir()), {target.parent, recent})
+        recent.rmdir()
         self.assertEqual({p.name for p in self.root.iterdir()} - before, {"system"})
 
-        # A conversion that fails leaves nothing behind either.
-        broken = self.root / "MARIOKART64_HIRESTEXTURES.hts"
-        broken.write_bytes(b"not a pack")
-        command[command.index("--cache") + 1] = str(broken)
-        result = subprocess.run(command + ["--name", "second"], cwd=self.root, text=True, capture_output=True, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertEqual([p for p in self.system.rglob("*") if p.is_file()], [target])
-        self.assertEqual(list(target.parent.parent.iterdir()), [target.parent])
+        # A pack that is damaged says so and leaves nothing behind either.
+        whole = self.cache.read_bytes()
+        for suffix, data, message in ((".hts", b"", "is empty"), (".hts", b"not a pack, though long enough", "is incomplete"),
+                                      (".htc", b"", "is empty"), (".htc", whole[:-20], "is incomplete"),
+                                      (".htc", b"not a pack", "is incomplete")):
+            with self.subTest(suffix=suffix, size=len(data)):
+                broken = self.root / "broken" / f"MARIOKART64_HIRESTEXTURES{suffix}"
+                broken.parent.mkdir(exist_ok=True)
+                broken.write_bytes(data)
+                command[command.index("--cache") + 1] = str(broken)
+                result = subprocess.run(command + ["--name", "second"], cwd=self.root, text=True, capture_output=True, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual([p for p in self.system.rglob("*") if p.is_file()], [target])
+                self.assertEqual(list(target.parent.parent.iterdir()), [target.parent])
 
     def test_replace_and_layering_note(self):
         target_dir = self.system / "parallel-n64/hires/MARIOKART64"

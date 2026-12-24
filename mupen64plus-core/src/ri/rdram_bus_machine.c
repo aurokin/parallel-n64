@@ -12,6 +12,7 @@ static uint32_t machine_bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint3
 {
    const mclock_t at = master_clock_now() + mclock_from_pclock(ahead);
    const struct rdp_time *rdp = &g_dev.dp.time;
+   const int write = kind == CPU_BUS_LINE_WRITE || kind == CPU_BUS_WRITE;
    struct rdram_bus_load load;
    const mclock_t line = vi_line_start(&g_dev.vi, at);
 
@@ -22,7 +23,11 @@ static uint32_t machine_bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint3
     * same proportion is a guess; the wait beside a fill is measured. */
    load.rdp = 0;
    if (at < rdp->busy_until && rdp->work)
+   {
       load.rdp = rdp->exposed >= rdp->work ? 256 : (uint32_t)(rdp->exposed * 256 / rdp->work);
+      rdp_time_held(&g_dev.dp, at, write ? RDRAM_BUS_HELD_WRITE :
+            kind == CPU_BUS_ICACHE_FILL ? RDRAM_BUS_HELD_ILINE : RDRAM_BUS_HELD_READ);
+   }
    /* A line write's own time includes the row it opens. */
    return rdram_bus_cpu_access(&g_dev.ri.bus, at, paddr, bytes, kind != CPU_BUS_LINE_WRITE, &load);
 }

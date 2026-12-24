@@ -128,7 +128,11 @@ private:
 			executor.perform_work(value);
 			std::lock_guard<std::mutex> holder{to_main_mutex};
 			executor.notify_work_locked(value);
-			to_main_cond.notify_one();
+			// Several threads may wait, each for its own value: the thread that
+			// drives the renderer, and the command thread
+			// (Renderer::rdram_holds_draws). Waking only one could wake the
+			// one whose value has not come and leave the other asleep.
+			to_main_cond.notify_all();
 		}
 	}
 };

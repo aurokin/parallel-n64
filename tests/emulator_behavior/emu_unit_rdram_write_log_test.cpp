@@ -64,6 +64,14 @@ void wrap_and_all()
 	RdramWriteLog log3(RDRAM_SIZE);
 	log3.record_all();
 	check(log3.query(RDRAM_SIZE - 4, RDRAM_SIZE, 0).written_since, "record_all covers the last word");
+	check(log3.query(0x1000, 0x1004, 0).latest_tag == 1 && log3.query(0x1000, 0x1004, 0).latest_native_tag == 0,
+	      "record_all leaves native RDRAM alone");
+	check(log.query(0x1000, 0x1004, 0).latest_native_tag == 1, "a wrapped write does not");
+	RdramWriteLog copies(RDRAM_SIZE);
+	copies.record_copies(0x1000, 4);
+	check(copies.query(0x1000, 0x1004, 0).latest_tag == 1 && copies.query(0x1000, 0x1004, 0).latest_native_tag == 0 &&
+	          !copies.query(0x1004, 0x1008, 0).written_since,
+	      "record_copies covers its range, and not native RDRAM");
 	RdramWriteLog log4(RDRAM_SIZE);
 	log4.record(0x1000, 0);
 	check(log4.size() == 0, "an empty write is not recorded");

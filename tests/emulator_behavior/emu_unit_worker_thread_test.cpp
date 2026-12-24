@@ -1,11 +1,14 @@
 #include "worker_thread.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace
@@ -83,6 +86,39 @@ int main()
 	// Ensure clean shutdown when no work is queued.
 	{
 		RDP::WorkerThread<WorkItem, Executor> worker(Executor{ std::make_shared<WorkState>() });
+	}
+
+	// Two threads wait for different items, the later item's first. Each item
+	// must wake the thread that waits for it: here the second is pushed only
+	// once the first has arrived.
+	{
+		auto pair = std::make_shared<WorkState>();
+		RDP::WorkerThread<WorkItem, Executor> worker(Executor{ pair });
+		// Counted under the lock a notification takes, so a thread that has
+		// looked once is waiting by the time an item arrives.
+		std::atomic_uint32_t looked = {0};
+		const auto wait_for = [&](uint32_t count) {
+			worker.wait([&, count]() {
+				looked++;
+				return pair->notified_count.load() >= count;
+			});
+		};
+		auto later = std::async(std::launch::async, [&]() { wait_for(2); });
+		while (looked.load() < 1)
+			std::this_thread::yield();
+		auto earlier = std::async(std::launch::async, [&]() {
+			wait_for(1);
+			worker.push(WorkItem{ 2 });
+		});
+		while (looked.load() < 2)
+			std::this_thread::yield();
+		worker.push(WorkItem{ 1 });
+		if (later.wait_for(std::chrono::seconds(20)) != std::future_status::ready)
+		{
+			std::cerr << "FAIL: a thread slept through the item it waits for" << std::endl;
+			std::_Exit(1);
+		}
+		earlier.get();
 	}
 
 	std::cout << "emu_unit_worker_thread_test: PASS" << std::endl;

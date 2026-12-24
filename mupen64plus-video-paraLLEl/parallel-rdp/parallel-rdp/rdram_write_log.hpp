@@ -32,22 +32,20 @@ public:
 	// (RDRAM is held word-swapped on the host). Addresses wrap at the RDRAM
 	// size on the GPU, so a range that crosses the end is recorded as all of
 	// RDRAM.
-	void record(uint32_t addr, uint32_t bytes)
-	{
-		if (bytes == 0)
-			return;
-		if (addr >= rdram_size || bytes > rdram_size - addr)
-			record_all();
-		else
-			push(addr & ~3u, uint32_t((uint64_t(addr) + bytes + 3) & ~uint64_t(3)));
-	}
+	void record(uint32_t addr, uint32_t bytes) { record(addr, bytes, true); }
 
-	// A write to all of RDRAM: a power-on fill, a hidden RDRAM load, an upscaled
-	// copy allocated, cleared or reseeded.
-	void record_all() { push(0, UINT32_MAX); }
+	// The same for a write that may leave native RDRAM as it was.
+	void record_copies(uint32_t addr, uint32_t bytes) { record(addr, bytes, false); }
+
+	// A write to all of the copies, but not to native RDRAM: a power-on fill, a
+	// hidden RDRAM load, an upscaled copy allocated, cleared or reseeded.
+	void record_all() { push(0, UINT32_MAX, false); }
 
 	// The command thread processed the timeline signal `value`.
 	void signal(uint64_t value) { signalled = value; }
+
+	// The last signal processed. A write with a larger tag has none to wait for yet.
+	uint64_t last_signal() const { return signalled; }
 
 	// The sequence number the next write gets; writes "since s" are those
 	// recorded after sequence() returned s.
@@ -59,6 +57,8 @@ public:
 		bool written_since = false;
 		// The largest tag of the overlapping writes still in the log, 0 if none.
 		uint64_t latest_tag = 0;
+		// The same for the writes that change native RDRAM.
+		uint64_t latest_native_tag = 0;
 		// sequence() at the time of the query: a later query "since" this
 		// value sees every write this one did not.
 		uint64_t sequence = 0;
@@ -76,6 +76,8 @@ public:
 				overlap.written_since = true;
 			if (write.tag > overlap.latest_tag)
 				overlap.latest_tag = write.tag;
+			if (write.native && write.tag > overlap.latest_native_tag)
+				overlap.latest_native_tag = write.tag;
 		}
 		return overlap;
 	}
@@ -109,6 +111,7 @@ private:
 		uint32_t begin, end;
 		uint64_t sequence;
 		uint64_t tag;
+		bool native;
 	};
 	std::vector<Write> writes;
 	uint32_t rdram_size;
@@ -119,7 +122,17 @@ private:
 	// one write of all RDRAM; a scanout then just does not reuse.
 	static constexpr size_t max_writes = 4096;
 
-	void push(uint32_t begin, uint32_t end)
+	void record(uint32_t addr, uint32_t bytes, bool native)
+	{
+		if (bytes == 0)
+			return;
+		if (addr >= rdram_size || bytes > rdram_size - addr)
+			push(0, UINT32_MAX, native);
+		else
+			push(addr & ~3u, uint32_t((uint64_t(addr) + bytes + 3) & ~uint64_t(3)), native);
+	}
+
+	void push(uint32_t begin, uint32_t end, bool native)
 	{
 		const uint64_t tag = signalled + 1;
 		if (writes.size() >= max_writes)
@@ -127,8 +140,9 @@ private:
 			writes.clear();
 			begin = 0;
 			end = UINT32_MAX;
+			native = true;
 		}
-		writes.push_back({ begin, end, next_sequence++, tag });
+		writes.push_back({ begin, end, next_sequence++, tag, native });
 	}
 };
 }

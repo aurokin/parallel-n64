@@ -1926,7 +1926,8 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	if (!caps.ubershader)
 		stream.max_shaded_tiles += num_tiles;
 
-	update_deduced_height(setup);
+	const uint32_t height = drawn_height(setup);
+	fb.deduced_height = std::max(fb.deduced_height, height);
 	stream.span_info_offsets.add(allocate_span_jobs(setup));
 	stream.triangle_setup.add(setup);
 
@@ -1980,7 +1981,10 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 	fb.color_write_pending = true;
 	if (stream.depth_blend_state.flags & DEPTH_BLEND_DEPTH_UPDATE_BIT)
+	{
 		fb.depth_write_pending = true;
+		fb.depth_written_height = std::max(fb.depth_written_height, height);
+	}
 	pending_primitives++;
 
 	if (need_flush())
@@ -2008,7 +2012,7 @@ void Renderer::record_primitive_coverage(const TriangleSetup &setup, const Hires
 	prim.color_width = fb.width;
 	prim.fb_format = uint32_t(fb.fmt);
 	prim.depth_addr = fb.depth_addr;
-	// The line update_deduced_height() takes: the last sub-scanline inside the scissor.
+	// The line drawn_height() takes: the last sub-scanline inside the scissor.
 	prim.bottom_line = std::min(int(setup.yl) - 1, int(stream.scissor_state.yhi) - 1) >> 2;
 	prim.replacements_attached = binding.replacements_attached;
 	prim.samples_replacement = binding.samples_replacement;
@@ -2075,12 +2079,12 @@ SpanInfoOffsets Renderer::allocate_span_jobs(const TriangleSetup &setup)
 	return offsets;
 }
 
-void Renderer::update_deduced_height(const TriangleSetup &setup)
+// The lines of the bound images down to the last one a draw reaches.
+uint32_t Renderer::drawn_height(const TriangleSetup &setup) const
 {
 	int max_active_sub_scanline = std::min(setup.yl - 1, int(stream.scissor_state.yhi) - 1);
 	int max_active_line = max_active_sub_scanline >> 2;
-	int height = std::max(max_active_line + 1, 0);
-	fb.deduced_height = std::max(fb.deduced_height, uint32_t(height));
+	return uint32_t(std::max(max_active_line + 1, 0));
 }
 
 bool Renderer::need_flush() const
@@ -3105,6 +3109,7 @@ void Renderer::reset_context()
 	fb.deduced_height = 0;
 	fb.color_write_pending = false;
 	fb.depth_write_pending = false;
+	fb.depth_written_height = 0;
 
 	stream.tmem_upload_infos.clear();
 	fb_effects.any_draw = false;
@@ -3641,7 +3646,12 @@ void Renderer::flush_queues(const PictureDraw *picture)
 	{
 		std::lock_guard<std::mutex> holder{rdram_writes_lock};
 		rdram_writes.record(fb.addr, get_byte_size_for_bound_color_framebuffer());
-		rdram_writes.record(fb.depth_addr, get_byte_size_for_bound_depth_framebuffer());
+		// Native RDRAM changes only down to the last draw that writes depth.
+		// rdram_holds_draws needs it exact: when a batch is flushed can depend
+		// on the host's timing, and must not decide which picture is shown.
+		if (fb.depth_written_height != fb.deduced_height)
+			rdram_writes.record_copies(fb.depth_addr, get_byte_size_for_bound_depth_framebuffer());
+		rdram_writes.record(fb.depth_addr, fb.width * fb.depth_written_height * 2);
 	}
 
 	if (!is_host_coherent)
@@ -3852,6 +3862,31 @@ bool Renderer::tmem_upload_needs_flush(uint32_t addr) const
 	return false;
 }
 
+// Whether host RDRAM holds everything drawn into the range so far. A draw of
+// an earlier list is waited for: it has mostly landed, and the answer must not
+// depend on whether it has. A draw since the last timeline signal gives false,
+// as waiting for it would stall the list half way.
+bool Renderer::rdram_holds_draws(uint32_t addr, uint32_t bytes)
+{
+	const auto overlaps = [=](uint32_t image, uint32_t image_bytes) {
+		return image_bytes && image < addr + bytes && addr < image + image_bytes;
+	};
+	if ((fb.color_write_pending && overlaps(fb.addr, get_byte_size_for_bound_color_framebuffer())) ||
+	    overlaps(fb.depth_addr, fb.width * fb.depth_written_height * 2))
+		return false;
+
+	uint64_t tag = 0;
+	{
+		std::lock_guard<std::mutex> holder{rdram_writes_lock};
+		tag = rdram_writes.query(addr, addr + bytes, 0).latest_native_tag;
+		if (tag > rdram_writes.last_signal())
+			return false;
+	}
+	if (tag)
+		processor.wait_for_timeline(tag);
+	return true;
+}
+
 void Renderer::load_tile(uint32_t tile, const LoadTileInfo &info)
 {
 	if (validation_iface && info.mode == UploadMode::TLUT)
@@ -3864,7 +3899,8 @@ void Renderer::load_tile(uint32_t tile, const LoadTileInfo &info)
 	}
 
 	picture_copy.load(hires.host_rdram(), rdram_size, info, tiles[tile].meta,
-	                  (stream.static_raster_state.flags & RASTERIZATION_COPY_BIT) != 0);
+	                  (stream.static_raster_state.flags & RASTERIZATION_COPY_BIT) != 0,
+	                  [this](uint32_t addr, uint32_t bytes) { return rdram_holds_draws(addr, bytes); });
 
 	const bool coherency_flush = tmem_upload_needs_flush(info.tex_addr);
 	if (coherency_flush)

@@ -69,7 +69,11 @@ public:
 
 	// Every TMEM load, with the state of the tile it goes through. Anything but
 	// whole rows loaded in COPY mode only ends the previous load's validity.
-	void load(const uint8_t *rdram, size_t rdram_size, const LoadTileInfo &info, const TileMeta &tile, bool copy_mode)
+	// holds_draws(address, bytes) tells whether RDRAM holds everything drawn into
+	// that range so far; texels it does not hold yet make no picture.
+	template <typename HoldsDraws>
+	void load(const uint8_t *rdram, size_t rdram_size, const LoadTileInfo &info, const TileMeta &tile, bool copy_mode,
+	          HoldsDraws &&holds_draws)
 	{
 		load_ = {};
 		if (!enabled_ || !copy_mode || !rdram || info.size != TextureSize::Bpp16 || info.slo || info.tlo)
@@ -99,6 +103,9 @@ public:
 				return;
 		}
 		if (!bytes || tile.offset + tmem_bytes > sizeof(texels_) || ((info.tex_addr | bytes) & 7) || info.tex_addr + bytes > rdram_size)
+			return;
+
+		if (!holds_draws(info.tex_addr, bytes))
 			return;
 
 		memcpy(texels_.data(), rdram + info.tex_addr, bytes);

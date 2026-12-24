@@ -289,6 +289,8 @@ private:
 		uint32_t deduced_height = 0;
 		FBFormat fmt = FBFormat::I8;
 		bool depth_write_pending = false;
+		// deduced_height of the draws that write depth.
+		uint32_t depth_written_height = 0;
 		bool color_write_pending = false;
 	} fb;
 
@@ -413,6 +415,7 @@ private:
 	unsigned pending_primitives_upscaled = 0;
 
 	bool tmem_upload_needs_flush(uint32_t addr) const;
+	bool rdram_holds_draws(uint32_t addr, uint32_t bytes);
 
 	bool render_pass_is_upscaled() const;
 	bool should_render_upscaled() const;
@@ -448,7 +451,7 @@ private:
 	void maintain_queues_idle();
 	void update_tmem_instances(Vulkan::CommandBuffer &cmd);
 	void submit_span_setup_jobs(Vulkan::CommandBuffer &cmd, bool upscaled);
-	void update_deduced_height(const TriangleSetup &setup);
+	uint32_t drawn_height(const TriangleSetup &setup) const;
 	void submit_tile_binning_combined(Vulkan::CommandBuffer &cmd, bool upscaled);
 	void clear_indirect_buffer(Vulkan::CommandBuffer &cmd);
 	void submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tmem, bool upscaled);

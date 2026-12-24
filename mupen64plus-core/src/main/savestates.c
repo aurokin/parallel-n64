@@ -567,6 +567,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.ri.regs[RI_CONFIG_REG]       = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_CURRENT_LOAD_REG] = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_SELECT_REG]       = GETDATA(curr, uint32_t);
+   g_dev.ri.cold = 0;
    g_dev.ri.regs[RI_REFRESH_REG]      = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_LATENCY_REG]      = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_ERROR_REG]        = GETDATA(curr, uint32_t);

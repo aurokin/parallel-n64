@@ -203,6 +203,10 @@ void cpu_time_instruction(uint32_t pc, uint32_t op);
 void cpu_time_exception(void);
 void cpu_time_idle_skip(uint32_t count);
 
+/* Time the CPU spent on work the core does not run, charged to no
+ * instruction. Only while cpu_time_driving. */
+void cpu_time_pass(uint64_t pclock);
+
 /* A turn of a loop that idle_yield.c wants to multiply; only while
  * cpu_time_driving, and between whole instructions.
  *

@@ -25,6 +25,8 @@
 
 #include <string.h>
 
+#include "r4300/cpu_time_model.h"
+
 void init_ri(struct ri_controller* ri,
       uint32_t* dram,
       size_t dram_size)
@@ -45,6 +47,7 @@ void poweron_ri(struct ri_controller* ri)
    ri->regs[RI_CONFIG_REG]  = 0x40;
    ri->regs[RI_SELECT_REG]  = 0x14;
    ri->regs[RI_REFRESH_REG] = 0x63634;
+   ri->cold = 1;
 }
 
 /* Reads a word from the RI MMIO rgister space. */
@@ -54,6 +57,14 @@ int read_ri_regs(void* opaque, uint32_t address, uint32_t *word)
     uint32_t reg             = RI_REG(address);
 
     *word                   = (reg < RI_REGS_COUNT) ? ri->regs[reg] : 0u;
+
+    if (reg == RI_SELECT_REG && ri->cold)
+    {
+        ri->cold = 0;
+        if (cpu_time_driving)
+            cpu_time_pass(RI_SETUP_PCLOCK
+                    + ri->rdram.dram_size / RI_SETUP_MODULE_SIZE * RI_SETUP_MODULE_PCLOCK);
+    }
 
     return 0;
 }

@@ -12,6 +12,8 @@
 
 #include "support/cpu_harness.h"
 
+#include "main/device.h"
+#include "main/main.h"
 #include "main/savestates.h"
 #include "r4300/bjit/bjit.h"
 #include "r4300/cp0_private.h"
@@ -172,6 +174,50 @@ static void test_count(void)
             name, detail);
    }
    cpu_harness_set_prepare_hook(NULL);
+}
+
+/* ---- the cold boot's RDRAM set-up ------------------------------------------- */
+/* Count around the first and the second read of RI_SELECT after power-on. The
+ * set-up it stands for is charged once, and only by the model. */
+static void test_rdram_setup(void)
+{
+   static const struct { const char *setting; int modules; } cases[] = { { NULL, 0 }, { "1", 1 } };
+   size_t c, e;
+
+   for (e = 0; e < 2; ++e)
+      for (c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c)
+      {
+         struct mips_program p;
+         char name[96], detail[96];
+         uint32_t first, second, expected;
+         int ran;
+
+         p.count = 0;
+         emit_li(&p, V1, 0xA4700000u);
+         emit(&p, mips_mfc0(T0, COP0_COUNT));
+         emit(&p, mips_lw(T3, 0xC, V1));
+         emit(&p, mips_mfc0(T1, COP0_COUNT));
+         emit(&p, mips_lw(T3, 0xC, V1));
+         emit(&p, mips_mfc0(T2, COP0_COUNT));
+         emit_stop(&p);
+         configure(cases[c].setting);
+         ran = cpu_harness_run(engines[e], p.words, p.count, CODE);
+         first = (uint32_t)(cpu_harness_gpr(T1) - cpu_harness_gpr(T0));
+         second = (uint32_t)(cpu_harness_gpr(T2) - cpu_harness_gpr(T1));
+         expected = cases[c].modules
+               ? (uint32_t)((4490000 + g_dev.ri.rdram.dram_size / 0x200000 * 1830000) / 2) : 0;
+         snprintf(name, sizeof(name), "%s, %s: the first read of RI_SELECT", cpu_engine_names[engines[e]],
+                  cases[c].setting ? "model on" : "switch off");
+         snprintf(detail, sizeof(detail), "Count +%u, then +%u, set-up %u", (unsigned)first, (unsigned)second,
+                  (unsigned)expected);
+         check(ran && second < 100 && first - second - expected + 1 <= 2, name, detail);
+         if (cases[c].modules)
+         {
+            snprintf(detail, sizeof(detail), "%llu PClock", (unsigned long long)cpu_time_totals.pclock);
+            check(cpu_time_totals.pclock < 100000, "the set-up is charged to no instruction", detail);
+         }
+      }
+   configure(NULL);
 }
 
 /* ---- Config.K0 -------------------------------------------------------------- */
@@ -709,6 +755,7 @@ int main(void)
    setvbuf(stdout, NULL, _IONBF, 0);
    test_settings();
    test_count();
+   test_rdram_setup();
    test_k0();
    test_c_field();
    test_bus();

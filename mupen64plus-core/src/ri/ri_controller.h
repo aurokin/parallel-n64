@@ -44,9 +44,27 @@ enum ri_registers
     RI_REGS_COUNT
 };
 
+/* What IPL3 does to the RDRAM at a cold boot, which this core leaves out: it
+ * powers on with the modules set up and RI_SELECT set, as after a reset, and
+ * IPL3 reads that register to decide. The work is real time on a console, the
+ * more so as it runs uncached from DMEM: three waits, then for each module
+ * the search for its output current, four times over, and the same search
+ * without an answer where the modules end. N64 speed charges it when that read
+ * comes; Count started at zero a few instructions before.
+ *
+ * PClock, for the boot code of the 6102 with the CPU model's own costs; the
+ * derivation and its range are in docs/CPU_TIMING_INSTRUMENT.md. */
+#define RI_SETUP_PCLOCK        UINT64_C(4490000)
+#define RI_SETUP_MODULE_PCLOCK UINT64_C(1830000)
+#define RI_SETUP_MODULE_SIZE   UINT32_C(0x200000)
+
 struct ri_controller
 {
     uint32_t regs[RI_REGS_COUNT];
+
+    /* Powered on, and RI_SELECT not read yet. Not in savestates: IPL3 reads it
+     * in its sixth instruction. */
+    int cold;
 
     struct rdram rdram;
     struct rdram_bus bus;

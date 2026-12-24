@@ -209,6 +209,24 @@ are on, and the log then says `CPU time: waits for the RDRAM bus on.`;
 table. `line_drain_open` is an estimate. The `low` and `high`
 tables leave the three `_open` costs alone.
 
+**The cold boot.** The core powers on with the RDRAM set up, as after a reset,
+so the part of IPL3 that sets it up never runs. On a console it does, uncached
+from DMEM, after IPL3 has set Count to zero. `ri/ri_controller.c` charges its
+time when IPL3 reads `RI_SELECT` to decide: 4.49 million PClock and 1.83 million
+for each 2 MB module, 87 ms with 4 MB and 126 ms with 8 MB. The numbers are the
+instructions of the retail 6102 boot code run on a model of the modules, at the
+costs above (about 21 PClock of each instruction are its fetch, for which the
+RCP register read stands in). They depend on one property of a module, the
+manual current value from which it answers without errors. 21 of 63 is assumed:
+half of the 40 mA swing at 0.95 mA a step (n64brew, *RDRAM*, "Current Control
+calibration"). From 11 to 26 the result is 70 to 96 ms with 4 MB, 91 to 144 ms
+with 8 MB; no console measurement of it is known. Two things agree with the size:
+libdragon's authors give Nintendo's IPL3 nearly 500 ms cold and under 300 ms
+warm (`boot/README.md`), and BattleTanx sets a timer before its timer list exists
+if less than 500 ms have passed when it looks for controllers, which without the
+charge is 436 ms after Count's start. Games see it as Count and as VI interrupts that
+come earlier in their start-up.
+
 **Engines.** The pure interpreter reports every instruction to the model
 before running it. The block JIT works out what an instruction's
 word and its neighbours decide when it compiles a block (base cycles, the

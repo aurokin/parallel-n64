@@ -336,6 +336,12 @@ void cpu_time_fold(void)
    total_pclock();
 }
 
+void cpu_time_pass(uint64_t pclock)
+{
+   cm.now += pclock;
+   cm.uncharged += pclock;
+}
+
 void cpu_time_idle_skip(uint32_t count)
 {
    /* Count runs at half the PClock rate; buffered writes drain meanwhile. */

@@ -15,6 +15,14 @@ arithmetic on the command words. Host and GPU time are never inputs.
 A title held to one video field per graphics task (ADR-0026, 2026-12-22) keeps
 that floor: its interrupt comes at the later of the two times.
 
+Donkey Kong 64, the only such title, needs the floor with this model too. With
+RDP, RSP, PI and VI time the shortest update of its opening story takes 12.0 ms
+of a 16.7 ms field. An update that starts in the first 4.7 ms after a VI
+therefore ends before the next one, and the game then divides by zero fields.
+Runs without the floor pass when no short update starts in that window. Three
+start phases passed that way, so passing runs do not show that the floor can go.
+It can go when the shortest update is longer than a field.
+
 It is on with the core option `parallel-n64-accurate-timing`, and by itself with
 `PARALLEL_N64_DEVICE_TIME=dp`, which needs neither the RSP time slice nor PI
 time. Off, a Sync Full is immediate, as before.

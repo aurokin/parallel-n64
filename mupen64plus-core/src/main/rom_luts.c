@@ -60,7 +60,13 @@ static const uint64_t lut_delaysi[][2] = {
  * Donkey Kong 64 waits for its task, then divides by the fields since the last
  * update with the divide-by-zero exception enabled. With a task that takes no
  * time an update can end in the field it began in: the opening story stops at
- * a black screen. */
+ * a black screen.
+ *
+ * Modelled RDP, RSP, PI and VI time does not remove the need. The story's
+ * shortest update then takes 12.0 ms of a 16.7 ms field, so it still meets no
+ * VI when it starts in the first 4.7 ms after one. Where it starts depends on
+ * everything since power-on: runs that pass without this entry, even at
+ * several start times, show only that they missed that window. */
 static const char lut_rdp_field_floor_id[][4] = {
    "NDO", /* Donkey Kong 64 (the kiosk demo has another ID, shared with Dinosaur Planet) */
 };

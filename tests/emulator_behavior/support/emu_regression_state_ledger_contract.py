@@ -219,6 +219,32 @@ class LedgerCommands(unittest.TestCase):
         self.assertEqual((rows["a"]["status"], rows["b"]["status"]), ("classified", "residue"))
         self.assertEqual(rows["b"]["residue"], [{"section": "gpr", "index": 2, "old": 0, "new": 0x397}])
 
+    def test_a_run_without_a_clean_end_state_is_not_a_pass(self):
+        book, release = self.root / "ledger", self.run_dir("release", {"a": BASE, "b": BASE})
+        self.call("record", "--ledger", book, "--build", "1111111", release)
+
+        def candidate(name, **b):
+            out = self.run_dir(name, {"a": BASE, "b": BASE})
+            records = [json.loads(line) for line in (out / "results.jsonl").read_text().splitlines()]
+            records[1].update(b)
+            (out / "results.jsonl").write_text("".join(json.dumps(record) + "\n" for record in records))
+            return self.call("diff", book, out, "--effect", "neutral")
+
+        status, output = candidate("crashed", exit_class="nonzero")
+        self.assertEqual(status, 1, output)
+        self.assertIn("no clean end state: b (nonzero)", output)
+        self.assertIn("FAIL: 1 candidate runs have no clean end state", output)
+        status, output = candidate("stateless", end_state_sha256=None)
+        self.assertEqual(status, 1, output)
+        self.assertIn("no clean end state: b (no end state)", output)
+        # A scenario that saves no state by design is in neither side.
+        status, output = candidate("by-design", scenario="c", end_state_sha256=None)
+        self.assertEqual(status, 0, output)
+        # A short lane against a full ledger passes and says what was left out.
+        status, output = self.call("diff", book, self.run_dir("short", {"a": BASE}), "--effect", "neutral")
+        self.assertEqual(status, 0, output)
+        self.assertIn("PASS: every end state compared equals the base; 1 base scenarios were not run", output)
+
     def test_recording_keeps_one_generation(self):
         book = self.root / "ledger"
         self.call("record", "--ledger", book, "--build", "1111111", self.run_dir("release", {"a": BASE}))

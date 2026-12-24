@@ -96,6 +96,9 @@ struct rdp_core
 {
     uint32_t dpc_regs[DPC_REGS_COUNT];
     uint32_t dps_regs[DPS_REGS_COUNT];
+    /* While END_VALID shows that a second list waits behind a freeze: where
+     * the first one ends. Otherwise zero. */
+    uint32_t unread_end;
     /* CPU MMIO uses elapsed Count. Synchronous RSP plugins still access
      * dpc_regs directly and have no cycle clock within their tasks. */
     uint32_t dpc_cpu_clock;
@@ -134,6 +137,8 @@ static inline void rdp_sync_clock(struct rdp_core* dp, uint32_t count)
 
 int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
+/* RSP_INFO.WriteDpc: microcode writes a DPC register (enum dpc_registers). */
+void rsp_write_dpc(uint32_t reg, uint32_t value);
 
 int read_dps_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_dps_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
@@ -148,9 +153,13 @@ int write_dps_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
  * rdp_graphics_task_started: the RSP begins a graphics task. `resumed` is a
  * task that had yielded, whose field already runs.
  * rdp_hold_full_sync: a full sync has just raised MI's DP bit. Before the
- * deadline this clears the bit, queues DP_INT for the deadline and returns 1. */
+ * deadline this clears the bit, queues DP_INT for the deadline and returns 1.
+ * rdp_delay_full_sync: the same for the synchronous RSP, whose drawing takes
+ * no time: without a deadline the interrupt comes 4000 counts later. With RDP
+ * time it does nothing. */
 void rdp_graphics_task_started(int resumed);
 int rdp_hold_full_sync(struct rdp_core* dp);
+void rdp_delay_full_sync(struct rdp_core* dp);
 
 void rdp_interrupt_event(struct rdp_core* dp);
 

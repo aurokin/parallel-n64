@@ -722,18 +722,9 @@ void do_SP_Task(struct rsp_core* sp)
         return;
     if (task_type == 1)
     {
-	if (!overrun && ROM_PARAMS.special_rom != PERFECT_DARK)
-	{
-	   /* Display list */
-	   /* don't do the task now
-	    * the task will be done when
-	    * DP is unfreezed (see update_dpc_status) */
-	   if (sp->dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE) /* DP frozen (DK64, BC) */
-	      return;
-	}
-
         unprotect_framebuffers(sp->dp);
-        if (!overrun)
+        /* Behind a freeze the drawing starts when the freeze ends. */
+        if (!sp->rsp_task_locked && !(sp->dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE))
             rdp_graphics_task_started(sp->mem[0xfc4/4] & OS_TASK_YIELDED);
 
         sp->regs2[SP_PC_REG] &= 0xfff;
@@ -743,12 +734,7 @@ void do_SP_Task(struct rsp_core* sp)
         sp->regs2[SP_PC_REG] |= save_pc;
         new_frame();
 
-        if ((sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(sp->dp))
-	{
-	    cp0_update_count();
-            add_interrupt_event(DP_INT, 4000);
-	    sp->r4300->mi.regs[MI_INTR_REG] &= ~MI_INTR_DP;
-	}
+        rdp_delay_full_sync(sp->dp);
 
         protect_framebuffers(sp->dp);
     }
@@ -783,6 +769,13 @@ void do_SP_Task(struct rsp_core* sp)
             report_overrun(sp, task_type);
             sp->rsp_task_locked = RSP_TASK_OVERRUN;
             add_interrupt_event(SP_INT, RSP_OVERRUN_COUNT);
+        }
+        else if (result == RSP_TASK_NEEDS_RDP)
+        {
+            /* It waits for room in its command buffer, which a frozen RDP
+             * does not make. No interrupt: the write that ends the freeze
+             * or flushes the RDP resumes it (write_dpc_regs). */
+            sp->rsp_task_locked = RSP_TASK_YIELDED;
         }
         else
         {

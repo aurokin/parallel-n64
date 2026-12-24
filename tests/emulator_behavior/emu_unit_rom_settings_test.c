@@ -189,11 +189,8 @@ int main(void)
     * title opened later does not inherit it. */
    expect_header("NPDJ", 0, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);
    assert(ROM_PARAMS.full_speed_count_per_op == 1);
-   /* The ID names Perfect Dark, whatever the header name says. */
-   assert(ROM_PARAMS.special_rom == PERFECT_DARK);
    expect_header("NBOE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    assert(ROM_PARAMS.full_speed_count_per_op == 0);
-   assert(ROM_PARAMS.special_rom == NORMAL_ROM);
    /* Conflicting catalog entries must not replace cartridge save/timing rows. */
    assert(romdatabase_lookup(NULL, 0x34AEB154A4253B86ULL, &result));
    assert(result.countperop == 2); /* Conker translation inherits the catalog default. */

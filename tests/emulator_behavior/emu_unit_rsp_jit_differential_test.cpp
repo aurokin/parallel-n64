@@ -29,8 +29,8 @@
  *     second run, and at the halt;
  *   - a program without COP0 must also halt in the state the unbudgeted JIT
  *     leaves. With COP0 it need not: without a budget, polls of SP_STATUS,
- *     spins on the semaphore and SET_INTR give the host thread back, and a
- *     DPC_END write with the RDP frozen runs the list at once.
+ *     spins on the semaphore, polls of a frozen RDP and SET_INTR give the host
+ *     thread back.
  *
  * The generator keeps every program finite without limiting what the
  * instructions compute:
@@ -83,6 +83,7 @@
 #include "m64p_plugin.h"
 #include "plugin/plugin.h"
 #include "rsp/rsp_state.h"
+#include "support/rsp_dpc_stub.h"
 
 extern "C"
 {
@@ -153,7 +154,7 @@ alignas(64) uint32_t rdram[RDRAM_WORDS];
 uint32_t regs[32];
 unsigned rdp_lists, interrupt_checks;
 
-void process_rdp_list(void) { rdp_lists++; }
+void write_dpc(uint32_t reg, uint32_t value) { rdp_lists += rsp_dpc_stub_write(&info, reg, value); }
 void check_interrupts(void) { interrupt_checks++; }
 void show_cfb(void) {}
 
@@ -172,7 +173,7 @@ void initiate()
 	for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++)
 		*slots[i] = &regs[i];
 	info.CheckInterrupts = check_interrupts;
-	info.ProcessRdpList = process_rdp_list;
+	info.WriteDpc = write_dpc;
 	info.ShowCFB = show_cfb;
 	cxd4InitiateRSP(info, nullptr);
 	parallelRSPInitiateRSP(info, nullptr);

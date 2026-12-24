@@ -155,6 +155,7 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
     for (i = 0; i < 32; i++)
         MFC0_count[i] = 0;
 #endif
+    cxd4_frozen_polls = 0;
     cxd4_task_budget = cycles < RSP_TASK_UNLIMITED ? cycles : RSP_TASK_UNLIMITED;
     exit_reason = run_task();
 
@@ -172,6 +173,10 @@ EXPORT u32 CALL API_PREFIX(DoRspCycles)(u32 cycles)
 
     if (exit_reason == RSP_EXIT_SPENT)
         return RSP_TASK_SPENT;
+    if (cxd4_frozen_polls >= RSP_FROZEN_POLLS) {
+        *CR[0x4] &= ~SP_STATUS_HALT;
+        return RSP_TASK_NEEDS_RDP;
+    }
     if (exit_reason == RSP_EXIT_BREAK) /* normal exit, from executing BREAK */
         return (cycles);
     if (exit_reason == RSP_EXIT_HALT) { /* halted itself; it stays halted */

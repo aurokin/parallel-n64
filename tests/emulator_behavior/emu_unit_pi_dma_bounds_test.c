@@ -180,6 +180,7 @@ int main(void)
     const uint32_t addresses[] = {0, 0x7ffffe, 0x800000, 0x900000, 0xfffffe, 0xffffffff};
     for (unsigned int a = 0; a < sizeof(addresses) / sizeof(addresses[0]); ++a)
     {
+        pi->ri->dma_work = 0; /* a new field (ri/dma_work.h) */
         memset(ram, 0x5a, sizeof(ram));
         memset(&g_dev.dd, 0x77, sizeof(g_dev.dd));
         pi->regs[PI_CART_ADDR_REG] = 0x05000400;

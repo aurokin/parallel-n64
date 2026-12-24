@@ -51,6 +51,7 @@
 #include "rdp/rdp_core.h"
 #include "recomp.h"
 #include "reset.h"
+#include "ri/dma_work.h"
 #include "rsp/rsp_core.h"
 #include "si/si_controller.h"
 #include "vi/vi_controller.h"
@@ -771,6 +772,14 @@ static void special_int_handler(void)
    queue_event(SPECIAL_INT, mclock_next_count_wrap(&master_clock), g_cp0_regs[CP0_COUNT_REG]);
 }
 
+static void report_refused_dma(void)
+{
+   static int reported;
+   if (!reported)
+      DebugMessage(M64MSG_WARNING, "The game started more DMA than RDRAM can carry in a field; the rest was dropped (reported once)");
+   reported = 1;
+}
+
 static void compare_int_handler(void)
 {
    remove_interrupt_event();
@@ -1032,6 +1041,10 @@ take_first_event:
           * line, ends nothing. */
          if (vi_vertical_interrupt_event(&g_dev.vi))
             frame_end_pending = 1;
+         /* At every event, whether or not it ends a frame: transfers must
+          * not stay refused. */
+         if (dma_work_renew(&g_dev.ri, master_clock_now()))
+            report_refused_dma();
          break;
 
       case COMPARE_INT:

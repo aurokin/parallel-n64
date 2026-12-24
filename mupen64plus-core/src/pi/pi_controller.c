@@ -34,6 +34,7 @@
 #include "../r4300/cp0_private.h"
 #include "../r4300/r4300_core.h"
 #include "../ri/rdram_detection_hack.h"
+#include "../ri/dma_work.h"
 #include "../ri/ri_controller.h"
 #include "../ri/safe_rdram.h"
 #include "../dd/dd_controller.h"
@@ -73,8 +74,14 @@ int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch)
    return 1;
 }
 
-static int validate_pi_dma_request(struct pi_controller *pi)
+static int validate_pi_dma_request(struct pi_controller *pi, unsigned int length_reg)
 {
+   if (!dma_work_take(pi->ri, (pi->regs[length_reg] & 0xFFFFFF) + 1, 1))
+   {
+      pi->regs[PI_STATUS_REG] |= PI_STATUS_ERROR;
+      return 0;
+   }
+
    /* Hardware has one bus and no queue: a DMA asked for while the PI is busy
     * sets the error bit and is dropped. */
    if (pi->device_time)
@@ -161,7 +168,7 @@ static void dma_pi_read(struct pi_controller *pi)
    const uint8_t* dram;
    uint8_t* rom;
 
-   if (!validate_pi_dma_request(pi))
+   if (!validate_pi_dma_request(pi, PI_RD_LEN_REG))
       return;
    bus_cycles = pi_dma_cycles(pi, PI_RD_LEN_REG, 0);
 
@@ -366,7 +373,7 @@ static void dma_pi_write(struct pi_controller *pi)
    uint8_t* dram;
    const uint8_t* rom;
 
-   if (!validate_pi_dma_request(pi))
+   if (!validate_pi_dma_request(pi, PI_WR_LEN_REG))
       return;
    bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG, 0);
 

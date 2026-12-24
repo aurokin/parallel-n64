@@ -33,6 +33,7 @@
 #include "plugin/plugin.h"
 #include "r4300/r4300_core.h"
 #include "../rdp/rdp_core.h"
+#include "../ri/dma_work.h"
 #include "../ri/ri_controller.h"
 #include "../ri/safe_rdram.h"
 #include "../ri/rdram_guard.h"
@@ -409,14 +410,16 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
           count    = ((l >> 12) & 0xff) + 1;
           skip     = ((l >> 20) & 0xff8);
 
-          dma_sp_write(sp, l, length, count, skip);
+          if (dma_work_take(sp->ri, length, count))
+              dma_sp_write(sp, l, length, count, skip);
           break;
        case SP_WR_LEN_REG:
           l        = sp->regs[SP_WR_LEN_REG];
           length   = ((l & 0xfff) | 7) + 1;
           count    = ((l >> 12) & 0xff) + 1;
           skip     = ((l >> 20) & 0xff8);
-          dma_sp_read(sp, l, length, count, skip);
+          if (dma_work_take(sp->ri, length, count))
+              dma_sp_read(sp, l, length, count, skip);
           break;
        case SP_SEMAPHORE_REG:
           sp->regs[SP_SEMAPHORE_REG] = 0;

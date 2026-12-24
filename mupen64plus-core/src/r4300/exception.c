@@ -116,6 +116,17 @@ static void update_count_before_faulting_access(void)
    }
 }
 
+/* For an instruction that PC's distance does not count and that can repeat
+ * with none in between: Count must move, or no event comes due and no frame
+ * ends. The cost model has charged it already. */
+void charge_one_instruction(void)
+{
+   if (cpu_time_driving)
+      cpu_time_fold();
+   else
+      g_cp0_regs[CP0_COUNT_REG] += count_per_op;
+}
+
 /* Ends the entry of an exception that was raised while a handler ran (EXL
  * already set). A handler that faults comes back to its own vector, and if it
  * never reaches a branch no engine would look at the event queue again: no
@@ -132,10 +143,7 @@ static void finish_exception_in_handler(void)
    if (r4300emu == CORE_DYNAREC)
       return;
 #endif
-   if (cpu_time_driving)
-      cpu_time_fold();
-   else
-      g_cp0_regs[CP0_COUNT_REG] += count_per_op;
+   charge_one_instruction();
 
    if (g_dev.r4300.delay_slot)
    {

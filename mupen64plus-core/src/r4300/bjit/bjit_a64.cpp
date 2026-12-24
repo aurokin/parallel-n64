@@ -681,6 +681,8 @@ private:
          muldiv(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAP(insn.kind))
          trap(insn, in_slot, slot_join);
+      else if (BJIT_IS_COP0(insn.kind))
+         cop0(insn, in_slot, slot_join);
       else
          alu(insn);
    }
@@ -1038,6 +1040,38 @@ private:
       else        a.ldr(x0, state64(be.env.fpu_result));
       fpr_pointer(x1, be.env.fpr_full, fd);
       a.str(x0, a64::ptr(x1));
+      end_slow_path(slow);
+   }
+
+   /* As bjit_x64.cpp's cop0. */
+   void cop0(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op;
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+
+      if (insn.kind == BJ_MFC0)
+      {
+         a.ldr(kImm.r32(), state32(be.env.cp0_status));
+         a.tst(kImm.r32(), 0x18);   /* CP0_STATUS_MODE_MASK */
+         a.b_ne(slow.entry);
+         if (rt_of(op))
+         {
+            a.ldr(a64::w0, state32(be.env.cp0_regs + rd_of(op)));
+            a.sxtw(a64::x0, a64::w0);
+            commit(rt_of(op), a64::x0);
+         }
+      }
+      else
+      {
+         load(a64::x0, rs_of(op));
+         a.mov(a64::x1, (uint64_t)(int64_t)simm_of(op));
+         a.add(a64::x0, a64::x0, a64::x1);
+         a.tst(a64::w0, 3);
+         a.b_ne(slow.entry);
+         a.sxtw(a64::x1, a64::w0);
+         a.cmp(a64::x1, a64::x0);
+         a.b_ne(slow.entry);
+      }
       end_slow_path(slow);
    }
 

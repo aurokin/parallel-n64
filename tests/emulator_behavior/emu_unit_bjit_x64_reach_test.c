@@ -23,7 +23,7 @@ static int init_with_table(uintptr_t offset)
    memset(&env, 0, sizeof(env));
    env.reg = state;
    env.hi = inside; env.lo = inside; env.pc = inside; env.delay_slot = inside;
-   env.rdram = inside; env.code_page = inside; env.cp0_status = inside;
+   env.rdram = inside; env.code_page = inside; env.cp0_status = inside; env.cp0_regs = inside;
    env.fpr_simple = inside; env.fpr_double = inside; env.fpr_full = inside; env.fpr_fs_simple = inside;
    env.fpu_result = inside; env.fcr31 = inside;
    for (i = 0; i < 4; ++i)

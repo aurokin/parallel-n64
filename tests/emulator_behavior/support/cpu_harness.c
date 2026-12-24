@@ -40,6 +40,7 @@ const char *const cpu_engine_names[5] = { "pure_interpreter", "cached_interprete
 static int no_environment(unsigned cmd, void *data) { (void)cmd; (void)data; return 0; }
 int (*environ_cb)(unsigned, void *) = no_environment;
 void *input_cb, *poll_cb;
+int input_has_mouse(void) { return 0; }
 int alternate_mapping, pad_present[4], pad_pak_types[4], rumble;
 int astick_deadzone, astick_sensitivity, astick_snap_active;
 int astick_snap_max_angle, astick_snap_min_displacement_percent;

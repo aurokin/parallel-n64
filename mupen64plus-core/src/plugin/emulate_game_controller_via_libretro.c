@@ -281,6 +281,31 @@ int timeout = 0;
 extern void inputInitiateCallback(const char *headername);
 
 
+/* An axis is a signed byte in the controller's answer. Past 127 it would turn
+ * round, and a full push would steer the other way. */
+static int axis_value(int32_t value)
+{
+   return value > 127 ? 127 : value < -127 ? -127 : value;
+}
+
+/* What the hardware makes of buttons held together. The D-pad is one piece and
+ * rocks one way at a time. L, R and Start are the controller's own reset: it
+ * reports that in place of Start, with its stick at the centre. */
+static void apply_controller_hardware(BUTTONS* Keys)
+{
+   if (Keys->L_DPAD && Keys->R_DPAD)
+      Keys->L_DPAD = Keys->R_DPAD = 0;
+   if (Keys->U_DPAD && Keys->D_DPAD)
+      Keys->U_DPAD = Keys->D_DPAD = 0;
+   if (Keys->L_TRIG && Keys->R_TRIG && Keys->START_BUTTON)
+   {
+      Keys->Reserved2    = 1;
+      Keys->START_BUTTON = 0;
+      Keys->X_AXIS       = 0;
+      Keys->Y_AXIS       = 0;
+   }
+}
+
 static void inputGetKeys_reuse(int16_t analogX, int16_t analogY, int Control, BUTTONS* Keys)
 {
    double radius, angle, circular_degrees, difference, nearest_45;
@@ -314,8 +339,8 @@ static void inputGetKeys_reuse(int16_t analogX, int16_t analogY, int Control, BU
       // N64 Analog stick range is from -80 to 80
       radius *= 80.0 / ASTICK_MAX * (astick_sensitivity / 100.0);
       // Convert back to cartesian coordinates
-      Keys->X_AXIS = +(int32_t)ROUND(radius * cos(angle));
-      Keys->Y_AXIS = -(int32_t)ROUND(radius * sin(angle));
+      Keys->X_AXIS = axis_value(+(int32_t)ROUND(radius * cos(angle)));
+      Keys->Y_AXIS = axis_value(-(int32_t)ROUND(radius * sin(angle)));
    }
    else
    {
@@ -329,6 +354,8 @@ static void inputGetKeys_reuse(int16_t analogX, int16_t analogY, int Control, BU
    Keys->U_DPAD = input_cb(Control, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP);
 
    Keys->START_BUTTON = input_cb(Control, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START);
+
+   apply_controller_hardware(Keys);
 
    if (!alternate_mapping && input_cb(Control, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT) && --timeout <= 0)
       inputInitiateCallback((const char*)ROM_HEADER.Name);
@@ -595,14 +622,42 @@ static void inputGetKeys_RR64( int Control, BUTTONS *Keys )
    inputGetKeys_reuse(analogX, analogY, Control, Keys);
 }
 
+/* How far each port's mouse has moved since the game last read it. The
+ * frontend gives the motion of one frame, and gives it again if it is asked
+ * twice; a game may read the mouse twice in a frame, or every other frame. */
+static struct { int x, y; } mouse_motion[4];
+
+int input_has_mouse(void)
+{
+   int port;
+
+   for (port = 0; port < 4; ++port)
+      if (controller[port].control && controller[port].control->Present == 2)
+         return 1;
+   return 0;
+}
+
+void input_collect_mouse_motion(void)
+{
+   int port;
+
+   for (port = 0; port < 4; ++port)
+   {
+      if (!controller[port].control || controller[port].control->Present != 2)
+         continue;
+      mouse_motion[port].x += input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
+      mouse_motion[port].y -= input_cb(port, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
+   }
+}
+
 static void inputGetKeys_mouse( int Control, BUTTONS *Keys )
 {
-   int mouseX = 0;
-   int mouseY = 0;
+   int mouseX = mouse_motion[Control].x;
+   int mouseY = mouse_motion[Control].y;
    Keys->A_BUTTON = input_cb(Control, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT);
    Keys->B_BUTTON = input_cb(Control, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_RIGHT);
-   mouseX = input_cb(Control, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X);
-   mouseY = -input_cb(Control, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y);
+   mouse_motion[Control].x = 0;
+   mouse_motion[Control].y = 0;
 
    if (mouseX > 127)
       mouseX = 127;
@@ -799,6 +854,16 @@ void inputInitiateCallback(const char *headername)
 }
 
 
+/* 0: nothing in the port, 1: a controller, 2: a mouse. Frontends set it before
+ * a game is loaded, while the last game's controllers still exist, so it is
+ * kept for the next InitiateControllers as well. */
+void inputSetPresent(unsigned port, int present)
+{
+   pad_present[port] = present;
+   if (controller[port].control)
+      controller[port].control->Present = present;
+}
+
 /******************************************************************
   Function: InitiateControllers
   Purpose:  This function initialises how each of the controllers
@@ -818,12 +883,7 @@ EXPORT void CALL inputInitiateControllers(CONTROL_INFO ControlInfo)
        controller[i].control->Present = pad_present[i];
        controller[i].control->RawData = 0;
 
-       if (pad_pak_types[i] == PLUGIN_MEMPAK)
-          controller[i].control->Plugin = PLUGIN_MEMPAK;
-       else if (pad_pak_types[i] == PLUGIN_RAW)
-          controller[i].control->Plugin = PLUGIN_RAW;
-       else
-          controller[i].control->Plugin = PLUGIN_NONE;
+       controller[i].control->Plugin = pad_pak_types[i];
     }
 
    getKeys = inputGetKeys_default;

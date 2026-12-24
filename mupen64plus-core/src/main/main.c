@@ -88,6 +88,7 @@ void set_audio_format_via_libretro(void* user_data,
 void push_audio_samples_via_libretro(void* user_data, const void* buffer, size_t size);
 
 extern retro_input_poll_t poll_cb;
+extern int input_has_mouse(void);
 
 /* version number for Core config section */
 #define CONFIG_PARAM_VERSION 1.01
@@ -443,6 +444,8 @@ void mupen_main_stop(void)
 
 void main_check_inputs(void)
 {
-   if (poll_cb)
+   /* A poll makes the frontend forget the mouse's motion since the last one.
+    * With a mouse, retro_run polls once a frame and collects it there. */
+   if (poll_cb && !input_has_mouse())
       poll_cb();
 }

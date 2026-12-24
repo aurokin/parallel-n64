@@ -556,6 +556,11 @@ cmd_start() {
     echo "Bundle and extra append config paths must not contain '|'." >&2
     exit 2
   fi
+  # Without it no reply is ever found, and the start ends as a PING timeout.
+  if ! command -v rg >/dev/null; then
+    echo "ripgrep (rg) is needed to read the frontend's replies." >&2
+    exit 1
+  fi
 
   RETROARCH_BIN="$(prefer_macos_hires_retroarch_bin "$MODE" "$RETROARCH_BIN" "$RETROARCH_BIN_EXPLICIT")"
   if is_darwin; then

@@ -285,6 +285,26 @@ class AdapterConfigContract(unittest.TestCase):
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertFalse(bundle.exists())
 
+    def test_missing_ripgrep_fails_before_staging(self):
+        # Every tool of this host but rg.
+        tools = self.root / "no rg"
+        tools.mkdir()
+        for folder in self.env["PATH"].split(os.pathsep):
+            for tool in Path(folder).glob("*"):
+                if tool.name != "rg" and not (tools / tool.name).is_symlink():
+                    (tools / tool.name).symlink_to(tool)
+        env = {**self.env, "PATH": str(tools), "FAKE_FRONTEND_REPORT": str(self.root / "report")}
+        common = ["--rom", str(self.root / "rom"), "--core", str(self.root / "core"),
+                  "--retroarch-bin", str(self.frontend("retroarch")), "--base-config", str(self.base)]
+        for adapter, before, after in (
+                ("retroarch_stdin_session.sh", [], ["--command", "QUIT"]),
+                ("retroarch_interactive_session.sh", ["start"], [])):
+            bundle = self.root / f"no rg {adapter}"
+            result = self.invoke(adapter, [*before, "--bundle-dir", str(bundle), *common, *after], env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("ripgrep (rg) is needed", result.stderr)
+            self.assertFalse(bundle.exists())
+
     def test_interactive_bare_darwin_binary_fails_before_staging(self):
         bundle = self.root / "bare bundle"
         result = self.invoke("retroarch_interactive_session.sh", [

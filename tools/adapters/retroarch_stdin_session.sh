@@ -218,6 +218,10 @@ if [[ "$BUNDLE_DIR" == *'|'* || "$EXTRA_APPEND_CONFIG" == *'|'* ]]; then
   echo "Bundle and extra append config paths must not contain '|'." >&2
   exit 2
 fi
+if ! command -v rg >/dev/null; then
+  echo "ripgrep (rg) is needed to read the frontend's replies." >&2
+  exit 1
+fi
 
 RETROARCH_BIN="$(prefer_macos_hires_retroarch_bin "$MODE" "$RETROARCH_BIN" "$RETROARCH_BIN_EXPLICIT")"
 

@@ -214,7 +214,9 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
 	{
 		// If YAdd can change per scanline, this won't be correct.
 		y_start -= y_add * reg.v_start;
-		// v_res is not adjusted here for some reason, but h_res is?
+		// The lines above the visible area are not shown, and the picture still
+		// ends at V_END: GoldenEye 007 shakes the screen by moving both.
+		reg.v_res += reg.v_start;
 		reg.v_start = 0;
 	}
 

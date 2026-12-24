@@ -39,6 +39,9 @@
 // with the images of the run that saved; loaded without the registers, the
 // count of differing scanouts is reported, not checked.
 //
+// A non-serrated picture that starts above the visible area ends at V_END
+// (run_start_above, every factor).
+//
 // Only one renderer exists at a time (Processor waits for its release). The
 // ctest runs 1x, 2x and 4x, about 1.6 GB at peak on lavapipe. VI_WEAVE_8X=1
 // adds 8x everywhere; VI_WEAVE_SCALES=8 runs every case at 8x alone. An 8x
@@ -144,6 +147,10 @@ const Pair pairs[] = {
 	{ "turok2-w480-y68b", 0x00003246, 480, 0x008b02d1, 0x34c,
 	  { { 0, 0x003a01ef, 0x0200068b }, { 1, 0x003c01f1, 0x0200068b } }, false },
 };
+
+// GoldenEye 007 in an explosion, from a saved machine state. Not interlaced.
+const Pair start_above = { "start-above", 0x00013016, 320, 0x006c02ec, 0x200,
+	                       { { 0, 0x001701f1, 0x400 }, { 0, 0x001701f1, 0x400 } }, true };
 
 std::string find_lavapipe_icd()
 {
@@ -592,6 +599,40 @@ void run_unread_lines(Vulkan::Device &device, const Pair &pair, unsigned k)
 	fflush(stdout);
 }
 
+// A picture that starts above the visible area, as GoldenEye 007's does while an
+// explosion shakes the screen: the lines above are cut off, the rest is in its
+// place, and nothing is shown from V_END on.
+void run_start_above(Vulkan::Device &device, unsigned k)
+{
+	const std::string tag = "start-above-" + std::to_string(k) + "x";
+	const Pair &pair = start_above;
+	const int first_line = (int(VI_V_OFFSET_NTSC) - 0x17) / 2;
+	const int lines = ((0x1f1 - 0x17) >> 1) - first_line;
+	Processor p;
+	if (!make(device, k, p))
+	{
+		fail(tag + ": lavapipe does not support the renderer");
+		return;
+	}
+	draw_ramp(*p.cp, FB_A, pair.width, BLUE_A, true);
+	const Image image = scan(*p.cp, registers(pair, FB_A, pair.field[0], 0, false), false);
+	device.next_frame_context();
+	if (!image_ok(image, tag))
+		return;
+	const auto rows = column_rows(image, pair, k, BLUE_A, tag);
+	for (int u = 0; u < int(rows.size()); u++)
+	{
+		const int expect = u < lines * int(k) ? first_line * int(k) + u : BLANK;
+		if (rows[u] == expect)
+			continue;
+		fail(tag + ": output row " + std::to_string(u) + " shows framebuffer row " + std::to_string(rows[u]) +
+		     ", expected " + std::to_string(expect));
+		break;
+	}
+	printf("%-28s %ux: checked\n", pair.name, k);
+	fflush(stdout);
+}
+
 // Assertions for one pair at factor k, same buffer for both fields.
 void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 {
@@ -1013,7 +1054,7 @@ int main()
 		const std::string list = std::string(",") + only_pairs + ",";
 		return list.find(std::string(",") + pair.name + ",") != std::string::npos;
 	};
-	if (scales.empty() || std::none_of(std::begin(pairs), std::end(pairs), selected))
+	if (scales.empty() || (std::none_of(std::begin(pairs), std::end(pairs), selected) && !selected(start_above)))
 	{
 		fail("VI_WEAVE_SCALES or VI_WEAVE_PAIRS selects nothing");
 		return 1;
@@ -1022,6 +1063,10 @@ int main()
 	for (unsigned k : scales)
 		if (k > 1)
 			upscaled.push_back(k);
+
+	if (selected(start_above))
+		for (unsigned k : scales)
+			run_start_above(device, k);
 
 	for (const Pair &pair : pairs)
 	{

@@ -413,6 +413,7 @@ def vi_path(d: Dump) -> dict:
     v_start = int((v_start - VI_V_OFFSET[pal]) / 2)   # C division truncates toward zero
     if v_start < 0:
         y_start -= y_add * v_start
+        v_res += v_start
         v_start = 0
     v_res = min(v_res, VI_MAX_OUTPUT_SCANLINES - v_start)
     h_start = ((hstart >> 16) & 0x3ff) - VI_H_OFFSET[pal]

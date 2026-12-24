@@ -696,7 +696,7 @@ RENDERER_FAILURES = tuple(RendererFailure(name, re.compile(regex), tuple(sources
      ("parallel-rdp/rdp_hires.cpp:373",)),
     # The VI pass is skipped.
     ("vi-image", r"Failed to allocate (?:scale|downscale|deinterlace) image\.",
-     ("parallel-rdp/video_interface.cpp:817", "parallel-rdp/video_interface.cpp:1164")),
+     ("parallel-rdp/video_interface.cpp:819", "parallel-rdp/video_interface.cpp:1166")),
     # Submission failure and device loss: a frame's GPU work may never run.
     ("queue-submit", r"vkQueueSubmit2 failed \(code: -?\d+\)", ("vulkan/device.cpp:1403", "vulkan/device.cpp:1817")),
     ("device-wait-idle", r"vkDeviceWaitIdle failed with code: -?\d+", ("vulkan/device.cpp:2386",)),

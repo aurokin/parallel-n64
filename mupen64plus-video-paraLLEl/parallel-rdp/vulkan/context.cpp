@@ -1361,7 +1361,9 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 		ADD_CHAIN(ext.astc_decode_features, ASTC_DECODE_FEATURES_EXT);
 	}
 
-	if (has_extension(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME))
+	// It requires VK_EXT_memory_priority.
+	if (has_extension(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME) &&
+	    has_extension(VK_EXT_MEMORY_PRIORITY_EXTENSION_NAME))
 	{
 		enabled_extensions.push_back(VK_EXT_PAGEABLE_DEVICE_LOCAL_MEMORY_EXTENSION_NAME);
 		ADD_CHAIN(ext.pageable_device_local_memory_features, PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT);
@@ -1533,6 +1535,9 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 	ext.vk12_features.bufferDeviceAddressCaptureReplay = VK_FALSE;
 	ext.vk12_features.bufferDeviceAddressMultiDevice = VK_FALSE;
 	ext.vk12_features.imagelessFramebuffer = VK_FALSE;
+	// With the memory model on, a barrier over the whole device needs this too.
+	if (!ext.vk12_features.vulkanMemoryModelDeviceScope)
+		ext.vk12_features.vulkanMemoryModel = VK_FALSE;
 
 	ext.vk13_features.descriptorBindingInlineUniformBlockUpdateAfterBind = VK_FALSE;
 	ext.vk13_features.inlineUniformBlock = VK_FALSE;

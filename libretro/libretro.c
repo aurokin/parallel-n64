@@ -1387,6 +1387,11 @@ void retro_unload_game(void)
              idle_yield_enabled ? "on" : "off",
              (unsigned long long)idle_yield_stats.probes, (unsigned long long)idle_yield_stats.qualified,
              (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.count);
+    /* Tells a game that recognised its save from one that formatted it again. */
+    if (log_cb)
+       log_cb(RETRO_LOG_INFO, "Save writes: EEPROM %u, SRAM %u, FlashRAM %u, Controller Paks %u %u %u %u.\n",
+             save_writes.eeprom, save_writes.sram, save_writes.flashram,
+             save_writes.paks[0], save_writes.paks[1], save_writes.paks[2], save_writes.paks[3]);
     /* What tools/sweep/check_pictures.py reads to find a game that has stopped. */
     if (log_cb)
        log_cb(RETRO_LOG_INFO, "Pictures: %u new in %u fields, the last at field %u; at most %u fields between two.\n",

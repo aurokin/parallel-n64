@@ -293,8 +293,11 @@ void new_vi(void)
    main_check_inputs();
 }
 
-static void dummy_save(void *user_data)
+struct save_writes save_writes;
+
+static void count_save(void *writes)
 {
+   ++*(unsigned*)writes;
 }
 
 /*********************************************************************************************************
@@ -358,10 +361,10 @@ m64p_error main_init(void)
          push_audio_samples_via_libretro,
 	 ROM_PARAMS.fixedaudiopos,
          g_rom, g_rom_size,
-         NULL, dummy_save, saved_memory.flashram,
-         NULL, dummy_save, saved_memory.sram,
+         &save_writes.flashram, count_save, saved_memory.flashram,
+         &save_writes.sram, count_save, saved_memory.sram,
          g_rdram, main_configured_rdram_size(),
-         NULL,dummy_save,saved_memory.eeprom,
+         &save_writes.eeprom, count_save, saved_memory.eeprom,
          eeprom_size,
          eeprom_size == 0x800 ? 0xc000 :
             eeprom_size == 0x200 ? 0x8000 : 0,                  /* eeprom_id */
@@ -388,6 +391,12 @@ m64p_error main_init(void)
    if (ROM_SETTINGS.savetype == FLASH_RAM)
       g_dev.si.pif.af_rtc.saved_offset = saved_memory.sram;
    g_dev.si.pif.af_rtc.present = ROM_PARAMS.has_clock;
+   memset(&save_writes, 0, sizeof(save_writes));
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+   {
+      g_dev.si.pif.controllers[i].mempak.user_data = &save_writes.paks[i];
+      g_dev.si.pif.controllers[i].mempak.save      = count_save;
+   }
 
 
    // Attach rom to plugins

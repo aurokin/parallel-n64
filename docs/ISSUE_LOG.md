@@ -451,17 +451,17 @@ expected values. A console ROM that runs the same programs settles them.
 | VMADL and VMADN with mid at exactly `0x7fff` or `0x8000` and the high slice not its sign extension | `0xffff` above, `0` below (ares) | CXD4 in task mode returned the low slice |
 | Branch in a delay slot | Two-PC model (ares): each branch links and counts from its own address; the first target runs as the second branch's slot | CXD4 in task mode counted from the first target; paraLLEl-RSP in task mode dropped a conditional branch after an unconditional one |
 
-Two run-mode differences remain on purpose, because task mode needs them
-to schedule a whole task inside one CPU write:
+One run-mode difference remains on purpose, because task mode needs it
+to schedule a whole task inside one CPU write: a task gives the host thread
+back on SP_STATUS polls, semaphore spins, polls of a frozen RDP and SET_INTR
+in task mode, and at the end of its budget under the slice. The task's results
+do not change; when the CPU next sees them does.
 
-- A task gives the host thread back on SP_STATUS polls, semaphore spins and
-  SET_INTR in task mode, and at the end of its budget under the slice. The
-  task's results do not change; when the CPU next sees them does.
-- With the RDP frozen, an RSP write of DPC_END runs the list at once in
-  task mode and waits for the unfreeze under the slice. In task mode the
-  core defers a whole graphics task while the RDP is frozen and its
-  unfreeze restarts the task, not a list, so deferring there would lose the
-  list. Of graphics tasks, only Perfect Dark's run while frozen.
+A frozen RDP is the same in both modes since December 24, 2026: the RSP runs,
+a DPC_END write moves only the registers, and the write that ends the freeze
+has the commands read (`rdp_core.c`). Before, task mode did not start a
+graphics task at all while the RDP was frozen, except Perfect Dark's, and read
+a list that was written during a freeze at once.
 
 A task that loops without reading SP_STATUS or the semaphore used to keep
 task mode, and the frontend with it, for ever. Perfect Dark (Japan) and a
@@ -872,7 +872,8 @@ were not saved at all. States now carry a `PRSP` trailer with the lock and an
 RSP-neutral register file ([savestate trailers](SAVESTATE_FORMAT.md)). None of
 the 288 scenario-corpus start states was saved while a task was yielded; the
 five with HALT clear are Banjo-Kazooie/Tooie graphics tasks waiting on a frozen
-DP, which resume through the unfreeze and need no lock. Games whose microcode
+DP, which resume through the unfreeze and need no lock (full speed did not start
+a graphics task during a freeze until December 24, 2026). Games whose microcode
 polls SP_STATUS or the semaphore (Gauntlet Legends, World Driver Championship,
 Stunt Racer 64, Factor 5 titles) are the ones that yield.
 

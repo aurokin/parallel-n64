@@ -201,11 +201,8 @@ int main(void)
     * title opened later does not inherit it. */
    expect_header("NPDJ", 0, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 2);
-   /* The ID names Perfect Dark, whatever the header name says. */
-   assert(ROM_PARAMS.special_rom == PERFECT_DARK);
    expect_header("NBOE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 0);
-   assert(ROM_PARAMS.special_rom == NORMAL_ROM);
    /* Drawing takes time at full speed for the releases that need it, and for no
     * other region of them; a title opened later does not inherit it. */
    {

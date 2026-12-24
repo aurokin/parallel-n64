@@ -188,6 +188,8 @@ struct HiresDrawBinding
 	bool replacements_attached = false;
 	// A sampled tile of this draw has a GPU-visible replacement.
 	bool samples_replacement = false;
+	// The draw's blender weighs a colour by the combined alpha.
+	bool blender_reads_alpha = false;
 	// The component's counters, for rules decided after prepare_draw returns.
 	HiresRuleCounters *rule_counters = nullptr;
 

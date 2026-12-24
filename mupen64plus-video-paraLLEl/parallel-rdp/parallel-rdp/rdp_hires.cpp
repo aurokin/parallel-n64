@@ -1723,6 +1723,8 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 	HiresDrawBinding binding;
 	binding.replacements_attached = replacement_provider != nullptr;
 	binding.samples_replacement = (texel0_bound && sampled_slots[0]) || (texel1_bound && sampled_slots[1]);
+	binding.blender_reads_alpha =
+			detail::hires_blender_reads_alpha(depth_blend, (raster_flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0);
 	binding.rule_counters = &rule_counters;
 	binding.lifts_tex_rect_snap = texel0_bound && (uses_texel0 || (raster_flags & RASTERIZATION_COPY_BIT) != 0);
 
@@ -1807,7 +1809,7 @@ StaticRasterizationFlags HiresDrawBinding::raster_flags(const StaticRasterizatio
                                                         const ConstantCombinerInputs (&constants)[2]) const
 {
 	StaticRasterizationFlags flags = 0;
-	if (detail::hires_texture_alpha_unread(normalized, constants, replacements_attached))
+	if (detail::hires_texture_alpha_unread(normalized, constants, blender_reads_alpha, replacements_attached))
 	{
 		flags |= RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT;
 		// The bit only matters where a replaced texel is sampled.

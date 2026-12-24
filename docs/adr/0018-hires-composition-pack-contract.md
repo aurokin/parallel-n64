@@ -66,9 +66,12 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    of rule 2 when a texture reaches an alpha the draw consumes: pixels whose
    combined alpha is < 8 are not written.
 
-   The consumed alphas are the final cycle's, which blends and scales
-   coverage, and with alpha compare on also cycle 0's reference. A render mode
-   that puts coverage in place of the combined alpha (`alpha_cvg_select`
+   The consumed alphas are the final cycle's, where something reads it, and
+   with alpha compare on also cycle 0's reference. Three things read the final
+   alpha: a blender cycle in use that weighs a colour by it, `cvg_times_alpha`,
+   and alpha compare. A colour mixed with itself by alpha and `1 - alpha` is
+   that colour, so this blender setting counts as no reader. A render mode that
+   puts coverage in place of the combined alpha (`alpha_cvg_select`
    without `cvg_times_alpha`, the usual opaque modes) consumes neither. Where
    no texture reaches a consumed alpha, an empty texel says nothing about the
    pixel: the console never looks at that alpha, and an HLE renderer does not
@@ -89,6 +92,7 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    | Texture in RGB only; alpha is ONE, a constant or SHADE | kept | Nothing reads the texture's alpha |
    | Texture alpha selected but cancelled, or in a first cycle nobody reads | kept | It has no effect on the pixel |
    | Texture alpha selected, but the render mode replaces it with coverage | kept | The combined alpha is thrown away, also for alpha compare |
+   | Texture alpha selected, but no blender cycle, coverage or compare reads it (`OPA_SURF`) | kept | The pixel is written whole, however faint its alpha |
    | Alpha compare on a texture-free alpha | kept | The compare does not see the texture |
    | Sprite: RGB and alpha from one texture | cut | The combined alpha is empty too |
    | Redraw effect: `T0 * T1 * SHADE` with a texture alpha | cut where the product's alpha is empty | Without force_blend the RDP would write the product as black |

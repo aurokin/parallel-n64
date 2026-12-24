@@ -21,6 +21,10 @@
 // Without the table bound or uploaded the shader reads zeros, every
 // replacement tap lands on texel (0, 0), and R and G no longer match.
 //
+// The clamped tile is drawn once more in an opaque mode with an almost empty
+// combined alpha. The console never looks at that alpha, so the replacement
+// must be drawn whole (ADR-0018 rule 1).
+//
 // Those draws select sync loading, so the replacement is resident in the
 // frame that binds it. A last case selects async, the player default, and
 // draws frame after frame until the replacement settles: the settled-panel
@@ -258,6 +262,7 @@ struct Draw
 	const char *name;
 	bool wrap;       // mask 5 (period 32), no clamp; otherwise clamp, mask 0
 	unsigned s0_fp5; // texture rectangle origin
+	bool faint_alpha = false; // an opaque mode under a combined alpha of about 4
 };
 
 // What a savestate holds of the RDP: registers, TMEM and the loads TMEM came from.
@@ -293,11 +298,23 @@ void draw(CommandProcessor &cp, const Draw &d, uint32_t fb_addr)
 	enqueue(cp, { (0x3fu << 24) | (rgba << 21) | (b16 << 19) | (FB_WIDTH - 1), fb_addr });         // SetColorImage
 	enqueue(cp, { (0x2du << 24), ((FB_DIM << 2) << 12) | (FB_DIM << 2) });                         // SetScissor
 	// SetOtherModes: 1-cycle, bilinear, bi_lerp 0/1, no dither; blender passes the pixel through.
-	enqueue(cp, { (0x2fu << 24) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
-	// SetCombine: colour and alpha = TEXEL0 in both cycles.
-	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
-	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
-	              (1u << 6) | (7u << 3) | 1u });
+	const uint32_t blender = d.faint_alpha ? 0x0f0a4000u : 0u; // OPA_SURF: colour * 0 + colour * 1
+	enqueue(cp, { (0x2fu << 24) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), blender });
+	if (d.faint_alpha)
+	{
+		enqueue(cp, { 0x3au << 24, 4u });                                                             // SetPrimColor
+		// SetCombine: colour = TEXEL0, alpha = TEXEL0 * PRIM in both cycles.
+		enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (1u << 12) | (3u << 9) | (15u << 5) | 31u,
+		              (15u << 28) | (15u << 24) | (1u << 21) | (3u << 18) | (1u << 15) | (7u << 12) | (7u << 9) |
+		              (1u << 6) | (7u << 3) | 7u });
+	}
+	else
+	{
+		// SetCombine: colour and alpha = TEXEL0 in both cycles.
+		enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
+		              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
+		              (1u << 6) | (7u << 3) | 1u });
+	}
 	enqueue(cp, { (0x3du << 24) | (rgba << 21) | (b16 << 19) | (TEX_DIM - 1), TEXTURE_ADDR });     // SetTextureImage
 	enqueue(cp, { (0x35u << 24) | (rgba << 21) | (b16 << 19) | (line << 9), 7u << 24 });            // SetTile 7
 	enqueue(cp, { 0x31u << 24, 0 });                                                                // SyncLoad
@@ -1704,6 +1721,7 @@ int main()
 			const Draw draws[] = {
 				{ "clamped", false, 32 },  // texels 1 to 17, inside the clamped tile
 				{ "wrapping", true, 24 * 32 }, // texels 24 to 40, across the 32-texel period
+				{ "opaque", false, 32, true }, // ADR-0018: nothing reads this alpha, so it must not cut
 			};
 			uint32_t fb = 0x200000;
 			for (const Draw &d : draws)

@@ -99,15 +99,30 @@ inline bool samples_through_combiner(StaticRasterizationFlags flags)
 
 }
 
+// True when a blender cycle in use weighs a colour by the combined alpha. Only
+// the first factor selects it (the second one can only invert the first), and
+// a colour mixed with itself by alpha and 1 - alpha is that colour.
+inline bool hires_blender_reads_alpha(const DepthBlendState &depth_blend, bool multi_cycle)
+{
+	const auto reads = [](const BlendModes &cycle) {
+		const bool same_colour = unsigned(cycle.blend_1a) == unsigned(cycle.blend_2a);
+		return cycle.blend_1b == BlendMode1B::PixelAlpha &&
+		       !(same_colour && cycle.blend_2b == BlendMode2B::InvPixelAlpha);
+	};
+	return reads(depth_blend.blend_cycles[0]) || (multi_cycle && reads(depth_blend.blend_cycles[1]));
+}
+
 // True when no texture reaches an alpha this draw consumes: the final cycle's,
-// which blends and scales coverage, and with alpha compare on also cycle 0's
-// reference. A render mode that puts coverage in place of the combined alpha
-// (alpha_cvg_select without cvg_times_alpha) consumes neither. The console
-// never looks at such a texture's alpha, so it must not cut the surface. Every
-// other draw is cut where its combined alpha is empty (ADR-0018). Muxes are
-// evaluated at draw enqueue with the constants uploaded for this draw.
+// where the blender, cvg_times_alpha or alpha compare reads it, and with alpha
+// compare on also cycle 0's reference. A render mode that puts coverage in
+// place of the combined alpha (alpha_cvg_select without cvg_times_alpha)
+// consumes neither. The console never looks at such a texture's alpha, so it
+// must not cut the surface. Every other draw is cut where its combined alpha is
+// empty (ADR-0018). Muxes are evaluated at draw enqueue with the constants
+// uploaded for this draw.
 inline bool hires_texture_alpha_unread(const StaticRasterizationState &state,
-                                       const ConstantCombinerInputs (&constants)[2], bool replacements_enabled)
+                                       const ConstantCombinerInputs (&constants)[2],
+                                       bool blender_reads_alpha, bool replacements_enabled)
 {
 	using namespace HiresCutout;
 	if (!replacements_enabled || !samples_through_combiner(state.flags))
@@ -119,7 +134,9 @@ inline bool hires_texture_alpha_unread(const StaticRasterizationState &state,
 	const bool alpha_test = (state.flags & RASTERIZATION_ALPHA_TEST_BIT) != 0;
 	Value first = multi ? alpha_cycle(state.combiner[0].alpha, constants[0], {}, 0, false) : Value{};
 	Value last = alpha_cycle(state.combiner[1].alpha, constants[1], first, 1, multi);
-	return last.textures == 0 && !(multi && alpha_test && first.textures != 0);
+	const bool last_consumed = blender_reads_alpha || alpha_test ||
+	                           (state.flags & RASTERIZATION_CVG_TIMES_ALPHA_BIT) != 0;
+	return !(last_consumed && last.textures != 0) && !(multi && alpha_test && first.textures != 0);
 }
 }
 }

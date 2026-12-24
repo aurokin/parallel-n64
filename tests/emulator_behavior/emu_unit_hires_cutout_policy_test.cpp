@@ -26,6 +26,7 @@ struct Case
 	const char *name;
 	bool expected;
 	StaticRasterizationState state = {};
+	DepthBlendState blend = {};
 	ConstantCombinerInputs constants[2] = {};
 };
 
@@ -36,6 +37,15 @@ constexpr unsigned TwoCycle = RASTERIZATION_MULTI_CYCLE_BIT;
 constexpr unsigned AlphaTest = RASTERIZATION_ALPHA_TEST_BIT;
 constexpr unsigned CoverageAsAlpha = RASTERIZATION_ALPHA_CVG_SELECT_BIT;
 constexpr unsigned CoverageTimesAlpha = RASTERIZATION_CVG_TIMES_ALPHA_BIT;
+
+constexpr BlendModes OVER_MEMORY = {BlendMode1A::PixelColor, BlendMode1B::PixelAlpha,
+                                    BlendMode2A::MemoryColor, BlendMode2B::MemoryAlpha};
+constexpr BlendModes OPAQUE = {BlendMode1A::PixelColor, BlendMode1B::Zero,
+                               BlendMode2A::PixelColor, BlendMode2B::One};
+constexpr BlendModes NOOP = {BlendMode1A::PixelColor, BlendMode1B::PixelAlpha,
+                             BlendMode2A::PixelColor, BlendMode2B::InvPixelAlpha};
+constexpr BlendModes FOG = {BlendMode1A::FogColor, BlendMode1B::ShadeAlpha,
+                            BlendMode2A::PixelColor, BlendMode2B::InvPixelAlpha};
 
 const auto ONE = alpha(6, 6, 7, 6);
 const auto SHADE = alpha(7, 7, 7, 4);
@@ -53,6 +63,7 @@ Case one_cycle(const char *name, bool expected, CombinerInputsRGB color, Combine
 	Case test = {name, expected};
 	test.state.flags = flags | RASTERIZATION_SAMPLE_MODE_BIT;
 	test.state.combiner[1] = {color, opacity};
+	test.blend.blend_cycles[0] = test.blend.blend_cycles[1] = OVER_MEMORY;
 	return test;
 }
 
@@ -62,6 +73,20 @@ Case two_cycle(const char *name, bool expected, CombinerInputsRGB color0, Combin
 	Case test = one_cycle(name, expected, color1, opacity1, flags | TwoCycle);
 	test.state.combiner[0] = {color0, opacity0};
 	return test;
+}
+
+Case blended(Case test, BlendModes first, BlendModes second)
+{
+	test.blend.blend_cycles[0] = first;
+	test.blend.blend_cycles[1] = second;
+	return test;
+}
+
+bool unread(const Case &test, bool replacements_enabled)
+{
+	return detail::hires_texture_alpha_unread(
+	    test.state, test.constants,
+	    detail::hires_blender_reads_alpha(test.blend, (test.state.flags & TwoCycle) != 0), replacements_enabled);
 }
 
 template <typename Policy>
@@ -111,6 +136,23 @@ int main()
 	cases.back().constants[1].mulsub[3] = 40;
 	cases.push_back(two_cycle("dead first-cycle alpha", true, TEXTURE, TEXEL0, PASS, ONE));
 
+	// Kept: the render mode reads no combined alpha. A texture times a faint
+	// SHADE or PRIM alpha would otherwise vanish as a whole.
+	cases.push_back(blended(one_cycle("opaque blend", true, TEXTURE, alpha(1, 7, 4, 7)), OPAQUE, OVER_MEMORY));
+	cases.push_back(blended(one_cycle("colour mixed with itself", true, TEXTURE, TEXEL0), NOOP, OVER_MEMORY));
+	cases.push_back(blended(two_cycle("fog by SHADE alpha, then opaque", true, LIT_TEXTURE, alpha(1, 7, 4, 7),
+	                                  PASS, COMBINED), FOG, OPAQUE));
+	cases.push_back(blended(one_cycle("opaque blend, coverage times alpha", false, TEXTURE, TEXEL0,
+	                                  Texel0 | CoverageTimesAlpha), OPAQUE, OPAQUE));
+	cases.push_back(blended(one_cycle("opaque blend, alpha compare", false, TEXTURE, TEXEL0,
+	                                  Texel0 | AlphaTest), OPAQUE, OPAQUE));
+	cases.push_back(blended(two_cycle("opaque blend, compare reads a first-cycle texture alpha", false, TEXTURE, TEXEL0,
+	                                  PASS, ONE, Texel0 | AlphaTest), OPAQUE, OPAQUE));
+	cases.push_back(blended(two_cycle("first blender cycle reads the alpha", false, TEXTURE, TEXEL0,
+	                                  PASS, COMBINED), OVER_MEMORY, OPAQUE));
+	cases.push_back(blended(two_cycle("second blender cycle reads the alpha", false, TEXTURE, TEXEL0,
+	                                  PASS, COMBINED), FOG, OVER_MEMORY));
+
 	// Cut by the combined alpha: a texture reaches the alpha that blends, covers
 	// or is compared.
 	cases.push_back(one_cycle("ordinary sprite", false, TEXTURE, TEXEL0));
@@ -155,12 +197,12 @@ int main()
 	cases.push_back(one_cycle("fill pipe", false, TEXTURE, ONE, Texel0 | RASTERIZATION_FILL_BIT));
 
 	if (!check("texture alpha unread", cases, [](const Case &test) {
-		    return detail::hires_texture_alpha_unread(test.state, test.constants, true);
+		    return unread(test, true);
 	    }))
 		return EXIT_FAILURE;
 	for (const auto &test : cases)
 	{
-		if (detail::hires_texture_alpha_unread(test.state, test.constants, false))
+		if (unread(test, false))
 		{
 			std::cerr << "FAIL: inert without replacements: " << test.name << '\n';
 			return EXIT_FAILURE;

@@ -36,6 +36,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   F-Zero X the frames around the drivers' portraits are even again.
 - **Texture packs**: more of a pack's flat pictures show up, for example the whole labels in
   the menus of Mario Kart 64, which had lost their lower edge.
+- **Texture packs**: what a game draws as solid stays solid where the pack's picture
+  has see-through parts, such as the black panels behind the
+  portraits on Mario Kart 64's Player Select.
 - **Banjo-Kazooie, Banjo-Tooie, Blast Corps, Donkey Kong 64 and Perfect Dark**: a savestate
   made at N64 speed no longer leaves the game without a picture at full speed. In 0.4.0 that
   happened with 12 of 40 test states. Some states are still refused, as before. The other
@@ -179,12 +182,8 @@ titles it can affect again with the final Linux version, at both speeds.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.
-- **With a texture pack**, some surfaces that the game draws as solid can turn
-  see-through where the pack's picture is transparent. In 140 scenes from six games, the
-  one case found is Mario Kart 64's Player Select, where the black panels behind the
-  portraits are missing. Outside those scenes, the sky in Ocarina of Time shows thin
-  dark lines along its seams with the Ocarina of Time Community Retexture pack. Earlier
-  releases do both.
+- **With a texture pack**, the sky in Ocarina of Time shows thin lines along its
+  seams with the Ocarina of Time Community Retexture pack. Earlier releases do too.
 - **Texture packs**: a pause menu that the game draws over a copy of its own
   screen still has the original room behind it.
 

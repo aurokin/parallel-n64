@@ -143,7 +143,7 @@ int main(void)
    hand_over(RATE / 60, 16384, -16384);
    audio_frame_end_libretro(60.0, 0);
    audio_frame_end_libretro(60.0, 0);
-   for (at = 0; at < 700; at++)
+   for (at = 0; at < 735 - 90; at++)   /* a frame less 64 taps at 32 kHz */
       assert(last(at, 0) == 0 && last(at, 1) == 0);
 
    /* Frontend-side only: a frame end with idle output leaves guest RDRAM and

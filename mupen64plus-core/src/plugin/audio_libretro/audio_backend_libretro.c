@@ -39,7 +39,6 @@
 #include <string.h>
 #include <stdarg.h>
 
-#include <audio/conversion/float_to_s16.h>
 #include <audio/conversion/s16_to_float.h>
 #include <audio/audio_resampler.h>
 
@@ -58,11 +57,6 @@ static int16_t *guest_s16;
 static float *audio_in_buffer_float;
 static float *audio_out_buffer_float;
 static int16_t *audio_out_buffer_s16;
-
-void (*audio_convert_s16_to_float_arm)(float *out,
-      const int16_t *in, size_t samples, float gain);
-void (*audio_convert_float_to_s16_arm)(int16_t *out,
-      const float *in, size_t samples);
 
 /* Optional session totals at the libretro boundary. The frontend owns
  * device-buffer underrun reporting. */
@@ -101,7 +95,11 @@ void init_audio_libretro(unsigned max_audio_frames)
 {
    count_delivery = getenv("PARALLEL_N64_AUDIO_TOTALS") != NULL;
    offered = accepted = batches = short_writes = 0;
-   retro_resampler_realloc(&resampler_audio_data, &resampler, "sinc", RESAMPLER_QUALITY_DONTCARE, 1.0);
+   /* Most games play at 22 to 32 kHz, so the resampler's upper edge is well
+    * inside hearing. The library's default is 2 dB down at three quarters of
+    * the game's band and 10 dB at seven eighths, with images at -63 dB; this
+    * level is flat there and 2 dB down, with images below a 16-bit step. */
+   retro_resampler_realloc(&resampler_audio_data, &resampler, "sinc", RESAMPLER_QUALITY_HIGHER, 1.0);
 
    MAX_AUDIO_FRAMES = max_audio_frames;
 
@@ -111,7 +109,6 @@ void init_audio_libretro(unsigned max_audio_frames)
    audio_out_buffer_s16   = malloc(2 * MAX_AUDIO_FRAMES * sizeof(int16_t));
 
    convert_s16_to_float_init_simd();
-   convert_float_to_s16_init_simd();
 
    audio_idle_reset_libretro();
 }
@@ -139,6 +136,18 @@ static size_t max_input_frames(void)
    return (GameFreq > 44100) ? MAX_AUDIO_FRAMES : (size_t)(MAX_AUDIO_FRAMES / ratio - 1);
 }
 
+/* libretro-common's convert_float_to_s16 rounds whole vectors and truncates
+ * what is left over, so a sample would depend on where its batch was cut. */
+static void to_s16(int16_t *out, const float *in, size_t samples)
+{
+   size_t i;
+   for (i = 0; i < samples; i++)
+   {
+      const float value = in[i] * 32768.0f;
+      out[i] = (int16_t)(value >= 32767.0f ? 32767 : value <= -32768.0f ? -32768 : lrintf(value));
+   }
+}
+
 /* Resamples the `frames` guest frames in audio_in_buffer_float (at most
  * max_input_frames()) to 44.1 kHz and gives them to the frontend. */
 static void resample_and_send(size_t frames)
@@ -152,7 +161,7 @@ static void resample_and_send(size_t frames)
    data.ratio        = (double)AUDIO_RATE / GameFreq;
 
    resampler->process(resampler_audio_data, &data);
-   convert_float_to_s16(audio_out_buffer_s16, audio_out_buffer_float, data.output_frames * 2);
+   to_s16(audio_out_buffer_s16, audio_out_buffer_float, data.output_frames * 2);
 
    out                    = audio_out_buffer_s16;
 

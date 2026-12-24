@@ -14,7 +14,9 @@
  *   entry was written with;
  * - a store to a valid page whose D bit is clear raises Mod (ExcCode 1), one to
  *   an invalid page of a matching entry TLBS, both at the general vector;
- * - a valid page whose physical address no device answers takes no exception.
+ * - a valid page whose physical address no device answers takes no exception;
+ * - at power-on no entry matches page 0: TLBP misses and a load there takes the
+ *   refill vector (krom's ExceptionTLBReadMiss console picture).
  * The handlers count refill-vector (s6) and general-vector (s7) entries and
  * shift each ExcCode into s2. */
 #include <stdio.h>
@@ -236,6 +238,27 @@ static void last_page_case(enum cpu_engine e)
    check(e, "stores to the last page", cpu_harness_read_word(0x2007F8) + cpu_harness_read_word(0x2007FC), 2 * 0x1234);
 }
 
+static void poweron_case(enum cpu_engine e)
+{
+   struct mips_program p;
+   p.count = 0;
+   emit(&p, mips_mtc0(R0, 10));
+   emit(&p, mips_tlbp());
+   emit(&p, mips_mfc0(S1, 0));
+   emit(&p, mips_lw(T3, 0x10, R0));
+   emit_stop(&p);
+   load_handler(0x000, S6);
+   load_handler(0x180, S7);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s power-on entries: did not stop\n", cpu_engine_names[e]);
+      failures++;
+      return;
+   }
+   check(e, "power-on entries: TLBP of page 0", cpu_harness_gpr(S1), UINT64_C(0xFFFFFFFF80000000));
+   check(e, "power-on entries: refill-vector entries", cpu_harness_gpr(S6), 1);
+   check(e, "power-on entries: general-vector entries", cpu_harness_gpr(S7), 0);
+}
+
 int main(void)
 {
    enum cpu_engine e;
@@ -254,6 +277,7 @@ int main(void)
       high_physical_case(e);
       unaligned_large_page_case(e);
       last_page_case(e);
+      poweron_case(e);
    }
    return failures ? 1 : 0;
 }

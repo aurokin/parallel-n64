@@ -53,9 +53,23 @@ uint32_t tlb_mapping_generation;
 
 void poweron_tlb(void)
 {
+   int i;
    tlb_extended_entries = 0;
-   /* clear TLB entries */		
-   memset(tlb_e, 0, 32 * sizeof(tlb_e[0]));		
+   /* All-zero entries would match page 0 with ASID 0, and an access there
+    * would take the invalid exception. krom's console pictures show the refill
+    * for the one address its TLB ROMs use, after the boot code. That the other
+    * addresses match nothing either is a guess. These hold the page libultra's
+    * osUnmapTLBAll writes, the start of KSEG0, which no access translates. */
+   memset(tlb_e, 0, 32 * sizeof(tlb_e[0]));
+   for (i = 0; i < 32; i++)
+   {
+      tlb_e[i].vpn2 = UINT32_C(0x7FC0000);
+      tlb_e[i].r = 3;
+      tlb_e[i].start_even = UINT32_C(0x80000000);
+      tlb_e[i].end_even = UINT32_C(0x80000FFF);
+      tlb_e[i].start_odd = UINT32_C(0x80001000);
+      tlb_e[i].end_odd = UINT32_C(0x80001FFF);
+   }
    memset(tlb_LUT_r, 0, 0x100000 * sizeof(tlb_LUT_r[0]));		
    memset(tlb_LUT_w, 0, 0x100000 * sizeof(tlb_LUT_w[0]));
 }

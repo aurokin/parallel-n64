@@ -756,7 +756,7 @@ static m64p_system_type rom_country_code_to_system_type(char country_code)
 static double frame_rate(void)
 {
    /* The AI paces audio as expected_refresh_rate VI periods per second of
-    * samples (get_dma_duration in ai_controller.c), so frames and audio are
+    * samples (sound_second in ai_controller.c), so frames and audio are
     * produced together at exactly that rate, whatever V_SYNC and the count
     * per scanline make the VI period in CPU counts. Read it from the ROM's
     * system type, which the VI is initialised from, because the VI itself

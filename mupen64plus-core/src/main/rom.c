@@ -747,6 +747,8 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
     * header name differently ("PERFECT DARK", "Perfect Dark DBGNTSC"). */
    else if (!strcmp(cart_id, "NPD"))
       ROM_PARAMS.special_rom = PERFECT_DARK;
+   else if (!strcmp(cart_id, "NSB"))
+      ROM_PARAMS.special_rom = TWISTED_EDGE;
    else
       ROM_PARAMS.special_rom = NORMAL_ROM;
 

@@ -1,5 +1,5 @@
-/* With device time the AI runs at the DAC's rate and interrupts when a DMA
- * starts.
+/* The AI runs at the DAC's rate and interrupts when a DMA starts, with and
+ * without device time, which only decides what a second is.
  *
  * A buffer of N stereo samples lasts N x (DACRATE + 1) video clock cycles.
  * The interrupt comes at the length write that finds the AI idle and when a
@@ -19,7 +19,7 @@ enum { CLOCK = 48681812, DACRATE = 1101, PERIOD = DACRATE + 1 };
 enum { BUSY = 0x40000000, FULL = 0x80000000u, ONES = 0x01100000, ENABLED = 0x02000000 };
 
 static uint32_t cp0_regs[CP0_REGS_COUNT];
-static unsigned int event_count, events, interrupts;
+static unsigned int events, interrupts;
 static mclock_t now, event_time;
 void cp0_update_count(void) {}
 uint32_t* r4300_cp0_regs(void) { return cp0_regs; }
@@ -27,10 +27,6 @@ mclock_t master_clock_now(void) { return now; }
 /* As the queue does: a time already passed is due now. */
 void schedule_event_at(int type, mclock_t time) { assert(type == AI_INT); event_time = time > now ? time : now; ++events; }
 int scheduled_event_time(int type, mclock_t* time) { assert(type == AI_INT); *time = event_time; return 1; }
-/* The main line's calls, in Count. */
-unsigned int get_event(int type) { (void)type; return event_count; }
-void add_interrupt_event(int type, unsigned int delay)
-{ (void)type; event_count = cp0_regs[CP0_COUNT_REG] + delay; ++events; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; assert(intr == MI_INTR_AI); ++interrupts; }
 void signal_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; assert(intr == MI_INTR_AI); ++interrupts; }
 void clear_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
@@ -68,31 +64,23 @@ static void queue(uint32_t address, uint32_t length)
     write_reg(AI_DRAM_ADDR_REG, address);
     write_reg(AI_LEN_REG, length);
 }
+/* Fields of a fixed number of Counts, 60 to a second of sound. */
+enum { FIELD = 811125 };
+static mclock_t sound_second(void)
+{
+    return ai.device_time || vi.device_time ? MCLOCK_HZ : (mclock_t)FIELD * 60 * MCLOCK_PER_COUNT;
+}
 /* The machine time `samples` sample periods after `from`. */
 static mclock_t after(mclock_t from, uint64_t samples)
 {
-    return from + (mclock_t)(samples * PERIOD * (uint64_t)MCLOCK_HZ / CLOCK);
+    return from + (mclock_t)(samples * PERIOD * (uint64_t)sound_second() / CLOCK);
 }
-/* Delivers the pending AI event `late` master units (Count ticks on the main
- * line) after it was due. */
+/* Delivers the pending AI event `late` master units after it was due. */
 static void finish(unsigned late)
 {
-    if (ai.device_time)
-        now = event_time + late;
-    else
-    {
-        cp0_regs[CP0_COUNT_REG] = event_count + late;
-        now = mclock_from_count(event_count + late);
-    }
+    now = event_time + late;
     ai_end_of_dma_event(&ai);
 }
-/* Machine time passes, on the clock and in Count. */
-static void advance(mclock_t time)
-{
-    now += time;
-    cp0_regs[CP0_COUNT_REG] = 5000 + (uint32_t)((now - mclock_from_count(5000)) / MCLOCK_PER_COUNT);
-}
-enum { vi_second = 811125 * 60 };
 static void power_on(unsigned device_time)
 {
     memset(&ai, 0, sizeof(ai));
@@ -101,13 +89,12 @@ static void power_on(unsigned device_time)
     ri.rdram.dram = ram;
     ri.rdram.dram_size = sizeof(ram);
     vi.clock = CLOCK;
-    vi.delay = 811125;
+    vi.delay = FIELD;
     vi.expected_refresh_rate = 60;
     init_ai(&ai, NULL, format, push, NULL, &ri, &vi);
     poweron_ai(&ai);
     ai.device_time = device_time;
     write_reg(AI_DACRATE_REG, DACRATE);
-    cp0_regs[CP0_COUNT_REG] = 5000;
     now = mclock_from_count(5000);
 }
 
@@ -156,14 +143,11 @@ static void check_frame_ends(unsigned device_time)
     memset(ram, 0x11, sizeof(ram));
     queue(0, LENGTH);
     start = now;
-    whole = device_time ? event_time - now : (mclock_t)(event_count - cp0_regs[CP0_COUNT_REG]);
+    whole = event_time - now;
     pushed_bytes = 0;
     for (unsigned i = 1; i < PARTS; ++i)
     {
-        if (device_time)
-            now = start + whole * i / PARTS;
-        else
-            cp0_regs[CP0_COUNT_REG] = 5000 + (uint32_t)(whole * i / PARTS);
+        now = start + whole * i / PARTS;
         ai_hand_over_played(&ai);
         assert(pushed_bytes <= LENGTH / PARTS * i && pushed_bytes + 16 > LENGTH / PARTS * i);
         assert(pushed_first == 0x11111111);
@@ -183,22 +167,23 @@ static void check_frame_ends(unsigned device_time)
  * and idle time together are as long as machine time. */
 static void check_gaps(unsigned device_time)
 {
-    const mclock_t second = device_time ? MCLOCK_HZ : (mclock_t)vi_second * MCLOCK_PER_COUNT;
+    mclock_t second;
     const uint32_t rate = CLOCK / PERIOD;
     mclock_t begin;
     unsigned i;
 
     power_on(device_time);
+    second = sound_second();
     ai_hand_over_played(&ai);          /* from here on the time is known */
     pushed_bytes = idle_bytes = order = 0;
     begin = now;
     for (i = 0; i < 200; ++i)
     {
         /* 5 ms without a buffer, a frame end in every third gap. */
-        advance(second / 200);
+        now += second / 200;
         if (i % 3 == 0)
             ai_hand_over_played(&ai);
-        advance(second / 1000);
+        now += second / 1000;
         queue(0, 0x800);
         assert(order_of_idle == order);
         assert(idle_bytes + 8 > (i + 1) * (uint64_t)rate * 4 * 6 / 1000 && idle_bytes <= (i + 1) * (uint64_t)rate * 4 * 6 / 1000 + 4);
@@ -214,21 +199,15 @@ static void check_gaps(unsigned device_time)
 
     /* After a load the clock is another: no time is made up. */
     idle_bytes = 0;
-    advance(second);
+    now += second;
     ai_format_after_load(&ai);
     ai_hand_over_played(&ai);
     assert(idle_bytes == 0);
 }
 
-int main(void)
+static void check_interrupts(unsigned device_time)
 {
-    check_frame_ends(0);
-    check_frame_ends(1);
-    check_gaps(0);
-    check_gaps(1);
-    check_carry(0);
-    check_carry(1);
-    power_on(1);
+    power_on(device_time);
 
     /* A length write to the idle AI starts the DMA and raises the interrupt.
      * The write-only registers read as the length left. */
@@ -281,13 +260,33 @@ int main(void)
     assert(read_reg(AI_STATUS_REG) & BUSY);
     finish(0);
     assert(interrupts == 1 && !(read_reg(AI_STATUS_REG) & BUSY));
+}
 
-    /* Without device time the interrupt stays at the end of each buffer, so
-     * the switch isolates this device. */
-    power_on(0);
-    queue(0x100, 0x400);
-    assert(interrupts == 0 && events == 1);
-    finish(0);
-    assert(interrupts == 1);
+/* 44,175.9 samples a second at this DAC rate: 60 fields hold a second of them
+ * when the VI counts fields, and machine time does when it runs off the video
+ * clock, with the AI's switch or the VI's. */
+static void check_second(void)
+{
+    for (unsigned mode = 0; mode < 3; ++mode)
+    {
+        const mclock_t second = mode ? MCLOCK_HZ : INT64_C(4) * 60 * FIELD;
+        vi.device_time = mode == 2;
+        power_on(mode == 1);
+        queue(0, 44175 * 4);
+        assert(event_time - now <= second && event_time - now > second - second / 20000);
+    }
+    vi.device_time = 0;
+}
+
+int main(void)
+{
+    check_second();
+    for (unsigned device_time = 0; device_time <= 1; ++device_time)
+    {
+        check_frame_ends(device_time);
+        check_gaps(device_time);
+        check_carry(device_time);
+        check_interrupts(device_time);
+    }
     return 0;
 }

@@ -28,6 +28,8 @@ struct device g_dev;
 int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch) { (void)pi; (void)latch; return 0; }
 void mi_repeat_mode_changed(struct r4300_core* r4300) { (void)r4300; }
 void ai_format_after_load(struct ai_controller* ai) { (void)ai; }
+static uint32_t signalled;
+void signal_rcp_interrupt(struct r4300_core* r4300, uint32_t intr) { (void)r4300; signalled |= intr; }
 void flashram_after_load(struct pi_controller* pi) { (void)pi; }
 m64p_rom_settings ROM_SETTINGS;
 gfx_plugin_functions gfx;
@@ -255,6 +257,7 @@ static void device_times(void)
     ai_event = end + 5;
     assert(savestates_load_m64p(data, size));
     vi_event = ai_event = 0;
+    assert(!signalled);
     assert(g_dev.vi.raster.line == 37 && g_dev.vi.raster.leap == 3 && g_dev.vi.raster.remainder == 12345);
     assert(g_dev.vi.raster.line_start == raster.line_start && g_dev.vi.next_event == next && g_dev.vi.field_ended == 1);
     assert(g_dev.vi.line_until == 0);
@@ -264,8 +267,114 @@ static void device_times(void)
     free(data);
 }
 
-/* A state made without device time: no raster, and a buffer in flight whose
- * duration is in Count. */
+/* Makes a saved state one of an earlier core, which writes the AI chunk
+ * without the bit that says its times are current. */
+static void saved_by_earlier_core(unsigned char* data, size_t size)
+{
+    size_t at;
+    for (at = 0; at + 36 <= size; at++)
+        if (memcmp(data + at, "PRAI\1\0\0\0\30\0\0\0", 12) == 0)
+        {
+            assert(data[at + 32] & 2);
+            data[at + 32] &= 1;
+            return;
+        }
+    assert(!"no AI chunk");
+}
+
+/* An earlier core loads the end time and the carry, leaves them alone while it
+ * plays other buffers, and saves them again. Going back a version and forward
+ * again must neither lose the interrupt that core owed nor time the next
+ * buffer from an end long past. */
+static void state_that_went_through_an_earlier_core(void)
+{
+    static const struct { mclock_t end; uint32_t status, duration, signal; } cases[] = {
+        { 0x100, 0x40000000u, 1000 * MCLOCK_PER_COUNT, MI_INTR_AI },     /* played on, nothing waiting */
+        { 0x100, 0xc0000000u, 1000 * MCLOCK_PER_COUNT, 0 },              /* played on, one waiting */
+        { INT64_C(0x500000100), 0x40000000u, 1000, 0 },                  /* still this core's buffer */
+    };
+    size_t i, size;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        unsigned char* data;
+
+        clear_device_time_state();
+        g_dev.ai.fifo[0].duration = 1000;
+        g_dev.ai.dma_end = cases[i].end;
+        g_dev.ai.carry = 1;
+        g_dev.ai.regs[AI_STATUS_REG] = cases[i].status;
+        data = save(&size);
+        saved_by_earlier_core(data, size);
+        ai_event = INT64_C(0x500000100);
+        signalled = 0;
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.ai.dma_end == ai_event && g_dev.ai.fifo[0].duration == cases[i].duration);
+        assert(signalled == cases[i].signal && !g_dev.ai.carry);
+        free(data);
+    }
+    ai_event = 0;
+    signalled = 0;
+    g_dev.ai.regs[AI_STATUS_REG] = 0;
+    clear_device_time_state();
+}
+
+/* The buffers' addresses in an earlier core's state. A buffer that ends on an
+ * 8 KiB boundary moves the next one 8 KiB on, so games write that one 8 KiB
+ * lower, and with 8 KiB buffers in a row that is the address of the one
+ * playing. Earlier cores gave all of Twisted Edge's buffers one address: the
+ * waiting one has to go back to what the game wrote, or it plays what lies
+ * behind the game's sound. With the AI idle the next buffer still gets the
+ * carry. */
+static void earlier_core_buffers(void)
+{
+    static const struct { int rom; uint32_t status, playing, length, waiting; int saved; uint32_t loaded, carry; } cases[] = {
+        { TWISTED_EDGE, 0xc0000000u, 0x3f4000, 0x2000, 0x3f4000, 0, 0x3f2000, 0 },
+        { TWISTED_EDGE, 0xc0000000u, 0x3f4000, 0x1000, 0x3f4000, 0, 0x3f4000, 0 },  /* no carry */
+        { TWISTED_EDGE, 0xc0000000u, 0x3f4000, 0x2000, 0x3f2000, 0, 0x3f2000, 0 },  /* as the game wrote it */
+        { TWISTED_EDGE, 0x40000000u, 0x3f4000, 0x2000, 0x3f4000, 0, 0x3f4000, 0 },  /* nothing waits */
+        { NORMAL_ROM,   0xc0000000u, 0x3f4000, 0x2000, 0x3f4000, 0, 0x3f4000, 0 },  /* 8 KiB buffers in a row */
+        { NORMAL_ROM,   0,           0x101800, 0x0800, 0x100000, 0, 0x100000, 1 },  /* idle: 0.3.0 saved no carry */
+        { NORMAL_ROM,   0,           0x101800, 0x0800, 0x100000, 1, 0x100000, 1 },
+        { NORMAL_ROM,   0,           0x101800, 0x0700, 0x100000, 1, 0x100000, 0 },  /* a carry long past */
+        { NORMAL_ROM,   0,           0,        0,      0,        1, 0,        1 },  /* no samples: it waits */
+    };
+    size_t i, size;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        unsigned char* data;
+
+        clear_device_time_state();
+        g_dev.ai.fifo[0].address = cases[i].playing;
+        g_dev.ai.fifo[0].length = cases[i].length;
+        g_dev.ai.fifo[1].address = cases[i].waiting;
+        g_dev.ai.carry = cases[i].saved;
+        g_dev.ai.regs[AI_STATUS_REG] = cases[i].status;
+        g_dev.r4300.special_rom = cases[i].rom;
+        data = save(&size);
+
+        /* This core's own state keeps what it has. */
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.ai.fifo[1].address == cases[i].waiting && g_dev.ai.carry == (unsigned)cases[i].saved);
+
+        saved_by_earlier_core(data, size);
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.ai.fifo[0].address == cases[i].playing);
+        assert(g_dev.ai.fifo[1].address == cases[i].loaded && g_dev.ai.carry == cases[i].carry);
+        free(data);
+    }
+    signalled = 0;
+    g_dev.r4300.special_rom = NORMAL_ROM;
+    g_dev.ai.regs[AI_STATUS_REG] = 0;
+    clear_device_time_state();
+}
+
+/* An earlier core's state: no raster, and a buffer in flight with no end time,
+ * whose duration is in Count. That core owed the game an interrupt at the
+ * buffer's end, which this one gives at a start: with a buffer waiting the
+ * start of that one gives it, without one the load does, or a game that queues
+ * its next buffer from the interrupt would never play again. */
 static void main_line_state_with_device_time(void)
 {
     unsigned char* data;
@@ -274,17 +383,31 @@ static void main_line_state_with_device_time(void)
     g_dev.vi.device_time = g_dev.ai.device_time = 0;
     clear_device_time_state();
     g_dev.ai.fifo[0].duration = 1000;
+    g_dev.ai.regs[AI_STATUS_REG] = 0xc0000000u;
     data = save(&size);
+    saved_by_earlier_core(data, size);
     vi_event = INT64_C(0x500000004);
     ai_event = INT64_C(0x500000100);
 
-    /* Without device time it loads as it was saved. */
+    /* The buffer ends at the AI event with its duration in master units.
+     * Without device time the VI loads as it was saved. */
     assert(savestates_load_m64p(data, size));
     assert(g_dev.vi.raster.line_start == 0 && g_dev.vi.next_event == 0);
-    assert(g_dev.ai.dma_end == 0 && g_dev.ai.fifo[0].duration == 1000);
+    assert(g_dev.ai.dma_end == ai_event && g_dev.ai.fifo[0].duration == 1000 * MCLOCK_PER_COUNT);
+    assert(!signalled);
 
-    /* With device time a field starts at the VI event, and the buffer ends
-     * at the AI event with its duration in master units. */
+    /* The same with nothing waiting. */
+    free(data);
+    clear_device_time_state();
+    g_dev.ai.fifo[0].duration = 1000;
+    g_dev.ai.regs[AI_STATUS_REG] = 0x40000000u;
+    data = save(&size);
+    saved_by_earlier_core(data, size);
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.ai.dma_end == ai_event && signalled == MI_INTR_AI);
+    signalled = 0;
+
+    /* With device time a field starts at the VI event. */
     g_dev.vi.device_time = g_dev.ai.device_time = 1;
     assert(savestates_load_m64p(data, size));
     assert(g_dev.vi.raster.line == 0 && g_dev.vi.raster.remainder == 0 && g_dev.vi.field_ended == 0);
@@ -294,6 +417,8 @@ static void main_line_state_with_device_time(void)
     free(data);
     g_dev.vi.device_time = g_dev.ai.device_time = 0;
     vi_event = ai_event = 0;
+    signalled = 0;
+    g_dev.ai.regs[AI_STATUS_REG] = 0;
     clear_device_time_state();
 }
 
@@ -447,6 +572,8 @@ int main(void)
     pif_parse();
     device_times();
     main_line_state_with_device_time();
+    state_that_went_through_an_earlier_core();
+    earlier_core_buffers();
     main_line_state_starts_the_next_field();
     return 0;
 }

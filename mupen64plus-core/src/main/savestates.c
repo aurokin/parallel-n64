@@ -199,6 +199,13 @@ static const char ai_chunk_magic[4] = { 'P', 'R', 'A', 'I' };
 static const char pi_load_chunk_magic[4] = { 'P', 'R', 'P', 'L' };
 #define PI_LOAD_CHUNK_VERSION 1u
 
+/* In the chunk's last word, beside the carry: this core saved the state, so
+ * the end time and the carry are current. Cores that raised the interrupt at a
+ * buffer's end kept neither (unless they ran with the AI's development switch):
+ * they load both, leave them as they are while buffers play, and save them
+ * again, but not this bit. */
+#define AI_TIMES_CURRENT UINT32_C(2)
+
 /* A pak other than the one the game knew when the state was saved is a new
  * one to it, as after a swap on a console. Port 1 is never 0 in a state that
  * has the paks; see save_paks. */
@@ -900,6 +907,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       const unsigned char *ai = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, ai_chunk_magic,
                AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD);
+      const uint32_t flags = ai ? read_le32(ai + 20) : 0;
       mclock_t end;
 
       if (ai)
@@ -912,17 +920,46 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.ai.idle_known = 1;
       g_dev.ai.dma_end   = ai ? read_le_time(ai + 8) : 0;
       g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
-      g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;
-      load_motors(ai ? read_le32(ai + 20) >> MOTORS_SHIFT : 0);
+      g_dev.ai.carry     = (flags & AI_TIMES_CURRENT) && (flags & 1);
+      load_motors(flags >> MOTORS_SHIFT);
 
-      /* A buffer in flight in a state made without device time (no end
-       * time) ends at its AI event, and the body's duration for it is in
-       * Count: the buffers behind it are timed from that end. */
-      if (g_dev.ai.device_time && g_dev.ai.dma_end == 0 && scheduled_event_time(AI_INT, &end))
+      if (!(flags & AI_TIMES_CURRENT))
+      {
+         struct ai_dma *fifo = g_dev.ai.fifo;
+         const uint32_t status = g_dev.ai.regs[AI_STATUS_REG];
+         /* The buffer after this one starts 8 KiB further on (take_carry). */
+         const int carry = fifo[0].length != 0
+            && ((fifo[0].address + fifo[0].length) & 0x1fff) == 0;
+
+         /* 0.4.0 and older gave every buffer of Twisted Edge the first one's
+          * address, also the one waiting, which the game had written 8 KiB
+          * lower for the carry. Only the title can tell: with 8 KiB buffers
+          * that follow each other the same address twice is right. */
+         if (g_dev.r4300.special_rom == TWISTED_EDGE && carry
+               && (status & UINT32_C(0x80000000)) && fifo[1].address == fifo[0].address)
+            fifo[1].address = (fifo[1].address - 0x2000) & UINT32_C(0x00fffff8);
+         /* With the AI idle the last buffer's carry still waits. Only 0.4.0
+          * saved it; the buffer is in every state. */
+         if (!(status & UINT32_C(0x40000000)))
+            g_dev.ai.carry = fifo[0].length != 0 ? carry : flags & 1;
+      }
+
+      /* A buffer in flight that an earlier core started has no end time, or
+       * that of a buffer long over. It ends at its AI event, and the body's
+       * duration for it is in Count: the buffers behind it are timed from that
+       * end. That core gave its interrupt at the end of a buffer and not at
+       * the start. With one waiting, its start gives the interrupt; without,
+       * the game is still owed the one that asks for the next buffer, and gets
+       * it now. When the end time is the event's, this core started the buffer
+       * and an earlier one only saved it again: nothing is owed. */
+      if (!(flags & AI_TIMES_CURRENT) && scheduled_event_time(AI_INT, &end)
+            && g_dev.ai.dma_end != end)
       {
          const uint64_t duration = (uint64_t)mclock_from_count(g_dev.ai.fifo[0].duration);
          g_dev.ai.dma_end = end;
          g_dev.ai.fifo[0].duration = duration < UINT32_MAX ? (uint32_t)duration : UINT32_MAX;
+         if (!(g_dev.ai.regs[AI_STATUS_REG] & UINT32_C(0x80000000)))
+            signal_rcp_interrupt(&g_dev.r4300, MI_INTR_AI);
       }
    }
    /* Without the chunk the pak is off, as a game finds it before it starts
@@ -1183,7 +1220,7 @@ static int fill_ai_state(unsigned char *payload, size_t size)
    write_le32(payload + 4, g_dev.ai.fifo[1].address);
    write_le_time(payload + 8, g_dev.ai.dma_end);
    write_le32(payload + 16, g_dev.ai.remainder);
-   write_le32(payload + 20, (g_dev.ai.carry != 0) | save_motors() << MOTORS_SHIFT);
+   write_le32(payload + 20, (g_dev.ai.carry != 0) | AI_TIMES_CURRENT | save_motors() << MOTORS_SHIFT);
    return 1;
 }
 

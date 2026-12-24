@@ -18,7 +18,9 @@ At N64 speed:
   caches and memory accesses, cartridge transfers (PI), reading the controllers
   and EEPROM saves (SI), the graphics and audio processor's run time and stalls
   (RSP) and the length of a video field (VI). Drawing time (RDP) is an estimate.
-- Not timed yet: audio output (AI). It uses a simple calculated time.
+
+Audio output (AI) takes the console's time at both speeds. At full speed a second
+of sound is 60 fields (50 for PAL), so that sound and picture stay together.
 
 ## Less delay with Run-Ahead
 

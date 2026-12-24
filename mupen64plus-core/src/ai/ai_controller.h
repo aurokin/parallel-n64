@@ -82,7 +82,8 @@ struct ai_controller
    uint64_t idle_fraction;
    unsigned int idle_known;
 
-   /* Development switch (main/device_time.h): the rest is its state. */
+   /* Development switch (main/device_time.h): a second of sound is a second
+    * of machine time and not 60 or 50 of the VI's fields. */
    unsigned int device_time;
    /* Machine time the DMA in progress ends at, kept apart from its event
     * so that the next buffer starts where this one ends, not where the
@@ -92,7 +93,7 @@ struct ai_controller
     * next, in 1/video-clock units. */
    unsigned int remainder;
    /* The last buffer ended on an 8 KiB boundary: the next one starts 8 KiB
-    * further on (take_carry). Used with and without device time. */
+    * further on (take_carry). */
    unsigned int carry;
 };
 

@@ -972,7 +972,8 @@ rest.
 
 - n64brew wiki, Peripheral Interface, Serial Interface and Audio Interface
   pages: the meaning and units of the domain registers, the header values, the
-  PIF read sequence and the SI status bits.
+  PIF read sequence, the SI status bits, and that the AI's interrupt comes when a
+  DMA starts, not when it ends.
 - `rasky/n64-systembench` (`src/main.c`): console durations for PI DMA (193,
   1,591, 12,168 and 777,807 RCP cycles for 8, 128, 1,024 and 65,536 bytes), PI
   and SI direct access, SI DMA and twelve joybus command blocks.
@@ -987,3 +988,45 @@ rest.
 Nothing was run for this record. The SI read fit, the cost of an absent
 controller, the behaviour of a PI reset while busy and the survival rate of
 recorded play under the epoch are not established.
+
+## Amendment (2026-12-25): the AI runs as on the hardware in every mode
+
+The `ai` member's model is now the only one: a buffer lasts its samples times
+the DAC's period, the next one starts where it ends, the interrupt comes when a
+buffer starts and not when it ends, and the address carry is applied. What the
+member still decides is what a second of sound is. Default play keeps a fixed
+number of Counts to a field and shows 60 or 50 fields a second, so there a
+second of sound is that many fields, or sound and picture would drift apart.
+With the VI on the video clock, or with the member, it is a second of machine
+time.
+
+The evidence is in the games whose sound driver queues the next buffer from the
+interrupt. In Rogue Squadron, Battle for Naboo, Indiana Jones and Resident Evil
+2 (five saved scenes of 15 seconds) the AI fell idle after every one of about
+1,600 buffers while the interrupt came at a buffer's end: 10 microseconds each
+time, 17 ms a scene. With the interrupt at the start none of these gaps is left.
+In 18 more scenes of 15 games neither timing leaves a gap, and none of the 23
+has a click under either. Sound goes on after the load in 21; two are silent on
+every core. The interrupt's place shifts what the CPU does next, so 16 of the 23
+play other samples from some point on; their loudness stays within 0.11 dB,
+except in one quiet scene (0.9 dB). These runs start from saved states.
+
+Pictures were compared at full speed in 217 runs of 215 recorded scenes, 199
+from saved states and 18 from power-on, on the commit this change was first made
+on (95dbb1c17, 69 commits before 0.4.0) without and with it. Of 412 pictures
+four differ, in three scenes; no save file does. F-Zero X shows the picture of
+one field later.
+
+In a Conker scene the flashes of lightning come at other times, one of them 14
+fields earlier; where every field was compared (840 to 960 and 1740 to 1860) the
+view at the same field is the same, and the change of shot is one field apart.
+The flashes move with timing that has nothing to do with sound too: SI time, or
+the end of the graphics task 500 Counts (11 microseconds) later, moves them, and
+the pictures by as much (median of every tenth field from 660 to 1900: 2.0 and
+1.9 colour steps a pixel, with this change 2.1).
+
+In GoldenEye's flight over the dam none of 331 fields in a row is equal, but
+each is closest to the same field without the change: 0.2 colour steps a pixel
+apart (median; 1.8 at most), where one field's own movement is 4.2. SI time does
+the same there: of every tenth field none is equal, 0.14 steps apart (median;
+0.7 at most), with this change 0.19 and 0.7.

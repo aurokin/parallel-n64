@@ -108,7 +108,8 @@ enum
     GOLDEN_EYE,
     CARTRIDGE_BUS_TIME, /* rom_to_rdram_dma */
     ROCKET_ROBOT, /* cpu_has_buffer_cached */
-    PERFECT_DARK
+    PERFECT_DARK,
+    TWISTED_EDGE
 };
 
 #endif /* __ROM_H__ */

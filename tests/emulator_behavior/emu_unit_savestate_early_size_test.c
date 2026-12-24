@@ -31,6 +31,7 @@ struct device g_dev;
 int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch) { (void)pi; (void)latch; return 0; }
 void mi_repeat_mode_changed(struct r4300_core* r4300) { (void)r4300; }
 void ai_format_after_load(struct ai_controller* ai) { (void)ai; }
+void signal_rcp_interrupt(struct r4300_core* r4300, uint32_t intr) { (void)r4300; (void)intr; }
 void flashram_after_load(struct pi_controller* pi) { (void)pi; }
 m64p_rom_settings ROM_SETTINGS;
 gfx_plugin_functions gfx;

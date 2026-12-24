@@ -147,7 +147,9 @@ static inline struct device_time_switches device_time_switches(
  * ACCURATE_TIMING_MEMBERS through the same rule as the environment: PI device
  * time with the RSP time slice and its stall timing, RDP time, VI time and SI
  * time. Tetris 64 needs the first three beside si, which it freezes under
- * alone. The ai member is not in it: it has no evidence yet. */
+ * alone. The ai member is not in it and not needed: the AI runs as on the
+ * hardware in every mode, and ai only decides what a second of sound is, which
+ * the VI's member settles as well. */
 #define ACCURATE_TIMING_MEMBERS (DEVICE_TIME_PI | DEVICE_TIME_SI | DEVICE_TIME_DP | DEVICE_TIME_VI)
 
 /* The option's value as the frontend reports it: on only for "enabled". */

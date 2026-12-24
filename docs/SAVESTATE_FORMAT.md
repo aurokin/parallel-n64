@@ -301,23 +301,43 @@ Written in every state, 24 payload bytes, little-endian:
 |---:|---:|---|
 | 0 | 4 | RDRAM address of the buffer in progress |
 | 4 | 4 | RDRAM address of the buffer waiting behind it |
-| 8 | 8 | Machine time the buffer in progress ends at; 0 when no buffer has run with device time |
+| 8 | 8 | Machine time the buffer in progress ends at; 0 when no buffer has run yet |
 | 16 | 4 | Fraction of a master unit carried from one buffer's duration to the next, in 1/video-clock units |
-| 20 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on. Bits 8 to 11, not about sound: the motor of the Rumble Pak in port 1 to 4 runs (`PRSI`, which has the paks, is full); 0 in older states, and older cores ignore them |
+| 20 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on. Bit 1: the end time and bit 0 are current; without it (0.4.0 and older) bit 0 follows from the last buffer when the AI is idle, and is 0 while one plays. Bits 8 to 11, not about sound: the motor of the Rumble Pak in port 1 to 4 runs (`PRSI`, which has the paks, is full); 0 in older states, and older cores ignore them |
 
 The body holds the two buffers' lengths and durations and AI_STATUS's busy
-and full bits. With device time the duration of the buffer in progress is in
-master units; without, both are in Count. The body has no slot for the
-addresses, so a load takes both from this chunk, with or without device time.
+and full bits. The duration of the buffer in progress is in master units. (Cores
+that raised the AI interrupt at the end of a buffer, before the end time was
+kept in every mode, wrote it in Count, with an end time of 0.) The body has no
+slot for the addresses, so a load takes both from this chunk, with or without device time.
 (Before 2026-12-16 a core without device time ignored them and reloaded both
 from AI_DRAM_ADDR, which with two buffers queued is the waiting buffer's: the
 rest of the buffer playing was never handed over and the waiting one was
 handed over twice.)
 
 A state without `PRAI`, or with a version this core does not know, loads
-with the addresses from AI_DRAM_ADDR and no carry. A buffer in flight in a
-state with no end time (made without device time) loaded with device time
-ends at its pending AI event, and its duration is converted from Count.
+with the addresses from AI_DRAM_ADDR, and otherwise like one without bit 1.
+
+Without bit 1 the state was saved by a core that raised the AI interrupt at the
+end of a buffer (0.4.0 and earlier). Unless its AI development switch was on, such
+a core kept no end time, and before 0.4.0 no carry, but saved again what it had
+loaded, so both can be left over from any earlier buffer.
+
+- The saved carry counts only when the AI is idle and the last buffer had no
+  samples. With the AI idle it otherwise follows from the last buffer: set when
+  that one ended on an 8 KiB boundary. While a buffer plays there is none; that
+  buffer's own end decides about the next.
+- The end time counts only when it is that of the pending AI event. Otherwise
+  the buffer in flight ends at that event and its duration is converted from
+  Count. When no buffer waits behind it the load then makes the AI interrupt
+  pending: the core that saved it still owed one at the buffer's end, and this
+  core gives them at the start.
+- Twisted Edge (cartridge ID `NSB`) only: those cores gave each of its buffers
+  the address of the first one. When the waiting buffer has the address of the
+  one in progress, and that one ends on an 8 KiB boundary, the load takes 8 KiB
+  off the waiting address, which is what the game had written; the carry adds
+  them again. In other games two equal addresses are left alone: 8 KiB buffers
+  that follow each other have them.
 
 ## `PRPL` version 1: cartridge load in progress
 

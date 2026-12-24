@@ -63,44 +63,18 @@ void init_ai(struct ai_controller* ai,
 }
 
 
-/* What is left of the buffer in progress at the current Count. */
+/* What is left of the buffer in progress now. */
 static uint32_t get_remaining_dma_length(struct ai_controller* ai)
 {
-   uint64_t dma_length;
-   unsigned int next_ai_event;
-   unsigned int remaining_dma_duration;
-   const uint32_t* cp0_regs;
+   const mclock_t now = master_clock_now();
+   mclock_t end;
+   uint64_t left;
 
-   if (ai->fifo[0].duration == 0)
+   if (ai->fifo[0].duration == 0 || !scheduled_event_time(AI_INT, &end) || end <= now)
       return 0;
-
-   /* With device time the buffer's duration and what is left of it are in
-    * master units. */
-   if (ai->device_time)
-   {
-      const mclock_t now = master_clock_now();
-      mclock_t end;
-
-      if (!scheduled_event_time(AI_INT, &end) || end <= now)
-         return 0;
-      dma_length = (uint64_t)(end - now) * ai->fifo[0].length / ai->fifo[0].duration;
-      return dma_length & ~7;
-   }
-
-   next_ai_event          = get_event(AI_INT);
-
-   if (next_ai_event == 0)
-      return 0;
-
-   cp0_regs = r4300_cp0_regs();
-   /* Compare cycle deltas across CP0 COUNT wraparound. */
-   if ((int)(cp0_regs[CP0_COUNT_REG] - next_ai_event) >= 0)
-      return 0;
-
-   remaining_dma_duration = next_ai_event - cp0_regs[CP0_COUNT_REG];
-
-   dma_length = (uint64_t)remaining_dma_duration * ai->fifo[0].length / ai->fifo[0].duration;
-   return dma_length & ~7;
+   left = (uint64_t)(end - now) * ai->fifo[0].length / ai->fifo[0].duration;
+   /* A state's event need not fit its duration. */
+   return (left < ai->fifo[0].length ? (uint32_t)left : ai->fifo[0].length) & ~UINT32_C(7);
 }
 
 /* Video clock cycles a stereo sample lasts: the register holds 14 bits, and
@@ -110,28 +84,13 @@ static unsigned int dac_period(const struct ai_controller* ai)
    return 1 + (ai->regs[AI_DACRATE_REG] & AI_DACRATE_MASK);
 }
 
-/* Counts in a second of sound: estimated from the VI, so that sound keeps pace
- * with the frames, unless the VI itself runs off the video clock. */
-static unsigned int counts_per_second(const struct ai_controller* ai)
+/* Machine time in a second of sound. The VI keeps a fixed number of Counts to
+ * a field unless it runs off the video clock itself, and the frontend shows 60
+ * or 50 of those fields a second: sound has to keep pace with them. */
+static uint64_t sound_second(const struct ai_controller* ai)
 {
-   return ai->vi->device_time ? (unsigned int)(MCLOCK_HZ / MCLOCK_PER_COUNT)
-      : ai->vi->delay * ai->vi->expected_refresh_rate;
-}
-
-static unsigned int get_dma_duration(struct ai_controller* ai)
-{
-   unsigned int samples_per_sec = ai->vi->clock / dac_period(ai);
-   unsigned int bytes_per_sample = 4; /* stereo, always 16 bits */
-   unsigned int cpu_counts_per_sec = counts_per_second(ai);
-
-   uint64_t bytes_per_sec = (uint64_t)bytes_per_sample * samples_per_sec;
-
-   if (bytes_per_sec == 0)
-      return 0;
-
-   /* Scale before dividing so the per-byte rounding error is not amplified. */
-   return (unsigned int)(((uint64_t)ai->regs[AI_LEN_REG] * cpu_counts_per_sec)
-         / bytes_per_sec);
+   return ai->device_time || ai->vi->device_time ? (uint64_t)MCLOCK_HZ
+      : (uint64_t)ai->vi->delay * ai->vi->expected_refresh_rate * MCLOCK_PER_COUNT;
 }
 
 /* Tells the backend the sample rate and width AI_DACRATE and AI_BITRATE give. */
@@ -160,8 +119,7 @@ void ai_format_after_load(struct ai_controller* ai)
 static void hand_over_idle(struct ai_controller* ai)
 {
    const mclock_t now = master_clock_now();
-   const uint64_t second = ai->device_time ? (uint64_t)MCLOCK_HZ
-      : (uint64_t)counts_per_second(ai) * MCLOCK_PER_COUNT;
+   const uint64_t second = sound_second(ai);
 
    /* Idle time is counted in the DAC's samples: the backend has to know their
     * rate, also before the first buffer and after a rate change. */
@@ -207,40 +165,19 @@ static void leave_carry(struct ai_controller* ai)
       ai->carry = ((ai->fifo[0].address + ai->fifo[0].length) & 0x1fff) == 0;
 }
 
-static void do_dma(struct ai_controller* ai, const struct ai_dma* dma)
-{
-   take_carry(ai);
-
-   /* lazy initialization of sample format */
-   if (ai->samples_format_changed)
-   {
-      apply_format(ai);
-      ai->last_read = 0;
-   }
-
-   ai->last_read = dma->length;
-
-   /* schedule end of dma event */
-   cp0_update_count();
-   add_interrupt_event(AI_INT, dma->duration);
-}
-
-/* Device time: the AI as the DAC clocks it.
- *
- * Without the development switch (main/device_time.h) the AI keeps the main
- * line's times: a buffer lasts its length at a rate estimated from the VI
- * period, and the interrupt comes at the end of every buffer. The registers
- * and the address carry are the same either way.
- *
- * A buffer of N stereo samples lasts N x (DACRATE + 1) video clock cycles.
+/* A buffer of N stereo samples lasts N x (DACRATE + 1) video clock cycles.
  * The interrupt is raised when a DMA starts: at the length write that finds
  * the AI idle, and when the buffer waiting behind the one in progress takes
- * over. Nothing is raised when the last buffer runs out. Back-to-back
- * buffers are timed from one another's ends and carry the fraction of a
- * master unit, so audio neither drifts nor depends on when the event was
- * handled. A zero-length DMA raises its interrupt and ends a sample later.
- * The longest buffer (65,534 samples at the slowest DAC rate, 22.1 s) is
- * inside what the body's 32-bit duration and the scheduler hold.
+ * over. Nothing is raised when the last buffer runs out. A game that queues a
+ * buffer at each interrupt so always has one waiting. Back-to-back buffers
+ * are timed from one another's ends and carry the fraction of a master unit,
+ * so audio neither drifts nor depends on when the event was handled. A
+ * zero-length DMA raises its interrupt and ends a sample later. The longest
+ * buffer (65,534 samples at the slowest DAC rate, 22.1 s) is inside what the
+ * body's 32-bit duration and the scheduler hold.
+ *
+ * The development switch (main/device_time.h) and a VI on the video clock
+ * only change what a second is (sound_second).
  *
  * Not modelled: AI_CONTROL's DMA enable holding a buffer back (the bit is
  * only reported in AI_STATUS), and a DACRATE change within a buffer. */
@@ -249,7 +186,7 @@ static void start_dma(struct ai_controller* ai, int from_idle)
    const uint64_t samples = ai->fifo[0].length / 4;
    const uint64_t cycles  = (samples != 0 ? samples : 1)
       * (uint64_t)dac_period(ai);
-   uint64_t remainder;
+   uint64_t scaled;
    mclock_t duration;
 
    take_carry(ai);
@@ -265,10 +202,10 @@ static void start_dma(struct ai_controller* ai, int from_idle)
       ai->dma_end   = master_clock_now();
       ai->remainder = 0;
    }
-   remainder = ai->remainder;
-   duration  = mclock_from_clock(cycles, ai->vi->clock, &remainder);
-   ai->fifo[0].duration = (unsigned int)duration;
-   ai->remainder = (unsigned int)remainder;
+   scaled    = cycles * sound_second(ai) + ai->remainder;
+   duration  = (mclock_t)(scaled / ai->vi->clock);
+   ai->fifo[0].duration = duration < UINT32_MAX ? (unsigned int)duration : UINT32_MAX;
+   ai->remainder = (unsigned int)(scaled % ai->vi->clock);
    ai->dma_end  += duration;
 
    /* An end already past (the event that ended the last buffer ran late and
@@ -276,7 +213,7 @@ static void start_dma(struct ai_controller* ai, int from_idle)
    schedule_event_at(AI_INT, ai->dma_end);
 }
 
-/* A length write with device time. */
+/* A length write. */
 static void set_length(struct ai_controller* ai)
 {
    const uint32_t address = ai->regs[AI_DRAM_ADDR_REG] & UINT32_C(0x00fffff8);
@@ -297,7 +234,7 @@ static void set_length(struct ai_controller* ai)
    }
 }
 
-/* The DMA in progress has ended, with device time. */
+/* The DMA in progress has ended. */
 static void end_dma(struct ai_controller* ai)
 {
    if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
@@ -307,48 +244,6 @@ static void end_dma(struct ai_controller* ai)
       ai->regs[AI_STATUS_REG] &= ~AI_STATUS_FULL;
       start_dma(ai, 0);
       raise_rcp_interrupt(ai->r4300, MI_INTR_AI);
-   }
-   else
-   {
-      ai->regs[AI_STATUS_REG] &= ~AI_STATUS_BUSY;
-   }
-}
-
-/* Fill the next FIFO entry in the DMA engine. */
-static void fifo_push(struct ai_controller* ai)
-{
-   unsigned int duration = get_dma_duration(ai);
-
-   if (ai->regs[AI_STATUS_REG] & AI_STATUS_BUSY)
-   {
-      ai->fifo[1].address = ai->regs[AI_DRAM_ADDR_REG] & UINT32_C(0x00fffff8);
-      ai->fifo[1].length = ai->regs[AI_LEN_REG];
-      ai->fifo[1].duration = duration;
-      ai->regs[AI_STATUS_REG] |= AI_STATUS_FULL;
-   }
-   else
-   {
-      /* If we're not DMA-ing already, start DMA engine. */
-      ai->fifo[0].address = ai->regs[AI_DRAM_ADDR_REG] & UINT32_C(0x00fffff8);
-      ai->fifo[0].length = ai->regs[AI_LEN_REG];
-      ai->fifo[0].duration = duration;
-      ai->regs[AI_STATUS_REG] |= AI_STATUS_BUSY;
-
-      do_dma(ai, &ai->fifo[0]);
-   }
-}
-
-
-static void fifo_pop(struct ai_controller* ai)
-{
-   if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
-   {
-      ai->fifo[0].address  = ai->fifo[1].address;
-      ai->fifo[0].length   = ai->fifo[1].length;
-      ai->fifo[0].duration = ai->fifo[1].duration;
-      ai->regs[AI_STATUS_REG] &= ~AI_STATUS_FULL;
-
-      do_dma(ai, &ai->fifo[0]);
    }
    else
    {
@@ -465,10 +360,7 @@ int write_ai_regs(void* opaque, uint32_t address,
             cp0_update_count();
             hand_over_idle(ai);
          }
-         if (ai->device_time)
-            set_length(ai);
-         else
-            fifo_push(ai);
+         set_length(ai);
          return 0;
 
       case AI_STATUS_REG:
@@ -505,12 +397,5 @@ void ai_end_of_dma_event(struct ai_controller* ai)
       ai->idle_known = 1;
    }
 
-   if (ai->device_time)
-   {
-      end_dma(ai);
-      return;
-   }
-
-   fifo_pop(ai);
-   raise_rcp_interrupt(ai->r4300, MI_INTR_AI);
+   end_dma(ai);
 }

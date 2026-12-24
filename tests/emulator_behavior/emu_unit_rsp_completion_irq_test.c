@@ -67,6 +67,7 @@ int vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; return 1; 
 void vi_restart(struct vi_controller *vi) { (void)vi; }
 #define FIELD 700000u
 unsigned int vi_field_count(const struct vi_controller *vi) { (void)vi; return FIELD; }
+uint32_t vi_bus_share(const struct vi_controller *vi, mclock_t when, mclock_t *until) { (void)vi; *until = when + 1000000000; return 0; }
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }

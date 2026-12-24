@@ -26,6 +26,7 @@
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "plugin/plugin.h"
+#include "rdp/rdp_time.h"
 #include "r4300/cpu_timing_instrument.h"
 #include "r4300/r4300_core.h"
 #include "r4300/interrupt.h"
@@ -406,6 +407,80 @@ static void vi_set_raster_reg(struct vi_controller* vi, uint32_t reg, uint32_t v
    }
    vi_schedule(vi);
    vi_queue_event(vi);
+}
+
+/* What the reads of one line of the picture take of the bus, in 1/256 RCP
+ * cycles; `VI_BUS_ALL / 1024` times that, so that the fraction of lines that
+ * fall between two rows of the picture need not be rounded.
+ *
+ * Accu64 (docs/vi-line-buffer.md there) found on a console which bytes reach
+ * the line buffer. The VI reads blocks: 128 bytes of a row with replication,
+ * 64 with resampling, 32 with anti-aliasing. Resampling takes the next row too
+ * on a line between two rows. Full anti-aliasing takes the rows above and below,
+ * and on such a line the one after. Conditional anti-aliasing takes 48 bytes,
+ * of two rows on such a line, and all of the above only where a pixel is
+ * partly covered, which the registers do not tell: it is charged the 48. */
+static uint64_t vi_line_reads(const struct vi_controller* vi)
+{
+   const unsigned int type   = vi->regs[VI_STATUS_REG] & VI_CTRL_TYPE_MASK;
+   const unsigned int mode   = (vi->regs[VI_STATUS_REG] >> 8) & 3;
+   const unsigned int start  = (vi->regs[VI_H_START_REG] >> 16) & VI_V_MASK;
+   const unsigned int end    = vi->regs[VI_H_START_REG] & VI_V_MASK;
+   const unsigned int step   = vi->regs[VI_X_SCALE_REG] & 0xfff;
+   const unsigned int y_step = vi->regs[VI_Y_SCALE_REG] & 0x3ff, y_start = (vi->regs[VI_Y_SCALE_REG] >> 16) & 0x3ff;
+   static const uint8_t block_bytes[4] = { 32, 32, 64, 128 }, read_bytes[4] = { 32, 48, 64, 128 };
+   static const uint8_t rows[4] = { 3, 1, 1, 1 }, more_rows[4] = { 1, 1, 1, 0 };
+   unsigned int pixels, ahead, blocks = 1, period, between;
+
+   if (type < 2 || end <= start)
+      return 0;
+   pixels = block_bytes[mode] >> (type == 3 ? 2 : 1);
+   ahead  = step <= 512 ? 2 * pixels : pixels;
+   if (start >= ahead && end - start + 2 >= ahead)
+      blocks += 1 + (end - start + 2 - ahead) * step / (1024 * pixels);
+
+   /* Of 1024 lines, those between two rows: the row's fraction runs through
+    * the multiples of the greatest common divisor of its step and 1024. */
+   period  = y_step ? y_step & (0u - y_step) : 1024;
+   between = 1024 - (y_start % period ? 0 : period);
+
+   return (uint64_t)blocks * (1024 * rows[mode] + between * more_rows[mode]) *
+      (RDP_BUS_READ + read_bytes[mode] / 8 * RDP_BUS_WORD) * (VI_BUS_ALL / 1024);
+}
+
+uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* until)
+{
+   const unsigned int first = ((vi->regs[VI_V_START_REG] >> 16) & VI_V_MASK) >> 1;
+   const unsigned int last  = (vi->regs[VI_V_START_REG] & VI_V_MASK) >> 1; /* one past it */
+   struct vi_raster raster  = vi->raster;
+   struct vi_geometry g;
+   unsigned int in_field, to;
+   uint64_t reads, line, remainder;
+   int fetching;
+
+   *until = INT64_C(1) << 62;
+   if (!vi_clocking(vi) || first >= last || (reads = vi_line_reads(vi)) == 0)
+      return 0;
+   vi_geometry(vi, raster.leap, &g);
+   line     = (uint64_t)g.line_cycles * (MCLOCK_HZ / MCLOCK_PER_RCP) * 256 / vi->clock; /* 1/256 RCP cycles */
+   in_field = lines_in_field(g.v_total, raster.field);
+   if (!vi->device_time)
+      return (uint32_t)(reads / line * ((last < in_field ? last : in_field) - (first < in_field ? first : in_field)) / in_field);
+
+   raster_advance(vi, &raster, when);
+   vi_geometry(vi, raster.leap, &g);
+   in_field  = lines_in_field(g.v_total, raster.field);
+   fetching  = raster.line >= first && raster.line < last;
+   to        = raster.line < first ? first : fetching ? last : in_field;
+   if (to > in_field)
+      to = in_field;
+   if (to <= raster.line)
+      to = raster.line + 1;
+   remainder = raster.remainder;
+   *until    = raster.line_start + mclock_from_clock(cycles_between_lines(&g, raster.line, to), vi->clock, &remainder);
+   if (*until <= when)
+      *until = when + 1;
+   return fetching ? (uint32_t)(reads / line) : 0;
 }
 
 /* Only opted-in ROMs derive timing from the video clock (upstream 7750219a).

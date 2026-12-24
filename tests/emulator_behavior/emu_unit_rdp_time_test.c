@@ -51,6 +51,16 @@ int retro_return(bool flipping) { (void)flipping; return 0; }
 void pifbootrom_hle_execute(struct device *dev) { (void)dev; }
 int vi_vertical_interrupt_event(struct vi_controller *vi) { (void)vi; return 1; }
 void vi_restart(struct vi_controller *vi) { (void)vi; }
+/* What the VI takes of the bus, from machine time vi_from to vi_to only. */
+static uint32_t vi_share;
+static mclock_t vi_from, vi_to;
+uint32_t vi_bus_share(const struct vi_controller *vi, mclock_t when, mclock_t *until)
+{
+    const int fetching = when >= vi_from && when < vi_to;
+    (void)vi;
+    *until = when < vi_from ? vi_from : fetching ? vi_to : when + 1000000000;
+    return fetching ? vi_share : 0;
+}
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
@@ -92,6 +102,9 @@ static void reset(void)
 {
     memset(&g_dev, 0, sizeof g_dev);
     memset(g_cp0_regs, 0, sizeof g_cp0_regs);
+    vi_share = 0;
+    vi_from = 0;
+    vi_to = INT64_C(1) << 60;
     g_cp0_regs[CP0_COUNT_REG] = 100;
     g_cp0_regs[CP0_STATUS_REG] = UINT32_C(0x0400);
     PC = &current;
@@ -112,7 +125,7 @@ static struct rdp_time_registers screen(unsigned cycle_type, unsigned read, unsi
     struct rdp_time_registers r;
     uint32_t loaded;
     memset(&r, 0, sizeof r);
-    rdp_time_command_cost(&r, 0, color_image, &loaded);
+    rdp_time_command_cost(&r, color_image, &loaded);
     r.other_modes[0] = 0x2f000000u | cycle_type << 20;
     r.other_modes[1] = read << 6 | z << 4;
     r.scissor[0] = 0x2d000000u;
@@ -122,49 +135,31 @@ static struct rdp_time_registers screen(unsigned cycle_type, unsigned read, unsi
 
 static const uint32_t full_rectangle[2] = { 0x36000000u | (320u * 4) << 12 | (240u * 4), 0 };
 
-/* Where the images of a test lie: colour at 1 MB, and by RDP_BANKS_* the
- * depth image and the picture the VI reads in the same bank or another. */
-#define SCAN(banks) ((banks) & RDP_BANKS_VI ? 0x180000u : 0x380000u)
+/* Where the images of a test lie: colour at 1 MB, and by RDP_BANKS_DEPTH the
+ * depth image in the same bank or another. */
 #define DEPTH(banks) ((banks) & RDP_BANKS_DEPTH ? 0x140000u : 0x240000u)
 
 /* Thar0's RDP-Timing-Tests, sample_results.txt, average PIPEBUSY time in
- * nanoseconds, every pixel passing; with the VI on where the results have it
- * (no depth, compare and update). */
+ * nanoseconds with the VI off, every pixel passing. */
 static void rectangles_take_what_a_console_takes(void)
 {
     static const struct { unsigned banks, cycle_type, read, z, ns; } measured[] = {
-        { 0, 0, 0, 0, 1295902 }, { 0, 0, 1, 0, 2785640 },
+        { 0, 0, 0, 0, 1288089 }, { 0, 0, 1, 0, 2617260 },
         { 0, 0, 0, 1, 2805074 }, { 0, 0, 1, 1, 3726876 },
         { 0, 0, 0, 2, 2226264 }, { 0, 0, 1, 2, 3551613 },
-        { 0, 0, 0, 3, 3931665 }, { 0, 0, 1, 3, 4957282 },
-        { 0, 1, 0, 0, 2532041 }, { 0, 1, 1, 0, 2682527 },
+        { 0, 0, 0, 3, 3611780 }, { 0, 0, 1, 3, 4495612 },
+        { 0, 1, 0, 0, 2518348 }, { 0, 1, 1, 0, 2593401 },
         { 0, 1, 0, 1, 2928314 }, { 0, 1, 1, 1, 3452346 },
         { 0, 1, 0, 2, 2591184 }, { 0, 1, 1, 2, 3434876 },
-        { 0, 1, 0, 3, 3836456 }, { 0, 1, 1, 3, 4856365 },
-        { 1, 0, 0, 0, 1309210 }, { 1, 0, 1, 0, 2881486 },
-        { 1, 0, 0, 1, 2805074 }, { 1, 0, 1, 1, 3726876 },
-        { 1, 0, 0, 2, 2226264 }, { 1, 0, 1, 2, 3551613 },
-        { 1, 0, 0, 3, 4145508 }, { 1, 0, 1, 3, 5438487 },
-        { 1, 1, 0, 0, 2543454 }, { 1, 1, 1, 0, 2822264 },
-        { 1, 1, 0, 1, 2928314 }, { 1, 1, 1, 1, 3452346 },
-        { 1, 1, 0, 2, 2591184 }, { 1, 1, 1, 2, 3434876 },
-        { 1, 1, 0, 3, 4058535 }, { 1, 1, 1, 3, 5329630 },
-        { 2, 0, 0, 0, 1295902 }, { 2, 0, 1, 0, 2785640 },
+        { 0, 1, 0, 3, 3435056 }, { 0, 1, 1, 3, 4445715 },
+        { 2, 0, 0, 0, 1288089 }, { 2, 0, 1, 0, 2617260 },
         { 2, 0, 0, 1, 3192102 }, { 2, 0, 1, 1, 4217024 },
         { 2, 0, 0, 2, 3002161 }, { 2, 0, 1, 2, 4353605 },
-        { 2, 0, 0, 3, 4790795 }, { 2, 0, 1, 3, 6292720 },
-        { 2, 1, 0, 0, 2532041 }, { 2, 1, 1, 0, 2682527 },
+        { 2, 0, 0, 3, 4397247 }, { 2, 0, 1, 3, 5760662 },
+        { 2, 1, 0, 0, 2518348 }, { 2, 1, 1, 0, 2593401 },
         { 2, 1, 0, 1, 3019043 }, { 2, 1, 1, 1, 3925519 },
         { 2, 1, 0, 2, 3072551 }, { 2, 1, 1, 2, 4436047 },
-        { 2, 1, 0, 3, 4865640 }, { 2, 1, 1, 3, 6352055 },
-        { 3, 0, 0, 0, 1309210 }, { 3, 0, 1, 0, 2881486 },
-        { 3, 0, 0, 1, 3192102 }, { 3, 0, 1, 1, 4217024 },
-        { 3, 0, 0, 2, 3002161 }, { 3, 0, 1, 2, 4353605 },
-        { 3, 0, 0, 3, 4938078 }, { 3, 0, 1, 3, 6423938 },
-        { 3, 1, 0, 0, 2543454 }, { 3, 1, 1, 0, 2822264 },
-        { 3, 1, 0, 1, 3019043 }, { 3, 1, 1, 1, 3925519 },
-        { 3, 1, 0, 2, 3072551 }, { 3, 1, 1, 2, 4436047 },
-        { 3, 1, 0, 3, 5008664 }, { 3, 1, 1, 3, 6507698 },
+        { 2, 1, 0, 3, 4463245 }, { 2, 1, 1, 3, 5851958 },
     };
     unsigned i;
     for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {
@@ -172,8 +167,8 @@ static void rectangles_take_what_a_console_takes(void)
         const uint32_t depth_image[2] = { 0x3e000000u, DEPTH(measured[i].banks) };
         uint64_t ns, off;
         uint32_t loaded;
-        rdp_time_command_cost(&r, 0, depth_image, &loaded);
-        ns = (uint64_t)rdp_time_command_cost(&r, SCAN(measured[i].banks), full_rectangle, &loaded) * 16 / RDP_COST_CYCLE;
+        rdp_time_command_cost(&r, depth_image, &loaded);
+        ns = (uint64_t)rdp_time_command_cost(&r, full_rectangle, &loaded) * 16 / RDP_COST_CYCLE;
         off = ns > measured[i].ns ? ns - measured[i].ns : measured[i].ns - ns;
         if (off * 200 > measured[i].ns) {
             fprintf(stderr, "case %u: %u ns, measured %u\n", i, (unsigned)ns, measured[i].ns);
@@ -185,7 +180,7 @@ static void rectangles_take_what_a_console_takes(void)
 static uint32_t cycles(struct rdp_time_registers r, const uint32_t *words)
 {
     uint32_t loaded;
-    return rdp_time_command_cost(&r, 0x380000u, words, &loaded) / RDP_COST_CYCLE;
+    return rdp_time_command_cost(&r, words, &loaded) / RDP_COST_CYCLE;
 }
 
 static void geometry(void)
@@ -200,9 +195,9 @@ static void geometry(void)
     uint32_t moved[8], area, whole;
 
     /* Half of its 64x64 box, half a pixel more a line, and 74 cycles a line,
-     * which the 1032/256 of a pixel hold too, spread over 320 pixels. */
+     * which the 935/256 of a pixel hold too, spread over 320 pixels. */
     area = cycles(r, triangle);
-    whole = (64 * 64 / 2 + 64 / 2) * (1032 - 58) / 256 + 64 * 74;
+    whole = (64 * 64 / 2 + 64 / 2) * (935 - 58) / 256 + 64 * 74;
     assert(area > whole * 97 / 100 && area < whole * 103 / 100);
 
     /* Off the right of the screen only the command is left. */
@@ -258,8 +253,8 @@ static void narrow_lines(void)
         };
         uint32_t loaded;
         double line;
-        rdp_time_command_cost(&r, 0, depth_image, &loaded);
-        line = (double)rdp_time_command_cost(&r, SCAN(measured[i].banks), triangle, &loaded) / RDP_COST_CYCLE / rows;
+        rdp_time_command_cost(&r, depth_image, &loaded);
+        line = (double)rdp_time_command_cost(&r, triangle, &loaded) / RDP_COST_CYCLE / rows;
         if (line < measured[i].cycles * .8 || line > measured[i].cycles * 1.2) {
             fprintf(stderr, "case %u: %.1f cycles a line, measured %.1f\n", i, line, measured[i].cycles);
             assert(0);
@@ -309,7 +304,7 @@ static void run_to(int type)
 #define FULL { 0x36000000u | (320u * 4) << 12 | (240u * 4), 0 }
 #define SYNC_FULL { 0x29000000u, 0 }
 /* One rectangle in Count ticks (three quarters of an RCP cycle). */
-#define FRAME_TICKS (1295902u / 1000 * 46875 / 1000)
+#define FRAME_TICKS (1288089u / 1000 * 46875 / 1000)
 
 static const uint32_t frame[][2] = { SCREEN, FULL, SYNC_FULL };
 
@@ -369,7 +364,7 @@ static void busy_counters(void)
 {
     static const uint32_t with_load[][2] = {
         SCREEN, { 0x3d100000u, 0 }, { 0x33000000u, 7u << 24 | 2047u << 12 }, FULL, SYNC_FULL };
-    const uint32_t screen_cycles = 1295902u / 16, load = 1758;
+    const uint32_t screen_cycles = 1288089u / 16, load = 1758;
     uint32_t end, pipe;
     reset();
     submit(with_load, 7);
@@ -430,12 +425,12 @@ static void the_bus_holds_drawing_up(void)
         { 1, 2, 0, 3.4344351, 3.8356241 }, { 1, 2, 1, 4.4451813, 4.8550267 },
     };
     const double rows = 262 * (40 * RDP_BUS_WORD + 3 * RDP_BUS_READ) / 256. * .75 / 256;
-    const double whole = rdp_bus_exposure[0][2][1], part = rdp_bus_exposure[0][1][1];
+    const double whole = rdp_bus_exposure[0][0][2][1], part = rdp_bus_exposure[0][0][1][1];
     unsigned i;
     assert(whole * rows > 9445 && whole * rows < 9736 && part * rows > 6445 && part * rows < 6708);
     for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {
         const double slowdown = (1 - measured[i].off / measured[i].on) / (1 - 4.4941924 / 4.9552894);
-        const uint16_t (*ours)[2] = rdp_bus_exposure[measured[i].cycle_type];
+        const uint16_t (*ours)[2] = rdp_bus_exposure[0][measured[i].cycle_type];
         const double wanted = whole * slowdown;
         assert(ours[measured[i].depth][measured[i].read] > wanted - 1.5 && ours[measured[i].depth][measured[i].read] < wanted + 1.5);
         if (measured[i].depth)
@@ -498,6 +493,51 @@ static void rsp_dma_holds_drawing_up(void)
     }
 }
 
+/* A picture on the screen: its lines take 7,462/65,536 of the bus in test 1162
+ * (emu_unit_vi_raster_test has that sum), which draws what takes 7,611 to 7,699
+ * Count without it. With it, it is 8,500 to 8,653, and 13,513 to 15,556 more
+ * with 320 to 345 rows of the RSP. Nothing here is fitted to those. */
+static double tail(uint32_t share, unsigned rows)
+{
+    static const uint32_t draw[][2] = { SCREEN, { 0x2f000000u, 1u << 6 | 3u << 4 }, { 0x3e000000u, 0x240000u },
+        { 0x36000000u | (320u * 4) << 12 | 7 * 4, 0 }, SYNC_FULL };
+    unsigned i;
+    reset();
+    vi_share = share;
+    g_dev.vi.regs[VI_ORIGIN_REG] = 0x380000u;
+    submit(draw, 7);
+    for (i = 0; i < rows; i++) {
+        rdp_time_bus(&g_dev.dp, 128, 0);
+        rdp_time_bus(&g_dev.dp, 128, 0);
+        rdp_time_bus(&g_dev.dp, 64, 0);
+    }
+    while (!DP_PENDING)
+        run_to(DP_INT);
+    return g_cp0_regs[CP0_COUNT_REG] - 100.;
+}
+
+static void the_picture_takes_its_share(void)
+{
+    const double alone = tail(0, 0), beside = tail(7462, 0);
+    const double few = tail(7462, 320) - beside, many = tail(7462, 345) - beside;
+    assert(beside / alone > 8500. / 7699 && beside / alone < 8653. / 7611);
+    assert(few > 13000 && many > 13513 && many < 15556);
+
+    /* Only while its lines are read, here from the middle of the work on. */
+    {
+        uint32_t end, with;
+        reset();
+        submit(frame, 5);
+        end = get_event(DP_INT) - 100;
+        reset();
+        vi_share = VI_BUS_ALL / 4 * 3;
+        vi_from = mclock_from_count(100 + end / 2) + (master_clock_now() - mclock_from_count(100));
+        submit(frame, 5);
+        with = get_event(DP_INT) - 100;
+        assert(with > end + 1000 && with < end * 11 / 10);
+    }
+}
+
 /* A title whose graphics tasks take at least a field: the later of the two. */
 static void title_floor(void)
 {
@@ -529,6 +569,7 @@ int main(void)
     loads();
     the_bus_holds_drawing_up();
     rsp_dma_holds_drawing_up();
+    the_picture_takes_its_share();
     sync_full_waits_for_the_work();
     two_frames_queued();
     busy_counters();

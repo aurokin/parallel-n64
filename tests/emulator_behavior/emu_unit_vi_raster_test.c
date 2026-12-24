@@ -117,6 +117,62 @@ static void power_on(unsigned clock, unsigned refresh, uint32_t v_sync, uint32_t
 
 static void ntsc(uint32_t v_sync, uint32_t v_intr) { power_on(NTSC_CLOCK, 60, v_sync, 3093, 0x0C150C15, v_intr, 2); }
 
+/* What the VI's reads take of the bus while it reads lines. The bytes of each
+ * mode are Accu64's (docs/vi-line-buffer.md): for a line of 320 pixels of 16
+ * bits, 21 blocks of 3 times 32 bytes with full anti-aliasing, 11 of 64 with
+ * resampling only and 6 of 128 without either; each read takes 3 cycles and 1.035 a
+ * doubleword, of the 3,973 cycles of a line. */
+static double share(uint32_t control, uint32_t h, uint32_t x_scale, uint32_t y_scale, uint64_t cycles)
+{
+    mclock_t until;
+    write_reg(VI_STATUS_REG, control);
+    write_reg(VI_H_START_REG, h);
+    write_reg(VI_X_SCALE_REG, x_scale);
+    write_reg(VI_Y_SCALE_REG, y_scale);
+    return 100. * vi_bus_share(&vi, at(cycles), &until) / VI_BUS_ALL;
+}
+#define NEAR(got, wanted) assert((got) > (wanted) - 0.05 && (got) < (wanted) + 0.05)
+
+static void bus_share(void)
+{
+    enum { LINE = 3094, FIELD = 263 * LINE };
+    const uint32_t wide = 108u << 16 | 748;
+    const uint64_t in_picture = 100 * LINE;
+    mclock_t until;
+
+    ntsc(525, 2);
+    write_reg(VI_V_START_REG, 0x002501ff); /* lines 18 to 254 */
+    NEAR(share(0x3002, wide, 0x200, 0x400, in_picture), 21 * 3 * 7.18 / 39.73);
+    assert(vi_bus_share(&vi, at(in_picture), &until) == 7462 && until == at(255 * LINE));
+    /* Every line between two rows: one row more. */
+    NEAR(share(0x3002, wide, 0x200, 0x2000400, in_picture), 21 * 4 * 7.18 / 39.73);
+    NEAR(share(0x3202, wide, 0x200, 0x400, in_picture), 11 * 11.32 / 39.73);
+    /* Replication needs 128 pixels to the left of the picture for more than one block. */
+    NEAR(share(0x3302, 128u << 16 | 768, 0x200, 0x400, in_picture), 6 * 19.6 / 39.73);
+    NEAR(share(0x3302, wide, 0x200, 0x400, in_picture), 19.6 / 39.73);
+    /* Conditional anti-aliasing: what it reads at least. */
+    NEAR(share(0x3102, wide, 0x200, 0x400, in_picture), 21 * 9.25 / 39.73);
+    /* Lines a row and a third apart: three in four lie between rows. */
+    NEAR(share(0x3202, wide, 0x200, 0x500, in_picture), 11 * 1.75 * 11.32 / 39.73);
+    /* 640 pixels wide, and 32 bits. */
+    NEAR(share(0x3002, wide, 0x400, 0x2000800, in_picture), 41 * 4 * 7.18 / 39.73);
+    NEAR(share(0x3003, wide, 0x200, 0x400, in_picture), 41 * 3 * 7.18 / 39.73);
+
+    /* Nothing above and below the picture, without a width, or switched off. */
+    assert(!share(0x3002, wide, 0x200, 0x400, 5 * LINE));
+    assert(!vi_bus_share(&vi, at(5 * LINE), &until) && until == at(18 * LINE));
+    assert(!vi_bus_share(&vi, at(256 * LINE), &until) && until == at(FIELD));
+    assert(vi_bus_share(&vi, at(FIELD + in_picture), &until) && until == at(FIELD + 255 * LINE));
+    assert(!share(0x3002, 0, 0x200, 0x400, in_picture));
+    assert(!share(0x3000, wide, 0x200, 0x400, in_picture));
+
+    /* Without a raster, the average over a field. */
+    share(0x3002, wide, 0x200, 0x400, in_picture);
+    vi.device_time = 0;
+    assert(vi_bus_share(&vi, at(5 * LINE), &until) == 7462 * 237 / 263 && until > at(FIELD));
+    vi.device_time = 1;
+}
+
 int main(void)
 {
     enum { LINE = 3094, FIELD = 263 * LINE };
@@ -221,5 +277,6 @@ int main(void)
     /* The frontend is told the rate the video clock gives. */
     assert(vi_field_rate_from_tv_standard(SYSTEM_NTSC) > 59.82 && vi_field_rate_from_tv_standard(SYSTEM_NTSC) < 59.83);
     assert(vi_field_rate_from_tv_standard(SYSTEM_PAL) > 49.91 && vi_field_rate_from_tv_standard(SYSTEM_PAL) < 49.93);
+    bus_share();
     return 0;
 }

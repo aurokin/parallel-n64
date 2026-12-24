@@ -50,12 +50,37 @@ void rdp_time_count(struct rdp_core *dp)
    add_cycles(&dp->dpc_regs[DPC_TMEM_REG], loads);
 }
 
+/* How long work of `cycles` takes from `start` on, with the VI fetching its
+ * lines beside it: `exposure` is how much longer it would take, in 1/256, if
+ * the VI held the bus all the time. */
+static mclock_t rdp_time_beside_vi(mclock_t start, uint32_t cycles, uint32_t exposure)
+{
+   mclock_t left = mclock_from_rcp(cycles), end = start;
+
+   while (left > 0)
+   {
+      mclock_t until;
+      const uint64_t taken = (uint64_t)vi_bus_share(&g_dev.vi, end, &until) * exposure / 256;
+      /* A mode so dense that the RDP would starve is outside what was measured. */
+      const uint32_t free = VI_BUS_ALL - (uint32_t)(taken < VI_BUS_ALL * 3 / 4 ? taken : VI_BUS_ALL * 3 / 4);
+      const mclock_t span = until - end < 4 * left ? until - end : 4 * left; /* enough: free is a quarter at least */
+      const mclock_t done = span * free / VI_BUS_ALL;
+
+      if (done >= left)
+         return end + (left * VI_BUS_ALL + free - 1) / free - start;
+      left -= done;
+      end = until;
+   }
+   return end - start;
+}
+
 /* Moves whole cycles of the accepted cost into busy_until: work starts now,
  * or behind the work already accepted. */
 static void rdp_time_start_work(struct rdp_core *dp)
 {
    struct rdp_time *time = &dp->time;
    const mclock_t now = master_clock_now();
+   const uint32_t exposure = time->cost ? (uint32_t)((uint64_t)time->cost_exposed_vi * 256 / time->cost) : 0;
 
    rdp_time_count(dp);
    if (time->busy_until < now)
@@ -66,8 +91,8 @@ static void rdp_time_start_work(struct rdp_core *dp)
    }
    time->work += time->cost;
    time->exposed += time->cost_exposed;
-   time->cost_exposed = 0;
-   time->busy_until += mclock_from_rcp(time->cost / RDP_COST_CYCLE);
+   time->cost_exposed = time->cost_exposed_vi = 0;
+   time->busy_until += rdp_time_beside_vi(time->busy_until, time->cost / RDP_COST_CYCLE, exposure);
    time->cost %= RDP_COST_CYCLE;
 }
 
@@ -79,13 +104,16 @@ int rdp_time_enabled(void)
 void rdp_time_command(const uint32_t *words)
 {
    struct rdp_time *time = &g_dev.dp.time;
+   const unsigned int op = (words[0] >> 24) & 63;
    uint32_t loaded;
-   const uint32_t cost = rdp_time_command_cost(&time->registers, g_dev.vi.regs[VI_ORIGIN_REG], words, &loaded);
+   const uint32_t cost = rdp_time_command_cost(&time->registers, words, &loaded);
 
    if (cost > UINT32_MAX - time->cost)
       rdp_time_start_work(&g_dev.dp);
    time->cost += cost;
-   time->cost_exposed += rdp_time_exposed(&time->registers, (words[0] >> 24) & 63, cost);
+   time->cost_exposed += rdp_time_exposed(&time->registers, 0, op, cost);
+   time->cost_exposed_vi += rdp_time_exposed(&time->registers,
+         rdp_time_banks(&time->registers, g_dev.vi.regs[VI_ORIGIN_REG]), op, cost);
    time->load_cycles += loaded;
    time->open = 1;
 }
@@ -161,7 +189,7 @@ void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write)
    late = words * RDP_BUS_WORD + transactions * (write ? RDP_BUS_WRITE : RDP_BUS_READ);
    late = time->late + late * time->exposed / time->work;
    time->late = (uint32_t)(late % RDP_COST_CYCLE);
-   delay = mclock_from_rcp(late / RDP_COST_CYCLE);
+   delay = rdp_time_beside_vi(time->busy_until, (uint32_t)(late / RDP_COST_CYCLE), (uint32_t)(time->exposed * 256 / time->work));
 
    /* The queued DP_INT stays where it is and finds out when it comes. */
    time->busy_until += delay;

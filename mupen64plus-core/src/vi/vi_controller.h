@@ -105,6 +105,12 @@ int write_vi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 /* The TV standard's field rate, as the video clock gives it. */
 double vi_field_rate_from_tv_standard(m64p_system_type tv_standard);
 
+/* The share of the RDRAM bus the VI's reads take at machine time `when`, not
+ * before the raster's line, and until when that holds if no register changes.
+ * Without device time there is no raster: the average over a field, always. */
+#define VI_BUS_ALL 65536u
+uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* until);
+
 /* Starts the VI's events after power-on or a reset that emptied the queue. */
 void vi_restart(struct vi_controller* vi);
 

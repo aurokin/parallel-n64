@@ -9,9 +9,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
 <!-- One entry for each change a player can notice. -->
 - **N64 speed** is closer to the console's drawing time, which was too short.
-  Games that draw a lot slow down more with it: Perfect Dark and Yakouchuu II
-  show about a fifth fewer new pictures a second than in 0.2.0, most others
-  about the same. Full speed, the default, is unchanged.
+  Games that draw a lot slow down more with it: against 0.2.0, Yakouchuu II
+  shows about a quarter fewer new pictures a second, Perfect Dark and Nintama
+  Rantarou about a fifth, Ocarina of Time and South Park Rally about a tenth,
+  most others about the same. Full speed, the default, is unchanged.
 - **Jet Force Gemini** no longer stops with N64 speed after you load a state from
   a game started at full speed. States saved with older versions work too.
 

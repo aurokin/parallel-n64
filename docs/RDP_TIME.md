@@ -26,7 +26,7 @@ a measurement on a console.
 
 | Cost | Value | Basis |
 |------|-------|-------|
-| 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and which of the colour image, the depth image and the picture the VI reads share an RDRAM bank | 1.05 to 5.29 cycles, 64 entries, less a line's cost over 320 pixels | **Measured.** The average times of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less a cycle a line. The unit test holds the model to them within 0.5% |
+| 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and whether the colour and the depth image share an RDRAM bank | 1.05 to 4.76 cycles, 32 entries, less a line's cost over 320 pixels | **Measured.** The average times with the VI off of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less a cycle a line. The unit test holds the model to them within 0.5% |
 | A line of a primitive | 14 cycles, 8 more with colour read, 25 with depth compare, 27 with depth update | **Fitted** to 22 console timings in Accu64, below. The same in 2-cycle mode and for 32-bit images is a **guess**: all of them are in 1-cycle mode at 16 bits |
 | A primitive in atomic mode | 35 cycles after its last span | Programming Manual 12.2: 30 to 40 null cycles. The middle is a **guess**; not measured |
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
@@ -37,13 +37,10 @@ a measurement on a console.
 | Load Block | 40.4 cycles and 3.354 a doubleword | **Measured**: a line through Accu64's 128, 512 and 2,048 bytes (tests 1100, 1128), which it meets within 1% |
 | Load Tile | as Load Block, and 3.04 cycles for each line after the first | The rate is **inferred** from Load Block, the line is **derived** below |
 | The RSP's DMA while the RDP draws | the DMA's own bus time, times 0.05 to 1.09 by mode; Fill, Copy and loads times 1 | **Measured** for two modes in Accu64 test 1162, the others **derived** from the timing tests with the VI on and off, below |
+| The VI's reads while the RDP draws | their bus time, times 0.05 to 1.80 by mode and shared banks; Fill, Copy and loads times 1 | How much it reads is **measured** by Accu64, but for conditional anti-aliasing, below. What that costs the drawing: as for the RSP |
 | Load TLUT | 1 cycle an entry | **Inferred**: an entry fills one 64-bit TMEM word |
 
-The depth-tested and updated entries, and those without depth, are the
-measurements with the VI on; the compare-only and update-only entries exist only
-with it off, so for those the VI's bank changes nothing. A bank is a megabyte.
-The tests have no case with the VI in the depth image's bank alone; it is
-charged as three separate banks.
+A bank is a megabyte.
 
 ## Fill, Copy and loads
 
@@ -66,9 +63,9 @@ transaction of at most 128 bytes (n64brew, RDRAM interface), up to 30 for
 another row of 2 KB, and the boot code spends 52 cycles in each 3,972 on
 refresh. What the RDP does with the rest is not known.
 
-The loads were timed with a picture on the screen or not, which the test does
-not say. By another of its tests the rate is 3.2 cycles a doubleword with the
-picture off and 3.7 with it on.
+Both tests ran with the picture off. By another the rate of a load is 3.2 cycles
+a doubleword with the picture off and 3.7 with it on; the model has 3.35 and,
+with the VI's reads below, 3.79.
 
 `DPC_TMEM_BUSY` counts a load's time without the fixed part: 3.2 to 3.4 cycles
 a doubleword in the same tests.
@@ -83,26 +80,27 @@ Cycles a line, tapers from the width given to nothing:
 
 | Lines | Console | Model |
 |-------|---------|-------|
-| 192 pixels, plain | 125 | 112 |
-| 192, colour read | 240 | 234 |
+| 192 pixels, plain | 125 | 111 |
+| 192, colour read | 240 | 221 |
 | 96, plain | 77 | 63 |
-| 96, colour read | 141 | 129 |
-| 128, compare | 196 | 200 |
-| 128, compare and read | 263 | 261 |
+| 96, colour read | 141 | 122 |
+| 128, compare | 196 | 199 |
+| 128, compare and read | 263 | 259 |
 | Zero width, compare and read | 52 | 50 |
 | Zero width, read | 24 | 24 |
 | 16, compare and read | 79 | 75 |
-| 64, compare, update and read | 222 | 236 |
-| 64, compare and update | 166 | 188 |
-| 24 on every line, compare, update and read | 184 | 197 |
-| 48 on every line, compare, update and read | 291 | 314 |
-| 20 on every line, compare, update and read, each image in its own bank | 166 | 162 |
+| 64, compare, update and read | 222 | 219 |
+| 64, compare and update | 166 | 176 |
+| 24 on every line, compare, update and read | 184 | 181 |
+| 48 on every line, compare, update and read | 291 | 288 |
+| 20 on every line, compare, update and read, each image in its own bank, a picture on the screen | 166 | 160 to 179 |
 
 One rate and one line cost by mode cannot meet them all: a 32nd pixel can cost
 as much as ten others, and where a line starts in its 64 bytes changes its cost
 by about 25 cycles (Accu64's TEW5 and FSL1). Which rule does that is not known,
-so the model stays with the straight line. Some of the lists ran with a picture
-on the screen, most without.
+so the model stays with the straight line. All but the last list ran with the
+picture off, as did the rectangles the pixel rates come from. For the last the
+model depends on the bank the picture is in, which the test does not say.
 
 ## The RSP on the bus
 
@@ -115,7 +113,8 @@ of what the RSP takes. Without the depth update it is 6,445 to 6,708 Count, or
 
 The other modes come from the timing tests, which ran with the VI off and with
 it on. With every image in its own bank the difference is what a second user of
-the bus costs the drawing. How much the VI fetched is not known, so only the
+the bus costs the drawing. How much the VI fetched there is not known (it
+depends on what lay in the picture, below), so only the
 proportions are taken, set to meet test 1162 where both have the mode; without
 the depth update, by the same 0.69 in every mode:
 
@@ -139,6 +138,47 @@ Over nine titles the RSP's DMA holds the bus for 1.3% (Donkey Kong 64) to 4.9%
 (Super Mario 64) of the drawing time. The PI's never reached 0.05% and is left
 out. The RSP's DMA has a time of its own only with the RSP time slice, so
 without it nothing is charged.
+
+## The VI on the bus
+
+The VI reads the picture while it is shown, line by line. Accu64 found out what
+it reads: it stopped the VI and read its line buffer back
+(docs/vi-line-buffer.md there; 432 fields foretold without an error). It reads
+in blocks, one more than fit into the width:
+
+| Mode (`VI_CTRL` bits 8 and 9) | A block | On a line between two rows as well |
+|---|---|---|
+| 0, anti-aliasing | 32 bytes of the row, the one above and the one below | 32 bytes of the row after those |
+| 1, conditional | 48 bytes of the row; where a pixel is partly covered, all of mode 0 too | 48 bytes of the next row |
+| 2, resampling | 64 bytes of the row | 64 bytes of the next row |
+| 3, neither | 128 bytes of the row | nothing |
+
+With the bus time of a read above, a line of a picture 320 pixels wide in 16
+bits and mode 0 takes 452 of its 3,973 cycles, 11.4%; one 640 pixels wide between
+two rows 30%. Of 66 games whose states were looked at, 48 use mode 0 and 7 mode 1.
+Mode 1 is charged its 48 bytes only, which is **too little** where edges are
+drawn: the coverage is in the hidden bits of the picture, which only the GPU has.
+
+While lines are shown the drawing takes longer by the VI's share of the bus times
+the figure for the drawing's mode, from the same pairs of timing tests as
+above. Here the bank counts too: with the picture in the colour image's bank it
+is 0.10 to 1.80, and 1.80 is depth and colour read, compared and updated.
+Outside those lines the VI takes nothing.
+
+Nothing of this is fitted to test 1162, which has the picture on as well as off:
+
+| Test 1162, Count | Console | Model |
+|------------------|---------|-------|
+| The drawing with the picture on over off | 1.104 to 1.137 | 1.12 |
+| 320 to 345 rows of the RSP, picture on | 13,513 to 15,556 | 13,100 to 14,200 |
+| The same without the depth update | 9,667 to 10,678 | 8,700 to 9,400 |
+
+Before, the VI's part was in the pixel rates, as an average over the field for
+the picture of the timing tests, and Fill, Copy, loads and the modes with
+compare or update alone had none. Two of Accu64's lists of triangles that read
+the colour and have no depth, tests 1147 and 1152, were already too short here,
+with the VI off; without that average a line is 8% and 14% too short (was 2%
+and 9%).
 
 ## A console's window for the cartridge load
 
@@ -179,31 +219,38 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
 6. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in
    every title.
 7. **32-bit colour images** and **the VI in the depth image's bank**: none of
-   the 31 titles draws to one or shows the other.
+   the 31 titles draws to one or shows the other. The VI there is charged as if
+   it had a bank of its own.
 
 Updates a second over 3,000 fields, against the model before 2026-12-23, where
 Fill and loads cost about half and a line one cycle and whole groups of pixels:
 
-| Title | Fill and loads | Lines as well |
-|-------|----------------|---------------|
-| Perfect Dark | 0.81 | 0.81 |
-| Yakouchuu II | 0.83 | 0.83 |
-| South Park Rally | 1.00 | 0.92 |
-| Nintama Rantarou | 0.99 | 0.93 |
-| Ocarina of Time | 0.96 | 0.94 |
-| GoldenEye 007, SD Hiryuu no Ken | 0.97 | 0.97 |
-| Pro Mahjong Tsuwamono | 0.98 | 0.97 |
-| Razor Freestyle Scooter | 1.00 | 0.99 |
+| Title | Fill and loads | Lines as well | The VI as well |
+|-------|----------------|---------------|----------------|
+| Yakouchuu II | 0.83 | 0.83 | 0.75 |
+| Perfect Dark | 0.81 | 0.81 | 0.81 |
+| Nintama Rantarou | 0.99 | 0.93 | 0.82 |
+| Ocarina of Time | 0.96 | 0.94 | 0.89 |
+| South Park Rally | 1.00 | 0.92 | 0.89 |
+| SD Hiryuu no Ken, Pro Mahjong Tsuwamono | 0.97, 0.98 | 0.97 | 0.96 |
+| GoldenEye 007 | 0.97 | 0.97 | 0.97 |
+| Razor Freestyle Scooter | 1.00 | 0.99 | 0.99 |
 
-Of the other 22 titles 21 stay within 0.3%. Shadows of the Empire takes another
-path through its menus after the smallest change (1.07), so it says nothing.
+The last column is the one before it times what the VI alone changed. The RSP's
+DMA, which came between the two, changed no title by more than 1%. The VI was
+run on 12 titles: these nine, Super Mario 64, Conker and Shadows of the Empire,
+which it changed by 0.6% at most.
+
+Before the VI, 21 of the other 22 titles stayed within 0.3%. Shadows of the
+Empire takes another path through its menus after the smallest change (1.07), so
+it says nothing.
 
 ## What it leaves out
 
 - **Rejected pixels.** Every pixel is taken to pass the depth test. A rejected
   one costs 44% to 96% as much, by mode, but which are rejected is known only on the
   GPU. Scenes with much hidden overdraw are charged too much.
-- **The CPU on the bus**, and what the RDP takes from the CPU and the RSP. Scenes
+- **The CPU on the bus**, and what the RDP takes from the CPU, the RSP and the VI. Scenes
   that depend on this are charged too little.
 - **The command FIFO.** `DPC_CURRENT` reaches `DPC_END` at once, so microcode
   never waits for room and a graphics task ends earlier than on a console.

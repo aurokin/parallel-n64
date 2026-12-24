@@ -458,8 +458,12 @@ Written when ParaLLEl-RDP is the renderer, after `PRVI`, 176 payload bytes:
 | 8 | 168 | the pending doublewords as read (two `u32` each), zero-padded |
 
 A `DPC_END` write hands the renderer every complete command up to `DPC_END` at
-once, inside the write (also while the DP is frozen); what is left is the
-start of a command whose remaining words a later `DPC_END` write will deliver.
+once, inside the write, or inside the write that ends the freeze if the DP is
+frozen; what is left is the start of a command whose remaining words a later
+`DPC_END` write will deliver. Commands behind a freeze are still in RDRAM or
+DMEM, and the DPC registers in the body say where. If a second list waits
+behind the first, the body's `DPC_STATUS` word has the first one's end address
+shifted left by 8, above the register's 11 bits; otherwise those bits are zero.
 The longest command (shaded, textured, Z-buffered triangle) is 22 doublewords,
 and the ingest consumes every complete command, so at most 21 are pending; the
 writer refuses (the save fails) and the reader ignores a payload with more, or

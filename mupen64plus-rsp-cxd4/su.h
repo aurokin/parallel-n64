@@ -157,6 +157,8 @@ extern int MFC0_count[32];
  * Set to a lower value for speed...you could get away with 10 sometimes.
  */
 extern int MF_SP_STATUS_TIMEOUT;
+/* Reads of DPC_CURRENT and DPC_STATUS under a freeze since the last MTC0. */
+extern unsigned cxd4_frozen_polls;
 
 #define SLOT_OFF    ((BASE_OFF) + 0x000)
 #define LINK_OFF    ((BASE_OFF) + 0x004)

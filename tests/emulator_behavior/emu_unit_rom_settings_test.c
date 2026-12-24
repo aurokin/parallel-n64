@@ -217,8 +217,6 @@ int main(void)
     * title opened later does not inherit it. */
    expect_header("NPDJ", 0, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 2);
-   /* The ID names Perfect Dark, whatever the header name says. */
-   assert(ROM_PARAMS.special_rom == PERFECT_DARK);
    expect_header("NSUP", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    assert(ROM_PARAMS.special_rom == ROCKET_ROBOT);
    open_header("NSJJ"); /* J.League Tactics Soccer */

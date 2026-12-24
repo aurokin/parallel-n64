@@ -32,6 +32,7 @@
 #include "m64p_plugin.h"
 #include "plugin/plugin.h"
 #include "rsp/rsp_state.h"
+#include "support/rsp_dpc_stub.h"
 
 extern "C"
 {
@@ -84,7 +85,7 @@ uint32_t regs[R_COUNT];
 unsigned rdp_lists;
 unsigned failures;
 
-void process_rdp_list(void) { rdp_lists++; }
+void write_dpc(uint32_t reg, uint32_t value) { rdp_lists += rsp_dpc_stub_write(&info, reg, value); }
 void check_interrupts(void) {}
 unsigned shown_frames;
 void show_cfb(void) { shown_frames++; }
@@ -109,7 +110,7 @@ void initiate()
 	for (unsigned i = 0; i < R_COUNT; i++)
 		*slots[i] = &regs[i];
 	info.CheckInterrupts = check_interrupts;
-	info.ProcessRdpList = process_rdp_list;
+	info.WriteDpc = write_dpc;
 	info.ShowCFB = show_cfb;
 	cxd4InitiateRSP(info, nullptr);
 	parallelRSPInitiateRSP(info, nullptr);

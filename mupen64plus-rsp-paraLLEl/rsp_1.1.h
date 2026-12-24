@@ -99,7 +99,7 @@ typedef unsigned int RCPREG; /* ANSI approximation of 32-bit size */
 		void (*CheckInterrupts)(void);
 		void (*ProcessDList)(void);
 		void (*ProcessAList)(void);
-		void (*ProcessRdpList)(void);
+		void (*WriteDpc)(uint32_t reg, uint32_t value); // DPC_START is register 0
 		void (*ShowCFB)(void);
 
 		// Called before an SP DMA writes RDRAM (matches the core's RSP_INFO).

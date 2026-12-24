@@ -36,6 +36,12 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   F-Zero X the frames around the drivers' portraits are even again.
 - **Texture packs**: more of a pack's flat pictures show up, for example the whole labels in
   the menus of Mario Kart 64, which had lost their lower edge.
+- **Banjo-Kazooie, Banjo-Tooie, Blast Corps, Donkey Kong 64 and Perfect Dark**: a savestate
+  made at N64 speed no longer leaves the game without a picture at full speed. In 0.4.0 that
+  happened with 12 of 40 test states. Some states are still refused, as before. The other
+  way, a savestate of these five games made with 0.5.0 may show no picture in 0.4.0.
+- **Banjo-Kazooie, Banjo-Tooie and Donkey Kong 64** at full speed: a picture no longer takes
+  some of its moving textures and lighting from the next one. The difference is small.
 
 **Which file**
 

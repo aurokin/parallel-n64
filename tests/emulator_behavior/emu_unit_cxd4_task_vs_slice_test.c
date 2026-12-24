@@ -36,6 +36,7 @@ static uint32_t seed;
 struct result { struct rsp_arch_state state; uint32_t rdram[0x1000 / 4], sp_memory[0x2000 / 4], registers[REGISTERS]; };
 
 static void nothing(void) { }
+static void no_dpc_write(uint32_t reg, uint32_t value) { (void)reg; (void)value; } /* the programs have none */
 
 static uint32_t next(uint32_t below)
 {
@@ -139,7 +140,8 @@ int main(void)
     info.IMEM = info.DMEM + 0x1000;
     for (i = 0; i < REGISTERS; i++)
         *slot[i] = &registers[i];
-    info.CheckInterrupts = info.ProcessRdpList = nothing;
+    info.CheckInterrupts = nothing;
+    info.WriteDpc = no_dpc_write;
     cxd4InitiateRSP(info, NULL);
     cxd4_set_stall_timing(0);
 

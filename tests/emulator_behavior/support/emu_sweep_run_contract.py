@@ -186,8 +186,8 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(self.sweep("--reference", str(self.out), "--gate", plan={"image": "stall"})[0], 0)
 
     def test_a_game_that_stands_still_has_stopped_only_if_the_reference_goes_on(self):
-        def log(last, longest=60):
-            return {"log": f"Pictures: 1173 new in 4800 fields, the last at field {last}; "
+        def log(last, longest=60, count=1173):
+            return {"log": f"Pictures: {count} new in 4800 fields, the last at field {last}; "
                            f"at most {longest} fields between two.\n"}
 
         def check(*argv):
@@ -218,6 +218,35 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("paused longer: Alpha (USA).z64: no new picture for 876 fields; the reference for at most 60", output)
         self.assertEqual(check(paused, "--reference", loading)[0], 0)
+        # A freeze is one also where the reference comes to wait at a screen, seconds later.
+        early = self.root / "early"
+        self.out = early
+        self.assertEqual(self.sweep(plan=log(1000))[0], 0)
+        status, output = check(early, "--reference", waiting)
+        self.assertEqual(status, 1)
+        self.assertIn("stopped earlier: Alpha (USA).z64: no new picture after field 1000 of 4800; "
+                      "the reference after field 2400", output)
+
+    def test_a_game_that_never_makes_a_picture_has_stopped_if_the_reference_makes_some(self):
+        def check(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                return check_pictures.main([str(a) for a in argv]), out.getvalue()
+
+        dark, going = self.root / "dark", self.root / "going"
+        for directory, count, last, longest in ((dark, 0, 0, 0), (going, 2100, 4798, 60)):
+            self.out = directory
+            self.assertEqual(self.sweep(plan={"log": f"Pictures: {count} new in 4800 fields, the last at field {last}; "
+                                                     f"at most {longest} fields between two.\n"})[0], 0)
+        roms = self.root / "still.txt"
+        self.assertEqual(check(dark, "--roms-out", roms)[0], 0)
+        self.assertEqual(roms.read_text().count("\n"), 2)
+        status, output = check(dark, "--reference", going)
+        self.assertEqual(status, 1)
+        self.assertIn("stopped: Alpha (USA).z64: no new picture in 4800 fields; the reference goes on", output)
+        # A game that draws into the buffer on screen counts none with either core.
+        status, output = check(dark, "--reference", dark)
+        self.assertEqual(status, 0)
+        self.assertIn("cannot tell: Alpha (USA).z64", output)
 
     def test_rerun_skips_complete_runs_and_restarts_incomplete_ones(self):
         self.assertEqual(self.sweep()[0], 0)

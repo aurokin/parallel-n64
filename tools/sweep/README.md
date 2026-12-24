@@ -161,8 +161,9 @@ A game can stop for good in the middle of play and still pass: the default
 pattern has eight captures, and `frozen` needs five alike.
 [`check_pictures.py`](check_pictures.py) uses the core's own count instead, the
 `Pictures:` line in its log (`vi_controller.h`). A run stands still when 300 fields
-pass without a new picture, at its end or before. Many of those games wait at a
-menu or load, so an earlier release decides: one that goes on to the end, or whose
+pass without a new picture, at its end or before, or when it never makes one. Many
+of those games wait at a menu or load, so an earlier release decides. The game has
+stopped if that release goes on to the end or for at least 180 fields more, or if its
 longest pause is at least 180 fields shorter. Only these games need it to run:
 
 ```sh
@@ -174,8 +175,8 @@ python3 tools/sweep/check_pictures.py RESULTS/new --reference RESULTS/old
 ```
 
 The earlier core must log the line too; releases up to 0.2.0 do not. The count
-cannot see a game that draws into the buffer on screen, and the summary says how
-many of those there were.
+cannot see a game that draws into the buffer on screen. One that makes no picture
+with either core is listed as `cannot tell`; look at its captures.
 On December 24 this found Nintama Rantarou 64 stopped at N64 speed from field
 2,359, where the core before it went on.
 

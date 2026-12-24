@@ -40,10 +40,17 @@ static struct ai_controller ai;
 static struct ri_controller ri;
 static struct vi_controller vi;
 static void format(void* opaque, unsigned int frequency, unsigned int bits) { (void)opaque; (void)frequency; (void)bits; }
-static uint32_t pushed_at, pushed_bytes, pushed_first;
+static uint32_t pushed_at, pushed_bytes, pushed_first, idle_bytes, order, order_of_idle;
 static void push(void* opaque, const void* data, size_t size)
 {
     (void)opaque;
+    ++order;
+    if (!data)
+    {
+        idle_bytes += (uint32_t)size;
+        order_of_idle = order;
+        return;
+    }
     pushed_at = (uint32_t)((const unsigned char*)data - (const unsigned char*)ram);
     pushed_bytes += (uint32_t)size;
     memcpy(&pushed_first, data, 4);
@@ -70,10 +77,22 @@ static mclock_t after(mclock_t from, uint64_t samples)
  * line) after it was due. */
 static void finish(unsigned late)
 {
-    now = event_time + late;
-    cp0_regs[CP0_COUNT_REG] = event_count + late;
+    if (ai.device_time)
+        now = event_time + late;
+    else
+    {
+        cp0_regs[CP0_COUNT_REG] = event_count + late;
+        now = mclock_from_count(event_count + late);
+    }
     ai_end_of_dma_event(&ai);
 }
+/* Machine time passes, on the clock and in Count. */
+static void advance(mclock_t time)
+{
+    now += time;
+    cp0_regs[CP0_COUNT_REG] = 5000 + (uint32_t)((now - mclock_from_count(5000)) / MCLOCK_PER_COUNT);
+}
+enum { vi_second = 811125 * 60 };
 static void power_on(unsigned device_time)
 {
     memset(&ai, 0, sizeof(ai));
@@ -168,10 +187,53 @@ static void check_frame_ends(unsigned device_time)
     assert(pushed_bytes == LENGTH);
 }
 
+/* The time between two buffers goes to the backend between them, and sound
+ * and idle time together are as long as machine time. */
+static void check_gaps(unsigned device_time)
+{
+    const mclock_t second = device_time ? MCLOCK_HZ : (mclock_t)vi_second * MCLOCK_PER_COUNT;
+    const uint32_t rate = CLOCK / PERIOD;
+    mclock_t begin;
+    unsigned i;
+
+    power_on(device_time);
+    ai_hand_over_played(&ai);          /* from here on the time is known */
+    pushed_bytes = idle_bytes = order = 0;
+    begin = now;
+    for (i = 0; i < 200; ++i)
+    {
+        /* 5 ms without a buffer, a frame end in every third gap. */
+        advance(second / 200);
+        if (i % 3 == 0)
+            ai_hand_over_played(&ai);
+        advance(second / 1000);
+        queue(0, 0x800);
+        assert(order_of_idle == order);
+        assert(idle_bytes + 8 > (i + 1) * (uint64_t)rate * 4 * 6 / 1000 && idle_bytes <= (i + 1) * (uint64_t)rate * 4 * 6 / 1000 + 4);
+        ai_hand_over_played(&ai);
+        assert(order_of_idle == order);
+        finish(0);
+        assert(order == order_of_idle + 1 && pushed_bytes == (i + 1) * 0x800);
+    }
+    {
+        const double machine = (double)(now - begin) / second, heard = (pushed_bytes + idle_bytes) / 4.0 / rate;
+        assert(heard > machine - 0.0005 && heard < machine + 0.0005);
+    }
+
+    /* After a load the clock is another: no time is made up. */
+    idle_bytes = 0;
+    advance(second);
+    ai_format_after_load(&ai);
+    ai_hand_over_played(&ai);
+    assert(idle_bytes == 0);
+}
+
 int main(void)
 {
     check_frame_ends(0);
     check_frame_ends(1);
+    check_gaps(0);
+    check_gaps(1);
     check_carry(0);
     check_carry(1);
     power_on(1);

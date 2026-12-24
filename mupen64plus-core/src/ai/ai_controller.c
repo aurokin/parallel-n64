@@ -112,13 +112,19 @@ static unsigned int dac_period(const struct ai_controller* ai)
    return 1 + (ai->regs[AI_DACRATE_REG] & AI_DACRATE_MASK);
 }
 
+/* Counts in a second of sound: estimated from the VI, so that sound keeps pace
+ * with the frames, unless the VI itself runs off the video clock. */
+static unsigned int counts_per_second(const struct ai_controller* ai)
+{
+   return ai->vi->device_time ? (unsigned int)(MCLOCK_HZ / MCLOCK_PER_COUNT)
+      : ai->vi->delay * ai->vi->expected_refresh_rate;
+}
+
 static unsigned int get_dma_duration(struct ai_controller* ai)
 {
    unsigned int samples_per_sec = ai->vi->clock / dac_period(ai);
-   unsigned int bytes_per_sample = 4; /* XXX: assume 16bit stereo - should depends on bitrate instead */
-   /* estimate cpu counts/sec using VI; the VI's raster keeps no period */
-   unsigned int cpu_counts_per_sec = ai->vi->device_time ? (unsigned int)(MCLOCK_HZ / MCLOCK_PER_COUNT)
-      : ai->vi->delay * ai->vi->expected_refresh_rate;
+   unsigned int bytes_per_sample = 4; /* stereo, always 16 bits */
+   unsigned int cpu_counts_per_sec = counts_per_second(ai);
 
    uint64_t bytes_per_sec = (uint64_t)bytes_per_sample * samples_per_sec;
 
@@ -148,7 +154,38 @@ static void apply_format(struct ai_controller* ai)
 
 void ai_format_after_load(struct ai_controller* ai)
 {
+   ai->idle_known = 0;   /* the clock is another one now */
    apply_format(ai);
+}
+
+/* Hands over the idle time since the last call. */
+static void hand_over_idle(struct ai_controller* ai)
+{
+   const mclock_t now = master_clock_now();
+   const uint64_t second = ai->device_time ? (uint64_t)MCLOCK_HZ
+      : (uint64_t)counts_per_second(ai) * MCLOCK_PER_COUNT;
+
+   /* Idle time is counted in the DAC's samples: the backend has to know their
+    * rate, also before the first buffer and after a rate change. */
+   if (ai->samples_format_changed)
+      apply_format(ai);
+
+   if (ai->idle_known && now > ai->idle_from && second != 0)
+   {
+      const unsigned int rate = dac_period(ai) == 1 ? 44100 : ai->vi->clock / dac_period(ai);
+      uint64_t elapsed = (uint64_t)(now - ai->idle_from);
+      uint64_t samples;
+
+      /* A frame end comes every field; more than a second is no gap to fill. */
+      if (elapsed > second)
+         elapsed = second;
+      samples = (elapsed * rate + ai->idle_fraction) / second;
+      ai->idle_fraction = (elapsed * rate + ai->idle_fraction) % second;
+      if (samples != 0)
+         ai->push_audio_samples(&ai->backend, NULL, (size_t)samples * 4);
+   }
+   ai->idle_from  = now;
+   ai->idle_known = 1;
 }
 
 /* Twisted Edge plays every buffer from the first one's address (rom_luts.c),
@@ -335,7 +372,11 @@ void poweron_ai(struct ai_controller* ai)
     memset(ai->regs, 0, AI_REGS_COUNT*sizeof(uint32_t));
     memset(ai->fifo, 0, AI_DMA_FIFO_SIZE*sizeof(struct ai_dma));
     ai->dma_end = ai->remainder = ai->carry = 0;
-    ai->samples_format_changed = 0;
+    ai->idle_from = 0;
+    ai->idle_fraction = 0;
+    ai->idle_known = 0;
+    /* The backend may still have the last session's rate. */
+    ai->samples_format_changed = 1;
     ai->audio_pos = 0;
 	  ai->last_read = 0;
 }
@@ -373,7 +414,10 @@ void ai_hand_over_played(struct ai_controller* ai)
    uint32_t remaining;
 
    if (!(ai->regs[AI_STATUS_REG] & AI_STATUS_BUSY))
+   {
+      hand_over_idle(ai);
       return;
+   }
    remaining = get_remaining_dma_length(ai);
    if (remaining < ai->last_read)
       hand_over_to(ai, remaining);
@@ -433,6 +477,11 @@ int write_ai_regs(void* opaque, uint32_t address,
          if (ai->regs[AI_STATUS_REG] & AI_STATUS_FULL)
             return 0;
          ai->regs[AI_LEN_REG] = MASKED_WRITE(&ai->regs[AI_LEN_REG], value, mask) & AI_LENGTH_MASK;
+         if (!(ai->regs[AI_STATUS_REG] & AI_STATUS_BUSY))
+         {
+            cp0_update_count();
+            hand_over_idle(ai);
+         }
          if (ai->device_time)
             set_length(ai);
          else
@@ -467,6 +516,11 @@ void ai_end_of_dma_event(struct ai_controller* ai)
       ai->last_read = 0;
    }
    leave_carry(ai);
+   if (!(ai->regs[AI_STATUS_REG] & AI_STATUS_FULL))
+   {
+      ai->idle_from  = master_clock_now();
+      ai->idle_known = 1;
+   }
 
    if (ai->device_time)
    {

@@ -1533,12 +1533,10 @@ void retro_run (void)
 
    } while (emu_step_render());
 
-   /* Idle output while no AI buffer plays (bit 30 of AI_STATUS: busy). It
-    * reads the status and writes no machine state. */
+   /* The sound of this frame, or its idle time. */
    {
       const int ai_busy = (g_dev.ai.regs[AI_STATUS_REG] & UINT32_C(0x40000000)) != 0;
       ai_hand_over_played(&g_dev.ai);
-      audio_frame_end_libretro(frame_rate(), ai_busy);
       audio_record('F', ai_busy, 0, NULL, 0);
    }
 

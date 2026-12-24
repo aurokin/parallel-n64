@@ -63,13 +63,9 @@ static int16_t *audio_out_buffer_s16;
 static int count_delivery;
 static uint64_t offered, accepted, batches, short_writes;
 
-/* Idle output (audio_plugin.h). owed: guest frames machine time has run
- * beyond those handed over, bounded to [-8 frames' worth, 1 s]; handed: guest
- * frames handed over since the last frame end; held: the DAC's level, as the
- * resampler takes it, which decays with a 3 ms time constant while idle. */
+/* Idle output (audio_plugin.h): the DAC's level, as the resampler takes it,
+ * which decays with a 3 ms time constant while idle. */
 static enum audio_idle_mode idle_mode = AUDIO_IDLE_HOLD;
-static double idle_owed;
-static size_t idle_handed;
 static float idle_held[2];
 static float idle_decay;
 
@@ -185,7 +181,6 @@ static void resample_and_send(size_t frames)
  * back, and must find what it wrote. */
 static void play_from_rdram(const uint32_t *words, size_t frames)
 {
-   idle_handed += frames;
    while (frames)
    {
       const size_t chunk = frames < max_input_frames() ? frames : max_input_frames();
@@ -210,42 +205,20 @@ static void play_from_rdram(const uint32_t *words, size_t frames)
 
 void audio_idle_set_mode(enum audio_idle_mode mode)
 {
-   if (mode != idle_mode)
-      idle_owed = 0;
    idle_mode = mode;
 }
 
 void audio_idle_reset_libretro(void)
 {
-   idle_owed    = 0;
-   idle_handed  = 0;
    idle_held[0] = idle_held[1] = 0.0f;
    set_idle_decay();
 }
 
-void audio_frame_end_libretro(double fps, int ai_busy)
+/* `frames` guest frames passed with no buffer playing. */
+static void play_idle(size_t frames)
 {
-   const double per_frame = GameFreq / fps;
-   size_t frames;
-
-   idle_owed  += per_frame - (double)idle_handed;
-   idle_handed = 0;
-   if (idle_owed > GameFreq)
-      idle_owed = GameFreq;
-   if (idle_owed < -8 * per_frame)
-      idle_owed = -8 * per_frame;
    if (idle_mode == AUDIO_IDLE_OFF)
-   {
-      idle_owed = 0;
       return;
-   }
-   if (ai_busy || idle_owed < 1.0 || !resampler)
-      return;
-
-   frames = (size_t)idle_owed;
-   if (frames > (size_t)(4 * per_frame))
-      frames = (size_t)(4 * per_frame);
-   idle_owed -= (double)frames;
    audio_record('I', (uint32_t)frames, 0, NULL, 0);
    if (idle_mode == AUDIO_IDLE_SILENCE)
       idle_held[0] = idle_held[1] = 0.0f;
@@ -272,9 +245,15 @@ void audio_frame_end_libretro(double fps, int ai_busy)
    }
 }
 
-/* `buffer` points into RDRAM and `size` is a whole number of stereo frames. */
+/* `buffer` points into RDRAM and `size` is a whole number of stereo frames;
+ * without a buffer they are idle time (ai_hand_over_played). */
 void push_audio_samples_via_libretro(void* user_data, const void* buffer, size_t size)
 {
    (void)user_data;
-   play_from_rdram((const uint32_t*)buffer, size / 4);
+   if (!resampler)
+      return;
+   if (buffer)
+      play_from_rdram((const uint32_t*)buffer, size / 4);
+   else
+      play_idle(size / 4);
 }

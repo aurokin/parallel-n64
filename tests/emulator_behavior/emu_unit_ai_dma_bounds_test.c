@@ -14,8 +14,9 @@ void cp0_update_count(void) {}
 uint32_t* r4300_cp0_regs(void) { return cp0_regs; }
 unsigned int get_event(int type) { (void)type; return event_count; }
 void add_interrupt_event(int type, unsigned int delay) { (void)type; event_count = delay; }
+/* The clock stands still, so there is no idle time to hand over. */
+mclock_t master_clock_now(void) { return 0; }
 /* Device time's calls; it is off here. */
-mclock_t master_clock_now(void) { assert(!"device time is off"); return 0; }
 void schedule_event_at(int type, mclock_t time) { (void)type; (void)time; assert(!"device time is off"); }
 int scheduled_event_time(int type, mclock_t* time) { (void)type; (void)time; assert(!"device time is off"); return 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; (void)intr; }
@@ -86,7 +87,7 @@ int main(void)
     vi.clock = 48681812;
     vi.delay = 811125;
     vi.expected_refresh_rate = 60;
-    init_ai(&ai, NULL, NULL, push, NULL, &ri, &vi, 0);
+    init_ai(&ai, NULL, format, push, NULL, &ri, &vi, 0);
     for (int poll = 0; poll <= 1; ++poll)
     {
         check_span(&ai, 32, 32, 24, 24, poll);

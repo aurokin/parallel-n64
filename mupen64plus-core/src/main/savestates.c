@@ -779,6 +779,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          g_dev.ai.fifo[0].address = read_le32(ai);
          g_dev.ai.fifo[1].address = read_le32(ai + 4);
       }
+      /* Idle time counts on from the loaded clock. */
+      g_dev.ai.idle_from  = master_clock_now();
+      g_dev.ai.idle_known = 1;
       g_dev.ai.dma_end   = ai ? read_le_time(ai + 8) : 0;
       g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
       g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;

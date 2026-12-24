@@ -79,7 +79,7 @@ static void record_push(void *user_data, const void *buffer, size_t size)
    const uint32_t offset = (uint32_t)((const uint8_t *)buffer - (const uint8_t *)g_dev.ri.rdram.dram);
    const uint32_t length = (uint32_t)size;
    (void)user_data;
-   if (!digesting)
+   if (!digesting || !buffer)
       return;
    fnv(&seen.digest, &offset, sizeof(offset));
    fnv(&seen.digest, &length, sizeof(length));

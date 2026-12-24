@@ -1333,16 +1333,11 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	auto step = frame_state.begin_scanout(false, is_blank,
 	                                      regs.h_res <= 0 || regs.h_start >= VI_SCANOUT_WIDTH,
 	                                      options.persist_frame_on_invalid_input);
-	if (step.kind == VIFrameState::Scanout::RepeatedBlank)
+	if (step.kind == VIFrameState::Scanout::Blank)
 	{
 		prev_scanout_image.reset();
 		return scanout;
 	}
-
-	if (is_blank)
-		prev_scanout_image.reset();
-
-	regs.status |= VI_CONTROL_TYPE_RGBA5551_BIT;
 
 	bool divot = (regs.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 
@@ -1372,9 +1367,9 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 	// A drawn field-0 scanout of a progressively scanned mode is what the next
 	// field-1 scanout of the same buffer is drawn with.
-	if (progressive && !is_blank && (vi_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
+	if (progressive && (vi_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
 		serrated_field0 = record_field0(vi_registers);
-	if (own_fallback && !is_blank)
+	if (own_fallback)
 		serrated_own_register_scanouts++;
 
 	bool degenerate = regs.h_res <= 0 || regs.v_res <= 0;
@@ -1402,7 +1397,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	const ScanoutInputs inputs = scanout_inputs(vi_regs, options, scaling_factor_, target_layout,
 	                                            renderer->has_upscaled_domain());
 	uint32_t range_begin = 0, range_end = 0;
-	const bool reusable = scanout_reuse && host_rdram && !debug_channel && !options.export_scanout && !is_blank &&
+	const bool reusable = scanout_reuse && host_rdram && !debug_channel && !options.export_scanout &&
 	                      !degenerate && !per_scanline &&
 	                      (regs.status & VI_CONTROL_GAMMA_DITHER_ENABLE_BIT) == 0 &&
 	                      reuse_range(vi_regs, range_begin, range_end);

@@ -13,7 +13,7 @@ extern "C" void vi_model_power_on(void)
 
 extern "C" int vi_model_scanout(int origin_zero, int blank, int invalid, uint32_t *noise_frame)
 {
-	auto step = live.begin_scanout(origin_zero != 0, blank != 0, invalid != 0, true);
+	auto step = live.begin_scanout(origin_zero != 0, blank != 0, invalid != 0, false);
 	*noise_frame = step.noise_frame;
 	return step.kind == RDP::VIFrameState::Scanout::Draw;
 }

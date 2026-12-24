@@ -518,11 +518,16 @@ static void emu_step_initialize(void)
    CoreDoCommand(M64CMD_EXECUTE, 0, NULL);
 }
 
-/* Attaches the savestate and power-on hooks for the session's renderer, or
- * detaches them, and fixes the RDRAM size states are written for. */
+static void save_dd(unsigned char *payload) { dd_save_state(&g_dev.dd, payload); }
+static void load_dd(const unsigned char *payload) { dd_load_state(&g_dev.dd, payload); }
+
+/* Attaches the savestate and power-on hooks for the session's renderer and
+ * 64DD, or detaches them, and fixes the RDRAM size states are written for. */
 static void attach_renderer_state(bool attach)
 {
    savestate_rdram_size = attach ? main_configured_rdram_size() : 0;
+   savestate_dd_get = attach && g_dd_disk ? save_dd : NULL;
+   savestate_dd_set = attach && g_dd_disk ? load_dd : NULL;
 #if defined(HAVE_PARALLEL)
    savestate_live_rdp_get = attach ? parallel_get_live_rdp : NULL;
    savestate_live_rdp_set = attach ? parallel_set_live_rdp : NULL;

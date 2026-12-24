@@ -50,6 +50,7 @@ int dd_bm_mode_read;	/* BM MODE 0 = WRITE, MODE 1 = READ */
 int CUR_BLOCK;			/* Current Block */
 int dd_zone;			/* Current Zone */
 int dd_track_offset;	/* Offset to Track */
+extern int dd_bm_reset_hold;
 int disk_format;		/* Disk Dump Format */
 
 const unsigned int ddZoneSecSize[16] = { 232, 216, 208, 192, 176, 160, 144, 128,
@@ -329,6 +330,38 @@ void dd_read_sector(void *opaque)
 
 	for (i = 0; sector && i < length; i++)
 		dd->sec_buf[i ^ 3] = sector[i];
+}
+
+void dd_save_state(const struct dd_controller* dd, unsigned char* payload)
+{
+	unsigned i;
+
+	for (i = 0; i < ASIC_REGS_COUNT; ++i, payload += 4)
+	{
+		payload[0] = (unsigned char)dd->regs[i];
+		payload[1] = (unsigned char)(dd->regs[i] >> 8);
+		payload[2] = (unsigned char)(dd->regs[i] >> 16);
+		payload[3] = (unsigned char)(dd->regs[i] >> 24);
+	}
+	payload[0] = CUR_BLOCK != 0;
+	payload[1] = dd_bm_mode_read != 0;
+	payload[2] = dd_bm_reset_hold != 0;
+	payload[3] = 0;
+	memcpy(payload + 4, dd->sec_buf, sizeof(dd->sec_buf));
+}
+
+void dd_load_state(struct dd_controller* dd, const unsigned char* payload)
+{
+	unsigned i;
+
+	for (i = 0; i < ASIC_REGS_COUNT; ++i, payload += 4)
+		dd->regs[i] = payload[0] | (uint32_t)payload[1] << 8 | (uint32_t)payload[2] << 16 | (uint32_t)payload[3] << 24;
+	CUR_BLOCK = payload[0] & 1;
+	dd_bm_mode_read = payload[1] & 1;
+	dd_bm_reset_hold = payload[2] & 1;
+	memcpy(dd->sec_buf, payload + 4, sizeof(dd->sec_buf));
+	/* Zone and offset follow from the track the last seek set. */
+	dd_set_zone_and_track_offset(dd);
 }
 
 /* CONVERSION */

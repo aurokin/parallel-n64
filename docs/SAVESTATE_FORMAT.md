@@ -52,9 +52,9 @@ trailer reading is bounded by the state's size, so this is safe.
    time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
    and `PRRB` while the CPU time development switch is on, `PRTP` with a cartridge in the
-   Transfer Pak, and last `PRIQ`.
+   Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
 
-Every state of a configuration (renderer, RDRAM size, Transfer Pak) has the same size, and
+Every state of a configuration (renderer, RDRAM size, Transfer Pak, 64DD) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
 have fixed sizes. `retro_serialize_size` measures a state without calling the
 renderer or reading machine state, so it answers from content load on, before
@@ -478,6 +478,22 @@ bytes:
 
 The cartridge's RAM and MBC3's clock are its save and, like the N64 cartridge's, is not in the
 state. A state without the chunk loads with the pak off.
+
+## `PRDD` version 1: the 64DD
+
+Written only when content was loaded with a 64DD disk. 336 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 76 | the drive's 19 registers from 0x05000500 up, 4 bytes each, little-endian |
+| 76 | 1 | the track's block a transfer is in, 0 or 1 |
+| 77 | 1 | the transfer reads the disk (0: writes) |
+| 78 | 1 | the program holds the transfer's reset bit |
+| 79 | 1 | zero |
+| 80 | 256 | the sector buffer, as the core holds it |
+
+The disk's contents are its save and not in the state. A state without the
+chunk leaves the drive as it is, so one made during a transfer does not resume it.
 
 ## `PRHR` version 1: hidden RDRAM
 

@@ -207,6 +207,16 @@ static size_t transferpak_chunk_size(void)
    return plugged_transferpak() ? 12u + TRANSFERPAK_PAYLOAD : 0;
 }
 
+static const char dd_chunk_magic[4] = { 'P', 'R', 'D', 'D' };
+#define DD_CHUNK_VERSION 1u
+void (*savestate_dd_get)(unsigned char *payload) = NULL;
+void (*savestate_dd_set)(const unsigned char *payload) = NULL;
+
+static size_t dd_chunk_size(void)
+{
+   return savestate_dd_get ? 12u + SAVESTATE_DD_PAYLOAD : 0;
+}
+
 void (*savestate_vi_state_get)(unsigned char *payload) = NULL;
 void (*savestate_vi_state_set)(const unsigned char *payload) = NULL;
 
@@ -464,7 +474,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + vi_chunk_size() + dp_chunk_size() +
          hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
-         cpu_time_chunk_size() + rdram_bus_chunk_size() + transferpak_chunk_size();
+         cpu_time_chunk_size() + rdram_bus_chunk_size() + transferpak_chunk_size() + dd_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
       /* A legacy engine cannot resume a slice event. Check before touching
@@ -837,6 +847,13 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       if (cart->mapper == GB_MBC3 && cart->ram_bank > 0x0c)
          cart->ram_bank = 0;
    }
+   if (savestate_dd_set)
+   {
+      const unsigned char *drive = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, dd_chunk_magic, DD_CHUNK_VERSION, SAVESTATE_DD_PAYLOAD);
+      if (drive)
+         savestate_dd_set(drive);
+   }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always
     * has: the lock is dropped and the live RSP registers are kept. */
@@ -1046,6 +1063,13 @@ static int fill_transferpak(unsigned char *payload, size_t size)
    payload[6] = tpk->gb_cart.ram_bank;
    payload[7] = tpk->gb_cart.ram_enabled;
    payload[8] = tpk->gb_cart.mode;
+   return 1;
+}
+
+static int fill_dd(unsigned char *payload, size_t size)
+{
+   (void)size;
+   savestate_dd_get(payload);
    return 1;
 }
 
@@ -1427,6 +1451,10 @@ static int savestates_write_m64p(savestate_writer *writer)
    if (plugged_transferpak() &&
          !write_chunk(writer, transferpak_chunk_magic, TRANSFERPAK_CHUNK_VERSION, TRANSFERPAK_PAYLOAD,
             fill_transferpak))
+      return 0;
+
+   if (savestate_dd_get &&
+         !write_chunk(writer, dd_chunk_magic, DD_CHUNK_VERSION, SAVESTATE_DD_PAYLOAD, fill_dd))
       return 0;
 
    {

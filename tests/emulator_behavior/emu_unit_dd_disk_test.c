@@ -12,6 +12,7 @@
 #include "dd/dd_rom.h"
 #include "main/main.h"
 #include "main/rom.h"
+#include "main/savestates.h"
 #include "main/util.h"
 #include "pi/pi_controller.h"
 #include "r4300/cp0_private.h"
@@ -27,6 +28,7 @@ unsigned char *g_rom;
 rom_params ROM_PARAMS;
 m64p_rom_header ROM_HEADER;
 int g_DDMemHasBeenBSwapped;
+int dd_bm_reset_hold;
 char *trim(char *str) { return str; }
 
 static struct dd_controller dd;
@@ -67,9 +69,28 @@ static void check_round_trip(void)
       assert(dd.sec_buf[i ^ 3] == written[i]);
 }
 
+/* Another session: the drive is off its track, in the other mode and block. */
+static void save_and_load(void)
+{
+   uint8_t payload[SAVESTATE_DD_PAYLOAD + 1];
+   const struct dd_controller saved = dd;
+
+   dd_bm_reset_hold = 1;
+   payload[SAVESTATE_DD_PAYLOAD] = 0xa5;
+   dd_save_state(&dd, payload);
+   assert(payload[SAVESTATE_DD_PAYLOAD] == 0xa5);
+   memset(&dd, 0, sizeof(dd));
+   CUR_BLOCK = !CUR_BLOCK;
+   seek(0x500, READ_TRACK);
+   dd_bm_reset_hold = 0;
+   dd_load_state(&dd, payload);
+   assert(memcmp(dd.regs, saved.regs, sizeof(dd.regs)) == 0 && dd_bm_reset_hold == 1);
+}
+
 /* Two blocks in one transfer: the program fills the buffer, the drive takes it
- * at the next step, and every sector lands in its own block, the last too. */
-static void check_two_blocks(void)
+ * at the next step, and every sector lands in its own block, the last too, also
+ * when a state is saved and loaded on the way. */
+static void check_two_blocks(unsigned saved_at)
 {
    enum { START = 0x80000000, NEXT_BLOCK = 0x01000000, SECTORS = 2 * 85 };
    const uint8_t *disk = g_dd_disk + 5 * SECTORS * 232;
@@ -82,6 +103,8 @@ static void check_two_blocks(void)
    for (i = 0; i < SECTORS; ++i)
    {
       memset(dd.sec_buf, (int)i + 1, sizeof(dd.sec_buf));
+      if (i == saved_at)
+         save_and_load();
       dd_update_bm(&dd);
    }
    assert(!(dd.regs[ASIC_BM_STATUS_CTL] & (START | NEXT_BLOCK)));
@@ -170,7 +193,9 @@ int main(void)
    g_dd_disk      = memory + GUARD;
    g_dd_disk_size = MAME_FORMAT_DUMP_SIZE;
    check_round_trip();
-   check_two_blocks();
+   check_two_blocks(~0u);
+   memset(g_dd_disk, 0, MAME_FORMAT_DUMP_SIZE);
+   check_two_blocks(130);
    check_bounds();
    check_damaged_image();
    free(memory);

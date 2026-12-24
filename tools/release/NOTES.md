@@ -31,6 +31,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.
+- **Picture Shape** set to 16:9 now also applies when a game starts, not only when
+  you change the option while it runs.
 
 **Which file**
 

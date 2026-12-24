@@ -133,6 +133,16 @@ int main(void)
    assert(ROM_PARAMS.rdp_field_floor);
    expect_header("NDPE", 0, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 0);
    assert(!ROM_PARAMS.rdp_field_floor);
+   /* The ID of Majora's Mask on an image no table knows may be a hack that
+    * saves to SRAM; a game itself is known. */
+   expect_header("NZSE", 0, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 0);
+   assert(!ROM_PARAMS.save_chip_known);
+   expect_header("NMQE", 0, 0x65EEE53AED7D733CULL, FLASH_RAM, 1, 0, 0); /* Paper Mario */
+   assert(ROM_PARAMS.save_chip_known);
+   /* Images that share a cartridge ID with a title that has another chip. */
+   expect_header("NDPE", 0, 0x0DD4ABABB5A2A91EULL, EEPROM_16KB, 2, 0, 0);
+   expect_header("NGEE", 0, 0xBE0052C32CA8CFB2ULL, EEPROM_16KB, 2, 0, 0);
+   assert(ROM_PARAMS.save_chip_known);
    /* A title with its own charge at full speed keeps today's for N64 speed; a
     * title opened later does not inherit it. */
    expect_header("NPDJ", 0, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);
@@ -177,6 +187,7 @@ int main(void)
    expect_header("NEDE", 0x32, 0x123456789ABCDEF0ULL, SRAM, 2, 0, 0);
    expect_header("NEDE", 0x40, 0x123456789ABCDEF0ULL, SRAM_96KB, 2, 0, 0);
    expect_header("NEDE", 0x51, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 4);
+   assert(ROM_PARAMS.save_chip_known);
    expect_header("NEDE", 0x60, 0x123456789ABCDEF0ULL, SRAM_128KB, 2, 0, 0);
    expect_header("NEDE", 0x01, 0x123456789ABCDEF0ULL, NONE, 2, 0, 0);
    expect_header("NEDE", 0x70, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);

@@ -60,6 +60,11 @@ python3 tools/hts2phrb.py --cache "pack folder or file" --rom "game.z64" \
 
 See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
 
+**Saves.** RetroArch writes the game's save to disk when you close the game, and
+on x86, Windows and Android also every 10 seconds. On Linux on ARM it does not:
+a crash or a power cut loses everything since the game was started. Set
+**Settings > Saving > SaveRAM Autosave Interval** to 10 seconds there.
+
 **Two speeds.** **Core Options > Game Speed** chooses between:
 
 - **Full speed** (default): most of the console's slowdown is left out.

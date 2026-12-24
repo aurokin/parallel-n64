@@ -1034,6 +1034,46 @@ static void write_pi_flashram_commandd(void)
     writed(write_flashram_command, &g_dev.pi, address, cpu_dword);
 }
 
+static void read_pi_sram(void)
+{
+    readw(read_sram, &g_dev.pi, address, rdword);
+}
+
+static void read_pi_sramb(void)
+{
+    readb(read_sram, &g_dev.pi, address, rdword);
+}
+
+static void read_pi_sramh(void)
+{
+    readh(read_sram, &g_dev.pi, address, rdword);
+}
+
+static void read_pi_sramd(void)
+{
+    readd(read_sram, &g_dev.pi, address, rdword);
+}
+
+static void write_pi_sram(void)
+{
+    writew(write_sram, &g_dev.pi, address, cpu_word);
+}
+
+static void write_pi_sramb(void)
+{
+    writeb(write_sram, &g_dev.pi, address, cpu_byte);
+}
+
+static void write_pi_sramh(void)
+{
+    writeh(write_sram, &g_dev.pi, address, cpu_hword);
+}
+
+static void write_pi_sramd(void)
+{
+    writed(write_sram, &g_dev.pi, address, cpu_dword);
+}
+
 
 static void read_rom(void)
 {
@@ -1675,10 +1715,20 @@ void poweron_memory(void)
    }
 
    /* map flashram/sram */
-   map_region(0x8800, M64P_MEM_FLASHRAMSTAT, R(pi_flashram_status), W(nothing));
-   map_region(0xa800, M64P_MEM_FLASHRAMSTAT, R(pi_flashram_status), W(nothing));
-   map_region(0x8801, M64P_MEM_NOTHING, R(nothing), W(pi_flashram_command));
-   map_region(0xa801, M64P_MEM_NOTHING, R(nothing), W(pi_flashram_command));
+   if (g_dev.pi.save_chip == SAVE_CHIP_SRAM)
+   {
+      map_region(0x8800, M64P_MEM_FLASHRAMSTAT, RW(pi_sram));
+      map_region(0xa800, M64P_MEM_FLASHRAMSTAT, RW(pi_sram));
+      map_region(0x8801, M64P_MEM_FLASHRAMSTAT, RW(pi_sram));
+      map_region(0xa801, M64P_MEM_FLASHRAMSTAT, RW(pi_sram));
+   }
+   else
+   {
+      map_region(0x8800, M64P_MEM_FLASHRAMSTAT, R(pi_flashram_status), W(nothing));
+      map_region(0xa800, M64P_MEM_FLASHRAMSTAT, R(pi_flashram_status), W(nothing));
+      map_region(0x8801, M64P_MEM_NOTHING, R(nothing), W(pi_flashram_command));
+      map_region(0xa801, M64P_MEM_NOTHING, R(nothing), W(pi_flashram_command));
+   }
    for(i = 0x802; i < 0x1000; ++i)
    {
       map_region(0x8000+i, M64P_MEM_NOTHING, RW(nothing));

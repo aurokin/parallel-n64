@@ -376,6 +376,12 @@ m64p_error main_init(void)
       attach_banked_sram(&g_dev.pi.sram, saved_memory.flashram);
    else if (ROM_SETTINGS.savetype == SRAM_128KB)
       attach_large_sram(&g_dev.pi.sram, saved_memory.flashram);
+   /* Otherwise the program's first access tells. */
+   if (ROM_PARAMS.save_chip_known)
+      g_dev.pi.save_chip =
+         ROM_SETTINGS.savetype == FLASH_RAM ? SAVE_CHIP_FLASHRAM :
+         ROM_SETTINGS.savetype == SRAM || ROM_SETTINGS.savetype == SRAM_96KB || ROM_SETTINGS.savetype == SRAM_128KB
+         ? SAVE_CHIP_SRAM : SAVE_CHIP_UNKNOWN;
    /* The one cartridge with a clock, Animal Forest, saves to FlashRAM: the
     * clock's setting goes in the SRAM part of the save file. */
    if (ROM_SETTINGS.savetype == FLASH_RAM)

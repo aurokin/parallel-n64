@@ -280,6 +280,14 @@ static const struct cart_save_entry { char id[4]; char region; unsigned char sav
    { "NZS", 0  , FLASH_RAM }, /* Legend of Zelda: Majora's Mask [Zelda no Densetsu - Mujura no Kamen (J)] */
 };
 
+/* Images whose save chip is not the one their cartridge ID names: they win
+ * over lut_cart_save. */
+static const struct crc_save_entry { uint64_t crc; unsigned char savetype; } lut_crc_save[] = {
+   { 0x0dd4ababb5a2a91eULL, EEPROM_16KB }, /* Donkey Kong 64 kiosk demo (NDP, as Dinosaur Planet) */
+   { 0xf5c214038fca0710ULL, EEPROM_16KB }, /* the same, another dump */
+   { 0xbe0052c32ca8cfb2ULL, EEPROM_16KB }, /* GoldenEye X 6a (NGE; Perfect Dark's engine) */
+};
+
 /* CountPerOp settings keyed on the cartridge ID, same scheme and
  * rationale as lut_cart_save above: one row per title instead of one
  * per release, and romhacks inherit the base game's timing.  Titles

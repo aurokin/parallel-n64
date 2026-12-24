@@ -47,6 +47,7 @@ typedef struct _rom_params
    int rdp_field_floor; /* see rdp_graphics_task_started */
    unsigned int full_speed_count_per_op; /* replaces count_per_op at full speed; 0: none */
    int special_rom;
+   int save_chip_known; /* savetype is this image's, not a guess from its cartridge ID */
    unsigned int disableextramem;
 } rom_params;
 

@@ -143,6 +143,44 @@ static void large_sram(void)
         assert(bytes[0x1000 + i] == 0x21);
 }
 
+/* The CPU reaches the chip a word at a time, in the DMA's byte order, and a
+ * chip known to be SRAM stays one whatever the program does first. */
+static void cpu_access(void)
+{
+    static struct pi_controller pi;
+    static struct ri_controller ri;
+    static uint8_t chip[SRAM_SIZE + 4];
+    uint32_t value;
+
+    pi.ri = &ri;
+    ri.rdram.dram = ram;
+    ri.rdram.dram_size = 0x800000;
+    init_sram(&pi.sram, NULL, ignore_save, chip);
+    pi.save_chip = SAVE_CHIP_SRAM;
+    memset(chip, 0xee, sizeof(chip));
+
+    ram[0x1000 / 4] = 0x12345678;
+    sram_dma(&pi, PI_RD_LEN_REG, 0x08000010, 0x1000, 4);
+    assert(read_sram(&pi, 0x88000010, &value) == 0 && value == 0x12345678);
+    assert(write_sram(&pi, 0xa8000010, 0xaabbccdd, 0x00ff0000) == 0);
+    sram_dma(&pi, PI_WR_LEN_REG, 0x08000010, 0x1000, 4);
+    assert(ram[0x1000 / 4] == 0x12bb5678);
+
+    /* Nothing answers past the chip. */
+    assert(write_sram(&pi, 0xa8008000, 0, UINT32_MAX) == 0);
+    assert(chip[SRAM_SIZE] == 0xee && chip[0] == 0xee);
+    assert(read_sram(&pi, 0xa8008000, &value) == 0 && value == 0);
+
+    /* A program that knows its chip is FlashRAM may start with a DMA. */
+    pi.save_chip = SAVE_CHIP_FLASHRAM;
+    pi.use_flashram = 0;
+    pi.flashram.mode = FLASHRAM_MODE_STATUS;
+    pi.flashram.data = chip;
+    sram_dma(&pi, PI_WR_LEN_REG, 0x08000000, 0x1000, 0x80);
+    assert(write_flashram_command(&pi, 0x08010000, 0xe1000000, UINT32_MAX) == 0);
+    assert(pi.flashram.mode == FLASHRAM_MODE_SILICON_ID);
+}
+
 int main(void)
 {
     struct pi_controller* pi = &g_dev.pi;
@@ -236,5 +274,6 @@ int main(void)
     assert(((uint8_t*)ram)[2 ^ S8] == 0x5a);
     banked_sram();
     large_sram();
+    cpu_access();
     return 0;
 }

@@ -84,6 +84,15 @@ enum pi_status
    PI_STATUS_CLR_INTR  = 0x02
 };
 
+/* What the cartridge keeps its save in, on domain 2 of the bus. */
+enum save_chip
+{
+   /* Not known: the program's first access tells (use_flashram). */
+   SAVE_CHIP_UNKNOWN,
+   SAVE_CHIP_SRAM,
+   SAVE_CHIP_FLASHRAM
+};
+
 struct pi_controller
 {
     uint32_t regs[PI_REGS_COUNT];
@@ -94,6 +103,8 @@ struct pi_controller
     struct dd_rom dd_rom;
     struct is_viewer is_viewer;
 
+    enum save_chip save_chip;
+    /* 1: the program used the chip as FlashRAM, -1: as SRAM, 0: not yet. */
     int use_flashram;
 
     /* Development switch (main/device_time.h): durations from the bus. */
@@ -131,6 +142,12 @@ static inline void pi_schedule_io_write_end(const struct pi_controller* pi)
       schedule_event(PI_INT, mclock_from_rcp(PI_IO_WRITE_CYCLES));
    else
       add_interrupt_event(PI_INT, PI_IO_WRITE_LEGACY_COUNT);
+}
+
+/* Whether an access to domain 2 is for a FlashRAM chip. */
+static inline int pi_has_flashram(const struct pi_controller* pi)
+{
+   return pi->save_chip == SAVE_CHIP_UNKNOWN ? pi->use_flashram == 1 : pi->save_chip == SAVE_CHIP_FLASHRAM;
 }
 
 void pi_end_of_dma_event(struct pi_controller* pi);

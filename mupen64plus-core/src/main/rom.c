@@ -156,6 +156,7 @@ struct romdatabase_settings
    m64p_rom_settings settings;
    unsigned int countperop;
    unsigned int disableextramem;
+   int names_save_chip; /* the catalog says so; its default hides a missing line */
 };
 
 /* Join bounded catalog literals once; all existing parser cursors stay valid. */
@@ -282,6 +283,7 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
                if (!strcmp(line.value, types[i].name))
                {
                   result->settings.savetype = types[i].type;
+                  result->names_save_chip = types[i].type != CONTROLLER_PACK && types[i].type != NONE;
                   flags |= SAVE;
                   break;
                }
@@ -341,6 +343,25 @@ static void homebrew_savetype(const unsigned char *header, unsigned char *savety
       *savetype = types[type];
 }
 
+static int names_homebrew_chip(const unsigned char *header)
+{
+   return is_homebrew_header(header) && header[0x3f] >> 4 != 0;
+}
+
+static int is_sram(unsigned char savetype)
+{
+   return savetype == SRAM || savetype == SRAM_96KB || savetype == SRAM_128KB;
+}
+
+/* A hack can keep the ID of its game and save to another chip. The ID is taken
+ * at its word only for an image the catalog knows and does not contradict. */
+static int id_names_save_chip(unsigned char savetype, const struct romdatabase_settings *catalog)
+{
+   return catalog && (!catalog->names_save_chip ||
+         (is_sram(savetype) == is_sram(catalog->settings.savetype)
+          && (savetype == FLASH_RAM) == (catalog->settings.savetype == FLASH_RAM)));
+}
+
 m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 {
 #include "rom_luts.c"
@@ -353,6 +374,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
    char cart_id[4];
    struct romdatabase_settings database;
    int database_matched;
+   int image_save_matched = 0;
    int cartridge_save_matched = 0, cartridge_cpop_matched = 0, cartridge_sidma_matched = 0;
    int patch_applied = 0;
 
@@ -433,6 +455,15 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
             cartridge_save_matched = 1;
             ROM_SETTINGS.savetype = lut_cart_save[i].savetype;
             patch_applied = 1;
+            break;
+         }
+      }
+      for (i = 0; i < sizeof(lut_crc_save)/sizeof(lut_crc_save[0]); ++i)
+      {
+         if (lut_crc_save[i].crc == lut_id)
+         {
+            cartridge_save_matched = image_save_matched = 1;
+            ROM_SETTINGS.savetype = lut_crc_save[i].savetype;
             break;
          }
       }
@@ -597,6 +628,9 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    /* As upstream: exact MD5 first, then CRC only when it is unambiguous. */
    database_matched = romdatabase_lookup(digest, lut_id, &database);
+   ROM_PARAMS.save_chip_known = image_save_matched || (cartridge_save_matched
+         ? id_names_save_chip(ROM_SETTINGS.savetype, database_matched ? &database : NULL)
+         : database_matched ? database.names_save_chip : names_homebrew_chip(g_rom));
    if (database_matched)
    {
       char md5[33];

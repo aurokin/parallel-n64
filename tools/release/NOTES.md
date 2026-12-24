@@ -3,10 +3,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
 **New since 0.1.0**
 
-- Less waiting between the CPU and the graphics code. On one AMD machine at 1x,
-  each frame took 23 to 25% less time in Paper Mario, 18 to 21% less in Conker
-  and 6 to 7% less in Super Mario 64. At 4x, where the graphics card sets the
-  speed, there was no measurable change.
+- Less waiting between the CPU and the graphics code. On our AMD test machine at
+  1x, each frame took about 19% less time than in 0.1.0 in Conker, 6% less in
+  Super Mario 64 and 4% less in Perfect Dark. At 4x, where the graphics card sets
+  the speed, there was no measurable change in ordinary scenes.
 - Texture packs: a texture with several replacement images for different color
   palettes now gets the right one, such as a menu entry in Resident Evil 2 that
   was too bright.
@@ -16,8 +16,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the outlines of the controllers in the Controller Pak menu.
 - Texture packs: background pictures that a game copies to the screen in strips
   now come from the pack: rooms and the title screen in Resident Evil 2, houses
-  and shops in Ocarina of Time. A pause menu that the game draws over a copy of
-  its own screen still has the original room behind it.
+  in Ocarina of Time. A pause menu that the game draws over a copy of its own
+  screen still has the original room behind it. Drawing these pictures can cost
+  some speed: a house in Ocarina of Time took about 7.5% more time per frame on
+  our AMD test machine, and still ran above 90 fps at 4x.
 - Texture packs: the arrows on the road in AeroGauge are white again. With a pack,
   0.1.0 showed them in red.
 - Texture packs made with GLideN64's alternative palette checksum setting now
@@ -64,13 +66,14 @@ Reports from Windows and ARM are welcome.
 
 We start 409 titles automatically and let each run for about 80 seconds of game
 time, with the same few button presses for all. That shows whether a title
-starts and keeps going, not whether it can be played through. In 0.1.0, 397 ran
-on without a sign of failure. The other 12:
+starts and keeps going, not whether it can be played through. 397 ran on without
+a sign of failure, the same ones as in 0.1.0. The other 12:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
   Greatest Arcade Hits Volume 1**, **Custom Robo** and **Custom Robo V2** only
-  needed other button presses: with those, all nine got further.
+  needed other button presses: with those, all nine got further when we tried it
+  shortly before 0.1.0.
 - **Mario no Photopie** stops at an error about its SmartMedia card, which
   ParaLLEish does not provide. Whether anything else is wrong is not known.
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,

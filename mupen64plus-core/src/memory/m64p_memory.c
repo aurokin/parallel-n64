@@ -28,6 +28,7 @@
 #include "../main/main.h"
 
 #include "../r4300/new_dynarec/new_dynarec.h"
+#include "../r4300/r4300.h"
 #include "../r4300/r4300_core.h"
 
 #include "../rdp/rdp_core.h"
@@ -169,6 +170,24 @@ static int writed(writefn write_word, void *opaque, uint32_t address, uint64_t v
    return result;
 }
 
+/* A CPU store reaches the RCP as one 32-bit bus word, or two for a
+ * doubleword. Only RDRAM uses the size that goes with it. The RCP's own
+ * memories and registers, PIF RAM and the PI bus take the first word whole
+ * (n64-systemtest spmem and pifram "SB", "SH" and "SD", cart-writing "Write8
+ * (with offset), Read32"; those cover the memories and the cartridge, and the
+ * registers are taken to be the same bus). For an SB or SH that word is the
+ * source register shifted so the stored bytes are in their lanes, with the
+ * register's other bytes around them. The interpreters leave the register in
+ * cpu_word; new_dynarec sets only cpu_byte or cpu_hword, so zeros stand for
+ * the rest there. */
+static uint32_t bus_word(uint32_t address, unsigned int size)
+{
+   const unsigned int shift = size == 1 ? BSHIFT(address) : HSHIFT(address);
+   if (r4300emu == CORE_DYNAREC)
+      return (size == 1 ? (uint32_t)cpu_byte : (uint32_t)cpu_hword) << shift;
+   return cpu_word << shift;
+}
+
 /* MI repeat mode (MI_MODE bit 7, count in bits 6:0; n64brew "MIPS
  * Interface", MI_MODE; libdragon's mi_memset.S and its start-up check in
  * n64sys.c; the nemu64-test "MI Repeat" sub-tests, which fix the details).
@@ -258,23 +277,6 @@ static void write_rdram_repeat(writefn write_word, void *opaque, uint32_t addres
       write_word(opaque, row | pos, (pos & 4) ? odd : even, mask);
       pos = (pos + span) & 0x7FF;
       left -= span;
-   }
-}
-
-/* The 32-bit bus word of an SB or SH: cpu_word holds the source register's
- * low word (the interpreter sets it), shifted
- * like the stored bytes; the stored bytes themselves come from cpu_byte or
- * cpu_hword, so a caller that sets only those still writes its own bytes. */
-static uint32_t repeat_bus_word(uint32_t address, unsigned int size)
-{
-   if (size == 1)
-   {
-      const unsigned int shift = BSHIFT(address);
-      return ((cpu_word << shift) & ~(UINT32_C(0xFF) << shift)) | ((uint32_t)cpu_byte << shift);
-   }
-   {
-      const unsigned int shift = HSHIFT(address);
-      return ((cpu_word << shift) & ~(UINT32_C(0xFFFF) << shift)) | ((uint32_t)cpu_hword << shift);
    }
 }
 
@@ -407,7 +409,7 @@ void write_rdramb(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 1);
+        const uint32_t w = bus_word(address, 1);
         write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, w, w);
     }
     else
@@ -418,7 +420,7 @@ void write_rdramh(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 2);
+        const uint32_t w = bus_word(address, 2);
         write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, w, w);
     }
     else
@@ -467,7 +469,7 @@ void write_rdramFBb(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 1);
+        const uint32_t w = bus_word(address, 1);
         write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, w, w);
     }
     else
@@ -478,7 +480,7 @@ void write_rdramFBh(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 2);
+        const uint32_t w = bus_word(address, 2);
         write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, w, w);
     }
     else
@@ -571,17 +573,17 @@ static void write_rspmem(void)
 
 static void write_rspmemb(void)
 {
-    writeb(write_rsp_mem, &g_dev.sp, address, cpu_byte);
+    writew(write_rsp_mem, &g_dev.sp, address, bus_word(address, 1));
 }
 
 static void write_rspmemh(void)
 {
-    writeh(write_rsp_mem, &g_dev.sp, address, cpu_hword);
+    writew(write_rsp_mem, &g_dev.sp, address, bus_word(address, 2));
 }
 
 static void write_rspmemd(void)
 {
-    writed(write_rsp_mem, &g_dev.sp, address, cpu_dword);
+    writew(write_rsp_mem, &g_dev.sp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -1062,17 +1064,17 @@ static void write_rom(void)
 
 static void write_romb(void)
 {
-    writeb(write_cart_rom, &g_dev.pi, address, cpu_byte);
+    writew(write_cart_rom, &g_dev.pi, address, bus_word(address, 1));
 }
 
 static void write_romh(void)
 {
-    writeh(write_cart_rom, &g_dev.pi, address, cpu_hword);
+    writew(write_cart_rom, &g_dev.pi, address, bus_word(address, 2));
 }
 
 static void write_romd(void)
 {
-    writed(write_cart_rom, &g_dev.pi, address, cpu_dword);
+    writew(write_cart_rom, &g_dev.pi, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_cart_unmapped_word(void)
@@ -1148,17 +1150,17 @@ static void write_pif(void)
 
 static void write_pifb(void)
 {
-    writeb(write_pif_ram, &g_dev.si, address, cpu_byte);
+    writew(write_pif_ram, &g_dev.si, address, bus_word(address, 1));
 }
 
 static void write_pifh(void)
 {
-    writeh(write_pif_ram, &g_dev.si, address, cpu_hword);
+    writew(write_pif_ram, &g_dev.si, address, bus_word(address, 2));
 }
 
 static void write_pifd(void)
 {
-    writed(write_pif_ram, &g_dev.si, address, cpu_dword);
+    writew(write_pif_ram, &g_dev.si, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_dd(void)

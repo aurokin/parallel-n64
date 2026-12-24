@@ -130,9 +130,10 @@ int main(void)
             check(e, fr ? "LDC1 from ROM, FR=1" : "LDC1 from ROM, FR=0", &p, want2, 2);
          }
 
-         /* SWC1 of an odd single and SDC1 of a pair into DMEM. */
+         /* SWC1 of an odd single and SDC1 of a pair into DMEM, which takes
+          * only the first word of a doubleword store. */
          {
-            const uint32_t want3[3] = { SENTINEL, HI, LO };
+            const uint32_t want3[3] = { SENTINEL, HI, 0 };
             p.count = 0;
             emit(&p, mips_nop());
             emit_fpu_mode(&p, fr);

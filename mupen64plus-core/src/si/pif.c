@@ -196,29 +196,6 @@ int write_pif_ram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
       return -1;
    }
 
-   if (!si->device_time)
-   {
-      /* The main line's store, kept while the development switch exists. It
-       * assigns the merged word to one byte, so only the first byte of the
-       * addressed word arrives. */
-      si->pif.ram[addr] = MASKED_WRITE((uint32_t*)(&si->pif.ram[addr]), sl(value), sl(mask));
-
-      if ((addr == 0x3c) && (mask & 0xff))
-      {
-         if (si->pif.ram[0x3f] == 0x08)
-         {
-            si->pif.ram[0x3f] = 0;
-            cp0_update_count();
-            add_interrupt_event(SI_INT, /*0x100*/0x900);
-         }
-         else
-         {
-            update_pif_write(si);
-         }
-      }
-      return 0;
-   }
-
    {
       uint32_t word;
       memcpy(&word, si->pif.ram + addr, sizeof(word));
@@ -228,7 +205,8 @@ int write_pif_ram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 
    if ((addr == 0x3c) && (mask & 0xff))
       update_pif_write(si);
-   si_pif_ram_written(si);
+   if (si->device_time)
+      si_pif_ram_written(si);
    return 0;
 }
 

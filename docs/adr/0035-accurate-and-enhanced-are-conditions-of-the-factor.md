@@ -3,8 +3,9 @@
 - Status: Accepted (2026-12-16), amended 2026-12-16 (section 5 step 1),
   2026-12-20 (section 6, the texture LOD default), 2026-12-20 (replaced rectangles),
   2026-12-20 (section 5 step 2, `disabled` narrowed), 2026-12-21 (section 5
-  step 3: the seam check fails, so unsnapping stays an opt-in) and 2026-12-22
-  (the shipped factor is chosen by device)
+  step 3: the seam check fails, so unsnapping stays an opt-in), 2026-12-22
+  (the shipped factor is chosen by device) and 2026-12-24 (snapped draws take
+  the native span)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -690,3 +691,21 @@ Accurate. It becomes `auto`, resolved once when the renderer starts:
   the adapters, the benchmark, conformance and the sweep always write a scale
   and a hi-res setting (`Declaration.pin_presentation`). No lane or golden
   changed what it runs.
+
+## Amendment (2026-12-24): snapped draws take the native span
+
+- **The fault.** A snapped draw is shaded once per native pixel, at the
+  pixel's first upscaled sample. Only copy-mode rectangles took their span
+  from the native line. The others evaluated it on the upscaled grid, where a
+  fractional left or top edge lies past that first sample, so the native
+  column or row that contains the edge was not drawn. With anti-aliasing the
+  hardware draws it: any covered sample counts. Small stars and sparks at
+  fractional positions lost a column, a row, or everything.
+- **The rule.** Every snapped draw takes coverage, row validity, span ends and
+  the length its LOD and next texel depend on from its native line. Above 1x
+  it is its 1x image scaled, whatever the cycle type and the anti-aliasing.
+- **Scope.** Rectangles that section 5 keeps snapped. Unsnapped rectangles and
+  triangles do not change, and 1x does not evaluate the snap.
+- **Check.** `emu.unit.tex_rect_copy_snap_lavapipe` compares 2x and 4x with the
+  pinned 1x image for 1- and 2-cycle anti-aliased rectangles, flipped ones and
+  ones thinner than a pixel.

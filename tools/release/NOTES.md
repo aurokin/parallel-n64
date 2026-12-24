@@ -31,6 +31,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.
+- **Above 1x**, small sprites keep all their pixels. Stars, such as those in the
+  night sky of Majora's Mask, were missing a column or a row or were not drawn.
 
 **Which file**
 

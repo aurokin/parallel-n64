@@ -148,19 +148,18 @@ void main()
         span_setup.interpolation_base_x = base_x;
     }
 
-    // A snapped copy-mode rectangle (DISABLE_UPSCALING with SKIP_XFRAC: a
-    // texture rectangle under native-tex-rect, or any Texture Rectangle Flip)
-    // is shaded only at the first sample of each native pixel (shading.h), and
-    // that sample takes the native pixel's texel. So its coverage, row
-    // validity and the start_x that S steps from must be the native pass's:
-    // evaluate this row's native line at factor 1 and scale the span up below.
-    // At the upscaled grid, a fractional left or top edge lies past the native
-    // pixel's first sample, which dropped that native column or row and
-    // started S one native pixel late.
-    bool native_copy_span = SCALING_FACTOR > 1 &&
-        (setup.flags & TRIANGLE_SETUP_SKIP_XFRAC_BIT) != 0 &&
+    // A snapped draw (DISABLE_UPSCALING: a texture rectangle under
+    // native-tex-rect, any Texture Rectangle Flip, any fill rectangle) is
+    // shaded only at the first sample of each native pixel (shading.h), and
+    // that sample stands for the native pixel. So its coverage, row validity
+    // and span ends must be the native pass's: evaluate this row's native line
+    // at factor 1 and scale the span up below. At the upscaled grid, a
+    // fractional left or top edge lies past the native pixel's first sample,
+    // which dropped a native column or row that anti-aliasing, copy or fill
+    // draws at 1x (and started a copy's S one native pixel late).
+    bool native_span = SCALING_FACTOR > 1 &&
         (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0;
-    int span_scaling_log2 = native_copy_span ? 0 : SCALING_LOG2;
+    int span_scaling_log2 = native_span ? 0 : SCALING_LOG2;
     int span_scaling = 1 << span_scaling_log2;
     int span_y = y >> (SCALING_LOG2 - span_scaling_log2);
 
@@ -247,9 +246,13 @@ void main()
         end_x = min(end_x | (SCALING_FACTOR - 1), int(hi_scissor.x) >> 3);
     }
 
+    // In pixels of the grid the span was evaluated on.
+    int lod_base_x = span_setup.interpolation_base_x >> (SCALING_LOG2 - span_scaling_log2);
+    span_setup.lodlength = int(flip ? (end_x - lod_base_x) : (lod_base_x - start_x));
+
     // Back to upscaled units: the native span covers whole native pixels.
     // Invalid lines keep their sentinels.
-    if (native_copy_span)
+    if (native_span)
     {
         xleft = mix(xleft << SCALING_LOG2, xleft, invalid_line);
         xright <<= SCALING_LOG2;
@@ -267,6 +270,5 @@ void main()
         if (((y >> SCALING_LOG2) & 1) != int(keep_odd_field))
             span_setup.valid_line = U16_C(0);
 
-    span_setup.lodlength = int(flip ? (end_x - span_setup.interpolation_base_x) : (span_setup.interpolation_base_x - start_x));
     store_span_setup(gl_GlobalInvocationID.x, span_setup);
 }

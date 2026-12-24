@@ -101,6 +101,11 @@ int main(int argc, char **argv)
 	      Paths{ "/hires/PAPER MARIO/pack.phrb" }, "a package keeps every cache out");
 	check(select_hires_packages("PAPER MARIO", "PAPER MARIO", { extracted }).near_misses.empty(),
 	      "a folder that gave a cache gets no rename advice");
+	const HiresListingEntry compressed = { "/hires/Paper Mario_HIRESTEXTURES.htc", false, {} };
+	const HiresListingEntry any_compressed = { "/hires/PAPER MARIO", true, { "pack.HTC" } };
+	check(cache_paths({ compressed, any_compressed }) == Paths{ "/hires/PAPER MARIO/pack.HTC", compressed.path } &&
+	      cache_paths({ compressed, any_compressed, loose }) == Paths{ loose.path },
+	      "a .htc loads when the game has no .hts");
 	const auto other_stadium = select_hires_packages("CP2J", "POKEMON STADIUM 2", {
 		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.hts", false, {} } });
 	check(other_stadium.paths.empty() && other_stadium.different_game.size() == 1,
@@ -108,7 +113,6 @@ int main(int argc, char **argv)
 
 	// Forms that cannot be read are pointed out, using the GLideN64 name.
 	for (const auto &hint : std::vector<HiresListingEntry>{
-		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.htc", false, {} },
 		{ "/hires/pokemon stadium 2", true, { "pack.HTC" } },
 		{ "/hires/pokemon stadium 2", true, { "texture.PNG" } },
 		{ "/hires/pokemon stadium 2", true, { "texture.dds" } },

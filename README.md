@@ -48,11 +48,11 @@ console's own picture, set **Core Options > Picture > Upscaling** to
 `1x (Original)` and restart the game. If a game runs slowly, choose a lower
 factor.
 
-**Texture packs.** Extract a pack that has an `.hts` file into
+**Texture packs.** Extract a pack that has an `.hts` or `.htc` file into
 `parallel-n64/hires` in RetroArch's system folder and start the game; a message
 names the pack in use. A pack you keep in `Mupen64plus/cache` is found there.
 Other packs have to be converted first: [`tools/hts2phrb.py`](tools/README.md)
-takes GLideN64 `.htc`, Rice (PNG) and Project64/Jabo packs, checks a pack
+takes Rice (PNG) and Project64/Jabo packs, checks a pack
 against your game and installs it:
 
 ```sh

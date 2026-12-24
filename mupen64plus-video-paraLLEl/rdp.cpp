@@ -233,8 +233,7 @@ static detail::HiresPackageSelection select_hires_files(const string &system_dir
 		{
 			if (source.directory ? utf8::is_directory(source.path) : utf8::is_file(source.path))
 			{
-				const bool readable = detail::hires_has_suffix(source.path, ".hts") &&
-				                      !detail::hires_ident_is_shared(ident, gliden_name);
+				const bool readable = !source.directory && !detail::hires_ident_is_shared(ident, gliden_name);
 				(readable && selection.paths.empty() ? selection.paths : selection.unconverted).push_back(source.path);
 			}
 		}
@@ -326,7 +325,7 @@ static void show_hires_status()
 			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" was not loaded. This game's folder must be named \"%s\".",
 			              detail::hires_path_filename(hires_selection.near_misses.front()).c_str(), hires_ident.c_str());
 		else if (!hires_selection.unconverted.empty())
-			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. Use the pack's .hts file, or convert it with tools/hts2phrb.py.",
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. Use the pack's .hts or .htc file, or convert it with tools/hts2phrb.py.",
 			              detail::hires_path_filename(hires_selection.unconverted.front()).c_str());
 		else if (hires_ident.empty())
 			std::snprintf(message, sizeof(message), "Hi-res textures: this ROM has no name or game code in its header.");

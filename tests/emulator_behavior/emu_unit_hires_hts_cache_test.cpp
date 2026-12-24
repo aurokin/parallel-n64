@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Reading a pack in GLideN64's .hts form in place, and the index file kept
-// beside it. Packs come from anywhere, so half of this is damaged input.
+// Reading a pack in GLideN64's .hts form in place, the index file kept beside
+// it, and unpacking the .htc form. Packs come from anywhere, so half of this is
+// damaged input.
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.hpp"
 
 #include <atomic>
@@ -154,6 +155,45 @@ Bytes make_cache(const std::vector<Texture> &textures, bool old_form = false)
 		append(data, offsets[i] | uint64_t(textures[i].formatsize) << 48);
 	}
 	return data;
+}
+
+// The .htc form: the same records, each after its key, in one gzip stream.
+Bytes make_compressed_cache(const std::vector<Texture> &textures, bool old_form = false)
+{
+	Bytes data;
+	if (!old_form)
+		append(data, uint32_t(0x08000000));
+	append(data, int32_t(0));
+	for (const auto &texture : textures)
+	{
+		append(data, texture.checksum);
+		append(data, texture.width);
+		append(data, texture.height);
+		append(data, texture.format);
+		append(data, uint16_t(texture.texture_format));
+		append(data, uint16_t(texture.pixel_type));
+		append(data, uint8_t(1));
+		if (!old_form)
+			append(data, texture.formatsize);
+		append(data, uint32_t(texture.pixels.size()));
+		data.insert(data.end(), texture.pixels.begin(), texture.pixels.end());
+	}
+	return data;
+}
+
+Bytes gzipped(const Bytes &bytes)
+{
+	z_stream stream = {};
+	check(deflateInit2(&stream, 6, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK, "deflateInit2");
+	Bytes out(deflateBound(&stream, uLong(bytes.size())));
+	stream.next_in = const_cast<uint8_t *>(bytes.data());
+	stream.avail_in = uInt(bytes.size());
+	stream.next_out = out.data();
+	stream.avail_out = uInt(out.size());
+	check(deflate(&stream, Z_FINISH) == Z_STREAM_END, "deflate");
+	out.resize(stream.total_out);
+	deflateEnd(&stream);
+	return out;
 }
 
 void test_reads_both_forms()
@@ -311,6 +351,105 @@ void test_index_file()
 	check(dir.files().size() == 1, "a folder that cannot be written changes nothing");
 }
 
+void test_unpacks_compressed_form()
+{
+	TempDir dir;
+	const auto textures = sample_textures();
+	const auto path = dir.path + "/pack.htc", unpacked = path + ".unpacked";
+	for (bool old_form : { false, true })
+	{
+		unlink(unpacked.c_str());
+		write_file(path, gzipped(make_compressed_cache(textures, old_form)));
+		for (const char *start : { "first", "second" })
+		{
+			ReplacementProvider provider;
+			check(provider.load_cache_dir(path), std::string("a .htc loads at the ") + start + " start");
+			provider.set_enabled(true);
+			ReplacementImage image;
+			check(provider.entry_count() == 3 && provider.has_phrb_compat_entries() &&
+			      provider.decode_rgba8(textures[0].checksum, old_form ? 0 : 3, &image) && image.rgba8 == four_pixels &&
+			      provider.decode_rgba8(textures[1].checksum, old_form ? 0 : 258, &image) && image.rgba8 == four_pixels,
+			      "with all its pixels");
+			check(provider.loaded_path() == path && provider.package_stats().front().path == path,
+			      "messages name the pack, not its unpacked copy");
+			check(dir.files().size() == 2, "one unpacked copy, no temporary file");
+		}
+	}
+
+	// Which copy a start used can be told from its count.
+	auto fewer = textures;
+	fewer.pop_back();
+	const auto count = [&]() {
+		ReplacementProvider provider;
+		check(provider.load_cache_dir(path), "the pack loads whatever lies beside it");
+		return provider.entry_count();
+	};
+	struct stat before;
+	check(stat(path.c_str(), &before) == 0, "stat");
+	write_file(path, gzipped(make_compressed_cache(fewer)));
+	const utimbuf later = { before.st_mtime + 10, before.st_mtime + 10 };
+	check(utime(path.c_str(), &later) == 0 && count() == 2, "a pack changed since is unpacked again");
+	const auto good = read_file(unpacked);
+	write_file(unpacked, Bytes(good.begin(), good.end() - 1));
+	check(count() == 2 && read_file(unpacked) == good, "an unpacked copy cut off is made again");
+
+	const auto abandoned = unpacked + ".1.tmp", in_use = unpacked + ".2.tmp";
+	write_file(abandoned, { 1 });
+	write_file(in_use, { 1 });
+	const utimbuf long_ago = { before.st_mtime - 7200, before.st_mtime - 7200 };
+	check(utime(abandoned.c_str(), &long_ago) == 0 && unlink(unpacked.c_str()) == 0 && count() == 2 &&
+	      access(abandoned.c_str(), F_OK) != 0 && access(in_use.c_str(), F_OK) == 0,
+	      "the rest of an unpacking that was cut short is removed, one in progress is not");
+
+	check(unlink(unpacked.c_str()) == 0 && mkdir(unpacked.c_str(), 0700) == 0, "a copy that cannot be replaced");
+	const size_t files = dir.files().size();
+	ReplacementProvider refused;
+	check(!refused.load_cache_dir(path) && refused.rejected_reason().find("cannot be replaced") != std::string::npos &&
+	      dir.files().size() == files, "says so and leaves no temporary file");
+	check(rmdir(unpacked.c_str()) == 0, "rmdir");
+
+	write_file(dir.path + "/pack.hts", make_cache(textures));
+	ReplacementProvider provider;
+	check(provider.load_cache_dir(dir.path) && provider.loaded_path() == dir.path + "/pack.hts" && provider.entry_count() == 3,
+	      "the .hts beside a .htc is read instead");
+}
+
+void test_rejects_damaged_compressed_form()
+{
+	TempDir dir;
+	const auto path = dir.path + "/pack.htc";
+	const auto rejected = [&](const Bytes &bytes, const std::string &what) {
+		write_file(path, bytes);
+		ReplacementProvider provider;
+		check(!provider.load_cache_dir(path) && !provider.rejected_reason().empty(), what + " is rejected with a reason");
+		check(dir.files().size() == 1, what + " leaves nothing behind");
+	};
+	const auto plain = make_compressed_cache(sample_textures());
+	const auto packed = gzipped(plain);
+	for (size_t size = 0; size < packed.size(); size++)
+		rejected(Bytes(packed.begin(), packed.begin() + std::ptrdiff_t(size)), "a .htc cut off at " + std::to_string(size));
+	const size_t first_end = 8 + 8 + 23 + four_pixels.size();
+	for (size_t size = 0; size < plain.size(); size++)
+		if (size != first_end && size != first_end + 8 + 23 + deflated(four_pixels).size())
+			rejected(gzipped(Bytes(plain.begin(), plain.begin() + std::ptrdiff_t(size))), "a stream that ends at " + std::to_string(size));
+	for (size_t at = 10; at < packed.size(); at++)
+	{
+		// The last byte before the checksum ends in padding, which means nothing.
+		if (at == packed.size() - 9)
+			continue;
+		auto bad = packed;
+		bad[at] ^= 0x10;
+		rejected(bad, "a .htc with byte " + std::to_string(at) + " changed");
+	}
+	auto huge = plain;
+	memset(huge.data() + 8 + 8 + 19, 0xff, 4);
+	rejected(gzipped(huge), "a texture of 4 GB");
+	std::vector<Texture> blank(17, { 1, 3, 1024, 1024, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, Bytes(4u << 20) });
+	for (size_t i = 0; i < blank.size(); i++)
+		blank[i].checksum += i;
+	rejected(gzipped(make_compressed_cache(blank)), "a small file that unpacks to 68 MB");
+}
+
 void test_cancel()
 {
 	TempDir dir;
@@ -319,6 +458,11 @@ void test_cancel()
 	const std::atomic<bool> cancel{ true };
 	const auto packages = load_hires_packages({ path }, &cancel);
 	check(!packages.provider && packages.status.rejected_path.empty(), "a cancelled read is neither a pack nor a fault");
+	const auto compressed = dir.path + "/pack.htc";
+	write_file(compressed, gzipped(make_compressed_cache(sample_textures())));
+	const auto unpacking = load_hires_packages({ compressed }, &cancel);
+	check(!unpacking.provider && unpacking.status.rejected_path.empty() && dir.files().size() == 2,
+	      "cancelled unpacking leaves nothing behind");
 }
 
 void test_package_beside_its_cache()
@@ -338,6 +482,8 @@ int main()
 	test_leaves_out_unusable_textures();
 	test_survives_damage();
 	test_index_file();
+	test_unpacks_compressed_form();
+	test_rejects_damaged_compressed_form();
 	test_cancel();
 	test_package_beside_its_cache();
 	std::cout << "emu_unit_hires_hts_cache_test: PASS\n";

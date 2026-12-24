@@ -52,8 +52,8 @@ its own rights.
   namespaces. Rice and Jabo do not hide each other; at draw time Rice wins
   before Jabo is tried, so cross-lane competition cannot be diagnosed this way.
 - `PARALLEL_RDP_HIRES_CACHE_PATH` overrides game scoping. It loads only the
-  named `.phrb` or `.hts` file, or the sorted top-level `*.phrb` files in the
-  named directory (its `*.hts` files when it has no `.phrb`). Any other path, including an extension-less file, logs
+  named `.phrb`, `.hts` or `.htc` file, or the sorted top-level `*.phrb` files in the
+  named directory (without any, its `*.hts` files, then its `*.htc` files). Any other path, including an extension-less file, logs
   `Hi-res replacement cache load failed` and renders native textures.
 - `tools/hts2phrb.py --cache <input>` converts these inputs offline:
   - GlideN64/GLideNHQ `.hts` or `.htc` caches, or a directory holding one.
@@ -145,10 +145,8 @@ then an unusable header identity, then “no pack”. Rejected packages, GPU sup
 memory pressure and read failures retain their independent memory diagnostics.
 
 Unconverted hints use the GLideN64 Name ident, even for code-selected carts:
-`<ident>_HIRESTEXTURES.htc` anywhere a `.hts` would be found, a matching
-`hires/<ident>/` containing HTC/PNG/DDS but no PHRB or HTS,
-`Mupen64plus/cache/<ident>_HIRESTEXTURES.htc`, or
-`Mupen64plus/hires_texture/<ident>/`, all below the system directory. The
+a matching `hires/<ident>/` containing PNG/DDS but no PHRB, HTS or HTC, or
+`Mupen64plus/hires_texture/<ident>/`, both below the system directory. The
 Mupen64plus locations are checked only at those exact paths, without listing them.
 These sources and punctuation near misses are never runtime inputs. An explicit
 `PARALLEL_RDP_HIRES_CACHE_PATH` bypasses this discovery and its hints.

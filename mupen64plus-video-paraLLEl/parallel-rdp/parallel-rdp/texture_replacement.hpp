@@ -459,6 +459,8 @@ private:
 	ReplacementLoadStatus load_package(const std::string &path, const std::atomic<bool> *cancel, std::string &reason);
 	static ReplacementLoadStatus parse_phrb(const std::string &path, ParsedPackage &out);
 	static ReplacementLoadStatus parse_hts(const std::string &path, const std::atomic<bool> *cancel, ParsedPackage &out);
+	// Leaves the unpacked copy of a .htc beside it, unless it is there already.
+	static ReplacementLoadStatus unpack_htc(const std::string &path, const std::atomic<bool> *cancel, std::string &reason);
 	static bool is_usable_hts_entry(const Entry &entry, uint64_t file_size);
 	static bool read_hts_index(const std::string &path, const HtsIdentity &pack, std::vector<Entry> &entries, size_t &left_out);
 	static void write_hts_index(const std::string &path, const HtsIdentity &pack, const std::vector<Entry> &entries, size_t left_out);

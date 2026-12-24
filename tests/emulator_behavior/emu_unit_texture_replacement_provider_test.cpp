@@ -1700,10 +1700,11 @@ int main()
 	write_legacy_htc(legacy_htc_path, legacy_checksum64, legacy_formatsize, 1, 1, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, legacy_blob);
 
 	ReplacementProvider legacy_provider;
-	check(!legacy_provider.load_cache_dir(legacy_htc_path),
-	      "provider should reject legacy HTC runtime inputs");
-	check(legacy_provider.entry_count() == 0,
-	      "provider should keep zero entries after rejecting legacy runtime inputs");
+	legacy_provider.set_enabled(true);
+	ReplacementImage legacy_image;
+	check(legacy_provider.load_cache_dir(legacy_htc_path) && legacy_provider.entry_count() == 1 &&
+	      legacy_provider.decode_rgba8(legacy_checksum64, legacy_formatsize, &legacy_image) &&
+	      legacy_image.rgba8 == legacy_blob, "provider should read a .htc as it is published");
 	remove_tree(legacy_cache_dir);
 
 	const std::string deferred_dir = make_temp_dir();

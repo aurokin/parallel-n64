@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #endif
 
@@ -111,6 +112,21 @@ bool remove_file(const std::string &path)
 {
 	return DeleteFileW(widen(path).c_str()) != 0;
 }
+
+bool free_space(const std::string &path, uint64_t &bytes)
+{
+	FileInfo info;
+	if (!file_info(path, info))
+		return false;
+	// The system wants a directory.
+	const std::string directory =
+		info.kind == FileInfo::Kind::Directory ? path : path.substr(0, path.find_last_of("/\\") + 1);
+	ULARGE_INTEGER available;
+	if (!GetDiskFreeSpaceExW(widen(directory).c_str(), &available, nullptr, nullptr))
+		return false;
+	bytes = available.QuadPart;
+	return true;
+}
 #else
 std::ifstream open_input(const std::string &path)
 {
@@ -162,6 +178,15 @@ bool rename_file(const std::string &from, const std::string &to)
 bool remove_file(const std::string &path)
 {
 	return remove(path.c_str()) == 0;
+}
+
+bool free_space(const std::string &path, uint64_t &bytes)
+{
+	struct statvfs disk;
+	if (statvfs(path.c_str(), &disk) != 0)
+		return false;
+	bytes = uint64_t(disk.f_bavail) * disk.f_frsize;
+	return true;
 }
 #endif
 

@@ -104,7 +104,9 @@ inline bool hires_ident_is_shared(const std::string &ident, const std::string &g
 // <GLideN64 name>_HIRESTEXTURES.hts, so it counts wherever it was extracted
 // below the root; in the game's directory any .hts counts. Caches load only
 // when the game has no .phrb: a package may be a curated copy of a cache lying
-// beside it, whose left-out pictures must not come back.
+// beside it, whose left-out pictures must not come back. The same goes for the
+// .htc form, which loads only when there is no .hts: packs come with both, and
+// a .htc has to be unpacked first.
 inline HiresPackageSelection select_hires_packages(const std::string &ident, const std::string &gliden_ident,
                                                    const std::vector<HiresListingEntry> &listing)
 {
@@ -117,7 +119,16 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 	const auto folded_gliden = hires_ascii_fold(gliden_ident, true);
 	const auto cache_stem = gliden + "_hirestextures";
 	const bool shared_name = hires_ident_is_shared(ident, gliden_ident);
-	std::vector<std::string> directory_packages, caches;
+	std::vector<std::string> directory_packages, caches, compressed_caches;
+	const auto is_cache = [](const std::string &file) {
+		return hires_has_suffix(file, ".hts") || hires_has_suffix(file, ".htc");
+	};
+	const auto is_named_cache = [&](const std::string &lower) {
+		return !gliden.empty() && (lower == cache_stem + ".hts" || lower == cache_stem + ".htc");
+	};
+	const auto cache_list = [&](const std::string &path) -> std::vector<std::string> & {
+		return hires_has_suffix(path, ".htc") ? compressed_caches : caches;
+	};
 	for (const auto &entry : listing)
 	{
 		const auto name = hires_path_filename(entry.path);
@@ -133,12 +144,10 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 			if (shared_name && !match)
 				result.different_game.push_back(path);
 			else
-				caches.push_back(path);
+				cache_list(path).push_back(path);
 		};
-		if (!entry.directory && !gliden.empty() && lower == cache_stem + ".hts")
+		if (!entry.directory && is_named_cache(lower))
 			add_cache(entry.path);
-		if (!entry.directory && !gliden.empty() && lower == cache_stem + ".htc")
-			result.unconverted.push_back(entry.path);
 
 		bool has_package = false, has_source = false, has_named_cache = false;
 		for (const auto &file : entry.files)
@@ -152,24 +161,18 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 				directory_packages.push_back(entry.path + "/" + file);
 				has_package = true;
 			}
-			else if (!gliden.empty() && hires_ascii_fold(base) == cache_stem + ".hts")
+			else if (is_named_cache(hires_ascii_fold(base)))
 			{
 				add_cache(entry.path + "/" + file);
 				has_named_cache = true;
 			}
-			else if (match && top_level && hires_has_suffix(base, ".hts"))
+			else if (match && top_level && is_cache(base))
 			{
-				caches.push_back(entry.path + "/" + file);
+				cache_list(file).push_back(entry.path + "/" + file);
 				has_package = true;
 			}
-			else if (!gliden.empty() && hires_ascii_fold(base) == cache_stem + ".htc")
-			{
-				result.unconverted.push_back(entry.path + "/" + file);
-				has_named_cache = true;
-			}
 			else
-				has_source = has_source || hires_has_suffix(base, ".htc") || hires_has_suffix(base, ".hts") ||
-				             hires_has_suffix(base, ".png") || hires_has_suffix(base, ".dds");
+				has_source = has_source || is_cache(base) || hires_has_suffix(base, ".png") || hires_has_suffix(base, ".dds");
 		}
 
 		if (match && phrb)
@@ -190,9 +193,10 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 	std::sort(result.paths.begin(), result.paths.end());
 	std::sort(directory_packages.begin(), directory_packages.end());
 	std::sort(caches.begin(), caches.end());
+	std::sort(compressed_caches.begin(), compressed_caches.end());
 	result.paths.insert(result.paths.end(), directory_packages.begin(), directory_packages.end());
 	if (result.paths.empty())
-		result.paths = std::move(caches);
+		result.paths = std::move(caches.empty() ? compressed_caches : caches);
 	std::sort(result.near_misses.begin(), result.near_misses.end());
 	std::sort(result.different_game.begin(), result.different_game.end());
 	std::sort(result.unconverted.begin(), result.unconverted.end());
@@ -200,9 +204,9 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 }
 
 // Where Mupen64Plus and other cores keep a game's pack: exact paths, never a
-// directory scan. The .hts loads when the hires directory has nothing for the
-// game; the others are only pointed out. The expected type lets the adapter
-// reject unrelated objects.
+// directory scan. The .hts, or without one the .htc, loads when the hires
+// directory has nothing for the game; the folder is only pointed out. The
+// expected type lets the adapter reject unrelated objects.
 inline std::vector<HiresListingEntry> hires_legacy_sources(const std::string &system_dir,
                                                          const std::string &gliden_ident)
 {

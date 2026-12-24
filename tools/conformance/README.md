@@ -38,6 +38,11 @@ How each suite reports, and what the decoder reads
   cells than the reference is an unfinished test, which fails.
 - `dillon` leaves `r30 = -1` when every case passed and the 1-based failing
   case number otherwise; the decoder reads the saved GPR.
+- `thar0` holds, for 30 instructions, a few thousand random operands and the
+  results a console wrote, all 64 bits of each register. Upstream publishes
+  data files; `build_thar0_roms.py` wraps each in a ROM that compares the
+  results itself and answers in `r30` as Dillon's do. Those ROMs do not set up
+  RDRAM, so they are for emulators only.
 - `systemtest` prints `Running <test>...` before every test, a
   `Test '<test>' ... failed` message per failure and a final
   `Finished in ...s. Base: Failed F of N tests` through its debug output
@@ -102,10 +107,11 @@ tools/conformance/fetch_test_roms.py                 # krom and dillon, about 19
 tools/conformance/build_n64_systemtest.sh            # needs rustup; add --install-toolchain
 tools/conformance/build_n64_systemtest.sh --variant systemtest.timing \
   --variant systemtest.cycle --variant systemtest.cop0hazard
+tools/conformance/build_thar0_roms.py --dest assets/conformance-roms/thar0
 ```
 
-Both write to `assets/conformance-roms/<suite>/` (ignored by git); pass
-`--dest DIR` to stage elsewhere. `krom_rdp` reference pictures are staged next
+The first two write to `assets/conformance-roms/<suite>/` (ignored by git);
+pass `--dest DIR` to stage elsewhere. `krom_rdp` reference pictures are staged next
 to their ROMs; a test whose ROM or reference is missing counts as not staged. A download or build whose sha256 differs from
 the manifest is an error. The systemtest build pins its nightly toolchain and
 nust64 version and remaps embedded source paths, so the ROM is identical on

@@ -37,7 +37,7 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_RUNNER = REPO / "build/ctest/tests/emulator_behavior/emu_run_test_rom"
 ENGINES = ("pure_interpreter", "cached_interpreter", "block_jit")
 # The suites that need no picture from the RDP, and the two ROMs in them that do.
-SUITES = ("krom", "dillon", "systemtest", "systemtest_timing")
+SUITES = ("krom", "dillon", "thar0", "systemtest", "systemtest_timing")
 NEEDS_RENDERER = ("krom.RDPTestCPU", "krom.RDPTestRSP")
 END_RE = re.compile(r"^end: (.+), frames (\d+), engine \w+, r30 (-?\d+), vi ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)$", re.M)
 

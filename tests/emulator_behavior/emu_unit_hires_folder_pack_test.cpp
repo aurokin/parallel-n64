@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
-// Packs that are folders of picture files: the PNG and BMP decoder, and which
+// Packs that are folders of picture files: the picture decoders, and which
 // file becomes which texture. Packs come from anywhere, so damaged files are
 // part of the job.
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_folder.hpp"
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_image_file.hpp"
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/texture_replacement.hpp"
+#include "support/hires_jpeg_samples.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -250,6 +253,133 @@ Bytes make_bmp(unsigned width, int height, unsigned bits, const Bytes &rows)
 	return out;
 }
 
+// How far the decoded texels are from the picture that the samples were made of.
+int jpeg_error(const Bytes &file, bool grey)
+{
+	detail::ImageFileInfo info;
+	Bytes rgba;
+	check(detail::decode_image_file(file, info, rgba) && info.format == detail::ImageFileFormat::Jpeg && !info.indexed &&
+	      info.width == 21 && info.height == 18 && rgba.size() == 21 * 18 * 4, "a JPEG decodes");
+	int error = 0;
+	for (int y = 0; y < 18; y++)
+		for (int x = 0; x < 21; x++)
+		{
+			const uint8_t *texel = &rgba[size_t(y * 21 + x) * 4];
+			const int red = 40 + 8 * x;
+			const int expected[4] = { red, grey ? red : 30 + 9 * y, grey ? red : 200 - 5 * x - 3 * y, 255 };
+			for (int c = 0; c < 4; c++)
+				error = std::max(error, std::abs(texel[c] - expected[c]));
+		}
+	return error;
+}
+
+void test_jpeg()
+{
+	// What libjpeg's own output is off by, and one more; halved colour is worst at the edges.
+	check(jpeg_error(JPEG_FULL_COLOUR, false) <= 4, "a JPEG with full colour and restart markers");
+	check(jpeg_error(JPEG_HALF_WIDTH_COLOUR, false) <= 5, "colour at half the width");
+	check(jpeg_error(JPEG_HALF_COLOUR, false) <= 9, "colour at half the size");
+	check(jpeg_error(JPEG_PROGRESSIVE, false) <= 9, "a progressive JPEG");
+	check(jpeg_error(JPEG_GREY, true) <= 1 && jpeg_error(JPEG_GREY_PROGRESSIVE, true) <= 1, "grey JPEGs");
+
+	detail::ImageFileInfo info;
+	Bytes out;
+	for (const auto *good : { &JPEG_FULL_COLOUR, &JPEG_HALF_COLOUR, &JPEG_PROGRESSIVE, &JPEG_GREY_PROGRESSIVE })
+	{
+		for (size_t size = 0; size < good->size(); size++)
+			check(!detail::decode_image_file(Bytes(good->begin(), good->begin() + std::ptrdiff_t(size)), info, out),
+			      "a JPEG cut off at " + std::to_string(size) + " bytes is refused");
+		for (size_t at = 0; at < good->size(); at++)
+			for (unsigned change = 1; change < 256; change += 6)
+			{
+				auto bad = *good;
+				bad[at] ^= uint8_t(change);
+				if (detail::decode_image_file(bad, info, out))
+					check(out.size() == size_t(info.width) * info.height * 4, "a decoded picture has its size");
+			}
+		// 16384 x 4096 texels in a file of some hundred bytes.
+		auto huge = *good;
+		for (size_t at = 2; at + 9 < huge.size(); at += 2 + size_t(huge[at + 2] << 8 | huge[at + 3]))
+			if (huge[at + 1] >= 0xc0 && huge[at + 1] <= 0xc2)
+			{
+				huge[at + 5] = 0x10;
+				huge[at + 7] = 0x40;
+				huge[at + 6] = huge[at + 8] = 0;
+				break;
+			}
+		check(detail::read_image_file_info(huge.data(), huge.size(), info) && info.width == 16384 &&
+		      !detail::decode_image_file(huge, info, out), "a JPEG that promises more than it can hold is refused");
+	}
+}
+
+Bytes make_dds(uint32_t width, uint32_t height, uint32_t format_flags, const std::string &code, const std::array<uint32_t, 4> &masks,
+               uint32_t pitch, const Bytes &data)
+{
+	Bytes out = { 'D', 'D', 'S', ' ' };
+	const auto le = [&](uint32_t value) {
+		for (unsigned i = 0; i < 4; i++)
+			out.push_back(uint8_t(value >> (8 * i)));
+	};
+	for (uint32_t value : { 124u, 0x1007u | (pitch ? 8u : 0u), height, width, pitch })
+		le(value);
+	while (out.size() < 76)
+		out.push_back(0);
+	le(32);
+	le(format_flags);
+	out.insert(out.end(), code.begin(), code.end());
+	le(code == std::string(4, 0) ? 32 : 0);
+	for (uint32_t mask : masks)
+		le(mask);
+	out.resize(128);
+	out.insert(out.end(), data.begin(), data.end());
+	return out;
+}
+
+void test_dds()
+{
+	const auto decode = [](const Bytes &file, uint32_t width, uint32_t height) {
+		detail::ImageFileInfo info;
+		Bytes out;
+		check(detail::decode_image_file(file, info, out) && info.format == detail::ImageFileFormat::Dds && info.width == width &&
+		      info.height == height && out.size() == size_t(width) * height * 4, "a DDS decodes");
+		for (size_t size = 0; size < file.size(); size++)
+			check(!detail::decode_image_file(Bytes(file.begin(), file.begin() + std::ptrdiff_t(size)), info, out), "a DDS cut off is refused");
+		detail::decode_image_file(file, info, out);
+		return out;
+	};
+	const auto first_row = [](const Bytes &rgba, unsigned texels) { return Bytes(rgba.begin(), rgba.begin() + texels * 4); };
+	// Red and blue; the first row takes colours 0 to 3, the others colour 0.
+	const Bytes red_blue = { 0x00, 0xf8, 0x1f, 0x00, 0xe4, 0, 0, 0 }, blue_red = { 0x1f, 0x00, 0x00, 0xf8, 0xe4, 0, 0, 0 };
+	const std::string none(4, 0);
+	const Bytes four = { 255, 0, 0, 255, 0, 0, 255, 255, 170, 0, 85, 255, 85, 0, 170, 255 };
+	check(first_row(decode(make_dds(4, 4, 4, "DXT1", {}, 0, red_blue), 4, 4), 4) == four, "DXT1 with four colours");
+	check(first_row(decode(make_dds(4, 4, 4, "DXT1", {}, 0, blue_red), 4, 4), 4) ==
+	      Bytes{ 0, 0, 255, 255, 255, 0, 0, 255, 127, 0, 127, 255, 0, 0, 0, 0 }, "DXT1 with three and a hole");
+	const auto with = [](Bytes alpha, const Bytes &colour) {
+		alpha.insert(alpha.end(), colour.begin(), colour.end());
+		return alpha;
+	};
+	auto expected = Bytes{ 0, 0, 255, 0, 255, 0, 0, 51, 85, 0, 170, 170, 170, 0, 85, 255 };
+	check(first_row(decode(make_dds(4, 4, 4, "DXT3", {}, 0, with({ 0x30, 0xfa, 0, 0, 0, 0, 0, 0 }, blue_red)), 4, 4), 4) == expected,
+	      "DXT3 always has four colours");
+	// Indices 0, 1, 2, 7 of eight levels, then of six and the two ends.
+	const Bytes levels = { 0x88, 0x0e, 0, 0, 0, 0 };
+	auto falling = levels, rising = levels;
+	falling.insert(falling.begin(), { 210, 0 });
+	rising.insert(rising.begin(), { 0, 100 });
+	const auto alphas = [&](const Bytes &block) {
+		const auto rgba = decode(make_dds(4, 4, 4, "DXT5", {}, 0, with(block, red_blue)), 4, 4);
+		return Bytes{ rgba[3], rgba[7], rgba[11], rgba[15] };
+	};
+	check(alphas(falling) == Bytes{ 210, 0, 180, 30 } && alphas(rising) == Bytes{ 0, 100, 20, 255 }, "DXT5 alpha in both forms");
+	const auto small = decode(make_dds(5, 1, 4, "DXT1", {}, 0, with(red_blue, blue_red)), 5, 1);
+	check(first_row(small, 4) == four && Bytes(small.begin() + 16, small.end()) == Bytes{ 0, 0, 255, 255 }, "a size that is no multiple of four");
+	check(decode(make_dds(1, 2, 0x41, none, { { 0xff0000, 0xff00, 0xff, 0xff000000u } }, 8, { 3, 2, 1, 4, 9, 9, 9, 9, 7, 6, 5, 8 }), 1, 2) ==
+	      Bytes{ 1, 2, 3, 4, 5, 6, 7, 8 }, "32-bit colour with padded rows");
+	check(decode(make_dds(1, 1, 0x40, none, { { 0x3ff, 0xffc00, 0x3ff00000, 0xc0000000u } }, 0, { 0xff, 0x03, 0, 0 }), 1, 1) ==
+	      Bytes{ 255, 0, 0, 255 }, "masks of other widths, and no alpha without its flag");
+}
+
 struct Pack
 {
 	fs::path parent, root;
@@ -366,6 +496,47 @@ void test_first_usable_file_wins()
 	check(Loaded(pack).texture(0xa, 0x200).size() == 2 * 2 * 4, "a folder is read where its name stands");
 }
 
+void test_md5_names()
+{
+	const std::string key = "0123456789ABCDEFfedcba9876543210";
+	const uint8_t md5[16] = { 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10 };
+	const auto other = [](char digit, const char *end) { return std::string(32, digit) + end; };
+	Pack pack;
+	pack.add("Maps/" + key + ".jpg", { 1, 2, 3 });
+	pack.add("Menu/" + key + ".JPG", JPEG_GREY);
+	pack.add("Weapons/" + key + ".png", encode_png(RGBA, 4, 4));
+	pack.add(other('a', ".dds"), make_dds(4, 4, 4, "DXT1", {}, 0, Bytes(8)));
+	pack.add(other('b', ".jpeg"), encode_png(RGBA, 1, 1));
+	pack.add(other('c', ".png"), make_bmp(4, 2, 24, Bytes(24)));
+	pack.add(other('d', " - Copy.png"), encode_png(RGBA, 4, 4));
+	pack.add(other('d', "0.png"), encode_png(RGBA, 4, 4));
+	pack.add(other('g', ".png"), encode_png(RGBA, 4, 4));
+	pack.add("GAME#0000000A#0#2_all.png", encode_png(RGBA, 4, 4));
+	const Loaded loaded(pack);
+	check(loaded.provider.entry_count() == 3 && loaded.provider.has_jabo_entries() && !loaded.provider.has_phrb_compat_entries(),
+	      "a folder with more MD5 names is a Project64 pack, whatever kind of picture its files are");
+	ReplacementResolution found;
+	ReplacementImage image;
+	check(loaded.provider.resolve_jabo_candidate(md5, &found) && found.meta.repl_w == 21 && found.meta.repl_h == 18, "found by its MD5");
+	const auto half = [&](unsigned from) {
+		uint64_t value = 0;
+		for (unsigned i = 0; i < 8; i++)
+			value |= uint64_t(md5[from + i]) << (8 * i);
+		return value;
+	};
+	check(loaded.provider.decode_rgba8_jabo(half(0), half(8), 0, &image) && image.rgba8.size() == 21 * 18 * 4,
+	      "the first usable file of a key is shown");
+
+	for (char c : { 'b', 'c', 'd', 'e' })
+		pack.add("GAME#0000000" + std::string(1, c) + "#0#2_all.png", encode_png(RGBA, 4, 4));
+	pack.add("GAME#00000010#0#2_all.png", JPEG_GREY);
+	pack.add("GAME#00000011#0#2_all.png", encode_png(RGBA, 4, 4));
+	pack.add("GAME#00000012#0#2_all.png", encode_png(RGBA, 4, 4));
+	const Loaded rice(pack);
+	check(rice.provider.entry_count() == 7 && !rice.provider.has_jabo_entries(),
+	      "with more Rice names it is a Rice pack, in which only PNG counts as PNG");
+}
+
 Bytes read_index(const fs::path &path)
 {
 	std::ifstream file(path, std::ios::binary);
@@ -443,7 +614,10 @@ int main()
 {
 	test_png_forms();
 	test_damaged_pictures();
+	test_jpeg();
+	test_dds();
 	test_names_and_kinds();
+	test_md5_names();
 	test_first_usable_file_wins();
 	test_index_file();
 	test_nothing_to_load();

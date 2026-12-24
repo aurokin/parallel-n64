@@ -164,13 +164,14 @@ static void hires_message_once(HiresMessage event, const char *text)
 // The files below a pack directory, which may hold a whole extracted archive.
 // Its texture folders can have tens of thousands of files that no rule names
 // one by one, so of the pictures only the first of each sort is kept: one of
-// this game, one of another game, one that is no game texture.
+// this game, one of another game, one of a Project64 pack, one that is no game
+// texture.
 static void read_hires_directory(const string &root, const string &below, unsigned depth, const string &game,
                                  vector<string> &files, const std::atomic<bool> *cancel)
 {
 	vector<string> names;
 	utf8::list_directory(root + "/" + below, names);
-	bool seen[3] = {};
+	bool seen[4] = {};
 	for (const auto &name : names)
 	{
 		if (cancel && *cancel)
@@ -179,9 +180,10 @@ static void read_hires_directory(const string &root, const string &below, unsign
 			continue;
 		const bool pack = detail::hires_has_suffix(name, ".phrb") || detail::hires_has_suffix(name, ".hts") ||
 		                  detail::hires_has_suffix(name, ".htc") || detail::hires_is_archive(name);
+		const bool md5 = detail::hires_is_md5_texture_name(name);
 		const bool texture = detail::hires_has_suffix(name, ".png") || detail::hires_has_suffix(name, ".dds") ||
-		                     detail::hires_has_suffix(name, ".bmp");
-		const unsigned sort = !detail::hires_is_texture_name(name) ? 2 : detail::hires_is_texture_name(name, game) ? 0 : 1;
+		                     detail::hires_has_suffix(name, ".bmp") || md5;
+		const unsigned sort = md5 ? 3 : !detail::hires_is_texture_name(name) ? 2 : detail::hires_is_texture_name(name, game) ? 0 : 1;
 		if (texture && seen[sort])
 			continue;
 		utf8::FileInfo info;
@@ -334,7 +336,7 @@ static void show_hires_status()
 		const char *override_path = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
 		const bool set_up = (override_path && *override_path) || !hires_selection.different_game.empty() ||
 		                    !hires_selection.near_misses.empty() || !hires_selection.unconverted.empty() ||
-		                    !hires_selection.archives.empty();
+		                    !hires_selection.archives.empty() || !hires_selection.unnamed.empty();
 		if (!set_up && !hires_enabled_live)
 			return;
 		if (override_path && *override_path)
@@ -346,8 +348,12 @@ static void show_hires_status()
 			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" was not loaded. This game's folder must be named \"%s\".",
 			              detail::hires_path_filename(hires_selection.near_misses.front()).c_str(), hires_ident.c_str());
 		else if (!hires_selection.unconverted.empty())
-			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. If the pack also comes as .hts, .htc or PNG files, use those; tools/hts2phrb.py converts others.",
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. If the pack also comes as .hts, .htc or picture files, use those; tools/hts2phrb.py converts others.",
 			              detail::hires_path_filename(hires_selection.unconverted.front()).c_str());
+		// Before the archives: one of them may be what this folder came out of.
+		else if (!hires_selection.unnamed.empty())
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" does not say which game it is for. If it is for this one, name its folder \"%s\".",
+			              detail::hires_path_filename(hires_selection.unnamed.front()).c_str(), hires_ident.c_str());
 		else if (!hires_selection.archives.empty())
 			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is still an archive. Extract it where it is and start the game again.",
 			              detail::hires_path_filename(hires_selection.archives.front()).c_str());

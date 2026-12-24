@@ -12,7 +12,7 @@ its own rights.
 ## Format Contract
 
 - The core reads packs as they are published, GLideN64 `.hts` and `.htc` caches
-  and folders of Rice-named pictures, as well as `.phrb` packages
+  folders of Rice-named pictures and Project64 packs, as well as `.phrb` packages
   ([ADR-0043](../docs/adr/0043-packs-are-read-as-they-are-published.md)). The
   "Use Texture Packs" core option is on by default. Below the frontend's system
   directory, the first of these places that has a pack for the game is used:
@@ -25,6 +25,10 @@ its own rights.
   4. a folder in `parallel-n64/hires/` with a picture named
      `<GLideN64 name>#<CRC>#...` up to six folders down, or a folder
      `parallel-n64/hires/<ident>/` with pictures named that way for any game;
+     and for Project64 packs, whose pictures are named by 32 hex digits, a folder
+     `<ident>` or `<GLideN64 name>` up to six folders down that holds them. One
+     whose folders do not have the ROM's name has to be renamed, or put into
+     `parallel-n64/hires/<ident>/`;
   5. `Mupen64plus/cache/<GLideN64 name>_HIRESTEXTURES.hts`, then `.htc`, then the
      folder `Mupen64plus/hires_texture/<GLideN64 name>/`.
   Matching is ASCII case-insensitive. Matching `.phrb` files load first in byte
@@ -38,7 +42,8 @@ its own rights.
   into `<pack>.htc.unpacked`, which is as large as the textures in it. Both
   files may be deleted at any time. The pack itself is never changed.
 - Folders of pictures are read by the rules under
-  [Loose PNG packs](#loose-png-packs), with `--loose-png-alpha full`.
+  [Loose PNG packs](#loose-png-packs), with `--loose-png-alpha full`, or
+  [Jabo packs](#jabo-packs) when most names are an MD5.
 - `<ident>` starts with the ROM header's 20-byte Name, stopped at the first
   NUL and trimmed of trailing spaces. Replace `:` and `/` with `-`, as GLideN64
   does: `Turok 3: Shadow of O` becomes `Turok 3- Shadow of O` and
@@ -103,12 +108,12 @@ its own rights.
 
 ## Install And Load Diagnostics
 
-A pack that is a `.hts`, a `.htc` or a folder of PNG files needs no conversion:
+A pack that is a `.hts`, a `.htc` or a folder of pictures needs no conversion:
 extract it into `<system>/parallel-n64/hires/` and start the game.
 Archives themselves are not read; a message names one that seems meant for the
 game.
 
-For other forms, extract the pack and run the converter with your ROM and the
+For Glide64 `.dat` packs, extract the pack and run the converter with your ROM and the
 frontend's system directory:
 
 ```sh

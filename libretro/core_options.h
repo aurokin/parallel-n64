@@ -145,7 +145,7 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       "Use Texture Packs",
       NULL,
       "Replaces game textures with those of an installed pack. Extract a pack (.hts, .htc, .phrb or a "
-      "folder of PNG files) in the system folder under parallel-n64/hires. Other packs must be converted first. "
+      "folder of pictures) in the system folder under parallel-n64/hires. Glide64 .dat packs must be converted first. "
       "Nothing changes when no pack is installed.",
       NULL,
       "textures",

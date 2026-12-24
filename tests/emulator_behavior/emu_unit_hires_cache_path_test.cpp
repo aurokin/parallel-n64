@@ -119,6 +119,30 @@ int main(int argc, char **argv)
 		{ "/hires/Stadium", true, { "POKEMON STADIUM 2#0123ABCD#0#2_all.png" } } });
 	check(stadium_pictures.paths.empty() && stadium_pictures.different_game.size() == 1,
 	      "pictures under a name two games share are reported, never loaded for the Japanese one");
+	// Project64 packs: the ROM's name is on a folder, in the archive or given by the player.
+	const std::string md5 = "0123456789abcdef0123456789ABCDEF";
+	const HiresListingEntry project64 = { "/hires/HD textures v2", true, { "Paper Mario/Maps/" + md5 + ".png", "Paper Mario/Menu/" + md5 + ".JPG" } };
+	const HiresListingEntry unnamed_project64 = { "/hires/HD textures v3", true, { "Maps/" + md5 + ".png" } };
+	const HiresListingEntry placed_project64 = { "/hires/PAPER MARIO", true, { "HD textures v3/Maps/" + md5 + ".dds" } };
+	check(cache_paths({ project64, unnamed_project64, placed_project64 }) == Paths{ "/hires/HD textures v2/Paper Mario", "/hires/PAPER MARIO" },
+	      "a folder with the game's name and MD5-named pictures loads wherever it lies");
+	check(cache_paths({ { "/hires/PAPER MARIO", true, { md5 + " - Copy.png", md5 + "0.png", md5 + ".bmp" } } }).empty(),
+	      "other names are no textures");
+	const auto unnamed_packs = [](const std::vector<HiresListingEntry> &entries) {
+		return select_hires_packages("PAPER MARIO", "PAPER MARIO", entries).unnamed;
+	};
+	check(unnamed_packs({ unnamed_project64 }) == Paths{ unnamed_project64.path } && unnamed_packs({ project64 }).empty() &&
+	      unnamed_packs({ unnamed_project64, other_pictures }).empty() && unnamed_packs({ unnamed_project64, loose }).empty(),
+	      "one that names no game is pointed out where no other pack is installed");
+	check(unnamed_packs({ unnamed_project64, { "/hires/HD textures v3.zip", false, {} }, { "/hires/Paper Mario HD.7z", false, {} },
+	                      { "/hires/readme.txt", false, {} }, { "/hires/notes", true, { "readme.txt" } } }) == Paths{ unnamed_project64.path },
+	      "the archive it came from and other files are no packs");
+	check(unnamed_packs({ unnamed_project64, { "/hires/other.phrb", false, {} } }).empty() &&
+	      unnamed_packs({ unnamed_project64, { "/hires/ZELDA", true, { "pack.phrb" } } }).empty(), "packages are");
+	const auto stadium_project64 = select_hires_packages("CP2J", "POKEMON STADIUM 2", {
+		{ "/hires/pack", true, { "POKEMON STADIUM 2/" + md5 + ".png" } } });
+	check(stadium_project64.paths.empty() && stadium_project64.different_game.size() == 1,
+	      "a folder under a name two games share is reported, never loaded for the Japanese one");
 	const auto other_stadium = select_hires_packages("CP2J", "POKEMON STADIUM 2", {
 		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.hts", false, {} } });
 	check(other_stadium.paths.empty() && other_stadium.different_game.size() == 1,

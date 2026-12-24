@@ -2448,6 +2448,8 @@ void ReplacementProvider::finish_cache_entries(const std::string &path, std::vec
 	for (auto &entry : entries)
 	{
 		entry.source_path = path;
+		if (entry.is_jabo)
+			continue;
 		entry.sampled_low32 = uint32_t(entry.checksum64);
 		entry.sampled_palette_crc = uint32_t(entry.checksum64 >> 32u);
 		entry.is_runtime_family_compat = true;
@@ -2494,19 +2496,31 @@ bool read_file(const std::string &path, size_t most, std::vector<uint8_t> &out)
 bool read_picture_size(const std::string &path, detail::ImageFileInfo &info)
 {
 	std::vector<uint8_t> start;
-	return read_file(path, detail::IMAGE_FILE_HEADER_BYTES, start) &&
-	       detail::read_image_file_info(start.data(), start.size(), info);
+	if (!read_file(path, detail::IMAGE_FILE_HEADER_BYTES, start))
+		return false;
+	return detail::read_image_file_info(start.data(), start.size(), info) ||
+	       (detail::JpegDecoder::is_jpeg(start.data(), start.size()) && read_file(path, SIZE_MAX, start) &&
+	        detail::read_image_file_info(start.data(), start.size(), info));
+}
+
+// Whether a picture is of a kind the converter takes under such a name too.
+bool is_picture_of_its_pack(const detail::ImageFileInfo &info, bool is_jabo, bool indexed)
+{
+	using Format = detail::ImageFileFormat;
+	return info.indexed == indexed &&
+	       (is_jabo ? info.format != Format::Bmp : info.format == Format::Png || info.format == Format::Bmp);
 }
 
 // No size for a picture that cannot be used.
 FolderIndexRecord read_folder_texture_size(const std::string &root, const detail::FolderTexture &texture)
 {
 	detail::ImageFileInfo picture, alpha;
-	if (!read_picture_size(root + "/" + texture.file, picture) || picture.indexed != texture.indexed ||
-	    uint64_t(picture.width) * picture.height < 4)
+	if (!read_picture_size(root + "/" + texture.file, picture) ||
+	    !is_picture_of_its_pack(picture, texture.is_jabo, texture.indexed) ||
+	    (!texture.is_jabo && uint64_t(picture.width) * picture.height < 4))
 		return {};
 	if (!texture.alpha.empty() &&
-	    (!read_picture_size(root + "/" + texture.alpha, alpha) || alpha.indexed ||
+	    (!read_picture_size(root + "/" + texture.alpha, alpha) || !is_picture_of_its_pack(alpha, false, false) ||
 	     alpha.width != picture.width || alpha.height != picture.height))
 		return {};
 	return { picture.width, picture.height };
@@ -2597,17 +2611,19 @@ ReplacementLoadStatus ReplacementProvider::parse_folder(const std::string &path,
 
 	std::vector<Entry> entries;
 	std::vector<std::array<size_t, 2>> names;
-	std::set<std::pair<uint64_t, uint16_t>> taken;
+	std::set<std::tuple<uint64_t, uint64_t, uint16_t>> taken;
 	out.strings.reset(new std::string);
 	for (size_t i = 0; i < sizes.size(); i++)
 	{
 		const auto &texture = folder.textures[i];
 		// The first usable picture of a key counts.
-		if (!sizes[i].width || !taken.insert({ texture.checksum64, texture.formatsize }).second)
+		if (!sizes[i].width || !taken.insert(std::make_tuple(texture.checksum64, texture.selector_checksum64, texture.formatsize)).second)
 			continue;
 		Entry entry = {};
 		entry.source_path = path;
+		entry.is_jabo = texture.is_jabo;
 		entry.checksum64 = texture.checksum64;
+		entry.selector_checksum64 = texture.selector_checksum64;
 		entry.formatsize = texture.formatsize;
 		entry.width = sizes[i].width;
 		entry.height = sizes[i].height;
@@ -2646,7 +2662,8 @@ bool ReplacementProvider::read_folder_texture(const Entry &entry, std::vector<ui
 	detail::ImageFileInfo info;
 	if (!read_file(entry.source_path + "/" + entry.file, SIZE_MAX, file) || !detail::decode_image_file(file, info, pixels))
 		return false;
-	if (info.width != entry.width || info.height != entry.height || info.indexed != (entry.texture_format == GL_COLOR_INDEX))
+	if (info.width != entry.width || info.height != entry.height ||
+	    !is_picture_of_its_pack(info, entry.is_jabo, entry.texture_format == GL_COLOR_INDEX))
 	{
 		// Replaced under its old name since the sizes were noted: the next start reads them again.
 		utf8::remove_file(pack_index_path(entry.source_path));

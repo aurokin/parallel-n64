@@ -1322,6 +1322,7 @@ add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 # zeroed device.
 set(AUDIO_BACKEND_SOURCES
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/audio_libretro/audio_backend_libretro.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/audio_libretro/audio_record.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/audio_resampler.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/sinc_resampler.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/nearest_resampler.c"

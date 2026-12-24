@@ -24,6 +24,10 @@
 
 #include <stddef.h>
 
+/* The one rate the frontend is told for the whole session; the DAC's output
+ * is resampled to it (ADR-0028, amendment of 2026-12-16). */
+enum { AUDIO_RATE = 44100 };
+
 void init_audio_libretro(unsigned max_frames);
 void deinit_audio_libretro(void);
 

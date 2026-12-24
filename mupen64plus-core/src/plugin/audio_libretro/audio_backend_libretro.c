@@ -27,6 +27,7 @@
 #include "main/rom.h"
 #include "plugin/plugin.h"
 #include "plugin/audio_libretro/audio_plugin.h"
+#include "plugin/audio_libretro/audio_record.h"
 #include "ri/ri_controller.h"
 #include "vi/vi_controller.h"
 
@@ -127,6 +128,7 @@ static void aiDacrateChanged(void *user_data, unsigned int frequency, unsigned i
    CountsPerSecond = VI_INTR_TIME * 60 /* TODO/FIXME - dehardcode */;
    CountsPerByte   = CountsPerSecond / BytesPerSecond;
    set_idle_decay();
+   audio_record('R', frequency, bits, NULL, 0);
 
 #if 0
    printf("CountsPerByte: %d, GameFreq: %d\n", CountsPerByte, GameFreq);
@@ -154,7 +156,7 @@ void set_audio_format_via_libretro(void* user_data,
 /* The most guest frames one pass through the resampler takes. */
 static size_t max_input_frames(void)
 {
-   const double ratio = 44100.0 / GameFreq;
+   const double ratio = (double)AUDIO_RATE / GameFreq;
    return (GameFreq > 44100) ? MAX_AUDIO_FRAMES : (size_t)(MAX_AUDIO_FRAMES / ratio - 1);
 }
 
@@ -168,13 +170,14 @@ static void resample_and_send(size_t frames)
    data.data_in      = audio_in_buffer_float;
    data.data_out     = audio_out_buffer_float;
    data.input_frames = frames;
-   data.ratio        = 44100.0 / GameFreq;
+   data.ratio        = (double)AUDIO_RATE / GameFreq;
 
    resampler->process(resampler_audio_data, &data);
    convert_float_to_s16(audio_out_buffer_s16, audio_out_buffer_float, data.output_frames * 2);
 
    out                    = audio_out_buffer_s16;
 
+   audio_record('O', (uint32_t)data.output_frames, 0, out, data.output_frames);
    if (count_delivery) { offered += data.output_frames; ++batches; }
    while (data.output_frames)
    {
@@ -202,6 +205,7 @@ static void aiLenChanged(void* user_data, const void* buffer, size_t size)
       p[i + 1] ^= p[i + 3];
    }
 
+   audio_record('G', (uint32_t)frames, (uint32_t)(p - (uint8_t*)g_dev.ri.rdram.dram), raw_data, frames);
    idle_handed += frames;
    while (frames)
    {
@@ -255,6 +259,7 @@ void audio_frame_end_libretro(double fps, int ai_busy)
    if (frames > (size_t)(4 * per_frame))
       frames = (size_t)(4 * per_frame);
    idle_owed -= (double)frames;
+   audio_record('I', (uint32_t)frames, 0, NULL, 0);
    if (idle_mode == AUDIO_IDLE_SILENCE)
       idle_held[0] = idle_held[1] = 0.0f;
 

@@ -186,7 +186,12 @@ public:
       if (event_used)
       {
          a.bind(event);
-         call((const void *)be.env.interrupt);
+         const Label out = a.new_label();
+         call((const void *)be.env.event);
+         a.test(x86::rax, x86::rax);
+         a.jz(out);
+         a.jmp(x86::rax);
+         a.bind(out);
          a.jmp(x86::r14);
       }
       if (be.env.check_source)

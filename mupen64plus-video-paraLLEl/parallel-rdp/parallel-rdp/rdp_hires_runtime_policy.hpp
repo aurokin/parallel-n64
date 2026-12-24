@@ -71,8 +71,10 @@ inline std::string hires_path_filename(const std::string &path)
 	return path.substr(path.find_last_of("/\\") + 1);
 }
 
-// I/O supplies existing regular files/directories and immediate regular-file
-// children only. No filesystem operations occur in the selection policy.
+// I/O supplies existing regular files/directories and the regular files below
+// each directory, named relative to it ("cache/x.hts"), HIRES_LISTING_DEPTH
+// levels down. No filesystem operations occur in the selection policy.
+constexpr unsigned HIRES_LISTING_DEPTH = 3;
 struct HiresListingEntry
 {
 	std::string path;
@@ -88,6 +90,21 @@ struct HiresPackageSelection
 	std::vector<std::string> unconverted;
 };
 
+// These two Japanese games have a western game's name in their header, so a pack
+// named after it is for the other game unless it lies in this one's directory.
+inline bool hires_ident_is_shared(const std::string &ident, const std::string &gliden_ident)
+{
+	return (ident == "CPSJ" || ident == "CP2J") && hires_ascii_fold(gliden_ident) != hires_ascii_fold(ident);
+}
+
+// Which files are this game's packs, in load order: a later one wins a key.
+//
+// A .phrb belongs to a game by its own name or its directory's, <ident>. A
+// GLideN64 cache carries the game's name in the file name GLideN64 gives it,
+// <GLideN64 name>_HIRESTEXTURES.hts, so it counts wherever it was extracted
+// below the root; in the game's directory any .hts counts. Caches load only
+// when the game has no .phrb: a package may be a curated copy of a cache lying
+// beside it, whose left-out pictures must not come back.
 inline HiresPackageSelection select_hires_packages(const std::string &ident, const std::string &gliden_ident,
                                                    const std::vector<HiresListingEntry> &listing)
 {
@@ -98,8 +115,9 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 	const auto gliden = hires_ascii_fold(gliden_ident);
 	const auto folded = hires_ascii_fold(ident, true);
 	const auto folded_gliden = hires_ascii_fold(gliden_ident, true);
-	const bool shared_name = (ident == "CPSJ" || ident == "CP2J") && gliden != exact;
-	std::vector<std::string> directory_packages;
+	const auto cache_stem = gliden + "_hirestextures";
+	const bool shared_name = hires_ident_is_shared(ident, gliden_ident);
+	std::vector<std::string> directory_packages, caches;
 	for (const auto &entry : listing)
 	{
 		const auto name = hires_path_filename(entry.path);
@@ -107,61 +125,84 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 			continue;
 		const auto lower = hires_ascii_fold(name);
 		const bool phrb = !entry.directory && hires_has_suffix(name, ".phrb");
-		const auto label = phrb ? name.substr(0, name.size() - 5) : name;
-		const bool match = hires_ascii_fold(label) == exact;
-		if (entry.directory || phrb)
+		const auto label = hires_ascii_fold(phrb ? name.substr(0, name.size() - 5) : name);
+		const bool match = label == exact;
+
+		const auto add_cache = [&](const std::string &path) {
+			// The name fits two games; lying in this game's directory settles it.
+			if (shared_name && !match)
+				result.different_game.push_back(path);
+			else
+				caches.push_back(path);
+		};
+		if (!entry.directory && !gliden.empty() && lower == cache_stem + ".hts")
+			add_cache(entry.path);
+		if (!entry.directory && !gliden.empty() && lower == cache_stem + ".htc")
+			result.unconverted.push_back(entry.path);
+
+		bool has_package = false, has_source = false, has_named_cache = false;
+		for (const auto &file : entry.files)
 		{
-			if (match)
+			const auto base = hires_path_filename(file);
+			if (base.empty() || file[0] == '.')
+				continue;
+			const bool top_level = base.size() == file.size();
+			if (match && top_level && hires_has_suffix(base, ".phrb"))
 			{
-				if (phrb)
-					result.paths.push_back(entry.path);
-				else
-					for (const auto &file : entry.files)
-						if (!file.empty() && file[0] != '.' && hires_has_suffix(file, ".phrb"))
-							directory_packages.push_back(entry.path + "/" + file);
+				directory_packages.push_back(entry.path + "/" + file);
+				has_package = true;
+			}
+			else if (!gliden.empty() && hires_ascii_fold(base) == cache_stem + ".hts")
+			{
+				add_cache(entry.path + "/" + file);
+				has_named_cache = true;
+			}
+			else if (match && top_level && hires_has_suffix(base, ".hts"))
+			{
+				caches.push_back(entry.path + "/" + file);
+				has_package = true;
+			}
+			else if (!gliden.empty() && hires_ascii_fold(base) == cache_stem + ".htc")
+			{
+				result.unconverted.push_back(entry.path + "/" + file);
+				has_named_cache = true;
 			}
 			else
-			{
-				const auto folded_near = hires_ascii_fold(label, true);
-				if (shared_name && !gliden.empty() &&
-				    (hires_ascii_fold(label) == gliden || (!folded_near.empty() && folded_near == folded_gliden)))
-					result.different_game.push_back(entry.path);
-				else if ((!folded_near.empty() && (folded_near == folded || folded_near == folded_gliden)) ||
-				         (!gliden.empty() && hires_ascii_fold(label) == gliden))
-					result.near_misses.push_back(entry.path);
-			}
+				has_source = has_source || hires_has_suffix(base, ".htc") || hires_has_suffix(base, ".hts") ||
+				             hires_has_suffix(base, ".png") || hires_has_suffix(base, ".dds");
 		}
-		if (gliden.empty())
-			continue;
-		if (!entry.directory &&
-		    (lower == gliden + "_hirestextures.hts" || lower == gliden + "_hirestextures.htc"))
-			result.unconverted.push_back(entry.path);
-		if (entry.directory && lower == gliden)
+
+		if (match && phrb)
+			result.paths.push_back(entry.path);
+		if (!match && !has_named_cache && (entry.directory || phrb))
 		{
-			bool has_phrb = false, has_source = false;
-			for (const auto &file : entry.files)
-			{
-				if (file.empty() || file[0] == '.')
-					continue;
-				has_phrb |= hires_has_suffix(file, ".phrb");
-				has_source |= hires_has_suffix(file, ".hts") || hires_has_suffix(file, ".htc") ||
-				              hires_has_suffix(file, ".png") || hires_has_suffix(file, ".dds");
-			}
-			if (!has_phrb && has_source)
-				result.unconverted.push_back(entry.path);
+			const auto folded_near = hires_ascii_fold(label, true);
+			if (shared_name && !gliden.empty() &&
+			    (label == gliden || (!folded_near.empty() && folded_near == folded_gliden)))
+				result.different_game.push_back(entry.path);
+			else if ((!folded_near.empty() && (folded_near == folded || folded_near == folded_gliden)) ||
+			         (!gliden.empty() && label == gliden))
+				result.near_misses.push_back(entry.path);
 		}
+		if (entry.directory && !gliden.empty() && label == gliden && !has_package && !has_named_cache && has_source)
+			result.unconverted.push_back(entry.path);
 	}
 	std::sort(result.paths.begin(), result.paths.end());
 	std::sort(directory_packages.begin(), directory_packages.end());
+	std::sort(caches.begin(), caches.end());
 	result.paths.insert(result.paths.end(), directory_packages.begin(), directory_packages.end());
+	if (result.paths.empty())
+		result.paths = std::move(caches);
 	std::sort(result.near_misses.begin(), result.near_misses.end());
 	std::sort(result.different_game.begin(), result.different_game.end());
 	std::sort(result.unconverted.begin(), result.unconverted.end());
 	return result;
 }
 
-// Legacy locations are exact diagnostic probes, never a directory scan or
-// runtime input. The expected type lets the adapter reject unrelated objects.
+// Where Mupen64Plus and other cores keep a game's pack: exact paths, never a
+// directory scan. The .hts loads when the hires directory has nothing for the
+// game; the others are only pointed out. The expected type lets the adapter
+// reject unrelated objects.
 inline std::vector<HiresListingEntry> hires_legacy_sources(const std::string &system_dir,
                                                          const std::string &gliden_ident)
 {

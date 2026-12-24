@@ -321,6 +321,12 @@ m64p_error main_init(void)
    /* set some other core parameters based on the config file values */
    if (count_per_op <= 0)
       count_per_op = 2;
+   /* Full speed: the RSP takes no time (machine_time_apply). */
+   if (ROM_PARAMS.full_speed_count_per_op && !g_dev.sp.timeslice)
+   {
+      count_per_op = ROM_PARAMS.full_speed_count_per_op;
+      DebugMessage(M64MSG_INFO, "CountPerOp set to %u at full speed.", count_per_op);
+   }
    if (cpu_time_settings.requested)
       DebugMessage(M64MSG_INFO, "CPU time: model; R4300Emulator %u%s, CountPerOp %u ignored.",
             emumode, emumode == asked_emumode ? "" : " (the engine asked for does not charge it)",

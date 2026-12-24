@@ -12,7 +12,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   Games that draw a lot slow down more with it: against 0.2.0, Yakouchuu II
   shows about a quarter fewer new pictures a second, Perfect Dark and Nintama
   Rantarou about a fifth, Ocarina of Time and South Park Rally about a tenth,
-  most others about the same. Full speed, the default, is unchanged.
+  most others about the same. This does not affect full speed, the default.
 - **Jet Force Gemini** no longer stops with N64 speed after you load a state from
   a game started at full speed. States saved with older versions work too.
 - **Nintama Rantarou 64** can no longer stop with N64 speed when its sound and

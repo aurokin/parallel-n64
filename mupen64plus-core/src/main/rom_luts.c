@@ -370,6 +370,14 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
    { "NYW", 1 }, /* Harvest Moon 64 */
 };
 
+/* Titles that drop pictures at full speed because the emulated CPU is charged too
+ * much time, with a lower charge that was checked in play: scenes, movement and
+ * sound keep their length. N64 speed keeps the charges of the tables above
+ * (main_init). An ID covers every retail region and revision of a title. */
+static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
+   { "", 0 }, /* End: no title */
+};
+
 static const uint64_t lut_cpop[][2] = {
    { 0xD52FE29D8EA6A759ULL, 1 }, /* Donchan Puzzle Hanabi de Doon! (J) [ALECK64] */
    { 0x6D9D1FE484D10BEAULL, 1 }, /* Eleven Beat - World Tournament (J) [ALECK64] */

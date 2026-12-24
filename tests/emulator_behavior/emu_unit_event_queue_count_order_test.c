@@ -21,6 +21,7 @@
  * each event's master time against the Count it is listed at. */
 
 #include "main/device.h"
+#include "plugin/plugin.h"
 #include "main/master_clock.h"
 #include "main/scheduler.h"
 #include "r4300/cp0_private.h"
@@ -93,6 +94,7 @@ void vi_restart(struct vi_controller *vi)
  * the clock has not seen. The RSP is brought up to that Count and, while its
  * task runs, asks for the next wake. */
 static uint32_t slice_wake_ran;
+rsp_plugin_functions rsp;
 void rsp_slice_event(struct rsp_core *sp)
 {
    COUNT += slice_wake_ran;

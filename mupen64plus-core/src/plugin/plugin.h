@@ -105,12 +105,26 @@ typedef struct _rsp_plugin_functions
 	 * instruction waits are spent, so it issues on the next one. NULL when
 	 * the plugin cannot. */
 	unsigned (*runPrivate)(unsigned instructions);
+	/* runSlice, after which the plugin may run further than it was granted, as
+	 * long as nobody can tell: DMEM, the PC and the register file are then
+	 * those of a later clock until settle puts them back to the last one
+	 * granted. NULL when the plugin cannot (settle too). getState settles. */
+	void (*runSliceAhead)(unsigned instructions);
+	void (*settle)(void);
 	/* Chooses what runSlice and runPrivate count: RSP clocks under the
 	 * pipeline model of rsp/rsp_timing.h, or one per instruction. */
 	void (*setStallTiming)(int enabled);
 } rsp_plugin_functions;
 
 extern rsp_plugin_functions rsp;
+
+/* Undoes what the RSP plugin has run beyond its last grant (`settle` above),
+ * granting nothing. */
+static inline void rsp_settle(void)
+{
+   if (rsp.settle)
+      rsp.settle();
+}
 
 #endif
 

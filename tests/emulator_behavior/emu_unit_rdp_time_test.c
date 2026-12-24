@@ -73,7 +73,9 @@ void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
 unsigned int vi_field_count(const struct vi_controller *vi) { (void)vi; return FIELD; }
 void poweron_fb(struct fb *fb) { (void)fb; }
 void mi_repeat_mode_changed(struct r4300_core *r4300) { (void)r4300; }
+rsp_plugin_functions rsp;
 void rsp_sync(struct rsp_core *sp) { (void)sp; }
+void rsp_sync_registers(struct rsp_core *sp) { (void)sp; }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void rsp_interrupt_event(struct rsp_core *sp) { (void)sp; }
 void rsp_slice_event(struct rsp_core *sp) { (void)sp; }

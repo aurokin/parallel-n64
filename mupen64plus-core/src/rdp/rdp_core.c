@@ -146,7 +146,7 @@ int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value)
     struct rdp_core* dp = (struct rdp_core*)opaque;
     uint32_t reg        = DPC_REG(address);
 
-    rsp_sync(dp->sp);
+    rsp_sync_registers(dp->sp);
     if (reg == DPC_CLOCK_REG)
     {
         cp0_update_count();

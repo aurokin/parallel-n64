@@ -12,6 +12,7 @@
  * AArch64 new_dynarec delivery path in interrupt.c. */
 
 #include "main/device.h"
+#include "plugin/plugin.h"
 #include "r4300/cp0_private.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
@@ -77,6 +78,7 @@ void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
+rsp_plugin_functions rsp;
 void rsp_sync(struct rsp_core *sp) { (void)sp; }
 void rsp_slice_event(struct rsp_core *sp) { (void)sp; }
 void rsp_interrupt_event(struct rsp_core *sp) { (void)sp; }

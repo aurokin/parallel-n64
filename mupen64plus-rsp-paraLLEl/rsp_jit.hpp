@@ -78,6 +78,9 @@ public:
 	void set_budgeted(bool enabled);
 	// Budgeted code charges pipeline stalls (rsp/rsp_timing.h) while set.
 	void set_stalls(bool enabled);
+	// With stall timing: whether a private run could issue all of the block at
+	// the state's PC.
+	bool next_block_private();
 	rsp_timing *get_timing();
 
 	CPUState &get_state()

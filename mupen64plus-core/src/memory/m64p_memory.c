@@ -30,6 +30,7 @@
 #include "../r4300/new_dynarec/new_dynarec.h"
 #include "../r4300/r4300_core.h"
 
+#include "../plugin/plugin.h"
 #include "../rdp/rdp_core.h"
 #include "../rsp/rsp_core.h"
 
@@ -1878,6 +1879,11 @@ uint32_t *fast_mem_access(uint32_t address)
    else if (address >= UINT32_C(0x10000000))
       return (uint32_t*)((uint8_t*)g_dev.pi.cart_rom.rom + address - UINT32_C(0x10000000));
    else if ((address & UINT32_C(0xffffe000)) == UINT32_C(0x04000000))
+   {
+      /* The CPU goes to SP memory for code; sync_after_private keeps the RSP
+       * from running ahead as long as it stays there. */
+      rsp_settle();
       return (uint32_t*)((uint8_t*)g_dev.sp.mem + (address & UINT32_C(0x1ffc)));
+   }
    return NULL;
 }

@@ -31,7 +31,9 @@
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "plugin/plugin.h"
+#include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
+#include "r4300/tlb.h"
 #include "../rdp/rdp_core.h"
 #include "../ri/ri_controller.h"
 #include "../ri/safe_rdram.h"
@@ -313,6 +315,7 @@ void poweron_rsp(struct rsp_core* sp)
 {
     struct rsp_arch_state plugin_state;
 
+    rsp_settle();
     memset(sp->mem, 0, SP_MEM_SIZE);
     if (sp->timeslice && rsp.imemChanged) rsp.imemChanged();
     memset(sp->regs, 0, SP_REGS_COUNT*sizeof(uint32_t));
@@ -361,7 +364,7 @@ int read_rsp_regs(void* opaque, uint32_t address, uint32_t* value)
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t reg        = RSP_REG(address);
 
-    rsp_sync(sp);
+    rsp_sync_registers(sp);
     *value = (reg < SP_REGS_COUNT) ? sp->regs[reg] : 0u;
 
     if (reg == SP_STATUS_REG)
@@ -511,6 +514,29 @@ static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
           (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
 }
 
+/* Code in SP memory (a boot program beside an RSP task) is fetched without a
+ * sync, so the RSP may not be ahead while the CPU runs there. On the way in
+ * fast_mem_access settles it; the dynarec does not go through that, so with it
+ * the RSP is never ahead. */
+static int cpu_may_fetch_from_sp_memory(void)
+{
+    uint32_t pc = *r4300_pc();
+
+    if (r4300emu == CORE_DYNAREC)
+        return 1;
+    if ((pc & 0xc0000000) != 0x80000000)
+    {
+        /* Only a look: virtual_to_physical_address raises the refill
+         * exception for a page without an entry. The CPU raises it when it
+         * gets there, and does not fetch. */
+        const uint32_t page = tlb_LUT_r[pc >> 12];
+        if (!page)
+            return 0;
+        pc = (page & 0xfffff000) | (pc & 0xfff);
+    }
+    return (pc & 0x1fffe000) == 0x04000000;
+}
+
 /* Grants the RSP the clocks that have passed. Four ticks per architectural
  * Count and three per RSP clock; retain thirds across observation points.
  * An instruction takes one clock, or with sp->stalls as many as its
@@ -529,7 +555,10 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
     sp->last_count = now;
     if (!budget) return;
     uint32_t mi = sp->r4300->mi.regs[MI_INTR_REG];
-    rsp.runSlice(budget);
+    if (rsp.runSliceAhead && !cpu_may_fetch_from_sp_memory())
+        rsp.runSliceAhead(budget);
+    else
+        rsp.runSlice(budget);
     if (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) {
         sp->active = 0;
         remove_event(RSP_SLICE_INT);
@@ -545,6 +574,13 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
 struct rsp_slice_stats rsp_slice_stats;
 
 void rsp_sync(struct rsp_core *sp)
+{
+    ++rsp_slice_stats.syncs;
+    sync_after_private(sp, 0);
+    rsp_settle();
+}
+
+void rsp_sync_registers(struct rsp_core *sp)
 {
     ++rsp_slice_stats.syncs;
     sync_after_private(sp, 0);

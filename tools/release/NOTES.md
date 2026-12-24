@@ -13,6 +13,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   shows about a quarter fewer new pictures a second, Perfect Dark and Nintama
   Rantarou about a fifth, Ocarina of Time and South Park Rally about a tenth,
   most others about the same. This does not affect full speed, the default.
+- **Perfect Dark (Japan)** no longer freezes a few seconds after it starts.
 - **Jet Force Gemini** no longer stops with N64 speed after you load a state from
   a game started at full speed. States saved with older versions work too.
 - **Nintama Rantarou 64** can no longer stop with N64 speed when its sound and

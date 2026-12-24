@@ -1613,6 +1613,16 @@ static unsigned frames, reference_frames;
 static int trace_cases;
 static void frame_watchdog(void)
 {
+   /* The cost model can charge one uncached read more than such a short field.
+    * The next VI event is then queued overdue, behind the marker of the Count
+    * wrap, and would stay there until Count has wrapped: a case that needs
+    * this defence ran 300 million instructions. Queue it ahead instead. */
+   if (current.vi_period && (int32_t)(g_cp0_regs[CP0_COUNT_REG] - g_dev.vi.next_vi) > 0)
+   {
+      g_dev.vi.next_vi = g_cp0_regs[CP0_COUNT_REG] + current.vi_period;
+      remove_event(VI_INT);
+      add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
+   }
    if (++frames >= current.frame_limit)
       cpu_harness_stop();
 }

@@ -3740,7 +3740,8 @@ void Renderer::flush_queues(const PictureDraw *picture)
 		if (fb.depth_write_pending)
 			fb_effects.tracker.add_target(fb.depth_addr, get_byte_size_for_bound_depth_framebuffer(), TextureSize::Bpp16);
 		fb_effects.tracker.add_target(fb.addr, get_byte_size_for_bound_color_framebuffer(),
-		                              fb.fmt == FBFormat::RGBA8888 ? TextureSize::Bpp32 : TextureSize::Bpp16);
+		                              fb.fmt == FBFormat::RGBA8888 ? TextureSize::Bpp32 :
+		                              fb.fmt == FBFormat::I8 ? TextureSize::Bpp8 : TextureSize::Bpp16);
 	}
 
 	begin_new_context();
@@ -3763,6 +3764,12 @@ bool Renderer::should_render_upscaled() const
 {
 	if (caps.upscaled_domain)
 	{
+		// A draw that samples an off-screen picture takes its upscaled samples
+		// (ADR-0045), so every picture a tile can hold is worth them.
+		if (fb_effects.supported &&
+		    (fb.fmt == FBFormat::RGBA5551 || fb.fmt == FBFormat::RGBA8888 || fb.fmt == FBFormat::I8))
+			return true;
+
 		// A heuristic. There is no point to render upscaled for purely off-screen passes.
 		// We should ideally only upscale the final pass which hits screen.
 		// From a heuristic point-of-view we expect only 16-bit/32-bit frame buffers to be relevant,

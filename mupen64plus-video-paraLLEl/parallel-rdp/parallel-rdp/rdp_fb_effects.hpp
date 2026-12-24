@@ -133,9 +133,11 @@ private:
 		uint32_t begin, end; // equal: unused
 		TextureSize pixel_size;
 	};
-	// Double and triple buffers in colour and depth, and room for pictures the
-	// game sets aside. A picture that drops out is only drawn natively.
-	std::array<Target, 16> targets{};
+	// Double and triple buffers in colour and depth, pictures the game sets
+	// aside, and every small off-screen pass of a frame or two: these must not
+	// push the main picture out, or an effect would change between sharp and
+	// native from frame to frame.
+	std::array<Target, 64> targets{};
 	// TMEM words (8 bytes) that may hold a picture's texels.
 	std::bitset<512> words;
 

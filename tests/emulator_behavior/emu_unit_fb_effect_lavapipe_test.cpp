@@ -11,6 +11,11 @@
 //
 // - One-to-one copies in copy mode, point sampled and bilinear, snapped and
 //   unsnapped, through a mirroring tile, and as 8-bit texels through a palette.
+// - A picture narrower than a screen, and pictures of 8-bit and 32-bit pixels.
+// - A depth image, a strip loaded as one block, a strip drawn as a triangle,
+//   and strips whose load and draw are in different submissions.
+// - A savestate loaded between a strip's load and its draw brings its own TMEM:
+//   the draw shows that, and nothing of the picture.
 // - A picture magnified in strips equals the same picture magnified in taller
 //   strips: no seams.
 // - Pixels the CPU wrote after the picture was drawn are the native ones, and
@@ -23,6 +28,7 @@
 #include "rdp_device.hpp"
 #include "context.hpp"
 #include "device.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -40,7 +46,10 @@ constexpr size_t RDRAM_SIZE = 8 * 1024 * 1024;
 constexpr unsigned FB_WIDTH = 320, FB_HEIGHT = 240;
 constexpr uint32_t FB_BYTES = FB_WIDTH * FB_HEIGHT * 2;
 constexpr uint32_t PICTURE = 0x100000, COPY = 0x180000, MARKER = 0x200000, TLUT = 0x280000;
-constexpr uint32_t RGBA = 0, CI = 2, B8 = 1, B16 = 2;
+constexpr uint32_t NARROW = 0x2a0000, BYTES = 0x2c0000, DEPTH = 0x300000, WIDE = 0x340000;
+constexpr uint32_t RGBA = 0, CI = 2, I = 4, B8 = 1, B16 = 2, B32 = 3;
+constexpr unsigned TMEM_BYTES = 4096;
+constexpr uint16_t STATE_TEXEL = 0x5b5b; // fills the TMEM of Way::LoadedState's savestate
 constexpr unsigned STRIP = 6; // 320 16-bit texels a line: six lines fill 3840 bytes of TMEM
 
 unsigned failures;
@@ -86,18 +95,25 @@ struct Rdp
 
 enum class Cycle : uint32_t { One = 0, Copy = 2, Fill = 3 };
 
-void set_target(const Rdp &rdp, uint32_t addr)
+struct Image
+{
+	uint32_t addr = PICTURE;
+	uint32_t width = FB_WIDTH;
+	uint32_t size = B16;
+};
+
+void set_target(const Rdp &rdp, const Image &image)
 {
 	rdp({ 0x27u << 24, 0 });
-	rdp({ (0x3fu << 24) | (RGBA << 21) | (B16 << 19) | (FB_WIDTH - 1), addr });
-	rdp({ 0x2du << 24, (FB_WIDTH << 14) | (FB_HEIGHT << 2) });
+	rdp({ (0x3fu << 24) | ((image.size == B8 ? I : RGBA) << 21) | (image.size << 19) | (image.width - 1), image.addr });
+	rdp({ 0x2du << 24, (image.width << 14) | (FB_HEIGHT << 2) });
 }
 
-void set_modes(const Rdp &rdp, Cycle cycle, bool bilinear, bool tlut)
+void set_modes(const Rdp &rdp, Cycle cycle, bool bilinear, bool tlut, uint32_t blend_and_depth = 0)
 {
 	rdp({ 0x27u << 24, 0 });
 	rdp({ (0x2fu << 24) | (uint32_t(cycle) << 20) | (tlut ? 1u << 15 : 0u) | (bilinear ? 1u << 13 : 0u) |
-	      (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
+	      (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), blend_and_depth });
 }
 
 // Both cycles output one combiner input: TEXEL0 (1) or PRIMITIVE (3).
@@ -108,24 +124,33 @@ void set_combine(const Rdp &rdp, uint32_t input)
 	      (input << 6) | (7u << 3) | input });
 }
 
-void clear(const Rdp &rdp, uint32_t addr)
+void clear(const Rdp &rdp, const Image &image, uint32_t color = 0x00010001)
 {
-	set_target(rdp, addr);
+	set_target(rdp, image);
 	set_modes(rdp, Cycle::Fill, false, false);
-	rdp({ 0x37u << 24, 0x00010001 });
-	rdp({ (0x36u << 24) | ((FB_WIDTH - 1) << 14) | ((FB_HEIGHT - 1) << 2), 0 });
+	rdp({ 0x37u << 24, image.size == B16 ? color : 0u });
+	rdp({ (0x36u << 24) | ((image.width - 1) << 14) | ((FB_HEIGHT - 1) << 2), 0 });
 }
 
-void draw_picture(const Rdp &rdp)
+void draw_picture(const Rdp &rdp, const Image &image, bool with_depth = false)
 {
-	clear(rdp, PICTURE);
-	set_modes(rdp, Cycle::One, false, false);
+	if (with_depth)
+	{
+		clear(rdp, { DEPTH }, 0xfffcfffc);
+		rdp({ 0x3eu << 24, DEPTH });
+	}
+	clear(rdp, image);
+	// Each triangle writes one depth, and none is tested.
+	constexpr uint32_t DEPTH_WRITE = 1u << 5, PRIMITIVE_DEPTH = 1u << 2;
+	set_modes(rdp, Cycle::One, false, false, with_depth ? DEPTH_WRITE | PRIMITIVE_DEPTH : 0);
 	set_combine(rdp, 3);
 	const auto fp = [](double v) { return uint32_t(int32_t(v * 65536.0)); };
 	for (unsigned i = 0; i < 24; i++)
 	{
 		rdp({ 0x27u << 24, 0 });
 		rdp({ 0x3au << 24, ((40 + i * 8) << 24) | ((255 - i * 9) << 16) | ((i * 53 % 256) << 8) | 0xff });
+		if (with_depth)
+			rdp({ 0x2eu << 24, (0x7000 - i * 0x400) << 16 });
 		// Left-major, one straight right edge.
 		const double x = 4 + i * 12.3;
 		const uint32_t top = 4 * (4 + i * 3) + (i & 3), bottom = 4 * (200 + i);
@@ -133,6 +158,16 @@ void draw_picture(const Rdp &rdp)
 		      fp(x), fp(0.123 + i * 0.011) });
 	}
 }
+
+// How a strip gets from the picture into the copy.
+enum class Way
+{
+	Rectangle,
+	Triangle,       // one that covers the strip
+	Block,          // loaded with LoadBlock
+	OtherSubmission, // the load is submitted before the draw is recorded
+	LoadedState      // a savestate replaces TMEM between the load and the draw
+};
 
 struct Copy
 {
@@ -143,11 +178,13 @@ struct Copy
 	unsigned overlap = 0;   // texel lines it loads past them, for the filter
 	bool palette = false;   // 8-bit texels, two a pixel, through a palette
 	bool mirror = false;    // the second half of a period of 32
+	Image source = {};
+	Way way = Way::Rectangle;
 };
 
 void copy_picture(const Rdp &rdp, const Copy &c)
 {
-	clear(rdp, COPY);
+	clear(rdp, { COPY });
 	set_modes(rdp, c.cycle, c.bilinear, c.palette);
 	set_combine(rdp, 1);
 	if (c.palette)
@@ -157,9 +194,12 @@ void copy_picture(const Rdp &rdp, const Copy &c)
 		rdp({ 0x26u << 24, 0 });
 		rdp({ 0x30u << 24, (6u << 24) | (255u << 14) });
 	}
-	const unsigned width = c.palette || c.mirror ? 32 : FB_WIDTH; // texels of the picture a line loads
-	const uint32_t line = width * 2 / 8;
-	const uint32_t load_size = B16, tile_size = c.palette ? B8 : B16, fmt = c.palette ? CI : RGBA;
+	// Texels of the picture a line loads.
+	const unsigned width = c.palette || c.mirror || c.source.size == B32 ? 32 : c.source.width;
+	const bool bytes = c.source.size == B8;
+	const uint32_t line = width * (bytes ? 1 : 2) / 8;
+	const uint32_t load_size = c.source.size, tile_size = c.palette ? B8 : load_size;
+	const uint32_t fmt = c.palette ? CI : bytes ? I : RGBA;
 	const unsigned strips = FB_HEIGHT / c.zoom / c.strip;
 	for (unsigned i = 0; i < strips; i++)
 	{
@@ -167,16 +207,41 @@ void copy_picture(const Rdp &rdp, const Copy &c)
 		if (last >= FB_HEIGHT)
 			break;
 		rdp({ 0x27u << 24, 0 });
-		rdp({ (0x3du << 24) | (RGBA << 21) | (load_size << 19) | (FB_WIDTH - 1), PICTURE });
-		rdp({ (0x35u << 24) | (RGBA << 21) | (load_size << 19) | (line << 9), 7u << 24 });
+		// A block starts at the image's address, and the load tile's line would
+		// come on top of the one its dxt makes.
+		const bool block = c.way == Way::Block;
+		const uint32_t skipped = block ? first * line * 8 : 0, load_line = block ? 0 : line;
+		rdp({ (0x3du << 24) | (RGBA << 21) | (load_size << 19) | (c.source.width - 1), c.source.addr + skipped });
+		rdp({ (0x35u << 24) | (RGBA << 21) | (load_size << 19) | (load_line << 9), 7u << 24 });
 		rdp({ 0x26u << 24, 0 });
-		rdp({ (0x34u << 24) | (first << 2), (7u << 24) | ((width - 1) << 14) | (last << 2) });
+		if (block)
+			rdp({ 0x33u << 24, (7u << 24) | ((width * (last - first + 1) - 1) << 12) | (2048 / line) });
+		else
+			rdp({ (0x34u << 24) | (first << 2), (7u << 24) | ((width - 1) << 14) | (last << 2) });
 		const uint32_t wrap = c.mirror ? (1u << 8) | (5u << 4) : (1u << 9) | (1u << 19);
 		rdp({ (0x35u << 24) | (fmt << 21) | (tile_size << 19) | (line << 9), wrap });
 		const unsigned texels = c.palette ? width * 2 : width;
 		rdp({ (0x32u << 24) | (first << 2), ((texels - 1) << 14) | (last << 2) });
+		if (c.way == Way::OtherSubmission)
+			rdp.wait();
+		if (c.way == Way::LoadedState)
+		{
+			std::vector<uint8_t> state(CommandProcessor::live_state_size);
+			rdp.cp.save_live_state(state.data());
+			std::fill(state.end() - TMEM_BYTES, state.end(), STATE_TEXEL & 0xff);
+			rdp.cp.load_live_state(state.data());
+		}
+		if (c.way == Way::Triangle)
+		{
+			// Both edges upright. S and T are s10.5 in the upper halves; T grows
+			// down the major edge.
+			const uint32_t bottom = (first + c.strip) * 4, one = 1u << 5;
+			rdp({ (0x0au << 24) | (1u << 23) | bottom, (bottom << 16) | (first * 4), width << 16, 0, 0, 0, width << 16, 0,
+			      first << 5, 0, one << 16, 0, 0, 0, 0, 0, one, 0, one, 0, 0, 0, 0, 0 });
+			continue;
+		}
 		const bool whole = c.cycle == Cycle::Copy; // copy rectangles include their last pixel
-		const unsigned xl = (c.mirror || c.palette ? 32 : FB_WIDTH) - whole;
+		const unsigned xl = width - whole;
 		const unsigned yl = (first + c.strip) * c.zoom - whole;
 		const uint32_t s = c.mirror ? 32u << 5 : 0u;
 		const uint32_t dsdx = (whole ? 4096 : 1024) * (c.palette ? 2 : 1) / c.zoom;
@@ -257,7 +322,14 @@ unsigned compare(const Samples &got, unsigned x_end, unsigned y_end, const Sourc
 	// The scanout cuts a few columns and rows off at the borders.
 	for (unsigned y = 4 * k; y < (y_end - 4) * k; y++)
 		for (unsigned x = 10 * k; x < (x_end == FB_WIDTH ? x_end - 10 : x_end) * k; x++)
-			wrong += !same(got.at(x, y), want(int(x), int(y)));
+		{
+			const RDP::RGBA is = got.at(x, y), wanted = want(int(x), int(y));
+			if (same(is, wanted))
+				continue;
+			if (!wrong++)
+				printf("first difference at sample %u, %u: %02x%02x%02x, not %02x%02x%02x\n", x, y, is.r, is.g, is.b,
+				       wanted.r, wanted.g, wanted.b);
+		}
 	return wrong;
 }
 
@@ -311,13 +383,21 @@ const NamedCopy copies[] = {
 	{ "bilinear", { Cycle::One, true }, FB_WIDTH },
 	{ "mirrored", { Cycle::One, false, 1, STRIP, 0, false, true }, 32 },
 	{ "palette", { Cycle::One, false, 1, STRIP, 0, true }, 32 },
+	{ "narrow picture", { Cycle::One, false, 1, STRIP, 0, false, false, { NARROW, 64, B16 } }, 64 },
+	{ "8-bit picture", { Cycle::One, false, 1, STRIP, 0, false, false, { BYTES, FB_WIDTH, B8 } }, FB_WIDTH },
+	{ "32-bit picture", { Cycle::One, false, 1, STRIP, 0, false, false, { WIDE, FB_WIDTH, B32 } }, 32 },
+	{ "depth image", { Cycle::One, false, 1, STRIP, 0, false, false, { DEPTH } }, FB_WIDTH },
+	{ "block", { Cycle::One, false, 1, STRIP, 0, false, false, { NARROW, 64, B16 }, Way::Block }, 64 },
+	{ "triangle", { Cycle::One, false, 1, STRIP, 0, false, false, {}, Way::Triangle }, FB_WIDTH },
+	{ "other submission", { Cycle::One, false, 1, STRIP, 0, false, false, {}, Way::OtherSubmission }, FB_WIDTH },
+	{ "loaded state", { Cycle::One, false, 1, STRIP, 0, false, false, {}, Way::LoadedState }, FB_WIDTH },
 	{ "magnified", { Cycle::One, true, 4, 4, 1 }, FB_WIDTH },
 };
 
-// The palette turns a texel's byte into itself, in red and green.
 // A 5-bit colour as scanned out.
 uint8_t from_5_bits(unsigned c) { return uint8_t(c << 3); }
 
+// The palette turns a texel's byte into itself, in red and green.
 uint16_t palette_entry(unsigned i) { return uint16_t(((i >> 3) << 11) | ((i & 31) << 6) | 1); }
 
 void run(uint8_t *rdram, unsigned scale, CommandProcessorFlags flags, bool effects, bool native_tex_rect,
@@ -335,9 +415,14 @@ void run(uint8_t *rdram, unsigned scale, CommandProcessorFlags flags, bool effec
 	const std::string at = " " + std::to_string(scale) + "x" + (native_tex_rect ? " snapped" : "") +
 	                       (effects ? "" : " off");
 
+	// The renderer lowers a scale that the device's limits do not fit. Lavapipe
+	// keeps 8x only with the test build's fit override, which the .8x test sets.
+	if (cp.get_scaling_factor() != scale)
+		return fail("the device renders at " + std::to_string(cp.get_scaling_factor()) + "x, not at" + at);
+
 	if (scale == 1)
 	{
-		clear(rdp, MARKER);
+		clear(rdp, { MARKER });
 		rdp({ 0x37u << 24, 0xffffffff });
 		rdp({ (0x36u << 24) | (299u << 14) | (199u << 2), (40u << 14) | (40u << 2) });
 		rdp.wait();
@@ -352,11 +437,19 @@ void run(uint8_t *rdram, unsigned scale, CommandProcessorFlags flags, bool effec
 		origin_y = int(p / w) - 40;
 	}
 
-	draw_picture(rdp);
+	// The same triangles, cut off at 64 pixels, in 32 bits, and as bytes: red in
+	// even columns, green in odd ones.
+	draw_picture(rdp, { NARROW, 64, B16 });
+	draw_picture(rdp, { BYTES, FB_WIDTH, B8 });
+	draw_picture(rdp, { WIDE, FB_WIDTH, B32 });
+	draw_picture(rdp, {}, true);
 	rdp.wait();
 	const Samples picture = read_samples(cp, PICTURE, scale);
 	if (scale > 1 && count_detail(picture, FB_WIDTH - 10) < 1000)
 		fail("the picture has no detail between native pixels" + at);
+	const Samples depth = read_samples(cp, DEPTH, scale);
+	if (scale > 1 && count_detail(depth, FB_WIDTH - 10) < 1000)
+		fail("the depth image has no detail between native pixels" + at);
 
 	size_t index = 0;
 	const auto check_rdram = [&](const std::string &name) {
@@ -397,9 +490,14 @@ void run(uint8_t *rdram, unsigned scale, CommandProcessorFlags flags, bool effec
 			continue;
 		}
 		expect_same(c.name + at, compare(got, c.width, 200, [&](int x, int y) {
+			if (c.copy.way == Way::LoadedState)
+				return RDP::RGBA{ from_5_bits(STATE_TEXEL >> 11), from_5_bits((STATE_TEXEL >> 6) & 31),
+				                  from_5_bits((STATE_TEXEL >> 1) & 31), 0xff };
 			if (c.copy.mirror)
 				return picture.at(32 * k - 1 - x, y);
-			RDP::RGBA p = picture.at(x, y);
+			RDP::RGBA p = (c.copy.source.addr == DEPTH ? depth : picture).at(x, y);
+			if (c.copy.source.size == B8)
+				p.r = p.g = p.b = (x / k) & 1 ? p.g : p.r; // the byte each column stores
 			if (c.copy.palette)
 			{
 				const unsigned high = (p.r & 0xf8u) | (p.g >> 5); // the pixel's first byte

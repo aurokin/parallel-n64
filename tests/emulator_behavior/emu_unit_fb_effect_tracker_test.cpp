@@ -96,6 +96,12 @@ int main()
 	check(tracker.load(tile_load(PICTURE + 100 * 640, 0), 640, true) == int32_t(TextureSize::Bpp16),
 	      "a short pass does not shrink its picture");
 
+	// Many small pictures drawn after the main one do not push it out.
+	constexpr uint32_t SMALL = 0x200000, SMALL_BYTES = 64 * 64 * 2;
+	for (uint32_t i = 0; i < 48; i++)
+		tracker.add_target(SMALL + i * SMALL_BYTES, SMALL_BYTES, TextureSize::Bpp16);
+	check(tracker.reads_target(tile_load(PICTURE + 6 * 640, 0)), "the picture after 48 small ones");
+
 	tracker.forget_tmem();
 	check(!tracker.any_live(), "a loaded state has no picture in TMEM");
 	return failures != 0;

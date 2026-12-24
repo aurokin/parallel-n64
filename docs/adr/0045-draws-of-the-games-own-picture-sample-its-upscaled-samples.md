@@ -48,11 +48,18 @@ and its byte-identical off state stay.
 5. **Only the upscaled pass uses it.** The native pass, RDRAM and every image at
    1x do not change. It is also off with the ubershader and with super-sampled
    readback. A tile with a replacement keeps the replacement.
-6. **No frame waits.** The two programs are built in the background at the first
+6. **Every picture a tile can hold is drawn upscaled**: 16-bit and 32-bit colour
+   and 8-bit targets of any width. Up to now only targets at least 256 pixels
+   wide were, as nothing could show the samples of a smaller one: a character's
+   portrait, a shadow or a coverage image.
+7. **No frame waits.** The two programs are built in the background at the first
    load that reads a picture; until they are ready, draws are native.
-7. **Switch.** `PARALLEL_RDP_FB_EFFECTS=1` turns it on. It is off by default until
+8. **Switch.** `PARALLEL_RDP_FB_EFFECTS=1` turns it on. It is off by default until
    the pass criterion below is met. Off, nothing changes: the programs of all other
    draws are byte-identical to those before this change.
+
+With a texture pack the presented picture shows the pack's art, and now its copies
+do too. Before, a pause menu drew the room behind it in the original textures.
 
 A blur made by the texture filter alone is N times narrower than on the console,
 because the filter runs between fine texels. Effects that blend pictures or shift
@@ -72,7 +79,7 @@ before the default is on:
 
 ## Not covered
 
-- Pictures drawn into targets below 256 pixels wide or into 8-bit targets are not
-  rendered upscaled, so draws that sample them stay native.
+- 4-bit and 16-bit IA targets are not rendered upscaled, so draws that sample them
+  stay native.
 - Pictures the CPU processes before it draws them stay native, by decision 2.
 - Perspective-corrected texture rectangles stay native.

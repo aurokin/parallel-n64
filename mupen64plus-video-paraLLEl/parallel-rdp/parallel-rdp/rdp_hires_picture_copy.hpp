@@ -14,8 +14,8 @@ namespace RDP
 {
 namespace detail
 {
-// The renderer upscales no colour image narrower than this
-// (Renderer::should_render_upscaled), so no narrower picture can be replaced.
+// No narrower colour image counts as a screen (Renderer::should_render_upscaled),
+// so no narrower picture is replaced.
 // A pack image is at least as large as the texture it replaces: a pack
 // without a 16-bit image this wide has no picture to offer.
 constexpr uint32_t HIRES_PICTURE_MIN_WIDTH = 256;

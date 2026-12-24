@@ -15,6 +15,7 @@
 #include "m64p_plugin.h"
 #include "plugin/plugin.h"
 #include "rsp/rsp_state.h"
+#include "rsp_dpc_stub.h"
 #include "rsp/rsp_timing.h"
 
 extern "C"
@@ -58,7 +59,7 @@ static uint32_t *const imem = sp_memory + 0x1000 / 4;
 
 static unsigned submissions;
 static void check_interrupts(void) {}
-static void submit_rdp(void) { ++submissions; }
+static void write_dpc(uint32_t reg, uint32_t value) { submissions += rsp_dpc_stub_write(&info, reg, value); }
 
 static void fail(const char *what)
 {
@@ -83,7 +84,7 @@ static void initiate()
 	for (unsigned i = 0; i < sizeof(slots) / sizeof(slots[0]); i++)
 		*slots[i] = &regs[i];
 	info.CheckInterrupts = check_interrupts;
-	info.ProcessRdpList = submit_rdp;
+	info.WriteDpc = write_dpc;
 	cxd4InitiateRSP(info, nullptr);
 	parallelRSPInitiateRSP(info, nullptr);
 }

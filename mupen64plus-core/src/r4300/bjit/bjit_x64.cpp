@@ -5,7 +5,8 @@
  *         addressed from it by a 32-bit displacement
  *   r15   RDRAM
  *   r14   where a block jumps to leave
- *   ebp   in a costed block, the virtual address of a mapped access
+ *   rbp   scratch out of line in a costed block: a stub's address, the
+ *         virtual address of a mapped access
  *   r12d  a branch's condition, r13d a register jump's target: both must
  *         survive the delay slot, which may call the interpreter
  *   rax, rcx, rdx are scratch; rsi, rdi and r8-r11 hold the register
@@ -88,6 +89,9 @@ struct Backend
    /* cost_fetch and cost_data behind a stub that keeps every register the
     * block may have in use (build_cost_stub). */
    void *cost_fetch_stub = nullptr, *cost_data_stub = nullptr;
+   /* What a block's loads and stores have in common and seldom need
+    * (BlockEmitter::guard_stub, mapped_stub), by store, unaligned and size. */
+   void *guard_stubs[2][4] = {}, *mapped_stubs[2][2][4] = {};
 };
 
 Backend *backend;
@@ -211,6 +215,76 @@ public:
       }
    }
 
+   /* A load or store at eax, with ecx its page index, whose bank's handler is
+    * not the plain one: carry set if it may go on inline (guard_check).
+    * Keeps eax; rcx and rdx go. */
+   void guard_stub(bool store, unsigned size)
+   {
+      const Label clean = a.new_label(), refused = a.new_label();
+      guard_check(store, size, clean, refused);
+      a.bind(refused);
+      a.clc();
+      a.ret();
+      a.bind(clean);
+      a.stc();
+      a.ret();
+   }
+
+   /* The same in a costed block that translates mapped accesses, with rcx the
+    * bjit_insn: translate() and the cost of the access, which the model looks
+    * up by the virtual address. Zero set: paid for, the physical address, kseg0
+    * form, in eax. Carry set: not mapped, but it may go on inline, eax as it
+    * was. Neither: the interpreter's instruction. rcx, rdx and rbp go. */
+   void mapped_stub(bool store, bool unaligned, unsigned size)
+   {
+      const x86::Gp eax = x86::eax, ecx = x86::ecx, rcx = x86::rcx, edx = x86::edx, rdx = x86::rdx;
+      const Label slow = a.new_label(), guarded = a.new_label(), marked = a.new_label(), clean = a.new_label(),
+                  plain = a.new_label(), miss = a.new_label(), paid = a.new_label();
+      const x86::Mem insn = x86::qword_ptr(x86::rsp);
+      a.push(rcx);
+      a.mov(x86::ebp, eax);
+      a.mov(ecx, eax);
+      a.shr(ecx, 16);
+      translate(store, unaligned, size, slow, guarded, marked);
+      a.bind(plain);
+      if (store)
+         code_page_test(slow);
+      cost_mapped_page(x86::ebp, miss);
+      cost_lookup(store, x86::ebp, miss);
+      if (store)
+      {
+         a.mov(rdx, insn);
+         a.test(x86::byte_ptr(rdx, offsetof(struct bjit_insn, cost_flags)), BJIT_COST_MARK);
+         a.jz(paid);
+         cost_mark();
+      }
+      a.bind(paid);
+      a.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+      a.xor_(edx, edx);
+      a.ret();
+      a.bind(miss);
+      a.mov(rcx, insn);
+      a.mov(edx, x86::ebp);
+      a.mov(x86::rbp, (uint64_t)(uintptr_t)be.cost_data_stub);
+      a.call(x86::rbp);
+      a.jmp(paid);
+      /* A mapped page beside a guard's mark has its own check. */
+      a.bind(marked);
+      guard_check(store, size, plain, slow);
+      a.jmp(slow);
+      a.bind(guarded);
+      guard_check(store, size, clean, slow);
+      a.bind(slow);
+      a.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+      a.or_(edx, -1);
+      a.ret();
+      a.bind(clean);
+      a.lea(x86::rsp, x86::ptr(x86::rsp, 8));
+      a.xor_(edx, edx);
+      a.cmp(edx, 1);
+      a.ret();
+   }
+
 private:
    /* bjit_env.check_source: the words the block was made from against
     * memory, two at a time. Nothing has run yet, so a difference leaves
@@ -253,6 +327,7 @@ private:
        * `guarded`, which goes on to `access`, the inline access, or `entry`. */
       bool memory = false, store = false;
       unsigned size = 0;
+      bool has_guarded = true;
       Label guarded, access;
    };
 
@@ -270,13 +345,12 @@ private:
       Taken taken;
    };
 
-   /* A costed block's call to cost_fetch or cost_data, out of line. `vaddr`
-    * is the register with the address, for cost_data. */
+   /* A costed block's call to cost_fetch or cost_data, out of line. eax is
+    * the address for cost_data and is kept. */
    struct CostCall
    {
       const bjit_insn *insn;
       Label entry, resume;
-      x86::Gp vaddr;
       bool data;
    };
 
@@ -284,7 +358,7 @@ private:
    struct MappedAccess
    {
       const bjit_insn *insn;
-      Label entry, resume, slow, guarded;
+      Label entry, resume, slow, access;
       bool store, unaligned;
       unsigned size;
    };
@@ -537,80 +611,80 @@ private:
    {
       if (!costed || !(insn.cost_flags & BJIT_COST_LINE) || BJIT_IS_INTERP(insn.kind))
          return;
-      CostCall cold = { &insn, a.new_label(), a.new_label(), x86::eax, false };
+      CostCall cold = { &insn, a.new_label(), a.new_label(), false };
       a.cmp(itag(insn.addr), (int32_t)insn.itag);
       a.jne(cold.entry);
       a.bind(cold.resume);
       cost_calls.push_back(cold);
    }
 
-   /* A load or store that will be done inline, at `vaddr`, with its
-    * physical address in kseg0 form in eax, or, for kseg0 and kseg1, still
-    * that address. The D-cache is tagged with kseg0 addresses
-    * (CPU_TIME_DTAG), so a kseg1 address matches no tag. rcx and rdx go. */
-   void cost_access(const bjit_insn &insn, bool store, const x86::Gp &vaddr, const Label &resume)
+   /* A load or store that will be done inline at eax, a kseg0 or kseg1
+    * address. rcx and rdx go. */
+   void cost_access(const bjit_insn &insn, bool store, const Label &resume)
    {
-      CostCall cold = { &insn, a.new_label(), resume, vaddr, true };
-      if (vaddr != x86::eax)
-      {
-         /* Mapped: a page the model knows to be cached. */
-         a.mov(x86::ecx, vaddr);
-         a.shr(x86::ecx, 12);
-         a.movzx(x86::edx, x86::cl);
-         static_assert(CPU_TIME_DATA_PAGES == 256, "the index is the page's low byte");
-         a.cmp(x86::dword_ptr(x86::rbx, x86::rdx, 2, cost_field(offsetof(struct cpu_time_state, data_pages))), x86::ecx);
-         a.jne(cold.entry);
-         a.mov(x86::edx, state32(be.mapping_generation));
-         a.cmp(cost32(offsetof(struct cpu_time_state, data_generation)), x86::edx);
-         a.jne(cold.entry);
-      }
+      const CostCall cold = { &insn, a.new_label(), resume, true };
+      cost_lookup(store, x86::eax, cold.entry);
+      if (store && (insn.cost_flags & BJIT_COST_MARK))
+         cost_mark();
+      cost_calls.push_back(cold);
+   }
+
+   /* The line of `vaddr`, whose physical address in kseg0 form is in eax, is in
+    * the D-cache, or `miss`. The D-cache is tagged with kseg0 addresses
+    * (CPU_TIME_DTAG), so a kseg1 address matches no tag. rcx and rdx go. */
+   void cost_lookup(bool store, const x86::Gp &vaddr, const Label &miss)
+   {
       a.mov(x86::ecx, vaddr);
       a.shr(x86::ecx, 4);
       a.mov(x86::edx, x86::eax);
       a.and_(x86::ecx, CPU_TIME_DCACHE_LINES - 1);
       a.and_(x86::edx, -4096);
       a.cmp(x86::dword_ptr(x86::rbx, x86::rcx, 2, cost_field(offsetof(struct cpu_time_state, dtag))), x86::edx);
-      a.jne(cold.entry);
+      a.jne(miss);
       if (store)
-      {
          a.mov(x86::byte_ptr(x86::rbx, x86::rcx, 0, cost_field(offsetof(struct cpu_time_state, ddirty))), 1);
-         if (insn.cost_flags & BJIT_COST_MARK)
-            a.mov(x86::byte_ptr(x86::rbx, cost_field(offsetof(struct cpu_time_state, pipe)
-                        + offsetof(cpu_time_pipe, flags))), CPU_TIME_PIPE_CACHED_STORE);
-      }
-      cost_calls.push_back(cold);
+   }
+
+   /* The mapped page of `vaddr` is one the model knows to be cached. */
+   void cost_mapped_page(const x86::Gp &vaddr, const Label &miss)
+   {
+      a.mov(x86::ecx, vaddr);
+      a.shr(x86::ecx, 12);
+      a.movzx(x86::edx, x86::cl);
+      static_assert(CPU_TIME_DATA_PAGES == 256, "the index is the page's low byte");
+      a.cmp(x86::dword_ptr(x86::rbx, x86::rdx, 2, cost_field(offsetof(struct cpu_time_state, data_pages))), x86::ecx);
+      a.jne(miss);
+      a.mov(x86::edx, state32(be.mapping_generation));
+      a.cmp(cost32(offsetof(struct cpu_time_state, data_generation)), x86::edx);
+      a.jne(miss);
+   }
+
+   /* BJIT_COST_MARK: what this store leaves for the instruction after it. */
+   void cost_mark()
+   {
+      a.mov(x86::byte_ptr(x86::rbx, cost_field(offsetof(struct cpu_time_state, pipe)
+                  + offsetof(cpu_time_pipe, flags))), CPU_TIME_PIPE_CACHED_STORE);
    }
 
    void cost_call(const CostCall &cold)
    {
       a.bind(cold.entry);
-      a.push(x86::rax);
       if (cold.data)
-         a.mov(x86::edx, cold.vaddr);
+         a.mov(x86::edx, x86::eax);
       a.mov(x86::rcx, (uint64_t)(uintptr_t)cold.insn);
-      a.mov(x86::rax, (uint64_t)(uintptr_t)(cold.data ? be.cost_data_stub : be.cost_fetch_stub));
-      a.call(x86::rax);
-      a.pop(x86::rax);
+      a.mov(x86::rbp, (uint64_t)(uintptr_t)(cold.data ? be.cost_data_stub : be.cost_fetch_stub));
+      a.call(x86::rbp);
       a.jmp(cold.resume);
    }
 
-   /* translate() and the cost of the access, which the model looks up by
-    * the virtual address. */
    void mapped_access(const MappedAccess &access)
    {
       a.bind(access.entry);
-      a.mov(x86::ebp, x86::eax);
-      /* A mapped page beside a guard's mark has its own check: past
-       * slow.access the cost is that of the address in eax. */
-      const Label marked = a.new_label(), plain = a.new_label();
-      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, marked);
-      a.bind(plain);
-      if (access.store)
-         code_page_test(access.slow);
-      cost_access(*access.insn, access.store, x86::ebp, access.resume);
-      a.jmp(access.resume);
-      a.bind(marked);
-      guard_check(access.store, access.size, plain, access.slow);
+      a.mov(x86::rcx, (uint64_t)(uintptr_t)access.insn);
+      a.mov(x86::rbp, (uint64_t)(uintptr_t)be.mapped_stubs[access.store][access.unaligned][access.size]);
+      a.call(x86::rbp);
+      a.jz(access.resume);
+      a.jc(access.access);
       a.jmp(access.slow);
    }
 
@@ -1533,17 +1607,18 @@ private:
       {
          /* The checks first: from cost_access on the instruction is paid
           * for, and nothing after it may give up. */
-         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, slow.guarded, store, unaligned, size };
+         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, slow.access, store, unaligned, size };
          if (*be.env.inline_mapped)
          {
             access.entry = a.new_label();
             mapped_accesses.push_back(access);
+            slow.has_guarded = false;
          }
          rdram_handlers(store, unaligned, size, *be.env.inline_mapped ? access.entry : slow.guarded);
          a.bind(slow.access);
          if (store)
             code_page_test(slow.entry);
-         cost_access(insn, store, x86::eax, access.resume);
+         cost_access(insn, store, access.resume);
          a.bind(access.resume);
       }
       else if (!*be.env.inline_mapped)
@@ -1896,7 +1971,12 @@ private:
       if (slow.memory)
       {
          a.bind(slow.guarded);
-         guard_check(slow.store, slow.size, slow.access, slow.entry);
+         if (slow.has_guarded)
+         {
+            a.mov(x86::rdx, (uint64_t)(uintptr_t)be.guard_stubs[slow.store][slow.size]);
+            a.call(x86::rdx);
+            a.jc(slow.access);
+         }
       }
       a.bind(slow.entry);
       if (costed)
@@ -2180,9 +2260,9 @@ private:
    }
 };
 
-/* Called with a bjit_insn in rcx and an address in edx, and the stack one
- * push past a block's (BlockEmitter::cost_call): passes both to
- * `function` and keeps the register cache. */
+/* Called with a bjit_insn in rcx and an address in edx, and the stack as a
+ * block's (BlockEmitter::cost_call): passes both to `function` and keeps rax
+ * and the register cache. */
 bool build_cost_stub(Backend &b, void (*function)(const struct bjit_insn *, uint32_t), void **stub)
 {
    CodeHolder code;
@@ -2191,7 +2271,8 @@ bool build_cost_stub(Backend &b, void (*function)(const struct bjit_insn *, uint
       return false;
    code.set_error_handler(&failure);
    x86::Assembler a(&code);
-   static_assert(kCacheSize % 2 == 0, "the pushes keep the stack aligned");
+   static_assert(kCacheSize % 2 == 0, "the pushes align the stack after the call here");
+   a.push(x86::rax);
    for (int i = 0; i < kCacheSize; ++i)
       a.push(kCache[i]);
 #if defined(_WIN32)
@@ -2207,8 +2288,34 @@ bool build_cost_stub(Backend &b, void (*function)(const struct bjit_insn *, uint
 #endif
    for (int i = kCacheSize - 1; i >= 0; --i)
       a.pop(kCache[i]);
+   a.pop(x86::rax);
    a.ret();
    return !failure.failed && b.runtime.add(stub, &code) == Error::kOk && *stub;
+}
+
+/* The stubs that BlockEmitter writes itself: guard_stubs, mapped_stubs. */
+bool build_access_stubs(Backend &b)
+{
+   for (int kind = 0; kind < 3; ++kind)   /* the guard's, mapped, mapped and unaligned */
+      for (int store = 0; store < 2; ++store)
+         for (unsigned size = 0; size < 4; ++size)
+         {
+            void **const stub = kind ? &b.mapped_stubs[store][kind - 1][size] : &b.guard_stubs[store][size];
+            CodeHolder code;
+            FailureFlag failure;
+            if (code.init(b.runtime.environment(), b.runtime.cpu_features()) != Error::kOk)
+               return false;
+            code.set_error_handler(&failure);
+            x86::Assembler a(&code);
+            BlockEmitter emitter(a, b, BJIT_CODE_COSTED);
+            if (kind)
+               emitter.mapped_stub(store != 0, kind == 2, size);
+            else
+               emitter.guard_stub(store != 0, size);
+            if (failure.failed || b.runtime.add(stub, &code) != Error::kOk || !*stub)
+               return false;
+         }
+   return true;
 }
 
 /* void enter(void *code): saves what the convention above uses, sets rbx,
@@ -2307,7 +2414,7 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
       ok = displacement(env->reg + kBaseReg, env->readmem[i], &b->readmem[i])
         && displacement(env->reg + kBaseReg, env->writemem[i], &b->writemem[i]);
    if (!ok || !build_trampoline(*b) || !build_cost_stub(*b, env->cost_fetch, &b->cost_fetch_stub)
-         || !build_cost_stub(*b, env->cost_data, &b->cost_data_stub))
+         || !build_cost_stub(*b, env->cost_data, &b->cost_data_stub) || !build_access_stubs(*b))
    {
       delete b;
       return 0;

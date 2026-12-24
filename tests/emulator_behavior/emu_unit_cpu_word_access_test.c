@@ -44,9 +44,37 @@ static int run(enum cpu_engine e)
    return ok;
 }
 
+/* The cartridge's save range answers a read only at its first word, and only
+ * for a FlashRAM. Any other read gave what an earlier one had left on the
+ * host's stack, so the same machine could go two ways. */
+static int refused(enum cpu_engine e)
+{
+   enum { LB = 0x20, LH = 0x21, LW = 0x23, LD = 0x37 };
+   static const uint8_t loads[] = { LB, LH, LW, LD };
+   struct mips_program p = {0};
+   unsigned i;
+   int ok;
+   emit_li(&p, T0, 0xa4000300);
+   emit_li(&p, T1, 0xdeadbeef);
+   emit_li(&p, T2, 0xa8007438);
+   emit(&p, mips_sw(T1, 0, T0));
+   emit(&p, mips_sw(T1, 4, T0));
+   for (i = 0; i < 4; i++)
+   {
+      emit(&p, (uint32_t)loads[i] << 26 | T0 << 21 | T3 << 16);
+      emit(&p, (uint32_t)loads[i] << 26 | T2 << 21 | (S0 + i) << 16);
+   }
+   emit_stop(&p);
+   ok = cpu_harness_run(e, p.words, p.count, 0x1000) && cpu_harness_gpr(T3) == UINT64_C(0xdeadbeefdeadbeef);
+   for (i = 0; i < 4; i++)
+      ok &= cpu_harness_gpr(S0 + i) == 0;
+   printf("%s %-18s reads of the save range that nothing answers\n", ok ? "ok  " : "FAIL", cpu_engine_names[e]);
+   return ok;
+}
+
 int main(void)
 {
-   int ok = run(ENGINE_PURE);
-   ok &= run(ENGINE_CACHED);
+   int ok = run(ENGINE_PURE) & refused(ENGINE_PURE);
+   ok &= run(ENGINE_CACHED) & refused(ENGINE_CACHED);
    return !ok;
 }

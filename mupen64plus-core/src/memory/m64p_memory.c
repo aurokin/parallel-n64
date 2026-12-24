@@ -99,9 +99,11 @@ typedef int (*writefn)(void*,uint32_t,uint32_t,uint32_t);
 #define HSHIFT(a) (((a & 2) ^ 2) << 3)
 #endif
 
+/* A register that refuses an address (read_flashram_status) leaves the word as
+ * it is: the program then reads 0, not what the host's stack held. */
 static int readb(readfn read_word, void* opaque, uint32_t address, uint64_t* value)
 {
-   uint32_t w;
+   uint32_t w = 0;
    unsigned shift = BSHIFT(address);
    int     result = read_word(opaque, address, &w);
    *value = (w >> shift) & 0xff;
@@ -110,7 +112,7 @@ static int readb(readfn read_word, void* opaque, uint32_t address, uint64_t* val
 
 static int readh(readfn read_word, void* opaque, uint32_t address, uint64_t* value)
 {
-   uint32_t w;
+   uint32_t w = 0;
    unsigned shift = HSHIFT(address);
    int result     = read_word(opaque, address, &w);
    *value = (w >> shift) & 0xffff;
@@ -119,7 +121,7 @@ static int readh(readfn read_word, void* opaque, uint32_t address, uint64_t* val
 
 static int readw(readfn read_word, void* opaque, uint32_t address, uint64_t* value)
 {
-   uint32_t w;
+   uint32_t w = 0;
    int result = read_word(opaque, address, &w);
    *value = w;
    return result;
@@ -127,7 +129,7 @@ static int readw(readfn read_word, void* opaque, uint32_t address, uint64_t* val
 
 static int readd(readfn read_word, void* opaque, uint32_t address, uint64_t* value)
 {
-   uint32_t w[2];
+   uint32_t w[2] = {0};
    int result =
       read_word(opaque, address , &w[0]);
    read_word(opaque, address + 4, &w[1]);

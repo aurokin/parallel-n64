@@ -212,6 +212,22 @@ void rdram_guard_drain_for(enum rdram_guard_cause cause)
    rdram_guard_retire();
 }
 
+void rdram_guard_before_frontend(void)
+{
+   if (!rdram_guard_pending())
+      return;
+   if (!renderer || !renderer->finish_commands)
+   {
+      rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
+      return;
+   }
+   ++stats.waits[RDRAM_GUARD_CAUSE_FRONTEND];
+   renderer->finish_commands();
+   /* The frontend's writes do not ask: nothing may count on the marks. */
+   if (renderer->released)
+      renderer->released();
+}
+
 void rdram_guard_close_epoch(uint64_t timeline)
 {
    complete_closed(RDRAM_GUARD_CAUSE_EPOCH_LIMIT);

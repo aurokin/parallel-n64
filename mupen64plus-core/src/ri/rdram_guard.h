@@ -51,8 +51,9 @@
  *  - Hi-res keying, which hashes RDRAM on this thread at a load or a later
  *    draw: rdram_guard_before_renderer_read.
  *  - The VI: the span a scanout reads on the GPU is marked as input.
- *  - The frontend: once it holds the RDRAM pointer, the core drains at every
- *    return to it; savestates complete outstanding work themselves.
+ *  - The frontend: once it holds the RDRAM pointer, every return to it is
+ *    ordered (rdram_guard_before_frontend); savestates complete outstanding
+ *    work themselves.
  *
  * All of this runs on the emulation thread. With nothing marked every hook
  * returns after one comparison. */
@@ -99,13 +100,16 @@ void rdram_guard_set_memory(const uint32_t *dram);
  * NULL means nothing can be in flight.
  * `released` (may be NULL) is called whenever marks are dropped: their work
  * has completed, and the access that waited for it has not run yet, so the
- * marked bytes are still what that work read and wrote. */
+ * marked bytes are still what that work read and wrote.
+ * `finish_commands` (may be NULL) returns once every accepted RDP command has
+ * finished accessing RDRAM; unlike `drain` it need not wait for a scanout. */
 struct rdram_guard_renderer
 {
    void (*drain)(void);
    int (*reached)(uint64_t timeline);
    void (*wait)(uint64_t timeline);
    void (*released)(void);
+   void (*finish_commands)(void);
 };
 void rdram_guard_set_renderer(const struct rdram_guard_renderer *renderer);
 
@@ -150,6 +154,12 @@ enum rdram_guard_cause
 /* Waits for accepted work if anything is marked, then retires. */
 void rdram_guard_drain(void);
 void rdram_guard_drain_for(enum rdram_guard_cause cause);
+
+/* Before a frontend that holds the RDRAM pointer gets control: it reads the
+ * RDP's results, and its writes must not reach the commands' input. Only a
+ * scanout still reading may see such a write, so a frontend that watches
+ * memory does not wait for the picture every frame. The marks stay. */
+void rdram_guard_before_frontend(void);
 
 /* Incremented whenever the open set is closed or retired, so a client knows
  * to mark again what it marked once per set. */

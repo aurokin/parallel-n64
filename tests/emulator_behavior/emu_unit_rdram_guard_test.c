@@ -49,7 +49,14 @@ static void released(void)
    marked_at_release = rdram_guard_overlaps(0x200000, 8);
 }
 
-static const struct rdram_guard_renderer renderer = { drain, reached, wait_for, released };
+static unsigned finishes;
+
+static void finish_commands(void)
+{
+   ++finishes;
+}
+
+static const struct rdram_guard_renderer renderer = { drain, reached, wait_for, released, finish_commands };
 
 static void router(unsigned bank, int loads, int guarded)
 {
@@ -282,6 +289,22 @@ static void test_released(void)
    rdram_guard_set_enabled(1);
 }
 
+/* A frontend with the RDRAM pointer waits for the commands, not for a drain.
+ * The marks stay, and nothing may count on them any more. */
+static void test_frontend(void)
+{
+   reset();
+   finishes = releases = 0;
+   rdram_guard_before_frontend();
+   CHECK(finishes == 0 && releases == 0); /* nothing was marked */
+   rdram_guard_mark(0x200000, 8);
+   rdram_guard_before_frontend();
+   CHECK(finishes == 1 && releases == 1 && drains == 0);
+   CHECK(rdram_guard_overlaps(0x200000, 8));
+   rdram_guard_before_dma(0x200000, 8);
+   CHECK(drains == 1);
+}
+
 static void test_cpu_store(void)
 {
    uint8_t *bytes = (uint8_t *)ram;
@@ -384,6 +407,7 @@ int main(void)
    test_reads();
    test_epochs();
    test_released();
+   test_frontend();
    test_wait_causes();
 
    printf("%s\n", failures ? "FAILED" : "ok");

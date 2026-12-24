@@ -95,8 +95,24 @@ static void accepted_commands_released()
 		frontend->release_scanout_memory();
 }
 
+// The timeline value the last frame signalled just before its scanout, and
+// whether commands were accepted since.
+static uint64_t timeline_before_scanout;
+static bool accepted_since_scanout;
+
+static void finish_accepted_commands()
+{
+	if (!frontend)
+		return;
+	if (accepted_since_scanout)
+		frontend->idle();
+	else
+		frontend->wait_for_timeline(timeline_before_scanout);
+}
+
 static const rdram_guard_renderer guard_renderer = {
 	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands, accepted_commands_released,
+	finish_accepted_commands,
 };
 
 static void apply_pending_renderer_state()
@@ -379,6 +395,7 @@ void process_commands()
 					rdram_guard_mark(address, length);
 				}
 			});
+		accepted_since_scanout = true;
 		cb->frontend->enqueue_command(num_words, words);
 	};
 	hooks.signal_timeline = [](void *userdata) -> uint64_t {
@@ -804,6 +821,8 @@ bool init()
 
 	timeline_value = 0;
 	pending_timeline_value = 0;
+	timeline_before_scanout = 0;
+	accepted_since_scanout = true;
 	width = 0;
 	height = 0;
 	apply_pending_renderer_state();
@@ -918,6 +937,8 @@ void complete_frame()
 	}
 
 	timeline_value = frontend->signal_timeline();
+	timeline_before_scanout = timeline_value;
+	accepted_since_scanout = false;
 
 	detail::forward_vi_registers(
 			[&](VIRegister reg, uint32_t value) {

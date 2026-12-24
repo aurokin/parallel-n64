@@ -1553,9 +1553,9 @@ void retro_run (void)
 
    /* A frontend holding the RDRAM pointer may read or write it between
     * frames without passing the RDRAM guard; complete the outstanding RDP
-    * work before handing control back. */
+    * commands before handing control back. */
    if (frontend_has_rdram)
-      rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
+      rdram_guard_before_frontend();
 }
 
 void retro_reset (void)
@@ -1570,7 +1570,7 @@ void *retro_get_memory_data(unsigned type)
    case RETRO_MEMORY_SYSTEM_RAM:
       /* The frontend may use the pointer before the next retro_run. */
       if (!frontend_has_rdram)
-         rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
+         rdram_guard_before_frontend();
       frontend_has_rdram = true;
       return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;

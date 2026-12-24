@@ -473,10 +473,10 @@ bytes:
 | 4 | 2 | the mapper's ROM bank, little-endian |
 | 6 | 1 | the mapper's RAM bank or, for MBC3, clock register |
 | 7 | 1 | the cartridge's RAM is unlocked |
-| 8 | 1 | MBC1's banking mode |
+| 8 | 1 | MBC1's banking mode; MBC3: 1 if the last write to the latch was 0; HuC1 and HuC3: what 0xA000 shows |
 | 9 | 3 | zero |
 
-The cartridge's RAM is its save and, like the N64 cartridge's, is not in the
+The cartridge's RAM and MBC3's clock are its save and, like the N64 cartridge's, is not in the
 state. A state without the chunk loads with the pak off.
 
 ## `PRHR` version 1: hidden RDRAM

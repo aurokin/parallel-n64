@@ -331,6 +331,14 @@ static void transfer_pak(void)
 
     assert(savestates_load_m64p(with, with_size));
     assert(memcmp(pak, &saved, sizeof(saved)) == 0);
+    free(with);
+
+    /* A bank an MBC3 cannot select would read past the clock's registers. */
+    pak->gb_cart.mapper = GB_MBC3;
+    pak->gb_cart.ram_bank = 0x0f;
+    with = save(&with_size);
+    assert(savestates_load_m64p(with, with_size));
+    assert(pak->gb_cart.ram_bank <= 0x0c);
 
     memset(pak, 0, sizeof(*pak));
     assert(savestates_get_m64p_size() == without_size);

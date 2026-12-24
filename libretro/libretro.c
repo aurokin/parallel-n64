@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libretro.h>
 #ifndef NO_LIBCO
@@ -121,7 +122,12 @@ save_memory_data saved_memory;
 
 /* The Game Boy cartridge in player 1's Transfer Pak, if one was loaded. */
 static uint8_t* gb_rom;
-static uint8_t gb_save[GB_CART_MAX_RAM];
+static uint8_t gb_save[GB_CART_MAX_SAVE];
+
+static uint64_t host_seconds(void)
+{
+   return (uint64_t)time(NULL);
+}
 
 static struct gb_cart* gb_cartridge(void)
 {
@@ -143,9 +149,12 @@ static bool insert_gb_cartridge(const struct retro_game_info *info)
    memcpy(gb_rom, info->data, info->size);
    memset(gb_save, 0xff, sizeof(gb_save));
    if (init_gb_cart(gb_cartridge(), gb_rom, info->size, gb_save) == 0)
+   {
+      gb_cartridge()->host_time = host_seconds;
       return true;
+   }
    if (log_cb)
-      log_cb(RETRO_LOG_ERROR, "Transfer Pak: not a Game Boy cartridge with a supported mapper (plain, MBC1, MBC3 or MBC5).\n");
+      log_cb(RETRO_LOG_ERROR, "Transfer Pak: not a Game Boy cartridge with a supported mapper (plain, MBC1, MBC2, MBC3, MBC5, HuC1 or HuC3).\n");
    remove_gb_cartridge();
    return false;
 }
@@ -1535,7 +1544,7 @@ void *retro_get_memory_data(unsigned type)
       frontend_has_rdram = true;
       return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;
-   case MEMORY_GB_SAVE_RAM:      return gb_cartridge()->ram_size ? gb_save : NULL;
+   case MEMORY_GB_SAVE_RAM:      return gb_cart_save_size(gb_cartridge()) ? gb_save : NULL;
    }
 
    return NULL;
@@ -1558,7 +1567,7 @@ size_t retro_get_memory_size(unsigned type)
       return sizeof(saved_memory)-sizeof(saved_memory.disk);
 
    case MEMORY_GB_SAVE_RAM:
-      return gb_cartridge()->ram_size;
+      return gb_cart_save_size(gb_cartridge());
    }
 
    return 0;

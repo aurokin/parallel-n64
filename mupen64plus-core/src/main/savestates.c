@@ -832,7 +832,10 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       cart->rom_bank    = pak ? (pak[4] | pak[5] << 8) & 0x1ff : 1;
       cart->ram_bank    = pak ? pak[6] & 0x0f : 0;
       cart->ram_enabled = pak ? pak[7] & 1 : 0;
-      cart->mode        = pak ? pak[8] & 1 : 0;
+      cart->mode        = pak ? pak[8] & 0x0f : 0;
+      /* The clock's registers end there. */
+      if (cart->mapper == GB_MBC3 && cart->ram_bank > 0x0c)
+         cart->ram_bank = 0;
    }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
     * One without it (saved before the trailer existed) loads as it always

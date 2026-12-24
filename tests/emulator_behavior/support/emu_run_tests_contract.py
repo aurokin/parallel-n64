@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """run-tests.sh refuses test files that cannot do real work, and empty selections;
-it keeps the heavy tier out of every profile but emu-heavy and names what it left out.
+it keeps the heavy tier out of every profile but emu-heavy and names what it left out;
+with --no-skips a skipped test fails the run.
 
 Each case copies the real run-tests.sh beside a tiny CMake project (no
 compiler) whose tests run files the case plants in the build dir, so a refusal
@@ -23,6 +24,7 @@ add_test(NAME emu.unit.planted COMMAND "${CMAKE_BINARY_DIR}/planted_test")
 add_test(NAME emu.support.planted_contract COMMAND python3 "${CMAKE_SOURCE_DIR}/planted_contract.py")
 add_test(NAME emu.unit.planted_heavy COMMAND python3 "${CMAKE_SOURCE_DIR}/planted_heavy.py")
 set_tests_properties(emu.unit.planted_heavy PROPERTIES LABELS heavy)
+set_tests_properties(emu.support.planted_contract PROPERTIES SKIP_RETURN_CODE 77)
 """
 HEAVY_SKIPPED = "[tests] heavy-skipped=1: emu.unit.planted_heavy"
 
@@ -49,8 +51,8 @@ class RunTestsContract(unittest.TestCase):
     def plant_script(self, text):
         (self.root / "planted_contract.py").write_text(text)
 
-    def run_tests(self, *args):
-        env = {**os.environ, "PARALLEL_JOBS": "1"}
+    def run_tests(self, *args, **extra):
+        env = {**os.environ, "PARALLEL_JOBS": "1", **extra}
         return subprocess.run(["bash", str(self.root / "run-tests.sh"), *args], cwd=self.root, env=env,
                               text=True, capture_output=True, timeout=120, check=False)
 
@@ -88,6 +90,26 @@ class RunTestsContract(unittest.TestCase):
         result = self.run_tests("--profile", "emu-required")
         self.assertEqual(result.returncode, 8, result.stdout + result.stderr)  # ctest's "tests failed"
         self.assertEqual(result.stdout.splitlines()[-2], HEAVY_SKIPPED)
+
+    def test_a_skipped_test_fails_only_with_no_skips(self):
+        self.plant_script("raise SystemExit(77)\n")
+        result = self.run_tests("--profile", "emu-required")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("100% tests passed", result.stdout)
+        result = self.run_tests("--profile", "emu-required", "--no-skips")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("emu.support.planted_contract", result.stderr)
+
+    def test_no_skips_passes_when_every_test_ran(self):
+        # Printed by a test, not by ctest.
+        self.plant_script("print('1/2 ***Skipped')\n")
+        result = self.run_tests("--profile", "emu-required", "--no-skips", "--", "-V")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_emu_tsan_without_thread_sanitizer_is_no_success(self):
+        result = self.run_tests("--profile", "emu-tsan", CXX="false", EMU_TSAN_FORCE="0")
+        self.assertEqual(result.returncode, 77, result.stdout + result.stderr)
+        self.assertIn("ThreadSanitizer is unavailable", result.stderr)
 
     def test_emu_heavy_runs_only_the_heavy_tier(self):
         result = self.run_tests("--profile", "emu-heavy")

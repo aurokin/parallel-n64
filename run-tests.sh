@@ -13,6 +13,7 @@ enable_tsan=0
 enable_runtime_conformance=0
 has_regex_override=0
 run_heavy=0
+no_skips=0
 declare -a ctest_args
 ctest_args=(--output-on-failure)
 
@@ -28,6 +29,8 @@ Options:
   --build-dir PATH      Override build dir (default: ./build/ctest)
   --profile NAME        Test profile: all|emu-required|emu-harness|emu-conformance|emu-runtime-conformance|emu-conformance-roms|emu-tsan|emu-heavy
   -R REGEX              Pass test regex to ctest
+  --no-skips            Fail when a test that was selected skips itself, for
+                        example without a Vulkan driver (CI sets this)
   -h, --help            Show this help
 
 The runtime profiles (emu-runtime-conformance, emu-conformance-roms) rebuild
@@ -183,6 +186,9 @@ while (($#)); do
       fi
       build_dir_overridden=1
       ;;
+    --no-skips)
+      no_skips=1
+      ;;
     --profile)
       shift
       selected_profile="${1:-}"
@@ -285,9 +291,9 @@ fi
 
 if (( enable_tsan )) && [[ "${EMU_TSAN_FORCE:-0}" != "1" ]]; then
   if ! tsan_preflight; then
-    echo "[tests] emu-tsan skipped: ThreadSanitizer is unavailable in this environment."
-    echo "[tests] set EMU_TSAN_FORCE=1 to force execution anyway."
-    exit 0
+    echo "[tests] emu-tsan skipped: ThreadSanitizer is unavailable in this environment." >&2
+    echo "[tests] set EMU_TSAN_FORCE=1 to force execution anyway." >&2
+    exit 77
   fi
 fi
 
@@ -337,8 +343,15 @@ else
   echo "[tests] run"
   # A selection that matches no test fails instead of passing vacuously.
   ctest_rc=0
-  ctest --test-dir "$BUILD_DIR" --no-tests=error "${ctest_args[@]}" || ctest_rc=$?
+  ctest_log="$(mktemp)"
+  trap 'rm -f "$ctest_log"' EXIT
+  ctest --test-dir "$BUILD_DIR" --no-tests=error "${ctest_args[@]}" | tee "$ctest_log" || ctest_rc=$?
   # Again under ctest's summary, where a reader looks for what did not pass.
   report_heavy_skipped
+  # ctest counts a skipped test as passed.
+  if (( no_skips )) && grep -E '^ *[0-9]+/[0-9]+ Test +#[0-9]+: .*\*\*\*(Skipped|Not Run)' "$ctest_log" >&2; then
+    echo "[tests] failed: the tests above were skipped, and --no-skips allows none." >&2
+    (( ctest_rc )) || ctest_rc=1
+  fi
   exit "$ctest_rc"
 fi

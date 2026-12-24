@@ -26,10 +26,13 @@ provided.
   It enables runtime opt-in and rebuilds the live core.
 - `emu-conformance`: every conformance test, including opt-in lanes.
 - `emu-tsan`: ThreadSanitizer coverage for the command ring and worker
-  thread, with a capability preflight.
+  thread. It leaves with status 77 where ThreadSanitizer does not work.
 - `emu-heavy`: the heavy tier alone ([Heavy Tier](#heavy-tier)).
 - `all`: the full registry; runtime tests skip unless explicitly
   enabled.
+
+ctest counts a test that skips itself, for example without a Vulkan driver, as
+passed. `--no-skips` makes the run fail instead; CI uses it everywhere.
 
 Useful forms:
 
@@ -59,7 +62,7 @@ renderer tests, where one 8x renderer holds several GB of tile buffers.
 Every profile except `emu-heavy` leaves them out and names each one on a
 `[tests] heavy-skipped=N: NAME...` line, before the run and again under
 ctest's summary, so a skip never reads as a pass. `emu-heavy` runs only the
-heavy tier, in a job of its own under a larger memory cap. Register a test in
+heavy tier, in a job of its own under a larger memory cap; CI has one. Register a test in
 the tier only when it cannot fit the default cap, and give it a test entry
 of its own so the rest of its coverage stays in the default suite.
 

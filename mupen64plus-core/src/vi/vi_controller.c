@@ -530,7 +530,11 @@ static unsigned int vi_count_per_scanline(const struct vi_controller* vi)
 
 unsigned int vi_field_count(const struct vi_controller* vi)
 {
-   return vi->regs[VI_V_SYNC_REG] == 0 ? 500000 : (vi->regs[VI_V_SYNC_REG] + 1) * vi_count_per_scanline(vi);
+   /* The register has ten bits. Counting more would put the frame's end, and
+    * with it the frontend's turn, up to 23 s away. */
+   const uint32_t v_total = vi->regs[VI_V_SYNC_REG] & VI_V_MASK;
+
+   return v_total == 0 ? 500000 : (v_total + 1) * vi_count_per_scanline(vi);
 }
 
 /* Reads a word from the VI MMIO register space. */

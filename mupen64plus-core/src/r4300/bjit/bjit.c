@@ -1098,17 +1098,15 @@ static void bjit_branch_tail(uint32_t taken, uint32_t target)
       gen_interrupt();
 }
 
-/* bjit_env.event: takes the event that is due and finds the next block as a
- * block's own tail does, by the chain table. At N64 speed the RSP's wakes come
- * about every thirty instructions, and the dispatcher's search costs more than
- * most of them do. Whatever bjit_execute() checks between two blocks sends
- * the block back to it: a stop, a dropped block (a loaded state drops them
- * all), another cache mode of kseg0, and a line the model has as uncached. */
-static void *bjit_event(void)
+/* bjit_env.next_block: the code of the block at PC as a block's own tail
+ * finds it, by the chain table. Whatever bjit_execute() checks between two
+ * blocks sends the caller back to it: a stop, a dropped block (a loaded state
+ * drops them all), the first or last TLB entry for a 64-bit address, another
+ * cache mode of kseg0, and a line the model has as uncached. */
+static void *bjit_next_block(void)
 {
    const struct bjit_chain_entry *next;
 
-   gen_interrupt();
    if (stop | exit_request | (dead_blocks != NULL) | fetch_is_uncached | retro_stop_stepping()
          | (inline_mapped != mapped_accesses_inline()))
       return NULL;
@@ -1117,6 +1115,15 @@ static void *bjit_event(void)
       return NULL;
    next = chain_slot(*pc_addr);
    return next->vaddr == *pc_addr ? next->code : NULL;
+}
+
+/* bjit_env.event: takes the event that is due. At N64 speed the RSP's wakes
+ * come about every thirty instructions, and the dispatcher's search costs more
+ * than most of them do. */
+static void *bjit_event(void)
+{
+   gen_interrupt();
+   return bjit_next_block();
 }
 
 /* What a COP1 arithmetic instruction does when the shared function in
@@ -1366,6 +1373,7 @@ void bjit_init(void)
    env.skip_jump = &skip_jump;
    env.count_per_op = &count_per_op;
    env.event = bjit_event;
+   env.next_block = bjit_next_block;
    env.chain = (env.inline_tail && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)) ? chain_table : NULL;
    env.check_source = bjit_config.verify;
    env.source_changed = &source_changed;

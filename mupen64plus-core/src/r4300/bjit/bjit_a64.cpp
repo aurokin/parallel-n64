@@ -137,6 +137,12 @@ public:
          else if (insn.kind == BJ_INTERP_END)
          {
             interpreter_call(insn);
+            if (be.env.chain)
+            {
+               call((const void *)be.env.next_block);
+               a.cbz(a64::x0, leave);
+               a.br(a64::x0);
+            }
             falls_through = false;
          }
          else if (insn.kind == BJ_INTERP)

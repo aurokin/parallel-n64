@@ -254,6 +254,9 @@ struct bjit_env
    uint32_t *count, *last_addr, *next_interrupt, *skip_jump;
    const unsigned *count_per_op;
    void *(*event)(void);
+   /* The same without an event, after an instruction that ends its block
+    * (BJ_INTERP_END). Only for blocks that chain. */
+   void *(*next_block)(void);
    /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
    struct bjit_chain_entry *chain;
 

@@ -1044,6 +1044,68 @@ void check_live_state_reset(CommandProcessor &cp)
 		fail("live state reset: not a powered-on RDP's registers and TMEM");
 }
 
+// The rectangle of expect_palette_image alone, with whatever registers and TMEM the RDP has.
+void draw_with_current_state(CommandProcessor &cp)
+{
+	enqueue(cp, { (0x24u << 24) | ((FB_DIM << 2) << 12) | (FB_DIM << 2), 0, (32u << 16) | 32u, (0x100u << 16) | 0x100u });
+	enqueue(cp, { 0x29u << 24, 0 });                                          // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+}
+
+// A display list that uses what an earlier one set draws the same after a
+// load as in a run without one, whatever was drawn between save and load.
+void check_live_state_continues(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr)
+{
+	constexpr size_t fb_bytes = 2 * FB_WIDTH * FB_DIM;
+	const auto picture = [&] { return std::vector<uint8_t>(rdram + fb_addr, rdram + fb_addr + fb_bytes); };
+	const auto clear = [&] { memset(rdram + fb_addr, 0, fb_bytes); return picture(); };
+	cp.configure_hires_replacement(false, {});
+	load_palette(cp, PALETTE_A_ADDR);
+	load_ci8_texture(cp);
+	enqueue(cp, { 0x27u << 24, 0 });                                          // SyncPipe
+	enqueue(cp, { (0x3fu << 24) | (2u << 19) | (FB_WIDTH - 1), fb_addr });    // SetColorImage, RGBA16
+	enqueue(cp, { (0x2du << 24), ((FB_DIM << 2) << 12) | (FB_DIM << 2) });    // SetScissor
+	enqueue(cp, { (0x2fu << 24) | (1u << 15) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
+	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
+	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
+	              (1u << 6) | (7u << 3) | 1u });
+	const std::vector<uint8_t> blank = clear();
+	draw_with_current_state(cp);
+
+	std::vector<uint8_t> saved(CommandProcessor::live_state_size), again(saved);
+	cp.save_live_state(saved.data());
+	cp.save_live_state(again.data());
+	if (again != saved)
+		fail("live state: a second save without drawing differs");
+	clear();
+	draw_with_current_state(cp);
+	const std::vector<uint8_t> uninterrupted = picture();
+	if (uninterrupted == blank)
+		fail("live state: the uninterrupted run drew nothing");
+
+	// Something else: another palette over the texture's TMEM, elsewhere.
+	const auto something_else = [&] {
+		load_palette(cp, PALETTE_B_ADDR);
+		enqueue(cp, { (0x3fu << 24) | (2u << 19) | (FB_WIDTH - 1), fb_addr + 0x10000 });
+		enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });                       // fill mode
+		enqueue(cp, { (0x32u << 24), 0 });                                    // SetTileSize 0
+		draw_with_current_state(cp);
+	};
+	something_else();
+	cp.save_live_state(again.data());
+	if (std::equal(saved.begin(), saved.begin() + 1024, again.begin()) ||
+	    std::equal(saved.begin() + 1024, saved.end(), again.begin() + 1024))
+		fail("live state: a save after other drawing holds the old registers or TMEM");
+	clear();
+	cp.load_live_state(saved.data());
+	cp.save_live_state(again.data());
+	if (again != saved)
+		fail("live state: a save after a load differs from what was loaded");
+	draw_with_current_state(cp);
+	if (picture() != uninterrupted)
+		fail("live state: the picture after a load differs from an uninterrupted run's");
+}
+
 // Counts the shader compiles this thread waits for.
 struct CompileStalls : Util::LoggingInterface
 {
@@ -1307,6 +1369,7 @@ int main()
 			check_blocks(*cp, rdram, fb, pack);
 			check_two_views(*cp, rdram, fb, pack);
 			check_picture_copy(*cp, rdram, pack);
+			check_live_state_continues(*cp, rdram, fb + 0x20000);
 			check_live_state_reset(*cp);
 		}
 	}

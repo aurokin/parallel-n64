@@ -221,7 +221,7 @@ static void put(uint8_t *payload, unsigned slot, uint32_t value)
 
 static void test_restore()
 {
-	// Slot numbers follow CommandProcessor::transfer_live_state.
+	// Slot numbers follow CommandProcessor::transfer_registers.
 	uint8_t payload[5120] = {};
 	put(payload, 1, 20 << 2);    // scissor ylo
 	put(payload, 3, 0x3bd);      // scissor yhi

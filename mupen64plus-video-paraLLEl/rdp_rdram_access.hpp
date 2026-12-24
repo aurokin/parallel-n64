@@ -201,7 +201,7 @@ public:
 	}
 
 	// Takes the texture image, framebuffer, scissor and depth modes from a
-	// PRRG register payload (CommandProcessor::transfer_live_state order).
+	// PRRG register payload (CommandProcessor::transfer_registers order).
 	void restore(const uint8_t *payload)
 	{
 		auto slot = [payload](unsigned index) {

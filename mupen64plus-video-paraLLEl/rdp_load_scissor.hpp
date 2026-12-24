@@ -60,7 +60,7 @@ public:
 
 	void power_on() { given = false; }
 
-	// A PRRG payload starts with the scissor (CommandProcessor::transfer_live_state
+	// A PRRG payload starts with the scissor (CommandProcessor::transfer_registers
 	// order: XLO, YLO, XHI, YHI). Null: the load put the registers back to their
 	// start values. A payload can hold those too: a state saved after a load that
 	// left the scissor empty.

@@ -48,8 +48,8 @@ trailer reading is bounded by the state's size, so this is safe.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
-   `PRSI`, `PRVT`, `PRAI`, `PRPL` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
-   time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
+   `PRSI`, `PRVT`, `PRAI`, `PRPL` and `PRSP`, then `PRTS` with the RSP time slice,
+   `PRRG` when ParaLLEl-RDP is the renderer, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
    while the CPU cost model is on, `PRRB` with that or the RSP time slice, `PRTP`
    with a cartridge in the Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
@@ -605,10 +605,14 @@ three zero bytes follow. A halted RSP writes the history it stopped with.
 Version 1 chunks load with an idle pipeline. Without stall timing a version
 2 chunk loads by its first three fields.
 
-With ParaLLEl-RDP, a sliced state also carries `PRRG` v1 immediately after
-`PRTS`. Once a task can span a save, the remaining commands can consume
-registers and textures set before that save. Its 5,120-byte payload has
-1,024 bytes of register slots, followed by the 4,096 bytes of TMEM read
+## `PRRG` version 1: RDP registers and TMEM
+
+Written when ParaLLEl-RDP is the renderer, after `PRSP` (and `PRTS`). A display
+list can use registers and textures an earlier one set, and with the RSP time
+slice a list can span the save. Up to 0.4.0 only states with the time slice had
+it. A state without it, loaded at full speed, keeps the registers and TMEM of the
+session; with the time slice on, it loads the power-on ones. The 5,120-byte
+payload has 1,024 bytes of register slots, followed by the 4,096 bytes of TMEM read
 back after draining the renderer. Each used slot is a little-endian u32.
 In order, the fields are scissor (4 slots), combiner inputs (16), raster
 flags/dither/texture size/format (4), two blend cycles (8), blend flags
@@ -616,14 +620,11 @@ and coverage/Z modes (3), texture image (4), framebuffer (5), color and
 depth constants (10), conversion factors (6), RGB key components (9),
 and eight tile size/metadata records (14 slots per tile). Unused slots are
 zero. Renderer streams and Vulkan resource handles are reconstructed or
-derived. This chunk adds 5,132 bytes including its header. With ParaLLEl-RDP
-the total increase is 5,156 bytes with version 1 of `PRTS` and 5,184 bytes
-with version 2.
+derived. This chunk adds 5,132 bytes including its header.
 
 A state without `PRRG`, or whose `PRRG` holds the empty scissor a renderer starts
 with, loaded before the game has set a scissor, gets the picture its VI registers
-show (`rdp_load_scissor.hpp`). A load at full speed otherwise keeps the RDP
-registers and TMEM the session has.
+show (`rdp_load_scissor.hpp`).
 
 ## `PRAT` version 1: the accurate-timing option
 

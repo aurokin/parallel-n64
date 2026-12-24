@@ -133,7 +133,12 @@ void (*savestate_live_rdp_set)(const unsigned char *) = NULL;
 static size_t slice_chunk_size(void)
 {
    if (!g_dev.sp.timeslice) return 0;
-   return SLICE_CHUNK_SIZE + (savestate_live_rdp_get ? 12u + SAVESTATE_LIVE_RDP_PAYLOAD : 0);
+   return SLICE_CHUNK_SIZE;
+}
+
+static size_t live_rdp_chunk_size(void)
+{
+   return savestate_live_rdp_get ? 12u + SAVESTATE_LIVE_RDP_PAYLOAD : 0;
 }
 
 void (*savestate_cpu_time_get)(unsigned char *) = NULL;
@@ -370,8 +375,8 @@ static int all_zero(const unsigned char *p, size_t n)
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
- * "PRVT", "PRAI", "PRPL", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
- * "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
+ * "PRVT", "PRAI", "PRPL", "PRSP", then "PRTS" with the RSP time slice on, "PRRG" when
+ * the renderer provides it, "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
  * then "PRVI", "PRDC" and "PRHR"
  * when the renderer provides them. Returns the
  * offset, from the queue section at `queue`, of its end (where PRDP would be). */
@@ -517,7 +522,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
-         slice_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + vi_chunk_size() + dp_chunk_size() +
+         slice_chunk_size() + live_rdp_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + vi_chunk_size() + dp_chunk_size() +
          hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
          cpu_time_chunk_size() + rdram_bus_chunk_size() + transferpak_chunk_size() + dd_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
@@ -985,9 +990,16 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
             do_SP_Task(&g_dev.sp);
       }
    }
-   if (g_dev.sp.timeslice && savestate_live_rdp_set)
-      savestate_live_rdp_set(chunks > remaining ? NULL :
-            find_chunk(curr + chunks, remaining - chunks, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD));
+   if (savestate_live_rdp_set)
+   {
+      const unsigned char *live = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD);
+      /* States made at full speed by 0.4.0 and older have no such chunk. Loaded
+       * at full speed they keep the registers and TMEM of the session, which
+       * games that set some of them only at boot need. */
+      if (live || g_dev.sp.timeslice)
+         savestate_live_rdp_set(live);
+   }
    /* A state without a PRDT chunk was made with the RDP immediate, so it has
     * no work in progress. */
    if (g_dev.dp.device_time)
@@ -1192,6 +1204,13 @@ static int fill_dd(unsigned char *payload, size_t size)
 {
    (void)size;
    savestate_dd_get(payload);
+   return 1;
+}
+
+static int fill_live_rdp(unsigned char *payload, size_t size)
+{
+   (void)size;
+   savestate_live_rdp_get(payload);
    return 1;
 }
 
@@ -1524,15 +1543,11 @@ static int savestates_write_m64p(savestate_writer *writer)
       if (writer->data && g_dev.sp.stalls && !rsp_pipeline_write(chunk + 12 + SLICE_PAYLOAD))
          return 0;
       WRITEARRAY(writer, chunk, unsigned char, SLICE_CHUNK_SIZE);
-      if (savestate_live_rdp_get) {
-         unsigned char render[12u + SAVESTATE_LIVE_RDP_PAYLOAD] = { 'P', 'R', 'R', 'G' };
-         write_le32(render + 4, 1);
-         write_le32(render + 8, SAVESTATE_LIVE_RDP_PAYLOAD);
-         if (writer->data)
-            savestate_live_rdp_get(render + 12);
-         WRITEARRAY(writer, render, unsigned char, sizeof(render));
-      }
    }
+
+   /* The next display list can use registers and textures an earlier one set. */
+   if (savestate_live_rdp_get && !write_chunk(writer, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD, fill_live_rdp))
+      return 0;
 
    if (savestate_accurate_timing) {
       unsigned char chunk[SAVESTATE_ACCURATE_CHUNK_SIZE];

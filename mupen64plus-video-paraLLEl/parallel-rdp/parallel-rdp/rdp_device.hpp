@@ -225,7 +225,8 @@ public:
 	size_t get_rdram_size() const;
 	size_t get_hidden_rdram_size() const;
 	// A slice may stop between any two RDP commands, including textured draws.
-	static constexpr size_t live_state_size = 1024 + 4096;
+	static constexpr size_t tmem_size = 4096;
+	static constexpr size_t live_state_size = 1024 + tmem_size;
 	void save_live_state(uint8_t *payload);
 	void load_live_state(const uint8_t *payload);
 	// The registers and TMEM of a powered-on RDP.
@@ -318,7 +319,16 @@ private:
 
 	void clear_hidden_rdram();
 	Vulkan::BufferHandle tmem_staging;
-	void transfer_live_state(uint8_t *output, const uint8_t *input);
+	// TMEM's last readback or load, under the same count: a flush that uploads
+	// to TMEM counts as one that writes hidden RDRAM.
+	detail::HiddenReadbackCache tmem_cache;
+	// What the last save asked of hidden RDRAM, and what hidden_staging holds
+	// for one: its size (0: nothing) and the write count it was read at.
+	size_t hidden_saved_size = 0;
+	size_t hidden_staged_size = 0;
+	uint64_t hidden_staged_writes = 0;
+	void read_back_for_state(uint64_t writes);
+	void transfer_registers(uint8_t *output, const uint8_t *input);
 	void reset_registers();
 	void clear_tmem();
 	void clear_buffer(Vulkan::Buffer &buffer, uint32_t value);

@@ -80,6 +80,15 @@ live ones. One value is filled in: loaded before the game has set a scissor, suc
 a state gets one from its VI registers, since the start value lets nothing be
 drawn and some games set theirs only at boot.
 
+Amendment (2026-12-25): with ParaLLEl-RDP every state holds the RDP registers and
+TMEM (`PRRG`), not only one with the RSP time slice, so the exception above is
+left only for states made before. They keep the live ones on purpose: some games
+set a register once, at boot, and power-on values would take it from them in the
+middle of a session. Every full-speed end state recorded before grows by 5,132
+bytes, so its hash changes; goldens are replaced with a justification naming this
+amendment. TMEM comes back in the GPU
+copy that hidden RDRAM needs anyway, as run-ahead saves a state every frame.
+
 Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
 carrying the VI frame counter that seeds gamma-dither noise
 ([savestate trailers](../SAVESTATE_FORMAT.md)), so a loaded state presents the

@@ -1496,7 +1496,11 @@ extern "C" void parallel_get_live_rdp(unsigned char *payload)
 {
 	static_assert(RDP::CommandProcessor::live_state_size == 5120, "PRRG v1");
 	if (RDP::frontend)
+	{
+		uint64_t started = parallel_save_timing_now_us();
 		RDP::frontend->save_live_state(payload);
+		parallel_save_timing_note(RDP::detail::SaveTimingRdpSave, started);
+	}
 	else if (!RDP::pending_state.live_rdp.empty())
 		memcpy(payload, RDP::pending_state.live_rdp.data(), RDP::CommandProcessor::live_state_size);
 	else

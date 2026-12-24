@@ -1141,12 +1141,68 @@ private:
 void CommandProcessor::save_live_state(uint8_t *payload)
 {
 	memset(payload, 0, live_state_size);
-	transfer_live_state(payload, nullptr);
+	idle();
+	renderer.lock_command_processing();
+	transfer_registers(payload, nullptr);
+	const uint64_t writes = renderer.get_hidden_rdram_write_count();
+	if (!tmem_cache.lookup(writes, 4 * tmem_size, payload + 1024))
+	{
+		read_back_for_state(writes);
+		const void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_READ_BIT);
+		memcpy(payload + 1024, mapped, tmem_size);
+		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_READ_BIT);
+		tmem_cache.store(writes, payload + 1024, tmem_size, tmem_size);
+	}
+	renderer.unlock_command_processing();
 }
 
 void CommandProcessor::load_live_state(const uint8_t *payload)
 {
-	transfer_live_state(nullptr, payload);
+	idle();
+	renderer.lock_command_processing();
+	transfer_registers(nullptr, payload);
+	renderer.set_scissor_state(scissor_state);
+	renderer.set_static_rasterization_state(static_state);
+	renderer.set_depth_blend_state(depth_blend);
+	renderer.get_hires().tmem_restored(payload + 1024);
+	renderer.forget_picture_copy();
+	renderer.forget_fb_effect_tmem();
+
+	void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
+	memcpy(mapped, payload + 1024, tmem_size);
+	device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	cmd->copy_buffer(*tmem, 0, *tmem_staging, 0, tmem_size);
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
+	tmem_cache.store(renderer.get_hidden_rdram_write_count(), payload + 1024, tmem_size, tmem_size);
+	renderer.unlock_command_processing();
+}
+
+// TMEM and hidden RDRAM, which a savestate asks for one after the other, in
+// one submission: run-ahead saves a state every frame.
+void CommandProcessor::read_back_for_state(uint64_t writes)
+{
+	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+	cmd->copy_buffer(*tmem_staging, 0, *tmem, 0, tmem_size);
+	if (hidden_staging && hidden_saved_size)
+	{
+		cmd->copy_buffer(*hidden_staging, 0, *hidden_rdram, 0, hidden_saved_size);
+		hidden_staged_writes = writes;
+		hidden_staged_size = hidden_saved_size;
+	}
+	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+	Fence fence;
+	device.submit(cmd, &fence);
+	fence->wait();
 }
 
 void CommandProcessor::reset_live_state()
@@ -1168,10 +1224,8 @@ void CommandProcessor::reset_registers()
 	renderer.reset_registers();
 }
 
-void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input)
+void CommandProcessor::transfer_registers(uint8_t *output, const uint8_t *input)
 {
-	idle();
-	renderer.lock_command_processing();
 	RegisterFields io(output, input);
 	io.fields(scissor_state.xlo, scissor_state.ylo, scissor_state.xhi, scissor_state.yhi);
 	for (auto &c : static_state.combiner)
@@ -1198,44 +1252,6 @@ void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input
 		io.fields(s.slo, s.shi, s.tlo, s.thi);
 		io.fields(m.offset, m.stride, m.fmt, m.size, m.palette, m.mask_s, m.shift_s, m.mask_t, m.shift_t, m.flags);
 	}
-	if (input)
-	{
-		renderer.set_scissor_state(scissor_state);
-		renderer.set_static_rasterization_state(static_state);
-		renderer.set_depth_blend_state(depth_blend);
-	}
-
-	// The TMEM storage buffer is normally device-local. Transfer on the same
-	// compute queue as the renderer and fence before reusing the staging buffer.
-	if (input)
-	{
-		renderer.get_hires().tmem_restored(input + 1024);
-		renderer.forget_picture_copy();
-		renderer.forget_fb_effect_tmem();
-		void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
-		memcpy(mapped, input + 1024, 4096);
-		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_WRITE_BIT);
-	}
-	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
-	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-	if (input)
-		cmd->copy_buffer(*tmem, 0, *tmem_staging, 0, 4096);
-	else
-		cmd->copy_buffer(*tmem_staging, 0, *tmem, 0, 4096);
-	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-	             input ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_HOST_BIT,
-	             input ? (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT) : VK_ACCESS_HOST_READ_BIT);
-	Fence fence;
-	device.submit(cmd, &fence);
-	fence->wait();
-	if (output)
-	{
-		const void *mapped = device.map_host_buffer(*tmem_staging, MEMORY_ACCESS_READ_BIT);
-		memcpy(output + 1024, mapped, 4096);
-		device.unmap_host_buffer(*tmem_staging, MEMORY_ACCESS_READ_BIT);
-	}
-	renderer.unlock_command_processing();
 }
 
 uint32_t CommandProcessor::get_noise_state()
@@ -1292,6 +1308,8 @@ void CommandProcessor::power_on()
 
 	vi.restore_frame_state({});
 	hidden_cache.invalidate();
+	tmem_cache.invalidate();
+	hidden_staged_size = 0;
 }
 
 // Null when there is no memory for the staging buffer.
@@ -1324,6 +1342,7 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8
 	timing.drain_us = elapsed_us(started);
 	started = std::chrono::steady_clock::now();
 	halfwords = std::min<size_t>(halfwords, hidden_rdram->get_create_info().size) & ~size_t(3);
+	hidden_saved_size = halfwords;
 	const uint64_t writes = renderer.get_hidden_rdram_write_count();
 	if (hidden_cache.lookup(writes, halfwords, packed))
 	{
@@ -1341,7 +1360,8 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8
 	}
 	renderer.lock_command_processing();
 	auto &view = *staging;
-	if (&view != hidden_rdram.get())
+	const bool staged = hidden_staged_size >= halfwords && hidden_staged_writes == writes;
+	if (&view != hidden_rdram.get() && !staged)
 	{
 		// The renderer writes hidden RDRAM on the async compute queue.
 		auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
@@ -1381,6 +1401,7 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const
 		LOGE("No memory to load hidden RDRAM.\n");
 		packed = nullptr;
 	}
+	hidden_staged_size = 0;
 	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
 	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);

@@ -92,6 +92,8 @@ static int dp_get(unsigned char* payload) { assert(started); memset(payload, 0, 
 static void dp_set(const unsigned char* payload) { (void)payload; }
 static void hidden_get(unsigned char* packed, size_t size) { assert(started); memset(packed, 0xff, size); }
 static void hidden_set(const unsigned char* packed, size_t size) { (void)packed; (void)size; }
+static void live_get(unsigned char* payload) { assert(started); memset(payload, 0, SAVESTATE_LIVE_RDP_PAYLOAD); }
+static void live_set(const unsigned char* payload) { (void)payload; }
 static void sync(void) { assert(started); }
 
 static void attach(int on)
@@ -99,6 +101,8 @@ static void attach(int on)
     savestate_renderer_sync = on ? sync : NULL;
     savestate_rdp_noise_get = on ? noise_get : NULL;
     savestate_rdp_noise_set = on ? noise_set : NULL;
+    savestate_live_rdp_get = on ? live_get : NULL;
+    savestate_live_rdp_set = on ? live_set : NULL;
     savestate_vi_state_get = on ? vi_get : NULL;
     savestate_vi_state_set = on ? vi_set : NULL;
     savestate_dp_ingest_get = on ? dp_get : NULL;

@@ -162,7 +162,8 @@ static unsigned char* save_exact(size_t* size)
 
 int main(void)
 {
-    const size_t prhr_8 = 12 + (8u << 20) / 8, prdc = 12 + SAVESTATE_DP_INGEST_PAYLOAD;
+    const size_t prhr_8 = 12 + (8u << 20) / 8, prdc = 12 + SAVESTATE_DP_INGEST_PAYLOAD,
+                 prrg = 12 + SAVESTATE_LIVE_RDP_PAYLOAD;
     size_t size, size4, bare, i, rdram_at = 0;
     unsigned char *data, *old;
 
@@ -187,6 +188,8 @@ int main(void)
     attach(1);
     assert(savestates_load_m64p(data, bare));
     assert(noise_sets == 1 && noise_loaded == 0);
+    /* The RDP registers of the session stay: the state was made at full speed. */
+    assert(live_sets == 0);
     syncs = dp_sets = hidden_sets = 0;
     free(data);
 
@@ -195,19 +198,20 @@ int main(void)
     size = savestates_get_m64p_size();
     assert(size == savestates_get_m64p_size());
     assert(syncs == 0 && noise_gets == 0 && vi_gets == 0 && dp_gets == 0 && hidden_gets == 0);
-    assert(size == bare + 12 + 24 + prdc + prhr_8);   /* PRDP, PRVI, PRDC, PRHR */
+    assert(size == bare + 12 + prrg + 24 + prdc + prhr_8);   /* PRDP, PRRG, PRVI, PRDC, PRHR */
 
     data = save_exact(&size);
     /* Two complete saves in save_exact (and one that did not fit). */
     assert(syncs >= 2 && dp_gets >= 2 && hidden_gets >= 2);
 
-    /* Order and sizes at the end: ... PRSP, PRVI, PRDC, PRHR, PRIQ. */
+    /* Order and sizes at the end: ... PRSP, PRRG, PRVI, PRDC, PRHR, PRIQ. */
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8, "PRHR", 4) == 0);
     assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 4) == 1 && le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 8) == (8u << 20) / 8);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc, "PRDC", 4) == 0);
     assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 8) == SAVESTATE_DP_INGEST_PAYLOAD);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24, "PRVI", 4) == 0);
-    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - prrg, "PRRG", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - prrg - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
 
     /* The renderer was drained before RDRAM was written. */
     for (i = 0; i + 8 <= size; i += 4)
@@ -223,6 +227,7 @@ int main(void)
     ram[LATE_WORD] = 0;
     assert(savestates_load_m64p(data, size));
     assert(noise_sets == 2 && noise_loaded == 77);
+    assert(live_sets == 1 && live_loaded && live_loaded[0] == 0x75);
     assert(dp_sets == 1 && dp_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 12);
     assert(dp_loaded[0] == 0x40 && dp_loaded[SAVESTATE_DP_INGEST_PAYLOAD - 1] == (unsigned char)(0x40 + 175));
     assert(hidden_sets == 1 && hidden_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 12 && hidden_loaded_size == (8u << 20) / 8);
@@ -247,7 +252,7 @@ int main(void)
 
     g_dev.sp.timeslice = 1;
     data = save_exact(&size);
-    assert(size == size4 + 24 + 12 + SAVESTATE_LIVE_RDP_PAYLOAD + 12 + RDRAM_BUS_SAVE_SIZE);
+    assert(size == size4 + 24 /* PRTS */ + 12 + RDRAM_BUS_SAVE_SIZE);
     /* The RSP's DMA on the RDRAM bus, last before PRIQ. */
     {
         const unsigned char* bus = data + size - SAVESTATE_IRQ_CHUNK_SIZE - 12 - RDRAM_BUS_SAVE_SIZE;
@@ -257,7 +262,7 @@ int main(void)
     assert(live_loaded && live_loaded[0] == 0x75 && live_loaded[SAVESTATE_LIVE_RDP_PAYLOAD - 1] == 0x75);
     free(data);
 
-    /* A state without the live RDP registers: the renderer is told so. */
+    /* A state without the live RDP registers, with the time slice: power-on ones. */
     attach(0);
     data = save_exact(&size);
     attach(1);

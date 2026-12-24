@@ -30,6 +30,7 @@ enum SaveTimingMetric : unsigned
 	SaveTimingHiddenLoadUnpack,// ... unpacking on the CPU
 	SaveTimingHiddenLoadUpload,// ... GPU copy (or fill) and fence wait
 	SaveTimingHiddenSaveCached,// hidden RDRAM: the last readback reused (copy)
+	SaveTimingRdpSave,         // RDP registers and TMEM, with the GPU copy hidden RDRAM shares
 	SaveTimingMetricCount
 };
 
@@ -38,7 +39,7 @@ inline const char *save_timing_metric_name(unsigned metric)
 	static const char *const names[SaveTimingMetricCount] = {
 		"save_call", "sync", "hidden_save_drain", "hidden_save_copy", "hidden_save_pack",
 		"load_call", "hidden_load_drain", "hidden_load_unpack", "hidden_load_upload",
-		"hidden_save_cached",
+		"hidden_save_cached", "rdp_save",
 	};
 	return metric < SaveTimingMetricCount ? names[metric] : "unknown";
 }

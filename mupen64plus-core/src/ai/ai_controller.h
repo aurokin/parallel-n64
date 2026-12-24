@@ -74,6 +74,7 @@ struct ai_controller
    struct vi_controller* vi;
    uint32_t fixed_audio_pos;
    uint32_t audio_pos;
+   /* Bytes of the buffer in progress not handed to the backend yet. */
    uint32_t last_read;
 
    /* Development switch (main/device_time.h): the rest is its state. */
@@ -107,6 +108,12 @@ int read_ai_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_ai_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
 void ai_end_of_dma_event(struct ai_controller* ai);
+
+/* Hands the backend what the DAC has played of the buffer in progress. Called
+ * at every frame end, so that sound leaves with the frame it was played in and
+ * not when its buffer ends, and is read from RDRAM before a game that
+ * refills a buffer behind the DAC gets to it. */
+void ai_hand_over_played(struct ai_controller* ai);
 
 /* Tells the backend the sample format of the loaded AI registers. The backend
  * keeps the rate it was last told, and the AI otherwise tells it only when a

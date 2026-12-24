@@ -65,6 +65,7 @@ void init_ai(struct ai_controller* ai,
 }
 
 
+/* What is left of the buffer in progress at the current Count. */
 static uint32_t get_remaining_dma_length(struct ai_controller* ai)
 {
    uint64_t dma_length;
@@ -74,8 +75,6 @@ static uint32_t get_remaining_dma_length(struct ai_controller* ai)
 
    if (ai->fifo[0].duration == 0)
       return 0;
-
-   cp0_update_count();
 
    /* With device time the buffer's duration and what is left of it are in
     * master units. */
@@ -361,6 +360,25 @@ static void ai_push_span(struct ai_controller* ai, unsigned int diff, unsigned i
          (unsigned char*)ai->ri->rdram.dram + start + diff, length);
 }
 
+/* Hands over the samples between what was handed over last and `remaining`. */
+static void hand_over_to(struct ai_controller* ai, uint32_t remaining)
+{
+   if (remaining < ai->last_read)
+      ai_push_span(ai, ai->fifo[0].length - ai->last_read, ai->last_read - remaining);
+   ai->last_read = remaining;
+}
+
+void ai_hand_over_played(struct ai_controller* ai)
+{
+   uint32_t remaining;
+
+   if (!(ai->regs[AI_STATUS_REG] & AI_STATUS_BUSY))
+      return;
+   remaining = get_remaining_dma_length(ai);
+   if (remaining < ai->last_read)
+      hand_over_to(ai, remaining);
+}
+
 /* Reads a word from the AI MMIO register space. */
 int read_ai_regs(void* opaque, uint32_t address, uint32_t* value)
 {
@@ -380,15 +398,9 @@ int read_ai_regs(void* opaque, uint32_t address, uint32_t* value)
     /* The other registers are write-only and read as the length. */
     else if (reg < AI_REGS_COUNT)
     {
+       cp0_update_count();
        *value = get_remaining_dma_length(ai);
-       if (*value < ai->last_read)
-       {
-		   //should never read greater than the fifo length
-		   unsigned int diff =ai->fifo[0].length - ai->last_read;
-           ai_push_span(ai, diff, ai->last_read - *value);
-			 
-		 }
-		  ai->last_read = *value;
+       hand_over_to(ai, *value);
     }
     else
         *value = 0u;

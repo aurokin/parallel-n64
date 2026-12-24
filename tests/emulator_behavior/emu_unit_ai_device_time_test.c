@@ -40,9 +40,14 @@ static struct ai_controller ai;
 static struct ri_controller ri;
 static struct vi_controller vi;
 static void format(void* opaque, unsigned int frequency, unsigned int bits) { (void)opaque; (void)frequency; (void)bits; }
-static uint32_t pushed_at;
+static uint32_t pushed_at, pushed_bytes, pushed_first;
 static void push(void* opaque, const void* data, size_t size)
-{ (void)opaque; (void)size; pushed_at = (uint32_t)((const unsigned char*)data - (const unsigned char*)ram); }
+{
+    (void)opaque;
+    pushed_at = (uint32_t)((const unsigned char*)data - (const unsigned char*)ram);
+    pushed_bytes += (uint32_t)size;
+    memcpy(&pushed_first, data, 4);
+}
 
 static void write_reg(unsigned reg, uint32_t value) { write_ai_regs(&ai, reg * 4, value, ~0u); }
 static uint32_t read_reg(unsigned reg)
@@ -128,8 +133,45 @@ static void check_carry(unsigned device_time)
     finish(0);
 }
 
+/* At a frame end the backend gets what has played, no more and once. A game
+ * may then write new samples over the part the DAC has passed. */
+static void check_frame_ends(unsigned device_time)
+{
+    enum { LENGTH = 0x4000, PARTS = 8 };
+    mclock_t start, whole;
+
+    power_on(device_time);
+    ai_hand_over_played(&ai);          /* idle: nothing */
+    memset(ram, 0x11, sizeof(ram));
+    queue(0, LENGTH);
+    start = now;
+    whole = device_time ? event_time - now : (mclock_t)(event_count - cp0_regs[CP0_COUNT_REG]);
+    pushed_bytes = 0;
+    for (unsigned i = 1; i < PARTS; ++i)
+    {
+        if (device_time)
+            now = start + whole * i / PARTS;
+        else
+            cp0_regs[CP0_COUNT_REG] = 5000 + (uint32_t)(whole * i / PARTS);
+        ai_hand_over_played(&ai);
+        assert(pushed_bytes <= LENGTH / PARTS * i && pushed_bytes + 16 > LENGTH / PARTS * i);
+        assert(pushed_first == 0x11111111);
+        ai_hand_over_played(&ai);
+        assert(pushed_bytes <= LENGTH / PARTS * i);
+        memset(ram, 0x22, pushed_bytes);   /* refilled behind the DAC */
+        (void)read_reg(AI_LEN_REG);        /* a poll changes nothing */
+        assert(pushed_bytes <= LENGTH / PARTS * i);
+    }
+    finish(0);
+    assert(pushed_bytes == LENGTH && pushed_first == 0x11111111);
+    ai_hand_over_played(&ai);
+    assert(pushed_bytes == LENGTH);
+}
+
 int main(void)
 {
+    check_frame_ends(0);
+    check_frame_ends(1);
     check_carry(0);
     check_carry(1);
     power_on(1);

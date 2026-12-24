@@ -175,6 +175,36 @@ static void test_task_on_the_clock_skips_the_failed_console_trap(void)
     }
 }
 
+/* The 6105 IPL3's RSP wait ends with the count a console has when the first
+ * megabyte is loaded. Games accept 0x4c000 to 0x4ffff. */
+static void test_boot_wait_ends_with_a_console_count(void)
+{
+    static const uint32_t wait_loop[] = { 0x04a0001b, 0x40033800, 0x1460fffd, 0x20a5ffff };
+
+    for (int other_code = 0; other_code < 2; ++other_code) {
+        reset();
+        task = INCOMPLETE;
+        memcpy(&g_dev.sp.mem[0x11e8 / 4], wait_loop, sizeof wait_loop);
+        g_dev.sp.mem[0x11f4 / 4] ^= other_code;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(g_dev.sp.rsp_task_locked);
+        plugin_state.sr[5] = 0x180000;
+        plugin_state.sr[4] = 0x1234;
+        write_rsp_regs(&g_dev.sp, 0x1c, 0, UINT32_MAX);
+        assert(plugin_state.sr[5] == (other_code ? 0x180000u : 0x4dc93u));
+        assert(plugin_state.sr[4] == 0x1234);
+    }
+
+    /* On the clock the RSP counts for itself. */
+    reset();
+    g_dev.sp.timeslice = 1;
+    memcpy(&g_dev.sp.mem[0x11e8 / 4], wait_loop, sizeof wait_loop);
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    plugin_state.sr[5] = 0x180000;
+    write_rsp_regs(&g_dev.sp, 0x1c, 0, UINT32_MAX);
+    assert(plugin_state.sr[5] == 0x180000);
+}
+
 static void fire_completion(void)
 {
     assert(get_next_event_type() == SP_INT);
@@ -563,5 +593,6 @@ int main(void)
         assert(!has_interrupt_event(SP_INT) && !has_interrupt_event(RSP_SLICE_INT));
     }
     test_task_on_the_clock_skips_the_failed_console_trap();
+    test_boot_wait_ends_with_a_console_count();
     return 0;
 }

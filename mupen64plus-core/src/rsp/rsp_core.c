@@ -346,6 +346,31 @@ int read_rsp_regs(void* opaque, uint32_t address, uint32_t* value)
     return 0;
 }
 
+/* While the CPU loads the first megabyte of the cartridge, the 6105 IPL3 has
+ * the RSP wait for the semaphore and count the passes down from 0x200000 in
+ * a1. Ocarina of Time and Jet Force Gemini test the count to tell a console
+ * from a copy (pass_failed_console_test). Without the time slice the RSP's
+ * passes have no length, so when the CPU lets go of the semaphore the wait gets
+ * the count a console has by then: the load is 2048 pages of 6079 RCP clocks
+ * at the header timing all these cartridges use (pi_dma_cycles), a pass is
+ * seven clocks (rsp_timing.h). */
+static void count_boot_load(struct rsp_core* sp)
+{
+    enum { WAIT = 0x11e8 / 4, COUNT = 5 };
+    static const uint32_t wait_loop[] = {
+        0x04a0001b, /* bltz a1, give up   */
+        0x40033800, /* mfc0 v1, SEMAPHORE */
+        0x1460fffd, /* bnez v1, wait_loop */
+        0x20a5ffff  /* addi a1, a1, -1    */
+    };
+    struct rsp_arch_state state;
+
+    if (memcmp(&sp->mem[WAIT], wait_loop, sizeof wait_loop) != 0 || !rsp.getState(&state))
+        return;
+    state.sr[COUNT] = 0x200000 - 2048 * 6079 / 7;
+    rsp.setState(&state);
+}
+
 int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 {
    unsigned l, length, count, skip;
@@ -393,6 +418,8 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
           break;
        case SP_SEMAPHORE_REG:
           sp->regs[SP_SEMAPHORE_REG] = 0;
+          if (!sp->timeslice && sp->rsp_task_locked)
+             count_boot_load(sp);
           break;
     }
 

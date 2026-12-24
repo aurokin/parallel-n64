@@ -461,6 +461,33 @@ void test_cancel()
 	      "cancelled unpacking leaves nothing behind");
 }
 
+// What can be loaded before a draw asks for it.
+void test_list_of_images()
+{
+	TempDir dir;
+	auto textures = sample_textures();
+	// Its colours are the game's; the next has no format to look it up by.
+	textures.insert(textures.begin(), { 0x44, 2, 2, 2, 0x80E5, 0x1900, GL_UNSIGNED_BYTE, { 1, 2, 3, 4 } });
+	textures.push_back({ 0x55, 0, 2, 2, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, four_pixels });
+	write_file(dir.path + "/a.hts", make_cache(textures));
+	// Hides a texture of the first file.
+	write_file(dir.path + "/b.hts", make_cache({ { 0x11111111, 3, 1, 2, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, Bytes(8) } }));
+	ReplacementProvider provider;
+	check(provider.load_cache_dir(dir.path), "load two caches");
+	const auto list = provider.list_images(1000);
+	check(list.size() == 3 && list[0].checksum64 == 0xaaaabbbb22222222ull && list[0].formatsize == 258 &&
+	      list[1].checksum64 == 0x33333333 && list[1].width == 2 && list[1].height == 1 &&
+	      list[2].checksum64 == 0x11111111 && list[2].width == 1 && !list[2].is_jabo,
+	      "every image that a key alone leads to, once, in the order of the files");
+	for (const auto &name : list)
+	{
+		ReplacementImage image;
+		check(provider.decode_rgba8_compat_with_selector(name.checksum64, name.formatsize, name.selector_checksum64, &image, nullptr) &&
+		      image.meta.repl_w == name.width && image.meta.repl_h == name.height, "which decodes by its name");
+	}
+	check(provider.list_images(4).empty(), "nothing of a pack that does not fit as a whole");
+}
+
 void test_package_beside_its_cache()
 {
 	TempDir dir;
@@ -481,6 +508,7 @@ int main()
 	test_unpacks_compressed_form();
 	test_rejects_damaged_compressed_form();
 	test_cancel();
+	test_list_of_images();
 	test_package_beside_its_cache();
 	std::cout << "emu_unit_hires_hts_cache_test: PASS\n";
 }

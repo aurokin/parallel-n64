@@ -19,6 +19,15 @@ constexpr uint64_t HiresRetirementFrames = 8;
 constexpr uint64_t HiresEnlargeUnusedFrames = 240;
 // The part of the budget a better copy must leave free for images yet to come.
 constexpr uint64_t HiresEnlargeFreeShare = 8;
+
+// How much of a pack may be loaded before the game asks for it. A pack that does
+// not fit as a whole is not started: which part of it the next scene needs is
+// unknown. An eighth stays free for textures that a draw needs in a second form.
+// Memory that the system and the game share is left alone more.
+inline uint64_t hires_ahead_limit(uint64_t budget, bool own_memory)
+{
+	return own_memory ? budget - budget / 8 : budget / 2;
+}
 // Refusals of a key further apart than this may belong to different scenes.
 constexpr uint64_t HiresRefusalGapFrames = 30;
 
@@ -115,6 +124,12 @@ public:
 			slot_free = true;
 		}
 		return true;
+	}
+
+	// Whether reserve() would admit this many bytes now without evicting anything.
+	bool has_free(uint64_t bytes) const
+	{
+		return bytes && free_head && (!budget_bytes || (bytes <= budget_bytes && resident_bytes <= budget_bytes - bytes));
 	}
 
 	// Admission runs before decode, on the full mip-chain size.
@@ -250,6 +265,9 @@ struct HiresResidencyStatus
 	uint64_t unsettled_frames = 0;
 	// Time from the first request to the upload, over all uploads.
 	double wait_ms_total = 0, wait_ms_max = 0;
+	// Images loaded before any draw asked for them. `uploads` counts them too;
+	// the waiting times do not.
+	uint64_t loaded_ahead = 0;
 	// Images loaded without their largest levels because the budget was full,
 	// and those among them loaded again larger once there was room.
 	uint64_t reduced = 0, enlarged = 0;
@@ -261,10 +279,6 @@ struct HiresResidencyStatus
 	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0, load_ms_worker = 0;
 
 	// Whether a draw ever asked for an image of the pack, with whatever result.
-	bool any_match() const
-	{
-		return uploads || refused_saturated || refused_too_large || refused_no_slot || refused_deferred ||
-		       decode_failures || upload_failures;
-	}
+	bool matched = false;
 };
 }

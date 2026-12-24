@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-// Finds the textures in a folder of pictures named the Rice way, the form many
-// packs are published in: <game>#<texture CRC>#<format>#<size>[#<palette CRC>]_<kind>.
-// Rules, order and keys are those of tools/hires_pack_loose_png.py, so a folder
-// gives the same textures here as after conversion. Only a damaged picture can
+// Finds the textures in a folder of pictures, the form many packs are published
+// in. Their names are the Rice way's,
+// <game>#<texture CRC>#<format>#<size>[#<palette CRC>]_<kind>, or, in a pack for
+// Project64, the MD5 of the texture. Rules, order and keys are those of
+// tools/hires_pack_loose_png.py and tools/hires_pack_jabo.py, so a folder gives the same textures here as after conversion. Only a damaged picture can
 // differ: the converter then takes the next file of the same key, which this
 // cannot do, as nothing but names is read.
 
+#include "rdp_hires_runtime_policy.hpp"
 #include "utf8_file.hpp"
 #include <algorithm>
 #include <atomic>
@@ -101,7 +103,9 @@ inline bool parse_rice_texture_name(const std::string &tail, RiceTextureName &ou
 
 struct FolderTexture
 {
-	uint64_t checksum64 = 0;
+	// For an MD5 name its two halves, as the draw-time key has them, and no format.
+	bool is_jabo = false;
+	uint64_t checksum64 = 0, selector_checksum64 = 0;
 	uint16_t formatsize = 0;
 	bool indexed = false;
 	// Relative to the folder. `alpha` names the file whose red channel is the
@@ -119,14 +123,23 @@ struct TextureFolder
 
 	// The textures whose names start with `game` + "#", or, when there are none,
 	// with the name most of the files have: who puts a folder in the game's place
-	// means that game. Several textures of one key stay in the order in which
-	// they are to be tried.
+	// means that game. Names that are an MD5 say no game; the folder is a
+	// Project64 pack when it has more of them. Several textures of one key stay
+	// in the order in which they are to be tried.
 	Result scan(const std::string &root, const std::string &game, const std::atomic<bool> *cancel)
 	{
 		std::vector<Group> found;
 		const Result result = walk(root, "", 0, found, cancel);
 		if (result != Result::Found)
 			return result;
+		size_t rice_names = 0;
+		for (const auto &group : found)
+			rice_names += group.names.size();
+		if (md5_textures.size() > rice_names)
+		{
+			textures = std::move(md5_textures);
+			return Result::Found;
+		}
 		const auto wanted = folder_lower(game);
 		std::map<std::string, size_t> games;
 		for (const auto &group : found)
@@ -157,6 +170,7 @@ private:
 		std::shared_ptr<std::unordered_map<std::string, std::string>> siblings;
 	};
 	size_t names_seen = 0;
+	std::vector<FolderTexture> md5_textures;
 
 	static bool ends_with(const std::string &text, const char *end)
 	{
@@ -198,7 +212,18 @@ private:
 		for (const auto &name : sorted)
 		{
 			const auto path = directory.empty() ? name.first : directory + "/" + name.first;
-			if (ends_with(name.second, ".png") || ends_with(name.second, ".bmp"))
+			uint8_t md5[16];
+			if (hires_is_md5_texture_name(name.first, md5))
+			{
+				hash(path);
+				FolderTexture texture;
+				texture.is_jabo = true;
+				for (unsigned i = 0; i < 16; i++)
+					(i < 8 ? texture.checksum64 : texture.selector_checksum64) |= uint64_t(md5[i]) << (8 * (i & 7));
+				texture.file = path;
+				md5_textures.push_back(std::move(texture));
+			}
+			else if (ends_with(name.second, ".png") || ends_with(name.second, ".bmp"))
 			{
 				hash(path);
 				if (name.second.find('#') == std::string::npos)

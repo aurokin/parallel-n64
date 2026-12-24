@@ -38,6 +38,15 @@ struct ReplacementMeta
 	bool indexed = false;
 };
 
+// Names an image that can be decoded without knowing the draw it is for.
+struct ReplacementImageName
+{
+	uint64_t checksum64 = 0, selector_checksum64 = 0;
+	uint16_t formatsize = 0;
+	bool is_jabo = false;
+	uint32_t width = 0, height = 0;
+};
+
 struct ReplacementImage
 {
 	ReplacementMeta meta;
@@ -167,6 +176,10 @@ public:
 	std::vector<ReplacementPackageStats> package_stats() const;
 	bool has_phrb_compat_entries() const;
 	bool has_jabo_entries() const;
+	// The images that Rice and Jabo keys lead to, in the order they are stored.
+	// Leaves out those whose pixels depend on the game's palette, and gives none
+	// when all together have more than `most_pixels`.
+	std::vector<ReplacementImageName> list_images(uint64_t most_pixels) const;
 	// Whether a 16-bit replacement is wide enough to be a picture the game
 	// copies to the screen in strips (rdp_hires_picture_copy.hpp).
 	bool has_picture_entries() const { return has_picture_entries_; }

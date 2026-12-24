@@ -319,6 +319,7 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 		// Decode jobs read the outgoing provider; the caller may clear or
 		// reload it as soon as this returns.
 		hires_loader.reset(0, 0, hires_load_policy);
+		hires_ahead.clear();
 		// The drain left nothing reserved; a new provider starts a new count.
 		hires_settle = {};
 		// The command ring has submitted the outgoing batches. Retire the
@@ -375,6 +376,13 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 					Vulkan::VULKAN_NUM_BINDINGS_BINDLESS_VARYING);
 			ready = init_hires_resources(detail::hires_slot_capacity(provider->entry_count(), limit));
 		}
+		if (ready && hires_ahead_enabled && hires_load_policy == detail::HiresLoadPolicy::Async)
+		{
+			// Four bytes per texel, and a third more for the mip levels.
+			hires_ahead = provider->list_images(detail::hires_ahead_limit(hires_residency_status.budget, hires_own_memory) / 16 * 3);
+			hires_ahead_next = 0;
+			LOGI("Hi-res loading ahead: images=%zu.\n", hires_ahead.size());
+		}
 		if (!ready)
 		{
 			LOGW("Hi-res resources unavailable (descriptor pool or frame-context limit).\n");
@@ -392,9 +400,10 @@ void HiresReplacement::begin_frame()
 		hires_frame++;
 		hires_residency_status.load_ms_frame = 0;
 		const uint64_t start = Util::get_current_time_nsecs();
-		const auto settle = hires_settle.boundary(hires_loader.residency_policy().reserved_count != 0);
+		const auto settle = hires_settle.boundary(hires_loader.awaited() != 0);
 		hires_loader.pump(hires_frame, hires_upload_bytes_per_frame);
 		submit_hires_uploads();
+		load_hires_images_ahead();
 		account_hires_load_time(start);
 		if (!settle.settled)
 			hires_residency_status.unsettled_frames++;
@@ -402,6 +411,50 @@ void HiresReplacement::begin_frame()
 			LOGI("Hi-res loading settled: frame=%llu unsettled_frames=%llu.\n",
 			     (unsigned long long)(hires_frame - 1), (unsigned long long)settle.unsettled_run);
 	}
+}
+
+void HiresReplacement::load_hires_images_ahead()
+{
+	if (hires_ahead.empty())
+		return;
+	const auto max_dimension = device->get_gpu_properties().limits.maxImageDimension2D;
+	const uint64_t limit = detail::hires_ahead_limit(hires_residency_status.budget, hires_own_memory);
+	for (; hires_ahead_next < hires_ahead.size(); hires_ahead_next++)
+	{
+		const auto name = hires_ahead[hires_ahead_next];
+		if (!name.width || !name.height || name.width > max_dimension || name.height > max_dimension)
+			continue;
+		const uint64_t bytes = hires_replacement_mip_chain_bytes(name.width, name.height);
+		if (!hires_loader.has_room_ahead(bytes))
+			return;
+		// What draws have loaded meanwhile counts as well.
+		if (hires_loader.residency_policy().resident_bytes + bytes > limit)
+			break;
+		HiresKey key = {};
+		key.checksum64 = name.checksum64;
+		key.selector_checksum64 = name.selector_checksum64;
+		key.formatsize = name.formatsize;
+		key.source = name.is_jabo ? HiresKeySource::Jabo : HiresKeySource::Compat;
+		const ReplacementProvider *provider = replacement_provider;
+		const uint32_t slot = hires_loader.load_ahead(key, bytes, hires_frame, [=](HiresDecodedImage &decoded) {
+			ReplacementImage replacement = {};
+			return (name.is_jabo ? provider->decode_rgba8_jabo(name.checksum64, name.selector_checksum64, 0, &replacement) :
+			                       provider->decode_rgba8_compat_with_selector(name.checksum64, name.formatsize,
+			                                                                   name.selector_checksum64, &replacement, nullptr)) &&
+			       replacement.meta.repl_w == name.width && replacement.meta.repl_h == name.height &&
+			       build_hires_decoded_image(replacement, 0, decoded);
+		});
+		if (detail::hires_descriptor_index_valid(slot))
+		{
+			auto &image = hires_resources.images[slot];
+			image.repl_w = uint16_t(name.width);
+			image.repl_h = uint16_t(name.height);
+			image.skipped = 0;
+		}
+	}
+	LOGI("Hi-res loading ahead done: frame=%llu images=%zu of %zu resident_bytes=%llu.\n", (unsigned long long)hires_frame,
+	     hires_ahead_next, hires_ahead.size(), (unsigned long long)hires_loader.residency_policy().resident_bytes);
+	hires_ahead.clear();
 }
 
 void HiresReplacement::account_hires_load_time(uint64_t start_ns)
@@ -597,6 +650,8 @@ void HiresReplacement::configure_loading()
 		if (*env && *env != '-' && end && !*end && mb && mb <= UINT64_MAX / (1024 * 1024))
 			hires_upload_bytes_per_frame = mb * 1024 * 1024;
 	}
+	const char *ahead = getenv("PARALLEL_RDP_HIRES_LOAD_AHEAD");
+	hires_ahead_enabled = !ahead || strcmp(ahead, "0") != 0;
 	LOGI("Hi-res loading: policy=%s upload_bytes_per_frame=%llu pending_bytes_cap=%llu.\n",
 	     detail::hires_load_policy_name(hires_load_policy),
 	     (unsigned long long)hires_upload_bytes_per_frame, (unsigned long long)detail::HiresPendingBytesCap);
@@ -633,6 +688,7 @@ void HiresReplacement::configure_gpu_budget(unsigned option_mb)
 	const auto device_class = device->get_gpu_properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ?
 	                          detail::HiresDeviceClass::Discrete : detail::HiresDeviceClass::Shared;
 #endif
+	hires_own_memory = device_class == detail::HiresDeviceClass::Discrete;
 	hires_residency_status = {};
 	hires_residency_status.budget = detail::hires_default_budget(device_class, heap_size,
 	                                                         hires_memory_budget_supported, budget.heapBudget[hires_heap_index]);
@@ -707,7 +763,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	// resident_bytes includes reservations; `pending` counts them. Fields after
 	// heap_budget were added with the loader's wait policies (ADR-0029);
 	// unsettled_frames is always zero under sync.
-	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu wait_ms_total=%.3f wait_ms_max=%.3f reduced=%llu enlarged=%llu.\n",
+	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu wait_ms_total=%.3f wait_ms_max=%.3f reduced=%llu enlarged=%llu loaded_ahead=%llu.\n",
 	     label, detail::hires_load_policy_name(hires_loader.load_policy()),
 	     (unsigned long long)r.budget, residency.resident_count,
 	     (unsigned long long)residency.resident_bytes, (unsigned long long)r.high_water_bytes,
@@ -719,7 +775,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     residency.reserved_count, (unsigned long long)r.refused_deferred,
 	     (unsigned long long)r.pending_frames_max, r.load_ms_worker, (unsigned long long)r.unsettled_frames,
 	     r.wait_ms_total, r.wait_ms_max, (unsigned long long)r.reduced,
-	     (unsigned long long)r.enlarged);
+	     (unsigned long long)r.enlarged, (unsigned long long)r.loaded_ahead);
 	uint64_t strong_computations = 0, strong_memo_hits = 0;
 	for (const auto &memo : hires_strong_memo)
 	{
@@ -2131,10 +2187,11 @@ bool HiresReplacement::resolve_hires_jabo_replacement_descriptor(uint64_t key_lo
 	key.source = HiresKeySource::Jabo;
 	// One MD5 can be drawn as I or a format with independent alpha.
 	// Keep their decoded mip chains and resident descriptors distinct.
-	key.formatsize = formatsize;
+	const uint16_t native_format = (formatsize & 0xffu) == uint16_t(TextureFormat::I) ? uint16_t(TextureFormat::I) : uint16_t(0);
+	key.formatsize = native_format;
 	const ReplacementProvider *provider = replacement_provider;
 	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
-		return provider->decode_rgba8_jabo(key_lo, key_hi, formatsize & 0xffu, &replacement);
+		return provider->decode_rgba8_jabo(key_lo, key_hi, native_format, &replacement);
 	}))
 		return false;
 

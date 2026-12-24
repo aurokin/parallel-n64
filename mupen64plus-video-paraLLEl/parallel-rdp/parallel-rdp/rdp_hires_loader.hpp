@@ -20,6 +20,10 @@
 // which key a request names. Under memory pressure they can also decide
 // whether a request is admitted, because a reservation cannot be evicted.
 //
+// Under Async an image can also be loaded before any draw asks for it
+// (load_ahead()). Such a job runs only when no draw waits for a worker, takes
+// only room that is free, and becomes an ordinary one once a draw wants it.
+//
 // Everything here runs on the drawing thread except a job's decode function.
 // This header has no Vulkan dependency so the state machine can be unit tested.
 
@@ -62,6 +66,13 @@ constexpr uint64_t HiresPendingBytesCap = 256ull * 1024 * 1024;
 // Mip-chain bytes pump() uploads per frame under Async. The first image of a
 // frame is uploaded whatever its size.
 constexpr uint64_t HiresUploadBytesPerFrame = 8ull * 1024 * 1024;
+
+// What load_ahead() may have under way, and what pump() uploads of it in a
+// frame that uploads nothing a draw asked for: about a millisecond's work.
+constexpr uint64_t HiresAheadPendingBytesCap = 32ull * 1024 * 1024;
+constexpr uint32_t HiresAheadPendingCap = 16;
+constexpr uint64_t HiresAheadUploadBytesPerFrame = 4ull * 1024 * 1024;
+constexpr uint32_t HiresAheadUploadsPerFrame = 4;
 
 // Decode threads. The emulation and command threads and the driver's own keep
 // theirs; past four, uploads and not decodes set the pace.
@@ -110,8 +121,8 @@ inline void promote_hires_waiting_binding(uint32_t slot, Binding &visible, Bindi
 }
 
 // Tells, at each frame boundary, whether the frame that just ended was settled
-// (ADR-0029, settled-panel gate): no slot was reserved at its end, before the
-// boundary's uploads. Only pump() and drain() release a reservation, and both
+// (ADR-0029, settled-panel gate): no slot that a draw waits for was reserved at
+// its end, before the boundary's uploads. Only pump() and drain() release a reservation, and both
 // run between frames, so none at the end means none at any point in the frame:
 // every replacement its draws resolved was already resident, no binding was
 // waiting, and the frame presents what Sync presents for the same draws. Under
@@ -211,7 +222,10 @@ public:
 	HiresLoadPolicy load_policy() const { return policy; }
 	const HiresResidencyPolicy &residency_policy() const { return residency; }
 	uint64_t pending_bytes() const { return pending; }
-	bool idle() const { return pending == 0; }
+	// Whether no draw waits for an image.
+	bool idle() const { return pending == ahead_pending; }
+	// Slots reserved for images that a draw waits for.
+	uint32_t awaited() const { return residency.reserved_count - ahead_count; }
 
 	bool resident(uint32_t slot) const
 	{
@@ -224,6 +238,7 @@ public:
 	// enlarge() loads a larger copy, that is still the resident smaller one.
 	uint32_t find(const Key &key, uint64_t frame)
 	{
+		status.matched = true;
 		auto itr = slot_by_key.find(key);
 		if (itr == slot_by_key.end())
 			return HiresInvalidSlot;
@@ -293,12 +308,31 @@ public:
 		return admit(key, bytes, frame, std::move(decode), HiresInvalidSlot);
 	}
 
+	// Whether load_ahead() would take an image of this size now.
+	bool has_room_ahead(uint64_t bytes) const
+	{
+		return policy == HiresLoadPolicy::Async && ahead_count < HiresAheadPendingCap &&
+		       (!ahead_pending || ahead_pending + bytes <= HiresAheadPendingBytesCap);
+	}
+
+	// Loads an image that no draw has asked for, if it needs no other's room.
+	// Returns the slot it gets, if any.
+	uint32_t load_ahead(const Key &key, uint64_t bytes, uint64_t frame, Decode decode)
+	{
+		if (slot_by_key.count(key) || failed.count(key) || !residency.has_free(bytes))
+			return HiresInvalidSlot;
+		const auto admission = residency.reserve(bytes, frame, [](uint32_t) { assert(false); });
+		start_job(admission.slot, key, bytes, frame, std::move(decode), HiresInvalidSlot, true);
+		return admission.slot;
+	}
+
 	// Frame boundary, with no draw buffered: uploads finished images, oldest
 	// first, until the next one would pass the byte budget.
 	void pump(uint64_t frame, uint64_t upload_budget)
 	{
 		collect(false);
-		upload_ready(frame, upload_budget);
+		if (upload_ready(ready, frame, upload_budget, std::numeric_limits<uint32_t>::max()) == 0)
+			upload_ready(ready_ahead, frame, HiresAheadUploadBytesPerFrame, HiresAheadUploadsPerFrame);
 	}
 
 	// Waits for the worker to let go of its jobs, then drops every reservation.
@@ -307,6 +341,7 @@ public:
 	{
 		abandon_jobs();
 		ready.clear();
+		ready_ahead.clear();
 		for (uint32_t slot = 0; slot < slots.size(); slot++)
 			if (slots[slot].state == State::Queued || slots[slot].state == State::Decoded)
 				drop(slot, false);
@@ -348,24 +383,44 @@ private:
 		}
 
 		const uint32_t slot = admission.slot;
+		start_job(slot, key, bytes, frame, std::move(decode), smaller_copy, false);
+		if (policy == HiresLoadPolicy::Sync)
+		{
+			while (slots[slot].state == State::Queued)
+				collect(true);
+			upload_ready(ready, frame, std::numeric_limits<uint64_t>::max(), std::numeric_limits<uint32_t>::max());
+			if (!resident(slot))
+				return { HiresInvalidSlot, HiresAdmission::LoadFailed, false, false };
+		}
+		return { slot, HiresAdmission::Admitted, resident(slot), true };
+	}
+
+	void start_job(uint32_t slot, const Key &key, uint64_t bytes, uint64_t frame, Decode decode, uint32_t smaller_copy, bool ahead)
+	{
 		slots[slot].key = key;
 		slots[slot].state = State::Queued;
+		slots[slot].ahead = ahead;
 		slots[slot].requested_frame = slots[slot].wanted_frame = frame;
 		slots[slot].requested_at = std::chrono::steady_clock::now();
 		slots[slot].smaller_copy = smaller_copy;
 		slot_by_key[key] = slot;
 		pending += bytes;
-		push_job(slot, std::move(decode));
-
-		if (policy == HiresLoadPolicy::Sync)
+		if (ahead)
 		{
-			while (slots[slot].state == State::Queued)
-				collect(true);
-			upload_ready(frame, std::numeric_limits<uint64_t>::max());
-			if (!resident(slot))
-				return { HiresInvalidSlot, HiresAdmission::LoadFailed, false, false };
+			ahead_pending += bytes;
+			ahead_count++;
 		}
-		return { slot, HiresAdmission::Admitted, resident(slot), true };
+		push_job(slot, std::move(decode));
+	}
+
+	// The image is there, gone, or wanted by a draw now.
+	void end_ahead(uint32_t slot)
+	{
+		if (!slots[slot].ahead)
+			return;
+		slots[slot].ahead = false;
+		ahead_pending -= residency.bytes(slot);
+		ahead_count--;
 	}
 
 	enum class State : uint8_t { Free, Queued, Decoded, Resident };
@@ -374,6 +429,8 @@ private:
 	{
 		Key key = {};
 		State state = State::Free;
+		// Loaded by load_ahead(), and no draw has asked for it yet.
+		bool ahead = false;
 		uint64_t requested_frame = 0;
 		// Last frame a draw asked for the key while its job was queued.
 		uint64_t wanted_frame = 0;
@@ -410,11 +467,24 @@ private:
 		uint64_t wanted_frame = 0;
 		double decode_ms = 0;
 		bool decoded = false;
+		bool ahead = false;
 	};
+	using JobQueue = std::vector<Job>;
 
-	// Runs on each worker. What the latest frame drew is decoded first: a job no
-	// draw has asked for since is off the screen, and waits behind the others.
-	// Among jobs wanted by the same frame the oldest goes first.
+	// What the latest frame drew is decoded first: a job no draw has asked for
+	// since is off the screen, and waits behind the others. Among jobs wanted by
+	// the same frame the oldest goes first. A job that no draw asked for at all
+	// comes last and leaves one worker free, if there is more than one, so that
+	// the next draw's image need not wait for it.
+	typename JobQueue::iterator next_job()
+	{
+		const auto next = std::max_element(queued.begin(), queued.end(), [](const Job &a, const Job &b) {
+			return a.ahead != b.ahead ? a.ahead : a.wanted_frame < b.wanted_frame;
+		});
+		return next != queued.end() && next->ahead && running_ahead >= std::max(worker_count, 2u) - 1 ? queued.end() : next;
+	}
+
+	// Runs on each worker.
 	void work()
 	{
 		// Avoid benign errors in logging; the index itself is not used.
@@ -422,20 +492,20 @@ private:
 		std::unique_lock<std::mutex> holder{lock};
 		for (;;)
 		{
-			job_queued.wait(holder, [this]() { return stopping || !queued.empty(); });
+			auto next = queued.end();
+			job_queued.wait(holder, [&]() { return stopping || (next = next_job()) != queued.end(); });
 			if (stopping)
 				return;
-			auto next = std::max_element(queued.begin(), queued.end(), [](const Job &a, const Job &b) {
-				return a.wanted_frame < b.wanted_frame;
-			});
 			Job job = std::move(*next);
 			queued.erase(next);
+			running_ahead += job.ahead;
 			holder.unlock();
 			const auto start = std::chrono::steady_clock::now();
 			job.decoded = job.decode(job.image);
 			job.decode = nullptr;
 			job.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 			holder.lock();
+			running_ahead -= job.ahead;
 			finished.push_back(std::move(job));
 			job_finished.notify_one();
 		}
@@ -461,6 +531,7 @@ private:
 		job.decode = std::move(decode);
 		job.slot = slot;
 		job.wanted_frame = slots[slot].wanted_frame;
+		job.ahead = slots[slot].ahead;
 		outstanding++;
 		{
 			std::lock_guard<std::mutex> holder{lock};
@@ -469,16 +540,35 @@ private:
 		job_queued.notify_one();
 	}
 
-	// A draw asked again for a key whose job may still be queued.
+	// A draw asked for a key whose job may still be queued.
 	void want(uint32_t slot, uint64_t frame)
 	{
-		if (slots[slot].state != State::Queued || slots[slot].wanted_frame == frame)
+		const bool was_ahead = slots[slot].ahead;
+		if (was_ahead)
+		{
+			end_ahead(slot);
+			slots[slot].requested_frame = frame;
+			slots[slot].requested_at = std::chrono::steady_clock::now();
+			if (slots[slot].state == State::Decoded)
+			{
+				ready_ahead.erase(std::find(ready_ahead.begin(), ready_ahead.end(), slot));
+				ready.push_back(slot);
+			}
+		}
+		if (slots[slot].state != State::Queued || (!was_ahead && slots[slot].wanted_frame == frame))
 			return;
 		slots[slot].wanted_frame = frame;
-		std::lock_guard<std::mutex> holder{lock};
-		for (auto &job : queued)
-			if (job.slot == slot)
-				job.wanted_frame = frame;
+		{
+			std::lock_guard<std::mutex> holder{lock};
+			for (auto &job : queued)
+				if (job.slot == slot)
+				{
+					job.wanted_frame = frame;
+					job.ahead = false;
+				}
+		}
+		if (was_ahead)
+			job_queued.notify_one();
 	}
 
 	// Takes the jobs the workers have finished. `block` waits for at least one.
@@ -505,21 +595,24 @@ private:
 			}
 			slots[job.slot].image = std::move(job.image);
 			slots[job.slot].state = State::Decoded;
-			ready.push_back(job.slot);
+			(slots[job.slot].ahead ? ready_ahead : ready).push_back(job.slot);
 		}
 	}
 
-	void upload_ready(uint64_t frame, uint64_t upload_budget)
+	// Returns how many images it took.
+	uint32_t upload_ready(std::deque<uint32_t> &from, uint64_t frame, uint64_t upload_budget, uint32_t most)
 	{
 		uint64_t uploaded = 0;
-		while (!ready.empty())
+		uint32_t taken = 0;
+		while (!from.empty() && taken < most)
 		{
-			const uint32_t slot = ready.front();
+			const uint32_t slot = from.front();
 			const uint64_t bytes = residency.bytes(slot);
 			if (uploaded && bytes > upload_budget - std::min(uploaded, upload_budget))
 				break;
-			ready.pop_front();
+			from.pop_front();
 			uploaded += bytes;
+			taken++;
 
 			Image image = std::move(slots[slot].image);
 			slots[slot].image = {};
@@ -536,6 +629,13 @@ private:
 			status.uploads++;
 			status.upload_bytes += bytes;
 			status.high_water_bytes = std::max(status.high_water_bytes, residency.resident_bytes);
+			if (slots[slot].ahead)
+			{
+				// Nobody waited for it, and no tile can be bound to it.
+				end_ahead(slot);
+				status.loaded_ahead++;
+				continue;
+			}
 			status.pending_frames_max = std::max(status.pending_frames_max, frame - slots[slot].requested_frame);
 			const double waited = std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - slots[slot].requested_at).count();
@@ -543,11 +643,13 @@ private:
 			status.wait_ms_max = std::max(status.wait_ms_max, waited);
 			host.resident(slot);
 		}
+		return taken;
 	}
 
 	// Releases a reservation. A failed key is not retried until reset().
 	void drop(uint32_t slot, bool failure)
 	{
+		end_ahead(slot);
 		pending -= residency.bytes(slot);
 		const Key key = slots[slot].key;
 		const uint32_t smaller = slots[slot].smaller_copy;
@@ -602,17 +704,20 @@ private:
 	std::unordered_map<Key, Refusal, KeyHash> refused_saturated;
 	std::unordered_set<Key, KeyHash> refused_no_slot;
 	// Decoded slots in the order the worker finished them.
-	std::deque<uint32_t> ready;
-	// Reserved mip-chain bytes that are not resident yet.
-	uint64_t pending = 0;
+	std::deque<uint32_t> ready, ready_ahead;
+	// Reserved mip-chain bytes that are not resident yet, and the part and
+	// number of them that no draw has asked for.
+	uint64_t pending = 0, ahead_pending = 0;
+	uint32_t ahead_count = 0;
 	// Jobs pushed whose result has not been collected. Drawing thread only.
 	size_t outstanding = 0;
 	const unsigned worker_count;
 	std::vector<std::thread> workers;
-	// Guards the four members below it.
+	// Guards the members below it.
 	std::mutex lock;
 	std::condition_variable job_queued, job_finished;
-	std::vector<Job> queued, finished;
+	JobQueue queued, finished;
+	unsigned running_ahead = 0;
 	bool stopping = false;
 };
 }

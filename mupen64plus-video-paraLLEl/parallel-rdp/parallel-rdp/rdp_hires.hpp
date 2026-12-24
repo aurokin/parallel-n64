@@ -312,6 +312,8 @@ private:
 	// Loader callbacks, on the drawing thread.
 	bool upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded);
 	void submit_hires_uploads();
+	// Loads images of the pack before a draw asks for them, while there is room.
+	void load_hires_images_ahead();
 	void evict_hires_slot(uint32_t slot);
 	void bind_hires_slot(uint32_t slot);
 	void drop_hires_slot(uint32_t slot);
@@ -539,6 +541,11 @@ private:
 	Vulkan::CommandBufferHandle hires_upload_cmd;
 	unsigned hires_heap_index = 0;
 	bool hires_memory_budget_supported = false;
+	// The device's memory is not the system's.
+	bool hires_own_memory = false;
+	bool hires_ahead_enabled = true;
+	std::vector<ReplacementImageName> hires_ahead;
+	size_t hires_ahead_next = 0;
 	// Owns the slot table, the residency accounting and the decode workers.
 	// Declared last: its destructor waits for the workers, whose jobs read the
 	// provider but nothing else of this object.

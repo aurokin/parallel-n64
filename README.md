@@ -48,10 +48,12 @@ console's own picture, set **Core Options > Picture > Upscaling** to
 `1x (Original)` and restart the game. If a game runs slowly, choose a lower
 factor.
 
-**Texture packs.** Extract a pack (`.hts`, `.htc` or a folder of PNG files) into
+**Texture packs.** Extract a pack (`.hts`, `.htc` or a folder of pictures) into
 `parallel-n64/hires` in RetroArch's system folder and start the game; a message
 names the pack in use. A pack you keep in `Mupen64plus/cache` is found there.
-Project64/Jabo packs have to be converted first: [`tools/hts2phrb.py`](tools/README.md)
+A Project64 (Jabo) pack needs a folder with the ROM's name, such as
+`SUPER MARIO 64`. Glide64 `.dat` packs have to be converted first, and any other pack
+can be, which makes it load faster: [`tools/hts2phrb.py`](tools/README.md)
 checks a pack against your game and installs it:
 
 ```sh

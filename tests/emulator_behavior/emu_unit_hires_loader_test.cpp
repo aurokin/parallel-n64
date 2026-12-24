@@ -284,9 +284,9 @@ void test_failed_larger_copy_leaves_the_smaller_one()
 void test_sync_loads_inside_the_request()
 {
 	Rig rig(4, 1000, HiresLoadPolicy::Sync);
-	check(!rig.status.any_match(), "nothing has been asked for yet");
+	check(!rig.status.matched, "nothing has been asked for yet");
 	const auto first = rig.request(7, 100, 3);
-	check(rig.status.any_match(), "the pack matched something");
+	check(rig.status.matched, "the pack matched something");
 	check(first.slot == 1 && first.resident && first.reserved_now, "a sync request returns a resident slot");
 	check(rig.uploaded == std::vector<uint32_t>({ 1 }) && rig.bound == std::vector<uint32_t>({ 1 }),
 	      "sync uploads and binds before the request returns");
@@ -579,6 +579,112 @@ void test_resolution_is_independent_of_policy_and_timing()
 	      prompt.held[3] && prompt.reasons[6] == HiresAdmission::LoadFailed &&
 	      stalled.held[3] && stalled.held[6],
 	      "a failing key holds its reservation only until its decode has failed");
+}
+
+// Images loaded before a draw asks for them must never cost a draw anything.
+void test_ahead_yields_to_draws()
+{
+	for (const unsigned workers : { 1u, 3u })
+	{
+		Gate gate;
+		Rig rig(16, 0, HiresLoadPolicy::Async, workers);
+		const unsigned most = std::max(workers, 2u) - 1;
+		for (uint32_t key = 1; key <= 4; key++)
+			check(rig.loader.load_ahead(key, 10, 1, rig.decode(key, true, &gate)) != HiresInvalidSlot, "room to load ahead");
+		gate.wait_entered(most);
+		check(rig.loader.idle() && rig.loader.awaited() == 0 && !rig.status.matched, "no draw waits for these images");
+		if (workers > 1)
+		{
+			// Every worker that may load ahead is stuck; one is left for the draw.
+			const auto drawn = rig.request(100, 10, 2);
+			rig.pump_until(2, Unlimited, [&]() { return rig.loader.resident(drawn.slot); }, "a draw's image finds a free worker");
+			check(rig.status.uploads == 1 && rig.status.loaded_ahead == 0, "the draw's image came first");
+		}
+		const auto drawn = rig.request(101, 10, 3);
+		// The last of the queue, now wanted by a draw.
+		const uint32_t promoted = rig.loader.find(4, 3);
+		check(rig.loader.awaited() >= 1 && !rig.loader.idle() && rig.status.matched, "draws wait now");
+		gate.release();
+		rig.pump_until(4, Unlimited, [&]() { return rig.loader.pending_bytes() == 0; }, "everything arrives");
+		const auto place = [&](uint32_t key) { return std::find(rig.decoded.begin(), rig.decoded.end(), key) - rig.decoded.begin(); };
+		if (workers == 1)
+			check(place(101) < place(2) && place(4) < place(2) && place(101) < place(3) && place(4) < place(3),
+			      "a worker takes what draws want before the rest");
+		check(rig.status.loaded_ahead == 3, "an image that a draw asked for in time is not counted as loaded ahead");
+		check(std::count(rig.bound.begin(), rig.bound.end(), promoted) == 1 &&
+		      std::count(rig.bound.begin(), rig.bound.end(), drawn.slot) == 1 && rig.bound.size() == (workers == 1 ? 2 : 3),
+		      "only images that a draw asked for are bound");
+		check(rig.loader.find(2, 5) != HiresInvalidSlot && rig.loader.resident(rig.loader.find(2, 5)), "the rest are there for later draws");
+	}
+}
+
+void test_ahead_uploads_wait_for_draws()
+{
+	Rig rig(16, 0, HiresLoadPolicy::Async);
+	for (uint32_t key = 1; key <= HiresAheadUploadsPerFrame + 2; key++)
+		rig.loader.load_ahead(key, 10, 1, rig.decode(key));
+	const auto drawn = rig.request(100, 10, 1);
+	while (rig.decode_count() < HiresAheadUploadsPerFrame + 3)
+		std::this_thread::sleep_for(std::chrono::microseconds(200));
+	// With one worker all but the last are handed over by now.
+	rig.pump_until(2, Unlimited, [&]() { return rig.loader.resident(drawn.slot); }, "the draw's image arrives");
+	const auto uploads = rig.status.uploads;
+	const uint32_t decoded = rig.loader.find(2, 3);
+	check(!rig.loader.resident(decoded) && rig.loader.awaited() == 1, "a draw wants an image that is still to be uploaded");
+	rig.pump_until(3, Unlimited, [&]() { return rig.loader.resident(decoded); }, "it comes before the others");
+	check(rig.status.uploads == uploads + 1 && rig.loader.awaited() == 0, "and alone in its frame");
+	const auto before = rig.status.uploads;
+	rig.loader.pump(4, Unlimited);
+	check(rig.status.uploads <= before + HiresAheadUploadsPerFrame, "a quiet frame uploads a few");
+	rig.pump_until(5, Unlimited, [&]() { return rig.loader.pending_bytes() == 0; }, "and the next ones the rest");
+}
+
+void test_ahead_takes_only_free_room()
+{
+	Rig rig(16, 100, HiresLoadPolicy::Async);
+	const auto drawn = rig.request(1, 60, 1);
+	rig.pump_until(1, Unlimited, [&]() { return rig.loader.resident(drawn.slot); }, "a drawn image");
+	check(rig.loader.load_ahead(2, 50, 1000, rig.decode(2)) == HiresInvalidSlot && rig.evicted.empty() && rig.loader.resident(drawn.slot),
+	      "nothing is evicted for an image that no draw asked for");
+	check(rig.loader.load_ahead(1, 10, 1000, rig.decode(1)) == HiresInvalidSlot, "an image that is there is not loaded again");
+	const uint32_t ahead = rig.loader.load_ahead(3, 40, 1000, rig.decode(3));
+	rig.pump_until(1000, Unlimited, [&]() { return rig.loader.resident(ahead); }, "one that fits is loaded");
+	const auto needed = rig.request(4, 40, 1000 + HiresRetirementFrames + 1);
+	check(needed.slot != HiresInvalidSlot && !rig.evicted.empty(), "and makes room when a draw needs it");
+
+	Rig small(3, 0, HiresLoadPolicy::Async);
+	check(small.loader.load_ahead(1, 1, 1, small.decode(1)) != HiresInvalidSlot &&
+	      small.loader.load_ahead(2, 1, 1, small.decode(2)) != HiresInvalidSlot &&
+	      small.loader.load_ahead(3, 1, 1, small.decode(3)) == HiresInvalidSlot, "nor is it taken without a free slot");
+}
+
+void test_ahead_limits_and_end()
+{
+	Gate gate;
+	Rig rig(64, 0, HiresLoadPolicy::Async);
+	check(rig.loader.has_room_ahead(HiresAheadPendingBytesCap * 2), "one image may be larger than the cap");
+	uint32_t key = 1;
+	for (; rig.loader.has_room_ahead(10); key++)
+		rig.loader.load_ahead(key, 10, 1, rig.decode(key, key != 2, &gate));
+	check(key == HiresAheadPendingCap + 1 && !rig.loader.has_room_ahead(1), "a bounded number is under way");
+	gate.release();
+	rig.pump_until(2, Unlimited, [&]() { return rig.loader.pending_bytes() == 0; }, "all are dealt with");
+	check(rig.status.loaded_ahead == HiresAheadPendingCap - 1 && rig.status.decode_failures == 1 && rig.loader.has_room_ahead(10),
+	      "a failed one gives its place back");
+	check(rig.loader.load_ahead(2, 10, 3, rig.decode(2)) == HiresInvalidSlot, "and is not tried again");
+
+	Gate held;
+	rig.loader.load_ahead(50, 10, 3, rig.decode(50, true, &held));
+	rig.loader.load_ahead(51, 10, 3, rig.decode(51, true, &held));
+	held.wait_entered(1);
+	std::thread opener([&]() { held.release(); });
+	rig.loader.drain();
+	opener.join();
+	check(rig.loader.pending_bytes() == 0 && rig.loader.awaited() == 0 && rig.loader.idle() &&
+	      rig.loader.residency_policy().reserved_count == 0 && rig.loader.has_room_ahead(HiresAheadPendingBytesCap),
+	      "the pack can go while images are loaded ahead");
+	rig.loader.reset(8, 0, HiresLoadPolicy::Sync);
+	check(!rig.loader.has_room_ahead(1), "sync loads nothing ahead");
 }
 
 // What a player gets when no harness selects a policy.
@@ -920,6 +1026,10 @@ int main()
 	test_async_failures_release_and_suppress_retries();
 	test_drain_with_jobs_in_flight();
 	test_resolution_is_independent_of_policy_and_timing();
+	test_ahead_yields_to_draws();
+	test_ahead_uploads_wait_for_draws();
+	test_ahead_takes_only_free_room();
+	test_ahead_limits_and_end();
 	test_default_policy_is_async();
 	test_pending_replacement_is_never_shown_partially();
 	test_settled_frames_present_what_sync_presents();

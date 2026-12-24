@@ -2,10 +2,12 @@
 #pragma once
 
 // Decodes the picture files of texture packs to RGBA8: PNG in every form the
-// format has, and the uncompressed BMPs of old Rice packs. The files come from
-// strangers: sizes are checked against what the file can hold before anything
-// is allocated, and a file with a fault is refused as a whole.
+// format has, the uncompressed BMPs of old Rice packs, and the DDS and JPEG
+// files of Project64 packs. The files come from strangers: sizes are checked
+// against what the file can hold before anything is allocated, and a file with
+// a fault is refused as a whole.
 
+#include "texture_jpeg_file.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -18,8 +20,12 @@ namespace RDP
 {
 namespace detail
 {
+// What a file is by its content; names in packs are sometimes wrong.
+enum class ImageFileFormat { Png, Bmp, Dds, Jpeg };
+
 struct ImageFileInfo
 {
+	ImageFileFormat format = ImageFileFormat::Png;
 	uint32_t width = 0, height = 0;
 	// One palette index per texel (a Rice "_ci.bmp"), not a colour.
 	bool indexed = false;
@@ -27,8 +33,9 @@ struct ImageFileInfo
 
 constexpr uint32_t IMAGE_FILE_MAX_SIDE = 16384;
 constexpr uint64_t IMAGE_FILE_MAX_PIXELS = 1ull << 26;
-// What read_image_file_info() needs from the start of a file.
-constexpr size_t IMAGE_FILE_HEADER_BYTES = 54;
+// What read_image_file_info() needs from the start of a file, but for a JPEG,
+// whose size can stand anywhere.
+constexpr size_t IMAGE_FILE_HEADER_BYTES = 128;
 
 inline uint32_t image_file_be32(const uint8_t *p)
 {
@@ -86,7 +93,7 @@ struct BmpHeader
 
 inline bool read_bmp_header(const uint8_t *data, size_t size, BmpHeader &out)
 {
-	if (size < IMAGE_FILE_HEADER_BYTES || data[0] != 'B' || data[1] != 'M')
+	if (size < 54 || data[0] != 'B' || data[1] != 'M')
 		return false;
 	const uint32_t info_size = image_file_le32(data + 14);
 	const int64_t height = int32_t(image_file_le32(data + 22));
@@ -101,6 +108,37 @@ inline bool read_bmp_header(const uint8_t *data, size_t size, BmpHeader &out)
 	       image_file_size_ok(out.width, out.height);
 }
 
+// The largest picture of a DDS file: DXT1, DXT3, DXT5 or 32-bit colour.
+struct DdsHeader
+{
+	uint32_t width = 0, height = 0, pitch = 0;
+	unsigned dxt = 0;
+	uint32_t masks[4] = {};
+};
+
+inline bool read_dds_header(const uint8_t *data, size_t size, DdsHeader &out)
+{
+	if (size < 128 || memcmp(data, "DDS ", 4) != 0 || image_file_le32(data + 4) != 124)
+		return false;
+	out.height = image_file_le32(data + 12);
+	out.width = image_file_le32(data + 16);
+	if (!image_file_size_ok(out.width, out.height))
+		return false;
+	const uint32_t flags = image_file_le32(data + 80);
+	if (flags & 4)
+	{
+		out.dxt = memcmp(data + 84, "DXT", 3) == 0 ? data[87] - unsigned('0') : 0;
+		return out.dxt == 1 || out.dxt == 3 || out.dxt == 5;
+	}
+	if (!(flags & 0x40) || image_file_le32(data + 88) != 32)
+		return false;
+	for (unsigned i = 0; i < 4; i++)
+		out.masks[i] = i < 3 || (flags & 1) ? image_file_le32(data + 92 + 4 * i) : 0;
+	const uint32_t given = image_file_le32(data + 8) & 8 ? image_file_le32(data + 20) : 0;
+	out.pitch = given ? given : out.width * 4;
+	return out.pitch >= out.width * 4;
+}
+
 // From the first IMAGE_FILE_HEADER_BYTES of a file, or all of a shorter one.
 inline bool read_image_file_info(const uint8_t *data, size_t size, ImageFileInfo &out)
 {
@@ -110,6 +148,7 @@ inline bool read_image_file_info(const uint8_t *data, size_t size, ImageFileInfo
 	{
 		out.width = png.width;
 		out.height = png.height;
+		out.format = ImageFileFormat::Png;
 		out.indexed = false;
 		return true;
 	}
@@ -117,7 +156,23 @@ inline bool read_image_file_info(const uint8_t *data, size_t size, ImageFileInfo
 	{
 		out.width = bmp.width;
 		out.height = bmp.height;
+		out.format = ImageFileFormat::Bmp;
 		out.indexed = bmp.bits <= 8;
+		return true;
+	}
+	DdsHeader dds;
+	if (read_dds_header(data, size, dds))
+	{
+		out.width = dds.width;
+		out.height = dds.height;
+		out.format = ImageFileFormat::Dds;
+		out.indexed = false;
+		return true;
+	}
+	if (JpegDecoder::read_size(data, size, out.width, out.height))
+	{
+		out.format = ImageFileFormat::Jpeg;
+		out.indexed = false;
 		return true;
 	}
 	return false;
@@ -404,14 +459,112 @@ inline bool decode_bmp(const uint8_t *data, size_t size, BmpHeader &header, std:
 	return true;
 }
 
+// The four colours of a block, as red, green, blue and alpha. Without
+// `four_colours` the order of the first two says whether the last is transparent.
+inline void read_dxt_colours(const uint8_t *block, bool four_colours, uint8_t colours[4][4])
+{
+	const unsigned ends[2] = { unsigned(block[0] | block[1] << 8), unsigned(block[2] | block[3] << 8) };
+	for (unsigned i = 0; i < 2; i++)
+	{
+		const unsigned red = ends[i] >> 11, green = ends[i] >> 5 & 63, blue = ends[i] & 31;
+		colours[i][0] = uint8_t(red << 3 | red >> 2);
+		colours[i][1] = uint8_t(green << 2 | green >> 4);
+		colours[i][2] = uint8_t(blue << 3 | blue >> 2);
+	}
+	const bool all_opaque = four_colours || ends[0] > ends[1];
+	for (unsigned c = 0; c < 3; c++)
+	{
+		const unsigned a = colours[0][c], b = colours[1][c];
+		colours[2][c] = uint8_t(all_opaque ? (2 * a + b + 1) / 3 : (a + b) / 2);
+		colours[3][c] = uint8_t(all_opaque ? (a + 2 * b + 1) / 3 : 0);
+	}
+	for (unsigned i = 0; i < 4; i++)
+		colours[i][3] = i < 3 || all_opaque ? 255 : 0;
+}
+
+// The arithmetic is that of tools/hires_pack_jabo.py.
+inline bool decode_dds(const uint8_t *data, size_t size, DdsHeader &header, std::vector<uint8_t> &out)
+{
+	if (!read_dds_header(data, size, header))
+		return false;
+	const uint8_t *from = data + 128;
+	const uint64_t left = size - 128;
+	const uint32_t width = header.width, height = header.height;
+	if (!header.dxt)
+	{
+		if (left < uint64_t(header.pitch) * (height - 1) + uint64_t(width) * 4)
+			return false;
+		out.resize(size_t(width) * height * 4);
+		uint8_t *to = out.data();
+		for (uint32_t y = 0; y < height; y++)
+			for (uint32_t x = 0; x < width; x++)
+			{
+				const uint32_t value = image_file_le32(from + size_t(header.pitch) * y + size_t(x) * 4);
+				for (const uint32_t mask : header.masks)
+				{
+					// The mask's lowest bit divides both down to the channel's own range.
+					const uint32_t unit = mask & (0u - mask);
+					*to++ = mask ? uint8_t(uint64_t((value & mask) / unit) * 255 / (mask / unit)) : 255;
+				}
+			}
+		return true;
+	}
+
+	const uint32_t blocks_x = (width + 3) / 4, blocks_y = (height + 3) / 4;
+	const unsigned block_bytes = header.dxt == 1 ? 8 : 16;
+	if (left < uint64_t(blocks_x) * blocks_y * block_bytes)
+		return false;
+	out.resize(size_t(width) * height * 4);
+	for (uint32_t by = 0; by < blocks_y; by++)
+		for (uint32_t bx = 0; bx < blocks_x; bx++, from += block_bytes)
+		{
+			uint8_t colours[4][4], levels[8] = {};
+			const uint8_t *colour = from + block_bytes - 8;
+			read_dxt_colours(colour, header.dxt != 1, colours);
+			const uint32_t indices = image_file_le32(colour + 4);
+			uint64_t alpha = 0;
+			if (header.dxt != 1)
+				for (unsigned i = 0; i < 8; i++)
+					alpha |= uint64_t(from[i]) << (8 * i);
+			if (header.dxt == 5)
+			{
+				const unsigned a = from[0], b = from[1];
+				levels[0] = uint8_t(a);
+				levels[1] = uint8_t(b);
+				levels[7] = 255;
+				for (unsigned i = 0; i < (a > b ? 6u : 4u); i++)
+					levels[2 + i] = uint8_t(a > b ? ((6 - i) * a + (1 + i) * b + 3) / 7 : ((4 - i) * a + (1 + i) * b + 2) / 5);
+			}
+			for (unsigned i = 0; i < 16; i++)
+			{
+				const uint32_t x = bx * 4 + i % 4, y = by * 4 + i / 4;
+				if (x >= width || y >= height)
+					continue;
+				uint8_t *to = out.data() + (size_t(y) * width + x) * 4;
+				memcpy(to, colours[indices >> (2 * i) & 3], 4);
+				if (header.dxt == 3)
+					to[3] = uint8_t((alpha >> (4 * i) & 15) * 17);
+				else if (header.dxt == 5)
+					to[3] = levels[alpha >> (16 + 3 * i) & 7];
+			}
+		}
+	return true;
+}
+
 inline bool decode_image_file(const std::vector<uint8_t> &file, ImageFileInfo &info, std::vector<uint8_t> &out)
 {
 	if (!read_image_file_info(file.data(), file.size(), info))
 		return false;
 	PngHeader png;
 	BmpHeader bmp;
-	return file[0] == 'B' ? decode_bmp(file.data(), file.size(), bmp, out) :
-	                        PngDecoder::decode(file.data(), file.size(), png, out);
+	DdsHeader dds;
+	switch (info.format)
+	{
+	case ImageFileFormat::Bmp: return decode_bmp(file.data(), file.size(), bmp, out);
+	case ImageFileFormat::Dds: return decode_dds(file.data(), file.size(), dds, out);
+	case ImageFileFormat::Jpeg: return JpegDecoder::decode(file.data(), file.size(), out);
+	default: return PngDecoder::decode(file.data(), file.size(), png, out);
+	}
 }
 }
 }

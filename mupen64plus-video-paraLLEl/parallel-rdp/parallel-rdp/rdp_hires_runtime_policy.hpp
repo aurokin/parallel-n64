@@ -81,6 +81,28 @@ inline bool hires_is_texture_name(const std::string &file, const std::string &ga
 	       (game.empty() || hires_ascii_fold(file.substr(0, mark)) == game);
 }
 
+// A texture of a Project64 pack: the 32 hex digits of an MD5 and nothing else
+// before the extension. `md5` gets its 16 bytes.
+inline bool hires_is_md5_texture_name(const std::string &file, uint8_t *md5 = nullptr)
+{
+	if (file.size() < 36 || file[32] != '.')
+		return false;
+	const auto lower = hires_ascii_fold(file);
+	const auto extension = lower.substr(33);
+	if (extension != "png" && extension != "dds" && extension != "jpg" && extension != "jpeg")
+		return false;
+	for (unsigned i = 0; i < 32; i++)
+	{
+		const char c = lower[i];
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+			return false;
+		const auto digit = uint8_t(c <= '9' ? c - '0' : c - 'a' + 10);
+		if (md5)
+			md5[i / 2] = i % 2 ? uint8_t(md5[i / 2] | digit) : uint8_t(digit << 4);
+	}
+	return true;
+}
+
 // I/O supplies existing regular files/directories and the regular files below
 // each directory, named relative to it ("cache/x.hts"), HIRES_LISTING_DEPTH
 // levels down. No filesystem operations occur in the selection policy.
@@ -99,6 +121,8 @@ struct HiresPackageSelection
 	std::vector<std::string> different_game;
 	std::vector<std::string> unconverted;
 	std::vector<std::string> archives;
+	// Project64 packs without a game's name on any folder, where nothing else is installed.
+	std::vector<std::string> unnamed;
 };
 
 // Packs are published in archives, which the core does not open.
@@ -161,7 +185,9 @@ inline bool hires_ident_is_shared(const std::string &ident, const std::string &g
 // .htc form, which loads only when there is no .hts: packs come with both, and
 // a .htc has to be unpacked first. Without any of them a folder of pictures
 // loads whose names start with <GLideN64 name>#, or which has the game's name
-// itself and holds pictures named that way for some game.
+// itself and holds pictures named that way for some game. The pictures of a
+// Project64 pack do not name their game, but Project64 wants them in a folder
+// with the ROM's name, so such a folder counts wherever it was extracted.
 inline HiresPackageSelection select_hires_packages(const std::string &ident, const std::string &gliden_ident,
                                                    const std::vector<HiresListingEntry> &listing)
 {
@@ -175,6 +201,7 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 	const auto cache_stem = gliden + "_hirestextures";
 	const bool shared_name = hires_ident_is_shared(ident, gliden_ident);
 	std::vector<std::string> directory_packages, caches, compressed_caches, folders;
+	size_t installed = 0;
 	const auto is_cache = [](const std::string &file) {
 		return hires_has_suffix(file, ".hts") || hires_has_suffix(file, ".htc");
 	};
@@ -189,6 +216,7 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 		const auto name = hires_path_filename(entry.path);
 		if (name.empty() || name[0] == '.')
 			continue;
+		installed++;
 		const auto lower = hires_ascii_fold(name);
 		const bool phrb = !entry.directory && hires_has_suffix(name, ".phrb");
 		const auto label = hires_ascii_fold(phrb ? name.substr(0, name.size() - 5) : name);
@@ -204,7 +232,7 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 		if (!entry.directory && is_named_cache(lower))
 			add_cache(entry.path);
 
-		bool has_package = false, has_source = false, has_named_cache = false, has_textures = false, has_own_textures = false;
+		bool has_package = false, has_source = false, has_named_cache = false, has_textures = false, has_own_textures = false, has_md5_textures = false;
 		for (const auto &file : entry.files)
 		{
 			const auto base = hires_path_filename(file);
@@ -226,6 +254,23 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 				cache_list(file).push_back(entry.path + "/" + file);
 				has_package = true;
 			}
+			else if (hires_is_md5_texture_name(base))
+			{
+				has_textures = has_md5_textures = true;
+				size_t end = 0;
+				while (!match && label != gliden && (end = file.find('/', end + 1)) != std::string::npos)
+				{
+					const auto folder = hires_ascii_fold(hires_path_filename(file.substr(0, end)));
+					if (folder != exact && (gliden.empty() || folder != gliden))
+						continue;
+					const auto path = entry.path + "/" + file.substr(0, end);
+					auto &list = shared_name && folder != exact ? result.different_game : folders;
+					if (std::find(list.begin(), list.end(), path) == list.end())
+						list.push_back(path);
+					has_named_cache = true;
+					break;
+				}
+			}
 			else if (hires_is_texture_name(base))
 			{
 				has_textures = true;
@@ -244,6 +289,8 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 			folders.push_back(entry.path);
 			has_named_cache = true;
 		}
+		if (has_md5_textures && !has_package && !has_named_cache && label != gliden)
+			result.unnamed.push_back(entry.path);
 		if (!match && !has_named_cache && (entry.directory || phrb))
 		{
 			const auto folded_near = hires_ascii_fold(label, true);
@@ -265,6 +312,9 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 	result.paths.insert(result.paths.end(), directory_packages.begin(), directory_packages.end());
 	if (result.paths.empty())
 		result.paths = std::move(!caches.empty() ? caches : !compressed_caches.empty() ? compressed_caches : folders);
+	// Beside other packs it is more likely for another game than for this one.
+	if (!result.paths.empty() || result.unnamed.size() != installed)
+		result.unnamed.clear();
 	if (result.paths.empty())
 		result.archives = hires_unopened_archives(ident, gliden_ident, listing);
 	std::sort(result.near_misses.begin(), result.near_misses.end());
@@ -295,7 +345,7 @@ inline HiresPackageSelection resolve_hires_cache_path(bool enable, const std::st
 	if (!enable)
 		return {};
 	if (env_path && *env_path)
-		return { { env_path }, {}, {}, {}, {} };
+		return { { env_path }, {}, {}, {}, {}, {} };
 	if (system_dir.empty())
 		return {};
 	return select_hires_packages(ident, gliden_ident, listing);

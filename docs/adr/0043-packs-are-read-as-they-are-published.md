@@ -92,8 +92,18 @@ ADR-0007 no longer hold for that form:
     every file's header and keeps the sizes in `<folder>.index`, under the rules
     of item 7; that file belongs to the pack as long as the file names are the
     same. Pictures that could not be used are read again at every start, so one
-    that is repaired appears. PNG is decoded by code of our own (`texture_image_file.hpp`), since
-    the renderer has no dependency but zlib.
+    that is repaired appears. PNG is decoded by code of our own
+    (`texture_image_file.hpp`), since the renderer has no dependency but zlib.
+
+11. **Project64 packs.** Their pictures are named by the MD5 of the texture and
+    not by game, but Project64 wants them in a folder with the ROM's name. A
+    folder below `hires/` that has the game's name and holds such pictures is a
+    pack; of 20 such archives we have, 11 bring that folder. One without the
+    name is pointed out when nothing else is installed. The rules are those of
+    `tools/hires_pack_jabo.py`. The packs also use DDS (DXT1, DXT3, DXT5, 32-bit)
+    and JPEG files, sequential and progressive. Those are decoded by our own code
+    too, for the same reason. JPEG leaves rounding to the decoder, so its texels can differ
+    slightly from those of a conversion; all others are equal.
 
 ## Consequences
 
@@ -103,8 +113,7 @@ ADR-0007 no longer hold for that form:
   without doing anything.
 - Evidence for a run names the pack file, whichever form it has.
 - A `.htc` pack takes the disk space of its unpacked copy as well as its own.
-- Project64/Jabo packs, Glide64 `.dat` caches and `.dds` files are still
-  conversion inputs; the message says so.
+- Glide64 `.dat` caches are still a conversion input; the message says so.
 - A folder of pictures takes longer per texture than a `.hts` with stored
   pixels: a PNG has to be decompressed and its rows rebuilt. Converting it is an
   optimisation now, not a requirement.
@@ -113,5 +122,5 @@ ADR-0007 no longer hold for that form:
 
 - Unit: `emu.unit.hires_hts_cache` (both variants, every truncation, every
   byte damaged, the index file, unpacking `.htc`, cancelling); `emu.unit.hires_folder_pack` (every PNG form,
-  damaged files, names and pairs, the size file); `emu.unit.hires_cache_path`
+  JPEG and DDS, damaged files, names and pairs, the size file); `emu.unit.hires_cache_path`
   (order and names).

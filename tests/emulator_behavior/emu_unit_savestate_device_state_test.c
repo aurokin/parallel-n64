@@ -193,12 +193,15 @@ static void device_times(void)
     data = save(&size);
 
     clear_device_time_state();
+    /* vi_line_start answers from here until line_until; it is the old raster's. */
+    g_dev.vi.line_until = INT64_MAX;
     vi_event = raster.line_start + 5;
     ai_event = end + 5;
     assert(savestates_load_m64p(data, size));
     vi_event = ai_event = 0;
     assert(g_dev.vi.raster.line == 37 && g_dev.vi.raster.leap == 3 && g_dev.vi.raster.remainder == 12345);
     assert(g_dev.vi.raster.line_start == raster.line_start && g_dev.vi.next_event == next && g_dev.vi.field_ended == 1);
+    assert(g_dev.vi.line_until == 0);
     assert(g_dev.ai.dma_end == end && g_dev.ai.remainder == 54321 && g_dev.ai.carry == 1);
     assert(g_dev.ai.fifo[0].address == 0x1000 && g_dev.ai.fifo[1].address == 0x3000);
     free(data);

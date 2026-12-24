@@ -25,6 +25,7 @@
  * operands, the TLB lookup tables for the physical page. Of the machine it
  * writes only COP0 Count, in cpu_time_fold. */
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -347,6 +348,60 @@ void cpu_time_idle_skip(uint32_t count)
    /* The interpreter added `count` to Count itself. */
    if (cpu_time_driving)
       cm.folded += pclock;
+}
+
+/* For idle_yield.c: the model before a turn of a loop, without `pages`,
+ * which only remembers lookups. */
+static struct
+{
+   struct cpu_time_state state;
+   uint64_t instructions, bus_accesses;
+} turn_start;
+
+static void write_buffer_expire(void);
+
+void cpu_time_turn_begin(void)
+{
+   write_buffer_expire();
+   memcpy(&turn_start.state, &cm, offsetof(struct cpu_time_state, pages));
+   turn_start.instructions = cpu_time_totals.instructions;
+   turn_start.bus_accesses = cpu_time_totals.bus_accesses;
+}
+
+int cpu_time_turn_end(struct cpu_time_turn *turn)
+{
+   const struct cpu_time_state *const was = &turn_start.state;
+   unsigned i;
+
+   write_buffer_expire();
+   turn->pclock = cm.now - was->now;
+   turn->instructions = cpu_time_totals.instructions - turn_start.instructions;
+   if (cpu_time_totals.bus_accesses != turn_start.bus_accesses
+         || memcmp(&cm.pipe, &was->pipe, sizeof(cm.pipe))
+         || cm.fetch.line != was->fetch.line || cm.fetch.valid != was->fetch.valid
+         || cm.fetch.cached != was->fetch.cached || cm.fetch_cost != was->fetch_cost
+         || memcmp(cm.itlb, was->itlb, sizeof(cm.itlb)) || cm.itlb_oldest != was->itlb_oldest
+         || cm.write_pending != was->write_pending
+         || memcmp(cm.itag, was->itag, sizeof(cm.itag))
+         || memcmp(cm.dtag, was->dtag, sizeof(cm.dtag))
+         || memcmp(cm.ddirty, was->ddirty, sizeof(cm.ddirty)))
+      return 0;
+   for (i = 0; i < cm.write_pending; ++i)
+      if (cm.write_done[i] - cm.now != was->write_done[i] - was->now)
+         return 0;
+   return 1;
+}
+
+void cpu_time_turns_run(const struct cpu_time_turn *turn, uint64_t turns)
+{
+   unsigned i;
+
+   CPU_TIMING_OBSERVE_IDLE_SKIP(turns * turn->pclock / 2);
+   cpu_time_totals.instructions += turns * turn->instructions;
+   cm.now += turns * turn->pclock;
+   cm.folded += (cm.now - cm.folded) & ~UINT64_C(1);
+   for (i = 0; i < cm.write_pending; ++i)
+      cm.write_done[i] += turns * turn->pclock;
 }
 
 /* For run_idle_private (interrupt.c). The loop is pure_interp.c's

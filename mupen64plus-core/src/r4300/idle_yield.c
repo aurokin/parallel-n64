@@ -249,6 +249,13 @@ static int quiet_at(uint32_t head)
       && !(g_dev.r4300.mi.regs[MI_INIT_MODE_REG] & MI_MODE_REPEAT);
 }
 
+/* The part of a tick Count has not received yet: a PClock under the cost
+ * model, which is half a tick, else what count_charge() keeps. */
+static uint32_t count_left_over(void)
+{
+   return cpu_time_driving ? cpu_time_left_over() : count_rest;
+}
+
 static void missed(void)
 {
    const unsigned shift = memo.misses < 8 ? memo.misses : 8;
@@ -269,7 +276,10 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
 {
    struct cpu_state before, after;
    struct scheduler queue;
-   uint32_t start, now, distance, turn, turns;
+   struct cpu_time_turn model;
+   uint32_t start, now, distance, turn, rest;
+   uint64_t parts, turns, passed;
+   unsigned shift;
    unsigned steps;
    int back = 0;
 
@@ -302,7 +312,10 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
       return;
 
    start = g_cp0_regs[CP0_COUNT_REG];
+   rest = count_left_over();
    capture(&before);
+   if (cpu_time_driving)
+      cpu_time_turn_begin();
    queue = *interrupt_queue();
    stored_count = 0;
    trace_failed = 0;
@@ -333,7 +346,8 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    capture(&after);
    now = g_cp0_regs[CP0_COUNT_REG];
    turn = now - start;
-   if (memcmp(&before, &after, sizeof(before)) != 0 || turn == 0 || turn >= UINT32_C(0x10000000))
+   if (memcmp(&before, &after, sizeof(before)) != 0 || turn == 0 || turn >= UINT32_C(0x10000000)
+         || (cpu_time_driving && !cpu_time_turn_end(&model)))
    {
       missed();
       return;
@@ -342,16 +356,32 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    memo.misses = 0;
    memo.turn = turn;
 
+   /* A turn may end with a part of a tick left over: count in those parts,
+    * as whole ticks would not add up. */
+   shift = cpu_time_driving ? 1 : count_shift;
+   parts = ((uint64_t)turn << shift) + count_left_over() - rest;
+   rest = count_left_over();
+
    /* Whole turns that end before the event. next_interrupt above Count with
     * no wrap in between, so the engines' signed and unsigned interrupt
     * comparisons agree for every Count the skipped turns pass through. */
    distance = next_interrupt - now;
-   if (next_interrupt <= now || (int32_t)distance <= (int32_t)turn)
+   if (next_interrupt <= now || (int32_t)distance <= 0)
       return;
-   turns = (distance - 1) / turn;
-   g_cp0_regs[CP0_COUNT_REG] = now + turns * turn;
-   if (cpu_time_active) cpu_time_idle_skip(turns * turn);
+   turns = (((uint64_t)distance << shift) - 1 - rest) / parts;
+   if (!turns)
+      return;
+   passed = rest + turns * parts;
+   g_cp0_regs[CP0_COUNT_REG] = now + (uint32_t)(passed >> shift);
+   if (cpu_time_driving)
+      cpu_time_turns_run(&model, turns);
+   else
+   {
+      count_rest = (unsigned)passed & ((1u << count_shift) - 1);
+      if (cpu_time_active)
+         cpu_time_idle_skip((uint32_t)(passed >> shift));
+   }
    ++idle_yield_stats.skips;
    idle_yield_stats.turns += turns;
-   idle_yield_stats.count += (uint64_t)turns * turn;
+   idle_yield_stats.count += passed >> shift;
 }

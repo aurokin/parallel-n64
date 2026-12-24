@@ -203,6 +203,22 @@ void cpu_time_instruction(uint32_t pc, uint32_t op);
 void cpu_time_exception(void);
 void cpu_time_idle_skip(uint32_t count);
 
+/* A turn of a loop that idle_yield.c wants to multiply; only while
+ * cpu_time_driving, and between whole instructions.
+ *
+ * cpu_time_turn_end fills in what passed since cpu_time_turn_begin, and
+ * returns nonzero when the next turn has to cost the same: the model is as it
+ * was, but for the time, and nothing asked the bus, where a wait depends on
+ * the time. cpu_time_turns_run then runs `turns` more, all but their effect
+ * on Count. */
+struct cpu_time_turn
+{
+   uint64_t pclock, instructions;
+};
+void cpu_time_turn_begin(void);
+int cpu_time_turn_end(struct cpu_time_turn *turn);
+void cpu_time_turns_run(const struct cpu_time_turn *turn, uint64_t turns);
+
 /* The interpreter's idle loop (a branch to itself over a NOP) under the
  * model, from one event check to the next: from the check that found Count at
  * some time T, with an event due at T + `interval`, to the check that takes

@@ -5,10 +5,10 @@
  * yield() is shaped like libultra's osYieldThread: it saves registers to a
  * thread record and a stack frame, links and unlinks the record, disables
  * and restores interrupts through Status, reads MI_INTR_MASK and writes it
- * back unchanged, and runs a short counted loop with interrupts on. COP0 Compare interrupts at a
- * period that is no multiple of the turn, so they land at different points
- * of it; the handler records Count, EPC and Cause, moves Compare on and
- * returns, and the sixth stops the run. VI events (no CPU interrupt) fall in
+ * back unchanged, and runs a short counted loop with interrupts on. COP0
+ * Compare interrupts at a period that changes from event to event, so they
+ * land at different points of it; the handler records Count, EPC, Cause and
+ * Random, moves Compare on and returns, and the last stops the run. VI events (no CPU interrupt) fall in
  * between and end skips too. The two runs must agree on those records, on
  * every GPR and Count at the stop, and on the thread record and stack.
  *
@@ -18,28 +18,46 @@
  * of loop entries must be the same with the skip on and off, and nonzero on
  * every engine; the count of skipped turns zero with it off. Each case
  * runs in kseg0 and through a TLB mapping (Indiana Jones runs its idle loop
- * at 0x40000000), at CountPerOp 1 to 3. yield() is on another page than the
- * loop, as osYieldThread is, so a turn leaves the loop's block and comes back
- * to it. */
+ * at 0x40000000), at CountPerOp 1 to 3, at half a tick per instruction and
+ * under the CPU cost model, where a turn may end inside a tick. yield() is on
+ * another page than the loop, as osYieldThread is, so a turn leaves the
+ * loop's block and comes back to it.
+ *
+ * What the probe has learnt of a loop is not in the savestate, so a state
+ * loaded in the middle must go on the same in the process that made it as in
+ * one that has just started. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "support/cpu_harness.h"
+#include "main/savestates.h"
+#include "r4300/cached_interp.h"
+#include "r4300/cpu_time_model.h"
 #include "r4300/idle_yield.h"
 #include "r4300/r4300.h"
+#include "r4300/r4300_core.h"
 
-#define EVENTS 6
+#define EVENTS 12
 #define FIRST_EVENT 50000u
 #define PERIOD 300007u
 
 #define CODE_PHYS 0x40000u   /* the loop, at +0x100 */
 #define DATA_PHYS 0x41000u   /* thread record */
 #define YIELD_PHYS 0x42000u  /* yield(), at +0x200 */
+/* The same in cache lines that something else needs too: */
+#define DATA_EVICTED 0x46000u      /* the handler's records */
+#define YIELD_EVICTED 0x43F80u     /* the handler */
+#define YIELD_IN_CONFLICT 0x43F00u /* the loop */
 #define STACK_TOP 0x80030000u
-#define RECORDS 0x80010000u  /* event count, then Count, EPC, Cause per event */
+#define RECORDS 0x80010000u  /* event count, then Count, EPC, Cause, Random per event */
 
 enum variant { IDLE, BUSY, READS_COUNT };
+
+/* What happens at the third event: nothing, or the machine is saved and
+ * loaded, going on with what the probe learnt or, as in a new process,
+ * without. */
+enum reload { NO_RELOAD, RELOAD_HERE, RELOAD_FRESH };
 
 struct outcome
 {
@@ -51,11 +69,57 @@ struct outcome
    struct idle_yield_stats stats;
 };
 
-static unsigned cpo;
+/* How time is charged: count_per_op >> shift ticks for each instruction, or
+ * by the cost model (which has no cached interpreter). There the first turn
+ * after an interrupt that evicted the thread's data or code takes longer
+ * than the next, and may not be multiplied. With `bus` the loop and yield()
+ * evict each other from the I-cache, and what a line fill waits for the
+ * RDRAM bus changes from one to the next: no turn may be skipped.
+ * The I-cache is indexed by virtual addresses, so yield() conflicts only in
+ * kseg0. */
+struct charge
+{
+   const char *name;
+   unsigned cpo, shift;
+   int model, bus;
+   uint32_t yield, data;
+};
+static const struct charge *charge;
+
+static unsigned fills;
+static uint32_t uneven_bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead)
+{
+   (void)kind; (void)paddr; (void)bytes; (void)ahead;
+   return ++fills % 5;
+}
+
+static enum reload reload;
+static unsigned events_seen;
+static int reloaded;
 
 static void prepare(void)
 {
-   count_per_op = cpo;
+   count_per_op = charge->cpo;
+   count_shift = charge->shift;
+}
+
+static void at_event(void)
+{
+   static unsigned char state[24u << 20];
+
+   if (++events_seen != 3 || reload == NO_RELOAD)
+      return;
+   if (!savestates_save_m64p(state, sizeof(state)))
+      return;
+   if (get_r4300_emumode() != 0)
+   {
+      free_blocks();
+      init_blocks();
+      savestates_load_set_pc(UINT32_C(0xA4000040));
+   }
+   reloaded = savestates_load_m64p(state, savestates_get_m64p_size());
+   if (reload == RELOAD_FRESH)
+      idle_yield_init();
 }
 
 static uint32_t mips_and(unsigned rd, unsigned rs, unsigned rt) { return mips_r(rs, rt, rd, 0, 0x24); }
@@ -64,8 +128,10 @@ static uint32_t mips_addu(unsigned rd, unsigned rs, unsigned rt) { return mips_r
 static uint32_t mips_sll(unsigned rd, unsigned rt, unsigned sa) { return mips_r(0, rt, rd, sa, 0x00); }
 
 /* The idle thread's loop at virtual `code` (physical CODE_PHYS) and yield()
- * at virtual `yield` (YIELD_PHYS), with the thread record at virtual `data`. */
-static void load_thread(uint32_t code, uint32_t yield, uint32_t data, enum variant v)
+ * at virtual `yield` (physical `yield_phys`), with the thread record at
+ * virtual `data`. An idle turn is an odd number of instructions, so at half
+ * a tick for each it does not end on a tick. */
+static void load_thread(uint32_t code, uint32_t yield, uint32_t yield_phys, uint32_t data, enum variant v)
 {
    struct mips_program loop, y;
    size_t back;
@@ -126,7 +192,7 @@ static void load_thread(uint32_t code, uint32_t yield, uint32_t data, enum varia
    emit(&y, mips_lw(RA, 28, SP));
    emit(&y, mips_jr(RA));
    emit(&y, mips_addiu(SP, SP, 32));
-   cpu_harness_load(YIELD_PHYS + 0x200, y.words, y.count);
+   cpu_harness_load(yield_phys + 0x200, y.words, y.count);
 }
 
 /* The general exception vector: record the event, move Compare on, return;
@@ -149,6 +215,10 @@ static void load_handler(void)
    emit(&h, mips_sw(K0, 4, K1));
    emit(&h, mips_mfc0(K0, 13));
    emit(&h, mips_sw(K0, 8, K1));
+   emit(&h, mips_mfc0(K0, 1));
+   emit(&h, mips_sw(K0, 12, K1));
+   emit_li(&h, K0, CPU_HARNESS_HOOK);
+   emit(&h, mips_sw(R0, 0, K0));
    emit(&h, mips_lui(K1, RECORDS >> 16));
    emit(&h, mips_lw(K0, 0, K1));
    emit(&h, mips_addiu(K0, K0, -EVENTS));
@@ -156,10 +226,20 @@ static void load_handler(void)
    emit(&h, mips_nop());
    emit_stop(&h);
    h.words[branch] = mips_bne(K0, R0, (int16_t)((int)h.count - (int)branch - 1));
+   /* The next one after PERIOD and eight ticks for each event so far: with
+    * one period, a turn that divides it would put every event at one place. */
+   emit(&h, mips_lui(K1, RECORDS >> 16));
+   emit(&h, mips_lw(K1, 0, K1));
+   emit(&h, mips_sll(K1, K1, 3));
    emit(&h, mips_mfc0(K0, 11));
+   emit(&h, mips_addu(K0, K0, K1));
    emit_li(&h, K1, PERIOD);
    emit(&h, mips_addu(K0, K0, K1));
    emit(&h, mips_mtc0(K0, 11));
+   /* The value the thread wrote to COP0 last, so that reads of registers
+    * COP0 does not have give what they gave before the event. Otherwise the
+    * first turn would not qualify for that alone, whatever it cost. */
+   emit(&h, mips_mtc0(T0, 28));
    emit(&h, mips_eret());
    cpu_harness_load(0x180, h.words, h.count);
 }
@@ -167,8 +247,9 @@ static void load_handler(void)
 static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, struct outcome *out)
 {
    const uint32_t code = mapped ? 0x40000000u : 0x80000000u | CODE_PHYS;
-   const uint32_t yield = mapped ? 0x40001000u : 0x80000000u | YIELD_PHYS;
-   const uint32_t data = mapped ? 0x40002000u : 0x80000000u | DATA_PHYS;
+   const uint32_t yield_phys = charge->yield, data_phys = charge->data;
+   const uint32_t yield = mapped ? 0x40001000u : 0x80000000u | yield_phys;
+   const uint32_t data = mapped ? 0x40002000u : 0x80000000u | data_phys;
    struct mips_program p;
    unsigned i;
 
@@ -177,14 +258,14 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
    else
       setenv("PARALLEL_N64_IDLE_YIELD", "0", 1);
 
-   load_thread(code, yield, data, v);
+   load_thread(code, yield, yield_phys, data, v);
    load_handler();
 
    p.count = 0;
    if (mapped)
    {
       /* Two TLB entries, cached, dirty, valid, global: 0x40000000 ->
-       * CODE_PHYS and 0x40001000 -> YIELD_PHYS; 0x40002000 -> DATA_PHYS
+       * CODE_PHYS and 0x40001000 -> YIELD_PHYS; 0x40002000 -> `data_phys`
        * (its odd page invalid). */
       emit(&p, mips_mtc0(R0, 0));
       emit(&p, mips_mtc0(R0, 5));
@@ -199,7 +280,7 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
       emit(&p, mips_mtc0(T0, 0));
       emit_li(&p, T0, 0x40002000u);
       emit(&p, mips_mtc0(T0, 10));
-      emit_li(&p, T0, ((DATA_PHYS >> 12) << 6) | 0x1F);
+      emit_li(&p, T0, ((data_phys >> 12) << 6) | 0x1F);
       emit(&p, mips_mtc0(T0, 2));
       emit_li(&p, T0, 0x01);
       emit(&p, mips_mtc0(T0, 3));
@@ -218,6 +299,9 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
    emit(&p, mips_nop());
 
    cpu_harness_set_prepare_hook(prepare);
+   cpu_harness_set_hook(at_event);
+   events_seen = fills = 0;
+   reloaded = 0;
    if (cpu_harness_run(engine, p.words, p.count, 0x1000) != 1)
       return 0;
 
@@ -229,11 +313,11 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
    out->count = cpu_harness_cp0(9);
    for (i = 0; i < 64; ++i)
    {
-      out->data[i] = cpu_harness_read_word(DATA_PHYS + 4 * i);
+      out->data[i] = cpu_harness_read_word(data_phys + 4 * i);
       out->stack[i] = cpu_harness_read_word((STACK_TOP & 0x7FFFFF) - 256 + 4 * i);
    }
    out->stats = idle_yield_stats;
-   return out->records[0] == EVENTS;
+   return out->records[0] == EVENTS && reloaded == (reload != NO_RELOAD);
 }
 
 static int same_machine(const struct outcome *a, const struct outcome *b)
@@ -245,8 +329,7 @@ static int same_machine(const struct outcome *a, const struct outcome *b)
        && !memcmp(a->stack, b->stack, sizeof(a->stack));
 }
 
-/* The event times differ between events: the Compare period is no multiple
- * of the turn, so the interrupts land at different points of it. */
+/* The interrupts land at different points of the turn. */
 static int epcs_vary(const struct outcome *o)
 {
    unsigned i;
@@ -277,37 +360,87 @@ static int form_cases(void)
    return failures;
 }
 
+/* The skip on against off, and where it applies. */
+static int skip_case(enum cpu_engine engine, int mapped, enum variant v)
+{
+   static const char *const variants[] = { "idle", "busy", "reads-count" };
+   static struct outcome off, on;
+   const int skips = v == IDLE && !charge->bus;
+   int ok;
+
+   reload = NO_RELOAD;
+   ok = run(engine, mapped, v, 0, &off) && run(engine, mapped, v, 1, &on);
+   ok = ok && same_machine(&off, &on) && off.stats.skips == 0 && off.stats.turns == 0
+      && off.stats.entries > 0 && off.stats.entries == on.stats.entries
+      && (skips ? on.stats.skips > 0 && on.stats.turns > 1000 : on.stats.skips == 0);
+   if (ok && !epcs_vary(&on))
+   {
+      printf("every event came at the same place: this case proves little\n");
+      ok = 0;
+   }
+   printf("%s %s, %s, %s %s: entered %llu loops (off %llu), traced %llu, qualified %llu, "
+          "skips %llu over %llu turns, Count at stop %08x (off %08x)\n",
+         ok ? "ok  " : "FAIL", cpu_engine_names[engine], charge->name,
+         mapped ? "mapped" : "kseg0", variants[v],
+         (unsigned long long)on.stats.entries, (unsigned long long)off.stats.entries,
+         (unsigned long long)on.stats.probes, (unsigned long long)on.stats.qualified,
+         (unsigned long long)on.stats.skips, (unsigned long long)on.stats.turns, on.count, off.count);
+   return ok;
+}
+
+static int reload_case(enum cpu_engine engine, int mapped)
+{
+   static struct outcome here, fresh;
+   int ok;
+
+   reload = RELOAD_HERE;
+   ok = run(engine, mapped, IDLE, 1, &here);
+   reload = RELOAD_FRESH;
+   ok = run(engine, mapped, IDLE, 1, &fresh) && ok;
+   reload = NO_RELOAD;
+   ok = ok && same_machine(&here, &fresh);
+   printf("%s %s, %s, %s: a loaded state goes on the same here and in a new process, Count at stop %08x and %08x\n",
+         ok ? "ok  " : "FAIL", cpu_engine_names[engine], charge->name, mapped ? "mapped" : "kseg0",
+         here.count, fresh.count);
+   return ok;
+}
+
 int main(void)
 {
    static const enum cpu_engine engines[] = { ENGINE_PURE, ENGINE_BLOCK_JIT, ENGINE_CACHED };
-   static const char *const variants[] = { "idle", "busy", "reads-count" };
+   static const struct charge charges[] = {
+      { "CountPerOp 1", 1, 0, 0, 0, YIELD_PHYS, DATA_PHYS },
+      { "CountPerOp 2", 2, 0, 0, 0, YIELD_PHYS, DATA_PHYS },
+      { "CountPerOp 3", 3, 0, 0, 0, YIELD_PHYS, DATA_PHYS },
+      { "half a tick", 1, 1, 0, 0, YIELD_PHYS, DATA_PHYS },
+      { "cost model, data evicted", 2, 0, 1, 0, YIELD_PHYS, DATA_EVICTED },
+      { "cost model, code evicted", 2, 0, 1, 0, YIELD_EVICTED, DATA_PHYS },
+      { "cost model and bus", 2, 0, 1, 1, YIELD_IN_CONFLICT, DATA_PHYS },
+   };
    int failures = form_cases();
-   unsigned e, mapped, v;
+   unsigned c, e, mapped, v;
+   char error[200];
 
    setvbuf(stdout, NULL, _IONBF, 0);
-   for (e = 0; e < sizeof(engines) / sizeof(engines[0]); ++e)
-      for (cpo = 1; cpo <= 3; ++cpo)
-         for (mapped = 0; mapped < 2; ++mapped)
+   for (c = 0; c < sizeof(charges) / sizeof(charges[0]); ++c)
+   {
+      charge = &charges[c];
+      cpu_time_configure(charge->model ? "1" : "0", error, sizeof(error));
+      cpu_time_bus_wait = charge->bus ? uneven_bus_wait : NULL;
+      for (e = 0; e < sizeof(engines) / sizeof(engines[0]); ++e)
+      {
+         if (charge->model && engines[e] == ENGINE_CACHED)
+            continue;
+         for (mapped = 0; mapped < (charge->yield == YIELD_PHYS ? 2u : 1u); ++mapped)
+         {
             for (v = IDLE; v <= READS_COUNT; ++v)
-            {
-               static struct outcome off, on;
-               int expect_skip = v == IDLE;
-               int ok = run(engines[e], (int)mapped, (enum variant)v, 0, &off)
-                  && run(engines[e], (int)mapped, (enum variant)v, 1, &on);
-               ok = ok && same_machine(&off, &on) && off.stats.skips == 0 && off.stats.turns == 0
-                  && off.stats.entries > 0 && off.stats.entries == on.stats.entries
-                  && (expect_skip ? on.stats.skips > 0 && on.stats.turns > 1000
-                                  : on.stats.skips == 0);
-               ok = ok && epcs_vary(&on);
-               printf("%s %s cpo=%u %s %s: entered %llu loops (off %llu), traced %llu, qualified %llu, "
-                      "skips %llu over %llu turns, Count at stop %08x\n",
-                     ok ? "ok  " : "FAIL", cpu_engine_names[engines[e]], cpo,
-                     mapped ? "mapped" : "kseg0", variants[v],
-                     (unsigned long long)on.stats.entries, (unsigned long long)off.stats.entries,
-                     (unsigned long long)on.stats.probes, (unsigned long long)on.stats.qualified,
-                     (unsigned long long)on.stats.skips, (unsigned long long)on.stats.turns, on.count);
-               failures += !ok;
-            }
+               failures += !skip_case(engines[e], (int)mapped, (enum variant)v);
+            failures += !reload_case(engines[e], (int)mapped);
+         }
+      }
+   }
+   cpu_time_configure("0", error, sizeof(error));
+   cpu_time_bus_wait = NULL;
    unsetenv("PARALLEL_N64_IDLE_YIELD");
    return failures ? 1 : 0;
 }

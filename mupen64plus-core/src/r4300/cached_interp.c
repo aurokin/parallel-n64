@@ -122,7 +122,8 @@ static int skip_idle_turns(void)
          } \
          else if (take_jump && !skip_jump) \
          { \
-            if (jump_target & 3) { jump_to(jump_target); } \
+            /* A branch in the delay slot can have left the page. */ \
+            if ((jump_target ^ actual->start) & ~UINT32_C(0xffc)) { jump_to(jump_target); } \
             else PC=actual->block+((jump_target-actual->start)>>2); \
          } \
       } \
@@ -773,10 +774,6 @@ void free_blocks(void)
 
 void invalidate_cached_interp_code(uint32_t address, size_t size)
 {
-   size_t i;
-   uint32_t addr;
-   uint32_t addr_max;
-
    if (size == 0)
    {
       /* invalidate everthing */
@@ -784,30 +781,26 @@ void invalidate_cached_interp_code(uint32_t address, size_t size)
    }
    else
    {
-      /* invalidate blocks (if necessary) */
-      addr_max = address+size;
+      /* The last word, inclusive: a range may end with the address space. */
+      const uint32_t last = (address + (uint32_t)size - 1) & ~UINT32_C(3);
+      uint32_t addr = address & ~UINT32_C(3);
 
-      for(addr = address; addr < addr_max; addr += 4)
+      for (;; addr += 4)
       {
-         i = (addr >> 12);
+         const uint32_t i = addr >> 12;
 
-         if (invalid_code[i] == 0)
+         if (invalid_code[i] == 0 && blocks[i] != NULL
+               && blocks[i]->block[(addr & 0xfff) / 4].ops == current_instruction_table.NOTCOMPILED)
          {
-            if (blocks[i] == NULL
-                  || blocks[i]->block[(addr & 0xfff) / 4].ops != current_instruction_table.NOTCOMPILED)
-            {
-               invalid_code[i] = 1;
-               /* go directly to next i */
-               addr &= ~0xfff;
-               addr |= 0xffc;
-            }
+            if (addr == last)
+               break;
+            continue;
          }
-         else
-         {
-            /* go directly to next i */
-            addr &= ~0xfff;
-            addr |= 0xffc;
-         }
+         /* Compiled code, or a page already invalid: on to the next page. */
+         invalid_code[i] = 1;
+         addr |= 0xffc;
+         if (addr >= last)
+            break;
       }
    }
 }

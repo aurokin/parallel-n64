@@ -11,7 +11,7 @@ that ADRs and tool documentation link to; they are not work to do.
 
 | Issue | Status |
 |-------|--------|
-| [Public conformance ROMs expose CPU, boot and RSP failures](#public-conformance-roms-expose-cpu-boot-and-rsp-failures) | Open, October 25, 2026. |
+| [Public conformance ROMs expose CPU, boot and RSP failures](#public-conformance-roms-expose-cpu-boot-and-rsp-failures) | Open, December 24, 2026; caches, full-speed cartridge writes and user mode are what is left on the CPU side. |
 | [Gauntlet Legends RSP special case never applies](#gauntlet-legends-rsp-special-case-never-applies) | Open, November 20, 2026; needs an emulator check. |
 | [IL-3: Load-settle input pathology](#il-3-load-settle-input-pathology) | Unconfirmed historical report; needs a minimal reproduction before fix work. |
 | [Hi-res pack selection identity and silent layering](#hi-res-pack-selection-identity-and-silent-layering) | Phase 1 implemented October 30, 2026; offline checks only. |
@@ -29,77 +29,38 @@ that ADRs and tool documentation link to; they are not work to do.
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
-Status: open, October 25, 2026.
+Status: open, December 24, 2026.
 
-Update, October 25 (branch `cpu-correctness`): division by zero and
-INT_MIN/-1 give hardware results without crashing the host, traps and
-BREAK raise exceptions, MTC0 to Cause and to unusual CP0 registers no
-longer halts, and SRA/SRAV shift the full source. CPUDIV, CPUDDIV,
-CPUDIVU, CPUDDIVU and Dillon `sra`/`srav` pass on all three engines.
-COP0Cause and the TEQ Status row still fail on boot state; krom's
-references were captured on an EverDrive64, which boots with Status
-0x241000E0 where hardware leaves 0x34000000 (n64-systemtest
-`src/tests/startup/mod.rs`), as this core does. Cause CE=3 is probably the
-same flashcart state. These rows stay listed; the boot state is not
-changed. `PI_DRAM_ADDR` is now masked to a 24-bit halfword address, which was what stopped libdragon's IPL3, and reserved
-encodings raise Reserved Instruction exceptions: n64-systemtest now
-boots and passes its emulator-extension probe, but does not reach its
-results within the frame budget. Branch `homebrew-cpu` (October 26) makes
-reserved COP0 CO=1 functions no-ops (RFE raises RI), and adds DMFC0/DMTC0
-(32-bit storage, as upstream), LLD/SCD and writable LLAddr; systemtest
-then stops on repeated COP2 move exceptions (interpreters) and a TLB-refill
-loop (recompiler), not yet diagnosed.
+The pinned public ROMs run in the pure interpreter, the cached interpreter and
+the block JIT, at full speed and at N64 speed. The engines agree on every ROM
+and on every n64-systemtest row. Every Dillon ROM passes, and so does
+every Thar0 table of console results. What still fails:
 
-The pinned ROMs in [tools/conformance](../tools/conformance/README.md) run
-from power-on with hi-res off at 4x (`linux-anv-headless-vk-4x`). On fixed core
-`b9d8a6ab`, the dynamic recompiler passes 130 of 172 ROMs; the cached and pure
-interpreters each pass 129. The manifest lists exactly the failing ROMs for
-each engine: 39/40/40 krom, two Dillon and one systemtest. CP1ROUND passes on
-the dynamic recompiler and is listed only for the two interpreters.
+- 16 krom ROMs draw one FAIL cell, the Status row. Their references were taken
+  with an EverDrive64, which starts programs with Status `0x241000E0`; a
+  console boots with `0x34000000` (n64-systemtest
+  `src/tests/startup/mod.rs`), as this core does. The manifest names the cell,
+  so another failing cell fails the run.
+- Six krom RSP ROMs with reserved vector opcodes. Their cause is not known.
+- `krom_text.LL_LLD_SC_SCD`: the picture shows LLAddr as `FFFFFFFF` before the
+  first LL, this core starts it at 0. Which one a console shows is not recorded.
+- n64-systemtest: 80 of 4637 at full speed and 61 at N64 speed, run without
+  a frontend. By cause:
+  - 46: the instruction and data caches are not modelled (CACHE operations,
+    TagLo, stale lines). A model would cost time in every access.
+  - 19, at full speed only: 18 because a cartridge write keeps the PI busy for
+    0x1000 Count, about 40 times as long as on a console, and one because the RSP
+    runs each task to its end before the CPU continues. The first also hangs
+    libdragon's own test ROM (`test_debug_sdfs`): it queues a cartridge DMA
+    behind the write and waits for ever.
+  - 9: reverse-endian user mode, and the privilege checks of user and
+    supervisor mode. No known game leaves kernel mode.
+  - 1: code cannot run from an address that needs a 64-bit PC.
+  - 1: a CPU store past the end of SP memory.
+  - 4 RDP status rows need the RDP, which a run without a frontend has not.
 
-The most serious failures are a host crash and two paths that stop emulation.
-Any ROM can trigger them:
-
-- Signed division of INT_MIN by -1 crashes the host process (`CPUDIV` and
-  `CPUDDIV`).
-- A non-zero Cause write sets `stop=1` instead of updating the software
-  interrupt bits (`COP0Cause`).
-- A taken TEQ sets `stop=1` instead of raising a trap exception
-  (`ExceptionTEQ` and `ExceptionTEQDelay`).
-
-Other CPU and boot failures:
-
-- Unaligned loads/stores do not raise address-error exceptions
-  (`ExceptionUnaligned` and `ExceptionUnalignedDelay`).
-- krom's references expect Status `0x241000E0`, the EverDrive64's post-boot
-  value; hardware and this core leave `0x34000000` (see the update above).
-  COP0 register, SYSCALL and TLB exception rows therefore fail register
-  checks; nested exception rows have additional failing register checks.
-- SRA/SRAV shift only the low 32 bits. Dillon's `sra` fails at case 1501
-  and `srav` at case 201; krom's shift ROMs pass.
-- Unsigned DIVU/DDIVU each draw two FAIL cells and leave two reference PASS
-  cells undrawn. Interpreter CP1ROUND draws eight FAIL cells out of 28.
-  These two causes have not been diagnosed.
-- `systemtest.base` never boots: libdragon boot code fetches from an unmapped
-  address. No individual systemtest result has been verified.
-
-Under the default RSP, 12 reserved vector opcode ROMs fail, along with VNOP,
-LWV and both matrix transpose ROMs. `RDPTestCPU` fails all four reference
-cells and `RDPTestRSP` fails two of four. These results identify failing
-checks; the individual RSP/RDP causes have not been diagnosed.
-
-Known failures include crashes, hangs and unfinished tests, and remain visible
-in the conformance reports. No emulator bug is fixed by listing them. The
-pre-fix core `1db888ec` has the same verdicts and failing-check details across
-all 172 ROMs on each of the three engines.
-
-The three `emu.conformance.test_roms_*` suite wrappers each exit 0 on the
-fixed core across all three engines: 388 passes and 128 known failures, with
-no unlisted failures. The fresh results reproduce the corrected fixed-core
-matrix, including the passing rows whose historical raw results predate the
-decoder correction. `emu.support.conformance_roms_contract` passes without
-a display. The boot failure still prevents verification of individual
-systemtest cases.
+The expectation files under `tools/conformance/expectations` list the failing
+rows for each condition.
 
 ### Gauntlet Legends RSP special case never applies
 

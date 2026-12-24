@@ -17,12 +17,15 @@
 // and VI mode tables) at N = 2, 4 and 8, every VI filter off:
 //   1. going down a column the framebuffer row shown never decreases;
 //   2. it grows by exactly one per output row with YScale 0x800, by at most
-//      one with a smaller YScale, so every row in range is shown;
+//      one with a smaller YScale, so every row in range is shown; only the
+//      last row the mode reads may repeat, at the window's end;
 //   3. every output row shows the row the scan arithmetic gives;
 //   4. consecutive scanouts (field 0, field 1, ...) of one buffer are identical
 //      once the previous image is of the same mode;
 //   5. with the VI scale filter on (a ramp of one red step per two native
-//      lines), 1 and 4 still hold.
+//      lines), 1 and 4 still hold;
+//   6. with that filter on, the rows under the last line show nothing of the
+//      framebuffer lines that neither field reads at 1x (run_unread_lines).
 // At 1x the weave's rows are checked against the weave arithmetic. Two buffers
 // read by alternating fields each show only their own buffer and count as
 // own-register scanouts. A buffer swap between the fields (field 0 of A, then
@@ -433,6 +436,15 @@ Scan field_scan(const Field &field, unsigned k, int select, bool weave)
 	return s;
 }
 
+// Rows below the origin that a progressive scan never passes: those of the
+// framebuffer line the last output line lies in, which is this field's last or, for
+// field 0, the other field's, half a step further down. Without the scale filter.
+int limit_row(const Scan &s, unsigned k, int select)
+{
+	const int last_line = (s.y_start + (s.rows / (2 * int(k)) - 1) * s.y_add + (select ? s.y_add >> 1 : 0)) >> 10;
+	return (last_line + 1) * int(k) - 1;
+}
+
 // The framebuffer row output row u shows (progressive at k > 1, the weave at 1x),
 // or BLANK where this scanout draws nothing.
 int model_row(const Scan &s, unsigned k, int select, bool weave, int u)
@@ -446,7 +458,8 @@ int model_row(const Scan &s, unsigned k, int select, bool weave, int u)
 			return BLANK;
 		return s.origin_line + (((c >> 1) * s.y_add + s.y_start) >> 10);
 	}
-	return s.origin_line * int(k) + ((((c * s.y_add) >> 1) + s.y_start * int(k)) >> 10);
+	return s.origin_line * int(k) +
+	       std::min((((c * s.y_add) >> 1) + s.y_start * int(k)) >> 10, limit_row(s, k, select));
 }
 
 // Assertions 1 to 3 for one scanout drawn with `field`'s registers.
@@ -472,7 +485,9 @@ void check_scan(const std::vector<int> &rows, const Field &field, unsigned k, in
 			if (rows[u] < prev)
 				back++;
 			// At 1x the weave's own rows step y_add / 1024 per field line.
-			else if (!weave && (s.y_add == 0x800 ? rows[u] != prev + 1 : rows[u] > prev + 1))
+			// The scan's limit row, and only that one, repeats to the window's end.
+			else if (!weave && (s.y_add == 0x800 ? rows[u] != prev + 1 : rows[u] > prev + 1) &&
+			         !(rows[u] == prev && prev == s.origin_line * int(k) + limit_row(s, k, select)))
 				skipped++;
 		}
 		if (rows[u] >= 0)
@@ -522,6 +537,59 @@ bool check_ramp(CommandProcessor &cp, const Pair &pair, uint32_t fb, unsigned bl
 uint32_t field_bit(const Pair &pair, unsigned i)
 {
 	return pair.field_bit_held ? 0 : (i & 1);
+}
+
+// With the scale filter on, a mode that steps more than one framebuffer line shows
+// nothing of the lines under the last one its two fields read at 1x. Those lines
+// have another blue here. Each field is scanned with its own registers. At 1x this
+// checks the test's own idea of the last line.
+void run_unread_lines(Vulkan::Device &device, const Pair &pair, unsigned k)
+{
+	if ((pair.field[0].y_scale & 0xfff) <= 0x400)
+		return;
+	const std::string tag = std::string(pair.name) + "-unread-lines-" + std::to_string(k) + "x";
+	int first_unread = 0;
+	for (const Field &field : pair.field)
+	{
+		const Scan s = field_scan(field, 1, 0, true);
+		const int y = s.y_start + (s.rows / 2 - 1) * s.y_add;
+		first_unread = std::max(first_unread, s.origin_line + (y >> 10) + int(((y >> 5) & 31) != 0) + 1);
+	}
+	Processor p;
+	if (!make(device, k, p))
+	{
+		fail(tag + ": lavapipe does not support the renderer");
+		return;
+	}
+	auto &cp = *p.cp;
+	draw_ramp(cp, FB_A, pair.width, BLUE_A, false);
+	shade_rect(cp, pair.width, unsigned(first_unread), FB_ROWS, 0, 0, 0, BLUE_B);
+	enqueue(cp, { 0x29u << 24, 0 }); // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+
+	const Columns cols = columns(pair, k);
+	for (unsigned bit = 0; bit < 2; bit++)
+	{
+		// A scanout in between, so that field 1 has no field 0 to follow.
+		scan(cp, registers(pair, FB_A, { 0, 0x002501ff, 0x400 }, 0, false), true);
+		device.next_frame_context();
+		const Image image = scan(cp, registers(pair, FB_A, pair.field[bit], bit, true), true);
+		device.next_frame_context();
+		const std::string what = tag + " field " + std::to_string(bit);
+		if (!image_ok(image, what))
+			return;
+		for (unsigned y = 0; y < image.height; y++)
+		{
+			const unsigned blue = image.pixels[y * image.width + cols.x[1]].b;
+			if (blue == 0 || blue == BLUE_A)
+				continue;
+			fail(what + ": output row " + std::to_string(y) + " shows framebuffer lines from " +
+			     std::to_string(first_unread) + " on, which no field reads at 1x (blue " + std::to_string(blue) + ")");
+			break;
+		}
+	}
+	printf("%-28s %ux: unread lines checked\n", pair.name, k);
+	fflush(stdout);
 }
 
 // Assertions for one pair at factor k, same buffer for both fields.
@@ -960,7 +1028,10 @@ int main()
 		if (!selected(pair))
 			continue;
 		for (unsigned k : scales)
+		{
 			run_pair(device, pair, k);
+			run_unread_lines(device, pair, k);
+		}
 	}
 
 	for (unsigned k : upscaled)

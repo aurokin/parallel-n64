@@ -28,6 +28,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
   - **Star Fox 64**: a few dropped pictures fewer.
   - **GoldenEye 007**: about 52 instead of 32.
+- **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.

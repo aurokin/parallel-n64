@@ -731,6 +731,15 @@ void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const
 	cmd.set_buffer_view(0, 1, *scanout_parameters_view);
 }
 
+// The last framebuffer row, at `scaling_factor`, of the framebuffer lines a console
+// reads for a mode whose last output line lies at `y` (10 fraction bits): the line it
+// falls in, and the one after it where the vertical filter mixes that in.
+static int last_scanned_row(int y, bool filter, int scaling_factor)
+{
+	const bool reads_next = filter && ((y >> 5) & 31) != 0;
+	return ((y >> 10) + int(reads_next) + 1) * scaling_factor - 1;
+}
+
 Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, const Vulkan::Image *divot_image,
                                                 Registers regs, const HorizontalInfoLines &lines,
                                                 unsigned scaling_factor, bool progressive, bool degenerate,
@@ -864,6 +873,18 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 
 	push.info_y_shift = Util::floor_log2(scaling_factor);
 
+	// Where the mode's last line lies in the framebuffer, at 1x. The other field of an
+	// interlaced mode ends half a step below field 0's last line; below field 1's
+	// there is nothing.
+	int last_line_y = 0;
+	if (regs.v_res > 0)
+	{
+		last_line_y = lines.lines[regs.v_start / int(scaling_factor)].y_start / int(scaling_factor) +
+		              (regs.v_res / int(scaling_factor) - 1) * regs.init_y_add;
+		if (serrate && regs.v_current_line == 0)
+			last_line_y += regs.init_y_add >> 1;
+	}
+
 	// Progressive scan only: per-line information indexed by output line of the
 	// interlaced (480 or 576 line) grid rather than by field line, or by pair of
 	// output rows if YScale is odd.
@@ -920,6 +941,39 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 		bool field_state = regs.v_current_line == 0;
 		push.serrate_select = int(field_state);
 		push.info_y_shift++;
+	}
+
+	// Above 1x a line of the output has several rows, and those after the first
+	// read further down the framebuffer than the line itself. Under the last line
+	// that can reach a framebuffer line no scanout at 1x reads, whose content is
+	// anything. Such rows show the last row there is instead.
+	std::vector<HorizontalInfo> bounded_rows;
+	if (scaling_factor > 1 && regs.v_res > 0 && !push.serrate_mask)
+	{
+		const auto row_y = [&](int row) {
+			const HorizontalInfo &info = info_lines[row >> push.info_y_shift];
+			return (row - regs.v_start - info.y_base) * info.y_add + info.y_start;
+		};
+		const int row_count = int(info_count << push.info_y_shift);
+		const int end_row = std::min(regs.v_start + regs.v_res, row_count);
+		const bool filter = (regs.status & VI_CONTROL_META_SCALE_BIT) != 0;
+		const int limit = last_scanned_row(last_line_y, filter, int(scaling_factor)) << 10;
+
+		if (end_row > regs.v_start && row_y(end_row - 1) > limit)
+		{
+			bounded_rows.resize(row_count);
+			for (int row = 0; row < row_count; row++)
+			{
+				HorizontalInfo info = info_lines[row >> push.info_y_shift];
+				info.y_start = std::min(row_y(row), limit);
+				info.y_base = row - regs.v_start;
+				info.y_add = 0;
+				bounded_rows[row] = info;
+			}
+			info_lines = bounded_rows.data();
+			info_count = bounded_rows.size();
+			push.info_y_shift = 0;
+		}
 	}
 
 	push.h_offset = int(crop_left);

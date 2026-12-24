@@ -27,8 +27,9 @@
  * option so that other runs' seeds keep their cases.
  * --rare adds what random words almost never set up: a watched address that is
  * then used, the MI's repeat and upper modes, LL and SC to one address, FPU
- * conversions at the edge of a word, a long and the VR4300's own limits, and
- * a timer interrupt within the next few instructions.
+ * conversions at the edge of a word, a long and the VR4300's own limits, a
+ * timer interrupt within the next few instructions, and an SP DMA over the
+ * running code.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
@@ -154,13 +155,13 @@ enum item_class
    ITEM_BRANCH, ITEM_JUMP, ITEM_TRAP, ITEM_COP0, ITEM_TLB, ITEM_FPU_ARITH,
    ITEM_FPU_MOVE, ITEM_FPU_MEM, ITEM_POINTER, ITEM_CODE_STORE, ITEM_MISC,
    ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_ALIAS_JUMP, ITEM_REMAP, ITEM_FRAME_END,
-   ITEM_FPU_PAIR, ITEM_WATCH, ITEM_MI_MODE, ITEM_LINKED, ITEM_CONVERT, ITEM_TIMER, ITEM_CLASSES
+   ITEM_FPU_PAIR, ITEM_WATCH, ITEM_MI_MODE, ITEM_LINKED, ITEM_CONVERT, ITEM_TIMER, ITEM_CODE_DMA, ITEM_CLASSES
 };
 static const char *const item_names[ITEM_CLASSES] = {
    "alu", "alu_imm", "shift", "muldiv", "load", "store", "branch", "jump",
    "trap", "cop0", "tlb", "fpu_arith", "fpu_move", "fpu_mem", "pointer",
    "code_store", "misc", "eret", "idle_loop", "wide", "alias_jump", "remap", "frame_end",
-   "fpu_pair", "watch", "mi_mode", "linked", "convert", "timer"
+   "fpu_pair", "watch", "mi_mode", "linked", "convert", "timer", "code_dma"
 };
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
@@ -205,7 +206,7 @@ struct fixup { unsigned word; int target; int kind; };
 /* The _ALIAS forms load the address of the target through the other view of
  * the code pages: the TLB alias for a body in kseg0 or kseg1, kseg0 for a
  * body in the alias. */
-enum { FIX_BRANCH, FIX_JUMP, FIX_LUI, FIX_ORI, FIX_ALIAS_LUI, FIX_ALIAS_ORI, FIX_DATA_LUI, FIX_DATA_ORI };
+enum { FIX_BRANCH, FIX_JUMP, FIX_LUI, FIX_ORI, FIX_ALIAS_LUI, FIX_ALIAS_ORI, FIX_DATA_LUI, FIX_DATA_ORI, FIX_PHYS_LUI, FIX_PHYS_ORI };
 static struct fixup fixups[MAX_BODY * 2];
 static unsigned fixup_count;
 
@@ -1169,18 +1170,64 @@ static void gen_timer(void)
    wrote(AT);
 }
 
+/* An SP DMA over the running code: a stretch of the body goes to DMEM, one of
+ * its words is replaced there, and it comes back over the same place, at or
+ * near the store that starts the DMA. That store may be in a delay slot, and
+ * the timer may be due at it. */
+static void gen_code_dma(void)
+{
+   const unsigned dram = 2 + rnd(10), length = 12 + rnd(10);
+   const uint32_t bytes = 8 * (1 + rnd(8));
+   const uint32_t word = chance(80) ? gen_simple(1) : 0;
+   const uint32_t at = 4 * rnd(bytes / 4);
+   const int in_slot = chance(35);
+   item_counts[ITEM_CODE_DMA]++;
+   if (chance(30))
+      gen_timer();
+   {
+      /* The store is 15 words on, or 16 behind its branch. */
+      const int target = (int)current.body_count + 15 + in_slot + (int)rnd(8) - 5;
+      add_fixup(target, FIX_PHYS_LUI);
+      put(mips_lui(dram, 0));
+      add_fixup(target, FIX_PHYS_ORI);
+      put(mips_ori(dram, dram, 0));
+   }
+   put(mips_lui(AT, 0xA404));
+   put(mips_ori(length, R0, (uint16_t)(bytes - 1)));
+   put(mips_sw(R0, 0, AT));
+   put(mips_sw(dram, 4, AT));
+   put(mips_sw(length, 8, AT));      /* to DMEM */
+   emit_address(K1, word);
+   put(mips_lui(AT, 0xA400));
+   put(mips_sw(K1, (int16_t)at, AT));
+   put(mips_lui(AT, 0xA404));
+   put(mips_sw(R0, 0, AT));
+   put(mips_sw(dram, 4, AT));
+   put(0);
+   if (in_slot)
+   {
+      add_fixup((int)current.body_count + 1 + branch_delta(), FIX_BRANCH);
+      put(gen_branch_word());
+   }
+   put(mips_sw(length, 12, AT));     /* and back */
+   wrote(AT);
+   wrote(dram);
+   wrote(length);
+}
+
 static void gen_item(void)
 {
    unsigned pick;
    if (rare_items && chance(20))
    {
-      switch (rnd(9))
+      switch (rnd(10))
       {
          case 0: case 1: gen_watch(); break;
          case 2: gen_mi_mode(); break;
          case 3: case 4: gen_linked(); break;
          case 5: case 6: case 7: gen_convert(); break;
-         default: gen_timer(); break;
+         case 8: gen_timer(); break;
+         default: gen_code_dma(); break;
       }
       return;
    }
@@ -1251,6 +1298,12 @@ static void apply_fixups(void)
             break;
          case FIX_ORI: case FIX_DATA_ORI:
             *word = (*word & 0xFFFF0000u) | (target & 0xFFFF);
+            break;
+         case FIX_PHYS_LUI:
+            *word = (*word & 0xFFFF0000u) | ((target - current.body_vaddr + current.body_phys) >> 16);
+            break;
+         case FIX_PHYS_ORI:
+            *word = (*word & 0xFFFF0000u) | ((target - current.body_vaddr + current.body_phys) & 0xFFFF);
             break;
          case FIX_ALIAS_LUI:
             *word = (*word & 0xFFFF0000u) | (other_view(target) >> 16);

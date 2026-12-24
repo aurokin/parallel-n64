@@ -152,7 +152,10 @@ void poweron_cp0(void)
    /* VR4300 implementation 0x0B, revision 2.2, as most consoles report. */
    g_cp0_regs[CP0_PREVID_REG] = UINT32_C(0xb22);
    g_cp0_regs[CP0_COUNT_REG] = UINT32_C(0x5000);
-   g_cp0_regs[CP0_CAUSE_REG] = UINT32_C(0x5C);
+   /* As consoles show it before a program's first exception, which clears CE
+    * and BD: krom's COP0Cause and COP0Register pictures all have CE 3 and an
+    * ExcCode no exception writes. */
+   g_cp0_regs[CP0_CAUSE_REG] = UINT32_C(0xB000007C);
    g_cp0_regs[CP0_CONTEXT_REG] = UINT32_C(0x7FFFF0);
    g_cp0_regs[CP0_EPC_REG] = UINT32_C(0xFFFFFFFF);
    g_cp0_regs[CP0_BADVADDR_REG] = UINT32_C(0xFFFFFFFF);

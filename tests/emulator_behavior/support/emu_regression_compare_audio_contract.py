@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """compare_audio.py names each kind of difference on recordings made here."""
+import json
 import math
 import struct
 import subprocess
@@ -102,6 +103,34 @@ def main():
         recording(d / "x" / "two.n64audio", base)
         rc, text = run(d / "x", d / "y")
         assert rc == 1 and "two.n64audio: length: no recording in B" in text, text
+        # Runs of run_scenarios.py are matched by scenario, wherever their bundles
+        # are; a scenario run again counts once, and one without sound not at all.
+        for side, last in (("run1", base), ("run2", base[:-2000])):
+            rows = []
+            for bundle, scenario, sound in (("old", "dam", base[:-900]), (side + "-b", "dam", last), ("c", "menu", None)):
+                if sound:
+                    (d / side / bundle / "system").mkdir(parents=True)
+                    recording(d / side / bundle / "system" / "audio.n64audio", sound)
+                rows.append({"scenario": scenario, "bundle": bundle, "audio": "system/audio.n64audio" if sound else None})
+            (d / side / "results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        assert run(d / "run1", d / "run1")[0] == 0
+        rc, text = run(d / "run1", d / "run2")
+        assert rc == 1 and text.startswith("dam: length: ") and "menu" not in text, text
+        # A scenario whose last session left no sound is a difference, not the end of
+        # the comparison and not its earlier sound; two conditions cannot be told apart.
+        with (d / "run1" / "results.jsonl").open("a") as rows:
+            rows.write(json.dumps({"scenario": "eel", "bundle": "old", "audio": "system/audio.n64audio"}) + "\n")
+        full = (d / "run1" / "results.jsonl").read_text()
+
+        def then(**row: object) -> tuple[int, str]:
+            (d / "run2" / "results.jsonl").write_text(full + json.dumps(row) + "\n")
+            return run(d / "run1", d / "run2")
+        for bundle, sound in (("c", None), ("died", "system/audio.n64audio")):
+            rc, text = then(scenario="dam", bundle=bundle, audio=sound)
+            assert rc == 1 and "dam: length: no recording in B" in text and "eel: " in text, text
+        assert then(scenario="dam", bundle="old", audio="system/audio.n64audio", condition="other")[0] == 2
+        (d / "run2" / "results.jsonl").write_text(json.dumps({"scenario": "dam", "bundle": "old", "audio": None}))
+        assert run(d / "run1", d / "run2")[0] == 2
         assert run("--wav", a, d / "a.wav")[0] == 0
         with wave.open(str(d / "a.wav")) as w:
             assert (w.getframerate(), w.getnchannels(), w.getnframes()) == (44100, 2, len(base))

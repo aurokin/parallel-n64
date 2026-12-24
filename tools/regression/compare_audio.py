@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compare the sound of two runs and name the first difference that matters.
 
-    compare_audio.py A B            two recordings, or two directories of them (matched by name)
+    compare_audio.py A B            two recordings, two directories of them (matched by
+                                    name) or two runs of run_scenarios.py --record-audio
+                                    (matched by scenario)
     compare_audio.py --check FILE   one recording: what a player would hear as a fault
     compare_audio.py --wav FILE OUT.wav   what the frontend received
 
@@ -284,6 +286,25 @@ def check(rec: Recording, fps: float) -> dict[str, object]:
 
 
 def recordings(path: Path) -> dict[str, Path]:
+    results = path / "results.jsonl"
+    if results.is_file():
+        found, conditions = {}, {}
+        for line in results.read_text().splitlines():
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            scenario, condition = record["scenario"], record.get("condition")
+            if conditions.setdefault(scenario, condition) != condition:
+                raise RecordingError(f"{path}: {scenario} ran under two conditions; compare runs with one each")
+            # A scenario run again replaces its earlier record, also when it left
+            # no sound: the session may have died before the core opened its file.
+            found.pop(scenario, None)
+            sound = path / record["bundle"] / record["audio"] if record.get("audio") else None
+            if sound and sound.is_file() and sound.stat().st_size >= 16:
+                found[scenario] = sound
+        if not found:
+            raise RecordingError(f"{path}: the run has no sound (run_scenarios.py --record-audio)")
+        return found
     if path.is_dir():
         found = {str(p.relative_to(path)): p for p in sorted(path.rglob("*.n64audio"))}
         if not found:

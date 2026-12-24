@@ -381,6 +381,11 @@ audio interface plays and what the frontend receives, frame by frame
 directory name puts one file per game there. Recording changes no machine
 state. A minute of a game is about 20 MB.
 
+`run_scenarios.py --record-audio` records every scenario of a run in its bundle.
+It is not part of the condition, so such a run is judged by the same goldens
+and pairs with one that recorded nothing. Give `compare_audio.py` the two run
+directories.
+
 ```sh
 # The first difference that matters: other samples, rate, length, timing, output.
 tools/regression/compare_audio.py RUN_A RUN_B

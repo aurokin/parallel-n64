@@ -76,6 +76,9 @@ UPSCALING_ENV = "PARALLEL_RDP_UPSCALING_OVERRIDE"
 # --rdp-coverage: the core writes its RDP feature counters to this bundle file
 # (tools/regression/rdp_coverage.py reads them).
 RDP_COVERAGE_FILE = "rdp-coverage.json"
+# --record-audio: the core records the session's sound in the bundle's system
+# directory (tools/regression/compare_audio.py compares two runs of it).
+AUDIO_FILE = "system/audio.n64audio"
 # The hi-res loader's wait policy (ADR-0029). The core reports the one it ran as
 # `mode=` in its residency summary.
 HIRES_LOAD_ENV = "PARALLEL_RDP_HIRES_LOAD"
@@ -1195,6 +1198,10 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     if coverage:
         env["PARALLEL_RDP_COVERAGE"] = str(bundle / RDP_COVERAGE_FILE)
         env["PARALLEL_RDP_COVERAGE_INTERVAL_FRAMES"] = str(args.rdp_coverage_interval)
+    # Nor does recording the sound.
+    record_audio = getattr(args, "record_audio", False)
+    if record_audio:
+        env["PARALLEL_N64_AUDIO_RECORD"] = "enabled"
     env.update(getattr(args, "env", {}))
     # Callers that build their own namespace (conformance, sweep, benchmark)
     # keep the adapter transport unless they ask for another.
@@ -1217,6 +1224,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
         # The wait policy the session asked for and the one the core reported.
         "hires_load": {"requested": env[HIRES_LOAD_ENV], "core": None},
         "rdp_coverage": RDP_COVERAGE_FILE if coverage else None,
+        "audio": AUDIO_FILE if record_audio else None,
         "accurate_timing": {"requested": True, "core": None} if accurate else None,
     }
     flags: set[str] = set()
@@ -1711,6 +1719,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                              "profile); a condition of its own")
     parser.add_argument("--rdp-coverage", action="store_true",
                         help=f"have the core write RDP feature coverage counters to <bundle>/{RDP_COVERAGE_FILE}")
+    parser.add_argument("--record-audio", action="store_true",
+                        help=f"have the core record the sound to <bundle>/{AUDIO_FILE}, about 20 MB a minute")
     parser.add_argument("--rdp-coverage-interval", type=int, default=600,
                         help="frames between periodic coverage snapshots, so a forced stop leaves counts")
     args = parser.parse_args(argv)

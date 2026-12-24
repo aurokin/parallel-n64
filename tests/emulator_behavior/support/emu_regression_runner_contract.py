@@ -732,6 +732,17 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertNotIn("PARALLEL_RDP_COVERAGE", env)
         self.assertIsNone(base["rdp_coverage"])
 
+    def test_recording_audio_does_not_change_the_condition(self):
+        _, plain = self.run_runner("silent", "--select", "field-state")
+        _, recorded = self.run_runner("recorded", "--select", "field-state", "--record-audio")
+        rec, base = recorded["field-state"], plain["field-state"]
+        env = json.loads((self.root / "recorded" / rec["bundle"] / "session-env.json").read_text())
+        self.assertEqual((env["PARALLEL_N64_AUDIO_RECORD"], rec["audio"]), ("enabled", "system/audio.n64audio"))
+        self.assertEqual((rec["condition"], rec["bundle"]), (base["condition"], base["bundle"]))
+        env = json.loads((self.root / "silent" / base["bundle"] / "session-env.json").read_text())
+        self.assertNotIn("PARALLEL_N64_AUDIO_RECORD", env)
+        self.assertIsNone(base["audio"])
+
     def test_async_hires_loading_is_an_explicit_override_of_the_pinned_policy(self):
         # Every on-mode session is checked for the pinned sync policy by the
         # fake adapter; here it expects the override instead.

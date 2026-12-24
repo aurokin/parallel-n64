@@ -150,7 +150,9 @@ There is no core pack picker or automatic conversion.
 The existing notification path uses `SET_MESSAGE_EXT` (with `SET_MESSAGE`
 fallback), once per event per content load. On success it reports the pack's
 file name and folder, how many more packs load, the texture count and the memory budget (or “unlimited memory budget” for
-the explicit tooling override). A mostly hidden package also warns once.
+the explicit tooling override). A mostly hidden package also warns once. So does
+a pack of which no texture was asked for in its first 3,600 frames: it was made
+for another game or version, or for another way of naming textures.
 When no package loads, a near miss takes priority over an unconverted hint,
 then an unusable header identity, then “no pack”. Rejected packages, GPU support,
 memory pressure and read failures retain their independent memory diagnostics.

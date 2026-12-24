@@ -220,12 +220,15 @@ RCP register read stands in). They depend on one property of a module, the
 manual current value from which it answers without errors. 21 of 63 is assumed:
 half of the 40 mA swing at 0.95 mA a step (n64brew, *RDRAM*, "Current Control
 calibration"). From 11 to 26 the result is 70 to 96 ms with 4 MB, 91 to 144 ms
-with 8 MB; no console measurement of it is known. Two things agree with the size:
-libdragon's authors give Nintendo's IPL3 nearly 500 ms cold and under 300 ms
-warm (`boot/README.md`), and BattleTanx sets a timer before its timer list exists
-if less than 500 ms have passed when it looks for controllers, which without the
-charge is 436 ms after Count's start. Games see it as Count and as VI interrupts that
-come earlier in their start-up.
+with 8 MB. No console measurement of it is known, nor one of what an instruction
+fetched from DMEM costs. The only outside figure points to more: libdragon's
+authors give Nintendo's IPL3 nearly 500 ms cold and under 300 ms warm
+(`boot/README.md`), about 200 ms apart. A lower bound comes from BattleTanx, which
+sets a timer before its timer list exists if less than 500 ms have passed when it
+looks for controllers: without the charge that is 436 ms after Count's start, so
+the set-up takes at least 64 ms if the rest of the start-up is right. Boot code
+other than Nintendo's that reads `RI_SELECT` is charged the same time. Games see
+it as Count; the fields that end meanwhile reach the frontend as one.
 
 **Engines.** The pure interpreter reports every instruction to the model
 before running it. The block JIT works out what an instruction's

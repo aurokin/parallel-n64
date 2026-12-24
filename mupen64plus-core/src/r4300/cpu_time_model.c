@@ -515,28 +515,27 @@ static int mapped_page_cached(uint32_t vaddr, uint32_t lut)
    return memo->cached;
 }
 
-/* The physical address and cacheability of an access that will succeed.
- * Returns 0 for one the engine is about to turn into a TLB exception,
- * which then reaches cpu_time_exception. */
-static int translate(uint32_t vaddr, int write, uint32_t *paddr, int *cached, int *mapped)
+/* Where an access goes. Small enough to be returned in a register. */
+struct place
 {
-   uint32_t lut;
+   uint32_t paddr;
+   uint8_t known;    /* 0: the engine is about to turn the access into a TLB
+                      * exception, which then reaches cpu_time_exception */
+   uint8_t cached;
+   uint8_t mapped;   /* through the TLB */
+};
 
-   *mapped = 0;
-   if ((vaddr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
-   {
-      *paddr = vaddr & UINT32_C(0x1FFFFFFF);
-      /* kseg0 follows Config.K0 (2 = uncached); kseg1 is never cached. */
-      *cached = !(vaddr & UINT32_C(0x20000000)) && (g_cp0_regs[CP0_CONFIG_REG] & 7) != 2;
-      return 1;
-   }
-   *mapped = 1;
-   lut = (write ? tlb_LUT_w : tlb_LUT_r)[vaddr >> 12];
+static struct place translate_mapped(uint32_t vaddr, int write)
+{
+   struct place at = { 0, 0, 0, 1 };
+   const uint32_t lut = (write ? tlb_LUT_w : tlb_LUT_r)[vaddr >> 12];
+
    if (lut)
    {
-      *paddr = (lut & UINT32_C(0x1FFFF000)) | (vaddr & UINT32_C(0xFFF));
-      *cached = mapped_page_cached(vaddr, lut);
-      return 1;
+      at.paddr = (lut & UINT32_C(0x1FFFF000)) | (vaddr & UINT32_C(0xFFF));
+      at.cached = mapped_page_cached(vaddr, lut) != 0;
+      at.known = 1;
+      return at;
    }
    /* GoldenEye's 0x7F000000 block is served straight from the cartridge by
     * the core (r4300/tlb.c) instead of through the game's own TLB handler.
@@ -545,11 +544,24 @@ static int translate(uint32_t vaddr, int write, uint32_t *paddr, int *cached, in
    if (!write && vaddr >= UINT32_C(0x7F000000) && vaddr < UINT32_C(0x80000000)
        && g_dev.r4300.special_rom == GOLDEN_EYE)
    {
-      *paddr = UINT32_C(0x10000000) | (vaddr & UINT32_C(0x00FFFFFF));
-      *cached = 1;
-      return 1;
+      at.paddr = UINT32_C(0x10000000) | (vaddr & UINT32_C(0x00FFFFFF));
+      at.cached = at.known = 1;
    }
-   return 0;
+   return at;
+}
+
+/* Nearly every access is to kseg0, and this runs for each one the block
+ * JIT's own tests do not settle. */
+static inline struct place translate(uint32_t vaddr, int write)
+{
+   struct place at = { 0, 1, 0, 0 };
+
+   if ((vaddr & UINT32_C(0xC0000000)) != UINT32_C(0x80000000))
+      return translate_mapped(vaddr, write);
+   at.paddr = vaddr & UINT32_C(0x1FFFFFFF);
+   /* kseg0 follows Config.K0 (2 = uncached); kseg1 is never cached. */
+   at.cached = !(vaddr & UINT32_C(0x20000000)) && (g_cp0_regs[CP0_CONFIG_REG] & 7) != 2;
+   return at;
 }
 
 /* ---- write buffer and bus -------------------------------------------- */
@@ -698,13 +710,12 @@ static unsigned uncached_read_cost(uint32_t paddr, int dword, enum cpu_timing_ev
 
 static void fetch_new_line(uint32_t pc)
 {
-   uint32_t paddr;
-   int cached, mapped;
+   const struct place at = translate(pc, 0);
 
    cm.fetch.valid = 0;
-   if (!translate(pc, 0, &paddr, &cached, &mapped))
+   if (!at.known)
       return;
-   if (mapped)
+   if (at.mapped)
    {
       const uint32_t vpn = pc >> 12;
       if (cm.itlb[0] != vpn && cm.itlb[1] != vpn)
@@ -720,30 +731,30 @@ static void fetch_new_line(uint32_t pc)
          cm.fetch_vpn = cm.fetch_other = UINT32_MAX;
       if (cm.fetch_vpn != vpn)
          cm.fetch_other = cm.fetch_vpn;   /* the two pages used last are the two it holds */
-      cm.fetch_vpn = cached ? vpn : UINT32_MAX;
+      cm.fetch_vpn = at.cached ? vpn : UINT32_MAX;
       cm.fetch_generation = tlb_mapping_generation;
    }
    cm.fetch.valid = 1;
    cm.fetch.line = pc >> 5;
-   cm.fetch.cached = cached;
+   cm.fetch.cached = at.cached;
    cm.fetch_cost = 0;
-   if (cached)
+   if (at.cached)
    {
       const unsigned index = (pc >> 5) & (ICACHE_LINES - 1);
-      const uint32_t tag = ((paddr >> 12) << 1) | 1;
+      const uint32_t tag = ((at.paddr >> 12) << 1) | 1;
 
       CPU_TIMING_OBSERVE_EVENT(CT_E_CACHED_FETCH_LINES);
       if (cm.itag[index] != tag)
       {
          CPU_TIMING_OBSERVE_EVENT(CT_E_ICACHE_MISS);
-         icache_fill(paddr);
+         icache_fill(at.paddr);
          cm.itag[index] = tag;
       }
    }
    else
    {
       enum cpu_timing_event event;
-      cm.fetch_cost = uncached_read_cost(paddr, 0, &event);
+      cm.fetch_cost = uncached_read_cost(at.paddr, 0, &event);
    }
 }
 
@@ -755,28 +766,25 @@ static void fetch(uint32_t pc)
    {
       /* Uncached code pays a bus read for every instruction. */
       CPU_TIMING_OBSERVE_EVENT(CT_E_UNCACHED_FETCH);
-      uint32_t paddr = UINT32_MAX;
-      int cached, mapped;
+      const struct place at = translate(pc, 0);
 
-      if (cpu_time_bus_wait)
-         translate(pc, 0, &paddr, &cached, &mapped);
       write_buffer_flush();
-      bus_read(CT_B_UNCACHED_FETCH, CPU_BUS_READ, paddr, 4, cm.fetch_cost);
+      bus_read(CT_B_UNCACHED_FETCH, CPU_BUS_READ, at.known ? at.paddr : UINT32_MAX, 4, cm.fetch_cost);
    }
 }
 
 /* ---- data access ----------------------------------------------------- */
 
-/* Returns whether the access was a store into the data cache, which keeps
- * the cache busy for the next instruction. */
-static int data_access(uint32_t vaddr, uint32_t op, int store, int dword)
+/* The access of `op` to `vaddr`, which is `at`. Returns whether it was a
+ * store into the data cache, which keeps the cache busy for the next
+ * instruction. */
+static int data_access(struct place at, uint32_t vaddr, uint32_t op, int store, int dword)
 {
-   uint32_t paddr;
-   int cached, mapped;
+   const uint32_t paddr = at.paddr;
 
-   if (!translate(vaddr, store, &paddr, &cached, &mapped))
+   if (!at.known)
       return 0;
-   if (cached)
+   if (at.cached)
    {
       const unsigned index = (vaddr >> 4) & (DCACHE_LINES - 1);
       const uint32_t tag = CPU_TIME_DTAG(paddr >> 12, 1);
@@ -844,9 +852,9 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
    /* TagLo: PTagLo in bits 27:8 is physical address bits 31:12, PState in
     * bits 7:6 is valid when its upper bit is set. */
    const uint32_t stored_page = (taglo >> 8) & UINT32_C(0xFFFFF), stored_valid = (taglo >> 7) & 1;
-   uint32_t paddr = 0;
-   int cached, mapped;
-   const int translated = translate(vaddr, 0, &paddr, &cached, &mapped);
+   const struct place at = translate(vaddr, 0);
+   const uint32_t paddr = at.paddr;
+   const int translated = at.known;
 
    CPU_TIMING_OBSERVE_EVENT(CT_E_CACHE_OP);
    charge(CT_B_CACHE_OP, COST(cache_op));
@@ -1236,7 +1244,8 @@ static enum cpu_timing_class execute(uint32_t op)
       cache_instruction(address, (op >> 16) & 31);
    else if ((d.flags & CPU_TIME_OP_LOAD)
          || ((d.flags & CPU_TIME_OP_STORE) && (!(d.flags & CPU_TIME_OP_CONDITIONAL) || llbit)))
-      cached_store = data_access(address, op, (d.flags & CPU_TIME_OP_STORE) != 0, (d.flags & CPU_TIME_OP_DWORD) != 0);
+      cached_store = data_access(translate(address, (d.flags & CPU_TIME_OP_STORE) != 0), address, op,
+            (d.flags & CPU_TIME_OP_STORE) != 0, (d.flags & CPU_TIME_OP_DWORD) != 0);
    if (latency)
       charge((enum cpu_timing_bucket)d.latency_bucket, latency);
 
@@ -1320,9 +1329,8 @@ int cpu_time_enter(uint32_t pc, uint32_t op, const struct cpu_time_op *decoded, 
    if ((cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE) && (decoded->flags & (CPU_TIME_OP_LOAD | CPU_TIME_OP_STORE)))
    {
       const uint32_t vaddr = (uint32_t)reg[(op >> 21) & 31] + (uint32_t)(int32_t)(int16_t)op;
-      uint32_t paddr;
-      int cached, mapped;
-      if (translate(vaddr, (decoded->flags & CPU_TIME_OP_STORE) != 0, &paddr, &cached, &mapped) && cached)
+      const struct place at = translate(vaddr, (decoded->flags & CPU_TIME_OP_STORE) != 0);
+      if (at.known && at.cached)
          charge(CT_B_STORE_BUSY, COST(store_busy));
    }
    clear_pipeline();
@@ -1331,11 +1339,10 @@ int cpu_time_enter(uint32_t pc, uint32_t op, const struct cpu_time_op *decoded, 
 
 int cpu_time_access(uint32_t vaddr, uint32_t op, int store, int dword)
 {
-   uint32_t paddr;
-   int cached, mapped;
+   const struct place at = translate(vaddr, store);
 
    /* Note the page for the block's own test. */
-   if (translate(vaddr, store, &paddr, &cached, &mapped) && mapped && cached)
+   if (at.mapped && at.known && at.cached)
    {
       if (cm.data_generation != tlb_mapping_generation)
       {
@@ -1344,7 +1351,7 @@ int cpu_time_access(uint32_t vaddr, uint32_t op, int store, int dword)
       }
       cm.data_pages[(vaddr >> 12) % CPU_TIME_DATA_PAGES] = vaddr >> 12;
    }
-   return data_access(vaddr, op, store, dword);
+   return data_access(at, vaddr, op, store, dword);
 }
 
 /* Neither zero, denormal, infinite nor NaN; for `product`, no power of two
@@ -1377,13 +1384,12 @@ void cpu_time_charge_fpu(uint32_t op)
 
 int cpu_time_code_line(uint32_t pc, uint32_t *tag)
 {
-   uint32_t paddr;
-   int cached, mapped;
+   const struct place at = translate(pc, 0);
 
-   if (!translate(pc, 0, &paddr, &cached, &mapped))
+   if (!at.known)
       return 0;
-   *tag = ((paddr >> 12) << 1) | 1;
-   return cached;
+   *tag = ((at.paddr >> 12) << 1) | 1;
+   return at.cached;
 }
 
 void cpu_time_exception(void)

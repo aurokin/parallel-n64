@@ -30,10 +30,6 @@ static const char lut_vi_clock_2200_id[][4] = {
    "NRE", /* Resident Evil 2 */
 };
 
-static const char lut_fixedaudiopos_id[][4] = {
-   "NSB", /* Twisted Edge / King Hill 64 - Extreme Snowboarding */
-};
-
 static const struct cart_delaysi_entry { char id[4]; unsigned char delaysi; } lut_delaysi_id[] = {
    { "NB7", 0 }, /* Banjo-Tooie / Banjo to Kazooie no Daibouken 2 */
    { "NTM", 0 }, /* Mischief Makers / Yuke Yuke!! Trouble Makers */

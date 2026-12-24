@@ -30,9 +30,8 @@ void init_rsp(struct rsp_core* sp, struct r4300_core* r4300, struct rdp_core* dp
 void init_ai(struct ai_controller* ai, void* user_data,
              void (*set_audio_format)(void*, unsigned int, unsigned int),
              void (*push_audio_samples)(void*, const void*, size_t),
-             struct r4300_core* r4300, struct ri_controller* ri, struct vi_controller* vi,
-             unsigned int fixed_audio_pos)
-{ (void)ai; (void)user_data; (void)set_audio_format; (void)push_audio_samples; (void)r4300; (void)ri; (void)vi; (void)fixed_audio_pos; }
+             struct r4300_core* r4300, struct ri_controller* ri, struct vi_controller* vi)
+{ (void)ai; (void)user_data; (void)set_audio_format; (void)push_audio_samples; (void)r4300; (void)ri; (void)vi; }
 void init_pi(struct pi_controller* pi, uint8_t* rom, size_t rom_size, uint8_t* ddrom, size_t ddrom_size,
              void* flashram_user_data, void (*flashram_save)(void*), uint8_t* flashram_data,
              void* sram_user_data, void (*sram_save)(void*), uint8_t* sram_data,

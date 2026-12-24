@@ -87,7 +87,7 @@ int main(void)
     vi.clock = 48681812;
     vi.delay = 811125;
     vi.expected_refresh_rate = 60;
-    init_ai(&ai, NULL, format, push, NULL, &ri, &vi, 0);
+    init_ai(&ai, NULL, format, push, NULL, &ri, &vi);
     for (int poll = 0; poll <= 1; ++poll)
     {
         check_span(&ai, 32, 32, 24, 24, poll);
@@ -118,7 +118,7 @@ int main(void)
         static const unsigned int rate[] = { 48681812 / 16384, 48681812 / 16384, 48681812 / 16384, 48681812 / 1521 };
         for (unsigned i = 0; i < 4; ++i)
         {
-            init_ai(&ai, NULL, format, push, NULL, &ri, &vi, 0);
+            init_ai(&ai, NULL, format, push, NULL, &ri, &vi);
             poweron_ai(&ai);
             write_ai_regs(&ai, AI_DACRATE_REG * 4, written[i], ~0u);
             write_ai_regs(&ai, AI_LEN_REG * 4, 32, ~0u);
@@ -128,13 +128,13 @@ int main(void)
             ai_format_after_load(&ai);
             assert(format_rate == rate[i]);
         }
-        init_ai(&ai, NULL, NULL, push, NULL, &ri, &vi, 0);
+        init_ai(&ai, NULL, NULL, push, NULL, &ri, &vi);
     }
 
     {
         struct ai_controller guarded = {0};
         uint32_t remaining;
-        init_ai(&guarded, NULL, NULL, push_copy, NULL, &ri, &vi, 0);
+        init_ai(&guarded, NULL, NULL, push_copy, NULL, &ri, &vi);
         memset(ram, 0, sizeof(ram));
         rdram_guard_set_renderer(&gpu);
         rdram_guard_set_enabled(1);

@@ -74,7 +74,7 @@ int main(void)
    init_audio_libretro(2048);
    set_audio_format_via_libretro(&g_dev.ai, 22050, 16);   /* the last session's */
    init_ai(&g_dev.ai, NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro,
-         &g_dev.r4300, &g_dev.ri, &g_dev.vi, 0);
+         &g_dev.r4300, &g_dev.ri, &g_dev.vi);
    poweron_ai(&g_dev.ai);
    ai_hand_over_played(&g_dev.ai);   /* the clock is known from here */
 

@@ -36,7 +36,6 @@ extern int g_rom_size;
 extern int g_vi_refresh_rate;
 /* Allows a zero refresh override to derive timing from the VI registers. */
 extern unsigned g_vi_clock_timing;
-extern unsigned char g_fixed_audio_pos;
 
 /* What to plug into a controller for this title when the player leaves the
  * choice to the core. */
@@ -52,7 +51,6 @@ typedef struct _rom_params
    m64p_system_type systemtype;
    char headername[21];  /* ROM Name as in the header, removing trailing whitespace */
    char game_code[5];    /* the header's four letters, the last one the region */
-   int fixedaudiopos;
    int audiosignal;
    int rdp_field_floor; /* see rdp_graphics_task_started */
    unsigned int full_speed_half_counts; /* replaces count_per_op at full speed, in half Count ticks; 0: none */

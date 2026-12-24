@@ -28,6 +28,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **J.League Tactics Soccer** (Japan) now finds the Memory Pak at full speed and can save.
   It starts 0.3 seconds later. A savestate from an earlier version goes on
   without the pak: reset the game once.
+- **Twisted Edge Extreme Snowboarding** (and the European Twisted Edge Snowboarding): the
+  sound no longer stays off when you load a savestate right after starting the game. States
+  saved by 0.4.0 play on with sound too.
 
 **Which file**
 

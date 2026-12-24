@@ -103,7 +103,7 @@ static void power_on(unsigned device_time)
     vi.clock = CLOCK;
     vi.delay = 811125;
     vi.expected_refresh_rate = 60;
-    init_ai(&ai, NULL, format, push, NULL, &ri, &vi, 0);
+    init_ai(&ai, NULL, format, push, NULL, &ri, &vi);
     poweron_ai(&ai);
     ai.device_time = device_time;
     write_reg(AI_DACRATE_REG, DACRATE);
@@ -142,14 +142,6 @@ static void check_carry(unsigned device_time)
     assert(ai.fifo[0].address == 0x4000);
     finish(0);
     assert(pushed_at == 0x4000 && !ai.carry);
-    /* A title with a fixed address plays from it whatever it programmed. */
-    power_on(device_time);
-    ai.fixed_audio_pos = !device_time;
-    queue(0x1c00, 0x400);
-    queue(device_time ? 0x2000 : 0x5000, 0x400);
-    finish(0);
-    assert(ai.fifo[0].address == (device_time ? 0x4000 : 0x1c00));
-    finish(0);
 }
 
 /* At a frame end the backend gets what has played, no more and once. A game

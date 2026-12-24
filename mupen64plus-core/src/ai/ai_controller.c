@@ -50,8 +50,7 @@ void init_ai(struct ai_controller* ai,
       void (*push_audio_samples)(void*,const void*,size_t),
       struct r4300_core* r4300,
       struct ri_controller *ri,
-      struct vi_controller* vi,
-      unsigned int fixed_audio_pos
+      struct vi_controller* vi
       )
 {
    ai->user_data          = user_data;
@@ -61,7 +60,6 @@ void init_ai(struct ai_controller* ai,
    ai->r4300 = r4300;
    ai->ri    = ri;
    ai->vi    = vi;
-   ai->fixed_audio_pos = fixed_audio_pos;
 }
 
 
@@ -188,23 +186,15 @@ static void hand_over_idle(struct ai_controller* ai)
    ai->idle_known = 1;
 }
 
-/* Twisted Edge plays every buffer from the first one's address (rom_luts.c),
- * except with device time. */
-static int fixed_address(const struct ai_controller* ai)
-{
-   return ai->fixed_audio_pos && !ai->device_time;
-}
-
 /* The buffer in fifo[0] starts to play. When the one before it ended on an
  * 8 KiB boundary, the carry out of the address counter's lower 13 bits only
  * arrives with this buffer's first sample and moves it 8 KiB on. libultra
  * knows: osAiSetNextBuffer programs such a buffer 8 KiB too low, so without
  * the carry it plays the wrong samples. A buffer without samples leaves the
- * carry waiting. A fixed address is not what libultra programmed, so it gets
- * no carry. */
+ * carry waiting. */
 static void take_carry(struct ai_controller* ai)
 {
-   if (!ai->carry || ai->fifo[0].length == 0 || fixed_address(ai))
+   if (!ai->carry || ai->fifo[0].length == 0)
       return;
    ai->fifo[0].address = (ai->fifo[0].address + 0x2000) & UINT32_C(0x00fffff8);
    ai->carry = 0;
@@ -377,7 +367,6 @@ void poweron_ai(struct ai_controller* ai)
     ai->idle_known = 0;
     /* The backend may still have the last session's rate. */
     ai->samples_format_changed = 1;
-    ai->audio_pos = 0;
 	  ai->last_read = 0;
 }
 
@@ -464,13 +453,6 @@ int write_ai_regs(void* opaque, uint32_t address,
    {
       case AI_DRAM_ADDR_REG:
          ai->regs[AI_DRAM_ADDR_REG] = MASKED_WRITE(&ai->regs[AI_DRAM_ADDR_REG], value, mask);
-         /* The per-game fixed position is the main line's. */
-         if (fixed_address(ai))
-	 {
-             if (ai->audio_pos == 0)
-                 ai->audio_pos = ai->regs[AI_DRAM_ADDR_REG];
-             ai->regs[AI_DRAM_ADDR_REG] = ai->audio_pos;
-         }
          return 0;
       case AI_LEN_REG:
          /* With both FIFO slots taken the write is dropped; queueing it

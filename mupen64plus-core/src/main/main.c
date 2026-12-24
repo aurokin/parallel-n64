@@ -369,7 +369,6 @@ m64p_error main_init(void)
          NULL,
          set_audio_format_via_libretro,
          push_audio_samples_via_libretro,
-	 ROM_PARAMS.fixedaudiopos,
          g_rom, g_rom_size,
          &save_writes.flashram, count_save, saved_memory.flashram,
          &save_writes.sram, count_save, saved_memory.sram,

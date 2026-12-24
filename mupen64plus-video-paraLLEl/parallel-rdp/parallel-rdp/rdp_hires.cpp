@@ -247,6 +247,11 @@ static uint64_t hires_replacement_mip_chain_bytes(unsigned w, unsigned h)
 	return total;
 }
 
+// How far a replacement may shrink when the budget is full: to an eighth of
+// each side, and to a short side of no fewer texels than this.
+constexpr unsigned HIRES_MAX_SKIPPED_LEVELS = 3;
+constexpr uint32_t HIRES_MIN_REDUCED_SIDE = 64;
+
 static bool should_alias_hires_tile_binding(const TileMeta &source_meta, const TileMeta &target_meta)
 {
 	return source_meta.offset == target_meta.offset &&
@@ -509,7 +514,7 @@ void HiresReplacement::set_filter(unsigned mode)
 // Level 0 reuses the decoded payload; lower levels use the alpha-weighted
 // area reduce (rdp_hires_mip_chain.hpp), so cutout mips stay halo-free and
 // odd sizes keep their last row and column.
-bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded)
+bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, HiresDecodedImage &decoded)
 {
 	decoded.width = replacement.meta.repl_w;
 	decoded.height = replacement.meta.repl_h;
@@ -519,6 +524,14 @@ bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, 
 	decoded.levels.resize(1);
 	decoded.levels[0] = std::move(replacement.rgba8);
 	detail::build_replacement_mip_chain(decoded.levels, decoded.width, decoded.height);
+	if (skip >= decoded.levels.size())
+		return false;
+	decoded.levels.erase(decoded.levels.begin(), decoded.levels.begin() + skip);
+	for (; skip; skip--)
+	{
+		decoded.width = detail::hires_mip_next_dim(decoded.width);
+		decoded.height = detail::hires_mip_next_dim(decoded.height);
+	}
 	return true;
 }
 
@@ -694,7 +707,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	// resident_bytes includes reservations; `pending` counts them. Fields after
 	// heap_budget were added with the loader's wait policies (ADR-0029);
 	// unsettled_frames is always zero under sync.
-	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu wait_ms_total=%.3f wait_ms_max=%.3f.\n",
+	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu wait_ms_total=%.3f wait_ms_max=%.3f reduced=%llu enlarged=%llu.\n",
 	     label, detail::hires_load_policy_name(hires_loader.load_policy()),
 	     (unsigned long long)r.budget, residency.resident_count,
 	     (unsigned long long)residency.resident_bytes, (unsigned long long)r.high_water_bytes,
@@ -705,7 +718,8 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     (unsigned long long)heap.heapUsage[hires_heap_index], (unsigned long long)heap.heapBudget[hires_heap_index],
 	     residency.reserved_count, (unsigned long long)r.refused_deferred,
 	     (unsigned long long)r.pending_frames_max, r.load_ms_worker, (unsigned long long)r.unsettled_frames,
-	     r.wait_ms_total, r.wait_ms_max);
+	     r.wait_ms_total, r.wait_ms_max, (unsigned long long)r.reduced,
+	     (unsigned long long)r.enlarged);
 	uint64_t strong_computations = 0, strong_memo_hits = 0;
 	for (const auto &memo : hires_strong_memo)
 	{
@@ -1816,29 +1830,60 @@ bool HiresReplacement::load_hires_descriptor(const HiresKey &key, ReplacementMet
 	if (!hires_resources.bindless_pool)
 		return false;
 	uint32_t slot = hires_loader.find(key, hires_frame);
-	if (!detail::hires_descriptor_index_valid(slot))
+	const bool known = detail::hires_descriptor_index_valid(slot);
+	const unsigned held = known ? hires_resources.images[slot].skipped : 0;
+	if (!known || (held && hires_loader.idle()))
 	{
 		const auto max_dimension = device->get_gpu_properties().limits.maxImageDimension2D;
 		const bool loadable = meta.repl_w && meta.repl_h && meta.repl_w <= max_dimension && meta.repl_h <= max_dimension;
-		// Zero bytes refuses the key as too large, before any decode.
-		const uint64_t bytes = loadable ? hires_replacement_mip_chain_bytes(meta.repl_w, meta.repl_h) : 0;
 		const uint32_t repl_w = meta.repl_w, repl_h = meta.repl_h;
-		const uint64_t start = Util::get_current_time_nsecs();
-		const auto request = hires_loader.request(key, bytes, hires_frame,
-			[decode, repl_w, repl_h](HiresDecodedImage &decoded) {
+		// The sizes it can be loaded at: with the budget full of images that are
+		// on the screen, a smaller copy of the replacement is closer to the pack
+		// than the game's own texture. Zero bytes refuses the key as too large,
+		// before any decode.
+		uint32_t widths[HIRES_MAX_SKIPPED_LEVELS + 1] = { repl_w }, heights[HIRES_MAX_SKIPPED_LEVELS + 1] = { repl_h };
+		uint64_t bytes[HIRES_MAX_SKIPPED_LEVELS + 1] = { loadable ? hires_replacement_mip_chain_bytes(repl_w, repl_h) : 0 };
+		unsigned sizes = 1;
+		while (loadable && sizes <= HIRES_MAX_SKIPPED_LEVELS)
+		{
+			const uint32_t w = detail::hires_mip_next_dim(widths[sizes - 1]), h = detail::hires_mip_next_dim(heights[sizes - 1]);
+			if (std::min(w, h) < HIRES_MIN_REDUCED_SIDE || w < meta.orig_w || h < meta.orig_h)
+				break;
+			widths[sizes] = w;
+			heights[sizes] = h;
+			bytes[sizes++] = hires_replacement_mip_chain_bytes(w, h);
+		}
+		const unsigned larger = std::min(held, sizes);
+		const unsigned skip = known ? hires_loader.choose_larger_size(key, bytes, larger, hires_frame) :
+		                              hires_loader.choose_size(key, bytes, sizes, hires_frame);
+		if (!known || skip < larger)
+		{
+			const uint64_t start = Util::get_current_time_nsecs();
+			const auto load = [decode, repl_w, repl_h, skip](HiresDecodedImage &decoded) {
 				ReplacementImage replacement = {};
 				return decode(replacement) &&
 				       replacement.meta.repl_w == repl_w && replacement.meta.repl_h == repl_h &&
-				       build_hires_decoded_image(replacement, decoded);
-			});
-		// Under the sync policy the request has uploaded the image.
-		submit_hires_uploads();
-		account_hires_load_time(start);
-		slot = request.slot;
-		if (!detail::hires_descriptor_index_valid(slot))
-			return false;
-		hires_resources.images[slot].repl_w = uint16_t(repl_w);
-		hires_resources.images[slot].repl_h = uint16_t(repl_h);
+				       build_hires_decoded_image(replacement, skip, decoded);
+			};
+			const auto request = known ? hires_loader.enlarge(key, bytes[skip], hires_frame, load) :
+			                             hires_loader.request(key, bytes[skip], hires_frame, load);
+			// Under the sync policy the request has uploaded the image.
+			submit_hires_uploads();
+			account_hires_load_time(start);
+			if (detail::hires_descriptor_index_valid(request.slot))
+			{
+				auto &image = hires_resources.images[request.slot];
+				image.repl_w = uint16_t(widths[skip]);
+				image.repl_h = uint16_t(heights[skip]);
+				image.skipped = uint8_t(skip);
+				(known ? hires_residency_status.enlarged : hires_residency_status.reduced) += known || skip != 0;
+			}
+			// Until a larger copy is resident the draw keeps the smaller one.
+			if (!known || request.resident)
+				slot = request.slot;
+			if (!detail::hires_descriptor_index_valid(slot))
+				return false;
+		}
 	}
 	meta.vk_image_index = slot;
 	meta.repl_w = hires_resources.images[slot].repl_w;

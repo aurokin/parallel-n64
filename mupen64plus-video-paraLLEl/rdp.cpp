@@ -301,9 +301,9 @@ static void show_hires_status()
 	}
 	else if (pack.state == HiresPackState::Unsupported)
 		hires_message_once(GPUUnsupported, "Hi-res textures unavailable: GPU descriptor or frame resources unsupported");
-	if (residency.refused_saturated)
+	if (residency.outgrown)
 	{
-		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show at original resolution. Raise \"Texture Pack Memory\".",
+		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show in lower or original resolution. Raise \"Texture Pack Memory\".",
 		              (unsigned long long)(residency.budget / (1024 * 1024)));
 		hires_message_once(BudgetFull, message);
 	}

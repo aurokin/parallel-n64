@@ -14,6 +14,13 @@ namespace detail
 {
 constexpr uint32_t HiresInvalidSlot = 0xffffffffu;
 constexpr uint64_t HiresRetirementFrames = 8;
+// How long an image must be unused before a better copy of another may take its
+// room: long enough to look away and back without losing what was there.
+constexpr uint64_t HiresEnlargeUnusedFrames = 240;
+// The part of the budget a better copy must leave free for images yet to come.
+constexpr uint64_t HiresEnlargeFreeShare = 8;
+// Refusals of a key further apart than this may belong to different scenes.
+constexpr uint64_t HiresRefusalGapFrames = 30;
 
 // Call only after GPU readers have retired; keep the descriptor valid before
 // releasing its image, including when a subsequent upload fails.
@@ -89,6 +96,25 @@ public:
 		free_head = capacity > 1 ? 1 : 0;
 		for (uint32_t i = 1; i < capacity; i++)
 			slots[i].next_free = i + 1 < capacity ? i + 1 : 0;
+	}
+
+	// Whether reserve() would admit this many bytes now, by evicting only images
+	// unused for `unused_frames`. Changes nothing.
+	bool fits(uint64_t bytes, uint64_t frame, uint64_t unused_frames = HiresRetirementFrames) const
+	{
+		if (bytes == 0 || (budget_bytes && bytes > budget_bytes))
+			return false;
+		const uint64_t limit = budget_bytes ? budget_bytes : std::numeric_limits<uint64_t>::max();
+		uint64_t remaining = resident_bytes;
+		bool slot_free = free_head != 0;
+		for (uint32_t candidate = head; remaining > limit - bytes || !slot_free; candidate = slots[candidate].next)
+		{
+			if (!candidate || frame - slots[candidate].last_used_frame < unused_frames)
+				return false;
+			remaining -= slots[candidate].bytes;
+			slot_free = true;
+		}
+		return true;
 	}
 
 	// Admission runs before decode, on the full mip-chain size.
@@ -224,6 +250,12 @@ struct HiresResidencyStatus
 	uint64_t unsettled_frames = 0;
 	// Time from the first request to the upload, over all uploads.
 	double wait_ms_total = 0, wait_ms_max = 0;
+	// Images loaded without their largest levels because the budget was full,
+	// and those among them loaded again larger once there was room.
+	uint64_t reduced = 0, enlarged = 0;
+	// What one scene draws did not fit the budget. A refusal alone does not say
+	// so: after a change of scene the old one's images still hold their room.
+	bool outgrown = false;
 	// Time the drawing thread spent loading: the whole load when it waits,
 	// reservation and upload otherwise. load_ms_worker sums the workers' decodes.
 	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0, load_ms_worker = 0;

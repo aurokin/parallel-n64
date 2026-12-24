@@ -79,3 +79,24 @@ the accepted frame-context limit and separately inject a pack-pool allocation
 failure. Run a few frames with synchronization validation, checking the
 unavailable notification and a valid set 3 binding without a crash. No offline
 renderer test currently constructs the Vulkan device needed to exercise refusal.
+
+## Amendment (2026-12-24): a smaller copy before no copy
+
+A replacement that does not fit, because the budget is full of images used in
+the last eight frames, used to be refused, and the draw showed the game's own
+texture. It is now loaded without its largest mip levels when that fits: up to
+three levels, never to a short side under 64 texels, and never smaller than the
+picture it replaces. Only when no such copy fits is it refused.
+
+A change of scene is not a full budget. The old scene's images hold their room
+for eight frames, so a smaller size is chosen only for a key that was refused
+through eight frames; an image larger than the whole budget need not wait.
+While nothing else loads, a reduced image that is drawn is loaded again at the
+largest size that fits without evicting an image used in the last 240 frames, so
+looking away and back costs nothing, and that leaves an eighth of the budget
+free, so a texture that appears later still finds room. Draws keep the smaller copy until the larger one
+is resident; it then ages out like any unused image.
+
+The summary counts `reduced` and `enlarged` loads. The memory message appears
+when a scene does not fit, not for a refusal that ends after a change of scene.
+With room in the budget nothing changes.

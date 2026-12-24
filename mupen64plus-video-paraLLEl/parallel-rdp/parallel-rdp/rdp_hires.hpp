@@ -307,7 +307,8 @@ private:
 		unsigned width = 0, height = 0;
 		std::vector<std::vector<uint8_t>> levels;
 	};
-	static bool build_hires_decoded_image(ReplacementImage &replacement, HiresDecodedImage &decoded);
+	// Leaves out the `skip` largest levels.
+	static bool build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, HiresDecodedImage &decoded);
 	// Loader callbacks, on the drawing thread.
 	bool upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded);
 	void submit_hires_uploads();
@@ -517,6 +518,8 @@ private:
 		Vulkan::ImageHandle image;
 		uint16_t repl_w = 0;
 		uint16_t repl_h = 0;
+		// How many of the replacement's largest levels were left out.
+		uint8_t skipped = 0;
 	};
 
 	struct HiresResources

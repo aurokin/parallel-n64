@@ -1889,6 +1889,14 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
         TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=1;${CPU_TEST_ENV}")
     endif()
   endforeach()
+  # The block JIT's way past the guard in a page without marks: every inline
+  # access goes through its page check (EMU_CPU_HARNESS_GUARD_ALL=2). The
+  # tests of memory accesses and of stores that change code.
+  foreach(cpu_test word_access merge_store lwr_upper_word load_into_r0 address_error cop1_fast_paths mi_repeat tlb_entry tlb_code_store tlb_alias_stale_code self_modifying_code code_store_interrupt)
+    add_test(NAME emu.unit.cpu_${cpu_test}.guarded_clean COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test}.guarded_clean PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+      ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=2;CPU_HARNESS_PURE_AS_BLOCK_JIT=1;${CPU_TEST_ENV}")
+  endforeach()
 
   # SP DMA that RSP microcode starts, run by the real RSPs: they are linked
   # here, so the linker leaves out the harness's stubs of them
@@ -2041,6 +2049,20 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
+
+  # Every RDRAM access through the RDRAM guard's handlers, in pages without
+  # marks: plain, mapped and with the cost model.
+  add_test(NAME emu.unit.cpu_engine_fuzz_guarded_clean
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --seed 500001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_guarded_clean_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
+  add_test(NAME emu.unit.cpu_time_fuzz_guarded_clean
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 600001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_guarded_clean_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --seed 0)
+  set_tests_properties(emu.unit.cpu_engine_fuzz_guarded_clean emu.unit.cpu_engine_fuzz_guarded_clean_mapped
+    emu.unit.cpu_time_fuzz_guarded_clean emu.unit.cpu_time_fuzz_guarded_clean_mapped PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT}
+    ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=2;${CPU_TEST_ENV}")
 
   # The same fuzzer with the VR4300 cost model driving Count
   # (r4300/cpu_time_model.h, --cpu-time): the block JIT has to charge every

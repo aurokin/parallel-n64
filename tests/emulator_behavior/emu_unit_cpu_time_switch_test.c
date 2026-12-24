@@ -508,8 +508,8 @@ static void build_beside_program(struct mips_program *p, uint32_t segment)
 
 static void test_beside_mark(void)
 {
-   static const struct { const char *name; uint32_t segment; int inlined; } cases[] = {
-      { "kseg0", 0x80000000u, 1 }, { "kseg1", 0xA0000000u, 1 }, { "mapped", 0x20000000u, 0 },
+   static const struct { const char *name; uint32_t segment; } cases[] = {
+      { "kseg0", 0x80000000u }, { "kseg1", 0xA0000000u }, { "mapped", 0x20000000u },
    };
    size_t c, i;
 
@@ -541,8 +541,9 @@ static void test_beside_mark(void)
          rdram_guard_retire();
          ok = ok && count[i] == count[0] && !memcmp(model[i], model[0], sizeof(model[0]));
       }
-      /* The interpreter's checks show that the mark was there. */
-      ok = ok && checks[2] >= 32 && (!cases[c].inlined || checks[3] == 0);
+      /* The interpreter's checks show that the mark was there, the block
+       * JIT's that its accesses stayed inline. */
+      ok = ok && checks[2] >= 32 && checks[3] == 0;
       snprintf(name, sizeof(name), "%s: accesses beside a mark cost the same on both engines", cases[c].name);
       snprintf(detail, sizeof(detail), "Count %u %u, marked %u %u, checks %u %u", (unsigned)count[0], (unsigned)count[1],
                (unsigned)count[2], (unsigned)count[3], (unsigned)checks[2], (unsigned)checks[3]);

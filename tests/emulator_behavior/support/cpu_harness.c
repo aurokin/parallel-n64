@@ -450,17 +450,21 @@ void cpu_harness_write_word(uint32_t physical_address, uint32_t value) { harness
 
 /* EMU_CPU_HARNESS_GUARD_ALL=1 runs every program with all RDRAM routed
  * through the RDRAM guard's slow paths (rdram_guard_route_all): the CTest
- * variants named *.all_guarded expect the same results as the plain run. */
+ * variants named *.all_guarded expect the same results as the plain run.
+ * With 2 (*.guarded_clean) the banks are routed but no page has a mark, so
+ * the block JIT's inline accesses go by the page (guard_check). */
 int cpu_harness_all_guarded(void)
 {
    const char *env = getenv("EMU_CPU_HARNESS_GUARD_ALL");
-   return env && *env == '1';
+   return env && (*env == '1' || *env == '2') ? *env - '0' : 0;
 }
 
 static void route_all_if_requested(void)
 {
    if (cpu_harness_all_guarded())
       rdram_guard_route_all(1);
+   if (cpu_harness_all_guarded() == 2)
+      memset(rdram_guard_page, 0, sizeof(rdram_guard_page));
 }
 
 void cpu_harness_install_handlers(void)

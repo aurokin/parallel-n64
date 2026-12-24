@@ -529,13 +529,18 @@ private:
    {
       a.bind(access.entry);
       a.mov(x86::ebp, x86::eax);
-      /* A mapped page beside a guard's mark takes the model's call: past
+      /* A mapped page beside a guard's mark has its own check: past
        * slow.access the cost is that of the address in eax. */
-      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, access.slow);
+      const Label marked = a.new_label(), plain = a.new_label();
+      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, marked);
+      a.bind(plain);
       if (access.store)
          code_page_test(access.slow);
       cost_access(*access.insn, access.store, x86::ebp, access.resume);
       a.jmp(access.resume);
+      a.bind(marked);
+      guard_check(access.store, access.size, plain, access.slow);
+      a.jmp(access.slow);
    }
 
    /* No block was made from the page the store at eax writes. */
@@ -1224,7 +1229,7 @@ private:
     * instruction would do exactly this: the address is a sign-extended
     * 32-bit value, aligned for the access, and the handler for its 64 KiB
     * region is the plain RDRAM one, or the RDRAM guard's wrapper of it for a
-    * page that needs no check (guarded_access). (The table is consulted, not assumed:
+    * page that needs no check (guard_check). (The table is consulted, not assumed:
     * regions change handler while a frame buffer is being tracked.) A store
     * also requires that no block was made from the page it writes.
     * Everything else goes to the interpreter's instruction, out of line.
@@ -1607,38 +1612,40 @@ private:
 
    /* The bank's handler (eax the address in kseg0 or kseg1 form, ecx its page
     * index) is not the plain one. If it is the RDRAM guard's wrapper of the
-    * plain one and the page needs no check, the access goes on inline;
-    * otherwise this falls through to slow.entry. A store in MI repeat mode
-    * always does: its gate is NULL (rdram_handlers). */
-   void guarded_access(const SlowPath &slow)
+    * plain one and the page needs no check, the access goes on at `clean`;
+    * otherwise this goes to `otherwise` or falls through. A store in MI repeat
+    * mode always does: its gate is NULL (rdram_handlers). */
+   void guard_check(bool store, unsigned size, const Label &clean, const Label &otherwise)
    {
       const x86::Gp eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx, rdx = x86::rdx;
-      a.bind(slow.guarded);
-      a.mov(rdx, (uint64_t)(uintptr_t)(slow.store ? be.env.write_guarded[slow.size] : be.env.read_guarded[slow.size]));
-      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, slow.store ? be.writemem[slow.size] : be.readmem[slow.size]), rdx);
-      a.jne(slow.entry);
-      if (slow.store)
+      a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_guarded[size] : be.env.read_guarded[size]));
+      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
+      a.jne(otherwise);
+      if (store)
       {
-         a.cmp(x86::qword_ptr(x86::rbx, be.rdram_store_handler + (int32_t)(slow.size * sizeof(void *))), 0);
-         a.je(slow.entry);
+         a.cmp(x86::qword_ptr(x86::rbx, be.rdram_store_handler + (int32_t)(size * sizeof(void *))), 0);
+         a.je(otherwise);
       }
       a.and_(ecx, 0x7F);
       a.mov(rdx, (uint64_t)(uintptr_t)be.env.guard_over_plain);
       a.cmp(x86::byte_ptr(rdx, rcx), 0);
-      a.je(slow.entry);
+      a.je(otherwise);
       a.mov(ecx, eax);
       a.shr(ecx, 12);
       a.and_(ecx, 0x7FF);
       a.mov(rdx, (uint64_t)(uintptr_t)be.env.guard_page);
-      a.test(x86::byte_ptr(rdx, rcx), slow.store ? be.env.guard_store_flags : be.env.guard_load_flags);
-      a.jz(slow.access);
+      a.test(x86::byte_ptr(rdx, rcx), store ? be.env.guard_store_flags : be.env.guard_load_flags);
+      a.jz(clean);
    }
 
    void slow_path(const SlowPath &slow)
    {
       const bjit_insn &insn = *slow.insn;
       if (slow.memory)
-         guarded_access(slow);
+      {
+         a.bind(slow.guarded);
+         guard_check(slow.store, slow.size, slow.access, slow.entry);
+      }
       a.bind(slow.entry);
       if (costed)
       {

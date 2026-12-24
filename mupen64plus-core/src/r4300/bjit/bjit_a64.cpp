@@ -576,13 +576,18 @@ private:
    {
       a.bind(access.entry);
       a.mov(kVaddr, a64::w0);
-      /* A mapped page beside a guard's mark takes the model's call: past
+      /* A mapped page beside a guard's mark has its own check: past
        * slow.access the cost is that of the address in w0. */
-      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, access.slow);
+      const Label marked = a.new_label(), plain = a.new_label();
+      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, marked);
+      a.bind(plain);
       if (access.store)
          code_page_test(access.slow);
       cost_access(*access.insn, access.store, kVaddr, access.resume);
       a.b(access.resume);
+      a.bind(marked);
+      guard_check(access.store, access.size, plain, access.slow);
+      a.b(access.slow);
    }
 
    /* No block was made from the page the store at w0 writes. w1 and w2 go. */
@@ -1516,35 +1521,37 @@ private:
       a.str(w5, a64::ptr(x3));
    }
 
-   /* As bjit_x64.cpp's guarded_access: w0 the address, x1 its page index. */
-   void guarded_access(const SlowPath &slow)
+   /* As bjit_x64.cpp's guard_check: w0 the address, x1 its page index. */
+   void guard_check(bool store, unsigned size, const Label &clean, const Label &otherwise)
    {
       const Gp x1 = a64::x1, w0 = a64::w0, w1 = a64::w1, w2 = a64::w2, x2 = a64::x2;
-      a.bind(slow.guarded);
-      handler_is(slow.store ? (const void *)be.env.writemem[slow.size] : (const void *)be.env.readmem[slow.size],
-                 slow.store ? (const void *)be.env.write_guarded[slow.size] : (const void *)be.env.read_guarded[slow.size],
-                 slow.entry);
-      if (slow.store)
+      handler_is(store ? (const void *)be.env.writemem[size] : (const void *)be.env.readmem[size],
+                 store ? (const void *)be.env.write_guarded[size] : (const void *)be.env.read_guarded[size],
+                 otherwise);
+      if (store)
       {
-         a.ldr(x2, state64(be.env.rdram_store_handler + slow.size));
-         a.cbz(x2, slow.entry);
+         a.ldr(x2, state64(be.env.rdram_store_handler + size));
+         a.cbz(x2, otherwise);
       }
       a.and_(w1, w1, 0x7F);
       table(be.env.guard_over_plain);
       a.ldrb(w2, a64::ptr(kAddr, x1));
-      a.cbz(w2, slow.entry);
+      a.cbz(w2, otherwise);
       a.ubfx(w1, w0, 12, 11);
       table(be.env.guard_page);
       a.ldrb(w2, a64::ptr(kAddr, x1));
-      a.tst(w2, slow.store ? be.env.guard_store_flags : be.env.guard_load_flags);
-      a.b_eq(slow.access);
+      a.tst(w2, store ? be.env.guard_store_flags : be.env.guard_load_flags);
+      a.b_eq(clean);
    }
 
    void slow_path(const SlowPath &slow)
    {
       const bjit_insn &insn = *slow.insn;
       if (slow.memory)
-         guarded_access(slow);
+      {
+         a.bind(slow.guarded);
+         guard_check(slow.store, slow.size, slow.access, slow.entry);
+      }
       a.bind(slow.entry);
       if (costed)
       {

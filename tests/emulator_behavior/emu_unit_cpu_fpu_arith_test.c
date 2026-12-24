@@ -20,8 +20,8 @@
  * - tininess is decided after rounding (Accu64 1817);
  * - a W result is sign-extended to 64 bits (Accu64 1805);
  * - conversions to an integer are unimplemented for subnormals, infinities,
- *   NaNs and values outside [-2^31, 2^31) (W) or (-2^53, 2^53) (L), and when
- *   rounding leaves the W range (fpuCheckInputConv, CHECK_FPE_CONV);
+ *   NaNs, values outside (-2^53, 2^53) (L) and values that round to a number
+ *   outside [-2^31, 2^31) (W) (fpuCheckInputConv, CHECK_FPE_CONV; Accu64 1828);
  *   CVT.S.L/CVT.D.L outside [-2^55, 2^55) (FCVT_S_L).
  * The handler records FCSR (s3), counts entries (s7), clears FCSR and skips
  * the instruction. fd is preset to 0xDEADBEEF_DEADBEEF. The core's own count
@@ -146,6 +146,10 @@ static const struct vector vectors[] = {
    { "TRUNC.W.S signaling NaN", S, F_TRUNC_W, 0x7FC00000, 0, 0, 1, UNTOUCHED, CE },
    { "TRUNC.W.D 2147483647.9", D, F_TRUNC_W, UINT64_C(0x41DFFFFFFFF9999A), 0, 0, 0, 0x7FFFFFFF, CI | FI },
    { "ROUND.W.D 2147483647.6 rounds out of range", D, F_ROUND_W, UINT64_C(0x41DFFFFFFFE66666), 0, 0, 1, UNTOUCHED, CE },
+   { "CVT.W.D -2147483648.5 rounds into range (Accu64)", D, F_CVT_W, UINT64_C(0xC1E0000000100000), 0, 0, 0, UINT64_C(0xFFFFFFFF80000000), CI | FI },
+   { "FLOOR.W.D -2147483648.5 rounds out of range (Accu64)", D, F_FLOOR_W, UINT64_C(0xC1E0000000100000), 0, 0, 1, UNTOUCHED, CE },
+   { "TRUNC.W.D -2147483649 unimplemented (Accu64)", D, F_TRUNC_W, UINT64_C(0xC1E0000000200000), 0, 0, 1, UNTOUCHED, CE },
+   { "CVT.W.D largest double unimplemented (Accu64)", D, F_CVT_W, UINT64_C(0x7FEFFFFFFFFFFFFF), 0, 0, 1, UNTOUCHED, CE },
    { "TRUNC.L.D 2^53 unimplemented", D, F_TRUNC_L, UINT64_C(0x4340000000000000), 0, 0, 1, UNTOUCHED, CE },
    { "TRUNC.L.D 2^53-1", D, F_TRUNC_L, UINT64_C(0x433FFFFFFFFFFFFF), 0, 0, 0, UINT64_C(0x1FFFFFFFFFFFFF), 0 },
    { "TRUNC.L.S 1.5", S, F_TRUNC_L, 0x3FC00000, 0, 0, 0, 1, CI | FI },

@@ -704,8 +704,9 @@ static int finish_int(unsigned mxcsr, int64_t v, int64_t *result)
 }
 
 /* fpuCheckInputConv: subnormals, infinities and NaNs are unimplemented, and
- * so are values outside [-2^31, 2^31) for W and outside (-2^53, 2^53) for L
- * (ares fpuCheckInputConv<s32>/<s64>), before rounding. */
+ * so are values outside (-2^53, 2^53) for L (ares fpuCheckInputConv<s64>). For
+ * W the rounded value decides (finish_int): -2147483648.5 rounds into the
+ * range in three of the four modes (Accu64 1828, on a console). */
 int fpu_to_int_s(uint32_t fs, enum fpu_round mode, int is_long, int64_t *result)
 {
    const enum fpu_class c = class_s(fs);
@@ -714,15 +715,8 @@ int fpu_to_int_s(uint32_t fs, enum fpu_round mode, int is_long, int64_t *result)
    start();
    if (c == CLASS_SUBNORMAL || c == CLASS_INF || is_nan(c))
       return unimplemented();
-   if (c == CLASS_NORMAL)
-   {
-      /* |fs| >= 2^31 (or 2^53) has a biased exponent of at least 127 + 31
-       * (127 + 53); -2^31 itself is accepted for W. */
-      if (!is_long && magnitude_exponent >= 127 + 31 && fs != UINT32_C(0xCF000000))
-         return unimplemented();
-      if (is_long && magnitude_exponent >= 127 + 53)
-         return unimplemented();
-   }
+   if (is_long && magnitude_exponent >= 127 + 53)
+      return unimplemented();
    const unsigned mxcsr = host_s_to_int(mips_rm_of(mode), is_long, fs, &v);
    return finish_int(mxcsr, v, result);
 }
@@ -735,13 +729,8 @@ int fpu_to_int_d(uint64_t fs, enum fpu_round mode, int is_long, int64_t *result)
    start();
    if (c == CLASS_SUBNORMAL || c == CLASS_INF || is_nan(c))
       return unimplemented();
-   if (c == CLASS_NORMAL)
-   {
-      if (!is_long && magnitude_exponent >= 1023 + 31 && fs != UINT64_C(0xC1E0000000000000))
-         return unimplemented();
-      if (is_long && magnitude_exponent >= 1023 + 53)
-         return unimplemented();
-   }
+   if (is_long && magnitude_exponent >= 1023 + 53)
+      return unimplemented();
    const unsigned mxcsr = host_d_to_int(mips_rm_of(mode), is_long, fs, &v);
    return finish_int(mxcsr, v, result);
 }

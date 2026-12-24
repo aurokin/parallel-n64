@@ -66,6 +66,7 @@ int main(int argc, char **argv)
    assert(!second(other, false, true));
    assert(!second(NULL, true, true));
    assert(!second("second_instance_no_such_file", true, true));
+   assert(!second(".", true, true));
    remove(other);
    return 0;
 }

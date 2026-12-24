@@ -53,6 +53,7 @@ static bool loaded_from_another_file(const char *path)
 
    return dladdr(&here, &info) && info.dli_fname
       && stat(path, &named) == 0 && stat(info.dli_fname, &own) == 0
+      && S_ISREG(named.st_mode) /* a frontend may name the folder */
       && (named.st_dev != own.st_dev || named.st_ino != own.st_ino);
 }
 #endif

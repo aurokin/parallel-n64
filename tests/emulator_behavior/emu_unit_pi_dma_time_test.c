@@ -249,6 +249,18 @@ int main(void)
     }
     assert(from_cart(0x10000000, 4096) == mclock_from_count(4096 / 8));
 
+    /* It is clipped at the end of the ROM and of 8 MiB of RDRAM. A DMA that
+     * starts at or past either end takes as long as it was asked for. */
+    assert(from_cart(0x10000000 + sizeof(rom) - 1024, 4096) == mclock_from_count(1024 / 8));
+    assert(from_cart(0x10000000 + sizeof(rom), 4096) == mclock_from_count(4096 / 8));
+    assert(from_cart(0x10000000 + sizeof(rom) + 1024, 4096) == mclock_from_count(4096 / 8));
+    write_pi_regs(pi, PI_CART_ADDR_REG * 4, 0x10000000, ~0u);
+    write_pi_regs(pi, PI_DRAM_ADDR_REG * 4, 0x800400, ~0u);
+    write_pi_regs(pi, PI_WR_LEN_REG * 4, 4095, ~0u);
+    assert(pending == 1 && event_delay == mclock_from_count(4096 / 8));
+    --pending;
+    pi_end_of_dma_event(pi);
+
     /* Rat Attack's threads are ordered by how long its ROM loads take. */
     g_dev.r4300.special_rom = RAT_ATTACK;
     assert(from_cart(0x10000000, 1024) == mclock_from_rcp(12158));

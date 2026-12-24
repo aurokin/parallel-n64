@@ -18,6 +18,11 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   screen and RetroArch's log now say what, instead of staying black.
 - **Top Gear Rally 2** (all versions), **CyberTiger** (USA), **Robotron 64** (Europe)
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
+- **Jangou Simulation Mahjong Dou 64** (Japan): the story text now runs at its normal
+  pace at full speed. It almost stood still before, because the game loads from past
+  the end of its cartridge there and each such load took 11 seconds. Of 874 game files
+  we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
+  Nagano 64) does the same, once a run.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
@@ -118,8 +123,7 @@ Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The res
   and stays black. This happens at full speed when you start without a Controller Pak
   and keep the suggested name, because a picture is drawn sooner than on a console
   and the game then crashes. Plug in a Controller Pak, or set **Game Speed** to N64
-  speed. At full speed its story text also almost stands still, because a load from
-  past the end of the cartridge takes far too long.
+  speed.
 
 The last one does the same in 0.2.0.
 

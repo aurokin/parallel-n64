@@ -238,16 +238,20 @@ static void dma_pi_read(struct pi_controller *pi)
 
 /* Duration of a ROM-to-RDRAM DMA, in Count units. This is the length the
  * core has always used (the requested length clipped to the ROM and to
- * 8 MiB of RDRAM, one Count per 8 bytes); it does not model PI bus timing. */
+ * 8 MiB of RDRAM, one Count per 8 bytes); it does not model PI bus timing.
+ * A DMA that starts at or past either end keeps the length asked for: the
+ * bus runs for it whatever is there. */
 static uint32_t legacy_rom_dma_duration(const struct pi_controller *pi,
       size_t rom_size, uint32_t rom_base, uint32_t offset_mask)
 {
    uint32_t length = (pi->regs[PI_WR_LEN_REG] & 0xFFFFFE) + 2;
-   uint32_t i      = (pi->regs[PI_CART_ADDR_REG] - rom_base) & offset_mask;
+   const uint32_t offset = (pi->regs[PI_CART_ADDR_REG] - rom_base) & offset_mask;
+   const uint32_t dram   = pi->regs[PI_DRAM_ADDR_REG];
 
-   length = (i + length) > rom_size ? (uint32_t)(rom_size - i) : length;
-   length = (pi->regs[PI_DRAM_ADDR_REG] + length) > 0x7FFFFF ?
-      (0x7FFFFF - pi->regs[PI_DRAM_ADDR_REG]) : length;
+   if (offset < rom_size && length > rom_size - offset)
+      length = (uint32_t)(rom_size - offset);
+   if (dram < 0x7FFFFF && length > 0x7FFFFF - dram)
+      length = 0x7FFFFF - dram;
    return length / 8;
 }
 

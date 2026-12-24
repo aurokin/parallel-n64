@@ -34,6 +34,20 @@ def logged_pictures(log_text: str) -> dict[str, int] | None:
     return dict(zip(("count", "fields", "last", "longest"), map(int, found[-1]))) if found else None
 
 
+# Five seconds without a new picture, by the core's count: the game stands still.
+STILL_FIELDS = 300
+
+
+def stopped_black(captures: list[dict[str, Any]], pictures: dict[str, int] | None) -> bool:
+    """The run ends on a black capture and the core saw no new picture for STILL_FIELDS.
+
+    Neither alone is a failure: a game may wait at a menu, or be black while it loads. A
+    count of 0 says nothing, since the core cannot see a game draw into the shown buffer.
+    """
+    return bool(pictures and pictures["count"] and captures and captures[-1]["blank"]
+                and pictures["fields"] - pictures["last"] >= STILL_FIELDS)
+
+
 # The VI's dither filter moves a still picture by one level from field to field, so
 # captures of a screen that never changes are rarely byte-identical. In the December 22
 # library sweep, 16 of 409 titles stood still for five or more captures with a largest
@@ -164,8 +178,8 @@ def classify(observation: dict[str, Any], plan: dict[str, Any],
              reference: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Verdict, sub-class and supporting fields for one run.
 
-    `observation`: exit_class, log_flags, frames_run, load_failure_logged and
-    captures [{frame, sha256, blank}]. `plan`: frames, captures (frame list)
+    `observation`: exit_class, log_flags, frames_run, load_failure_logged,
+    captures [{frame, sha256, blank}] and the core's pictures (logged_pictures). `plan`: frames, captures (frame list)
     and frozen_min_captures. `reference`: the captures of a passing run of
     the same ROM and input pattern; with it, a run that would pass is
     `stalled` when it stopped changing scene well before the reference did.
@@ -178,6 +192,8 @@ def classify(observation: dict[str, Any], plan: dict[str, Any],
     screen = screen_class(captures, plan["frozen_min_captures"]) if complete else {
         "screen": None, "screen_sub": None, "static_from_frame": None,
         "static_captures": 0, "first_nonblank_frame": None}
+    if screen["screen"] == "pass" and stopped_black(captures, observation.get("pictures")):
+        screen = {**screen, "screen": "blank", "screen_sub": "stopped-black"}
     advance = (progress(captures, reference) if complete and reference is not None else
                {"progress": None, "scene_change_frames": scene_change_frames(captures) if complete else None,
                 "reference_scene_change_frames": None, "missed_scene_change_frames": None})
@@ -202,8 +218,10 @@ def classify(observation: dict[str, Any], plan: dict[str, Any],
                            + ", ".join(map(str, missed)) + ")")
         if exit_class == "clean":
             return verdict(screen["screen"], screen["screen_sub"], {
-                "blank": "every capture is blank" if screen["screen_sub"] is None
-                         else "most captures are blank, the last one included",
+                "blank": {None: "every capture is blank",
+                          "mostly-blank": "most captures are blank, the last one included",
+                          "stopped-black": "black at the end, with no new picture for at least "
+                                           f"{STILL_FIELDS} fields"}.get(screen["screen_sub"]),
                 "frozen": f"picture unchanged from frame {screen['static_from_frame']} to the end"
                           if screen["screen_sub"] != "near-static"
                           else "every capture shows the same picture apart from local motion",

@@ -23,7 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STILL_FIELDS = 300   # five seconds
+from verdicts import STILL_FIELDS
+
 LONGER_FIELDS = 180  # a pause this much longer, or an end this much earlier, is not loading time
 
 

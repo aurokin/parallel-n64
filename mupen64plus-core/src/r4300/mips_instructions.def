@@ -2313,9 +2313,49 @@ DECLARE_INSTRUCTION(MULTU)
    ADD_TO_PC(1);
 }
 
+/* DIV by a register that holds no sign-extended word. The divider takes the
+ * low word of rs but all 64 bits of rt, and makes the quotient a bit at a time
+ * without restoring: it subtracts the divisor from (or, after a borrow, adds
+ * it to) a 67-bit partial remainder, and the carry out is the next bit. The
+ * remainder is worked out from the quotient's low word. The rule is Accu64's
+ * (test 1616, checked on consoles); it gives all 16384 results a console
+ * wrote for Thar0's N64-CPU-Tests, div_data.bin. */
+static void divide_by_wide_register(int32_t rs, uint64_t rt)
+{
+   const uint32_t dividend = rs < 0 ? 0 - (uint32_t)rs : (uint32_t)rs;
+   const uint64_t divisor = (int32_t)rt < 0 ? 0 - rt : rt;
+   const unsigned divisor_top = divisor >> 63 ? 7 : 0;   /* bits 66 to 64 */
+   uint64_t partial = 0;
+   uint32_t quotient = 0;
+   unsigned partial_top = 0, carry = 1;
+   int bit;
+
+   for (bit = 31; bit >= 0; --bit)
+   {
+      const uint64_t term = carry ? ~divisor : divisor;
+      const unsigned term_top = carry ? divisor_top ^ 7 : divisor_top;
+      uint64_t sum;
+
+      partial_top = (partial_top << 1 | (unsigned)(partial >> 63)) & 7;
+      partial = partial << 1 | (dividend >> bit & 1);
+      sum = partial + term;
+      partial_top += term_top + (sum < term);
+      partial = sum + carry;
+      partial_top += partial < sum;
+      carry = partial_top >> 3;
+      quotient = quotient << 1 | carry;
+   }
+   if ((rs ^ (int32_t)rt) < 0)
+      quotient = 0 - quotient;
+   lo = SE32((int32_t)quotient);
+   hi = SE32((int32_t)((uint32_t)rs - quotient * (uint32_t)rt));
+}
+
 DECLARE_INSTRUCTION(DIV)
 {
-   if (rrt32 == -1)
+   if ((int64_t)rrt32 != rrt)
+     divide_by_wide_register(rrs32, (uint64_t)rrt);
+   else if (rrt32 == -1)
    {
      /* INT32_MIN / -1 overflows the host division (SIGFPE on x86);
       * the R4300 wraps: quotient = -dividend, remainder = 0 */

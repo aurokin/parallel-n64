@@ -668,7 +668,7 @@ private:
       else if (BJIT_IS_TRAPPING(insn.kind))
          trapping(insn, in_slot, slot_join);
       else if (BJIT_IS_MULDIV(insn.kind))
-         muldiv(insn);
+         muldiv(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAP(insn.kind))
          trap(insn, in_slot, slot_join);
       else
@@ -1051,13 +1051,14 @@ private:
    /* As bjit_x64.cpp's muldiv. SDIV and UDIV do not fault, but the divisor
     * is still tested first: the interpreter defines a zero divisor and -1
     * its own way. LO ends in x0, HI in x2. */
-   void muldiv(const bjit_insn &insn)
+   void muldiv(const bjit_insn &insn, bool in_slot, const Label &slot_join)
    {
       const uint32_t op = insn.op;
       const unsigned rs = rs_of(op), rt = rt_of(op);
       const Gp x0 = a64::x0, w0 = a64::w0, x1 = a64::x1, w1 = a64::w1,
                x2 = a64::x2, w2 = a64::w2, x3 = a64::x3, w3 = a64::w3;
       const Label done = a.new_label();
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
 
       switch (insn.kind)
       {
@@ -1088,7 +1089,15 @@ private:
          {
             const Label quotient = a.new_label();
             load(w0, rs);
-            load(w1, rt);
+            if (insn.kind == BJ_DIV)
+            {
+               load(x1, rt);
+               a.sxtw(x2, w1);
+               a.cmp(x2, x1);
+               a.b_ne(slow.entry);
+            }
+            else
+               load(w1, rt);
             if (insn.kind == BJ_DIV)
             {
                const Label not_minus_one = a.new_label();
@@ -1159,6 +1168,8 @@ private:
       a.bind(done);
       a.str(x2, state64(be.env.hi));
       a.str(x0, state64(be.env.lo));
+      if (insn.kind == BJ_DIV)
+         end_slow_path(slow);
    }
 
    /* A load or store: the checks of bjit_x64.cpp's memory(), in the same

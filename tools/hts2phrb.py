@@ -8,6 +8,7 @@ import math
 import sys
 import time
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from pathlib import Path
 
 from hires_pack_apply_alias_group_review import apply_alias_group_reviews
@@ -44,7 +45,7 @@ from hires_pack_emit_binary_package import emit_binary_package_from_manifest
 from hires_pack_emit_loader_manifest import build_canonical_loader_manifest, build_loader_manifest
 from hires_pack_emit_proxy_bindings import build_proxy_bindings, load_policy as load_transport_policy
 from hires_pack_materialize_package import materialize_package_in_memory
-from hires_pack_install import finish_install, prepare_install
+from hires_pack_install import finish_install, prepare_install, temporary_output_dir
 from hires_pack_loose_png import port_specific_summary
 from hires_pack_migrate import (
     build_imported_index,
@@ -5036,6 +5037,15 @@ def build_conversion(args):
     return report
 
 
+def build_install_summary(report, report_kept):
+    install = report["install"]
+    lines = [f"installed: {install['target_path']}",
+             f"{report['binary_package']['record_count']} textures for {install['ident']}. Start the game; a message names the pack."]
+    if report_kept:
+        lines.append(f"report: {report['report_path']}")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Convert a legacy hi-res texture pack (.hts/.htc cache, loose Rice PNG directory, Project64/Jabo MD5-named directory or Glide64 .dat cache) into a structured .phrb package using the current safe import pipeline."
@@ -5094,11 +5104,16 @@ def main():
         if install and install["other_packages"]:
             print("Other packages for this ROM: " + ", ".join(install["other_packages"]) +
                   ". Packages load in name order, top-level files before folder packages; later names win.", file=sys.stderr)
-        result = build_conversion(args)
-        if result.pop("install", None):
-            Path(result["report_path"]).write_text(json.dumps(result, indent=2) + "\n")
-        if install:
-            finish_install(result, install, args.replace)
+        # Someone who installs a pack wants the pack, not our working files. The
+        # JSON output names those, so with it they stay.
+        keep_reports = bool(not install or args.output_dir or args.reuse_existing or args.stdout_format == "json")
+        with nullcontext() if keep_reports else temporary_output_dir(install) as temporary:
+            args.output_dir = temporary or args.output_dir
+            result = build_conversion(args)
+            if result.pop("install", None):
+                Path(result["report_path"]).write_text(json.dumps(result, indent=2) + "\n")
+            if install:
+                finish_install(result, install, args.replace)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"hts2phrb: {exc}\n")
     source_report = result.get("source_input_report") or {}
@@ -5107,10 +5122,10 @@ def main():
         print(port_note, file=sys.stderr)
     if args.stdout_format == "json":
         sys.stdout.write(json.dumps(result, indent=2) + "\n")
-    else:
+    elif result.get("install"):
+        sys.stdout.write(build_install_summary(result, report_kept=keep_reports))
+    elif keep_reports:
         sys.stdout.write(build_stdout_summary(result))
-        if result.get("install"):
-            sys.stdout.write(f"installed: {result['install']['target_path']}\n")
     if result["gate_failures"]:
         raise SystemExit("Conversion gates failed: " + "; ".join(failure["message"] for failure in result["gate_failures"]))
 

@@ -220,6 +220,29 @@ class InstallCLI(unittest.TestCase):
         manual = self.run_converter("--reuse-existing", "--stdout-format", "summary", install=False)
         self.assertIn("suggested_install_path:", manual.stdout)
 
+    def test_plain_install_leaves_only_the_pack(self):
+        before = {p.name for p in self.root.iterdir()}
+        command = [sys.executable, str(REPO / "tools/hts2phrb.py"), "--cache", str(self.cache),
+                   "--rom", str(self.rom), "--install", str(self.system), "--loose-png-workers", "1"]
+        result = subprocess.run(command, cwd=self.root, text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.system / "parallel-n64/hires/MARIOKART64/MARIOKART64_HIRESTEXTURES.phrb"
+        self.assertEqual(result.stdout.splitlines()[0], f"installed: {target}")
+        self.assertLessEqual(len(result.stdout.splitlines()), 3)
+        self.assertEqual([p for p in self.system.rglob("*") if p.is_file()], [target])
+        self.assertEqual(list(target.parent.parent.iterdir()), [target.parent])
+        self.assertEqual({p.name for p in self.root.iterdir()} - before, {"system"})
+
+        # A conversion that fails leaves nothing behind either.
+        broken = self.root / "MARIOKART64_HIRESTEXTURES.hts"
+        broken.write_bytes(b"not a pack")
+        command[command.index("--cache") + 1] = str(broken)
+        result = subprocess.run(command + ["--name", "second"], cwd=self.root, text=True, capture_output=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual([p for p in self.system.rglob("*") if p.is_file()], [target])
+        self.assertEqual(list(target.parent.parent.iterdir()), [target.parent])
+
     def test_replace_and_layering_note(self):
         target_dir = self.system / "parallel-n64/hires/MARIOKART64"
         target_dir.mkdir(parents=True)

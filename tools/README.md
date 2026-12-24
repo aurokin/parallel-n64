@@ -20,7 +20,8 @@ case-insensitive label, then writes
 installed filename, `--replace` permits overwriting it, and `--force-target`
 explicitly overrides a pairing mismatch. The report's `install` object records
 the source, ROM header, target and check result. See the guide for label rules
-and layering order. Without `--install`, conversion behavior is unchanged.
+and layering order. An install leaves only the pack; to keep the report and the
+working files, name a folder for them with `--output-dir`.
 
 Raw RGBA compression is opt-in: `--compress-raw-rgba 1` or `6` uses zlib at
 that level only for exact, nonzero RGBA/unsigned-byte blobs, retaining the

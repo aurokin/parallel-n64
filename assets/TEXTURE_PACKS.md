@@ -149,7 +149,8 @@ metadata and a texture subfolder.
 `--install` requires `--rom`; `--rom`, `--name`, `--force-target` and `--replace`
 require `--install`. Without install mode, conversion still writes to
 `--output-dir` (or its existing artifacts default) for manual copying and
-tooling. Conversion reports and scratch data stay there even in install mode.
+tooling. In install mode the report and working files are kept only with
+`--output-dir`, `--reuse-existing` or `--stdout-format json`.
 There is no core pack picker or automatic conversion.
 
 The existing notification path uses `SET_MESSAGE_EXT` (with `SET_MESSAGE`

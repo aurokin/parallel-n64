@@ -93,6 +93,7 @@ struct bjit_insn
    uint32_t cost_before;  /* cycles of the instructions before it in the block */
    uint32_t cost;         /* its own */
    uint32_t itag;         /* the I-cache tag its line has when it hits */
+   uint32_t load_stall;   /* the block's first: the wait for a load into its rs or rt just before */
    uint32_t fpu_cost;     /* BJIT_COST_FPU: its latency with ordinary operands */
    struct cpu_time_op model;   /* cpu_time_decode(op) */
 };

@@ -293,7 +293,7 @@ private:
    const Backend &be;
    /* How the block pays the cost model: BJIT_CODE_*. */
    const bool reports, costed;
-   Label cost_cold, cost_ready;
+   Label cost_cold, cost_ready, cost_page, cost_other_page, cost_pipe;
    bool cost_entry_used = false;
    std::vector<CostCall> cost_calls;
    std::vector<MappedAccess> mapped_accesses;
@@ -441,31 +441,88 @@ private:
       return cost32(offsetof(struct cpu_time_state, itag) + 4 * ((addr >> 5) & (CPU_TIME_ICACHE_LINES - 1)));
    }
 
-   /* The block starts with a clean pipeline, in a line that is in the
-    * I-cache, and for mapped code in the page whose lookup the model did
-    * last; or cost_enter does what else there is to do. */
+   /* The block starts in a line that is in the I-cache, for mapped code in
+    * the page whose lookup the model did last, and with a clean pipeline.
+    * cost_entry_cold settles two more cases, the other page of the
+    * instruction micro-TLB and a load just before the block; cost_enter does
+    * what else there is to do. */
    void cost_entry(const bjit_insn &insn)
    {
       cost_entry_used = true;
       cost_cold = a.new_label();
       cost_ready = a.new_label();
+      cost_pipe = a.new_label();
+      a.cmp(itag(insn.addr), (int32_t)insn.itag);
+      a.jne(cost_cold);
       if ((insn.addr & 0xC0000000u) != 0x80000000u)
       {
+         cost_other_page = a.new_label();
+         cost_page = a.new_label();
          a.cmp(cost32(offsetof(struct cpu_time_state, fetch_vpn)), (int32_t)(insn.addr >> 12));
-         a.jne(cost_cold);
+         a.jne(cost_other_page);
+         a.bind(cost_page);
          a.mov(x86::eax, state32(be.mapping_generation));
          a.cmp(cost32(offsetof(struct cpu_time_state, fetch_generation)), x86::eax);
          a.jne(cost_cold);
       }
       a.cmp(cost32(offsetof(struct cpu_time_state, pipe)), (int32_t)CPU_TIME_PIPE_CLEAN);
-      a.jne(cost_cold);
-      a.cmp(itag(insn.addr), (int32_t)insn.itag);
-      a.jne(cost_cold);
+      a.jne(cost_pipe);
       a.bind(cost_ready);
    }
 
    void cost_entry_cold(const bjit_insn &insn)
    {
+      const x86::Gp eax = x86::eax, ecx = x86::ecx, edx = x86::edx;
+      if ((insn.addr & 0xC0000000u) != 0x80000000u)
+      {
+         /* cpu_time_model.c, fetch_page_held */
+         a.bind(cost_other_page);
+         a.mov(eax, (int32_t)(insn.addr >> 12));
+         a.cmp(cost32(offsetof(struct cpu_time_state, fetch_other)), eax);
+         a.jne(cost_cold);
+         a.mov(edx, state32(be.mapping_generation));
+         a.cmp(cost32(offsetof(struct cpu_time_state, fetch_generation)), edx);
+         a.jne(cost_cold);
+         a.mov(edx, cost32(offsetof(struct cpu_time_state, fetch_vpn)));
+         a.mov(cost32(offsetof(struct cpu_time_state, fetch_other)), edx);
+         a.mov(cost32(offsetof(struct cpu_time_state, fetch_vpn)), eax);
+         a.xor_(ecx, ecx);
+         a.cmp(cost32(offsetof(struct cpu_time_state, itlb)), eax);
+         a.sete(x86::cl);
+         a.mov(cost32(offsetof(struct cpu_time_state, itlb_oldest)), ecx);
+         a.jmp(cost_page);
+      }
+
+      /* A load into a general register and nothing else in the pipeline:
+       * cpu_time_interlock with this instruction's rs and rt fields. */
+      const Label stall = a.new_label(), clean = a.new_label();
+      const int rs = insn.model.rs_field, rt = insn.model.rt_field;
+      a.bind(cost_pipe);
+      a.mov(eax, cost32(offsetof(struct cpu_time_state, pipe)));
+      a.mov(ecx, eax);
+      a.xor_(ecx, (int32_t)CPU_TIME_PIPE_CLEAN);
+      a.cmp(ecx, 0xFF);
+      a.ja(cost_cold);
+      if (rs > 0)
+      {
+         a.cmp(x86::al, rs);
+         a.je(stall);
+      }
+      if (rt > 0 && rt != rs)
+      {
+         a.cmp(x86::al, rt);
+         a.je(stall);
+      }
+      a.bind(clean);
+      a.mov(cost32(offsetof(struct cpu_time_state, pipe)), (int32_t)CPU_TIME_PIPE_CLEAN);
+      a.jmp(cost_ready);
+      a.bind(stall);
+      if (rs > 0 || rt > 0)
+      {
+         a.add(cost64(offsetof(struct cpu_time_state, now)), (int32_t)insn.load_stall);
+         a.jmp(clean);
+      }
+
       a.bind(cost_cold);
       a.mov(kArgs[0], (uint64_t)(uintptr_t)&insn);
       call((const void *)be.env.cost_enter);

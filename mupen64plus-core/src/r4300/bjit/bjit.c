@@ -563,6 +563,7 @@ static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
       cpu_time_decode(insn->op, &op);
       insn->index = (uint8_t)i;
       insn->itag = itag;
+      insn->load_stall = cost[CPU_TIME_P_load_interlock];
       insn->cost = 0;
       insn->cost_before = total;
       if (i && !(insn->addr & 31))

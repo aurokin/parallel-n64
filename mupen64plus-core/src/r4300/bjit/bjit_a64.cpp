@@ -281,7 +281,7 @@ private:
    const Backend &be;
    /* How the block pays the cost model: BJIT_CODE_*. */
    const bool reports, costed;
-   Label cost_cold, cost_ready;
+   Label cost_cold, cost_ready, cost_page, cost_other_page, cost_pipe;
    bool cost_entry_used = false;
    std::vector<CostCall> cost_calls;
    std::vector<MappedAccess> mapped_accesses;
@@ -504,18 +504,67 @@ private:
       cost_entry_used = true;
       cost_cold = a.new_label();
       cost_ready = a.new_label();
+      cost_pipe = a.new_label();
+      cost_is(itag_offset(insn.addr), insn.itag, cost_cold);
       if ((insn.addr & 0xC0000000u) != 0x80000000u)
       {
-         cost_is(COST_FIELD(fetch_vpn), insn.addr >> 12, cost_cold);
+         cost_other_page = a.new_label();
+         cost_page = a.new_label();
+         cost_is(COST_FIELD(fetch_vpn), insn.addr >> 12, cost_other_page);
+         a.bind(cost_page);
          cost_is_generation(COST_FIELD(fetch_generation), a64::w0, cost_cold);
       }
-      cost_is(COST_FIELD(pipe), CPU_TIME_PIPE_CLEAN, cost_cold);
-      cost_is(itag_offset(insn.addr), insn.itag, cost_cold);
+      cost_is(COST_FIELD(pipe), CPU_TIME_PIPE_CLEAN, cost_pipe);
       a.bind(cost_ready);
    }
 
    void cost_entry_cold(const bjit_insn &insn)
    {
+      const Gp w0 = a64::w0, w1 = a64::w1, w2 = a64::w2;
+      if ((insn.addr & 0xC0000000u) != 0x80000000u)
+      {
+         a.bind(cost_other_page);
+         cost_is(COST_FIELD(fetch_other), insn.addr >> 12, cost_cold);
+         cost_is_generation(COST_FIELD(fetch_generation), w0, cost_cold);
+         a.mov(w0, insn.addr >> 12);
+         a.ldr(w1, cost(COST_FIELD(fetch_vpn)));
+         a.str(w1, cost(COST_FIELD(fetch_other)));
+         a.str(w0, cost(COST_FIELD(fetch_vpn)));
+         a.ldr(w1, cost(COST_FIELD(itlb)));
+         a.cmp(w1, w0);
+         a.cset(w1, CondCode::kEQ);
+         a.str(w1, cost(COST_FIELD(itlb_oldest)));
+         a.b(cost_page);
+      }
+
+      const Label stall = a.new_label(), clean = a.new_label();
+      const int rs = insn.model.rs_field, rt = insn.model.rt_field;
+      a.bind(cost_pipe);
+      a.ldr(w0, cost(COST_FIELD(pipe)));
+      a.mov(w1, CPU_TIME_PIPE_CLEAN);
+      a.eor(w2, w0, w1);
+      a.cmp(w2, 0xFF);
+      a.b_hi(cost_cold);
+      if (rs > 0)
+      {
+         a.cmp(w2, rs);
+         a.b_eq(stall);
+      }
+      if (rt > 0 && rt != rs)
+      {
+         a.cmp(w2, rt);
+         a.b_eq(stall);
+      }
+      a.bind(clean);
+      a.str(w1, cost(COST_FIELD(pipe)));
+      a.b(cost_ready);
+      a.bind(stall);
+      if (rs > 0 || rt > 0)
+      {
+         cost_add(a64::x2, insn.load_stall);
+         a.b(clean);
+      }
+
       a.bind(cost_cold);
       a.mov(a64::x0, (uint64_t)(uintptr_t)&insn);
       call((const void *)be.env.cost_enter);

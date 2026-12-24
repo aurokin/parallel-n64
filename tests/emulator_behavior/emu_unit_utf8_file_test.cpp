@@ -67,6 +67,9 @@ static void test_folder(const std::string &folder)
 	      "a file or a missing folder is not listed");
 	errno = 0;
 	check(!open_input(folder + "/none") && errno == ENOENT, "a missing file sets errno");
+	uint64_t space = 0;
+	check(free_space(folder, space) && space > 0 && free_space(second, space) && space > 0 &&
+	      !free_space(folder + "/none", space), "free space, of a folder and of a file in it");
 	check(remove_file(second) && !is_file(second), "remove");
 }
 

@@ -69,6 +69,16 @@ ADR-0007 no longer hold for that form:
    temporary name and renamed. It may be deleted at any time; without it, or
    in a folder that cannot be written, a start only takes longer.
 8. The start message names the pack and its folder.
+9. **The `.htc` form.** It is one gzip stream, so no texture in it can be read
+   without everything before it. The first start unpacks it in the background
+   into `<pack>.htc.unpacked`, which has the `.hts` form and is then read in
+   place like one. The end of that file holds the size and modification time of
+   the pack it was made from; a copy without a matching end is made again. It is
+   written under a temporary name and renamed, may be deleted at any time, and
+   leaves 1 GiB of the disk free. Unlike the index file it is needed: in a
+   folder that cannot be written, or without the space, the pack is refused and
+   the message says why. A `.htc` counts only where there is no `.hts`, since
+   packs are often published in both forms.
 
 ## Consequences
 
@@ -77,11 +87,11 @@ ADR-0007 no longer hold for that form:
 - Someone who kept a pack for another core in `Mupen64plus/cache` sees it here
   without doing anything.
 - Evidence for a run names the pack file, whichever form it has.
-- `.htc` caches and folders of loose PNG files are still conversion inputs;
-  the message says so.
+- A `.htc` pack takes the disk space of its unpacked copy as well as its own.
+- Folders of loose PNG files are still conversion inputs; the message says so.
 
 ## Verification
 
 - Unit: `emu.unit.hires_hts_cache` (both variants, every truncation, every
-  byte damaged, the index file, cancelling); `emu.unit.hires_cache_path`
+  byte damaged, the index file, unpacking `.htc`, cancelling); `emu.unit.hires_cache_path`
   (order and names).

@@ -42,5 +42,8 @@ bool make_directory(const std::string &path);
 // Takes the place of an existing file, on Windows too.
 bool rename_file(const std::string &from, const std::string &to);
 bool remove_file(const std::string &path);
+// What this process may still write on the disk that holds an existing file or
+// directory. False when the system does not say.
+bool free_space(const std::string &path, uint64_t &bytes);
 }
 }

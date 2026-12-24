@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <new>
@@ -221,9 +222,23 @@ inline bool is_hts_cache_path(const std::string &name)
 	return has_suffix(name, ".hts");
 }
 
+inline bool is_htc_cache_path(const std::string &name)
+{
+	return has_suffix(name, ".htc");
+}
+
 inline bool is_package_path(const std::string &name)
 {
-	return is_phrb_cache_path(name) || is_hts_cache_path(name);
+	return is_phrb_cache_path(name) || is_hts_cache_path(name) || is_htc_cache_path(name);
+}
+
+// Records of a .htc are read from its unpacked copy; everything a player sees
+// names the pack.
+constexpr char HTC_UNPACKED_SUFFIX[] = ".unpacked";
+
+inline std::string pack_of_source(const std::string &source)
+{
+	return has_suffix(source, HTC_UNPACKED_SUFFIX) ? source.substr(0, source.size() - (sizeof(HTC_UNPACKED_SUFFIX) - 1)) : source;
 }
 
 // FNV-1a over the distinct CI4 keys, sorted, each as eight little-endian bytes,
@@ -538,9 +553,11 @@ bool ReplacementProvider::load_cache_dir(const std::string &path, bool append, c
 
 	// As in the system directory: a cache beside a package is most likely what
 	// the package was made from.
-	const auto is_cache = [](const std::string &file) { return is_hts_cache_path(file); };
-	if (!std::all_of(files.begin(), files.end(), is_cache))
-		files.erase(std::remove_if(files.begin(), files.end(), is_cache), files.end());
+	// Of its two forms the .hts can be read where it is.
+	for (const auto form : { is_phrb_cache_path, is_hts_cache_path })
+		if (std::any_of(files.begin(), files.end(), form))
+			files.erase(std::remove_if(files.begin(), files.end(), [form](const std::string &file) { return !form(file); }),
+			            files.end());
 	std::sort(files.begin(), files.end());
 
 	for (const auto &file : files)
@@ -573,7 +590,7 @@ std::vector<ReplacementPackageStats> ReplacementProvider::package_stats() const
 		if (package_ids.emplace(entry.source_path, packages.size()).second)
 		{
 			ReplacementPackageStats stats;
-			stats.path = entry.source_path;
+			stats.path = pack_of_source(entry.source_path);
 			packages.push_back(std::move(stats));
 		}
 
@@ -610,7 +627,7 @@ bool ReplacementProvider::has_phrb_compat_entries() const
 {
 	for (const auto &entry : entries_)
 	{
-		if (!entry.has_native_sampled_identity && !entry.is_jabo && is_package_path(entry.source_path))
+		if (!entry.has_native_sampled_identity && !entry.is_jabo)
 			return true;
 	}
 
@@ -1528,6 +1545,241 @@ std::vector<SampledDuplicateDiagnostics> ReplacementProvider::get_sampled_duplic
 	return diagnostics;
 }
 
+// A .htc is the same records in one gzip stream, so nothing in it can be read
+// without everything before it. GLideN64 unpacks it into memory at every start;
+// here it is unpacked once, into a file beside it that has the .hts form. The
+// end of that file says which state of which pack it was made from. It is
+// written under another name and renamed, and can be deleted at any time.
+namespace
+{
+#pragma pack(push, 1)
+struct HtcUnpackedMark
+{
+	char magic[4];
+	uint32_t version;
+	uint64_t pack_size;
+	int64_t pack_time;
+};
+#pragma pack(pop)
+static_assert(sizeof(HtcUnpackedMark) == 24, "The unpacked file's mark is fixed.");
+constexpr uint32_t HTC_UNPACKED_VERSION = 1;
+// What must stay free on the disk while a pack is unpacked.
+constexpr uint64_t HTC_KEEP_FREE_BYTES = 1ull << 30;
+
+std::string htc_unpacked_path(const std::string &pack)
+{
+	return pack + HTC_UNPACKED_SUFFIX;
+}
+
+// A game closed by force while its pack was unpacked leaves gigabytes under a
+// temporary name. One written to in the last hour may belong to another game
+// that is running now.
+void remove_abandoned_copies(const std::string &unpacked)
+{
+	const size_t slash = unpacked.find_last_of("/\\");
+	const std::string folder = slash == std::string::npos ? "." : unpacked.substr(0, slash);
+	const std::string prefix = unpacked.substr(slash == std::string::npos ? 0 : slash + 1) + ".";
+	std::vector<std::string> names;
+	utf8::list_directory(folder, names);
+	for (const auto &name : names)
+	{
+		utf8::FileInfo info;
+		if (name.compare(0, prefix.size(), prefix) == 0 && has_suffix(name, ".tmp") &&
+		    utf8::file_info(folder + "/" + name, info) && info.kind == utf8::FileInfo::Kind::File &&
+		    info.modified < int64_t(time(nullptr)) - 3600)
+			utf8::remove_file(folder + "/" + name);
+	}
+}
+
+// Removes the file however the unpacking ends; once renamed there is none.
+struct TemporaryFile
+{
+	const std::string path;
+
+	~TemporaryFile()
+	{
+		utf8::remove_file(path);
+	}
+};
+
+class GzipReader
+{
+public:
+	explicit GzipReader(const std::string &path)
+		: file(utf8::open_input(path)), in(1u << 18)
+	{
+		open = file.good() && inflateInit2(&stream, 15 + 16) == Z_OK;
+	}
+
+	~GzipReader()
+	{
+		if (open)
+			inflateEnd(&stream);
+	}
+
+	GzipReader(const GzipReader &) = delete;
+	void operator=(const GzipReader &) = delete;
+
+	// How much there was; less than `size` only at the end of the stream or
+	// at damage, which `ended_well` tells apart.
+	size_t read(uint8_t *out, size_t size)
+	{
+		if (!open || done)
+			return 0;
+		stream.next_out = out;
+		stream.avail_out = uInt(size);
+		while (stream.avail_out != 0)
+		{
+			if (stream.avail_in == 0)
+			{
+				file.read(reinterpret_cast<char *>(in.data()), std::streamsize(in.size()));
+				stream.next_in = in.data();
+				stream.avail_in = uInt(file.gcount());
+				if (stream.avail_in == 0)
+				{
+					done = true;
+					break;
+				}
+			}
+			const int result = inflate(&stream, Z_NO_FLUSH);
+			if (result == Z_STREAM_END)
+				ended_well = true;
+			if (result != Z_OK)
+			{
+				done = true;
+				break;
+			}
+		}
+		return size - stream.avail_out;
+	}
+
+	bool ended_well = false;
+
+private:
+	std::ifstream file;
+	std::vector<uint8_t> in;
+	z_stream stream = {};
+	bool open = false, done = false;
+};
+}
+
+ReplacementLoadStatus ReplacementProvider::unpack_htc(const std::string &path, const std::atomic<bool> *cancel,
+                                                      std::string &reason)
+{
+	utf8::FileInfo pack;
+	if (!utf8::file_info(path, pack))
+		return ReplacementLoadStatus::NotFound;
+	if (pack.size == 0)
+	{
+		reason = EMPTY_PACK_FILE;
+		return ReplacementLoadStatus::Invalid;
+	}
+	const std::string unpacked = htc_unpacked_path(path);
+	{
+		std::ifstream file = utf8::open_input(unpacked);
+		HtcUnpackedMark mark = {};
+		if (file && file.seekg(-std::streamoff(sizeof(mark)), std::ios::end) && read_exact(file, mark) &&
+		    memcmp(mark.magic, "HTCX", 4) == 0 && mark.version == HTC_UNPACKED_VERSION &&
+		    mark.pack_size == pack.size && mark.pack_time == pack.modified)
+			return ReplacementLoadStatus::Loaded;
+	}
+
+	remove_abandoned_copies(unpacked);
+	// Declared before the stream, so that the stream is closed when the file is removed.
+	const TemporaryFile temporary = {
+		unpacked + "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp"
+	};
+	std::ofstream file = utf8::open_output(temporary.path);
+	const auto give_up = [&](const char *why) {
+		reason = why;
+		return ReplacementLoadStatus::Invalid;
+	};
+	if (!file)
+		return give_up("its folder cannot be written, which a .htc pack needs once to be unpacked; "
+		               "use the pack's .hts file");
+	const char *const no_space = "there is not enough free disk space to unpack it; use the pack's .hts file";
+	const char *const incomplete = "the file is incomplete or damaged";
+
+	GzipReader reader(path);
+	std::vector<uint8_t> chunk(1u << 20);
+	uint32_t version = 0;
+	if (reader.read(chunk.data(), 4) != 4)
+		return give_up("it is not a texture pack");
+	memcpy(&version, chunk.data(), 4);
+	const bool has_formatsize = version == 0x08000000u;
+	if (has_formatsize && reader.read(chunk.data(), 4) != 4)
+		return give_up(incomplete);
+
+	const auto write = [&file](const void *data, size_t size) {
+		file.write(static_cast<const char *>(data), std::streamsize(size));
+	};
+	const uint32_t header[4] = { 0x08000000u, 0, 0, 0 };
+	write(header, sizeof(header));
+	uint64_t offset = sizeof(header), checked_space = 0;
+	std::vector<uint8_t> index;
+	uint32_t count = 0;
+	for (;;)
+	{
+		if (cancel && *cancel)
+		{
+			give_up("");
+			return ReplacementLoadStatus::NotFound;
+		}
+		uint8_t key[8], record[23] = {};
+		const size_t got = reader.read(key, sizeof(key));
+		if (got == 0 && reader.ended_well)
+			break;
+		const size_t fixed = has_formatsize ? 19 : 17;
+		if (got != sizeof(key) || reader.read(record, fixed) != fixed || reader.read(record + 19, 4) != 4)
+			return give_up(incomplete);
+		if (++count > PHRB_MAX_ASSETS)
+			return give_up("it has more textures than a pack can have");
+		uint16_t formatsize = 0;
+		uint32_t left = 0;
+		memcpy(&formatsize, record + 17, 2);
+		memcpy(&left, record + 19, 4);
+		if (left > PHRB_MAX_PIXELS * 4)
+			return give_up(incomplete);
+		write(record, sizeof(record));
+		const uint64_t packed = offset | uint64_t(formatsize) << 48;
+		index.insert(index.end(), key, key + sizeof(key));
+		index.insert(index.end(), reinterpret_cast<const uint8_t *>(&packed), reinterpret_cast<const uint8_t *>(&packed + 1));
+		offset += sizeof(record) + left;
+		while (left)
+		{
+			const uint32_t part = std::min<uint32_t>(left, uint32_t(chunk.size()));
+			if (reader.read(chunk.data(), part) != part)
+				return give_up(incomplete);
+			write(chunk.data(), part);
+			left -= part;
+		}
+		if (!file)
+			return give_up(no_space);
+		if (offset >= checked_space)
+		{
+			uint64_t free = 0;
+			if (utf8::free_space(temporary.path, free) && free < HTC_KEEP_FREE_BYTES)
+				return give_up(no_space);
+			checked_space = offset + HTC_KEEP_FREE_BYTES / 4;
+		}
+	}
+	if (!count)
+		return give_up("it has no textures");
+
+	write(&count, sizeof(count));
+	write(index.data(), index.size());
+	HtcUnpackedMark mark = { { 'H', 'T', 'C', 'X' }, HTC_UNPACKED_VERSION, pack.size, pack.modified };
+	write(&mark, sizeof(mark));
+	file.seekp(8);
+	write(&offset, sizeof(offset));
+	file.close();
+	if (!file)
+		return give_up(no_space);
+	if (!utf8::rename_file(temporary.path, unpacked))
+		return give_up("its old unpacked copy cannot be replaced; close other games that use the pack");
+	return ReplacementLoadStatus::Loaded;
+}
+
 // Publishes a package only after its parser accepted all of it, so a rejected
 // package leaves the provider exactly as it was.
 ReplacementLoadStatus ReplacementProvider::load_package(const std::string &path, const std::atomic<bool> *cancel,
@@ -1537,7 +1789,14 @@ ReplacementLoadStatus ReplacementProvider::load_package(const std::string &path,
 	ReplacementLoadStatus status = ReplacementLoadStatus::Invalid;
 	try
 	{
-		status = is_hts_cache_path(path) ? parse_hts(path, cancel, package) : parse_phrb(path, package);
+		if (is_htc_cache_path(path))
+		{
+			status = unpack_htc(path, cancel, package.reason);
+			if (status == ReplacementLoadStatus::Loaded)
+				status = parse_hts(htc_unpacked_path(path), cancel, package);
+		}
+		else
+			status = is_hts_cache_path(path) ? parse_hts(path, cancel, package) : parse_phrb(path, package);
 	}
 	catch (const std::bad_alloc &)
 	{
@@ -1553,7 +1812,7 @@ ReplacementLoadStatus ReplacementProvider::load_package(const std::string &path,
 	if (status != ReplacementLoadStatus::Loaded)
 	{
 		if (status == ReplacementLoadStatus::Invalid)
-			LOGW("Hi-res %s %s rejected: %s.\n", is_hts_cache_path(path) ? "HTS" : "PHRB", path.c_str(), reason.c_str());
+			LOGW("Hi-res pack %s rejected: %s.\n", path.c_str(), reason.c_str());
 		return status;
 	}
 
@@ -1570,7 +1829,7 @@ ReplacementLoadStatus ReplacementProvider::load_package(const std::string &path,
 		// Indices may be half-updated; drop every package rather than keep a partial one.
 		clear();
 		reason = "there is not enough memory to index its entries, so all packages were unloaded";
-		LOGW("Hi-res %s %s rejected: %s.\n", is_hts_cache_path(path) ? "HTS" : "PHRB", path.c_str(), reason.c_str());
+		LOGW("Hi-res pack %s rejected: %s.\n", path.c_str(), reason.c_str());
 		return ReplacementLoadStatus::Invalid;
 	}
 	return ReplacementLoadStatus::Loaded;

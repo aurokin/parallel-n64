@@ -1,30 +1,13 @@
+<!-- To editors: this is the draft for 0.3.0. Add a line to "New since 0.2.0" in the
+commit that lands a change. The release workflow refuses notes that still have a
+comment: before the candidate, delete this one and settle the ones below. -->
+
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
-**New since 0.1.0**
+**New since 0.2.0**
 
-- Less waiting between the CPU and the graphics code. On our AMD test machine at
-  1x, each frame took about 19% less time than in 0.1.0 in Conker, 6% less in
-  Super Mario 64 and 4% less in Perfect Dark. At 4x, where the graphics card sets
-  the speed, there was no measurable change in ordinary scenes.
-- Texture packs: a texture with several replacement images for different color
-  palettes now gets the right one, such as a menu entry in Resident Evil 2 that
-  was too bright.
-- Texture packs: several textures that stayed original now come from the pack.
-  In Castlevania: Legacy of Darkness these are the STATUS and GOLD labels, the
-  frame of the health bar and parts of the castle on the title screen; in Turok 3,
-  the outlines of the controllers in the Controller Pak menu.
-- Texture packs: background pictures that a game copies to the screen in strips
-  now come from the pack: rooms and the title screen in Resident Evil 2, houses
-  in Ocarina of Time. A pause menu that the game draws over a copy of its own
-  screen still has the original room behind it. Drawing these pictures can cost
-  some speed: a house in Ocarina of Time took about 7.5% more time per frame on
-  our AMD test machine, and still ran above 90 fps at 4x.
-- Texture packs: the arrows on the road in AeroGauge are white again. With a pack,
-  0.1.0 showed them in red.
-- Texture packs made with GLideN64's alternative palette checksum setting now
-  work, once converted again (see below). This corrects the wrong letters in the
-  dialogue with a Star Fox 64 pack.
+<!-- One entry for each change a player can notice. -->
 
 **Which file**
 
@@ -57,10 +40,8 @@ Reports from Windows and ARM are welcome.
 - An installed `.phrb` texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
-  the CPU work. Heavy games may drop frames on slower devices. It now counts
-  the time the console needed to draw, so some games slow down more than in
-  0.1.0. Parts of that model are estimates, and it does not cover all of the
-  console's timing yet.
+  the CPU work. Heavy games may drop frames on slower devices. Parts of its
+  model are estimates, and it does not cover all of the console's timing yet.
 
 **Games that did not run on by themselves**
 
@@ -80,16 +61,24 @@ a sign of failure, the same ones as in 0.1.0. The other 12:
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
 
+<!-- These are the results for 0.2.0. Replace them with the sweep of the 0.3.0 candidate. -->
+
+**Known texture pack limits**
+
+- Background pictures that a game copies to the screen in strips, such as the
+  houses in Ocarina of Time, can cost some speed when they come from the pack.
+- A pause menu that the game draws over a copy of its own screen still has the
+  original room behind it.
+
 **If you use texture packs**
 
 The converter, `tools/hts2phrb.py`, is in the source code, not in the downloads
 below; [the README](https://github.com/aurokin/parallel-n64#playing) shows how to
-use it.
+use it. If you converted these packs with a converter from before
+0.2.0, convert them again:
 
-- Packs made with GLideN64's alternative palette checksum setting must be
-  converted again with this version's `tools/hts2phrb.py`. It knows three such
-  packs by itself; for any other, add `--ci4-palette-keys alternative`.
-- **Paper Mario Redone HD** must be converted again with this version's
-  `tools/hts2phrb.py`. The pack has a wrong picture for the distant floor of Star
-  Haven, which turns it orange. That already showed in part of Star Haven and now
-  shows in more of it; the converter leaves the picture out.
+- Packs made with GLideN64's alternative palette checksum setting. The
+  converter knows three such packs by itself; for any other, add
+  `--ci4-palette-keys alternative`.
+- **Paper Mario Redone HD**. The pack has a wrong picture for the distant floor of
+  Star Haven, which turns it orange; the converter leaves it out.

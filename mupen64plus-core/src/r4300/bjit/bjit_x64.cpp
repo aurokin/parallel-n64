@@ -147,6 +147,13 @@ public:
          else if (insn.kind == BJ_INTERP_END)
          {
             interpreter_call(insn);
+            if (be.env.chain)
+            {
+               call((const void *)be.env.next_block);
+               a.test(x86::rax, x86::rax);
+               a.jz(leave);
+               a.jmp(x86::rax);
+            }
             falls_through = false;
          }
          else if (insn.kind == BJ_INTERP)

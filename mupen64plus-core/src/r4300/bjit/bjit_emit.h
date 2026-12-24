@@ -265,6 +265,9 @@ struct bjit_env
    unsigned count_shift;    /* count_charge(): when not 0, the tail carries */
    unsigned *count_rest;    /* what the shift drops here */
    void *(*event)(void);
+   /* The same without an event, after an instruction that ends its block
+    * (BJ_INTERP_END). Only for blocks that chain. */
+   void *(*next_block)(void);
    /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
    struct bjit_chain_entry *chain;
 

@@ -62,6 +62,11 @@ void raise_maskable_interrupt(uint32_t cause);
  * first pending event. It writes the word for no other reason: a write to
  * Count goes through translate_event_queue. */
 void gen_interrupt(void);
+
+/* Set by an exception that a delay slot raised inside a handler: the
+ * gen_interrupt that jumps to the vector (skip_jump) also takes the first
+ * event if it is due, because such a handler may never check again. */
+extern int take_event_after_skip_jump;
 void check_interrupt(void);
 
 /* Machine time (main/master_clock.h): the one clock every event is scheduled

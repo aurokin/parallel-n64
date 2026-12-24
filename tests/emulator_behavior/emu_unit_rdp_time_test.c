@@ -39,7 +39,7 @@ void DebugMessage(int level, const char *message, ...) { (void)message; warnings
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
 uint32_t *r4300_pc(void) { return &current.addr; }
-void exception_general(void) { g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
+void interrupt_exception(void) { g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
 void generic_jump_to(uint32_t address) { current.addr = address; }
 void dyna_jump(void) {}
 void dyna_stop(void) {}

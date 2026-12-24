@@ -672,10 +672,10 @@ static void wrapped_exception_general(void)
    }
    else
    {
-      exception_general();
+      interrupt_exception();
    }
 #else
-   exception_general();
+   interrupt_exception();
 #endif
 }
 
@@ -888,6 +888,8 @@ static unsigned run_idle_private(void)
 }
 #endif
 
+int take_event_after_skip_jump;
+
 void gen_interrupt(void)
 {
    idle_yield_disturbed = 1;
@@ -931,9 +933,14 @@ void gen_interrupt(void)
 
       last_addr = dest;
       generic_jump_to(dest);
-      switch_to_frontend_if_pending();
-      return;
-   } 
+      if (!take_event_after_skip_jump || (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) < 0)
+      {
+         take_event_after_skip_jump = 0;
+         switch_to_frontend_if_pending();
+         return;
+      }
+      take_event_after_skip_jump = 0;
+   }
 
    if (q.count == 0)
    {

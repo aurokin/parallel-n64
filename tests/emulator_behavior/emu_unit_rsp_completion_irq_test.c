@@ -55,7 +55,7 @@ void DebugMessage(int level, const char *message, ...)
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
 uint32_t *r4300_pc(void) { return &current.addr; }
-void exception_general(void) { ++exceptions; g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
+void interrupt_exception(void) { ++exceptions; g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
 void generic_jump_to(uint32_t address) { current.addr = address; }
 void invalidate_r4300_cached_code(uint32_t address, size_t size) { (void)address; (void)size; }
 void init_blocks(void) {}

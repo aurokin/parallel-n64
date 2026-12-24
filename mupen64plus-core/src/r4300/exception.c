@@ -116,6 +116,37 @@ static void update_count_before_faulting_access(void)
    }
 }
 
+/* Ends the entry of an exception that was raised while a handler ran (EXL
+ * already set). A handler that faults comes back to its own vector, and if it
+ * never reaches a branch no engine would look at the event queue again: no
+ * frame would end and the frontend would wait for ever. When the vector's
+ * first instruction is the one that faults, Count would not move either. So
+ * the faulting instruction is charged here (the cost model charges the
+ * exception itself) and an event that is due is taken. Other exceptions need
+ * none of this: their handler either leaves through ERET, which checks, or
+ * faults. An interrupt is not a fault, and gen_interrupt delivers it, so
+ * interrupt_exception does not come here. */
+static void finish_exception_in_handler(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return;
+#endif
+   if (cpu_time_driving)
+      cpu_time_fold();
+   else
+      g_cp0_regs[CP0_COUNT_REG] += count_per_op;
+
+   if (g_dev.r4300.delay_slot)
+   {
+      /* The branch's own check comes next and jumps to the vector. */
+      next_interrupt = g_cp0_regs[CP0_COUNT_REG];
+      take_event_after_skip_jump = 1;
+   }
+   else if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+      gen_interrupt();
+}
+
 /* Takes an exception for an access to `vaddr` that the MMU refused: a data
  * load (w 0), a data store (w 1) or an instruction fetch (w 2). `exccode` is
  * TLBL/TLBS/Mod/AdEL/AdES and `vector` the offset from 0x80000000 used when
@@ -184,6 +215,8 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
        * Count is at or above 0x80000000. */
       next_interrupt = g_cp0_regs[CP0_COUNT_REG];
    }
+   if (exl)
+      finish_exception_in_handler();
 }
 
 /* A mapped access the lookup tables refused: an entry that matches the
@@ -244,8 +277,11 @@ int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
    return 1;
 }
 
-void exception_general(void)
+/* Returns whether a handler was already running. */
+static int enter_general_exception(void)
 {
+   const int exl = (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL) != 0;
+
    idle_yield_disturbed = 1;
    count_guest_fault(PC->addr);
    cp0_update_count();
@@ -254,7 +290,7 @@ void exception_general(void)
    /* An exception taken inside a handler (EXL already set) keeps the
     * handler's EPC and BD, so its own ERET still returns where the first
     * exception was taken. */
-   if (!(g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL))
+   if (!exl)
    {
       g_cp0_regs[CP0_EPC_REG] = PC->addr;
 
@@ -283,5 +319,17 @@ void exception_general(void)
        * Count is at or above 0x80000000. */
       next_interrupt = g_cp0_regs[CP0_COUNT_REG];
    }
+   return exl;
+}
+
+void exception_general(void)
+{
+   if (enter_general_exception())
+      finish_exception_in_handler();
+}
+
+void interrupt_exception(void)
+{
+   enter_general_exception();
 }
 

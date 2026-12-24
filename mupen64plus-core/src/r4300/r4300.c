@@ -96,6 +96,7 @@ void r4300_init(void)
      * address with nothing pending from an earlier run in this process. */
     last_addr = UINT32_C(0xa4000040);
     skip_jump = 0;
+    take_event_after_skip_jump = 0;
     clear_deferred_frame_end();
     idle_yield_init();
     guest_faults_init();

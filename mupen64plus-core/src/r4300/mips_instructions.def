@@ -2691,6 +2691,16 @@ DECLARE_INSTRUCTION(DSRA32)
 
 /* TLB */
 
+/* TLBR can switch the ASID and TLBWI or TLBWR can cover the page they run
+ * from. The cached interpreter must then fetch the next instruction again
+ * instead of going on in the decoded page; the other interpreter fetches
+ * every instruction, and the block JIT ends a block at each of the three. */
+static void refetch_after_tlb_change(void)
+{
+   if (r4300emu == CORE_INTERPRETER && !skip_jump && !g_dev.r4300.delay_slot && invalid_code[PCADDR >> 12])
+      generic_jump_to(PCADDR);
+}
+
 DECLARE_INSTRUCTION(TLBR)
 {
    if (check_cop0_unusable()) return;
@@ -2716,6 +2726,7 @@ DECLARE_INSTRUCTION(TLBR)
           | tlb_e[index].g;
    }
    ADD_TO_PC(1);
+   refetch_after_tlb_change();
 }
 
 static void TLBWrite(unsigned int idx)
@@ -2774,6 +2785,7 @@ DECLARE_INSTRUCTION(TLBWI)
    if (index < 32) /* the TLB has 32 entries */
       TLBWrite(index);
    ADD_TO_PC(1);
+   refetch_after_tlb_change();
 }
 
 DECLARE_INSTRUCTION(TLBWR)
@@ -2783,6 +2795,7 @@ DECLARE_INSTRUCTION(TLBWR)
    g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index();
    TLBWrite(g_cp0_regs[CP0_RANDOM_REG]);
    ADD_TO_PC(1);
+   refetch_after_tlb_change();
 }
 
 DECLARE_INSTRUCTION(TLBP)

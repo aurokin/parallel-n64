@@ -2036,6 +2036,9 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   # An interrupt at a branch in the slot of a branch, which used to crash it.
   add_test(NAME emu.unit.cpu_engine_fuzz_cached_branch_in_slot
     COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --seed 10009502 --count 1)
+  # A TLBWI that covers the page it runs from with a second entry.
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_tlb_over_itself
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --wide --seed 902316 --count 1)
   # 64-bit addresses, which every engine leaves to the interpreter's checks.
   add_test(NAME emu.unit.cpu_engine_fuzz_wide
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --wide --seed 500001 --count 1000)

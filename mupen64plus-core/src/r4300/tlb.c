@@ -251,6 +251,17 @@ static void tlb_pages_mapped(unsigned int idx)
    }
 }
 
+/* Maps an entry. Pages that another entry still maps change their frame here
+ * without being unmapped first, so the cached interpreter's code for them is
+ * dropped as in tlb_pages_unmapping. Two entries that match one address are
+ * undefined on the console; the engines agree that the last one mapped wins. */
+static void tlb_map_over(unsigned int idx)
+{
+   if (r4300emu == CORE_INTERPRETER)
+      tlb_pages_unmapping(idx);
+   tlb_map(&tlb_e[idx]);
+}
+
 /* Truncation can alias two otherwise distinct entries. Rebuild in slot
  * order whenever extended entries are installed, so removing an alias
  * restores the underlying mapping and the same entries rebuild on load. */
@@ -270,7 +281,7 @@ static void tlb_install_mappings(int nonglobal_only)
     unsigned int i;
     for (i = 0; i < 32; i++)
         if (!nonglobal_only || !tlb_e[i].g)
-            tlb_map(&tlb_e[i]);
+            tlb_map_over(i);
     for (i = 0; i < 32; i++)
         if (!nonglobal_only || !tlb_e[i].g)
             tlb_pages_mapped(i);
@@ -298,7 +309,7 @@ void tlb_write_entry(unsigned int index, const tlb *entry)
     tlb_pages_unmapping(index);
     tlb_unmap(&tlb_e[index]);
     tlb_e[index] = *entry;
-    tlb_map(&tlb_e[index]);
+    tlb_map_over(index);
     tlb_pages_mapped(index);
 }
 

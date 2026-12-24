@@ -1,38 +1,19 @@
+<!-- To editors: this is the draft for 0.4.0. Add a line to "New since 0.3.0" in the
+commit that lands a change. The release workflow refuses notes that still have a
+comment: before the candidate, delete this one and settle the ones below. -->
+
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
-**New since 0.2.0**
+**New since 0.3.0**
 
-- **Smoother at full speed**: seven games show more new pictures a second. They
-  play no faster, and they need somewhat more CPU work. Measured in play on the
-  USA versions:
-  - **Perfect Dark**: about 40 instead of 20.
-  - **GoldenEye 007**: about 52 instead of 32.
-  - **Quake II**: about 59 instead of 53. The demo after its title screen does
-    play faster, because it moves on with every picture.
-  - **Jet Force Gemini**: about 29 instead of 24.
-  - **Star Wars: Rogue Squadron**: about 20 instead of 16.
-  - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
-  - **Star Fox 64**: slightly fewer dropped pictures.
-- **Perfect Dark (Japan)** no longer freezes about 20 seconds after it starts.
-- **Jet Force Gemini** no longer stops when you load a savestate made at full
-  speed in N64 speed. States saved with older versions work too.
-- **Texture packs**: the soft edges of glows and lightning are no longer cut off,
-  such as the fairies in Ocarina of Time and Majora's Mask and the lightning in
-  Paper Mario's storybook.
-- **N64 speed**: drawing, loading textures and the display's own memory traffic
-  now take console time, partly estimated, so some games slow down more, as they
-  do on a console.
-  In our test runs of about 50 seconds each, Yakouchuu II showed about a quarter
-  fewer new pictures a second than in 0.2.0, and Perfect Dark and Nintama Rantarou
-  64 about a fifth fewer. It depends on the scene, and most other games we
-  compared changed little. Ocarina of Time's file menu now runs at about 30
-  pictures a second, as on a console, instead of 60; play stays at 20.
-  - Taken from measurements on real consoles: wide shapes, clearing the screen,
-    one of the two ways to load a texture, and how much memory the display reads.
-  - Estimates: narrow shapes, copying pictures, the other way to load a texture,
-    and in most drawing modes how much other memory traffic holds the drawing up.
-    Hidden parts of a scene count as if they were drawn, which is too much.
+<!-- One entry for each change a player can notice. -->
+- **Windows, texture packs**: the pack converter now runs on Windows, and packs are
+  found in any folder, also when its path has letters such as ü or ł in it. The
+  same change was made for the 64DD's IPL file; that one has not been tried yet.
+- **Linux on ARM**: the CPU choice **Dynamic Recompiler** is gone, because it crashed
+  or gave wrong results in some test programs. If you had chosen it, ParaLLEish now
+  uses the default, **Block JIT**.
 
 **Which file**
 
@@ -69,6 +50,8 @@ Reports from Windows and ARM are welcome.
   model are estimates, and it does not cover all of the console's timing yet.
 
 **Games that did not run on by themselves**
+
+<!-- These are the results for 0.3.0. Replace them with the sweep of the 0.4.0 candidate. -->
 
 We start 409 titles automatically at full speed and let each run for about 80
 seconds of game time, with the same few button presses for all. That shows
@@ -117,10 +100,6 @@ speed. None stopped there that did not also stop in 0.2.0.
   when it starts. Close them, or choose a lower **Upscaling**: 2x needs about 0.7 GB
   and 1x about 0.4 GB. 8x needs about 4.5 GB. These are estimates from software
   graphics, not measured on a real graphics card.
-- **Windows, texture packs**: the pack converter does not run on Windows yet;
-  convert the pack on Linux. Packs are also not found if the path to RetroArch's
-  system folder has letters such as ü or ł in it; use a folder with plain English
-  letters.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

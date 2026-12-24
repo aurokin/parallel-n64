@@ -6,7 +6,7 @@ license), LICENSE (the GPLv2 its sources refer to), LICENSES.md, the license
 text of every component compiled into that binary, and SOURCE.txt with the
 exact revision. It is reproducible: the same inputs give the same bytes.
 
-  package.py --platform linux-x86_64 --core paralleish_libretro.so --version v0.3.0 --out dist
+  package.py --platform linux-x86_64 --core paralleish_libretro.so --version v0.4.0 --out dist
 """
 from __future__ import annotations
 

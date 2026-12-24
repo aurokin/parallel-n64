@@ -217,9 +217,15 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		return x >= span_setup.start_x && x <= span_setup.end_x;
 	}
 
-	int coverage = compute_coverage(u16x4(uvec4(span_setup.xleft) >> shade_grid_log2),
-	                                u16x4(uvec4(span_setup.xright) >> shade_grid_log2),
-	                                x >> shade_grid_log2);
+	// A replaced rectangle whose snap was lifted takes its texels per upscaled
+	// sample, but the coverage of its native pixel (span_setup.comp).
+	int coverage_grid_log2 = shade_grid_log2;
+	if (SCALING_FACTOR > 1 &&
+	    (int(triangle_setup.elems[primitive_index].tile) & TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT) != 0)
+		coverage_grid_log2 = SCALING_LOG2;
+	int coverage = compute_coverage(u16x4(uvec4(span_setup.xleft) >> coverage_grid_log2),
+	                                u16x4(uvec4(span_setup.xright) >> coverage_grid_log2),
+	                                x >> coverage_grid_log2);
 
 	// There is no way we can gain coverage here.
 	// Reject work as fast as possible.

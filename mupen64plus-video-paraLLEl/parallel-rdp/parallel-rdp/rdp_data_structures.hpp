@@ -49,10 +49,11 @@ using TriangleSetupFlags = uint8_t;
 // replacement provider carry them. Both rasterizers mask them out of the LOD level.
 // Bit 7 marks a texture rectangle for replacement sampling.
 static constexpr uint8_t TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT = 1u << 7;
-// Bit 6 asks span setup to round a fractional bottom edge (yl) up to the next
-// whole native line. Only upscaled passes honor it; the native pass, which
-// writes RDRAM, rasterizes the game's own edge (ADR-0020).
-static constexpr uint8_t TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT = 1u << 6;
+// Bit 6 marks a texture rectangle whose snap was lifted for its replacement:
+// it covers the native pixels its snapped draw covers, and only takes its
+// texels per upscaled sample (rdp_hires_tex_rect_policy.hpp). Only upscaled
+// passes read it; the native pass writes RDRAM (ADR-0020).
+static constexpr uint8_t TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT = 1u << 6;
 
 enum StaticRasterizationFlagBits
 {

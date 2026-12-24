@@ -221,11 +221,15 @@ int main(void)
     write_pi_regs(pi, PI_DRAM_ADDR_REG * 4, 0x400, ~0u);
     write_pi_regs(pi, PI_WR_LEN_REG * 4, 1023, ~0u);
     write_pi_regs(pi, PI_WR_LEN_REG * 4, 7, ~0u);
+    /* Dropped requests use up nothing of what a field may copy (ri/dma_work.h). */
+    for (unsigned i = 0; i < 8; ++i)
+        write_pi_regs(pi, PI_WR_LEN_REG * 4, 0xFFFFFF, ~0u);
     assert(pending == 1 && event_delay == mclock_from_rcp(12158));
     assert(pi->regs[PI_STATUS_REG] & PI_STATUS_ERROR);
     --pending;
     pi_end_of_dma_event(pi);
     write_pi_regs(pi, PI_STATUS_REG * 4, 1, ~0u);
+    assert(from_cart(0x10000000, 1024) == mclock_from_rcp(12158));
 
     /* Without device time the same request keeps the main line's duration,
      * so the switch isolates this device. */

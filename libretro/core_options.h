@@ -72,6 +72,7 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       "Upscaling (Restart)",
       NULL,
       "Draws 3D at a multiple of the console's resolution. Higher is sharper and needs a faster graphics card. "
+      "8x needs about 4.5 GB of free video memory. "
       "Auto uses 4x on a graphics card with its own memory (4 GB or more) and 2x on others. "
       "1x is the console's own picture. Lowered automatically if the graphics card cannot do it.",
       NULL,

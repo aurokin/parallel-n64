@@ -10,6 +10,8 @@
  * - an entry keeps EntryHi's whole VPN2 (39:13) and region (63:62): TLBR reads
  *   them back with the VPN2 bits under the page mask as 0, and TLBP matches
  *   only an EntryHi with the same region, a miss leaving Index 0x80000000;
+ * - an access ignores the VPN2 and PFN bits under the page mask, whatever the
+ *   entry was written with;
  * - a store to a valid page whose D bit is clear raises Mod (ExcCode 1), one to
  *   an invalid page of a matching entry TLBS, both at the general vector;
  * - a valid page whose physical address no device answers takes no exception.
@@ -153,6 +155,32 @@ static void mod_case(enum cpu_engine e)
    check(e, "stores to a clean and an invalid page: Mod then TLBS", cpu_harness_gpr(S2), (1u << 2 << 8) | (3u << 2));
 }
 
+/* 16 KiB pages (mask 0x6000) written with an EntryHi and two EntryLo whose
+ * low page-number bits, which the mask covers, are not zero. */
+static void unaligned_large_page_case(enum cpu_engine e)
+{
+   static const uint32_t even = 0x11111111u, odd = 0x22222222u;
+   struct mips_program p;
+   p.count = 0;
+   write_entry(&p, 12, 0x6000u, ((0x101000u >> 12) << 6) | 7u, ((0x10B000u >> 12) << 6) | 7u, 0x12342000u);
+   emit_li(&p, T1, 0x12340000u);
+   emit(&p, mips_lw(S0, 0x0010, T1));
+   emit(&p, mips_lw(S1, 0x4010, T1));
+   emit_stop(&p);
+   load_handler(0x000, S6);
+   load_handler(0x180, S7);
+   cpu_harness_load(0x100010u, &even, 1);
+   cpu_harness_load(0x108010u, &odd, 1);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s large page: did not stop\n", cpu_engine_names[e]);
+      failures++;
+      return;
+   }
+   check(e, "large page, even half", cpu_harness_gpr(S0), even);
+   check(e, "large page, odd half", cpu_harness_gpr(S1), odd);
+   check(e, "large page: exceptions", cpu_harness_gpr(S6) + cpu_harness_gpr(S7), 0);
+}
+
 /* libultra's osInitialize maps the development board's debugger port (physical
  * 0x80000000) at 0xC0000000, and osSyncPrintf stores there on retail consoles
  * too: Elmo's Number Journey froze when that raised an exception. The loop
@@ -203,6 +231,7 @@ int main(void)
                    UINT64_C(0x400000000DEA6001), UINT64_C(0x000000000DEA6001), 0);
       mod_case(e);
       high_physical_case(e);
+      unaligned_large_page_case(e);
    }
    return failures ? 1 : 0;
 }

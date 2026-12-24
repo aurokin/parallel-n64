@@ -2699,16 +2699,17 @@ static void TLBWrite(unsigned int idx)
    entry.mask = (g_cp0_regs[CP0_PAGEMASK_REG] >> 13) & UINT32_C(0xAAA);
    entry.mask |= entry.mask >> 1;
    
-   entry.start_even = entry.vpn2 << 13;
+   /* The mask takes the low bits of VPN2 and PFN out of the translation. */
+   entry.start_even = (entry.vpn2 & ~(uint32_t)entry.mask) << 13;
    entry.end_even = entry.start_even+
      (entry.mask << 12) + UINT32_C(0xFFF);
-   entry.phys_even = entry.pfn_even << 12;
+   entry.phys_even = (entry.pfn_even & ~(uint32_t)entry.mask) << 12;
    
 
    entry.start_odd = entry.end_even+1;
    entry.end_odd = entry.start_odd+
      (entry.mask << 12) + UINT32_C(0xFFF);
-   entry.phys_odd = entry.pfn_odd << 12;
+   entry.phys_odd = (entry.pfn_odd & ~(uint32_t)entry.mask) << 12;
    
    tlb_write_entry(idx, &entry);
 }

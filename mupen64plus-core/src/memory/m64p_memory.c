@@ -27,6 +27,7 @@
 #include "../main/device.h"
 #include "../main/main.h"
 
+#include "../r4300/cached_interp.h"
 #include "../r4300/new_dynarec/new_dynarec.h"
 #include "../r4300/r4300.h"
 #include "../r4300/r4300_core.h"
@@ -278,6 +279,11 @@ static void write_rdram_repeat(writefn write_word, void *opaque, uint32_t addres
       pos = (pos + span) & 0x7FF;
       left -= span;
    }
+
+   /* The store checks only its own word for decoded code. The fill, all in
+    * one page, may have reached the instructions that run next. */
+   if (r4300emu == CORE_INTERPRETER)
+      code_store_hit(address >> 12);
 }
 
 static void read_nothing(void)

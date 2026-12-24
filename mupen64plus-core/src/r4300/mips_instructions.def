@@ -1222,9 +1222,10 @@ DECLARE_INSTRUCTION(CTC1)
 
 /* COP1 computational operations name their operands through the views of
  * set_fpr_pointers (cp1.c): fs through reg_cop1_fs_simple (S, W) or
- * reg_cop1_double (D, L), ft and fd through reg_cop1_fgr. A 32-bit result
- * clears the upper half of fd (ares fgr_d<f32>, fgr_d<s32>; n64-systemtest
- * cop1 "Upper bits of 32 bit operation"). */
+ * reg_cop1_double (D, L), ft and fd through reg_cop1_fgr. A single result
+ * clears the upper half of fd (n64-systemtest cop1 "Upper bits of 32 bit
+ * operation"); a word result is sign-extended to all of it (Accu64 1805,
+ * 1827, 1828 and 2291, which a console passes). */
 #define COP1_FPR_S(index) ((float*)reg_cop1_fgr[index] + COP1_LO_WORD)
 /* Arithmetic and conversions run the shared implementation (fpu_ops.c); when
  * it reports an exception, the instruction takes FPE and fd is unchanged. */
@@ -1393,8 +1394,7 @@ DECLARE_INSTRUCTION(ROUND_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1407,8 +1407,7 @@ DECLARE_INSTRUCTION(TRUNC_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1421,8 +1420,7 @@ DECLARE_INSTRUCTION(CEIL_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1435,8 +1433,7 @@ DECLARE_INSTRUCTION(FLOOR_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1463,8 +1460,7 @@ DECLARE_INSTRUCTION(CVT_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1868,8 +1864,7 @@ DECLARE_INSTRUCTION(ROUND_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1882,8 +1877,7 @@ DECLARE_INSTRUCTION(TRUNC_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1896,8 +1890,7 @@ DECLARE_INSTRUCTION(CEIL_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1910,8 +1903,7 @@ DECLARE_INSTRUCTION(FLOOR_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1937,8 +1929,7 @@ DECLARE_INSTRUCTION(CVT_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 

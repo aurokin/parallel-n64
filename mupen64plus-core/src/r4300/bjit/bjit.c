@@ -1121,7 +1121,8 @@ static uint64_t fpu_result;
 
 /* The conversions (mips_instructions.def, ROUND_L_D to CVT_D_W) without
  * their CU1 test and exception: fs through reg_cop1_fs_simple for S and W,
- * reg_cop1_double for D and L; a 32-bit result clears fd's upper half. */
+ * reg_cop1_double for D and L; a single result clears fd's upper half, a
+ * word result is sign-extended. */
 static int bjit_fpu_convert(uint32_t op)
 {
    static const enum fpu_round round[4] = { FPU_ROUND_NEAREST, FPU_ROUND_ZERO, FPU_ROUND_UP, FPU_ROUND_DOWN };
@@ -1130,7 +1131,7 @@ static int bjit_fpu_convert(uint32_t op)
    int64_t integer = 0;
    uint64_t wide = 0;
    uint32_t narrow = 0;
-   int ok, to_integer = 0, narrow_result = 0;
+   int ok, narrow_result = 0;
 
    if (function < 32 || function >= 36)
    {
@@ -1139,8 +1140,7 @@ static int bjit_fpu_convert(uint32_t op)
       const int is_long = function >= 36 ? function == 37 : function < 12;
       ok = fmt == 16 ? fpu_to_int_s(*(const uint32_t *)reg_cop1_fs_simple[fs], mode, is_long, &integer)
                      : fpu_to_int_d(*(const uint64_t *)reg_cop1_double[fs], mode, is_long, &integer);
-      to_integer = 1;
-      narrow_result = !is_long;
+      wide = (uint64_t)integer;
    }
    else if (function == 32)   /* CVT.S from D, W or L */
    {
@@ -1155,11 +1155,6 @@ static int bjit_fpu_convert(uint32_t op)
          :             fpu_cvt_d_int(*(const int64_t *)reg_cop1_double[fs], 1, &wide);
    if (!ok)
       return 0;
-   if (to_integer)
-   {
-      if (narrow_result) narrow = (uint32_t)(int32_t)integer;
-      else               wide = (uint64_t)integer;
-   }
    if (narrow_result)
    {
       ((uint32_t *)reg_cop1_fgr[fd])[COP1_LO_WORD] = narrow;

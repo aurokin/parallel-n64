@@ -63,7 +63,7 @@ uint32_t vi_bus_share(const struct vi_controller *vi, mclock_t when, mclock_t *u
     *until = when < vi_from ? vi_from : fetching ? vi_to : when + 1000000000;
     return fetching ? vi_share : 0;
 }
-mclock_t vi_line_start(const struct vi_controller *vi, mclock_t when) { (void)vi; (void)when; return -1; }
+mclock_t vi_line_start(struct vi_controller *vi, mclock_t when) { (void)vi; (void)when; return -1; }
 uint32_t (*cpu_time_bus_wait)(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead);
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }

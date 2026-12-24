@@ -512,6 +512,59 @@ void rsp_slice_event(struct rsp_core *sp)
     rsp_idle_slice_event(sp, 0);
 }
 
+/* Some games with a CIC-6105 start their RSP tasks through boot code that
+ * first asks whether the console is real. The cartridge's IPL3 leaves the RSP
+ * counting how long the CPU takes to load the first megabyte; the first task's
+ * boot code tests that count. If it is right the boot code sets SIG7 and
+ * overwrites its own first instruction in RDRAM so that later tasks look at
+ * SIG7. If it is wrong, later tasks go to a trap that reads DPC_CLOCK.
+ *
+ * With the RSP on the clock the count comes out as on a console. Without it
+ * the RSP runs in no time and the test failed up to version 0.2.0; the failure
+ * stays in RDRAM and in every state saved from such a session. In Jet Force
+ * Gemini the trap leaves 0xc0 in the register that a yielded task writes to
+ * SP_STATUS when it resumes, and only a task on the clock can yield: the task
+ * ends with INTR_BREAK clear, the game waits for an interrupt that never comes
+ * and stops itself.
+ *
+ * So a task on the clock that is about to enter that trap gets what the boot
+ * code itself would have written had it passed. Ocarina of Time fails the same
+ * test, but its trap does not touch that register, so it is left alone. The
+ * trap finds DPC_CLOCK at zero, which it survives: a DPC_CLOCK that runs for
+ * the RSP needs Ocarina passed here too, because the trap then writes to RDRAM
+ * at random. */
+static void pass_failed_console_test(struct rsp_core* sp)
+{
+    enum { ENTRY = 0x1000 / 4, PASSED = 0x10f0 / 4, TASK_BOOT_CODE = 0xfc8 / 4 };
+    /* The two first instructions the boot code chooses between, then the SIG7
+     * test and the trap up to where every task goes on. */
+    static const uint32_t choice_and_trap[] = {
+        0x08000440, 0x8c11ffc4,                         /* passed: go to 0x1100 */
+        0x08000443, 0x8c11ffc4,                         /* failed: go to 0x110c */
+        0x40102000, 0x32104000, 0x16000008,             /* 0x1100: SIG7? */
+        0x40106000, 0x32011fff, 0x14200003, 0x3201007f, /* 0x110c: DPC_CLOCK */
+        0x40904800, 0x340200c0,                         /* v0 = 0xc0 */
+        0x1020ffeb, 0x00100882, 0x00118f80, 0x06310005
+    };
+    uint32_t boot = sp->mem[TASK_BOOT_CODE] & 0x7ffff8;
+    uint32_t *stored = &sp->ri->rdram.dram[boot / 4];
+
+    if (sp->mem[ENTRY] != choice_and_trap[2] || sp->mem[ENTRY + 1] != choice_and_trap[3] ||
+        memcmp(&sp->mem[PASSED], choice_and_trap, sizeof choice_and_trap) != 0)
+        return;
+
+    if (stored[0] == sp->mem[ENTRY] && stored[1] == sp->mem[ENTRY + 1])
+    {
+        rsp_before_dram_write(boot, 8);
+        stored[0] = sp->mem[PASSED];
+        stored[1] = sp->mem[PASSED + 1];
+    }
+    sp->mem[ENTRY]     = sp->mem[PASSED];
+    sp->mem[ENTRY + 1] = sp->mem[PASSED + 1];
+    if (rsp.imemChanged) rsp.imemChanged();
+    sp->regs[SP_STATUS_REG] |= SP_STATUS_SIG7;
+}
+
 void do_SP_Task(struct rsp_core* sp)
 {
     uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
@@ -521,6 +574,7 @@ void do_SP_Task(struct rsp_core* sp)
 
     if (sp->timeslice) {
         if (!sp->active) {
+            pass_failed_console_test(sp);
             sp->graphics = task_type == 1;
             if (sp->graphics) {
                 unprotect_framebuffers(sp->dp);

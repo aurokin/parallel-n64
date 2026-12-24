@@ -129,6 +129,52 @@ static void reset(void)
     ROM_PARAMS.rdp_field_floor = 0;
 }
 
+/* Boot code whose console test has failed, as a state from default play holds
+ * it: the task enters the DPC_CLOCK trap, which sets the register a resumed
+ * task writes to SP_STATUS. */
+static uint32_t rdram[0x100];
+static void load_failed_boot_code(void)
+{
+    static const uint32_t choice_and_trap[] = {
+        0x08000440, 0x8c11ffc4, 0x08000443, 0x8c11ffc4, 0x40102000, 0x32104000,
+        0x16000008, 0x40106000, 0x32011fff, 0x14200003, 0x3201007f, 0x40904800,
+        0x340200c0, 0x1020ffeb, 0x00100882, 0x00118f80, 0x06310005
+    };
+    uint32_t *imem = &g_dev.sp.mem[0x1000 / 4];
+    memset(rdram, 0, sizeof rdram);
+    g_dev.ri.rdram.dram = rdram;
+    memcpy(imem, &choice_and_trap[2], 8);
+    memcpy(&imem[0xf0 / 4], choice_and_trap, sizeof choice_and_trap);
+    g_dev.sp.mem[0xfc8 / 4] = 0x200;
+    memcpy(&rdram[0x200 / 4], imem, 0x180);
+}
+
+static void test_task_on_the_clock_skips_the_failed_console_trap(void)
+{
+    const uint32_t passed = 0x08000440, failed = 0x08000443;
+
+    for (int slice = 0; slice < 2; ++slice) {
+        reset();
+        g_dev.sp.timeslice = slice;
+        load_failed_boot_code();
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(g_dev.sp.mem[0x1000 / 4] == (slice ? passed : failed));
+        assert(rdram[0x200 / 4] == (slice ? passed : failed));
+        assert(!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_SIG7) == !slice);
+    }
+
+    /* Any other boot code runs as it is. */
+    for (uint32_t word = 0xf0 / 4; word < 0x134 / 4; ++word) {
+        reset();
+        g_dev.sp.timeslice = 1;
+        load_failed_boot_code();
+        g_dev.sp.mem[0x1000 / 4 + word] ^= 1;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(g_dev.sp.mem[0x1000 / 4] == failed && rdram[0x200 / 4] == failed);
+        assert(!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_SIG7));
+    }
+}
+
 static void fire_completion(void)
 {
     assert(get_next_event_type() == SP_INT);
@@ -516,5 +562,6 @@ int main(void)
         assert(!(g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_SP));
         assert(!has_interrupt_event(SP_INT) && !has_interrupt_event(RSP_SLICE_INT));
     }
+    test_task_on_the_clock_skips_the_failed_console_trap();
     return 0;
 }

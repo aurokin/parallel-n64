@@ -214,9 +214,6 @@ but at the cost of lots of added complexity and it wouldn't be quite correct any
 - Alpha testing in 2-cycle mode reads combined alpha from next pixel in reference.
   Just doing alpha testing in first cycle on current pixel is good enough.
   If this is correct hardware behavior, I consider this a hardware bug.
-- Reading Texel1 in cycle 1 of 2-cycle mode reads the Texel0 from next pixel.
-  In the few cases I've seen this, the rendered output is slightly buggy, but it's hardly visible in motion.
-  The workaround is just to read Texel0 from current pixel which still renders fine.
 
 ### vi-conformance
 

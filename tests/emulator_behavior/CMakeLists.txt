@@ -756,6 +756,13 @@ add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe.8x COMMAND emu_unit_tex_rect
 set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
   ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
 
+# The texels of the second combiner cycle through the real renderer, on lavapipe
+# only: TEXEL1 is the next pixel's TEXEL0. Skips without lavapipe.
+add_executable(emu_unit_second_cycle_texels_lavapipe_test emu_unit_second_cycle_texels_lavapipe_test.cpp)
+target_link_libraries(emu_unit_second_cycle_texels_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.second_cycle_texels_lavapipe COMMAND emu_unit_second_cycle_texels_lavapipe_test)
+set_tests_properties(emu.unit.second_cycle_texels_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 # The footprint clamp of upscaled, replaced texture rectangles through the real
 # renderer, on lavapipe only: no replacement tap past the native footprint at
 # 2x and 4x, pack-off and 1x images pinned. Skips without lavapipe.

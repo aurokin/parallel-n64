@@ -34,6 +34,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   them above 1x, such as the portraits in F-Zero X.
 - **Above 1x**, small sprites keep all their pixels. Stars, such as those in the
   night sky of Majora's Mask, were missing a column or a row or were not drawn.
+  Bars that games draw as plain shapes, such as the gauge in Pilotwings 64, meet
+  their frame without a gap.
 
 **Which file**
 

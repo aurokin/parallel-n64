@@ -5,7 +5,7 @@
   2026-12-20 (section 5 step 2, `disabled` narrowed), 2026-12-21 (section 5
   step 3: the seam check fails, so unsnapping stays an opt-in), 2026-12-22
   (the shipped factor is chosen by device) and 2026-12-24 (snapped draws take
-  the native span)
+  the native span; flat screen triangles end on native pixels)
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`. Paths under the
@@ -709,3 +709,48 @@ Accurate. It becomes `auto`, resolved once when the renderer starts:
 - **Check.** `emu.unit.tex_rect_copy_snap_lavapipe` compares 2x and 4x with the
   pinned 1x image for 1- and 2-cycle anti-aliased rectangles, flipped ones and
   ones thinner than a pixel.
+
+## Amendment (2026-12-24): flat screen triangles end on native pixels
+
+- **The fault.** Games also draw bars and panels as two right triangles whose
+  legs run along the screen axes, with corners at quarter pixels. Without
+  anti-aliasing the hardware draws a pixel when its first sample is covered, and
+  draws it whole, so a right or bottom edge reaches the end of its pixel. Above
+  1x the rectangles beside such a bar stay on the native grid (section 5), but
+  the triangles ended at their fractional corner and left a strip of background
+  up to three quarters of a native pixel wide.
+- **The rule.** Above 1x such a triangle also fills the rest of the native
+  pixels in its right column and bottom row, but only of those whose first
+  sample it covers itself. The span setup finds them with the native pass's own
+  arithmetic. Two triangles that form a bar fill its whole edge between them. One
+  drawn alone, such as the head of an arrow, gets nothing the console does not
+  draw: filling its whole box would cut its tip off square. On a native line
+  whose right column it draws, it is filled from its slanted edge to the end of
+  that column. With a slope of several pixels per line, that line of a single half
+  looks as it does at 1x.
+- **Edges only move outwards.** A left or top edge between pixels starts one
+  native pixel later at 1x. Moving it in would open a gap to a neighbour that
+  shares the edge and is not selected. So the result is not the 1x image scaled:
+  left and top edges keep their upscaled position.
+- **Which draws.** `P/rdp_screen_triangle_policy.hpp` selects them from the
+  command and the modes: one horizontal, one vertical and one slanted side, 1-
+  or 2-cycle, and nothing the added part could show wrongly: no anti-aliasing,
+  texture, alpha test, depth test or update, no blending with the picture, and
+  no shade that changes (it would run on past its last value and wrap).
+- **Not solved: a neighbour that is not selected** and starts at the bar's
+  right or bottom edge. Both draw the pixels that the bar now fills. If the
+  neighbour is see-through and drawn later, it blends with the bar there instead
+  of the background. If it is drawn before the bar, it loses up to three quarters
+  of a native pixel, which can be most of a thin line. At 1x the bar owns those
+  pixels too, in both cases.
+- **Not solved: the top corner of a few bars about a pixel wide.** If the top
+  edge lies between lines, the strip beside the rows above the first whole line
+  can stay empty, because no half both draws the right column at 1x and reaches it
+  in those rows. 1x does not draw these rows at all.
+- **Scope.** All other triangles keep the upscaled grid. 1x does not evaluate
+  the rule.
+- **Check.** `emu.unit.rdp_screen_triangle_policy` (the selection) and
+  `emu.unit.screen_triangle_footprint_lavapipe`: edges at 2x and 4x, and at 8x in
+  the heavy tier; bars beside other shapes without a gap; single halves against
+  1x; and anti-aliased, blended, shaded, textured and very thin bars that do not
+  change.

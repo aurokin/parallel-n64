@@ -44,16 +44,20 @@ enum TriangleSetupFlagBits
 using TriangleSetupFlags = uint8_t;
 
 // TriangleSetup::tile holds the tile index (bits 0-2) and the max LOD level
-// (bits 3-5). TriangleSetupFlags has no spare bit, so hi-res replacement uses
-// bits 6 and 7 of tile; only queued setups of draws with an attached
-// replacement provider carry them. Both rasterizers mask them out of the LOD level.
-// Bit 7 marks a texture rectangle for replacement sampling.
+// (bits 3-5). TriangleSetupFlags has no spare bit, so bits 6 and 7 of tile mark
+// queued setups. Both rasterizers mask them out of the LOD level.
+// Bit 7 marks a texture rectangle for replacement sampling; only draws with an
+// attached replacement provider carry it.
 static constexpr uint8_t TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT = 1u << 7;
-// Bit 6 marks a texture rectangle whose snap was lifted for its replacement:
+// Bit 6 beside it marks a texture rectangle whose snap was lifted for its replacement:
 // it covers the native pixels its snapped draw covers, and only takes its
 // texels per upscaled sample (rdp_hires_tex_rect_policy.hpp). Only upscaled
 // passes read it; the native pass writes RDRAM (ADR-0020).
 static constexpr uint8_t TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT = 1u << 6;
+// Bit 6 without bit 7 marks half of a bar or panel drawn as two triangles: in
+// upscaled passes it fills the native pixels of its right and bottom edge that
+// it draws at 1x (rdp_screen_triangle_policy.hpp).
+static constexpr uint8_t TRIANGLE_SETUP_TILE_NATIVE_FOOTPRINT_BIT = 1u << 6;
 
 enum StaticRasterizationFlagBits
 {

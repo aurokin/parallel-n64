@@ -84,6 +84,21 @@ ivec4 interpolate_snapped(ivec4 dvalue, int dy)
     return dy_shifted * dvalue + dy_masked * (dvalue >> SCALING_LOG2);
 }
 
+// The native columns [x, y) whose first sample a triangle covers on a native
+// line, given by its first sub-row: what the native pass draws without
+// anti-aliasing. No column is left where x >= y.
+ivec2 native_columns(TriangleSetup setup, int sub_row, bool flip)
+{
+    int yh_base = int(setup.yh) & ~(SUBPIXELS - 1);
+    int xh = setup.xh + (sub_row - yh_base) * setup.dxhdy;
+    int xl = sub_row < int(setup.ym) ? setup.xm + (sub_row - yh_base) * setup.dxmdy :
+                                       setup.xl + (sub_row - int(setup.ym)) * setup.dxldy;
+    ivec2 x = quantize_x(ivec4(xh, xl, 0, 0)).xy;
+    if (!flip)
+        x = x.yx;
+    return (x + 7) >> 3;
+}
+
 void main()
 {
     ivec3 job_indices = ivec3(texelFetch(uInterpolationJobs, int(gl_WorkGroupID.x)).xyz);
@@ -163,7 +178,7 @@ void main()
     bool snapped = SCALING_FACTOR > 1 &&
         (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0;
     bool native_span = snapped || (SCALING_FACTOR > 1 &&
-        (int(setup.tile) & TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT) != 0);
+        setup_tile_is_lifted_rectangle(uint(setup.tile)));
     int span_scaling_log2 = native_span ? 0 : SCALING_LOG2;
     int span_scaling = 1 << span_scaling_log2;
     int span_y = y >> (SCALING_LOG2 - span_scaling_log2);
@@ -177,7 +192,14 @@ void main()
     int y_sub = int(span_y * SUBPIXELS);
     ivec4 y_subs = y_sub + ivec4(0, 1, 2, 3);
     int ylo = max(setup.yh, scissor.ylo) * span_scaling;
-    int yhi = min(setup.yl, scissor.yhi) * span_scaling;
+    int yl = int(setup.yl);
+
+    // Half of a bar or panel drawn as two triangles also has the rows down to
+    // the end of its last native line (rdp_screen_triangle_policy.hpp).
+    bool native_footprint = SCALING_FACTOR > 1 && setup_tile_is_native_footprint(uint(setup.tile));
+    if (native_footprint)
+        yl = (yl + 3) & ~3;
+    int yhi = min(yl, scissor.yhi) * span_scaling;
 
     bvec4 clip_lo_y = lessThan(y_subs, ivec4(ylo));
     bvec4 clip_hi_y = greaterThanEqual(y_subs, ivec4(yhi));
@@ -209,6 +231,47 @@ void main()
     {
         xleft = xl_shifted;
         xright = xh_shifted;
+    }
+
+    if (native_footprint)
+    {
+        // The half's box in 1/8 native pixels. The slanted side meets the
+        // horizontal one at its corner. Vertices lie on quarter pixels, the edge
+        // walk reaches them with a rounding error.
+        bool major_vertical = setup.dxhdy == 0;
+        bool flat_top = setup.ym == setup.yh;
+        int corner_y = int(flat_top ? setup.yh : setup.yl) - (int(setup.yh) & ~(SUBPIXELS - 1));
+        int corner = !major_vertical ? setup.xh + corner_y * setup.dxhdy :
+                     flat_top ? setup.xl : setup.xm + corner_y * setup.dxmdy;
+        corner = ((corner + (1 << 12)) >> 13) << 1;
+        int vertical = quantize_x(ivec4(major_vertical ? setup.xh : flat_top ? setup.xl : setup.xm)).x;
+        int box_left = min(corner, vertical);
+        int box_right = max(corner, vertical);
+
+        // The columns this half draws at 1x on this native line. Rows above the
+        // first whole line of the shape go with that line.
+        int native_row = (y >> SCALING_LOG2) * SUBPIXELS;
+        int first_row = max(native_row, (int(setup.yh) + SUBPIXELS - 1) & ~(SUBPIXELS - 1));
+        ivec2 columns = first_row < int(setup.yl) ? native_columns(setup, first_row, flip) : ivec2(0);
+
+        // The right edge goes to the end of its native pixel where this half draws
+        // that pixel. All rows of that native line do, also those where a slanted
+        // edge has left the pixel: a line has one span, and the other half of a bar
+        // cannot know that this one is there. The rows above the first whole line
+        // only do where the span reaches the pixel, but for a rounding error.
+        int last_column = ((box_right + 7) >> 3) - 1;
+        ivec4 column_start = ivec4(last_column * (8 * SCALING_FACTOR));
+        bool draws_last = (box_right & 7) != 0 && columns.x <= last_column && last_column < columns.y;
+        bvec4 extend = bvec4(uvec4(draws_last) & (uvec4(first_row == native_row) | uvec4(greaterThanEqual(xright, column_start - 1))));
+        xright = mix(xright, column_start + 8 * SCALING_FACTOR, extend);
+
+        // The added rows are the native pixels this half draws, from the box's own left edge.
+        bvec4 added = greaterThanEqual(y_subs, ivec4(int(setup.yl) * SCALING_FACTOR));
+        int added_left = columns.x == (box_left + 7) >> 3 ? box_left : columns.x * 8;
+        // Without a column the line is invalid.
+        ivec2 added_span = columns.x < columns.y ? ivec2(added_left, columns.y * 8) : ivec2(8, 0);
+        xleft = mix(xleft, ivec4(added_span.x * SCALING_FACTOR), added);
+        xright = mix(xright, ivec4(added_span.y * SCALING_FACTOR), added);
     }
 
     bvec4 invalid_line = greaterThan(xleft >> 1, xright >> 1);

@@ -221,7 +221,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	// sample, but the coverage of its native pixel (span_setup.comp).
 	int coverage_grid_log2 = shade_grid_log2;
 	if (SCALING_FACTOR > 1 &&
-	    (int(triangle_setup.elems[primitive_index].tile) & TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT) != 0)
+	    setup_tile_is_lifted_rectangle(uint(triangle_setup.elems[primitive_index].tile)))
 		coverage_grid_log2 = SCALING_LOG2;
 	int coverage = compute_coverage(u16x4(uvec4(span_setup.xleft) >> coverage_grid_log2),
 	                                u16x4(uvec4(span_setup.xright) >> coverage_grid_log2),

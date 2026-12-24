@@ -777,6 +777,18 @@ target_link_libraries(emu_unit_tex_rect_copy_bleed_lavapipe_test PRIVATE emu_par
 add_test(NAME emu.unit.tex_rect_copy_bleed_lavapipe COMMAND emu_unit_tex_rect_copy_bleed_lavapipe_test)
 set_tests_properties(emu.unit.tex_rect_copy_bleed_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
+# Bars and panels drawn as flat triangle pairs cover whole native pixels above
+# 1x (rdp_screen_triangle_policy.hpp). Lavapipe only; skips without it.
+add_executable(emu_unit_screen_triangle_footprint_lavapipe_test emu_unit_screen_triangle_footprint_lavapipe_test.cpp)
+target_link_libraries(emu_unit_screen_triangle_footprint_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.screen_triangle_footprint_lavapipe COMMAND emu_unit_screen_triangle_footprint_lavapipe_test)
+set_tests_properties(emu.unit.screen_triangle_footprint_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+# 8x needs more than the default suite's 4 GB cap on lavapipe: the heavy tier runs it,
+# with the test-only upscaling fit override so lavapipe keeps 8x.
+add_test(NAME emu.unit.screen_triangle_footprint_lavapipe.8x COMMAND emu_unit_screen_triangle_footprint_lavapipe_test --scales 8)
+set_tests_properties(emu.unit.screen_triangle_footprint_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
+  ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
+
 # Snapped texture rectangles (copy mode with fractional edges, 1- and 2-cycle
 # controls) at 2x and 4x equal 1x scaled, and 1x RDRAM is pinned; with
 # native-tex-rect off, the copy-mode and flip ones still do. Lavapipe only;
@@ -1137,6 +1149,16 @@ target_include_directories(emu_unit_rdp_tex_rect_policy_test PRIVATE
 )
 target_compile_features(emu_unit_rdp_tex_rect_policy_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_tex_rect_policy COMMAND emu_unit_rdp_tex_rect_policy_test)
+
+add_executable(emu_unit_rdp_screen_triangle_policy_test
+  emu_unit_rdp_screen_triangle_policy_test.cpp
+)
+target_include_directories(emu_unit_rdp_screen_triangle_policy_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+)
+target_compile_features(emu_unit_rdp_screen_triangle_policy_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.rdp_screen_triangle_policy COMMAND emu_unit_rdp_screen_triangle_policy_test)
 
 add_executable(emu_unit_command_ring_policy_test
   emu_unit_command_ring_policy_test.cpp

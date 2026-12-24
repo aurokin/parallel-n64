@@ -24,6 +24,7 @@
 #include "rdp_renderer.hpp"
 #include "rdp_device.hpp"
 #include "rdp_device_capability_policy.hpp"
+#include "rdp_screen_triangle_policy.hpp"
 #include "logging.hpp"
 #include "bitops.hpp"
 #include "luts.hpp"
@@ -1290,7 +1291,7 @@ static std::pair<int32_t, int32_t> interpolate_x(const TriangleSetup &setup, int
 	return { clamp_int32(xleft), clamp_int32(xright) };
 }
 
-unsigned Renderer::compute_conservative_max_num_tiles(const TriangleSetup &setup) const
+unsigned Renderer::compute_conservative_max_num_tiles(const TriangleSetup &setup, bool native_footprint) const
 {
 	if (setup.yl <= setup.yh)
 		return 0;
@@ -1333,6 +1334,14 @@ unsigned Renderer::compute_conservative_max_num_tiles(const TriangleSetup &setup
 
 	auto start_x = std::min(std::min(upper.first, lower.first), std::min(mid.first, mid1.first));
 	auto end_x = std::max(std::max(upper.second, lower.second), std::max(mid.second, mid1.second));
+
+	// The added part of a bar half stays in the native pixels its edges lie in,
+	// and in the one to the left of an edge on a pixel boundary.
+	if (native_footprint)
+	{
+		start_x = (start_x - 1) & ~(scaling - 1);
+		end_x |= scaling - 1;
+	}
 
 	auto max_range_x = std::max(std::abs(start_x), std::abs(end_x));
 	// Effective X range is [-2048, 2047], but just make it [-2047, 2047] to match binning shader.
@@ -1783,7 +1792,16 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 	fixup_triangle_setup(setup);
 
-	unsigned num_tiles = compute_conservative_max_num_tiles(setup);
+	const auto &raster_state = stream.static_raster_state;
+	const bool native_footprint =
+			caps.upscaling > 1 && draw_class == HiresDrawClass::Primitive &&
+			detail::screen_triangle_has_native_footprint(setup, attr, raster_state.flags,
+			                                             combiner_uses_texel0(raster_state) ||
+			                                             combiner_uses_texel1(raster_state) ||
+			                                             combiner_uses_pipelined_texel1(raster_state),
+			                                             stream.depth_blend_state);
+
+	unsigned num_tiles = compute_conservative_max_num_tiles(setup, native_footprint);
 
 #if 0
 	// Don't exit early, throws off seeding of noise channels.
@@ -1797,6 +1815,8 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 	update_deduced_height(setup);
 	stream.span_info_offsets.add(allocate_span_jobs(setup));
 	stream.triangle_setup.add(setup);
+	if (native_footprint)
+		stream.triangle_setup.last().tile |= TRIANGLE_SETUP_TILE_NATIVE_FOOTPRINT_BIT;
 
 	if (constants.use_prim_depth)
 	{

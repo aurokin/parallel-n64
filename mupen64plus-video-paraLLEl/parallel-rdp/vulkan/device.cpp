@@ -1638,9 +1638,28 @@ void Device::emit_queue_signals(Helper::BatchComposer &composer,
 
 VkResult Device::queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence fence)
 {
+	// Nothing would signal the fence and the semaphores of a submission that the
+	// driver refused, and whoever waits for them would wait forever. So it is
+	// submitted again without its commands, which needs hardly any memory.
+	const auto is_refused = [](VkResult result) {
+		if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
+			return false;
+		LOGE("vkQueueSubmit2 failed (code: %d), its commands are left out.\n", int(result));
+		return true;
+	};
+
 	if (ext.vk13_features.synchronization2)
 	{
-		return table->vkQueueSubmit2(queue, count, submits, fence);
+		const auto result = table->vkQueueSubmit2(queue, count, submits, fence);
+		if (!is_refused(result))
+			return result;
+		Util::SmallVector<VkSubmitInfo2> empty;
+		for (uint32_t i = 0; i < count; i++)
+		{
+			empty.push_back(submits[i]);
+			empty.back().commandBufferInfoCount = 0;
+		}
+		return table->vkQueueSubmit2(queue, count, empty.data(), fence);
 	}
 	else
 	{
@@ -1698,7 +1717,13 @@ VkResult Device::queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo2
 				timeline.pWaitSemaphoreValues = wait_values.data();
 			}
 
-			auto result = table->vkQueueSubmit(queue, 1, &sub, submit_index + 1 == count ? fence : VK_NULL_HANDLE);
+			const VkFence last_fence = submit_index + 1 == count ? fence : VK_NULL_HANDLE;
+			auto result = table->vkQueueSubmit(queue, 1, &sub, last_fence);
+			if (is_refused(result))
+			{
+				sub.commandBufferCount = 0;
+				result = table->vkQueueSubmit(queue, 1, &sub, last_fence);
+			}
 			if (result != VK_SUCCESS)
 				return result;
 		}
@@ -1836,9 +1861,8 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 		data.need_fence = true;
 }
 
-// Nothing will signal the timeline value of a submission that the driver
-// refused, and whoever waits for it would wait forever. Once the work before
-// it is done, signal it from the host, as if the submission had been empty.
+// The driver refused a submission even without its commands (queue_submit).
+// Once the work before it is done, signal its timeline value from the host.
 // On a lost device every wait returns anyway.
 void Device::signal_refused_submission(VkSemaphore timeline, uint64_t value)
 {

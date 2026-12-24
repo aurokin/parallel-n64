@@ -10,7 +10,8 @@
 //  - no memory can be had at all while the game draws: the frames are wrong,
 //    and right again once there is some;
 //  - the block that is kept for that time does not stay in use after it;
-//  - the driver refuses a submission: a wait for the work after it returns.
+//  - the driver refuses a submission: a wait for the work after it returns,
+//    with timeline semaphores and with fences.
 // Exit 0 on success, 1 on any failure, 77 without lavapipe.
 #include "rdp_device.hpp"
 #include "context.hpp"
@@ -46,12 +47,15 @@ void check(bool ok, const std::string &what)
 // How many calls still reach the driver.
 std::atomic_int allocations{NEVER}, images{NEVER}, buffers{NEVER}, submissions{NEVER};
 std::atomic_uint refused{0};
+int refusals = 1;
+bool hide_timeline_semaphores = false;
 PFN_vkGetInstanceProcAddr real_instance_proc_addr;
 PFN_vkGetDeviceProcAddr real_device_proc_addr;
 PFN_vkAllocateMemory real_allocate;
 PFN_vkCreateImage real_create_image;
 PFN_vkCreateBuffer real_create_buffer;
 PFN_vkQueueSubmit2 real_submit;
+PFN_vkGetPhysicalDeviceFeatures2 real_features;
 
 VKAPI_ATTR VkResult VKAPI_CALL allocate(VkDevice device, const VkMemoryAllocateInfo *info, const VkAllocationCallbacks *callbacks, VkDeviceMemory *memory)
 {
@@ -70,13 +74,23 @@ VKAPI_ATTR VkResult VKAPI_CALL create_buffer(VkDevice device, const VkBufferCrea
 
 VKAPI_ATTR VkResult VKAPI_CALL submit(VkQueue queue, uint32_t count, const VkSubmitInfo2 *infos, VkFence fence)
 {
-	// One refusal, then the driver goes on.
-	if (submissions-- == 0)
+	// So many refusals, then the driver goes on.
+	const int left = submissions--;
+	if (left <= 0 && left > -refusals)
 	{
 		refused++;
 		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 	}
 	return real_submit(queue, count, infos, fence);
+}
+
+VKAPI_ATTR void VKAPI_CALL get_features(VkPhysicalDevice gpu, VkPhysicalDeviceFeatures2 *features)
+{
+	real_features(gpu, features);
+	if (hide_timeline_semaphores)
+		for (auto *s = reinterpret_cast<VkBaseOutStructure *>(features); s; s = s->pNext)
+			if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+				reinterpret_cast<VkPhysicalDeviceVulkan12Features *>(s)->timelineSemaphore = VK_FALSE;
 }
 
 template <typename Function>
@@ -103,6 +117,8 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL device_proc_addr(VkDevice device, const
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL instance_proc_addr(VkInstance instance, const char *name)
 {
 	const auto function = real_instance_proc_addr(instance, name);
+	if (!strcmp(name, "vkGetPhysicalDeviceFeatures2") || !strcmp(name, "vkGetPhysicalDeviceFeatures2KHR"))
+		return function ? wrap(function, real_features, &get_features) : nullptr;
 	return strcmp(name, "vkGetDeviceProcAddr") ? function : wrap(function, real_device_proc_addr, &device_proc_addr);
 }
 
@@ -310,13 +326,17 @@ void test_reserved_block_is_not_recycled()
 	pool.reset();
 }
 
-void test_refused_submission()
+void test_refused_submission(bool timeline_semaphores, int in_a_row)
 {
+	refusals = in_a_row;
+	hide_timeline_semaphores = !timeline_semaphores;
 	for (int accepted = 0; accepted < 4; accepted++)
 	{
 		Rig rig;
 		if (!rig.init_device())
 			return check(false, "no second device");
+		check(bool(rig.device.get_device_features().vk12_features.timelineSemaphore) == timeline_semaphores,
+		      "timeline semaphores are not as asked for");
 		rig.init_processor(0);
 		rig.draw();
 		rig.cp->wait_for_timeline(rig.cp->signal_timeline());
@@ -332,7 +352,7 @@ void test_refused_submission()
 			rig.cp->begin_frame_context();
 		}
 		submissions = NEVER;
-		check(refused == before + 1, "no submission was refused");
+		check(refused == before + unsigned(in_a_row), "another number of submissions was refused");
 	}
 }
 } // namespace
@@ -377,7 +397,10 @@ int main()
 	test_no_memory_while_drawing();
 	test_reserved_block_is_not_recycled();
 	alarm(60);
-	test_refused_submission();
+	test_refused_submission(true, 1);
+	test_refused_submission(false, 1);
+	// Refused without its commands, too: the host signals the timeline.
+	test_refused_submission(true, 2);
 
 	printf("driver failures: %u failures\n", failures);
 	return failures ? 1 : 0;

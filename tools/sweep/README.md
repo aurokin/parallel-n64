@@ -155,6 +155,29 @@ pass is ignored.
 to retained records and starts no session. It exits 1 when a passing run in
 `RUN_DIR` stalled and 2 when nothing could be compared.
 
+### Games that stop
+
+A game can stop for good in the middle of play and still pass: the default
+pattern has eight captures, and `frozen` needs five alike.
+[`check_pictures.py`](check_pictures.py) uses the core's own count instead, the
+`Pictures:` line in its log (`vi_controller.h`). A run stands still when its last
+new picture came at least 300 fields before the end. Many of those games wait at a
+menu, so an earlier release decides. Only they need it to run:
+
+```sh
+PARALLEL_N64_ACCURATE_TIMING_OVERRIDE=enabled python3 tools/sweep/run.py ... \
+  --input tools/sweep/patterns/play.json --out RESULTS/new
+python3 tools/sweep/check_pictures.py RESULTS/new --roms-out still.txt
+# The same command with --roms still.txt, the earlier core and --out RESULTS/old, then
+python3 tools/sweep/check_pictures.py RESULTS/new --reference RESULTS/old
+```
+
+The earlier core must log the line too; releases up to 0.2.0 do not. The count
+cannot see a game that draws into the buffer on screen, and the summary says how
+many of those there were.
+On December 24 this found Nintama Rantarou 64 stopped at N64 speed from field
+2,359, where the core before it went on.
+
 ## Input
 
 [`patterns/default.json`](patterns/default.json) runs 4800 frames, with a
@@ -182,6 +205,10 @@ Choices behind the pattern:
 Input names map to RetroPad state through the standard mupen64plus libretro
 mapping (A = RetroPad B, B = RetroPad Y, Z = L2, C buttons = right stick). A
 core that remaps controls per game can differ.
+
+[`patterns/play.json`](patterns/play.json) is for finding games that stop during
+play: two Start and A pairs, then a press every 30 frames from frame 2400, mostly
+directions, drawn once at random and the same for every game.
 
 A ROM that needs other input gets a file `<rom sha256>.json` with the same
 schema in [`overrides`](overrides), or in the directory `--input-overrides`

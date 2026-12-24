@@ -1405,6 +1405,10 @@ void retro_unload_game(void)
              idle_yield_enabled ? "on" : "off",
              (unsigned long long)idle_yield_stats.probes, (unsigned long long)idle_yield_stats.qualified,
              (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.count);
+    /* What tools/sweep/check_pictures.py reads to find a game that has stopped. */
+    if (log_cb)
+       log_cb(RETRO_LOG_INFO, "Pictures: %u new in %u fields, the last at field %u; at most %u fields between two.\n",
+             vi_pictures.count, vi_pictures.fields, vi_pictures.last, vi_pictures.longest);
     /* Always, for the same reason; see struct guest_fault_stats. */
     if (log_cb)
        log_cb(guest_faults.fpu + guest_faults.address_error + guest_faults.reserved_instruction ? RETRO_LOG_WARN : RETRO_LOG_INFO,

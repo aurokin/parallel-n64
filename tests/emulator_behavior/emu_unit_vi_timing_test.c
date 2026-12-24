@@ -101,8 +101,29 @@ static void fallback_reads(void)
     expect("unconfigured field fallback", vi.delay, 500000);
 }
 
+/* A new picture is another frame buffer, not the other field of the same one. */
+static void counts_new_pictures(void)
+{
+    static const uint32_t origins[] = {0x100280, 0x100500, 0x100280, 0x200280, 0x200500, 0x200280, 0x200500, 0x100280, 0x100500};
+    struct vi_controller vi = {0};
+    unsigned i;
+    init_vi(&vi, 48681812, 60, NULL);
+    poweron_vi(&vi);
+    for (i = 0; i < sizeof origins / sizeof origins[0]; ++i) {
+        vi.regs[VI_ORIGIN_REG] = origins[i];
+        vi_vertical_interrupt_event(&vi);
+    }
+    expect("fields", vi_pictures.fields, 9);
+    expect("new pictures", vi_pictures.count, 3);
+    expect("last new picture", vi_pictures.last, 8);
+    expect("longest wait", vi_pictures.longest, 4);
+    poweron_vi(&vi);
+    expect("power-on starts again", vi_pictures.fields, 0);
+}
+
 int main(void)
 {
+    counts_new_pictures();
     /* Exotica programs 525 briefly, then 524 during boot. */
     check_timing(48681812, 60, 525, 1, 0, 1542, 811092);
     check_timing(48681812, 60, 524, 1, 0, 1545, 811125);

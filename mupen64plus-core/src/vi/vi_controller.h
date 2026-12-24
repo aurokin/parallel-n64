@@ -114,6 +114,20 @@ uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* u
 /* Starts the VI's events after power-on or a reset that emptied the queue. */
 void vi_restart(struct vi_controller* vi);
 
+/* How the shown picture has moved since power-on, for the log. A picture is new
+ * when a field starts from another frame buffer: an interlaced game moves the
+ * origin by a line or two between fields, which is less than NEW_PICTURE. A game
+ * that draws into the buffer on screen has no new pictures by this measure. */
+struct vi_pictures
+{
+    uint32_t origin;  /* VI_ORIGIN at the last field */
+    uint32_t fields;  /* since power-on */
+    uint32_t count;   /* new pictures */
+    uint32_t last;    /* field of the last new picture */
+    uint32_t longest; /* most fields from one new picture to the next */
+};
+extern struct vi_pictures vi_pictures;
+
 /* Handles the VI event. Returns whether a field ended, which is when the
  * frontend takes the frame. */
 int vi_vertical_interrupt_event(struct vi_controller* vi);

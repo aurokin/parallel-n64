@@ -83,8 +83,28 @@ unsigned int vi_expected_refresh_rate_from_tv_standard(m64p_system_type tv_stand
 }
 
 /* Initializes the VI. */
+struct vi_pictures vi_pictures;
+
+static void count_picture(const struct vi_controller* vi)
+{
+   enum { NEW_PICTURE = 0x2000 }; /* bytes */
+   struct vi_pictures *p = &vi_pictures;
+   const uint32_t origin = vi->regs[VI_ORIGIN_REG] & 0xffffff;
+
+   p->fields++;
+   if ((origin > p->origin ? origin - p->origin : p->origin - origin) >= NEW_PICTURE)
+   {
+      if (p->count && p->fields - p->last > p->longest)
+         p->longest = p->fields - p->last;
+      p->count++;
+      p->last = p->fields;
+   }
+   p->origin = origin;
+}
+
 void poweron_vi(struct vi_controller* vi)
 {
+   memset(&vi_pictures, 0, sizeof vi_pictures);
    memset(vi->regs, 0, VI_REGS_COUNT*sizeof(uint32_t));
 
    memset(&vi->raster, 0, sizeof(vi->raster));
@@ -593,6 +613,7 @@ int vi_vertical_interrupt_event(struct vi_controller* vi)
 
       if (field_ended)
       {
+         count_picture(vi);
          gfx.updateScreen();
 
          /* allow main module to do things on VI event */
@@ -603,6 +624,7 @@ int vi_vertical_interrupt_event(struct vi_controller* vi)
       return field_ended;
    }
 
+   count_picture(vi);
    gfx.updateScreen();
 
    CPU_TIMING_VI();

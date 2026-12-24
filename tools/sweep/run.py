@@ -294,7 +294,8 @@ def observe(record: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     log_text = log.read_text(errors="replace") if log.is_file() else ""
     return {"exit_class": exit_class, "error": error, "log_flags": record["log_flags"],
             "frames_run": record["frames_run"], "captures": captures,
-            "load_failure_logged": verdicts.load_failure_logged(log_text)}
+            "load_failure_logged": verdicts.load_failure_logged(log_text),
+            "pictures": verdicts.logged_pictures(log_text)}
 
 
 def passing_runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
@@ -380,7 +381,7 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
         "run_config_hash": sweep["run_config"],
         **result,
         "frames_planned": pattern["frames"], "frames_reached": record["frames_run"],
-        "captures": observation["captures"],
+        "captures": observation["captures"], "pictures": observation["pictures"],
         "exit_class": observation["exit_class"], "error": observation["error"], "log_flags": record["log_flags"],
         "orphans": record["orphans"],
         "rom": {"name": rom.name, "path": str(rom), "member": identity["member"], "size": identity["size"]},

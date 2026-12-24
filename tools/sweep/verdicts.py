@@ -8,6 +8,7 @@ menu or gameplay was reached; contact sheets carry that judgment.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 VERDICTS = ("pass", "frozen", "stalled", "blank", "quit-fail", "hang", "crash", "load-fail", "error")
@@ -22,6 +23,15 @@ LOAD_FAILURE_TEXT = ("failed to load content", "failed to load rom", "rom reject
 def load_failure_logged(log_text: str) -> bool:
     lowered = log_text.lower()
     return any(text in lowered for text in LOAD_FAILURE_TEXT)
+
+
+PICTURES_LINE = re.compile(r"Pictures: (\d+) new in (\d+) fields, the last at field (\d+); at most (\d+) fields")
+
+
+def logged_pictures(log_text: str) -> dict[str, int] | None:
+    """The core's count of new pictures (vi_controller.h), or None for a core without it."""
+    found = PICTURES_LINE.findall(log_text)
+    return dict(zip(("count", "fields", "last", "longest"), map(int, found[-1]))) if found else None
 
 
 # The VI's dither filter moves a still picture by one level from field to field, so

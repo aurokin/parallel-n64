@@ -576,10 +576,12 @@ static void check_kseg1_repeat_while_busy(enum cpu_engine e)
 /* Instruction fetch reads RDRAM too. A routine lies in pending RDP output;
  * calling it must wait and run what the RDP leaves there. With `warm` the CPU
  * has already run it, so decoded or compiled code of the old bytes exists.
- * `beside` marks the next page instead: no wait, the old code. */
-static void check_fetch(enum cpu_engine e, const char *name, int warm, int beside)
+ * `beside` marks the next page instead: no wait, the old code. `lead` NOPs
+ * come before the pending words: an engine that decodes ahead must order all
+ * it decodes, not only the words at the entry. */
+static void check_fetch(enum cpu_engine e, const char *name, int warm, int beside, unsigned lead)
 {
-   const uint32_t routine = 0x00120000u, entry = 0x80000000u | routine;
+   const uint32_t start = 0x00120000u, entry = 0x80000000u | start, routine = start + 4 * lead;
    const uint32_t want = beside ? 1 : 2;
    struct mips_program p;
    int ran, ok;
@@ -587,6 +589,8 @@ static void check_fetch(enum cpu_engine e, const char *name, int warm, int besid
    emit(&p, mips_nop());
    emit_li(&p, S1, 0x80000000u | DATA);
    emit_li(&p, T0, entry);
+   if (lead)
+      emit(&p, mips_addiu(T0, T0, (int16_t)(4 * lead)));
    emit_li(&p, T1, mips_addiu(T4, R0, 1));
    emit(&p, mips_sw(T1, 0, T0));
    emit_li(&p, T1, mips_jr(RA));
@@ -712,9 +716,10 @@ int main(void)
       check_fpu_exceptions(e);
       check_load(e, "LW of RDP input", 0x23, 0, 0, 0, 0);
       check_load(e, "LW beside RDP output", 0x23, 8, 1, 0, 0);
-      check_fetch(e, "fetch of RDP output", 0, 0);
-      check_fetch(e, "fetch of RDP output already decoded", 1, 0);
-      check_fetch(e, "fetch a page beside RDP output", 1, 1);
+      check_fetch(e, "fetch of RDP output", 0, 0, 0);
+      check_fetch(e, "fetch of a routine whose end is RDP output", 0, 0, 8);
+      check_fetch(e, "fetch of RDP output already decoded", 1, 0, 0);
+      check_fetch(e, "fetch a page beside RDP output", 1, 1, 0);
       check_dma_read(e, "SP DMA from RDP output", 0, DATA, 1);
       check_dma_read(e, "SP DMA beside RDP output", 0, DATA + 8, 0);
       check_dma_read(e, "SI DMA from RDP output", 1, DATA, 1);

@@ -48,6 +48,7 @@
 #include "ops.h"
 #include "r4300.h"
 #include "recomp.h"
+#include "ri/rdram_guard.h"
 #include "tlb.h"
 
 #ifdef DBG
@@ -277,6 +278,13 @@ static int compile_at_pc(void)
       DebugMessage(M64MSG_ERROR, "No executable memory at %08x", PC->addr);
       stop = 1;
       return 0;
+   }
+   /* fast_mem_access ordered the first words only; decoding may run to the
+    * end of the page. */
+   {
+      const uintptr_t offset = (uintptr_t)mem - (uintptr_t)g_dev.ri.rdram.dram;
+      if (offset < RDRAM_GUARD_SIZE)
+         rdram_guard_before_dma_read((uint32_t)offset, 0x1000 - (fetch_address & 0xfff));
    }
    mem -= (fetch_address & 0xfff) / 4;
    recompile_block(mem, blocks[PC->addr >> 12], PC->addr);

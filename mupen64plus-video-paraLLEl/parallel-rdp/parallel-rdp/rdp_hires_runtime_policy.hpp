@@ -98,7 +98,50 @@ struct HiresPackageSelection
 	std::vector<std::string> near_misses;
 	std::vector<std::string> different_game;
 	std::vector<std::string> unconverted;
+	std::vector<std::string> archives;
 };
+
+// Packs are published in archives, which the core does not open.
+inline bool hires_is_archive(const std::string &file)
+{
+	return hires_has_suffix(file, ".zip") || hires_has_suffix(file, ".7z") || hires_has_suffix(file, ".rar");
+}
+
+// Archives a player probably meant to extract for this game: in its directory,
+// with its name in theirs, or lying in a root that holds nothing else.
+inline std::vector<std::string> hires_unopened_archives(const std::string &ident, const std::string &gliden_ident,
+                                                        const std::vector<HiresListingEntry> &listing)
+{
+	const auto exact = hires_ascii_fold(ident), gliden = hires_ascii_fold(gliden_ident);
+	const auto folded = hires_ascii_fold(ident, true), folded_gliden = hires_ascii_fold(gliden_ident, true);
+	std::vector<std::string> result;
+	bool only_archives = true;
+	for (const auto &entry : listing)
+	{
+		const auto name = hires_path_filename(entry.path);
+		if (name.empty() || name[0] == '.')
+			continue;
+		only_archives = only_archives && !entry.directory && hires_is_archive(name);
+		const auto lower = hires_ascii_fold(name);
+		const auto stem = hires_ascii_fold(name, true);
+		if (entry.directory && (lower == exact || lower == gliden))
+		{
+			for (const auto &file : entry.files)
+				if (hires_is_archive(file))
+					result.push_back(entry.path + "/" + file);
+		}
+		else if (!entry.directory && hires_is_archive(name) &&
+		         ((!folded.empty() && stem.find(folded) != std::string::npos) ||
+		          (!folded_gliden.empty() && stem.find(folded_gliden) != std::string::npos)))
+			result.push_back(entry.path);
+	}
+	if (result.empty() && only_archives)
+		for (const auto &entry : listing)
+			if (hires_is_archive(entry.path) && hires_path_filename(entry.path)[0] != '.')
+				result.push_back(entry.path);
+	std::sort(result.begin(), result.end());
+	return result;
+}
 
 // These two Japanese games have a western game's name in their header, so a pack
 // named after it is for the other game unless it lies in this one's directory.
@@ -222,6 +265,8 @@ inline HiresPackageSelection select_hires_packages(const std::string &ident, con
 	result.paths.insert(result.paths.end(), directory_packages.begin(), directory_packages.end());
 	if (result.paths.empty())
 		result.paths = std::move(!caches.empty() ? caches : !compressed_caches.empty() ? compressed_caches : folders);
+	if (result.paths.empty())
+		result.archives = hires_unopened_archives(ident, gliden_ident, listing);
 	std::sort(result.near_misses.begin(), result.near_misses.end());
 	std::sort(result.different_game.begin(), result.different_game.end());
 	std::sort(result.unconverted.begin(), result.unconverted.end());
@@ -250,7 +295,7 @@ inline HiresPackageSelection resolve_hires_cache_path(bool enable, const std::st
 	if (!enable)
 		return {};
 	if (env_path && *env_path)
-		return { { env_path }, {}, {}, {} };
+		return { { env_path }, {}, {}, {}, {} };
 	if (system_dir.empty())
 		return {};
 	return select_hires_packages(ident, gliden_ident, listing);

@@ -22,8 +22,8 @@
  * repeat every MAPPED_CASES seeds, which is their default count.
  * --wide makes many pointers 64-bit addresses (xkphys, a page with a 64-bit
  * TLB entry, addresses with no entry and in no segment) and mostly selects
- * 64-bit addressing. It is an option so that other runs' seeds keep their
- * cases.
+ * 64-bit addressing. It also puts ERETs in branches' delay slots. It is an
+ * option so that other runs' seeds keep their cases.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
@@ -940,6 +940,11 @@ static void gen_eret(void)
       wrote(AT);
    }
    put(0);
+   if (wide_addresses && chance(40))   /* in the slot of a branch, which it replaces */
+   {
+      add_fixup((int)current.body_count + 1 + branch_delta(), FIX_BRANCH);
+      put(gen_branch_word());
+   }
    put(mips_eret());
 }
 

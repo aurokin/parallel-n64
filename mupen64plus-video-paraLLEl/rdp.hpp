@@ -16,6 +16,8 @@
 namespace RDP
 {
 bool init();
+// Why there is no renderer, for the player; null while there is one.
+const char *init_failure();
 void deinit();
 void begin_frame();
 

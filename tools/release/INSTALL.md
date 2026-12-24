@@ -1,7 +1,9 @@
 # Installing ParaLLEish
 
 ParaLLEish is a Nintendo 64 core for [RetroArch](https://www.retroarch.com/).
-It needs a graphics card and driver with Vulkan.
+It needs Vulkan 1.1 with 16-bit and 8-bit storage: by public driver reports an
+NVIDIA GeForce GTX 600, AMD Radeon HD 7700, Intel HD Graphics 520 or newer, with
+a driver from late 2018 or later.
 
 1. In RetroArch, open **Settings > Drivers > Video** and choose `vulkan`, then
    restart RetroArch.
@@ -13,7 +15,8 @@ It needs a graphics card and driver with Vulkan.
    (ParaLLEish)**, then **Load Content** and your game.
 
 If there is no picture, or RetroArch closes when the game starts, update the
-graphics driver first and check that step 1 took effect. Under Wine, use
+graphics driver first and check that step 1 took effect. If the driver lacks
+something, ParaLLEish says what on screen and in RetroArch's log. Under Wine, use
 RetroArch 1.21.0: versions 1.22.0 to 1.22.2 need a Vulkan extension that Wine
 does not have.
 

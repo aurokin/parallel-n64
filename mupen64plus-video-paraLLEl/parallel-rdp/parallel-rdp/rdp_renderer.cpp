@@ -239,15 +239,12 @@ bool Renderer::init_caps()
 
 	const auto support = detail::validate_device_support_requirements(
 			features.vk11_features.storageBuffer16BitAccess,
-			features.vk12_features.storageBuffer8BitAccess);
-	if (support == detail::DeviceSupportRequirement::MissingStorage16Bit)
+			features.vk12_features.storageBuffer8BitAccess,
+			device->get_gpu_properties().limits.maxPerStageDescriptorStorageBuffers);
+	if (support != detail::DeviceSupportRequirement::Supported)
 	{
-		LOGE("16-bit storage for SSBOs is not supported! This is a minimum requirement for paraLLEl-RDP.\n");
-		return false;
-	}
-	else if (support == detail::DeviceSupportRequirement::MissingStorage8Bit)
-	{
-		LOGE("8-bit storage for SSBOs is not supported! This is a minimum requirement for paraLLEl-RDP.\n");
+		LOGE("The device lacks %s, a minimum requirement for paraLLEl-RDP.\n",
+		     detail::device_support_requirement_name(support));
 		return false;
 	}
 

@@ -1,5 +1,7 @@
 #include "mupen64plus-video-paraLLEl/rdp_init_policy.hpp"
 
+#include <set>
+#include <string>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -183,8 +185,30 @@ static void test_auto_upscaling()
 	check(choose_auto_upscaling(GpuKind::Software, 16 * gib) == 1, "a software renderer stays at 1x");
 }
 
+// Each missing requirement has a message of its own, which fits RetroArch's
+// plain text display and names the reason before a small window cuts it off.
+static void test_no_picture_messages()
+{
+	using namespace RDP::detail;
+	const char *messages[] = {
+		NoPictureVulkan, NoPictureVulkan11, NoPictureMemory,
+		no_picture_message(DeviceSupportRequirement::MissingStorage16Bit),
+		no_picture_message(DeviceSupportRequirement::MissingStorage8Bit),
+		no_picture_message(DeviceSupportRequirement::TooFewStorageBuffers),
+	};
+	std::set<std::string> seen;
+	for (const char *message : messages)
+	{
+		check(std::string(message).size() <= 62, message);
+		const std::string reason = std::string(message).substr(0, std::string(message).find(':'));
+		check(reason.size() <= 32, message);
+		check(seen.insert(reason).second, message);
+	}
+}
+
 int main()
 {
+	test_no_picture_messages();
 	test_auto_upscaling();
 	test_init_prerequisite_checks();
 	test_sync_frame_counts();

@@ -19,7 +19,10 @@ only anywhere.
 ## Playing
 
 ParaLLEish runs in [RetroArch](https://www.retroarch.com/) on Linux and
-Windows and needs a graphics card and driver with Vulkan.
+Windows. It needs Vulkan 1.1 with 16-bit and 8-bit storage: by public driver
+reports an NVIDIA GeForce GTX 600, AMD Radeon HD 7700, Intel HD Graphics 520 or
+newer, with a driver from late 2018 or later. If the driver lacks something,
+ParaLLEish says what on screen.
 
 **What has been tested.** Not every platform has had the same testing:
 

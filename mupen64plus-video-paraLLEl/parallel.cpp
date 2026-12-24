@@ -127,6 +127,11 @@ bool parallel_init(const struct retro_hw_render_interface_vulkan *vulkan)
 	return renderer_ready;
 }
 
+const char *parallel_init_failure()
+{
+	return RDP::init_failure();
+}
+
 void parallel_deinit()
 {
 	renderer_ready = false;

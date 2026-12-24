@@ -13,7 +13,13 @@ enum class DeviceSupportRequirement
 	Supported,
 	MissingStorage16Bit,
 	MissingStorage8Bit,
+	TooFewStorageBuffers,
 };
+
+// Storage buffers the default shaders bind in one stage (rasterizer with
+// replacements, depth_blend). The ubershader, a development switch, binds 20.
+// Vulkan guarantees 4. emu.support.shader_requirements checks the number.
+constexpr uint32_t RequiredStageStorageBuffers = 15;
 
 enum class SmallTypesDriverPolicy
 {
@@ -74,13 +80,32 @@ inline RendererEnvOverrides derive_renderer_env_overrides(
 }
 
 inline DeviceSupportRequirement validate_device_support_requirements(bool has_storage_16bit_ssbo,
-                                                                     bool has_storage_8bit_ssbo)
+                                                                     bool has_storage_8bit_ssbo,
+                                                                     uint32_t max_stage_storage_buffers)
 {
 	if (!has_storage_16bit_ssbo)
 		return DeviceSupportRequirement::MissingStorage16Bit;
 	if (!has_storage_8bit_ssbo)
 		return DeviceSupportRequirement::MissingStorage8Bit;
+	if (max_stage_storage_buffers < RequiredStageStorageBuffers)
+		return DeviceSupportRequirement::TooFewStorageBuffers;
 	return DeviceSupportRequirement::Supported;
+}
+
+// What is missing, in Vulkan's own words, for a log.
+inline const char *device_support_requirement_name(DeviceSupportRequirement requirement)
+{
+	switch (requirement)
+	{
+	case DeviceSupportRequirement::MissingStorage16Bit:
+		return "16-bit storage (storageBuffer16BitAccess)";
+	case DeviceSupportRequirement::MissingStorage8Bit:
+		return "8-bit storage (storageBuffer8BitAccess)";
+	case DeviceSupportRequirement::TooFewStorageBuffers:
+		return "15 storage buffers per shader stage (maxPerStageDescriptorStorageBuffers)";
+	default:
+		return "nothing";
+	}
 }
 
 inline SmallTypesDriverPolicy small_types_driver_policy(uint32_t driver_id)

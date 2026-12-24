@@ -2042,6 +2042,11 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   # 64-bit addresses, which every engine leaves to the interpreter's checks.
   add_test(NAME emu.unit.cpu_engine_fuzz_wide
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --wide --seed 500001 --count 1000)
+  # Watched addresses, the MI's modes, LL and SC, conversions at the edges.
+  add_test(NAME emu.unit.cpu_engine_fuzz_rare
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --seed 1100001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_rare
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --rare --seed 1200001 --count 1000)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
@@ -2056,6 +2061,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit emu.unit.cpu_engine_fuzz_wide
+    emu.unit.cpu_engine_fuzz_rare emu.unit.cpu_engine_fuzz_cached_rare
     emu.unit.cpu_engine_fuzz_cached emu.unit.cpu_engine_fuzz_cached_wide emu.unit.cpu_engine_fuzz_cached_branch_in_slot
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")

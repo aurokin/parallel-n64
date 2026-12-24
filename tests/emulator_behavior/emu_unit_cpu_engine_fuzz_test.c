@@ -17,6 +17,7 @@
  *
  *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N] [--mapped]
  *                                 [--shrink] [--dump] [--trace] [--keep-going] [--wide]
+ *                                 [--rare]
  *
  * --mapped selects targeted code mapping and self-modification cases. They
  * repeat every MAPPED_CASES seeds, which is their default count.
@@ -24,6 +25,10 @@
  * TLB entry, addresses with no entry and in no segment) and mostly selects
  * 64-bit addressing. It also puts ERETs in branches' delay slots. It is an
  * option so that other runs' seeds keep their cases.
+ * --rare adds what random words almost never set up: a watched address that is
+ * then used, the MI's repeat and upper modes, LL and SC to one address, FPU
+ * conversions at the edge of a word, a long and the VR4300's own limits, and
+ * a timer interrupt within the next few instructions.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
@@ -119,6 +124,9 @@ static const char *cpu_time_setting;
 /* --wide: 64-bit addresses. */
 static int wide_addresses;
 
+/* --rare: set-ups a random word almost never makes. */
+static int rare_items;
+
 /* --cpu-bus: the calls of cpu_time_bus_wait in this run. */
 static int cpu_bus;
 static struct { uint64_t digest, calls, last, backwards; } bus_log;
@@ -146,13 +154,13 @@ enum item_class
    ITEM_BRANCH, ITEM_JUMP, ITEM_TRAP, ITEM_COP0, ITEM_TLB, ITEM_FPU_ARITH,
    ITEM_FPU_MOVE, ITEM_FPU_MEM, ITEM_POINTER, ITEM_CODE_STORE, ITEM_MISC,
    ITEM_ERET, ITEM_IDLE, ITEM_WIDE, ITEM_ALIAS_JUMP, ITEM_REMAP, ITEM_FRAME_END,
-   ITEM_FPU_PAIR, ITEM_CLASSES
+   ITEM_FPU_PAIR, ITEM_WATCH, ITEM_MI_MODE, ITEM_LINKED, ITEM_CONVERT, ITEM_TIMER, ITEM_CLASSES
 };
 static const char *const item_names[ITEM_CLASSES] = {
    "alu", "alu_imm", "shift", "muldiv", "load", "store", "branch", "jump",
    "trap", "cop0", "tlb", "fpu_arith", "fpu_move", "fpu_mem", "pointer",
    "code_store", "misc", "eret", "idle_loop", "wide", "alias_jump", "remap", "frame_end",
-   "fpu_pair"
+   "fpu_pair", "watch", "mi_mode", "linked", "convert", "timer"
 };
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
@@ -993,9 +1001,189 @@ static void gen_fpu_pair(void)
       put((0x11u << 26) | (16u << 21) | (read << 16) | (other << 11) | (result << 6) | 2);     /* mul.s, ft */
 }
 
+static void emit_value(unsigned r, uint64_t value)
+{
+   put(mips_lui(r, (uint16_t)(value >> 48)));
+   put(mips_ori(r, r, (uint16_t)(value >> 32)));
+   put(mips_r(0, r, r, 16, 0x38));              /* dsll */
+   put(mips_ori(r, r, (uint16_t)(value >> 16)));
+   put(mips_r(0, r, r, 16, 0x38));
+   put(mips_ori(r, r, (uint16_t)value));
+   wrote(r);
+}
+
+/* A watched doubleword in the data pages and accesses to it and beside it,
+ * through any view of those pages. The watch often stays set, so that code
+ * further on runs into it. Op 47 is CACHE, here with any operation: a watch
+ * does not stop it. */
+static void gen_watch(void)
+{
+   static const uint32_t views[] = { UINT32_C(0x80000000) + DATA_PHYS, UINT32_C(0xA0000000) + DATA_PHYS, MAPPED_DATA };
+   const uint32_t offset = rnd(DATA_SIZE / 8) << 3;
+   const uint32_t view = views[rnd(3)];
+   const unsigned r = rnd(31) + 1;
+   unsigned n = 1 + rnd(4);
+   item_counts[ITEM_WATCH]++;
+   emit_address(AT, (DATA_PHYS + offset) | (1 + rnd(3)));
+   put(mips_mtc0(AT, CP0_WATCHLO_REG));
+   wrote(AT);
+   emit_address(r, view + offset);
+   pointer_mask = (pointer_mask | 1u << r) & ~(1u << AT);
+   while (n--)
+   {
+      static const unsigned ops[] = { 32, 35, 55, 40, 43, 63, 49, 57, 26, 46, 48, 56, 47 };
+      const unsigned op = ops[rnd(sizeof(ops) / sizeof(ops[0]))];
+      const unsigned rt = any_reg();
+      const int16_t near_by = (int16_t)(((int)rnd(3) - 1) * 8);
+      if (rt != r)
+         put(mips_i(op, r, rt, (uint16_t)near_by));
+      if (op < 40 || op == 56 || op == 48)
+         wrote(rt);
+   }
+   if (chance(40))
+      put(mips_mtc0(R0, CP0_WATCHLO_REG));
+}
+
+/* The MI's repeat mode (the next store fills up to 128 bytes) and upper mode,
+ * then a store. The handler's log is in RDRAM too, so an exception between
+ * the two takes the repeat. */
+static void gen_mi_mode(void)
+{
+   const int upper = chance(25);
+   const unsigned r = rnd(30) + 2;
+   const uint32_t view = chance(50) ? UINT32_C(0x80000000) : UINT32_C(0xA0000000);
+   item_counts[ITEM_MI_MODE]++;
+   put(mips_lui(AT, 0xA430));
+   put(mips_ori(r, R0, (uint16_t)(upper ? 0x2000 : 0x100 | rnd(128))));
+   put(mips_sw(r, 0, AT));
+   wrote(r);
+   emit_address(r, view + DATA_PHYS + (rnd(DATA_SIZE / 8) << 3));
+   wrote(AT);
+   pointer_mask |= 1u << r;
+   {
+      static const unsigned ops[] = { 40, 41, 43, 43, 63, 42, 57, 61 };
+      const unsigned op = ops[rnd(8)];
+      const unsigned rt = any_reg();
+      const uint16_t offset = memory_offset(8);
+      put(mips_i(op, r, rt, offset));
+   }
+   if (chance(30)) put(gen_store());
+   if (upper || chance(50))
+   {
+      put(mips_lui(AT, 0xA430));
+      put(mips_ori(r, R0, 0x1080));   /* clears both modes */
+      put(mips_sw(r, 0, AT));
+      wrote(r);
+   }
+}
+
+/* LL and SC, or their doubleword forms, to one address with something in
+ * between, and a branch on the result as a lock has it. */
+static void gen_linked(void)
+{
+   const unsigned base = base_reg();
+   const int wide = chance(35);
+   const uint16_t offset = memory_offset(wide ? 8 : 4);
+   const unsigned value = rnd(31) + 1;
+   unsigned n = rnd(4);
+   item_counts[ITEM_LINKED]++;
+   if (value == base)
+      return;
+   put(mips_i(wide ? 52 : 48, base, value, offset));
+   while (n--)
+      put(chance(70) ? gen_alu() : gen_simple(0));
+   put(mips_i(chance(90) == wide ? 60 : 56, base, value, offset));
+   wrote(value);
+   add_fixup((int)current.body_count + 1 + 2 + (int)rnd(6), FIX_BRANCH);
+   put(mips_beq(value, R0, 0));
+   put(gen_simple(1));
+}
+
+/* A conversion or compare of a value near a power of two at which a word, a
+ * long, a mantissa or the VR4300's conversion range ends: the power itself,
+ * a few units in the last place away, or a quarter to four integers away. */
+static void gen_convert(void)
+{
+   static const unsigned exponents[] = { 0, 1, 23, 24, 30, 31, 32, 52, 53, 54, 55, 62, 63, 64 };
+   static const unsigned functions[] = { 8, 9, 10, 11, 12, 13, 14, 15, 36, 37, 32, 33, 50, 60 };
+   const unsigned exponent = exponents[rnd(sizeof(exponents) / sizeof(exponents[0]))];
+   const uint64_t sign = rnd(2);
+   const unsigned pick = rnd(10);
+   const unsigned even = chance(80) ? ~1u : ~0u;
+   const unsigned from = rnd(32) & even;
+   const unsigned to = rnd(32) & even;
+   unsigned function = functions[rnd(sizeof(functions) / sizeof(functions[0]))];
+   const unsigned mantissa = pick < 5 ? 52 : 23;
+   uint64_t value, step = rnd(4);
+   unsigned format;
+   item_counts[ITEM_CONVERT]++;
+   if (pick < 8)
+   {
+      format = mantissa == 52 ? 17 : 16;
+      value = (uint64_t)((mantissa == 52 ? 1023 : 127) + exponent) << mantissa;
+      if (exponent < mantissa && chance(60))
+      {
+         const unsigned unit = mantissa - exponent + rnd(5);   /* a quarter integer and up */
+         step = UINT64_C(1) << (unit > 2 ? unit - 2 : 0);
+      }
+      value = chance(50) ? value + step : value - step;
+      value |= sign << (mantissa == 52 ? 63 : 31);
+      if (mantissa == 23)
+         value = (uint64_t)(int64_t)(int32_t)value;
+   }
+   else
+   {
+      format = 20 + rnd(2);
+      value = UINT64_C(1) << (exponent & 63);
+      value = chance(50) ? value + step : value - step;
+      if (sign)
+         value = 0 - value;
+      function = 32 + rnd(2);
+   }
+   emit_value(AT, value);
+   if (chance(35))
+   {
+      const unsigned r = any_reg();
+      put(mips_ori(r, R0, (uint16_t)rnd(4)));                                  /* the rounding mode, no enables */
+      put((0x11u << 26) | (6u << 21) | (r << 16) | (31u << 11));
+      wrote(r);
+   }
+   put((0x11u << 26) | (5u << 21) | (AT << 16) | (from << 11));                /* dmtc1 */
+   if (function >= 48)   /* C.cond: with the same value, or the one a unit in the last place away */
+   {
+      put(mips_i(0x19, AT, AT, (uint16_t)(rnd(3) - 1)));                       /* daddiu */
+      put((0x11u << 26) | (5u << 21) | (AT << 16) | (to << 11));
+      put((0x11u << 26) | (format << 21) | (to << 16) | (from << 11) | function);
+      return;
+   }
+   put((0x11u << 26) | (format << 21) | (from << 16) | (from << 11) | (to << 6) | function);
+}
+
+/* The timer due among the next instructions, or already past. */
+static void gen_timer(void)
+{
+   item_counts[ITEM_TIMER]++;
+   put(mips_mfc0(AT, CP0_COUNT_REG));
+   put(mips_addiu(AT, AT, (int16_t)(rnd(40) - 4)));
+   put(mips_mtc0(AT, CP0_COMPARE_REG));
+   wrote(AT);
+}
+
 static void gen_item(void)
 {
    unsigned pick;
+   if (rare_items && chance(20))
+   {
+      switch (rnd(9))
+      {
+         case 0: case 1: gen_watch(); break;
+         case 2: gen_mi_mode(); break;
+         case 3: case 4: gen_linked(); break;
+         case 5: case 6: case 7: gen_convert(); break;
+         default: gen_timer(); break;
+      }
+      return;
+   }
    /* Only with the cost model, so that other runs' seeds keep their cases. */
    if (cpu_time_setting && chance(3))
    {
@@ -1993,6 +2181,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--count") && a + 1 < argc) count = strtoull(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--mapped")) mapped = 1;
       else if (!strcmp(argv[a], "--wide")) wide_addresses = 1;
+      else if (!strcmp(argv[a], "--rare")) rare_items = 1;
       else if (!strcmp(argv[a], "--shrink")) do_shrink = 1;
       else if (!strcmp(argv[a], "--dump")) do_dump = 1;
       else if (!strcmp(argv[a], "--keep-going")) keep_going = 1;

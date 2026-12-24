@@ -230,8 +230,17 @@ Written in every state, 4 payload bytes:
 
 | Offset | Size | Field |
 |---:|---:|---|
-| 0 | 1 | 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet |
-| 1 | 3 | little-endian. Bit 0: 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame. Bits 1 to 23: machine time until the PIF has parsed the frame last written to it, 0 if it has; bits 1 to 23 are 0 in states of cores that charged the parse to the read |
+| 0 | 1 | Bit 0: 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet. Bits 1 to 7: the paks, bits 0 to 6 |
+| 1 | 3 | little-endian. Bit 0: 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame. Bits 1 to 18: machine time until the PIF has parsed the frame last written to it, 0 if it has; they are 0 in states of cores that charged the parse to the read. Bits 19 to 23: the paks, bits 7 to 11 |
+
+The paks are three bits for each port from port 1 up: bits 0 and 1 the pak
+the game last saw in the controller (0 none, 1 Controller Pak, 2 Rumble Pak,
+3 Transfer Pak), bit 2 set until a status command has told the game that it
+is a new one. An empty slot is 0, but 4 in port 1, so port 1 is 0 only in
+states of cores that did not save the paks. A pak that is not the one in the
+state is a new one to the game; in a state without paks it counts as an old
+one. Cores that did not save the paks take bits 19 to 23 for parse time, so
+their first read after loading a state with a pak in port 3 or 4 completes late.
 
 A DMA from the PIF samples the controllers and answers the joybus frame when
 it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then

@@ -51,6 +51,18 @@ struct game_controller
     int (*is_connected)(void*,enum pak_type*);
     uint32_t (*get_input)(void*);
 
+    /* The pak that was in the slot at the last look, and whether the game
+     * has yet to learn from a status command that it is a new one. Until then
+     * the controller answers pak commands as if the slot were empty, so what a
+     * game meant for the old pak never reaches the new one. */
+    enum pak_type pak;
+    uint8_t new_pak;
+    /* 0 until the first command: a pak that is there at power-on is reported
+     * as an old one (a guess; the documents do not say). */
+    uint8_t pak_known;
+    /* As pak, but also while the port holds no controller, or a mouse. */
+    enum pak_type slot;
+
     struct mempak mempak;
     struct rumblepak rumblepak;
     struct transferpak transferpak;
@@ -67,9 +79,16 @@ void init_game_controller(struct game_controller *cont,
       void (*rpk_rumble)(void*,enum rumble_action));
 
 int game_controller_is_connected(struct game_controller* cont, enum pak_type* pak);
+
+/* Before a state is saved: looks at the port as the next command would, so that
+ * the state holds the pak that is in the slot now. */
+void game_controller_look(struct game_controller* cont);
 uint32_t game_controller_get_input(struct game_controller* cont);
 
+void poweron_game_controller(struct game_controller* cont);
+
+/* Runs the joybus command at cmd (transmit length, receive length, command,
+ * data) and puts the answer or an error bit into it. */
 void process_controller_command(struct game_controller* cont, uint8_t* cmd);
-void read_controller(struct game_controller* cont, uint8_t* cmd);
 
 #endif

@@ -31,6 +31,8 @@ struct af_rtc
    /* external time source */
    void* user_data;
    const struct tm* (*get_time)(void*);
+   /* Whether the cartridge has the clock. */
+   uint8_t present;
    /* Seconds the cartridge clock is ahead of the host's, little-endian:
     * where the save file keeps them, or offset below without one. */
    uint8_t* saved_offset;

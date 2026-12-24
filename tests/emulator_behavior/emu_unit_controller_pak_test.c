@@ -18,12 +18,16 @@ void transferpak_read_command(struct transferpak *pak, uint16_t address, uint8_t
 void transferpak_write_command(struct transferpak *pak, uint16_t address, const uint8_t *data, size_t size)
 { (void)pak; (void)address; (void)data; (void)size; assert(0); }
 
+void poweron_transferpak(struct transferpak *pak) { (void)pak; }
+
 static int is_connected(void *userdata, enum pak_type *pak)
 {
     (void)userdata;
     *pak = plugged_pak;
     return connected;
 }
+
+static uint32_t get_input(void *userdata) { (void)userdata; return 0x5a5a5a5a; }
 
 static void save(void *userdata) { (void)userdata; ++saves; }
 
@@ -81,6 +85,112 @@ static void check_full_directory_repair(void)
     check_blank_pak(pak);
 }
 
+static struct game_controller pad;
+static uint8_t frame[38];
+
+static uint8_t status(void)
+{
+    memcpy(frame, "\x01\x03\x00\xff\xff\xff", 6);
+    process_controller_command(&pad, frame);
+    assert(!(frame[1] & 0xc0) && frame[4] == 0);
+    return frame[5];
+}
+
+/* Writes 32 bytes to address 0x0500; true if the pak took them. */
+static int write_block(uint8_t value)
+{
+    memcpy(frame, "\x23\x01\x03\x05\x11", 5);
+    memset(frame + 5, value, 32);
+    process_controller_command(&pad, frame);
+    assert(!(frame[1] & 0xc0));
+    return frame[37] == (value == 0x11 ? 0xfc : 0x7d);
+}
+
+/* A pak that was swapped in answers as an empty slot until a status command
+ * has told the game: a save meant for the old pak must not reach the new one,
+ * nor look as if it had been written. */
+static void check_pak_swap(void)
+{
+    static uint8_t storage[MEMPAK_SIZE];
+    const unsigned saves_before = saves;
+
+    init_game_controller(&pad, NULL, is_connected, get_input, NULL, save, storage, NULL, NULL);
+    poweron_game_controller(&pad);
+
+    plugged_pak = PAK_NONE;
+    assert(status() == 2);
+    plugged_pak = PAK_MEM;
+    assert(!write_block(0x11) && storage[0x500] == 0 && saves == saves_before);
+    assert(status() == 3);
+    assert(status() == 1);
+    assert(write_block(0x11) && storage[0x500] == 0x11 && saves == saves_before + 1);
+
+    /* Straight from one pak to another. */
+    plugged_pak = PAK_RUMBLE;
+    assert(!write_block(0x22));
+    plugged_pak = PAK_MEM;
+    assert(!write_block(0x22) && storage[0x500] == 0x11);
+    assert(status() == 3 && status() == 1);
+
+    /* The pak comes back with its controller. */
+    connected = CONT_NONE;
+    memcpy(frame, "\x01\x03\x00\xff\xff\xff", 6);
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 0x83);
+    connected = CONT_JOYPAD;
+    assert(status() == 3 && status() == 1);
+
+    /* An address that arrives damaged reaches nothing. */
+    memcpy(frame, "\x23\x01\x03\x05\x12", 5);
+    memset(frame + 5, 0x22, 32);
+    process_controller_command(&pad, frame);
+    assert(storage[0x500] == 0x11);
+
+    /* A pak that is there at power-on is no news, nor is it after a state was
+     * saved before the first command. */
+    poweron_game_controller(&pad);
+    assert(status() == 1);
+    poweron_game_controller(&pad);
+    game_controller_look(&pad);
+    assert(pad.slot == PAK_MEM && status() == 1);
+
+    /* A pak changed after the last command is in a state saved now, as a new
+     * one. */
+    plugged_pak = PAK_RUMBLE;
+    game_controller_look(&pad);
+    assert(pad.slot == PAK_RUMBLE && status() == 3);
+    plugged_pak = PAK_MEM;
+    assert(status() == 3);
+
+    /* What a state holds of a port without its controller. */
+    connected = CONT_NONE;
+    process_controller_command(&pad, frame);
+    assert(pad.slot == PAK_MEM && pad.pak == PAK_NONE);
+    connected = CONT_JOYPAD;
+}
+
+/* What a device does not know it does not answer. */
+static void check_unknown_commands(void)
+{
+    connected = CONT_JOYPAD;
+    memcpy(frame, "\x01\x04\x13\xff\xff\xff\xff", 7);
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 0x44 && frame[3] == 0xff);
+
+    connected = CONT_MOUSE;
+    plugged_pak = PAK_MEM;
+    memcpy(frame, "\x01\x03\x00\xff\xff\xff", 6);
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 3 && frame[3] == 2 && frame[4] == 0 && frame[5] == 2);
+    memcpy(frame, "\x03\x21\x02\x80\x01", 5);
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 0x61);
+    memcpy(frame, "\x01\x04\x01\xff\xff\xff\xff", 7);
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 4 && frame[3] == 0x5a);
+    connected = CONT_JOYPAD;
+}
+
 int main(void)
 {
     static uint8_t blank[MEMPAK_SIZE];
@@ -93,6 +203,9 @@ int main(void)
     format_mempak(blank);
     check_blank_pak(blank);
     check_full_directory_repair();
+    check_pak_swap();
+    check_unknown_commands();
+    saves = 0;
 
     init_game_controller(&controller, NULL, is_connected, NULL,
             NULL, save, storage, NULL, NULL);
@@ -117,6 +230,7 @@ int main(void)
     assert(saves == 0);
 
     plugged_pak = PAK_MEM;
+    controller.pak = PAK_MEM;
     process_controller_command(&controller, cmd);
     assert(cmd[37] == 0x33);
     assert(saves == 1);
@@ -130,7 +244,9 @@ int main(void)
     assert(cmd[37] == 0x33);
 
     plugged_pak = PAK_RUMBLE;
+    controller.pak = PAK_RUMBLE;
     cmd[3] = 0x80;
+    cmd[4] = 0x01;
     process_controller_command(&controller, cmd);
     for (i = 0; i < 32; ++i) assert(cmd[5 + i] == 0x80);
     assert(cmd[37] == 0xb8);

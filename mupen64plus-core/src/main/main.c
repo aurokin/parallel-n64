@@ -386,6 +386,7 @@ m64p_error main_init(void)
     * clock's setting goes in the SRAM part of the save file. */
    if (ROM_SETTINGS.savetype == FLASH_RAM)
       g_dev.si.pif.af_rtc.saved_offset = saved_memory.sram;
+   g_dev.si.pif.af_rtc.present = ROM_PARAMS.has_clock;
 
 
    // Attach rom to plugins

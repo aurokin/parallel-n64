@@ -59,6 +59,9 @@ static void expect_md5(const char *md5, unsigned save, unsigned cpop, unsigned d
    assert(result.settings.goodname[0]);
 }
 
+static unsigned eeprom_saves;
+static void count_save(void *user_data) { (void)user_data; ++eeprom_saves; }
+
 static void expect_eeprom(void)
 {
    uint8_t storage[0x800] = {0}, cmd[13] = {0};
@@ -73,6 +76,15 @@ static void expect_eeprom(void)
    init_eeprom(&eeprom, NULL, NULL, storage, 0x200, 0x8000);
    cmd[1] = 3; eeprom_status_command(&eeprom, cmd);
    assert(cmd[1] == 3 && cmd[4] == 0x80);
+   /* The small chip knows 64 blocks: 65 is 1 again. A write is answered. */
+   eeprom.save = count_save;
+   memcpy(cmd, "\x0a\x01\x05\x41SAVEDATA\xff", 13);
+   eeprom_write_command(&eeprom, cmd);
+   assert(cmd[1] == 1 && cmd[12] == 0 && eeprom_saves == 1);
+   assert(memcmp(storage + 8, "SAVEDATA", 8) == 0);
+   memcpy(cmd, "\x02\x08\x04\x01\0\0\0\0\0\0\0\0", 12);
+   eeprom_read_command(&eeprom, cmd);
+   assert(memcmp(cmd + 4, "SAVEDATA", 8) == 0);
 }
 
 static void expect_legacy_eeprom(void)
@@ -143,6 +155,8 @@ int main(void)
    expect_header("NDPE", 0, 0x0DD4ABABB5A2A91EULL, EEPROM_16KB, 2, 0, 0);
    expect_header("NGEE", 0, 0xBE0052C32CA8CFB2ULL, EEPROM_16KB, 2, 0, 0);
    assert(ROM_PARAMS.save_chip_known);
+   expect_header("NAFJ", 0, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 0);
+   assert(ROM_PARAMS.has_clock);
    /* A title with its own charge at full speed keeps today's for N64 speed; a
     * title opened later does not inherit it. */
    expect_header("NPDJ", 0, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);
@@ -186,8 +200,10 @@ int main(void)
    expect_header("NEDE", 0x20, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 2);
    expect_header("NEDE", 0x32, 0x123456789ABCDEF0ULL, SRAM, 2, 0, 0);
    expect_header("NEDE", 0x40, 0x123456789ABCDEF0ULL, SRAM_96KB, 2, 0, 0);
+   assert(!ROM_PARAMS.has_clock);
    expect_header("NEDE", 0x51, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 4);
    assert(ROM_PARAMS.save_chip_known);
+   assert(ROM_PARAMS.has_clock);
    expect_header("NEDE", 0x60, 0x123456789ABCDEF0ULL, SRAM_128KB, 2, 0, 0);
    expect_header("NEDE", 0x01, 0x123456789ABCDEF0ULL, NONE, 2, 0, 0);
    expect_header("NEDE", 0x70, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);

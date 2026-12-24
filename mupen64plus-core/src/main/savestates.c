@@ -172,6 +172,24 @@ static const char vi_timing_chunk_magic[4] = { 'P', 'R', 'V', 'T' };
 static const char ai_chunk_magic[4] = { 'P', 'R', 'A', 'I' };
 #define AI_CHUNK_VERSION 1u
 
+/* A pak other than the one the game knew when the state was saved is a new
+ * one to it, as after a swap on a console. Port 1 is never 0 in a state that
+ * has the paks; see save_paks. */
+static void load_paks(unsigned paks)
+{
+   const int recorded = (paks & 7) != 0;
+   unsigned i;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i, paks >>= 3)
+   {
+      struct game_controller* cont = &g_dev.si.pif.controllers[i];
+      cont->pak       = (enum pak_type)(paks & 3);
+      cont->slot      = cont->pak;
+      cont->new_pak   = cont->pak != PAK_NONE && (paks >> 2 & 1);
+      cont->pak_known = recorded;
+   }
+}
+
 /* The Transfer Pak and the mapper of its Game Boy cartridge, in sessions that
  * have one. Its RAM is battery-backed like the cartridge saves, which no
  * state holds either. */
@@ -736,7 +754,11 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.si.read_pending = si_state ? si_state[0] & 1 : 0;
       g_dev.si.pif.cic_challenge = si_state ? si_state[1] & 1 : 0;
       g_dev.si.frame_parsed = si_state ? master_clock_now() +
-            ((si_state[1] | (mclock_t)si_state[2] << 8 | (mclock_t)si_state[3] << 16) >> 1) : 0;
+            ((si_state[1] | (mclock_t)si_state[2] << 8 | (mclock_t)(si_state[3] & 0x07) << 16) >> 1) : 0;
+      if (si_state)
+         load_paks(si_state[0] >> 1 | (unsigned)(si_state[3] >> 3) << 7);
+      else
+         load_paks(0);
    }
    /* A state made without device time has no raster (no chunk, or one at its
     * idle values: a raster's next event is never at time zero) and one
@@ -954,17 +976,34 @@ static int fill_rdp_time(unsigned char *payload, size_t size)
    return 1;
 }
 
+/* Three bits a port: the pak that was last seen there, and whether the game
+ * has yet to be told that it is a new one. 0 for an empty slot, but 4 in port
+ * 1: cores that did not save the paks left all bits 0. */
+static unsigned save_paks(void)
+{
+   enum { EMPTY = 4 };
+   unsigned i, paks = 0;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+   {
+      const struct game_controller* cont = &g_dev.si.pif.controllers[i];
+      paks |= ((unsigned)cont->slot | (unsigned)cont->new_pak << 2) << (3 * i);
+   }
+   return paks & 7 ? paks : paks | EMPTY;
+}
+
 static int fill_si_state(unsigned char *payload, size_t size)
 {
    /* The parse and the write before it are under 2^18 units together. */
    const mclock_t left = g_dev.si.frame_parsed - master_clock_now();
    const uint32_t parsing = left > 0 ? (uint32_t)left << 1 : 0;
+   const unsigned paks = save_paks();
 
    memset(payload, 0, size);
-   payload[0] = g_dev.si.read_pending != 0;
+   payload[0] = (unsigned char)((g_dev.si.read_pending != 0) | (paks & 0x7f) << 1);
    payload[1] = (parsing & 0xff) | (g_dev.si.pif.cic_challenge != 0);
    payload[2] = (parsing >> 8) & 0xff;
-   payload[3] = (parsing >> 16) & 0xff;
+   payload[3] = (unsigned char)(((parsing >> 16) & 0x07) | (paks >> 7) << 3);
    return 1;
 }
 

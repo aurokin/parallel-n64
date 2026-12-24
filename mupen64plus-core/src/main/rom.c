@@ -329,9 +329,14 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
    return 1;
 }
 
-/* The homebrew header (n64brew: "Advanced Homebrew ROM Header") has "ED" for a
- * game code, and the save chip the program expects in the high half of its
- * version byte. */
+/* n64brew's "Advanced Homebrew ROM Header" has "ED" for a game code. */
+static int is_homebrew_header(const unsigned char *header)
+{
+   return header[0x3c] == 'E' && header[0x3d] == 'D';
+}
+
+/* The homebrew header has the save chip the program expects in the high half
+ * of its version byte. */
 static void homebrew_savetype(const unsigned char *header, unsigned char *savetype)
 {
    static const unsigned char types[] = {
@@ -339,7 +344,7 @@ static void homebrew_savetype(const unsigned char *header, unsigned char *savety
    };
    const unsigned type = header[0x3f] >> 4;
 
-   if (header[0x3c] == 'E' && header[0x3d] == 'D' && type < sizeof(types))
+   if (is_homebrew_header(header) && type < sizeof(types))
       *savetype = types[type];
 }
 
@@ -468,6 +473,10 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
          }
       }
    }
+   /* Doubutsu no Mori is the one title with a clock. Homebrew asks for one
+    * with bit 0 of the byte that names its save chip. */
+   ROM_PARAMS.has_clock = !strcmp(cart_id, "NAF") ||
+      (is_homebrew_header(g_rom) && (g_rom[0x3f] & 1));
 
    for (i = 0; i < sizeof(lut_audiosignal_id)/sizeof(lut_audiosignal_id[0]); ++i)
    {

@@ -47,6 +47,14 @@ void print_pif(struct pif* pif)
 }
 #endif
 
+/* Bytes that stand where a command's transmit length would. */
+enum { PIF_SKIP_CHANNEL = 0x00, PIF_RESET_CHANNEL = 0xFD };
+
+static int is_pif_padding(uint8_t byte)
+{
+   return byte == 0xFF || byte == 0xB4 || byte == 0x56 || byte == 0xB8;
+}
+
 /* Bytes, from the transmit-length byte on, that the handler for the command
  * at ram[i] reads or writes. The handlers use fixed offsets whatever lengths
  * the frame gives (a Controller Pak read stores 32 bytes and a CRC at cmd[5]
@@ -71,8 +79,8 @@ static unsigned pif_command_footprint(const uint8_t* cmd, int channel)
       switch (cmd[2])
       {
          case PIF_CMD_STATUS: case PIF_CMD_AF_RTC_STATUS: handler = 6; break;
-         case PIF_CMD_EEPROM_READ: case PIF_CMD_EEPROM_WRITE: handler = 12; break;
-         case PIF_CMD_AF_RTC_READ: case PIF_CMD_AF_RTC_WRITE: handler = 13; break;
+         case PIF_CMD_EEPROM_READ: handler = 12; break;
+         case PIF_CMD_EEPROM_WRITE: case PIF_CMD_AF_RTC_READ: case PIF_CMD_AF_RTC_WRITE: handler = 13; break;
          default: handler = 3; break;
       }
    }
@@ -106,6 +114,12 @@ static int pif_command_fits(const struct pif* pif, int i, int channel)
 
 static void process_cart_command(struct pif* pif, uint8_t* cmd)
 {
+   if (!pif->af_rtc.present && cmd[2] >= PIF_CMD_AF_RTC_STATUS && cmd[2] <= PIF_CMD_AF_RTC_WRITE)
+   {
+      cmd[1] |= pif->eeprom.size ? PIF_NO_REPLY : PIF_NO_DEVICE;
+      return;
+   }
+
    switch (cmd[2])
    {
       case PIF_CMD_STATUS: eeprom_status_command(&pif->eeprom, cmd); break;
@@ -116,6 +130,7 @@ static void process_cart_command(struct pif* pif, uint8_t* cmd)
       case PIF_CMD_AF_RTC_WRITE: af_rtc_write_command(&pif->af_rtc, cmd); break;
       default:
          DebugMessage(M64MSG_ERROR, "unknown PIF command: %02x", cmd[2]);
+         cmd[1] |= PIF_NO_REPLY;
    }
 }
 
@@ -165,7 +180,7 @@ void poweron_pif(struct pif* pif)
    memset(pif->ram, 0, PIF_RAM_SIZE);
    pif->cic_challenge = 0;
    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
-      poweron_transferpak(&pif->controllers[i].transferpak);
+      poweron_game_controller(&pif->controllers[i]);
 }
 
 int read_pif_ram(void* opaque, uint32_t address, uint32_t* value)
@@ -232,9 +247,11 @@ int write_pif_ram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
    return 0;
 }
 
+/* A write to PIF RAM. The PIF parses a joybus frame here but sends nothing to
+ * the devices: every DMA from the PIF runs the frame (update_pif_read). */
 void update_pif_write(struct si_controller *si)
 {
-   int i=0, channel=0;
+   int i;
    struct pif* pif = &si->pif;
 
    pif->cic_challenge = 0;
@@ -277,43 +294,6 @@ void update_pif_write(struct si_controller *si)
       }
       return;
    }
-   while (i<0x40)
-   {
-      switch (pif->ram[i])
-      {
-         case 0x00:
-            channel++;
-            if (channel > 6) i=0x40;
-            break;
-         case 0xFF:
-            break;
-         default:
-            if (!(pif->ram[i] & 0xC0) && pif_command_fits(pif, i, channel))
-            {
-               if (channel < 4)
-               {
-                  if (Controls[channel].Present && Controls[channel].RawData)
-                     input.controllerCommand(channel, &pif->ram[i]);
-                  else
-                     process_controller_command(&pif->controllers[channel], &pif->ram[i]);
-               }
-               else if (channel == 4)
-                  process_cart_command(pif, &pif->ram[i]);
-               else
-                  DebugMessage(M64MSG_ERROR, "channel >= 4 in update_pif_write");
-               i += pif->ram[i] + (pif->ram[(i+1)] & 0x3F) + 1;
-               channel++;
-            }
-            else
-               i=0x40;
-      }
-      i++;
-   }
-
-   //pif->ram[0x3F] = 0;
-   
-   /* notify the INPUT plugin that we're at the end of PIF ram processing */
-   input.controllerCommand(-1, NULL);
 }
 
 /* The PIF parses a joybus frame when it is written, and runs it when a 64-byte
@@ -338,7 +318,10 @@ void update_pif_write(struct si_controller *si)
  * instruction word takes 64 cycles): 95 words for any frame and 91 for a
  * command, and all of a skip and of a padding byte.
  *
- * Call it after update_pif_read: an unanswered command has the error bit set
+ * The time a reset (0xFD) holds the line is not known and not counted. Pro
+ * Mahjong Kiwame 64 sends four before it looks for a Controller Pak.
+ *
+ * Call it after update_pif_read: an unanswered command has an error bit set
  * in its receive length. The frame is walked as update_pif_read walks it. */
 uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse)
 {
@@ -350,12 +333,12 @@ uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse)
    {
       const uint8_t tx = pif->ram[i++];
 
-      if (tx == 0xFF || tx == 0xB4 || tx == 0x56 || tx == 0xB8)
+      if (is_pif_padding(tx))
       {
          *parse += 847;
          continue;
       }
-      if (tx == 0x00)
+      if (tx == PIF_SKIP_CHANNEL || tx == PIF_RESET_CHANNEL)
          *parse += 1404;
       else if (tx & 0xC0)
          break;
@@ -364,7 +347,7 @@ uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse)
          const uint8_t rx = (i < PIF_RAM_SIZE) ? pif->ram[i] : 0;
 
          *parse += 91 * 64;
-         run += ((rx & 0x80) ? 17121 + 2000 * tx : 12110 + 2000 * (tx + (rx & 0x3F))) - 91 * 64;
+         run += ((rx & 0xC0) ? 17121 + 2000 * tx : 12110 + 2000 * (tx + (rx & 0x3F))) - 91 * 64;
          i += 1 + tx + (rx & 0x3F);
       }
       if (++channel == 5)
@@ -373,54 +356,59 @@ uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse)
    return *parse + run;
 }
 
+/* Channels 0 to 3 are the controller ports, 4 is the cartridge. */
+static void run_joybus_command(struct pif* pif, int channel, uint8_t* cmd)
+{
+   /* The PIF clears the error bits of the last run first, so a frame that is
+    * read again shows what the devices answer now. */
+   cmd[1] &= 0x3F;
+
+   if (channel == 4)
+      process_cart_command(pif, cmd);
+   else if (Controls[channel].Present && Controls[channel].RawData)
+   {
+      input.controllerCommand(channel, cmd);
+      input.readController(channel, cmd);
+   }
+   else
+      process_controller_command(&pif->controllers[channel], cmd);
+}
+
+/* A DMA from the PIF runs the joybus frame in PIF RAM and reads the answers.
+ * Each one runs it again: libultra writes a controller poll once and then
+ * only reads. */
 void update_pif_read(struct si_controller *si)
 {
    struct pif* pif = &si->pif;
-
-   int i=0, channel=0;
+   int i = 0, channel = 0;
 
    /* When PIF ram contains a CIC challenge result, do not
     * process the memory as if it were normal commands. */
    if (pif->cic_challenge)
       return;
 
-   while (i<0x40)
+   while (i < PIF_RAM_SIZE && channel < 5)
    {
-      switch (pif->ram[i])
+      const uint8_t tx = pif->ram[i];
+
+      if (is_pif_padding(tx))
+         ++i;
+      else if (tx == PIF_SKIP_CHANNEL || tx == PIF_RESET_CHANNEL)
       {
-         case 0x00:
-            channel++;
-            if (channel > 6) i=0x40;
-            break;
-         case 0xFE:
-            i = 0x40;
-            break;
-         case 0xFF:
-            break;
-         case 0xB4:
-         case 0x56:
-         case 0xB8:
-            break;
-         default:
-            if (!(pif->ram[i] & 0xC0) && pif_command_fits(pif, i, channel))
-            {
-               if (channel < 4)
-               {
-                  if (Controls[channel].Present &&
-                        Controls[channel].RawData)
-                     input.readController(channel, &pif->ram[i]);
-                  else
-                     read_controller(&pif->controllers[channel], &pif->ram[i]);
-               }
-               i += pif->ram[i] + (pif->ram[(i+1)] & 0x3F) + 1;
-               channel++;
-            }
-            else
-               i=0x40;
+         ++i;
+         ++channel;
       }
-      i++;
+      else if ((tx & 0xC0) || !pif_command_fits(pif, i, channel))
+         break;
+      else
+      {
+         run_joybus_command(pif, channel, &pif->ram[i]);
+         i += 2 + tx + (pif->ram[i + 1] & 0x3F);
+         ++channel;
+      }
    }
 
    /* notify the INPUT plugin that we're at the end of PIF ram processing */
+   input.controllerCommand(-1, NULL);
    input.readController(-1, NULL);
 }

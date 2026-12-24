@@ -1609,9 +1609,12 @@ bool retro_serialize(void *data, size_t size)
 #if defined(HAVE_PARALLEL)
        uint64_t started = parallel_save_timing_now_us();
 #endif
+       unsigned port;
        required_size = savestates_get_m64p_size();
        if (required_size == 0 || size < required_size)
           return false;
+       for (port = 0; port < GAME_CONTROLLERS_COUNT; ++port)
+          game_controller_look(&g_dev.si.pif.controllers[port]);
 
        saved = savestates_save_m64p(data, size);
 #if defined(HAVE_PARALLEL)

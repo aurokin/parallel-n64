@@ -190,6 +190,8 @@ m64p_error open_ddrom(const unsigned char* romimage, unsigned int size)
 
 	/* Clear Byte-swapped flag, since ROM is now deleted. */
 	g_DDMemHasBeenBSwapped = 0;
+	/* The byte swaps work on whole words. */
+	size &= ~3u;
 	/* allocate new buffer for ROM and copy into this buffer */
 	g_ddrom_size = size;
 	g_ddrom = (unsigned char *)malloc(size);
@@ -203,6 +205,10 @@ m64p_error open_ddrom(const unsigned char* romimage, unsigned int size)
     memcpy(ROM_PARAMS.headername, ROM_HEADER.Name, 20);
     ROM_PARAMS.headername[20] = '\0';
     trim(ROM_PARAMS.headername); /* Remove trailing whitespace from ROM name. */
+
+	/* A disk alone has nothing from the cartridge that was open before it. */
+	if (g_rom == NULL)
+		ROM_PARAMS.has_clock = 0;
 
 	DebugMessage(M64MSG_STATUS, "64DD IPL loaded!");
 
@@ -229,7 +235,7 @@ int read_dd_ipl(void* opaque, uint32_t address, uint32_t* value)
 	struct pi_controller* pi = (struct pi_controller*)opaque;
 	uint32_t offset = address & 0x3FFFFC;
 
-	if (pi->dd_rom.rom == NULL || pi->dd_rom.rom_size == 0)
+	if (pi->dd_rom.rom == NULL || offset + 4 > pi->dd_rom.rom_size)
    {
       *value = 0;
       return 0;

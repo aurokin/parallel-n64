@@ -69,6 +69,7 @@ void dd_write_sector(void *data);
 void dd_read_sector(void *data);
 
 /* Disk Conversion functions */
-void dd_convert_to_mame(const unsigned char* diskimage);
+/* Fails for a disk type no retail or development disk has. */
+m64p_error dd_convert_to_mame(const unsigned char* diskimage);
 
 #endif

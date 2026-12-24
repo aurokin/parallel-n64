@@ -141,17 +141,22 @@ void reset_hires_messages()
 // Someone who turns the option on during a game gets an answer.
 static bool hires_enabled_live;
 
-static void hires_message_once(HiresMessage event, const char *text)
+static void show_message(const char *text)
 {
-	if (hires_messages_sent & (1u << event))
-		return;
-	hires_messages_sent |= 1u << event;
 	retro_message_ext extended = { text, 6000, 1, RETRO_LOG_INFO,
 	                               RETRO_MESSAGE_TARGET_OSD, RETRO_MESSAGE_TYPE_NOTIFICATION, -1 };
 	if (environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &extended))
 		return;
 	retro_message message = { text, 360 };
 	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
+static void hires_message_once(HiresMessage event, const char *text)
+{
+	if (hires_messages_sent & (1u << event))
+		return;
+	hires_messages_sent |= 1u << event;
+	show_message(text);
 }
 
 // Only inspect immediate files of game-named directories. The root is listed
@@ -312,7 +317,7 @@ static void show_hires_status()
 		hires_message_once(NoPack, message);
 	}
 	else if (pack.state == HiresPackState::Unsupported)
-		hires_message_once(GPUUnsupported, "Hi-res textures unavailable: GPU descriptor or frame resources unsupported");
+		hires_message_once(GPUUnsupported, "Hi-res textures: the graphics card cannot show them. It has too little free memory or lacks a feature they need.");
 	if (residency.refused_saturated)
 	{
 		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show at original resolution. Raise \"Texture Pack Memory\".",
@@ -724,34 +729,33 @@ bool init()
 		log_cb(RETRO_LOG_INFO, "Upscaling: auto picks %ux (%s, device type %u, %llu MiB device-local).\n", factor,
 		       gpu.deviceName, unsigned(gpu.deviceType), (unsigned long long)(heap / (1024 * 1024)));
 	}
-	switch (factor)
+	const auto scale_flag = [](unsigned scale) -> CommandProcessorFlags {
+		return scale == 8 ? COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT :
+		       scale == 4 ? COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT :
+		       scale == 2 ? COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT : 0;
+	};
+	const unsigned wanted_factor = factor;
+	for (;; factor /= 2)
 	{
-		case 2:
-			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT;
+		frontend.reset(new CommandProcessor(*device, reinterpret_cast<void *>(aligned_rdram),
+					offset, 8 * 1024 * 1024, 4 * 1024 * 1024, flags | scale_flag(factor)));
+		if (!frontend->out_of_memory() || factor < 2)
 			break;
-
-		case 4:
-			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT;
-			break;
-
-		case 8:
-			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT;
-			break;
-
-		default:
-			break;
+		log_cb(RETRO_LOG_WARN, "Not enough video memory for %ux upscaling; trying %ux.\n", factor, factor / 2);
+		frontend.reset();
+		// Frees what the failed attempt had allocated.
+		device->wait_idle();
 	}
-
-	frontend.reset(new CommandProcessor(*device, reinterpret_cast<void *>(aligned_rdram),
-				offset, 8 * 1024 * 1024, 4 * 1024 * 1024, flags));
 	/* The scale the renderer uses, which is lower than the option where the
 	 * device's limits do not fit it (the renderer logs which limit). Logged
 	 * at 1x too: the regression runner checks the scale a session used. */
 	log_cb(RETRO_LOG_INFO, "Using %ux upscaling!\n", frontend->get_scaling_factor());
 
+	const bool out_of_memory = frontend->out_of_memory();
 	if (!detail::ensure_frontend_device_supported(frontend))
 	{
-		log_cb(RETRO_LOG_ERROR, "This device probably does not support 8/16-bit storage. Make sure you're using up-to-date drivers!\n");
+		log_cb(RETRO_LOG_ERROR, out_of_memory ? "Not enough video memory for the renderer.\n" :
+				"This device probably does not support 8/16-bit storage. Make sure you're using up-to-date drivers!\n");
 		return false;
 	}
 
@@ -759,6 +763,14 @@ bool init()
 	quirks.set_native_texture_lod(native_texture_lod);
 	quirks.set_native_resolution_tex_rect(native_tex_rect);
 	frontend->set_quirks(quirks);
+
+	if (factor < wanted_factor)
+	{
+		char message[128];
+		std::snprintf(message, sizeof(message), "Not enough video memory for %ux upscaling. Using %ux.",
+		              wanted_factor, frontend->get_scaling_factor());
+		show_message(message);
+	}
 
 	configure_hires(true);
 	show_hires_status();
@@ -841,6 +853,8 @@ static void complete_frame_error()
 			tex_data[y][x] = error_tex[25 * (y >> 1) + (x >> 1)] != 'o' ? 0xffffffffu : 0u;
 	data.data = tex_data;
 	auto image = device->create_image(info, &data);
+	if (!image)
+		return;
 
 	unsigned index = vulkan->get_sync_index(vulkan->handle);
 	assert(index < retro_images.size());
@@ -900,6 +914,13 @@ void complete_frame()
 		info.misc = IMAGE_MISC_MUTABLE_SRGB_BIT;
 		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		image = device->create_image(info);
+		if (!image)
+		{
+			// Not even that fits: the frontend keeps showing the last frame.
+			log_cb(RETRO_LOG_ERROR, "No video memory left for a frame.\n");
+			frontend->begin_frame_context();
+			return;
+		}
 
 		auto cmd = device->request_command_buffer();
 		cmd->image_barrier(*image,

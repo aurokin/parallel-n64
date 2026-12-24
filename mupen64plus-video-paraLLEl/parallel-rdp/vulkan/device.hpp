@@ -221,6 +221,8 @@ public:
 	bool can_touch_swapchain_in_command_buffer(CommandBuffer::Type type) const;
 	void init_external_swapchain(const std::vector<ImageHandle> &swapchain_images);
 	void init_frame_contexts(unsigned count);
+	// See BufferPool::reserve. False when there is no memory for it.
+	bool reserve_blocks();
 	const VolkDeviceTable &get_device_table() const;
 
 	// Profiling

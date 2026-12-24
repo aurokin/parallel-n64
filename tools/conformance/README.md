@@ -153,7 +153,9 @@ The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
 default; `dynamic_recompiler` exists only in AArch64 builds and must be asked for) times the RSPs the core contains (`cxd4` always, and `parallel` in the default
 x86-64 Linux build; a `HAVE_PARALLEL_RSP=0` build runs the `cxd4` conditions
 only). `EMU_CONFORMANCE_CPUCORES` and
-`EMU_CONFORMANCE_RSPS` narrow them. A suite with no staged ROM skips; a
+`EMU_CONFORMANCE_RSPS` narrow them, and `EMU_CONFORMANCE_PART=1/3` runs every
+third ROM, so that three hosts share a suite; `EMU_CONFORMANCE_GATING_ONLY=1`
+leaves out the ROMs whose failure is only reported. A suite with no staged ROM skips; a
 partially staged suite fails after running what is staged. When the block JIT
 and the pure interpreter both ran, the suite also fails on any unexplained
 difference between them (see [Engine parity](#engine-parity)). Reports go to

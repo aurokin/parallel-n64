@@ -719,6 +719,8 @@ class RunnerContract(unittest.TestCase):
         result, records = self.run_runner("gated", "dillon.bad")
         self.assertEqual((result.returncode, records["dillon.bad"]["outcome"]), (1, "fail"),
                          result.stdout + result.stderr)
+        _, records = self.run_runner("gating-only", extra=("--gating-only",))
+        self.assertEqual(set(records), {"dillon.bad"})
 
     def test_rsp_the_core_lacks_is_refused(self):
         # A core without paraLLEl-RSP would run CXD4 under a paraLLEl label.
@@ -813,6 +815,15 @@ class RunnerContract(unittest.TestCase):
                                           extra=("--extra-append-config", str(extra), "--accurate-timing"))
         self.assertEqual((result.returncode, records["dillon.good"]["outcome"]), (0, "pass"),
                          result.stdout + result.stderr)
+
+    def test_parts_run_each_rom_once(self):
+        parts = [set(self.run_runner(f"part{i}", extra=("--part", f"{i}/2"))[1]) for i in (1, 2)]
+        self.assertEqual([len(part) for part in parts], [2, 2])
+        self.assertEqual(parts[0] | parts[1], {"dillon.good", "dillon.bad", "dillon.known", "dillon.wrongengine"})
+        for bad in ("0/2", "3/2", "2"):
+            result, _ = self.run_runner("none", extra=("--part", bad))
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("is not I/N", result.stderr)
 
     def test_partially_staged_suite_fails(self):
         result, records = self.run_runner("partial", "dillon.[gu]*")

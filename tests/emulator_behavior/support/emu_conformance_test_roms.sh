@@ -16,6 +16,8 @@
 #   EMU_CONFORMANCE_RSPS               RSPs (default: every RSP the core contains:
 #                                      cxd4 and parallel in a default x86-64 Linux
 #                                      build, cxd4 in a HAVE_PARALLEL_RSP=0 build)
+#   EMU_CONFORMANCE_PART               I/N: only every N-th ROM, from the I-th (default all)
+#   EMU_CONFORMANCE_GATING_ONLY=1      leave out the ROMs whose failure is only reported
 #   EMU_CONFORMANCE_RUNTIME_CLASS      runtime class label (default local-1x)
 #   EMU_CONFORMANCE_OPTION_PROFILE     option profile (default shipped: every option at the
 #                                      core's default, so 1x; engine and RSP are added)
@@ -82,7 +84,10 @@ if [[ -z "$RSPS" ]]; then
   fi
 fi
 
-extra=()
+extra=(--part "${EMU_CONFORMANCE_PART:-1/1}")
+if [[ "${EMU_CONFORMANCE_GATING_ONLY:-0}" == 1 ]]; then
+  extra+=(--gating-only)
+fi
 if [[ -n "${RETROARCH_EXTRA_APPEND_CONFIG:-}" ]]; then
   extra+=(--extra-append-config "$RETROARCH_EXTRA_APPEND_CONFIG")
 fi

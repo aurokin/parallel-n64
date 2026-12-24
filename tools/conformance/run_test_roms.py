@@ -397,6 +397,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="per-sub-test expectation directory (default tools/conformance/expectations)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--select", action="append", default=[], help="id glob or suite=a,b; all must match")
+    parser.add_argument("--gating-only", action="store_true", help="leave out the ROMs whose failure is only reported")
+    parser.add_argument("--part", type=part_of, default=(1, 1), metavar="I/N",
+                        help="only every N-th selected ROM, from the I-th: N hosts share a suite")
     parser.add_argument("--record-waiver-counts", action="store_true",
                         help="write observed waived-ROM cell counts to OUT/waiver-counts.json for review")
     parser.add_argument("--keep-bundles", action="store_true",
@@ -437,10 +440,20 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
+def part_of(text: str) -> tuple[int, int]:
+    """`I/N`: the I-th of N parts."""
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", text)
+    if not match or int(match[1]) > int(match[2]):
+        raise argparse.ArgumentTypeError(f"{text!r} is not I/N with 1 <= I <= N")
+    return int(match[1]), int(match[2])
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     manifest = load_manifest(args.manifest)
-    tests = [t for t in manifest["tests"] if selected(t, args.select)]
+    part, parts = args.part
+    tests = [t for t in manifest["tests"] if selected(t, args.select)
+             and (not args.gating_only or gating(t, manifest["suites"][t["suite"]]))][part - 1::parts]
     if not tests:
         print("[conformance] no test matches the selection", file=sys.stderr)
         return 2

@@ -60,10 +60,15 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Every third test of the suite's list on each runner, so that together they
+  # run each test once.
   test:
-    name: Tests (emu-required)
+    name: Tests (emu-required ${{ matrix.part }} of 3)
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2, 3] }
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install packages
@@ -74,10 +79,75 @@ jobs:
       - name: Show the processor
         run: lscpu | grep -E '^(Model name|CPU family|Model|Stepping|Flags)'
       - name: Run the required suite
-        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)"
-      # Apart from the rest: these start fake frontends and expect no other.
+        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)" -I ${{ matrix.part }},,3
+
+  # Apart from the rest: these start fake frontends and expect no other.
+  test-adapters:
+    name: Tests (adapter contracts)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy zlib1g-dev python3-pil python3-numpy ripgrep
       - name: Run the adapter contracts
         run: ./run-tests.sh --profile emu-harness
+
+  # The Linux core as it ships, in a real frontend, on Mesa's software Vulkan
+  # driver: public test ROMs against the verdicts the repository expects.
+  test-roms:
+    name: Test ROMs (${{ matrix.suite }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { suite: [krom, dillon, krom_rdp] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EMU_ENABLE_RUNTIME_CONFORMANCE: "1"
+      EMU_CONFORMANCE_RUNTIME_CLASS: linux-lavapipe-headless-vk-1x
+      EMU_CONFORMANCE_CPUCORES: block_jit
+      EMU_CONFORMANCE_OUT: conformance
+      RETROARCH_VIDEO_CONTEXT_DRIVER: headless_vk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: frontend
+        with:
+          path: frontend
+          key: frontend-${{ hashFiles('tools/adapters/build_retroarch_headless_linux.sh') }}
+      - name: Build the frontend
+        if: steps.frontend.outputs.cache-hit != 'true'
+        run: tools/adapters/build_retroarch_headless_linux.sh frontend
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: assets/conformance-roms
+          key: roms-${{ matrix.suite }}-${{ hashFiles('tools/conformance/test_roms.json') }}
+      - name: Stage the ROMs
+        run: tools/conformance/fetch_test_roms.py --suite ${{ matrix.suite }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paralleish-linux-x86_64
+          path: core
+      - name: Run
+        run: |
+          python3 -m zipfile -e core/*.zip core
+          export EMU_CONFORMANCE_CORE="$(find "$PWD/core" -name paralleish_libretro.so)"
+          export RETROARCH_BIN="$PWD/frontend/retroarch" RETROARCH_BASE_CONFIG="$PWD/frontend/base.cfg"
+          # Without ROMs it leaves with 77, which fails the step.
+          tests/emulator_behavior/support/emu_conformance_test_roms.sh ${{ matrix.suite }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: test-roms-${{ matrix.suite }}
+          path: conformance
+          retention-days: 7
 
   # Not released: no Android device has run this build with the block JIT.
   android:
@@ -108,31 +178,43 @@ jobs:
               echo "$abi: devices with 16 KB pages cannot map these segments"; exit 1
             fi
           done
-      - name: Build the CPU tests
-        run: |
-          tools/release/android_cpu_tests.sh build arm64-v8a
-          tools/release/android_cpu_tests.sh build x86_64
-          tar -cf android-cpu-tests.tar build/android-arm64-v8a
-      - name: Run the x86-64 CPU tests
-        run: tools/release/android_cpu_tests.sh run x86_64
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-unreleased
           path: libs/arm64-v8a/paralleish_libretro.so
           if-no-files-found: error
           retention-days: 14
+
+  # The NDK's code with Android's C library linked in. The x86-64 programs run
+  # here, the arm64 ones below.
+  android-tests:
+    name: CPU tests (android ${{ matrix.abi }}, build)
+    if: ${{ !inputs.version }}
+    strategy:
+      fail-fast: false
+      matrix: { abi: [arm64-v8a, x86_64] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/release/android_cpu_tests.sh build ${{ matrix.abi }}
+      - if: matrix.abi == 'x86_64'
+        run: tools/release/android_cpu_tests.sh run x86_64
+      - if: matrix.abi == 'arm64-v8a'
+        run: tar -cf android-cpu-tests.tar build/android-arm64-v8a
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.abi == 'arm64-v8a'
         with:
           name: android-cpu-tests
           path: android-cpu-tests.tar
           if-no-files-found: error
           retention-days: 1
 
-  # The NDK's code and Android's C library, linked in, on an ARM processor. Not
-  # Android's kernel settings or its rules for an app's executable memory.
+  # On an ARM processor. Not Android's kernel settings or its rules for an app's
+  # executable memory.
   test-android:
     name: CPU tests (android arm64)
-    needs: android
+    needs: android-tests
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:

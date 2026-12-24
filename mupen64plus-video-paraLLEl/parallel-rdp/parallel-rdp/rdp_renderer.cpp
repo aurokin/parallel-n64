@@ -24,6 +24,7 @@
 #include "rdp_renderer.hpp"
 #include "rdp_device.hpp"
 #include "rdp_device_capability_policy.hpp"
+#include "rdp_x_range.hpp"
 #include "logging.hpp"
 #include "bitops.hpp"
 #include "luts.hpp"
@@ -1358,11 +1359,9 @@ unsigned Renderer::compute_conservative_max_num_tiles(const TriangleSetup &setup
 	auto start_x = std::min(std::min(upper.first, lower.first), std::min(mid.first, mid1.first));
 	auto end_x = std::max(std::max(upper.second, lower.second), std::max(mid.second, mid1.second));
 
-	auto max_range_x = std::max(std::abs(start_x), std::abs(end_x));
-	// Effective X range is [-2048, 2047], but just make it [-2047, 2047] to match binning shader.
-	// If we interpolate X to something outside that range,
+	// If we interpolate X to something outside the rasterizer's range,
 	// we must assume the entire X range will be covered.
-	if (max_range_x > 2047 * scaling)
+	if (detail::x_range_overflows(start_x, end_x, scaling))
 	{
 		start_x = 0;
 		end_x = 0x7fffffff;

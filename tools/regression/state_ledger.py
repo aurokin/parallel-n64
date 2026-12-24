@@ -22,8 +22,8 @@ The same command checks relations inside one build (CXD4 against
 paraLLEl-RSP, 4x against 1x, a repeat): two run directories, `--effect
 neutral`, and `--key scenario` when their conditions differ.
 
-Exit status: 0 when no difference is left unexplained, 1 when one is, 2 for
-unusable inputs.
+Exit status: 0 when no difference is left unexplained, 1 when one is or when a
+candidate run has no clean end state to compare, 2 for unusable inputs.
 """
 
 from __future__ import annotations
@@ -438,6 +438,8 @@ class EndStates:
     build: str | None
     entries: dict[tuple[str, str], Entry]
     read: Callable[[Entry], bytes]
+    # Runs without an entry, by (scenario, condition): how they ended.
+    without: dict[tuple[str, str], str] = field(default_factory=dict)
 
     def body(self, entry: Entry) -> bytes:
         body = self.read(entry)
@@ -458,6 +460,11 @@ class EndStates:
         return keyed
 
 
+def key_of(item: tuple[str, str], key: str) -> tuple[str, ...]:
+    """The comparison key of a (scenario, condition), as EndStates.by_key makes it."""
+    return item if key == "scenario+condition" else item[:1]
+
+
 def load_run(run: Path) -> EndStates:
     """End states of a run_scenarios output directory: its latest clean record per condition."""
     results = run / "results.jsonl"
@@ -467,10 +474,13 @@ def load_run(run: Path) -> EndStates:
         raise StateError(f"unreadable run {run}: {err}") from None
     entries: dict[tuple[str, str], Entry] = {}
     bundles: dict[tuple[str, str], Path] = {}
+    without: dict[tuple[str, str], str] = {}
     for record in records:
         key = (record["scenario"], record["condition"])
         entries.pop(key, None)  # a later record replaces an earlier one, clean or not
+        without.pop(key, None)
         if record.get("exit_class") != "clean" or not record.get("end_state_sha256"):
+            without[key] = record.get("exit_class") or "unknown"
             continue
         entries[key] = Entry(record["scenario"], record["condition"], record["end_state_sha256"],
                              record.get("end_savefile_sha256"), record["frames_run"], record.get("core_sha256"))
@@ -483,7 +493,7 @@ def load_run(run: Path) -> EndStates:
             raise StateError(f"{run}: no end-slot state retained for {entry.scenario}")
         return bridge.unwrap(max(saved, key=lambda p: p.stat().st_mtime_ns).read_bytes())
 
-    return EndStates(str(run), None, entries, read)
+    return EndStates(str(run), None, entries, read, without)
 
 
 def load_ledger(ledger: Path) -> EndStates:
@@ -611,7 +621,12 @@ def diff(base: EndStates, candidate: EndStates, effect: str, classes: list[State
         scenarios.append({**row, "status": "residue" if residue else "classified",
                           "sections": dict(sorted(by_section.items())), "classes": dict(sorted(by_class.items())),
                           "residue": [vars(d) for d in residue]})
-    absent = sorted(old_entries[item].scenario for item in old_entries.keys() - new_entries.keys())
+    # A run that ended badly is a failure. One that ended well without a state
+    # is one only where the base has a state: some scenarios save none.
+    without = {key_of(item, key): how for item, how in candidate.without.items()}
+    failed = sorted(f"{item[0]} ({how if how != 'clean' else 'no end state'})"
+                    for item, how in without.items() if how != "clean" or item in old_entries)
+    absent = sorted(old_entries[item].scenario for item in old_entries.keys() - new_entries.keys() - without.keys())
     counts = Counter(row["status"] for row in scenarios)
     units: Counter[str] = Counter()
     touched: Counter[str] = Counter()
@@ -625,7 +640,7 @@ def diff(base: EndStates, candidate: EndStates, effect: str, classes: list[State
         "schema": REPORT_SCHEMA, "effect": effect, "key": key,
         "base": {"label": base.label, "build": base.build}, "candidate": {"label": candidate.label},
         "counts": {status: counts[status] for status in ("equal", "classified", "residue", "new")},
-        "absent": absent, "unexplained": unexplained,
+        "absent": absent, "failed": failed, "unexplained": unexplained,
         "classes": [{"name": c.name, "cause": c.cause, "kind": c.kind, "units": units[c.name],
                      "scenarios": touched[c.name]} for c in classes],
         "scenarios": scenarios,
@@ -639,7 +654,7 @@ def print_report(report: dict[str, Any]) -> None:
     print(f"[state] candidate {report['candidate']['label']}")
     print(f"[state] effect {report['effect']}: {compared} compared, {counts['equal']} equal, "
           f"{counts['classified']} classified, {counts['residue']} with residue, {counts['new']} new, "
-          f"{len(report['absent'])} absent from the candidate")
+          f"{len(report['absent'])} not run by the candidate, {len(report['failed'])} without a clean end state")
     if report["classes"]:
         print("\n| Class | Cause | Units | Scenarios |\n|---|---|---:|---:|")
         for c in report["classes"]:
@@ -660,12 +675,18 @@ def print_report(report: dict[str, Any]) -> None:
             if len(row["residue"]) > RESIDUE_SHOWN:
                 print(f"  ... {len(row['residue']) - RESIDUE_SHOWN} more in the report file")
     if report["effect"] == "neutral":
-        verdict = ("every end state equals the base" if not report["unexplained"]
+        verdict = ("every end state compared equals the base" if not report["unexplained"]
                    else f"{report['unexplained']} end states moved under a state-neutral declaration")
     else:
         verdict = ("every difference belongs to a declared class" if not report["unexplained"]
                    else f"{report['unexplained']} scenarios have residue: bisect it to a commit and declare it")
-    print(f"\n[state] {'PASS' if not report['unexplained'] else 'FAIL'}: {verdict}")
+    if report["absent"]:
+        verdict += f"; {len(report['absent'])} base scenarios were not run"
+    for name in report["failed"]:
+        print(f"[state] no clean end state: {name}")
+    if report["failed"]:
+        verdict = f"{len(report['failed'])} candidate runs have no clean end state; of the others, {verdict}"
+    print(f"\n[state] {'FAIL' if report['unexplained'] or report['failed'] else 'PASS'}: {verdict}")
 
 
 # --------------------------------------------------------------------------
@@ -708,6 +729,9 @@ def main(argv: list[str] | None = None) -> int:
             replaced = index["replaces"]
             print(f"[state] ledger {args.ledger}: build {index['build']}, {len(index['entries'])} end states"
                   + (f"; replaced build {replaced['build']} ({replaced['entries']} end states)" if replaced else ""))
+            for run in args.runs:
+                for (scenario, condition), how in sorted(load_run(run).without.items()):
+                    print(f"[state] not recorded, no clean end state: {scenario} ({condition}): {how}")
             return 0
         classes = load_classes(args.classes) if args.classes else []
         report = diff(load_states(args.base), load_states(args.candidate), args.effect, classes, args.key)
@@ -725,7 +749,7 @@ def main(argv: list[str] | None = None) -> int:
         missing = [row["scenario"] for row in report["scenarios"] if row["status"] == "new"]
         print(f"[state] FAIL: {len(missing)} candidate scenarios have no base entry: {', '.join(missing)}")
         return 1
-    return 1 if report["unexplained"] else 0
+    return 1 if report["unexplained"] or report["failed"] else 0
 
 
 if __name__ == "__main__":

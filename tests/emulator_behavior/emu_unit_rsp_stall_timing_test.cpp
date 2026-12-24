@@ -143,11 +143,14 @@ static void hazards()
 		{
 			/* What a compiler that keys blocks by entry state would add up. */
 			static rsp_timing timing;
+			/* The model also reads the word behind the one it is asked about. */
+			uint32_t words[1024] = {};
+			std::memcpy(words, snippet.program.data(), snippet.program.size() * 4);
 			rsp_pipeline_state entry = {};
 			rsp_timing_import(&timing, &entry);
 			unsigned sum = 0;
 			for (unsigned pc = 0; pc < snippet.program.size() * 4; pc += 4)
-				sum += rsp_timing_cost(&timing, snippet.program.data(), pc, 0, 0);
+				sum += rsp_timing_cost(&timing, words, pc, 0, 0);
 			if (sum != snippet.clocks)
 			{
 				std::fprintf(stderr, "%s: static cost %u, expected %u\n", snippet.rule, sum, snippet.clocks);

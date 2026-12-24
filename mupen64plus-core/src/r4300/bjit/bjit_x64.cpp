@@ -81,7 +81,7 @@ struct Backend
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
-   int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
+   int32_t cp0_status, cp0_regs, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
    int32_t tlb_lut_r, tlb_lut_w, rdram_store_handler;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, count_rest, chain, source_changed;
    int32_t cost_state, cost_instructions, mapping_generation;
@@ -643,6 +643,8 @@ private:
          muldiv(insn);
       else if (BJIT_IS_TRAP(insn.kind))
          trap(insn, in_slot, slot_join);
+      else if (BJIT_IS_COP0(insn.kind))
+         cop0(insn, in_slot, slot_join);
       else
          alu(insn);
    }
@@ -1072,6 +1074,37 @@ private:
       else        a.mov(x86::rax, x86::qword_ptr(x86::rbx, be.fpu_result));
       fpr_pointer(x86::rcx, be.fpr_full, fd);
       a.mov(x86::qword_ptr(x86::rcx), x86::rax);
+      end_slow_path(slow);
+   }
+
+   /* BJ_MFC0: kernel mode is told by Status.KSU alone; with EXL or ERL set
+    * over another mode the interpreter's instruction finds it out. BJ_CACHE:
+    * data_address_error() for a word. */
+   void cop0(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op;
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+
+      if (insn.kind == BJ_MFC0)
+      {
+         a.test(state32(be.cp0_status), 0x18);   /* CP0_STATUS_MODE_MASK */
+         a.jnz(slow.entry);
+         if (rt_of(op))
+         {
+            a.movsxd(x86::rax, state32(be.cp0_regs + 4 * (int32_t)rd_of(op)));
+            commit(rt_of(op), x86::rax);
+         }
+      }
+      else
+      {
+         load(x86::rax, rs_of(op));
+         a.add(x86::rax, simm_of(op));
+         a.test(x86::eax, 3);
+         a.jnz(slow.entry);
+         a.movsxd(x86::rdx, x86::eax);
+         a.cmp(x86::rdx, x86::rax);
+         a.jne(slow.entry);
+      }
       end_slow_path(slow);
    }
 
@@ -2045,9 +2078,11 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
        * be in reach, not only the first: a wrapped displacement would
        * compare some other word. The store gate folds the access size in
        * the same way, so its four entries have to be in reach too. */
-      int32_t last_page, last_gate;
+      int32_t last_page, last_gate, last_cop0;
       ok = displacement(env->reg + kBaseReg, env->tlb_lut_r + ((1u << 20) - 1), &last_page)
-        && displacement(env->reg + kBaseReg, env->rdram_store_handler + 3, &last_gate);
+        && displacement(env->reg + kBaseReg, env->rdram_store_handler + 3, &last_gate)
+        && displacement(env->reg + kBaseReg, env->cp0_regs, &b->cp0_regs)
+        && displacement(env->reg + kBaseReg, env->cp0_regs + 31, &last_cop0);
    }
    ok = ok && displacement(env->reg + kBaseReg, env->cost_state, &b->cost_state)
      && displacement(env->reg + kBaseReg, env->cost_state + 1, &b->mapping_generation)

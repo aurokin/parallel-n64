@@ -228,6 +228,11 @@ static uint8_t decode_plain(uint32_t op)
       case 25: kind = BJ_DADDIU; target = RT(op); break;
 
       case 16:
+         /* Random and Count are worked out when they are read, and seven
+          * numbers name no register (read_cop0_register). */
+         if (RS(op) == 0 && (mask & BJIT_INLINE_COP0) && RD(op) != CP0_RANDOM_REG && RD(op) != CP0_COUNT_REG
+               && RD(op) != 7 && !(RD(op) >= 21 && RD(op) <= 25) && RD(op) != 31)
+            return BJ_MFC0;
          /* MFC0 and DMFC0 change nothing a block depends on. Every other COP0
           * instruction can change the mapping or the mode (MTC0 to EntryHi
           * or Status, the TLB writes, ERET) or take an interrupt, so the
@@ -297,6 +302,8 @@ static uint8_t decode_plain(uint32_t op)
       case 41: return (mask & BJIT_INLINE_STORE) ? BJ_SH : BJ_INTERP;
       case 43: return (mask & BJIT_INLINE_STORE) ? BJ_SW : BJ_INTERP;
       case 63: return (mask & BJIT_INLINE_STORE) ? BJ_SD : BJ_INTERP;
+
+      case 47: return (mask & BJIT_INLINE_COP0) && !charging ? BJ_CACHE : BJ_INTERP;
 
       default: return BJ_INTERP;
    }
@@ -1307,6 +1314,7 @@ void bjit_init(void)
    env.rdram = (uint8_t *)g_dev.ri.rdram.dram;
    env.code_page = code_page;
    env.cp0_status = &g_cp0_regs[CP0_STATUS_REG];
+   env.cp0_regs = g_cp0_regs;
    env.fpr_simple = (void **)reg_cop1_simple;
    env.fpr_double = (void **)reg_cop1_double;
    env.fpr_full = (void **)reg_cop1_fgr;

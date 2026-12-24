@@ -2054,12 +2054,12 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_half_count
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --half-count --seed 0)
   # The same cases through the interpreter, and with host code that does not
-  # chain (0x3fbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
+  # chain (0xbfbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
   # keeps mapped blocks current.
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_threaded
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-threaded --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unchained
-    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0x3fbf --seed 0)
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0xbfbf --seed 0)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
     emu.unit.cpu_engine_fuzz_half_count emu.unit.cpu_engine_fuzz_mapped_half_count

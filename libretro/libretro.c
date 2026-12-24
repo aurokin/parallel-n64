@@ -34,6 +34,7 @@
 #include "core_options.h"
 #include "core_options_log.h"
 #include "core_version.h"
+#include "second_instance.h"
 
 /* Cxd4 RSP */
 #include "../mupen64plus-rsp-cxd4/config.h"
@@ -1337,6 +1338,16 @@ bool retro_load_game(const struct retro_game_info *game)
 
    if (!game || !game->data)
       return false;
+
+#ifdef HAVE_PARALLEL
+   if (is_second_instance(environ_cb))
+   {
+      if (log_cb)
+         log_cb(RETRO_LOG_WARN, "This is a second copy of the core beside the one on screen (Run-Ahead in "
+               "Second Instance Mode). The frontend has one Vulkan renderer, so the copy does not start.\n");
+      return false;
+   }
+#endif
 
    format_saved_memory();
 

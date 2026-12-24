@@ -100,6 +100,17 @@ static int charging;
 /* The two states of kseg0 costed blocks are made for: cached or not
  * (Config.K0). A change drops every block. */
 static int kseg0_cached;
+
+/* Whether compiled accesses may go by the TLB's lookup tables. An entry for a
+ * 64-bit address is in them under its low 32 bits, for instruction fetches,
+ * so while there is one the interpreter's instructions translate. */
+static int inline_mapped;
+
+static int mapped_accesses_inline(void)
+{
+   return (bjit_config.inline_mask & BJIT_INLINE_MAPPED) && !tlb_extended_entries;
+}
+
 /* A costed block found that its code is fetched uncached now, and left with
  * the first instruction still to run. */
 static int fetch_is_uncached;
@@ -1212,6 +1223,12 @@ void bjit_execute(void)
             release_dead_blocks();
          }
       }
+      if (inline_mapped != mapped_accesses_inline())
+      {
+         inline_mapped = !inline_mapped;
+         invalidate_everything();
+         release_dead_blocks();
+      }
       block = find_block(*pc_addr);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
@@ -1293,7 +1310,8 @@ void bjit_init(void)
    env.read_rdram[0] = read_rdramb;   env.read_rdram[1] = read_rdramh;
    env.read_rdram[2] = read_rdram;    env.read_rdram[3] = read_rdramd;
    env.rdram_store_handler = g_dev.r4300.rdram_store_handler;
-   env.inline_mapped = (bjit_config.inline_mask & BJIT_INLINE_MAPPED) != 0;
+   inline_mapped = mapped_accesses_inline();
+   env.inline_mapped = &inline_mapped;
    env.read_nomem[0] = read_nomemb;   env.read_nomem[1] = read_nomemh;
    env.read_nomem[2] = read_nomem;    env.read_nomem[3] = read_nomemd;
    env.write_nomem[0] = write_nomemb; env.write_nomem[1] = write_nomemh;

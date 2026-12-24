@@ -64,7 +64,8 @@ static void idle_second(unsigned rate)
 
 int main(void)
 {
-   static const uint32_t dacrates[] = { 1520, 2206, 1103, 0x3fff };
+   /* The last three, 24 to 12 MHz, are beyond what the resampler can step. */
+   static const uint32_t dacrates[] = { 1520, 2206, 1103, 0x3fff, 131, 1, 2, 3 };
    size_t i;
 
    g_dev.vi.clock = 48681812;

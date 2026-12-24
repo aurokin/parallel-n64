@@ -181,6 +181,12 @@ int main(void)
     * not hold the core. */
    set_audio_format_via_libretro(&g_dev.ai, 0, 16);
    push_audio_samples_via_libretro(&g_dev.ai, ram, 2048 * 4);
+   /* 2,048 samples at 24 MHz are under 4 at 44.1 kHz. The step for them does
+    * not fit the resampler's 32 bits. */
+   set_audio_format_via_libretro(&g_dev.ai, 24340906, 16);
+   at = kept_frames;
+   push_audio_samples_via_libretro(&g_dev.ai, ram, 2048 * 4);
+   assert(kept_frames - at <= 5);
    audio_batch_cb = refuses;
    push_audio_samples_via_libretro(&g_dev.ai, ram, 2048 * 4);
    audio_batch_cb = frontend;

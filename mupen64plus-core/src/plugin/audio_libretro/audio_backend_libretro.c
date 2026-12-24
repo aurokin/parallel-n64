@@ -49,7 +49,13 @@ static unsigned MAX_AUDIO_FRAMES = 2048;
 /* The slowest DAC rate a 14-bit AI_DACRATE gives is 2,968 Hz (MPAL). A lower
  * one would leave no room for a single input frame in the output buffers. */
 enum { MIN_GUEST_RATE = 2000 };
-static int GameFreq = 33600;
+/* The fastest one, 24 MHz, overflows the resampler's 32-bit step, which then
+ * runs backwards out of its output buffer on ARM. libultra allows no more than
+ * 369 kHz. Above that every guest_stride-th sample is played at a rate as
+ * much lower: a buffer or a gap still lasts as long as it should. */
+enum { MAX_GUEST_RATE = 400000 };
+static unsigned guest_stride = 1;
+static int GameFreq = 33600;   /* of the samples played */
 
 static const retro_resampler_t *resampler;
 static void *resampler_audio_data;
@@ -140,7 +146,9 @@ void set_audio_format_via_libretro(void* user_data,
       unsigned int frequency, unsigned int bits)
 {
    (void)user_data;
-   GameFreq = frequency > MIN_GUEST_RATE ? (int)frequency : MIN_GUEST_RATE;
+   guest_stride = frequency > MAX_GUEST_RATE ? (frequency - 1) / MAX_GUEST_RATE + 1 : 1;
+   frequency   /= guest_stride;
+   GameFreq     = frequency > MIN_GUEST_RATE ? (int)frequency : MIN_GUEST_RATE;
    set_idle_decay();
    audio_record('R', (uint32_t)GameFreq, bits, NULL, 0);
 }
@@ -226,6 +234,7 @@ static void resample_and_send(size_t frames)
  * back, and must find what it wrote. */
 static void play_from_rdram(const uint32_t *words, size_t frames)
 {
+   frames /= guest_stride;
    while (frames)
    {
       const size_t chunk = frames < max_input_frames() ? frames : max_input_frames();
@@ -233,8 +242,9 @@ static void play_from_rdram(const uint32_t *words, size_t frames)
 
       for (i = 0; i < chunk; i++)
       {
-         guest_s16[i * 2]     = (int16_t)(words[i] >> 16);
-         guest_s16[i * 2 + 1] = (int16_t)words[i];
+         const uint32_t word = words[i * guest_stride];
+         guest_s16[i * 2]     = (int16_t)(word >> 16);
+         guest_s16[i * 2 + 1] = (int16_t)word;
       }
       audio_record('G', (uint32_t)chunk, (uint32_t)((const uint8_t*)words - (const uint8_t*)g_dev.ri.rdram.dram),
             guest_s16, chunk);
@@ -243,7 +253,7 @@ static void play_from_rdram(const uint32_t *words, size_t frames)
       idle_held[0] = audio_in_buffer_float[chunk * 2 - 2];
       idle_held[1] = audio_in_buffer_float[chunk * 2 - 1];
       resample_and_send(chunk);
-      words  += chunk;
+      words  += chunk * guest_stride;
       frames -= chunk;
    }
 }
@@ -264,6 +274,7 @@ static void play_idle(size_t frames)
 {
    if (idle_mode == AUDIO_IDLE_OFF)
       return;
+   frames /= guest_stride;
    audio_record('I', (uint32_t)frames, 0, NULL, 0);
    if (idle_mode == AUDIO_IDLE_SILENCE)
       idle_held[0] = idle_held[1] = 0.0f;

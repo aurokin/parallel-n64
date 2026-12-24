@@ -6,6 +6,7 @@
 extern "C"
 {
 	int RSP_MFC0(RSP::CPUState *rsp, unsigned rt, unsigned rd);
+	uint32_t RSP_DMA_BITS(RSP::CPUState *rsp, unsigned rd);
 	int RSP_MTC0(RSP::CPUState *rsp, unsigned rd, unsigned rt);
 
 	void RSP_MTC2(RSP::CPUState *rsp, unsigned rt, unsigned vd, unsigned e);

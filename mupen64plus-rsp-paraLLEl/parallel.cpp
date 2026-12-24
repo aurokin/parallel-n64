@@ -83,8 +83,9 @@ extern "C"
 		uint32_t pc = *RSP::rsp.SP_PC_REG & 0xffc;
 		if (state.pc != pc) state.resume_entry = nullptr;
 		state.pc = pc;
-		state.remaining = instructions;
+		state.remaining = state.granted = instructions;
 		state.private_only = private_only;
+		state.dma_pending = state.dma_status && state.dma_status(0) != 0;
 		auto *timing = RSP::cpu.get_timing();
 		// The second half of a pair is already paid for; a region exit
 		// between the halves (a DMA, say) must not leave it for later.
@@ -318,6 +319,8 @@ extern "C"
 		RSP::cpu.set_rdram(reinterpret_cast<uint32_t *>(Rsp_Info.RDRAM));
 		RSP::cpu.get_state().before_dram_write = Rsp_Info.BeforeDramWrite;
 		RSP::cpu.get_state().before_dram_read = Rsp_Info.BeforeDramRead;
+		RSP::cpu.get_state().before_dma = Rsp_Info.BeforeDma;
+		RSP::cpu.get_state().dma_status = Rsp_Info.DmaStatus;
 	}
 
 #ifndef DEBUG_JIT

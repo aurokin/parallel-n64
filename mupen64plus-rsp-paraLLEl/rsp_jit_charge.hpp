@@ -77,11 +77,12 @@ struct BlockTiming
 			count = i + 1;
 
 			// Visibility belongs to the issue (possibly a pair), but a
-			// DMA can change the next word, so end at the actual MTC0.
+			// DMA can change the next word, so end at the actual MTC0. A
+			// read of the clock needs all before it charged, and no more.
 			const auto &op = timing.cache[pc + i];
 			if (op.visible)
 				private_count = i;
-			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH))
+			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK | RSP_TIMING_BRANCH))
 				break;
 		}
 		timing.state = entry;

@@ -117,6 +117,11 @@ typedef struct {
      * NULL when nothing needs ordering (matches the core's RSP_INFO). */
     void (*BeforeDramWrite)(u32 address, u32 length);
     void (*BeforeDramRead)(u32 address, u32 length);
+
+    /* In a time slice, `clocks` after it began: an SP DMA starts, and SP_STATUS's
+     * DMA bits (matches the core's RSP_INFO). */
+    void (*BeforeDma)(s32 clocks);
+    u32 (*DmaStatus)(s32 clocks);
 } RSP_INFO;
 #endif
 

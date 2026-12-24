@@ -107,6 +107,31 @@ int main(void)
       assert(rdram_bus_cpu_access(&bus, 7000 + mclock_from_rcp(19), 0x100000, 4, 1, &idle) == 0);
    }
 
+   /* DMA_BUSY and DMA_FULL: 12 clocks of setup, then the packets. One behind
+    * another waits for it and needs no setup of its own. */
+   {
+      struct rdram_bus bus, loaded;
+      unsigned char state[RDRAM_BUS_SAVE_SIZE];
+      const mclock_t at = 7000, first = at + mclock_from_rcp(12 + 19), second = first + mclock_from_rcp(8 + 3);
+      rdram_bus_reset(&bus);
+      assert(!rdram_bus_sp_busy(&bus, 0) && !rdram_bus_sp_full(&bus, 0));
+      rdram_bus_sp_dma(&bus, at);
+      rdram_bus_sp_row(&bus, at, 0x300000, 128);
+      assert(rdram_bus_sp_busy(&bus, first - 1) && !rdram_bus_sp_busy(&bus, first));
+      assert(!rdram_bus_sp_full(&bus, at));
+      rdram_bus_sp_dma(&bus, at + 9);
+      rdram_bus_sp_row(&bus, at + 9, 0x300080, 64);
+      assert(rdram_bus_sp_full(&bus, first - 1) && !rdram_bus_sp_full(&bus, first));
+      assert(rdram_bus_sp_busy(&bus, second - 1) && !rdram_bus_sp_busy(&bus, second));
+      rdram_bus_save(&bus, at + 20, state);
+      rdram_bus_load(&loaded, at + 1020, state);
+      assert(rdram_bus_sp_full(&loaded, first + 999) && !rdram_bus_sp_full(&loaded, first + 1000));
+      assert(rdram_bus_sp_busy(&loaded, second + 999) && !rdram_bus_sp_busy(&loaded, second + 1000));
+      rdram_bus_save(&bus, second, state);
+      rdram_bus_load(&loaded, 50, state);
+      assert(!rdram_bus_sp_busy(&loaded, 50) && !rdram_bus_sp_full(&loaded, 50));
+   }
+
    /* A saved bus goes on as the first one does, at another machine time. */
    {
       const struct rdram_bus_load idle = { 0, 0 };

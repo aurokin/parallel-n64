@@ -47,9 +47,10 @@
  * after a bypassed write to the same register, and a taken branch's extra
  * clock counting toward a wait at the target.
  *
- * Not modelled: how long an SP DMA takes, and with it the time an RSP
- * program spends waiting on SP_DMA_BUSY. That belongs to the device, not
- * the pipeline.
+ * How long an SP DMA takes, and with it the time an RSP program spends
+ * waiting on SP_DMA_BUSY, belongs to the device, not the pipeline:
+ * ri/rdram_bus.h. Not modelled: that DMEM and IMEM have one port, which a DMA
+ * shares with the program.
  *
  * Both RSPs charge time through rsp_timing_account, so they agree by
  * construction. The state is the issue history of the last three clocks
@@ -81,7 +82,10 @@ enum
    RSP_TIMING_VNOP_GROUP = 1 << 4,
    /* BREAK, MTC0 and the semaphore's test-and-set MFC0: what a private run
     * (rsp_plugin_functions.runPrivate) must not issue. */
-   RSP_TIMING_VISIBLE    = 1 << 5
+   RSP_TIMING_VISIBLE    = 1 << 5,
+   /* MFC0 of SP_STATUS, DMA_FULL or DMA_BUSY: the answer depends on the RSP's
+    * clock, so a compiler ends a run it charges in one go here. */
+   RSP_TIMING_CLOCK      = 1 << 6
 };
 
 /* What the pipeline needs to know about one instruction word. */
@@ -353,6 +357,8 @@ RSP_TIMING_FN void rsp_timing_decode(uint32_t word, struct rsp_timing_op *op)
    op->flags = row->flags;
    if ((fields & RSP_TIMING_SEMAPHORE) && (rd & 15) == 7)
       op->flags |= RSP_TIMING_VISIBLE;
+   if ((fields & RSP_TIMING_SEMAPHORE) && (rd & 15) >= 4 && (rd & 15) <= 6)
+      op->flags |= RSP_TIMING_CLOCK;
    /* Register zero is never written, so it never holds anything back. */
    op->r_use &= ~UINT32_C(1);
    op->r_def &= ~UINT32_C(1);

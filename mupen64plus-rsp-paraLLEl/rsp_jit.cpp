@@ -1229,7 +1229,7 @@ void BlockCompiler::find_heads()
 	}
 	for (unsigned i = 0; i < count; i++)
 		head[i] = !i || entry[i] || !((base_word + i) % BlockTiming::width) ||
-		          (flags[i - 1] & (RSP_TIMING_BRANCH | RSP_TIMING_VISIBLE)) || info[i - 1].branch;
+		          (flags[i - 1] & (RSP_TIMING_BRANCH | RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK)) || info[i - 1].branch;
 
 	for (unsigned i = 0; i < count; i++)
 	{
@@ -2240,7 +2240,8 @@ void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
 		return;
 
 	// Under the instruction budget only the semaphore has a read side
-	// effect (RSP_MFC0), and no read ends the slice.
+	// effect (RSP_MFC0), and no read ends the slice. With stall timing the
+	// DMA bits depend on the clock.
 	if ((budgeted || timed) && rs == 000 && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
 	{
 		if (rt != 0)
@@ -2249,6 +2250,25 @@ void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
 			Gp value = uc.new_gp32("value");
 			uc.load(reg, mem_ptr(st, int32_t(offsetof(CPUState, cp0) + offsetof(CP0, cr) + (rd & 15) * sizeof(uint32_t *))));
 			uc.load_u32(value, mem_ptr(reg));
+			if (timed && (rd & 15) >= CP0_REGISTER_SP_STATUS && (rd & 15) <= CP0_REGISTER_DMA_BUSY)
+			{
+				// The call changes no register of the RSP, so nothing is flushed.
+				Label ask = uc.new_label(), asked = uc.new_label();
+				Gp pending = uc.new_gp32("dma");
+				uc.load_u8(pending, mem_ptr(st, STATE_OFFSET(dma_pending)));
+				uc.j(ask, test_nz(pending));
+				uc.bind(asked);
+				deferred.push_back([this, ask, asked, value, rd] {
+					uc.bind(ask);
+					Gp bits = uc.new_gp32("bits");
+					InvokeNode *node = invoke(reinterpret_cast<const void *>(RSP_DMA_BITS), FuncSignature::build<uint32_t, CPUState *, unsigned>());
+					node->set_arg(0, st);
+					node->set_arg(1, Imm(rd & 15));
+					node->set_ret(0, bits);
+					uc.or_(value, value, bits);
+					uc.j(asked);
+				});
+			}
 			uc.mov(sr_write(rt), value);
 		}
 		return;

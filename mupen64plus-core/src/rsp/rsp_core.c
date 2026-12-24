@@ -80,6 +80,57 @@ static void dma_sp_finish(struct rsp_core* sp, uint32_t l, unsigned int bank,
     sp->regs[SP_WR_LEN_REG]    = (l & 0xff800000) | 0xff8;
 }
 
+/* Where the RSP's own clock stands `clocks` into what it was last granted, or
+ * before that if negative. It runs a grant after the machine's clock has passed
+ * it, or ahead of it. Without stall timing the RSPs do not say how far they
+ * are. */
+static mclock_t rsp_time(const struct rsp_core* sp, int32_t clocks)
+{
+    return sp->stalls ? sp->granted_at + (mclock_t)clocks * MCLOCK_PER_RCP : master_clock_now();
+}
+
+void rsp_grant(struct rsp_core* sp, uint32_t ticks)
+{
+    sp->granted_at = master_clock_now() - ticks;
+}
+
+/* A DMA moves its data the moment it is asked for, and takes its time only on
+ * the clock: DMA_BUSY and DMA_FULL say how far a console's would be. The bits
+ * are never in the registers' memory. They answer for any time since the last
+ * DMA was asked for, not only for now. */
+static void dma_sp_start(struct rsp_core* sp, mclock_t now)
+{
+    if (!sp->timeslice)
+        return;
+    sp->dma_at = now;
+    rdram_bus_sp_dma(&sp->ri->bus, now);
+}
+
+static void cpu_starts_dma(struct rsp_core* sp)
+{
+    if (!sp->timeslice)
+        return;
+    cp0_update_count();
+    dma_sp_start(sp, master_clock_now());
+}
+
+static uint32_t dma_sp_status(const struct rsp_core* sp, mclock_t now)
+{
+    return !sp->timeslice || !sp->stalls ? 0 :
+        (rdram_bus_sp_busy(&sp->ri->bus, now) ? SP_STATUS_DMA_BUSY : 0) |
+        (rdram_bus_sp_full(&sp->ri->bus, now) ? SP_STATUS_DMA_FULL : 0);
+}
+
+void rsp_before_dma(int32_t clocks)
+{
+    dma_sp_start(&g_dev.sp, rsp_time(&g_dev.sp, clocks));
+}
+
+uint32_t rsp_dma_status(int32_t clocks)
+{
+    return dma_sp_status(&g_dev.sp, rsp_time(&g_dev.sp, clocks));
+}
+
 /* A DMA row holds up the RDP, and the CPU (ri/rdram_bus.h). Without the time
  * slice a whole task runs in no time, so when its DMAs happen says nothing. */
 static void rsp_takes_bus(struct rsp_core* sp, uint32_t address, uint32_t length, int write)
@@ -87,7 +138,7 @@ static void rsp_takes_bus(struct rsp_core* sp, uint32_t address, uint32_t length
     if (!sp->timeslice)
         return;
     rdp_time_bus(sp->dp, length, write);
-    rdram_bus_sp_row(&sp->ri->bus, master_clock_now(), address, length);
+    rdram_bus_sp_row(&sp->ri->bus, sp->dma_at, address, length);
 }
 
 static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsigned count, unsigned skip)
@@ -364,6 +415,14 @@ int read_rsp_regs(void* opaque, uint32_t address, uint32_t* value)
     rsp_sync(sp);
     *value = (reg < SP_REGS_COUNT) ? sp->regs[reg] : 0u;
 
+    if (sp->timeslice && (reg == SP_STATUS_REG || reg == SP_DMA_BUSY_REG || reg == SP_DMA_FULL_REG))
+    {
+        uint32_t dma;
+        cp0_update_count();
+        dma = dma_sp_status(sp, master_clock_now());
+        *value |= reg == SP_STATUS_REG ? dma :
+            (dma & (reg == SP_DMA_BUSY_REG ? SP_STATUS_DMA_BUSY : SP_STATUS_DMA_FULL)) != 0;
+    }
     if (reg == SP_STATUS_REG)
         deliver_observed_completion(sp);
     if (reg == SP_SEMAPHORE_REG)
@@ -433,6 +492,7 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
           count    = ((l >> 12) & 0xff) + 1;
           skip     = ((l >> 20) & 0xff8);
 
+          cpu_starts_dma(sp);
           dma_sp_write(sp, l, length, count, skip);
           break;
        case SP_WR_LEN_REG:
@@ -440,6 +500,7 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
           length   = ((l & 0xfff) | 7) + 1;
           count    = ((l >> 12) & 0xff) + 1;
           skip     = ((l >> 20) & 0xff8);
+          cpu_starts_dma(sp);
           dma_sp_read(sp, l, length, count, skip);
           break;
        case SP_SEMAPHORE_REG:
@@ -528,6 +589,7 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
     sp->phase = ticks % 3;
     sp->last_count = now;
     if (!budget) return;
+    rsp_grant(sp, (uint32_t)ticks - 3 * prepaid);
     uint32_t mi = sp->r4300->mi.regs[MI_INTR_REG];
     rsp.runSlice(budget);
     if (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) {

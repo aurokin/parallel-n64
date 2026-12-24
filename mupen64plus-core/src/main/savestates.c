@@ -145,10 +145,12 @@ static size_t cpu_time_chunk_size(void)
    return savestate_cpu_time_get ? 12u + SAVESTATE_CPU_TIME_PAYLOAD : 0;
 }
 
-/* "PRRB": the CPU's place on the RDRAM bus (ri/rdram_bus.h), after "PRCT". */
+/* "PRRB": the RDRAM bus (ri/rdram_bus.h), after "PRCT": where the RSP's DMA is
+ * and, for the CPU cost model, the CPU's place beside it. */
+#define RDRAM_BUS_CHUNK_VERSION 2u
 static size_t rdram_bus_chunk_size(void)
 {
-   return savestate_cpu_time_get ? 12u + RDRAM_BUS_SAVE_SIZE : 0;
+   return savestate_cpu_time_get || g_dev.sp.timeslice ? 12u + RDRAM_BUS_SAVE_SIZE : 0;
 }
 
 static size_t rdp_trailer_size(void)
@@ -893,7 +895,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
             find_chunk(curr + chunks, remaining - chunks, cpu_time_chunk_magic,
                CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD));
    rdram_bus_load(&g_dev.ri.bus, master_clock_now(), chunks > remaining ? NULL :
-         find_chunk(curr + chunks, remaining - chunks, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE));
+         find_chunk(curr + chunks, remaining - chunks, "PRRB", RDRAM_BUS_CHUNK_VERSION, RDRAM_BUS_SAVE_SIZE));
    cp0_random_load(cp0_regs[CP0_RANDOM_REG]);
 
    if (made_accurate != savestate_accurate_timing)
@@ -1386,7 +1388,8 @@ static int savestates_write_m64p(savestate_writer *writer)
             fill_cpu_time))
       return 0;
 
-   if (savestate_cpu_time_get && !write_chunk(writer, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE, fill_rdram_bus))
+   if (rdram_bus_chunk_size() &&
+         !write_chunk(writer, "PRRB", RDRAM_BUS_CHUNK_VERSION, RDRAM_BUS_SAVE_SIZE, fill_rdram_bus))
       return 0;
 
    if (plugged_transferpak() &&

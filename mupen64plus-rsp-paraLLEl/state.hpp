@@ -131,10 +131,18 @@ struct CPUState
 	void (*before_dram_write)(uint32_t address, uint32_t length) = nullptr;
 	// Called before a DMA reads RDRAM.
 	void (*before_dram_read)(uint32_t address, uint32_t length) = nullptr;
+	// In a time slice, by the RSP clocks passed since it began: a DMA starts, and
+	// SP_STATUS's DMA bits.
+	void (*before_dma)(int32_t clocks) = nullptr;
+	uint32_t (*dma_status)(int32_t clocks) = nullptr;
 
 	CP2 cp2 = {};
 	CP0 cp0;
 	uint32_t remaining = 0;
+	uint32_t granted = 0; // what `remaining` was when the slice began
+	// A DMA may still be running at some time in this slice: dma_status has to
+	// be asked.
+	bool dma_pending = false;
 	bool budgeted = false;
 	// Compiled code exits before an observable instruction (BREAK, MTC0,
 	// semaphore MFC0) while set; see parallelRSPRunPrivate.

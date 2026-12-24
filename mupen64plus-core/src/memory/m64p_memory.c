@@ -27,7 +27,9 @@
 #include "../main/device.h"
 #include "../main/main.h"
 
+#include "../r4300/cached_interp.h"
 #include "../r4300/new_dynarec/new_dynarec.h"
+#include "../r4300/r4300.h"
 #include "../r4300/r4300_core.h"
 
 #include "../rdp/rdp_core.h"
@@ -158,6 +160,14 @@ static int writew(writefn write_word, void *opaque, uint32_t address, uint32_t v
    return write_word(opaque, address, value, ~0U);
 }
 
+/* For the registers of a device that writes memory by DMA. */
+static void write_dma_regs(writefn write_word, void *opaque, uint32_t address, uint32_t value)
+{
+   writew(write_word, opaque, address, value);
+   if (r4300emu == CORE_INTERPRETER)
+      code_dma_done();
+}
+
 static int writed(writefn write_word, void *opaque, uint32_t address, uint64_t value)
 {
    int result;
@@ -169,6 +179,24 @@ static int writed(writefn write_word, void *opaque, uint32_t address, uint64_t v
       write_word(opaque, address + 0, word_hi, ~0U);
    write_word   (opaque, address + 4, word_lo, ~0U);
    return result;
+}
+
+/* A CPU store reaches the RCP as one 32-bit bus word, or two for a
+ * doubleword. Only RDRAM uses the size that goes with it. The RCP's own
+ * memories and registers, PIF RAM and the PI bus take the first word whole
+ * (n64-systemtest spmem and pifram "SB", "SH" and "SD", cart-writing "Write8
+ * (with offset), Read32"; those cover the memories and the cartridge, and the
+ * registers are taken to be the same bus). For an SB or SH that word is the
+ * source register shifted so the stored bytes are in their lanes, with the
+ * register's other bytes around them. The interpreters leave the register in
+ * cpu_word; new_dynarec sets only cpu_byte or cpu_hword, so zeros stand for
+ * the rest there. */
+static uint32_t bus_word(uint32_t address, unsigned int size)
+{
+   const unsigned int shift = size == 1 ? BSHIFT(address) : HSHIFT(address);
+   if (r4300emu == CORE_DYNAREC)
+      return (size == 1 ? (uint32_t)cpu_byte : (uint32_t)cpu_hword) << shift;
+   return cpu_word << shift;
 }
 
 /* MI repeat mode (MI_MODE bit 7, count in bits 6:0; n64brew "MIPS
@@ -261,23 +289,11 @@ static void write_rdram_repeat(writefn write_word, void *opaque, uint32_t addres
       pos = (pos + span) & 0x7FF;
       left -= span;
    }
-}
 
-/* The 32-bit bus word of an SB or SH: cpu_word holds the source register's
- * low word (the interpreter sets it), shifted
- * like the stored bytes; the stored bytes themselves come from cpu_byte or
- * cpu_hword, so a caller that sets only those still writes its own bytes. */
-static uint32_t repeat_bus_word(uint32_t address, unsigned int size)
-{
-   if (size == 1)
-   {
-      const unsigned int shift = BSHIFT(address);
-      return ((cpu_word << shift) & ~(UINT32_C(0xFF) << shift)) | ((uint32_t)cpu_byte << shift);
-   }
-   {
-      const unsigned int shift = HSHIFT(address);
-      return ((cpu_word << shift) & ~(UINT32_C(0xFFFF) << shift)) | ((uint32_t)cpu_hword << shift);
-   }
+   /* The store checks only its own word for decoded code. The fill, all in
+    * one page, may have reached the instructions that run next. */
+   if (r4300emu == CORE_INTERPRETER)
+      code_store_hit(address >> 12);
 }
 
 static void read_nothing(void)
@@ -409,7 +425,7 @@ void write_rdramb(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 1);
+        const uint32_t w = bus_word(address, 1);
         write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, w, w);
     }
     else
@@ -420,7 +436,7 @@ void write_rdramh(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 2);
+        const uint32_t w = bus_word(address, 2);
         write_rdram_repeat(write_rdram_dram, &g_dev.ri, address, w, w);
     }
     else
@@ -469,7 +485,7 @@ void write_rdramFBb(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 1);
+        const uint32_t w = bus_word(address, 1);
         write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, w, w);
     }
     else
@@ -480,7 +496,7 @@ void write_rdramFBh(void)
 {
     if (mi_repeat_pending(address))
     {
-        const uint32_t w = repeat_bus_word(address, 2);
+        const uint32_t w = bus_word(address, 2);
         write_rdram_repeat(write_rdram_fb, &g_dev.dp, address, w, w);
     }
     else
@@ -528,21 +544,21 @@ static void write_rdramregb(void)
 {
     if (mi_repeat_pending(address))
         mi_repeat_clear();
-    writeb(write_rdram_regs, &g_dev.ri, address, cpu_byte);
+    writew(write_rdram_regs, &g_dev.ri, address, bus_word(address, 1));
 }
 
 static void write_rdramregh(void)
 {
     if (mi_repeat_pending(address))
         mi_repeat_clear();
-    writeh(write_rdram_regs, &g_dev.ri, address, cpu_hword);
+    writew(write_rdram_regs, &g_dev.ri, address, bus_word(address, 2));
 }
 
 static void write_rdramregd(void)
 {
     if (mi_repeat_pending(address))
         mi_repeat_clear();
-    writed(write_rdram_regs, &g_dev.ri, address, cpu_dword);
+    writew(write_rdram_regs, &g_dev.ri, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -573,17 +589,17 @@ static void write_rspmem(void)
 
 static void write_rspmemb(void)
 {
-    writeb(write_rsp_mem, &g_dev.sp, address, cpu_byte);
+    writew(write_rsp_mem, &g_dev.sp, address, bus_word(address, 1));
 }
 
 static void write_rspmemh(void)
 {
-    writeh(write_rsp_mem, &g_dev.sp, address, cpu_hword);
+    writew(write_rsp_mem, &g_dev.sp, address, bus_word(address, 2));
 }
 
 static void write_rspmemd(void)
 {
-    writed(write_rsp_mem, &g_dev.sp, address, cpu_dword);
+    writew(write_rsp_mem, &g_dev.sp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -609,22 +625,22 @@ static void read_rspregd(void)
 
 static void write_rspreg(void)
 {
-    writew(write_rsp_regs, &g_dev.sp, address, cpu_word);
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, cpu_word);
 }
 
 static void write_rspregb(void)
 {
-    writeb(write_rsp_regs, &g_dev.sp, address, cpu_byte);
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, bus_word(address, 1));
 }
 
 static void write_rspregh(void)
 {
-    writeh(write_rsp_regs, &g_dev.sp, address, cpu_hword);
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, bus_word(address, 2));
 }
 
 static void write_rspregd(void)
 {
-    writed(write_rsp_regs, &g_dev.sp, address, cpu_dword);
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -655,17 +671,17 @@ static void write_rspreg2(void)
 
 static void write_rspreg2b(void)
 {
-    writeb(write_rsp_regs2, &g_dev.sp, address, cpu_byte);
+    writew(write_rsp_regs2, &g_dev.sp, address, bus_word(address, 1));
 }
 
 static void write_rspreg2h(void)
 {
-    writeh(write_rsp_regs2, &g_dev.sp, address, cpu_hword);
+    writew(write_rsp_regs2, &g_dev.sp, address, bus_word(address, 2));
 }
 
 static void write_rspreg2d(void)
 {
-    writed(write_rsp_regs2, &g_dev.sp, address, cpu_dword);
+    writew(write_rsp_regs2, &g_dev.sp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -696,17 +712,17 @@ static void write_dp(void)
 
 static void write_dpb(void)
 {
-    writeb(write_dpc_regs, &g_dev.dp, address, cpu_byte);
+    writew(write_dpc_regs, &g_dev.dp, address, bus_word(address, 1));
 }
 
 static void write_dph(void)
 {
-    writeh(write_dpc_regs, &g_dev.dp, address, cpu_hword);
+    writew(write_dpc_regs, &g_dev.dp, address, bus_word(address, 2));
 }
 
 static void write_dpd(void)
 {
-    writed(write_dpc_regs, &g_dev.dp, address, cpu_dword);
+    writew(write_dpc_regs, &g_dev.dp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -737,17 +753,17 @@ static void write_dps(void)
 
 static void write_dpsb(void)
 {
-    writeb(write_dps_regs, &g_dev.dp, address, cpu_byte);
+    writew(write_dps_regs, &g_dev.dp, address, bus_word(address, 1));
 }
 
 static void write_dpsh(void)
 {
-    writeh(write_dps_regs, &g_dev.dp, address, cpu_hword);
+    writew(write_dps_regs, &g_dev.dp, address, bus_word(address, 2));
 }
 
 static void write_dpsd(void)
 {
-    writed(write_dps_regs, &g_dev.dp, address, cpu_dword);
+    writew(write_dps_regs, &g_dev.dp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -778,17 +794,17 @@ void write_mi(void)
 
 void write_mib(void)
 {
-    writeb(write_mi_regs, &g_dev.r4300, address, cpu_byte);
+    writew(write_mi_regs, &g_dev.r4300, address, bus_word(address, 1));
 }
 
 void write_mih(void)
 {
-    writeh(write_mi_regs, &g_dev.r4300, address, cpu_hword);
+    writew(write_mi_regs, &g_dev.r4300, address, bus_word(address, 2));
 }
 
 void write_mid(void)
 {
-    writed(write_mi_regs, &g_dev.r4300, address, cpu_dword);
+    writew(write_mi_regs, &g_dev.r4300, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -819,17 +835,17 @@ static void write_vi(void)
 
 static void write_vib(void)
 {
-    writeb(write_vi_regs, &g_dev.vi, address, cpu_byte);
+    writew(write_vi_regs, &g_dev.vi, address, bus_word(address, 1));
 }
 
 static void write_vih(void)
 {
-    writeh(write_vi_regs, &g_dev.vi, address, cpu_hword);
+    writew(write_vi_regs, &g_dev.vi, address, bus_word(address, 2));
 }
 
 static void write_vid(void)
 {
-    writed(write_vi_regs, &g_dev.vi, address, cpu_dword);
+    writew(write_vi_regs, &g_dev.vi, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -860,17 +876,17 @@ static void write_ai(void)
 
 static void write_aib(void)
 {
-    writeb(write_ai_regs, &g_dev.ai, address, cpu_byte);
+    writew(write_ai_regs, &g_dev.ai, address, bus_word(address, 1));
 }
 
 static void write_aih(void)
 {
-    writeh(write_ai_regs, &g_dev.ai, address, cpu_hword);
+    writew(write_ai_regs, &g_dev.ai, address, bus_word(address, 2));
 }
 
 static void write_aid(void)
 {
-    writed(write_ai_regs, &g_dev.ai, address, cpu_dword);
+    writew(write_ai_regs, &g_dev.ai, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -896,22 +912,22 @@ static void read_pid(void)
 
 static void write_pi(void)
 {
-    writew(write_pi_regs, &g_dev.pi, address, cpu_word);
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, cpu_word);
 }
 
 static void write_pib(void)
 {
-    writeb(write_pi_regs, &g_dev.pi, address, cpu_byte);
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, bus_word(address, 1));
 }
 
 static void write_pih(void)
 {
-    writeh(write_pi_regs, &g_dev.pi, address, cpu_hword);
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, bus_word(address, 2));
 }
 
 static void write_pid(void)
 {
-    writed(write_pi_regs, &g_dev.pi, address, cpu_dword);
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -942,17 +958,17 @@ static void write_ri(void)
 
 static void write_rib(void)
 {
-    writeb(write_ri_regs, &g_dev.ri, address, cpu_byte);
+    writew(write_ri_regs, &g_dev.ri, address, bus_word(address, 1));
 }
 
 static void write_rih(void)
 {
-    writeh(write_ri_regs, &g_dev.ri, address, cpu_hword);
+    writew(write_ri_regs, &g_dev.ri, address, bus_word(address, 2));
 }
 
 static void write_rid(void)
 {
-    writed(write_ri_regs, &g_dev.ri, address, cpu_dword);
+    writew(write_ri_regs, &g_dev.ri, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -978,22 +994,22 @@ static void read_sid(void)
 
 static void write_si(void)
 {
-    writew(write_si_regs, &g_dev.si, address, cpu_word);
+    write_dma_regs(write_si_regs, &g_dev.si, address, cpu_word);
 }
 
 static void write_sib(void)
 {
-    writeb(write_si_regs, &g_dev.si, address, cpu_byte);
+    write_dma_regs(write_si_regs, &g_dev.si, address, bus_word(address, 1));
 }
 
 static void write_sih(void)
 {
-    writeh(write_si_regs, &g_dev.si, address, cpu_hword);
+    write_dma_regs(write_si_regs, &g_dev.si, address, bus_word(address, 2));
 }
 
 static void write_sid(void)
 {
-    writed(write_si_regs, &g_dev.si, address, cpu_dword);
+    write_dma_regs(write_si_regs, &g_dev.si, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_pi_flashram_status(void)
@@ -1023,17 +1039,17 @@ static void write_pi_flashram_command(void)
 
 static void write_pi_flashram_commandb(void)
 {
-    writeb(write_flashram_command, &g_dev.pi, address, cpu_byte);
+    writew(write_flashram_command, &g_dev.pi, address, bus_word(address, 1));
 }
 
 static void write_pi_flashram_commandh(void)
 {
-    writeh(write_flashram_command, &g_dev.pi, address, cpu_hword);
+    writew(write_flashram_command, &g_dev.pi, address, bus_word(address, 2));
 }
 
 static void write_pi_flashram_commandd(void)
 {
-    writed(write_flashram_command, &g_dev.pi, address, cpu_dword);
+    writew(write_flashram_command, &g_dev.pi, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_pi_sram(void)
@@ -1104,17 +1120,17 @@ static void write_rom(void)
 
 static void write_romb(void)
 {
-    writeb(write_cart_rom, &g_dev.pi, address, cpu_byte);
+    writew(write_cart_rom, &g_dev.pi, address, bus_word(address, 1));
 }
 
 static void write_romh(void)
 {
-    writeh(write_cart_rom, &g_dev.pi, address, cpu_hword);
+    writew(write_cart_rom, &g_dev.pi, address, bus_word(address, 2));
 }
 
 static void write_romd(void)
 {
-    writed(write_cart_rom, &g_dev.pi, address, cpu_dword);
+    writew(write_cart_rom, &g_dev.pi, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_cart_unmapped_word(void)
@@ -1190,17 +1206,17 @@ static void write_pif(void)
 
 static void write_pifb(void)
 {
-    writeb(write_pif_ram, &g_dev.si, address, cpu_byte);
+    writew(write_pif_ram, &g_dev.si, address, bus_word(address, 1));
 }
 
 static void write_pifh(void)
 {
-    writeh(write_pif_ram, &g_dev.si, address, cpu_hword);
+    writew(write_pif_ram, &g_dev.si, address, bus_word(address, 2));
 }
 
 static void write_pifd(void)
 {
-    writed(write_pif_ram, &g_dev.si, address, cpu_dword);
+    writew(write_pif_ram, &g_dev.si, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_dd(void)
@@ -1230,17 +1246,17 @@ static void write_dd(void)
 
 static void write_ddb(void)
 {
-    writeb(write_dd_regs, &g_dev.dd, address, cpu_byte);
+    writew(write_dd_regs, &g_dev.dd, address, bus_word(address, 1));
 }
 
 static void write_ddh(void)
 {
-    writeh(write_dd_regs, &g_dev.dd, address, cpu_hword);
+    writew(write_dd_regs, &g_dev.dd, address, bus_word(address, 2));
 }
 
 static void write_ddd(void)
 {
-    writed(write_dd_regs, &g_dev.dd, address, cpu_dword);
+    writew(write_dd_regs, &g_dev.dd, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_ddipl(void)

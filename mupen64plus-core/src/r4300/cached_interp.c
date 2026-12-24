@@ -34,6 +34,7 @@
 #include "api/callbacks.h"
 #include "api/debugger.h"
 #include "api/m64p_types.h"
+#include "bjit/bjit.h"
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"
@@ -77,8 +78,14 @@ uint32_t jump_to_address;
 static int idle_over_page_end(uint32_t target)
 {
    const uint32_t addr = PC->addr;
-   return target == addr && (addr & 0xFFF) == 0xFFC && (addr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)
-      && (addr & UINT32_C(0x0FFFFFFF)) != UINT32_C(0x0FFFFFFC) && *fast_mem_access(addr + 4) == 0;
+   const uint32_t *slot;
+   if (target != addr || (addr & 0xFFF) != 0xFFC)
+      return 0;
+   if ((addr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)
+         ? (addr & UINT32_C(0x0FFFFFFF)) == UINT32_C(0x0FFFFFFC) : !tlb_LUT_r[(addr + 4) >> 12])
+      return 0;
+   slot = fast_mem_access(addr + 4);
+   return slot && *slot == 0;
 }
 
 /* Skips the turns of an idle loop up to the next event, or returns 0. */
@@ -93,6 +100,74 @@ static int skip_idle_turns(void)
    return 1;
 }
 
+/* As in pure_interp.c: the address of the instruction after the running
+ * branch's delay slot, and a branch that stands in the slot of another one,
+ * left for the first one to finish. A branch reads its operands through PC, so
+ * the one in a slot runs from a copy whose address is the one in front of its
+ * real slot. */
+static uint32_t after_slot;
+static struct precomp_instr moved_branch;
+static struct { uint32_t address, slot, next; int waiting, runs_slot; } slot_branch;
+
+static int enter_branch_in_slot(int cop1)
+{
+   if (cop1 && check_cop1_unusable())
+      return 1;
+   cp0_update_count();
+   slot_branch.address = PC->addr;
+   slot_branch.slot = after_slot;
+   slot_branch.waiting = 1;
+   moved_branch = *PC;
+   moved_branch.addr = after_slot - 4;
+   PC = &moved_branch;
+   last_addr = PC->addr;
+   g_dev.r4300.delay_slot = 0;
+   return 0;
+}
+
+static void finish_branches_in_slots(void)
+{
+   unsigned chain = 0;
+
+   while (slot_branch.waiting)
+   {
+      const uint32_t address = slot_branch.address, slot = slot_branch.slot, next = slot_branch.next;
+      const uint32_t status_before = g_cp0_regs[CP0_STATUS_REG];
+
+      slot_branch.waiting = 0;
+      if (slot_branch.runs_slot)
+      {
+         if (++chain > 8 && (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+         {
+            jump_to(address);
+            return;
+         }
+         after_slot = next;
+         g_dev.r4300.delay_slot = 1;
+         jump_to(slot);   /* a fetch that faults raises its exception here */
+         if (!skip_jump)
+            PC->ops();
+         cp0_update_count();
+         if (skip_jump)
+         {
+            g_dev.r4300.delay_slot = 0;
+            exception_in_moved_slot(address, slot, status_before);
+         }
+         else if (g_dev.r4300.delay_slot)
+         {
+            g_dev.r4300.delay_slot = 0;
+            jump_to(next);
+         }
+      }
+      else
+      {
+         PC->addr = next;   /* of moved_branch */
+         cp0_update_count();
+         jump_to(next);
+      }
+   }
+}
+
 #define PCADDR PC->addr
 #define ADD_TO_PC(x) PC += x;
 #define DECLARE_INSTRUCTION(name) static void name(void)
@@ -100,27 +175,39 @@ static int skip_idle_turns(void)
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(void) \
    { \
+      const int in_slot = g_dev.r4300.delay_slot; \
+      const int refused = in_slot && enter_branch_in_slot(cop1); \
       const int take_jump = (condition); \
       const uint32_t jump_target = (destination); \
       int64_t *link_register = (link); \
-      if (cop1 && check_cop1_unusable()) return; \
+      if (refused || (cop1 && check_cop1_unusable())) return; \
       if (link_register != &reg[0]) \
       { \
          *link_register = SE32(PC->addr + 8); \
       } \
+      if (in_slot) \
+      { \
+         slot_branch.runs_slot = !likely || take_jump; \
+         slot_branch.next = take_jump ? jump_target : PC->addr + 8; \
+         return; \
+      } \
       if (!likely || take_jump) \
       { \
+         int slot_jumped; \
+         after_slot = take_jump ? jump_target : PC->addr + 8; \
          PC++; \
          g_dev.r4300.delay_slot=1; \
          UPDATE_DEBUGGER(); \
          PC->ops(); \
          cp0_update_count(); \
+         slot_jumped = !g_dev.r4300.delay_slot; \
          g_dev.r4300.delay_slot=0; \
+         if (slot_jumped) finish_branches_in_slots(); \
          if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
-            jump_to(take_jump ? jump_target : PC->addr); \
+            jump_to(take_jump && !slot_jumped ? jump_target : PC->addr); \
          } \
-         else if (take_jump && !skip_jump) \
+         else if (take_jump && !skip_jump && !slot_jumped) \
          { \
             /* A branch in the delay slot can have left the page. */ \
             if ((jump_target ^ actual->start) & ~UINT32_C(0xffc)) { jump_to(jump_target); } \
@@ -137,24 +224,36 @@ static int skip_idle_turns(void)
    } \
    static void name##_OUT(void) \
    { \
+      const int in_slot = g_dev.r4300.delay_slot; \
+      const int refused = in_slot && enter_branch_in_slot(cop1); \
       const int take_jump = (condition); \
       const uint32_t jump_target = (destination); \
       int64_t *link_register = (link); \
-      if (cop1 && check_cop1_unusable()) return; \
-      if (take_jump && idle_over_page_end(jump_target) && skip_idle_turns()) return; \
+      if (refused || (cop1 && check_cop1_unusable())) return; \
+      if (take_jump && !in_slot && idle_over_page_end(jump_target) && skip_idle_turns()) return; \
       if (link_register != &reg[0]) \
       { \
          *link_register = SE32(PC->addr + 8); \
       } \
+      if (in_slot) \
+      { \
+         slot_branch.runs_slot = !likely || take_jump; \
+         slot_branch.next = take_jump ? jump_target : PC->addr + 8; \
+         return; \
+      } \
       if (!likely || take_jump) \
       { \
+         int slot_jumped; \
+         after_slot = take_jump ? jump_target : PC->addr + 8; \
          PC++; \
          g_dev.r4300.delay_slot=1; \
          UPDATE_DEBUGGER(); \
          PC->ops(); \
          cp0_update_count(); \
+         slot_jumped = !g_dev.r4300.delay_slot; \
          g_dev.r4300.delay_slot=0; \
-         if (take_jump && !skip_jump) \
+         if (slot_jumped) finish_branches_in_slots(); \
+         if (take_jump && !skip_jump && !slot_jumped) \
          { \
             jump_to(jump_target); \
          } \
@@ -175,7 +274,7 @@ static int skip_idle_turns(void)
    { \
       const int take_jump = (condition); \
       if (cop1 && check_cop1_unusable()) return; \
-      if (!take_jump || !skip_idle_turns()) name(); \
+      if (!take_jump || g_dev.r4300.delay_slot || !skip_idle_turns()) name(); \
    }
 
 /* Physical 4 KiB frame of page index `page` (address >> 12); kseg0 and kseg1
@@ -207,6 +306,20 @@ void code_store_hit(uint32_t page)
    {
       jump_to(PC->addr);
    }
+}
+
+/* A register store may have started a DMA, or an RSP task that made one, over
+ * the block being executed. Its page, or for a mapped one the kseg0 page of
+ * its frame, is then marked invalid. */
+void code_dma_done(void)
+{
+   uint32_t page, frame;
+   if (actual == NULL)
+      return;
+   page = actual->start >> 12;
+   frame = code_frame(page);
+   if (invalid_code[page] || (frame != UINT32_MAX && invalid_code[0x80000 | frame]))
+      code_store_hit(page);
 }
 
 #define CHECK_MEMORY() \
@@ -251,8 +364,9 @@ static void FIN_BLOCK(void)
       {
          PC->ops();
          /* Nor when the slot itself raised one: PC is at the vector, and
-          * Count, already up to date there, would count from it to here. */
-         if (!skip_jump)
+          * Count, already up to date there, would count from it to here. A
+          * branch in the slot (enter_branch_in_slot) has set PC as well. */
+         if (!skip_jump && g_dev.r4300.delay_slot)
          {
             actual = blk;
             PC = inst+1;

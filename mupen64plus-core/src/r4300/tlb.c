@@ -53,9 +53,23 @@ uint32_t tlb_mapping_generation;
 
 void poweron_tlb(void)
 {
+   int i;
    tlb_extended_entries = 0;
-   /* clear TLB entries */		
-   memset(tlb_e, 0, 32 * sizeof(tlb_e[0]));		
+   /* All-zero entries would match page 0 with ASID 0, and an access there
+    * would take the invalid exception. krom's console pictures show the refill
+    * for the one address its TLB ROMs use, after the boot code. That the other
+    * addresses match nothing either is a guess. These hold the page libultra's
+    * osUnmapTLBAll writes, the start of KSEG0, which no access translates. */
+   memset(tlb_e, 0, 32 * sizeof(tlb_e[0]));
+   for (i = 0; i < 32; i++)
+   {
+      tlb_e[i].vpn2 = UINT32_C(0x7FC0000);
+      tlb_e[i].r = 3;
+      tlb_e[i].start_even = UINT32_C(0x80000000);
+      tlb_e[i].end_even = UINT32_C(0x80000FFF);
+      tlb_e[i].start_odd = UINT32_C(0x80001000);
+      tlb_e[i].end_odd = UINT32_C(0x80001FFF);
+   }
    memset(tlb_LUT_r, 0, 0x100000 * sizeof(tlb_LUT_r[0]));		
    memset(tlb_LUT_w, 0, 0x100000 * sizeof(tlb_LUT_w[0]));
 }
@@ -100,6 +114,30 @@ int tlb_entry_visible(const tlb *entry, uint32_t asid)
 static uint32_t current_asid(void)
 {
     return g_cp0_regs[CP0_ENTRYHI_REG] & 0xFF;
+}
+
+enum tlb_result tlb_find(uint64_t vaddr, int store, uint64_t *physical)
+{
+    const uint32_t vpn2 = (uint32_t)(vaddr >> 13) & UINT32_C(0x7FFFFFF);
+    int i;
+    for (i = 0; i < 32; i++)
+    {
+        const tlb *e = &tlb_e[i];
+        const uint32_t mask = (uint16_t)e->mask;
+        const uint32_t offset_mask = (mask << 12) | UINT32_C(0xFFF);
+        const int odd = ((uint32_t)vaddr & (offset_mask + 1)) != 0;
+        if ((!e->g && e->asid != current_asid()) || ((e->vpn2 ^ vpn2) & ~mask)
+                || (uint32_t)(e->r & 3) != (uint32_t)(vaddr >> 62))
+            continue;
+        if (!(odd ? e->v_odd : e->v_even))
+            return TLB_INVALID;
+        if (store && !(odd ? e->d_odd : e->d_even))
+            return TLB_CLEAN;
+        *physical = (((uint64_t)(odd ? e->pfn_odd : e->pfn_even) << 12) & ~(uint64_t)offset_mask)
+            | ((uint32_t)vaddr & offset_mask);
+        return TLB_FOUND;
+    }
+    return TLB_NO_ENTRY;
 }
 
 /* The lookup tables hold the entries visible to the current ASID: tlb_map and
@@ -235,6 +273,17 @@ static void tlb_pages_mapped(unsigned int idx)
    }
 }
 
+/* Maps an entry. Pages that another entry still maps change their frame here
+ * without being unmapped first, so the cached interpreter's code for them is
+ * dropped as in tlb_pages_unmapping. Two entries that match one address are
+ * undefined on the console; the engines agree that the last one mapped wins. */
+static void tlb_map_over(unsigned int idx)
+{
+   if (r4300emu == CORE_INTERPRETER)
+      tlb_pages_unmapping(idx);
+   tlb_map(&tlb_e[idx]);
+}
+
 /* Truncation can alias two otherwise distinct entries. Rebuild in slot
  * order whenever extended entries are installed, so removing an alias
  * restores the underlying mapping and the same entries rebuild on load. */
@@ -254,7 +303,7 @@ static void tlb_install_mappings(int nonglobal_only)
     unsigned int i;
     for (i = 0; i < 32; i++)
         if (!nonglobal_only || !tlb_e[i].g)
-            tlb_map(&tlb_e[i]);
+            tlb_map_over(i);
     for (i = 0; i < 32; i++)
         if (!nonglobal_only || !tlb_e[i].g)
             tlb_pages_mapped(i);
@@ -282,7 +331,7 @@ void tlb_write_entry(unsigned int index, const tlb *entry)
     tlb_pages_unmapping(index);
     tlb_unmap(&tlb_e[index]);
     tlb_e[index] = *entry;
-    tlb_map(&tlb_e[index]);
+    tlb_map_over(index);
     tlb_pages_mapped(index);
 }
 
@@ -409,7 +458,17 @@ uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse
     if (rom)
         return rom;
 
-    if (w == 1)
+    /* An extended entry is in the lookup tables for instruction fetches,
+     * which only have PC's low 32 bits. Data with a wider address does not come
+     * here (resolve_data_address), so such an entry never serves this one. */
+    if (tlb_extended_entries && w != 2 && r4300emu != CORE_DYNAREC)
+    {
+        uint64_t physical;
+        if (tlb_find((uint64_t)(int64_t)(int32_t)addresse, w, &physical) == TLB_FOUND)
+            return physical < UINT32_C(0x20000000) ? UINT32_C(0x80000000) | (uint32_t)physical
+                : UINT32_C(0xa4900000) | (addresse & UINT32_C(0xFFF));
+    }
+    else if (w == 1)
     {
         if (tlb_LUT_w[addresse>>12])
             return (tlb_LUT_w[addresse>>12] & UINT32_C(0xFFFFF000)) | (addresse & UINT32_C(0xFFF));

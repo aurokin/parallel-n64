@@ -98,9 +98,20 @@ enum
     CP0_CAUSE_IP7  = 0x00008000,
     CP0_CAUSE_IP_MASK = 0x0000ff00,
 
+    /* Not a bit the program can see: a watch exception waits for EXL and ERL
+     * to be cleared. It is kept here so that a savestate holds it. */
+    CP0_CAUSE_WATCH_WAITS = 0x00400000,
+
     CP0_CAUSE_CE1 = 0x10000000,
     CP0_CAUSE_CE_MASK = 0x30000000,
     CP0_CAUSE_BD  = 0x80000000,
+};
+
+/* WatchLo: which accesses to the doubleword it names raise an exception. */
+enum
+{
+    CP0_WATCHLO_W = 0x1,
+    CP0_WATCHLO_R = 0x2,
 };
 
 enum r4300_cp0_registers

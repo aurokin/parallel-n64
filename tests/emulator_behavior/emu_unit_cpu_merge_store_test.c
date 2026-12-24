@@ -1,5 +1,6 @@
 /* SWL/SWR/SDL/SDR take store exceptions even though they merge bytes with
- * memory. Check the effective address in CP0, permissions and written bytes
+ * memory, and LWL/LWR/LDL/LDR, which read the aligned unit, still report the
+ * address they name (Accu64 2210 and 2211, on a console). Check the effective address in CP0, permissions and written bytes
  * through the real dispatch paths of all three engines. */
 #include <stdio.h>
 
@@ -13,8 +14,8 @@
 #define OLD_BYTES UINT64_C(0x1020304050607080)
 #define SOURCE UINT64_C(0x1122334455667788)
 
-enum mapping { UNMAPPED, INVALID, CLEAN, DIRTY, CLEAN_ALIAS };
-static const char *const mapping_name[] = { "unmapped", "invalid", "clean", "dirty", "clean alias" };
+enum mapping { UNMAPPED, INVALID, CLEAN, DIRTY, DIRTY_BESIDE_WIDE };
+static const char *const mapping_name[] = { "unmapped", "invalid", "clean", "dirty", "dirty beside a 64-bit entry" };
 
 struct test_case {
    const char *name;
@@ -29,6 +30,12 @@ static const struct test_case cases[] = {
    { "SDR",          0x2d, 4, UINT64_C(0x4455667788607080) },
    { "SWR full word", 0x2e, 3, UINT64_C(0x5566778850607080) },
    { "SDR full word", 0x2d, 7, SOURCE },
+};
+
+/* Only their faults are of interest here. */
+static const struct test_case loads[] = {
+   { "LWL", 0x22, 1, 0 }, { "LWR", 0x26, 1, 0 }, { "LWR full word", 0x26, 3, 0 },
+   { "LDL", 0x1a, 3, 0 }, { "LDR", 0x1b, 4, 0 }, { "LDR full word", 0x1b, 7, 0 },
 };
 
 static int failures;
@@ -49,6 +56,8 @@ static void run(enum cpu_engine engine, const struct test_case *test, enum mappi
    const uint32_t initial[] = { (uint32_t)(OLD_BYTES >> 32), (uint32_t)OLD_BYTES };
    struct mips_program p = {0}, refill = {0}, general = {0};
    const uint32_t effective = VA + test->offset;
+   const int load = test->opcode < 0x28;
+   const int stores = mapping == DIRTY || mapping == DIRTY_BESIDE_WIDE;
    uint32_t epc;
    uint64_t memory;
 
@@ -72,8 +81,9 @@ static void run(enum cpu_engine engine, const struct test_case *test, enum mappi
       emit(&p, mips_mtc0(R0, CP0_INDEX_REG));
       emit(&p, mips_tlbwi());
    }
-   if (mapping == CLEAN_ALIAS) {
-      /* A later clean 64-bit alias shadows the dirty 32-bit entry. */
+   if (mapping == DIRTY_BESIDE_WIDE) {
+      /* A clean entry for a 64-bit address with the same low 32 bits does not
+       * match the store: the TLB compares the region and all of VPN2. */
       cpu_harness_set_gpr(T3, UINT64_C(0x000000ab12344052));
       emit_li(&p, T0, UINT32_C(0x34000000) | CP0_STATUS_KX);
       emit(&p, mips_mtc0(T0, CP0_STATUS_REG));
@@ -91,12 +101,13 @@ static void run(enum cpu_engine engine, const struct test_case *test, enum mappi
 
    check(engine, test, mapping, "program stopped", cpu_harness_run(engine, p.words, p.count, CODE), 1);
    memory = ((uint64_t)cpu_harness_read_word(PHYS) << 32) | cpu_harness_read_word(PHYS + 4);
-   check(engine, test, mapping, "memory", memory, mapping == DIRTY ? test->merged : OLD_BYTES);
+   check(engine, test, mapping, "memory", memory, stores ? test->merged : OLD_BYTES);
    check(engine, test, mapping, "exception vector", cpu_harness_gpr(S0),
-         mapping == DIRTY ? 0 : mapping == UNMAPPED ? 1 : 2);
-   if (mapping != DIRTY) {
+         stores ? 0 : mapping == UNMAPPED ? 1 : 2);
+   if (!stores) {
       check(engine, test, mapping, "Cause.ExcCode", cpu_harness_cp0(CP0_CAUSE_REG) & CP0_CAUSE_EXCCODE_MASK,
-            (mapping == CLEAN || mapping == CLEAN_ALIAS) ? CP0_CAUSE_EXCCODE_MOD : CP0_CAUSE_EXCCODE_TLBS);
+            mapping == CLEAN ? CP0_CAUSE_EXCCODE_MOD : load ? CP0_CAUSE_EXCCODE_TLBL : CP0_CAUSE_EXCCODE_TLBS);
+      check(engine, test, mapping, "rt", cpu_harness_gpr(T2), SOURCE);
       check(engine, test, mapping, "EPC", cpu_harness_cp0(CP0_EPC_REG), epc);
       check(engine, test, mapping, "BadVAddr", cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_BADVADDR_REG), effective);
       check(engine, test, mapping, "Context", cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_CONTEXT_REG), VA >> 9);
@@ -111,9 +122,13 @@ int main(void)
    enum mapping mapping;
    size_t i;
 
-   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine)
+   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine) {
       for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
-         for (mapping = UNMAPPED; mapping <= CLEAN_ALIAS; ++mapping)
+         for (mapping = UNMAPPED; mapping <= DIRTY_BESIDE_WIDE; ++mapping)
             run(engine, &cases[i], mapping);
+      for (i = 0; i < sizeof(loads) / sizeof(loads[0]); ++i)
+         for (mapping = UNMAPPED; mapping <= INVALID; ++mapping)
+            run(engine, &loads[i], mapping);
+   }
    return failures != 0;
 }

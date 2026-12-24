@@ -70,6 +70,11 @@ void tlb_complete_loaded_entries(int entries_complete);
 /* ASID/global matching always applies. The region and upper VPN2 bits
  * must be sign-extended when the current mode uses 32-bit addresses. */
 int tlb_entry_visible(const tlb *entry, uint32_t asid);
+/* Looks a full 64-bit address up in the entries themselves: an instruction's
+ * data address is not cut to 32 bits before the MMU sees it, as the lookup
+ * tables' index is. Sets *physical only for TLB_FOUND. */
+enum tlb_result { TLB_NO_ENTRY, TLB_INVALID, TLB_CLEAN, TLB_FOUND };
+enum tlb_result tlb_find(uint64_t vaddr, int store, uint64_t *physical);
 void tlb_switch_asid(uint32_t new_entryhi_low);
 void tlb_write_entry(unsigned int index, const tlb *entry);
 

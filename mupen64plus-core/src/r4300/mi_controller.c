@@ -107,9 +107,11 @@ int write_mi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 
         check_interrupt();
         cp0_update_count();
-        if ((int)(cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
-        /* The store has been made and PC is past it; in a delay slot the
-         * frame end waits for the branch. */
+        /* The store has been made and PC is past it. In a delay slot an event
+         * waits for the branch's own check, with PC at its target: an
+         * interrupt taken here would return to the slot and lose the branch.
+         * (new_dynarec does not keep delay_slot.) The frame end waits too. */
+        if (!r4300->delay_slot && (int)(cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
         take_deferred_frame_end();
         break;
     }

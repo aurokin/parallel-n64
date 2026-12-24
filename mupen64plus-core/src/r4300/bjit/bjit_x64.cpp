@@ -616,7 +616,7 @@ private:
       else if (BJIT_IS_TRAPPING(insn.kind))
          trapping(insn, in_slot, slot_join);
       else if (BJIT_IS_MULDIV(insn.kind))
-         muldiv(insn);
+         muldiv(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAP(insn.kind))
          trap(insn, in_slot, slot_join);
       else
@@ -1080,13 +1080,14 @@ private:
     *   MULT   all 64 bits of rs times rt sign-extended from bit 34; HI and LO
     *          are the sign-extended words of the low 64 bits of the product
     *   MULTU  the low words, unsigned; both halves sign-extended
-    *   DIV    the low words; -1: LO = -rs, HI = 0; 0: LO = rs < 0 ? 1 : -1,
-    *          HI = rs; otherwise the truncated quotient and remainder
+    *   DIV    a divisor that is no sign-extended word goes to the
+    *          interpreter; otherwise the low words; -1: LO = -rs, HI = 0;
+    *          0: LO = rs < 0 ? 1 : -1, HI = rs; otherwise the truncated quotient and remainder
     *   DIVU   the low words, unsigned; 0: LO = -1, HI = rs; the results are
     *          sign-extended
     *   DDIV, DDIVU  the same on 64 bits
     *   DMULT, DMULTU  the full 128-bit product, HI the upper half */
-   void muldiv(const bjit_insn &insn)
+   void muldiv(const bjit_insn &insn, bool in_slot, const Label &slot_join)
    {
       const uint32_t op = insn.op;
       const unsigned rs = rs_of(op), rt = rt_of(op);
@@ -1094,6 +1095,7 @@ private:
                     rdx = x86::rdx, edx = x86::edx;
       const x86::Mem mhi = x86::qword_ptr(x86::rbx, be.hi), mlo = x86::qword_ptr(x86::rbx, be.lo);
       const Label done = a.new_label();
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
 
       switch (insn.kind)
       {
@@ -1125,7 +1127,15 @@ private:
          {
             const Label quotient = a.new_label();
             load(eax, rs);
-            load(ecx, rt);
+            if (insn.kind == BJ_DIV)
+            {
+               load(rcx, rt);
+               a.movsxd(rdx, ecx);
+               a.cmp(rdx, rcx);
+               a.jne(slow.entry);
+            }
+            else
+               load(ecx, rt);
             if (insn.kind == BJ_DIV)
             {
                const Label not_minus_one = a.new_label();
@@ -1211,6 +1221,8 @@ private:
       a.bind(done);
       a.mov(mhi, rdx);
       a.mov(mlo, rax);
+      if (insn.kind == BJ_DIV)
+         end_slow_path(slow);
    }
 
    /* A load or store. The inline path is taken when the interpreter's
@@ -1264,18 +1276,18 @@ private:
          /* The checks first: from cost_access on the instruction is paid
           * for, and nothing after it may give up. */
          MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, store, unaligned, size };
-         if (be.env.inline_mapped)
+         if (*be.env.inline_mapped)
          {
             access.entry = a.new_label();
             mapped_accesses.push_back(access);
          }
-         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.entry);
+         rdram_handlers(store, unaligned, size, *be.env.inline_mapped ? access.entry : slow.entry);
          if (store)
             code_page_test(slow.entry);
          cost_access(insn, store, x86::eax, access.resume);
          a.bind(access.resume);
       }
-      else if (!be.env.inline_mapped)
+      else if (!*be.env.inline_mapped)
          rdram_handlers(store, unaligned, size, slow.entry);
       else
       {

@@ -708,8 +708,8 @@ static void RTLB(void)
 
 static void (*const recomp_cop0[32])(void) =
 {
-   RMFC0, RDMFC0, RSV, RSV, RMTC0, RMTC0, RSV, RSV,
-   RSV  , RSV, RSV, RSV, RSV  , RSV, RSV, RSV,
+   RMFC0, RDMFC0, RNOP, RSV, RMTC0, RMTC0, RNOP, RSV, /* CFC0 and CTC0 do nothing, */
+   RNOP , RSV, RSV, RSV, RSV  , RSV, RSV, RSV, /* nor does BC0 */
    RTLB , RTLB, RTLB, RTLB, RTLB , RTLB, RTLB, RTLB,
    RTLB , RTLB, RTLB, RTLB, RTLB , RTLB, RTLB, RTLB
 };
@@ -1974,7 +1974,7 @@ void recompile_block(const uint32_t *source, struct precomp_block *block, uint32
       if(block->start < UINT32_C(0x80000000) || UINT32_C(block->start >= 0xc0000000))
       {
          uint32_t address2 =
-            virtual_to_physical_address(&g_dev.r4300, block->start + i*4, 0);
+            virtual_to_physical_address(&g_dev.r4300, block->start + i*4, 2);
          mark_code_alias(address2);
          mark_code_alias(address2 ^ UINT32_C(0x20000000));
       }

@@ -139,6 +139,36 @@ static void switch_on_trace(enum cpu_engine engine, int replacement)
    check(engine,"live ASID EPC",cpu_harness_gpr(S3),replacement ? 0 : va+4);
 }
 
+/* TLBR loads EntryHi, so it switches the ASID like the MTC0 above. TLBWI can
+ * cover the page it runs from with a second entry: undefined on a console,
+ * but the engines must agree, and the entry written last wins. */
+static void tlb_instruction_on_trace(enum cpu_engine engine, int tlbr)
+{
+   struct mips_program p = {0};
+   const unsigned va = 0x00400100;
+   uint32_t routine[] = {tlbr ? 0x42000001u : mips_tlbwi(), mips_ori(S1,R0,5), mips_jr(RA), 0};
+   cpu_harness_load(0x5100,routine,4);
+   routine[1] = mips_ori(S1,R0,6);
+   cpu_harness_load(0x6100,routine,4);
+   if (tlbr) write_entry(&p,2,0x00400006,0x6000,0);
+   write_entry(&p,1,0x00400005,0x5000,0);
+   emit_li(&p,T0,2);
+   emit(&p,mips_mtc0(T0,0));
+   emit_li(&p,T0,((0x6000u >> 12) << 6) | (3u << 3) | 6u);
+   emit(&p,mips_mtc0(T0,2));
+   emit_li(&p,T1,va);
+   emit(&p,mips_jalr(RA,T1)); emit(&p,0);
+   emit(&p,mips_or(S2,S1,R0));
+   emit(&p,mips_jalr(RA,T1)); emit(&p,0);    /* and the page stays the new one */
+   emit_stop(&p);
+   if (!cpu_harness_run(engine,p.words,p.count,CODE)) {
+      ++failures;
+      return;
+   }
+   check(engine,tlbr ? "TLBR switches the ASID of its page" : "TLBWI covers its page",cpu_harness_gpr(S2),6);
+   check(engine,"second call",cpu_harness_gpr(S1),6);
+}
+
 int main(void)
 {
    enum cpu_engine e;
@@ -148,6 +178,8 @@ int main(void)
    for (int replacement=0; replacement<=1; ++replacement) {
       switch_on_trace(ENGINE_PURE,replacement);
       switch_on_trace(ENGINE_CACHED,replacement);
+      tlb_instruction_on_trace(ENGINE_PURE,replacement);
+      tlb_instruction_on_trace(ENGINE_CACHED,replacement);
    }
    return failures ? 1 : 0;
 }

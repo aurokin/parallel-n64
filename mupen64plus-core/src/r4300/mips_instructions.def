@@ -248,15 +248,30 @@ DECLARE_INSTRUCTION(DADDIU)
  * store and drop their result. */
 #define LOAD_TARGET(discard) (&irt == &reg[0] ? &(discard) : &irt)
 
+/* Checks the 64-bit address of a data access (data_address_is_plain) and
+ * whether WatchLo watches anything, and
+ * leaves in `addr` the 32-bit address to access. True when the access raised
+ * an exception instead: the instruction then ends. */
+#define DATA_ADDRESS_REFUSED(vaddr, addr, align_mask, store) \
+   ((!data_address_is_plain(vaddr, align_mask) \
+            || (g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W))) \
+         && !((addr) = resolve_data_address(vaddr, align_mask, store)))
+
+/* The unaligned loads read the aligned unit. When that read faulted (it leaves
+ * address 0), BadVAddr still holds the instruction's own address (Accu64 2210,
+ * on a console). */
+#define KEEP_UNALIGNED_FAULT_ADDRESS(low_bits) \
+   do { if (!address) g_cp0_regs[CP0_BADVADDR_REG] |= (low_bits); } while (0)
+
 DECLARE_INSTRUCTION(LDL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    if ((lsaddr & 7) == 0)
    {
      address = lsaddr;
@@ -277,17 +292,18 @@ DECLARE_INSTRUCTION(LDL)
        *lsrtp = (*lsrtp & old_mask) | (word << new_shift);
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 7);
 }
 
 DECLARE_INSTRUCTION(LDR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr & UINT32_C(0xFFFFFFF8);
    if ((lsaddr & 7) == 7)
    {
@@ -307,16 +323,17 @@ DECLARE_INSTRUCTION(LDR)
        *lsrtp = (*lsrtp & old_mask) | (word >> new_shift);
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 7);
 }
 
 DECLARE_INSTRUCTION(LB)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_byte_in_memory();
@@ -327,11 +344,11 @@ DECLARE_INSTRUCTION(LB)
 DECLARE_INSTRUCTION(LH)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 1, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 1, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_hword_in_memory();
@@ -342,12 +359,12 @@ DECLARE_INSTRUCTION(LH)
 DECLARE_INSTRUCTION(LWL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    if ((lsaddr & 3) == 0)
    {
      address = lsaddr;
@@ -370,16 +387,17 @@ DECLARE_INSTRUCTION(LWL)
        *lsrtp = SE32(((uint32_t) *lsrtp & old_mask) | ((uint32_t) word << new_shift));
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 3);
 }
 
 DECLARE_INSTRUCTION(LW)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -390,11 +408,11 @@ DECLARE_INSTRUCTION(LW)
 DECLARE_INSTRUCTION(LBU)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_byte_in_memory();
@@ -403,11 +421,11 @@ DECLARE_INSTRUCTION(LBU)
 DECLARE_INSTRUCTION(LHU)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 1, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 1, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_hword_in_memory();
@@ -416,12 +434,12 @@ DECLARE_INSTRUCTION(LHU)
 DECLARE_INSTRUCTION(LWR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr & UINT32_C(0xFFFFFFFC);
    if ((lsaddr & 3) == 3)
    {
@@ -447,16 +465,17 @@ DECLARE_INSTRUCTION(LWR)
              | (((uint32_t) *lsrtp & old_mask) | ((uint32_t) word >> new_shift)));
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 3);
 }
 
 DECLARE_INSTRUCTION(LWU)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -465,10 +484,10 @@ DECLARE_INSTRUCTION(LWU)
 DECLARE_INSTRUCTION(SB)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    address = lsaddr;
    cpu_byte = (uint8_t) *lsrtp;
    cpu_word = (uint32_t) *lsrtp;   /* the other bus lanes, for MI repeat mode */
@@ -479,10 +498,10 @@ DECLARE_INSTRUCTION(SB)
 DECLARE_INSTRUCTION(SH)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 1, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 1, 1)) return;
    address = lsaddr;
    cpu_hword = (uint16_t) *lsrtp;
    cpu_word = (uint32_t) *lsrtp;   /* the other bus lanes, for MI repeat mode */
@@ -503,11 +522,11 @@ static uint32_t unaligned_store_address(uint32_t vaddr)
 DECLARE_INSTRUCTION(SWL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(3);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -542,10 +561,10 @@ DECLARE_INSTRUCTION(SWL)
 DECLARE_INSTRUCTION(SW)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 1)) return;
    address = lsaddr;
    cpu_word = (uint32_t) *lsrtp;
    write_word_in_memory();
@@ -555,11 +574,11 @@ DECLARE_INSTRUCTION(SW)
 DECLARE_INSTRUCTION(SDL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(7);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -594,11 +613,11 @@ DECLARE_INSTRUCTION(SDL)
 DECLARE_INSTRUCTION(SDR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(7);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -633,11 +652,11 @@ DECLARE_INSTRUCTION(SDR)
 DECLARE_INSTRUCTION(SWR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(3);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -677,17 +696,26 @@ DECLARE_INSTRUCTION(CACHE)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   /* There is no cache to act on; only the address can fail. It is no load, so
+    * WatchLo alone does not send it to be resolved. */
+   if (!data_address_is_plain(lsvaddr, 3))
+      resolve_data_address(lsvaddr, 3, 0);
 }
+
+/* LLAddr holds bits 35:4 of the load's physical address. An xkphys address
+ * (bits 63:62 10) names it itself, also where `addr`, which stands for it,
+ * cannot (n64-systemtest tlb64 "Loads from 64 bit address (limits)"). */
+#define LLADDR_OF_LOAD(vaddr, addr) \
+   ((((vaddr) >> 62) == 2 ? (uint32_t)(vaddr) : physical_address_of_load(addr)) >> 4)
 
 DECLARE_INSTRUCTION(LL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -695,26 +723,25 @@ DECLARE_INSTRUCTION(LL)
      {
     *lsrtp = SE32(*lsrtp);
     llbit = 1;
-    /* LLAddr holds bits 35:4 of the load's physical address. */
-    g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
+    g_cp0_regs[CP0_LLADDR_REG] = LLADDR_OF_LOAD(lsvaddr, lsaddr);
      }
 }
 
 DECLARE_INSTRUCTION(LLD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 7, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
    if (address)
    {
       llbit = 1;
-      g_cp0_regs[CP0_LLADDR_REG] = physical_address_of_load(lsaddr) >> 4;
+      g_cp0_regs[CP0_LLADDR_REG] = LLADDR_OF_LOAD(lsvaddr, lsaddr);
    }
 }
 
@@ -722,11 +749,11 @@ DECLARE_INSTRUCTION(LWC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    uint64_t temp;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 3, 0)) return;
    address = lslfaddr;
    rdword = &temp;
    read_word_in_memory();
@@ -738,10 +765,10 @@ DECLARE_INSTRUCTION(LDC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 7, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 7, 0)) return;
    address = lslfaddr;
    rdword = (uint64_t*) reg_cop1_double[lslfft];
    read_dword_in_memory();
@@ -750,26 +777,28 @@ DECLARE_INSTRUCTION(LDC1)
 DECLARE_INSTRUCTION(LD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 7, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
 }
 
+/* A conditional store leaves the link bit set: a second one after the same
+ * linked load stores too. Only ERET clears it (Accu64 1644, on a console). */
 DECLARE_INSTRUCTION(SC)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
-      if (data_address_error(lsvaddr, 3, 1)) return;
+      if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 1)) return;
       address = lsaddr;
       cpu_word = (uint32_t) *lsrtp;
       write_word_in_memory();
@@ -777,10 +806,7 @@ DECLARE_INSTRUCTION(SC)
       /* A faulting store (address cleared by the TLB miss) raised an
        * exception; the instruction did not complete, so rt is unchanged. */
       if (address)
-      {
-         llbit = 0;
          *lsrtp = 1;
-      }
    }
    else
    {
@@ -791,13 +817,13 @@ DECLARE_INSTRUCTION(SC)
 DECLARE_INSTRUCTION(SCD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
-      if (data_address_error(lsvaddr, 7, 1)) return;
+      if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 1)) return;
       address = lsaddr;
       cpu_dword = *lsrtp;
       write_dword_in_memory();
@@ -805,10 +831,7 @@ DECLARE_INSTRUCTION(SCD)
       /* A faulting store (address cleared by the TLB miss) raised an
        * exception; the instruction did not complete, so rt is unchanged. */
       if (address)
-      {
-         llbit = 0;
          *lsrtp = 1;
-      }
    }
    else
    {
@@ -820,10 +843,10 @@ DECLARE_INSTRUCTION(SWC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 3, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 3, 1)) return;
    address = lslfaddr;
    cpu_word = *((uint32_t*) reg_cop1_simple[lslfft]);
    write_word_in_memory();
@@ -834,10 +857,10 @@ DECLARE_INSTRUCTION(SDC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 7, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 7, 1)) return;
    address = lslfaddr;
    cpu_dword = *((uint64_t*) reg_cop1_double[lslfft]);
    write_dword_in_memory();
@@ -847,10 +870,10 @@ DECLARE_INSTRUCTION(SDC1)
 DECLARE_INSTRUCTION(SD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 7, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 1)) return;
    address = lsaddr;
    cpu_dword = *lsrtp;
    write_dword_in_memory();
@@ -900,6 +923,8 @@ static uint64_t read_cop0_register(unsigned int index)
       case 25:
       case 31:
          return cp0_latch;
+      case CP0_CAUSE_REG:
+         return g_cp0_regs[CP0_CAUSE_REG] & ~(uint32_t)CP0_CAUSE_WATCH_WAITS;
    }
    return cp0_reg64(g_cp0_regs, g_cp0_regs_hi, index);
 }
@@ -944,6 +969,7 @@ static void deliver_interrupt_after_mtc0(void)
       return;
    ADD_TO_PC(1);
    interrupt_unsafe_state = 1;
+   take_waiting_watch_exception();
    if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
    interrupt_unsafe_state = 0;
    ADD_TO_PC(-1);
@@ -974,10 +1000,17 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_ENTRYLO1_REG] = rrt32 & UINT32_C(0x3FFFFFFF);
       break;
     case CP0_CONTEXT_REG:
-      /* PTEBase (63:23) is writable, BadVPN2 (22:4) is not. */
+    case CP0_XCONTEXT_REG:
+      /* PTEBase (63:23) is writable, BadVPN2 (22:4) is not. XContext shows
+       * bits 63:33 of the same PTEBase, and a write to either register sets
+       * all of it (Accu64 1700, on a console). XContext's own BadVPN2 and
+       * region are set by exceptions (n64-systemtest cop0 "XContext
+       * (masking)"). */
       g_cp0_regs[CP0_CONTEXT_REG] = (rrt32 & UINT32_C(0xFF800000))
                                   | (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0x007FFFF0));
       g_cp0_regs_hi[CP0_CONTEXT_REG] = (uint32_t)((uint64_t)rrt >> 32);
+      g_cp0_regs_hi[CP0_XCONTEXT_REG] = (g_cp0_regs_hi[CP0_XCONTEXT_REG] & 1)
+                                      | (g_cp0_regs_hi[CP0_CONTEXT_REG] & UINT32_C(0xFFFFFFFE));
       break;
     case CP0_PAGEMASK_REG:
       g_cp0_regs[CP0_PAGEMASK_REG] = rrt32 & UINT32_C(0x01FFE000);
@@ -1076,15 +1109,13 @@ DECLARE_INSTRUCTION(MTC0)
       break;
     case CP0_WATCHLO_REG:
       g_cp0_regs[CP0_WATCHLO_REG] = rrt32;
+      /* Blocks hold accesses that do not ask: while something is watched,
+       * bjit_execute steps the interpreter instead. */
+      if (r4300_block_jit && (rrt32 & (CP0_WATCHLO_R | CP0_WATCHLO_W)))
+         bjit_invalidate(0, 0);
       break;
     case CP0_WATCHHI_REG:
       g_cp0_regs[CP0_WATCHHI_REG] = rrt32;
-      break;
-    case CP0_XCONTEXT_REG:
-      /* Only PTEBase (63:33) is writable; BadVPN2 and the region are set
-       * by exceptions (n64-systemtest cop0 "XContext (masking)"). */
-      g_cp0_regs_hi[CP0_XCONTEXT_REG] = (g_cp0_regs_hi[CP0_XCONTEXT_REG] & 1)
-         | ((uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xFFFFFFFE));
       break;
     case CP0_CACHEERR_REG:
       /* hardware ignores writes to the cache-error register */
@@ -1203,9 +1234,10 @@ DECLARE_INSTRUCTION(CTC1)
 
 /* COP1 computational operations name their operands through the views of
  * set_fpr_pointers (cp1.c): fs through reg_cop1_fs_simple (S, W) or
- * reg_cop1_double (D, L), ft and fd through reg_cop1_fgr. A 32-bit result
- * clears the upper half of fd (ares fgr_d<f32>, fgr_d<s32>; n64-systemtest
- * cop1 "Upper bits of 32 bit operation"). */
+ * reg_cop1_double (D, L), ft and fd through reg_cop1_fgr. A single result
+ * clears the upper half of fd (n64-systemtest cop1 "Upper bits of 32 bit
+ * operation"); a word result is sign-extended to all of it (Accu64 1805,
+ * 1827, 1828 and 2291, which a console passes). */
 #define COP1_FPR_S(index) ((float*)reg_cop1_fgr[index] + COP1_LO_WORD)
 /* Arithmetic and conversions run the shared implementation (fpu_ops.c); when
  * it reports an exception, the instruction takes FPE and fd is unchanged. */
@@ -1374,8 +1406,7 @@ DECLARE_INSTRUCTION(ROUND_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1388,8 +1419,7 @@ DECLARE_INSTRUCTION(TRUNC_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1402,8 +1432,7 @@ DECLARE_INSTRUCTION(CEIL_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1416,8 +1445,7 @@ DECLARE_INSTRUCTION(FLOOR_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1444,8 +1472,7 @@ DECLARE_INSTRUCTION(CVT_W_D)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1849,8 +1876,7 @@ DECLARE_INSTRUCTION(ROUND_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1863,8 +1889,7 @@ DECLARE_INSTRUCTION(TRUNC_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1877,8 +1902,7 @@ DECLARE_INSTRUCTION(CEIL_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1891,8 +1915,7 @@ DECLARE_INSTRUCTION(FLOOR_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -1918,8 +1941,7 @@ DECLARE_INSTRUCTION(CVT_W_S)
       COP1_EXCEPTION();
       return;
    }
-   *(int32_t*)COP1_FPR_S(cffd) = (int32_t)result;
-   COP1_CLEAR_UPPER(cffd);
+   *(int64_t*)reg_cop1_fgr[cffd] = result;
    ADD_TO_PC(1);
 }
 
@@ -2294,9 +2316,49 @@ DECLARE_INSTRUCTION(MULTU)
    ADD_TO_PC(1);
 }
 
+/* DIV by a register that holds no sign-extended word. The divider takes the
+ * low word of rs but all 64 bits of rt, and makes the quotient a bit at a time
+ * without restoring: it subtracts the divisor from (or, after a borrow, adds
+ * it to) a 67-bit partial remainder, and the carry out is the next bit. The
+ * remainder is worked out from the quotient's low word. The rule is Accu64's
+ * (test 1616, checked on consoles); it gives all 16384 results a console
+ * wrote for Thar0's N64-CPU-Tests, div_data.bin. */
+static void divide_by_wide_register(int32_t rs, uint64_t rt)
+{
+   const uint32_t dividend = rs < 0 ? 0 - (uint32_t)rs : (uint32_t)rs;
+   const uint64_t divisor = (int32_t)rt < 0 ? 0 - rt : rt;
+   const unsigned divisor_top = divisor >> 63 ? 7 : 0;   /* bits 66 to 64 */
+   uint64_t partial = 0;
+   uint32_t quotient = 0;
+   unsigned partial_top = 0, carry = 1;
+   int bit;
+
+   for (bit = 31; bit >= 0; --bit)
+   {
+      const uint64_t term = carry ? ~divisor : divisor;
+      const unsigned term_top = carry ? divisor_top ^ 7 : divisor_top;
+      uint64_t sum;
+
+      partial_top = (partial_top << 1 | (unsigned)(partial >> 63)) & 7;
+      partial = partial << 1 | (dividend >> bit & 1);
+      sum = partial + term;
+      partial_top += term_top + (sum < term);
+      partial = sum + carry;
+      partial_top += partial < sum;
+      carry = partial_top >> 3;
+      quotient = quotient << 1 | carry;
+   }
+   if ((rs ^ (int32_t)rt) < 0)
+      quotient = 0 - quotient;
+   lo = SE32((int32_t)quotient);
+   hi = SE32((int32_t)((uint32_t)rs - quotient * (uint32_t)rt));
+}
+
 DECLARE_INSTRUCTION(DIV)
 {
-   if (rrt32 == -1)
+   if ((int64_t)rrt32 != rrt)
+     divide_by_wide_register(rrs32, (uint64_t)rrt);
+   else if (rrt32 == -1)
    {
      /* INT32_MIN / -1 overflows the host division (SIGFPE on x86);
       * the R4300 wraps: quotient = -dividend, remainder = 0 */
@@ -2629,6 +2691,16 @@ DECLARE_INSTRUCTION(DSRA32)
 
 /* TLB */
 
+/* TLBR can switch the ASID and TLBWI or TLBWR can cover the page they run
+ * from. The cached interpreter must then fetch the next instruction again
+ * instead of going on in the decoded page; the other interpreter fetches
+ * every instruction, and the block JIT ends a block at each of the three. */
+static void refetch_after_tlb_change(void)
+{
+   if (r4300emu == CORE_INTERPRETER && !skip_jump && !g_dev.r4300.delay_slot && invalid_code[PCADDR >> 12])
+      generic_jump_to(PCADDR);
+}
+
 DECLARE_INSTRUCTION(TLBR)
 {
    if (check_cop0_unusable()) return;
@@ -2654,6 +2726,7 @@ DECLARE_INSTRUCTION(TLBR)
           | tlb_e[index].g;
    }
    ADD_TO_PC(1);
+   refetch_after_tlb_change();
 }
 
 static void TLBWrite(unsigned int idx)
@@ -2690,16 +2763,17 @@ static void TLBWrite(unsigned int idx)
    entry.mask = (g_cp0_regs[CP0_PAGEMASK_REG] >> 13) & UINT32_C(0xAAA);
    entry.mask |= entry.mask >> 1;
    
-   entry.start_even = entry.vpn2 << 13;
+   /* The mask takes the low bits of VPN2 and PFN out of the translation. */
+   entry.start_even = (entry.vpn2 & ~(uint32_t)entry.mask) << 13;
    entry.end_even = entry.start_even+
      (entry.mask << 12) + UINT32_C(0xFFF);
-   entry.phys_even = entry.pfn_even << 12;
+   entry.phys_even = (entry.pfn_even & ~(uint32_t)entry.mask) << 12;
    
 
    entry.start_odd = entry.end_even+1;
    entry.end_odd = entry.start_odd+
      (entry.mask << 12) + UINT32_C(0xFFF);
-   entry.phys_odd = entry.pfn_odd << 12;
+   entry.phys_odd = (entry.pfn_odd & ~(uint32_t)entry.mask) << 12;
    
    tlb_write_entry(idx, &entry);
 }
@@ -2711,6 +2785,7 @@ DECLARE_INSTRUCTION(TLBWI)
    if (index < 32) /* the TLB has 32 entries */
       TLBWrite(index);
    ADD_TO_PC(1);
+   refetch_after_tlb_change();
 }
 
 DECLARE_INSTRUCTION(TLBWR)
@@ -2720,6 +2795,7 @@ DECLARE_INSTRUCTION(TLBWR)
    g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index();
    TLBWrite(g_cp0_regs[CP0_RANDOM_REG]);
    ADD_TO_PC(1);
+   refetch_after_tlb_change();
 }
 
 DECLARE_INSTRUCTION(TLBP)
@@ -2767,6 +2843,11 @@ DECLARE_INSTRUCTION(ERET)
      tlb_set_status(g_cp0_regs[CP0_STATUS_REG] & ~CP0_STATUS_EXL);
      target = g_cp0_regs[CP0_EPC_REG];
    }
+   /* In a delay slot ERET wins over the branch: execution goes on at the
+    * exception's PC (Accu64 test 2326, graded on consoles). A cleared
+    * delay_slot tells the branch that its slot has jumped, and the fetch that
+    * its target is no slot. */
+   g_dev.r4300.delay_slot = 0;
    generic_jump_to(target);
    llbit = 0;
    check_interrupt();
@@ -2777,6 +2858,7 @@ DECLARE_INSTRUCTION(ERET)
    if (nothing_before && (PCADDR == own || own == UINT32_C(0x80000000) || own == UINT32_C(0x80000080)
          || own == UINT32_C(0x80000180)))
       charge_one_instruction();
+   take_waiting_watch_exception();
    if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
 }
 

@@ -100,6 +100,17 @@ static int charging;
 /* The two states of kseg0 costed blocks are made for: cached or not
  * (Config.K0). A change drops every block. */
 static int kseg0_cached;
+
+/* Whether compiled accesses may go by the TLB's lookup tables. An entry for a
+ * 64-bit address is in them under its low 32 bits, for instruction fetches,
+ * so while there is one the interpreter's instructions translate. */
+static int inline_mapped;
+
+static int mapped_accesses_inline(void)
+{
+   return (bjit_config.inline_mask & BJIT_INLINE_MAPPED) && !tlb_extended_entries;
+}
+
 /* A costed block found that its code is fetched uncached now, and left with
  * the first instruction still to run. */
 static int fetch_is_uncached;
@@ -1110,7 +1121,8 @@ static uint64_t fpu_result;
 
 /* The conversions (mips_instructions.def, ROUND_L_D to CVT_D_W) without
  * their CU1 test and exception: fs through reg_cop1_fs_simple for S and W,
- * reg_cop1_double for D and L; a 32-bit result clears fd's upper half. */
+ * reg_cop1_double for D and L; a single result clears fd's upper half, a
+ * word result is sign-extended. */
 static int bjit_fpu_convert(uint32_t op)
 {
    static const enum fpu_round round[4] = { FPU_ROUND_NEAREST, FPU_ROUND_ZERO, FPU_ROUND_UP, FPU_ROUND_DOWN };
@@ -1119,7 +1131,7 @@ static int bjit_fpu_convert(uint32_t op)
    int64_t integer = 0;
    uint64_t wide = 0;
    uint32_t narrow = 0;
-   int ok, to_integer = 0, narrow_result = 0;
+   int ok, narrow_result = 0;
 
    if (function < 32 || function >= 36)
    {
@@ -1128,8 +1140,7 @@ static int bjit_fpu_convert(uint32_t op)
       const int is_long = function >= 36 ? function == 37 : function < 12;
       ok = fmt == 16 ? fpu_to_int_s(*(const uint32_t *)reg_cop1_fs_simple[fs], mode, is_long, &integer)
                      : fpu_to_int_d(*(const uint64_t *)reg_cop1_double[fs], mode, is_long, &integer);
-      to_integer = 1;
-      narrow_result = !is_long;
+      wide = (uint64_t)integer;
    }
    else if (function == 32)   /* CVT.S from D, W or L */
    {
@@ -1144,11 +1155,6 @@ static int bjit_fpu_convert(uint32_t op)
          :             fpu_cvt_d_int(*(const int64_t *)reg_cop1_double[fs], 1, &wide);
    if (!ok)
       return 0;
-   if (to_integer)
-   {
-      if (narrow_result) narrow = (uint32_t)(int32_t)integer;
-      else               wide = (uint64_t)integer;
-   }
    if (narrow_result)
    {
       ((uint32_t *)reg_cop1_fgr[fd])[COP1_LO_WORD] = narrow;
@@ -1212,7 +1218,13 @@ void bjit_execute(void)
             release_dead_blocks();
          }
       }
-      block = find_block(*pc_addr);
+      if (inline_mapped != mapped_accesses_inline())
+      {
+         inline_mapped = !inline_mapped;
+         invalidate_everything();
+         release_dead_blocks();
+      }
+      block = g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W) ? NULL : find_block(*pc_addr);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
       if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid
@@ -1296,7 +1308,8 @@ void bjit_init(void)
    env.read_rdram[0] = read_rdramb;   env.read_rdram[1] = read_rdramh;
    env.read_rdram[2] = read_rdram;    env.read_rdram[3] = read_rdramd;
    env.rdram_store_handler = g_dev.r4300.rdram_store_handler;
-   env.inline_mapped = (bjit_config.inline_mask & BJIT_INLINE_MAPPED) != 0;
+   inline_mapped = mapped_accesses_inline();
+   env.inline_mapped = &inline_mapped;
    env.read_nomem[0] = read_nomemb;   env.read_nomem[1] = read_nomemh;
    env.read_nomem[2] = read_nomem;    env.read_nomem[3] = read_nomemd;
    env.write_nomem[0] = write_nomemb; env.write_nomem[1] = write_nomemh;

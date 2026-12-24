@@ -42,7 +42,7 @@
  * call this before they set EXL. */
 void set_exception_cause(uint32_t cause)
 {
-   uint32_t keep = CP0_CAUSE_IP_MASK;
+   uint32_t keep = CP0_CAUSE_IP_MASK | CP0_CAUSE_WATCH_WAITS;
 
    if (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL)
       keep |= CP0_CAUSE_BD;
@@ -157,7 +157,7 @@ static void finish_exception_in_handler(void)
 
 /* Takes an exception for an access to `vaddr` that the MMU refused: a data
  * load (w 0), a data store (w 1) or an instruction fetch (w 2). `exccode` is
- * TLBL/TLBS/Mod/AdEL/AdES and `vector` the offset from 0x80000000 used when
+ * TLBL/TLBS/Mod/AdEL/AdES (or WATCH, for an access WatchLo names) and `vector` the offset from 0x80000000 used when
  * no exception is being handled already (0 for a TLB refill, 0x180 for the
  * rest). The data cases have PC one instruction past the access (every
  * engine advances it before the access); a fetch has PC (pure interpreter) or
@@ -171,7 +171,8 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
    set_exception_cause(exccode);
    count_guest_fault(w == 2 ? (uint32_t)vaddr : PC->addr - 4);
    if (cpu_time_active) cpu_time_exception();
-   cp0_set_fault_address(vaddr);
+   if (exccode != CP0_CAUSE_EXCCODE_WATCH)   /* it leaves BadVAddr alone */
+      cp0_set_fault_address(vaddr);
    /* An exception taken inside a handler (EXL already set) goes to the
     * general vector and leaves EPC and BD alone, so the handler's own ERET
     * still returns where the first exception was taken. */
@@ -227,6 +228,17 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
       finish_exception_in_handler();
 }
 
+/* The exception of a mapped access that `result` (tlb_find) refused. The
+ * refill handler of a mode with 64-bit addresses is the XTLB one. */
+static void tlb_exception(uint64_t vaddr, int w, enum tlb_result result)
+{
+   if (result == TLB_CLEAN)
+      access_exception(CP0_CAUSE_EXCCODE_MOD, vaddr, w, 0x180);
+   else
+      access_exception(w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL, vaddr, w,
+            result != TLB_NO_ENTRY ? 0x180 : cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]) ? 0x80 : 0);
+}
+
 /* A mapped access the lookup tables refused: an entry that matches the
  * address and ASID (or is global) but whose page is invalid gives TLBL/TLBS
  * through the general vector, a store to a valid page that is not dirty
@@ -238,38 +250,24 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
 void TLB_refill_exception(uint32_t address, int w)
 {
    const uint32_t asid = g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF);
-   uint32_t exccode = w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL;
-   uint32_t vector = 0;
+   enum tlb_result found = TLB_NO_ENTRY;
    int i;
 
-   /* Distinct 64-bit entries can share a truncated page. If the LUT chose
-    * a readable, clean alias, classify the miss from that mapping. */
-   if (w == 1 && tlb_LUT_r[address >> 12] && !tlb_LUT_w[address >> 12])
-   {
-      access_exception(CP0_CAUSE_EXCCODE_MOD, (uint64_t)(int64_t)(int32_t)address, w, 0x180);
-      return;
-   }
-
    if (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
-      vector = 0x180;
-   for (i = 0; i < 32; i++)
+      found = TLB_INVALID;
+   else if (w != 2)
    {
-      const tlb *e = &tlb_e[i];
-      int valid, dirty;
-      if (!tlb_entry_visible(e, asid))
-         continue;
-      if (address >= e->start_even && address <= e->end_even)
-         valid = e->v_even, dirty = e->d_even;
-      else if (address >= e->start_odd && address <= e->end_odd)
-         valid = e->v_odd, dirty = e->d_odd;
-      else
-         continue;
-      vector = 0x180;
-      if (valid && w == 1 && !dirty)
-         exccode = CP0_CAUSE_EXCCODE_MOD;
-      break;
+      uint64_t physical;
+      found = tlb_find((uint64_t)(int64_t)(int32_t)address, w, &physical);
+      if (found == TLB_FOUND)
+         found = TLB_INVALID;   /* the caller could not use the mapping */
    }
-   access_exception(exccode, (uint64_t)(int64_t)(int32_t)address, w, vector);
+   else
+      /* PC has 32 bits here, so a fetch goes by those bits. */
+      for (i = 0; i < 32 && found == TLB_NO_ENTRY; i++)
+         if (tlb_entry_visible(&tlb_e[i], asid) && address >= tlb_e[i].start_even && address <= tlb_e[i].end_odd)
+            found = TLB_INVALID;
+   tlb_exception((uint64_t)(int64_t)(int32_t)address, w, found);
 }
 
 void address_error_exception(uint64_t vaddr, int w)
@@ -277,12 +275,131 @@ void address_error_exception(uint64_t vaddr, int w)
    access_exception(w == 1 ? CP0_CAUSE_EXCCODE_ADES : CP0_CAUSE_EXCCODE_ADEL, vaddr, w, 0x180);
 }
 
-int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
+/* Whether a 64-bit address that is no sign-extended 32-bit one lies in a
+ * segment the current mode may use: 40 bits in each mapped region, 32 in
+ * xkphys, and in xkseg the part below the 32-bit segments (n64-systemtest
+ * tlb64 "LW TLB Miss or Address Exception (64 bit addressing mode)"). */
+static int wide_address_exists(uint64_t vaddr, uint32_t status)
 {
-   if (!(vaddr & align_mask) && cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]))
+   const uint64_t offset = vaddr & UINT64_C(0x3FFFFFFFFFFFFFFF);
+   const int in_region = offset < (UINT64_C(1) << 40);
+   const int kernel = (status & (CP0_STATUS_EXL | CP0_STATUS_ERL)) || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_K;
+
+   switch (vaddr >> 62)
+   {
+      case 0:  return in_region;
+      case 1:  return in_region && (kernel || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_S);
+      case 2:  return kernel && !(vaddr & UINT64_C(0x07FFFFFF00000000));
+      default: return kernel && offset < UINT64_C(0xFF80000000);
+   }
+}
+
+/* Whether WatchLo stops the access. Inside a handler the access goes on and
+ * the exception waits (take_waiting_watch_exception). WatchLo holds a physical
+ * address without its low three bits (VR4300 User's Manual, "Watch
+ * Exception"; Accu64 tests 3 to 9 ran on a console). */
+static int watch_refuses(uint64_t vaddr, uint64_t physical, int store)
+{
+   const uint32_t watch = g_cp0_regs[CP0_WATCHLO_REG];
+
+   if (!(watch & (store ? CP0_WATCHLO_W : CP0_WATCHLO_R)) || (physical ^ watch) >> 3)
       return 0;
-   address_error_exception(vaddr, store);
+   if (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_EXL | CP0_STATUS_ERL))
+   {
+      g_cp0_regs[CP0_CAUSE_REG] |= CP0_CAUSE_WATCH_WAITS;
+      return 0;
+   }
+   access_exception(CP0_CAUSE_EXCCODE_WATCH, vaddr, store, 0x180);
    return 1;
+}
+
+void take_waiting_watch_exception(void)
+{
+   if (!(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS)
+         || (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_EXL | CP0_STATUS_ERL)))
+      return;
+   g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_WATCH_WAITS;
+   set_exception_cause(CP0_CAUSE_EXCCODE_WATCH);
+   exception_general();
+}
+
+uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)
+{
+   const uint32_t status = g_cp0_regs[CP0_STATUS_REG];
+   uint64_t physical = (uint32_t)vaddr;
+
+   if (data_address_is_plain(vaddr, align_mask))   /* here only because WatchLo is set */
+   {
+      if ((vaddr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+         physical &= UINT32_C(0x1FFFFFFF);
+      else
+      {
+         const enum tlb_result result = tlb_find(vaddr, store, &physical);
+         if (result != TLB_FOUND)
+         {
+            tlb_exception(vaddr, store, result);
+            return 0;
+         }
+      }
+      if (watch_refuses(vaddr, physical, store))
+         return 0;
+      return vaddr ? (uint32_t)vaddr : (uint32_t)physical | UINT32_C(0x80000000);
+   }
+
+   if (!cp0_addressing_is_64bit(status) && !(vaddr & UINT32_C(0x80000000)))
+   {
+      /* A wide address whose low half lies in the mapped lower 2 GiB. Kernel
+       * and supervisor mode look all of it up; user mode looks up the low half
+       * and keeps some of the upper bits only in BadVAddr (Accu64 2244 and
+       * 2245, on a console). */
+      const int user = !(status & (CP0_STATUS_EXL | CP0_STATUS_ERL))
+         && (status & CP0_STATUS_MODE_MASK) != CP0_STATUS_MODE_K && (status & CP0_STATUS_MODE_MASK) != CP0_STATUS_MODE_S;
+      const uint64_t looked_up = user ? (uint32_t)vaddr : vaddr;
+      const enum tlb_result result = (vaddr & align_mask) ? TLB_NO_ENTRY : tlb_find(looked_up, store, &physical);
+      if (result != TLB_FOUND)
+      {
+         if (vaddr & align_mask)
+            address_error_exception(looked_up, store);
+         else
+            tlb_exception(looked_up, store, result);
+         if (user)
+            g_cp0_regs_hi[CP0_BADVADDR_REG] = (uint32_t)(vaddr >> 32) & UINT32_C(0x3FFFFF00);
+         return 0;
+      }
+   }
+   else if ((vaddr & align_mask) || !cp0_addressing_is_64bit(status) || !wide_address_exists(vaddr, status))
+   {
+      address_error_exception(vaddr, store);
+      return 0;
+   }
+   else if ((vaddr >> 62) != 2)
+   {
+      const enum tlb_result result = tlb_find(vaddr, store, &physical);
+      if (result != TLB_FOUND)
+      {
+         tlb_exception(vaddr, store, result);
+         return 0;
+      }
+   }
+   if (watch_refuses(vaddr, physical, store))
+      return 0;
+   /* The access goes on through the unmapped segments. Physical addresses
+    * they cannot name have no device: an address in the RCP's unmapped
+    * registers stands for them, as in virtual_to_physical_address. The
+    * uncached segment is named only for xkphys, whose attribute is in the
+    * address; nothing but the cost model tells the two apart. */
+   if (physical >= UINT32_C(0x20000000))
+      return UINT32_C(0xa4900000) | ((uint32_t)vaddr & UINT32_C(0xFFF));
+   return (uint32_t)physical | ((vaddr >> 59) == (UINT64_C(0x90) >> 3) ? UINT32_C(0xa0000000) : UINT32_C(0x80000000));
+}
+
+void exception_in_moved_slot(uint32_t branch, uint32_t slot, uint32_t status_before)
+{
+   if ((status_before & CP0_STATUS_EXL) || !(g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL) || !(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_BD)
+         || g_cp0_regs[CP0_EPC_REG] != slot - 4)
+      return;
+   g_cp0_regs[CP0_EPC_REG] = branch;
+   g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, branch);
 }
 
 /* Returns whether a handler was already running. */

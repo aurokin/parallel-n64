@@ -4,7 +4,12 @@
  * whatever the ROM's size. libdragon appends its filesystem at the end of the
  * ROM and reads its unaligned edges and dfs_rom_addr words this way, through
  * io_read's 64-bit uncached (xkphys) address; the harness ROM is 8 KiB, all
- * of it in one partly filled region. Words past the end of the ROM read 0. */
+ * of it in one partly filled region. Words past the end of the ROM read 0.
+ *
+ * The PI transfers the 32 bits from the address's halfword on, and the CPU
+ * takes an LB's or LH's lane by the address's low two bits, so those in the
+ * second halfword of a word get bytes of the halfword after it
+ * (n64-systemtest "cart: Read8", "Read16"). */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -43,6 +48,11 @@ static void run(enum cpu_engine engine)
    emit(&p, mips_nop());
    emit(&p, mips_lw(S4, 0, T2));
    emit(&p, mips_lw(S5, 4, T2));
+   emit(&p, mips_i(0x25, T0, S6, 0));     /* lhu */
+   emit(&p, mips_i(0x25, T0, S7, 2));
+   emit(&p, mips_i(0x24, T0, V0, 1));     /* lbu */
+   emit(&p, mips_i(0x24, T0, V1, 3));
+   emit(&p, mips_i(0x25, T0, A0, 6));
    emit_stop(&p);
 
    check(engine, "program stopped", cpu_harness_run(engine, p.words, p.count, 0x1000), 1);
@@ -52,6 +62,11 @@ static void run(enum cpu_engine engine)
    check(engine, "kseg0 LW", cpu_harness_gpr(S3), 0x00010203);
    check(engine, "xkphys uncached LW (libdragon io_read)", cpu_harness_gpr(S4), 0x00010203);
    check(engine, "xkphys uncached LW of the last word", cpu_harness_gpr(S5), UINT64_C(0xffffffff84858687));
+   check(engine, "LHU of a first halfword", cpu_harness_gpr(S6), 0x0001);
+   check(engine, "LHU of a second halfword", cpu_harness_gpr(S7), 0x8485);
+   check(engine, "LBU in a first halfword", cpu_harness_gpr(V0), 0x01);
+   check(engine, "LBU in a second halfword", cpu_harness_gpr(V1), 0x85);
+   check(engine, "LHU of the ROM's last halfword", cpu_harness_gpr(A0), 0);
 }
 
 int main(void)

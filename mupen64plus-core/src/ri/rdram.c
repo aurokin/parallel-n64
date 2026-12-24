@@ -42,13 +42,19 @@ void poweron_rdram(struct rdram* rdram)
 }
 
 
+/* What a console's RDRAM registers read, whatever was written to them, with
+ * and without an Expansion Pak (n64-systemtest "rdram-regs"). They repeat
+ * every 16 words. */
 int read_rdram_regs(void* opaque, uint32_t address, uint32_t* value)
 {
-    struct ri_controller* ri = (struct ri_controller*)opaque;
-    uint32_t reg             = RDRAM_REG(address);
-
-    *value                   = (reg < RDRAM_REGS_COUNT) ? ri->rdram.regs[reg] : 0u;
-
+    (void)opaque;
+    switch ((address >> 2) & 15)
+    {
+       case RDRAM_CONFIG_REG:       *value = UINT32_C(0xb4190010); break;
+       case RDRAM_DELAY_REG:        *value = UINT32_C(0x2b3b1a0b); break;
+       case RDRAM_RAS_INTERVAL_REG: *value = UINT32_C(0x101c0a04); break;
+       default:                     *value = 0;
+    }
     return 0;
 }
 

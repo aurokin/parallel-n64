@@ -1291,7 +1291,7 @@ set_tests_properties(emu.conformance.runtime_smoke_lavapipe PROPERTIES SKIP_RETU
 # Public conformance test ROMs (tools/conformance), one test per suite. Opt-in
 # runtime lanes: they skip unless EMU_ENABLE_RUNTIME_CONFORMANCE=1 and the
 # suite's ROMs are staged, and run every CPU engine serially.
-foreach(suite krom dillon systemtest krom_rdp)
+foreach(suite krom krom_text dillon systemtest krom_rdp)
   add_test(
     NAME emu.conformance.test_roms_${suite}
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_conformance_test_roms.sh" ${suite}
@@ -2003,7 +2003,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     # rewriting its own code takes 2.4 s on an idle desktop, more on a busy host.
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
   endif()
-  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code empty_memory_fetch savestate_tlb_table fault_in_handler eret_loop dma_storm late_frame_end cached_page_bounds savestate_frame_end
+  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code empty_memory_fetch savestate_tlb_table fault_in_handler eret_loop dma_storm late_frame_end cached_page_bounds savestate_frame_end branch_in_slot store_conditional wide_address watch div_wide device_store_width
     reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
     if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
       continue()
@@ -2076,6 +2076,18 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   target_link_libraries(emu_unit_cheat_conditions_test PRIVATE emu_cpu_harness)
   add_test(NAME emu.unit.cheat_conditions COMMAND emu_unit_cheat_conditions_test)
   set_tests_properties(emu.unit.cheat_conditions PROPERTIES TIMEOUT 60)
+
+  # Not a test: runs a test ROM on the harness, for tools/conformance/headless_roms.py.
+  add_executable(emu_run_test_rom emu_run_test_rom.c emu_run_test_rom_rdp.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c")
+  target_include_directories(emu_run_test_rom PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl")
+  if(CPU_HARNESS_HOST STREQUAL "x64" AND DEFINED parallel_rsp_sources)
+    target_sources(emu_run_test_rom PRIVATE ${parallel_rsp_sources})
+    target_include_directories(emu_run_test_rom PRIVATE
+      "${parallel_rsp_dir}" "${parallel_rsp_dir}/arch/simd/rsp")
+    target_compile_definitions(emu_run_test_rom PRIVATE CPU_HARNESS_PARALLEL_RSP ARCH_MIN_SSE2)
+  endif()
+  target_link_libraries(emu_run_test_rom PRIVATE emu_cpu_harness)
 
   # Cartridge ROM reads in a partly filled last 64 KiB region.
   add_executable(emu_unit_cpu_cart_rom_tail_test emu_unit_cpu_cart_rom_tail_test.c)
@@ -2168,6 +2180,27 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --seed 100001 --count 1000)
   add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_threaded
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
+  # The cached interpreter, which may stop elsewhere when a case is cut short:
+  # its last PC and Count are not compared, but the handler's log is, which has
+  # the Count of every exception.
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --seed 600001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_wide
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --wide --seed 700001 --count 1000)
+  # An interrupt at a branch in the slot of a branch, which used to crash it.
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_branch_in_slot
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --seed 10009502 --count 1)
+  # A TLBWI that covers the page it runs from with a second entry.
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_tlb_over_itself
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --wide --seed 902316 --count 1)
+  # 64-bit addresses, which every engine leaves to the interpreter's checks.
+  add_test(NAME emu.unit.cpu_engine_fuzz_wide
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --wide --seed 500001 --count 1000)
+  # Watched addresses, the MI's modes, LL and SC, conversions at the edges.
+  add_test(NAME emu.unit.cpu_engine_fuzz_rare
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --seed 1100001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_rare
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --rare --seed 1200001 --count 1000)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
@@ -2181,7 +2214,9 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0x3fbf --seed 0)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
-    emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit
+    emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit emu.unit.cpu_engine_fuzz_wide
+    emu.unit.cpu_engine_fuzz_rare emu.unit.cpu_engine_fuzz_cached_rare
+    emu.unit.cpu_engine_fuzz_cached emu.unit.cpu_engine_fuzz_cached_wide emu.unit.cpu_engine_fuzz_cached_branch_in_slot
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
 

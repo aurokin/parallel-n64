@@ -37,6 +37,26 @@ void poweron_cart_rom(struct cart_rom* cart_rom)
 }
 
 
+/* The PI reads the 32 bits from the address's halfword on, and the CPU takes
+ * an LB's or LH's lane by the address's low bits as from any word. So those of
+ * the second halfword of a word get the halfword after it (n64-systemtest
+ * "cart: Read16", "Read8"). */
+static uint32_t cart_word(const struct cart_rom *cart_rom, uint32_t address)
+{
+    const uint32_t addr = ROM_ADDR(address);
+    uint32_t word = 0, next = 0;
+
+    /* The last ROM region may be only partly filled: a word past the
+     * end of the ROM reads 0, as unmapped cartridge space does. */
+    if ((size_t)addr + 4 <= cart_rom->rom_size)
+        word = *(const uint32_t*)(cart_rom->rom + addr);
+    if (!(address & 2))
+        return word;
+    if ((size_t)addr + 8 <= cart_rom->rom_size)
+        next = *(const uint32_t*)(cart_rom->rom + addr + 4);
+    return (word << 16) | (next >> 16);
+}
+
 /* Cartridge bus writes (n64-systemtest cart-writing tests, checked on
  * hardware): a write puts its word on the PI bus and keeps the PI IO-busy
  * for a short while. Further writes while it is busy are dropped, so the
@@ -46,17 +66,9 @@ void poweron_cart_rom(struct cart_rom* cart_rom)
 int read_cart_rom(void* opaque, uint32_t address, uint32_t* value)
 {
     struct pi_controller* pi    = (struct pi_controller*)opaque;
-    uint32_t addr               = ROM_ADDR(address);
 
     if (!pi_finish_io_write(pi, value))
-    {
-        /* The last ROM region may be only partly filled: a word past the
-         * end of the ROM reads 0, as unmapped cartridge space does. */
-        if ((size_t)addr + 4 <= pi->cart_rom.rom_size)
-            *value = *(uint32_t*)(pi->cart_rom.rom + addr);
-        else
-            *value = 0;
-    }
+        *value = cart_word(&pi->cart_rom, address);
 
     return 0;
 }
@@ -74,9 +86,8 @@ int read_cart_unmapped(void* opaque, uint32_t address, uint32_t* value)
     return 0;
 }
 
-/* Any width of CPU store reaches here as its 32-bit bus lane: bytes and
- * halfwords zero-extended in place, doublewords as two words, of which the
- * second is dropped as the first is still pending. */
+/* Any width of CPU store reaches here as its 32-bit bus word (bus_word in
+ * m64p_memory.c). */
 int write_cart_rom(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 {
     struct pi_controller* pi = (struct pi_controller*)opaque;

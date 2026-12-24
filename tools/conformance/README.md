@@ -16,6 +16,7 @@ run it serially on a host with no other RetroArch process.
 | Suite | Source and pin | License | In this repository |
 |---|---|---|---|
 | `krom` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e` | Unlicense; each ROM embeds Nintendo's CIC-6102 IPL3 | fetched by sha256, not committed |
+| `krom_text` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e`, the `CPUTest/` ROMs that only print values | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; every test gating |
 | `dillon` | [Dillonb/n64-tests](https://github.com/Dillonb/n64-tests) release `latest` (2024-10-13) | none declared; ROMs embed Nintendo's IPL3 | fetched by sha256, not committed |
 | `systemtest` | [thelemmy/nemu64-test](https://github.com/thelemmy/nemu64-test) `9a8b9f7d` (n64-systemtest 3.0.0, base features) | MIT; libdragon's open-source IPL3 | built reproducibly from source, not committed |
 | `systemtest_timing` | the same source, built once per feature set: `timing`, `cycle`, `cop0hazard` | as `systemtest` | built reproducibly from source, not committed; not gating |
@@ -36,8 +37,17 @@ How each suite reports, and what the decoder reads
   committed next to each ROM upstream. Counts rather than positions, because
   some screenshots sit a pixel or two off the framebuffer grid. Fewer PASS
   cells than the reference is an unfinished test, which fails.
+- `krom_text` ROMs (`FPUCompare` for each compare condition, `COP1FullMode`,
+  `LL_LLD_SC_SCD`) print register values with the CPU and judge few or none of
+  them. The `krom_image` decoder (see `krom_rdp`) compares the whole screen
+  with the reference picture.
 - `dillon` leaves `r30 = -1` when every case passed and the 1-based failing
   case number otherwise; the decoder reads the saved GPR.
+- `thar0` holds, for 30 instructions, a few thousand random operands and the
+  results a console wrote, all 64 bits of each register. Upstream publishes
+  data files; `build_thar0_roms.py` wraps each in a ROM that compares the
+  results itself and answers in `r30` as Dillon's do. Those ROMs do not set up
+  RDRAM, so they are for emulators only.
 - `systemtest` prints `Running <test>...` before every test, a
   `Test '<test>' ... failed` message per failure and a final
   `Finished in ...s. Base: Failed F of N tests` through its debug output
@@ -91,9 +101,8 @@ How each suite reports, and what the decoder reads
   both are listed as known failures by design (a fill-colour sync hazard and
   span-buffer readback, neither of which the core models).
 
-Not included: krom ROMs without PASS/FAIL cells (`FPUCompare`, `COP1FullMode`,
-`LL_LLD_SC_SCD`, the `DMAAlignment` ROMs, `RDRAMTest`, `RSPXBUSRDP`) and the
-two NTSC timing ROMs, which have no reference screenshot.
+Not included: the krom `DMAAlignment` ROMs, `RDRAMTest` and `RSPXBUSRDP`,
+which have no PASS/FAIL cells, and the two NTSC timing ROMs, which have no reference screenshot.
 
 ## Staging
 
@@ -102,10 +111,11 @@ tools/conformance/fetch_test_roms.py                 # krom and dillon, about 19
 tools/conformance/build_n64_systemtest.sh            # needs rustup; add --install-toolchain
 tools/conformance/build_n64_systemtest.sh --variant systemtest.timing \
   --variant systemtest.cycle --variant systemtest.cop0hazard
+tools/conformance/build_thar0_roms.py --dest assets/conformance-roms/thar0
 ```
 
-Both write to `assets/conformance-roms/<suite>/` (ignored by git); pass
-`--dest DIR` to stage elsewhere. `krom_rdp` reference pictures are staged next
+The first two write to `assets/conformance-roms/<suite>/` (ignored by git);
+pass `--dest DIR` to stage elsewhere. `krom_rdp` reference pictures are staged next
 to their ROMs; a test whose ROM or reference is missing counts as not staged. A download or build whose sha256 differs from
 the manifest is an error. The systemtest build pins its nightly toolchain and
 nust64 version and remaps embedded source paths, so the ROM is identical on
@@ -148,7 +158,7 @@ EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-1x \
 ```
 
 The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
-`_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the three CPU engines
+`_krom_text`, `_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the three CPU engines
 (`cached_interpreter`, `pure_interpreter`, `block_jit`, each named, never the core's
 default; `dynamic_recompiler` exists only in AArch64 builds and must be asked for) times the RSPs the core contains (`cxd4` always, and `parallel` in the default
 x86-64 Linux build; a `HAVE_PARALLEL_RSP=0` build runs the `cxd4` conditions
@@ -207,6 +217,25 @@ does one whose launch-time core options disagree, and the runner refuses an
 `--extra-append-config` whose `core_options_path` sets the option otherwise.
 An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` never reaches a session.
 
+## Without a frontend
+
+For work on the CPU, `headless_roms.py` runs the `krom`, `krom_text`, `dillon`,
+`systemtest` and `systemtest_timing` ROMs on the unit tests' CPU harness: the
+core's CPU, RSPs and devices, with the renderer's command ingest and nothing
+behind it. n64-systemtest takes a few seconds per engine there.
+
+```sh
+cmake --build build/ctest --target emu_run_test_rom
+tools/conformance/headless_roms.py --roms assets/conformance-roms --out artifacts/headless-roms
+```
+
+It runs all three engines at both timings with CXD4 (`--conditions` takes
+other `<engine>/<rsp>/<timing>` patterns), compares every record with the
+manifest and the sub-test expectations, and lists where an engine differs from
+the pure interpreter. `krom.RDPTestCPU` and `krom.RDPTestRSP` need drawn pixels
+and are left out. It is a tool, not a gate: it runs neither the shipped core nor
+the frontend, so expectations are recorded from `run_test_roms.py`.
+
 ## Engine parity
 
 The pure interpreter is the exactness reference. The block JIT is held to it:
@@ -243,14 +272,14 @@ the pure interpreter's in the same RSP and timing, unless explained.
 | `fixed` | a listed known failure now passes; remove its entry | 4 (stale) |
 | `improved` | an expected sub-test failure now passes; update the expectation | 4 (stale) |
 | `message-changed` | expected sub-test failures fail with other messages; update the expectation | 4 (stale) |
-| `reported` | any failure in a suite marked `"gating": false` | 0 |
+| `reported` | a test or suite marked `"gating": false` ran to its end with a result that is not the expected one; a crash, an unfinished test or a wrong engine, RSP, timing or option is a `fail` there too | 0 |
 | `captured` | the ROM shows its result only on screen; the bundle and its capture are kept for a person to judge | 0 |
 | skipped | the ROM is not staged | 77 if nothing ran; never a pass |
 
 Exit 4 means nothing gating failed but a gating suite's expectation no longer
 matches; the ctest wrapper fails with "stale" until it is updated, so
 expectations cannot rot. A `"gating": false` suite gets the same comparison
-and report but never changes the exit status.
+and report; its results do not change the exit status, only a run that has none does.
 
 A `known_failures` entry is a whole-ROM waiver. It names the test, the
 conditions it covers as `<engine>/<rsp>` patterns (`"*"` for all,
@@ -260,7 +289,11 @@ for one, and a diagnosis. `cause` says what
 is at fault when the repository's evidence establishes it: `reference` (the
 ROM's reference is wrong and the ROM is never expected to pass, e.g. krom's
 EverDrive64 Status value) or `emulator` (a core defect expected to be fixed);
-without `cause` the fault is not established. Sub-test ROMs never take a
+without `cause` the fault is not established. `cells` lists the positions of
+the FAIL cells a krom ROM is known to draw: any other set, or a cell of the
+reference that was not drawn, is a new failure, which a waiver for the whole ROM would hide. `observed`
+does the same for a ROM compared as a picture: values of the record (`differing_pixels`,
+`difference_box`) that must be the listed ones. Sub-test ROMs never take a
 whole-ROM waiver. Passing and known-failing bundles are deleted; failing
 bundles keep the capture, end state and logs.
 

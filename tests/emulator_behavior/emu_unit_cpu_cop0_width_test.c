@@ -8,6 +8,8 @@
  *   DMFC0 all 64 bits, narrower registers (TagLo) zero-extended.
  * - Writable fields: Context PTEBase 63:23, XContext PTEBase 63:33, EntryHi
  *   ASID 7:0, VPN2 39:13 and region 63:62; TagLo all 32 bits.
+ * - Context and XContext show one PTEBase: a write to either sets 63:23 of it
+ *   (Accu64 1700, on a console).
  * - Nonexistent registers read the 64-bit value of the last COP0 write.
  * - A TLB miss sets BadVAddr to the sign-extended address, BadVPN2 in Context
  *   and XContext (and XContext's region), EntryHi's VPN2 and region, and
@@ -87,6 +89,8 @@ static void run(enum cpu_engine e)
    emit(&p, mips_dmtc0(T2, 28)); STORE_DMFC0(28);   /* 9 */
    emit(&p, mips_dmtc0(T5, 7));  STORE_DMFC0(7);    /* 10: latch, 64 bits */
    emit(&p, mips_mtc0(T6, 22));  STORE_MFC0(22);    /* 11: latch, MFC0 sign-extends */
+   emit(&p, mips_dmtc0(T2, 20)); STORE_DMFC0(4);    /* 12: PTEBase written through XContext */
+   emit(&p, mips_dmtc0(T0, 4));  STORE_DMFC0(20);   /* 13: and through Context */
    /* TLB misses: kuseg 0x12344FFC and kseg3 0xC0001000 with ASID 0x42. */
    emit_li(&p, T0, 0x42);
    emit(&p, mips_mtc0(T0, 10));
@@ -124,6 +128,8 @@ static void run(enum cpu_engine e)
    check(e, "DMTC0 TagLo", out64(9), UINT64_C(0x89ABCDEF));
    check(e, "DMFC0 nonexistent register", out64(10), UINT64_C(0x1234567813171A1E));
    check(e, "MFC0 nonexistent register", out64(11), UINT64_C(0xFFFFFFFF8BADF00D));
+   check(e, "Context after DMTC0 XContext", out64(12), UINT64_C(0xF123456789800000) | (context0 & 0x7FFFF0));
+   check(e, "XContext after DMTC0 Context", out64(13), UINT64_C(0x1234567800000000) | (xcontext0 & UINT64_C(0x1FFFFFFFF)));
    check(e, "TLB misses taken", cpu_harness_gpr(S7), 2);
    /* kuseg miss: Context/XContext PTEBase were cleared, region 0. */
    check(e, "kuseg miss BadVAddr", out64(16), UINT64_C(0x12344FFC));

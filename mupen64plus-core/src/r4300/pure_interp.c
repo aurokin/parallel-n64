@@ -40,6 +40,7 @@
 #include "idle_yield.h"
 #include "bjit/bjit.h"
 #include "interrupt.h"
+#include "main/device.h"
 #include "main/main.h"
 #include "memory/memory.h"
 #include "osal/preproc.h"
@@ -59,28 +60,119 @@ static int already_charged;
 
 static void InterpretOpcode(void);
 
+/* The address of the instruction after the running branch's delay slot: the
+ * branch's target, or the next instruction when it is not taken. */
+static uint32_t after_slot;
+
+/* A branch in the delay slot of another branch. The CPU fetches one
+ * instruction behind the first branch, so the first branch's target is the
+ * second one's delay slot, and the second one's offset and link count from
+ * there (n64-systemtest jumps "JAL: Within delay slot of J", "BEQ: Within
+ * delay slot of J"). The second branch computes its result as if it stood in
+ * front of that slot and leaves it here; the first one, whose slot it was, then
+ * runs the slot. That one can be a branch again, without end. */
+static struct { uint32_t address, slot, next; int waiting, runs_slot; } slot_branch;
+
+/* Moves PC for the operands of a branch in a slot. A cleared delay_slot tells
+ * the first branch that its slot has jumped, as for ERET. Returns 1 when the
+ * branch raised an exception instead. */
+static int enter_branch_in_slot(int cop1)
+{
+   if (cop1 && check_cop1_unusable())
+      return 1;
+   cp0_update_count();
+   slot_branch.address = interp_PC.addr;
+   slot_branch.slot = after_slot;
+   slot_branch.waiting = 1;
+   interp_PC.addr = after_slot - 4;
+   last_addr = interp_PC.addr;
+   g_dev.r4300.delay_slot = 0;
+   return 0;
+}
+
+static void finish_branches_in_slots(void)
+{
+   unsigned chain = 0;
+
+   while (slot_branch.waiting)
+   {
+      const uint32_t address = slot_branch.address, slot = slot_branch.slot, next = slot_branch.next;
+      const uint32_t status_before = g_cp0_regs[CP0_STATUS_REG];
+      const int runs_slot = slot_branch.runs_slot;
+
+      slot_branch.waiting = 0;
+      if (runs_slot)
+      {
+         int jumped;
+         /* Interrupts are taken between branches. In a longer chain, which may
+          * never end, one is taken at a slot, as the CPU does: it returns to
+          * the branch before that slot. */
+         if (++chain > 8 && (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+         {
+            interp_PC.addr = address;
+            return;
+         }
+         after_slot = next;
+         interp_PC.addr = slot;
+         g_dev.r4300.delay_slot = 1;
+         if (slot & 3)
+            address_error_exception((uint64_t)(int64_t)(int32_t)slot, 2);
+         else
+            InterpretOpcode();
+         cp0_update_count();
+         jumped = !g_dev.r4300.delay_slot;
+         g_dev.r4300.delay_slot = 0;
+         if (skip_jump)
+         {
+            exception_in_moved_slot(address, slot, status_before);
+            return;
+         }
+         if (jumped)
+            continue;   /* one more branch, or ERET */
+      }
+      interp_PC.addr = next;
+      if (!runs_slot)
+         cp0_update_count();
+      if (next & 3)
+         address_error_exception((uint64_t)(int64_t)(int32_t)next, 2);
+   }
+}
+
 #define PCADDR interp_PC.addr
 #define ADD_TO_PC(x) interp_PC.addr += x*4;
 #define DECLARE_INSTRUCTION(name) static void name(uint32_t op)
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(uint32_t op) \
    { \
+      const int in_slot = g_dev.r4300.delay_slot; \
+      const int refused = in_slot && enter_branch_in_slot(cop1); \
       const int take_jump = (condition); \
       const uint32_t jump_target = (destination); \
       int64_t *link_register = (link); \
-      if (cop1 && check_cop1_unusable()) return; \
+      if (refused || (cop1 && check_cop1_unusable())) return; \
       if (link_register != &reg[0]) \
       { \
           *link_register = SE32(interp_PC.addr + 8); \
       } \
+      if (in_slot) \
+      { \
+        slot_branch.runs_slot = !likely || take_jump; \
+        slot_branch.next = take_jump ? jump_target : interp_PC.addr + 8; \
+        return; \
+      } \
       if (!likely || take_jump) \
       { \
+        int slot_jumped; \
+        after_slot = take_jump ? jump_target : interp_PC.addr + 8; \
         interp_PC.addr += 4; \
         g_dev.r4300.delay_slot=1; \
         InterpretOpcode(); \
         cp0_update_count(); \
+        slot_jumped = !g_dev.r4300.delay_slot; \
         g_dev.r4300.delay_slot=0; \
-        if (take_jump && !skip_jump) \
+        if (slot_jumped) \
+          finish_branches_in_slots(); \
+        else if (take_jump && !skip_jump) \
         { \
           interp_PC.addr = jump_target; \
           if (jump_target & 3) \
@@ -100,7 +192,7 @@ static void InterpretOpcode(void);
       const int take_jump = (condition); \
       int skip; \
       if (cop1 && check_cop1_unusable()) return; \
-      if (take_jump) \
+      if (take_jump && !g_dev.r4300.delay_slot) \
       { \
          cp0_update_count(); \
          skip = next_interrupt - g_cp0_regs[CP0_COUNT_REG]; \
@@ -502,6 +594,11 @@ void InterpretOpcode(void)
 		case 4:
 		case 5: /* DMTC0: MTC0 writes all 64 bits already. */
 			MTC0(op); break;
+		case 2: /* CFC0, CTC0 and BC0 do nothing (n64-systemtest "COP0 */
+		case 6: /* CFC0/CTC0/BC0 are recognised (no RI)"). */
+		case 8:
+			NOP(0);
+			break;
 		case 16: case 17: case 18: case 19:
 		case 20: case 21: case 22: case 23:
 		case 24: case 25: case 26: case 27:

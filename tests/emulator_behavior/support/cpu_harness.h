@@ -49,6 +49,12 @@ int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t c
  * expects), with no registers seeded. */
 int cpu_harness_run_boot_pif(enum cpu_engine engine, const uint32_t *words, size_t count);
 
+/* Powers on with a whole cartridge image (host word order, as the core keeps
+ * it) and boots it through the PIF: the machine a frontend session runs, less
+ * its renderer and input. Nothing in the ROM reaches the harness's stop
+ * address, so a hook must end the run (cpu_harness_stop). */
+int cpu_harness_run_rom(enum cpu_engine engine, uint8_t *rom, size_t size);
+
 /* Replaces the cartridge's boot code, which the next reset copies to DMEM. */
 void cpu_harness_set_boot(const uint32_t *words, size_t count);
 

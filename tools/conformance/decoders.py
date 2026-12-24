@@ -18,10 +18,11 @@ decoder reads the evidence the suite does leave in machine state:
   Without the log it falls back to scanning RDRAM for the summary and the
   failure messages the ROM formatted into heap memory.
 * `krom_image`: PeterLemon's RDP tests draw a picture with the RDP and check
-  nothing themselves. The decoder reads the colour image the VI shows and
+  nothing themselves, and a few of the CPU tests only print values. The decoder reads the colour image the VI shows and
   compares it, pixel for pixel and exactly, with the `.png` committed next to
   the ROM upstream. Nobody has established whether those PNGs come from a
-  console or an emulator, so the suite only reports.
+  console or an emulator, so the suites only report, but for the tests marked
+  as a baseline.
 * `repeater64`: three of repeater64's demos compare their own framebuffer
   with reference dumps stored in the ROM and keep one mismatch count per test
   case in RAM; the decoder finds those counts in RDRAM. The other demos show
@@ -146,16 +147,18 @@ def find_krom_cells(fb: bytes, width: int) -> list[tuple[int, int, str]]:
 
 
 def decode_krom(body: bytes, expected: list[list]) -> Verdict:
+    return decode_krom_screen(rdram(body), *vi_framebuffer(body), expected)
+
+
+def decode_krom_screen(memory: bytes, origin: int, width: int, expected: list[list]) -> Verdict:
     """Pass when the drawn PASS/FAIL counts equal the reference screenshot's.
 
     Counts, not positions, are compared: several upstream screenshots are
     resampled a pixel or two off the framebuffer grid, while the ROM always
     draws at its source coordinates. Positions are kept for triage.
     """
-    origin, width = vi_framebuffer(body)
     if width not in (320, 400, 640):
         return Verdict("incomplete", f"VI width {width} is not a krom screen (origin 0x{origin:06x})")
-    memory = rdram(body)
     fb = memory[origin:origin + width * KROM_HEIGHT * 4]
     observed = [[x, y, text] for y, x, text in find_krom_cells(fb, width)]
     passes = sum(c[2] == "PASS" for c in observed)
@@ -176,7 +179,10 @@ def decode_krom(body: bytes, expected: list[list]) -> Verdict:
 
 
 def decode_dillon(body: bytes) -> Verdict:
-    r30 = gpr(body, 30)
+    return decode_dillon_r30(gpr(body, 30))
+
+
+def decode_dillon_r30(r30: int) -> Verdict:
     if r30 == -1:
         return Verdict("pass", "r30 = -1 (all cases passed)", {"r30": r30})
     if r30 == 0:
@@ -349,15 +355,12 @@ def read_png(data: bytes) -> tuple[int, int, list[bytes]]:
     return width, height, rows
 
 
-def vi_image(body: bytes) -> tuple[int, int, int, int]:
+def vi_image(status: int, origin: int, width: int, y_scale: int) -> tuple[int, int, int, int]:
     """(origin, width, height, bytes per pixel) of the colour image the VI displays.
 
     Height is the number of framebuffer rows the VI scales onto one NTSC
     field. Bytes per pixel is 0 when the VI is blank or in a reserved mode.
     """
-    _check(body)
-    status, origin, width = struct.unpack_from("<III", body, VI_STATUS)
-    (y_scale,) = struct.unpack_from("<I", body, VI_Y_SCALE)
     pixel = {2: 2, 3: 4}.get(status & 3, 0)
     return origin & 0x00FFFFFF, width & 0xFFF, (y_scale & 0xFFF) * NTSC_FIELD_LINES // 1024, pixel
 
@@ -455,6 +458,13 @@ def align_duplicated_scanlines(actual: list[bytes], expected: list[bytes], width
 
 
 def decode_krom_image(body: bytes, reference: bytes, duplicated_scanlines: bool = False) -> Verdict:
+    _check(body)
+    registers = (*struct.unpack_from("<III", body, VI_STATUS), *struct.unpack_from("<I", body, VI_Y_SCALE))
+    return decode_krom_picture(rdram(body), registers, reference, duplicated_scanlines)
+
+
+def decode_krom_picture(memory: bytes, registers: tuple[int, int, int, int], reference: bytes,
+                        duplicated_scanlines: bool = False) -> Verdict:
     """Pass when every displayed pixel equals the reference picture exactly.
 
     RGBA5551 pixels are compared after expanding each 5-bit channel by bit
@@ -462,9 +472,10 @@ def decode_krom_image(body: bytes, reference: bytes, duplicated_scanlines: bool 
     that is not such an expansion can never match: there is no tolerance.
     `duplicated_scanlines` marks a reference taken with the scanline-repeating
     grabber (`align_duplicated_scanlines`); its rows are matched to framebuffer
-    rows first, and the pixels are then compared exactly.
+    rows first, and the pixels are then compared exactly. `registers` are the
+    VI's status, origin, width and Y scale; `memory` is RDRAM in N64 byte order.
     """
-    origin, width, height, pixel = vi_image(body)
+    origin, width, height, pixel = vi_image(*registers)
     if not pixel or not width or not height:
         return Verdict("incomplete", f"the VI shows no colour image (width {width}, {height} rows, "
                                      f"{pixel * 8} bpp)")
@@ -472,7 +483,7 @@ def decode_krom_image(body: bytes, reference: bytes, duplicated_scanlines: bool 
     expected = downscale_reference(ref_rows, ref_width, ref_height, width, height)
     if origin + width * height * pixel > RDRAM_SIZE:
         return Verdict("incomplete", f"colour image at 0x{origin:06x} runs past RDRAM")
-    actual = framebuffer_rgb(rdram(body), origin, width, height, pixel)
+    actual = framebuffer_rgb(memory, origin, width, height, pixel)
     mapping = list(range(height))
     if duplicated_scanlines:
         mapping = align_duplicated_scanlines(actual, expected, width)

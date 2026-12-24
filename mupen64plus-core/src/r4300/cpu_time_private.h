@@ -56,6 +56,11 @@ unsigned cpu_time_fpu_latency(uint32_t op, enum cpu_timing_class *cls);
 /* Whether that latency depends on the operands. */
 int cpu_time_fpu_reads_operands(uint32_t op);
 
+/* ADD.S, SUB.S, MUL.S and DIV.S with operands that do not end the operation
+ * early: neither is zero, subnormal, infinite or a NaN, nor for a product a
+ * power of two. Zero for any other instruction. */
+unsigned cpu_time_fpu_ordinary_latency(uint32_t op);
+
 /* What the previous instruction left in the pipeline: eight bytes, so that
  * host code can write or test it whole. */
 struct cpu_time_pipe

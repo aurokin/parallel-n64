@@ -184,6 +184,8 @@ public:
          cost_call(cold);
       for (const SlowPath &slow : slow_paths)
          slow_path(slow);
+      for (const FpuCall &cold : fpu_calls)   /* adds to cop1_failures */
+         fpu_call_cold(cold);
       for (const Cop1Failure &failure : cop1_failures)
          cop1_failure(failure);
       for (const Cop1Branch &branch : cop1_branches)
@@ -1024,21 +1026,31 @@ private:
    }
 
    /* ADD SUB MUL DIV SQRT ABS NEG in S or D (mips_instructions.def, ADD_S
-    * and the like): the operands through their views (fs: the fs view for
-    * S, the 64-bit view for D; ft: the register itself, its low word for
-    * S; 0 for the one-operand forms), a direct call to fpu_arith_s or
-    * fpu_arith_d, then fd, only on success: 64 bits for D, and for S the
-    * low word with the upper word cleared. The function decides every
-    * special case and updates FCR31. Only the CU1 test, which comes first
-    * and changes nothing, goes to the slow path. */
+    * and the like). Only the CU1 test, which comes first and changes
+    * nothing, goes to the slow path. */
    void fpu_arith(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      cu1_guard(slow);
+      if (insn.kind == BJ_FARITH_S && (insn.op & 0x3F) < 3)
+         fpu_ordinary(insn, in_slot, slot_join);
+      else
+         fpu_arith_call(insn, in_slot, slot_join);
+      end_slow_path(slow);
+   }
+
+   /* The operands through their views (fs: the fs view for S, the 64-bit
+    * view for D; ft: the register itself, its low word for S; 0 for the
+    * one-operand forms), a direct call to fpu_arith_s or fpu_arith_d, then
+    * fd, only on success: 64 bits for D, and for S the low word with the
+    * upper word cleared. The function decides every special case and updates
+    * FCR31. */
+   void fpu_arith_call(const bjit_insn &insn, bool in_slot, const Label &slot_join)
    {
       static_assert(sizeof(void *) == 8, "64-bit host");
       const uint32_t op = insn.op;
       const unsigned fs = rd_of(op), ft = rt_of(op), fd = sa_of(op), function = op & 0x3F;
       const bool single = insn.kind == BJ_FARITH_S;
-      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
-      cu1_guard(slow);
       cost_fpu(insn);
 
       fpr_pointer(x86::rax, single ? be.fpr_fs_simple : be.fpr_double, fs);
@@ -1062,7 +1074,133 @@ private:
       else        a.mov(x86::rax, x86::qword_ptr(x86::rbx, be.fpu_result));
       fpr_pointer(x86::rcx, be.fpr_full, fd);
       a.mov(x86::qword_ptr(x86::rcx), x86::rax);
-      end_slow_path(slow);
+   }
+
+   /* An ADD.S, SUB.S or MUL.S that fpu_ordinary leaves to the call. */
+   struct FpuCall
+   {
+      const bjit_insn *insn;
+      Label entry, resume, slot_join;
+      bool in_slot;
+      CacheMap resume_map;
+   };
+   std::vector<FpuCall> fpu_calls;
+
+   void fpu_call_cold(const FpuCall &cold)
+   {
+      a.bind(cold.entry);
+      fpu_arith_call(*cold.insn, cold.in_slot, cold.slot_join);
+      reload(cold.resume_map);
+      a.jmp(cold.resume);
+   }
+
+   /* ADD.S, SUB.S and MUL.S as ordinary_arith_s in fpu_ops.c does them, which
+    * has the reasons: both operands normal numbers, a normal result above the
+    * smallest exponent, rounding to nearest. Everything else is the call's,
+    * and so is an enabled inexact exception. In a costed block the operands
+    * must also be ordinary to the cost model (cpu_time_charge_fpu), which
+    * reads them through the 32-bit view: with FR clear an odd register is
+    * another word there. Nothing is written before the last test. */
+   void fpu_ordinary(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op, function = op & 0x3F;
+      const unsigned fs = rd_of(op), ft = rt_of(op), fd = sa_of(op);
+      const bool product = function == 2, charged = costed && (insn.cost_flags & BJIT_COST_FPU);
+      const x86::Gp eax = x86::eax, ecx = x86::ecx, edx = x86::edx;
+      const x86::Vec x = x86::xmm0, y = x86::xmm1, wide = x86::xmm2, back = x86::xmm3, other = x86::xmm4;
+      FpuCall cold;
+      cold.insn = &insn;
+      cold.entry = a.new_label();
+      cold.resume = a.new_label();
+      cold.slot_join = slot_join;
+      cold.in_slot = in_slot;
+
+      a.test(state32(be.fcr31), 0x83);   /* a rounding mode, or inexact enabled */
+      a.jnz(cold.entry);
+      a.stmxcsr(state32(be.fpu_result));
+      a.test(x86::byte_ptr(x86::rbx, be.fpu_result + 1), 0x60);   /* the host's rounding mode */
+      a.jnz(cold.entry);
+      fpr_pointer(x86::rax, be.fpr_fs_simple, fs);
+      if (charged && (fs & 1))
+      {
+         a.cmp(x86::rax, x86::qword_ptr(x86::rbx, be.fpr_simple + (int32_t)fs * 8));
+         a.jne(cold.entry);
+      }
+      a.mov(ecx, x86::dword_ptr(x86::rax));
+      fpr_pointer(x86::rax, be.fpr_full, ft);
+      if (charged && (ft & 1))
+      {
+         a.cmp(x86::rax, x86::qword_ptr(x86::rbx, be.fpr_simple + (int32_t)ft * 8));
+         a.jne(cold.entry);
+      }
+      a.mov(edx, x86::dword_ptr(x86::rax));
+      for (const x86::Gp &bits : { x86::rcx, x86::rdx })
+      {
+         /* One more in the exponent leaves 0 or 1 of a zero, a subnormal, an
+          * infinity or a NaN. */
+         a.lea(eax, x86::ptr(bits, 0x00800000));
+         a.test(eax, 0x7F000000);
+         a.jz(cold.entry);
+         if (charged && product)
+         {
+            a.test(bits.r32(), 0x007FFFFF);
+            a.jz(cold.entry);
+         }
+      }
+
+      a.movd(x, ecx);
+      a.movd(y, edx);
+      a.cvtss2sd(x, x);
+      a.cvtss2sd(y, y);
+      a.movapd(wide, x);
+      if (product)            a.mulsd(wide, y);
+      else if (function == 1) a.subsd(wide, y);
+      else                    a.addsd(wide, y);
+      a.movapd(back, wide);
+      a.cvtsd2ss(back, back);
+      a.movd(eax, back);
+      a.mov(ecx, eax);
+      a.shr(ecx, 23);
+      a.movzx(ecx, x86::cl);
+      a.sub(ecx, 2);
+      a.cmp(ecx, 0xFE - 2);
+      a.ja(cold.entry);
+
+      /* All ones in `back` if the result is inexact. */
+      a.cvtss2sd(back, back);
+      if (product)
+         a.cmpsd(back, wide, 4);
+      else
+      {
+         if (function == 1)   /* r = x - y: x - r = y and r + y = x */
+         {
+            a.movapd(other, x);
+            a.subsd(other, back);
+            a.addsd(back, y);
+         }
+         else                 /* r = x + y: r - x = y and r - y = x */
+         {
+            a.movapd(other, back);
+            a.subsd(other, x);
+            a.subsd(back, y);
+         }
+         a.cmpsd(other, y, 4);
+         a.cmpsd(back, x, 4);
+         a.orpd(back, other);
+      }
+      a.movd(ecx, back);
+      a.and_(ecx, 0x1004);   /* FCR31's inexact cause and flag */
+      a.mov(edx, state32(be.fcr31));
+      a.and_(edx, ~0x3F000);
+      a.or_(edx, ecx);
+      a.mov(state32(be.fcr31), edx);
+      if (charged)
+         a.add(cost64(offsetof(struct cpu_time_state, now)), (int32_t)insn.fpu_cost);
+      fpr_pointer(x86::rcx, be.fpr_full, fd);
+      a.mov(x86::qword_ptr(x86::rcx), x86::rax);   /* upper word 0 */
+      a.bind(cold.resume);
+      cold.resume_map = cache;
+      fpu_calls.push_back(cold);
    }
 
    /* BJ_MFC0: kernel mode is told by Status.KSU alone; with EXL or ERL set

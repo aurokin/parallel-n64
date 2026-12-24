@@ -579,7 +579,10 @@ static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
          {
             enum cpu_timing_class cls;
             if (cpu_time_fpu_reads_operands(insn->op))
+            {
                flags |= BJIT_COST_FPU;
+               insn->fpu_cost = cpu_time_fpu_ordinary_latency(insn->op);
+            }
             else
                insn->cost += cpu_time_fpu_latency(insn->op, &cls);
          }

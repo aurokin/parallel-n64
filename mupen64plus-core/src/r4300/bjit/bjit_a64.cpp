@@ -172,6 +172,8 @@ public:
          cost_call(cold);
       for (const SlowPath &slow : slow_paths)
          slow_path(slow);
+      for (const FpuCall &cold : fpu_calls)   /* adds to cop1_failures */
+         fpu_call_cold(cold);
       for (const Cop1Failure &failure : cop1_failures)
          cop1_failure(failure);
       for (const Cop1Branch &branch : cop1_branches)
@@ -646,6 +648,14 @@ private:
       a.mov(a64::w0, insn.op);
       call((const void *)be.env.cost_fpu);
    }
+
+   /* The same for a latency the code has settled itself. */
+   void cost_add(const Gp &scratch, uint32_t cycles)
+   {
+      a.ldr(scratch, cost(COST_FIELD(now)));
+      add_imm(scratch, scratch, cycles);
+      a.str(scratch, cost(COST_FIELD(now)));
+   }
 #undef COST_FIELD
 
    void interpreter_call(const bjit_insn &insn)
@@ -1013,12 +1023,21 @@ private:
 
    void fpu_arith(const bjit_insn &insn, bool in_slot, const Label &slot_join)
    {
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      cu1_guard(slow);
+      if (insn.kind == BJ_FARITH_S && (insn.op & 0x3F) < 3)
+         fpu_ordinary(insn, in_slot, slot_join);
+      else
+         fpu_arith_call(insn, in_slot, slot_join);
+      end_slow_path(slow);
+   }
+
+   void fpu_arith_call(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
       const uint32_t op = insn.op;
       const unsigned fs = rd_of(op), ft = rt_of(op), fd = sa_of(op), function = op & 0x3F;
       const bool single = insn.kind == BJ_FARITH_S;
       const Gp x0 = a64::x0, x1 = a64::x1, x4 = a64::x4;
-      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
-      cu1_guard(slow);
       cost_fpu(insn);
 
       fpr_pointer(x4, single ? be.env.fpr_fs_simple : be.env.fpr_double, fs);
@@ -1040,7 +1059,121 @@ private:
       else        a.ldr(x0, state64(be.env.fpu_result));
       fpr_pointer(x1, be.env.fpr_full, fd);
       a.str(x0, a64::ptr(x1));
-      end_slow_path(slow);
+   }
+
+   /* An ADD.S, SUB.S or MUL.S that fpu_ordinary leaves to the call. */
+   struct FpuCall
+   {
+      const bjit_insn *insn;
+      Label entry, resume, slot_join;
+      bool in_slot;
+      CacheMap resume_map;
+   };
+   std::vector<FpuCall> fpu_calls;
+
+   void fpu_call_cold(const FpuCall &cold)
+   {
+      a.bind(cold.entry);
+      fpu_arith_call(*cold.insn, cold.in_slot, cold.slot_join);
+      reload(cold.resume_map);
+      a.b(cold.resume);
+   }
+
+   /* As bjit_x64.cpp's fpu_ordinary. */
+   void fpu_ordinary(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op, function = op & 0x3F;
+      const unsigned fs = rd_of(op), ft = rt_of(op), fd = sa_of(op);
+      const bool product = function == 2, charged = costed && (insn.cost_flags & BJIT_COST_FPU);
+      const Gp w0 = a64::w0, w3 = a64::w3, w4 = a64::w4, w5 = a64::w5, x3 = a64::x3, x5 = a64::x5;
+      const a64::Vec x = a64::d0, y = a64::d1, wide = a64::d2, back = a64::d3, other = a64::d4;
+      const Gp pointers[2] = { a64::x1, a64::x2 };
+      FpuCall cold;
+      cold.insn = &insn;
+      cold.entry = a.new_label();
+      cold.resume = a.new_label();
+      cold.slot_join = slot_join;
+      cold.in_slot = in_slot;
+
+      a.ldr(w4, state32(be.env.fcr31));
+      a.mov(w5, 0x83);   /* a rounding mode, or inexact enabled */
+      a.tst(w4, w5);
+      a.b_ne(cold.entry);
+      a.mrs(x5, a64::Predicate::SysReg::kFPCR);
+      a.tst(x5, 0xC00000);   /* the host's rounding mode */
+      a.b_ne(cold.entry);
+      for (int i = 0; i < 2; ++i)
+      {
+         const Gp bits = pointers[i].w();
+         const unsigned index = i ? ft : fs;
+         fpr_pointer(pointers[i], i ? be.env.fpr_full : be.env.fpr_fs_simple, index);
+         if (charged && (index & 1))
+         {
+            fpr_pointer(x3, be.env.fpr_simple, index);
+            a.cmp(pointers[i], x3);
+            a.b_ne(cold.entry);
+         }
+         a.ldr(bits, a64::ptr(pointers[i]));
+         a.add(w5, bits, 0x00800000);
+         a.tst(w5, 0x7F000000);
+         a.b_eq(cold.entry);
+         if (charged && product)
+         {
+            a.tst(bits, 0x007FFFFF);
+            a.b_eq(cold.entry);
+         }
+      }
+
+      a.fmov(a64::s0, a64::w1);
+      a.fmov(a64::s1, a64::w2);
+      a.fcvt(x, a64::s0);
+      a.fcvt(y, a64::s1);
+      if (product)            a.fmul(wide, x, y);
+      else if (function == 1) a.fsub(wide, x, y);
+      else                    a.fadd(wide, x, y);
+      a.fcvt(a64::s3, wide);
+      a.fmov(w0, a64::s3);
+      a.ubfx(w5, w0, 23, 8);
+      a.sub(w5, w5, 2);
+      a.cmp(w5, 0xFE - 2);
+      a.b_hi(cold.entry);
+
+      /* w5: whether the result is inexact. */
+      a.fcvt(back, a64::s3);
+      if (product)
+      {
+         a.fcmp(back, wide);
+         a.cset(w5, CondCode::kNE);
+      }
+      else
+      {
+         if (function == 1)
+         {
+            a.fsub(other, x, back);
+            a.fadd(back, back, y);
+         }
+         else
+         {
+            a.fsub(other, back, x);
+            a.fsub(back, back, y);
+         }
+         a.fcmp(other, y);
+         a.cset(w5, CondCode::kNE);
+         a.fcmp(back, x);
+         a.csinc(w5, w5, a64::wzr, CondCode::kEQ);
+      }
+      a.mov(w3, 0x1004);   /* FCR31's inexact cause and flag */
+      a.mul(w5, w5, w3);
+      a.and_(w4, w4, 0xFFFC0FFFu);
+      a.orr(w4, w4, w5);
+      a.str(w4, state32(be.env.fcr31));
+      if (charged)
+         cost_add(x5, insn.fpu_cost);
+      fpr_pointer(a64::x1, be.env.fpr_full, fd);
+      a.str(a64::x0, a64::ptr(a64::x1));   /* upper word 0 */
+      a.bind(cold.resume);
+      cold.resume_map = cache;
+      fpu_calls.push_back(cold);
    }
 
    /* As bjit_x64.cpp's cop0. */

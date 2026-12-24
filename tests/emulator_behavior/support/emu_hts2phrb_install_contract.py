@@ -453,7 +453,7 @@ class Publication(unittest.TestCase):
         self.assertEqual(list(self.target.parent.iterdir()), [self.target])
 
     def test_unsupported_link_falls_back_to_exclusive_creation(self):
-        for error in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS, errno.EMLINK):
+        for error in (errno.EPERM, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS, errno.EMLINK, errno.EINVAL):
             with self.subTest(error=error):
                 self.source.write_bytes(b"completed package")
                 self.report["binary_package"]["output_path"] = str(self.source)

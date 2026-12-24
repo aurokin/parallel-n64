@@ -305,21 +305,11 @@ class BlobSpool:
         return {"inline_blob": False, "blob_spool": self, "data_offset": self.append(blob), "data_size": len(blob)}
 
     def read(self, offset: int, size: int) -> bytes:
-        self._file.flush()
-        return _pread_exact(self._file.fileno(), offset, size)
-
-
-def _pread_exact(fd: int, offset: int, size: int) -> bytes:
-    chunks = []
-    while size > 0:
-        # macOS rejects single reads above INT_MAX.
-        chunk = os.pread(fd, min(size, 1 << 30), offset)
-        if not chunk:
-            break
-        chunks.append(chunk)
-        offset += len(chunk)
-        size -= len(chunk)
-    return b"".join(chunks)
+        # Seek and read, not os.pread: Python on Windows has no pread.
+        self._file.seek(offset)
+        blob = self._file.read(size)
+        self._file.seek(0, os.SEEK_END)
+        return blob
 
 
 # Scratch directory for BlobSpool files; None uses the system temporary directory.

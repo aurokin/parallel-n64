@@ -302,6 +302,13 @@ class LoosePngLoad(unittest.TestCase):
         self.assertEqual(loaded(3), serial)
         self.assertEqual(serial[1]['skip_reason_counts'], {'decode-failed': 1, 'duplicate-key': 1})
 
+    def test_spool_reads_do_not_move_later_blobs(self):
+        spool = hires_pack_common.BlobSpool(self.tmp.name)
+        first = spool.append(b'first')
+        self.assertEqual(spool.read(first, 5), b'first')
+        second = spool.append(b'second')
+        self.assertEqual((spool.read(second, 6), spool.read(first, 5)), (b'second', b'first'))
+
     def test_sixteen_bit_gray_keeps_its_transparency_key(self):
         image = Image.new('I;16', (2, 2), 0x12FF)
         image.putpixel((1, 1), 0xABCD)

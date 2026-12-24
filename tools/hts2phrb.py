@@ -2827,7 +2827,7 @@ def write_family_inventory_artifacts(output_dir: Path, report: dict):
     inventory_json_path = output_dir / "hts2phrb-family-inventory.json"
     inventory_markdown_path = output_dir / "hts2phrb-family-inventory.md"
     inventory_json_path.write_text(json.dumps(inventory, indent=2) + "\n")
-    inventory_markdown_path.write_text(render_family_inventory_markdown(inventory))
+    inventory_markdown_path.write_text(render_family_inventory_markdown(inventory), encoding="utf-8")
     return inventory_json_path, inventory_markdown_path
 
 
@@ -3906,7 +3906,7 @@ def build_jabo_conversion(args, cache_input_path, cache_resolution, started_at, 
         "summary_path": str(summary_path),
     }
     report["gate_failures"] = evaluate_conversion_gates(args, report)
-    summary_path.write_text(build_jabo_markdown_summary(report) + "\n")
+    summary_path.write_text(build_jabo_markdown_summary(report) + "\n", encoding="utf-8")
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     return report
 
@@ -4234,7 +4234,7 @@ def build_conversion(args):
                     reusable_pre_report.pop("runtime_overlay_linked_import_review_markdown_path", None)
                     reusable_pre_report["runtime_overlay_blockers"] = []
                 synchronize_report_summary_fields(reusable_pre_report)
-            summary_path.write_text(build_markdown_summary(reusable_pre_report))
+            summary_path.write_text(build_markdown_summary(reusable_pre_report), encoding="utf-8")
             report_path.write_text(json.dumps(reusable_pre_report, indent=2) + "\n")
             write_progress(
                 **initial_progress_fields,
@@ -4503,7 +4503,7 @@ def build_conversion(args):
                     reusable_report.pop("runtime_overlay_linked_import_review_markdown_path", None)
                     reusable_report["runtime_overlay_blockers"] = []
                 synchronize_report_summary_fields(reusable_report)
-            summary_path.write_text(build_markdown_summary(reusable_report))
+            summary_path.write_text(build_markdown_summary(reusable_report), encoding="utf-8")
             report_path.write_text(json.dumps(reusable_report, indent=2) + "\n")
             write_progress(
                 status="reused",
@@ -5028,7 +5028,7 @@ def build_conversion(args):
     synchronize_report_summary_fields(
         report, package_manifest=package_manifest, package_manifest_summary=package_manifest_summary
     )
-    summary_path.write_text(build_markdown_summary(report))
+    summary_path.write_text(build_markdown_summary(report), encoding="utf-8")
     report["summary_path"] = str(summary_path)
     report["report_path"] = str(report_path)
     report_path.write_text(json.dumps(report, indent=2) + "\n")
@@ -5116,4 +5116,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # On Windows a redirected output uses the system code page, which lacks most
+    # letters; a pack's name must not stop a finished conversion.
+    sys.stdout.reconfigure(errors="backslashreplace")
     main()

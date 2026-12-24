@@ -202,8 +202,9 @@ def finish_install(report, install, replace=False):
                 try:
                     os.link(temporary, target)
                 except OSError as exc:
+                    # EINVAL is what Windows reports on FAT and exFAT drives.
                     if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP,
-                                         errno.EXDEV, errno.ENOSYS, errno.EMLINK):
+                                         errno.EXDEV, errno.ENOSYS, errno.EMLINK, errno.EINVAL):
                         raise
                     with temporary.open("rb") as src:
                         fp = target.open("xb")
@@ -222,5 +223,5 @@ def finish_install(report, install, replace=False):
     report["install"] = install
     Path(report["report_path"]).write_text(json.dumps(report, indent=2) + "\n")
     summary = Path(report["summary_path"])
-    summary.write_text(summary.read_text().replace(str(source), str(target)) +
-                       f"\nInstalled: `{target}` (target check: {install['target_check']}).\n")
+    summary.write_text(summary.read_text(encoding="utf-8").replace(str(source), str(target)) +
+                       f"\nInstalled: `{target}` (target check: {install['target_check']}).\n", encoding="utf-8")

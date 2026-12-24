@@ -694,6 +694,29 @@ void raise_maskable_interrupt(uint32_t cause)
    wrapped_exception_general();
 }
 
+int take_interrupt_before_store(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return 0;
+#endif
+   if (!(g_cp0_regs[CP0_STATUS_REG] & g_cp0_regs[CP0_CAUSE_REG] & UINT32_C(0xff00)) ||
+       (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_IE | CP0_STATUS_EXL | CP0_STATUS_ERL)) != CP0_STATUS_IE)
+      return 0;
+
+   /* The interpreters step PC past a store before they make it. EPC has to
+    * name the store, which runs again when the handler returns. If Count has
+    * been brought up to date since, the store is in it and is not taken out. */
+   if (r4300emu == CORE_PURE_INTERPRETER)
+      PC->addr -= 4;
+   else
+      PC--;
+   if ((int32_t)(last_addr - PC->addr) > 0)
+      last_addr = PC->addr;
+   wrapped_exception_general();
+   return 1;
+}
+
 static void special_int_handler(void)
 {
    if (g_cp0_regs[CP0_COUNT_REG] > UINT32_C(0x10000000))

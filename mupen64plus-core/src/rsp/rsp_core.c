@@ -407,6 +407,17 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
     switch(reg)
     {
        case SP_STATUS_REG:
+          /* A task on the clock ends with "set SIG2, BREAK", two instructions
+           * in a row, and libultra's handler takes an SP interrupt without SIG2
+           * for a breakpoint. osSpTaskLoad clears SIG2 for the next task, and
+           * may do so while the last one ends. On a console the interrupt comes
+           * with the BREAK, so only a store between those two instructions can
+           * lose the signal. Here the RSP catches up in slices, at the latest in
+           * the rsp_sync above, and its interrupt waits for the next branch. */
+          if (sp->timeslice &&
+              (sp->r4300->mi.regs[MI_INTR_REG] & sp->r4300->mi.regs[MI_INTR_MASK_REG] & MI_INTR_SP) &&
+              take_interrupt_before_store())
+             return 0;
           update_sp_status(sp, value & mask);
        case SP_DMA_FULL_REG:
        case SP_DMA_BUSY_REG:

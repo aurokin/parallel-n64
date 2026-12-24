@@ -502,9 +502,12 @@ to schedule a whole task inside one CPU write:
   unfreeze restarts the task, not a list, so deferring there would lose the
   list. Of graphics tasks, only Perfect Dark's run while frozen.
 
-A task that loops without reading SP_STATUS or the semaphore never returns
-in task mode; the unit test records it. Bounding it would change what such
-a task does and is a separate decision.
+A task that loops without reading SP_STATUS or the semaphore used to keep
+task mode, and the frontend with it, for ever. Perfect Dark (Japan) and a
+debug build of the USA release reach that state. Such a task now gets 32
+fields' worth of RSP instructions in one go and then one field's worth per
+field, without an interrupt, until it ends or the CPU sets HALT
+(`RSP_TASK_OVERRUN` in `rsp_core.h`). No task that ends comes near the limit.
 
 ## Resolved
 

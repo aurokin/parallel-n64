@@ -59,6 +59,17 @@
 #define RSP_NEXT() break
 #endif
 
+/* The last word of IMEM, about to run. Unless it is a delay slot (PC is then
+ * the branch's target, which is below 0x1000), PC goes on to 0 with no branch
+ * taken: counted here, for a program without any, such as cleared memory. */
+#define RSP_COUNT_WRAP() do { \
+        if (PC > 0xFFC && (cxd4_task_budget -= 0x1000 / 4) < 0) { \
+            PC = fetched_pc; \
+            exit_reason = RSP_EXIT_SPENT; \
+            goto RSP_halted_CPU_exit_point; \
+        } \
+    } while (0)
+
 #ifdef CXD4_SLICE_LOOP
 static NOINLINE enum rsp_exit run_slice_task(void)
 #else
@@ -172,9 +183,28 @@ EX:
                 decoded->vs = IW_RD(inst_word);
                 decoded->vd = (inst_word >> 6) & 31;
             }
+#ifndef CXD4_SLICE_LOOP
+            if (fetched_pc == 0xFFC) {
+                decoded->handler = &&rsp_last_word;
+#ifdef CXD4_THREADED_DISPATCH
+                decoded->fast = &&rsp_cold;
+#endif
+            }
+#endif
         }
         goto *decoded->handler;
+#ifndef CXD4_SLICE_LOOP
+rsp_last_word:
+        RSP_COUNT_WRAP();
+        if ((inst_word >> 25) == 0x25)
+            goto *vector_dispatch[(inst_word >> 21) & 15];
+        goto *dispatch[inst_word >> 26];
+#endif
 #else
+#if defined(EMULATE_STATIC_PC) && !defined(CXD4_SLICE_LOOP)
+        if (fetched_pc == 0xFFC)
+            RSP_COUNT_WRAP();
+#endif
         switch (inst_word >> 26) {
 #endif
         RSP_CASE(000) /* SPECIAL */
@@ -327,6 +357,23 @@ EX:
 #else
         continue;
 set_branch_delay:
+#ifndef CXD4_SLICE_LOOP
+        /* An endless task takes branches or runs through the end of IMEM
+         * (RSP_COUNT_WRAP); 8 instructions from branch to branch is typical.
+         * Out of budget, stop in front of the branch and execute it again
+         * later, since a savestate cannot hold a pending branch at full
+         * speed. In a delay slot PC is the first branch's target instead:
+         * go on to the next branch outside one. Only a loop made of nothing but
+         * branches in delay slots has none; it loses a branch, not the
+         * frontend. */
+        if ((cxd4_task_budget -= 8) < 0 &&
+            (FIT_IMEM(PC) == FIT_IMEM(fetched_pc + 4) || cxd4_task_budget < -RSP_TASK_OVERDRAFT)) {
+            restore_branch_operand(inst_word);
+            PC = fetched_pc;
+            exit_reason = RSP_EXIT_SPENT;
+            goto RSP_halted_CPU_exit_point;
+        }
+#endif
         RSP_CHARGE(1, { cxd4_delay_pending = 1; goto RSP_halted_CPU_exit_point; });
 #if defined(CXD4_PREDECODE) || defined(EMULATE_STATIC_PC)
         fetched_pc = FIT_IMEM(PC);
@@ -343,6 +390,7 @@ RSP_halted_CPU_exit_point:
 
 #undef RSP_CASE
 #undef RSP_NEXT
+#undef RSP_COUNT_WRAP
 #undef CXD4_PREDECODE
 
 #undef CXD4_THREADED_DISPATCH

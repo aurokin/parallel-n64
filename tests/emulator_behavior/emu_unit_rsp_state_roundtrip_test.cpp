@@ -170,7 +170,7 @@ static void clobber(const Plugin &p)
 	program[n++] = cop2(0x31, 3, 0, 4, 8);  /* VRCPL: div_out, and dp ends 0 (the saved state has 1) */
 	program[n++] = 0x0000000du;
 	std::memcpy(sp_memory + 0x1000 / 4, program, n * 4);
-	p.run(1);
+	p.run(RSP_TASK_UNLIMITED);
 	if (!(regs[STATUS] & 1))
 		fail("clobber program did not BREAK");
 }
@@ -197,7 +197,7 @@ static unsigned run_to_break(const Plugin &p)
 	unsigned runs = 0;
 	while (!(regs[STATUS] & 1))
 	{
-		p.run(1);
+		p.run(RSP_TASK_UNLIMITED);
 		if (++runs > 16)
 			fail("task did not reach BREAK");
 	}
@@ -255,7 +255,7 @@ static Result moved(const Plugin &from, const Plugin &to)
 static Result observed(const Plugin &p)
 {
 	start(p);
-	p.run(1);
+	p.run(RSP_TASK_UNLIMITED);
 	rsp_arch_state ignored;
 	if (!p.get(&ignored) || !p.get(&ignored))
 		fail("no state at the yield");

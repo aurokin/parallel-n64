@@ -9,7 +9,8 @@
  *   par/slice   parallelRSPRunSlice       paraLLEl-RSP under the time slice
  *
  * The run mode may change when a task gives the host thread back (task mode
- * yields on SP_STATUS polls, semaphore spins and SET_INTR), never what an
+ * yields on SP_STATUS polls, semaphore spins and SET_INTR, and after its
+ * budget), never what an
  * instruction does. Where no console result is known, the expected value is
  * the ares rule or the behaviour the RSPs already agreed on under the slice;
  * those cases say "not hardware-verified".
@@ -157,9 +158,9 @@ void run(Config config, const Case &c, Result &out)
 	{
 		switch (config)
 		{
-		case CXD4_TASK: cxd4DoRspCycles(1); break;
+		case CXD4_TASK: cxd4DoRspCycles(RSP_TASK_UNLIMITED); break;
 		case CXD4_SLICE: cxd4_run_slice(SLICE); break;
-		case PAR_TASK: parallelRSPDoRspCycles(1); break;
+		case PAR_TASK: parallelRSPDoRspCycles(RSP_TASK_UNLIMITED); break;
 		default: parallelRSPRunSlice(SLICE); break;
 		}
 	}
@@ -492,9 +493,9 @@ bool returns_from_endless_loop(Config config, unsigned seconds)
 			cxd4SetState(&c.state);
 		switch (config)
 		{
-		case CXD4_TASK: cxd4DoRspCycles(1); break;
+		case CXD4_TASK: cxd4DoRspCycles(1 << 20); break;
 		case CXD4_SLICE: cxd4_run_slice(SLICE); break;
-		case PAR_TASK: parallelRSPDoRspCycles(1); break;
+		case PAR_TASK: parallelRSPDoRspCycles(1 << 20); break;
 		default: parallelRSPRunSlice(SLICE); break;
 		}
 		_exit(0);
@@ -512,23 +513,13 @@ bool returns_from_endless_loop(Config config, unsigned seconds)
 	return false;
 }
 
-/* A task that never reads SP_STATUS or the semaphore. Under the time slice
- * the call returns when the budget is spent and the task goes on in the next
- * slice. In task mode nothing bounds it: the call never returns, and the
- * emulator would stop with it (RSP.md gap G2). This case records that known
- * limit; bounding task mode would change what such a task does, so it is a
- * separate decision. If a change bounds it, this case fails and must be
- * updated with it. */
-void task_mode_loop_is_unbounded()
+/* A task that never reads SP_STATUS or the semaphore still gives the host
+ * thread back: when the time slice, or in task mode the budget, is spent. */
+void endless_loop_returns()
 {
 	for (int k = 0; k < CONFIGS; k++)
-	{
-		bool returned = returns_from_endless_loop(Config(k), 2);
-		bool slice = k == CXD4_SLICE || k == PAR_SLICE;
-		check(returned == slice, config_names[k], "loop without SP_STATUS reads",
-		      returned ? "the call returned; task mode is bounded now, update this case"
-		               : "the call did not return under the time slice");
-	}
+		check(returns_from_endless_loop(Config(k), 2), config_names[k], "loop without SP_STATUS reads",
+		      "the call did not return");
 }
 } // namespace
 
@@ -543,7 +534,7 @@ int main()
 	set_single_step();
 	dma_clears_busy();
 	branch_in_delay_slot();
-	task_mode_loop_is_unbounded();
+	endless_loop_returns();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

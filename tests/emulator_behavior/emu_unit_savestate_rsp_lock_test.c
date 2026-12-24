@@ -169,6 +169,14 @@ int main(void)
     assert(memcmp(&loaded, &plugin, sizeof(plugin)) == 0);
     assert(pc == 0x80000400 && last_pc == pc);
 
+    /* A task that used up its budget is told apart from a yielded one. */
+    g_dev.sp.rsp_task_locked = RSP_TASK_OVERRUN;
+    again = save(&size2);
+    g_dev.sp.rsp_task_locked = RSP_TASK_NONE;
+    assert(savestates_load_m64p(again, size2));
+    assert(g_dev.sp.rsp_task_locked == RSP_TASK_OVERRUN);
+    free(again);
+
     /* A state from before the trailer: the lock is dropped and the plugin
      * registers are left as they are, as every earlier core loaded it. */
     old = malloc(size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);

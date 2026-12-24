@@ -301,7 +301,7 @@ payload bytes:
 
 | Offset | Size | Field |
 |---:|---:|---|
-| 0 | 4 | core flags: bit 0, the core holds a yielded task (`rsp_task_locked`) |
+| 0 | 4 | core flags (`rsp_task_locked`): bit 0, the core holds a task that yielded; bits 0 and 1, one that used up its budget and goes on at the pending SP event. Earlier versions wrote and read bit 0 only |
 | 4 | 4 | SP_STATUS timeout: MFC0 SP_STATUS reads after which a polling task yields to the CPU (0x7FFF until the first yield the plugin cannot explain, 16 afterwards) |
 | 8 | 4 | branch target (see pending branch) |
 | 12 | 1 | pending branch: the instruction at SP_PC is a taken branch's delay slot. Always 0 in version 1 |

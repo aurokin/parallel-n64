@@ -57,6 +57,7 @@ static unsigned CountsPerByte;
 
 static const retro_resampler_t *resampler;
 static void *resampler_audio_data;
+static int16_t *guest_s16;
 static float *audio_in_buffer_float;
 static float *audio_out_buffer_float;
 static int16_t *audio_out_buffer_s16;
@@ -92,6 +93,7 @@ void deinit_audio_libretro(void)
       resampler->free(resampler_audio_data);
       resampler = NULL;
       resampler_audio_data = NULL;
+      free(guest_s16);
       free(audio_in_buffer_float);
       free(audio_out_buffer_float);
       free(audio_out_buffer_s16);
@@ -106,6 +108,7 @@ void init_audio_libretro(unsigned max_audio_frames)
 
    MAX_AUDIO_FRAMES = max_audio_frames;
 
+   guest_s16              = malloc(2 * MAX_AUDIO_FRAMES * sizeof(int16_t));
    audio_in_buffer_float  = malloc(2 * MAX_AUDIO_FRAMES * sizeof(float));
    audio_out_buffer_float = malloc(2 * MAX_AUDIO_FRAMES * sizeof(float));
    audio_out_buffer_s16   = malloc(2 * MAX_AUDIO_FRAMES * sizeof(int16_t));
@@ -188,36 +191,32 @@ static void resample_and_send(size_t frames)
    }
 }
 
-static void aiLenChanged(void* user_data, const void* buffer, size_t size)
+/* Plays `frames` stereo frames from RDRAM. A word holds the left sample in
+ * its upper half and the right one in its lower half, whatever the host's
+ * byte order. RDRAM is only read: a game may play a buffer again, or read it
+ * back, and must find what it wrote. */
+static void play_from_rdram(const uint32_t *words, size_t frames)
 {
-   uint32_t i;
-   const int16_t *raw_data = (const int16_t*)buffer;
-   size_t frames     = size / 4;
-   uint8_t *p        = (uint8_t*)buffer;
-
-   for (i = 0; i < size; i += 4)
-   {
-      p[i ] ^= p[i + 2];
-      p[i + 2] ^= p[i ];
-      p[i ] ^= p[i + 2];
-      p[i + 1] ^= p[i + 3];
-      p[i + 3] ^= p[i + 1];
-      p[i + 1] ^= p[i + 3];
-   }
-
-   audio_record('G', (uint32_t)frames, (uint32_t)(p - (uint8_t*)g_dev.ri.rdram.dram), raw_data, frames);
    idle_handed += frames;
    while (frames)
    {
       const size_t chunk = frames < max_input_frames() ? frames : max_input_frames();
+      size_t i;
 
-      convert_s16_to_float(audio_in_buffer_float, raw_data, chunk * 2, 1.0f);
+      for (i = 0; i < chunk; i++)
+      {
+         guest_s16[i * 2]     = (int16_t)(words[i] >> 16);
+         guest_s16[i * 2 + 1] = (int16_t)words[i];
+      }
+      audio_record('G', (uint32_t)chunk, (uint32_t)((const uint8_t*)words - (const uint8_t*)g_dev.ri.rdram.dram),
+            guest_s16, chunk);
+      convert_s16_to_float(audio_in_buffer_float, guest_s16, chunk * 2, 1.0f);
       /* The level the DAC holds once this frame has played. */
       idle_held[0] = audio_in_buffer_float[chunk * 2 - 2];
       idle_held[1] = audio_in_buffer_float[chunk * 2 - 1];
       resample_and_send(chunk);
-      raw_data += chunk * 2;
-      frames   -= chunk;
+      words  += chunk;
+      frames -= chunk;
    }
 }
 
@@ -285,21 +284,9 @@ void audio_frame_end_libretro(double fps, int ai_busy)
    }
 }
 
-/* Abuse core & audio plugin implementation details to obtain the desired effect. */
+/* `buffer` points into RDRAM and `size` is a whole number of stereo frames. */
 void push_audio_samples_via_libretro(void* user_data, const void* buffer, size_t size)
 {
-   struct ai_controller* ai = (struct ai_controller*)user_data;
-   uint32_t saved_ai_length = ai->regs[AI_LEN_REG];
-   uint32_t saved_ai_dram = ai->regs[AI_DRAM_ADDR_REG];
-
-   /* notify plugin of new samples to play.
-    * Exploit the fact that buffer points in ai->ri->rdram.dram to retrieve dram_addr_reg value */
-   ai->regs[AI_DRAM_ADDR_REG] = (uint8_t*)buffer - (uint8_t*)g_dev.ri.rdram.dram;
-   ai->regs[AI_LEN_REG] = size;
-
-   aiLenChanged(user_data, buffer, size);
-
-   /* restore original registers vlaues */
-   ai->regs[AI_LEN_REG]       = saved_ai_length;
-   ai->regs[AI_DRAM_ADDR_REG] = saved_ai_dram;
+   (void)user_data;
+   play_from_rdram((const uint32_t*)buffer, size / 4);
 }

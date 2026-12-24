@@ -145,10 +145,24 @@ static size_t cpu_time_chunk_size(void)
    return savestate_cpu_time_get ? 12u + SAVESTATE_CPU_TIME_PAYLOAD : 0;
 }
 
-/* "PRRB": the CPU's place on the RDRAM bus (ri/rdram_bus.h), after "PRCT". */
+/* "PRRB": the RDRAM bus (ri/rdram_bus.h), after "PRCT": where the RSP's DMA is
+ * and, for the CPU cost model, the CPU's place beside it. */
+#define RDRAM_BUS_CHUNK_VERSION 2u
 static size_t rdram_bus_chunk_size(void)
 {
-   return savestate_cpu_time_get ? 12u + RDRAM_BUS_SAVE_SIZE : 0;
+   return savestate_cpu_time_get || g_dev.sp.timeslice ? 12u + RDRAM_BUS_SAVE_SIZE : 0;
+}
+
+/* Its times count from where the RSP's own clock stands. Between two slices
+ * that is behind the machine's, and a DMA that is over for the machine still
+ * runs for the RSP. A Count earlier, since Count drops what is left of one. */
+static mclock_t rdram_bus_chunk_time(void)
+{
+   const struct rsp_core *sp = &g_dev.sp;
+   const mclock_t now = master_clock_now();
+
+   return !sp->active ? now :
+         now - mclock_from_count((uint32_t)(r4300_cp0_regs()[CP0_COUNT_REG] - sp->last_count) + 1u) - sp->phase;
 }
 
 static size_t rdp_trailer_size(void)
@@ -947,8 +961,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       savestate_cpu_time_set(chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, cpu_time_chunk_magic,
                CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD));
-   rdram_bus_load(&g_dev.ri.bus, master_clock_now(), chunks > remaining ? NULL :
-         find_chunk(curr + chunks, remaining - chunks, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE));
+   rdram_bus_load(&g_dev.ri.bus, rdram_bus_chunk_time(), chunks > remaining ? NULL :
+         find_chunk(curr + chunks, remaining - chunks, "PRRB", RDRAM_BUS_CHUNK_VERSION, RDRAM_BUS_SAVE_SIZE));
    cp0_random_load(cp0_regs[CP0_RANDOM_REG]);
    vi_ensure_frame_end(&g_dev.vi);
 
@@ -1004,7 +1018,7 @@ static int fill_cpu_time(unsigned char *payload, size_t size)
 static int fill_rdram_bus(unsigned char *payload, size_t size)
 {
    (void)size;
-   rdram_bus_save(&g_dev.ri.bus, master_clock_now(), payload);
+   rdram_bus_save(&g_dev.ri.bus, rdram_bus_chunk_time(), payload);
    return 1;
 }
 
@@ -1464,7 +1478,8 @@ static int savestates_write_m64p(savestate_writer *writer)
             fill_cpu_time))
       return 0;
 
-   if (savestate_cpu_time_get && !write_chunk(writer, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE, fill_rdram_bus))
+   if (rdram_bus_chunk_size() &&
+         !write_chunk(writer, "PRRB", RDRAM_BUS_CHUNK_VERSION, RDRAM_BUS_SAVE_SIZE, fill_rdram_bus))
       return 0;
 
    if (plugged_transferpak() &&

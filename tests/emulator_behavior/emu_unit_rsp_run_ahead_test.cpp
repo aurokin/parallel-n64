@@ -11,11 +11,13 @@
  *               file, pipeline, DMEM, IMEM, SP registers, RDRAM;
  *   a device    changes a register the program reads, with no word to the
  *               plugin, as the RDP does;
- *   the CPU     writes DMEM or IMEM, having settled.
+ *   the CPU     writes DMEM or IMEM, having settled, or takes the RDRAM bus,
+ *               which moves the end of a running SP DMA, with no word to
+ *               the plugin.
  *
  * Without settling, the registers other than SP_PC and RDRAM must match at
- * every slice. The programs loop, poll device registers and start DMAs into
- * DMEM and IMEM. */
+ * every slice. The programs loop, poll device registers, start DMAs into
+ * DMEM and IMEM and wait for them. */
 #include "support/rsp_stall_fixture.hpp"
 
 extern "C"
@@ -38,17 +40,66 @@ struct Random
 	}
 };
 
+/* The core's side of an SP DMA (rsp_core.c), in RSP clocks: when the clocks
+ * last granted began and how many they were, when the DMA that runs ends, and
+ * when the one behind it can start. */
+static struct
+{
+	int64_t began, clocks, until, queued;
+	unsigned waits, moved;
+} dma;
+
+static void dma_starts(int32_t clocks)
+{
+	const int64_t at = dma.began + clocks;
+	dma.queued = dma.until > at ? dma.until : 0;
+	dma.until = std::max(dma.until, at) + 150;
+}
+
+static uint32_t dma_status(int32_t clocks)
+{
+	const int64_t at = dma.began + clocks;
+	const uint32_t bits = (at < dma.until ? 4 : 0) | (at < dma.queued ? 8 : 0);
+	dma.waits += clocks && bits;
+	return bits;
+}
+
+static void dma_grant(unsigned clocks)
+{
+	dma.began += dma.clocks;
+	dma.clocks = clocks;
+}
+
+/* An access of the CPU, now, that a running DMA has to wait for. */
+static void cpu_takes_bus(unsigned clocks)
+{
+	const int64_t now = dma.began + dma.clocks;
+	if (now >= dma.until) return;
+	dma.until += clocks;
+	if (dma.queued > now) dma.queued += clocks;
+	dma.moved++;
+}
+
 static void grant(const Engine &engine, unsigned clocks, bool private_first)
 {
 	if (&engine == &cxd4)
 	{
+		dma_grant(clocks);
 		cxd4_run_slice(clocks);
 		return;
 	}
 	if (private_first)
-		clocks -= parallelRSPRunPrivate(clocks);
+	{
+		dma_grant(clocks);
+		const unsigned spent = parallelRSPRunPrivate(clocks);
+		dma.clocks = spent;
+		clocks -= spent;
+	}
 	if (clocks)
+	{
+		dma_grant(clocks);
 		parallelRSPRunSliceAhead(clocks);
+	}
 }
 
 /* What another processor may see without making the RSP settle. */
@@ -86,6 +137,7 @@ static std::vector<Snapshot> follow(const Engine &engine, const Program &program
 		for (unsigned i = 0; i < 0x200; i++) rdram[i] = 0x9e3779b9u * i;
 		std::memcpy(rdram + 0x200, imem + ROUTINE, 16);
 	});
+	dma = { 0, 0, 0, 0, dma.waits, dma.moved };
 	std::vector<Snapshot> seen;
 	for (unsigned slice = 0; !halted(); slice++)
 	{
@@ -113,6 +165,10 @@ static std::vector<Snapshot> follow(const Engine &engine, const Program &program
 			if (&engine == &parallel) parallelRSPIMEMChanged();
 			break;
 		}
+		case 5: case 6: case 7: case 8:
+			/* Not more than a slice, or a DMA would never end. */
+			cpu_takes_bus(1 + random(longest));
+			break;
 		default:
 			break;
 		}
@@ -128,7 +184,7 @@ static const uint32_t JR_RA = 0x03e00008u;
  * device changes, starts a DMA into DMEM or over the routine, or calls it. */
 static Program program_for(unsigned seed, unsigned passes)
 {
-	enum { PASS = 21, ADDRESS = 2, LENGTH = 3 };
+	enum { PASS = 21, ADDRESS = 2, LENGTH = 3, BITS = 4, WAITED = 5 };
 	Random random = { seed * 40503u + 7 };
 	Program words = { ori(PASS, 0, passes) };
 	const int head = int(words.size());
@@ -151,6 +207,18 @@ static Program program_for(unsigned seed, unsigned passes)
 			words.push_back(mtc0(ADDRESS, 1));
 			words.push_back(ori(LENGTH, 0, to_imem ? 15 : 31));
 			words.push_back(mtc0(LENGTH, to_imem || random(2) ? 2 : 3));
+			/* Waits for room or for the end, as microcode does, and counts
+			 * the passes: how long it took is in the registers. */
+			if (const unsigned wait = random(3))
+			{
+				const int loop = int(words.size());
+				words.push_back(mfc0(BITS, wait == 1 ? 5 : 6));
+				if (random(2)) words.push_back(vadd(5, 1, 2));
+				words.push_back(bne(BITS, 0, int(words.size()), loop));
+				words.push_back(addiu(WAITED, WAITED, 1));
+				words.push_back(mfc0(BITS, 4));
+				words.push_back(sw(BITS, 0x48));
+			}
 		}
 		if (random(2))
 		{
@@ -241,6 +309,8 @@ static void states()
 
 int main()
 {
+	info.BeforeDma = dma_starts;
+	info.DmaStatus = dma_status;
 	initiate();
 	cxd4_set_stall_timing(1);
 	parallelRSPSetStallTiming(1);
@@ -257,5 +327,8 @@ int main()
 	std::printf("%u looks, %u of them at an RSP that was ahead in DMEM\n", looks, rewinds);
 	if (rewinds < looks / 20)
 		fail("the recompiler hardly ever ran ahead");
+	std::printf("%u reads found a DMA running, %u times its end moved\n", dma.waits, dma.moved);
+	if (dma.waits < 1000 || dma.moved < 100)
+		fail("the programs hardly ever waited for a DMA");
 	return 0;
 }

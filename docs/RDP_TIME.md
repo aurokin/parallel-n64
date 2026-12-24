@@ -247,6 +247,26 @@ rest there are **guesses**: other modes suffer in proportion to that table; a
 word read costs what the data line does, a word written what the line written
 back does; and a line in a row that is still open costs no less.
 
+## How long the RSP waits for its DMA
+
+At N64 speed, with the RSP's stall timing. The data moves the moment microcode or
+the CPU asks for it; `DMA_BUSY`, `DMA_FULL` and their bits in `SP_STATUS` stay set
+as long as a console's DMA would run, and the microcode waits for them on its own
+clock. A DMA takes the packets of the bus model above (a doubleword a cycle and 3
+for each 128 bytes) and 12 cycles once, before the first of a queue.
+
+| Figure | Console | Model |
+|---|---|---|
+| Setup, from SGI's RSP Programmer's Guide, "DMA" | 6 to 12 | 12 |
+| One doubleword: the RSP sees `DMA_BUSY` clear (Accu64 DSV6, VI off) | instruction slot 16 | 16 |
+| One row of 64, 72, 128, 136 bytes, in Count beyond no DMA (#2406, middle of the bracket) | 24, 24, 32, 40 cycles | 23, 24, 31, 35 |
+
+The setup is an **estimate**: the rows' brackets are wide enough for 6 and for 12.
+12 is used because the doubleword, the closer measurement, fits it and not 6; that
+a slot of DSV6 is one cycle after the start is **inferred**. Left out: with a
+picture on, the doubleword takes 2 to 5 cycles more; the RDP slows the DMA; and DMEM
+and IMEM have one port, which the DMA takes from the program.
+
 ## A console's window for the cartridge load
 
 This is not RDP time, but it is a console figure for two other timed parts, the

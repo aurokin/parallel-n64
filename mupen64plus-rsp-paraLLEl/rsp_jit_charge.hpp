@@ -52,6 +52,7 @@ struct BlockTiming
 	rsp_pipeline_state entry;
 	unsigned count;
 	unsigned private_count;
+	unsigned clockless_count; // words before one that reads the DMA bits
 	unsigned clocks[width];
 	rsp_pipeline_state after[width];
 
@@ -63,7 +64,7 @@ struct BlockTiming
 		// The model reads a branch target only for its key.
 		const uint32_t target = key == 2 ? 4 : 0;
 		entry = timing.state;
-		private_count = width;
+		private_count = clockless_count = width;
 		unsigned sum = 0;
 		// A pending taken branch leaves after the first word. Otherwise
 		// stop on the branch itself: only then is the slot's target known.
@@ -77,11 +78,14 @@ struct BlockTiming
 			count = i + 1;
 
 			// Visibility belongs to the issue (possibly a pair), but a
-			// DMA can change the next word, so end at the actual MTC0.
+			// DMA can change the next word, so end at the actual MTC0. A
+			// read of the clock needs all before it charged, and no more.
 			const auto &op = timing.cache[pc + i];
-			if (op.visible)
+			if (op.visible & RSP_TIMING_VISIBLE)
 				private_count = i;
-			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH))
+			if (op.visible & RSP_TIMING_CLOCK)
+				clockless_count = i;
+			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK | RSP_TIMING_BRANCH))
 				break;
 		}
 		timing.state = entry;
@@ -178,6 +182,7 @@ struct alignas(32) ChargeEntry
 	uint16_t clocks;       // what the prefix costs
 	uint8_t count;         // words in the prefix
 	uint8_t private_count; // whole blocks: the words a private run may issue
+	uint8_t clockless_count; // and those it may issue with CPUState::hold_clock
 };
 static_assert(sizeof(ChargeEntry) == 32, "Two entries to a cache line.");
 
@@ -226,7 +231,8 @@ struct ChargeHead
 	uint8_t count;    // words up to the next head: the run without a taken branch pending
 	bool enter_clean; // control can start here with no branch pending
 	bool guarded;     // a private run may have to stop in the run, so it stops here
-	// The same for a delay slot whose branch is taken: nothing but the slot's
+	bool reads_clock; // the same with CPUState::hold_clock, for all the runs the head pays for
+	// `guarded` for a delay slot whose branch is taken: nothing but the slot's
 	// own word runs then, and it issues alone. What stands behind a loop that
 	// waits is often an MTC0, and must not stop the loop on every turn.
 	bool guarded_taken;
@@ -352,6 +358,7 @@ public:
 			entry->clocks = uint16_t(scratch.clocks[count - 1]);
 			entry->count = uint8_t(count);
 			entry->private_count = uint8_t(scratch.private_count);
+			entry->clockless_count = uint8_t(scratch.clockless_count);
 			if (!prefix)
 				for (unsigned i = 0; i < count; i++)
 					prefixes[entry - entries.get()].clocks[i] = uint16_t(scratch.clocks[i]);

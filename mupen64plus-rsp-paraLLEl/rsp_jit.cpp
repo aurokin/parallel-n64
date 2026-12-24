@@ -437,7 +437,7 @@ struct CPU::Impl
 			const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
 			const bool guarded = key ? head.guarded_taken : head.guarded;
 			// Most stops are no miss: the private run or the budget ends here.
-			if (state.private_only && guarded)
+			if ((state.private_only && guarded) || (state.hold_clock && head.reads_clock))
 				return MODE_CHARGE;
 			const ChargeCell &cell = head.cells[key][table.id() % ChargeHead::ways];
 			if (cell.from == table.id() && cell.clocks > state.remaining)
@@ -451,6 +451,14 @@ struct CPU::Impl
 				return unpaid(guarded);
 			ctx.resume_index = head.index;
 		}
+	}
+
+	// How many words of a whole block the run may issue.
+	unsigned issuable(const ChargeEntry *entry) const
+	{
+		const CPUState &state = ctx.state;
+		return std::min<unsigned>(state.private_only ? entry->private_count : BlockTiming::width,
+		                          state.hold_clock ? entry->clockless_count : BlockTiming::width);
 	}
 
 	// The dispatcher charges the longest prefix that fits before running
@@ -469,11 +477,11 @@ struct CPU::Impl
 			entry = table.resolve(state.imem, pc, key, 0);
 
 		inside_block = false;
-		if (entry->clocks > state.remaining || (state.private_only && entry->private_count < entry->count))
+		if (entry->clocks > state.remaining || issuable(entry) < entry->count)
 		{
 			unsigned count = entry->count;
 			if (state.private_only)
-				count = std::min<unsigned>(count, entry->private_count);
+				count = std::min<unsigned>(count, issuable(entry));
 			const uint16_t *clocks = table.prefix_clocks(entry);
 			// Where a run may stop short, it does not cut a block: a private
 			// one ends here, and an ordinary one does if a private run can
@@ -857,7 +865,7 @@ bool CPU::next_block_private()
 	const ChargeEntry *entry = table.find(table.key_of(pc, key, 0));
 	if (!entry)
 		entry = table.resolve(state->imem, pc, key, 0);
-	const bool whole = entry->private_count >= entry->count;
+	const bool whole = entry->private_count >= entry->count && (!state->hold_clock || entry->clockless_count >= entry->count);
 	table.leave();
 	return whole;
 }
@@ -1301,8 +1309,10 @@ void BlockCompiler::find_heads()
 		flags[i] = op.flags;
 	}
 	for (unsigned i = 0; i < count; i++)
+		clock_read[i] = (flags[i] & RSP_TIMING_CLOCK) != 0;
+	for (unsigned i = 0; i < count; i++)
 		head[i] = !i || entry[i] || !((base_word + i) % BlockTiming::width) ||
-		          (flags[i - 1] & (RSP_TIMING_BRANCH | RSP_TIMING_VISIBLE)) || info[i - 1].branch;
+		          (flags[i - 1] & (RSP_TIMING_BRANCH | RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK)) || info[i - 1].branch;
 
 	for (unsigned i = 0; i < count; i++)
 	{
@@ -1318,7 +1328,10 @@ void BlockCompiler::find_heads()
 		h.enter_clean = !i || !info[i - 1].branch || info[i - 1].conditional;
 		// The word behind the run counts: its last word may pair with it.
 		for (unsigned n = 0; n <= h.count; n++)
+		{
 			h.guarded = h.guarded || (flags[i + n] & RSP_TIMING_VISIBLE);
+			h.reads_clock = h.reads_clock || (flags[i + n] & RSP_TIMING_CLOCK);
+		}
 		h.guarded_taken = (flags[i] & RSP_TIMING_VISIBLE) != 0;
 		heads->push_back(h);
 	}
@@ -1343,22 +1356,25 @@ UnitMask BlockCompiler::live_at(unsigned i) const
 // those that are always executed to their end once the first one is. Not
 // around a guarded run. It holds or meets an instruction the CPU can see,
 // which may end the region, reads the clocks spent up to its own run, and has
-// to be where a private run stops.
+// to be where a private run stops. A read of the DMA bits asks for the clocks
+// spent up to it and can only be the last of what a charge covers.
 void BlockCompiler::link_heads()
 {
 	std::vector<ChargeHead> &h = *heads;
 	for (size_t k = h.size() - 1; k-- > 0;)
 	{
 		const unsigned next = h[k + 1].index;
-		if (reach[next - 1] && flow_after(next - 1).falls && !info[next - 1].branch && !h[k].guarded && !h[k + 1].guarded)
+		if (reach[next - 1] && flow_after(next - 1).falls && !info[next - 1].branch && !clock_read[next - 1] && !h[k].guarded &&
+		    !h[k + 1].guarded)
 		{
 			paid[next] = true;
 			h[k].chain = uint8_t(h[k + 1].chain + 1);
+			h[k].reads_clock = h[k].reads_clock || h[k + 1].reads_clock;
 		}
 	}
 	for (ChargeHead &slot : h)
 	{
-		if (!slot.index || !reach[slot.index] || slot.guarded_taken)
+		if (!slot.index || !reach[slot.index] || slot.guarded_taken || clock_read[slot.index])
 			continue;
 		const Info &branch = info[slot.index - 1];
 		if (!branch.branch || info[slot.index].branch || !is_local(branch))
@@ -1367,6 +1383,7 @@ void BlockCompiler::link_heads()
 		if (!target->guarded)
 		{
 			slot.taken = int16_t(target - &slot);
+			slot.reads_clock = slot.reads_clock || target->reads_clock;
 			pays_target[slot.index] = target != &slot;
 		}
 	}
@@ -2067,6 +2084,12 @@ void BlockCompiler::emit_charge(const ChargeHead &h, const Info &last, const Lab
 		else
 			uc.j(stop, test_nz(private_only));
 	}
+	if (h.reads_clock)
+	{
+		Gp hold_clock = uc.new_gp32("hold");
+		uc.load_u8(hold_clock, mem_ptr(st, STATE_OFFSET(hold_clock)));
+		uc.j(stop, test_nz(hold_clock));
+	}
 
 	const uint32_t set_bytes = sizeof(h.cells[0]);
 	Gp cells = uc.new_gpz("cells");
@@ -2393,7 +2416,8 @@ void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
 		return;
 
 	// Under the instruction budget only the semaphore has a read side
-	// effect (RSP_MFC0), and no read ends the slice.
+	// effect (RSP_MFC0), and no read ends the slice. With stall timing the
+	// DMA bits depend on the clock.
 	if ((budgeted || timed) && rs == 000 && (rd & 15) != CP0_REGISTER_SP_SEMAPHORE)
 	{
 		if (rt != 0)
@@ -2402,6 +2426,25 @@ void BlockCompiler::emit_cop0(unsigned i, uint32_t instr)
 			Gp value = uc.new_gp32("value");
 			uc.load(reg, mem_ptr(st, int32_t(offsetof(CPUState, cp0) + offsetof(CP0, cr) + (rd & 15) * sizeof(uint32_t *))));
 			uc.load_u32(value, mem_ptr(reg));
+			if (timed && (rd & 15) >= CP0_REGISTER_SP_STATUS && (rd & 15) <= CP0_REGISTER_DMA_BUSY)
+			{
+				// The call changes no register of the RSP, so nothing is flushed.
+				Label ask = uc.new_label(), asked = uc.new_label();
+				Gp pending = uc.new_gp32("dma");
+				uc.load_u8(pending, mem_ptr(st, STATE_OFFSET(dma_pending)));
+				uc.j(ask, test_nz(pending));
+				uc.bind(asked);
+				deferred.push_back([this, ask, asked, value, rd] {
+					uc.bind(ask);
+					Gp bits = uc.new_gp32("bits");
+					InvokeNode *node = invoke(reinterpret_cast<const void *>(RSP_DMA_BITS), FuncSignature::build<uint32_t, CPUState *, unsigned>());
+					node->set_arg(0, st);
+					node->set_arg(1, Imm(rd & 15));
+					node->set_ret(0, bits);
+					uc.or_(value, value, bits);
+					uc.j(asked);
+				});
+			}
 			uc.mov(sr_write(rt), value);
 		}
 		return;

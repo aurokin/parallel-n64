@@ -32,6 +32,8 @@ static mclock_t beside_sp(struct rdram_bus *bus, mclock_t at, uint32_t address, 
    }
    bus->sp_from = grant + taken;
    bus->sp_until += taken;
+   if (bus->sp_queued > grant)
+      bus->sp_queued += taken;
    return grant;
 }
 
@@ -82,11 +84,14 @@ static uint64_t get(const unsigned char **from, unsigned bytes)
 
 void rdram_bus_save(const struct rdram_bus *bus, mclock_t now, unsigned char *payload)
 {
+   const mclock_t setup = mclock_from_rcp(RDRAM_BUS_SP_SETUP);
+   const int busy = rdram_bus_sp_busy(bus, now);
    unsigned i;
 
    /* A DMA that is over leaves nothing behind. */
-   put(&payload, bus->sp_until > now ? (uint64_t)(bus->sp_from - now) : 0, 8);
-   put(&payload, bus->sp_until > now ? (uint64_t)(bus->sp_until - now) : 0, 8);
+   put(&payload, busy ? (uint64_t)(bus->sp_from - now) : 0, 8);
+   put(&payload, busy ? (uint64_t)(bus->sp_until + setup - now) : 0, 8);
+   put(&payload, rdram_bus_sp_full(bus, now) ? (uint64_t)(bus->sp_queued + setup - now) : 0, 8);
    put(&payload, bus->sp_address, 4);
    put(&payload, bus->half, 4);
    for (i = 0; i < 16; ++i)
@@ -95,13 +100,21 @@ void rdram_bus_save(const struct rdram_bus *bus, mclock_t now, unsigned char *pa
 
 void rdram_bus_load(struct rdram_bus *bus, mclock_t now, const unsigned char *payload)
 {
+   const mclock_t base = now - mclock_from_rcp(RDRAM_BUS_SP_SETUP);
+   mclock_t from, left;
    unsigned i;
 
    rdram_bus_reset(bus);
    if (!payload)
       return;
-   bus->sp_from    = now + (mclock_t)get(&payload, 8);
-   bus->sp_until   = now + (mclock_t)get(&payload, 8);
+   from = (mclock_t)get(&payload, 8);
+   if ((left = (mclock_t)get(&payload, 8)) != 0)
+   {
+      bus->sp_from  = now + from;
+      bus->sp_until = base + left;
+   }
+   if ((left = (mclock_t)get(&payload, 8)) != 0)
+      bus->sp_queued = base + left;
    bus->sp_address = (uint32_t)get(&payload, 4);
    bus->half       = (uint32_t)get(&payload, 4) & 1;
    for (i = 0; i < 16; ++i)

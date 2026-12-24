@@ -158,9 +158,18 @@ extern "C"
 	// returns how many the caller still has to run.
 	static unsigned ahead_start(unsigned granted)
 	{
-		if (!RSP::cpu.next_block_private())
-			return granted;
 		auto &state = RSP::cpu.get_state();
+		// The end of an SP DMA is not certain before it has passed: an access
+		// of the CPU to RDRAM moves it. So while one runs at the end of the
+		// grants, nothing is read ahead that shows it. When none does the
+		// answer is no for as long as the RSP can be ahead, since only the
+		// ordinary slices start one, and the core settles before it does.
+		state.hold_clock = state.dma_status && state.dma_status(int32_t(state.granted - granted)) != 0;
+		if (!RSP::cpu.next_block_private())
+		{
+			state.hold_clock = false;
+			return granted;
+		}
 		ahead.pc = state.pc;
 		ahead.has_delay_slot = state.has_delay_slot;
 		ahead.branch_target = state.branch_target;
@@ -173,7 +182,11 @@ extern "C"
 		memcpy(ahead.dmem, state.dmem, dmem_size);
 		keep_registers();
 
+		const bool dma_pending = state.dma_pending;
+		state.dma_pending = false;
 		run_budget(AHEAD_CLOCKS, true, true);
+		state.dma_pending = dma_pending;
+		state.hold_clock = false;
 		ahead.spent = AHEAD_CLOCKS - state.remaining;
 		ahead.granted = granted;
 		ahead.active = ahead.spent > granted;
@@ -205,6 +218,7 @@ extern "C"
 				now[i] = state.cp0.cr[i];
 				state.cp0.cr[i] = &ahead.cr[i];
 			}
+			state.dma_pending = false; // as when it ran ahead
 			run_budget(ahead.granted, true, false);
 			for (unsigned i = 0; i < 16; i++)
 				state.cp0.cr[i] = now[i];
@@ -251,6 +265,10 @@ extern "C"
 		uint32_t pc = *RSP::rsp.SP_PC_REG & 0xffc;
 		if (state.pc != pc) state.resume_entry = nullptr;
 		state.pc = pc;
+		// For the DMA bits of SP_STATUS: where in its grant the RSP is, and
+		// whether a DMA may still be running at some time in it.
+		state.granted = instructions;
+		state.dma_pending = state.dma_status && state.dma_status(0) != 0;
 		may_run_ahead = may_run_ahead && !private_only && RSP::cpu.get_timing();
 		run_budget(left, private_only, may_run_ahead);
 		write_pc();
@@ -500,6 +518,8 @@ extern "C"
 		RSP::cpu.set_rdram(reinterpret_cast<uint32_t *>(Rsp_Info.RDRAM));
 		RSP::cpu.get_state().before_dram_write = Rsp_Info.BeforeDramWrite;
 		RSP::cpu.get_state().before_dram_read = Rsp_Info.BeforeDramRead;
+		RSP::cpu.get_state().before_dma = Rsp_Info.BeforeDma;
+		RSP::cpu.get_state().dma_status = Rsp_Info.DmaStatus;
 	}
 
 #ifndef DEBUG_JIT

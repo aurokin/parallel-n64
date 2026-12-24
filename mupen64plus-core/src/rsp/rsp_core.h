@@ -24,6 +24,8 @@
 
 #include <stdint.h>
 
+#include "main/master_clock.h"
+
 #ifndef RSP_MEM_ADDR
 #define RSP_MEM_ADDR(a) ((a & 0x1fff) >> 2)
 #endif
@@ -110,6 +112,9 @@ struct rsp_core
     /* With the scheduler: an instruction takes the RSP clocks its pipeline
      * needs (rsp/rsp_timing.h) rather than one. A development switch. */
     unsigned stalls;
+    /* With stall timing: when the clocks the RSP was last granted began, and
+     * when the SP DMA whose rows are being moved was asked for. */
+    mclock_t granted_at, dma_at;
 
     struct r4300_core* r4300;
     struct rdp_core* dp;
@@ -159,6 +164,12 @@ void rsp_sync_registers(struct rsp_core *sp);
 void rsp_slice_event(struct rsp_core *sp);
 void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid);
 void do_SP_Task(struct rsp_core* sp);
+/* The RSP is about to get clocks that began `ticks` of the master clock ago. */
+void rsp_grant(struct rsp_core *sp, uint32_t ticks);
+/* RSP_INFO.BeforeDma: microcode starts an SP DMA, `clocks` into its grant. */
+void rsp_before_dma(int32_t clocks);
+/* RSP_INFO.DmaStatus: SP_STATUS's DMA bits, `clocks` into the RSP's grant. */
+uint32_t rsp_dma_status(int32_t clocks);
 /* RSP_INFO.BeforeDramWrite: microcode is about to DMA a row to RDRAM. */
 void rsp_before_dram_write(uint32_t address, uint32_t length);
 /* RSP_INFO.BeforeDramRead: microcode is about to DMA a row from RDRAM. */

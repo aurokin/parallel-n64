@@ -175,7 +175,11 @@ public:
       if (event_used)
       {
          a.bind(event);
-         call((const void *)be.env.interrupt);
+         call((const void *)be.env.event);
+         const Label out = a.new_label();
+         a.cbz(a64::x0, out);
+         a.br(a64::x0);
+         a.bind(out);
          a.br(kLeave);
       }
       if (be.env.check_source)

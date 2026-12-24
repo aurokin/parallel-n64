@@ -125,6 +125,34 @@ static void test_dram_path_alignment_and_enqueue()
 	check(dpc_current == dpc_end, "DPC current should move to end");
 }
 
+// The address registers reach 16 MB, RDRAM ends at 8: a list that runs past the
+// end reads zeroes there, not what lies behind the emulated memory.
+static void test_list_past_the_end_of_rdram()
+{
+	constexpr uint32_t Rdram = 8 * 1024 * 1024;
+	std::vector<uint8_t> memory(Rdram + 0x100, 0);
+	std::vector<uint8_t> dmem(0x1000, 0);
+	write_u32(memory.data(), Rdram - 8, 0x37000000u); // SetFillColor, the last words of RDRAM.
+	for (uint32_t at = 0; at < 0x100; at += 8)
+		write_u32(memory.data(), Rdram + at, 0x29000000u); // Beyond them: SyncFull.
+
+	for (const uint32_t begin : { Rdram - 8, Rdram })
+	{
+		std::array<uint32_t, 64> cmd_data = {};
+		CommandIngestState state = {};
+		state.cmd_data = cmd_data.data();
+		uint32_t dpc_start = begin, dpc_end = Rdram + 0x40, dpc_current = begin, dpc_status = 0;
+		CallbackHarness h = {};
+		CommandIngestHooks hooks = make_hooks(h, true);
+
+		process_command_ingest(state, memory.data(), dmem.data(), dpc_start, dpc_end, dpc_current, dpc_status, hooks);
+
+		check(h.enqueue_calls == (begin < Rdram ? 1u : 0u), "only the command inside RDRAM reaches the renderer");
+		check(h.interrupt_calls == 0, "a word behind RDRAM was taken for a SyncFull");
+		check(dpc_current == dpc_end && state.cmd_ptr == 0, "the whole list is consumed");
+	}
+}
+
 static void test_xbus_path_alignment_and_syncfull_interrupt()
 {
 	std::vector<uint32_t> dram_words(0x2000 / 4, 0);
@@ -740,6 +768,7 @@ int main()
 {
 	test_dram_path_alignment_and_enqueue();
 	test_list_leaves_dpc_start();
+	test_list_past_the_end_of_rdram();
 	test_xbus_path_alignment_and_syncfull_interrupt();
 	test_xbus_long_command_length_decode();
 	test_command_buffer_overflow_guard();

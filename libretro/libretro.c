@@ -555,11 +555,13 @@ static void show_warning(const char *text);
 #ifdef HAVE_PARALLEL
 /* The game runs on without a renderer, so without this the player gets a black
  * screen. The message goes after eight seconds: it is shown again as long as
- * there is no picture. */
+ * there is no picture. Only a graphics start that failed counts: the second
+ * core that RetroArch loads for run-ahead never gets one. */
+static bool picture_missing;
 static unsigned frames_without_picture;
 static void explain_missing_picture(void)
 {
-   const char *reason = parallel_init_failure();
+   const char *reason = picture_missing ? parallel_init_failure() : NULL;
    if (reason && frames_without_picture++ % 480 == 0)
       show_warning(reason);
 }
@@ -594,9 +596,9 @@ void reinit_gfx_plugin(void)
        if (!ready && log_cb)
           log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
     }
+    picture_missing = !ready;
     frames_without_picture = 0;
-    if (!ready)
-       explain_missing_picture();
+    explain_missing_picture();
 #endif
 }
 

@@ -856,6 +856,9 @@ void deinit()
 	save_timing.clear();
 	detail::clear_deinit_state(begin_ts, end_ts, retro_image_handles, retro_images, frontend, device, context);
 	timeline_trace_file.reset();
+	// The next start may fail before it reaches init().
+	if (!no_picture)
+		no_picture = detail::NoPictureVulkan;
 }
 
 static void complete_frame_error()
@@ -1011,6 +1014,7 @@ static bool create_context(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
 		return false;
 
 	::RDP::context.reset(new Vulkan::Context);
+	::RDP::message_device_reason = nullptr;
 
 	::Vulkan::Context::SystemHandles handles;
 
@@ -1189,7 +1193,6 @@ bool parallel_create_device2(struct retro_vulkan_context *frontend_context, VkIn
 	factory.wrapper = create_device_wrapper;
 	factory.opaque = opaque;
 
-	::RDP::message_device_reason = nullptr;
 	::RDP::context->set_device_factory(&factory);
 	bool created = ::RDP::context->init_device(gpu, surface, nullptr, 0);
 	::RDP::context->set_device_factory(nullptr);

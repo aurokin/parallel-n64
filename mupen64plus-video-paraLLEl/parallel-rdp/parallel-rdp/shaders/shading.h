@@ -508,7 +508,8 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 
 	// The second combiner cycle's TEXEL1: the next pixel's TEXEL0, one native
 	// pixel further along the span. Unlike 1-cycle mode, the last pixel of a
-	// span does not read the next line's first pixel.
+	// span does not read the next line's first pixel. With LOD on, the console
+	// takes the tile from the next pixel's LOD; this takes this pixel's.
 	i16x4 next_texel0 = texel0;
 	if (uses_next_texel0)
 	{

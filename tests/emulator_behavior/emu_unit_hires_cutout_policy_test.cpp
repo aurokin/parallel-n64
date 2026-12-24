@@ -126,6 +126,10 @@ int main()
 	                          Texel0 | Texel1));
 	cases.push_back(one_cycle("alpha from one of two textures", false, rgb(1, 8, 2, 7), TEXEL0,
 	                          Texel0 | PipelinedTexel1));
+	cases.push_back(two_cycle("this pixel's alpha less the next pixel's", false, TEXTURE, TEXEL0, PASS,
+	                          alpha(0, 2, 4, 6), Texel0 | PipelinedTexel1));
+	cases.push_back(two_cycle("the next pixel's alpha", false, TEXTURE, ONE, PASS, alpha(7, 7, 7, 2),
+	                          Texel0 | PipelinedTexel1));
 	cases.push_back(one_cycle("inverted texture alpha", false, TEXTURE, alpha(6, 1, 6, 7)));
 	cases.back().constants[1].mul[3] = 255;
 	for (unsigned texel : {1u, 2u})

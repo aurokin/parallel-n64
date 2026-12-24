@@ -214,6 +214,8 @@ but at the cost of lots of added complexity and it wouldn't be quite correct any
 - Alpha testing in 2-cycle mode reads combined alpha from next pixel in reference.
   Just doing alpha testing in first cycle on current pixel is good enough.
   If this is correct hardware behavior, I consider this a hardware bug.
+- Reading Texel1 in the second cycle with LOD on. It is the next pixel's Texel0, and reference takes that texel's tile
+  from the next pixel's LOD. Here the tile comes from the current pixel's LOD.
 
 ### vi-conformance
 

@@ -68,6 +68,7 @@ Status values:
 | [0039](0039-remove-the-x86-64-dynamic-recompiler.md) | Remove the x86-64 dynamic recompiler; AArch64 keeps `new_dynarec` until Android builds the block JIT | Accepted |
 | [0040](0040-a-picture-copied-in-strips-is-replaced-whole.md) | A picture copied to the screen in strips is replaced whole, in the presented image | Accepted |
 | [0041](0041-one-kind-of-ci4-palette-key-per-package.md) | A package has one kind of CI4 palette key, marked by the converter | Accepted |
+| [0042](0042-a-frame-is-presented-when-the-game-has-configured-it.md) | A frame is presented when the game has configured it | Proposed |
 | [0043](0043-packs-are-read-as-they-are-published.md) | The core reads packs as they are published, in the background | Accepted |
 | [0045](0045-draws-of-the-games-own-picture-sample-its-upscaled-samples.md) | Draws of the game's own picture sample its upscaled samples | Proposed |
 
@@ -90,7 +91,7 @@ Read the records for the area being changed.
 | Strategy and order of work | [0028](0028-one-machine-two-outputs.md), [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) |
 | What must never regress | [0002](0002-protected-feature-off-property.md), [0020](0020-replacement-stays-out-of-rdram.md), [0003](0003-architecture-boundaries.md) |
 | Verification and gates | [0025](0025-tiered-verification-and-state-relations.md), [0037](0037-provenance-masks-gate-upscaled-capture-movers.md), [0019](0019-deterministic-emulation-state-gates.md), [0016](0016-test-surface-trim.md), [0004](0004-hires-on-validation-methodology.md) |
-| Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md), [0036](0036-interlaced-modes-scan-progressively-above-1x.md) |
+| Emulation accuracy and timing | [0028](0028-one-machine-two-outputs.md), [0026](0026-device-time-from-hardware-state.md), [0027](0027-rdp-effects-at-acceptance.md), [0036](0036-interlaced-modes-scan-progressively-above-1x.md), [0042](0042-a-frame-is-presented-when-the-game-has-configured-it.md) |
 | CPU engines and platforms | [0028](0028-one-machine-two-outputs.md), [0032](0032-block-jit-is-the-default-cpu-engine.md), [0030](0030-drop-the-32-bit-x86-recompiler.md), [0039](0039-remove-the-x86-64-dynamic-recompiler.md) |
 | Replacement identity and lookup | [0006](0006-replacement-identity.md), [0013](0013-compat-keying-refinements.md), [0021](0021-indexed-replacements-resolve-against-live-palette.md), [0022](0022-strong-hash-lookup-after-rice-miss.md), [0041](0041-one-kind-of-ci4-palette-key-per-package.md) |
 | Replacement sampling and composition | [0010](0010-replacement-sampling-semantics.md), [0011](0011-texrect-rasterization-policy.md), [0014](0014-orig-dims-display-view-rebase.md), [0018](0018-hires-composition-pack-contract.md), [0031](0031-replacement-rasterizer-selection.md), [0033](0033-replacement-addressing-constants-per-tile-level.md), [0040](0040-a-picture-copied-in-strips-is-replaced-whole.md) |

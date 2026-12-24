@@ -867,6 +867,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.vi.raster.line_start = raster ? read_le_time(raster + 8) : field_start;
       g_dev.vi.next_event        = raster ? read_le_time(raster + 16) : field_start;
       g_dev.vi.field_ended       = flags & 1;
+      g_dev.vi.frame_due         = (flags >> 1) & 1;
+      g_dev.vi.origin_written    = 0;
       g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
       g_dev.vi.cut_lines         = (flags >> 16) & 0xfff;
       g_dev.vi.line_until        = 0;
@@ -1132,7 +1134,8 @@ static int fill_vi_timing(unsigned char *payload, size_t size)
    write_le32(payload + 4, g_dev.vi.raster.remainder);
    write_le_time(payload + 8, g_dev.vi.raster.line_start);
    write_le_time(payload + 16, g_dev.vi.next_event);
-   write_le32(payload + 24, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8) | (g_dev.vi.cut_lines << 16));
+   write_le32(payload + 24, (g_dev.vi.field_ended != 0) | ((g_dev.vi.frame_due != 0) << 1) | (g_dev.vi.raster.leap << 8)
+         | (g_dev.vi.cut_lines << 16));
    return 1;
 }
 

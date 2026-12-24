@@ -20,6 +20,8 @@ gfx_plugin_functions gfx = {
     .updateScreen = noop, .viStatusChanged = noop, .viWidthChanged = noop
 };
 void new_vi(void) {}
+int frame_can_end_after_store(void) { return 1; }
+void end_frame_after_store(void) {}
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return cp0; }
 void add_interrupt_event_count(int type, unsigned int count)

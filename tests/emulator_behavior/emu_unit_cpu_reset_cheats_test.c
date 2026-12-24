@@ -74,6 +74,7 @@ int main(void)
          emit(&p, mips_nop());
          cheat_add_text("test", "F1000200 1234 81000300 5678");
          cpu_harness_set_frame_hook(frame_end);
+         g_dev.vi.present_at_field_end = 1;   /* a frame, so frame_end(), at each field's end */
          g_gs_vi_counter = 60;
          if (!cpu_harness_run_boot_pif(e, p.words, p.count))
             _exit(3);

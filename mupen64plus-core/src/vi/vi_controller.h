@@ -87,8 +87,23 @@ struct vi_controller
      * short because the VI was switched off and on (vi_set_raster_reg). */
     unsigned int cut_lines;
 
+    /* A field has ended and its frame has not been presented yet: the game's
+     * retrace handler is about to say what the next field shows (see
+     * vi_frame_configured). */
+    unsigned int frame_due;
+    /* VI_ORIGIN has been written since that field ended. Not in the savestate:
+     * a frame ends either after the VI_CTRL write that uses it up, or at the
+     * field's end, which clears it. */
+    unsigned int origin_written;
+    /* A frame has been presented since the controllers were last polled for a
+     * read at full speed (si_controller.c). Not machine state. */
+    unsigned int poll_due;
+
     /* Development switch (main/device_time.h): the raster state machine. */
     unsigned int device_time;
+    /* Development switch (PARALLEL_N64_PRESENT_AT_FIELD_END): present before
+     * the game's retrace handler has run, to compare the two. */
+    unsigned int present_at_field_end;
 
     struct r4300_core* r4300;
 };
@@ -144,8 +159,7 @@ struct vi_pictures
 };
 extern struct vi_pictures vi_pictures;
 
-/* Handles the VI event. Returns whether a field ended, which is when the
- * frontend takes the frame. */
+/* Handles the VI event. Returns whether the frontend takes a frame now. */
 int vi_vertical_interrupt_event(struct vi_controller* vi);
 
 #endif

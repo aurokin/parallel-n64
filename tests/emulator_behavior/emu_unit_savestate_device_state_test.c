@@ -219,6 +219,7 @@ static void clear_device_time_state(void)
     memset(&g_dev.vi.raster, 0, sizeof(g_dev.vi.raster));
     g_dev.vi.next_event = 0;
     g_dev.vi.field_ended = 0;
+    g_dev.vi.frame_due = 0;
     g_dev.ai.dma_end = 0;
     g_dev.ai.remainder = g_dev.ai.carry = 0;
     memset(g_dev.ai.fifo, 0, sizeof(g_dev.ai.fifo));
@@ -238,6 +239,7 @@ static void device_times(void)
     g_dev.vi.raster = raster;
     g_dev.vi.next_event = next;
     g_dev.vi.field_ended = 1;
+    g_dev.vi.frame_due = 1;
     g_dev.ai.dma_end = end;
     g_dev.ai.remainder = 54321;
     g_dev.ai.carry = 1;
@@ -255,6 +257,7 @@ static void device_times(void)
     assert(g_dev.vi.raster.line == 37 && g_dev.vi.raster.leap == 3 && g_dev.vi.raster.remainder == 12345);
     assert(g_dev.vi.raster.line_start == raster.line_start && g_dev.vi.next_event == next && g_dev.vi.field_ended == 1);
     assert(g_dev.vi.line_until == 0);
+    assert(g_dev.vi.frame_due == 1);
     assert(g_dev.ai.dma_end == end && g_dev.ai.remainder == 54321 && g_dev.ai.carry == 1);
     assert(g_dev.ai.fifo[0].address == 0x1000 && g_dev.ai.fifo[1].address == 0x3000);
     free(data);

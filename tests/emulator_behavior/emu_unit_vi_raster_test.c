@@ -56,6 +56,11 @@ void restart_loaded_events(void) {}
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; assert(bits == MI_INTR_VI); ++interrupts; }
 void clear_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; (void)bits; }
 
+static unsigned frame_ends;
+static int engine_can_end_frame = 1;
+int frame_can_end_after_store(void) { return engine_can_end_frame; }
+void end_frame_after_store(void) { ++frame_ends; }
+
 static void write_reg(unsigned reg, uint32_t value) { write_vi_regs(&vi, VI_BASE + reg * 4, value, ~0u); }
 static uint32_t v_current(void)
 {
@@ -104,6 +109,7 @@ static void power_on(unsigned clock, unsigned refresh, uint32_t v_sync, uint32_t
     now = 0;
     pending = schedules = interrupts = frames = 0;
     vi.device_time = 1;
+    vi.present_at_field_end = 1; /* the raster's own times */
     init_vi(&vi, clock, refresh, NULL);
     poweron_vi(&vi);
     vi_restart(&vi);
@@ -261,6 +267,57 @@ static void line_starts(uint32_t v_sync, uint32_t v_intr)
     }
 }
 
+
+/* The registers as libultra's retrace handler writes them. */
+static void retrace_handler(uint32_t origin)
+{
+    write_reg(VI_ORIGIN_REG, origin);
+    assert(!vi.frame_due || vi.origin_written);
+    write_reg(VI_V_INTR_REG, 2);
+    write_reg(VI_STATUS_REG, 2);
+}
+
+/* A frame is presented by the handler that says what the field shows, not at
+ * the field's end before it, and there is one a field whatever the game does. */
+static void presented_when_configured(void)
+{
+    enum { FIELD = 263 * 3094 };
+    unsigned i;
+
+    ntsc(525, 2);
+    vi.present_at_field_end = 0;
+    frame_ends = 0;
+    for (i = 1; i <= 5; ++i)
+    {
+        run_to(at(i * (uint64_t)FIELD) + 100);
+        assert(frames == i - 1 && vi.frame_due);
+        write_reg(VI_STATUS_REG, 2);              /* no new picture yet */
+        assert(frames == i - 1);
+        retrace_handler(i * 0x10000);
+        assert(frames == i && frame_ends == i && !vi.frame_due && vi.regs[VI_ORIGIN_REG] == i * 0x10000);
+        retrace_handler(0x900000);                /* a second change waits for the next field */
+        assert(frames == i && frame_ends == i);
+    }
+
+    /* A game that does not write the registers: at the next field's end. */
+    run_to(at(6 * (uint64_t)FIELD) + 100);
+    assert(frames == 5);
+    run_to(at(8 * (uint64_t)FIELD) + 100);
+    assert(frames == 7 && frame_ends == 5 && vi.frame_due);
+
+    /* An origin written before the field's end does not count for the next. */
+    write_reg(VI_ORIGIN_REG, 0x1000);
+    run_to(at(9 * (uint64_t)FIELD) + 100);
+    write_reg(VI_STATUS_REG, 2);
+    assert(frames == 8 && vi.frame_due);
+
+    /* An engine that cannot end a frame in a store presents at the field's end. */
+    engine_can_end_frame = 0;
+    retrace_handler(0x2000);
+    assert(frames == 8);
+    engine_can_end_frame = 1;
+}
+
 int main(void)
 {
     enum { LINE = 3094, FIELD = 263 * LINE };
@@ -370,5 +427,6 @@ int main(void)
     assert(vi_field_rate_from_tv_standard(SYSTEM_PAL) > 49.91 && vi_field_rate_from_tv_standard(SYSTEM_PAL) < 49.93);
     bus_share();
     cut_fields();
+    presented_when_configured();
     return 0;
 }

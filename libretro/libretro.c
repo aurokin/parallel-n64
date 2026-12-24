@@ -1279,6 +1279,7 @@ static int apply_machine_time_switches(void)
    machine_time_apply(&g_dev, &sw);
    title_code_select(!g_dev.sp.timeslice && !g_dev.dp.device_time);
    full_speed_rdp_time = machine_time_full_speed(&g_dev, ROM_PARAMS.full_speed_rdp_time);
+   g_dev.vi.present_at_field_end = getenv("PARALLEL_N64_PRESENT_AT_FIELD_END") != NULL;
    savestate_warning = report_savestate_warning;
    if (!log_cb)
       return sw.cpu_time;

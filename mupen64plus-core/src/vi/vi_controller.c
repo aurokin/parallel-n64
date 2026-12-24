@@ -110,6 +110,9 @@ void poweron_vi(struct vi_controller* vi)
    memset(&vi->raster, 0, sizeof(vi->raster));
    vi->field_ended = 0;
    vi->cut_lines = 0;
+   vi->frame_due = 0;
+   vi->poll_due = 0;
+   vi->origin_written = 0;
    vi->next_event = 0;
    vi->line_from = vi->line_until = 0;
    vi->delay = vi->next_vi = 5000;
@@ -629,6 +632,51 @@ int read_vi_regs(void* opaque, uint32_t address, uint32_t *word)
     return 0;
 }
 
+/* Hands the picture the registers describe to the frontend. */
+static void present_frame(struct vi_controller* vi)
+{
+   vi->frame_due = 0;
+   vi->poll_due  = 1;
+   gfx.updateScreen();
+}
+
+/* When a frame is presented.
+ *
+ * A game changes the picture in its retrace handler: libultra's VI manager
+ * writes all the VI registers there, VI_ORIGIN first and VI_CTRL last, and only
+ * then wakes the game, which reads the controller and draws. The registers as
+ * they stand at the retrace itself are the last field's. Presenting them would
+ * show every new picture a whole field after its content was settled.
+ *
+ * So a field's end only makes a frame due, and the VI_CTRL write that follows
+ * a VI_ORIGIN write presents it: a few hundred instructions later in the
+ * machine, a field earlier for the player. The frame ends there too, before the
+ * game can read the controller, so the input it reads is as fresh as before.
+ *
+ * A game that programs the VI in another way, or not at all, has its frame
+ * presented at the next field's end, with what the registers then say. Either
+ * way there is one frame a field. */
+static void vi_frame_configured(struct vi_controller* vi)
+{
+   if (!vi->frame_due || !vi->origin_written || !frame_can_end_after_store())
+      return;
+   present_frame(vi);
+   end_frame_after_store();
+}
+
+/* A field has ended. Returns whether a frame was presented. */
+static int vi_field_end(struct vi_controller* vi)
+{
+   int presented = vi->frame_due || vi->present_at_field_end;
+
+   count_picture(vi);
+   if (presented)
+      present_frame(vi);
+   vi->frame_due      = !vi->present_at_field_end;
+   vi->origin_written = 0;
+   return presented;
+}
+
 /* Writes a word to the VI MMIO register space. */
 int write_vi_regs(void* opaque, uint32_t address,
       uint32_t word, uint32_t mask)
@@ -644,6 +692,7 @@ int write_vi_regs(void* opaque, uint32_t address,
              vi_set_raster_reg(vi, reg, MASKED_WRITE(&vi->regs[VI_STATUS_REG], word, mask));
              gfx.viStatusChanged();
           }
+          vi_frame_configured(vi);
           return 0;
 
        /* libultra rewrites these every retrace; only a new value moves the
@@ -669,6 +718,8 @@ int write_vi_regs(void* opaque, uint32_t address,
           return 0;
     }
 
+    if (reg == VI_ORIGIN_REG)
+        vi->origin_written = 1;
     if (reg < VI_REGS_COUNT)
         vi->regs[reg] = MASKED_WRITE(&vi->regs[reg], word, mask);
 
@@ -677,6 +728,8 @@ int write_vi_regs(void* opaque, uint32_t address,
 
 int vi_vertical_interrupt_event(struct vi_controller* vi)
 {
+   int presented = 0;
+
    if (vi->device_time)
    {
       int field_ended;
@@ -687,19 +740,17 @@ int vi_vertical_interrupt_event(struct vi_controller* vi)
 
       if (field_ended)
       {
-         count_picture(vi);
-         gfx.updateScreen();
+         presented = vi_field_end(vi);
 
          /* allow main module to do things on VI event */
          new_vi();
       }
 
       vi_queue_event(vi);
-      return field_ended;
+      return presented;
    }
 
-   count_picture(vi);
-   gfx.updateScreen();
+   presented = vi_field_end(vi);
 
    CPU_TIMING_VI();
 
@@ -718,5 +769,5 @@ int vi_vertical_interrupt_event(struct vi_controller* vi)
 
    /* trigger interrupt */
    raise_rcp_interrupt(vi->r4300, MI_INTR_VI);
-   return 1;
+   return presented;
 }

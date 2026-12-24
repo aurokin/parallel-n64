@@ -24,6 +24,7 @@
 
 #include "../api/m64p_types.h"
 #include "../api/callbacks.h"
+#include "../main/device.h"
 #include "../main/device_time.h"
 #include "../main/main.h"
 #include "../main/rom.h"
@@ -203,6 +204,14 @@ static void legacy_dma_si_read(struct si_controller* si)
       return;
    }
 
+   /* A frame ends just before the game reads the controllers: without a poll
+    * they would answer with what was held before the frontend's wait. The first
+    * read of a frame is enough; checking for a pak takes many. */
+   if (g_dev.vi.poll_due)
+   {
+      g_dev.vi.poll_due = 0;
+      main_check_inputs();
+   }
    update_pif_read(si);
 
    rdram_guard_before_dma(si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC), PIF_RAM_SIZE);

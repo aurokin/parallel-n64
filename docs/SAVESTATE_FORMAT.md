@@ -279,7 +279,7 @@ times: signed 64-bit counts of 187.5 MHz units, as in `PRMC`.
 | 4 | 4 | Fraction of a master unit carried from the video clock division, in 1/clock units |
 | 8 | 8 | Time that line began at |
 | 16 | 8 | Time of the next raster event (a field's end or an interrupt line); 0 when the state has no raster |
-| 24 | 4 | Bit 0: a field has ended and its frame is still owed to the frontend. Bits 10:8: the field's place in the five-field leap pattern. Bits 27:16: lines of fields cut short, since the last field's end, by switching the VI off and on (0 in older states) |
+| 24 | 4 | Bit 0: a field has ended and its frame is still owed to the frontend. Bit 1: a field has ended and the game's next VI_CTRL write, or else the next field's end, presents its frame (ADR-0042; 0 in states from before it, whose frame was presented at the field's end). Bits 10:8: the field's place in the five-field leap pattern. Bits 27:16: lines of fields cut short, since the last field's end, by switching the VI off and on (0 in older states) |
 
 The field bit is in the body, as before; the body's next-VI and VI period
 slots are the main line's and unused with device time. The VI event in the

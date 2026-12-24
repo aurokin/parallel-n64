@@ -47,6 +47,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
+- **Less input lag**: in most games, what you press shows on screen one video field
+  sooner, 1/60 of a second (1/50 in PAL games).
+- **Major League Baseball Featuring Ken Griffey Jr.**: cut-off logos no longer flash
+  while the logos at the start fade out.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
   and start the game. A pack already in `Mupen64plus/cache` is found there. The

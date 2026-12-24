@@ -42,6 +42,12 @@ extern int interrupt_unsafe_state;
  * happens at the branch's own interrupt check, which ends the branch. */
 void take_deferred_frame_end(void);
 
+/* Ends the frame from a store to a device register, once the store (and, in a
+ * delay slot, its branch) has finished. Not every engine can: new_dynarec does
+ * not say whether the store is in a delay slot. */
+int frame_can_end_after_store(void);
+void end_frame_after_store(void);
+
 /* Drops a pending frame end left by an earlier run (power-on). */
 void clear_deferred_frame_end(void);
 

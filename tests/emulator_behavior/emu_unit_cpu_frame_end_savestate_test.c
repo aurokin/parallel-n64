@@ -28,6 +28,9 @@
  * taken before that instruction's Count is credited; a save there must not
  * drop it.
  *
+ * A store to VI_CTRL after one to VI_ORIGIN presents the frame that is due and
+ * ends it (vi_controller.c), so it is one of these instructions too.
+ *
  * With the VI enabled, the VI found due by an MTC0 Count is also taken as an
  * interrupt before the write: the frame ends with PC at the vector and the
  * handler's ERET runs the write (or its branch, then the write, in a slot). */
@@ -54,12 +57,14 @@
 
 enum body {
    BODY_STATUS, BODY_STATUS_IE, BODY_COUNT, BODY_MI_MASK,
-   BODY_COUNT_IN_SLOT, BODY_MI_MASK_IN_SLOT, BODY_COUNT_IE, BODY_COUNT_IE_IN_SLOT, BODIES
+   BODY_COUNT_IN_SLOT, BODY_MI_MASK_IN_SLOT, BODY_COUNT_IE, BODY_COUNT_IE_IN_SLOT,
+   BODY_VI_CTRL, BODY_VI_CTRL_IN_SLOT, BODIES
 };
 static const char *const body_names[BODIES] = {
    "MTC0 Status", "MTC0 Status, VI taken", "MTC0 Count", "SW MI_INTR_MASK",
    "MTC0 Count in a delay slot", "SW MI_INTR_MASK in a delay slot",
-   "MTC0 Count, VI taken", "MTC0 Count in a slot, VI taken" };
+   "MTC0 Count, VI taken", "MTC0 Count in a slot, VI taken",
+   "SW VI_CTRL", "SW VI_CTRL in a delay slot" };
 
 /* Bodies that run with the VI interrupt enabled and so need its handler. */
 static int takes_vi(enum body b)
@@ -145,6 +150,7 @@ static void build(struct mips_program *p, enum body b)
    emit(p, mips_lui(T4, MI_BASE >> 16));
    emit_li(p, T5, STATUS_IE_MI);
    emit_li(p, GP, SCRATCH);
+   emit(p, mips_lui(T7, VI_BASE >> 16));
    if (takes_vi(b)) {
       emit(p, mips_ori(T6, R0, 0x80));           /* MI_INTR_MASK: set VI */
       emit(p, mips_sw(T6, 0xC, T4));
@@ -181,6 +187,16 @@ static void build(struct mips_program *p, enum body b)
       case BODY_MI_MASK_IN_SLOT:
          emit(p, mips_beq(R0, R0, 2));
          emit(p, mips_sw(R0, 0xC, T4));
+         emit(p, mips_addiu(S3, S3, 1));         /* jumped over */
+         break;
+      case BODY_VI_CTRL:                         /* presents the frame that is due */
+         emit(p, mips_sw(GP, 4, T7));
+         emit(p, mips_sw(R0, 0, T7));
+         break;
+      case BODY_VI_CTRL_IN_SLOT:
+         emit(p, mips_sw(GP, 4, T7));
+         emit(p, mips_beq(R0, R0, 2));
+         emit(p, mips_sw(R0, 0, T7));
          emit(p, mips_addiu(S3, S3, 1));         /* jumped over */
          break;
       default:

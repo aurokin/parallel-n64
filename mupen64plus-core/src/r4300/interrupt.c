@@ -116,6 +116,21 @@ void take_deferred_frame_end(void)
       force_interrupt_check();
 }
 
+int frame_can_end_after_store(void)
+{
+#ifdef NEW_DYNAREC
+   return r4300emu != CORE_DYNAREC;
+#else
+   return 1;
+#endif
+}
+
+void end_frame_after_store(void)
+{
+   frame_end_pending = 1;
+   take_deferred_frame_end();
+}
+
 void clear_deferred_frame_end(void)
 {
    frame_end_pending = 0;
@@ -1062,10 +1077,9 @@ take_first_event:
       case VI_INT:
          rdp_sync_clock(&g_dev.dp, g_cp0_regs[CP0_COUNT_REG]);
          remove_interrupt_event();
-         /* When a field ends the frame ends: the frontend gets control
+         /* A frame presented here ends here: the frontend gets control
           * below, or once the instruction (or branch) running this check has
-          * finished. With device time the VI's other event, an interrupt
-          * line, ends nothing. */
+          * finished. */
          if (vi_vertical_interrupt_event(&g_dev.vi))
             frame_end_pending = 1;
          /* At every event, whether or not it ends a frame: transfers must

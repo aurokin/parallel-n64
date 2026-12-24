@@ -349,6 +349,18 @@ int main(void)
     write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
     assert(pending == 0 && *ram_byte(IN) != 0xA5 && (si->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SI));
 
+    /* There the frontend is polled once for each frame it was given, before the
+     * first read: a pak check's further reads do not poll. */
+    {
+        const unsigned before = polls;
+        write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
+        assert(polls == before);
+        g_dev.vi.poll_due = 1;
+        write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
+        write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
+        assert(polls == before + 1);
+    }
+
     check_full_speed_load();
     return 0;
 }

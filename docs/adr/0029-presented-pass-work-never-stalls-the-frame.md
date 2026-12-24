@@ -272,3 +272,11 @@ Open: the long pack-on session at 4x under the automatic budget. It is not a
 gate for this amendment, which was decided without it, and it stays open
 after the amendment lands.
 
+## Amendment (2026-12-24): several workers, newest first
+
+Decoding uses half the hardware threads, one to four, instead of one worker.
+A job that a later frame still asks for goes before one that only an earlier
+frame did, so after a change of place the new place's textures are not queued
+behind the old one's; among equals the oldest goes first. A drain forgets the
+queued jobs and waits for those in flight. The summary appends `wait_ms_total`
+and `wait_ms_max`, the time from request to upload.

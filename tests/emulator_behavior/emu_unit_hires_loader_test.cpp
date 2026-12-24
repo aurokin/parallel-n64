@@ -1,5 +1,6 @@
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_loader.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -77,7 +78,7 @@ struct Rig
 	std::vector<uint32_t> decoded;
 	Loader loader;
 
-	Rig(uint32_t capacity, uint64_t budget, HiresLoadPolicy policy)
+	Rig(uint32_t capacity, uint64_t budget, HiresLoadPolicy policy, unsigned workers = 1)
 		: loader(status,
 		         { [this](uint32_t slot) { evicted.push_back(slot); },
 		           [this](uint32_t slot) { bound.push_back(slot); },
@@ -87,7 +88,7 @@ struct Rig
 				         return false;
 			         uploaded.push_back(slot);
 			         return true;
-		         })
+		         }, workers)
 	{
 		loader.reset(capacity, budget, policy);
 	}
@@ -233,6 +234,40 @@ void test_async_upload_budget_per_frame()
 	check(rig.uploaded == std::vector<uint32_t>({ 1, 2, 3, 4 }), "the first image of a frame is uploaded whatever its size");
 	check(rig.status.pending_frames_max == 3, "waiting frames are recorded per image");
 	gate.release();
+}
+
+// After a jump to another place the textures drawn now come before those only
+// the last place drew, however long those have waited.
+void test_async_decodes_what_is_drawn_now_first()
+{
+	Gate gate;
+	Rig rig(8, 0, HiresLoadPolicy::Async);
+	rig.request(1, 10, 0, true, &gate);
+	gate.wait_entered(1);
+	for (uint32_t key = 2; key <= 4; key++)
+		rig.request(key, 10, 0);
+	rig.request(5, 10, 3);
+	rig.loader.find(3, 3);
+	gate.release();
+	rig.pump_until(4, Unlimited, [&]() { return rig.uploaded.size() == 5; }, "everything asked for arrives");
+	check(rig.decoded == std::vector<uint32_t>({ 1, 3, 5, 2, 4 }), "newest wanted first, oldest request first among equals");
+}
+
+void test_several_workers()
+{
+	Gate gate;
+	Rig rig(8, 0, HiresLoadPolicy::Async, 3);
+	for (uint32_t key = 1; key <= 3; key++)
+		rig.request(key, 10, 0, true, &gate);
+	gate.wait_entered(3);
+	std::thread releaser([&]() {
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		gate.release();
+	});
+	rig.loader.drain();
+	releaser.join();
+	check(rig.decode_count() == 3 && rig.dropped.size() == 3 && rig.uploaded.empty(),
+	      "drain waits for every worker's decode and keeps none");
 }
 
 void test_async_pending_bytes_cap()
@@ -382,13 +417,17 @@ void test_resolution_is_independent_of_policy_and_timing()
 
 	const auto sync = run(Pace::Sync);
 	const auto prompt = run(Pace::AsyncPrompt);
-	const auto stalled = run(Pace::AsyncStalled);
+	auto stalled = run(Pace::AsyncStalled);
 
 	check(sync.resident_keys == std::set<uint32_t>({ 10, 11, 14, 16 }), "the script's settled images under sync");
 	check(prompt.resident_keys == sync.resident_keys && stalled.resident_keys == sync.resident_keys,
 	      "the settled resident set is the same under both policies and any worker pace");
-	check(prompt.decoded == sync.decoded && stalled.decoded == sync.decoded,
-	      "the same records are decoded, in the same order");
+	check(prompt.decoded == sync.decoded, "the same records are decoded, in the same order");
+	// A stalled worker takes the latest frame's jobs first.
+	std::sort(stalled.decoded.begin(), stalled.decoded.end());
+	auto any_order = sync.decoded;
+	std::sort(any_order.begin(), any_order.end());
+	check(stalled.decoded == any_order, "a stalled worker decodes the same records");
 	// A decode failure is known inside a sync request but only later under
 	// async, so compare the steps that do not ask for the failing key again.
 	for (size_t i = 0; i < script.size(); i++)
@@ -734,6 +773,8 @@ int main()
 	test_sync_loads_inside_the_request();
 	test_async_reservation_is_neither_bound_nor_evictable();
 	test_async_upload_budget_per_frame();
+	test_async_decodes_what_is_drawn_now_first();
+	test_several_workers();
 	test_async_pending_bytes_cap();
 	test_async_failures_release_and_suppress_retries();
 	test_drain_with_jobs_in_flight();

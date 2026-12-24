@@ -5,8 +5,8 @@
 // Loads hi-res replacement images off the thread that draws (ADR-0029).
 //
 // The drawing thread requests a key. A key it has not seen reserves a slot and
-// its bytes in the residency policy and queues a decode job for one worker
-// thread. The slot stays reserved, and out of every descriptor, until the
+// its bytes in the residency policy and queues a decode job for a few worker
+// threads. The slot stays reserved, and out of every descriptor, until the
 // drawing thread has uploaded the decoded image; only then is it resident.
 // The wait policy decides where the drawing thread spends that time:
 //
@@ -24,16 +24,21 @@
 // This header has no Vulkan dependency so the state machine can be unit tested.
 
 #include "rdp_hires_residency_policy.hpp"
-#include "worker_thread.hpp"
+#include "thread_id.hpp"
+#ifdef PARALLEL_RDP_SHADER_DIR
+#include "global_managers.hpp"
+#endif
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -57,6 +62,13 @@ constexpr uint64_t HiresPendingBytesCap = 256ull * 1024 * 1024;
 // Mip-chain bytes pump() uploads per frame under Async. The first image of a
 // frame is uploaded whatever its size.
 constexpr uint64_t HiresUploadBytesPerFrame = 8ull * 1024 * 1024;
+
+// Decode threads. The emulation and command threads and the driver's own keep
+// theirs; past four, uploads and not decodes set the pace.
+inline unsigned hires_worker_count(unsigned hardware_threads)
+{
+	return std::max(1u, std::min(4u, hardware_threads / 2));
+}
 
 // PARALLEL_RDP_HIRES_LOAD. Unset or unrecognized text keeps the fallback.
 inline HiresLoadPolicy parse_hires_load_policy(const char *text, HiresLoadPolicy fallback)
@@ -147,8 +159,9 @@ template <typename Key, typename KeyHash, typename Image>
 class HiresLoader
 {
 public:
-	// Runs on the worker thread. It must own everything it reads: nothing the
-	// emulated machine or the drawing thread can change while the job waits.
+	// Runs on a worker thread, beside other decodes. It must own everything it
+	// reads: nothing the emulated machine or the drawing thread can change while
+	// the job waits.
 	using Decode = std::function<bool(Image &)>;
 	// Creates the GPU image for a slot and points its descriptor at it.
 	using Upload = std::function<bool(uint32_t slot, Image &image)>;
@@ -164,14 +177,21 @@ public:
 		bool reserved_now;
 	};
 
-	HiresLoader(HiresResidencyStatus &status_, HiresLoaderHost host_, Upload upload_)
-		: status(status_), host(std::move(host_)), upload(std::move(upload_))
+	HiresLoader(HiresResidencyStatus &status_, HiresLoaderHost host_, Upload upload_, unsigned worker_count_ = 1)
+		: status(status_), host(std::move(host_)), upload(std::move(upload_)), worker_count(worker_count_)
 	{
 	}
 
 	~HiresLoader()
 	{
 		abandon_jobs();
+		{
+			std::lock_guard<std::mutex> holder{lock};
+			stopping = true;
+		}
+		job_queued.notify_all();
+		for (auto &worker : workers)
+			worker.join();
 	}
 
 	// Forgets every key. The owner releases resident images itself.
@@ -205,13 +225,13 @@ public:
 		if (itr == slot_by_key.end())
 			return HiresInvalidSlot;
 		residency.touch(itr->second, frame);
+		want(itr->second, frame);
 		return itr->second;
 	}
 
 	// `bytes` is the image's full mip-chain size; zero refuses the key for good.
 	Request request(const Key &key, uint64_t bytes, uint64_t frame, Decode decode)
 	{
-		// An empty function is the worker's stop signal.
 		assert(decode);
 		const uint32_t known = find(key, frame);
 		if (known != HiresInvalidSlot)
@@ -248,7 +268,8 @@ public:
 		const uint32_t slot = admission.slot;
 		slots[slot].key = key;
 		slots[slot].state = State::Queued;
-		slots[slot].requested_frame = frame;
+		slots[slot].requested_frame = slots[slot].wanted_frame = frame;
+		slots[slot].requested_at = std::chrono::steady_clock::now();
 		slot_by_key.emplace(key, slot);
 		pending += bytes;
 		push_job(slot, std::move(decode));
@@ -291,6 +312,9 @@ private:
 		Key key = {};
 		State state = State::Free;
 		uint64_t requested_frame = 0;
+		// Last frame a draw asked for the key while its job was queued.
+		uint64_t wanted_frame = 0;
+		std::chrono::steady_clock::time_point requested_at;
 		Image image = {};
 	};
 
@@ -298,69 +322,96 @@ private:
 	{
 		Decode decode;
 		Image image = {};
-		uint64_t epoch = 0;
 		uint32_t slot = 0;
+		uint64_t wanted_frame = 0;
 		double decode_ms = 0;
 		bool decoded = false;
 	};
 
-	struct Executor
+	// Runs on each worker. What the latest frame drew is decoded first: a job no
+	// draw has asked for since is off the screen, and waits behind the others.
+	// Among jobs wanted by the same frame the oldest goes first.
+	void work()
 	{
-		HiresLoader *loader;
-
-		bool is_sentinel(const Job &job) const { return !job.decode; }
-
-		void perform_work(Job &job) const
+		// Avoid benign errors in logging; the index itself is not used.
+		Util::register_thread_index(0);
+		std::unique_lock<std::mutex> holder{lock};
+		for (;;)
 		{
-			// A drain has already dropped this job's reservation.
-			if (job.epoch != loader->epoch.load(std::memory_order_acquire))
+			job_queued.wait(holder, [this]() { return stopping || !queued.empty(); });
+			if (stopping)
 				return;
+			auto next = std::max_element(queued.begin(), queued.end(), [](const Job &a, const Job &b) {
+				return a.wanted_frame < b.wanted_frame;
+			});
+			Job job = std::move(*next);
+			queued.erase(next);
+			holder.unlock();
 			const auto start = std::chrono::steady_clock::now();
 			job.decoded = job.decode(job.image);
+			job.decode = nullptr;
 			job.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+			holder.lock();
+			finished.push_back(std::move(job));
+			job_finished.notify_one();
 		}
-
-		void notify_work_locked(Job &job) const
-		{
-			loader->finished.push_back(std::move(job));
-		}
-	};
+	}
 
 	void push_job(uint32_t slot, Decode decode)
 	{
-		if (!worker)
+		while (workers.size() < worker_count)
 		{
 #ifdef PARALLEL_RDP_SHADER_DIR
-			worker.reset(new WorkerThread<Job, Executor>(Granite::Global::create_thread_context(), Executor{ this }));
+			std::shared_ptr<Granite::Global::GlobalManagersHandle> globals(
+				new Granite::Global::GlobalManagersHandle(Granite::Global::create_thread_context()));
+			workers.emplace_back([this, globals]() {
+				Granite::Global::set_thread_context(**globals);
+				globals->reset();
+				work();
+			});
 #else
-			worker.reset(new WorkerThread<Job, Executor>(Executor{ this }));
+			workers.emplace_back([this]() { work(); });
 #endif
 		}
 		Job job;
 		job.decode = std::move(decode);
-		job.epoch = epoch.load(std::memory_order_relaxed);
 		job.slot = slot;
+		job.wanted_frame = slots[slot].wanted_frame;
 		outstanding++;
-		worker->push(std::move(job));
+		{
+			std::lock_guard<std::mutex> holder{lock};
+			queued.push_back(std::move(job));
+		}
+		job_queued.notify_one();
 	}
 
-	// Takes the jobs the worker has finished. `block` waits for at least one.
+	// A draw asked again for a key whose job may still be queued.
+	void want(uint32_t slot, uint64_t frame)
+	{
+		if (slots[slot].state != State::Queued || slots[slot].wanted_frame == frame)
+			return;
+		slots[slot].wanted_frame = frame;
+		std::lock_guard<std::mutex> holder{lock};
+		for (auto &job : queued)
+			if (job.slot == slot)
+				job.wanted_frame = frame;
+	}
+
+	// Takes the jobs the workers have finished. `block` waits for at least one.
 	void collect(bool block)
 	{
 		if (!outstanding)
 			return;
 		std::vector<Job> done;
-		// WorkerThread::wait runs the predicate under the lock that guards `finished`.
-		worker->wait([&]() {
+		{
+			std::unique_lock<std::mutex> holder{lock};
+			if (block)
+				job_finished.wait(holder, [this]() { return !finished.empty(); });
 			done.swap(finished);
-			return !block || !done.empty();
-		});
+		}
 		outstanding -= done.size();
-		const uint64_t current = epoch.load(std::memory_order_relaxed);
 		for (auto &job : done)
 		{
-			if (job.epoch != current)
-				continue;
 			status.load_ms_worker += job.decode_ms;
 			if (!job.decoded)
 			{
@@ -401,6 +452,10 @@ private:
 			status.upload_bytes += bytes;
 			status.high_water_bytes = std::max(status.high_water_bytes, residency.resident_bytes);
 			status.pending_frames_max = std::max(status.pending_frames_max, frame - slots[slot].requested_frame);
+			const double waited = std::chrono::duration<double, std::milli>(
+				std::chrono::steady_clock::now() - slots[slot].requested_at).count();
+			status.wait_ms_total += waited;
+			status.wait_ms_max = std::max(status.wait_ms_max, waited);
 			host.resident(slot);
 		}
 	}
@@ -417,21 +472,17 @@ private:
 		host.dropped(slot);
 	}
 
-	// Lets queued jobs return without decoding and waits for the one in flight.
+	// Forgets the queued jobs and waits for the ones in flight.
 	void abandon_jobs()
 	{
 		if (!outstanding)
 			return;
-		epoch.fetch_add(1, std::memory_order_release);
-		while (outstanding)
-		{
-			std::vector<Job> done;
-			worker->wait([&]() {
-				done.swap(finished);
-				return !done.empty();
-			});
-			outstanding -= done.size();
-		}
+		std::unique_lock<std::mutex> holder{lock};
+		outstanding -= queued.size();
+		queued.clear();
+		job_finished.wait(holder, [this]() { return finished.size() == outstanding; });
+		finished.clear();
+		outstanding = 0;
 	}
 
 	HiresResidencyStatus &status;
@@ -449,14 +500,15 @@ private:
 	std::deque<uint32_t> ready;
 	// Reserved mip-chain bytes that are not resident yet.
 	uint64_t pending = 0;
-	// Jobs pushed whose result has not been collected.
+	// Jobs pushed whose result has not been collected. Drawing thread only.
 	size_t outstanding = 0;
-	// Advanced by a drain; a job from an earlier epoch is stale.
-	std::atomic<uint64_t> epoch{0};
-	// Guarded by the worker's result lock (see collect()).
-	std::vector<Job> finished;
-	// Declared last: its destructor joins the thread that uses the members above.
-	std::unique_ptr<WorkerThread<Job, Executor>> worker;
+	const unsigned worker_count;
+	std::vector<std::thread> workers;
+	// Guards the four members below it.
+	std::mutex lock;
+	std::condition_variable job_queued, job_finished;
+	std::vector<Job> queued, finished;
+	bool stopping = false;
 };
 }
 }

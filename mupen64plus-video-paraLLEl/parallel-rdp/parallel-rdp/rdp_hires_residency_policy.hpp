@@ -222,8 +222,10 @@ struct HiresResidencyStatus
 	// Frames that were not settled (HiresSettleTracker): a draw in them may
 	// have shown the game's texture where Sync shows a replacement.
 	uint64_t unsettled_frames = 0;
+	// Time from the first request to the upload, over all uploads.
+	double wait_ms_total = 0, wait_ms_max = 0;
 	// Time the drawing thread spent loading: the whole load when it waits,
-	// reservation and upload otherwise. load_ms_worker is the worker's decode time.
+	// reservation and upload otherwise. load_ms_worker sums the workers' decodes.
 	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0, load_ms_worker = 0;
 };
 }

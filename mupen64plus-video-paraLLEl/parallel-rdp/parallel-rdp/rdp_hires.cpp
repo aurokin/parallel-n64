@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace RDP
 {
@@ -273,7 +274,8 @@ HiresReplacement::HiresReplacement(TileInfo (&tiles_)[Limits::MaxNumTiles])
 	               { [this](uint32_t slot) { evict_hires_slot(slot); },
 	                 [this](uint32_t slot) { bind_hires_slot(slot); },
 	                 [this](uint32_t slot) { drop_hires_slot(slot); } },
-	               [this](uint32_t slot, HiresDecodedImage &decoded) { return upload_hires_slot(slot, decoded); })
+	               [this](uint32_t slot, HiresDecodedImage &decoded) { return upload_hires_slot(slot, decoded); },
+	               detail::hires_worker_count(std::thread::hardware_concurrency()))
 {
 }
 
@@ -387,6 +389,7 @@ void HiresReplacement::begin_frame()
 		const uint64_t start = Util::get_current_time_nsecs();
 		const auto settle = hires_settle.boundary(hires_loader.residency_policy().reserved_count != 0);
 		hires_loader.pump(hires_frame, hires_upload_bytes_per_frame);
+		submit_hires_uploads();
 		account_hires_load_time(start);
 		if (!settle.settled)
 			hires_residency_status.unsettled_frames++;
@@ -520,6 +523,12 @@ bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, 
 }
 
 // Drawing-thread side of a load: the staging copy and the descriptor write.
+//
+// The copy is recorded, not submitted: a frame's uploads go out together
+// (submit_hires_uploads). They use the queue that samples them, so the order
+// of submissions and one barrier are all the synchronisation they need. A
+// submission of its own per image, with semaphores to other queues, cost the
+// drawing thread more than the copy.
 bool HiresReplacement::upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded)
 {
 	std::vector<Vulkan::ImageInitialData> initial(decoded.levels.size());
@@ -535,15 +544,33 @@ bool HiresReplacement::upload_hires_slot(uint32_t slot, HiresDecodedImage &decod
 
 	auto info = Vulkan::ImageCreateInfo::immutable_2d_image(decoded.width, decoded.height, VK_FORMAT_R8G8B8A8_UNORM, false);
 	info.levels = unsigned(decoded.levels.size());
-	// The RDP samples on AsyncCompute; sharing also makes Granite wait for the upload and layout transition.
-	info.misc |= Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_GRAPHICS_BIT |
-	             Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_ASYNC_COMPUTE_BIT;
-	auto image = device->create_image(info, initial.data());
+	info.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+	info.misc |= Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_ASYNC_COMPUTE_BIT;
+	info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	const auto staging = device->create_image_staging_buffer(info, initial.data());
+	auto image = staging.buffer ? device->create_image(info) : Vulkan::ImageHandle();
 	if (!image)
 		return false;
+	if (!hires_upload_cmd)
+		hires_upload_cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+	hires_upload_cmd->image_barrier(*image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	                                VK_PIPELINE_STAGE_NONE, 0,
+	                                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+	hires_upload_cmd->copy_buffer_to_image(*image, *staging.buffer, staging.blits.size(), staging.blits.data());
+	hires_upload_cmd->image_barrier(*image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+	                                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 	hires_resources.bindless_pool->set_texture(slot, image->get_view());
 	hires_resources.images[slot].image = std::move(image);
 	return true;
+}
+
+// Before any draw that can sample the images is submitted.
+void HiresReplacement::submit_hires_uploads()
+{
+	if (hires_upload_cmd)
+		device->submit(hires_upload_cmd);
+	hires_upload_cmd.reset();
 }
 
 void HiresReplacement::configure_loading()
@@ -667,7 +694,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	// resident_bytes includes reservations; `pending` counts them. Fields after
 	// heap_budget were added with the loader's wait policies (ADR-0029);
 	// unsettled_frames is always zero under sync.
-	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu.\n",
+	LOGI("Hi-res residency summary%s: mode=%s budget=%llu resident=%u resident_bytes=%llu high_water_bytes=%llu uploads=%llu upload_bytes=%llu evictions=%llu refused_saturated=%llu refused_too_large=%llu refused_no_slot=%llu decode_failures=%llu upload_failures=%llu load_ms_total=%.3f load_ms_max_frame=%.3f heap_usage=%llu heap_budget=%llu pending=%u refused_deferred=%llu pending_frames_max=%llu load_ms_worker=%.3f unsettled_frames=%llu wait_ms_total=%.3f wait_ms_max=%.3f.\n",
 	     label, detail::hires_load_policy_name(hires_loader.load_policy()),
 	     (unsigned long long)r.budget, residency.resident_count,
 	     (unsigned long long)residency.resident_bytes, (unsigned long long)r.high_water_bytes,
@@ -677,7 +704,8 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     r.load_ms_total, r.load_ms_max_frame,
 	     (unsigned long long)heap.heapUsage[hires_heap_index], (unsigned long long)heap.heapBudget[hires_heap_index],
 	     residency.reserved_count, (unsigned long long)r.refused_deferred,
-	     (unsigned long long)r.pending_frames_max, r.load_ms_worker, (unsigned long long)r.unsettled_frames);
+	     (unsigned long long)r.pending_frames_max, r.load_ms_worker, (unsigned long long)r.unsettled_frames,
+	     r.wait_ms_total, r.wait_ms_max);
 	uint64_t strong_computations = 0, strong_memo_hits = 0;
 	for (const auto &memo : hires_strong_memo)
 	{
@@ -1803,6 +1831,8 @@ bool HiresReplacement::load_hires_descriptor(const HiresKey &key, ReplacementMet
 				       replacement.meta.repl_w == repl_w && replacement.meta.repl_h == repl_h &&
 				       build_hires_decoded_image(replacement, decoded);
 			});
+		// Under the sync policy the request has uploaded the image.
+		submit_hires_uploads();
 		account_hires_load_time(start);
 		slot = request.slot;
 		if (!detail::hires_descriptor_index_valid(slot))

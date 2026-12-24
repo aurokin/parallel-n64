@@ -37,6 +37,7 @@
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
+ * --bjit-warm-up N interprets code the first N times it is met,
  * --bjit-no-verify stops it re-checking a block's source before each run,
  * so that only its invalidation keeps blocks current. With the check on, a
  * block found stale is a failure too: something wrote code unreported.
@@ -175,7 +176,7 @@ static uint64_t exception_counts[32];
 static uint64_t interrupt_count, instructions_run;
 /* Measured: 0.9% where the cost model has uncached lines, 12% with --rare,
  * which sets watch addresses and runs everything interpreted while they are
- * set, else below 0.2%. */
+ * set, else below 0.2%. What the warm-up interprets is not counted. */
 #define RDRAM_STEPS_PERCENT (rare_items ? 20u : 2u)
 static uint64_t end_stop, end_watchdog, end_limit, end_other;
 
@@ -2303,6 +2304,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--trace")) trace_cases = 1;
       else if (!strcmp(argv[a], "--bjit-threaded")) bjit_config.native = 0;
       else if (!strcmp(argv[a], "--bjit-no-verify")) bjit_config.verify = 0;
+      else if (!strcmp(argv[a], "--bjit-warm-up") && a + 1 < argc) bjit_config.warm_up = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--cpu-time") && a + 1 < argc) cpu_time_setting = argv[++a];
       else if (!strcmp(argv[a], "--cpu-bus")) cpu_bus = 1;
@@ -2379,9 +2381,10 @@ int main(int argc, char **argv)
                 cpu_harness_hung ? "ran over the time limit (CPU_HARNESS_ALARM)" : "crashed");
          continue;
       }
-      /* Only the three boot steps should be outside blocks here. A
-       * silent fallback would pass every state comparison. */
-      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT
+      /* Only the three boot steps should be outside blocks here, unless code
+       * is interpreted first. A silent fallback would pass every state
+       * comparison. */
+      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT && !bjit_config.warm_up
             && bjit_stats.interpreter_steps - outside > 3)
       {
          fprintf(stderr, "cartridge code fell back at seed %" PRIu64 "\n", seed + i);

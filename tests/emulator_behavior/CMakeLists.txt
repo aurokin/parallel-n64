@@ -2287,6 +2287,12 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0)
+  # Interpreted until it has been met twice, as short programs need it to
+  # have both; the emulator waits longer (BJIT_WARM_UP).
+  add_test(NAME emu.unit.cpu_engine_fuzz_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-warm-up 2 --seed 700001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-warm-up 2 --seed 0)
   # The same cases through the interpreter, and with host code that does not
   # chain (0xbfbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
   # keeps mapped blocks current.
@@ -2296,6 +2302,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0xbfbf --seed 0)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
+    emu.unit.cpu_engine_fuzz_warm_up emu.unit.cpu_engine_fuzz_mapped_warm_up
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit emu.unit.cpu_engine_fuzz_wide
     emu.unit.cpu_engine_fuzz_rare emu.unit.cpu_engine_fuzz_cached_rare
     emu.unit.cpu_engine_fuzz_cached emu.unit.cpu_engine_fuzz_cached_wide emu.unit.cpu_engine_fuzz_cached_branch_in_slot
@@ -2322,12 +2329,17 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --cpu-time 1 --seed 200001 --count 300)
   add_test(NAME emu.unit.cpu_time_fuzz_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --seed 0)
+  add_test(NAME emu.unit.cpu_time_fuzz_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --bjit-warm-up 2 --seed 800001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_mapped_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --bjit-warm-up 2 --seed 0)
   # With a bus model attached (cpu_time_bus_wait): both report every access.
   add_test(NAME emu.unit.cpu_time_fuzz_bus
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 400001 --count 1000)
   add_test(NAME emu.unit.cpu_time_fuzz_bus_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --seed 0)
   set_tests_properties(emu.unit.cpu_time_fuzz_bus emu.unit.cpu_time_fuzz_bus_mapped
+    emu.unit.cpu_time_fuzz_warm_up emu.unit.cpu_time_fuzz_mapped_warm_up
     emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
     emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
     emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped

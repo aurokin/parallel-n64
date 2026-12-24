@@ -69,6 +69,17 @@ static enum audio_idle_mode idle_mode = AUDIO_IDLE_HOLD;
 static float idle_held[2];
 static float idle_decay;
 
+/* A loaded state goes on with sound that has nothing to do with what was
+ * heard last. The step between them would be a click, so what comes after the
+ * load starts at the last level heard and moves to its own within LOAD_RAMP_MS.
+ * The ramp then ends exactly: a frontend that loads a state every frame
+ * (run-ahead) hears nothing of it in the next one. */
+enum { LOAD_RAMP_MS = 5 };
+static float heard[2];         /* the last level given to the resampler */
+static float ramp_offset[2];
+static size_t ramp_length, ramp_left;
+static int ramp_pending;       /* a state was loaded, nothing played since */
+
 void deinit_audio_libretro(void)
 {
    if (resampler && resampler_audio_data)
@@ -85,6 +96,19 @@ void deinit_audio_libretro(void)
       free(audio_out_buffer_float);
       free(audio_out_buffer_s16);
    }
+}
+
+static void set_idle_decay(void)
+{
+   idle_decay = (float)exp(-1.0 / (GameFreq * 0.003));
+}
+
+static void reset_levels(void)
+{
+   idle_held[0] = idle_held[1] = 0.0f;
+   set_idle_decay();
+   ramp_pending = 0;
+   ramp_left    = 0;
 }
 
 void init_audio_libretro(unsigned max_audio_frames)
@@ -106,12 +130,8 @@ void init_audio_libretro(unsigned max_audio_frames)
 
    convert_s16_to_float_init_simd();
 
-   audio_idle_reset_libretro();
-}
-
-static void set_idle_decay(void)
-{
-   idle_decay = (float)exp(-1.0 / (GameFreq * 0.003));
+   reset_levels();
+   heard[0] = heard[1] = 0.0f;
 }
 
 /* The AI plays 16-bit samples whatever AI_BITRATE holds: the register only
@@ -144,12 +164,37 @@ static void to_s16(int16_t *out, const float *in, size_t samples)
    }
 }
 
+static void apply_load_ramp(float *samples, size_t frames)
+{
+   size_t i;
+
+   if (frames == 0)
+      return;
+   if (ramp_pending)
+   {
+      ramp_pending   = 0;
+      ramp_offset[0] = heard[0] - samples[0];
+      ramp_offset[1] = heard[1] - samples[1];
+      ramp_length    = ramp_left = (size_t)GameFreq * LOAD_RAMP_MS / 1000;
+   }
+   for (i = 0; i < frames && ramp_left != 0; i++, ramp_left--)
+   {
+      const float share = (float)ramp_left / (float)ramp_length;
+      samples[i * 2]     += ramp_offset[0] * share;
+      samples[i * 2 + 1] += ramp_offset[1] * share;
+   }
+   heard[0] = samples[frames * 2 - 2];
+   heard[1] = samples[frames * 2 - 1];
+}
+
 /* Resamples the `frames` guest frames in audio_in_buffer_float (at most
  * max_input_frames()) to 44.1 kHz and gives them to the frontend. */
 static void resample_and_send(size_t frames)
 {
    struct resampler_data data = {0};
    int16_t *out;
+
+   apply_load_ramp(audio_in_buffer_float, frames);
 
    data.data_in      = audio_in_buffer_float;
    data.data_out     = audio_out_buffer_float;
@@ -208,10 +253,10 @@ void audio_idle_set_mode(enum audio_idle_mode mode)
    idle_mode = mode;
 }
 
-void audio_idle_reset_libretro(void)
+void audio_state_loaded_libretro(void)
 {
-   idle_held[0] = idle_held[1] = 0.0f;
-   set_idle_decay();
+   reset_levels();
+   ramp_pending = 1;
 }
 
 /* `frames` guest frames passed with no buffer playing. */

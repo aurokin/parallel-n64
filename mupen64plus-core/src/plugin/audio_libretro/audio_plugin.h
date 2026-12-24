@@ -40,7 +40,7 @@ enum audio_idle_mode
    AUDIO_IDLE_OFF       /* nothing: the stream is shorter than machine time */
 };
 void audio_idle_set_mode(enum audio_idle_mode mode);
-/* Forgets the held level (content load, state load). */
-void audio_idle_reset_libretro(void);
+/* A state was loaded: what plays next starts from the last level heard. */
+void audio_state_loaded_libretro(void);
 
 #endif

@@ -1644,7 +1644,7 @@ bool retro_unserialize(const void * data, size_t size)
     if (!savestates_load_m64p(data, size))
        return false;
 #endif
-    audio_idle_reset_libretro();
+    audio_state_loaded_libretro();
     audio_record('L', 0, 0, NULL, 0);
     {
         /* Rumble is latched frontend state, outside the savestate. */

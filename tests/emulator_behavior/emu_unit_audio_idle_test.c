@@ -151,6 +151,32 @@ int main(void)
    assert(memcmp(ram_before, ram, sizeof(ram)) == 0);
    assert(abs(last(0, 0) - 8000) < 16 && abs(last(0, 1) + 4000) < 16);
 
+   /* A loaded state's sound starts from the level heard last, whether a buffer
+    * or a gap comes first, and is untouched after a frame (run-ahead loads one
+    * every frame). The step without this is 32,000. */
+   for (i = 0; i < 2; i++)
+   {
+      int step = 0, channel;
+      start(AUDIO_IDLE_HOLD);
+      hand_over(2048, 16000, -16000);
+      at = kept_frames;
+      audio_state_loaded_libretro();
+      if (i)
+         idle(2048);
+      else
+         hand_over(2048, -16000, 16000);
+      for (; at < kept_frames; at++)
+         for (channel = 0; channel < 2; channel++)
+         {
+            const int now = kept[at % KEEP * 2 + channel], before = kept[(at - 1) % KEEP * 2 + channel];
+            step = abs(now - before) > step ? abs(now - before) : step;
+         }
+      printf("load before a %s: largest step %d\n", i ? "gap" : "buffer", step);
+      assert(step < 400);
+      for (at = 0; at < 2048 * 441 / 320 - 735; at++)
+         assert(abs(last(at, 0) - (i ? 0 : -16000)) <= 1 && abs(last(at, 1) - (i ? 0 : 16000)) <= 1);
+   }
+
    /* Any rate leaves room for input, and a frontend that takes nothing does
     * not hold the core. */
    set_audio_format_via_libretro(&g_dev.ai, 0, 16);

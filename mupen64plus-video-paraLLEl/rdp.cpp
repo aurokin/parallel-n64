@@ -89,8 +89,14 @@ static void wait_accepted_commands(uint64_t timeline)
 		frontend->wait_for_timeline(timeline);
 }
 
+static void accepted_commands_released()
+{
+	if (frontend)
+		frontend->release_scanout_memory();
+}
+
 static const rdram_guard_renderer guard_renderer = {
-	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands,
+	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands, accepted_commands_released,
 };
 
 static void apply_pending_renderer_state()
@@ -922,12 +928,15 @@ void complete_frame()
 	ScanoutOptions opts = detail::make_scanout_options(
 			vi_aa, vi_scale, dither_filter, divot_filter, gamma_dither, interlacing, downscaling_steps, overscan);
 	// The GPU reads the scanned-out image after this returns. Later RDRAM
-	// writers wait for it as they do for a command's input.
+	// writers wait for it as they do for a command's input, which also tells
+	// the VI that a repeated frame's memory is unchanged.
 	if (rdram_guard_enabled())
 	{
 		unsigned offset = 0, length = 0;
 		frontend->scanout_memory_range(offset, length);
 		rdram_guard_mark(offset & ~7u, length + (offset & 7u));
+		if (rdram_guard_holds_cpu_writes())
+			frontend->hold_scanout_memory(offset & ~7u, (length + (offset & 7u) + 7u) & ~7u);
 	}
 	auto image = frontend->scanout(opts);
 	unsigned index = vulkan->get_sync_index(vulkan->handle);

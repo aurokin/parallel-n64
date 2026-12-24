@@ -21,7 +21,10 @@
 //   two fields half a line apart, and the 1x weave); gamma-dither noise, on
 //   and masked off by the option; a hidden RDRAM load; a VI state restore;
 //   a scanout while the GPU write to the range may still be in flight; a
-//   title that never repeats a frame (60 Hz double buffering) stops copying.
+//   title that never repeats a frame (60 Hz double buffering) stops copying;
+//   a scanned range the caller holds unwritten (the RDRAM guard): reused with
+//   the GPU write still in flight, and compared with the bytes as they were
+//   when the caller let go.
 // The in-flight step runs in rounds (VI_REUSE_ROUNDS, default 8), each drawing
 // another colour: each renderer's scanout taken before the wait must equal
 // its scanout after it, and after the wait the two renderers' host RDRAM must
@@ -278,7 +281,8 @@ public:
 	// Scans both out as the core does (a timeline signal, then the scanout),
 	// checks the images agree and the reusing renderer did what was expected.
 	// Returns the images, the reusing renderer's first.
-	Images scan(const Registers &regs, const ScanoutOptions &opts, Expect expect, const std::string &what)
+	Images scan(const Registers &regs, const ScanoutOptions &opts, Expect expect, const std::string &what,
+	            bool held = false)
 	{
 		Images images;
 		CommandProcessor::Statistics before[2], after[2];
@@ -290,6 +294,13 @@ public:
 			for (unsigned r = 0; r < unsigned(VIRegister::Count); r++)
 				cp.set_vi_register(VIRegister(r), regs.r[r]);
 			cp.signal_timeline();
+			if (held)
+			{
+				unsigned offset = 0, length = 0;
+				cp.scanout_memory_range(offset, length);
+				// Whole doublewords, as the core marks them.
+				cp.hold_scanout_memory(offset & ~7u, (length + (offset & 7u) + 7u) & ~7u);
+			}
 			cp.scanout_sync(images[i].pixels, images[i].width, images[i].height, opts);
 			after[i] = cp.get_statistics();
 		}
@@ -479,6 +490,90 @@ void run_progressive(Devices &devices, unsigned k)
 	fflush(stdout);
 }
 
+// The caller holds the scanned range, as the core's RDRAM guard does: no CPU
+// write reaches it between a held scanout and the release.
+void run_held(Devices &devices, unsigned k)
+{
+	Rig rig(devices, k, "held");
+	if (!rig.ok)
+		return;
+	draw_scene(rig);
+	const auto opts = core_options();
+	const Registers a = lan1(FB_A), b = lan1(FB_B);
+	const auto release = [&](bool wait = true) {
+		rig.both([](CommandProcessor &, uint8_t *) {}, wait);
+		rig.both([](CommandProcessor &cp, uint8_t *) { cp.release_scanout_memory(); }, false);
+	};
+	const uint32_t word = FB_A + (120 * WIDTH + 160) * 2;
+
+	// No copy exists yet, and none is needed.
+	rig.scan(a, opts, Expect::Drawn, "first scanout", true);
+	rig.scan(a, opts, Expect::Reused, "first repeat", true);
+	for (unsigned round = 0; round < rounds; round++)
+	{
+		const std::string r = " (round " + std::to_string(round) + ")";
+		const uint32_t g = (0x20 + 5 * round) & 0xff;
+		const auto redraw = [&](uint32_t blue) {
+			rig.both([&](CommandProcessor &cp, uint8_t *) { draw(cp, FB_A, WIDTH, 0, ROWS, 0x200000, 0x7000, g, blue); },
+			         false);
+		};
+		// The write may still be in flight at the scanout and its repeats.
+		redraw(0x10);
+		rig.scan(a, opts, Expect::GpuWritten, "GPU write, not waited for" + r, true);
+		rig.scan(a, opts, Expect::Reused, "repeat in flight" + r, true);
+		rig.scan(a, opts, Expect::Reused, "second repeat in flight" + r, true);
+		release();
+		rig.scan(a, opts, Expect::Reused, "released, unchanged" + r);
+
+		// The CPU writes only after the release.
+		redraw(0x30);
+		rig.scan(a, opts, Expect::GpuWritten, "second GPU write" + r, true);
+		release();
+		cpu_write(rig, word, 0xf801f801u + round);
+		rig.scan(a, opts, Expect::CpuWritten, "CPU write after the release" + r, true);
+		release();
+
+		// The GPU writes the range again while it is held, before or after
+		// the release looks.
+		rig.scan(a, opts, Expect::Reused, "settle" + r, true);
+		redraw(0x50);
+		rig.scan(a, opts, Expect::GpuWritten, "GPU write while held" + r, true);
+		redraw(0x70);
+		release();
+		rig.scan(a, opts, Expect::GpuWritten, "GPU write while held, then released" + r, true);
+
+		// Released too early: whatever is decided, the images agree.
+		redraw(0x90);
+		rig.scan(a, opts, Expect::GpuWritten, "third GPU write" + r, true);
+		release(false);
+		rig.scan(a, opts, Expect::Any, "released before the write landed" + r);
+		release();
+	}
+
+	// The promise covers one scanout, and only one that lies inside it.
+	rig.scan(b, opts, Expect::Drawn, "swap, held", true);
+	rig.scan(a, opts, Expect::Drawn, "swap, not held");
+	cpu_write(rig, word, 0x12341234u);
+	rig.scan(a, opts, Expect::CpuWritten, "CPU write, not held");
+	rig.both([](CommandProcessor &cp, uint8_t *) { cp.hold_scanout_memory(FB_B, FB_BYTES); }, false);
+	rig.scan(b, opts, Expect::Drawn, "range not covered by the promise");
+	cpu_write(rig, FB_B + (4 * WIDTH + 160) * 2, 0x43214321u);
+	rig.scan(b, opts, Expect::CpuWritten, "CPU write, range not covered");
+
+	// A title that never repeats takes no copies at the release either.
+	for (unsigned i = 0; i < 24; i++)
+	{
+		rig.scan((i & 1) ? b : a, opts, Expect::Drawn, "60 Hz swap " + std::to_string(i), true);
+		release();
+	}
+	rig.scan(b, opts, Expect::Cold, "first repeat after 60 Hz, released", true);
+	release();
+	rig.scan(b, opts, Expect::Reused, "second repeat after 60 Hz, released", true);
+
+	printf("held %ux: checked, %llu reused\n", k, (unsigned long long)rig.total_reused);
+	fflush(stdout);
+}
+
 void run_noise(Devices &devices, unsigned k)
 {
 	Rig rig(devices, k, "noise");
@@ -591,7 +686,7 @@ int main()
 	// Each case's two renderers are gone when it returns, but a device frees
 	// their memory only once it is idle; wait, so cases do not pile up.
 	for (unsigned k : factors)
-		for (auto run : { run_progressive, run_noise, run_serrated })
+		for (auto run : { run_progressive, run_held, run_noise, run_serrated })
 		{
 			run(devices, k);
 			for (Vulkan::Device *device : devices)

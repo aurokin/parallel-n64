@@ -235,6 +235,9 @@ public:
 	// The RDRAM the next scanout reads with the VI registers set so far. The
 	// offset may lie before RDRAM (huge, unsigned); the reads wrap.
 	void scanout_memory_range(unsigned &offset, unsigned &length) const { vi.scanout_memory_range(offset, length); }
+	// VideoInterface::hold_scanout_memory and release_scanout_memory.
+	void hold_scanout_memory(unsigned offset, unsigned length) { vi.hold_scanout_memory(offset, length); }
+	void release_scanout_memory() { vi.release_scanout_memory(); }
 	void scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height, const ScanoutOptions &opts = {});
 	void scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
 

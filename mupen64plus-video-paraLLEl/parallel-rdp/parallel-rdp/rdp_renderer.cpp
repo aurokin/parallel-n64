@@ -910,6 +910,11 @@ RdramWriteLog::Overlap Renderer::query_rdram_writes(uint32_t begin, uint32_t end
 	return rdram_writes.query(begin, end, since);
 }
 
+bool Renderer::rdram_writes_landed(uint64_t tag) const
+{
+	return processor.timeline_reached(tag);
+}
+
 void Renderer::retire_rdram_writes()
 {
 	std::lock_guard<std::mutex> holder{rdram_writes_lock};

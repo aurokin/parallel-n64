@@ -158,6 +158,15 @@ public:
 		uint64_t cold = 0;        // inputs matched and no GPU write, but no copy was kept
 	};
 	const ReuseStatistics &get_reuse_statistics() const { return reuse_stats; }
+	// Promises, for the next scanout() only, that nothing but the GPU writes
+	// RDRAM bytes [offset, offset + length) until release_scanout_memory().
+	// Reuse then needs no copy of the range while the promise holds, and the
+	// scanout may be kept while GPU writes to the range are still in flight.
+	void hold_scanout_memory(unsigned offset, unsigned length);
+	// Ends the promise. Call it once the GPU work accepted up to that scanout
+	// has completed and before anything else writes the range: this is where
+	// the copy later scanouts compare with is taken.
+	void release_scanout_memory();
 
 private:
 	Vulkan::Device *device = nullptr;
@@ -251,19 +260,22 @@ private:
 
 	// The last scanout, while the next one may reuse its image: its inputs, the
 	// host RDRAM bytes it scanned (word-aligned [begin, end)) if it kept them,
-	// and the renderer's RDRAM write sequence just after it.
+	// and the renderer's RDRAM write sequence just after it. While `held`, the
+	// range is promised unwritten (hold_scanout_memory) and no copy exists yet.
 	struct ScanoutReuse
 	{
 		bool valid = false;
 		ScanoutInputs inputs;
 		const Vulkan::Image *image = nullptr;
 		uint32_t begin = 0, end = 0;
+		bool held = false;
 		bool has_snapshot = false;
 		std::vector<uint8_t> snapshot;
 		uint64_t since = 0;
 	};
 	ScanoutReuse reuse;
 	ReuseStatistics reuse_stats;
+	uint64_t held_begin = 0, held_end = 0; // the next scanout's promise; empty if none
 	// Drawn scanouts left that copy their range. Copying costs a pass over the
 	// range on every drawn scanout, which a title that never repeats a frame
 	// (60 Hz, or one buffer redrawn every frame) would pay for nothing, so a

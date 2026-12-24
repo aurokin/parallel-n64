@@ -163,6 +163,8 @@ static void retire_set(struct mark_set *s)
    }
    s->count = 0;
    update_marked();
+   if (renderer && renderer->released)
+      renderer->released();
 }
 
 static int reached(uint64_t timeline)
@@ -510,6 +512,15 @@ void rdram_guard_before_cpu_load(uint32_t address, unsigned size)
 #ifdef NEW_DYNAREC
 extern int r4300emu;
 #endif
+
+int rdram_guard_holds_cpu_writes(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == 2 /* CORE_DYNAREC */)
+      return 0;
+#endif
+   return rdram_guard_on;
+}
 
 void rdram_guard_end_ingest(void)
 {

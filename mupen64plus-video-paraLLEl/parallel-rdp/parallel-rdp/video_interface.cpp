@@ -1236,6 +1236,8 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	// Only a drawn scanout leaves an image the next one may reuse.
 	ScanoutReuse previous_reuse = std::move(reuse);
 	reuse = {};
+	const uint64_t hold_begin = held_begin, hold_end = held_end;
+	held_begin = held_end = 0;
 
 	if (regs.vi_offset == 0)
 	{
@@ -1327,7 +1329,9 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	//  - CPU writes: the range's host bytes must equal the copy that scanout
 	//    took, which it took only once every GPU write to the range had
 	//    landed in host memory (and only while reuse_warm says the title
-	//    repeats frames; with no copy, the scanout draws);
+	//    repeats frames; with no copy, the scanout draws). While the caller
+	//    holds the range (hold_scanout_memory) there are none to look for; the
+	//    copy is taken when it lets go;
 	//  - the previous image: vi_blend_fields fills undrawn pixels with the
 	//    previous image's drawn ones, so that scanout's own previous image must
 	//    have been absent or have drawn the same pixels;
@@ -1343,6 +1347,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	                      !degenerate && !per_scanline &&
 	                      (regs.status & VI_CONTROL_GAMMA_DITHER_ENABLE_BIT) == 0 &&
 	                      reuse_range(vi_regs, range_begin, range_end);
+	const bool range_held = reusable && hold_begin <= range_begin && range_end <= hold_end;
 
 	if (reusable && previous_reuse.valid && prev_scanout_image &&
 	    previous_reuse.image == prev_scanout_image.get() && prev_image_layout == target_layout &&
@@ -1355,9 +1360,10 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		else
 		{
 			reuse_warm = ReuseWarmScanouts;
-			if (!previous_reuse.has_snapshot)
+			if (!previous_reuse.held && !previous_reuse.has_snapshot)
 				reuse_stats.cold++;
-			else if (memcmp(previous_reuse.snapshot.data(), host_rdram + range_begin, range_end - range_begin) != 0)
+			else if (!previous_reuse.held &&
+			         memcmp(previous_reuse.snapshot.data(), host_rdram + range_begin, range_end - range_begin) != 0)
 				reuse_stats.cpu_written++;
 			else
 			{
@@ -1483,11 +1489,12 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	prev_image_inputs_valid = !per_scanline;
 
 	// Keep what the next scanout needs to reuse this image, unless a GPU write
-	// to the range is still in flight: the host bytes would not be final.
+	// to the range is still in flight (the host bytes would not be final) and
+	// the range is not held until it lands.
 	if (reusable && blend_stable && prev_scanout_image)
 	{
 		const auto writes = renderer->query_rdram_writes_in_flight(range_begin, range_end);
-		if (writes.latest_tag == 0)
+		if (range_held || writes.latest_tag == 0)
 		{
 			reuse.valid = true;
 			reuse.inputs = inputs;
@@ -1495,7 +1502,8 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 			reuse.begin = range_begin;
 			reuse.end = range_end;
 			reuse.snapshot = std::move(previous_reuse.snapshot);
-			reuse.has_snapshot = reuse_warm != 0;
+			reuse.held = range_held;
+			reuse.has_snapshot = !range_held && reuse_warm != 0;
 			if (reuse.has_snapshot)
 				reuse.snapshot.assign(host_rdram + range_begin, host_rdram + range_end);
 			reuse.since = writes.sequence;
@@ -1603,6 +1611,32 @@ void VideoInterface::set_scanout_reuse(bool enable)
 	scanout_reuse = enable;
 	if (!enable)
 		reuse = {};
+}
+
+void VideoInterface::hold_scanout_memory(unsigned offset, unsigned length)
+{
+	held_begin = offset;
+	held_end = uint64_t(offset) + length;
+}
+
+void VideoInterface::release_scanout_memory()
+{
+	if (!reuse.held)
+		return;
+	reuse.held = false;
+	const auto writes = renderer->query_rdram_writes(reuse.begin, reuse.end, reuse.since);
+	// Written again: the next scanout finds the same in the log and draws.
+	if (writes.written_since)
+		return;
+	// A write the scanout read has not landed, so the bytes are not final.
+	if (writes.latest_tag != 0 && !renderer->rdram_writes_landed(writes.latest_tag))
+	{
+		reuse.valid = false;
+		return;
+	}
+	reuse.has_snapshot = reuse_warm != 0;
+	if (reuse.has_snapshot)
+		reuse.snapshot.assign(host_rdram + reuse.begin, host_rdram + reuse.end);
 }
 
 static bool same_scanout_options(const ScanoutOptions &a, const ScanoutOptions &b)

@@ -96,12 +96,16 @@ void rdram_guard_set_memory(const uint32_t *dram);
 /* The renderer's completion interface. `drain` returns once every accepted
  * command has finished accessing RDRAM; `reached` tells, without blocking,
  * whether work up to a timeline value has; `wait` blocks until it has.
- * NULL means nothing can be in flight. */
+ * NULL means nothing can be in flight.
+ * `released` (may be NULL) is called whenever marks are dropped: their work
+ * has completed, and the access that waited for it has not run yet, so the
+ * marked bytes are still what that work read and wrote. */
 struct rdram_guard_renderer
 {
    void (*drain)(void);
    int (*reached)(uint64_t timeline);
    void (*wait)(uint64_t timeline);
+   void (*released)(void);
 };
 void rdram_guard_set_renderer(const struct rdram_guard_renderer *renderer);
 
@@ -123,6 +127,10 @@ void rdram_guard_mark_output(uint32_t address, uint32_t length);
 /* SyncFull: everything accepted so far completes at `timeline`. Closes the
  * open set without waiting (completing an older closed set first). */
 void rdram_guard_close_epoch(uint64_t timeline);
+
+/* Whether every write the CPU makes to a marked span waits. The ARM
+ * recompilers write RDRAM inline, without asking (rdram_guard_end_ingest). */
+int rdram_guard_holds_cpu_writes(void);
 
 /* All accepted work has completed: forget every mark. */
 void rdram_guard_retire(void);

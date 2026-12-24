@@ -166,8 +166,10 @@ static const char *const item_names[ITEM_CLASSES] = {
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
 static uint64_t interrupt_count, instructions_run;
-/* Measured: 0.9% where the cost model has uncached lines, else below 0.2%. */
-#define RDRAM_STEPS_PERCENT 2u
+/* Measured: 0.9% where the cost model has uncached lines, 12% with --rare,
+ * which sets watch addresses and runs everything interpreted while they are
+ * set, else below 0.2%. */
+#define RDRAM_STEPS_PERCENT (rare_items ? 20u : 2u)
 static uint64_t end_stop, end_watchdog, end_limit, end_other;
 
 /* ---- one generated case --------------------------------------------------- */

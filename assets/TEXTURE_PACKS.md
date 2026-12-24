@@ -11,14 +11,25 @@ its own rights.
 
 ## Format Contract
 
-- Runtime input is `.phrb` only. The "Texture Packs" core option is on by
-  default; install packs under the frontend's system directory:
-  - `parallel-n64/hires/<ident>.phrb` for a single package, and/or
-  - `parallel-n64/hires/<ident>/` for multiple top-level `*.phrb` files.
-  Matching is ASCII case-insensitive. Matching files load first in byte order,
-  then matching directories in byte order, each with its files in byte order.
-  Dotfiles and other games' packages are skipped. Later packages win on equal
-  keys; an add-on should sort after the full pack it modifies.
+- The core reads GLideN64 `.hts` caches as published and `.phrb` packages
+  ([ADR-0043](../docs/adr/0043-packs-are-read-as-they-are-published.md)). The
+  "Use Texture Packs" core option is on by default. Below the frontend's system
+  directory, the first of these places that has a pack for the game is used:
+  1. `parallel-n64/hires/<ident>.phrb` for a single package, and/or
+     `parallel-n64/hires/<ident>/` for multiple top-level `*.phrb` files;
+  2. `<GLideN64 name>_HIRESTEXTURES.hts` in `parallel-n64/hires/` or up to three
+     folders below it, whatever those are called, so an archive can be
+     extracted there; and any top-level `.hts` in `parallel-n64/hires/<ident>/`;
+  3. `Mupen64plus/cache/<GLideN64 name>_HIRESTEXTURES.hts`.
+  Matching is ASCII case-insensitive. Matching `.phrb` files load first in byte
+  order, then matching directories in byte order, each with its files in byte
+  order; caches load in byte order of their paths. Dotfiles and other games'
+  packs are skipped. Later packs win on equal keys; an add-on should sort after
+  the full pack it modifies.
+- A `.hts` of many thousand textures takes a few seconds to index on a slow
+  disk. The game starts meanwhile, the textures appear when it is done, and the
+  result is kept beside the pack as `<pack>.index`. That file may be deleted at
+  any time. The pack itself is never changed.
 - `<ident>` starts with the ROM header's 20-byte Name, stopped at the first
   NUL and trimmed of trailing spaces. Replace `:` and `/` with `-`, as GLideN64
   does: `Turok 3: Shadow of O` becomes `Turok 3- Shadow of O` and
@@ -41,8 +52,8 @@ its own rights.
   namespaces. Rice and Jabo do not hide each other; at draw time Rice wins
   before Jabo is tried, so cross-lane competition cannot be diagnosed this way.
 - `PARALLEL_RDP_HIRES_CACHE_PATH` overrides game scoping. It loads only the
-  named `.phrb` file, or the sorted top-level `*.phrb` files in the named
-  directory. Any other path, including an extension-less file, logs
+  named `.phrb` or `.hts` file, or the sorted top-level `*.phrb` files in the
+  named directory (its `*.hts` files when it has no `.phrb`). Any other path, including an extension-less file, logs
   `Hi-res replacement cache load failed` and renders native textures.
 - `tools/hts2phrb.py --cache <input>` converts these inputs offline:
   - GlideN64/GLideNHQ `.hts` or `.htc` caches, or a directory holding one.
@@ -83,8 +94,11 @@ its own rights.
 
 ## Install And Load Diagnostics
 
-Extract the pack and run the converter with your ROM and the frontend's system
-directory:
+A pack with an `.hts` file needs no conversion: extract it into
+`<system>/parallel-n64/hires/` and start the game.
+
+For other forms, extract the pack and run the converter with your ROM and the
+frontend's system directory:
 
 ```sh
 python3 tools/hts2phrb.py --cache "extracted/SUPER MARIO 64_HIRESTEXTURES.hts" \
@@ -120,22 +134,22 @@ metadata and a texture subfolder.
 require `--install`. Without install mode, conversion still writes to
 `--output-dir` (or its existing artifacts default) for manual copying and
 tooling. Conversion reports and scratch data stay there even in install mode.
-There is no core pack picker or automatic conversion. The core's unconverted
-pack hint names the command above.
+There is no core pack picker or automatic conversion.
 
 The existing notification path uses `SET_MESSAGE_EXT` (with `SET_MESSAGE`
-fallback), once per event per content load. On success it reports pack count,
-ident, texture count and the memory budget (or “unlimited memory budget” for
+fallback), once per event per content load. On success it reports the pack's
+file name and folder, how many more packs load, the texture count and the memory budget (or “unlimited memory budget” for
 the explicit tooling override). A mostly hidden package also warns once.
 When no package loads, a near miss takes priority over an unconverted hint,
 then an unusable header identity, then “no pack”. Rejected packages, GPU support,
 memory pressure and read failures retain their independent memory diagnostics.
 
 Unconverted hints use the GLideN64 Name ident, even for code-selected carts:
-`hires/<ident>_HIRESTEXTURES.{hts,htc}`, a matching `hires/<ident>/` containing
-HTS/HTC/PNG/DDS but no PHRB, `Mupen64plus/cache/<ident>_HIRESTEXTURES.{hts,htc}`,
-or `Mupen64plus/hires_texture/<ident>/`, all below the system directory. The
-legacy locations are checked only at those exact paths, without listing them.
+`<ident>_HIRESTEXTURES.htc` anywhere a `.hts` would be found, a matching
+`hires/<ident>/` containing HTC/PNG/DDS but no PHRB or HTS,
+`Mupen64plus/cache/<ident>_HIRESTEXTURES.htc`, or
+`Mupen64plus/hires_texture/<ident>/`, all below the system directory. The
+Mupen64plus locations are checked only at those exact paths, without listing them.
 These sources and punctuation near misses are never runtime inputs. An explicit
 `PARALLEL_RDP_HIRES_CACHE_PATH` bypasses this discovery and its hints.
 

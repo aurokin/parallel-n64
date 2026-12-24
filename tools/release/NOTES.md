@@ -28,6 +28,11 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
   - **Star Fox 64**: a few dropped pictures fewer.
   - **GoldenEye 007**: about 52 instead of 32.
+- **Texture packs need no conversion**: extract a pack with an `.hts` file into the
+  `parallel-n64/hires` folder of RetroArch's system folder and start the game. A
+  pack already in `Mupen64plus/cache` is found there. The game starts without
+  waiting for the pack, and a message names the pack in use. `.htc` packs and
+  folders of PNG files still need the converter.
 - **Texture packs that need more memory than the budget** show some textures with
   less detail instead of the game's own.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
@@ -62,7 +67,7 @@ Reports from Windows and ARM are welcome.
 
 - 3D is drawn at 4x on a graphics card and 2x on integrated graphics. The
   console's own picture is one option away (**Upscaling: 1x**).
-- An installed `.phrb` texture pack is used without turning anything on.
+- An installed texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
   the CPU work. Heavy games may drop frames on slower devices. Parts of its

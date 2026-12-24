@@ -64,6 +64,15 @@ int main(int argc, char **argv)
 		check(stadium.paths.empty() && stadium.near_misses.empty() &&
 		      stadium.different_game == Paths{ "/hires/POKEMON STADIUM 2" },
 		      "a shared Western Stadium name identifies a different game, never rename advice");
+		const Paths loose = { "/hires/POKEMON STADIUM 2_HIRESTEXTURES.hts" };
+		const auto unclear = select_hires_packages(code, "POKEMON STADIUM 2", { { loose[0], false, {} } });
+		check(unclear.paths.empty() && unclear.different_game == loose, "nor does a cache with the shared name load");
+		const auto root = std::string("/hires/") + code;
+		const auto own = select_hires_packages(code, "POKEMON STADIUM 2", {
+			{ root, true, { "POKEMON STADIUM 2_HIRESTEXTURES.hts" } },
+		});
+		check(own.paths == Paths{ root + "/POKEMON STADIUM 2_HIRESTEXTURES.hts" } && own.different_game.empty(),
+		      "unless it lies in this game's own directory");
 	}
 	for (const auto &name : { std::string("INVALID*NAME"), std::string("\xb6\xc0\xb6\xc5") })
 	{
@@ -77,12 +86,30 @@ int main(int argc, char **argv)
 	      "blank names retain code near-miss advice");
 	check(select_hires_packages("", "", listing).paths.empty(), "no identity selects nothing");
 
-	// Sources in the hires root are diagnostic only, using the GLideN64 name.
+	// GLideN64 caches: by the file name wherever it was extracted, by any name
+	// in the game's own folder, and only without a package.
+	const auto cache_paths = [](const std::vector<HiresListingEntry> &entries) {
+		return select_hires_packages("PAPER MARIO", "PAPER MARIO", entries).paths;
+	};
+	const HiresListingEntry loose = { "/hires/Paper Mario_HIRESTEXTURES.HTS", false, {} };
+	const HiresListingEntry extracted = { "/hires/My Pack v2", true, { "readme.png", "cache/PAPER MARIO_HIRESTEXTURES.hts", "cache/ZELDA_HIRESTEXTURES.hts" } };
+	const HiresListingEntry named = { "/hires/PAPER MARIO", true, { "any name.hts", "deeper/other.hts" } };
+	check(cache_paths({ loose, extracted, named }) ==
+	      Paths{ "/hires/My Pack v2/cache/PAPER MARIO_HIRESTEXTURES.hts", "/hires/PAPER MARIO/any name.hts", loose.path },
+	      "caches of this game load in byte order; those of other games do not");
+	check(cache_paths({ loose, extracted, { "/hires/PAPER MARIO", true, { "any name.hts", "pack.phrb" } } }) ==
+	      Paths{ "/hires/PAPER MARIO/pack.phrb" }, "a package keeps every cache out");
+	check(select_hires_packages("PAPER MARIO", "PAPER MARIO", { extracted }).near_misses.empty(),
+	      "a folder that gave a cache gets no rename advice");
+	const auto other_stadium = select_hires_packages("CP2J", "POKEMON STADIUM 2", {
+		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.hts", false, {} } });
+	check(other_stadium.paths.empty() && other_stadium.different_game.size() == 1,
+	      "a cache under a name two games share is reported, never loaded for the Japanese one");
+
+	// Forms that cannot be read are pointed out, using the GLideN64 name.
 	for (const auto &hint : std::vector<HiresListingEntry>{
-		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.HTS", false, {} },
 		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.htc", false, {} },
 		{ "/hires/pokemon stadium 2", true, { "pack.HTC" } },
-		{ "/hires/pokemon stadium 2", true, { "pack.hts" } },
 		{ "/hires/pokemon stadium 2", true, { "texture.PNG" } },
 		{ "/hires/pokemon stadium 2", true, { "texture.dds" } },
 	})

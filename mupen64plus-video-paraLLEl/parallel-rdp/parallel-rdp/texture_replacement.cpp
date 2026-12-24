@@ -6,7 +6,10 @@
 #include "utf8_file.hpp"
 #include "logging.hpp"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <iterator>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +17,8 @@
 #include <fstream>
 #include <map>
 #include <new>
+#include <system_error>
+#include <thread>
 #include <tuple>
 #include <zlib.h>
 
@@ -210,6 +215,52 @@ inline bool is_phrb_cache_path(const std::string &name)
 	return has_suffix(name, ".phrb");
 }
 
+// A GLideN64 texture storage file, which the core reads as it is.
+inline bool is_hts_cache_path(const std::string &name)
+{
+	return has_suffix(name, ".hts");
+}
+
+inline bool is_package_path(const std::string &name)
+{
+	return is_phrb_cache_path(name) || is_hts_cache_path(name);
+}
+
+// FNV-1a over the distinct CI4 keys, sorted, each as eight little-endian bytes,
+// of the packs whose CI4 keys are GLideN64's alternative ones. The converter
+// knows the same packs (tools/hires_pack_ci4_keys.py, which names them); every
+// other pack has the usual keys. PHRB packages carry the answer in a flag.
+constexpr uint64_t HTS_ALTERNATIVE_CI4_KEY_PACKS[] = {
+	0x86ea1515cc74de63ull, 0x4e381ca7d4b3b0dfull, 0x31df7c7726308747ull,
+};
+
+inline uint64_t ci4_key_fingerprint(std::vector<uint64_t> keys)
+{
+	std::sort(keys.begin(), keys.end());
+	keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+	uint64_t hash = 0xcbf29ce484222325ull;
+	for (uint64_t key : keys)
+		for (unsigned i = 0; i < 8; i++)
+			hash = (hash ^ uint8_t(key >> (8 * i))) * 0x100000001b3ull;
+	return hash;
+}
+
+// What an extraction that failed leaves behind.
+constexpr const char *EMPTY_PACK_FILE = "the file is empty; extract the pack again";
+
+// Images a pack stores under another texture's key; the game's own texture
+// shows instead. tools/hires_pack_known_bad.py has the evidence for each. The
+// picture is part of the match, so a corrected release keeps its own.
+struct KnownBadImage
+{
+	uint64_t checksum64;
+	uint32_t width, height, rgba8_crc32;
+};
+// A change here must raise HTS_INDEX_VERSION.
+constexpr KnownBadImage KNOWN_BAD_IMAGES[] = {
+	{ 0x35b459bdull, 40, 40, 0xcc04ed57u },
+};
+
 inline uint8_t expand_4_to_8(uint32_t v)
 {
 	return static_cast<uint8_t>((v << 4) | v);
@@ -370,14 +421,6 @@ bool ReplacementProvider::prefer_sampled_duplicate_candidate(const Entry &active
 	if (cmp != 0)
 		return cmp < 0;
 
-	if (candidate.blob.size() != active.blob.size())
-		return candidate.blob.size() < active.blob.size();
-
-	if (std::lexicographical_compare(candidate.blob.begin(), candidate.blob.end(), active.blob.begin(), active.blob.end()))
-		return true;
-	if (std::lexicographical_compare(active.blob.begin(), active.blob.end(), candidate.blob.begin(), candidate.blob.end()))
-		return false;
-
 	return false;
 }
 
@@ -470,7 +513,7 @@ size_t ReplacementProvider::entry_count() const
 	return entries_.size();
 }
 
-bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
+bool ReplacementProvider::load_cache_dir(const std::string &path, bool append, const std::atomic<bool> *cancel)
 {
 	if (!append)
 		clear();
@@ -481,10 +524,10 @@ bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
 	if (utf8::list_directory(path, names))
 	{
 		for (const auto &name : names)
-			if (name[0] != '.' && is_phrb_cache_path(name))
+			if (name[0] != '.' && is_package_path(name))
 				files.push_back(path + "/" + name);
 	}
-	else if (is_phrb_cache_path(path))
+	else if (is_package_path(path))
 	{
 		files.push_back(path);
 	}
@@ -493,15 +536,19 @@ bool ReplacementProvider::load_cache_dir(const std::string &path, bool append)
 		return false;
 	}
 
-	auto sort_files = [](std::vector<std::string> &candidate_files) {
-		std::sort(candidate_files.begin(), candidate_files.end());
-	};
-	sort_files(files);
+	// As in the system directory: a cache beside a package is most likely what
+	// the package was made from.
+	const auto is_cache = [](const std::string &file) { return is_hts_cache_path(file); };
+	if (!std::all_of(files.begin(), files.end(), is_cache))
+		files.erase(std::remove_if(files.begin(), files.end(), is_cache), files.end());
+	std::sort(files.begin(), files.end());
 
 	for (const auto &file : files)
 	{
+		if (cancel && *cancel)
+			return false;
 		std::string reason;
-		const auto status = load_phrb(file, reason);
+		const auto status = load_package(file, cancel, reason);
 		if (status == ReplacementLoadStatus::Loaded)
 		{
 			if (loaded_path_.empty())
@@ -563,7 +610,7 @@ bool ReplacementProvider::has_phrb_compat_entries() const
 {
 	for (const auto &entry : entries_)
 	{
-		if (!entry.has_native_sampled_identity && !entry.is_jabo && is_phrb_cache_path(entry.source_path))
+		if (!entry.has_native_sampled_identity && !entry.is_jabo && is_package_path(entry.source_path))
 			return true;
 	}
 
@@ -1278,14 +1325,8 @@ bool ReplacementProvider::decode_pixels_rgba8(const Entry &entry, const std::vec
 	return false;
 }
 
-bool ReplacementProvider::read_blob(const Entry &entry, std::vector<uint8_t> &blob) const
+bool ReplacementProvider::read_blob(const Entry &entry, std::vector<uint8_t> &blob)
 {
-	if (entry.inline_blob)
-	{
-		blob = entry.blob;
-		return true;
-	}
-
 	std::ifstream file = utf8::open_input(entry.source_path);
 	if (!file.good())
 		return false;
@@ -1487,15 +1528,16 @@ std::vector<SampledDuplicateDiagnostics> ReplacementProvider::get_sampled_duplic
 	return diagnostics;
 }
 
-// Publishes a package only after parse_phrb() accepted all of it, so a rejected
+// Publishes a package only after its parser accepted all of it, so a rejected
 // package leaves the provider exactly as it was.
-ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, std::string &reason)
+ReplacementLoadStatus ReplacementProvider::load_package(const std::string &path, const std::atomic<bool> *cancel,
+                                                        std::string &reason)
 {
 	ParsedPackage package;
 	ReplacementLoadStatus status = ReplacementLoadStatus::Invalid;
 	try
 	{
-		status = parse_phrb(path, package);
+		status = is_hts_cache_path(path) ? parse_hts(path, cancel, package) : parse_phrb(path, package);
 	}
 	catch (const std::bad_alloc &)
 	{
@@ -1511,7 +1553,7 @@ ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, st
 	if (status != ReplacementLoadStatus::Loaded)
 	{
 		if (status == ReplacementLoadStatus::Invalid)
-			LOGW("Hi-res PHRB %s rejected: %s.\n", path.c_str(), reason.c_str());
+			LOGW("Hi-res %s %s rejected: %s.\n", is_hts_cache_path(path) ? "HTS" : "PHRB", path.c_str(), reason.c_str());
 		return status;
 	}
 
@@ -1528,7 +1570,7 @@ ReplacementLoadStatus ReplacementProvider::load_phrb(const std::string &path, st
 		// Indices may be half-updated; drop every package rather than keep a partial one.
 		clear();
 		reason = "there is not enough memory to index its entries, so all packages were unloaded";
-		LOGW("Hi-res PHRB %s rejected: %s.\n", path.c_str(), reason.c_str());
+		LOGW("Hi-res %s %s rejected: %s.\n", is_hts_cache_path(path) ? "HTS" : "PHRB", path.c_str(), reason.c_str());
 		return ReplacementLoadStatus::Invalid;
 	}
 	return ReplacementLoadStatus::Loaded;
@@ -1731,8 +1773,6 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 				entry.format = asset.format;
 				entry.texture_format = uint16_t(asset.texture_format);
 				entry.pixel_type = uint16_t(asset.pixel_type);
-				entry.is_hires = true;
-				entry.inline_blob = false;
 				return entry;
 			};
 
@@ -1800,7 +1840,333 @@ ReplacementLoadStatus ReplacementProvider::parse_phrb(const std::string &path, P
 	return ReplacementLoadStatus::Loaded;
 }
 
-HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
+bool ReplacementProvider::is_known_bad_image(const Entry &entry)
+{
+	for (const auto &bad : KNOWN_BAD_IMAGES)
+	{
+		if (entry.checksum64 != bad.checksum64 || entry.width != bad.width || entry.height != bad.height)
+			continue;
+		std::vector<uint8_t> blob, pixels, rgba8;
+		return read_blob(entry, blob) && decompress_if_needed(entry, blob, pixels) &&
+		       decode_pixels_rgba8(entry, pixels, rgba8) &&
+		       crc32(0, rgba8.data(), uInt(rgba8.size())) == bad.rgba8_crc32;
+	}
+	return false;
+}
+
+// The checks a texture's description must pass before anything uses it. All
+// fields come from a file, so sizes are bounded before they are multiplied.
+bool ReplacementProvider::is_usable_hts_entry(const Entry &entry, uint64_t file_size)
+{
+	if (entry.checksum64 == 0 || entry.width == 0 || entry.height == 0 ||
+	    entry.width > PHRB_MAX_DIMENSION || entry.height > PHRB_MAX_DIMENSION)
+		return false;
+	const uint64_t pixels = uint64_t(entry.width) * entry.height;
+	const uint32_t bytes_per_pixel = encoded_bytes_per_pixel(entry.texture_format, entry.pixel_type);
+	if (pixels > PHRB_MAX_PIXELS || bytes_per_pixel == 0)
+		return false;
+	const uint64_t decoded_bytes = pixels * bytes_per_pixel;
+	if (entry.data_offset > file_size || entry.data_size > file_size - entry.data_offset)
+		return false;
+	return (entry.format & GL_TEXFMT_GZ) ?
+	       entry.data_size != 0 && entry.data_size <= compressBound(uLong(decoded_bytes)) :
+	       entry.data_size == decoded_bytes;
+}
+
+// The index file: what a .hts says about its textures, gathered from all over
+// the pack into one place, so that later starts need one short read instead of
+// one per texture. It is only a copy: it is used while size, time and index of
+// the pack are the ones it was made from, and can be deleted at any time.
+namespace
+{
+#pragma pack(push, 1)
+struct HtsIndexHeader
+{
+	char magic[4];
+	uint32_t version;
+	uint64_t pack_size;
+	int64_t pack_time;
+	uint32_t pack_index_crc32;
+	uint32_t count;
+	uint32_t left_out;
+	uint32_t records_crc32;
+};
+
+struct HtsIndexRecord
+{
+	uint64_t checksum64;
+	uint64_t data_offset;
+	uint32_t data_size, width, height, format;
+	uint16_t texture_format, pixel_type, formatsize, reserved;
+};
+#pragma pack(pop)
+static_assert(sizeof(HtsIndexHeader) == 40 && sizeof(HtsIndexRecord) == 40, "The index file's layout is fixed.");
+
+// Raise it when the layout, is_usable_hts_entry() or KNOWN_BAD_IMAGES changes:
+// an index holds what those let through when it was written.
+constexpr uint32_t HTS_INDEX_VERSION = 1;
+// Below this an index file saves nothing a player would notice.
+constexpr double HTS_INDEX_WORTH_MS = 200.0;
+// Header reads wait for the disk, not for the CPU.
+constexpr unsigned HTS_READ_THREADS = 8;
+
+std::string hts_index_path(const std::string &pack)
+{
+	return pack + ".index";
+}
+}
+
+bool ReplacementProvider::read_hts_index(const std::string &path, const HtsIdentity &pack, std::vector<Entry> &entries,
+                                         size_t &left_out)
+{
+	std::ifstream file = utf8::open_input(hts_index_path(path));
+	HtsIndexHeader header = {};
+	if (!file || !read_exact(file, header) || memcmp(header.magic, "HTSX", 4) != 0 ||
+	    header.version != HTS_INDEX_VERSION || header.pack_size != pack.size || header.pack_time != pack.time ||
+	    header.pack_index_crc32 != pack.index_crc32 || header.count == 0 || header.count > PHRB_MAX_ASSETS)
+		return false;
+	std::vector<uint8_t> records(size_t(header.count) * sizeof(HtsIndexRecord));
+	if (!read_exact(file, records) || crc32(0, records.data(), uInt(records.size())) != header.records_crc32)
+		return false;
+	std::vector<Entry> read(header.count);
+	for (size_t i = 0; i < read.size(); i++)
+	{
+		HtsIndexRecord record = {};
+		read_pod_from_blob(records, i * sizeof(record), record);
+		Entry &entry = read[i];
+		entry.checksum64 = record.checksum64;
+		entry.data_offset = record.data_offset;
+		entry.data_size = record.data_size;
+		entry.width = record.width;
+		entry.height = record.height;
+		entry.format = record.format;
+		entry.texture_format = record.texture_format;
+		entry.pixel_type = record.pixel_type;
+		entry.formatsize = record.formatsize;
+		if (!is_usable_hts_entry(entry, pack.size))
+			return false;
+	}
+	entries = std::move(read);
+	left_out = header.left_out;
+	return true;
+}
+
+// Written under another name and renamed, so a reader never sees half a file.
+// Any failure, a folder that cannot be written among them, costs only the time
+// to index the pack again.
+void ReplacementProvider::write_hts_index(const std::string &path, const HtsIdentity &pack,
+                                          const std::vector<Entry> &entries, size_t left_out)
+{
+	std::vector<uint8_t> records(entries.size() * sizeof(HtsIndexRecord));
+	for (size_t i = 0; i < entries.size(); i++)
+	{
+		const Entry &entry = entries[i];
+		const HtsIndexRecord record = { entry.checksum64, entry.data_offset, entry.data_size, entry.width, entry.height,
+		                                entry.format, entry.texture_format, entry.pixel_type, entry.formatsize, 0 };
+		memcpy(records.data() + i * sizeof(record), &record, sizeof(record));
+	}
+	const HtsIndexHeader header = { { 'H', 'T', 'S', 'X' }, HTS_INDEX_VERSION, pack.size, pack.time, pack.index_crc32,
+	                                uint32_t(entries.size()), uint32_t(left_out),
+	                                uint32_t(crc32(0, records.data(), uInt(records.size()))) };
+	const std::string final_path = hts_index_path(path);
+	const std::string temporary =
+		final_path + "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".tmp";
+	bool written = false;
+	{
+		std::ofstream file = utf8::open_output(temporary);
+		if (!file)
+			return;
+		file.write(reinterpret_cast<const char *>(&header), sizeof(header));
+		file.write(reinterpret_cast<const char *>(records.data()), std::streamsize(records.size()));
+		file.close();
+		written = file.good();
+	}
+	if (!written || !utf8::rename_file(temporary, final_path))
+		utf8::remove_file(temporary);
+}
+
+// Indexes a GLideN64 texture storage file, the form most packs are published
+// in. Its keys, sizes and pixel encodings are the ones a PHRB family record
+// holds, so an entry here equals the one its conversion would give.
+//
+//   header   i32 version; if it is 0x08000000: i32 settings, i64 index offset;
+//            otherwise the older form, whose i64 index offset is at byte 4
+//   index    i32 count, then per texture u64 checksum and
+//            u64 record offset (low 48 bits) with the formatsize above it
+//   record   u32 width, height, format; u16 texture format, pixel type;
+//            u8 is_hires; u16 formatsize (newer form only); u32 size; pixels
+//
+// Files come from many tools and hands, so one record that cannot be used is
+// left out and counted rather than losing the pack.
+ReplacementLoadStatus ReplacementProvider::parse_hts(const std::string &path, const std::atomic<bool> *cancel,
+                                                     ParsedPackage &out)
+{
+	auto reject = [&](std::string reason) -> ReplacementLoadStatus {
+		out.reason = std::move(reason);
+		return ReplacementLoadStatus::Invalid;
+	};
+
+	const auto start = std::chrono::steady_clock::now();
+	std::ifstream file = utf8::open_input(path);
+	if (!file)
+		return errno == ENOENT ? ReplacementLoadStatus::NotFound : reject("the file cannot be opened");
+	file.seekg(0, std::ios::end);
+	const std::streamoff end = file.tellg();
+	if (end == 0)
+		return reject(EMPTY_PACK_FILE);
+	std::vector<uint8_t> header(16);
+	file.seekg(0, std::ios::beg);
+	if (end < 16 || !read_exact(file, header))
+		return reject("it is shorter than its header");
+	const uint64_t file_size = uint64_t(end);
+
+	uint32_t version = 0;
+	uint64_t index_offset = 0;
+	read_pod_from_blob(header, 0, version);
+	const bool has_record_formatsize = version == 0x08000000u;
+	read_pod_from_blob(header, has_record_formatsize ? 8 : 4, index_offset);
+	if (index_offset < 12 || index_offset > file_size - 4)
+		return reject("its index is missing; the file is incomplete or not a texture pack");
+
+	uint32_t count = 0;
+	file.seekg(std::streamoff(index_offset), std::ios::beg);
+	if (!read_exact(file, count) || count == 0)
+		return reject("its index is empty");
+	if (count > PHRB_MAX_ASSETS)
+		return reject(format_reason("its texture count %u exceeds the limit of %u", count, PHRB_MAX_ASSETS));
+	if (uint64_t(count) * 16 > file_size - index_offset - 4)
+		return reject("its index is cut off; the file is incomplete");
+	std::vector<uint8_t> index(size_t(count) * 16);
+	if (!read_exact(file, index))
+		return reject("its index cannot be read");
+
+	HtsIdentity pack;
+	pack.size = file_size;
+	utf8::FileInfo info;
+	if (utf8::file_info(path, info))
+		pack.time = info.modified;
+	pack.index_crc32 = uint32_t(crc32(crc32(0, header.data(), uInt(header.size())), index.data(), uInt(index.size())));
+
+	std::vector<Entry> entries;
+	size_t left_out = 0;
+	if (!read_hts_index(path, pack, entries, left_out))
+	{
+		struct Item
+		{
+			uint64_t checksum64, offset;
+			uint32_t position;
+			uint16_t formatsize;
+		};
+		std::vector<Item> items(count);
+		for (uint32_t i = 0; i < count; i++)
+		{
+			uint64_t packed = 0;
+			read_pod_from_blob(index, size_t(i) * 16, items[i].checksum64);
+			read_pod_from_blob(index, size_t(i) * 16 + 8, packed);
+			items[i].offset = packed & 0xffffffffffffull;
+			items[i].formatsize = uint16_t(packed >> 48);
+			items[i].position = i;
+		}
+		// In file order, which is what a disk with a head reads fastest.
+		std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.offset < b.offset; });
+
+		// An entry left without a size could not be used.
+		std::vector<Entry> read(count);
+		const size_t record_size = has_record_formatsize ? 23 : 21;
+		std::atomic<bool> stop{false}, failed{false};
+		const auto read_records = [&](size_t first) {
+			try
+			{
+				std::ifstream records = utf8::open_input(path);
+				std::vector<uint8_t> record(record_size);
+				for (size_t i = first; i < items.size() && !stop; i += HTS_READ_THREADS)
+				{
+					if (cancel && *cancel)
+						return;
+					const Item &item = items[i];
+					if (item.offset + record_size > file_size)
+						continue;
+					records.seekg(std::streamoff(item.offset), std::ios::beg);
+					if (!read_exact(records, record))
+					{
+						failed = stop = true;
+						return;
+					}
+					Entry entry = {};
+					read_pod_from_blob(record, 0, entry.width);
+					read_pod_from_blob(record, 4, entry.height);
+					read_pod_from_blob(record, 8, entry.format);
+					read_pod_from_blob(record, 12, entry.texture_format);
+					read_pod_from_blob(record, 14, entry.pixel_type);
+					entry.formatsize = item.formatsize;
+					if (has_record_formatsize && entry.formatsize == 0)
+						read_pod_from_blob(record, 17, entry.formatsize);
+					read_pod_from_blob(record, record_size - 4, entry.data_size);
+					entry.data_offset = item.offset + record_size;
+					entry.checksum64 = item.checksum64;
+					entry.source_path = path;
+					if (is_usable_hts_entry(entry, file_size) && !is_known_bad_image(entry))
+						read[item.position] = std::move(entry);
+				}
+			}
+			catch (...)
+			{
+				failed = stop = true;
+			}
+		};
+		std::vector<std::thread> threads;
+		size_t inline_from = 0;
+		try
+		{
+			threads.reserve(HTS_READ_THREADS);
+			for (; inline_from + 1 < std::min<size_t>(HTS_READ_THREADS, count); inline_from++)
+				threads.emplace_back(read_records, inline_from);
+		}
+		catch (const std::exception &)
+		{
+			// Fewer threads than wanted: this one reads their share.
+		}
+		for (; inline_from < HTS_READ_THREADS; inline_from++)
+			read_records(inline_from);
+		for (auto &thread : threads)
+			thread.join();
+		if (cancel && *cancel)
+			return ReplacementLoadStatus::NotFound;
+		if (failed)
+			return reject("its textures cannot be read");
+
+		entries.reserve(count);
+		for (auto &entry : read)
+			if (entry.width != 0)
+				entries.push_back(std::move(entry));
+		left_out = count - entries.size();
+		if (entries.empty())
+			return reject("none of its textures can be used");
+		if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > HTS_INDEX_WORTH_MS)
+			write_hts_index(path, pack, entries, left_out);
+	}
+
+	std::vector<uint64_t> ci4_keys;
+	for (auto &entry : entries)
+	{
+		entry.source_path = path;
+		entry.sampled_low32 = uint32_t(entry.checksum64);
+		entry.sampled_palette_crc = uint32_t(entry.checksum64 >> 32u);
+		entry.is_runtime_family_compat = true;
+		if (entry.formatsize == 2)
+			ci4_keys.push_back(entry.checksum64);
+	}
+	const uint64_t fingerprint = ci4_key_fingerprint(std::move(ci4_keys));
+	if (std::count(std::begin(HTS_ALTERNATIVE_CI4_KEY_PACKS), std::end(HTS_ALTERNATIVE_CI4_KEY_PACKS), fingerprint))
+		out.ci4_palette_keys = detail::HiresCI4PaletteKeys::Alternative;
+	if (left_out)
+		LOGW("Hi-res HTS %s: %zu of %u textures left out.\n", path.c_str(), left_out, count);
+	out.strings.reset(new std::string);
+	out.entries = std::move(entries);
+	return ReplacementLoadStatus::Loaded;
+}
+
+HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths, const std::atomic<bool> *cancel)
 {
 	HiresPackages packages;
 	auto &status = packages.status;
@@ -1818,7 +2184,7 @@ HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
 	for (const auto &path : cache_paths)
 	{
 		const auto previous_entries = provider.entry_count();
-		if (provider.load_cache_dir(path, true))
+		if (provider.load_cache_dir(path, true, cancel))
 			LOGI("Hi-res replacement cache loaded: %zu entries from %s\n",
 			     provider.entry_count() - previous_entries, path.c_str());
 		else if (!provider.rejected_path().empty())
@@ -1831,6 +2197,7 @@ HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths)
 	status.loaded_path = provider.loaded_path();
 	status.rejected_path = provider.rejected_path();
 	status.load_error = provider.load_error();
+	status.rejected_reason = provider.rejected_reason();
 	if (!status.rejected_path.empty())
 		status.state = HiresPackState::Rejected;
 	const auto outcome = detail::classify_hires_configure_outcome(true, first_path, provider.entry_count() != 0);

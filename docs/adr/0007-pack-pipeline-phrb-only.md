@@ -1,6 +1,7 @@
 # ADR-0007: PHRB-Only Runtime Pack Pipeline
 
-- Status: Accepted, amended
+- Status: Superseded by [ADR-0043](0043-packs-are-read-as-they-are-published.md)
+  (2026-12-24)
 - Date: ratified 2026-06-10; exact-variant sets 2026-06-11; Jabo MD5 sources 2026-10-19
 
 ## Context

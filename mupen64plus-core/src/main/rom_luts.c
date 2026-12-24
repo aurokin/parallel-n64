@@ -373,15 +373,17 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
 /* Titles that drop pictures at full speed because the emulated CPU is charged too
  * much time, with a lower charge that was checked in play: scenes, movement and
  * sound keep their length. N64 speed keeps the charges of the tables above
- * (main_init). An ID covers every retail region and revision of a title. */
+ * (main_init). The charge is in half Count ticks an instruction. An ID covers
+ * every retail region and revision of a title. */
 static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
-   { "NPD", 1 }, /* Perfect Dark */
+   { "NPD", 2 }, /* Perfect Dark */
    { "NQ2", 1 }, /* Quake II */
-   { "NRS", 1 }, /* Star Wars - Rogue Squadron */
-   { "NJF", 1 }, /* Jet Force Gemini / Star Twins */
-   { "NB7", 1 }, /* Banjo-Tooie */
-   { "NFX", 1 }, /* Star Fox 64 / Lylat Wars */
+   { "NRS", 2 }, /* Star Wars - Rogue Squadron */
+   { "NJF", 2 }, /* Jet Force Gemini / Star Twins */
+   { "NB7", 2 }, /* Banjo-Tooie */
+   { "NFX", 2 }, /* Star Fox 64 / Lylat Wars */
    { "NGE", 1 }, /* GoldenEye 007 */
+   { "NGX", 1 }, /* Gauntlet Legends */
    { "", 0 }, /* End: no title */
 };
 

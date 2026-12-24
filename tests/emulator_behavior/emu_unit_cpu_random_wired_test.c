@@ -1,5 +1,5 @@
-/* COP0 Random and Wired on the engines, with the flat charge and with the CPU
- * cost model. The expected values are those n64-systemtest passes on a console
+/* COP0 Random and Wired on the engines, with the flat charge, with half a Count
+ * tick an instruction, and with the CPU cost model. The expected values are those n64-systemtest passes on a console
  * (cop0/mod.rs, tlb/mod.rs). */
 #include <stdint.h>
 #include <stdio.h>
@@ -7,6 +7,7 @@
 #include "api/m64p_types.h"
 #include "main/savestates.h"
 #include "r4300/cpu_time_model.h"
+#include "r4300/r4300.h"
 #include "support/cpu_harness.h"
 
 #define CODE 0x00001000u
@@ -199,6 +200,16 @@ int main(void)
       test_savestate(e);
       test_range(e);
    }
+   puts("with half a Count tick an instruction:");
+   count_per_op = 1;
+   count_shift = 1;
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
+   {
+      test_countdown(e);
+      test_savestate(e);
+   }
+   count_per_op = COUNT_PER_OP_DEFAULT;
+   count_shift = 0;
    /* The model charges the pure interpreter and the block JIT, which the
     * .block_jit variant puts in its place. */
    if (!cpu_time_configure("1", error, sizeof(error)))

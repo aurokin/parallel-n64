@@ -1690,6 +1690,14 @@ private:
          a.lsr(w0, w0, 2);
          a.ldr(w1, state32(be.env.count_per_op));
          a.mul(w0, w0, w1);
+         if (be.env.count_shift)
+         {
+            a.ldr(w1, state32(be.env.count_rest));
+            a.add(w0, w0, w1);
+            a.and_(w1, w0, (1u << be.env.count_shift) - 1);
+            a.str(w1, state32(be.env.count_rest));
+            a.lsr(w0, w0, be.env.count_shift);
+         }
          a.ldr(w1, state32(be.env.count));
          a.add(w0, w0, w1);
          a.str(w0, state32(be.env.count));

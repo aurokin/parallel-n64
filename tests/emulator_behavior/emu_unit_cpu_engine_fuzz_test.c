@@ -1633,7 +1633,7 @@ struct snapshot
    int result;
    uint64_t gpr[32], hi, lo, fpr[32], cop2, latch;
    uint32_t pc, count_now, cp0[32], cp0_hi[32], fcr0, fcr31, llbit;
-   uint32_t last_addr, skip_jump, delay_slot, next_interrupt;
+   uint32_t last_addr, count_rest, skip_jump, delay_slot, next_interrupt;
    tlb tlb_entries[32];
    uint64_t tlb_lut;
    uint32_t mi[4], sp[10], sp2[2], dpc[8], vi[14], ai[6], pi[13], ri[8], si[4];
@@ -1692,9 +1692,11 @@ static void capture(struct snapshot *s, int result, int with_pc)
    {
       s->pc = *r4300_pc();
       /* Count as a read at this point would return it. */
-      s->count_now = g_cp0_regs[CP0_COUNT_REG] + ((s->pc - last_addr) >> 2) * count_per_op;
+      s->count_now = g_cp0_regs[CP0_COUNT_REG]
+         + ((((s->pc - last_addr) >> 2) * count_per_op + count_rest) >> count_shift);
    }
    s->last_addr = last_addr;
+   s->count_rest = count_rest;
    s->fcr0 = FCR0;
    s->fcr31 = FCR31;
    s->llbit = llbit;
@@ -1757,7 +1759,7 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
       struct snapshot x = *a, y = *b;
       if (!strict_bookkeeping)
       {
-         x.last_addr = y.last_addr = 0; x.skip_jump = y.skip_jump = 0;
+         x.last_addr = y.last_addr = 0; x.count_rest = y.count_rest = 0; x.skip_jump = y.skip_jump = 0;
          x.pc = y.pc = 0; x.count_now = y.count_now = 0;
          x.cp0[CP0_COUNT_REG] = y.cp0[CP0_COUNT_REG] = 0;
       }
@@ -1784,7 +1786,7 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
    if (strict_bookkeeping) { DIFF64(pc, "pc"); DIFF64(count_now, "count"); }
    DIFF64(fcr0, "fcr0"); DIFF64(fcr31, "fcr31");
    DIFF64(llbit, "llbit"); DIFF64(delay_slot, "delay_slot"); DIFF64(next_interrupt, "next_interrupt");
-   if (strict_bookkeeping) { DIFF64(last_addr, "last_addr"); DIFF64(skip_jump, "skip_jump"); }
+   if (strict_bookkeeping) { DIFF64(last_addr, "last_addr"); DIFF64(count_rest, "count_rest"); DIFF64(skip_jump, "skip_jump"); }
    DIFF64(tlb_lut, "tlb lookup tables");
    DIFFMEM(mi, "mi"); DIFFMEM(sp, "sp"); DIFFMEM(sp2, "sp2"); DIFFMEM(dpc, "dpc"); DIFFMEM(vi, "vi");
    DIFFMEM(ai, "ai"); DIFFMEM(pi, "pi"); DIFFMEM(ri, "ri"); DIFFMEM(si, "si");
@@ -1866,7 +1868,7 @@ static void tally(const struct snapshot *s)
    }
    /* An estimate: a program that writes Count moves it. */
    else if (s->count_now - start_count < UINT32_C(0x400000))
-      instructions_run += (s->count_now - start_count) / count_per_op;
+      instructions_run += ((s->count_now - start_count) << count_shift) / count_per_op;
    if (watchdog) end_watchdog++;
    else if (log[0] >= current.exception_limit) end_limit++;
    else if (s->pc == current.body_vaddr + 4 * ((current.body_count ? current.body_count : current.prologue_count) - 1)) end_stop++;
@@ -1939,6 +1941,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--cpu-time") && a + 1 < argc) cpu_time_setting = argv[++a];
       else if (!strcmp(argv[a], "--cpu-bus")) cpu_bus = 1;
+      else if (!strcmp(argv[a], "--half-count")) count_per_op = 1, count_shift = 1;
       else if (!strcmp(argv[a], "--engine") && a + 1 < argc)
       {
          unsigned e;
@@ -1955,7 +1958,7 @@ int main(int argc, char **argv)
       }
       else
       {
-         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--cpu-time SETTING [--cpu-bus]] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
+         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--cpu-time SETTING [--cpu-bus]] [--half-count] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
          return 2;
       }
    }

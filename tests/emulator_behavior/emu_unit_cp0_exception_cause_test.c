@@ -35,7 +35,7 @@ uint32_t skip_jump;
 unsigned int r4300emu = CORE_PURE_INTERPRETER;
 uint32_t next_interrupt;
 uint32_t last_addr;
-unsigned int count_per_op = 2;
+unsigned int count_per_op = 2, count_shift, count_rest;
 uint32_t FCR31;
 int stop;
 int reset_hard_job;

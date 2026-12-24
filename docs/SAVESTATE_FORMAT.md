@@ -99,6 +99,7 @@ The body's word for register 1, Random, also holds where its countdown is:
 | 15:8 | how long it has been there: Count ticks, below the ticks an instruction is charged |
 | 23:16 | after a write to Wired, how long until Random restarts at 31, in Count ticks; 0 otherwise |
 | 29:24 | with 23:16 not 0, the Wired from before that write, which the countdown follows until then |
+| 30 | an instruction is charged half a Count tick (GoldenEye 007, Quake II and Gauntlet Legends at full speed), and one half is not in Count yet; 0 otherwise |
 
 With the CPU time switch on, the unit is instructions in place of Count ticks.
 Older states hold the last value the program read, or 31, and a load goes on

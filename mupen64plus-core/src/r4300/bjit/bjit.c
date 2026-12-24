@@ -1328,6 +1328,8 @@ void bjit_init(void)
    env.next_interrupt = &next_interrupt;
    env.skip_jump = &skip_jump;
    env.count_per_op = &count_per_op;
+   env.count_shift = count_shift;
+   env.count_rest = &count_rest;
    env.interrupt = gen_interrupt;
    env.chain = (env.inline_tail && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)) ? chain_table : NULL;
    env.check_source = bjit_config.verify;

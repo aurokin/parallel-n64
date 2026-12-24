@@ -10,6 +10,8 @@
 // rectangle is drawn at 1x, 2x and 4x, with native texture rectangles off and
 // on. Every sample of a native pixel shows the 1x pixel. The same block is drawn
 // as a triangle too, once with its spans left to right and once right to left.
+// There the next pixel is the next output pixel: the native one would show
+// distant textures twice above 1x, as it did in Tony Hawk's Pro Skater.
 //
 // Exit 77 (skip) when no lavapipe ICD is installed. The test never selects a
 // hardware driver.
@@ -126,10 +128,12 @@ const char *name(Shape shape)
 	return shape == Shape::Rectangle ? "" : shape == Shape::LeftToRight ? "triangle, " : "triangle right to left, ";
 }
 
-// The colour a console shows at texel s: red comes from tile 0, green from tile 1.
-RGBA expected(const Case &c, Shape shape, int s)
+// The colour at output pixel x of the block: red comes from tile 0, green from tile 1.
+RGBA expected(const Case &c, Shape shape, int x, int scale)
 {
-	const int here = expand5(ramp5(s)), next = expand5(ramp5(shape == Shape::RightToLeft ? s - 1 : s + 1));
+	const auto texel = [&](int at) { return expand5(ramp5(int(S0) + (at + scale) / scale - 1)); };
+	const int step = shape == Shape::Rectangle ? scale : shape == Shape::LeftToRight ? 1 : -1;
+	const int here = texel(x), next = texel(x + step);
 	const int red = cycle(c.a1, c.b1, c.c1, c.d1, cycle(c.a0, c.b0, c.c0, c.d0, 0, here, 0), 0, next);
 	const int green = cycle(c.a1, c.b1, c.c1, c.d1, cycle(c.a0, c.b0, c.c0, c.d0, 0, 0, here), here, 0);
 	return { uint8_t(red), uint8_t(green), 0, 0xff };
@@ -319,7 +323,7 @@ int main()
 				for (unsigned x = 0; x < cols; x++)
 				{
 					const int s = int(S0 + x / (2 * run.scale));
-					const RGBA got = colors[first + size_t(y) * w + x], want = expected(c, shape, s);
+					const RGBA got = colors[first + size_t(y) * w + x], want = expected(c, shape, int(x / 2), int(run.scale));
 					if (got.r == want.r && got.g == want.g && got.b == want.b)
 						continue;
 					if (!wrong++)

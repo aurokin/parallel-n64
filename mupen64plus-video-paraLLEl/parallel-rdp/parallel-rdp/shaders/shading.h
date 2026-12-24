@@ -506,14 +506,20 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		}
 	}
 
-	// The second combiner cycle's TEXEL1: the next pixel's TEXEL0, one native
-	// pixel further along the span. Unlike 1-cycle mode, the last pixel of a
-	// span does not read the next line's first pixel. With LOD on, the console
-	// takes the tile from the next pixel's LOD; this takes this pixel's.
+	// The second combiner cycle's TEXEL1: the next pixel's TEXEL0, one pixel
+	// further along the span. Above 1x that is a native pixel on a texture
+	// rectangle, whose texels are laid out for native pixels, and an output pixel
+	// on a triangle: a native one would show distant textures twice.
+	// Unlike 1-cycle mode, the last pixel of a span does not read the next
+	// line's first pixel. With LOD on, the console takes the tile from the next
+	// pixel's LOD; this takes this pixel's.
 	i16x4 next_texel0 = texel0;
 	if (uses_next_texel0)
 	{
-		st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + interpolation_direction * SCALING_FACTOR, perspective);
+		int next_pixel = interpolation_direction;
+		if ((uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+			next_pixel *= SCALING_FACTOR;
+		st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + next_pixel, perspective);
 		uint next_tile_info_index = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
 		TileInfo next_tile_info = load_tile_info(next_tile_info_index);
 #ifdef RASTERIZER_SPEC_CONSTANT
@@ -528,7 +534,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		if (!sample_quad && tile_uses_hires_replacement(next_tile_info))
 		{
 			st = interpolate_hires_point_center(hires_point_stzw, attr.dstzw_dx, attr.dstzw_dy,
-			                                    hires_point_dx + interpolation_direction * SCALING_FACTOR, perspective,
+			                                    hires_point_dx + next_pixel, perspective,
 			                                    hires_center_scaling_log2);
 			if (hires_point_rectangle)
 				next_hires_bias = hires_point_rectangle_bias(next_tile_info, attr.stzw.xy >> 16,

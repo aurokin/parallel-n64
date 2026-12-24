@@ -177,6 +177,13 @@ def classify(verdict_status: str, known: dict[str, Any] | None, observed: dict[s
     counts = known.get("counts")
     if counts is not None and counts != {"pass": observed.get("pass_cells"), "fail": observed.get("fail_cells")}:
         return "fail"
+    cells = known.get("cells")
+    if verdict_status == "fail" and cells is not None:
+        drawn = observed.get("cells", [])
+        # A ROM that stops after its known FAIL cell leaves later cells undrawn.
+        if len(drawn) != observed.get("reference_pass_cells", 0) + observed.get("reference_fail_cells", 0) \
+                or cells != [[x, y] for x, y, text in drawn if text == "FAIL"]:
+            return "fail"
     return "fixed" if verdict_status == "pass" else "known-fail"
 
 

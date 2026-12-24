@@ -665,6 +665,13 @@ class RunnerContract(unittest.TestCase):
         known = {"counts": {"pass": 4, "fail": 2}}
         self.assertEqual(runner.classify("fail", known, {"pass_cells": 4, "fail_cells": 2}), "known-fail")
         self.assertEqual(runner.classify("fail", known, {"pass_cells": 3, "fail_cells": 3}), "fail")
+        known = {"cells": [[340, 96]]}
+        passed, listed, other = [340, 16, "PASS"], [340, 96, "FAIL"], [340, 32, "FAIL"]
+        screen = {"reference_pass_cells": 2, "reference_fail_cells": 0}
+        self.assertEqual(runner.classify("fail", known, {**screen, "cells": [passed, listed]}), "known-fail")
+        for drawn in ([other, listed], [passed, other], [listed]):   # the last one stopped early
+            self.assertEqual(runner.classify("fail", known, {**screen, "cells": drawn}), "fail", drawn)
+        self.assertEqual(runner.classify("pass", known, {**screen, "cells": [passed]}), "fixed")
         for verdict in ("error", "incomplete", "wrong-engine"):
             self.assertEqual(runner.classify(verdict, {"reason": "old failure"}, {}), "fail")
 

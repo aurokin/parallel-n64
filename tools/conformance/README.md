@@ -287,7 +287,9 @@ for one, and a diagnosis. `cause` says what
 is at fault when the repository's evidence establishes it: `reference` (the
 ROM's reference is wrong and the ROM is never expected to pass, e.g. krom's
 EverDrive64 Status value) or `emulator` (a core defect expected to be fixed);
-without `cause` the fault is not established. Sub-test ROMs never take a
+without `cause` the fault is not established. `cells` lists the positions of
+the FAIL cells a krom ROM is known to draw: any other set, or a cell of the
+reference that was not drawn, is a new failure, which a waiver for the whole ROM would hide. Sub-test ROMs never take a
 whole-ROM waiver. Passing and known-failing bundles are deleted; failing
 bundles keep the capture, end state and logs.
 

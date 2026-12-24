@@ -1,8 +1,8 @@
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-index f6b6e123172cb863790efe62c9e5db571b1ee7b4..03b7c7a1fff4e50021c86d8866ebc23c0f297512 100644
+index 4a80c0980..ce9da7726 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
-@@ -1446,13 +1446,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+@@ -1506,13 +1506,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
  	}
  	renderer.unlock_command_processing();
  
@@ -81,10 +81,10 @@ index f6b6e123172cb863790efe62c9e5db571b1ee7b4..03b7c7a1fff4e50021c86d8866ebc23c
  {
  	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-index 331cb149bdf8be3666a67de24859f3e2f6b0c097..97762d8771abfd27a4c7e9ff3f27c6e0832cd5f5 100644
+index ea0f404f9..c34403cde 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
-@@ -311,6 +311,8 @@ private:
+@@ -324,6 +324,8 @@ private:
  	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
  
  	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
@@ -94,10 +94,10 @@ index 331cb149bdf8be3666a67de24859f3e2f6b0c097..97762d8771abfd27a4c7e9ff3f27c6e0
  #define OP(x) void op_##x(const uint32_t *words)
  	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
-index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa53106c4699e 100644
+index 22bac66df..3da0c9e44 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
-@@ -28,8 +28,17 @@
+@@ -30,8 +30,17 @@
  #include "bitops.hpp"
  #include "luts.hpp"
  #include "timer.hpp"
@@ -115,7 +115,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  #ifdef PARALLEL_RDP_SHADER_DIR
  #include "global_managers.hpp"
  #include "os_filesystem.hpp"
-@@ -223,6 +232,56 @@ bool Renderer::init_caps()
+@@ -229,6 +238,56 @@ bool Renderer::init_caps()
  	if (caps.force_generic)
  		LOGI("Forcing generic rasterizer shader.\n");
  
@@ -172,7 +172,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  	if (env.has_subgroup_override)
  	{
  		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
-@@ -386,6 +445,8 @@ void Renderer::init_buffers(const RendererOptions &options)
+@@ -389,6 +448,8 @@ void Renderer::init_buffers(const RendererOptions &options)
  		info.size = sizes.per_tile_shaded_mask;
  		per_tile_shaded_coverage = require_allocation(device->create_buffer(info));
  		per_tile_shaded_shaded_alpha = require_allocation(device->create_buffer(info));
@@ -180,8 +180,8 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
 +		device->set_name(*hires_diag_lod, "hires-diag-lod");
  		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
  		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
- 	}
-@@ -2307,6 +2368,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+ 
+@@ -2353,6 +2414,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);
  	cmd.set_storage_buffer(0, 11, *per_tile_shaded_shaded_alpha);
  	cmd.set_storage_buffer(0, 12, *per_tile_shaded_coverage);
@@ -189,7 +189,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  	switch (fb.fmt)
-@@ -2343,7 +2405,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
+@@ -2389,7 +2451,9 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	const unsigned hires_filter = hires.filter_mode();
  	global_fb_info->hires_filter = hires_filter;
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -200,7 +200,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  
  	cmd.set_specialization_constant(0, ImplementationConstants::TileWidth);
  	cmd.set_specialization_constant(1, ImplementationConstants::TileHeight);
-@@ -2747,6 +2811,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2793,6 +2857,7 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	cmd.set_buffer_view(1, 10, *blender_divider_buffer);
  	cmd.set_storage_buffer(1, 11, *tile_binning_buffer);
  	cmd.set_storage_buffer(1, 12, *tile_binning_buffer_coarse);
@@ -208,7 +208,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  
  	auto *global_fb_info = cmd.allocate_typed_constant_data<GlobalFBInfo>(2, 0, 1);
  
-@@ -2795,7 +2860,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
+@@ -2841,7 +2906,9 @@ void Renderer::submit_depth_blend(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &tm
  	global_fb_info->base_primitive_index = base_primitive_index;
  	global_fb_info->hires_filter = hires.filter_mode();
  	global_fb_info->hires_replacement = detail::pass_samples_replacements(
@@ -219,7 +219,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  
  	push.depth_addr_index = fb.depth_addr >> 1;
  	unsigned num_primitives_32 = (stream.triangle_setup.size() + 31) / 32;
-@@ -3332,6 +3399,196 @@ bool Renderer::has_upscaled_domain() const
+@@ -3385,6 +3452,196 @@ bool Renderer::has_upscaled_domain() const
  	return caps.upscaled_domain;
  }
  
@@ -417,7 +417,7 @@ index 19e28381869f513daed1ca413a33bcfe33bbca30..6dfcb044ff5718960f377b31488fa531
  {
  	return upscaling_multisampled_rdram.get();
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
-index 3a68854a5d0d9cb1549e31eab73218f7d2c04e33..48fd64b0b1ff3922186f7aceab0da4e6f56152aa 100644
+index 1011aca39..adfe9f44c 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
 @@ -31,6 +31,8 @@
@@ -429,7 +429,7 @@ index 3a68854a5d0d9cb1549e31eab73218f7d2c04e33..48fd64b0b1ff3922186f7aceab0da4e6
  #include "rdram_write_log.hpp"
  #include <mutex>
  #include <unordered_set>
-@@ -195,6 +197,32 @@ public:
+@@ -202,6 +204,32 @@ public:
  	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
  	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
  
@@ -462,7 +462,7 @@ index 3a68854a5d0d9cb1549e31eab73218f7d2c04e33..48fd64b0b1ff3922186f7aceab0da4e6
  	void lock_command_processing();
  	void unlock_command_processing();
  
-@@ -208,6 +236,18 @@ private:
+@@ -215,6 +243,18 @@ private:
  	Vulkan::BufferHandle upscaling_multisampled_rdram;
  	Vulkan::BufferHandle upscaling_multisampled_hidden_rdram;
  
@@ -481,7 +481,7 @@ index 3a68854a5d0d9cb1549e31eab73218f7d2c04e33..48fd64b0b1ff3922186f7aceab0da4e6
  	void validate_draw_state() const;
  
  	struct
-@@ -500,6 +540,13 @@ private:
+@@ -508,6 +548,13 @@ private:
  		bool subgroup_depth_blend = false;
  		bool super_sample_readback = false;
  		bool super_sample_readback_dither = false;
@@ -496,7 +496,7 @@ index 3a68854a5d0d9cb1549e31eab73218f7d2c04e33..48fd64b0b1ff3922186f7aceab0da4e6
  		// Framebuffers have an upscaled-domain copy rendered by a second, presented pass.
  		bool upscaled_domain = false;
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
-index 37342735677b1e225c66e167110281db6d0bb192..b3729365bc837b41c2b0085c68fc9096120acf38 100644
+index 373427356..b3729365b 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/depth_blend.comp
 @@ -66,6 +66,13 @@ layout(std430, set = 0, binding = 7) readonly buffer TileInstanceOffset
@@ -548,7 +548,7 @@ index 37342735677b1e225c66e167110281db6d0bb192..b3729365bc837b41c2b0085c68fc9096
          }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..04a4f12587b62390e03649f83a1dc4b0fd0c90c8
+index 000000000..04a4f1258
 --- /dev/null
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/hires_provenance.h
 @@ -0,0 +1,216 @@
@@ -769,7 +769,7 @@ index 0000000000000000000000000000000000000000..04a4f12587b62390e03649f83a1dc4b0
 +
 +#endif
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
-index 918673bbdb6a20f98ff796fed9c1813c57a47501..a79a0a2f8f79222e8060702c5be917be671e4840 100644
+index 918673bbd..a79a0a2f8 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/memory_interfacing.h
 @@ -46,6 +46,8 @@ const uint RDRAM_MASK_32 = RDRAM_MASK_8 >> 2u;
@@ -818,7 +818,7 @@ index 918673bbdb6a20f98ff796fed9c1813c57a47501..a79a0a2f8f79222e8060702c5be917be
  	if (z_pass && (!aa_enable || coverage_count != 0))
  	{
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
-index 0825c20ea72967819b4ae4360b95d60a79b8033f..3e5a605dba2f8b0edf5f6d09d766607a47b0a0f7 100644
+index 0825c20ea..3e5a605db 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/rasterizer.comp
 @@ -169,6 +169,13 @@ layout(set = 0, binding = 12, std430) writeonly buffer Coverage
@@ -856,7 +856,7 @@ index 0825c20ea72967819b4ae4360b95d60a79b8033f..3e5a605dba2f8b0edf5f6d09d766607a
  }
 \ No newline at end of file
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
-index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bbde68628b 100644
+index 2a682a3cf..e6f18b6b8 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/shading.h
 @@ -39,8 +39,19 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
@@ -879,7 +879,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  	SpanInfoOffsets span_offsets = load_span_offsets(primitive_index);
  	if ((y < (SCALING_FACTOR * span_offsets.ylo)) || (y > (span_offsets.yhi * SCALING_FACTOR + (SCALING_FACTOR - 1))))
  		return false;
-@@ -155,6 +166,12 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -161,6 +172,12 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  		// (tex_rect_edge_clamp.h). A replaced tile keeps the upscaled row's T:
  		// the replacement path resolves T detail past the native grid from it.
  		SpanSetup copy_span = span_setup;
@@ -892,7 +892,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  		if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
  		    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
  		{
-@@ -163,8 +180,14 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -169,8 +186,14 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  			native_row_t = !tile_uses_hires_replacement(tile_info0);
  #endif
  			if (native_row_t)
@@ -909,7 +909,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  		}
  
  		ivec2 st;
-@@ -209,6 +232,25 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -215,6 +238,25 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  		                                 unsnapped_pos & (SCALING_FACTOR - 1), attr.dstzw_de.y,
  #endif
  		                                 tlut, tlut_type);
@@ -935,7 +935,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  		shaded.z_dith = texel0;
  		shaded.coverage_count = U8_C(COVERAGE_COPY_BIT);
  
-@@ -310,6 +352,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -324,6 +366,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  	ivec4 hires_rect_st = ivec4(0);
  	bool hires_rect_clamp = false;
  #endif
@@ -947,7 +947,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  	if (SCALING_FACTOR > 1 && (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u &&
  	    (uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
  	{
-@@ -337,9 +384,15 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -351,9 +398,15 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  					(setup_flags & TRIANGLE_SETUP_INTERLACE_KEEP_ODD_BIT) != 0u);
  			ivec2 tex_pos = tex_rect_clamp_position(footprint, ivec2(x, y));
  			// A texture rectangle's left edge is vertical, so every row shares the interpolation base.
@@ -965,7 +965,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  		}
  #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
  		else
-@@ -366,6 +419,20 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -380,6 +433,20 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  	interpolate_stz(tex_stzw, attr.dstzw_dx, attr.dstzw_dy, tex_dx, coverage, perspective, st_derivatives,
  	                tex_interpolation_direction, st, st_dx, st_dy, z, perspective_overflow);
  
@@ -986,7 +986,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  	ivec2 st_ddx = ivec2(0), st_ddy = ivec2(0);
  #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
  	if (st_derivatives)
-@@ -429,6 +496,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -443,6 +510,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  	}
  
  	i16x4 texel0, texel1;
@@ -994,7 +994,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
  	hires_raw_colour = (static_state_flags & RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT) != 0;
  #endif
-@@ -471,7 +539,27 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -485,7 +553,27 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  		if (!sample_quad && !bilerp0 && tile_uses_hires_replacement(tile_info0))
  			texel0 = texture_convert_factors(texel0, derived.factors);
  #endif
@@ -1022,7 +1022,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  
  	// A very awkward mechanism where we peek into the next pixel, or in some cases, the next scanline's first pixel.
  	if (uses_pipelined_texel1)
-@@ -498,6 +586,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -513,6 +601,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  			// The next line's first sample has no subsamples of its own.
  			fb_sample.mode = FB_EFFECT_OFF;
  #endif
@@ -1030,7 +1030,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  		}
  		else
  		{
-@@ -507,6 +596,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -522,6 +611,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  					native_stzw, attr.dstzw_dx, native_dx + interpolation_direction * SCALING_FACTOR, perspective);
  #endif
  			st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + interpolation_direction * SCALING_FACTOR, perspective);
@@ -1040,7 +1040,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
  			hires_point_dx = dx + interpolation_direction * SCALING_FACTOR;
  #endif
-@@ -562,6 +654,21 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+@@ -577,6 +669,21 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
  			if (!sample_quad && !tlut && !bilerp1 && tile_uses_hires_replacement(tile_info1))
  				texel1 = texture_convert_factors(texel1, derived.factors);
  #endif
@@ -1063,7 +1063,7 @@ index ee0a4afe8497b83b60928808760139de9990c700..30f4b65c07d50d60db05a3da184776bb
  	}
  
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
-index 07264dae843aef546d9df4fe9af4407ef9d0a388..f16c030506c97ec0d5d013b83f2641667a3d95f3 100644
+index 07264dae8..f16c03050 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/texture.h
 @@ -43,6 +43,10 @@ const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
@@ -1120,7 +1120,7 @@ index 07264dae843aef546d9df4fe9af4407ef9d0a388..f16c030506c97ec0d5d013b83f264166
  		// Replacement texels are already continuous RGBA filtered at the
  		// replacement resolution; running the N64 quad filter on top
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
-index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db1667568c2a 100644
+index 756be5a82..de7e52ee4 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/shaders/ubershader.comp
 @@ -87,10 +87,19 @@ void main()
@@ -1144,10 +1144,10 @@ index 756be5a8201c99cf297a0b414b31ff4543097fac..de7e52ee440f18637393b5314186db16
                      depth_blend(x, y, primitive_index, shaded);
              }
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-index 6ecbfc7377118fd5349a32ad38a48cb2a2c70799..f2cb02ca5a3797f9f5b1fd2fc9f5fae31b42326f 100644
+index abb434724..6c601bd67 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
-@@ -367,6 +367,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
+@@ -369,6 +369,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
  	return reg;
  }
  
@@ -1169,7 +1169,7 @@ index 6ecbfc7377118fd5349a32ad38a48cb2a2c70799..f2cb02ca5a3797f9f5b1fd2fc9f5fae3
  {
  	uint32_t regs[unsigned(VIRegister::Count)];
 diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
-index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da150bceef 100644
+index cf7c2c1a0..8e92725a3 100644
 --- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 +++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
 @@ -107,6 +107,9 @@ public:
@@ -1183,10 +1183,10 @@ index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da
  
  	enum PerScanlineRegisterBits
 diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
-index 0625222a46975aa687c5e463b8cb48f60a17b496..ec1dd5f977c336f69cac703edc220c171698ceb8 100644
+index c918e4cc3..d93324921 100644
 --- a/tests/emulator_behavior/CMakeLists.txt
 +++ b/tests/emulator_behavior/CMakeLists.txt
-@@ -827,6 +827,20 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle
+@@ -963,6 +963,20 @@ target_link_libraries(emu_unit_native_lod_wrap_lavapipe_test PRIVATE emu_paralle
  add_test(NAME emu.unit.native_lod_wrap_lavapipe COMMAND emu_unit_native_lod_wrap_lavapipe_test)
  set_tests_properties(emu.unit.native_lod_wrap_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
  
@@ -1209,7 +1209,7 @@ index 0625222a46975aa687c5e463b8cb48f60a17b496..ec1dd5f977c336f69cac703edc220c17
  # save/load. Lavapipe only; skips without it. The ctest runs 1x, 2x and 4x
 diff --git a/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..184ff8cd577cb68a07300353eb249dfa9e7f428d
+index 000000000..184ff8cd5
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_edge_clamp_taint_lavapipe_test.cpp
 @@ -0,0 +1,557 @@
@@ -1772,7 +1772,7 @@ index 0000000000000000000000000000000000000000..184ff8cd577cb68a07300353eb249dfa
 +}
 diff --git a/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 new file mode 100644
-index 0000000000000000000000000000000000000000..4ca84ed75cd2f9fdea88ddffce02b126a902f4b1
+index 000000000..4ca84ed75
 --- /dev/null
 +++ b/tests/emulator_behavior/emu_unit_hires_lod_paint_lavapipe_test.cpp
 @@ -0,0 +1,751 @@

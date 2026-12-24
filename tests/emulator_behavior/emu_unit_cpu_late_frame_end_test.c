@@ -26,7 +26,8 @@ static uint32_t count;
 
 static void frame_end(void)
 {
-   in_slot |= cpu_harness_cp0(COP0_CAUSE) >> 31;
+   if (cpu_harness_gpr(S0)) /* the handler ran; before, Cause has its power-on value */
+      in_slot |= cpu_harness_cp0(COP0_CAUSE) >> 31;
    if (++frames < 3)
       return;
    count = cpu_harness_cp0(COP0_COUNT);

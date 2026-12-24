@@ -16,26 +16,6 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   uses the default, **Block JIT**.
 - **No picture**: if the graphics driver lacks something that ParaLLEish needs, the
   screen and RetroArch's log now say what, instead of staying black.
-- **N64 speed** is closer to the console's drawing time, which was too short.
-  Games that draw a lot slow down more with it: against 0.2.0, Yakouchuu II
-  shows about a quarter fewer new pictures a second, Perfect Dark and Nintama
-  Rantarou about a fifth, Ocarina of Time and South Park Rally about a tenth,
-  most others about the same. This does not affect full speed, the default.
-- **Perfect Dark (Japan)** no longer freezes a few seconds after it starts.
-- **Jet Force Gemini** no longer stops with N64 speed after you load a state from
-  a game started at full speed. States saved with older versions work too.
-- **Nintama Rantarou 64** can no longer stop with N64 speed when its sound and
-  its drawing meet at a bad moment.
-- **Smoother at full speed**: these games show more new pictures a second in heavy
-  scenes. The games themselves run no faster. They need somewhat more CPU work.
-  - **Perfect Dark**: about 40 instead of 20.
-  - **Quake II**: about 59 instead of 53. The demo after Quake II's title screen
-    plays faster, too, because it moves on with every picture.
-  - **Star Wars: Rogue Squadron**: about 20 instead of 16.
-  - **Jet Force Gemini**: about 29 instead of 24.
-  - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
-  - **Star Fox 64**: a few dropped pictures fewer.
-  - **GoldenEye 007**: about 52 instead of 32.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
@@ -46,11 +26,18 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   ROM's name, such as `SUPER MARIO 64`, put the pack into a folder with that name.
 - **Texture packs that need more memory than the budget** show some textures with
   less detail instead of the game's own.
-- **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
-  the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
-  Mario's storybook.
 - **Picture Shape** set to 16:9 now also applies when a game starts, not only when
   you change the option while it runs.
+- **Too little free video memory**: ParaLLEish now lowers the upscaling and says so on
+  screen. The game used to close when it started.
+- **Fewer crashes and hangs**: a game that crashes, a damaged savestate or a faulty
+  cheat code no longer takes RetroArch down or freezes it.
+- **Loading a second game** without restarting RetroArch works.
+- **Cheats** with two conditions in a row, or a repeat after a condition, work as
+  written, such as Duke Nukem 64's rapid fire.
+- **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
+  you close it. ParaLLEish works with one instance only: RetroArch says so and
+  goes on with that.
 
 **Which file**
 
@@ -85,7 +72,6 @@ Reports from Windows and ARM are welcome.
   NVIDIA GeForce GTX 600, AMD Radeon HD 7700, Intel HD Graphics 520 or newer has them,
   with a driver from late 2018 or later. On Linux, Intel graphics have them from
   Broadwell (2014) on. This comes from public driver reports, not from our own tests.
-- An installed `.phrb` texture pack is used without turning anything on.
 - An installed texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
@@ -140,15 +126,6 @@ speed. None stopped there that did not also stop in 0.2.0.
   from the cartridge right after writing to the cartridge: the picture stands still.
   So far this was seen only in libdragon's own test program, in 0.2.0 and 0.3.0 too; no
   game was tried. With **Game Speed** set to N64 speed, that program runs to its end.
-- **RetroArch's Run-Ahead in Second Instance Mode** does not work with ParaLLEish:
-  RetroArch turns it off after the game starts, and then crashes when you close it.
-  The same happens with 0.2.0 and 0.3.0. Leave this setting off.
-- **Too little free video memory**: at 4x, which ParaLLEish chooses by itself on
-  graphics cards with 4 GB or more, it needs about 1.5 GB of free video memory, and
-  more with a texture pack. If other programs have taken too much, the game may close
-  when it starts. Close them, or choose a lower **Upscaling**: 2x needs about 0.7 GB
-  and 1x about 0.4 GB. 8x needs about 4.5 GB. These are estimates from software
-  graphics, not measured on a real graphics card.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

@@ -381,6 +381,7 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NJF", 1 }, /* Jet Force Gemini / Star Twins */
    { "NB7", 1 }, /* Banjo-Tooie */
    { "NFX", 1 }, /* Star Fox 64 / Lylat Wars */
+   { "NGE", 1 }, /* GoldenEye 007 */
    { "", 0 }, /* End: no title */
 };
 

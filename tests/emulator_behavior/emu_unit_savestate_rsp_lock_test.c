@@ -1,7 +1,7 @@
 /* The "PRSP" savestate trailer carries the RSP task lock and the plugin's
  * register file, so a state saved while a task is yielded continues as the
- * saving run did (ADR-0019). States without it load as before: the lock is
- * dropped and the live plugin registers are kept. */
+ * saving run did (ADR-0019). States without it drop the lock and load with the
+ * registers of a powered-on RSP, whatever ran before the load. */
 #include "main/device.h"
 #include "main/machine_time.h"
 #include "main/rom.h"
@@ -120,6 +120,14 @@ static unsigned load_warnings(const unsigned char *data, size_t size, int expect
     return warnings - before;
 }
 
+/* Whether the last load gave the plugin a powered-on RSP's registers, once. */
+static int loaded_power_on(void)
+{
+    struct rsp_arch_state fresh;
+    rsp_state_power_on(&fresh);
+    return set_calls == 1 && memcmp(&loaded, &fresh, sizeof(fresh)) == 0;
+}
+
 static unsigned char* save(size_t* size)
 {
     unsigned char* data;
@@ -178,14 +186,14 @@ int main(void)
     assert(g_dev.sp.rsp_task_locked == RSP_TASK_OVERRUN);
     free(again);
 
-    /* A state from before the trailer: the lock is dropped and the plugin
-     * registers are left as they are, as every earlier core loaded it. */
+    /* A state from before the trailer: the lock is dropped and the registers
+     * are those of a powered-on RSP, not the ones left from before the load. */
     old = malloc(size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);
     memcpy(old, data, size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE);
     g_dev.sp.rsp_task_locked = 1;
     set_calls = 0;
     assert(savestates_load_m64p(old, size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE));
-    assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
+    assert(g_dev.sp.rsp_task_locked == 0 && loaded_power_on());
     free(old);
 
     /* An unknown chunk before PRSP is skipped by its length. */
@@ -194,6 +202,7 @@ int main(void)
     memcpy(old + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "ZZZZ\1\0\0\0\x08\0\0\0abcdefgh", 20);
     memcpy(old + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE + 20, data + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, RSP_TRAILER_SIZE + SAVESTATE_IRQ_CHUNK_SIZE);
     g_dev.sp.rsp_task_locked = 0;
+    set_calls = 0;
     assert(savestates_load_m64p(old, size + 20));
     assert(g_dev.sp.rsp_task_locked == 1 && set_calls == 1);
 
@@ -201,7 +210,7 @@ int main(void)
     old[size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE + 20 + 4] = 2;
     set_calls = 0;
     assert(savestates_load_m64p(old, size + 20));
-    assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
+    assert(g_dev.sp.rsp_task_locked == 0 && loaded_power_on());
     free(old);
 
     /* A plugin not at an exact point refuses; the save fails rather than
@@ -213,15 +222,15 @@ int main(void)
     free(again);
 
     /* No writer stores a pending branch (the plugins resolve it into SP_PC);
-     * a chunk with one is not understood, so it loads like a missing one and
-     * the plugin registers are left alone. Byte 12 of the payload. */
+     * a chunk with one is not understood, so it loads like a missing one.
+     * Byte 12 of the payload. */
     again = malloc(size);
     memcpy(again, data, size);
     again[size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE + 12 + 12] = 1;
     g_dev.sp.rsp_task_locked = 1;
     set_calls = 0;
     assert(savestates_load_m64p(again, size));
-    assert(g_dev.sp.rsp_task_locked == 0 && set_calls == 0);
+    assert(g_dev.sp.rsp_task_locked == 0 && loaded_power_on());
     free(again);
 
     /* Truncated and foreign inputs are still rejected without side effects. */

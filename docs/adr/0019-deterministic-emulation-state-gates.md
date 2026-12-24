@@ -69,6 +69,15 @@ under either LLE RSP. It is written in every state, so every end-state hash
 recorded before it changes by the appended bytes; goldens are replaced with a
 justification naming this amendment. Older states load as before.
 
+Amendment (2026-12-24): a state without a chunk loads fixed values in its place,
+never what the process held before the load. Four places kept the old values: the
+RSP registers (`PRSP`), the RDP noise count (`PRDP`), the COP0 latch (`PRCP`), and
+with the RSP time slice the RDP registers and TMEM (`PRRG`). They now get their
+power-on values, which are what a fresh process that loads after one frame had
+in them, so end states recorded that way stay. Not covered: a state made at full
+speed never holds the RDP registers and TMEM, and a load there still keeps the
+live ones.
+
 Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
 carrying the VI frame counter that seeds gamma-dither noise
 ([savestate trailers](../SAVESTATE_FORMAT.md)), so a loaded state presents the

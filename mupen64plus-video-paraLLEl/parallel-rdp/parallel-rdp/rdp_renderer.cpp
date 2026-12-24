@@ -987,7 +987,7 @@ void Renderer::set_depth_framebuffer(uint32_t addr)
 	fb.depth_addr = addr;
 }
 
-void Renderer::power_on(Vulkan::CommandBuffer &cmd)
+void Renderer::reset_registers()
 {
 	constants = {};
 	for (auto &tile : tiles)
@@ -996,6 +996,10 @@ void Renderer::power_on(Vulkan::CommandBuffer &cmd)
 	stream.scissor_state = {};
 	stream.static_raster_state = {};
 	stream.depth_blend_state = {};
+}
+
+void Renderer::power_on(Vulkan::CommandBuffer &cmd)
+{
 	base_primitive_index = 0;
 	hires.power_on();
 	picture_copy.forget();

@@ -62,7 +62,7 @@ Status values:
 | [0032](0032-block-jit-is-the-default-cpu-engine.md) | block_jit is the default CPU engine on x86-64 Linux and Windows and AArch64 Linux | Accepted |
 | [0033](0033-replacement-addressing-constants-per-tile-level.md) | Precompute the replacement clamp tap and wrap period per tile and level | Proposed |
 | [0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) | Accurate and Enhanced are conditions of the upscale factor | Accepted, amended |
-| [0036](0036-interlaced-modes-scan-progressively-above-1x.md) | Interlaced modes are scanned progressively above 1x | Accepted |
+| [0036](0036-interlaced-modes-scan-progressively-above-1x.md) | Interlaced modes are scanned progressively above 1x | Accepted, amended |
 | [0037](0037-provenance-masks-gate-upscaled-capture-movers.md) | Provenance masks gate the fixes that move upscaled captures | Accepted, amended |
 | [0038](0038-core-owned-texture-dump.md) | The core dumps the textures its draw-time lookup misses, off by default, beside the packs | Proposed |
 | [0039](0039-remove-the-x86-64-dynamic-recompiler.md) | Remove the x86-64 dynamic recompiler; AArch64 keeps `new_dynarec` until Android builds the block JIT | Accepted |

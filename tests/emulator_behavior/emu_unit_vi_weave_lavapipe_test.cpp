@@ -17,12 +17,15 @@
 // and VI mode tables) at N = 2, 4 and 8, every VI filter off:
 //   1. going down a column the framebuffer row shown never decreases;
 //   2. it grows by exactly one per output row with YScale 0x800, by at most
-//      one with a smaller YScale, so every row in range is shown;
+//      one with a smaller YScale, so every row in range is shown; only the
+//      last row the mode reads may repeat, at the window's end;
 //   3. every output row shows the row the scan arithmetic gives;
-//   4. consecutive scanouts (field 0, field 1, ...) of one buffer are identical
-//      once the previous image is of the same mode;
+//   4. consecutive scanouts (field 0, field 1, ...) of one buffer are identical,
+//      the first after a mode change included;
 //   5. with the VI scale filter on (a ramp of one red step per two native
-//      lines), 1 and 4 still hold.
+//      lines), 1 and 4 still hold;
+//   6. with that filter on, the rows under the last line show nothing of the
+//      framebuffer lines that neither field reads at 1x (run_unread_lines).
 // At 1x the weave's rows are checked against the weave arithmetic. Two buffers
 // read by alternating fields each show only their own buffer and count as
 // own-register scanouts. A buffer swap between the fields (field 0 of A, then
@@ -35,6 +38,9 @@
 // scanout, loaded into a fresh renderer with the loaded VI registers, continues
 // with the images of the run that saved; loaded without the registers, the
 // count of differing scanouts is reported, not checked.
+//
+// A non-serrated picture that moves up and down ends at V_END and leaves nothing
+// of the previous picture (run_shaken, every factor).
 //
 // Only one renderer exists at a time (Processor waits for its release). The
 // ctest runs 1x, 2x and 4x, about 1.6 GB at peak on lavapipe. VI_WEAVE_8X=1
@@ -141,6 +147,11 @@ const Pair pairs[] = {
 	{ "turok2-w480-y68b", 0x00003246, 480, 0x008b02d1, 0x34c,
 	  { { 0, 0x003a01ef, 0x0200068b }, { 1, 0x003c01f1, 0x0200068b } }, false },
 };
+
+// GoldenEye 007 in an explosion, from saved machine states. Not interlaced: these are not two fields, but
+// the highest and the lowest position of the shaken picture.
+const Pair shaken = { "shaken", 0x00013016, 320, 0x006c02ec, 0x200,
+	                  { { 0, 0x001701f1, 0x400 }, { 0, 0x0033020d, 0x400 } }, true };
 
 std::string find_lavapipe_icd()
 {
@@ -433,6 +444,15 @@ Scan field_scan(const Field &field, unsigned k, int select, bool weave)
 	return s;
 }
 
+// Rows below the origin that a progressive scan never passes: those of the
+// framebuffer line the last output line lies in, which is this field's last or, for
+// field 0, the other field's, half a step further down. Without the scale filter.
+int limit_row(const Scan &s, unsigned k, int select)
+{
+	const int last_line = (s.y_start + (s.rows / (2 * int(k)) - 1) * s.y_add + (select ? s.y_add >> 1 : 0)) >> 10;
+	return (last_line + 1) * int(k) - 1;
+}
+
 // The framebuffer row output row u shows (progressive at k > 1, the weave at 1x),
 // or BLANK where this scanout draws nothing.
 int model_row(const Scan &s, unsigned k, int select, bool weave, int u)
@@ -446,7 +466,8 @@ int model_row(const Scan &s, unsigned k, int select, bool weave, int u)
 			return BLANK;
 		return s.origin_line + (((c >> 1) * s.y_add + s.y_start) >> 10);
 	}
-	return s.origin_line * int(k) + ((((c * s.y_add) >> 1) + s.y_start * int(k)) >> 10);
+	return s.origin_line * int(k) +
+	       std::min((((c * s.y_add) >> 1) + s.y_start * int(k)) >> 10, limit_row(s, k, select));
 }
 
 // Assertions 1 to 3 for one scanout drawn with `field`'s registers.
@@ -472,7 +493,9 @@ void check_scan(const std::vector<int> &rows, const Field &field, unsigned k, in
 			if (rows[u] < prev)
 				back++;
 			// At 1x the weave's own rows step y_add / 1024 per field line.
-			else if (!weave && (s.y_add == 0x800 ? rows[u] != prev + 1 : rows[u] > prev + 1))
+			// The scan's limit row, and only that one, repeats to the window's end.
+			else if (!weave && (s.y_add == 0x800 ? rows[u] != prev + 1 : rows[u] > prev + 1) &&
+			         !(rows[u] == prev && prev == s.origin_line * int(k) + limit_row(s, k, select)))
 				skipped++;
 		}
 		if (rows[u] >= 0)
@@ -524,6 +547,96 @@ uint32_t field_bit(const Pair &pair, unsigned i)
 	return pair.field_bit_held ? 0 : (i & 1);
 }
 
+// With the scale filter on, a mode that steps more than one framebuffer line shows
+// nothing of the lines under the last one its two fields read at 1x. Those lines
+// have another blue here. Each field is scanned with its own registers. At 1x this
+// checks the test's own idea of the last line.
+void run_unread_lines(Vulkan::Device &device, const Pair &pair, unsigned k)
+{
+	if ((pair.field[0].y_scale & 0xfff) <= 0x400)
+		return;
+	const std::string tag = std::string(pair.name) + "-unread-lines-" + std::to_string(k) + "x";
+	int first_unread = 0;
+	for (const Field &field : pair.field)
+	{
+		const Scan s = field_scan(field, 1, 0, true);
+		const int y = s.y_start + (s.rows / 2 - 1) * s.y_add;
+		first_unread = std::max(first_unread, s.origin_line + (y >> 10) + int(((y >> 5) & 31) != 0) + 1);
+	}
+	Processor p;
+	if (!make(device, k, p))
+	{
+		fail(tag + ": lavapipe does not support the renderer");
+		return;
+	}
+	auto &cp = *p.cp;
+	draw_ramp(cp, FB_A, pair.width, BLUE_A, false);
+	shade_rect(cp, pair.width, unsigned(first_unread), FB_ROWS, 0, 0, 0, BLUE_B);
+	enqueue(cp, { 0x29u << 24, 0 }); // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+
+	const Columns cols = columns(pair, k);
+	for (unsigned bit = 0; bit < 2; bit++)
+	{
+		// A scanout in between, so that field 1 has no field 0 to follow.
+		scan(cp, registers(pair, FB_A, { 0, 0x002501ff, 0x400 }, 0, false), true);
+		device.next_frame_context();
+		const Image image = scan(cp, registers(pair, FB_A, pair.field[bit], bit, true), true);
+		device.next_frame_context();
+		const std::string what = tag + " field " + std::to_string(bit);
+		if (!image_ok(image, what))
+			return;
+		for (unsigned y = 0; y < image.height; y++)
+		{
+			const unsigned blue = image.pixels[y * image.width + cols.x[1]].b;
+			if (blue == 0 || blue == BLUE_A)
+				continue;
+			fail(what + ": output row " + std::to_string(y) + " shows framebuffer lines from " +
+			     std::to_string(first_unread) + " on, which no field reads at 1x (blue " + std::to_string(blue) + ")");
+			break;
+		}
+	}
+	printf("%-28s %ux: unread lines checked\n", pair.name, k);
+	fflush(stdout);
+}
+
+// A picture that is moved up and down, as GoldenEye 007 does while an explosion
+// shakes the screen: the framebuffer lines above the visible area are cut off, the
+// picture ends at V_END, and what it leaves uncovered is black, though the picture
+// before it was drawn there.
+void run_shaken(Vulkan::Device &device, unsigned k)
+{
+	Processor p;
+	if (!make(device, k, p))
+	{
+		fail("shaken: lavapipe does not support the renderer");
+		return;
+	}
+	draw_ramp(*p.cp, FB_A, shaken.width, BLUE_A, true);
+	for (const Field &field : { shaken.field[0], shaken.field[1], shaken.field[0] })
+	{
+		const std::string what = "shaken-" + std::to_string(k) + "x V_START " + std::to_string(field.v_start >> 16);
+		const Image image = scan(*p.cp, registers(shaken, FB_A, field, 0, false), false);
+		device.next_frame_context();
+		if (!image_ok(image, what))
+			return;
+		const Scan s = field_scan(field, k, 0, false);
+		const int top = s.top / 2, end = top + s.rows / 2; // 240 output lines, not 480
+		const auto rows = column_rows(image, shaken, k, BLUE_A, what);
+		for (int u = 0; u < int(rows.size()); u++)
+		{
+			const int expect = u >= top && u < end ? u - top : BLANK;
+			if (rows[u] == expect)
+				continue;
+			fail(what + ": output row " + std::to_string(u) + " shows framebuffer row " + std::to_string(rows[u]) +
+			     ", expected " + std::to_string(expect));
+			break;
+		}
+	}
+	printf("%-28s %ux: checked\n", shaken.name, k);
+	fflush(stdout);
+}
+
 // Assertions for one pair at factor k, same buffer for both fields.
 void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 {
@@ -562,16 +675,15 @@ void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 		}
 		// Progressive: both fields drawn with field 0's registers (rule 1).
 		check_scan(column_rows(image, pair, k, BLUE_A, what), pair.field[0], k, 1, what);
-		// Scanout 0 keeps for one frame what the non-serrated readback showed
-		// above the field (the previous image fills undrawn rows), so identity
-		// is checked from scanout 1 on.
-		if (i == 1)
+		// Scanout 0 follows the non-serrated readback, whose image has another
+		// size, so nothing of it may show in the undrawn rows either.
+		if (i == 0)
 		{
 			first_hash = image.hash();
 			first = image;
 		}
-		else if (i > 1 && image.hash() != first_hash)
-			fail(what + ": differs from scanout 1: " + difference(image, first));
+		else if (image.hash() != first_hash)
+			fail(what + ": differs from scanout 0: " + difference(image, first));
 	}
 
 	mem_note(tag + " serrated done");
@@ -945,7 +1057,7 @@ int main()
 		const std::string list = std::string(",") + only_pairs + ",";
 		return list.find(std::string(",") + pair.name + ",") != std::string::npos;
 	};
-	if (scales.empty() || std::none_of(std::begin(pairs), std::end(pairs), selected))
+	if (scales.empty() || (std::none_of(std::begin(pairs), std::end(pairs), selected) && !selected(shaken)))
 	{
 		fail("VI_WEAVE_SCALES or VI_WEAVE_PAIRS selects nothing");
 		return 1;
@@ -955,12 +1067,19 @@ int main()
 		if (k > 1)
 			upscaled.push_back(k);
 
+	if (selected(shaken))
+		for (unsigned k : scales)
+			run_shaken(device, k);
+
 	for (const Pair &pair : pairs)
 	{
 		if (!selected(pair))
 			continue;
 		for (unsigned k : scales)
+		{
 			run_pair(device, pair, k);
+			run_unread_lines(device, pair, k);
+		}
 	}
 
 	for (unsigned k : upscaled)

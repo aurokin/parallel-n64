@@ -102,6 +102,7 @@ void cp0_savestate_load(const unsigned char *payload)
    if (!payload)
    {
       cp0_derive_upper_halves();
+      cp0_latch = 0;
       return;
    }
    memset(g_cp0_regs_hi, 0, sizeof(g_cp0_regs_hi));

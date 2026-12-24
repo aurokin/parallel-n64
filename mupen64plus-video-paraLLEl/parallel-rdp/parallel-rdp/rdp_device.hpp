@@ -226,6 +226,8 @@ public:
 	static constexpr size_t live_state_size = 1024 + 4096;
 	void save_live_state(uint8_t *payload);
 	void load_live_state(const uint8_t *payload);
+	// The registers and TMEM of a powered-on RDP.
+	void reset_live_state();
 	void *get_tmem();
 
 	// Sets VI register
@@ -307,6 +309,7 @@ private:
 	void clear_hidden_rdram();
 	Vulkan::BufferHandle tmem_staging;
 	void transfer_live_state(uint8_t *output, const uint8_t *input);
+	void reset_registers();
 	void clear_tmem();
 	void clear_buffer(Vulkan::Buffer &buffer, uint32_t value);
 	void init_renderer();

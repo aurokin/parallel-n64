@@ -48,7 +48,8 @@ inline ScanoutOptions make_scanout_options(bool vi_aa,
                                            unsigned overscan)
 {
 	ScanoutOptions opts = {};
-	opts.persist_frame_on_invalid_input = true;
+	// A picture without width is black at once, as on a console.
+	opts.persist_frame_on_invalid_input = false;
 	opts.vi.aa = vi_aa;
 	opts.vi.scale = vi_scale;
 	opts.vi.dither_filter = dither_filter;

@@ -1,6 +1,6 @@
 # ADR-0036: Interlaced modes are scanned progressively above 1x
 
-- Status: Accepted (2026-12-16)
+- Status: Accepted (2026-12-16), amended 2026-12-24
 - Date: 2026-12-16
 
 Code references are `file:line` at commit `3c2107010`, which is the code
@@ -399,3 +399,18 @@ every filter off, and again with the scale filter alone.
 - **[ADR-0037](0037-provenance-masks-gate-upscaled-capture-movers.md).** This
   change is gated by its own checks above, not by a mask. Interlaced scanouts
   have no mask until that record's conditions for them are met.
+
+## Amendment (2026-12-24): nothing is read below the mode's last line
+
+In a mode that steps more than one framebuffer line per field line, the last
+rows of the scan read up to almost one step below the last field line. That can be
+a framebuffer line neither field reads at 1x, with anything in it: Turok 2 (Y step
+0x68B) showed a lit row under its picture, taken from line 358 of a picture that a
+console reads to line 357.
+
+Above 1x, a row now reads no framebuffer row below the framebuffer line in which
+the mode's last output line lies, or the line after it where the vertical filter
+mixes that in. The last output line is the field's own last line. For field 0 it is
+half a step further down, where field 1's last line lies. The rows below that limit
+repeat the last row. The same limit holds for modes that are not interlaced. No
+shader changes: a scan that would pass the limit gets one table entry per output row.

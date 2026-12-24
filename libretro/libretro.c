@@ -180,7 +180,6 @@ static uint32_t disk_size           = 0;
 static bool     emu_initialized     = false;
 static unsigned audio_buffer_size   = 2048;
 
-static bool     reinit_screen       = false;
 static bool     first_context_reset = false;
 
 /* The RSP that "auto" selects: paraLLEl-RSP when it is built in, else CXD4. */
@@ -193,7 +192,6 @@ static enum rsp_plugin_type rsp_plugin = RSP_PLUGIN_AUTO;
 uint32_t screen_width               = 640;
 uint32_t screen_height              = 480;
 uint32_t screen_pitch               = 0;
-uint32_t screen_aspectmodehint;
 
 unsigned int FAKE_SDL_TICKS         = 0;
 
@@ -742,6 +740,19 @@ static double frame_rate(void)
    return vi_expected_refresh_rate_from_tv_standard(ROM_PARAMS.systemtype);
 }
 
+/* The width of the picture for its height: the Picture Shape option. */
+static float picture_shape(void)
+{
+   struct retro_variable var = { "parallel-n64-aspectratiohint", NULL };
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !strcmp(var.value, "widescreen"))
+      return 16.0f / 9.0f;
+   return 4.0f / 3.0f;
+}
+
+/* The shape the frontend was last given. */
+static float told_shape;
+
 void retro_get_system_av_info(struct retro_system_av_info *info)
 {
    m64p_system_type region = rom_country_code_to_system_type(ROM_HEADER.destination_code);
@@ -766,7 +777,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
          info->geometry.max_height = 576 * factor;
    }
 #endif
-   info->geometry.aspect_ratio = 4.0 / 3.0;
+   info->geometry.aspect_ratio = told_shape = picture_shape();
    info->timing.fps = frame_rate();
    info->timing.sample_rate = 44100.0;
 }
@@ -1528,58 +1539,17 @@ void retro_run (void)
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
    {
-      static float last_aspect = 4.0 / 3.0;
-      struct retro_variable var;
-
       update_variables(false);
-
-      var.key = "parallel-n64-aspectratiohint";
-      var.value = NULL;
-
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+      if (picture_shape() != told_shape)
       {
-         float aspect_val = 4.0 / 3.0;
-         float aspectmode = 0;
+         struct retro_system_av_info info;
 
-         if (!strcmp(var.value, "widescreen"))
-         {
-            aspect_val = 16.0 / 9.0;
-            aspectmode = 1;
-         }
-         else if (!strcmp(var.value, "normal"))
-         {
-            aspect_val = 4.0 / 3.0;
-            aspectmode = 0;
-         }
-
-         if (aspect_val != last_aspect)
-         {
-            screen_aspectmodehint = aspectmode;
-            last_aspect = aspect_val;
-            reinit_screen = true;
-         }
+         retro_get_system_av_info(&info);
+         environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
       }
    }
 
    FAKE_SDL_TICKS += 16;
-
-   if (reinit_screen)
-   {
-      bool ret;
-      struct retro_system_av_info info;
-      retro_get_system_av_info(&info);
-      switch (screen_aspectmodehint)
-      {
-         case 0:
-            info.geometry.aspect_ratio = 4.0 / 3.0;
-            break;
-         case 1:
-            info.geometry.aspect_ratio = 16.0 / 9.0;
-            break;
-      }
-      ret = environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
-      reinit_screen = false;
-   }
 
    do
    {

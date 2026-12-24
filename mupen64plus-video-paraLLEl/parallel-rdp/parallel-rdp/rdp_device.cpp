@@ -1129,6 +1129,25 @@ void CommandProcessor::load_live_state(const uint8_t *payload)
 	transfer_live_state(nullptr, payload);
 }
 
+void CommandProcessor::reset_live_state()
+{
+	// Zeros are the power-on TMEM, but not every register's power-on value.
+	static const uint8_t zeros[live_state_size] = {};
+	load_live_state(zeros);
+	renderer.lock_command_processing();
+	reset_registers();
+	renderer.unlock_command_processing();
+}
+
+void CommandProcessor::reset_registers()
+{
+	scissor_state = {};
+	static_state = {};
+	depth_blend = {};
+	texture_image = {};
+	renderer.reset_registers();
+}
+
 void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input)
 {
 	idle();
@@ -1224,10 +1243,7 @@ void CommandProcessor::power_on()
 {
 	idle();
 	renderer.lock_command_processing();
-	scissor_state = {};
-	static_state = {};
-	depth_blend = {};
-	texture_image = {};
+	reset_registers();
 
 	// The fills go on the async compute queue, where the renderer writes and
 	// the VI fetch reads these buffers, behind a barrier on everything before.

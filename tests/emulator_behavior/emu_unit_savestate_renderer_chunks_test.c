@@ -86,7 +86,9 @@ static size_t hidden_loaded_size;
 static unsigned dp_sets, hidden_sets;
 static void sync(void) { ++syncs; ram[LATE_WORD] = LATE_VALUE; }
 static uint32_t noise_get(void) { ++noise_gets; return 77; }
-static void noise_set(uint32_t value) { (void)value; }
+static unsigned noise_sets;
+static uint32_t noise_loaded;
+static void noise_set(uint32_t value) { ++noise_sets; noise_loaded = value; }
 static void vi_get(unsigned char* payload) { ++vi_gets; memset(payload, 0, SAVESTATE_VI_PAYLOAD); }
 static void vi_set(const unsigned char* payload) { (void)payload; }
 static int dp_get(unsigned char* payload)
@@ -113,8 +115,9 @@ static void hidden_set(const unsigned char* packed, size_t size)
 }
 
 static const unsigned char *live_loaded;
+static unsigned live_sets;
 static void live_get(unsigned char *bytes) { memset(bytes, 0x75, SAVESTATE_LIVE_RDP_PAYLOAD); }
-static void live_set(const unsigned char *bytes) { live_loaded = bytes; }
+static void live_set(const unsigned char *bytes) { ++live_sets; live_loaded = bytes; }
 
 static void attach(int on)
 {
@@ -175,6 +178,13 @@ int main(void)
     attach(0);
     data = save_exact(&bare);
     assert(memcmp(data + bare - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
+
+    /* Loaded with the renderer, it gives the noise seed of a fresh one rather
+     * than leaving the count the process has reached. */
+    attach(1);
+    assert(savestates_load_m64p(data, bare));
+    assert(noise_sets == 1 && noise_loaded == 0);
+    syncs = dp_sets = hidden_sets = 0;
     free(data);
 
     /* With it: measuring calls no hook and gives the same number every time. */
@@ -209,6 +219,7 @@ int main(void)
     /* A load hands back what was saved. */
     ram[LATE_WORD] = 0;
     assert(savestates_load_m64p(data, size));
+    assert(noise_sets == 2 && noise_loaded == 77);
     assert(dp_sets == 1 && dp_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 12);
     assert(dp_loaded[0] == 0x40 && dp_loaded[SAVESTATE_DP_INGEST_PAYLOAD - 1] == (unsigned char)(0x40 + 175));
     assert(hidden_sets == 1 && hidden_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 12 && hidden_loaded_size == (8u << 20) / 8);
@@ -236,6 +247,15 @@ int main(void)
     assert(size == size4 + 24 + 12 + SAVESTATE_LIVE_RDP_PAYLOAD);
     assert(savestates_load_m64p(data, size));
     assert(live_loaded && live_loaded[0] == 0x75 && live_loaded[SAVESTATE_LIVE_RDP_PAYLOAD - 1] == 0x75);
+    free(data);
+
+    /* A state without the live RDP registers: the renderer is told so. */
+    attach(0);
+    data = save_exact(&size);
+    attach(1);
+    live_sets = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(live_sets == 1 && live_loaded == NULL);
     free(data);
     return 0;
 }

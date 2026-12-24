@@ -2,7 +2,7 @@
 // drawn frame. A state encoded at any frame and decoded into a fresh instance
 // must hand the shaders the same seeds as the run that never stopped; a fresh
 // instance on its own (what a loading process had before the PRVI chunk) does
-// not. The transitions are upstream paraLLEl-RDP's scanout bookkeeping.
+// not.
 #include "vi_frame_state.hpp"
 
 #undef NDEBUG
@@ -49,7 +49,7 @@ std::vector<Frame> program()
 	return frames;
 }
 
-void transitions_match_upstream()
+void transitions()
 {
 	VIFrameState s;
 	// No origin: nothing advances.
@@ -57,9 +57,9 @@ void transitions_match_upstream()
 	assert(s.frame_count == 0);
 	assert(scan(s, Frame::Draw) == (Outcome{ Scanout::Draw, false, 0 }));
 	assert(scan(s, Frame::Draw) == (Outcome{ Scanout::Draw, false, 1 }));
-	// A first blank frame is drawn (upstream forces RGBA5551); a second is not, but counts.
-	assert(scan(s, Frame::Blank) == (Outcome{ Scanout::Draw, false, 2 }));
-	assert(scan(s, Frame::Blank) == (Outcome{ Scanout::RepeatedBlank, false, 0 }));
+	// Blank frames are not drawn, but count. Upstream draws the first one, as RGBA5551.
+	assert(scan(s, Frame::Blank) == (Outcome{ Scanout::Blank, false, 0 }));
+	assert(scan(s, Frame::Blank) == (Outcome{ Scanout::Blank, false, 0 }));
 	assert(s.frame_count == 4 && s.previous_frame_blank);
 	assert(scan(s, Frame::Draw) == (Outcome{ Scanout::Draw, false, 4 }));
 	assert(!s.previous_frame_blank && s.last_valid_frame_count == 4);
@@ -136,7 +136,7 @@ void missing_or_unknown_payload_restores_a_fresh_state()
 
 int main()
 {
-	transitions_match_upstream();
+	transitions();
 	restored_state_continues_the_sequence();
 	missing_or_unknown_payload_restores_a_fresh_state();
 	return 0;

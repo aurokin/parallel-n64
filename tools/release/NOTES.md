@@ -16,6 +16,32 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   uses the default, **Block JIT**.
 - **No picture**: if the graphics driver lacks something that ParaLLEish needs, the
   screen and RetroArch's log now say what, instead of staying black.
+- **N64 speed** is closer to the console's drawing time, which was too short.
+  Games that draw a lot slow down more with it: against 0.2.0, Yakouchuu II
+  shows about a quarter fewer new pictures a second, Perfect Dark and Nintama
+  Rantarou about a fifth, Ocarina of Time and South Park Rally about a tenth,
+  most others about the same. This does not affect full speed, the default.
+- **Perfect Dark (Japan)** no longer freezes a few seconds after it starts.
+- **Jet Force Gemini** no longer stops with N64 speed after you load a state from
+  a game started at full speed. States saved with older versions work too.
+- **Nintama Rantarou 64** can no longer stop with N64 speed when its sound and
+  its drawing meet at a bad moment.
+- **Smoother at full speed**: these games show more new pictures a second in heavy
+  scenes. The games themselves run no faster. They need somewhat more CPU work.
+  - **Perfect Dark**: about 40 instead of 20.
+  - **Quake II**: about 59 instead of 53. The demo after Quake II's title screen
+    plays faster, too, because it moves on with every picture.
+  - **Star Wars: Rogue Squadron**: about 20 instead of 16.
+  - **Jet Force Gemini**: about 29 instead of 24.
+  - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
+  - **Star Fox 64**: a few dropped pictures fewer.
+  - **GoldenEye 007**: about 52 instead of 32.
+- **Turok 2** no longer shows a stray line under the picture when upscaled.
+- **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
+  the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
+  Mario's storybook.
+- **Picture Shape** set to 16:9 now also applies when a game starts, not only when
+  you change the option while it runs.
 
 **Which file**
 

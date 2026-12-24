@@ -78,7 +78,7 @@ static void test_scanout_options_mapping()
 	const ScanoutOptions opts = detail::make_scanout_options(
 			true, false, true, false, true, true, 3u, 24u);
 
-	check(opts.persist_frame_on_invalid_input, "persist_frame_on_invalid_input should be true");
+	check(!opts.persist_frame_on_invalid_input, "persist_frame_on_invalid_input should be false");
 	check(opts.vi.aa == true, "vi.aa mismatch");
 	check(opts.vi.scale == false, "vi.scale mismatch");
 	check(opts.vi.dither_filter == true, "vi.dither_filter mismatch");

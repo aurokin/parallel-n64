@@ -214,7 +214,9 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
 	{
 		// If YAdd can change per scanline, this won't be correct.
 		y_start -= y_add * reg.v_start;
-		// v_res is not adjusted here for some reason, but h_res is?
+		// The lines above the visible area are not shown, and the picture still
+		// ends at V_END: GoldenEye 007 shakes the screen by moving both.
+		reg.v_res += reg.v_start;
 		reg.v_start = 0;
 	}
 
@@ -746,6 +748,15 @@ bool VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const
 	return true;
 }
 
+// The last framebuffer row, at `scaling_factor`, of the framebuffer lines a console
+// reads for a mode whose last output line lies at `y` (10 fraction bits): the line it
+// falls in, and the one after it where the vertical filter mixes that in.
+static int last_scanned_row(int y, bool filter, int scaling_factor)
+{
+	const bool reads_next = filter && ((y >> 5) & 31) != 0;
+	return ((y >> 10) + int(reads_next) + 1) * scaling_factor - 1;
+}
+
 Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, const Vulkan::Image *divot_image,
                                                 Registers regs, const HorizontalInfoLines &lines,
                                                 unsigned scaling_factor, bool progressive, bool degenerate,
@@ -834,7 +845,14 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	cmd.image_barrier(*scale_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 	                  0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
-	if (prev_scanout_image)
+	// Only an interlaced picture needs the previous image, for the rows of its
+	// other field. What any other picture leaves undrawn is black on a console,
+	// and an image of another size has its rows elsewhere.
+	const bool blend_previous = options.blend_previous_frame && serrate && prev_scanout_image &&
+	                            prev_scanout_image->get_width() == rt_info.width &&
+	                            prev_scanout_image->get_height() == rt_info.height;
+
+	if (blend_previous)
 	{
 		if (prev_image_is_external)
 		{
@@ -878,6 +896,18 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	} push = {};
 
 	push.info_y_shift = Util::floor_log2(scaling_factor);
+
+	// Where the mode's last line lies in the framebuffer, at 1x. The other field of an
+	// interlaced mode ends half a step below field 0's last line; below field 1's
+	// there is nothing.
+	int last_line_y = 0;
+	if (regs.v_res > 0)
+	{
+		last_line_y = lines.lines[regs.v_start / int(scaling_factor)].y_start / int(scaling_factor) +
+		              (regs.v_res / int(scaling_factor) - 1) * regs.init_y_add;
+		if (serrate && regs.v_current_line == 0)
+			last_line_y += regs.init_y_add >> 1;
+	}
 
 	// Progressive scan only: per-line information indexed by output line of the
 	// interlaced (480 or 576 line) grid rather than by field line, or by pair of
@@ -935,6 +965,39 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 		bool field_state = regs.v_current_line == 0;
 		push.serrate_select = int(field_state);
 		push.info_y_shift++;
+	}
+
+	// Above 1x a line of the output has several rows, and those after the first
+	// read further down the framebuffer than the line itself. Under the last line
+	// that can reach a framebuffer line no scanout at 1x reads, whose content is
+	// anything. Such rows show the last row there is instead.
+	std::vector<HorizontalInfo> bounded_rows;
+	if (scaling_factor > 1 && regs.v_res > 0 && !push.serrate_mask)
+	{
+		const auto row_y = [&](int row) {
+			const HorizontalInfo &info = info_lines[row >> push.info_y_shift];
+			return (row - regs.v_start - info.y_base) * info.y_add + info.y_start;
+		};
+		const int row_count = int(info_count << push.info_y_shift);
+		const int end_row = std::min(regs.v_start + regs.v_res, row_count);
+		const bool filter = (regs.status & VI_CONTROL_META_SCALE_BIT) != 0;
+		const int limit = last_scanned_row(last_line_y, filter, int(scaling_factor)) << 10;
+
+		if (end_row > regs.v_start && row_y(end_row - 1) > limit)
+		{
+			bounded_rows.resize(row_count);
+			for (int row = 0; row < row_count; row++)
+			{
+				HorizontalInfo info = info_lines[row >> push.info_y_shift];
+				info.y_start = std::min(row_y(row), limit);
+				info.y_base = row - regs.v_start;
+				info.y_add = 0;
+				bounded_rows[row] = info;
+			}
+			info_lines = bounded_rows.data();
+			info_count = bounded_rows.size();
+			push.info_y_shift = 0;
+		}
 	}
 
 	push.h_offset = int(crop_left);
@@ -996,7 +1059,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	// To deal with weave interlacing and other "persistence effects", we blend in previous frame's result.
 	// This is somewhat arbitrary, but seems to work well enough in practice.
 
-	if (can_draw && prev_scanout_image && options.blend_previous_frame)
+	if (can_draw && blend_previous)
 	{
 		cmd.set_blend_enable(true);
 		cmd.set_blend_factors(VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_DST_ALPHA);
@@ -1286,16 +1349,11 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	auto step = frame_state.begin_scanout(false, is_blank,
 	                                      regs.h_res <= 0 || regs.h_start >= VI_SCANOUT_WIDTH,
 	                                      options.persist_frame_on_invalid_input);
-	if (step.kind == VIFrameState::Scanout::RepeatedBlank)
+	if (step.kind == VIFrameState::Scanout::Blank)
 	{
 		prev_scanout_image.reset();
 		return scanout;
 	}
-
-	if (is_blank)
-		prev_scanout_image.reset();
-
-	regs.status |= VI_CONTROL_TYPE_RGBA5551_BIT;
 
 	bool divot = (regs.status & VI_CONTROL_DIVOT_ENABLE_BIT) != 0;
 
@@ -1325,9 +1383,9 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 
 	// A drawn field-0 scanout of a progressively scanned mode is what the next
 	// field-1 scanout of the same buffer is drawn with.
-	if (progressive && !is_blank && (vi_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
+	if (progressive && (vi_registers[unsigned(VIRegister::VCurrentLine)] & 1) == 0)
 		serrated_field0 = record_field0(vi_registers);
-	if (own_fallback && !is_blank)
+	if (own_fallback)
 		serrated_own_register_scanouts++;
 
 	bool degenerate = regs.h_res <= 0 || regs.v_res <= 0;
@@ -1344,9 +1402,9 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	//    took, which it took only once every GPU write to the range had
 	//    landed in host memory (and only while reuse_warm says the title
 	//    repeats frames; with no copy, the scanout draws);
-	//  - the previous image: vi_blend_fields fills undrawn pixels with the
-	//    previous image's drawn ones, so that scanout's own previous image must
-	//    have been absent or have drawn the same pixels;
+	//  - the previous image: in a serrated scan vi_blend_fields fills undrawn
+	//    pixels with the previous image's drawn ones, so that scanout's own
+	//    previous image must have been absent or have drawn the same pixels;
 	//  - the fetch's upscaled-domain update copies native pixels that differ
 	//    from the reference copy; that scanout's update left them equal, so
 	//    this one would change nothing.
@@ -1355,7 +1413,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	const ScanoutInputs inputs = scanout_inputs(vi_regs, options, scaling_factor_, target_layout,
 	                                            renderer->has_upscaled_domain());
 	uint32_t range_begin = 0, range_end = 0;
-	const bool reusable = scanout_reuse && host_rdram && !debug_channel && !options.export_scanout && !is_blank &&
+	const bool reusable = scanout_reuse && host_rdram && !debug_channel && !options.export_scanout &&
 	                      !degenerate && !per_scanline &&
 	                      (regs.status & VI_CONTROL_GAMMA_DITHER_ENABLE_BIT) == 0 &&
 	                      reuse_range(vi_regs, range_begin, range_end);
@@ -1386,7 +1444,8 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	}
 
 	// Whether this image, if reused next time, is what that scanout would draw.
-	const bool blend_stable = !options.blend_previous_frame || !prev_scanout_image ||
+	const bool blend_stable = !options.blend_previous_frame || (regs.status & VI_CONTROL_SERRATE_BIT) == 0 ||
+	                          !prev_scanout_image ||
 	                          (prev_image_inputs_valid && same_inputs(prev_image_inputs, inputs, true));
 
 	regs.h_start *= scaling_factor;

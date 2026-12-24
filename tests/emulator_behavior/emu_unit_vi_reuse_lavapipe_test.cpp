@@ -409,18 +409,18 @@ void run_progressive(Devices &devices, unsigned k)
 	rig.both([](CommandProcessor &cp, uint8_t *) { draw(cp, FB_FAR, WIDTH, 0, ROWS, 0, 0, 0xff, 0); });
 	rig.scan(a, opts, Expect::Reused, "GPU write elsewhere");
 
-	// A register change draws; the next repeat reuses.
+	// A register change draws; the next repeat reuses, because the previous
+	// mode's image is not mixed into a picture that is not interlaced.
 	Registers a2 = a;
 	a2.set(VIRegister::XScale, 0x1e0);
 	rig.scan(a2, opts, Expect::Drawn, "XScale change");
-	// Undrawn pixels still hold the previous mode's: the next one draws.
-	rig.scan(a2, opts, Expect::Drawn, "first repeat after the change (previous image of another mode)");
+	rig.scan(a2, opts, Expect::Reused, "first repeat after the change");
 	rig.scan(a2, opts, Expect::Reused, "second repeat after the change");
 
 	// A 30 Hz title: B, B, A, A, B, B.
 	const Registers b = lan1(FB_B);
 	rig.scan(a, opts, Expect::Drawn, "back to the first mode");
-	rig.scan(a, opts, Expect::Drawn, "settle");
+	rig.scan(a, opts, Expect::Reused, "first repeat in the first mode");
 	for (unsigned round = 0; round < 3; round++)
 	{
 		const Registers &shown = (round & 1) ? a : b;
@@ -499,7 +499,6 @@ void run_noise(Devices &devices, unsigned k)
 	// The option off masks the bit: reused.
 	const auto quiet = core_options(false);
 	rig.scan(noisy, quiet, Expect::Drawn, "gamma dither masked by the option");
-	rig.scan(noisy, quiet, Expect::Drawn, "masked, settle");
 	rig.scan(noisy, quiet, Expect::Cold, "masked, first repeat");
 	rig.scan(noisy, quiet, Expect::Reused, "masked, repeat");
 	printf("noise %ux: checked\n", k);

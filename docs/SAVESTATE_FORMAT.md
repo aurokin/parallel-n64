@@ -43,8 +43,8 @@ trailer reading is bounded by the state's size, so this is safe.
 ## Order
 
 1. `PRDP`, when ParaLLEl-RDP is the renderer: 12 bytes, `"PRDP"`, version 1,
-   the RDP's running primitive count that seeds its noise. It has no length
-   field; a reader recognises it by tag and version.
+   the RDP's running primitive count that seeds its noise (0 when a state
+   has none). It has no length field; a reader recognises it by tag and version.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
@@ -331,8 +331,10 @@ the pending-branch byte. If a plugin cannot describe its state exactly, the
 save fails instead of writing something inexact; a reader treats a chunk with
 a pending branch as one it does not understand.
 
-A state without `PRSP` (saved before it existed) loads as such states always
-have: the task lock is dropped and the live plugin registers are kept.
+A state without `PRSP` (saved before it existed) loads with the task lock
+dropped and the power-on register file and timeout. Up to 0.2.0 it kept the live
+plugin registers, so one file could run differently after each load, depending on
+what the RSP had run before; states of Ocarina of Time did.
 At power-on (and hard reset) both plugins return to the power-on register file
 and timeout, so a reset or a second game in one process starts as a fresh
 process does.

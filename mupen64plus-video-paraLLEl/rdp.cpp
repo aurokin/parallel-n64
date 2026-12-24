@@ -1319,7 +1319,12 @@ extern "C" void parallel_set_live_rdp(const unsigned char *payload)
 	else
 		RDP::rdram_access.forget();
 	if (!payload)
+	{
+		// The registers and TMEM the RDP powers on with, not what ran before the load.
 		RDP::pending_state.live_rdp.clear();
+		if (RDP::frontend)
+			RDP::frontend->reset_live_state();
+	}
 	else if (RDP::frontend)
 		RDP::frontend->load_live_state(payload);
 	else

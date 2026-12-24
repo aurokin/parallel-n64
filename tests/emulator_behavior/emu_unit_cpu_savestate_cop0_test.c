@@ -14,7 +14,8 @@
  *
  * "load" saves, puts the state PRCP holds back to what a fresh process has
  * (upper halves 0, latch 0), drops decoded code and loads what it saved, as
- * emu.unit.cpu_savestate_resume does. */
+ * emu.unit.cpu_savestate_resume does. It first loads the state with the chunk
+ * hidden, which must not keep the latch the process has. */
 #include <stdio.h>
 #include <string.h>
 
@@ -75,6 +76,16 @@ static void resume_hook(void)
       return;
    }
    if (mode == LOAD) {
+      /* Without PRCP the latch is a fresh process's, not the running one. */
+      size_t at = size - 4;
+      while (at > 0 && memcmp(state + at, "PRCP", 4) != 0)
+         at--;
+      state[at] = 'X';
+      cp0_latch = 5;
+      if (at == 0 || !savestates_load_m64p(state, size) || cp0_latch != 0)
+         hook_failures++;
+      state[at] = 'P';
+
       memset(g_cp0_regs_hi, 0, sizeof(g_cp0_regs_hi));
       cp0_latch = 0;
       if (get_r4300_emumode() != 0) {

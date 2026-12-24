@@ -15,7 +15,8 @@
 // loaded state continues the saving run's sequence.
 //
 // VideoInterface::scanout() asks begin_scanout() what to do with each VI frame;
-// the transitions are those of upstream paraLLEl-RDP's scanout.
+// the transitions are those of upstream paraLLEl-RDP's scanout, except that
+// upstream draws the first of a run of blank frames as RGBA5551.
 
 namespace RDP
 {
@@ -31,7 +32,7 @@ struct VIFrameState
 	enum class Scanout
 	{
 		NoOrigin,      // VI_ORIGIN is 0: nothing advances, nothing is shown.
-		RepeatedBlank, // second blank frame in a row: nothing is shown.
+		Blank,         // the VI is off (TYPE 0): nothing is shown.
 		Invalid,       // no visible width: show the previous image if `persist`.
 		Draw           // draw, with gamma dither seeded by `noise_frame`.
 	};
@@ -50,12 +51,12 @@ struct VIFrameState
 		if (origin_zero)
 			return { Scanout::NoOrigin, false, 0 };
 
-		if (blank && previous_frame_blank)
+		previous_frame_blank = blank;
+		if (blank)
 		{
 			frame_count++;
-			return { Scanout::RepeatedBlank, false, 0 };
+			return { Scanout::Blank, false, 0 };
 		}
-		previous_frame_blank = blank;
 
 		if (invalid)
 		{

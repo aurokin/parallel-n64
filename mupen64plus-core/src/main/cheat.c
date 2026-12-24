@@ -49,6 +49,7 @@ typedef struct cheat_code
     unsigned int address;
     int value;
     int old_value;
+    int repeats;             /* codes after this one from the same repeat (50) code */
     struct list_head list;
 } cheat_code_t;
 
@@ -236,7 +237,6 @@ void cheat_apply_cheats(int entry)
     cheat_t *cheat;
     cheat_code_t *code;
     int skip;
-    int execute_next;
 
 
 #if 0
@@ -269,73 +269,26 @@ void cheat_apply_cheats(int entry)
                     }
                     break;
                 case ENTRY_VI:
+                    /* A condition decides about the next code. In front of
+                     * another condition it decides about that one's code too,
+                     * and in front of a repeat about every code it stands for. */
                     skip = 0;
-                    execute_next = 0;
                     list_for_each_entry_t(code, &cheat->cheat_codes, cheat_code_t, list)
                     {
+                        const unsigned int type = code->address >> 24;
+                        const int condition = (type >> 4) == 0xD;
+                        const int button = type == 0x88 || type == 0x89 || type == 0xA8 || type == 0xA9
+                            || (type >= 0xD8 && type <= 0xDB);
+
                         if (skip)
-                        {
-                            skip = 0;
-                            continue;
-                        }
-                        if (execute_next)
-                        {
-                            execute_next = 0;
-
-                            // if code needs GS button pressed, don't save old value
-                            if(((code->address & 0xFF000000) == 0xD8000000 ||
-                                (code->address & 0xFF000000) == 0xD9000000 ||
-                                (code->address & 0xFF000000) == 0xDA000000 ||
-                                (code->address & 0xFF000000) == 0xDB000000))
-                               execute_cheat(code->address, code->value, NULL);
-                            else
-                               execute_cheat(code->address, code->value, &code->old_value);
-
-                            continue;
-                        }
-                        // conditional cheat codes
-                        if((code->address & 0xF0000000) == 0xD0000000)
-                        {
-                            // if code needs GS button pressed and it's not, skip it
-                            if(((code->address & 0xFF000000) == 0xD8000000 ||
-                                (code->address & 0xFF000000) == 0xD9000000 ||
-                                (code->address & 0xFF000000) == 0xDA000000 ||
-                                (code->address & 0xFF000000) == 0xDB000000) &&
-                               !event_gameshark_active())
-                            {
-                                // skip next code
-                                skip = 1;
-                                continue;
-                            }
-
-                            if (execute_cheat(code->address, code->value, NULL))
-                            {
-                                // if condition true, execute next cheat code
-                                execute_next = 1;
-                            }
-                            else
-                            {
-                                // if condition false, skip next code
-                                skip = 1;
-                                continue;
-                            }
-                        }
-                        // GS button triggers cheat code
-                        else if((code->address & 0xFF000000) == 0x88000000 ||
-                                (code->address & 0xFF000000) == 0x89000000 ||
-                                (code->address & 0xFF000000) == 0xA8000000 ||
-                                (code->address & 0xFF000000) == 0xA9000000)
-                        {
-                            if(event_gameshark_active())
-                                execute_cheat(code->address, code->value, NULL);
-                        }
-                        // normal cheat code
-                        else
-                        {
-                            // exclude boot-time cheat codes
-                            if((code->address & 0xF0000000) != 0xF0000000)
-                                execute_cheat(code->address, code->value, &code->old_value);
-                        }
+                            skip = condition || code->repeats != 0;
+                        else if (button && !event_gameshark_active())
+                            skip = condition;
+                        else if (condition)
+                            skip = !execute_cheat(code->address, code->value, NULL);
+                        /* boot-time codes were written at boot */
+                        else if ((type >> 4) != 0xF)
+                            execute_cheat(code->address, code->value, button ? NULL : &code->old_value);
                     }
                     break;
                 default:
@@ -438,6 +391,7 @@ int cheat_add_new(const char *name, m64p_cheat_code *code_list, int num_codes)
               code->address = cur_addr;
               code->value = cur_value;
               code->old_value = CHEAT_CODE_MAGIC_VALUE;
+              code->repeats = code_count - 1 - j;
               list_add_tail(&code->list, &cheat->cheat_codes);
               cur_addr += incr_addr;
               cur_value += incr_value;
@@ -451,6 +405,7 @@ int cheat_add_new(const char *name, m64p_cheat_code *code_list, int num_codes)
            code->address   = code_list[i].address;
            code->value     = code_list[i].value;
            code->old_value = CHEAT_CODE_MAGIC_VALUE;
+           code->repeats   = 0;
 
            list_add_tail(&code->list, &cheat->cheat_codes);
         }

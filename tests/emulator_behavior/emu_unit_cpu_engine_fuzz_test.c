@@ -16,10 +16,14 @@
  * replays it and reduces the program.
  *
  *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N] [--mapped]
- *                                 [--shrink] [--dump] [--trace] [--keep-going]
+ *                                 [--shrink] [--dump] [--trace] [--keep-going] [--wide]
  *
  * --mapped selects targeted code mapping and self-modification cases. They
  * repeat every MAPPED_CASES seeds, which is their default count.
+ * --wide makes many pointers 64-bit addresses (xkphys, a page with a 64-bit
+ * TLB entry, addresses with no entry and in no segment) and mostly selects
+ * 64-bit addressing. It is an option so that other runs' seeds keep their
+ * cases.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
@@ -83,6 +87,10 @@
 #define MAPPED_DATA   0x00400000u   /* TLB view of the data pages */
 #define MAPPED_CODE   0x00800000u   /* TLB view of the code pages */
 
+/* --wide: a 64-bit view of the first two data pages, and an address in the
+ * same 32-bit page that has no entry. */
+#define WIDE_DATA     UINT64_C(0x0000001234400000)
+
 #define MAX_BODY 320
 
 enum { TLB_G = 1, TLB_V = 2, TLB_D = 4 };
@@ -107,6 +115,9 @@ static int chance(unsigned percent) { return rnd(100) < percent; }
 
 /* --cpu-time: the cost model's setting, or NULL for the flat charge. */
 static const char *cpu_time_setting;
+
+/* --wide: 64-bit addresses. */
+static int wide_addresses;
 
 /* --cpu-bus: the calls of cpu_time_bus_wait in this run. */
 static int cpu_bus;
@@ -155,7 +166,7 @@ struct fuzz_case
    unsigned body_count;          /* words, including the stop sequence */
    uint32_t body_vaddr;          /* address of body[0] */
    uint32_t body_phys;
-   uint32_t prologue[96];
+   uint32_t prologue[128];
    unsigned prologue_count;
    uint32_t data[DATA_SIZE / 4];
    uint32_t variant[VARIANT_SIZE / 4];
@@ -702,10 +713,38 @@ static void emit_address(unsigned r, uint32_t address)
    put(mips_ori(r, r, (uint16_t)address));
 }
 
+static uint64_t random_wide_address(void)
+{
+   const uint64_t offset = rnd(0x2000);
+   const uint64_t address = chance(88) ? offset & ~UINT64_C(7) : offset;
+   switch (rnd(10))
+   {
+      case 0: case 1: return UINT64_C(0x9800000000000000) + DATA_PHYS + address;   /* xkphys, cached */
+      case 2: return UINT64_C(0x9000000000000000) + DATA_PHYS + address;           /* uncached */
+      case 3: return UINT64_C(0x9000000004000000) + address;                       /* SP memory */
+      case 4: case 5: case 6: return WIDE_DATA + address;
+      case 7: return WIDE_DATA + UINT64_C(0x100000000) + address;                  /* no entry */
+      case 8: return WIDE_DATA + UINT64_C(0x4000000000000000) + address;           /* another region */
+      default: return UINT64_C(0x0000010000000000) + address;                      /* in no segment */
+   }
+}
+
 static void gen_pointer(void)
 {
    const unsigned r = rnd(31) + 1;
    item_counts[ITEM_POINTER]++;
+   if (wide_addresses && chance(50))
+   {
+      const uint64_t address = random_wide_address();
+      put(mips_lui(r, (uint16_t)(address >> 48)));
+      put(mips_ori(r, r, (uint16_t)(address >> 32)));
+      put(mips_r(0, r, r, 16, 0x38));              /* dsll */
+      put(mips_ori(r, r, (uint16_t)(address >> 16)));
+      put(mips_r(0, r, r, 16, 0x38));
+      put(mips_ori(r, r, (uint16_t)address));
+      pointer_mask |= 1u << r;
+      return;
+   }
    emit_address(r, random_address());
    pointer_mask |= 1u << r;
 }
@@ -1076,6 +1115,7 @@ static uint32_t random_status(void)
    if (chance(4)) status |= CP0_STATUS_EXL;
    if (chance(2)) status |= CP0_STATUS_ERL;
    if (chance(4)) status |= rnd(16) << 20;                    /* DS bits */
+   if (wide_addresses && chance(85)) status |= CP0_STATUS_KX | CP0_STATUS_SX | CP0_STATUS_UX;
    return status;
 }
 
@@ -1097,6 +1137,23 @@ static void build_prologue(void)
    }
    pro_tlb_entry(2, MAPPED_CODE, CODE_PHYS, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V | TLB_D, 0);
    pro_tlb_entry(3, MAPPED_CODE + 0x2000, CODE_PHYS + 0x2000, TLB_G | TLB_V | TLB_D, TLB_G | TLB_V | TLB_D, 0);
+   if (wide_addresses)
+   {
+      const uint32_t flags = TLB_G | TLB_V;
+      pro_li(K0, (uint32_t)(WIDE_DATA >> 32));
+      pro(mips_r(0, K0, K0, 0, 0x3C));             /* dsll32 */
+      pro_li(K1, (uint32_t)WIDE_DATA);
+      pro(mips_or(K0, K0, K1));
+      pro((0x10u << 26) | (5u << 21) | (K0 << 16) | (CP0_ENTRYHI_REG << 11));   /* dmtc0 */
+      pro_li(K0, ((DATA_PHYS >> 12) << 6) | flags | TLB_D);
+      pro(mips_mtc0(K0, CP0_ENTRYLO0_REG));
+      pro_li(K0, (((DATA_PHYS + 0x1000) >> 12) << 6) | flags | (chance(50) ? TLB_D : 0));
+      pro(mips_mtc0(K0, CP0_ENTRYLO1_REG));
+      pro(mips_mtc0(R0, CP0_PAGEMASK_REG));
+      pro(mips_addiu(K0, R0, 4));
+      pro(mips_mtc0(K0, CP0_INDEX_REG));
+      pro(mips_tlbwi());
+   }
    pro_li(K0, asid);
    pro(mips_mtc0(K0, CP0_ENTRYHI_REG));
    /* The timer, a short way ahead; the handler re-arms it. */
@@ -1930,6 +1987,7 @@ int main(int argc, char **argv)
       if (!strcmp(argv[a], "--seed") && a + 1 < argc) seed = strtoull(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--count") && a + 1 < argc) count = strtoull(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--mapped")) mapped = 1;
+      else if (!strcmp(argv[a], "--wide")) wide_addresses = 1;
       else if (!strcmp(argv[a], "--shrink")) do_shrink = 1;
       else if (!strcmp(argv[a], "--dump")) do_dump = 1;
       else if (!strcmp(argv[a], "--keep-going")) keep_going = 1;

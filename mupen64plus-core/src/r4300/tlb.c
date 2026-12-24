@@ -102,6 +102,30 @@ static uint32_t current_asid(void)
     return g_cp0_regs[CP0_ENTRYHI_REG] & 0xFF;
 }
 
+enum tlb_result tlb_find(uint64_t vaddr, int store, uint64_t *physical)
+{
+    const uint32_t vpn2 = (uint32_t)(vaddr >> 13) & UINT32_C(0x7FFFFFF);
+    int i;
+    for (i = 0; i < 32; i++)
+    {
+        const tlb *e = &tlb_e[i];
+        const uint32_t mask = (uint16_t)e->mask;
+        const uint32_t offset_mask = (mask << 12) | UINT32_C(0xFFF);
+        const int odd = ((uint32_t)vaddr & (offset_mask + 1)) != 0;
+        if ((!e->g && e->asid != current_asid()) || ((e->vpn2 ^ vpn2) & ~mask)
+                || (uint32_t)(e->r & 3) != (uint32_t)(vaddr >> 62))
+            continue;
+        if (!(odd ? e->v_odd : e->v_even))
+            return TLB_INVALID;
+        if (store && !(odd ? e->d_odd : e->d_even))
+            return TLB_CLEAN;
+        *physical = (((uint64_t)(odd ? e->pfn_odd : e->pfn_even) << 12) & ~(uint64_t)offset_mask)
+            | ((uint32_t)vaddr & offset_mask);
+        return TLB_FOUND;
+    }
+    return TLB_NO_ENTRY;
+}
+
 /* The lookup tables hold the entries visible to the current ASID: tlb_map and
  * tlb_unmap act only on those, and a change of EntryHi's ASID moves the
  * non-global entries in and out (MTC0, mips_instructions.def).
@@ -401,7 +425,17 @@ uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t addresse
     if (rom)
         return rom;
 
-    if (w == 1)
+    /* An extended entry is in the lookup tables for instruction fetches,
+     * which only have PC's low 32 bits. Data with a wider address does not come
+     * here (resolve_data_address), so such an entry never serves this one. */
+    if (tlb_extended_entries && w != 2 && r4300emu != CORE_DYNAREC)
+    {
+        uint64_t physical;
+        if (tlb_find((uint64_t)(int64_t)(int32_t)addresse, w, &physical) == TLB_FOUND)
+            return physical < UINT32_C(0x20000000) ? UINT32_C(0x80000000) | (uint32_t)physical
+                : UINT32_C(0xa4900000) | (addresse & UINT32_C(0xFFF));
+    }
+    else if (w == 1)
     {
         if (tlb_LUT_w[addresse>>12])
             return (tlb_LUT_w[addresse>>12] & UINT32_C(0xFFFFF000)) | (addresse & UINT32_C(0xFFF));

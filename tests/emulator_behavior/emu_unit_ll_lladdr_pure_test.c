@@ -16,8 +16,8 @@ unsigned int llbit;
 int64_t reg[32];
 void init_interrupt(void) {}
 void master_clock_poweron(void) {}
-/* The aligned loads here never take an address error. */
-int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
+/* The loads here are aligned, at 32-bit addresses. */
+uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)
 { (void)vaddr; (void)align_mask; (void)store; abort(); }
 void set_fpr_pointers(uint32_t newStatus) { (void)newStatus; }
 

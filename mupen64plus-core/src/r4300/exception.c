@@ -186,6 +186,17 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
    }
 }
 
+/* The exception of a mapped access that `result` (tlb_find) refused. The
+ * refill handler of a mode with 64-bit addresses is the XTLB one. */
+static void tlb_exception(uint64_t vaddr, int w, enum tlb_result result)
+{
+   if (result == TLB_CLEAN)
+      access_exception(CP0_CAUSE_EXCCODE_MOD, vaddr, w, 0x180);
+   else
+      access_exception(w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL, vaddr, w,
+            result != TLB_NO_ENTRY ? 0x180 : cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]) ? 0x80 : 0);
+}
+
 /* A mapped access the lookup tables refused: an entry that matches the
  * address and ASID (or is global) but whose page is invalid gives TLBL/TLBS
  * through the general vector, a store to a valid page that is not dirty
@@ -197,38 +208,24 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
 void TLB_refill_exception(uint32_t address, int w)
 {
    const uint32_t asid = g_cp0_regs[CP0_ENTRYHI_REG] & UINT32_C(0xFF);
-   uint32_t exccode = w == 1 ? CP0_CAUSE_EXCCODE_TLBS : CP0_CAUSE_EXCCODE_TLBL;
-   uint32_t vector = 0;
+   enum tlb_result found = TLB_NO_ENTRY;
    int i;
 
-   /* Distinct 64-bit entries can share a truncated page. If the LUT chose
-    * a readable, clean alias, classify the miss from that mapping. */
-   if (w == 1 && tlb_LUT_r[address >> 12] && !tlb_LUT_w[address >> 12])
-   {
-      access_exception(CP0_CAUSE_EXCCODE_MOD, (uint64_t)(int64_t)(int32_t)address, w, 0x180);
-      return;
-   }
-
    if (address >= UINT32_C(0x80000000) && address < UINT32_C(0xc0000000))
-      vector = 0x180;
-   for (i = 0; i < 32; i++)
+      found = TLB_INVALID;
+   else if (w != 2)
    {
-      const tlb *e = &tlb_e[i];
-      int valid, dirty;
-      if (!tlb_entry_visible(e, asid))
-         continue;
-      if (address >= e->start_even && address <= e->end_even)
-         valid = e->v_even, dirty = e->d_even;
-      else if (address >= e->start_odd && address <= e->end_odd)
-         valid = e->v_odd, dirty = e->d_odd;
-      else
-         continue;
-      vector = 0x180;
-      if (valid && w == 1 && !dirty)
-         exccode = CP0_CAUSE_EXCCODE_MOD;
-      break;
+      uint64_t physical;
+      found = tlb_find((uint64_t)(int64_t)(int32_t)address, w, &physical);
+      if (found == TLB_FOUND)
+         found = TLB_INVALID;   /* the caller could not use the mapping */
    }
-   access_exception(exccode, (uint64_t)(int64_t)(int32_t)address, w, vector);
+   else
+      /* PC has 32 bits here, so a fetch goes by those bits. */
+      for (i = 0; i < 32 && found == TLB_NO_ENTRY; i++)
+         if (tlb_entry_visible(&tlb_e[i], asid) && address >= tlb_e[i].start_even && address <= tlb_e[i].end_odd)
+            found = TLB_INVALID;
+   tlb_exception((uint64_t)(int64_t)(int32_t)address, w, found);
 }
 
 void address_error_exception(uint64_t vaddr, int w)
@@ -236,12 +233,52 @@ void address_error_exception(uint64_t vaddr, int w)
    access_exception(w == 1 ? CP0_CAUSE_EXCCODE_ADES : CP0_CAUSE_EXCCODE_ADEL, vaddr, w, 0x180);
 }
 
-int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
+/* Whether a 64-bit address that is no sign-extended 32-bit one lies in a
+ * segment the current mode may use: 40 bits in each mapped region, 32 in
+ * xkphys, and in xkseg the part below the 32-bit segments (n64-systemtest
+ * tlb64 "LW TLB Miss or Address Exception (64 bit addressing mode)"). */
+static int wide_address_exists(uint64_t vaddr, uint32_t status)
 {
-   if (!(vaddr & align_mask) && cp0_addressing_is_64bit(g_cp0_regs[CP0_STATUS_REG]))
+   const uint64_t offset = vaddr & UINT64_C(0x3FFFFFFFFFFFFFFF);
+   const int in_region = offset < (UINT64_C(1) << 40);
+   const int kernel = (status & (CP0_STATUS_EXL | CP0_STATUS_ERL)) || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_K;
+
+   switch (vaddr >> 62)
+   {
+      case 0:  return in_region;
+      case 1:  return in_region && (kernel || (status & CP0_STATUS_MODE_MASK) == CP0_STATUS_MODE_S);
+      case 2:  return kernel && !(vaddr & UINT64_C(0x07FFFFFF00000000));
+      default: return kernel && offset < UINT64_C(0xFF80000000);
+   }
+}
+
+uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)
+{
+   const uint32_t status = g_cp0_regs[CP0_STATUS_REG];
+   uint64_t physical = (uint32_t)vaddr;
+
+   if ((vaddr & align_mask) || !cp0_addressing_is_64bit(status) || !wide_address_exists(vaddr, status))
+   {
+      address_error_exception(vaddr, store);
       return 0;
-   address_error_exception(vaddr, store);
-   return 1;
+   }
+   if ((vaddr >> 62) != 2)
+   {
+      const enum tlb_result result = tlb_find(vaddr, store, &physical);
+      if (result != TLB_FOUND)
+      {
+         tlb_exception(vaddr, store, result);
+         return 0;
+      }
+   }
+   /* The access goes on through the unmapped segments. Physical addresses
+    * they cannot name have no device: an address in the RCP's unmapped
+    * registers stands for them, as in virtual_to_physical_address. The
+    * uncached segment is named only for xkphys, whose attribute is in the
+    * address; nothing but the cost model tells the two apart. */
+   if (physical >= UINT32_C(0x20000000))
+      return UINT32_C(0xa4900000) | ((uint32_t)vaddr & UINT32_C(0xFFF));
+   return (uint32_t)physical | ((vaddr >> 59) == (UINT64_C(0x90) >> 3) ? UINT32_C(0xa0000000) : UINT32_C(0x80000000));
 }
 
 void exception_in_moved_slot(uint32_t branch, uint32_t slot, uint32_t status_before)

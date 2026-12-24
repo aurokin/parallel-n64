@@ -16,6 +16,7 @@
 #include <string.h>
 
 struct precomp_instr *PC;
+unsigned int r4300emu = CORE_PURE_INTERPRETER;
 m64p_rom_header ROM_HEADER;
 static int64_t gpr[32];
 static uint32_t code_word;

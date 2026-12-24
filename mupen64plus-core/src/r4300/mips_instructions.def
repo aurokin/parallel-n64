@@ -248,15 +248,22 @@ DECLARE_INSTRUCTION(DADDIU)
  * store and drop their result. */
 #define LOAD_TARGET(discard) (&irt == &reg[0] ? &(discard) : &irt)
 
+/* Checks the 64-bit address of a data access (data_address_is_plain) and
+ * leaves in `addr` the 32-bit address to access. True when the access raised
+ * an exception instead: the instruction then ends. */
+#define DATA_ADDRESS_REFUSED(vaddr, addr, align_mask, store) \
+   (!data_address_is_plain(vaddr, align_mask) \
+         && !((addr) = resolve_data_address(vaddr, align_mask, store)))
+
 DECLARE_INSTRUCTION(LDL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    if ((lsaddr & 7) == 0)
    {
      address = lsaddr;
@@ -282,12 +289,12 @@ DECLARE_INSTRUCTION(LDL)
 DECLARE_INSTRUCTION(LDR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr & UINT32_C(0xFFFFFFF8);
    if ((lsaddr & 7) == 7)
    {
@@ -312,11 +319,11 @@ DECLARE_INSTRUCTION(LDR)
 DECLARE_INSTRUCTION(LB)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_byte_in_memory();
@@ -327,11 +334,11 @@ DECLARE_INSTRUCTION(LB)
 DECLARE_INSTRUCTION(LH)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 1, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 1, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_hword_in_memory();
@@ -342,12 +349,12 @@ DECLARE_INSTRUCTION(LH)
 DECLARE_INSTRUCTION(LWL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    if ((lsaddr & 3) == 0)
    {
      address = lsaddr;
@@ -375,11 +382,11 @@ DECLARE_INSTRUCTION(LWL)
 DECLARE_INSTRUCTION(LW)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -390,11 +397,11 @@ DECLARE_INSTRUCTION(LW)
 DECLARE_INSTRUCTION(LBU)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_byte_in_memory();
@@ -403,11 +410,11 @@ DECLARE_INSTRUCTION(LBU)
 DECLARE_INSTRUCTION(LHU)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 1, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 1, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_hword_in_memory();
@@ -416,12 +423,12 @@ DECLARE_INSTRUCTION(LHU)
 DECLARE_INSTRUCTION(LWR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    uint64_t word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 0)) return;
    address = lsaddr & UINT32_C(0xFFFFFFFC);
    if ((lsaddr & 3) == 3)
    {
@@ -452,11 +459,11 @@ DECLARE_INSTRUCTION(LWR)
 DECLARE_INSTRUCTION(LWU)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -465,10 +472,10 @@ DECLARE_INSTRUCTION(LWU)
 DECLARE_INSTRUCTION(SB)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    address = lsaddr;
    cpu_byte = (uint8_t) *lsrtp;
    cpu_word = (uint32_t) *lsrtp;   /* the other bus lanes, for MI repeat mode */
@@ -479,10 +486,10 @@ DECLARE_INSTRUCTION(SB)
 DECLARE_INSTRUCTION(SH)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 1, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 1, 1)) return;
    address = lsaddr;
    cpu_hword = (uint16_t) *lsrtp;
    cpu_word = (uint32_t) *lsrtp;   /* the other bus lanes, for MI repeat mode */
@@ -503,11 +510,11 @@ static uint32_t unaligned_store_address(uint32_t vaddr)
 DECLARE_INSTRUCTION(SWL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(3);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -542,10 +549,10 @@ DECLARE_INSTRUCTION(SWL)
 DECLARE_INSTRUCTION(SW)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 1)) return;
    address = lsaddr;
    cpu_word = (uint32_t) *lsrtp;
    write_word_in_memory();
@@ -555,11 +562,11 @@ DECLARE_INSTRUCTION(SW)
 DECLARE_INSTRUCTION(SDL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(7);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -594,11 +601,11 @@ DECLARE_INSTRUCTION(SDL)
 DECLARE_INSTRUCTION(SDR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(7);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -633,11 +640,11 @@ DECLARE_INSTRUCTION(SDR)
 DECLARE_INSTRUCTION(SWR)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    uint64_t old_word = 0;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 0, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 0, 1)) return;
    const uint32_t write_addr = lsaddr & ~UINT32_C(3);
    const uint32_t translated = unaligned_store_address(lsaddr);
    if (!translated) return;
@@ -676,18 +683,20 @@ DECLARE_INSTRUCTION(SWR)
 DECLARE_INSTRUCTION(CACHE)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
+   (void)lsaddr;   /* there is no cache to act on */
 }
 
 DECLARE_INSTRUCTION(LL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_word_in_memory();
@@ -703,11 +712,11 @@ DECLARE_INSTRUCTION(LL)
 DECLARE_INSTRUCTION(LLD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 7, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
@@ -722,11 +731,11 @@ DECLARE_INSTRUCTION(LWC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    uint64_t temp;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 3, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 3, 0)) return;
    address = lslfaddr;
    rdword = &temp;
    read_word_in_memory();
@@ -738,10 +747,10 @@ DECLARE_INSTRUCTION(LDC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 7, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 7, 0)) return;
    address = lslfaddr;
    rdword = (uint64_t*) reg_cop1_double[lslfft];
    read_dword_in_memory();
@@ -750,11 +759,11 @@ DECLARE_INSTRUCTION(LDC1)
 DECLARE_INSTRUCTION(LD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 7, 0)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 0)) return;
    address = lsaddr;
    rdword = (uint64_t*) lsrtp;
    read_dword_in_memory();
@@ -763,13 +772,13 @@ DECLARE_INSTRUCTION(LD)
 DECLARE_INSTRUCTION(SC)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
-      if (data_address_error(lsvaddr, 3, 1)) return;
+      if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 1)) return;
       address = lsaddr;
       cpu_word = (uint32_t) *lsrtp;
       write_word_in_memory();
@@ -791,13 +800,13 @@ DECLARE_INSTRUCTION(SC)
 DECLARE_INSTRUCTION(SCD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t discard = 0;
    int64_t *lsrtp = LOAD_TARGET(discard);
    ADD_TO_PC(1);
    if(llbit)
    {
-      if (data_address_error(lsvaddr, 7, 1)) return;
+      if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 1)) return;
       address = lsaddr;
       cpu_dword = *lsrtp;
       write_dword_in_memory();
@@ -820,10 +829,10 @@ DECLARE_INSTRUCTION(SWC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 3, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 3, 1)) return;
    address = lslfaddr;
    cpu_word = *((uint32_t*) reg_cop1_simple[lslfft]);
    write_word_in_memory();
@@ -834,10 +843,10 @@ DECLARE_INSTRUCTION(SDC1)
 {
    const unsigned char lslfft = lfft;
    const uint64_t lslfvaddr = (uint64_t)reg[lfbase] + (uint64_t)(int64_t)lfoffset;
-   const uint32_t lslfaddr = (uint32_t)lslfvaddr;
+   uint32_t lslfaddr = (uint32_t)lslfvaddr;
    if (check_cop1_unusable()) return;
    ADD_TO_PC(1);
-   if (data_address_error(lslfvaddr, 7, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lslfvaddr, lslfaddr, 7, 1)) return;
    address = lslfaddr;
    cpu_dword = *((uint64_t*) reg_cop1_double[lslfft]);
    write_dword_in_memory();
@@ -847,10 +856,10 @@ DECLARE_INSTRUCTION(SDC1)
 DECLARE_INSTRUCTION(SD)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   const uint32_t lsaddr = (uint32_t)lsvaddr;
+   uint32_t lsaddr = (uint32_t)lsvaddr;
    int64_t *lsrtp = &irt;
    ADD_TO_PC(1);
-   if (data_address_error(lsvaddr, 7, 1)) return;
+   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 7, 1)) return;
    address = lsaddr;
    cpu_dword = *lsrtp;
    write_dword_in_memory();

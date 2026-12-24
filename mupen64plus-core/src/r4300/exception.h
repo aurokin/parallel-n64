@@ -59,23 +59,19 @@ void guest_faults_init(void);
  * access_exception in exception.c). */
 void address_error_exception(uint64_t vaddr, int w);
 
-int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store);
-
-/* A data access to `vaddr` (the 64-bit base plus offset) whose size is
- * align_mask + 1 bytes raises an address error when it is not aligned, or,
- * with 32-bit addressing for the current mode, when vaddr is not a
- * sign-extended 32-bit address (ares cpu/memory.cpp vaddrAlignedError;
- * n64-systemtest address_error_exception). Returns nonzero when the
- * exception was taken; the caller must then not access memory. The unaligned
- * partial loads and stores (LWL, SDR...) pass align_mask 0. 64-bit
- * addressing modes skip the range check, as this core forms addresses from
- * their low 32 bits there. */
-static inline int data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
+/* Whether a data access to `vaddr` (the 64-bit base plus offset) of
+ * align_mask + 1 bytes is what nearly every one is: aligned, at a
+ * sign-extended 32-bit address, which the 32-bit handlers serve in every
+ * mode. The unaligned partial loads and stores (LWL, SDR...) pass
+ * align_mask 0. */
+static inline int data_address_is_plain(uint64_t vaddr, uint32_t align_mask)
 {
-   if (!(vaddr & align_mask) && (uint64_t)(int64_t)(int32_t)vaddr == vaddr)
-      return 0;
-   return raise_data_address_error(vaddr, align_mask, store);
+   return !(vaddr & align_mask) && (uint64_t)(int64_t)(int32_t)vaddr == vaddr;
 }
+
+/* Any other access: a 32-bit address that reaches the same memory, or 0 after
+ * raising the exception it causes. */
+uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store);
 
 /* After an exception in the delay slot of a branch that itself stood in a
  * taken branch's slot: the slot is not behind the branch, so EPC, taken from

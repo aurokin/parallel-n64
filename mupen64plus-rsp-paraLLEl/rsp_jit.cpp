@@ -393,9 +393,18 @@ struct CPU::Impl
 		return timed->resolve_runs(ctx.state.imem, runs, count);
 	}
 
+	// At a head the budget cannot pay for. charge_block runs the part that
+	// fits, unless the run may end between blocks and a private run can go on
+	// from here. The second half of a pair still has to follow the first.
+	uint32_t unpaid(const ChargeHead &head) const
+	{
+		return ctx.state.whole_blocks && !head.guarded && !timed->state().paired ? MODE_BUDGET : MODE_CHARGE;
+	}
+
 	// Runs timed regions from the state's PC until control leaves them or
-	// the budget cannot pay for the next run whole, which is MODE_CHARGE:
-	// charge_block takes it from there.
+	// the budget cannot pay for the next runs whole. That is MODE_CHARGE when
+	// charge_block has to take it from there, and MODE_BUDGET when the run
+	// ends here.
 	uint32_t run_region(const TimedEntry &entry)
 	{
 		CPUState &state = ctx.state;
@@ -431,14 +440,14 @@ struct CPU::Impl
 			const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
 			const ChargeCell &cell = head.cells[key][table.id() % ChargeHead::ways];
 			if (cell.from == table.id() && cell.clocks > state.remaining)
-				return MODE_CHARGE;
+				return unpaid(head);
 
 			++table.stats.cells_filled;
 			const ChargeCell charge = price(head, key);
 			refresh_cells();
 			head.cells[key][table.id() % ChargeHead::ways] = charge;
 			if (charge.clocks > state.remaining)
-				return MODE_CHARGE;
+				return unpaid(head);
 			ctx.resume_index = head.index;
 		}
 	}

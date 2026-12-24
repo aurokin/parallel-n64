@@ -241,7 +241,10 @@ static int run(enum cpu_engine e, uint32_t *out, int batch)
 #ifdef __SSE2__
    if (batch >= SINGLE_CASES && e == ENGINE_PURE) {
       cpu_harness_set_hook(NULL);
-      if (host_hooks != 2 || observed_host != requested_host) {
+      /* The control bits come back: rounding, masks, DAZ and FTZ. The status
+       * flags (the low six) belong to the caller under the x86-64 ABI, and
+       * ordinary_arith_s in fpu_ops.c leaves them as its operations do. */
+      if (host_hooks != 2 || (observed_host ^ requested_host) & ~0x3Fu) {
          printf("FAIL batch %d host MXCSR %08x, want %08x, hooks %u\n",
                 batch, observed_host, requested_host, host_hooks);
          return 0;

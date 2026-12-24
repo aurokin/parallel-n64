@@ -24,8 +24,14 @@
  *   in ares.
  * - Result classes are read from the bits again: a subnormal result and a NaN
  *   result are decided here (fpuCheckOutput), not by the host.
+ * - Single-precision add, subtract, multiply and divide of ordinary numbers,
+ *   rounded to nearest, do without the host's flags (ordinary_arith_s): most
+ *   of what games do, and changing the host's rounding register costs more
+ *   than the operation.
  * The core is built with -Ofast; nothing here relies on C floating-point
- * semantics: values move as bits and the arithmetic is inline assembly. */
+ * semantics: values move as bits and the arithmetic is inline assembly, or, in
+ * ordinary_arith_s, single operations whose operands and results the compiler
+ * cannot see through. */
 #include <stdint.h>
 #include <string.h>
 
@@ -528,10 +534,118 @@ static enum host_op host_op_of(enum fpu_arith op)
 
 /* ---- Operations -------------------------------------------------------- */
 
+#if defined(__aarch64__)
+#define FPU_OPAQUE(v) __asm__("" : "+w"(v))
+static int host_rounds_to_nearest(void)
+{
+   uint64_t fpcr;
+   __asm__ volatile("mrs %0, fpcr" : "=r"(fpcr));
+   return !(fpcr & (UINT64_C(3) << 22));
+}
+#else
+#define FPU_OPAQUE(v) __asm__("" : "+x"(v))
+static int host_rounds_to_nearest(void)
+{
+   unsigned mxcsr;
+   __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+   return !(mxcsr & 0x6000);
+}
+#endif
+
+/* Whether the bits are those of a normal number or a zero. */
+static int ordinary_s(uint32_t v)
+{
+   const uint32_t e = (v >> 23) & 0xFF;
+   return e ? e != 0xFF : !(v << 1);
+}
+
+/* FADD_S, FSUB_S, FMUL_S and FDIV_S of normal numbers and zeros to a normal
+ * number or a zero, rounded to nearest: the only condition left is inexact.
+ * Returns -1, with nothing changed, for anything else, and otherwise as
+ * fpu_arith_s does.
+ *
+ * The operation is done in double precision and its result rounded to
+ * single. That gives the correctly rounded single, because a double has more
+ * than twice a single's 24 bits and two (Figueroa, "When is double rounding
+ * innocuous?", 1995). Inexact is then found without flags:
+ *   product:  a double holds it exactly, so compare the two results;
+ *   quotient: it is exact when result * divisor, which a double holds
+ *             exactly, is the dividend;
+ *   sum r = x + y: it is exact when r - x = y and r - y = x. The difference
+ *             with the larger operand has no rounding error, so if r is off,
+ *             that one shows it.
+ * A result whose exponent is the smallest goes the other way: whether it
+ * counts as tiny before it is rounded is the host's choice. */
+static int ordinary_arith_s(enum fpu_arith op, uint32_t fs, uint32_t ft, uint32_t *result)
+{
+   float a, b, r;
+   double x, y, wide, back;
+   uint32_t bits;
+   int inexact;
+
+   if ((FCR31 & FCSR_RM_MASK) || !ordinary_s(fs) || !ordinary_s(ft) || !host_rounds_to_nearest())
+      return -1;
+   if (op == FPU_SUB)
+      ft ^= UINT32_C(0x80000000);
+   memcpy(&a, &fs, 4);
+   memcpy(&b, &ft, 4);
+   x = a;
+   y = b;
+   FPU_OPAQUE(x);
+   FPU_OPAQUE(y);
+   switch (op)
+   {
+      case FPU_ADD:
+      case FPU_SUB: wide = x + y; break;
+      case FPU_MUL: wide = x * y; break;
+      case FPU_DIV:
+         if (!(ft << 1))
+            return -1;
+         wide = x / y;
+         break;
+      default: return -1;
+   }
+   FPU_OPAQUE(wide);
+   r = (float)wide;
+   FPU_OPAQUE(r);
+   memcpy(&bits, &r, 4);
+   if ((bits >> 23 & 0xFF) - 2 > 0xFE - 2)
+   {
+      uint64_t wide_bits;
+      memcpy(&wide_bits, &wide, 8);
+      if (wide_bits << 1)
+         return -1;
+   }
+   back = r;
+   FPU_OPAQUE(back);
+   if (op == FPU_MUL)
+      inexact = back != wide;
+   else if (op == FPU_DIV)
+   {
+      double product = back * y;
+      FPU_OPAQUE(product);
+      inexact = product != x;
+   }
+   else
+   {
+      double without_x = back - x, without_y = back - y;
+      FPU_OPAQUE(without_x);
+      FPU_OPAQUE(without_y);
+      inexact = without_x != y || without_y != x;
+   }
+   start();
+   if (inexact && raise(EXC_I))
+      return 0;
+   *result = bits;
+   return 1;
+}
+
 /* FADD_S, FSUB_S, FMUL_S, FDIV_S, FSQRT_S, FABS_S, FNEG_S. */
 int fpu_arith_s(enum fpu_arith op, uint32_t fs, uint32_t ft, uint32_t *result)
 {
    int checked;
+   if (op <= FPU_DIV && (checked = ordinary_arith_s(op, fs, ft, result)) >= 0)
+      return checked;
    start();
    if (op <= FPU_DIV)
       checked = check_inputs(class_s(fs), class_s(ft));

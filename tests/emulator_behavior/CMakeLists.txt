@@ -569,6 +569,23 @@ target_compile_definitions(emu_unit_event_queue_count_order_test PRIVATE M64P_CO
 target_compile_features(emu_unit_event_queue_count_order_test PRIVATE c_std_99)
 add_test(NAME emu.unit.event_queue_count_order COMMAND emu_unit_event_queue_count_order_test)
 
+# COP1's short way for ordinary single-precision operands against the one
+# that asks the host's flags. Built as the core is: -Ofast is what could
+# break it.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|aarch64|arm64")
+  add_executable(emu_unit_fpu_ordinary_test emu_unit_fpu_ordinary_test.c)
+  target_include_directories(emu_unit_fpu_ordinary_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  )
+  target_compile_definitions(emu_unit_fpu_ordinary_test PRIVATE M64P_CORE_PROTOTYPES)
+  target_compile_options(emu_unit_fpu_ordinary_test PRIVATE -Ofast)
+  add_test(NAME emu.unit.fpu_ordinary COMMAND emu_unit_fpu_ordinary_test)
+  set_tests_properties(emu.unit.fpu_ordinary PROPERTIES TIMEOUT 60)
+endif()
+
 # Savestates record the queue's wrap phase and every load applies the saving
 # run's: the real savestates.c, interrupt.c and scheduler.c.
 add_executable(emu_unit_savestate_wrap_phase_test

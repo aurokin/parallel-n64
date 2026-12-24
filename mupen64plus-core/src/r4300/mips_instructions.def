@@ -772,6 +772,8 @@ DECLARE_INSTRUCTION(LD)
    read_dword_in_memory();
 }
 
+/* A conditional store leaves the link bit set: a second one after the same
+ * linked load stores too. Only ERET clears it (Accu64 1644, on a console). */
 DECLARE_INSTRUCTION(SC)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
@@ -789,10 +791,7 @@ DECLARE_INSTRUCTION(SC)
       /* A faulting store (address cleared by the TLB miss) raised an
        * exception; the instruction did not complete, so rt is unchanged. */
       if (address)
-      {
-         llbit = 0;
          *lsrtp = 1;
-      }
    }
    else
    {
@@ -817,10 +816,7 @@ DECLARE_INSTRUCTION(SCD)
       /* A faulting store (address cleared by the TLB miss) raised an
        * exception; the instruction did not complete, so rt is unchanged. */
       if (address)
-      {
-         llbit = 0;
          *lsrtp = 1;
-      }
    }
    else
    {

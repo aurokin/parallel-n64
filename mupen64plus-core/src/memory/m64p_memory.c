@@ -1571,13 +1571,12 @@ void poweron_memory(void)
       map_region(0xa3f0+i, M64P_MEM_NOTHING, RW(nothing));
    }
 
-   /* map RSP memory */
-   map_region(0x8400, M64P_MEM_RSPMEM, RW(rspmem));
-   map_region(0xa400, M64P_MEM_RSPMEM, RW(rspmem));
-   for (i=0x1; i<0x4; i++)
+   /* map RSP memory; its 8 KiB repeat up to the registers (n64-systemtest
+    * "spmem: SW (out of bounds)") */
+   for (i=0x0; i<0x4; i++)
    {
-      map_region(0x8400+i, M64P_MEM_NOTHING, RW(nothing));
-      map_region(0xa400+i, M64P_MEM_NOTHING, RW(nothing));
+      map_region(0x8400+i, M64P_MEM_RSPMEM, RW(rspmem));
+      map_region(0xa400+i, M64P_MEM_RSPMEM, RW(rspmem));
    }
 
    /* map RSP registers (1) */

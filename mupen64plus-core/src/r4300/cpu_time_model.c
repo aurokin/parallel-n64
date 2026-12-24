@@ -1029,6 +1029,19 @@ int cpu_time_fpu_reads_operands(uint32_t op)
    return real ? function < 5 : function == 32 || function == 33;
 }
 
+unsigned cpu_time_fpu_ordinary_latency(uint32_t op)
+{
+   if (((op >> 21) & 31) != 16)
+      return 0;
+   switch (op & 63)
+   {
+      case 0: case 1: return COST(fpu_add);
+      case 2: return COST(fpu_mul_s);
+      case 3: return COST(fpu_div_s);
+      default: return 0;
+   }
+}
+
 /* ---- instruction ------------------------------------------------------ */
 
 void cpu_time_decode(uint32_t op, struct cpu_time_op *out)
@@ -1355,7 +1368,7 @@ void cpu_time_charge_fpu(uint32_t op)
       memcpy(&ft, reg_cop1_simple[(op >> 16) & 31], sizeof(ft));
       if (ordinary_single(fs, product) && ordinary_single(ft, product))
       {
-         charge(CT_B_FPU, function < 2 ? COST(fpu_add) : product ? COST(fpu_mul_s) : COST(fpu_div_s));
+         charge(CT_B_FPU, cpu_time_fpu_ordinary_latency(op));
          return;
       }
    }

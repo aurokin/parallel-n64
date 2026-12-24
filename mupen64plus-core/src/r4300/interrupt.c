@@ -247,6 +247,33 @@ static int before_event(unsigned int evt1, unsigned int evt2, int type2, uint32_
    else return 0;
 }
 
+/* The one departure from that order: an event still ahead does not go before a
+ * frame end (VI_INT) that is due. The Count-based queue put a frame end that
+ * was already late when it was queued behind everything else, and a new Compare
+ * before one that waited behind a serviced marker; the frontend, which gets
+ * control back only when a frame ends, then waited for that later event, up to
+ * 91 s for Compare. Only a program that runs a whole field without a branch, or
+ * writes Compare before its first, gets there. */
+static unsigned int keep_due_frame_end_first(int type, mclock_t time, unsigned int position)
+{
+   const mclock_t now = master_clock.now;
+   unsigned int i;
+
+   if (type == VI_INT && time <= now)
+   {
+      for (i = 0; i < position; i++)
+         if (q.events[i].time > now)
+            return i;
+   }
+   else if (time > now)
+   {
+      for (i = position; i < q.count; i++)
+         if (q.events[i].type == VI_INT && q.events[i].time <= now)
+            return i + 1;
+   }
+   return position;
+}
+
 /* Puts an event due at `time` in the queue, ordered as seen from Count
  * `count_now` (the current Count, except where Compare is queued again from
  * its own handler). */
@@ -270,6 +297,7 @@ static void place_event(int type, mclock_t time, uint32_t count_now)
    while (position < q.count &&
          (special || !before_event(count, count_of(&q.events[position]), q.events[position].type, count_now)))
       position++;
+   position = keep_due_frame_end_first(type, time, position);
 
    if (position == 0)
       next_interrupt = count;
@@ -988,6 +1016,7 @@ void gen_interrupt(void)
       return;
    }
 
+take_first_event:
    switch(q.events[0].type)
    {
       case SPECIAL_INT:
@@ -1014,6 +1043,13 @@ void gen_interrupt(void)
          /* The check was queued when an interrupt became pending; take it
           * only if it still is, and is still enabled, now that it fires. */
          raise_maskable_interrupt(0);
+         /* The check goes ahead of anything overdue, and the handler's next
+          * branch takes that. A handler with no branch before its ERET, for an
+          * interrupt it does not clear, would have the check come first for
+          * ever, and no frame would end: what is a whole field late is taken
+          * here. */
+         if (q.count != 0 && master_clock.now - q.events[0].time > MCLOCK_HZ / 50)
+            goto take_first_event;
          break;
 
       case SI_INT:

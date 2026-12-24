@@ -16,6 +16,7 @@ run it serially on a host with no other RetroArch process.
 | Suite | Source and pin | License | In this repository |
 |---|---|---|---|
 | `krom` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e` | Unlicense; each ROM embeds Nintendo's CIC-6102 IPL3 | fetched by sha256, not committed |
+| `krom_text` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e`, the `CPUTest/` ROMs that only print values | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; every test gating |
 | `dillon` | [Dillonb/n64-tests](https://github.com/Dillonb/n64-tests) release `latest` (2024-10-13) | none declared; ROMs embed Nintendo's IPL3 | fetched by sha256, not committed |
 | `systemtest` | [thelemmy/nemu64-test](https://github.com/thelemmy/nemu64-test) `9a8b9f7d` (n64-systemtest 3.0.0, base features) | MIT; libdragon's open-source IPL3 | built reproducibly from source, not committed |
 | `systemtest_timing` | the same source, built once per feature set: `timing`, `cycle`, `cop0hazard` | as `systemtest` | built reproducibly from source, not committed; not gating |
@@ -36,6 +37,10 @@ How each suite reports, and what the decoder reads
   committed next to each ROM upstream. Counts rather than positions, because
   some screenshots sit a pixel or two off the framebuffer grid. Fewer PASS
   cells than the reference is an unfinished test, which fails.
+- `krom_text` ROMs (`FPUCompare` for each compare condition, `COP1FullMode`,
+  `LL_LLD_SC_SCD`) print register values with the CPU and judge few or none of
+  them. The `krom_image` decoder (see `krom_rdp`) compares the whole screen
+  with the reference picture.
 - `dillon` leaves `r30 = -1` when every case passed and the 1-based failing
   case number otherwise; the decoder reads the saved GPR.
 - `thar0` holds, for 30 instructions, a few thousand random operands and the
@@ -96,9 +101,8 @@ How each suite reports, and what the decoder reads
   both are listed as known failures by design (a fill-colour sync hazard and
   span-buffer readback, neither of which the core models).
 
-Not included: krom ROMs without PASS/FAIL cells (`FPUCompare`, `COP1FullMode`,
-`LL_LLD_SC_SCD`, the `DMAAlignment` ROMs, `RDRAMTest`, `RSPXBUSRDP`) and the
-two NTSC timing ROMs, which have no reference screenshot.
+Not included: the krom `DMAAlignment` ROMs, `RDRAMTest` and `RSPXBUSRDP`,
+which have no PASS/FAIL cells, and the two NTSC timing ROMs, which have no reference screenshot.
 
 ## Staging
 
@@ -154,7 +158,7 @@ EMU_CONFORMANCE_RUNTIME_CLASS=linux-radv-headless-vk-1x \
 ```
 
 The profile rebuilds the live core and runs `emu.conformance.test_roms_krom`,
-`_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the three CPU engines
+`_krom_text`, `_dillon` and `_systemtest`, each in every condition (and `_krom_rdp` in one, see above): the three CPU engines
 (`cached_interpreter`, `pure_interpreter`, `block_jit`, each named, never the core's
 default; `dynamic_recompiler` exists only in AArch64 builds and must be asked for) times the RSPs the core contains (`cxd4` always, and `parallel` in the default
 x86-64 Linux build; a `HAVE_PARALLEL_RSP=0` build runs the `cxd4` conditions
@@ -213,7 +217,7 @@ An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` never reaches a session.
 
 ## Without a frontend
 
-For work on the CPU, `headless_roms.py` runs the `krom`, `dillon`,
+For work on the CPU, `headless_roms.py` runs the `krom`, `krom_text`, `dillon`,
 `systemtest` and `systemtest_timing` ROMs on the unit tests' CPU harness: the
 core's CPU, RSPs and devices, with the renderer's command ingest and nothing
 behind it. n64-systemtest takes a few seconds per engine there.

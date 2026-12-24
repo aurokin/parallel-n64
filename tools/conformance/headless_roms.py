@@ -31,15 +31,16 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from conformance import conditions, decoders, expectations  # noqa: E402
-from conformance.run_test_roms import DEFAULT_MANIFEST, classify, known_failure, load_manifest, selected  # noqa: E402
+from conformance.run_test_roms import (DEFAULT_MANIFEST, classify, known_failure, load_manifest,  # noqa: E402
+                                       reference_path, selected)
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_RUNNER = REPO / "build/ctest/tests/emulator_behavior/emu_run_test_rom"
 ENGINES = ("pure_interpreter", "cached_interpreter", "block_jit")
 # The suites that need no picture from the RDP, and the two ROMs in them that do.
-SUITES = ("krom", "dillon", "thar0", "systemtest", "systemtest_timing")
+SUITES = ("krom", "krom_text", "dillon", "thar0", "systemtest", "systemtest_timing")
 NEEDS_RENDERER = ("krom.RDPTestCPU", "krom.RDPTestRSP")
-END_RE = re.compile(r"^end: (.+), frames (\d+), engine \w+, r30 (-?\d+), vi ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)$", re.M)
+END_RE = re.compile(r"^end: (.+), frames (\d+), engine \w+, r30 (-?\d+), vi ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)$", re.M)
 
 
 def run(args: argparse.Namespace, test: dict[str, Any], suite: dict[str, Any], cond: str) -> dict[str, Any]:
@@ -50,6 +51,9 @@ def run(args: argparse.Namespace, test: dict[str, Any], suite: dict[str, Any], c
                               "accurate_timing": accurate, "headless": True}
     if not rom.is_file():
         return record | {"verdict": "missing", "detail": f"{rom} is not staged", "observed": {}}
+    reference = reference_path(args.roms, test)
+    if reference and not reference.is_file():
+        return record | {"verdict": "missing", "detail": f"{reference} is not staged", "observed": {}}
     record["rom_sha256"] = hashlib.sha256(rom.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(dir=args.out) as scratch:
         memory = Path(scratch) / "rdram"
@@ -73,6 +77,9 @@ def run(args: argparse.Namespace, test: dict[str, Any], suite: dict[str, Any], c
         elif suite["decoder"] == "krom":
             verdict = decoders.decode_krom_screen(memory.read_bytes(), int(end[5], 16) & 0xFFFFFF,
                                                   int(end[6], 16) & 0xFFF, test["reference_cells"])
+        elif suite["decoder"] == "krom_image":
+            verdict = decoders.decode_krom_picture(memory.read_bytes(), tuple(int(end[i], 16) for i in range(4, 8)),
+                                                   reference.read_bytes())
         else:
             verdict = decoders.decode_dillon_r30(int(end[3]))
     return record | {"verdict": verdict.status, "detail": verdict.detail, "observed": verdict.observed}

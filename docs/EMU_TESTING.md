@@ -72,7 +72,7 @@ Runtime tests require explicit local inputs and exclusive host runtime access.
 
 ## Conformance Test ROMs
 
-`emu.conformance.test_roms_krom`, `_dillon` and `_systemtest` run pinned public
+`emu.conformance.test_roms_krom`, `_krom_text`, `_dillon` and `_systemtest` run pinned public
 test ROMs ([tools/conformance](../tools/conformance/README.md)) in every
 condition, a CPU engine (block JIT, cached or pure
 interpreter) times an RSP (`cxd4` and `parallel`; `cxd4` only in a `HAVE_PARALLEL_RSP=0` or

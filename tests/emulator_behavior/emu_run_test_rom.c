@@ -175,8 +175,9 @@ int main(int argc, char **argv)
          return 2;
       }
    }
-   printf("end: %s, frames %lu, engine %s, r30 %lld, vi %x %x %x\n", ending, frames, cpu_engine_names[engine],
-          (long long)cpu_harness_gpr(30), g_dev.vi.regs[VI_STATUS_REG], g_dev.vi.regs[VI_ORIGIN_REG], g_dev.vi.regs[VI_WIDTH_REG]);
+   printf("end: %s, frames %lu, engine %s, r30 %lld, vi %x %x %x %x\n", ending, frames, cpu_engine_names[engine],
+          (long long)cpu_harness_gpr(30), g_dev.vi.regs[VI_STATUS_REG], g_dev.vi.regs[VI_ORIGIN_REG], g_dev.vi.regs[VI_WIDTH_REG],
+          g_dev.vi.regs[VI_Y_SCALE_REG]);
    return 0;
 
 usage:

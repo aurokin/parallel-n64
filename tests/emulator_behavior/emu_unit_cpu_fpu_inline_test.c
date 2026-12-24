@@ -19,11 +19,12 @@
 #define CODE 0x00001000u
 #define DATA 0x00200000u
 #define OUT 0x00300000u
-#define OPS 200
+#define OPS 208
 #define BINARY_RUNS 12
 #define EDGE_OPS 16
 #define SINGLE_CASES (BINARY_RUNS + EDGE_OPS * 2)
-#define RUNS (SINGLE_CASES + 6)
+/* Each of ADD.S, SUB.S and MUL.S with each host rounding mode. */
+#define RUNS (SINGLE_CASES + 12)
 
 static uint64_t state = UINT64_C(0x9E3779B97F4A7C15);
 static uint64_t next(void)
@@ -102,7 +103,10 @@ static void build(int run)
             {0x3f800000,0x30ffffff}, {0x80000000,0x80000000},
             {0x3f800000,0x80000000}, {0x00000001,0},
             {0x7f800000,0}, {0x7fc00000,0x3f800000},
-            {0x7f800001,0x80000000}
+            {0x7f800001,0x80000000},
+            /* A product that is tiny until it is rounded to 24 bits at the
+             * smallest exponent: the smallest normal number, with underflow. */
+            {0x3f7fffff,0x00800000}
          };
          size_t index = (i / 8) % (sizeof(pairs)/sizeof(pairs[0]));
          fmt = 16;

@@ -92,6 +92,7 @@ struct bjit_insn
    uint32_t cost_before;  /* cycles of the instructions before it in the block */
    uint32_t cost;         /* its own */
    uint32_t itag;         /* the I-cache tag its line has when it hits */
+   uint32_t fpu_cost;     /* BJIT_COST_FPU: its latency with ordinary operands */
 };
 
 /* Not the block's first instruction, and the first of its I-cache line. */
@@ -103,7 +104,8 @@ struct bjit_insn
 /* `cost` includes the wait for the data cache after a cached store. */
 #define BJIT_COST_AFTER_STORE 4
 /* A COP1 instruction whose latency depends on its operands: not in `cost`,
- * the block calls bjit_env.cost_fpu. */
+ * the block calls bjit_env.cost_fpu, or adds fpu_cost itself once it has
+ * seen that neither operand ends the operation early. */
 #define BJIT_COST_FPU         8
 #define BJIT_COST_DWORD       16
 /* A likely branch: the pipeline says so to the instruction after it. */

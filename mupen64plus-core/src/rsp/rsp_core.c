@@ -49,6 +49,23 @@
  * microcode does it. Not emulation state. */
 static int self_halt_reported;
 
+/* At full speed a task runs to its end inside the CPU's SP_STATUS store. One
+ * that never ends, as when the RSP runs data or a game's own fault makes it
+ * loop, would keep the frontend from ever getting its field. On a console the
+ * RSP spins beside a CPU that goes on. So a task gets about 32 fields of RSP
+ * time (62.5 million instructions a second) in one go; the longest one
+ * measured, in GoldenEye 007, took two. After that it gets one field of RSP
+ * time per field, without an interrupt, until it ends or the CPU halts it. */
+enum
+{
+    RSP_TASK_BUDGET        = 32 << 20,
+    RSP_OVERRUN_BUDGET     = 1 << 20,
+    RSP_OVERRUN_COUNT      = 781250 /* a sixtieth of a second */
+};
+
+/* Reported once per run, as above. */
+static int overrun_reported;
+
 /* An SP DMA stays inside the 4 KiB bank (DMEM or IMEM) that bit 12 of the
  * memory address picks, wrapping there; the skip falls between rows, not
  * after the last one. Afterwards the memory address keeps its bank, the
@@ -264,6 +281,12 @@ static void update_sp_status(struct rsp_core* sp, uint32_t w)
         sp->active = 0;
         remove_event(RSP_SLICE_INT);
     }
+    /* The CPU stopped a task that would not end. */
+    if (sp->rsp_task_locked == RSP_TASK_OVERRUN && (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT)) {
+        sp->rsp_task_locked = RSP_TASK_NONE;
+        remove_event(SP_INT);
+        return;
+    }
     if (sp->rsp_task_locked && (get_event(SP_INT))) return;
     if (!((w & 0x3) == 1) && !(w & 0x4) && !sp->rsp_task_locked)
         return;
@@ -299,6 +322,7 @@ void poweron_rsp(struct rsp_core* sp)
     sp->rsp_task_locked     = 0;
     sp->regs[SP_STATUS_REG] = 1;
     self_halt_reported      = 0;
+    overrun_reported        = 0;
 
     /* The plugin's register file and SP_STATUS timeout otherwise outlive a
      * reset or a second game in the same process; start them as a fresh
@@ -453,10 +477,10 @@ int write_rsp_regs2(void* opaque, uint32_t address, uint32_t value, uint32_t mas
     rsp_sync(sp);
     if (reg == SP_PC_REG) {
         mask &= 0xffc;
-        if (sp->timeslice && mask) {
+        /* The branch a budget stopped in belongs to the old PC. */
+        if (mask) {
             struct rsp_arch_state state;
-            rsp.getState(&state);
-            if (state.pending_branch) {
+            if (rsp.getState(&state) && state.pending_branch) {
                 state.pending_branch = 0;
                 state.branch_target = 0;
                 rsp.setState(&state);
@@ -637,12 +661,25 @@ static void resume_with_saved_microcode(struct rsp_core* sp)
     sp->mem[UCODE] = saved;
 }
 
+static void report_overrun(const struct rsp_core* sp, uint32_t task_type)
+{
+    if (overrun_reported)
+        return;
+    overrun_reported = 1;
+    DebugMessage(M64MSG_WARNING,
+          "RSP task does not end (task type %u, RSP PC 0x%03x): it goes on one field at a time; reported once per run",
+          (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
+}
+
 void do_SP_Task(struct rsp_core* sp)
 {
     uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
     uint32_t task_type = sp->mem[0xfc0/4];
     uint32_t completion_delay = task_type == 2 ? 4000 : (task_type == 1 ? 1000 : 0);
     uint32_t sp_intr_pending = sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SP;
+    const int overrun = sp->rsp_task_locked == RSP_TASK_OVERRUN;
+    const unsigned budget = overrun ? RSP_OVERRUN_BUDGET : RSP_TASK_BUDGET;
+    unsigned result;
 
     if (sp->timeslice) {
         if (!sp->active) {
@@ -662,9 +699,12 @@ void do_SP_Task(struct rsp_core* sp)
         }
         return;
     }
-    if (sp->mem[0xfc0/4] == 1)
+    /* Its next turn is queued already. */
+    if (overrun && has_interrupt_event(SP_INT))
+        return;
+    if (task_type == 1)
     {
-	if (ROM_PARAMS.special_rom != PERFECT_DARK)
+	if (!overrun && ROM_PARAMS.special_rom != PERFECT_DARK)
 	{
 	   /* Display list */
 	   /* don't do the task now
@@ -675,11 +715,12 @@ void do_SP_Task(struct rsp_core* sp)
 	}
 
         unprotect_framebuffers(sp->dp);
-        rdp_graphics_task_started(sp->mem[0xfc4/4] & OS_TASK_YIELDED);
+        if (!overrun)
+            rdp_graphics_task_started(sp->mem[0xfc4/4] & OS_TASK_YIELDED);
 
         sp->regs2[SP_PC_REG] &= 0xfff;
         timed_section_start(TIMED_SECTION_GFX);
-        rsp.doRspCycles(0xffffffff);
+        result = rsp.doRspCycles(budget);
         timed_section_end(TIMED_SECTION_GFX);
         sp->regs2[SP_PC_REG] |= save_pc;
         new_frame();
@@ -693,12 +734,12 @@ void do_SP_Task(struct rsp_core* sp)
 
         protect_framebuffers(sp->dp);
     }
-    else if (sp->mem[0xfc0/4] == 2)
+    else if (task_type == 2)
     {
        /* Audio List */
         sp->regs2[SP_PC_REG] &= 0xfff;
         timed_section_start(TIMED_SECTION_AUDIO);
-        rsp.doRspCycles(0xffffffff);
+        result = rsp.doRspCycles(budget);
         timed_section_end(TIMED_SECTION_AUDIO);
         sp->regs2[SP_PC_REG] |= save_pc;
     }
@@ -706,7 +747,7 @@ void do_SP_Task(struct rsp_core* sp)
     {
        /* Unknown list */
         sp->regs2[SP_PC_REG] &= 0xfff;
-        rsp.doRspCycles(0xffffffff);
+        result = rsp.doRspCycles(budget);
         sp->regs2[SP_PC_REG] |= save_pc;
     }
 
@@ -719,9 +760,17 @@ void do_SP_Task(struct rsp_core* sp)
     if (!(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
     {
         cp0_update_count();
-
-	sp->rsp_task_locked = 1;
-	add_interrupt_event(SP_INT, 1000);
+        if (result == RSP_TASK_SPENT)
+        {
+            report_overrun(sp, task_type);
+            sp->rsp_task_locked = RSP_TASK_OVERRUN;
+            add_interrupt_event(SP_INT, RSP_OVERRUN_COUNT);
+        }
+        else
+        {
+            sp->rsp_task_locked = RSP_TASK_YIELDED;
+            add_interrupt_event(SP_INT, 1000);
+        }
     }
     else if (((sp->regs[SP_STATUS_REG] & (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE)) ==
               (SP_STATUS_INTR_BREAK | SP_STATUS_BROKE) ||
@@ -755,7 +804,8 @@ void rsp_interrupt_event(struct rsp_core* sp)
     * n64-systemtest's run_and_wait does), so give the task its next slice
     * here; a further yield schedules the next SP_INT. With INTR_BREAK set
     * (every libultra task) the task still waits for the CPU's write. */
-   if (sp->rsp_task_locked && !(sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK))
+   if (sp->rsp_task_locked == RSP_TASK_OVERRUN ||
+       (sp->rsp_task_locked && !(sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
    {
       if (!(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
          do_SP_Task(sp);

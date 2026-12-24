@@ -60,6 +60,15 @@ struct rsp_arch_state
 
 #define RSP_STATE_STATUS_TIMEOUT 0x7fff
 
+/* What doRspCycles returns when the task used up the budget it was called
+ * with, in RSP instructions, and is still running: SP_STATUS shows HALT clear
+ * and the next call goes on from SP_PC. Any other value means the task ended
+ * or yielded. The plugins count the budget at branches and jumps only, and
+ * roughly: it bounds a task that never ends, it does not time one. */
+#define RSP_TASK_SPENT 0xffffffffu
+/* No budget, for callers that know the task ends. */
+#define RSP_TASK_UNLIMITED 0x7fffffffu
+
 /* Plugin hooks. get returns 0 when the plugin is not at a point it can
  * describe exactly (the save then fails and can be retried a frame later). */
 typedef int (*ptr_RspGetState)(struct rsp_arch_state* state);

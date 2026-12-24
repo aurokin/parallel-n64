@@ -118,6 +118,7 @@ extern "C"
 
 		RSP::external_imem_changed = true;
 		RSP::cpu.set_budgeted(false);
+		RSP::cpu.get_state().remaining = cycles < RSP_TASK_UNLIMITED ? cycles : RSP_TASK_UNLIMITED;
 
 		// We don't know if Mupen from the outside invalidated our IMEM.
 		RSP::cpu.invalidate_imem();
@@ -133,11 +134,12 @@ extern "C"
 		for (auto &count : RSP::MFC0_count)
 			count = 0;
 
-		bool broke = false;
+		bool broke = false, spent = false;
 		RSP::halted_by_mtc0 = false;
-		while (!(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+		while (!spent && !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
 		{
 			auto mode = RSP::cpu.run();
+			spent = mode == RSP::MODE_BUDGET;
 			if (mode == RSP::MODE_BREAK)
 				broke = true;
 			if (mode == RSP::MODE_CHECK_FLAGS && (*RSP::cpu.get_state().cp0.irq & 1))
@@ -146,6 +148,8 @@ extern "C"
 
 		*RSP::rsp.SP_PC_REG = 0x04001000 | (RSP::cpu.get_state().pc & 0xffc);
 
+		if (spent)
+			return RSP_TASK_SPENT;
 		// From CXD4. A BROKE left over from an earlier task does not make
 		// this one a BREAK exit.
 		if (broke)

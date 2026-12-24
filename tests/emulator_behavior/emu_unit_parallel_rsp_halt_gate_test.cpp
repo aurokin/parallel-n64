@@ -15,6 +15,7 @@
 
 #include "m64p_plugin.h"
 #include "rsp_1.1.h"
+#include "rsp/rsp_state.h"
 
 #define HALT 0x1u
 #define BROKE 0x2u
@@ -125,7 +126,7 @@ int main()
 	instruction(0, 0x34010007); /* ORI at, zero, 7 */
 	instruction(4, 0xac010000); /* SW at, 0(zero) */
 	instruction(8, 0x0000000d); /* BREAK */
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("ran with BROKE set", sp_memory[0], 7);
 	expect("BREAK status", regs[4], BROKE | HALT);
 	expect("BREAK PC", regs[8] & 0xffc, 0xc);
@@ -135,7 +136,7 @@ int main()
 	instruction(0, 0x34010007);
 	instruction(4, 0xac010000);
 	instruction(8, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("halted RSP does not run", sp_memory[0], 0);
 
 	/* A yield with an old BROKE set: the task ran, then its transient HALT
@@ -148,7 +149,7 @@ int main()
 	instruction(12, 0x34020001); /* not reached before the yield */
 	instruction(16, 0xac020004); /* SW v0, 4(zero) */
 	instruction(20, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("yielding task ran", sp_memory[0], BROKE);
 	expect("yield stopped before the rest", sp_memory[1], 0);
 	expect("yield is not a BREAK exit", regs[4], BROKE);
@@ -160,7 +161,7 @@ int main()
 	instruction(8, 0x34020001);  /* not executed */
 	instruction(12, 0xac020000); /* SW v0, 0(zero) */
 	instruction(16, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("self-halt status", regs[4], HALT);
 	expect("self-halt stops", sp_memory[0], 0);
 	expect("self-halt PC", regs[8] & 0xffc, 0x8);
@@ -169,7 +170,7 @@ int main()
 	reset(0);
 	instruction(0, 0x10000006); /* BEQ zero, zero, +6 */
 	instruction(4, 0x0000000d); /* BREAK */
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("delay-slot BREAK PC", regs[8] & 0xffc, 0x1c);
 	expect("delay-slot BREAK status", regs[4], BROKE | HALT);
 
@@ -182,7 +183,7 @@ int main()
 	instruction(8, 0xac010000);  /* SW at, 0(zero) */
 	instruction(12, 0xac020004); /* SW v0, 4(zero) */
 	instruction(16, 0x0000000d); /* BREAK */
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("free semaphore reads 0", sp_memory[0], 0);
 	expect("the read set it", sp_memory[1], 1);
 	expect("semaphore left set", regs[7], 1);
@@ -194,7 +195,7 @@ int main()
 	instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
 	instruction(4, 0x40803800);  /* MTC0 zero, SP_SEMAPHORE */
 	instruction(8, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("released", regs[7], 0);
 	expect("release status", regs[4], BROKE | HALT);
 
@@ -209,12 +210,12 @@ int main()
 	instruction(12, 0x34020001); /* ORI v0, zero, 1 */
 	instruction(16, 0xac020000); /* SW v0, 0(zero) */
 	instruction(20, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("held semaphore yields", regs[4], 0);
 	expect("yield before the critical section", sp_memory[0], 0);
 	expect("yield PC in the spin loop", (regs[8] & 0xffc) < 0xc, 1);
 	regs[7] = 0; /* the CPU releases the lock */
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("acquired after release", sp_memory[0], 1);
 	expect("lock held by the task", regs[7], 1);
 	expect("finished", regs[4], BROKE | HALT);
@@ -235,7 +236,7 @@ int main()
 	instruction(20, 0x34211007); /* ORI at, at, 0x1007: two rows of 8 */
 	instruction(24, 0x40811800); /* MTC0 at, SP_WR_LEN */
 	instruction(28, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("hook calls", hook_calls, 2);
 	expect("row 0 span", hook_address[0], 0x80);
 	expect("row 0 length", hook_length[0], 8);
@@ -257,11 +258,49 @@ int main()
 	instruction(20, 0x34211007); /* ORI at, at, 0x1007: two rows of 8 */
 	instruction(24, 0x40811000); /* MTC0 at, SP_RD_LEN */
 	instruction(28, 0x0000000d);
-	parallelRSPDoRspCycles(100);
+	parallelRSPDoRspCycles(RSP_TASK_UNLIMITED);
 	expect("read hook calls", read_calls, 2);
 	expect("read row 0", read_address[0], 0x80);
 	expect("read row 1", read_address[1], 0x90);
 	expect("no write hook for RDRAM to DMEM", hook_calls, 0);
 	expect("row read", sp_memory[0x208 / 4], 0x22222222);
+
+	/* A task that never ends stops when its budget is spent: still running, at
+	 * a PC it can go on from, and not taken for a yield or a BREAK exit. */
+	reset(BROKE);
+	instruction(0, 0x08000000); /* J 0 */
+	expect("endless loop", parallelRSPDoRspCycles(1000), RSP_TASK_SPENT);
+	expect("endless loop status", regs[4], BROKE);
+	expect("endless loop PC", regs[8] & 0xffc, 0);
+
+	/* The same through a register jump, which ends a compiled region. */
+	reset(0);
+	instruction(4, 0x34010004); /* ORI at, zero, 4 */
+	instruction(8, 0x00200008); /* JR at */
+	expect("endless register jump", parallelRSPDoRspCycles(1000), RSP_TASK_SPENT);
+	expect("endless register jump status", regs[4], 0);
+
+	/* Nothing is lost or done twice where a long task is interrupted. */
+	reset(0);
+	instruction(0, 0x34024e20);  /* ORI v0, zero, 20000 */
+	instruction(4, 0x34010000);  /* ORI at, zero, 0 */
+	instruction(8, 0x34030000);  /* ORI v1, zero, 0 */
+	instruction(12, 0x20210001); /* ADDI at, at, 1 */
+	instruction(16, 0x1422fffe); /* BNE at, v0, -2 */
+	instruction(20, 0x20630001); /* ADDI v1, v1, 1 */
+	instruction(24, 0xac010000); /* SW at, 0(zero) */
+	instruction(28, 0xac030004); /* SW v1, 4(zero) */
+	instruction(32, 0x0000000d); /* BREAK */
+	{
+		unsigned turns = 0;
+
+		while (parallelRSPDoRspCycles(1000) == RSP_TASK_SPENT && turns < 1000)
+			++turns;
+		expect("long task took several turns", turns > 10 && turns < 1000, 1);
+	}
+	expect("long task iterations", sp_memory[0], 20000);
+	expect("long task delay slots", sp_memory[1], 20000);
+	expect("long task status", regs[4], BROKE | HALT);
+
 	return 0;
 }

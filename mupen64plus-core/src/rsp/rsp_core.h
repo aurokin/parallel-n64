@@ -85,11 +85,23 @@ enum sp_registers2
     SP_REGS2_COUNT
 };
 
+enum
+{
+    RSP_TASK_NONE,
+    /* It waits for the CPU, which resumes it by writing SP_STATUS. */
+    RSP_TASK_YIELDED,
+    /* It ran for so long that it probably never ends (RSP_TASK_BUDGET). It
+     * goes on a field at a time, at each SP_INT. */
+    RSP_TASK_OVERRUN
+};
+
 struct rsp_core
 {
     uint32_t mem[SP_MEM_SIZE/4];
     uint32_t regs[SP_REGS_COUNT];
     uint32_t regs2[SP_REGS2_COUNT];
+    /* At full speed, the task doRspCycles left running: RSP_TASK_NONE,
+     * RSP_TASK_YIELDED or RSP_TASK_OVERRUN. */
     uint32_t rsp_task_locked;
     uint32_t audio_signal;
     /* CXD4's optional Count scheduler: last synchronization point, issue

@@ -741,7 +741,7 @@ void run_case(const Plugin &plugin, const Case &c, Result &out)
 	uint32_t interrupts = 0;
 	while (!(regs[REG_STATUS] & 1) && runs < MAX_RUNS)
 	{
-		plugin.run(1);
+		plugin.run(RSP_TASK_UNLIMITED);
 		runs++;
 		interrupts = interrupts * 31 + (regs[REG_MI_INTR] & 1) + 1;
 		regs[REG_MI_INTR] &= ~1u;
@@ -874,7 +874,7 @@ double timed_run(const Plugin &plugin, const Case &c)
 	unsigned runs = 0;
 	while (!(regs[REG_STATUS] & 1) && runs < MAX_RUNS)
 	{
-		plugin.run(1);
+		plugin.run(RSP_TASK_UNLIMITED);
 		runs++;
 		regs[REG_MI_INTR] &= ~1u;
 	}

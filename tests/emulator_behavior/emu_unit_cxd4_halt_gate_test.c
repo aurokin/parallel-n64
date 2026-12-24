@@ -59,7 +59,7 @@ int main(void)
     reset(SP_STATUS_BROKE);
     instruction(0, 0x34010007); /* ORI r1, zero, 7 */
     instruction(4, 0x0000000d); /* BREAK */
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("ran with BROKE set", SR[1], 7);
     expect("BREAK status", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
     expect("BREAK PC", pc & 0xffc, 0x8);
@@ -68,7 +68,7 @@ int main(void)
     reset(SP_STATUS_HALT);
     instruction(0, 0x34010007);
     instruction(4, 0x0000000d);
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("halted RSP does not run", SR[1], 0);
 
     /* A task that yields keeps running state even though BROKE is set:
@@ -78,7 +78,7 @@ int main(void)
     instruction(0, 0x40012000); /* MFC0 r1, SP_STATUS */
     instruction(4, 0x40012000);
     instruction(8, 0x34020001);
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("yielding task ran (its MFC0 read BROKE)", SR[1], SP_STATUS_BROKE);
     expect("yield PC", pc & 0xffc, 0x8);
     expect("yield is not a BREAK exit", cp0[4], SP_STATUS_BROKE);
@@ -89,7 +89,7 @@ int main(void)
     instruction(4, 0x40812000); /* MTC0 at, SP_STATUS */
     instruction(8, 0x34020001); /* not executed */
     instruction(12, 0x0000000d);
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("self-halt status", cp0[4], SP_STATUS_HALT);
     expect("self-halt stops", SR[2], 0);
     expect("self-halt PC", pc & 0xffc, 0x8);
@@ -98,7 +98,7 @@ int main(void)
     reset(0);
     instruction(0, 0x10000006); /* BEQ zero, zero, +6 */
     instruction(4, 0x0000000d); /* BREAK */
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("delay-slot BREAK PC", pc & 0xffc, 0x1c);
     expect("delay-slot BREAK status", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
 
@@ -122,7 +122,7 @@ int main(void)
     instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
     instruction(4, 0x40023800);  /* MFC0 v0, SP_SEMAPHORE */
     instruction(8, 0x0000000d);  /* BREAK */
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("free semaphore reads 0", SR[1], 0);
     expect("the read set it", SR[2], 1);
     expect("semaphore left set", cp0[7], 1);
@@ -131,7 +131,7 @@ int main(void)
     instruction(0, 0x40013800);  /* MFC0 at, SP_SEMAPHORE */
     instruction(4, 0x40803800);  /* MTC0 zero, SP_SEMAPHORE */
     instruction(8, 0x0000000d);
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("released", cp0[7], 0);
 
     /* A semaphore the CPU holds: the spinning task yields with its PC in
@@ -143,14 +143,104 @@ int main(void)
     instruction(8, 0x00000000);  /* NOP */
     instruction(12, 0x34020001); /* ORI v0, zero, 1 */
     instruction(16, 0x0000000d);
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("held semaphore yields", cp0[4], 0);
     expect("yield before the critical section", SR[2], 0);
     expect("yield PC in the spin loop", (pc & 0xffc) < 0xc, 1);
     cp0[7] = 0; /* the CPU releases the lock */
-    cxd4DoRspCycles(100);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
     expect("acquired after release", SR[2], 1);
     expect("lock held by the task", cp0[7], 1);
     expect("finished", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
+
+    /* A task that never ends stops when its budget is spent: still running, at
+     * a PC it can go on from, and not taken for a yield or a BREAK exit. */
+    reset(SP_STATUS_BROKE);
+    instruction(0, 0x08000000); /* J 0 */
+    expect("endless loop", cxd4DoRspCycles(1000), RSP_TASK_SPENT);
+    expect("endless loop status", cp0[4], SP_STATUS_BROKE);
+    expect("endless loop PC", pc & 0xffc, 0);
+
+    /* The same through a register jump, which ends a compiled region. */
+    reset(0);
+    instruction(4, 0x34010004); /* ORI at, zero, 4 */
+    instruction(8, 0x00200008); /* JR at */
+    expect("endless register jump", cxd4DoRspCycles(1000), RSP_TASK_SPENT);
+    expect("endless register jump status", cp0[4], 0);
+
+    /* A program without a branch, such as cleared memory, runs round IMEM. */
+    reset(0);
+    expect("cleared IMEM", cxd4DoRspCycles(1 << 20), RSP_TASK_SPENT);
+    expect("cleared IMEM status", cp0[4], 0);
+    reset(0);
+    instruction(0, 0x20210001);     /* ADDI at, at, 1 */
+    instruction(0xffc, 0x20420001); /* ADDI v0, v0, 1 */
+    while (SR[1] < 5000)
+        expect("branchless program", cxd4DoRspCycles(100000), RSP_TASK_SPENT);
+    expect("branchless program, both ends", SR[1] - SR[2], pc & 0xffc ? 1 : 0);
+
+    /* Branches whose link overwrites their own operand are taken again. */
+    reset(0);
+    instruction(0, 0x07f1ffff); /* BGEZAL ra, itself */
+    expect("BGEZAL ra to itself", cxd4DoRspCycles(1000), RSP_TASK_SPENT);
+    expect("BGEZAL ra PC", pc & 0xffc, 0);
+    reset(0);
+    instruction(0, 0x341f0020);    /* ORI ra, zero, 0x20 */
+    instruction(4, 0x03e0f809);    /* JALR ra, ra */
+    instruction(8, 0x20210001);    /* ADDI at, at, 1 */
+    instruction(0x20, 0x08000000); /* J 0 */
+    instruction(0x24, 0xac1f0000); /* SW ra, 0(zero) */
+    {
+        unsigned turns;
+
+        for (turns = 0; turns < 9; ++turns) {
+            expect("JALR ra, ra", cxd4DoRspCycles(8 * turns), RSP_TASK_SPENT);
+            expect("JALR ra, ra stays in its loop", (pc & 0xffc) == 4 || (pc & 0xffc) == 0x20, 1);
+        }
+        expect("JALR ra, ra link", sp_memory[0], 0xc);
+    }
+    reset(0);
+    instruction(0, 0x3c1f8000);    /* LUI ra, 0x8000 */
+    instruction(4, 0x07f00006);    /* BLTZAL ra, 0x20 */
+    instruction(8, 0x20210001);    /* ADDI at, at, 1 */
+    instruction(12, 0x0000000d);   /* BREAK: the branch was not taken */
+    instruction(0x20, 0x08000000); /* J 0 */
+    {
+        unsigned turns;
+
+        for (turns = 0; turns < 9; ++turns)
+            expect("BLTZAL ra", cxd4DoRspCycles(8 * turns), RSP_TASK_SPENT);
+    }
+
+    /* Nothing but branches in delay slots after the first. */
+    reset(0);
+    instruction(0, 0x08000040);     /* J 0x100 */
+    instruction(4, 0x08000080);     /* J 0x200 */
+    instruction(0x100, 0x08000040); /* J 0x100 */
+    instruction(0x200, 0x08000080); /* J 0x200 */
+    expect("branches in delay slots", cxd4DoRspCycles(1000), RSP_TASK_SPENT);
+
+    /* Nothing is lost or done twice where a long task is interrupted. */
+    reset(0);
+    instruction(0, 0x34024e20);  /* ORI v0, zero, 20000 */
+    instruction(4, 0x34010000);  /* ORI at, zero, 0 */
+    instruction(8, 0x34030000);  /* ORI v1, zero, 0 */
+    instruction(12, 0x20210001); /* ADDI at, at, 1 */
+    instruction(16, 0x1422fffe); /* BNE at, v0, -2 */
+    instruction(20, 0x20630001); /* ADDI v1, v1, 1 */
+    instruction(24, 0xac010000); /* SW at, 0(zero) */
+    instruction(28, 0xac030004); /* SW v1, 4(zero) */
+    instruction(32, 0x0000000d); /* BREAK */
+    {
+        unsigned turns = 0;
+
+        while (cxd4DoRspCycles(1000) == RSP_TASK_SPENT && turns < 1000)
+            ++turns;
+        expect("long task took several turns", turns > 10 && turns < 1000, 1);
+    }
+    expect("long task iterations", sp_memory[0], 20000);
+    expect("long task delay slots", sp_memory[1], 20000);
+    expect("long task status", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
+
     return 0;
 }

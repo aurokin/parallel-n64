@@ -234,6 +234,7 @@ private:
 	// Control flow and exits (rsp_jit.cpp).
 	void emit_instruction(unsigned i);
 	void emit_latent_check();
+	void emit_loop_count(unsigned i, unsigned target);
 	void emit_delay_slot(unsigned i);
 	void emit_impossible_delay_slot(unsigned i);
 	void emit_end_of_block();

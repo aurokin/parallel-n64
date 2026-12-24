@@ -124,6 +124,20 @@ int main(int argc, char **argv)
 	check(other_stadium.paths.empty() && other_stadium.different_game.size() == 1,
 	      "a cache under a name two games share is reported, never loaded for the Japanese one");
 
+	// An archive is pointed out where it was probably meant for this game.
+	const auto archives = [](const std::vector<HiresListingEntry> &files) {
+		return select_hires_packages("SUPER MARIO 64", "SUPER MARIO 64", files).archives;
+	};
+	const HiresListingEntry named_archive = { "/hires/Super-Mario-64 HD.7z", false, {} };
+	const HiresListingEntry unnamed = { "/hires/sm64-hts.zip", false, {} };
+	const HiresListingEntry other_pack = { "/hires/ZELDA", true, { "pack.phrb" } };
+	check(archives({ named_archive, unnamed, other_pack }) == Paths{ named_archive.path }, "an archive with the game's name is meant for it");
+	check(archives({ { "/hires/SUPER MARIO 64", true, { "pack.rar" } }, unnamed }) == Paths{ "/hires/SUPER MARIO 64/pack.rar" },
+	      "so is one in the game's folder");
+	check(archives({ unnamed }) == Paths{ unnamed.path } && archives({ unnamed, other_pack }).empty(),
+	      "another name says nothing once packs have been extracted there");
+	check(archives({ named_archive, { "/hires/SUPER MARIO 64_HIRESTEXTURES.hts", false, {} } }).empty(), "a pack that loads needs no hint");
+
 	// Forms that cannot be read are pointed out, using the GLideN64 name.
 	for (const auto &hint : std::vector<HiresListingEntry>{
 		{ "/hires/pokemon stadium 2", true, { "pack.HTC" } },

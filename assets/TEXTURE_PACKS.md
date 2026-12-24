@@ -105,6 +105,8 @@ its own rights.
 
 A pack that is a `.hts`, a `.htc` or a folder of PNG files needs no conversion:
 extract it into `<system>/parallel-n64/hires/` and start the game.
+Archives themselves are not read; a message names one that seems meant for the
+game.
 
 For other forms, extract the pack and run the converter with your ROM and the
 frontend's system directory:

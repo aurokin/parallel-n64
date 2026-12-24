@@ -171,7 +171,7 @@ static void read_hires_directory(const string &root, const string &below, unsign
 		if (name[0] == '.')
 			continue;
 		const bool pack = detail::hires_has_suffix(name, ".phrb") || detail::hires_has_suffix(name, ".hts") ||
-		                  detail::hires_has_suffix(name, ".htc");
+		                  detail::hires_has_suffix(name, ".htc") || detail::hires_is_archive(name);
 		const bool texture = detail::hires_has_suffix(name, ".png") || detail::hires_has_suffix(name, ".dds") ||
 		                     detail::hires_has_suffix(name, ".bmp");
 		const unsigned sort = !detail::hires_is_texture_name(name) ? 2 : detail::hires_is_texture_name(name, game) ? 0 : 1;
@@ -266,6 +266,8 @@ static void apply_hires_search(PackageSearch result)
 		log_cb(RETRO_LOG_WARN, "Hi-res near miss (not loaded): %s; expected ident=%s.\n", path.c_str(), hires_ident.c_str());
 	for (const auto &path : hires_selection.unconverted)
 		log_cb(RETRO_LOG_INFO, "Hi-res unconverted pack: %s.\n", path.c_str());
+	for (const auto &path : hires_selection.archives)
+		log_cb(RETRO_LOG_INFO, "Hi-res pack still in an archive: %s.\n", path.c_str());
 	frontend->apply_hires_packages(std::move(result.packages), hires_memory_mb);
 	if (frontend->get_hires_pack_status().state == HiresPackState::Loaded)
 		log_cb(RETRO_LOG_INFO, "Hi-res textures enabled (path=%s, filter=%u).\n",
@@ -316,7 +318,8 @@ static void show_hires_status()
 	{
 		const char *override_path = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
 		const bool set_up = (override_path && *override_path) || !hires_selection.different_game.empty() ||
-		                    !hires_selection.near_misses.empty() || !hires_selection.unconverted.empty();
+		                    !hires_selection.near_misses.empty() || !hires_selection.unconverted.empty() ||
+		                    !hires_selection.archives.empty();
 		if (!set_up && !hires_enabled_live)
 			return;
 		if (override_path && *override_path)
@@ -330,6 +333,9 @@ static void show_hires_status()
 		else if (!hires_selection.unconverted.empty())
 			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. If the pack also comes as .hts, .htc or PNG files, use those; tools/hts2phrb.py converts others.",
 			              detail::hires_path_filename(hires_selection.unconverted.front()).c_str());
+		else if (!hires_selection.archives.empty())
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is still an archive. Extract it where it is and start the game again.",
+			              detail::hires_path_filename(hires_selection.archives.front()).c_str());
 		else if (hires_ident.empty())
 			std::snprintf(message, sizeof(message), "Hi-res textures: this ROM has no name or game code in its header.");
 		else

@@ -44,6 +44,17 @@ def load_line(options: dict[str, str], event="load", fallback=()) -> str:
 
 
 class OptionProfilesContract(unittest.TestCase):
+    def test_scenes_run_without_a_pak_unless_a_profile_names_one(self):
+        paks = [f"parallel-n64-pak{port}" for port in range(1, 5)]
+        table = core_option_table()
+        values = {key: sorted(table[key]) for key in paks}
+        run = op.resolve("sweep-port1-memory")
+        run.pin_paks(values)
+        self.assertEqual([run.core_options[key] for key in paks], ["memory", "empty", "empty", "empty"])
+        older = op.resolve("shipped")
+        older.pin_paks({key: ["none", "memory", "rumble"] for key in paks})
+        self.assertEqual([older.core_options[key] for key in paks], ["none"] * 4)
+
     def test_profile_file_is_valid_and_every_value_is_one_the_core_offers(self):
         doc = op.load()
         table = core_option_table()

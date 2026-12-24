@@ -197,6 +197,22 @@ int main(void)
    assert(ROM_PARAMS.save_chip_known);
    expect_header("NAFJ", 0, 0x123456789ABCDEF0ULL, FLASH_RAM, 2, 0, 0);
    assert(ROM_PARAMS.has_clock);
+   /* The pak plugged in when the player does not say: a save comes before a
+    * shake, and a game whose cartridge saves needs no Controller Pak. */
+   expect_header("NFSJ", 0, 0x123456789ABCDEF1ULL, EEPROM_4KB, 2, 0, 0); /* Famista 64: saves only to a pak */
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_MEMORY);
+   expect_header("NRGE", 0, 0x0C02B3C59E2511B8ULL, NONE, 2, 0, 0); /* Rugrats - Scavenger Hunt: so says its manual */
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_MEMORY);
+   expect_header("NMXE", 1, 0xF9D411E37CB29BC0ULL, EEPROM_16KB, 1, 0, 0); /* Excitebike 64 */
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_RUMBLE);
+   expect_header("NZZE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_MEMORY);
+   expect_header("NKMJ", 1, 0x0AE2B37CFBC174F0ULL, EEPROM_4KB, 1, 0, 2); /* Pro Mahjong Kiwame 64: saves only to a pak */
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_MEMORY);
+   expect_header("NMGE", 0, 0x28768D6DB379976CULL, EEPROM_4KB, 2, 0, 0); /* Monaco Grand Prix saves its games to the pak */
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_MEMORY);
+   expect_header("NEDE", 0x31, 0x123456789ABCDEF0ULL, SRAM, 2, 0, 0);
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_NONE);
    /* A title with its own charge at full speed keeps today's for N64 speed; a
     * title opened later does not inherit it. */
    expect_header("NPDJ", 0, 0x123456789ABCDEF0ULL, EEPROM_16KB, 2, 0, 0);

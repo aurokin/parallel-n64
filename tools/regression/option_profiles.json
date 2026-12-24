@@ -14,7 +14,7 @@
   ],
   "profiles": {
     "shipped": {
-      "description": "Nothing overridden: every option at the core's own default, the pack (if any) found through the system directory, no environment switches. The default scale depends on the GPU and the default loads installed packs, so the runners add both as axes: a run that names neither a scale nor hi-res runs 1x with hi-res off (Declaration.pin_presentation). What a user gets is enhanced-4x (a graphics card) or enhanced-2x (integrated graphics), with hires-shipped where a pack is installed.",
+      "description": "Nothing overridden: every option at the core's own default, the pack (if any) found through the system directory, no environment switches. The default scale depends on the GPU and the default loads installed packs, so the runners add both as axes: a run that names neither a scale nor hi-res runs 1x with hi-res off (Declaration.pin_presentation). The default also plugs a pak into the controllers by game; the scenario runner leaves them empty unless a profile names one (Declaration.pin_paks). What a user gets is enhanced-4x (a graphics card) or enhanced-2x (integrated graphics), with hires-shipped where a pack is installed.",
       "overrides": []
     },
     "native-lod-off": {
@@ -46,7 +46,7 @@
       ]
     },
     "pinned-defaults": {
-      "description": "Two pins the 4x lanes run with: hi-res off, and native-resolution texture rectangles on (the shipped default). They keep the launch files byte-identical with the bundles behind the recorded goldens.",
+      "description": "Two pins the 4x lanes run with: hi-res off, and native-resolution texture rectangles on (the shipped default). Apart from the empty pak slots every scenario run writes, they keep the launch files byte-identical with the bundles behind the recorded goldens.",
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-parallel-rdp-hirestex", "value": "disabled",
          "reason": "The goldens are recorded without packs; the shipped default loads an installed one. hires-gating and hires-shipped override it."},
@@ -160,7 +160,7 @@
       "description": "The library sweep's port-1 accessory.",
       "overrides": [
         {"kind": "core-option", "key": "parallel-n64-pak1", "value": "memory",
-         "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none."}
+         "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is Automatic."}
       ]
     }
   },

@@ -72,7 +72,9 @@ static void check_full_directory_repair(void)
     unsigned i;
 
     format_mempak(pak);
+    assert(!mempak_has_notes(pak));
     for (i = 0x300; i < 0x500; ++i) pak[i] = i & 1 ? 3 : 0;
+    assert(!mempak_has_notes(pak));
     for (i = 0; i < 32; ++i) note[i] = (uint8_t)(0x40 + i);
     memcpy(pak + 0x320, note, 32);
     /* The same bytes in a data page are a game's own. */
@@ -81,6 +83,11 @@ static void check_full_directory_repair(void)
     init_mempak(&mempak, NULL, save, pak);
     assert(memcmp(pak + 0x320, note, 32) == 0);
     assert(pak[0x501] == 3);
+    /* 0x4647 is no page of a pak; 5 is the first a note can start at. */
+    assert(!mempak_has_notes(pak));
+    pak[0x326] = 0;
+    pak[0x327] = 5;
+    assert(mempak_has_notes(pak));
     memset(pak + 0x320, 0, 32);
     check_blank_pak(pak);
 }

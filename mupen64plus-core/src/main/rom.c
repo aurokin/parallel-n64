@@ -157,7 +157,10 @@ struct romdatabase_settings
    m64p_rom_settings settings;
    unsigned int countperop;
    unsigned int disableextramem;
-   int names_save_chip; /* the catalog says so; its default hides a missing line */
+   /* Only what the catalog says; its other defaults hide a missing line. */
+   int names_save_chip;
+   int uses_mempak;
+   int uses_rumble;
 };
 
 /* Join bounded catalog literals once; all existing parser cursors stay valid. */
@@ -229,7 +232,7 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
    const char *visited[32];
    unsigned int depth = 0, flags = 0;
    enum { GOODNAME = 1, SAVE = 2, STATUS = 4, PLAYERS = 8, RUMBLE = 16,
-      COUNT = 32, EXTRAMEM = 64, SIDMA = 128 };
+      COUNT = 32, EXTRAMEM = 64, SIDMA = 128, MEMPAK = 256 };
    romdatabase_init();
    section = md5 ? romdatabase_find(md5, 0) : NULL;
    if (!section)
@@ -305,7 +308,13 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
                && (!strcmp(line.value, "Yes") || !strcmp(line.value, "No")))
          {
             result->settings.rumble = !strcmp(line.value, "Yes");
+            result->uses_rumble = result->settings.rumble;
             flags |= RUMBLE;
+         }
+         else if (!(flags & MEMPAK) && !strcmp(line.name, "Mempak"))
+         {
+            result->uses_mempak = !strcmp(line.value, "Yes");
+            flags |= MEMPAK;
          }
          else if (!(flags & COUNT) && !strcmp(line.name, "CountPerOp")
                && string_to_int(line.value, &value) && value >= 1 && value <= 4)
@@ -328,6 +337,18 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
       section = has_ref ? romdatabase_find(refmd5, 0) : NULL;
    }
    return 1;
+}
+
+/* A game without a save chip keeps its saves in a Controller Pak or has none,
+ * so it gets the pak unless the catalog knows it for a rumble game that never
+ * uses one. A game with a chip saves without a pak: it gets the Rumble Pak if
+ * it can shake it, or else the Controller Pak if it has a use for that. */
+static enum title_pak pak_for_title(const struct romdatabase_settings *catalog, int has_save_chip)
+{
+   if (has_save_chip)
+      return !catalog ? TITLE_PAK_NONE : catalog->uses_rumble ? TITLE_PAK_RUMBLE :
+         catalog->uses_mempak ? TITLE_PAK_MEMORY : TITLE_PAK_NONE;
+   return catalog && catalog->uses_rumble && !catalog->uses_mempak ? TITLE_PAK_RUMBLE : TITLE_PAK_MEMORY;
 }
 
 /* n64brew's "Advanced Homebrew ROM Header" has "ED" for a game code. */
@@ -676,6 +697,14 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
       if (!cartridge_save_matched)
          homebrew_savetype(g_rom, &ROM_SETTINGS.savetype);
    }
+
+   ROM_PARAMS.title_pak = pak_for_title(database_matched ? &database : NULL,
+         (cartridge_save_matched && ROM_SETTINGS.savetype != NONE) ||
+         (database_matched ? database.names_save_chip : names_homebrew_chip(g_rom)));
+   /* Monaco Grand Prix writes to its EEPROM, but keeps careers, championships
+    * and records in a Controller Pak: without one "the game will not be saved". */
+   if (!strcmp(cart_id, "NMG"))
+      ROM_PARAMS.title_pak = TITLE_PAK_MEMORY;
 
    DebugMessage(M64MSG_INFO, "CountPerOp set to %u.", count_per_op);
    DebugMessage(M64MSG_INFO, "Save type: %u; DisableExtraMem: %u; ROM catalog: %s.",

@@ -1000,14 +1000,17 @@ def runs_accurate_timing(declaration: profiles.Declaration) -> bool:
     return declaration.core_options.get(ACCURATE_TIMING_KEY) == "enabled"
 
 
-def session_declaration(args: argparse.Namespace) -> profiles.Declaration:
+def session_declaration(args: argparse.Namespace, defaults: dict[str, Any] | None = None) -> profiles.Declaration:
     """Everything a session sets, with reasons: the option profile plus the runner's own axes.
 
     Callers that build their own namespace (the sweep) may pass a finished
     `option_declaration`; conformance passes its engine and RSP as --env.
+    `defaults` are the core's own (RunContext.core_defaults).
     """
     given = getattr(args, "option_declaration", None)
     declaration = given if given is not None else profile_declaration(args)
+    if given is None:
+        declaration.pin_paks((defaults or {}).get("values", {}))
     if HIRES_LOAD_ENV not in declaration.env:
         # Every session loads replacements synchronously, whatever the core's
         # default (async since ADR-0029's 2026-12-16 amendment): a capture must
@@ -1158,7 +1161,7 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
     args = ctx.args
     # One bundle per condition, so runs of another runtime class in the same
     # output directory never replace the evidence an earlier record points to.
-    declaration = session_declaration(args)
+    declaration = session_declaration(args, ctx.core_defaults())
     runtime_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", args.runtime_class)
     budget = budget_mb(declaration)
     if args.mode == "on" and budget is not None and budget != 8192:

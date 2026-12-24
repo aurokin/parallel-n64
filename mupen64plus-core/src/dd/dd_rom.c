@@ -208,7 +208,10 @@ m64p_error open_ddrom(const unsigned char* romimage, unsigned int size)
 
 	/* A disk alone has nothing from the cartridge that was open before it. */
 	if (g_rom == NULL)
+	{
+		ROM_PARAMS.title_pak = TITLE_PAK_NONE;
 		ROM_PARAMS.has_clock = 0;
+	}
 
 	DebugMessage(M64MSG_STATUS, "64DD IPL loaded!");
 

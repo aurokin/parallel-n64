@@ -22,6 +22,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   - **Perfect Dark**: about 40 instead of 20.
   - **Quake II**: about 59 instead of 53. The demo after Quake II's title screen
     plays faster, too, because it moves on with every picture.
+  - **Star Wars: Rogue Squadron**: about 20 instead of 16.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.

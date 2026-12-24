@@ -377,6 +377,7 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
 static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NPD", 1 }, /* Perfect Dark */
    { "NQ2", 1 }, /* Quake II */
+   { "NRS", 1 }, /* Star Wars - Rogue Squadron */
    { "", 0 }, /* End: no title */
 };
 

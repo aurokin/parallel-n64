@@ -26,6 +26,7 @@
 #include "main/savestates.h"
 #include "main/rom.h"
 #include "dd/dd_disk.h"
+#include "dd/dd_rom.h"
 #include "pi/pi_controller.h"
 #include "ri/rdram_guard.h"
 #include "si/pif.h"
@@ -153,6 +154,9 @@ static bool stop_stepping;
 #else
 cothread_t main_thread;
 static cothread_t game_thread;
+/* Whether a load has entered game_thread. It runs one session: after a failed
+ * load or an unload it only switches back, so the next load needs a new one. */
+static bool game_thread_used;
 #endif
 
 static bool vulkan_inited           = false;
@@ -211,30 +215,31 @@ int pad_present[4] = {1, 1, 1, 1};
 
 static void n64DebugCallback(void* aContext, int aLevel, const char* aMessage)
 {
-    char buffer[1024];
+    enum retro_log_level level;
     if (!log_cb)
        return;
-
-    sprintf(buffer, "mupen64plus: %s\n", aMessage);
 
     switch (aLevel)
     {
        case M64MSG_ERROR:
-          log_cb(RETRO_LOG_ERROR, buffer);
+          level = RETRO_LOG_ERROR;
           break;
        case M64MSG_INFO:
-          log_cb(RETRO_LOG_INFO, buffer);
+          level = RETRO_LOG_INFO;
           break;
        case M64MSG_WARNING:
-          log_cb(RETRO_LOG_WARN, buffer);
+          level = RETRO_LOG_WARN;
           break;
        case M64MSG_VERBOSE:
        case M64MSG_STATUS:
-          log_cb(RETRO_LOG_DEBUG, buffer);
+          level = RETRO_LOG_DEBUG;
           break;
        default:
-          break;
+          return;
     }
+    /* As an argument: a message can hold a game's name or a path, with any
+     * characters in it. */
+    log_cb(level, "mupen64plus: %s\n", aMessage);
 }
 
 extern m64p_rom_header ROM_HEADER;
@@ -310,9 +315,28 @@ static void setup_variables(void)
    environ_cb(RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO, (void*)subsystems);
 }
 
-bool is_cartridge_rom(const uint8_t* data)
+/* Releases what a load opened, so that the next one starts clean: the core
+ * refuses to open an image while one is open or its machine runs. */
+static void close_images(void)
 {
-   return (data != NULL && *((uint32_t *)data) != 0x16D348E8 && *((uint32_t *)data) != 0x56EE6322);
+   mupen_main_exit();
+   CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
+   CoreDoCommand(M64CMD_DISK_CLOSE, 0, NULL);
+   CoreDoCommand(M64CMD_DDROM_CLOSE, 0, NULL);
+   g_dd_disk = NULL;
+   g_dd_disk_size = 0;
+   g_ddrom_size = 0;
+}
+
+/* Whether an image is a cartridge's; else it is a 64DD disk's, which begins
+ * with one of two words. */
+static bool is_cartridge_rom(const void *data, size_t size)
+{
+   uint32_t word;
+   if (size < sizeof(word))
+      return true;
+   memcpy(&word, data, sizeof(word));
+   return word != 0x16D348E8 && word != 0x56EE6322;
 }
 
 static bool emu_step_load_data()
@@ -365,7 +389,7 @@ static bool emu_step_load_data()
    if (disk_data != NULL && disk_size != 0)
    {
       /* 64DD Disk loading */
-      char disk_ipl_path[256];
+      char disk_ipl_path[4096];
       FILE *fPtr;
       long romlength = 0;
       uint8_t* ipl_data = NULL;
@@ -392,7 +416,7 @@ static bool emu_step_load_data()
       disk_data = NULL;
 
       /* 64DD IPL LOAD - assumes "64DD_IPL.bin" is in system folder */
-      sprintf(disk_ipl_path, "%s%c64DD_IPL.bin", dir, slash);
+      snprintf(disk_ipl_path, sizeof(disk_ipl_path), "%s%c64DD_IPL.bin", dir, slash);
 
       if (log_cb)
          log_cb(RETRO_LOG_INFO, "64DD_IPL.bin path: %s\n", disk_ipl_path);
@@ -409,7 +433,7 @@ static bool emu_step_load_data()
       romlength = ftell(fPtr);
       fseek(fPtr, 0L, SEEK_SET);
 
-      ipl_data = malloc(romlength);
+      ipl_data = romlength > 0 ? malloc(romlength) : NULL;
       if (ipl_data == NULL)
       {
          if (log_cb)
@@ -420,7 +444,7 @@ static bool emu_step_load_data()
          goto load_fail;
       }
 
-      if (fread(ipl_data, 1, romlength, fPtr) != romlength)
+      if (fread(ipl_data, 1, romlength, fPtr) != (size_t)romlength)
       {
          if (log_cb)
             log_cb(RETRO_LOG_ERROR, "mupen64plus: couldn't read DISK IPL file to buffer\n");
@@ -461,6 +485,7 @@ static bool emu_step_load_data()
    return loaded;
 
 load_fail:
+   close_images();
    free(cart_data);
    cart_data = NULL;
    free(disk_data);
@@ -618,6 +643,12 @@ load_fail:
           log_cb(RETRO_LOG_ERROR, "Running Dead N64 Emulator\n");
        co_switch(main_thread);
     }
+}
+
+static cothread_t create_game_thread(void)
+{
+   game_thread_used = false;
+   return co_create(65536 * sizeof(void*) * 16, EmuThreadFunction);
 }
 #endif
 
@@ -823,7 +854,7 @@ void retro_init(void)
 
 #ifndef NO_LIBCO
    main_thread = co_active();
-   game_thread = co_create(65536 * sizeof(void*) * 16, EmuThreadFunction);
+   game_thread = create_game_thread();
 #endif
 
 }
@@ -1281,29 +1312,53 @@ static void apply_cpu_time_switch(void)
          (unsigned)cpu_time_parameter_digest(), text);
 }
 
+/* The largest image anything can address: the cartridge's PI domain. */
+#define MAX_IMAGE_SIZE 0x0FC00000
+
+/* The core's own copy of an image; the frontend's is gone after the load. */
+static bool copy_image(uint8_t **data, uint32_t *size, const struct retro_game_info *image)
+{
+   uint8_t *copy;
+   if (!image->data || image->size == 0 || image->size > MAX_IMAGE_SIZE)
+      return false;
+   copy = malloc(image->size);
+   if (!copy)
+      return false;
+   memcpy(copy, image->data, image->size);
+   free(*data);
+   *data = copy;
+   *size = (uint32_t)image->size;
+   return true;
+}
+
 bool retro_load_game(const struct retro_game_info *game)
 {
+   bool copied;
+
+   if (!game || !game->data)
+      return false;
+
    format_saved_memory();
 
    update_variables(true);
 
+   deinit_audio_libretro();
    init_audio_libretro(audio_buffer_size);
+   initializing = true;
 
    if (!retro_init_vulkan())
       return false;
    vulkan_inited = true;
 
-   if (is_cartridge_rom(game->data))
-   {
-      cart_data = malloc(game->size);
-      cart_size = game->size;
-      memcpy(cart_data, game->data, game->size);
-   }
+   if (is_cartridge_rom(game->data, game->size))
+      copied = copy_image(&cart_data, &cart_size, game);
    else
+      copied = copy_image(&disk_data, &disk_size, game);
+   if (!copied)
    {
-      disk_data = malloc(game->size);
-      disk_size = game->size;
-      memcpy(disk_data, game->data, game->size);
+      free(disk_data);
+      disk_data = NULL;
+      return false;
    }
 
    stop      = false;
@@ -1312,6 +1367,12 @@ bool retro_load_game(const struct retro_game_info *game)
 #ifdef NO_LIBCO
     emu_step_load_data();
 #else
+   if (game_thread_used)
+   {
+      co_delete(game_thread);
+      game_thread = create_game_thread();
+   }
+   game_thread_used = true;
    co_switch(game_thread);
 #endif
 
@@ -1337,12 +1398,8 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
 {
    if (game_type == SUBSYSTEM_CART_DISK)
    {
-      if (!info[1].data || info[1].size == 0)
+      if (num_info < 2 || !copy_image(&disk_data, &disk_size, &info[1]))
          return false;
-      
-      disk_size = info[1].size;
-      disk_data = malloc(disk_size);
-      memcpy(disk_data, info[1].data, disk_size);
 
       return retro_load_game(&info[0]);
    }
@@ -1369,7 +1426,7 @@ void retro_unload_game(void)
     co_switch(game_thread);
 #endif
 
-    CoreDoCommand(M64CMD_ROM_CLOSE, 0, NULL);
+    close_images();
     remove_gb_cartridge();
     emu_initialized = false;
     content_loaded = false;
@@ -1717,8 +1774,6 @@ void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
 	if (!initializing)
 		r4300_frontend_wrote_rdram();
 }
-
-
 
 int retro_stop_stepping(void)
 {

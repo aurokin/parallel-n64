@@ -263,7 +263,7 @@ static void FIN_BLOCK(void)
 static int compile_at_pc(void)
 {
    uint32_t fetch_address = PC->addr;
-   uint32_t *mem = fast_mem_access(fetch_address);
+   const uint32_t *page = fetch_page(fetch_address);
    /* Translation can take a fetch exception. Preserve its exact BadVAddr,
     * EPC and vector. The memory helper may return RDRAM[0] on that path. */
    if (PC->addr != fetch_address)
@@ -272,14 +272,7 @@ static int compile_at_pc(void)
    DebugMessage(M64MSG_INFO, "NOTCOMPILED: addr = %x ops = %lx", PC->addr, (long) PC->ops);
 #endif
 
-   if (mem == NULL)
-   {
-      DebugMessage(M64MSG_ERROR, "No executable memory at %08x", PC->addr);
-      stop = 1;
-      return 0;
-   }
-   mem -= (fetch_address & 0xfff) / 4;
-   recompile_block(mem, blocks[PC->addr >> 12], PC->addr);
+   recompile_block(page, blocks[PC->addr >> 12], PC->addr);
    return 1;
 }
 
@@ -668,6 +661,34 @@ static void FETCH_FAULT(void)
       PC->ops();
 }
 
+/* Stands for the instruction at an address where no memory answers
+ * (is_empty_memory): NOPs up to the next interrupt or memory, run without
+ * decoding a block for each page, of which there are 260,000. */
+static struct precomp_instr empty_memory_instr;
+
+static void EMPTY_MEMORY(void)
+{
+   uint32_t addr = PC->addr;
+   int due;
+   cp0_update_count();
+   do
+   {
+      const uint32_t left = (0x1000 - (addr & 0xFFF)) / 4;
+      uint32_t count;
+      due = (int)(next_interrupt - g_cp0_regs[CP0_COUNT_REG]);
+      count = due <= 0 ? 1 : ((uint32_t)due + count_per_op - 1) / count_per_op;
+      if (count > left)
+         count = left;
+      g_cp0_regs[CP0_COUNT_REG] += count * count_per_op;
+      addr += count * 4;
+      due = (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0;
+   } while (!due && fetch_translates(addr) && is_empty_memory(fast_mem_access(addr)));
+   last_addr = addr;
+   jump_to(addr);
+   if (due)
+      gen_interrupt();
+}
+
 void jump_to_func(void)
 {
    const uint32_t addr = jump_to_address;
@@ -694,6 +715,13 @@ void jump_to_func(void)
       fetch_fault_instr.addr = addr;
       fetch_fault_instr.ops = FETCH_FAULT;
       PC = &fetch_fault_instr;
+      return;
+   }
+   if (!g_dev.r4300.delay_slot && is_empty_memory(fast_mem_access(addr)))
+   {
+      empty_memory_instr.addr = addr;
+      empty_memory_instr.ops = EMPTY_MEMORY;
+      PC = &empty_memory_instr;
       return;
    }
    enter_block(addr);

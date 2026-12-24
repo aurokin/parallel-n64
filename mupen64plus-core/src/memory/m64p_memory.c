@@ -1831,10 +1831,14 @@ enum memory_handler_kind memory_handler_kind(void (*handler)(void))
    return MEMORY_HANDLER_OTHER;
 }
 
+/* Never written: its words are what fast_mem_access gives where nothing
+ * answers. */
+uint32_t empty_memory[EMPTY_MEMORY_WORDS];
+
 uint32_t *fast_mem_access(uint32_t address)
 {
-   /* This code is performance critical, specially on pure interpreter mode.
-    * Removing error checking saves some time, but the emulator may crash. */
+   /* This code is performance critical, specially on pure interpreter mode:
+    * RDRAM is tested first, and only the last cases are bounded. */
    if ((address & 0xc0000000) != 0x80000000)
       address = virtual_to_physical_address(&g_dev.r4300, address, 2);
 
@@ -1843,8 +1847,33 @@ uint32_t *fast_mem_access(uint32_t address)
    if (address < RDRAM_MAX_SIZE)
       return (uint32_t*)((uint8_t*)g_dev.ri.rdram.dram + address);
    else if (address >= UINT32_C(0x10000000))
-      return (uint32_t*)((uint8_t*)g_dev.pi.cart_rom.rom + address - UINT32_C(0x10000000));
+   {
+      const uint32_t offset = address - UINT32_C(0x10000000);
+      if (g_dev.pi.cart_rom.rom && (size_t)offset + 4 <= g_dev.pi.cart_rom.rom_size)
+         return (uint32_t*)((uint8_t*)g_dev.pi.cart_rom.rom + offset);
+   }
    else if ((address & UINT32_C(0xffffe000)) == UINT32_C(0x04000000))
       return (uint32_t*)((uint8_t*)g_dev.sp.mem + (address & UINT32_C(0x1ffc)));
-   return NULL;
+   return empty_memory + (address & UINT32_C(0xffc)) / 4;
+}
+
+const uint32_t *fetch_page(uint32_t address)
+{
+   static uint32_t tail[0x1000 / 4];
+   const uint32_t *word = fast_mem_access(address);
+   const uint8_t *page = (const uint8_t *)word - (address & UINT32_C(0xffc));
+   const uint8_t *rom = (const uint8_t *)g_dev.pi.cart_rom.rom;
+   const uintptr_t offset = (uintptr_t)word - (uintptr_t)rom;
+
+   if (rom && offset < g_dev.pi.cart_rom.rom_size)
+   {
+      const size_t left = g_dev.pi.cart_rom.rom_size - (size_t)(page - rom);
+      if (left < sizeof(tail))
+      {
+         memcpy(tail, page, left & ~(size_t)3);
+         memset((uint8_t *)tail + (left & ~(size_t)3), 0, sizeof(tail) - (left & ~(size_t)3));
+         return tail;
+      }
+   }
+   return (const uint32_t *)page;
 }

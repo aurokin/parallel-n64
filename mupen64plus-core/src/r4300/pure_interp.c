@@ -231,7 +231,13 @@ void InterpretOpcode(void)
 		switch (op & 0x3F) {
 		case 0: /* SPECIAL opcode 0: SLL */
 			if (RD_OF(op) != 0) SLL(op);
-			else                NOP(0);
+			else {
+				NOP(0);
+				if (is_empty_memory(word) && !g_dev.r4300.delay_slot) {
+					cp0_update_count();
+					if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
+				}
+			}
 			break;
 		case 2: /* SPECIAL opcode 2: SRL */
 			if (RD_OF(op) != 0) SRL(op);

@@ -87,6 +87,15 @@ public:
 		to_thread_cond.notify_one();
 	}
 
+	// Drops the work that has not begun, for an owner that is going away and
+	// needs none of it: the destructor alone finishes everything queued.
+	void discard_queued()
+	{
+		std::queue<T> dropped;
+		std::lock_guard<std::mutex> holder{to_thread_mutex};
+		std::swap(dropped, work_queue);
+	}
+
 private:
 	std::thread thr;
 	std::mutex to_thread_mutex;

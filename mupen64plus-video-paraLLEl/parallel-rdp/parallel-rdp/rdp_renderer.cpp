@@ -47,6 +47,10 @@ Renderer::Renderer(CommandProcessor &processor_)
 
 Renderer::~Renderer()
 {
+	// Compiles still queued serve draws that will not come; on a cold driver
+	// cache they would hold the frontend for seconds while a game closes.
+	if (pipeline_worker)
+		pipeline_worker->discard_queued();
 }
 
 void Renderer::set_shader_bank(const ShaderBank *bank)

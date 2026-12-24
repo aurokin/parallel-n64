@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope }}
   cancel-in-progress: true
 
 jobs:
@@ -147,12 +147,10 @@ jobs:
       - name: Build the frontend
         if: steps.frontend.outputs.cache-hit != 'true'
         run: tools/adapters/build_retroarch_headless_linux.sh frontend
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: assets/conformance-roms
-          key: roms-${{ hashFiles('tools/conformance/test_roms.json') }}
+      # Fetched each time: a cache would hand ROMs that we may not pass on to
+      # every pull request.
       - name: Stage the ROMs
-        run: tools/conformance/fetch_test_roms.py --suite krom --suite dillon --suite krom_rdp
+        run: for suite in ${{ matrix.suites }}; do tools/conformance/fetch_test_roms.py --suite "$suite"; done
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: paralleish-linux-x86_64
@@ -172,7 +170,15 @@ jobs:
         if: failure()
         with:
           name: test-roms-${{ strategy.job-index }}
-          path: conformance
+          # Named one by one: a failed ROM's folder also has its savestate and
+          # save files, which hold parts of the ROM and must not be published.
+          path: |
+            conformance/**/results.jsonl
+            conformance/**/report.md
+            conformance/**/*.log
+            conformance/**/*.cfg
+            conformance/**/*.opt
+            conformance/**/*.png
           retention-days: 7
 
   # Not released: no Android device has run this build with the block JIT.

@@ -70,8 +70,6 @@ static struct retro_hw_render_context_negotiation_interface_vulkan hw_context_ne
 static const struct retro_hw_render_interface_vulkan *vulkan;
 #endif
 
-#define ISHEXDEC ((codeLine[cursor]>='0') && (codeLine[cursor]<='9')) || ((codeLine[cursor]>='a') && (codeLine[cursor]<='f')) || ((codeLine[cursor]>='A') && (codeLine[cursor]<='F'))
-
 struct retro_perf_callback perf_cb;
 retro_get_cpu_features_t perf_get_cpu_features_cb = NULL;
 
@@ -1709,54 +1707,13 @@ void retro_cheat_reset(void)
 
 void retro_cheat_set(unsigned index, bool enabled, const char* codeLine)
 {
-	char name[256];
-	m64p_cheat_code mupenCode[256];
-	int matchLength=0,partCount=0;
-	uint32_t codeParts[256];
-	int cursor;
+	char name[32];
 
-	//Generate a name
-	sprintf(name, "cheat_%u",index);
-
-	//Break the code into Parts
-	for (cursor=0;;cursor++)
-   {
-      if (ISHEXDEC)
-         matchLength++;
-      else
-      {
-         if (matchLength)
-         {
-            char *codePartS = (char*)calloc(matchLength + 1, sizeof(*codePartS));
-            if (codePartS == NULL)
-            {
-               log_cb(RETRO_LOG_ERROR, "Unable to calloc memory in retro_cheat_set. Cheat will not be applied\n");
-            }
-            else 
-            {
-               strncpy(codePartS,codeLine+cursor-matchLength,matchLength);
-               codePartS[matchLength]=0;
-               codeParts[partCount++]=strtoul(codePartS,NULL,16);
-               matchLength=0;
-
-               free(codePartS);
-            }
-         }
-      }
-      if (!codeLine[cursor])
-         break;
-   }
-
-	//Assign the parts to mupenCode
-	for (cursor=0;2*cursor+1<partCount;cursor++)
-   {
-      mupenCode[cursor].address=codeParts[2*cursor];
-      mupenCode[cursor].value=codeParts[2*cursor+1];
-   }
-
-	//Assign to mupenCode
-	cheat_add_new(name,mupenCode,partCount/2);
-	cheat_set_enabled(name,enabled);
+	if (!codeLine)
+		return;
+	snprintf(name, sizeof(name), "cheat_%u", index);
+	cheat_add_text(name, codeLine);
+	cheat_set_enabled(name, enabled);
 	if (!initializing)
 		r4300_frontend_wrote_rdram();
 }

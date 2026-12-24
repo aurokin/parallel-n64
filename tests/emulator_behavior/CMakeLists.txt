@@ -1923,6 +1923,11 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
       TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "PARALLEL_N64_BJIT_VERIFY=0;${CPU_TEST_ENV}")
   endforeach()
 
+  add_executable(emu_unit_cheat_bounds_test emu_unit_cheat_bounds_test.c)
+  target_link_libraries(emu_unit_cheat_bounds_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cheat_bounds COMMAND emu_unit_cheat_bounds_test)
+  set_tests_properties(emu.unit.cheat_bounds PROPERTIES TIMEOUT 60)
+
   # Cartridge ROM reads in a partly filled last 64 KiB region.
   add_executable(emu_unit_cpu_cart_rom_tail_test emu_unit_cpu_cart_rom_tail_test.c)
   target_link_libraries(emu_unit_cpu_cart_rom_tail_test PRIVATE emu_cpu_harness)

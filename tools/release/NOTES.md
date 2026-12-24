@@ -1,36 +1,38 @@
-<!-- To editors: this is the draft for 0.3.0. Add a line to "New since 0.2.0" in the
-commit that lands a change. The release workflow refuses notes that still have a
-comment: before the candidate, delete this one and settle the ones below. -->
-
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
 **New since 0.2.0**
 
-<!-- One entry for each change a player can notice. -->
-- **N64 speed** is closer to the console's drawing time, which was too short.
-  Games that draw a lot slow down more with it: against 0.2.0, Yakouchuu II
-  shows about a quarter fewer new pictures a second, Perfect Dark and Nintama
-  Rantarou about a fifth, Ocarina of Time and South Park Rally about a tenth,
-  most others about the same. This does not affect full speed, the default.
-- **Perfect Dark (Japan)** no longer freezes a few seconds after it starts.
-- **Jet Force Gemini** no longer stops with N64 speed after you load a state from
-  a game started at full speed. States saved with older versions work too.
-- **Nintama Rantarou 64** can no longer stop with N64 speed when its sound and
-  its drawing meet at a bad moment.
-- **Smoother at full speed**: these games show more new pictures a second in heavy
-  scenes. The games themselves run no faster. They need somewhat more CPU work.
+- **Smoother at full speed**: seven games show more new pictures a second. They
+  play no faster, and they need somewhat more CPU work. Measured in play on the
+  USA versions:
   - **Perfect Dark**: about 40 instead of 20.
-  - **Quake II**: about 59 instead of 53. The demo after Quake II's title screen
-    plays faster, too, because it moves on with every picture.
-  - **Star Wars: Rogue Squadron**: about 20 instead of 16.
-  - **Jet Force Gemini**: about 29 instead of 24.
-  - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
-  - **Star Fox 64**: a few dropped pictures fewer.
   - **GoldenEye 007**: about 52 instead of 32.
-- **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
-  the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
-  Mario's storybook.
+  - **Quake II**: about 59 instead of 53. The demo after its title screen does
+    play faster, because it moves on with every picture.
+  - **Jet Force Gemini**: about 29 instead of 24.
+  - **Star Wars: Rogue Squadron**: about 20 instead of 16.
+  - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
+  - **Star Fox 64**: slightly fewer dropped pictures.
+- **Perfect Dark (Japan)** no longer freezes about 20 seconds after it starts.
+- **Jet Force Gemini** no longer stops when you load a savestate made at full
+  speed in N64 speed. States saved with older versions work too.
+- **Texture packs**: the soft edges of glows and lightning are no longer cut off,
+  such as the fairies in Ocarina of Time and Majora's Mask and the lightning in
+  Paper Mario's storybook.
+- **N64 speed**: drawing, loading textures and the display's own memory traffic
+  now take console time, partly estimated, so some games slow down more, as they
+  do on a console.
+  In our test runs of about 50 seconds each, Yakouchuu II showed about a quarter
+  fewer new pictures a second than in 0.2.0, and Perfect Dark and Nintama Rantarou
+  64 about a fifth fewer. It depends on the scene, and most other games we
+  compared changed little. Ocarina of Time's file menu now runs at about 30
+  pictures a second, as on a console, instead of 60; play stays at 20.
+  - Taken from measurements on real consoles: wide shapes, clearing the screen,
+    one of the two ways to load a texture, and how much memory the display reads.
+  - Estimates: narrow shapes, copying pictures, the other way to load a texture,
+    and in most drawing modes how much other memory traffic holds the drawing up.
+    Hidden parts of a scene count as if they were drawn, which is too much.
 
 **Which file**
 
@@ -68,10 +70,12 @@ Reports from Windows and ARM are welcome.
 
 **Games that did not run on by themselves**
 
-We start 409 titles automatically and let each run for about 80 seconds of game
-time, with the same few button presses for all. That shows whether a title
-starts and keeps going, not whether it can be played through. 397 ran on without
-a sign of failure, the same ones as in 0.1.0. The other 12:
+We start 409 titles automatically at full speed and let each run for about 80
+seconds of game time, with the same few button presses for all. That shows
+whether a title starts and keeps going, not whether it can be played through.
+395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
+were run again with a Controller Pak, because without one they wait at a prompt.
+The other 14:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
@@ -83,15 +87,45 @@ a sign of failure, the same ones as in 0.1.0. The other 12:
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
+- **Top Gear Rally 2** (USA) goes black after about 41 seconds and makes no new
+  picture.
+- **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
+  and stays black; probably a bug of the game itself, not proven.
 
-<!-- These are the results for 0.2.0. Replace them with the sweep of the 0.3.0 candidate. -->
+The last two do the same in 0.2.0.
 
-**Known texture pack limits**
+New in this version: we also ran the 409 titles for about 80 seconds each at N64
+speed. None stopped there that did not also stop in 0.2.0.
 
-- Background pictures that a game copies to the screen in strips, such as the
-  houses in Ocarina of Time, can cost some speed when they come from the pack.
-- A pause menu that the game draws over a copy of its own screen still has the
-  original room behind it.
+**Known limits**
+
+- **Known problem in N64 speed:** FIFA Soccer 64 (USA) stays black. It was already
+  so in 0.2.0. At full speed it runs.
+- **Known problem in Top Gear Rally 2 (USA) at full speed:** in our automatic run it
+  goes black after about 41 seconds and makes no new picture. It does the same in
+  0.2.0. At N64 speed it kept going for the whole 80 seconds.
+- **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
+  controller 1 it hangs after about 30 seconds, at either speed; at full speed
+  RetroArch stops responding too. Without one, which is the default, it runs.
+- **Homebrew made with libdragon** can hang at full speed when it starts a transfer
+  from the cartridge right after writing to the cartridge. So far this was seen only
+  in libdragon's own test program; no game was tried. With **Game Speed** set to N64
+  speed, that program runs to its end.
+- **Too little free video memory**: at 4x, which ParaLLEish chooses by itself on
+  graphics cards with 4 GB or more, it needs about 1.5 GB of free video memory, and
+  more with a texture pack. If other programs have taken too much, the game may close
+  when it starts. Close them, or choose a lower **Upscaling**: 2x needs about 0.7 GB
+  and 1x about 0.4 GB. 8x needs about 4.5 GB. These are estimates from software
+  graphics, not measured on a real graphics card.
+- **Windows, texture packs**: the pack converter does not run on Windows yet;
+  convert the pack on Linux. Packs are also not found if the path to RetroArch's
+  system folder has letters such as ü or ł in it; use a folder with plain English
+  letters.
+- **Texture packs**: background pictures that a game copies to the screen in
+  strips, such as the houses in Ocarina of Time, can cost some speed when they
+  come from the pack.
+- **Texture packs**: a pause menu that the game draws over a copy of its own
+  screen still has the original room behind it.
 
 **If you use texture packs**
 

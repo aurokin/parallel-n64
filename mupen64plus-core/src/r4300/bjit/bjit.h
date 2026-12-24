@@ -112,11 +112,14 @@ enum
    BJIT_INLINE_ALL    = 0xFFFF
 };
 
+#define BJIT_WARM_UP 8   /* see still_cold() */
+
 struct bjit_config
 {
    int native;             /* 0: blocks are run by a C loop over interpreter steps */
    unsigned inline_mask;   /* BJIT_INLINE_* */
    int verify;             /* compare a block's source with memory before each run */
+   unsigned warm_up;       /* code is interpreted the first 1 to N times it is met, then compiled; 0: compiled at once */
 };
 extern struct bjit_config bjit_config;
 
@@ -126,7 +129,7 @@ struct bjit_stats
    uint64_t blocks_run;           /* entered from the dispatcher; chained entries are not counted */
    uint64_t blocks_invalidated;
    uint64_t interpreter_steps;    /* instructions run outside any block */
-   uint64_t interpreter_steps_rdram; /* those of them at a kseg address in RDRAM, while nothing is watched and no watch exception waits */
+   uint64_t interpreter_steps_rdram; /* those of them at a kseg address in RDRAM, while nothing is watched and no watch exception waits; not the warm-up's */
    uint64_t verify_failures;      /* a block's source had changed unreported */
    uint64_t native_failures;      /* blocks the backend could not compile */
 };

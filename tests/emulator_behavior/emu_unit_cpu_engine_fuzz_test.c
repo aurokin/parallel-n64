@@ -37,6 +37,7 @@
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
+ * --bjit-warm-up N interprets code the first N times it is met,
  * --bjit-no-verify stops it re-checking a block's source before each run,
  * so that only its invalidation keeps blocks current. With the check on, a
  * block found stale is a failure too: something wrote code unreported.
@@ -173,9 +174,10 @@ static const char *const item_names[ITEM_CLASSES] = {
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
 static uint64_t interrupt_count, instructions_run;
-/* Measured: none in 36,000 cases of every kind. Steps while a watch address is
- * set are not counted: everything is interpreted then, and one loop can run
- * for millions of them. */
+/* Measured: none in 36,000 cases of every kind. What the warm-up interprets is
+ * not counted, nor are steps while a watch address is set or a watch exception
+ * waits: everything is interpreted then, and one loop can run for millions of
+ * them. */
 #define RDRAM_STEPS_ONE_IN 1000u
 static uint64_t end_stop, end_watchdog, end_limit, end_other;
 
@@ -2305,6 +2307,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--trace")) trace_cases = 1;
       else if (!strcmp(argv[a], "--bjit-threaded")) bjit_config.native = 0;
       else if (!strcmp(argv[a], "--bjit-no-verify")) bjit_config.verify = 0;
+      else if (!strcmp(argv[a], "--bjit-warm-up") && a + 1 < argc) bjit_config.warm_up = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--cpu-time") && a + 1 < argc) cpu_time_setting = argv[++a];
       else if (!strcmp(argv[a], "--cpu-bus")) cpu_bus = 1;
@@ -2382,9 +2385,10 @@ int main(int argc, char **argv)
                 cpu_harness_hung ? "ran over the time limit (CPU_HARNESS_ALARM)" : "crashed");
          continue;
       }
-      /* Only the three boot steps should be outside blocks here. A
-       * silent fallback would pass every state comparison. */
-      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT
+      /* Only the three boot steps should be outside blocks here, unless code
+       * is interpreted first. A silent fallback would pass every state
+       * comparison. */
+      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT && !bjit_config.warm_up
             && bjit_stats.interpreter_steps - outside > 3)
       {
          fprintf(stderr, "cartridge code fell back at seed %" PRIu64 "\n", seed + i);

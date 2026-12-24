@@ -238,6 +238,11 @@ static uint8_t decode_plain(uint32_t op)
       case 25: kind = BJ_DADDIU; target = RT(op); break;
 
       case 16:
+         /* Random and Count are worked out when they are read, and seven
+          * numbers name no register (read_cop0_register). */
+         if (RS(op) == 0 && (mask & BJIT_INLINE_COP0) && RD(op) != CP0_RANDOM_REG && RD(op) != CP0_COUNT_REG
+               && RD(op) != 7 && !(RD(op) >= 21 && RD(op) <= 25) && RD(op) != 31)
+            return BJ_MFC0;
          /* MFC0 and DMFC0 change nothing a block depends on. Every other COP0
           * instruction can change the mapping or the mode (MTC0 to EntryHi
           * or Status, the TLB writes, ERET) or take an interrupt, so the
@@ -307,6 +312,8 @@ static uint8_t decode_plain(uint32_t op)
       case 41: return (mask & BJIT_INLINE_STORE) ? BJ_SH : BJ_INTERP;
       case 43: return (mask & BJIT_INLINE_STORE) ? BJ_SW : BJ_INTERP;
       case 63: return (mask & BJIT_INLINE_STORE) ? BJ_SD : BJ_INTERP;
+
+      case 47: return (mask & BJIT_INLINE_COP0) && !charging ? BJ_CACHE : BJ_INTERP;
 
       default: return BJ_INTERP;
    }
@@ -1229,6 +1236,17 @@ static void run_threaded(const struct bjit_block *block)
 }
 
 /* ---- the engine ------------------------------------------------------------- */
+
+/* Whether something is watched or a watch exception waits. Blocks hold accesses
+ * that do not ask WatchLo, and MFC0s that would show the waiting exception's
+ * bit of Cause. There are no blocks to chain to then: the MTC0 that sets
+ * WatchLo drops them all. */
+static int watching(void)
+{
+   return (g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W))
+      || (g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS);
+}
+
 void bjit_execute(void)
 {
    while (!stop && !retro_stop_stepping())
@@ -1252,7 +1270,7 @@ void bjit_execute(void)
          invalidate_everything();
          release_dead_blocks();
       }
-      block = g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W) ? NULL : find_block(*pc_addr);
+      block = watching() ? NULL : find_block(*pc_addr);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
       if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid
@@ -1318,6 +1336,7 @@ void bjit_init(void)
    env.rdram = (uint8_t *)g_dev.ri.rdram.dram;
    env.code_page = code_page;
    env.cp0_status = &g_cp0_regs[CP0_STATUS_REG];
+   env.cp0_regs = g_cp0_regs;
    env.fpr_simple = (void **)reg_cop1_simple;
    env.fpr_double = (void **)reg_cop1_double;
    env.fpr_full = (void **)reg_cop1_fgr;

@@ -46,6 +46,11 @@ enum bjit_kind
    /* The COP1 conversions and compares: bjit_env.fpu_convert or
     * fpu_compare does the instruction after the CU1 test. */
    BJ_FCONVERT, BJ_FCOMPARE,
+   /* MFC0 of a register whose word in memory is its value, inline in kernel
+    * mode; the interpreter's instruction tests Status.CU0 in the others. */
+   BJ_MFC0,
+   /* CACHE when nothing models the caches: only its address test is left. */
+   BJ_CACHE,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
    BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
    BJ_LWL, BJ_LWR, BJ_LDL, BJ_LDR, BJ_LWC1, BJ_LDC1,
@@ -117,6 +122,7 @@ struct bjit_insn
 #define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
 #define BJIT_IS_FPU_ARITH(kind) ((kind) == BJ_FARITH_S || (kind) == BJ_FARITH_D)
 #define BJIT_IS_FPU_CALL(kind) ((kind) == BJ_FCONVERT || (kind) == BJ_FCOMPARE)
+#define BJIT_IS_COP0(kind)   ((kind) == BJ_MFC0 || (kind) == BJ_CACHE)
 /* The memory and transfer kinds that test Status.CU1 first. */
 #define BJIT_IS_COP1(kind)   (BJIT_IS_FPU_MOVE(kind) || (kind) == BJ_LWC1 || (kind) == BJ_LDC1 \
                               || (kind) == BJ_SWC1 || (kind) == BJ_SDC1)
@@ -148,6 +154,7 @@ struct bjit_env
    uint8_t *rdram;               /* host-endian 32-bit words */
    uint8_t *code_page;           /* one byte per 4 KiB of RDRAM: nonzero if a block reads it */
    uint32_t *cp0_status;
+   uint32_t *cp0_regs;           /* the 32 COP0 registers, low words */
    /* The COP1 register views, 32 pointers each (cp1.c, set_fpr_pointers):
     * 32-bit transfers, 64-bit transfers and the fs of MOV, the register
     * itself (fd of MOV). They change with Status.FR, so code reads the

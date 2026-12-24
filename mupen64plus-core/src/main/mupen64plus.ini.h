@@ -1,5 +1,9 @@
 /* Mupen64Plus ROM catalog from libretro/parallel-n64 a467ddaf.
  * Distributed with the GPLv2 Mupen64Plus core; see ../../LICENSES.
+ * Changed since: Mempak for Rugrats - Scavenger Hunt, whose manual asks for a
+ * Controller Pak to save, for Knife Edge, whose manual has a menu to delete its
+ * notes, and for Dance Dance Revolution - Disney Dancing Museum, of which it is
+ * not known whether it saves.
  * Embedded in rom.c on every platform; no external data file is required. */
 #ifndef __INIFILE_H__
 #define __INIFILE_H__
@@ -3411,6 +3415,7 @@ static const char inifile_chunk_2[] =
 "GoodName=Dance Dance Revolution - Disney Dancing Museum (J) [!]\n"
 "CRC=7188F445 84410A68\n"
 "Players=2\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[3A1488C2A8A8F2AB9368D7C056EB02A2]\n"
@@ -7672,6 +7677,7 @@ static const char inifile_chunk_5[] =
 "CRC=4A997C74 E2087F99\n"
 "Players=4\n"
 "SaveType=None\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[436BA873E9466AAB237D9429348A5F70]\n"
@@ -7679,6 +7685,7 @@ static const char inifile_chunk_5[] =
 "CRC=931AEF3F EF196B90\n"
 "Players=4\n"
 "SaveType=None\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[8043D829FCD4F8F72DD81E5C6DDE916F]\n"
@@ -7686,6 +7693,7 @@ static const char inifile_chunk_5[] =
 "CRC=FCE0D799 65316C54\n"
 "Players=4\n"
 "SaveType=None\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[ABFDAA35C995C839D0773D3601D59E67]\n"
@@ -13513,6 +13521,7 @@ static const char inifile_chunk_10[] =
 "CRC=451ACA0F 7863BC8A\n"
 "Players=4\n"
 "SaveType=None\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[8C432235A57D34BC4A9B8B290E21E01E]\n"
@@ -13520,6 +13529,7 @@ static const char inifile_chunk_10[] =
 "CRC=0C02B3C5 9E2511B8\n"
 "Players=4\n"
 "SaveType=None\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[C3ED4CD05978DECFD761FA2503DCB39E]\n"
@@ -13532,6 +13542,7 @@ static const char inifile_chunk_10[] =
 "CRC=4D3ADFDA 7598FCAE\n"
 "Players=4\n"
 "SaveType=None\n"
+"Mempak=Yes\n"
 "Rumble=Yes\n"
 "\n"
 "[950161325C7E11A057CC85C95685DB05]\n"

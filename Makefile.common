@@ -129,6 +129,7 @@ endif
 
 SOURCES_C += $(LIBRETRO_DIR)/libretro.c \
 				 $(LIBRETRO_DIR)/second_instance.c \
+				 $(LIBRETRO_DIR)/pak_choice.c \
 				 $(CORE_DIR)/src/plugin/emulate_game_controller_via_libretro.c \
 				 $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
 				 $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \

@@ -40,7 +40,7 @@ static struct retro_core_option_v2_category core_option_categories[] = {
    { NULL, NULL, NULL },
 };
 
-#define PAK_INFO "What is plugged into this controller. Memory Pak: games that save to the controller. Rumble Pak: vibration. A controller holds one at a time."
+#define PAK_INFO "What is plugged into this controller. Automatic picks for each game: a Memory Pak if it can only save there, otherwise a Rumble Pak or Memory Pak if it uses one, otherwise nothing. For a second player's own Memory Pak, choose it here. Memory Pak: games that save to the controller. Rumble Pak: vibration. A controller holds one at a time, so choose yourself if you want the other. RetroArch's log shows what Automatic chose."
 
 static struct retro_core_option_v2_definition core_option_definitions[] = {
    /* Outside any category, so it is the first thing in the menu. Read once at
@@ -215,16 +215,13 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       NULL,
       "input",
       {
+         { "auto", "Automatic" },
          { "none", "Empty" },
          { "memory", "Memory Pak" },
          { "rumble", "Rumble Pak" },
          { NULL, NULL },
       },
-#ifdef CLASSIC
-      "memory"
-#else
-      "none"
-#endif
+      "auto"
    },
    {
       "parallel-n64-pak2",
@@ -234,12 +231,13 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       NULL,
       "input",
       {
+         { "auto", "Automatic" },
          { "none", "Empty" },
          { "memory", "Memory Pak" },
          { "rumble", "Rumble Pak" },
          { NULL, NULL },
       },
-      "none"
+      "auto"
    },
    {
       "parallel-n64-pak3",
@@ -249,12 +247,13 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       NULL,
       "input",
       {
+         { "auto", "Automatic" },
          { "none", "Empty" },
          { "memory", "Memory Pak" },
          { "rumble", "Rumble Pak" },
          { NULL, NULL },
       },
-      "none"
+      "auto"
    },
    {
       "parallel-n64-pak4",
@@ -264,12 +263,13 @@ static struct retro_core_option_v2_definition core_option_definitions[] = {
       NULL,
       "input",
       {
+         { "auto", "Automatic" },
          { "none", "Empty" },
          { "memory", "Memory Pak" },
          { "rumble", "Rumble Pak" },
          { NULL, NULL },
       },
-      "none"
+      "auto"
    },
    {
       "parallel-n64-astick-deadzone",

@@ -5,6 +5,12 @@ on:
     branches: [parallelish-reboot]
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "landing: everything a push runs. quick: the Linux core and the required suite, on few runners"
+        type: choice
+        options: [landing, quick]
+        default: landing
   workflow_call:
     inputs:
       version:
@@ -25,11 +31,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Ubuntu 22.04 keeps the glibc a downloaded core needs old (2.35).
-          - { name: linux-x86_64, os: ubuntu-22.04 }
-          - { name: linux-aarch64, os: ubuntu-22.04-arm }
-          - { name: windows-x86_64, os: ubuntu-24.04 }
+        # Ubuntu 22.04 keeps the glibc a downloaded core needs old (2.35).
+        include: >-
+          ${{ fromJSON(inputs.scope == 'quick'
+            && '[{"name":"linux-x86_64","os":"ubuntu-22.04"}]'
+            || '[{"name":"linux-x86_64","os":"ubuntu-22.04"},
+                 {"name":"linux-aarch64","os":"ubuntu-22.04-arm"},
+                 {"name":"windows-x86_64","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -60,13 +68,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Every third test of the suite's list on each runner, so that together they
-  # run each test once.
+  # Every second test of the suite's list on each runner, so that together they
+  # run each test once. More runners would not be faster: the longest tests take
+  # as long as half of the rest.
   test:
-    name: Tests (emu-required ${{ matrix.part }} of 3)
+    name: Tests (emu-required ${{ matrix.part }} of 2)
     strategy:
       fail-fast: false
-      matrix: { part: [1, 2, 3] }
+      matrix: { part: [1, 2] }
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -79,11 +88,12 @@ jobs:
       - name: Show the processor
         run: lscpu | grep -E '^(Model name|CPU family|Model|Stepping|Flags)'
       - name: Run the required suite
-        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)" -I ${{ matrix.part }},,3
+        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)" -I ${{ matrix.part }},,2
 
   # Apart from the rest: these start fake frontends and expect no other.
   test-adapters:
     name: Tests (adapter contracts)
+    if: ${{ inputs.scope != 'quick' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -100,6 +110,7 @@ jobs:
   test-roms:
     name: Test ROMs (${{ matrix.suite }})
     needs: build
+    if: ${{ inputs.scope != 'quick' }}
     strategy:
       fail-fast: false
       matrix: { suite: [krom, dillon, krom_rdp] }
@@ -116,7 +127,7 @@ jobs:
       - name: Install packages
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy zlib1g-dev mesa-vulkan-drivers python3-pil
+          sudo apt-get install -qy zlib1g-dev libvulkan-dev mesa-vulkan-drivers python3-pil
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: frontend
         with:
@@ -152,7 +163,7 @@ jobs:
   # Not released: no Android device has run this build with the block JIT.
   android:
     name: Build android (unreleased)
-    if: ${{ !inputs.version }}
+    if: ${{ !inputs.version && inputs.scope != 'quick' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -189,7 +200,7 @@ jobs:
   # here, the arm64 ones below.
   android-tests:
     name: CPU tests (android ${{ matrix.abi }}, build)
-    if: ${{ !inputs.version }}
+    if: ${{ !inputs.version && inputs.scope != 'quick' }}
     strategy:
       fail-fast: false
       matrix: { abi: [arm64-v8a, x86_64] }
@@ -232,6 +243,7 @@ jobs:
   # instruction cache.
   test-aarch64:
     name: CPU tests (aarch64)
+    if: ${{ inputs.scope != 'quick' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:

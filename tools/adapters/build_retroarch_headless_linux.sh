@@ -4,6 +4,7 @@
 #
 #   build_retroarch_headless_linux.sh OUT_DIR
 #
+# Needs a C++ compiler, zlib and the Vulkan loader with their headers (zlib1g-dev, libvulkan-dev).
 # Writes OUT_DIR/retroarch and OUT_DIR/base.cfg (RETROARCH_BIN and RETROARCH_BASE_CONFIG). CI keeps OUT_DIR
 # in a cache named after this file, so a new commit or option below builds it again.
 set -euo pipefail
@@ -17,7 +18,7 @@ git -C "$src" init -q
 git -C "$src" fetch -q --depth 1 https://github.com/aurokin/RetroArch.git "$COMMIT"
 git -C "$src" checkout -q FETCH_HEAD
 cd "$src"
-./configure --enable-vulkan --enable-zlib --disable-x11 --disable-wayland --disable-opengl --disable-egl \
+./configure --enable-vulkan --disable-vulkan_display --enable-zlib --disable-x11 --disable-wayland --disable-opengl --disable-egl \
   --disable-kms --disable-sdl --disable-sdl2 --disable-ffmpeg --disable-qt --disable-discord --disable-cheevos \
   --disable-alsa --disable-pulse --disable-jack --disable-oss --disable-udev --disable-freetype --disable-ssl
 make -j"$(nproc)"

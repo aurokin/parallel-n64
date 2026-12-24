@@ -1138,7 +1138,7 @@ void Renderer::build_combiner_constants(DerivedSetup &setup, unsigned cycle) con
 		break;
 
 	case RGBMul::PrimLODFrac:
-		encode_rgb(output.mul, 0x01010101 * constants.prim_lod_frac);
+		encode_rgb(output.mul, 0x01010101u * constants.prim_lod_frac);
 		break;
 
 	case RGBMul::ConvertK5:

@@ -1269,7 +1269,7 @@ extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_s
 	{
 		const auto &kept = RDP::pending_state.hidden;
 		size_t copied = std::min(kept.size(), packed_size);
-		memcpy(packed, kept.data(), copied);
+		std::copy_n(kept.data(), copied, packed);
 		memset(packed + copied, 0xff, packed_size - copied);
 	}
 }

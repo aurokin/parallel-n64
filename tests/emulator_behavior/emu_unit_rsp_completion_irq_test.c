@@ -464,6 +464,24 @@ int main(void)
     assert(g_dev.r4300.mi.regs[MI_INTR_REG] == (MI_INTR_SP | MI_INTR_VI));
     assert(exceptions == 1);
 
+    /* osSpTaskLoad for the next task clears the signals before it looks at
+     * HALT. Written while this task's interrupt waits, that is before the task
+     * ends on a console, so the handler still finds "done". */
+    reset();
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(has_interrupt_event(SP_INT));
+    write_rsp_regs(&g_dev.sp, 0x10, 0x2b00, UINT32_MAX);
+    {
+        uint32_t status;
+        read_rsp_regs(&g_dev.sp, 0x10, &status); /* The wait for HALT. */
+        assert((status & (SP_STATUS_HALT | SP_STATUS_TASKDONE)) == (SP_STATUS_HALT | SP_STATUS_TASKDONE));
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP && !has_interrupt_event(SP_INT));
+        /* Once the CPU has seen the end, the same write clears it. */
+        write_rsp_regs(&g_dev.sp, 0x10, 0x2b00, UINT32_MAX);
+        read_rsp_regs(&g_dev.sp, 0x10, &status);
+        assert(!(status & SP_STATUS_TASKDONE));
+    }
+
     /* Halting without BREAK must not replay an older acknowledged IRQ. */
     reset();
     task = HALT_ONLY;

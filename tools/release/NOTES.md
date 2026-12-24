@@ -16,6 +16,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   uses the default, **Block JIT**.
 - **No picture**: if the graphics driver lacks something that ParaLLEish needs, the
   screen and RetroArch's log now say what, instead of staying black.
+- **Top Gear Rally 2** (all versions), **CyberTiger** (USA), **Robotron 64** (Europe)
+  and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
@@ -116,9 +118,6 @@ speed. None stopped there that did not also stop in 0.2.0.
 
 - **Known problem in N64 speed:** FIFA Soccer 64 (USA) stays black. It was already
   so in 0.2.0. At full speed it runs.
-- **Known problem in Top Gear Rally 2 (USA) at full speed:** in our automatic run it
-  goes black after about 41 seconds and makes no new picture. It does the same in
-  0.2.0. At N64 speed it kept going for the whole 80 seconds.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Without one, which is the default, it runs.

@@ -189,6 +189,14 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
  * INTR_BREAK set, or a task that raised SP_INTR itself and then halted. */
 static int completion_raises_interrupt(const struct rsp_core* sp);
 
+/* Whether a task has finished here while its interrupt still waits in an
+ * SP_INT event. */
+static int completion_waits(const struct rsp_core* sp)
+{
+    return !sp->rsp_task_locked && (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) &&
+           has_interrupt_event(SP_INT);
+}
+
 /* A finished task's interrupt waits in an SP_INT event for completion_delay
  * counts, but the plugin ran inside the CPU's SP_STATUS store, so SP_STATUS
  * already shows HALT (and BROKE). On hardware BREAK sets HALT, BROKE and the
@@ -204,8 +212,7 @@ static int completion_raises_interrupt(const struct rsp_core* sp);
  * so the exception is taken after the instruction, not inside it. */
 static void deliver_observed_completion(struct rsp_core* sp)
 {
-    if (sp->rsp_task_locked || !(sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) ||
-        !has_interrupt_event(SP_INT))
+    if (!completion_waits(sp))
         return;
     remove_event(SP_INT);
     if (completion_raises_interrupt(sp))
@@ -249,6 +256,19 @@ static void update_sp_status(struct rsp_core* sp, uint32_t w)
          if (sp->audio_signal && !sp->timeslice)
              signal_rcp_interrupt(sp->r4300, MI_INTR_SP);
      }
+
+    /* While a finished task's interrupt still waits, the task has only just
+     * started for the CPU. It raises "yielded" (SIG1) or "done" (SIG2) at its
+     * end, so a clear written now comes before that and does not touch them.
+     * osSpTaskLoad writes such a clear first and only then waits for HALT. With
+     * the signals gone, libultra's interrupt handler takes the completion for a
+     * plain BREAK and tells no thread: in Top Gear Rally 2 the drawing thread
+     * loads its task just after the audio thread has started one, and both then
+     * wait for ever. Known difference: a signal left over from before the
+     * task started stays, too, where a console clears it. osSpTaskLoad clears
+     * both before it starts a task, so libultra leaves none over. */
+    if (completion_waits(sp))
+        w &= ~(((w & 0x1800) == 0x800 ? 0x800u : 0u) | ((w & 0x6000) == 0x2000 ? 0x2000u : 0u));
 
     /* clear / set signal 1 */
     if ((w & 0x1800) == 0x800) sp->regs[SP_STATUS_REG] &= ~SP_STATUS_SIG1;

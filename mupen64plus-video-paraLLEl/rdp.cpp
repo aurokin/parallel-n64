@@ -156,13 +156,14 @@ static void hires_message_once(HiresMessage event, const char *text)
 
 // The files below a pack directory, which may hold a whole extracted archive.
 // Its texture folders can have tens of thousands of files that no rule names
-// one by one, so of the others only the first of a directory is kept.
-static void read_hires_directory(const string &root, const string &below, unsigned depth, vector<string> &files,
-                                 const std::atomic<bool> *cancel)
+// one by one, so of the pictures only the first of each sort is kept: one of
+// this game, one of another game, one that is no game texture.
+static void read_hires_directory(const string &root, const string &below, unsigned depth, const string &game,
+                                 vector<string> &files, const std::atomic<bool> *cancel)
 {
 	vector<string> names;
 	utf8::list_directory(root + "/" + below, names);
-	bool other = false;
+	bool seen[3] = {};
 	for (const auto &name : names)
 	{
 		if (cancel && *cancel)
@@ -171,24 +172,26 @@ static void read_hires_directory(const string &root, const string &below, unsign
 			continue;
 		const bool pack = detail::hires_has_suffix(name, ".phrb") || detail::hires_has_suffix(name, ".hts") ||
 		                  detail::hires_has_suffix(name, ".htc");
-		const bool texture = detail::hires_has_suffix(name, ".png") || detail::hires_has_suffix(name, ".dds");
-		if (texture && other)
+		const bool texture = detail::hires_has_suffix(name, ".png") || detail::hires_has_suffix(name, ".dds") ||
+		                     detail::hires_has_suffix(name, ".bmp");
+		const unsigned sort = !detail::hires_is_texture_name(name) ? 2 : detail::hires_is_texture_name(name, game) ? 0 : 1;
+		if (texture && seen[sort])
 			continue;
 		utf8::FileInfo info;
 		if (!utf8::file_info(root + "/" + below + name, info))
 			continue;
 		if (info.kind == utf8::FileInfo::Kind::Directory && depth > 1)
-			read_hires_directory(root, below + name + "/", depth - 1, files, cancel);
+			read_hires_directory(root, below + name + "/", depth - 1, game, files, cancel);
 		else if (info.kind == utf8::FileInfo::Kind::File && (pack || texture))
 		{
 			files.push_back(below + name);
-			other = other || texture;
+			seen[sort] = seen[sort] || texture;
 		}
 	}
 }
 
 // All matching and ordering decisions remain in the MIT policy.
-static void read_hires_listing(const string &root, vector<detail::HiresListingEntry> &listing,
+static void read_hires_listing(const string &root, const string &gliden_name, vector<detail::HiresListingEntry> &listing,
                                const std::atomic<bool> *cancel)
 {
 	vector<string> entries;
@@ -205,7 +208,7 @@ static void read_hires_listing(const string &root, vector<detail::HiresListingEn
 		item.path = path;
 		item.directory = info.kind == utf8::FileInfo::Kind::Directory;
 		if (item.directory)
-			read_hires_directory(path, "", detail::HIRES_LISTING_DEPTH, item.files, cancel);
+			read_hires_directory(path, "", detail::HIRES_LISTING_DEPTH, detail::hires_ascii_fold(gliden_name), item.files, cancel);
 		listing.push_back(std::move(item));
 	}
 }
@@ -226,14 +229,14 @@ static detail::HiresPackageSelection select_hires_files(const string &system_dir
 	if (selection.paths.empty() && !system_dir.empty() && !ident.empty())
 	{
 		vector<detail::HiresListingEntry> listing;
-		read_hires_listing(system_dir + "/parallel-n64/hires", listing, cancel);
+		read_hires_listing(system_dir + "/parallel-n64/hires", gliden_name, listing, cancel);
 		selection = detail::resolve_hires_cache_path(true, system_dir, ident,
 		                                             gliden_name, override_path.c_str(), listing);
 		for (const auto &source : detail::hires_legacy_sources(system_dir, gliden_name))
 		{
 			if (source.directory ? utf8::is_directory(source.path) : utf8::is_file(source.path))
 			{
-				const bool readable = !source.directory && !detail::hires_ident_is_shared(ident, gliden_name);
+				const bool readable = !detail::hires_ident_is_shared(ident, gliden_name);
 				(readable && selection.paths.empty() ? selection.paths : selection.unconverted).push_back(source.path);
 			}
 		}
@@ -248,7 +251,7 @@ static PackageSearch find_hires_packages(string system_dir, string ident, string
 	result.selection = select_hires_files(system_dir, ident, gliden_name, override_path, cancel);
 	if (found)
 		*found = !result.selection.paths.empty();
-	result.packages = load_hires_packages(result.selection.paths, cancel);
+	result.packages = load_hires_packages(result.selection.paths, cancel, gliden_name);
 	return result;
 }
 
@@ -325,7 +328,7 @@ static void show_hires_status()
 			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" was not loaded. This game's folder must be named \"%s\".",
 			              detail::hires_path_filename(hires_selection.near_misses.front()).c_str(), hires_ident.c_str());
 		else if (!hires_selection.unconverted.empty())
-			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. Use the pack's .hts or .htc file, or convert it with tools/hts2phrb.py.",
+			std::snprintf(message, sizeof(message), "Hi-res textures: \"%s\" is in a form this core cannot read yet. If the pack also comes as .hts, .htc or PNG files, use those; tools/hts2phrb.py converts others.",
 			              detail::hires_path_filename(hires_selection.unconverted.front()).c_str());
 		else if (hires_ident.empty())
 			std::snprintf(message, sizeof(message), "Hi-res textures: this ROM has no name or game code in its header.");

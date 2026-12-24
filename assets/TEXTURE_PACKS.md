@@ -11,25 +11,34 @@ its own rights.
 
 ## Format Contract
 
-- The core reads GLideN64 `.hts` caches as published and `.phrb` packages
+- The core reads packs as they are published, GLideN64 `.hts` and `.htc` caches
+  and folders of Rice-named pictures, as well as `.phrb` packages
   ([ADR-0043](../docs/adr/0043-packs-are-read-as-they-are-published.md)). The
   "Use Texture Packs" core option is on by default. Below the frontend's system
   directory, the first of these places that has a pack for the game is used:
   1. `parallel-n64/hires/<ident>.phrb` for a single package, and/or
      `parallel-n64/hires/<ident>/` for multiple top-level `*.phrb` files;
-  2. `<GLideN64 name>_HIRESTEXTURES.hts` in `parallel-n64/hires/` or up to three
+  2. `<GLideN64 name>_HIRESTEXTURES.hts` in `parallel-n64/hires/` or up to six
      folders below it, whatever those are called, so an archive can be
      extracted there; and any top-level `.hts` in `parallel-n64/hires/<ident>/`;
-  3. `Mupen64plus/cache/<GLideN64 name>_HIRESTEXTURES.hts`.
+  3. the same with `.htc`;
+  4. a folder in `parallel-n64/hires/` with a picture named
+     `<GLideN64 name>#<CRC>#...` up to six folders down, or a folder
+     `parallel-n64/hires/<ident>/` with pictures named that way for any game;
+  5. `Mupen64plus/cache/<GLideN64 name>_HIRESTEXTURES.hts`, then `.htc`, then the
+     folder `Mupen64plus/hires_texture/<GLideN64 name>/`.
   Matching is ASCII case-insensitive. Matching `.phrb` files load first in byte
   order, then matching directories in byte order, each with its files in byte
-  order; caches load in byte order of their paths. Dotfiles and other games'
+  order; caches and folders load in byte order of their paths. Dotfiles and other games'
   packs are skipped. Later packs win on equal keys; an add-on should sort after
   the full pack it modifies.
-- A `.hts` of many thousand textures takes a few seconds to index on a slow
+- A pack of many thousand textures takes a few seconds to index on a slow
   disk. The game starts meanwhile, the textures appear when it is done, and the
-  result is kept beside the pack as `<pack>.index`. That file may be deleted at
-  any time. The pack itself is never changed.
+  result is kept beside the pack as `<pack>.index`. A `.htc` is unpacked once
+  into `<pack>.htc.unpacked`, which is as large as the textures in it. Both
+  files may be deleted at any time. The pack itself is never changed.
+- Folders of pictures are read by the rules under
+  [Loose PNG packs](#loose-png-packs), with `--loose-png-alpha full`.
 - `<ident>` starts with the ROM header's 20-byte Name, stopped at the first
   NUL and trimmed of trailing spaces. Replace `:` and `/` with `-`, as GLideN64
   does: `Turok 3: Shadow of O` becomes `Turok 3- Shadow of O` and
@@ -94,8 +103,8 @@ its own rights.
 
 ## Install And Load Diagnostics
 
-A pack with an `.hts` file needs no conversion: extract it into
-`<system>/parallel-n64/hires/` and start the game.
+A pack that is a `.hts`, a `.htc` or a folder of PNG files needs no conversion:
+extract it into `<system>/parallel-n64/hires/` and start the game.
 
 For other forms, extract the pack and run the converter with your ROM and the
 frontend's system directory:
@@ -145,9 +154,9 @@ then an unusable header identity, then “no pack”. Rejected packages, GPU sup
 memory pressure and read failures retain their independent memory diagnostics.
 
 Unconverted hints use the GLideN64 Name ident, even for code-selected carts:
-a matching `hires/<ident>/` containing PNG/DDS but no PHRB, HTS or HTC, or
-`Mupen64plus/hires_texture/<ident>/`, both below the system directory. The
-Mupen64plus locations are checked only at those exact paths, without listing them.
+a matching `hires/<ident>/` below the system directory that holds pictures or
+DDS files but none with a Rice name, and no PHRB, HTS or HTC. The Mupen64plus
+locations are checked only at their exact paths, without listing them.
 These sources and punctuation near misses are never runtime inputs. An explicit
 `PARALLEL_RDP_HIRES_CACHE_PATH` bypasses this discovery and its hints.
 

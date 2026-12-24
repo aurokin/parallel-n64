@@ -28,12 +28,12 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
   - **Star Fox 64**: a few dropped pictures fewer.
   - **GoldenEye 007**: about 52 instead of 32.
-- **Texture packs need no conversion**: extract a pack with an `.hts` or `.htc` file into the
-  `parallel-n64/hires` folder of RetroArch's system folder and start the game. A
-  pack already in `Mupen64plus/cache` is found there. The game starts without
-  waiting for the pack, and a message names the pack in use. A `.htc` pack is
-  unpacked beside itself on its first start, which needs disk space. Folders of
-  PNG files still need the converter.
+- **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
+  of PNG files) into the `parallel-n64/hires` folder of RetroArch's system folder
+  and start the game. A pack already in `Mupen64plus/cache` is found there. The
+  game starts without waiting for the pack, and a message names the pack in use.
+  A `.htc` pack is unpacked beside itself on its first start, which needs disk
+  space. Project64 (Jabo) packs still need the converter.
 - **Texture packs that need more memory than the budget** show some textures with
   less detail instead of the game's own.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as

@@ -34,6 +34,7 @@
 #include "api/callbacks.h"
 #include "api/debugger.h"
 #include "api/m64p_types.h"
+#include "bjit/bjit.h"
 #include "cached_interp.h"
 #include "cp0_private.h"
 #include "cp1_private.h"

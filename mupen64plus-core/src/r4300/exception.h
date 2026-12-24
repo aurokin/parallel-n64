@@ -69,7 +69,7 @@ static inline int data_address_is_plain(uint64_t vaddr, uint32_t align_mask)
    return !(vaddr & align_mask) && (uint64_t)(int64_t)(int32_t)vaddr == vaddr;
 }
 
-/* Any other access: a 32-bit address that reaches the same memory, or 0 after
+/* Any other access, and every access while WatchLo is set: a 32-bit address that reaches the same memory, or 0 after
  * raising the exception it causes. */
 uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store);
 
@@ -78,6 +78,10 @@ uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store);
  * the slot's address, moves to the branch. Under EXL (in `status_before`, the
  * Status before the slot) the exception left EPC alone. */
 void exception_in_moved_slot(uint32_t branch, uint32_t slot, uint32_t status_before);
+
+/* Takes the watch exception of an access made while EXL or ERL was set, now
+ * that both are clear and PC is at the next instruction. True if it did. */
+int take_waiting_watch_exception(void);
 
 #endif /* M64P_R4300_EXCEPTION_H */
 

@@ -249,10 +249,12 @@ DECLARE_INSTRUCTION(DADDIU)
 #define LOAD_TARGET(discard) (&irt == &reg[0] ? &(discard) : &irt)
 
 /* Checks the 64-bit address of a data access (data_address_is_plain) and
+ * whether WatchLo watches anything, and
  * leaves in `addr` the 32-bit address to access. True when the access raised
  * an exception instead: the instruction then ends. */
 #define DATA_ADDRESS_REFUSED(vaddr, addr, align_mask, store) \
-   (!data_address_is_plain(vaddr, align_mask) \
+   ((!data_address_is_plain(vaddr, align_mask) \
+            || (g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W))) \
          && !((addr) = resolve_data_address(vaddr, align_mask, store)))
 
 DECLARE_INSTRUCTION(LDL)
@@ -683,10 +685,11 @@ DECLARE_INSTRUCTION(SWR)
 DECLARE_INSTRUCTION(CACHE)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
-   uint32_t lsaddr = (uint32_t)lsvaddr;
    ADD_TO_PC(1);
-   if (DATA_ADDRESS_REFUSED(lsvaddr, lsaddr, 3, 0)) return;
-   (void)lsaddr;   /* there is no cache to act on */
+   /* There is no cache to act on; only the address can fail. It is no load, so
+    * WatchLo alone does not send it to be resolved. */
+   if (!data_address_is_plain(lsvaddr, 3))
+      resolve_data_address(lsvaddr, 3, 0);
 }
 
 DECLARE_INSTRUCTION(LL)
@@ -909,6 +912,8 @@ static uint64_t read_cop0_register(unsigned int index)
       case 25:
       case 31:
          return cp0_latch;
+      case CP0_CAUSE_REG:
+         return g_cp0_regs[CP0_CAUSE_REG] & ~(uint32_t)CP0_CAUSE_WATCH_WAITS;
    }
    return cp0_reg64(g_cp0_regs, g_cp0_regs_hi, index);
 }
@@ -953,7 +958,8 @@ static void deliver_interrupt_after_mtc0(void)
       return;
    ADD_TO_PC(1);
    interrupt_unsafe_state = 1;
-   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
+   if (!take_waiting_watch_exception()
+         && (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
    interrupt_unsafe_state = 0;
    ADD_TO_PC(-1);
 }
@@ -1085,6 +1091,10 @@ DECLARE_INSTRUCTION(MTC0)
       break;
     case CP0_WATCHLO_REG:
       g_cp0_regs[CP0_WATCHLO_REG] = rrt32;
+      /* Blocks hold accesses that do not ask: while something is watched,
+       * bjit_execute steps the interpreter instead. */
+      if (r4300_block_jit && (rrt32 & (CP0_WATCHLO_R | CP0_WATCHLO_W)))
+         bjit_invalidate(0, 0);
       break;
     case CP0_WATCHHI_REG:
       g_cp0_regs[CP0_WATCHHI_REG] = rrt32;
@@ -2779,6 +2789,7 @@ DECLARE_INSTRUCTION(ERET)
    llbit = 0;
    check_interrupt();
    last_addr = PCADDR;
+   if (take_waiting_watch_exception()) return;
    if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
 }
 

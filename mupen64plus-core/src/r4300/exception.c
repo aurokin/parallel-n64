@@ -42,7 +42,7 @@
  * call this before they set EXL. */
 void set_exception_cause(uint32_t cause)
 {
-   uint32_t keep = CP0_CAUSE_IP_MASK;
+   uint32_t keep = CP0_CAUSE_IP_MASK | CP0_CAUSE_WATCH_WAITS;
 
    if (g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL)
       keep |= CP0_CAUSE_BD;
@@ -118,7 +118,7 @@ static void update_count_before_faulting_access(void)
 
 /* Takes an exception for an access to `vaddr` that the MMU refused: a data
  * load (w 0), a data store (w 1) or an instruction fetch (w 2). `exccode` is
- * TLBL/TLBS/Mod/AdEL/AdES and `vector` the offset from 0x80000000 used when
+ * TLBL/TLBS/Mod/AdEL/AdES (or WATCH, for an access WatchLo names) and `vector` the offset from 0x80000000 used when
  * no exception is being handled already (0 for a TLB refill, 0x180 for the
  * rest). The data cases have PC one instruction past the access (every
  * engine advances it before the access); a fetch has PC (pure interpreter) or
@@ -132,7 +132,8 @@ static void access_exception(uint32_t exccode, uint64_t vaddr, int w, uint32_t v
    set_exception_cause(exccode);
    count_guest_fault(w == 2 ? (uint32_t)vaddr : PC->addr - 4);
    if (cpu_time_active) cpu_time_exception();
-   cp0_set_fault_address(vaddr);
+   if (exccode != CP0_CAUSE_EXCCODE_WATCH)   /* it leaves BadVAddr alone */
+      cp0_set_fault_address(vaddr);
    /* An exception taken inside a handler (EXL already set) goes to the
     * general vector and leaves EPC and BD alone, so the handler's own ERET
     * still returns where the first exception was taken. */
@@ -252,10 +253,58 @@ static int wide_address_exists(uint64_t vaddr, uint32_t status)
    }
 }
 
+/* Whether WatchLo stops the access. Inside a handler the access goes on and
+ * the exception waits (take_waiting_watch_exception). WatchLo holds a physical
+ * address without its low three bits (VR4300 User's Manual, "Watch
+ * Exception"; Accu64 tests 3 to 9 ran on a console). */
+static int watch_refuses(uint64_t vaddr, uint64_t physical, int store)
+{
+   const uint32_t watch = g_cp0_regs[CP0_WATCHLO_REG];
+
+   if (!(watch & (store ? CP0_WATCHLO_W : CP0_WATCHLO_R)) || (physical ^ watch) >> 3)
+      return 0;
+   if (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_EXL | CP0_STATUS_ERL))
+   {
+      g_cp0_regs[CP0_CAUSE_REG] |= CP0_CAUSE_WATCH_WAITS;
+      return 0;
+   }
+   access_exception(CP0_CAUSE_EXCCODE_WATCH, vaddr, store, 0x180);
+   return 1;
+}
+
+int take_waiting_watch_exception(void)
+{
+   if (!(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS)
+         || (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_EXL | CP0_STATUS_ERL)))
+      return 0;
+   g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_WATCH_WAITS;
+   set_exception_cause(CP0_CAUSE_EXCCODE_WATCH);
+   exception_general();
+   return 1;
+}
+
 uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)
 {
    const uint32_t status = g_cp0_regs[CP0_STATUS_REG];
    uint64_t physical = (uint32_t)vaddr;
+
+   if (data_address_is_plain(vaddr, align_mask))   /* here only because WatchLo is set */
+   {
+      if ((vaddr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+         physical &= UINT32_C(0x1FFFFFFF);
+      else
+      {
+         const enum tlb_result result = tlb_find(vaddr, store, &physical);
+         if (result != TLB_FOUND)
+         {
+            tlb_exception(vaddr, store, result);
+            return 0;
+         }
+      }
+      if (watch_refuses(vaddr, physical, store))
+         return 0;
+      return vaddr ? (uint32_t)vaddr : (uint32_t)physical | UINT32_C(0x80000000);
+   }
 
    if ((vaddr & align_mask) || !cp0_addressing_is_64bit(status) || !wide_address_exists(vaddr, status))
    {
@@ -271,6 +320,8 @@ uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)
          return 0;
       }
    }
+   if (watch_refuses(vaddr, physical, store))
+      return 0;
    /* The access goes on through the unmapped segments. Physical addresses
     * they cannot name have no device: an address in the RCP's unmapped
     * registers stands for them, as in virtual_to_physical_address. The

@@ -1229,7 +1229,7 @@ void bjit_execute(void)
          invalidate_everything();
          release_dead_blocks();
       }
-      block = find_block(*pc_addr);
+      block = g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W) ? NULL : find_block(*pc_addr);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
       if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid

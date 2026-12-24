@@ -24,7 +24,8 @@
 //   title that never repeats a frame (60 Hz double buffering) stops copying;
 //   a scanned range the caller holds unwritten (the RDRAM guard): reused with
 //   the GPU write still in flight, and compared with the bytes as they were
-//   when the caller let go.
+//   when the caller let go; a CPU write into the scanned range right after a
+//   drain.
 // The in-flight step runs in rounds (VI_REUSE_ROUNDS, default 8), each drawing
 // another colour: each renderer's scanout taken before the wait must equal
 // its scanout after it, and after the wait the two renderers' host RDRAM must
@@ -574,6 +575,62 @@ void run_held(Devices &devices, unsigned k)
 	fflush(stdout);
 }
 
+// The guard's drain (CommandProcessor::idle) must cover the scanout's read of
+// RDRAM: a write into the scanned range right after it may not show. No RDP
+// work lies between the scanout and the drain. A drain that misses the read
+// fails only when the write wins the race, a few rounds in 40 on lavapipe.
+void run_write_after_drain(Devices &devices, unsigned k)
+{
+	const std::string tag = "write-after-drain-" + std::to_string(k) + "x";
+	Vulkan::Device &device = *devices[0];
+	Processor p;
+	if (!make(device, k, false, p))
+	{
+		fail(tag + ": lavapipe does not support the renderer");
+		return;
+	}
+	auto &cp = *p.cp;
+	const Registers regs = lan1(FB_A);
+	const auto shown = [&](bool write) {
+		draw(cp, FB_A, WIDTH, 0, ROWS, 0x100000, 0x8000, 0x40, 0x20);
+		cp.wait_for_timeline(cp.signal_timeline());
+		for (unsigned r = 0; r < unsigned(VIRegister::Count); r++)
+			cp.set_vi_register(VIRegister(r), regs.r[r]);
+		cp.signal_timeline();
+		VIScanoutBuffer buffer;
+		cp.scanout_async_buffer(buffer, core_options());
+		if (write)
+		{
+			cp.idle();
+			memset(p.rdram + FB_A, 0xff, FB_BYTES);
+		}
+		Image image;
+		image.width = buffer.width;
+		image.height = buffer.height;
+		image.pixels.resize(buffer.width * buffer.height);
+		buffer.fence->wait();
+		memcpy(image.pixels.data(), device.map_host_buffer(*buffer.buffer, Vulkan::MEMORY_ACCESS_READ_BIT),
+		       image.pixels.size() * sizeof(RGBA));
+		device.unmap_host_buffer(*buffer.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+		device.next_frame_context();
+		return image;
+	};
+	shown(false);
+	const Image expected = shown(false);
+	unsigned torn = 0;
+	std::string first;
+	for (unsigned round = 0; round < 5 * rounds; round++)
+	{
+		const Image image = shown(true);
+		if (!same_image(expected, image) && torn++ == 0)
+			first = difference(expected, image);
+	}
+	if (torn)
+		fail(tag + ": " + std::to_string(torn) + " of " + std::to_string(5 * rounds) + " images show the write: " + first);
+	printf("write after drain %ux: checked\n", k);
+	fflush(stdout);
+}
+
 void run_noise(Devices &devices, unsigned k)
 {
 	Rig rig(devices, k, "noise");
@@ -686,7 +743,7 @@ int main()
 	// Each case's two renderers are gone when it returns, but a device frees
 	// their memory only once it is idle; wait, so cases do not pile up.
 	for (unsigned k : factors)
-		for (auto run : { run_progressive, run_held, run_noise, run_serrated })
+		for (auto run : { run_progressive, run_held, run_write_after_drain, run_noise, run_serrated })
 		{
 			run(devices, k);
 			for (Vulkan::Device *device : devices)

@@ -516,8 +516,11 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const uint32_t *vi_regs, co
 		device->register_time_interval("VI GPU", std::move(start_ts), std::move(end_ts), "extract-vram");
 	}
 
+	// Timeline values signalled from now on also wait for this read of RDRAM.
 	Vulkan::Semaphore sem;
-	device->submit(async_cmd, nullptr, 1, &sem);
+	Vulkan::Fence fence;
+	device->submit(async_cmd, &fence, 1, &sem);
+	renderer->order_timeline_after(std::move(fence));
 	device->add_wait_semaphore(Vulkan::CommandBuffer::Type::Generic, std::move(sem),
 	                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, true);
 

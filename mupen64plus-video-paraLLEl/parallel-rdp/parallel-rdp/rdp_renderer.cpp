@@ -2840,6 +2840,13 @@ void Renderer::enqueue_fence_wait(Vulkan::Fence fence)
 	last_submit_ns = Util::get_current_time_nsecs();
 }
 
+void Renderer::order_timeline_after(Vulkan::Fence fence)
+{
+	CoherencyOperation op;
+	op.fence = std::move(fence);
+	processor.enqueue_coherency_operation(std::move(op));
+}
+
 void Renderer::submit_to_queue()
 {
 	bool pending_host_visible_render_passes =

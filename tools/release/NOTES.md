@@ -20,6 +20,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Smoother at full speed**: these games show more new pictures a second. The
   games themselves run no faster.
   - **Perfect Dark**: about 40 instead of 20.
+  - **Quake II**: about 59 instead of 53. The demo after Quake II's title screen
+    plays faster, too, because it moves on with every picture.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.

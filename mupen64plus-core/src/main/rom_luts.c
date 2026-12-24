@@ -376,6 +376,7 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
  * (main_init). An ID covers every retail region and revision of a title. */
 static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NPD", 1 }, /* Perfect Dark */
+   { "NQ2", 1 }, /* Quake II */
    { "", 0 }, /* End: no title */
 };
 

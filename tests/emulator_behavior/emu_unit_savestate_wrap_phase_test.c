@@ -56,7 +56,7 @@ void generic_jump_to(uint32_t address) { current_instr.addr = address; }
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 unsigned int tlb_extended_entries;
 void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
-void exception_general(void) {}
+void interrupt_exception(void) {}
 void init_blocks(void) {}
 void free_blocks(void) {}
 void reset_hard(void) {}
@@ -118,6 +118,7 @@ void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void vi_ensure_frame_end(struct vi_controller *vi) { (void)vi; }
 static void vi_changed(void) {}
 static struct rsp_arch_state rsp_regs;
 static int get_rsp(struct rsp_arch_state *state) { *state = rsp_regs; return 1; }

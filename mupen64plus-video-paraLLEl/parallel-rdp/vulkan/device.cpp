@@ -1228,6 +1228,15 @@ void Device::request_uniform_block_nolock(BufferBlock &block, VkDeviceSize size)
 	request_block(*this, block, size, managers.ubo, frame().ubo_blocks);
 }
 
+bool Device::reserve_blocks()
+{
+	LOCK();
+	for (auto *pool : { &managers.vbo, &managers.ibo, &managers.ubo, &managers.staging })
+		if (!pool->reserve())
+			return false;
+	return true;
+}
+
 void Device::request_staging_block(BufferBlock &block, VkDeviceSize size)
 {
 	LOCK();
@@ -1400,7 +1409,10 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
+	{
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+		signal_refused_submission(timeline_semaphore, timeline_value);
+	}
 
 	if (!ext.vk12_features.timelineSemaphore)
 		data.need_fence = true;
@@ -1814,11 +1826,38 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
+	{
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+		signal_refused_submission(timeline_semaphore, timeline_value);
+	}
 	submissions.clear();
 
 	if (!ext.vk12_features.timelineSemaphore)
 		data.need_fence = true;
+}
+
+// Nothing will signal the timeline value of a submission that the driver
+// refused, and whoever waits for it would wait forever. Once the work before
+// it is done, signal it from the host, as if the submission had been empty.
+// On a lost device every wait returns anyway.
+void Device::signal_refused_submission(VkSemaphore timeline, uint64_t value)
+{
+	if (!ext.vk12_features.timelineSemaphore)
+		return;
+
+	const uint64_t before = value - 1;
+	VkSemaphoreWaitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
+	wait.semaphoreCount = 1;
+	wait.pSemaphores = &timeline;
+	wait.pValues = &before;
+	if (table->vkWaitSemaphores(device, &wait, 5ull * 1000 * 1000 * 1000) != VK_SUCCESS)
+		return;
+
+	VkSemaphoreSignalInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+	signal.semaphore = timeline;
+	signal.value = value;
+	if (table->vkSignalSemaphore(device, &signal) != VK_SUCCESS)
+		LOGE("Failed to signal a refused submission.\n");
 }
 
 void Device::flush_frame(QueueIndices physical_type)
@@ -2014,6 +2053,8 @@ Device::~Device()
 	wsi.release.reset();
 	wsi.swapchain.clear();
 
+	for (auto *pool : { &managers.vbo, &managers.ibo, &managers.ubo, &managers.staging })
+		pool->release_reserve();
 	wait_idle();
 
 	managers.timestamps.log_simple();
@@ -3421,6 +3462,8 @@ InitialImageBuffer Device::create_image_staging_buffer(const TextureFormatLayout
 		GRANITE_SCOPED_TIMELINE_EVENT_FILE(system_handles.timeline_trace_file, "allocate-image-staging-buffer");
 		result.buffer = create_buffer(buffer_info, nullptr);
 	}
+	if (!result.buffer)
+		return result;
 	set_name(*result.buffer, "image-upload-staging-buffer");
 
 	auto *mapped = static_cast<uint8_t *>(map_host_buffer(*result.buffer, MEMORY_ACCESS_WRITE_BIT));
@@ -3472,6 +3515,8 @@ InitialImageBuffer Device::create_image_staging_buffer(const ImageCreateInfo &in
 		GRANITE_SCOPED_TIMELINE_EVENT_FILE(system_handles.timeline_trace_file, "allocate-image-staging-buffer");
 		result.buffer = create_buffer(buffer_info, nullptr);
 	}
+	if (!result.buffer)
+		return result;
 	set_name(*result.buffer, "image-upload-staging-buffer");
 
 	// And now, do the actual copy.
@@ -3554,6 +3599,8 @@ ImageHandle Device::create_image(const ImageCreateInfo &create_info, const Image
 	if (initial)
 	{
 		auto staging_buffer = create_image_staging_buffer(create_info, initial);
+		if (!staging_buffer.buffer)
+			return ImageHandle(nullptr);
 		return create_image_from_staging_buffer(create_info, &staging_buffer);
 	}
 	else
@@ -4585,12 +4632,19 @@ BufferHandle Device::create_buffer(const BufferCreateInfo &create_info, const vo
 
 	if (need_init && !ptr)
 	{
-		auto cmd = request_command_buffer(CommandBuffer::Type::AsyncTransfer);
+		BufferHandle staging_buffer;
 		if (initial)
 		{
 			auto staging_info = create_info;
 			staging_info.domain = BufferDomain::Host;
-			auto staging_buffer = create_buffer(staging_info, initial);
+			staging_buffer = create_buffer(staging_info, initial);
+			if (!staging_buffer)
+				return BufferHandle(nullptr);
+		}
+
+		auto cmd = request_command_buffer(CommandBuffer::Type::AsyncTransfer);
+		if (initial)
+		{
 			set_name(*staging_buffer, "buffer-upload-staging-buffer");
 
 			cmd->begin_region("copy-buffer-staging");

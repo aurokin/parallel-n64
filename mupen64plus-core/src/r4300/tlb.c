@@ -134,6 +134,14 @@ void tlb_unmap(tlb *entry)
     }
 }
 
+/* The table entry for a physical page: its kseg0 address, never another
+ * mapped one. An entry from a damaged savestate can span all of memory, and a
+ * page that led to itself would be translated for ever. */
+static uint32_t mapped_page(uint32_t physical)
+{
+    return UINT32_C(0x80000000) | (physical & UINT32_C(0x1FFFF000)) | 0xFFF;
+}
+
 void tlb_map(tlb *entry)
 {
     unsigned int i;
@@ -150,7 +158,7 @@ void tlb_map(tlb *entry)
         {
             for (i = entry->start_even >> 12; i <= entry->end_even >> 12; i++)
             {
-                tlb_LUT_r[i] = UINT32_C(0x80000000) | (entry->phys_even + ((i << 12) - entry->start_even) + 0xFFF);
+                tlb_LUT_r[i] = mapped_page(entry->phys_even + ((i << 12) - entry->start_even));
                 tlb_LUT_w[i] = entry->d_even ? tlb_LUT_r[i] : 0;
             }
         }
@@ -164,7 +172,7 @@ void tlb_map(tlb *entry)
         {
             for (i = entry->start_odd >> 12; i <= entry->end_odd >> 12; i++)
             {
-                tlb_LUT_r[i] = UINT32_C(0x80000000) | (entry->phys_odd + ((i << 12) - entry->start_odd) + 0xFFF);
+                tlb_LUT_r[i] = mapped_page(entry->phys_odd + ((i << 12) - entry->start_odd));
                 tlb_LUT_w[i] = entry->d_odd ? tlb_LUT_r[i] : 0;
             }
         }

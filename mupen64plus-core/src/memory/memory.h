@@ -140,8 +140,29 @@ enum memory_handler_kind memory_handler_kind(void (*handler)(void));
 
 /* Returns a pointer to a block of contiguous memory
  * Can access RDRAM, SP_DMEM, SP_IMEM and ROM, using TLB if necessary
- * Useful for getting fast access to a zone with executable code. */
+ * Useful for getting fast access to a zone with executable code.
+ * Never NULL: where nothing answers (past the end of RDRAM or of the
+ * cartridge image, device registers) the words read 0, as a load's do, so a
+ * program that jumps there runs NOPs. */
 uint32_t *fast_mem_access(uint32_t address);
+
+/* A page, and a delay slot after it. */
+#define EMPTY_MEMORY_WORDS (0x1000 / 4 + 4)
+extern uint32_t empty_memory[EMPTY_MEMORY_WORDS];
+
+/* Whether `word`, from fast_mem_access, is one that no memory answered. An
+ * engine checks for interrupts as it runs these: the way through empty memory
+ * is up to 268 million NOPs long and has no branch, where the check otherwise
+ * is, and the frontend gets control back only through the VI interrupt. */
+static inline int is_empty_memory(const uint32_t *word)
+{
+   return (uintptr_t)word - (uintptr_t)empty_memory < sizeof(empty_memory);
+}
+
+/* The 1024 words of the page around `address`, which translates. They stay
+ * valid until the next call: a page that the cartridge image ends in is a
+ * copy, with zeroes after the image. */
+const uint32_t *fetch_page(uint32_t address);
 
 #ifdef DBG
 void activate_memory_break_read(uint32_t address);

@@ -51,6 +51,8 @@ void schedule_event(int type, mclock_t delay) { schedule_event_at(type, now + de
 void add_interrupt_event_count(int type, unsigned int count) { (void)type; (void)count; assert(!"device time is on"); }
 int has_interrupt_event(int type) { (void)type; return pending != 0; }
 void remove_event(int type) { (void)type; pending = 0; }
+int loaded_frame_end_is_near(void) { return 1; }
+void restart_loaded_events(void) {}
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; assert(bits == MI_INTR_VI); ++interrupts; }
 void clear_rcp_interrupt(struct r4300_core *r4300, uint32_t bits) { (void)r4300; (void)bits; }
 

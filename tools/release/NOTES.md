@@ -14,6 +14,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Linux on ARM**: the CPU choice **Dynamic Recompiler** is gone, because it crashed
   or gave wrong results in some test programs. If you had chosen it, ParaLLEish now
   uses the default, **Block JIT**.
+- **No picture**: if the graphics driver lacks something that ParaLLEish needs, the
+  screen and RetroArch's log now say what, instead of staying black.
 
 **Which file**
 
@@ -44,8 +46,7 @@ Reports from Windows and ARM are welcome.
 - 3D is drawn at 4x on a graphics card and 2x on integrated graphics. The
   console's own picture is one option away (**Upscaling: 1x**).
 - **Graphics card**: ParaLLEish needs Vulkan 1.1 with 16-bit and 8-bit storage. If
-  the graphics driver lacks one of them, a message says for a few seconds that Vulkan
-  did not start and the screen stays black, or RetroArch closes. On Windows, about an
+  the graphics driver lacks one of them, the screen says which. On Windows, about an
   NVIDIA GeForce GTX 600, AMD Radeon HD 7700, Intel HD Graphics 520 or newer has them,
   with a driver from late 2018 or later. On Linux, Intel graphics have them from
   Broadwell (2014) on. This comes from public driver reports, not from our own tests.

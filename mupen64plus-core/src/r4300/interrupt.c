@@ -247,6 +247,33 @@ static int before_event(unsigned int evt1, unsigned int evt2, int type2, uint32_
    else return 0;
 }
 
+/* The one departure from that order: an event still ahead does not go before a
+ * frame end (VI_INT) that is due. The Count-based queue put a frame end that
+ * was already late when it was queued behind everything else, and a new Compare
+ * before one that waited behind a serviced marker; the frontend, which gets
+ * control back only when a frame ends, then waited for that later event, up to
+ * 91 s for Compare. Only a program that runs a whole field without a branch, or
+ * writes Compare before its first, gets there. */
+static unsigned int keep_due_frame_end_first(int type, mclock_t time, unsigned int position)
+{
+   const mclock_t now = master_clock.now;
+   unsigned int i;
+
+   if (type == VI_INT && time <= now)
+   {
+      for (i = 0; i < position; i++)
+         if (q.events[i].time > now)
+            return i;
+   }
+   else if (time > now)
+   {
+      for (i = position; i < q.count; i++)
+         if (q.events[i].type == VI_INT && q.events[i].time <= now)
+            return i + 1;
+   }
+   return position;
+}
+
 /* Puts an event due at `time` in the queue, ordered as seen from Count
  * `count_now` (the current Count, except where Compare is queued again from
  * its own handler). */
@@ -270,6 +297,7 @@ static void place_event(int type, mclock_t time, uint32_t count_now)
    while (position < q.count &&
          (special || !before_event(count, count_of(&q.events[position]), q.events[position].type, count_now)))
       position++;
+   position = keep_due_frame_end_first(type, time, position);
 
    if (position == 0)
       next_interrupt = count;
@@ -358,6 +386,45 @@ static void remove_interrupt_event(void)
 {
    scheduler_remove_at(&q, 0);
 
+   set_next_interrupt_from_queue();
+}
+
+static void queue_wrap_marker(void);
+
+/* Whether the queue of a loaded state gets to its VI event within a second.
+ * Only a damaged one does not: a field lasts 43 ms at most. An event ahead of
+ * the VI holds it up if it is due later, and so does a wrap marker that
+ * special_int_handler would leave where it is. A marker that is not at Count
+ * 0 would do so once the VI event in front of it is taken. */
+int loaded_frame_end_is_near(void)
+{
+   const mclock_t now = fold_clock();
+   const uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   const int vi = scheduler_find(&q, VI_INT);
+   int i;
+
+   if (vi < 0 || q.events[vi].time - now < -MCLOCK_HZ
+         || (int32_t)(next_interrupt - count) > MCLOCK_HZ / MCLOCK_PER_COUNT)
+      return 0;
+   for (i = 0; i < (int)q.count; i++)
+   {
+      const mclock_t ahead = q.events[i].time - now;
+      const int marker = q.events[i].type == SPECIAL_INT;
+
+      if (marker && count_of(&q.events[i]) != 0)
+         return 0;
+      if (i < vi && (ahead > MCLOCK_HZ || (marker && ahead <= 0 && count > UINT32_C(0x10000000))))
+         return 0;
+   }
+   return q.events[vi].time - now <= MCLOCK_HZ;
+}
+
+void restart_loaded_events(void)
+{
+   DebugMessage(M64MSG_WARNING, "savestate: its pending events are damaged; the video interrupt starts over");
+   scheduler_clear(&q);
+   queue_wrap_marker();
+   add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
    set_next_interrupt_from_queue();
 }
 
@@ -672,10 +739,10 @@ static void wrapped_exception_general(void)
    }
    else
    {
-      exception_general();
+      interrupt_exception();
    }
 #else
-   exception_general();
+   interrupt_exception();
 #endif
 }
 
@@ -888,6 +955,8 @@ static unsigned run_idle_private(void)
 }
 #endif
 
+int take_event_after_skip_jump;
+
 void gen_interrupt(void)
 {
    idle_yield_disturbed = 1;
@@ -931,9 +1000,14 @@ void gen_interrupt(void)
 
       last_addr = dest;
       generic_jump_to(dest);
-      switch_to_frontend_if_pending();
-      return;
-   } 
+      if (!take_event_after_skip_jump || (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) < 0)
+      {
+         take_event_after_skip_jump = 0;
+         switch_to_frontend_if_pending();
+         return;
+      }
+      take_event_after_skip_jump = 0;
+   }
 
    if (q.count == 0)
    {
@@ -942,6 +1016,7 @@ void gen_interrupt(void)
       return;
    }
 
+take_first_event:
    switch(q.events[0].type)
    {
       case SPECIAL_INT:
@@ -968,6 +1043,13 @@ void gen_interrupt(void)
          /* The check was queued when an interrupt became pending; take it
           * only if it still is, and is still enabled, now that it fires. */
          raise_maskable_interrupt(0);
+         /* The check goes ahead of anything overdue, and the handler's next
+          * branch takes that. A handler with no branch before its ERET, for an
+          * interrupt it does not clear, would have the check come first for
+          * ever, and no frame would end: what is a whole field late is taken
+          * here. */
+         if (q.count != 0 && master_clock.now - q.events[0].time > MCLOCK_HZ / 50)
+            goto take_first_event;
          break;
 
       case SI_INT:
@@ -1038,5 +1120,10 @@ void gen_interrupt(void)
          break;
    }
 
-   switch_to_frontend_if_pending();
+   /* A likely branch that is not taken checks here even in the delay slot of
+    * another branch, whose own check then has to hand over: code whose only
+    * check is in such a slot would never end a frame. An instruction that made
+    * the check itself (MTC0) asks when it is complete. */
+   if (!interrupt_unsafe_state)
+      take_deferred_frame_end();
 }

@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <new>
 #include <stdint.h>
 
 namespace Vulkan
@@ -32,6 +33,16 @@ class Shader;
 
 namespace RDP
 {
+// For the buffers a CommandProcessor cannot work without. Only while one is
+// set up: its constructor catches the exception and reports out_of_memory().
+template <typename Handle>
+inline Handle require_allocation(Handle handle)
+{
+	if (!handle)
+		throw std::bad_alloc();
+	return handle;
+}
+
 template <typename Program, typename Shader> struct Shaders;
 using ShaderBank = Shaders<Vulkan::Program *, Vulkan::Shader *>;
 

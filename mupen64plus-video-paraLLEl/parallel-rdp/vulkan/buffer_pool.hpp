@@ -80,6 +80,12 @@ public:
 		return block_size;
 	}
 
+	// Allocates the first block and keeps it for good. When memory runs out
+	// later, request_block gives it out again, in use or not: what is drawn
+	// then is wrong, but every request up to the block size gets memory.
+	bool reserve();
+	void release_reserve();
+
 	BufferBlock request_block(VkDeviceSize minimum_size);
 	void recycle_block(BufferBlock &block);
 
@@ -91,6 +97,7 @@ private:
 	VkBufferUsageFlags usage = 0;
 	size_t max_retained_blocks = 0;
 	std::vector<BufferBlock> blocks;
+	BufferBlock reserved;
 	BufferBlock allocate_block(VkDeviceSize size);
 };
 }

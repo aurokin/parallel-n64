@@ -19,12 +19,14 @@ static void test_validate_device_support_requirements()
 	using RDP::detail::DeviceSupportRequirement;
 	using RDP::detail::validate_device_support_requirements;
 
-	check(validate_device_support_requirements(true, true) == DeviceSupportRequirement::Supported,
+	check(validate_device_support_requirements(true, true, 15) == DeviceSupportRequirement::Supported,
 	      "expected supported when 16-bit and 8-bit storage are available");
-	check(validate_device_support_requirements(false, true) == DeviceSupportRequirement::MissingStorage16Bit,
+	check(validate_device_support_requirements(false, true, 15) == DeviceSupportRequirement::MissingStorage16Bit,
 	      "expected missing-16bit requirement");
-	check(validate_device_support_requirements(true, false) == DeviceSupportRequirement::MissingStorage8Bit,
+	check(validate_device_support_requirements(true, false, 15) == DeviceSupportRequirement::MissingStorage8Bit,
 	      "expected missing-8bit requirement");
+	check(validate_device_support_requirements(true, true, 14) == DeviceSupportRequirement::TooFewStorageBuffers,
+	      "expected too few storage buffers");
 }
 
 static void test_small_types_driver_policy_matrix()

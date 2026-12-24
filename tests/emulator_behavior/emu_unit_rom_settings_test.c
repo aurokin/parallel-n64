@@ -46,6 +46,29 @@ static void expect_header(const char *code, unsigned revision, uint64_t crc,
    assert(close_rom() == M64ERR_SUCCESS);
 }
 
+/* An image that ends inside a word: the core keeps whole words, so the last
+ * one is completed with zeroes. Swapping the other byte orders used to run
+ * past the copy. */
+static void expect_odd_size(unsigned size, unsigned order)
+{
+   static const unsigned char magic[3][4] = {
+      { 0x80, 0x37, 0x12, 0x40 }, { 0x37, 0x80, 0x40, 0x12 }, { 0x40, 0x12, 0x37, 0x80 } };
+   unsigned char rom[4096 + 4];
+   unsigned i;
+   memset(rom, 0xee, sizeof(rom));
+   memcpy(rom, magic[order / 2], 4);
+   for (i = 4096; i < size; ++i)
+      rom[i] = (unsigned char)(i - 4095);
+   assert(open_rom(rom, size) == M64ERR_SUCCESS);
+   assert(g_rom_size == 4100);
+   for (i = 0; i < 4; ++i)
+   {
+      const unsigned from = order ? i ^ (order - 1) : i;
+      assert(g_rom[4096 + i] == (from < size - 4096 ? from + 1 : 0));
+   }
+   assert(close_rom() == M64ERR_SUCCESS);
+}
+
 static void expect_md5(const char *md5, unsigned save, unsigned cpop, unsigned disableextramem)
 {
    md5_byte_t digest[16];
@@ -94,6 +117,11 @@ static void expect_legacy_eeprom(void)
 
 int main(void)
 {
+   unsigned size, order;
+   for (size = 4097; size < 4100; ++size)
+      for (order = 0; order <= 4; order += 2)
+         expect_odd_size(size, order);
+
    struct romdatabase_settings result;
    /* Known catalog MD5s, including missing CRC revisions and RefMD5 inheritance. */
    expect_md5("21954E4E404D9E87DBDB87DD309F3E94", EEPROM_16KB, 1, 0); /* Excitebike Rev1 */

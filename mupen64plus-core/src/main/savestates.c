@@ -692,7 +692,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
 
    *r4300_next_interrupt() = GETDATA(curr, unsigned int);
    g_dev.vi.next_vi  = GETDATA(curr, unsigned int);
-   g_dev.vi.raster.field = GETDATA(curr, unsigned int);
+   g_dev.vi.raster.field = GETDATA(curr, unsigned int) & 1;
 
    /* The event queue is the final, variable-length section of the
     * serialized state (terminator included); a fixed 1024-byte copy
@@ -829,8 +829,11 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          slice = find_chunk(curr + chunks, remaining - chunks, "PRTS", 1, SLICE_PAYLOAD);
       if (slice && has_interrupt_event(RSP_SLICE_INT)) {
          g_dev.sp.active = 1;
-         g_dev.sp.last_count = cp0_regs[CP0_COUNT_REG] - read_le32(slice);
-         g_dev.sp.phase = read_le32(slice + 4);
+         /* The RSP runs what it is behind by in one go; a damaged state must
+          * not make that minutes. */
+         const uint32_t behind = read_le32(slice), phase = read_le32(slice + 4);
+         g_dev.sp.last_count = cp0_regs[CP0_COUNT_REG] - (behind < 0x100000 ? behind : 0);
+         g_dev.sp.phase = phase < 0x100000 ? phase : 0;
          g_dev.sp.graphics = read_le32(slice + 8);
       } else if (!slice && g_dev.sp.rsp_task_locked) {
          /* Import a legacy polling yield as a live instruction stream. */
@@ -890,6 +893,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    rdram_bus_load(&g_dev.ri.bus, master_clock_now(), chunks > remaining ? NULL :
          find_chunk(curr + chunks, remaining - chunks, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE));
    cp0_random_load(cp0_regs[CP0_RANDOM_REG]);
+   vi_ensure_frame_end(&g_dev.vi);
 
    if (made_accurate != savestate_accurate_timing)
       warn_accurate_timing(made_accurate, savestate_accurate_timing, 0);

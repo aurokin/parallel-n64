@@ -380,6 +380,25 @@ static void vi_queue_event(struct vi_controller* vi)
       schedule_event_at(VI_INT, vi->next_event);
 }
 
+/* Starts a field now and queues its VI event. */
+static void vi_start_field(struct vi_controller* vi)
+{
+   if (!vi->device_time)
+   {
+      vi->delay   = vi_field_count(vi);
+      vi->next_vi = r4300_cp0_regs()[CP0_COUNT_REG] + vi->delay;
+      add_interrupt_event_count(VI_INT, vi->next_vi);
+      return;
+   }
+
+   vi->raster.line       = 0;
+   vi->raster.line_start = master_clock_now();
+   vi->raster.remainder  = 0;
+   vi->field_ended       = 0;
+   vi_schedule(vi);
+   vi_queue_event(vi);
+}
+
 void vi_restart(struct vi_controller* vi)
 {
    if (!vi->device_time)
@@ -390,12 +409,27 @@ void vi_restart(struct vi_controller* vi)
    }
 
    /* Frames end whether or not the game has switched the VI on. */
-   vi->raster.line       = 0;
-   vi->raster.line_start = master_clock_now();
-   vi->raster.remainder  = 0;
-   vi->field_ended       = 0;
-   vi_schedule(vi);
-   vi_queue_event(vi);
+   vi_start_field(vi);
+}
+
+/* The raster's times are absolute; one far from now would have vi_catch_up
+ * walk every field in between, or wait for a frame that does not come. */
+static int raster_is_near(const struct vi_controller* vi, mclock_t now)
+{
+   /* Unsigned: a damaged time may be anything. */
+   const mclock_t line = (mclock_t)((uint64_t)vi->raster.line_start - (uint64_t)now);
+   const mclock_t next = (mclock_t)((uint64_t)vi->next_event - (uint64_t)now);
+
+   return !vi->device_time
+      || (line >= -MCLOCK_HZ && line <= MCLOCK_HZ && next >= -MCLOCK_HZ && next <= MCLOCK_HZ);
+}
+
+void vi_ensure_frame_end(struct vi_controller* vi)
+{
+   if (loaded_frame_end_is_near() && raster_is_near(vi, master_clock_now()))
+      return;
+   restart_loaded_events();
+   vi_start_field(vi);
 }
 
 /* Changes a register the raster depends on. What the raster did up to now
@@ -530,7 +564,11 @@ static unsigned int vi_count_per_scanline(const struct vi_controller* vi)
 
 unsigned int vi_field_count(const struct vi_controller* vi)
 {
-   return vi->regs[VI_V_SYNC_REG] == 0 ? 500000 : (vi->regs[VI_V_SYNC_REG] + 1) * vi_count_per_scanline(vi);
+   /* The register has ten bits. Counting more would put the frame's end, and
+    * with it the frontend's turn, up to 23 s away. */
+   const uint32_t v_total = vi->regs[VI_V_SYNC_REG] & VI_V_MASK;
+
+   return v_total == 0 ? 500000 : (v_total + 1) * vi_count_per_scanline(vi);
 }
 
 /* Reads a word from the VI MMIO register space. */

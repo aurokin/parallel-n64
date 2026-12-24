@@ -33,6 +33,9 @@
 void set_exception_cause(uint32_t cause);
 void TLB_refill_exception(uint32_t addresse, int w);
 void exception_general(void);
+/* The same entry for an interrupt, which gen_interrupt delivers: nothing
+ * faulted, so nothing is charged and no event is taken from inside it. */
+void interrupt_exception(void);
 
 /* Faults delivered to the guest in this session (cleared at r4300_init, never
  * saved, read by nothing that emulates). libultra answers

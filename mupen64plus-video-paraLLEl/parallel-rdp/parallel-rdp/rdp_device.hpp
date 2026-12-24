@@ -134,6 +134,8 @@ public:
 	void set_validation_interface(ValidationInterface *iface);
 
 	bool device_is_supported() const;
+	// Why it is not: a smaller upscaling factor may still fit.
+	bool out_of_memory() const;
 	// The factor the renderer uses: the requested one, or lower where the
 	// device's limits do not fit it.
 	unsigned get_scaling_factor() const { return renderer.get_scaling_factor(); }
@@ -300,7 +302,7 @@ private:
 	Vulkan::BufferHandle hidden_staging;
 	// The last packed readback, reused while nothing has written hidden RDRAM.
 	detail::HiddenReadbackCache hidden_cache;
-	Vulkan::Buffer &hidden_rdram_host_view();
+	Vulkan::Buffer *hidden_rdram_host_view();
 
 	void clear_hidden_rdram();
 	Vulkan::BufferHandle tmem_staging;
@@ -358,6 +360,8 @@ private:
 	bool measure_stall_time = false;
 	bool single_threaded_processing = false;
 	bool is_supported = false;
+	bool is_out_of_memory = false;
+	void init_memory(void *rdram_ptr, size_t hidden_rdram_size);
 	bool is_host_coherent = true;
 	bool timestamp = false;
 	detail::HiresSummaryIntervalClock hires_summary_clock = {};

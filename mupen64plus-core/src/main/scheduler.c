@@ -132,7 +132,10 @@ int scheduler_load(struct master_clock *clock, struct scheduler *queue,
    const uint32_t count = read_le32(payload + SAVE_EVENT_COUNT);
    unsigned int i;
 
-   if (count > SCHEDULER_CAPACITY || count_base > now)
+   /* 2^60 units are 195 years: a clock that far out is a damaged one, and
+    * sums of times must not overflow. */
+   if (count > SCHEDULER_CAPACITY || count_base > now
+         || now > (INT64_C(1) << 60) || count_base < -(INT64_C(1) << 60))
       return 0;
    for (i = SAVE_EVENTS + SAVE_EVENT_SIZE * count; i < SCHEDULER_SAVE_SIZE; i++)
       if (payload[i] != 0)

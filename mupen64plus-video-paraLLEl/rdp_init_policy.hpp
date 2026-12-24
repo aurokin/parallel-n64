@@ -4,10 +4,34 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "rdp_device_capability_policy.hpp"
+
 namespace RDP
 {
 namespace detail
 {
+// What the player reads when there is no renderer. RetroArch's plain text shows
+// 32 characters in a 640 pixel window and cuts off the rest, so the reason comes
+// first; 62 fit in its usual window.
+constexpr const char *NoPictureVulkan = "Vulkan did not start: no picture. Update the graphics driver.";
+constexpr const char *NoPictureVulkan11 = "Graphics lack Vulkan 1.1: no picture. Update the driver.";
+constexpr const char *NoPictureMemory = "Too little free video memory: no picture.";
+
+inline const char *no_picture_message(DeviceSupportRequirement missing)
+{
+	switch (missing)
+	{
+	case DeviceSupportRequirement::MissingStorage16Bit:
+		return "Graphics lack 16-bit storage: no picture. Update the driver.";
+	case DeviceSupportRequirement::MissingStorage8Bit:
+		return "Graphics lack 8-bit storage: no picture. Update the driver.";
+	case DeviceSupportRequirement::TooFewStorageBuffers:
+		return "Graphics lack storage buffers: no picture.";
+	default:
+		return NoPictureVulkan;
+	}
+}
+
 struct SyncFrameCounts
 {
 	unsigned num_frames = 0;

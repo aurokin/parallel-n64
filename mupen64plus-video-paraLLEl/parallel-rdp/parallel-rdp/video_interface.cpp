@@ -103,7 +103,7 @@ void VideoInterface::init_gamma_table()
 	info.size = sizeof(gamma_table);
 	info.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
 
-	gamma_lut = device->create_buffer(info, gamma_table);
+	gamma_lut = require_allocation(device->create_buffer(info, gamma_table));
 
 	Vulkan::BufferViewCreateInfo view = {};
 	view.buffer = gamma_lut.get();
@@ -452,6 +452,12 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const uint32_t *vi_regs, co
 	rt_info.misc = Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_GRAPHICS_BIT |
 	               Vulkan::IMAGE_MISC_CONCURRENT_QUEUE_ASYNC_COMPUTE_BIT;
 	vram_image = device->create_image(rt_info);
+	if (!vram_image)
+	{
+		// What was recorded for the upscaled copy still has to run.
+		device->submit(async_cmd);
+		return {};
+	}
 	vram_image->set_layout(Vulkan::Layout::General);
 
 	async_cmd->image_barrier(*vram_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
@@ -543,6 +549,8 @@ Vulkan::ImageHandle VideoInterface::aa_fetch_stage(Vulkan::CommandBuffer &cmd, V
 	rt_info.layers = fetch_bug ? 2 : 1;
 	rt_info.misc = Vulkan::IMAGE_MISC_FORCE_ARRAY_BIT;
 	aa_image = device->create_image(rt_info);
+	if (!aa_image)
+		return {};
 
 	Vulkan::ImageViewCreateInfo view_info = {};
 	view_info.image = aa_image.get();
@@ -645,6 +653,8 @@ Vulkan::ImageHandle VideoInterface::divot_stage(Vulkan::CommandBuffer &cmd, Vulk
 	rt_info.layers = fetch_bug ? 2 : 1;
 	rt_info.misc = Vulkan::IMAGE_MISC_FORCE_ARRAY_BIT;
 	divot_image = device->create_image(rt_info);
+	if (!divot_image)
+		return {};
 
 	Vulkan::ImageViewCreateInfo view_info = {};
 	view_info.image = divot_image.get();
@@ -712,7 +722,7 @@ Vulkan::ImageHandle VideoInterface::divot_stage(Vulkan::CommandBuffer &cmd, Vulk
 	return divot_image;
 }
 
-void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const HorizontalInfo *lines, size_t count)
+bool VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const HorizontalInfo *lines, size_t count)
 {
 	auto &device = cmd.get_device();
 
@@ -721,6 +731,8 @@ void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const
 	horizontal_buffer_info.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
 	horizontal_buffer_info.domain = Vulkan::BufferDomain::LinkedDeviceHost;
 	auto scanout_parameters = device.create_buffer(horizontal_buffer_info, lines);
+	if (!scanout_parameters)
+		return false;
 
 	Vulkan::BufferViewCreateInfo horizontal_view_info = {};
 	horizontal_view_info.format = VK_FORMAT_R32G32B32A32_SINT;
@@ -728,14 +740,17 @@ void VideoInterface::bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const
 	horizontal_view_info.range = horizontal_buffer_info.size;
 
 	auto scanout_parameters_view = device.create_buffer_view(horizontal_view_info);
+	if (!scanout_parameters_view)
+		return false;
 	cmd.set_buffer_view(0, 1, *scanout_parameters_view);
+	return true;
 }
 
 Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, const Vulkan::Image *divot_image,
                                                 Registers regs, const HorizontalInfoLines &lines,
                                                 unsigned scaling_factor, bool progressive, bool degenerate,
                                                 const ScanoutOptions &options, bool final_pass,
-                                                uint32_t noise_frame) const
+                                                uint32_t noise_frame, bool &can_draw) const
 {
 	Vulkan::ImageHandle scale_image;
 	Vulkan::QueryPoolHandle start_ts, end_ts;
@@ -937,7 +952,8 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	cmd.set_program(device->request_program(shader_bank->fullscreen, shader_bank->vi_scale));
 #endif
 	cmd.set_buffer_view(1, 0, *gamma_lut_view);
-	bind_horizontal_info_view(cmd, info_lines, info_count);
+	// Without its line table the image stays black.
+	can_draw = bind_horizontal_info_view(cmd, info_lines, info_count);
 
 	cmd.push_constants(&push, 0, sizeof(push));
 
@@ -964,7 +980,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 			rect.extent.height = 0;
 	};
 
-	if (!degenerate && divot_image && regs.h_res > 0 && regs.v_res > 0)
+	if (can_draw && !degenerate && divot_image && regs.h_res > 0 && regs.v_res > 0)
 	{
 		VkRect2D rect = {{ regs.h_start, regs.v_start }, { uint32_t(regs.h_res), uint32_t(regs.v_res) }};
 		shift_rect(rect, -int(crop_left), -int(crop_top));
@@ -980,7 +996,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	// To deal with weave interlacing and other "persistence effects", we blend in previous frame's result.
 	// This is somewhat arbitrary, but seems to work well enough in practice.
 
-	if (prev_scanout_image && options.blend_previous_frame)
+	if (can_draw && prev_scanout_image && options.blend_previous_frame)
 	{
 		cmd.set_blend_enable(true);
 		cmd.set_blend_factors(VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_DST_ALPHA);
@@ -1401,6 +1417,11 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	if (!degenerate)
 		vram_image = vram_fetch_stage(vi_regs, regs, scaling_factor);
 
+	// A stage without the memory for its image leaves nothing to scale; the
+	// result is that of a scan without pixels, and is not kept for reuse.
+	const bool wants_pixels = !degenerate;
+	degenerate = !vram_image;
+
 	auto cmd = device->request_command_buffer();
 
 	if (debug_channel)
@@ -1419,6 +1440,7 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	Vulkan::ImageHandle aa_image;
 	if (!degenerate)
 		aa_image = aa_fetch_stage(*cmd, *vram_image, regs, scaling_factor);
+	degenerate = !aa_image;
 
 	// Divot pass
 	Vulkan::ImageHandle divot_image;
@@ -1426,14 +1448,18 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		divot_image = divot_stage(*cmd, *aa_image, regs, scaling_factor);
 	else
 		divot_image = std::move(aa_image);
+	degenerate = !divot_image;
+	bool complete = degenerate != wants_pixels;
 
 	// Scale pass
 	bool is_final_pass = !downscale_steps || scaling_factor <= 1;
 
+	bool can_draw = false;
 	auto scale_image = scale_stage(*cmd, divot_image.get(),
 	                               regs, lines,
 	                               scaling_factor, progressive, degenerate, options,
-	                               is_final_pass, step.noise_frame);
+	                               is_final_pass, step.noise_frame, can_draw);
+	complete = complete && can_draw;
 
 	auto src_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
@@ -1480,11 +1506,11 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 		prev_scanout_image.reset();
 	}
 	prev_image_inputs = inputs;
-	prev_image_inputs_valid = !per_scanline;
+	prev_image_inputs_valid = !per_scanline && complete;
 
 	// Keep what the next scanout needs to reuse this image, unless a GPU write
 	// to the range is still in flight: the host bytes would not be final.
-	if (reusable && blend_stable && prev_scanout_image)
+	if (reusable && complete && blend_stable && prev_scanout_image)
 	{
 		const auto writes = renderer->query_rdram_writes_in_flight(range_begin, range_end);
 		if (writes.latest_tag == 0)

@@ -298,7 +298,7 @@ private:
 		HorizontalInfo lines[VI_MAX_OUTPUT_SCANLINES];
 	};
 
-	static void bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const HorizontalInfo *lines, size_t count);
+	static bool bind_horizontal_info_view(Vulkan::CommandBuffer &cmd, const HorizontalInfo *lines, size_t count);
 
 	struct Registers
 	{
@@ -342,7 +342,8 @@ private:
 	                                bool degenerate,
 	                                const ScanoutOptions &options,
 	                                bool final_pass,
-	                                uint32_t noise_frame) const;
+	                                uint32_t noise_frame,
+	                                bool &can_draw) const;
 	Vulkan::ImageHandle downscale_stage(Vulkan::CommandBuffer &cmd,
 	                                    Vulkan::Image &scale_image,
 	                                    unsigned scaling_factor,

@@ -172,13 +172,13 @@ index c3cfd0a6a10dc465a686cb823aca75dee073cd52..ec317143624c3f3c831d5e6b8e2fde7d
  		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
 @@ -383,6 +440,8 @@ void Renderer::init_buffers(const RendererOptions &options)
  		info.size = sizes.per_tile_shaded_mask;
- 		per_tile_shaded_coverage = device->create_buffer(info);
- 		per_tile_shaded_shaded_alpha = device->create_buffer(info);
+ 		per_tile_shaded_coverage = require_allocation(device->create_buffer(info));
+ 		per_tile_shaded_shaded_alpha = require_allocation(device->create_buffer(info));
 +		hires_diag_lod = device->create_buffer(info);
 +		device->set_name(*hires_diag_lod, "hires-diag-lod");
  		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
  		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
- 	}
+ 
 @@ -2127,6 +2186,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
  	cmd.set_storage_buffer(0, 10, *per_tile_shaded_depth);
  	cmd.set_storage_buffer(0, 11, *per_tile_shaded_shaded_alpha);

@@ -203,10 +203,12 @@ static unsigned char DataCRC( unsigned char *Data, int iLenght )
 *******************************************************************/
 EXPORT void CALL inputControllerCommand(int Control, unsigned char *Command)
 {
-    unsigned char *Data = &Command[5];
+    unsigned char *Data;
 
+    /* The end of a PIF pass, without a command. */
     if (Control == -1)
         return;
+    Data = &Command[5];
 
     switch (Command[2])
     {

@@ -105,6 +105,10 @@ static unique_ptr<Context> context;
 // The device came from libretro negotiation v1, on which the backend enables
 // no Vulkan 1.2 features (descriptor indexing included).
 static bool legacy_negotiation;
+// Starts as the text for a frontend that never got as far as init().
+static const char *no_picture = detail::NoPictureVulkan;
+// Set when the device is only there to show a message (make_message_device).
+static const char *message_device_reason;
 static QueryPoolHandle begin_ts, end_ts;
 
 static vector<retro_vulkan_image> retro_images;
@@ -140,17 +144,22 @@ void reset_hires_messages()
 // Someone who turns the option on during a game gets an answer.
 static bool hires_enabled_live;
 
-static void hires_message_once(HiresMessage event, const char *text)
+static void show_message(const char *text)
 {
-	if (hires_messages_sent & (1u << event))
-		return;
-	hires_messages_sent |= 1u << event;
 	retro_message_ext extended = { text, 6000, 1, RETRO_LOG_INFO,
 	                               RETRO_MESSAGE_TARGET_OSD, RETRO_MESSAGE_TYPE_NOTIFICATION, -1 };
 	if (environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &extended))
 		return;
 	retro_message message = { text, 360 };
 	environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
+static void hires_message_once(HiresMessage event, const char *text)
+{
+	if (hires_messages_sent & (1u << event))
+		return;
+	hires_messages_sent |= 1u << event;
+	show_message(text);
 }
 
 // Only inspect immediate files of game-named directories. The root is listed
@@ -300,7 +309,7 @@ static void show_hires_status()
 		hires_message_once(NoPack, message);
 	}
 	else if (pack.state == HiresPackState::Unsupported)
-		hires_message_once(GPUUnsupported, "Hi-res textures unavailable: GPU descriptor or frame resources unsupported");
+		hires_message_once(GPUUnsupported, "Hi-res textures: the graphics card cannot show them. It has too little free memory or lacks a feature they need.");
 	if (residency.refused_saturated)
 	{
 		std::snprintf(message, sizeof(message), "Hi-res textures exceed the %llu MB memory budget; some show at original resolution. Raise \"Texture Pack Memory\".",
@@ -640,8 +649,14 @@ static void configure_hires_dump()
 	note_hires_dump_scope();
 }
 
+const char *init_failure()
+{
+	return no_picture;
+}
+
 bool init()
 {
+	no_picture = message_device_reason ? message_device_reason : detail::NoPictureVulkan;
 	const char *timing_env = getenv("PARALLEL_N64_SAVE_TIMING");
 	save_timing.enabled = timing_env && *timing_env && strcmp(timing_env, "0") != 0;
 
@@ -665,6 +680,22 @@ bool init()
 			[]() { vulkan->unlock_queue(vulkan->handle); });
 
 	const auto &features = device->get_device_features();
+	// Before anything is allocated, so that it cannot be taken for a lack of memory.
+	const auto &gpu_properties = device->get_gpu_properties();
+	const detail::DeviceSupportRequirement missing = detail::validate_device_support_requirements(
+			features.vk11_features.storageBuffer16BitAccess,
+			features.vk12_features.storageBuffer8BitAccess,
+			gpu_properties.limits.maxPerStageDescriptorStorageBuffers);
+	if (missing != detail::DeviceSupportRequirement::Supported)
+	{
+		no_picture = detail::no_picture_message(missing);
+		log_cb(RETRO_LOG_ERROR, "The graphics driver lacks %s, which paraLLEl-RDP needs: %s, Vulkan %u.%u.%u, driver version 0x%x. "
+		       "A newer driver may have it; some older graphics chips never do.\n",
+		       detail::device_support_requirement_name(missing), gpu_properties.deviceName,
+		       VK_VERSION_MAJOR(gpu_properties.apiVersion), VK_VERSION_MINOR(gpu_properties.apiVersion),
+		       VK_VERSION_PATCH(gpu_properties.apiVersion), gpu_properties.driverVersion);
+		return false;
+	}
 	detail::HostMemoryImportPlan host_mem_plan = detail::plan_host_memory_import(
 			reinterpret_cast<uintptr_t>(gfx_info.RDRAM),
 			features.supports_external_memory_host,
@@ -712,34 +743,35 @@ bool init()
 		log_cb(RETRO_LOG_INFO, "Upscaling: auto picks %ux (%s, device type %u, %llu MiB device-local).\n", factor,
 		       gpu.deviceName, unsigned(gpu.deviceType), (unsigned long long)(heap / (1024 * 1024)));
 	}
-	switch (factor)
+	const auto scale_flag = [](unsigned scale) -> CommandProcessorFlags {
+		return scale == 8 ? COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT :
+		       scale == 4 ? COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT :
+		       scale == 2 ? COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT : 0;
+	};
+	const unsigned wanted_factor = factor;
+	for (;; factor /= 2)
 	{
-		case 2:
-			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT;
+		frontend.reset(new CommandProcessor(*device, reinterpret_cast<void *>(aligned_rdram),
+					offset, 8 * 1024 * 1024, 4 * 1024 * 1024, flags | scale_flag(factor)));
+		if (!frontend->out_of_memory() || factor < 2)
 			break;
-
-		case 4:
-			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT;
-			break;
-
-		case 8:
-			flags |= COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT;
-			break;
-
-		default:
-			break;
+		log_cb(RETRO_LOG_WARN, "Not enough video memory for %ux upscaling; trying %ux.\n", factor, factor / 2);
+		frontend.reset();
+		// Frees what the failed attempt had allocated.
+		device->wait_idle();
 	}
-
-	frontend.reset(new CommandProcessor(*device, reinterpret_cast<void *>(aligned_rdram),
-				offset, 8 * 1024 * 1024, 4 * 1024 * 1024, flags));
 	/* The scale the renderer uses, which is lower than the option where the
 	 * device's limits do not fit it (the renderer logs which limit). Logged
 	 * at 1x too: the regression runner checks the scale a session used. */
 	log_cb(RETRO_LOG_INFO, "Using %ux upscaling!\n", frontend->get_scaling_factor());
 
+	const bool out_of_memory = frontend->out_of_memory();
 	if (!detail::ensure_frontend_device_supported(frontend))
 	{
-		log_cb(RETRO_LOG_ERROR, "This device probably does not support 8/16-bit storage. Make sure you're using up-to-date drivers!\n");
+		if (out_of_memory)
+			no_picture = detail::NoPictureMemory;
+		log_cb(RETRO_LOG_ERROR, out_of_memory ? "Not enough video memory for the renderer.\n" :
+				"The renderer did not start.\n");
 		return false;
 	}
 
@@ -747,6 +779,14 @@ bool init()
 	quirks.set_native_texture_lod(native_texture_lod);
 	quirks.set_native_resolution_tex_rect(native_tex_rect);
 	frontend->set_quirks(quirks);
+
+	if (factor < wanted_factor)
+	{
+		char message[128];
+		std::snprintf(message, sizeof(message), "Not enough video memory for %ux upscaling. Using %ux.",
+		              wanted_factor, frontend->get_scaling_factor());
+		show_message(message);
+	}
 
 	configure_hires(true);
 	show_hires_status();
@@ -758,6 +798,7 @@ bool init()
 	height = 0;
 	apply_pending_renderer_state();
 	rdram_guard_set_renderer(&guard_renderer);
+	no_picture = nullptr;
 	return true;
 }
 
@@ -803,6 +844,9 @@ void deinit()
 	save_timing.clear();
 	detail::clear_deinit_state(begin_ts, end_ts, retro_image_handles, retro_images, frontend, device, context);
 	timeline_trace_file.reset();
+	// The next start may fail before it reaches init().
+	if (!no_picture)
+		no_picture = detail::NoPictureVulkan;
 }
 
 static void complete_frame_error()
@@ -829,6 +873,8 @@ static void complete_frame_error()
 			tex_data[y][x] = error_tex[25 * (y >> 1) + (x >> 1)] != 'o' ? 0xffffffffu : 0u;
 	data.data = tex_data;
 	auto image = device->create_image(info, &data);
+	if (!image)
+		return;
 
 	unsigned index = vulkan->get_sync_index(vulkan->handle);
 	assert(index < retro_images.size());
@@ -888,6 +934,13 @@ void complete_frame()
 		info.misc = IMAGE_MISC_MUTABLE_SRGB_BIT;
 		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		image = device->create_image(info);
+		if (!image)
+		{
+			// Not even that fits: the frontend keeps showing the last frame.
+			log_cb(RETRO_LOG_ERROR, "No video memory left for a frame.\n");
+			frontend->begin_frame_context();
+			return;
+		}
 
 		auto cmd = device->request_command_buffer();
 		cmd->image_barrier(*image,
@@ -949,6 +1002,7 @@ static bool create_context(PFN_vkGetInstanceProcAddr get_instance_proc_addr)
 		return false;
 
 	::RDP::context.reset(new Vulkan::Context);
+	::RDP::message_device_reason = nullptr;
 
 	::Vulkan::Context::SystemHandles handles;
 
@@ -973,6 +1027,69 @@ static void hand_device_to_frontend(struct retro_vulkan_context *frontend_contex
 
 	// Frontend owns the device.
 	::RDP::context->release_device();
+}
+
+// A device without anything the renderer needs, for a graphics driver the
+// renderer cannot use at all. RetroArch closes when it gets no device (seen in
+// 1.22.2); with one it runs on and can show the player why there is no picture.
+static bool make_message_device(struct retro_vulkan_context *frontend_context, VkInstance instance, VkSurfaceKHR surface,
+                                retro_vulkan_create_device_wrapper_t create_device_wrapper, void *opaque)
+{
+	uint32_t count = 0;
+	if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || !count)
+		return false;
+	std::vector<VkPhysicalDevice> gpus(count);
+	if (vkEnumeratePhysicalDevices(instance, &count, gpus.data()) < 0)
+		return false;
+	gpus.resize(count);
+
+	for (VkPhysicalDevice gpu : gpus)
+	{
+		uint32_t families = 0;
+		vkGetPhysicalDeviceQueueFamilyProperties(gpu, &families, nullptr);
+		std::vector<VkQueueFamilyProperties> properties(families);
+		vkGetPhysicalDeviceQueueFamilyProperties(gpu, &families, properties.data());
+		for (uint32_t family = 0; family < families; family++)
+		{
+			VkBool32 presents = VK_TRUE;
+			if (surface != VK_NULL_HANDLE &&
+			    vkGetPhysicalDeviceSurfaceSupportKHR(gpu, family, surface, &presents) != VK_SUCCESS)
+				presents = VK_FALSE;
+			if (!(properties[family].queueFlags & VK_QUEUE_GRAPHICS_BIT) || !presents)
+				continue;
+
+			const float priority = 1.0f;
+			VkDeviceQueueCreateInfo queue = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
+			queue.queueFamilyIndex = family;
+			queue.queueCount = 1;
+			queue.pQueuePriorities = &priority;
+			VkDeviceCreateInfo info = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
+			info.queueCreateInfoCount = 1;
+			info.pQueueCreateInfos = &queue;
+			VkDevice device = create_device_wrapper(gpu, opaque, &info);
+			if (device == VK_NULL_HANDLE)
+				break;
+
+			VkPhysicalDeviceProperties gpu_properties = {};
+			vkGetPhysicalDeviceProperties(gpu, &gpu_properties);
+			const bool old = gpu_properties.apiVersion < VK_API_VERSION_1_1;
+			::RDP::message_device_reason = old ? ::RDP::detail::NoPictureVulkan11 : ::RDP::detail::NoPictureVulkan;
+			if (::log_cb)
+				::log_cb(RETRO_LOG_ERROR, "The graphics driver %s paraLLEl-RDP needs: %s, Vulkan %u.%u.%u, driver version 0x%x.\n",
+				         old ? "lacks Vulkan 1.1, which" : "lacks something", gpu_properties.deviceName,
+				         VK_VERSION_MAJOR(gpu_properties.apiVersion), VK_VERSION_MINOR(gpu_properties.apiVersion),
+				         VK_VERSION_PATCH(gpu_properties.apiVersion), gpu_properties.driverVersion);
+
+			frontend_context->gpu = gpu;
+			frontend_context->device = device;
+			vkGetDeviceQueue(device, family, 0, &frontend_context->queue);
+			frontend_context->queue_family_index = family;
+			frontend_context->presentation_queue = frontend_context->queue;
+			frontend_context->presentation_queue_family_index = family;
+			return true;
+		}
+	}
+	return false;
 }
 
 // Negotiation v1: the frontend created the instance itself, so the backend
@@ -1070,6 +1187,10 @@ bool parallel_create_device2(struct retro_vulkan_context *frontend_context, VkIn
 
 	if (!created)
 	{
+		if (gpu == VK_NULL_HANDLE &&
+		    make_message_device(frontend_context, instance, surface, create_device_wrapper, opaque))
+			return true;
+
 		// The last attempt. RetroArch crashes after it (seen in 1.22.2), so
 		// the log is the only place left to say what happened.
 		if (gpu == VK_NULL_HANDLE && ::log_cb)
@@ -1236,7 +1357,7 @@ extern "C" void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_s
 	{
 		const auto &kept = RDP::pending_state.hidden;
 		size_t copied = std::min(kept.size(), packed_size);
-		memcpy(packed, kept.data(), copied);
+		std::copy_n(kept.data(), copied, packed);
 		memset(packed + copied, 0xff, packed_size - copied);
 	}
 }

@@ -81,10 +81,8 @@ static void harness_rsp_set_state(const struct rsp_arch_state *state) { harness_
 /* ---- machine ----------------------------------------------------------- */
 static uint32_t harness_rdram[CPU_HARNESS_RDRAM_SIZE / 4];
 /* The cartridge is 8 KB, followed by inaccessible address space up to the end
- * of the cartridge window. fast_mem_access does not bound cartridge reads, so
- * a program that jumps far into the window would otherwise execute whatever
- * host memory lies there; a generated case can do that, and what it ran
- * would depend on earlier cases. Now such a fetch faults, every time. */
+ * of the cartridge window, so that a fetch or read the core does not bound
+ * faults every time instead of using whatever host memory lies there. */
 #define HARNESS_ROM_SIZE 0x2000
 #define HARNESS_ROM_WINDOW 0x10000000
 static uint8_t *harness_rom;

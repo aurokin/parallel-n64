@@ -68,6 +68,12 @@ BufferBlock BufferPool::allocate_block(VkDeviceSize size)
 	info.usage = usage;
 
 	block.buffer = device->create_buffer(info, nullptr);
+	if (!block.buffer)
+	{
+		if (size <= reserved.size)
+			block = reserved;
+		return block;
+	}
 	device->set_name(*block.buffer, "chain-allocated-block");
 	block.buffer->set_internal_sync_object();
 
@@ -79,6 +85,18 @@ BufferBlock BufferPool::allocate_block(VkDeviceSize size)
 	block.size = size;
 	block.spill_size = spill_size;
 	return block;
+}
+
+bool BufferPool::reserve()
+{
+	if (!reserved.buffer)
+		reserved = allocate_block(block_size);
+	return bool(reserved.buffer);
+}
+
+void BufferPool::release_reserve()
+{
+	reserved = {};
 }
 
 BufferBlock BufferPool::request_block(VkDeviceSize minimum_size)
@@ -102,7 +120,11 @@ void BufferPool::recycle_block(BufferBlock &block)
 {
 	VK_ASSERT(block.size == block_size);
 
-	if (blocks.size() < max_retained_blocks)
+	// Every copy of the reserved block is the same buffer: kept here, two of
+	// them would later be given out as two blocks.
+	if (block.buffer.get() == reserved.buffer.get())
+		block = {};
+	else if (blocks.size() < max_retained_blocks)
 		blocks.push_back(std::move(block));
 	else
 		block = {};

@@ -1,11 +1,13 @@
 #include "worker_thread.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace
@@ -21,6 +23,8 @@ struct WorkState
 	std::vector<int> performed;
 	std::vector<int> notified;
 	std::atomic_uint32_t notified_count = {0};
+	std::atomic_bool begun = {false};
+	std::atomic_bool hold = {false};
 };
 
 struct Executor
@@ -34,6 +38,9 @@ struct Executor
 
 	void perform_work(WorkItem &item)
 	{
+		state->begun = true;
+		while (state->hold)
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		std::lock_guard<std::mutex> holder{state->lock};
 		state->performed.push_back(item.id);
 	}
@@ -78,6 +85,22 @@ int main()
 		      "perform_work order mismatch");
 		check(state->notified[0] == 1 && state->notified[1] == 2 && state->notified[2] == 3,
 		      "notify_work_locked order mismatch");
+	}
+
+	// An owner that needs none of the queued work waits only for the item in hand.
+	{
+		auto held = std::make_shared<WorkState>();
+		held->hold = true;
+		{
+			RDP::WorkerThread<WorkItem, Executor> worker(Executor{ held });
+			for (int i = 1; i <= 100; i++)
+				worker.push(WorkItem{ i });
+			while (!held->begun)
+				std::this_thread::yield();
+			worker.discard_queued();
+			held->hold = false;
+		}
+		check(held->performed == std::vector<int>{ 1 }, "discarded work was performed");
 	}
 
 	// Ensure clean shutdown when no work is queued.

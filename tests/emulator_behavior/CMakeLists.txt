@@ -846,6 +846,13 @@ target_link_libraries(emu_unit_processor_per_device_lavapipe_test PRIVATE emu_pa
 add_test(NAME emu.unit.processor_per_device_lavapipe COMMAND emu_unit_processor_per_device_lavapipe_test)
 set_tests_properties(emu.unit.processor_per_device_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+# The renderer on a driver that runs out of memory or refuses a submission,
+# played by wrapped Vulkan functions. Lavapipe only; skips without it.
+add_executable(emu_unit_driver_failure_lavapipe_test emu_unit_driver_failure_lavapipe_test.cpp)
+target_link_libraries(emu_unit_driver_failure_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.driver_failure_lavapipe COMMAND emu_unit_driver_failure_lavapipe_test)
+set_tests_properties(emu.unit.driver_failure_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
 add_executable(emu_unit_rdram_write_log_test emu_unit_rdram_write_log_test.cpp)
 target_include_directories(emu_unit_rdram_write_log_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
@@ -909,6 +916,18 @@ add_executable(emu_unit_tile_work_list_bindings_test
 target_include_directories(emu_unit_tile_work_list_bindings_test PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_features(emu_unit_tile_work_list_bindings_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.tile_work_list_bindings COMMAND emu_unit_tile_work_list_bindings_test)
+
+add_executable(emu_unit_message_repeats_test
+  emu_unit_message_repeats_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api/callbacks.c")
+target_include_directories(emu_unit_message_repeats_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+add_test(NAME emu.unit.message_repeats COMMAND emu_unit_message_repeats_test)
+
+add_executable(emu_unit_x_range_test emu_unit_x_range_test.cpp)
+target_include_directories(emu_unit_x_range_test PRIVATE "${CMAKE_SOURCE_DIR}")
+target_compile_features(emu_unit_x_range_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.x_range COMMAND emu_unit_x_range_test)
 
 add_executable(emu_unit_upscaling_fit_test emu_unit_upscaling_fit_test.cpp)
 target_include_directories(emu_unit_upscaling_fit_test PRIVATE "${CMAKE_SOURCE_DIR}")
@@ -1057,9 +1076,14 @@ add_executable(emu_unit_rdp_init_policy_test
 )
 target_include_directories(emu_unit_rdp_init_policy_test PRIVATE
   "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/vulkan-headers/include"
 )
 target_compile_features(emu_unit_rdp_init_policy_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_init_policy COMMAND emu_unit_rdp_init_policy_test)
+add_test(
+  NAME emu.support.shader_requirements
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_shader_requirements_contract.py" "${CMAKE_SOURCE_DIR}")
 
 add_executable(emu_unit_rdp_device_capability_policy_test
   emu_unit_rdp_device_capability_policy_test.cpp
@@ -1874,7 +1898,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     # rewriting its own code takes 2.4 s on an idle desktop, more on a busy host.
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
   endif()
-  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code
+  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code empty_memory_fetch savestate_tlb_table fault_in_handler late_frame_end cached_page_bounds savestate_frame_end
     reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
     if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
       continue()
@@ -1937,6 +1961,16 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     set_tests_properties(emu.unit.cpu_${cpu_test}.bjit_noverify PROPERTIES
       TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "PARALLEL_N64_BJIT_VERIFY=0;${CPU_TEST_ENV}")
   endforeach()
+
+  add_executable(emu_unit_cheat_bounds_test emu_unit_cheat_bounds_test.c)
+  target_link_libraries(emu_unit_cheat_bounds_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cheat_bounds COMMAND emu_unit_cheat_bounds_test)
+  set_tests_properties(emu.unit.cheat_bounds PROPERTIES TIMEOUT 60)
+
+  add_executable(emu_unit_cheat_conditions_test emu_unit_cheat_conditions_test.c)
+  target_link_libraries(emu_unit_cheat_conditions_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cheat_conditions COMMAND emu_unit_cheat_conditions_test)
+  set_tests_properties(emu.unit.cheat_conditions PROPERTIES TIMEOUT 60)
 
   # Cartridge ROM reads in a partly filled last 64 KiB region.
   add_executable(emu_unit_cpu_cart_rom_tail_test emu_unit_cpu_cart_rom_tail_test.c)

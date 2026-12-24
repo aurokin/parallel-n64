@@ -163,18 +163,16 @@ extern int MF_SP_STATUS_TIMEOUT;
 extern void set_PC(unsigned int address);
 
 /*
- * If the client CPU's shift amount is exactly 5 bits for a 32-bit source,
- * then omit emulating (sa & 31) in the SLL/SRL/SRA interpreter steps.
- * (Additionally, omit doing (GPR[rs] & 31) in SLLV/SRLV/SRAV.)
+ * A shift by 32 or more is undefined in C, also where the client CPU masks the
+ * amount itself. Compilers drop the AND there.
  *
  * As C pre-processor logic seems incapable of interpreting type storage,
  * stuff like #if (1U << 31 == 1U << ~0U) will generally just fail.
  */
+#define MASK_SA(sa) ((sa) & 31)
 #if defined(ARCH_MIN_SSE2) && !defined(SSE2NEON)
-#define MASK_SA(sa) (sa)
 #define IW_RD(inst) ((u16)(inst) >> 11)
 #else
-#define MASK_SA(sa) ((sa) & 31)
 #define IW_RD(inst) (u8)(((inst) >> 11) % (1 << 5))
 #endif
 

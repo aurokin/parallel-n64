@@ -1138,8 +1138,7 @@ static INLINE void MWC2_load(u32 inst)
     const unsigned int element = (inst >>  7) % (1 << 4);
 
 #if defined(ARCH_MIN_SSE2) && !defined(SSE2NEON)
-    offset   = (s16)inst;
-    offset <<= 5 + 4; /* safe on x86, skips 5-bit rd, 4-bit element */
+    offset = (s16)((inst & 0x7F) << (5 + 4)); /* skips 5-bit rd, 4-bit element */
     offset >>= 5 + 4;
 #else
     offset = (inst & 64) ? -(s16)(~inst%64 + 1) : inst % 64;
@@ -1154,8 +1153,7 @@ static INLINE void MWC2_store(u32 inst)
     const unsigned int element = (inst >>  7) % (1 << 4);
 
 #if defined(ARCH_MIN_SSE2) && !defined(SSE2NEON)
-    offset = (s16)inst;
-    offset <<= 5 + 4; /* safe on x86, skips 5-bit rd, 4-bit element */
+    offset = (s16)((inst & 0x7F) << (5 + 4)); /* skips 5-bit rd, 4-bit element */
     offset >>= 5 + 4;
 #else
     offset = (inst & 64) ? -(s16)(~inst%64 + 1) : inst % 64;

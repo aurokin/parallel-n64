@@ -299,8 +299,8 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
       if (!dp_pending)
          rdp_delay_full_sync(dp);
    }
-   else if (reg == DPC_END_REG && !frozen && !dp->device_time)
-      signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
+   else if (reg == DPC_END_REG && !frozen && (*mi & MI_INTR_DP))
+      signal_rcp_interrupt(dp->r4300, MI_INTR_DP); /* the commands had a Sync Full */
 
    /* At full speed a task that found its command buffer full gave up the RSP
     * (do_SP_Task) and goes on now: the buffer has been read, or dropped. */

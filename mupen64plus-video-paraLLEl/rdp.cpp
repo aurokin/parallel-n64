@@ -56,7 +56,20 @@ static struct PendingRendererState
 	std::vector<uint8_t> live_rdp;
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
-static unique_ptr<CommandProcessor> frontend;
+
+// For the globals that own Vulkan objects: only deinit() releases them. The
+// process can exit without it: RetroArch calls exit() from its signal handler
+// when it is told twice to quit and has not, for instance because the core
+// hangs. Destructors of globals would then run in reverse order of definition,
+// the device's before the command processor's, which waits on the device; and
+// they would take locks the interrupted thread may hold.
+template <typename T>
+static T &released_by_deinit()
+{
+	return *new T;
+}
+
+static unique_ptr<CommandProcessor> &frontend = released_by_deinit<unique_ptr<CommandProcessor>>();
 
 // RDRAM each accepted command may access, marked in the core's guard so that
 // later writers wait for it (ri/rdram_guard.h). Emulation thread only.
@@ -100,8 +113,8 @@ static void apply_pending_renderer_state()
 		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
 	pending_state = {};
 }
-static unique_ptr<Device> device;
-static unique_ptr<Context> context;
+static unique_ptr<Device> &device = released_by_deinit<unique_ptr<Device>>();
+static unique_ptr<Context> &context = released_by_deinit<unique_ptr<Context>>();
 // The device came from libretro negotiation v1, on which the backend enables
 // no Vulkan 1.2 features (descriptor indexing included).
 static bool legacy_negotiation;
@@ -109,10 +122,11 @@ static bool legacy_negotiation;
 static const char *no_picture = detail::NoPictureVulkan;
 // Set when the device is only there to show a message (make_message_device).
 static const char *message_device_reason;
-static QueryPoolHandle begin_ts, end_ts;
+static QueryPoolHandle &begin_ts = released_by_deinit<QueryPoolHandle>();
+static QueryPoolHandle &end_ts = released_by_deinit<QueryPoolHandle>();
 
-static vector<retro_vulkan_image> retro_images;
-static vector<ImageHandle> retro_image_handles;
+static vector<retro_vulkan_image> &retro_images = released_by_deinit<vector<retro_vulkan_image>>();
+static vector<ImageHandle> &retro_image_handles = released_by_deinit<vector<ImageHandle>>();
 unsigned width, height;
 unsigned overscan;
 unsigned upscaling = 1;
@@ -418,7 +432,7 @@ void process_commands()
 	rdram_guard_end_ingest();
 }
 
-static QueryPoolHandle refresh_begin_ts;
+static QueryPoolHandle &refresh_begin_ts = released_by_deinit<QueryPoolHandle>();
 
 void profile_refresh_begin()
 {
@@ -842,6 +856,7 @@ void deinit()
 		fflush(stderr);
 	}
 	save_timing.clear();
+	refresh_begin_ts.reset();
 	detail::clear_deinit_state(begin_ts, end_ts, retro_image_handles, retro_images, frontend, device, context);
 	timeline_trace_file.reset();
 	// The next start may fail before it reaches init().

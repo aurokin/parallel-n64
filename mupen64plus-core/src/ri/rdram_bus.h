@@ -1,0 +1,78 @@
+/* What an RDRAM access of the CPU waits for beyond its own time.
+ *
+ * Part of the VR4300 cost model (r4300/cpu_time_model.h, a development
+ * switch): the model charges an access what it takes in an open page on a free
+ * bus and asks rdram_bus_cpu_access for the rest. That is
+ *
+ *  - a page to open: a bank keeps one 2 KiB row open;
+ *  - the refresh, once a line of the VI's raster;
+ *  - the RSP's DMA. It moves packets of 128 bytes back to back, and the CPU
+ *    gets the bus between two of them if it asked early enough;
+ *  - the RDP. Only an average is known.
+ *
+ * What the VI, the AI and the PI take has no effect that a console shows
+ * (Accu64 #960 to #992). Every number is from a console: docs/RDP_TIME.md, "The
+ * CPU on the bus". Times are master clock units, costs whole RCP cycles.
+ */
+#ifndef M64P_RI_RDRAM_BUS_H
+#define M64P_RI_RDRAM_BUS_H
+
+#include <stdint.h>
+
+#include "main/master_clock.h"
+
+#define RDRAM_BUS_PACKET        19u /* the RSP's 128 bytes */
+#define RDRAM_BUS_PAGE           5u /* opening a row */
+#define RDRAM_BUS_CPU_WORD      12u /* the CPU's word keeps the bus from the RSP */
+#define RDRAM_BUS_CPU_AHEAD     12u /* the CPU has to ask this long before a packet ends to be next */
+#define RDRAM_BUS_REFRESH       52u /* RI_REFRESH as libultra sets it */
+#define RDRAM_BUS_RDP           13u /* the wait beside an RDP that does nothing but move data */
+
+struct rdram_bus
+{
+   mclock_t sp_from;      /* start of the packet that is counted from */
+   mclock_t sp_until;     /* the RSP's DMA has the bus until then */
+   uint32_t sp_address;
+   uint32_t half;         /* half a PClock left over from the last answer */
+   uint16_t row[16];      /* open in each megabyte: its number and one, 0 not known */
+};
+
+/* What else the bus does when the CPU asks. */
+struct rdram_bus_load
+{
+   mclock_t refresh_until;  /* end of the refresh in progress, or anything before `at` */
+   uint32_t rdp;            /* how much of its time the RDP moves data, in 1/256 */
+};
+
+void rdram_bus_reset(struct rdram_bus *bus);
+
+/* A row of an RSP DMA, asked for at `now`. */
+static inline void rdram_bus_sp_row(struct rdram_bus *bus, mclock_t now, uint32_t address, uint32_t length)
+{
+   const uint32_t words = (length + 7) / 8, packets = (words + 15) / 16;
+
+   if (bus->sp_until <= now)
+      bus->sp_from = bus->sp_until = now;
+   bus->sp_until += mclock_from_rcp(words + packets * (RDRAM_BUS_PACKET - 16));
+   bus->sp_address = address;
+}
+
+/* The CPU asks for `bytes` at `address` at machine time `at`: the PClock it
+ * waits beyond the access's own. `page` is 0 for an access whose own time
+ * includes opening the row. */
+uint32_t rdram_bus_cpu_access(struct rdram_bus *bus, mclock_t at, uint32_t address, uint32_t bytes, int page,
+      const struct rdram_bus_load *load);
+
+/* In a savestate, times count from `now`. NULL loads a bus at rest. */
+#define RDRAM_BUS_SAVE_SIZE 56u
+void rdram_bus_save(const struct rdram_bus *bus, mclock_t now, unsigned char *payload);
+void rdram_bus_load(struct rdram_bus *bus, mclock_t now, const unsigned char *payload);
+
+/* At power-on, after every device's: under the cost model, and with the RSP,
+ * the RDP and the VI on times of their own, the machine's bus answers
+ * cpu_time_bus_wait; otherwise nothing does. rdram_bus_wanted is 0 to leave it
+ * out all the same (PARALLEL_N64_CPU_BUS=0, to compare). */
+extern int rdram_bus_wanted;
+void rdram_bus_attach(void);
+
+#endif

@@ -16,6 +16,7 @@
 #include "r4300/bjit/bjit.h"
 #include "r4300/cp0_private.h"
 #include "r4300/cpu_time_model.h"
+#include "ri/rdram_bus.h"
 #include "r4300/interrupt.h"
 
 #define CODE 0x00001000u          /* starts an instruction cache line */
@@ -545,7 +546,8 @@ static void test_savestate(void)
    size_off = savestates_get_m64p_size();
    configure("1");
    size_on = savestates_get_m64p_size();
-   check(size_on == size_off + 12 + CPU_TIME_SAVESTATE_PAYLOAD, "the switch adds one PRCT chunk to a state", "");
+   check(size_on == size_off + 12 + CPU_TIME_SAVESTATE_PAYLOAD + 12 + RDRAM_BUS_SAVE_SIZE,
+         "the switch adds a PRCT and a PRRB chunk to a state", "");
 
    for (e = 0; e < 2; ++e)
    {

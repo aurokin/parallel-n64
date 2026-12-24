@@ -25,6 +25,7 @@
 #include <stdint.h>
 
 #include "rdram.h"
+#include "rdram_bus.h"
 
 #ifndef RI_REG
 #define RI_REG(a) ((a & 0xffff) >> 2)
@@ -48,6 +49,7 @@ struct ri_controller
     uint32_t regs[RI_REGS_COUNT];
 
     struct rdram rdram;
+    struct rdram_bus bus;
 };
 
 void init_ri(struct ri_controller* ri,

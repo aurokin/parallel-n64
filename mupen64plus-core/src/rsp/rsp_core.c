@@ -63,12 +63,14 @@ static void dma_sp_finish(struct rsp_core* sp, uint32_t l, unsigned int bank,
     sp->regs[SP_WR_LEN_REG]    = (l & 0xff800000) | 0xff8;
 }
 
-/* A DMA row holds up the RDP. Without the time slice a whole task runs in no
- * time, so when its DMAs happen says nothing. */
-static void rsp_takes_bus(struct rsp_core* sp, uint32_t length, int write)
+/* A DMA row holds up the RDP, and the CPU (ri/rdram_bus.h). Without the time
+ * slice a whole task runs in no time, so when its DMAs happen says nothing. */
+static void rsp_takes_bus(struct rsp_core* sp, uint32_t address, uint32_t length, int write)
 {
-    if (sp->timeslice)
-        rdp_time_bus(sp->dp, length, write);
+    if (!sp->timeslice)
+        return;
+    rdp_time_bus(sp->dp, length, write);
+    rdram_bus_sp_row(&sp->ri->bus, master_clock_now(), address, length);
 }
 
 static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsigned count, unsigned skip)
@@ -98,7 +100,7 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
     {
         if (j != 0)
             dramaddr += skip;
-        rsp_takes_bus(sp, length, 0);
+        rsp_takes_bus(sp, dramaddr, length, 0);
         rdram_guard_before_dma_read(dramaddr, length);
         for(i = 0; i < length; i++)
         {
@@ -123,7 +125,7 @@ static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsig
  * orders the write against them. */
 void rsp_before_dram_write(uint32_t address, uint32_t length)
 {
-    rsp_takes_bus(&g_dev.sp, length, 1);
+    rsp_takes_bus(&g_dev.sp, address, length, 1);
     invalidate_rdram_dma(address, length);
     rdram_guard_before_dma(address, length);
 }
@@ -131,7 +133,7 @@ void rsp_before_dram_write(uint32_t address, uint32_t length)
 /* The same for a row that microcode is about to read. */
 void rsp_before_dram_read(uint32_t address, uint32_t length)
 {
-    rsp_takes_bus(&g_dev.sp, length, 0);
+    rsp_takes_bus(&g_dev.sp, address, length, 0);
     rdram_guard_before_dma_read(address, length);
 }
 
@@ -151,7 +153,7 @@ static void dma_sp_read(struct rsp_core* sp, uint32_t l, unsigned length, unsign
             dramaddr += skip;
         /* RDRAM written behind the CPU's back: drop code decoded from it, in
          * both segments, as PI DMA does. */
-        rsp_takes_bus(sp, length, 1);
+        rsp_takes_bus(sp, dramaddr, length, 1);
         invalidate_rdram_dma(dramaddr, length);
         rdram_guard_before_dma(dramaddr, length);
         for(i = 0; i < length; i++)

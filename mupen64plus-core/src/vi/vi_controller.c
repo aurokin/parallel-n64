@@ -503,6 +503,16 @@ uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* u
    return fetching ? (uint32_t)(reads / line) : 0;
 }
 
+mclock_t vi_line_start(const struct vi_controller* vi, mclock_t when)
+{
+   struct vi_raster raster = vi->raster;
+
+   if (!vi->device_time || !vi_clocking(vi))
+      return -1;
+   raster_advance(vi, &raster, when);
+   return raster.line_start;
+}
+
 /* Only opted-in ROMs derive timing from the video clock (upstream 7750219a).
  * Positive user overrides win; unconfigured VI registers keep the boot fallback. */
 static unsigned int vi_count_per_scanline(const struct vi_controller* vi)

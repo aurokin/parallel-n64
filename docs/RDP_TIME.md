@@ -188,6 +188,44 @@ the colour and have no depth, tests 1147 and 1152, were already too short here,
 with the VI off; without that average a line is 8% and 14% too short (was 2%
 and 9%).
 
+## The CPU on the bus
+
+Only with the CPU cost model, a development switch
+(`docs/CPU_TIMING_INSTRUMENT.md`), and the RSP, the RDP and the VI on times of
+their own. The cost model charges an RDRAM access what it takes in an open page
+on a free bus; `ri/rdram_bus.c` adds what it waits for. All of it is from Accu64
+(revision 213c6c3b), tests 900 to 992 and 2840, and in whole RCP cycles:
+
+| Wait | Cycles | From |
+|---|---|---|
+| Another row of the bank than the last | 5 | 8 to 10 PClock a load over 64 loads (#942), 6 to 10 for one (#2512), 7 between two line fills (#789 to #793) |
+| Refresh, once a raster line | up to 52 | `RI_REFRESH` as libultra sets it; #2518 has 32 to 64 for each |
+| The RSP's DMA: 128 bytes at a time | 19 a packet | #2840, below |
+| The RDP | 13 beside a fill | #975 to #980, 16 to 23 PClock a load |
+| The VI, the AI, the PI | none | #960 to #992, -3 to 3 PClock a load |
+
+During an RSP DMA the CPU gets the bus between two packets. It keeps it for 12
+cycles, or 22 where both are in one bank and each has to open its row again. It is
+next if it asked 12 cycles before the packet ends; if not, it waits for one packet
+more. These four numbers are fitted to the loop of loads in test 2840, and give
+its other figures too. Loads in 12,000 Count, and what the RSP moves meanwhile:
+
+| Loop | Console | Model |
+|---|---|---|
+| The RSP's bank | 387 to 394, 48,608 to 50,144 bytes | 386, 48,533 |
+| The same, one clock more in the loop | 263 to 269, 65,792 to 67,456 | 266, 66,172 |
+| The other bank of the chip | 319 to 326, 77,592 to 79,640 | 318, 79,578 |
+| Another chip | 319 to 325, 77,592 to 79,384 | 318, 79,578 |
+
+Tests 948 to 959, another loop, have 27 to 32 PClock a load; the model has 28.
+
+What is a **guess**: beside drawing that is not a fill the CPU waits in
+proportion to what a second user of the bus costs the drawing (the table under
+"The RSP on the bus"). What is left out: the CPU slows the RSP's DMA and the RDP
+as well, on a console by up to a half; a DMA that starts between the moment an
+access is charged and the moment it gets the bus is missed. When in the line the
+refresh comes is not known, and nothing here depends on it.
+
 ## A console's window for the cartridge load
 
 This is not RDP time, but it is a console figure for two other timed parts, the

@@ -79,6 +79,8 @@ SOURCES_C += \
 	$(CORE_DIR)/src/ri/ri_controller.c \
 	$(CORE_DIR)/src/ri/rdram.c \
 	$(CORE_DIR)/src/ri/rdram_guard.c \
+	$(CORE_DIR)/src/ri/rdram_bus.c \
+	$(CORE_DIR)/src/ri/rdram_bus_machine.c \
 	$(CORE_DIR)/src/ri/rdram_detection_hack.c \
 	$(CORE_DIR)/src/si/si_controller.c \
 	$(CORE_DIR)/src/vi/vi_controller.c \

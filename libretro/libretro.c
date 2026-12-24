@@ -15,6 +15,7 @@
 #include "r4300/exception.h"
 #include "r4300/idle_yield.h"
 #include "r4300/cpu_time_model.h"
+#include "ri/rdram_bus.h"
 #include "memory/memory.h"
 #include "main/main.h"
 #include "main/device.h"
@@ -1259,13 +1260,16 @@ static void apply_machine_time_switches(void)
 
 /* Development switch for the CPU cost model, read once at content load; see
  * r4300/cpu_time_model.h for the setting's syntax. The log line states every
- * parameter value the run uses. A setting that cannot be read leaves the
+ * parameter value the run uses. PARALLEL_N64_CPU_BUS=0 leaves the waits for
+ * the RDRAM bus out (ri/rdram_bus.h). A setting that cannot be read leaves the
  * switch off and says so: a run then never uses values other than the ones
  * it logged. */
 static void apply_cpu_time_switch(void)
 {
+   const char *bus = getenv("PARALLEL_N64_CPU_BUS");
    char text[1024];
 
+   rdram_bus_wanted = !bus || strcmp(bus, "0") != 0;
    if (!cpu_time_configure(getenv("PARALLEL_N64_CPU_TIME"), text, sizeof(text)))
    {
       if (log_cb)

@@ -575,6 +575,7 @@ add_executable(emu_unit_savestate_wrap_phase_test
   emu_unit_savestate_wrap_phase_test.c
   support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
@@ -1476,6 +1477,7 @@ add_test(
 add_executable(emu_unit_savestate_rsp_lock_test
   emu_unit_savestate_rsp_lock_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_rsp_lock_test PRIVATE
@@ -1490,6 +1492,7 @@ add_executable(emu_unit_savestate_vi_state_test
   emu_unit_savestate_vi_state_test.c
   "${EMU_BEHAVIOR_SUPPORT_DIR}/vi_frame_state_model.cpp"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_vi_state_test PRIVATE
@@ -1519,6 +1522,7 @@ add_test(NAME emu.unit.poweron_renderer COMMAND emu_unit_poweron_renderer_test)
 add_executable(emu_unit_savestate_renderer_chunks_test
   emu_unit_savestate_renderer_chunks_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_renderer_chunks_test PRIVATE
@@ -1532,6 +1536,7 @@ add_test(NAME emu.unit.savestate_renderer_chunks COMMAND emu_unit_savestate_rend
 add_executable(emu_unit_savestate_queue_size_test
   emu_unit_savestate_queue_size_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_queue_size_test PRIVATE
@@ -1545,6 +1550,7 @@ add_test(NAME emu.unit.savestate_queue_size COMMAND emu_unit_savestate_queue_siz
 add_executable(emu_unit_savestate_device_state_test
   emu_unit_savestate_device_state_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_device_state_test PRIVATE
@@ -1558,6 +1564,7 @@ add_test(NAME emu.unit.savestate_device_state COMMAND emu_unit_savestate_device_
 add_executable(emu_unit_savestate_early_size_test
   emu_unit_savestate_early_size_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
 target_include_directories(emu_unit_savestate_early_size_test PRIVATE
@@ -1605,6 +1612,13 @@ target_include_directories(emu_unit_rsp_completion_irq_test PRIVATE
 target_compile_definitions(emu_unit_rsp_completion_irq_test PRIVATE M64P_CORE_PROTOTYPES)
 target_compile_features(emu_unit_rsp_completion_irq_test PRIVATE c_std_99)
 add_test(NAME emu.unit.rsp_completion_irq COMMAND emu_unit_rsp_completion_irq_test)
+
+add_executable(emu_unit_rdram_bus_test
+  emu_unit_rdram_bus_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c")
+target_include_directories(emu_unit_rdram_bus_test PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-core/src")
+target_compile_features(emu_unit_rdram_bus_test PRIVATE c_std_99)
+add_test(NAME emu.unit.rdram_bus COMMAND emu_unit_rdram_bus_test)
 
 add_executable(emu_unit_rdp_time_test
   emu_unit_rdp_time_test.c
@@ -1790,6 +1804,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/dd/dd_disk.c
     ${CPU_HARNESS_CORE}/ri/ri_controller.c ${CPU_HARNESS_CORE}/ri/rdram.c
     ${CPU_HARNESS_CORE}/ri/rdram_detection_hack.c ${CPU_HARNESS_CORE}/ri/rdram_guard.c
+    ${CPU_HARNESS_CORE}/ri/rdram_bus.c ${CPU_HARNESS_CORE}/ri/rdram_bus_machine.c
     ${CPU_HARNESS_CORE}/vi/vi_controller.c
     ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/rdp_time.c ${CPU_HARNESS_CORE}/rdp/fb.c
     ${CPU_HARNESS_CORE}/rsp/rsp_core.c ${CPU_HARNESS_CORE}/rsp/rsp_state.c

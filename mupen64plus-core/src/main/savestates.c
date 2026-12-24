@@ -145,6 +145,12 @@ static size_t cpu_time_chunk_size(void)
    return savestate_cpu_time_get ? 12u + SAVESTATE_CPU_TIME_PAYLOAD : 0;
 }
 
+/* "PRRB": the CPU's place on the RDRAM bus (ri/rdram_bus.h), after "PRCT". */
+static size_t rdram_bus_chunk_size(void)
+{
+   return savestate_cpu_time_get ? 12u + RDRAM_BUS_SAVE_SIZE : 0;
+}
+
 static size_t rdp_trailer_size(void)
 {
    return savestate_rdp_noise_get ? RDP_TRAILER_SIZE : 0;
@@ -440,7 +446,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
          slice_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + vi_chunk_size() + dp_chunk_size() +
          hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
-         cpu_time_chunk_size() + transferpak_chunk_size();
+         cpu_time_chunk_size() + rdram_bus_chunk_size() + transferpak_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
          return 0;
       /* A legacy engine cannot resume a slice event. Check before touching
@@ -881,6 +887,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       savestate_cpu_time_set(chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, cpu_time_chunk_magic,
                CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD));
+   rdram_bus_load(&g_dev.ri.bus, master_clock_now(), chunks > remaining ? NULL :
+         find_chunk(curr + chunks, remaining - chunks, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE));
    cp0_random_load(cp0_regs[CP0_RANDOM_REG]);
 
    if (made_accurate != savestate_accurate_timing)
@@ -929,6 +937,13 @@ static int fill_cpu_time(unsigned char *payload, size_t size)
 {
    (void)size;
    savestate_cpu_time_get(payload);
+   return 1;
+}
+
+static int fill_rdram_bus(unsigned char *payload, size_t size)
+{
+   (void)size;
+   rdram_bus_save(&g_dev.ri.bus, master_clock_now(), payload);
    return 1;
 }
 
@@ -1362,6 +1377,9 @@ static int savestates_write_m64p(savestate_writer *writer)
    if (savestate_cpu_time_get &&
          !write_chunk(writer, cpu_time_chunk_magic, CPU_TIME_CHUNK_VERSION, SAVESTATE_CPU_TIME_PAYLOAD,
             fill_cpu_time))
+      return 0;
+
+   if (savestate_cpu_time_get && !write_chunk(writer, "PRRB", 1u, RDRAM_BUS_SAVE_SIZE, fill_rdram_bus))
       return 0;
 
    if (plugged_transferpak() &&

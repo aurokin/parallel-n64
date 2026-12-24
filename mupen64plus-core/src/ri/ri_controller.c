@@ -38,6 +38,7 @@ void poweron_ri(struct ri_controller* ri)
    memset(ri->regs, 0, RI_REGS_COUNT*sizeof(uint32_t));
 
    poweron_rdram(&ri->rdram);
+   rdram_bus_reset(&ri->bus);
 
    /* MESS uses these, so we will too? (backported from CEN64) */
    ri->regs[RI_MODE_REG]    = 0xE;

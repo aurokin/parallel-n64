@@ -115,4 +115,5 @@ void poweron_device(struct device* dev)
      * Proper fix would probably trigerring the first vi
      * when VI_CONTROL_REG[1:0] is set to non zero value */
     vi_restart(&dev->vi);
+    rdram_bus_attach();
 }

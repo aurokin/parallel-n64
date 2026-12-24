@@ -111,6 +111,10 @@ double vi_field_rate_from_tv_standard(m64p_system_type tv_standard);
 #define VI_BUS_ALL 65536u
 uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* until);
 
+/* When the raster line that machine time `when` falls in began, or -1 without
+ * a raster. */
+mclock_t vi_line_start(const struct vi_controller* vi, mclock_t when);
+
 /* Starts the VI's events after power-on or a reset that emptied the queue. */
 void vi_restart(struct vi_controller* vi);
 

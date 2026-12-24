@@ -198,9 +198,12 @@ Every parameter is a number of PClock:
 RDRAM bus attaches: pages, refresh and the RCP's traffic. While it is set,
 the cost model charges an RDRAM access what it takes in an open page and adds
 what the function answers. It is called once for each access, with the kind,
-the address, the size and the machine time the access gets the bus. Nothing
-sets it yet, and the costs are then the ones in the table. `line_drain_open`
-is an estimate, to be fitted together with the bus model. The `low` and `high`
+the address, the size and the machine time the access gets the bus.
+`ri/rdram_bus.c` is that model (docs/RDP_TIME.md, "The CPU on the bus"). It is
+attached at power-on if the RSP time slice and the VI's and the RDP's device time
+are on, and the log then says `CPU time: waits for the RDRAM bus on.`;
+`PARALLEL_N64_CPU_BUS=0` leaves it out. Without it the costs are the ones in the
+table. `line_drain_open` is an estimate. The `low` and `high`
 tables leave the three `_open` costs alone.
 
 **Engines.** The pure interpreter reports every instruction to the model

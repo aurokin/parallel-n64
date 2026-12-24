@@ -105,6 +105,18 @@ void format_mempak(uint8_t* mpk_data)
    memcpy(&mpk_data[PAGE_TABLE_COPY], &mpk_data[PAGE_TABLE], PAK_PAGE_SIZE);
 }
 
+int mempak_has_notes(const uint8_t* data)
+{
+   size_t note;
+
+   /* Bytes 6 and 7 are the note's first page: 0 in an empty entry, 3 in a
+    * false one (see empty_false_notes). */
+   for (note = DIRECTORY; note < FIRST_DATA_PAGE * PAK_PAGE_SIZE; note += NOTE_SIZE)
+      if (data[note + 6] == 0 && data[note + 7] >= FIRST_DATA_PAGE && data[note + 7] < PAK_PAGES)
+         return 1;
+   return 0;
+}
+
 void mempak_read_command(struct mempak* mpk, uint16_t address, uint8_t *data, size_t size)
 {
    if (address < 0x8000)

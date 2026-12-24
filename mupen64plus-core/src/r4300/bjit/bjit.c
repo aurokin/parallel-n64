@@ -1222,6 +1222,9 @@ void bjit_execute(void)
       if (!block)
       {
          ++bjit_stats.interpreter_steps;
+         if ((*pc_addr & UINT32_C(0xC0000003)) == UINT32_C(0x80000000)
+               && (*pc_addr & UINT32_C(0x1FFFFFFF)) < RDRAM_MAX_SIZE)
+            ++bjit_stats.interpreter_steps_rdram;
          /* Code outside the cache (e.g. SP memory) can still write a
           * cached RDRAM page, including from a branch delay slot. */
          pure_interpreter_step();

@@ -146,16 +146,18 @@ def find_krom_cells(fb: bytes, width: int) -> list[tuple[int, int, str]]:
 
 
 def decode_krom(body: bytes, expected: list[list]) -> Verdict:
+    return decode_krom_screen(rdram(body), *vi_framebuffer(body), expected)
+
+
+def decode_krom_screen(memory: bytes, origin: int, width: int, expected: list[list]) -> Verdict:
     """Pass when the drawn PASS/FAIL counts equal the reference screenshot's.
 
     Counts, not positions, are compared: several upstream screenshots are
     resampled a pixel or two off the framebuffer grid, while the ROM always
     draws at its source coordinates. Positions are kept for triage.
     """
-    origin, width = vi_framebuffer(body)
     if width not in (320, 400, 640):
         return Verdict("incomplete", f"VI width {width} is not a krom screen (origin 0x{origin:06x})")
-    memory = rdram(body)
     fb = memory[origin:origin + width * KROM_HEIGHT * 4]
     observed = [[x, y, text] for y, x, text in find_krom_cells(fb, width)]
     passes = sum(c[2] == "PASS" for c in observed)
@@ -176,7 +178,10 @@ def decode_krom(body: bytes, expected: list[list]) -> Verdict:
 
 
 def decode_dillon(body: bytes) -> Verdict:
-    r30 = gpr(body, 30)
+    return decode_dillon_r30(gpr(body, 30))
+
+
+def decode_dillon_r30(r30: int) -> Verdict:
     if r30 == -1:
         return Verdict("pass", "r30 = -1 (all cases passed)", {"r30": r30})
     if r30 == 0:

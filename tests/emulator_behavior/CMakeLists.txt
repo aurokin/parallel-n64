@@ -1923,6 +1923,18 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
       TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "PARALLEL_N64_BJIT_VERIFY=0;${CPU_TEST_ENV}")
   endforeach()
 
+  # Not a test: runs a test ROM on the harness, for tools/conformance/headless_roms.py.
+  add_executable(emu_run_test_rom emu_run_test_rom.c emu_run_test_rom_rdp.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c")
+  target_include_directories(emu_run_test_rom PRIVATE "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl")
+  if(CPU_HARNESS_HOST STREQUAL "x64" AND DEFINED parallel_rsp_sources)
+    target_sources(emu_run_test_rom PRIVATE ${parallel_rsp_sources})
+    target_include_directories(emu_run_test_rom PRIVATE
+      "${parallel_rsp_dir}" "${parallel_rsp_dir}/arch/simd/rsp")
+    target_compile_definitions(emu_run_test_rom PRIVATE CPU_HARNESS_PARALLEL_RSP ARCH_MIN_SSE2)
+  endif()
+  target_link_libraries(emu_run_test_rom PRIVATE emu_cpu_harness)
+
   # Cartridge ROM reads in a partly filled last 64 KiB region.
   add_executable(emu_unit_cpu_cart_rom_tail_test emu_unit_cpu_cart_rom_tail_test.c)
   target_link_libraries(emu_unit_cpu_cart_rom_tail_test PRIVATE emu_cpu_harness)

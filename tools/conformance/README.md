@@ -205,6 +205,25 @@ does one whose launch-time core options disagree, and the runner refuses an
 `--extra-append-config` whose `core_options_path` sets the option otherwise.
 An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` never reaches a session.
 
+## Without a frontend
+
+For work on the CPU, `headless_roms.py` runs the `krom`, `dillon`,
+`systemtest` and `systemtest_timing` ROMs on the unit tests' CPU harness: the
+core's CPU, RSPs and devices, with the renderer's command ingest and nothing
+behind it. n64-systemtest takes a few seconds per engine there.
+
+```sh
+cmake --build build/ctest --target emu_run_test_rom
+tools/conformance/headless_roms.py --roms assets/conformance-roms --out artifacts/headless-roms
+```
+
+It runs all three engines at both timings with CXD4 (`--conditions` takes
+other `<engine>/<rsp>/<timing>` patterns), compares every record with the
+manifest and the sub-test expectations, and lists where an engine differs from
+the pure interpreter. `krom.RDPTestCPU` and `krom.RDPTestRSP` need drawn pixels
+and are left out. It is a tool, not a gate: it runs neither the shipped core nor
+the frontend, so expectations are recorded from `run_test_roms.py`.
+
 ## Engine parity
 
 The pure interpreter is the exactness reference. The block JIT is held to it:

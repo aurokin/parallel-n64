@@ -508,6 +508,10 @@ int cpu_harness_claim_block_jit_variant(void)
    return variant;
 }
 
+/* The image cpu_harness_run_rom boots instead of the harness's small one. */
+static uint8_t *whole_rom;
+static size_t whole_rom_size;
+
 static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t count,
                        uint32_t load_address, const uint32_t *boot_words, size_t boot_count, int pif_boot)
 {
@@ -538,7 +542,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
       engine = ENGINE_BLOCK_JIT;
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
-         harness_rom, HARNESS_ROM_SIZE,
+         whole_rom ? whole_rom : harness_rom, whole_rom ? whole_rom_size : HARNESS_ROM_SIZE,
          NULL, NULL, harness_flash, NULL, NULL, harness_sram,
          harness_rdram, CPU_HARNESS_RDRAM_SIZE,
          NULL, NULL, harness_eeprom, sizeof(harness_eeprom), 0x8000,
@@ -555,7 +559,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    queued_count = 0;
    for (i = 0; i < count; ++i)
       harness_rdram[(load_address & 0x7FFFFF) / 4 + i] = words[i];
-   if (boot_words)
+   if (boot_words || whole_rom)
    {
       if (!pif_boot)   /* the PIF boot has copied it */
          memcpy((uint8_t *)g_dev.sp.mem + 0x40, harness_rom + 0x40, 0xfc0);
@@ -620,4 +624,14 @@ int cpu_harness_run_boot(enum cpu_engine engine, const uint32_t *words, size_t c
 int cpu_harness_run_boot_pif(enum cpu_engine engine, const uint32_t *words, size_t count)
 {
    return run_machine(engine, NULL, 0, 0, words, count, 1);
+}
+
+int cpu_harness_run_rom(enum cpu_engine engine, uint8_t *rom, size_t size)
+{
+   int ran;
+   whole_rom = rom;
+   whole_rom_size = size;
+   ran = run_machine(engine, NULL, 0, 0, NULL, 0, 1);
+   whole_rom = NULL;
+   return ran;
 }

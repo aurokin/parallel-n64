@@ -176,6 +176,37 @@ static void test_task_on_the_clock_skips_the_failed_console_trap(void)
     }
 }
 
+/* A task that switched microcode, yielded and is resumed without
+ * OS_TASK_LOADABLE goes on with the microcode it was saved with. */
+static void test_resumed_task_keeps_the_microcode_it_switched_to(void)
+{
+    enum { FIRST = 0x1000, SECOND = 0x3000, AREA = 0x5000 };
+    static uint32_t ram[0x6000 / 4];
+    static const uint32_t switch_code[] = {
+        0xac180fd0, 0x035bd020, 0x035cd022, 0xac1a0ff0, 0x20141080
+    };
+    enum { RESUMED, CLOCK_OFF, NEW_TASK, SAVED_FIRST, OTHER_FIRST, OTHER_SECOND, SHORT_AREA, OUTSIDE, CASES };
+
+    for (int c = RESUMED; c < CASES; ++c) {
+        reset();
+        g_dev.sp.timeslice = c != CLOCK_OFF;
+        memset(ram, 0, sizeof ram);
+        g_dev.ri.rdram.dram = ram;
+        memcpy(&ram[(FIRST + 0xf10) / 4], switch_code, sizeof switch_code);
+        memcpy(&ram[(SECOND + 0xf10) / 4], switch_code, sizeof switch_code);
+        ram[(AREA + 0xbfc) / 4] = c == SAVED_FIRST ? FIRST : c == OUTSIDE ? 0x10000000 : SECOND;
+        ram[(FIRST + 0xf20) / 4] ^= c == OTHER_FIRST;
+        ram[(SECOND + 0xf10) / 4] ^= c == OTHER_SECOND;
+        g_dev.sp.mem[0xfc0 / 4] = 1;
+        g_dev.sp.mem[0xfc4 / 4] = c != NEW_TASK;
+        g_dev.sp.mem[0xfd0 / 4] = FIRST;
+        g_dev.sp.mem[0xfd8 / 4] = g_dev.sp.mem[0xff8 / 4] = AREA;
+        g_dev.sp.mem[0xffc / 4] = c == SHORT_AREA ? 0x900 : 0xc00;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        assert(g_dev.sp.mem[0xfd0 / 4] == (c == RESUMED ? SECOND : FIRST));
+    }
+}
+
 /* The 6105 IPL3's RSP wait ends with the count a console has when the first
  * megabyte is loaded. Games accept 0x4c000 to 0x4ffff. */
 static void test_boot_wait_ends_with_a_console_count(void)
@@ -595,5 +626,6 @@ int main(void)
     }
     test_task_on_the_clock_skips_the_failed_console_trap();
     test_boot_wait_ends_with_a_console_count();
+    test_resumed_task_keeps_the_microcode_it_switched_to();
     return 0;
 }

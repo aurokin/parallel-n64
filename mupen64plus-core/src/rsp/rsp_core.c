@@ -592,6 +592,44 @@ static void pass_failed_console_test(struct rsp_core* sp)
     sp->regs[SP_STATUS_REG] |= SP_STATUS_SIG7;
 }
 
+/* A display list can replace the microcode that runs it (gSPLoadUcode). The
+ * new microcode then is what a yield saves, and it leaves its own address in the
+ * last word of the save area. osSpTaskLoad starts a resumed task with that
+ * microcode only if the game marked the task OS_TASK_LOADABLE, as the manual
+ * asks. Nintama Rantarou 64 does not: a yield after the switch resumes the
+ * task's first microcode on the second one's data, which jumps to its own start
+ * for ever.
+ *
+ * A console has the same fault waiting, but the switched part lasts about
+ * 80 microseconds and the game's yields come once a field, at a time that
+ * follows from how long everything before it took. So a small error in our
+ * timing decides whether one ever falls there. A resumed task that does not
+ * name the microcode it was saved with gets it here, as osSpTaskLoad would have
+ * given it. Both must be the ones that switch this way. */
+static void resume_with_saved_microcode(struct rsp_core* sp)
+{
+    enum { FLAGS = 0xfc4 / 4, UCODE = 0xfd0 / 4, UCODE_DATA = 0xfd8 / 4,
+           YIELD_DATA = 0xff8 / 4, YIELD_SIZE = 0xffc / 4, SWITCH = 0xf10 };
+    /* Part of the switch: the new address goes to the task's ucode field. */
+    static const uint32_t switch_code[] = {
+        0xac180fd0, 0x035bd020, 0x035cd022, 0xac1a0ff0, 0x20141080
+    };
+    const uint32_t *dram = sp->ri->rdram.dram;
+    const uint32_t area = sp->mem[YIELD_DATA] & 0x7ffff8, ucode = sp->mem[UCODE] & 0x7ffff8;
+    uint32_t saved;
+
+    if (!(sp->mem[FLAGS] & OS_TASK_YIELDED) || sp->mem[YIELD_SIZE] != 0xc00 ||
+        sp->mem[UCODE_DATA] != sp->mem[YIELD_DATA] || area > 0x800000 - 0xc00)
+        return;
+    saved = dram[(area + 0xbfc) / 4];
+    if ((saved & 0xff800007) != 0 || saved == ucode || saved > 0x800000 - 0x1000 ||
+        ucode > 0x800000 - 0x1000 ||
+        memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
+        memcmp(&dram[(saved + SWITCH) / 4], switch_code, sizeof switch_code) != 0)
+        return;
+    sp->mem[UCODE] = saved;
+}
+
 void do_SP_Task(struct rsp_core* sp)
 {
     uint32_t save_pc = sp->regs2[SP_PC_REG] & ~0xfff;
@@ -603,6 +641,8 @@ void do_SP_Task(struct rsp_core* sp)
         if (!sp->active) {
             pass_failed_console_test(sp);
             sp->graphics = task_type == 1;
+            if (sp->graphics)
+                resume_with_saved_microcode(sp);
             if (sp->graphics) {
                 unprotect_framebuffers(sp->dp);
                 rdp_graphics_task_started(sp->mem[0xfc4/4] & OS_TASK_YIELDED);

@@ -50,6 +50,15 @@ void rdp_time_count(struct rdp_core *dp)
    add_cycles(&dp->dpc_regs[DPC_TMEM_REG], loads);
 }
 
+/* What the VI leaves of the bus at `when`, of VI_BUS_ALL, for work that would
+ * take `exposure`/256 longer if the VI held the bus all the time. */
+static uint32_t rdp_time_free(mclock_t when, uint32_t exposure, mclock_t *until)
+{
+   const uint64_t taken = (uint64_t)vi_bus_share(&g_dev.vi, when, until) * exposure / 256;
+   /* A mode so dense that the RDP would starve is outside what was measured. */
+   return VI_BUS_ALL - (uint32_t)(taken < VI_BUS_ALL * 3 / 4 ? taken : VI_BUS_ALL * 3 / 4);
+}
+
 /* How long work of `cycles` takes from `start` on, with the VI fetching its
  * lines beside it: `exposure` is how much longer it would take, in 1/256, if
  * the VI held the bus all the time. */
@@ -60,9 +69,7 @@ static mclock_t rdp_time_beside_vi(mclock_t start, uint32_t cycles, uint32_t exp
    while (left > 0)
    {
       mclock_t until;
-      const uint64_t taken = (uint64_t)vi_bus_share(&g_dev.vi, end, &until) * exposure / 256;
-      /* A mode so dense that the RDP would starve is outside what was measured. */
-      const uint32_t free = VI_BUS_ALL - (uint32_t)(taken < VI_BUS_ALL * 3 / 4 ? taken : VI_BUS_ALL * 3 / 4);
+      const uint32_t free = rdp_time_free(end, exposure, &until);
       const mclock_t span = until - end < 4 * left ? until - end : 4 * left; /* enough: free is a quarter at least */
       const mclock_t done = span * free / VI_BUS_ALL;
 
@@ -174,27 +181,32 @@ int rdp_time_finished(struct rdp_core *dp)
 
 void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write)
 {
-   struct rdp_time *time = &dp->time;
    const uint32_t words = (length + 7) / 8, transactions = (words + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS;
-   mclock_t now, delay;
+
+   rdp_time_held(dp, master_clock_now(), words * RDP_BUS_WORD + transactions * (write ? RDP_BUS_WRITE : RDP_BUS_READ));
+}
+
+void rdp_time_held(struct rdp_core *dp, mclock_t at, uint32_t held)
+{
+   struct rdp_time *time = &dp->time;
+   mclock_t delay, until;
    uint64_t late;
 
-   if (!dp->device_time || !time->exposed)
-      return;
-   now = master_clock_now();
-   if (now >= time->busy_until)
+   if (!dp->device_time || !time->exposed || at >= time->busy_until)
       return;
 
    /* The commands in progress at this moment are not known, only their sum. */
-   late = words * RDP_BUS_WORD + transactions * (write ? RDP_BUS_WRITE : RDP_BUS_READ);
-   late = time->late + late * time->exposed / time->work;
-   time->late = (uint32_t)(late % RDP_COST_CYCLE);
-   delay = rdp_time_beside_vi(time->busy_until, (uint32_t)(late / RDP_COST_CYCLE), (uint32_t)(time->exposed * 256 / time->work));
+   late = held * time->exposed / time->work;
+   late = time->late + late * VI_BUS_ALL / rdp_time_free(time->busy_until, (uint32_t)(time->exposed * 256 / time->work), &until);
+   /* These delays are a few cycles each: what is left over is kept for the
+    * next, or the rounding would show. */
+   delay = (mclock_t)(late * MCLOCK_PER_RCP / RDP_COST_CYCLE);
+   time->late = (uint32_t)(late - (uint64_t)delay * RDP_COST_CYCLE / MCLOCK_PER_RCP);
 
    /* The queued DP_INT stays where it is and finds out when it comes. */
    time->busy_until += delay;
-   if (time->sync_until > now)
+   if (time->sync_until > at)
       time->sync_until += delay;
-   if (time->next_sync)
+   if (time->next_sync > at)
       time->next_sync += delay;
 }

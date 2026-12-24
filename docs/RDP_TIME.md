@@ -220,10 +220,32 @@ Tests 948 to 959, another loop, have 27 to 32 PClock a load; the model has 28.
 
 What is a **guess**: beside drawing that is not a fill the CPU waits in
 proportion to what a second user of the bus costs the drawing (the table under
-"The RSP on the bus"). What is left out: the CPU slows the RSP's DMA and the RDP
-as well, on a console by up to a half; a DMA that starts between the moment an
+"The RSP on the bus"). What is left out: a DMA that starts between the moment an
 access is charged and the moment it gets the bus is missed. When in the line the
 refresh comes is not known, and nothing here depends on it.
+
+The CPU's accesses hold up the drawing as well. Accu64's CRP1 (test 1510) has a CPU that
+misses a cache every 48 Count, 26 times in 1,536 Count, while the RDP draws
+sixteen times 96x224 pixels with colour read and no depth, beside a visible
+picture. The drawing alone took 671,523 to 672,394 Count. Its interrupt came
+later by:
+
+| Each access | Console, Count | The bus is held for |
+|---|---|---|
+| Instruction line, 32 bytes read | 125,944 to 130,568 | 18.8 cycles |
+| Data line, 16 bytes read | 121,336 to 124,424 | 18.2 |
+| Data line read, another written back | 145,912 to 150,535 | 18.2 and 3.1 |
+
+The last column is what makes the model meet the middle of the console's range,
+with the number of accesses that fit into the longer drawing, 0.63 for this mode
+(the table under "The RSP on the bus") and the VI's share on top. It is close to
+what the RSP loses for the CPU's word plus a row to open, 17 cycles, which was
+measured another way.
+
+Only this one mode was measured, and only lines whose row had to be opened. For the
+rest there are **guesses**: other modes suffer in proportion to that table; a
+word read costs what the data line does, a word written what the line written
+back does; and a line in a row that is still open costs no less.
 
 ## A console's window for the cartridge load
 
@@ -259,11 +281,13 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
    4 to 160 pixels.
 4. **What the RSP's DMA costs the drawing** in the modes Accu64's test 1162 does
    not have, and Fill and loads. The same test with another mode would do.
-5. **Triangle setup**: a command word a cycle. Measure many triangles of one
+5. **What a CPU access costs the drawing** with depth, in 2-cycle mode, in Fill,
+   Copy and loads, and for single words. Accu64's CRP1 with other modes would do.
+6. **Triangle setup**: a command word a cycle. Measure many triangles of one
    pixel.
-6. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in
+7. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in
    every title.
-7. **32-bit colour images** and **the VI in the depth image's bank**: none of
+8. **32-bit colour images** and **the VI in the depth image's bank**: none of
    the 31 titles draws to one or shows the other. The VI there is charged as if
    it had a bank of its own.
 
@@ -322,8 +346,9 @@ cost is (`CountPerOp`: 3 gives 13, 2 gives 19 and 1 gives 29 there).
 - **Rejected pixels.** Every pixel is taken to pass the depth test. A rejected
   one costs 44% to 96% as much, by mode, but which are rejected is known only on the
   GPU. Scenes with much hidden overdraw are charged too much.
-- **The CPU on the bus**, and what the RDP takes from the CPU, the RSP and the VI. Scenes
-  that depend on this are charged too little.
+- **What the RDP takes from the RSP and the VI**, and without the CPU cost model
+  what it and the CPU take from each other. Scenes that depend on this are charged
+  too little.
 - **The command FIFO.** `DPC_CURRENT` reaches `DPC_END` at once, so microcode
   never waits for room and a graphics task ends earlier than on a console.
 - **Which cycles stall.** `DPC_BUFBUSY` and `DPC_PIPEBUSY` read the same (they

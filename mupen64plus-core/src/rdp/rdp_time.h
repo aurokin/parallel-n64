@@ -45,8 +45,9 @@ struct rdp_core;
  * It is a coarse model. It knows the geometry, the cycle type, what the
  * modes read and write, which images share an RDRAM bank, and the size of a
  * load. It does not know which pixels pass the depth test (all of them are
- * taken to), or what the CPU and the PI take from the bus; the RSP's DMA it
- * knows with the RSP time slice, and what the VI fetches from its registers. docs/RDP_TIME.md gives the source of each
+ * taken to), or what the PI takes from the bus; the RSP's DMA it knows with
+ * the RSP time slice, the CPU's accesses with the CPU cost model, and what the
+ * VI fetches from its registers. docs/RDP_TIME.md gives the source of each
  * constant and how far it is from a measurement. */
 
 /* Costs are in 1/256 RCP cycle. */
@@ -433,6 +434,9 @@ int rdp_time_finished(struct rdp_core *dp);
 /* An RSP DMA is about to move `length` bytes of one row, to RDRAM if `write`:
  * what the RDP is drawing takes longer. */
 void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write);
+/* The same for anyone who keeps the bus from the RDP for `held` 1/256 RCP
+ * cycles from machine time `at` on. */
+void rdp_time_held(struct rdp_core *dp, mclock_t at, uint32_t held);
 
 /* Savestate payload ("PRDT", docs/SAVESTATE_FORMAT.md). */
 #define RDP_TIME_SAVE_SIZE 100u

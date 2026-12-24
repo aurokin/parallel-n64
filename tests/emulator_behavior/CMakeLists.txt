@@ -1623,6 +1623,8 @@ add_test(NAME emu.unit.rdram_bus COMMAND emu_unit_rdram_bus_test)
 add_executable(emu_unit_rdp_time_test
   emu_unit_rdp_time_test.c
   support/cpu_time_model_off.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus_machine.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_time.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"

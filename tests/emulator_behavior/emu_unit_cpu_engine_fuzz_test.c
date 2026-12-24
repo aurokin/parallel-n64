@@ -32,6 +32,11 @@
  * the build's values). The model's own state, as a savestate would carry it,
  * and its totals are then part of what must be equal: the engine has to
  * charge every instruction exactly as the interpreter does.
+ *
+ * --cpu-bus adds a cpu_time_bus_wait function to that, one whose answer
+ * depends on the whole call and on the calls before it. Every bus access has
+ * to be reported alike by both, in order and at the same machine time, and
+ * those times may never go back.
  */
 #include <inttypes.h>
 #include <stdio.h>
@@ -48,6 +53,7 @@
 #include "r4300/cp0_private.h"
 #include "r4300/cp1_private.h"
 #include "r4300/cpu_time_model.h"
+#include "r4300/interrupt.h"
 #include "r4300/interrupt.h"
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
@@ -101,6 +107,26 @@ static int chance(unsigned percent) { return rnd(100) < percent; }
 
 /* --cpu-time: the cost model's setting, or NULL for the flat charge. */
 static const char *cpu_time_setting;
+
+/* --cpu-bus: the calls of cpu_time_bus_wait in this run. */
+static int cpu_bus;
+static struct { uint64_t digest, calls, last, backwards; } bus_log;
+static uint32_t bus_wait_logged(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead)
+{
+   /* PClock on the master clock, a unit of which is half a PClock. */
+   const uint64_t at = (uint64_t)master_clock_now() / 2 + ahead;
+   uint64_t h = bus_log.digest;
+
+   h = (h ^ kind) * UINT64_C(0x100000001B3);
+   h = (h ^ paddr) * UINT64_C(0x100000001B3);
+   h = (h ^ bytes) * UINT64_C(0x100000001B3);
+   h = (h ^ at) * UINT64_C(0x100000001B3);
+   bus_log.digest = h;
+   bus_log.backwards += bus_log.calls && at < bus_log.last;
+   bus_log.last = at;
+   ++bus_log.calls;
+   return (uint32_t)(h >> 40) % 24;
+}
 
 /* ---- coverage counters --------------------------------------------------- */
 enum item_class
@@ -1606,6 +1632,7 @@ struct snapshot
    /* With --cpu-time: the cost model's state and what it charged this run. */
    unsigned char cpu_time[CPU_TIME_SAVESTATE_PAYLOAD];
    uint64_t charged_instructions, charged_nullified, charged_pclock, idle_pclock;
+   uint64_t bus_digest, bus_calls, bus_backwards;   /* with --cpu-bus */
 };
 
 static uint32_t *reference_rdram;
@@ -1683,6 +1710,9 @@ static void capture(struct snapshot *s, int result, int with_pc)
       s->charged_nullified = cpu_time_totals.nullified;
       s->charged_pclock = cpu_time_totals.pclock;
       s->idle_pclock = cpu_time_totals.idle_pclock;
+      s->bus_digest = bus_log.digest;
+      s->bus_calls = bus_log.calls;
+      s->bus_backwards = bus_log.backwards;
    }
 }
 
@@ -1753,6 +1783,12 @@ static int compare(const struct snapshot *a, const struct snapshot *b, int verbo
    DIFFMEM(cpu_time, "cost model state");
    DIFF64(charged_instructions, "instructions charged"); DIFF64(charged_nullified, "nullified slots charged");
    DIFF64(charged_pclock, "PClock charged"); DIFF64(idle_pclock, "PClock skipped idle");
+   DIFF64(bus_calls, "bus accesses"); DIFF64(bus_digest, "what the bus accesses were and when");
+   if (a->bus_backwards)
+   {
+      printf("  %" PRIu64 " bus accesses start before the one they follow\n", a->bus_backwards);
+      bad = 1;
+   }
    {
       const uint32_t *x = reference_rdram, *y = g_dev.ri.rdram.dram;
       unsigned shown = 0;
@@ -1778,6 +1814,8 @@ static int run_one(enum cpu_engine which, struct snapshot *s)
       /* Again for every run: it clears the model's totals. */
       char error[160];
       cpu_time_configure(cpu_time_setting, error, sizeof(error));
+      memset(&bus_log, 0, sizeof(bus_log));
+      cpu_time_bus_wait = cpu_bus ? bus_wait_logged : NULL;
    }
    result = cpu_harness_run(which, current.prologue, current.prologue_count, PROLOGUE_PHYS);
    capture(s, result, which == ENGINE_PURE || which == ENGINE_BLOCK_JIT);
@@ -1799,6 +1837,7 @@ static int run_case(int verbose, struct snapshot *reference)
 }
 
 
+static uint64_t bus_accesses;
 static void tally(const struct snapshot *s)
 {
    const uint32_t *log = &reference_rdram[LOG_PHYS / 4];
@@ -1811,7 +1850,10 @@ static void tally(const struct snapshot *s)
       else exception_counts[(cause >> 2) & 31]++;
    }
    if (cpu_time_setting)
+   {
       instructions_run += s->charged_instructions;
+      bus_accesses += s->bus_calls;
+   }
    /* An estimate: a program that writes Count moves it. */
    else if (s->count_now - start_count < UINT32_C(0x400000))
       instructions_run += (s->count_now - start_count) / count_per_op;
@@ -1886,6 +1928,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--bjit-no-verify")) bjit_config.verify = 0;
       else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--cpu-time") && a + 1 < argc) cpu_time_setting = argv[++a];
+      else if (!strcmp(argv[a], "--cpu-bus")) cpu_bus = 1;
       else if (!strcmp(argv[a], "--engine") && a + 1 < argc)
       {
          unsigned e;
@@ -1902,9 +1945,14 @@ int main(int argc, char **argv)
       }
       else
       {
-         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--cpu-time SETTING] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
+         fprintf(stderr, "usage: %s [--engine NAME] [--seed N] [--count N] [--mapped] [--cpu-time SETTING [--cpu-bus]] [--shrink] [--dump] [--trace] [--keep-going]\n", argv[0]);
          return 2;
       }
+   }
+   if (cpu_bus && !cpu_time_setting)
+   {
+      fprintf(stderr, "--cpu-bus needs --cpu-time\n");
+      return 2;
    }
    if (cpu_time_setting)
    {
@@ -1987,6 +2035,8 @@ int main(int argc, char **argv)
       char values[1024];
       cpu_time_describe(values, sizeof(values));
       printf("  cost model, parameters %08x: %s\n", (unsigned)cpu_time_parameter_digest(), values);
+      if (cpu_bus)
+         printf("  bus accesses compared: %" PRIu64 "\n", bus_accesses);
    }
    if (!mapped)
    {

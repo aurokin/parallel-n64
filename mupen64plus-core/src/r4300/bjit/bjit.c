@@ -1047,7 +1047,7 @@ static void cost_data(const struct bjit_insn *insn, uint32_t vaddr)
       s->pipe.flags = 0;
    else if (s->pipe.flags & CPU_TIME_PIPE_CACHED_STORE)
       s->now -= busy;   /* it is in `cost`; the model decides now */
-   cached_store = cpu_time_access(vaddr, BJIT_IS_STORE(insn->kind),
+   cached_store = cpu_time_access(vaddr, insn->op, BJIT_IS_STORE(insn->kind),
          (insn->cost_flags & BJIT_COST_DWORD) != 0);
    s->pipe.flags = cached_store && (insn->cost_flags & BJIT_COST_MARK) ? CPU_TIME_PIPE_CACHED_STORE : 0;
    if (!cached_store && !(insn->cost_flags & BJIT_COST_LAST) && (insn[1].cost_flags & BJIT_COST_AFTER_STORE))

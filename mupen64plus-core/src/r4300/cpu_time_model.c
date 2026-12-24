@@ -74,6 +74,7 @@ struct cpu_time_settings cpu_time_settings = {
 struct cpu_time_totals cpu_time_totals;
 int cpu_time_driving;
 int cpu_time_active;
+uint32_t (*cpu_time_bus_wait)(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead);
 
 #define COST(name) (cpu_time_settings.cost[CPU_TIME_P_##name])
 
@@ -308,6 +309,10 @@ void cpu_time_log_session(void)
          (unsigned long long)cpu_time_totals.nullified, (unsigned long long)charged,
          steps ? (double)charged / (double)steps : 0.0,
          (unsigned long long)cpu_time_totals.idle_pclock);
+   if (cpu_time_totals.bus_accesses)
+      DebugMessage(M64MSG_INFO, "CPU time: %llu bus accesses waited %llu PClock, the furthest %u ahead of the master clock.",
+            (unsigned long long)cpu_time_totals.bus_accesses, (unsigned long long)cpu_time_totals.bus_wait,
+            (unsigned)cpu_time_totals.bus_ahead);
 }
 
 void cpu_time_fold(void)
@@ -477,6 +482,45 @@ static int translate(uint32_t vaddr, int write, uint32_t *paddr, int *cached, in
 
 /* ---- write buffer and bus -------------------------------------------- */
 
+#define RDRAM_SPACE_END UINT32_C(0x03F00000)
+
+/* Whether cpu_time_bus_wait is asked about an access to `paddr`. */
+static int asks_bus(uint32_t paddr)
+{
+   return cpu_time_bus_wait && cpu_time_driving && paddr < RDRAM_SPACE_END;
+}
+
+/* What the access takes beyond its own time, given that it gets the bus at
+ * `start` in model time. */
+static uint32_t bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint64_t start)
+{
+   uint32_t ahead, wait;
+
+   if (!asks_bus(paddr))
+      return 0;
+   /* Count, and with it the master clock, has received `folded`. */
+   ahead = (uint32_t)(start - cm.folded);
+   wait = cpu_time_bus_wait(kind, paddr & ~(bytes - 1), bytes, ahead);
+   ++cpu_time_totals.bus_accesses;
+   cpu_time_totals.bus_wait += wait;
+   if (ahead > cpu_time_totals.bus_ahead)
+      cpu_time_totals.bus_ahead = ahead;
+   return wait;
+}
+
+/* The bytes a load or store transfers, from its opcode. */
+static uint32_t access_bytes(uint32_t op, int dword)
+{
+   if (dword)
+      return 8;
+   switch (op >> 26)
+   {
+      case 32: case 36: case 40: return 1;   /* LB, LBU, SB */
+      case 33: case 37: case 41: return 2;   /* LH, LHU, SH */
+      default: return 4;
+   }
+}
+
 static void write_buffer_expire(void)
 {
    unsigned done = 0, i;
@@ -501,9 +545,10 @@ static void write_buffer_flush(void)
    cm.write_pending = 0;
 }
 
-/* Queues a write that keeps the bus for `drain` PClock once its turn comes.
- * The pipeline runs on unless all four entries are taken. */
-static void write_buffer_push(unsigned drain)
+/* Queues a write that keeps the bus for `drain` PClock, and what the bus
+ * adds, once its turn comes. The pipeline runs on unless all four entries
+ * are taken. */
+static void write_buffer_push(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, unsigned drain)
 {
    uint64_t begin;
 
@@ -515,26 +560,50 @@ static void write_buffer_push(unsigned drain)
       write_buffer_expire();
    }
    begin = cm.write_pending ? cm.write_done[cm.write_pending - 1] : cm.now;
-   cm.write_done[cm.write_pending++] = begin + drain;
+   cm.write_done[cm.write_pending++] = begin + drain + bus_wait(kind, paddr, bytes, begin);
 }
 
-/* A dirty data cache line leaves the cache: to the write buffer, or, with
- * the writeback_stall parameter set, straight to the bus with the pipeline
- * waiting for it (after whatever is buffered). */
-static void line_write_back(void)
+/* A read of an RDRAM line or word, with the write buffer empty. */
+static void bus_read(enum cpu_timing_bucket bucket, enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, unsigned cost)
+{
+   charge(bucket, (uint64_t)cost + bus_wait(kind, paddr, bytes, cm.now));
+}
+
+/* The line of `bytes` at `paddr` leaves its cache: to the write buffer, or,
+ * with the writeback_stall parameter set, straight to the bus with the
+ * pipeline waiting for it (after whatever is buffered). */
+static void line_write_back(uint32_t paddr, uint32_t bytes)
 {
    if (COST(writeback_stall))
    {
       write_buffer_flush();
-      charge(CT_B_WRITE_BUFFER, COST(writeback_stall));
+      charge(CT_B_WRITE_BUFFER, (uint64_t)COST(writeback_stall) + bus_wait(CPU_BUS_LINE_WRITE, paddr, bytes, cm.now));
    }
    else
-      write_buffer_push(COST(line_drain));
+      write_buffer_push(CPU_BUS_LINE_WRITE, paddr, bytes, asks_bus(paddr) ? COST(line_drain_open) : COST(line_drain));
+}
+
+static void icache_fill(uint32_t paddr)
+{
+   write_buffer_flush();
+   bus_read(CT_B_ICACHE_FILL, CPU_BUS_ICACHE_FILL, paddr, 32, asks_bus(paddr) ? COST(icache_fill_open) : COST(icache_fill));
+}
+
+static void dcache_fill(uint32_t paddr)
+{
+   write_buffer_flush();
+   bus_read(CT_B_DCACHE_FILL, CPU_BUS_DCACHE_FILL, paddr, 16, asks_bus(paddr) ? COST(dcache_fill_open) : COST(dcache_fill));
+}
+
+/* The address of the line a data cache tag names. */
+static uint32_t dcache_line_address(unsigned index)
+{
+   return CPU_TIME_DTAG_PAGE(cm.dtag[index]) << 12 | (index << 4 & 0xFFF);
 }
 
 static unsigned uncached_read_cost(uint32_t paddr, int dword, enum cpu_timing_event *event)
 {
-   if (paddr < UINT32_C(0x03F00000))
+   if (paddr < RDRAM_SPACE_END)
    {
       *event = dword ? CT_E_UNCACHED_READ_RDRAM64 : CT_E_UNCACHED_READ_RDRAM;
       return dword ? COST(uncached_rdram64) : COST(uncached_rdram);
@@ -591,8 +660,7 @@ static void fetch_new_line(uint32_t pc)
       if (cm.itag[index] != tag)
       {
          CPU_TIMING_OBSERVE_EVENT(CT_E_ICACHE_MISS);
-         write_buffer_flush();
-         charge(CT_B_ICACHE_FILL, COST(icache_fill));
+         icache_fill(paddr);
          cm.itag[index] = tag;
       }
    }
@@ -611,8 +679,13 @@ static void fetch(uint32_t pc)
    {
       /* Uncached code pays a bus read for every instruction. */
       CPU_TIMING_OBSERVE_EVENT(CT_E_UNCACHED_FETCH);
+      uint32_t paddr = UINT32_MAX;
+      int cached, mapped;
+
+      if (cpu_time_bus_wait)
+         translate(pc, 0, &paddr, &cached, &mapped);
       write_buffer_flush();
-      charge(CT_B_UNCACHED_FETCH, cm.fetch_cost);
+      bus_read(CT_B_UNCACHED_FETCH, CPU_BUS_READ, paddr, 4, cm.fetch_cost);
    }
 }
 
@@ -620,7 +693,7 @@ static void fetch(uint32_t pc)
 
 /* Returns whether the access was a store into the data cache, which keeps
  * the cache busy for the next instruction. */
-static int data_access(uint32_t vaddr, int store, int dword)
+static int data_access(uint32_t vaddr, uint32_t op, int store, int dword)
 {
    uint32_t paddr;
    int cached, mapped;
@@ -643,14 +716,13 @@ static int data_access(uint32_t vaddr, int store, int dword)
          const int evicts_dirty = !(cm.dtag[index] & CPU_TIME_DTAG_INVALID) && cm.ddirty[index];
 
          CPU_TIMING_OBSERVE_EVENT(store ? CT_E_DCACHE_STORE_MISS : CT_E_DCACHE_LOAD_MISS);
-         write_buffer_flush();
-         charge(CT_B_DCACHE_FILL, COST(dcache_fill));
+         dcache_fill(paddr);
          if (evicts_dirty)
          {
             /* The old line waits in the write buffer while the new one is
              * read, then takes the bus. */
             CPU_TIMING_OBSERVE_EVENT(CT_E_DCACHE_DIRTY_EVICT);
-            line_write_back();
+            line_write_back(dcache_line_address(index), 16);
          }
          cm.dtag[index] = tag;
          cm.ddirty[index] = 0;
@@ -662,7 +734,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
    if (store)
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_UNCACHED_WRITE);
-      write_buffer_push(COST(uncached_write_drain));
+      write_buffer_push(CPU_BUS_WRITE, paddr, access_bytes(op, dword), COST(uncached_write_drain));
    }
    else
    {
@@ -671,7 +743,7 @@ static int data_access(uint32_t vaddr, int store, int dword)
 
       CPU_TIMING_OBSERVE_EVENT(event);
       write_buffer_flush();
-      charge(CT_B_UNCACHED_READ, cost);
+      bus_read(CT_B_UNCACHED_READ, CPU_BUS_READ, paddr, access_bytes(op, dword), cost);
    }
    return 0;
 }
@@ -681,7 +753,7 @@ static void dcache_write_back(unsigned index)
    if (!(cm.dtag[index] & CPU_TIME_DTAG_INVALID) && cm.ddirty[index])
    {
       CPU_TIMING_OBSERVE_EVENT(CT_E_CACHE_OP_WRITEBACK);
-      line_write_back();
+      line_write_back(dcache_line_address(index), 16);
    }
    cm.ddirty[index] = 0;
 }
@@ -717,8 +789,7 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
          case 5:                                                  /* Fill */
             if (translated)
             {
-               write_buffer_flush();
-               charge(CT_B_ICACHE_FILL, COST(icache_fill));
+               icache_fill(paddr);
                cm.itag[index] = tag;
             }
             break;
@@ -726,7 +797,7 @@ static void cache_instruction(uint32_t vaddr, unsigned selector)
             if (hit)
             {
                CPU_TIMING_OBSERVE_EVENT(CT_E_CACHE_OP_WRITEBACK);
-               line_write_back();
+               line_write_back(paddr, 32);
             }
             break;
          default: return;                                         /* Index_Load_Tag */
@@ -1076,7 +1147,7 @@ static enum cpu_timing_class execute(uint32_t op)
       cache_instruction(address, (op >> 16) & 31);
    else if ((d.flags & CPU_TIME_OP_LOAD)
          || ((d.flags & CPU_TIME_OP_STORE) && (!(d.flags & CPU_TIME_OP_CONDITIONAL) || llbit)))
-      cached_store = data_access(address, (d.flags & CPU_TIME_OP_STORE) != 0, (d.flags & CPU_TIME_OP_DWORD) != 0);
+      cached_store = data_access(address, op, (d.flags & CPU_TIME_OP_STORE) != 0, (d.flags & CPU_TIME_OP_DWORD) != 0);
    if (latency)
       charge((enum cpu_timing_bucket)d.latency_bucket, latency);
 
@@ -1149,7 +1220,7 @@ int cpu_time_enter(uint32_t pc, uint32_t op)
    return 1;
 }
 
-int cpu_time_access(uint32_t vaddr, int store, int dword)
+int cpu_time_access(uint32_t vaddr, uint32_t op, int store, int dword)
 {
    uint32_t paddr;
    int cached, mapped;
@@ -1164,7 +1235,7 @@ int cpu_time_access(uint32_t vaddr, int store, int dword)
       }
       cm.data_pages[(vaddr >> 12) % CPU_TIME_DATA_PAGES] = vaddr >> 12;
    }
-   return data_access(vaddr, store, dword);
+   return data_access(vaddr, op, store, dword);
 }
 
 /* Neither zero, denormal, infinite nor NaN; for `product`, no power of two

@@ -51,6 +51,9 @@
    X(uncached_pi, 216)         /* cartridge bus read */ \
    X(uncached_si, 2961)        /* PIF RAM read */ \
    X(uncached_write_drain, 15) /* bus time of a buffered uncached store */ \
+   X(icache_fill_open, 44)     /* with cpu_time_bus_wait set: the three costs above that */ \
+   X(dcache_fill_open, 34)     /* include a page change, without it */ \
+   X(line_drain_open, 27) \
    X(load_interlock, 1) \
    X(store_busy, 1)            /* data cache access right after a cached store */ \
    X(fpu_interlock, 1) \
@@ -95,6 +98,9 @@ struct cpu_time_totals
    uint64_t nullified;      /* skipped slots of likely branches */
    uint64_t pclock;         /* charged to them, exception entry included */
    uint64_t idle_pclock;    /* skipped by the interpreter's idle loop test */
+   uint64_t bus_accesses;   /* calls of cpu_time_bus_wait, */
+   uint64_t bus_wait;       /* the PClock they added, */
+   uint32_t bus_ahead;      /* and the largest `ahead` among them */
 };
 
 extern struct cpu_time_settings cpu_time_settings;
@@ -140,7 +146,43 @@ unsigned int cpu_time_engine(unsigned int emumode);
  * (init_r4300 has run). */
 void cpu_time_poweron(void);
 
-/* One line of session totals to the core's log, when the model drove. */
+/* The bus under the model. Without this function an RDRAM access takes the
+ * same time wherever it goes and whatever else uses the bus. With it, the
+ * model charges what the access takes in an open RDRAM page on a free bus,
+ * and the function returns what comes on top, in PClock: a page to open, a
+ * refresh, the RCP's transfers.
+ *
+ * One call per RDRAM access of the CPU, made when its time is worked out:
+ * cache line fills, line writes, uncached reads (an uncached instruction
+ * fetch among them) and uncached stores. Cache hits, RCP registers, the
+ * cartridge and the PIF make none. A miss that replaces a dirty line makes
+ * two: the fill, then the line write with the replaced line's address.
+ *
+ * `paddr` is aligned to `bytes`: 32 or 16 for a line, 8, 4, 2 or 1 for an
+ * uncached access. An unaligned load or store (LWL, SDR, ...) is given as
+ * the whole word or doubleword it lies in.
+ *
+ * `ahead` is when the access gets the bus, in PClock after
+ * master_clock_now(). Reads wait until the write buffer is empty and stall
+ * the pipeline, so theirs is the CPU's own time. Writes are buffered: theirs
+ * is when the writes before them are done, and what the function returns
+ * keeps the bus, not the CPU. Accesses come in the order they get the bus:
+ * `ahead` on the master clock never goes back from one call to the next.
+ *
+ * The block JIT makes the same calls at the same times as the pure
+ * interpreter, but where in a block it brings the master clock up to date
+ * differs: only the sum of the two is the same. */
+enum cpu_bus_access
+{
+   CPU_BUS_ICACHE_FILL,
+   CPU_BUS_DCACHE_FILL,
+   CPU_BUS_READ,
+   CPU_BUS_LINE_WRITE,
+   CPU_BUS_WRITE
+};
+extern uint32_t (*cpu_time_bus_wait)(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead);
+
+/* The session totals to the core's log, when the model drove. */
 void cpu_time_log_session(void);
 
 /* The engine's reports. Call them only while cpu_time_active.

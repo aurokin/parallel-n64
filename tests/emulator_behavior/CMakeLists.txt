@@ -2036,7 +2036,13 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --cpu-time 1 --seed 200001 --count 300)
   add_test(NAME emu.unit.cpu_time_fuzz_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --seed 0)
-  set_tests_properties(emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
+  # With a bus model attached (cpu_time_bus_wait): both report every access.
+  add_test(NAME emu.unit.cpu_time_fuzz_bus
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 400001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_bus_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --seed 0)
+  set_tests_properties(emu.unit.cpu_time_fuzz_bus emu.unit.cpu_time_fuzz_bus_mapped
+    emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
     emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
     emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")

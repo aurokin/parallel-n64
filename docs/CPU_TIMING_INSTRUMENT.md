@@ -186,12 +186,22 @@ Every parameter is a number of PClock:
 | `uncached_rdram`, `uncached_rdram64` | 31, 34 | uncached RDRAM read, word and doubleword |
 | `uncached_rcp`, `uncached_pi`, `uncached_si` | 21, 216, 2961 | RCP register, cartridge and PIF reads |
 | `uncached_write_drain` | 15 | buffered store on the bus |
+| `icache_fill_open`, `dcache_fill_open`, `line_drain_open` | 44, 34, 27 | the same three without a page change, used while a bus model is attached (below) |
 | `load_interlock`, `store_busy`, `fpu_interlock` | 1, 1, 1 | the three one-cycle interlocks |
 | `mult`, `dmult`, `div`, `ddiv` | 4, 7, 36, 68 | multiply and divide |
 | `mtc0`, `cache_op` | 1, 5 | MTC0 and DMTC0; CACHE |
 | `fpu_add`, `fpu_mul_s`, `fpu_mul_d`, `fpu_div_s`, `fpu_div_d` | 2, 4, 7, 28, 57 | COP1 arithmetic; the divide costs are SQRT's too |
 | `fpu_convert`, `fpu_cvt_s_d`, `fpu_trivial` | 4, 1, 1 | conversions; CVT.S from D; a multi-cycle operation that ends early |
 | `exception_syscall`, `exception_other`, `exception_interrupt` | 4, 5, 5 | exception entry |
+
+**The bus.** `cpu_time_bus_wait` (`cpu_time_model.h`) is where a model of the
+RDRAM bus attaches: pages, refresh and the RCP's traffic. While it is set,
+the cost model charges an RDRAM access what it takes in an open page and adds
+what the function answers. It is called once for each access, with the kind,
+the address, the size and the machine time the access gets the bus. Nothing
+sets it yet, and the costs are then the ones in the table. `line_drain_open`
+is an estimate, to be fitted together with the bus model. The `low` and `high`
+tables leave the three `_open` costs alone.
 
 **Engines.** The pure interpreter reports every instruction to the model
 before running it. The block JIT works out what an instruction's

@@ -156,14 +156,14 @@ extern struct cpu_time_state cpu_time_state;
  * left clean. Returns zero, with only the slot and the fetch charged, if the
  * instruction is fetched uncached.
  * cpu_time_fetch: the fetch alone. Returns whether the line is cached.
- * cpu_time_access: a load or store that will succeed, given pipe.flags as
- * the instruction before it left them. Returns whether it was a store into
- * the data cache.
+ * cpu_time_access: the load or store `op`, which will succeed, given
+ * pipe.flags as the instruction before it left them. Returns whether it was
+ * a store into the data cache.
  * cpu_time_charge_fpu: a COP1 arithmetic instruction's latency.
  * cpu_time_code_line: whether code at `pc` is cached now, and its itag. */
 int cpu_time_enter(uint32_t pc, uint32_t op);
 int cpu_time_fetch_line(uint32_t pc);
-int cpu_time_access(uint32_t vaddr, int store, int dword);
+int cpu_time_access(uint32_t vaddr, uint32_t op, int store, int dword);
 void cpu_time_charge_fpu(uint32_t op);
 int cpu_time_code_line(uint32_t pc, uint32_t *tag);
 

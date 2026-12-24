@@ -1,8 +1,8 @@
 /* The CPU time switch (r4300/cpu_time_model.h): how PARALLEL_N64_CPU_TIME is
  * read, that the VR4300 cost model then drives COP0 Count on the pure
- * interpreter and on the block JIT alike, and that its state travels in the
- * optional PRCT savestate chunk while a state made without the switch still
- * loads.
+ * interpreter and on the block JIT alike, what it tells the function that
+ * models the bus, and that its state travels in the optional PRCT savestate
+ * chunk while a state made without the switch still loads.
  *
  * That the two engines charge every instruction alike is the fuzzer's
  * subject (emu.unit.cpu_time_fuzz_*); what each parameter stands for and
@@ -16,6 +16,7 @@
 #include "r4300/bjit/bjit.h"
 #include "r4300/cp0_private.h"
 #include "r4300/cpu_time_model.h"
+#include "r4300/interrupt.h"
 
 #define CODE 0x00001000u          /* starts an instruction cache line */
 #define DATA 0x80100000u          /* kseg0, cached */
@@ -330,6 +331,128 @@ static void test_c_field(void)
    configure(NULL);
 }
 
+/* ---- the bus ---------------------------------------------------------------- */
+struct bus_call { enum cpu_bus_access kind; uint32_t paddr, bytes; uint64_t at; };
+static struct bus_call calls[256];
+static size_t call_count;
+
+/* Each call gets another answer, so that a time that misses one shows. */
+static uint32_t bus_answer(size_t index) { return 5 + 3 * (uint32_t)index; }
+static uint32_t bus_logged(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead)
+{
+   if (call_count == sizeof(calls) / sizeof(calls[0]))
+      return 0;
+   calls[call_count].kind = kind;
+   calls[call_count].paddr = paddr;
+   calls[call_count].bytes = bytes;
+   calls[call_count].at = (uint64_t)master_clock_now() / 2 + ahead;   /* PClock */
+   return bus_answer(call_count++);
+}
+
+#define BUS_LINE (CODE + 0x40)       /* the instruction line that makes the accesses below */
+#define BUS_UNCACHED_CODE (CODE + 0x80)
+
+static void build_bus_program(struct mips_program *p)
+{
+   p->count = 0;
+   emit_li(p, V1, DATA);
+   emit_li(p, S0, UNCACHED);
+   emit_li(p, S1, 0xA0000000u + BUS_UNCACHED_CODE);
+   while (p->count < (BUS_LINE - CODE) / 4)
+      emit(p, mips_nop());
+   emit(p, mips_sw(R0, 0, V1));                 /* a miss that leaves its line dirty */
+   emit(p, mips_lw(T1, 0x2004, V1));            /* one that replaces that line */
+   emit(p, mips_lw(T0, 0x14, S0));
+   emit(p, mips_sb(R0, 0x19, S0));
+   emit(p, mips_sd(R0, 0x20, S0));
+   emit(p, mips_i(37, S0, T0, 0x2A));           /* LHU */
+   emit(p, mips_lw(T1, 0x2008, V1));            /* a hit */
+   emit(p, mips_nop());
+   emit(p, mips_i(34, S0, T0, 0x31));           /* LWL */
+   emit(p, mips_mfc0(T2, COP0_CONFIG));
+   emit(p, mips_i(0, S1, 0, 8));                /* JR */
+   while (p->count < (BUS_UNCACHED_CODE - CODE) / 4)
+      emit(p, mips_nop());
+   emit(p, mips_nop());
+   emit_stop(p);
+}
+
+static void test_bus(void)
+{
+   const uint32_t data = DATA & 0x1FFFFFFF;
+   /* In program order. `gap`: PClock from when the access before it is off
+    * the bus, that is its start, its cost in an open page and its answer. An
+    * access that found the buffer busy starts right there; one instruction
+    * lies between a read that has stalled and the access after it. */
+   const struct { enum cpu_bus_access kind; uint32_t paddr, bytes, cost; int gap; } expected[] = {
+      { CPU_BUS_ICACHE_FILL, BUS_LINE, 32, 44, -1 },
+      { CPU_BUS_DCACHE_FILL, data, 16, 34, 1 },
+      { CPU_BUS_DCACHE_FILL, data + 0x2000, 16, 34, 2 },   /* the store kept the cache busy a cycle */
+      { CPU_BUS_LINE_WRITE, data, 16, 27, 0 },
+      { CPU_BUS_READ, data + 0x14, 4, 31, 0 },
+      { CPU_BUS_WRITE, data + 0x19, 1, 15, 1 },
+      { CPU_BUS_WRITE, data + 0x20, 8, 15, 0 },
+      { CPU_BUS_READ, data + 0x2A, 2, 31, 0 },
+      { CPU_BUS_ICACHE_FILL, BUS_LINE + 0x20, 32, 44, 2 },   /* the hit and the NOP */
+      { CPU_BUS_READ, data + 0x30, 4, 31, 1 },
+      { CPU_BUS_READ, BUS_UNCACHED_CODE, 4, 31, 3 },
+      { CPU_BUS_READ, BUS_UNCACHED_CODE + 4, 4, 31, 1 },
+   };
+   const size_t count = sizeof(expected) / sizeof(expected[0]);
+   struct mips_program p;
+   uint32_t without[2];
+   size_t e, i, first;
+
+   build_bus_program(&p);
+   for (e = 0; e < 2; ++e)
+   {
+      const char *const engine = cpu_engine_names[engines[e]];
+      char name[96], detail[160] = "";
+      uint64_t waited = 0;
+      int ran, ok;
+
+      configure("1");
+      ran = cpu_harness_run(engines[e], p.words, p.count, CODE);
+      without[e] = cpu_harness_cp0(COP0_COUNT);
+
+      configure("1");
+      call_count = 0;
+      cpu_time_bus_wait = bus_logged;
+      ran = cpu_harness_run(engines[e], p.words, p.count, CODE) && ran;
+      cpu_time_bus_wait = NULL;
+
+      for (first = 0; first < call_count && calls[first].paddr != BUS_LINE; ++first)
+         ;
+      ok = ran && first + count <= call_count;
+      for (i = 0; ok && i < count; ++i)
+      {
+         const struct bus_call *const c = &calls[first + i], *const before = c - 1;
+
+         ok = c->kind == expected[i].kind && c->paddr == expected[i].paddr && c->bytes == expected[i].bytes;
+         if (ok && i)
+            ok = c->at == before->at + expected[i - 1].cost + bus_answer(first + i - 1) + (uint64_t)expected[i].gap;
+         if (!ok)
+            snprintf(detail, sizeof(detail), "access %u: kind %d, %08x, %u bytes, %d PClock after the last was done",
+                     (unsigned)i, (int)c->kind, (unsigned)c->paddr, (unsigned)c->bytes,
+                     i ? (int)(c->at - before->at - expected[i - 1].cost - bus_answer(first + i - 1)) : 0);
+      }
+      snprintf(name, sizeof(name), "%s: every RDRAM access is reported once, with its place and time", engine);
+      check(ok, name, detail);
+      for (i = 0; i < call_count; ++i)
+         waited += bus_answer(i);
+      snprintf(name, sizeof(name), "%s: the totals of the bus", engine);
+      check(cpu_time_totals.bus_accesses == call_count && cpu_time_totals.bus_wait == waited
+            && cpu_time_totals.bus_ahead > 0, name, "");
+
+      configure("1");
+      ran = cpu_harness_run(engines[e], p.words, p.count, CODE);
+      snprintf(name, sizeof(name), "%s: without the function the bus costs what it did", engine);
+      check(ran && cpu_harness_cp0(COP0_COUNT) == without[e] && !cpu_time_totals.bus_accesses, name, "");
+   }
+   check(without[0] == without[1], "both engines cost the bus program alike", "");
+   configure(NULL);
+}
+
 /* ---- the PRCT chunk --------------------------------------------------------- */
 enum resume { NONE, SAVE, LOAD };
 static enum resume mode;
@@ -486,6 +609,7 @@ int main(void)
    test_count();
    test_k0();
    test_c_field();
+   test_bus();
    test_savestate();
    return failures ? 1 : 0;
 }

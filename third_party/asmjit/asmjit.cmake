@@ -15,7 +15,7 @@ if(NOT TARGET emu_asmjit)
   # The unit tests are configured without a build type; an unoptimized asmjit
   # makes every test that generates code several times slower.
   target_compile_options(emu_asmjit PRIVATE -O2)
-  if(UNIX AND NOT APPLE)
+  if(UNIX AND NOT APPLE AND NOT ANDROID)
     target_link_libraries(emu_asmjit PUBLIC rt)
   endif()
 endif()

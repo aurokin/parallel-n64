@@ -70,3 +70,11 @@ and gave wrong DADD and divide results in 10 more. The block JIT, the default
 there, ended all 522 in the same state, RDRAM and picture as the pure
 interpreter and as x86-64. A stored `dynamic_recompiler` setting runs the block
 JIT (decision 3).
+
+## Amendment: the block JIT on Android (2026-12-24)
+
+Android's 64-bit builds have the block JIT and default to it. CI builds the CPU
+tests with the NDK and Android's C library and runs them on Linux on both
+processors. That does not show that Android lets an app use the JIT's
+executable memory. Until the block JIT has run on a device, arm64-v8a keeps
+`new_dynarec` as a choice beside it.

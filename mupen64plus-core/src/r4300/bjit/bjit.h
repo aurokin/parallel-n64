@@ -39,10 +39,11 @@
  * by name, and the R4300Emulator fallback (main.c), by mode.
  *
  * It is the block JIT where the build has a backend that generates code for
- * the host (BJIT_NATIVE_BACKEND): x86-64 Linux and Windows, and AArch64 Linux.
- * Elsewhere the block JIT runs its blocks through the interpreter
- * (bjit_none.c), so the default stays new_dynarec ("dynamic_recompiler",
- * Android arm64-v8a) where the build has it, else the cached interpreter. The
+ * the host (BJIT_NATIVE_BACKEND): x86-64 Linux and Windows, AArch64 Linux and
+ * 64-bit Android. Elsewhere the block JIT runs its blocks through the
+ * interpreter (bjit_none.c), so the default stays new_dynarec
+ * ("dynamic_recompiler") where a build has only that, else the cached
+ * interpreter. The
  * option values keep their names, so a saved config that names an engine keeps
  * it; one that names a recompiler the build does not have gets the default
  * (r4300_emumode_available). See docs/adr/0032. */

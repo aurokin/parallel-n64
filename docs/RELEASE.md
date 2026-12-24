@@ -2,7 +2,8 @@
 
 The Makefile builds three platforms: `unix` (the default on Linux; x86-64 is
 the tested configuration), `osx` and `win` (MinGW, for example
-`make platform=win64`). Android builds with `ndk-build` from `jni/`. There is
+`make platform=win64`). Android builds with `ndk-build` from `jni/`; CI builds
+it and runs the CPU tests built with the NDK, but it is not released. There is
 no separate release mode; `DEBUG=0` is the default.
 
 Publish every binary under GPLv3. The Mupen64Plus sources are "GPLv2 or any

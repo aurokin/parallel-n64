@@ -6,7 +6,7 @@ backend that generates code, and that flag makes the block JIT the default
 bjit_none.c runs block JIT blocks through the interpreter and keeps its old
 default. emu_unit_cpu_core_default_test is built once per flag set below
 (native, native_dynarec, dynarec, none); this checks that each platform gets
-the set its variant stands for. (dynarec is Android arm64-v8a, which
+the set its variant stands for. (native_dynarec is Android arm64-v8a, which
 jni/Android.mk builds; no Makefile platform has a dynamic recompiler.)
 Evaluates the Makefile only (make print-VAR); builds nothing.
 """

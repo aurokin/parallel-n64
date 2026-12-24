@@ -209,17 +209,19 @@ endif
 # The block JIT (r4300/bjit). The portable engine is always built; where no
 # host backend is, its blocks run through the interpreter. A backend is built
 # where it has been tested: x86-64 and AArch64 Linux natively, x86-64 Windows
-# (MinGW-w64) under wine. Where one is, the build sets BJIT_NATIVE_BACKEND,
-# which makes the block JIT the default CPU engine (r4300/bjit/bjit.h,
-# ADR-0032).
-# (platform is `win` on a Windows host and `win64` in the release cross-build.)
+# (MinGW-w64) under wine and on Windows, Android's 64-bit ABIs by the CPU tests
+# built with the NDK and run on Linux (tools/release/android_cpu_tests.sh), not
+# yet on a device. Where one is, the build sets BJIT_NATIVE_BACKEND, which makes
+# the block JIT the default CPU engine (r4300/bjit/bjit.h, ADR-0032).
+# (platform is `win` on a Windows host and `win64` in the release cross-build;
+# jni/Android.mk sets `android` and the ABI.)
 SOURCES_C += $(CORE_DIR)/src/r4300/bjit/bjit.c
-ifeq ($(platform)/$(ARCH),$(filter $(platform)/$(ARCH),unix/x86_64 win/x86_64 win64/x86_64))
+ifeq ($(platform)/$(ARCH),$(filter $(platform)/$(ARCH),unix/x86_64 win/x86_64 win64/x86_64 android/x86_64))
 	HAVE_ASMJIT := 1
 	BJIT_NATIVE_BACKEND := 1
 	SOURCES_CXX += $(CORE_DIR)/src/r4300/bjit/bjit_x64.cpp
 	ASMJIT_USER_SOURCES_CXX += $(CORE_DIR)/src/r4300/bjit/bjit_x64.cpp
-else ifeq ($(platform)/$(ARCH),unix/aarch64)
+else ifeq ($(platform)/$(ARCH),$(filter $(platform)/$(ARCH),unix/aarch64 android/arm64-v8a))
 	HAVE_ASMJIT := 1
 	BJIT_NATIVE_BACKEND := 1
 	SOURCES_CXX += $(CORE_DIR)/src/r4300/bjit/bjit_a64.cpp

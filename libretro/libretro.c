@@ -6,6 +6,8 @@
 #ifndef NO_LIBCO
 #include <libco.h>
 #endif
+#include <compat/fopen_utf8.h>
+#include <file/file_path.h>
 
 #include "api/m64p_frontend.h"
 #include "plugin/plugin.h"
@@ -321,13 +323,6 @@ static bool emu_step_load_data()
 {
    const char *dir;
    bool loaded = false;
-   char slash;
-
-   #if defined(_WIN32)
-      slash = '\\';
-   #else
-      slash = '/';
-   #endif
 
    if(CoreStartup(FRONTEND_API_VERSION, ".", ".", "Core", n64DebugCallback, 0, 0) && log_cb)
        log_cb(RETRO_LOG_ERROR, "mupen64plus: Failed to initialize core\n");
@@ -367,7 +362,7 @@ static bool emu_step_load_data()
    if (disk_data != NULL && disk_size != 0)
    {
       /* 64DD Disk loading */
-      char disk_ipl_path[256];
+      char disk_ipl_path[4096];
       FILE *fPtr;
       long romlength = 0;
       uint8_t* ipl_data = NULL;
@@ -394,12 +389,13 @@ static bool emu_step_load_data()
       disk_data = NULL;
 
       /* 64DD IPL LOAD - assumes "64DD_IPL.bin" is in system folder */
-      sprintf(disk_ipl_path, "%s%c64DD_IPL.bin", dir, slash);
+      fill_pathname_join(disk_ipl_path, dir, "64DD_IPL.bin", sizeof(disk_ipl_path));
 
       if (log_cb)
          log_cb(RETRO_LOG_INFO, "64DD_IPL.bin path: %s\n", disk_ipl_path);
 
-      fPtr = fopen(disk_ipl_path, "rb");
+      /* The frontend gives the folder in UTF-8 on every system. */
+      fPtr = (FILE*)fopen_utf8(disk_ipl_path, "rb");
       if (fPtr == NULL)
       {
          if (log_cb)

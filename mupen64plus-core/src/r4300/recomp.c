@@ -708,8 +708,8 @@ static void RTLB(void)
 
 static void (*const recomp_cop0[32])(void) =
 {
-   RMFC0, RDMFC0, RSV, RSV, RMTC0, RMTC0, RSV, RSV,
-   RSV  , RSV, RSV, RSV, RSV  , RSV, RSV, RSV,
+   RMFC0, RDMFC0, RNOP, RSV, RMTC0, RMTC0, RNOP, RSV, /* CFC0 and CTC0 do nothing, */
+   RNOP , RSV, RSV, RSV, RSV  , RSV, RSV, RSV, /* nor does BC0 */
    RTLB , RTLB, RTLB, RTLB, RTLB , RTLB, RTLB, RTLB,
    RTLB , RTLB, RTLB, RTLB, RTLB , RTLB, RTLB, RTLB
 };

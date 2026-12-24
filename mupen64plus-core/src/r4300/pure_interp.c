@@ -588,6 +588,11 @@ void InterpretOpcode(void)
 		case 4:
 		case 5: /* DMTC0: MTC0 writes all 64 bits already. */
 			MTC0(op); break;
+		case 2: /* CFC0, CTC0 and BC0 do nothing (n64-systemtest "COP0 */
+		case 6: /* CFC0/CTC0/BC0 are recognised (no RI)"). */
+		case 8:
+			NOP(0);
+			break;
 		case 16: case 17: case 18: case 19:
 		case 20: case 21: case 22: case 23:
 		case 24: case 25: case 26: case 27:

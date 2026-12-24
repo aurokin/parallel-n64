@@ -672,6 +672,9 @@ class RunnerContract(unittest.TestCase):
         for drawn in ([other, listed], [passed, other], [listed]):   # the last one stopped early
             self.assertEqual(runner.classify("fail", known, {**screen, "cells": drawn}), "fail", drawn)
         self.assertEqual(runner.classify("pass", known, {**screen, "cells": [passed]}), "fixed")
+        known = {"observed": {"differing_pixels": 136}}
+        self.assertEqual(runner.classify("fail", known, {"differing_pixels": 136, "width": 640}), "known-fail")
+        self.assertEqual(runner.classify("fail", known, {"differing_pixels": 137, "width": 640}), "fail")
         for verdict in ("error", "incomplete", "wrong-engine"):
             self.assertEqual(runner.classify(verdict, {"reason": "old failure"}, {}), "fail")
 
@@ -720,6 +723,10 @@ class RunnerContract(unittest.TestCase):
         self.manifest.write_text(json.dumps(manifest))
         result, records = self.run_runner("reported", "dillon.bad")
         self.assertEqual((result.returncode, records["dillon.bad"]["outcome"]), (0, "reported"),
+                         result.stdout + result.stderr)
+        # Report-only does not cover a run that measured nothing.
+        result, records = self.run_runner("reported-wrong", "dillon.wrongengine")
+        self.assertEqual((result.returncode, records["dillon.wrongengine"]["outcome"]), (1, "fail"),
                          result.stdout + result.stderr)
         next(t for t in manifest["tests"] if t["id"] == "dillon.bad")["gating"] = True
         self.manifest.write_text(json.dumps(manifest))

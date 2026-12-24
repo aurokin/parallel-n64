@@ -270,14 +270,14 @@ the pure interpreter's in the same RSP and timing, unless explained.
 | `fixed` | a listed known failure now passes; remove its entry | 4 (stale) |
 | `improved` | an expected sub-test failure now passes; update the expectation | 4 (stale) |
 | `message-changed` | expected sub-test failures fail with other messages; update the expectation | 4 (stale) |
-| `reported` | any failure in a suite marked `"gating": false` | 0 |
+| `reported` | a test or suite marked `"gating": false` ran to its end with a result that is not the expected one; a crash, an unfinished test or a wrong engine, RSP, timing or option is a `fail` there too | 0 |
 | `captured` | the ROM shows its result only on screen; the bundle and its capture are kept for a person to judge | 0 |
 | skipped | the ROM is not staged | 77 if nothing ran; never a pass |
 
 Exit 4 means nothing gating failed but a gating suite's expectation no longer
 matches; the ctest wrapper fails with "stale" until it is updated, so
 expectations cannot rot. A `"gating": false` suite gets the same comparison
-and report but never changes the exit status.
+and report; its results do not change the exit status, only a run that has none does.
 
 A `known_failures` entry is a whole-ROM waiver. It names the test, the
 conditions it covers as `<engine>/<rsp>` patterns (`"*"` for all,
@@ -289,7 +289,9 @@ ROM's reference is wrong and the ROM is never expected to pass, e.g. krom's
 EverDrive64 Status value) or `emulator` (a core defect expected to be fixed);
 without `cause` the fault is not established. `cells` lists the positions of
 the FAIL cells a krom ROM is known to draw: any other set, or a cell of the
-reference that was not drawn, is a new failure, which a waiver for the whole ROM would hide. Sub-test ROMs never take a
+reference that was not drawn, is a new failure, which a waiver for the whole ROM would hide. `observed`
+does the same for a ROM compared as a picture: values of the record (`differing_pixels`,
+`difference_box`) that must be the listed ones. Sub-test ROMs never take a
 whole-ROM waiver. Passing and known-failing bundles are deleted; failing
 bundles keep the capture, end state and logs.
 

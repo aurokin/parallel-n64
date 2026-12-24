@@ -184,6 +184,8 @@ def classify(verdict_status: str, known: dict[str, Any] | None, observed: dict[s
         if len(drawn) != observed.get("reference_pass_cells", 0) + observed.get("reference_fail_cells", 0) \
                 or cells != [[x, y] for x, y, text in drawn if text == "FAIL"]:
             return "fail"
+    if verdict_status == "fail" and any(observed.get(k) != v for k, v in known.get("observed", {}).items()):
+        return "fail"
     return "fixed" if verdict_status == "pass" else "known-fail"
 
 
@@ -330,7 +332,9 @@ def run_one(test: dict[str, Any], suite: dict[str, Any], rom: Path, ctx: rs.RunC
         result["expectation"] = comparison
     else:
         result["outcome"] = classify(result["verdict"], known, result["observed"])
-    if result["outcome"] == "fail" and not gating(test, suite):
+    # Report-only covers what a ROM found, not a ROM that never got there: a crash,
+    # an unfinished test or a run on the wrong core settings measured nothing.
+    if result["outcome"] == "fail" and result["verdict"] in ("pass", "fail") and not gating(test, suite):
         result["outcome"] = "reported"
     if known and suite["decoder"] not in SUBTEST_DECODERS:
         result["known_failure"] = known["reason"]

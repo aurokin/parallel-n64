@@ -256,13 +256,15 @@ struct bjit_env
 
    /* For the end of a branch done inline (inline_tail nonzero): Count and
     * its lazy base, the next event, the delay-slot exception marker, the
-    * Count units per instruction, and the function that takes an event. */
+    * Count units per instruction, and the function that takes an event. It
+    * returns the code of the block at the new PC, or NULL to leave to the
+    * dispatcher. */
    int inline_tail;
    uint32_t *count, *last_addr, *next_interrupt, *skip_jump;
    const unsigned *count_per_op;
    unsigned count_shift;    /* count_charge(): when not 0, the tail carries */
    unsigned *count_rest;    /* what the shift drops here */
-   void (*interrupt)(void);
+   void *(*event)(void);
    /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
    struct bjit_chain_entry *chain;
 

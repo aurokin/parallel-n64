@@ -215,6 +215,27 @@ static void high_physical_case(enum cpu_engine e)
    check(e, "physical 0x80000000: a load reads", cpu_harness_gpr(S0), 0);
 }
 
+/* The last page of the address space can be mapped and stored to like any
+ * other. The cached interpreter used to look for code to drop from there on
+ * without an end. */
+static void last_page_case(enum cpu_engine e)
+{
+   struct mips_program p;
+   p.count = 0;
+   write_entry(&p, 3, 0, 1u, (0x200u << 6) | 7u, 0xFFFFE000u);
+   emit_li(&p, T1, 0xFFFFF000u);
+   emit_li(&p, T3, 0x1234);
+   emit(&p, mips_sw(T3, 0x7F8, T1));
+   emit(&p, mips_sw(T3, 0x7FC, T1));
+   emit_stop(&p);
+   if (!cpu_harness_run(e, p.words, p.count, CODE)) {
+      printf("FAIL %-18s stores to the last page: did not stop\n", cpu_engine_names[e]);
+      failures++;
+      return;
+   }
+   check(e, "stores to the last page", cpu_harness_read_word(0x2007F8) + cpu_harness_read_word(0x2007FC), 2 * 0x1234);
+}
+
 int main(void)
 {
    enum cpu_engine e;
@@ -232,6 +253,7 @@ int main(void)
       mod_case(e);
       high_physical_case(e);
       unaligned_large_page_case(e);
+      last_page_case(e);
    }
    return failures ? 1 : 0;
 }

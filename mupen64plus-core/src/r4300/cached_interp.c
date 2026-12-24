@@ -839,8 +839,9 @@ void free_blocks(void)
 void invalidate_cached_interp_code(uint32_t address, size_t size)
 {
    size_t i;
-   uint32_t addr;
-   uint32_t addr_max;
+   /* 64 bits, or a store to the last page would wrap to 0 and never end. */
+   uint64_t addr;
+   uint64_t addr_max;
 
    if (size == 0)
    {
@@ -850,7 +851,7 @@ void invalidate_cached_interp_code(uint32_t address, size_t size)
    else
    {
       /* invalidate blocks (if necessary) */
-      addr_max = address+size;
+      addr_max = (uint64_t)address + size;
 
       for(addr = address; addr < addr_max; addr += 4)
       {
@@ -863,14 +864,14 @@ void invalidate_cached_interp_code(uint32_t address, size_t size)
             {
                invalid_code[i] = 1;
                /* go directly to next i */
-               addr &= ~0xfff;
+               addr &= ~UINT64_C(0xfff);
                addr |= 0xffc;
             }
          }
          else
          {
             /* go directly to next i */
-            addr &= ~0xfff;
+            addr &= ~UINT64_C(0xfff);
             addr |= 0xffc;
          }
       }

@@ -77,5 +77,11 @@ static inline int data_address_error(uint64_t vaddr, uint32_t align_mask, int st
    return raise_data_address_error(vaddr, align_mask, store);
 }
 
+/* After an exception in the delay slot of a branch that itself stood in a
+ * taken branch's slot: the slot is not behind the branch, so EPC, taken from
+ * the slot's address, moves to the branch. Under EXL (in `status_before`, the
+ * Status before the slot) the exception left EPC alone. */
+void exception_in_moved_slot(uint32_t branch, uint32_t slot, uint32_t status_before);
+
 #endif /* M64P_R4300_EXCEPTION_H */
 

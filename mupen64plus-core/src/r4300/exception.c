@@ -244,6 +244,15 @@ int raise_data_address_error(uint64_t vaddr, uint32_t align_mask, int store)
    return 1;
 }
 
+void exception_in_moved_slot(uint32_t branch, uint32_t slot, uint32_t status_before)
+{
+   if ((status_before & CP0_STATUS_EXL) || !(g_cp0_regs[CP0_STATUS_REG] & CP0_STATUS_EXL) || !(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_BD)
+         || g_cp0_regs[CP0_EPC_REG] != slot - 4)
+      return;
+   g_cp0_regs[CP0_EPC_REG] = branch;
+   g_cp0_regs_hi[CP0_EPC_REG] = cp0_upper_half_of(CP0_EPC_REG, branch);
+}
+
 void exception_general(void)
 {
    idle_yield_disturbed = 1;

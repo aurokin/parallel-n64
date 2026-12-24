@@ -93,6 +93,74 @@ static int skip_idle_turns(void)
    return 1;
 }
 
+/* As in pure_interp.c: the address of the instruction after the running
+ * branch's delay slot, and a branch that stands in the slot of another one,
+ * left for the first one to finish. A branch reads its operands through PC, so
+ * the one in a slot runs from a copy whose address is the one in front of its
+ * real slot. */
+static uint32_t after_slot;
+static struct precomp_instr moved_branch;
+static struct { uint32_t address, slot, next; int waiting, runs_slot; } slot_branch;
+
+static int enter_branch_in_slot(int cop1)
+{
+   if (cop1 && check_cop1_unusable())
+      return 1;
+   cp0_update_count();
+   slot_branch.address = PC->addr;
+   slot_branch.slot = after_slot;
+   slot_branch.waiting = 1;
+   moved_branch = *PC;
+   moved_branch.addr = after_slot - 4;
+   PC = &moved_branch;
+   last_addr = PC->addr;
+   g_dev.r4300.delay_slot = 0;
+   return 0;
+}
+
+static void finish_branches_in_slots(void)
+{
+   unsigned chain = 0;
+
+   while (slot_branch.waiting)
+   {
+      const uint32_t address = slot_branch.address, slot = slot_branch.slot, next = slot_branch.next;
+      const uint32_t status_before = g_cp0_regs[CP0_STATUS_REG];
+
+      slot_branch.waiting = 0;
+      if (slot_branch.runs_slot)
+      {
+         if (++chain > 8 && (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
+         {
+            jump_to(address);
+            return;
+         }
+         after_slot = next;
+         g_dev.r4300.delay_slot = 1;
+         jump_to(slot);   /* a fetch that faults raises its exception here */
+         if (!skip_jump)
+            PC->ops();
+         cp0_update_count();
+         if (skip_jump)
+         {
+            g_dev.r4300.delay_slot = 0;
+            exception_in_moved_slot(address, slot, status_before);
+         }
+         else if (g_dev.r4300.delay_slot)
+         {
+            g_dev.r4300.delay_slot = 0;
+            jump_to(next);
+         }
+      }
+      else
+      {
+         PC->addr = next;   /* of moved_branch */
+         cp0_update_count();
+         jump_to(next);
+      }
+   }
+}
+
 #define PCADDR PC->addr
 #define ADD_TO_PC(x) PC += x;
 #define DECLARE_INSTRUCTION(name) static void name(void)
@@ -100,27 +168,39 @@ static int skip_idle_turns(void)
 #define DECLARE_JUMP(name, destination, condition, link, likely, cop1) \
    static void name(void) \
    { \
+      const int in_slot = g_dev.r4300.delay_slot; \
+      const int refused = in_slot && enter_branch_in_slot(cop1); \
       const int take_jump = (condition); \
       const uint32_t jump_target = (destination); \
       int64_t *link_register = (link); \
-      if (cop1 && check_cop1_unusable()) return; \
+      if (refused || (cop1 && check_cop1_unusable())) return; \
       if (link_register != &reg[0]) \
       { \
          *link_register = SE32(PC->addr + 8); \
       } \
+      if (in_slot) \
+      { \
+         slot_branch.runs_slot = !likely || take_jump; \
+         slot_branch.next = take_jump ? jump_target : PC->addr + 8; \
+         return; \
+      } \
       if (!likely || take_jump) \
       { \
+         int slot_jumped; \
+         after_slot = take_jump ? jump_target : PC->addr + 8; \
          PC++; \
          g_dev.r4300.delay_slot=1; \
          UPDATE_DEBUGGER(); \
          PC->ops(); \
          cp0_update_count(); \
+         slot_jumped = !g_dev.r4300.delay_slot; \
          g_dev.r4300.delay_slot=0; \
+         if (slot_jumped) finish_branches_in_slots(); \
          if (!skip_jump && invalid_code[actual->start>>12]) \
          { \
-            jump_to(take_jump ? jump_target : PC->addr); \
+            jump_to(take_jump && !slot_jumped ? jump_target : PC->addr); \
          } \
-         else if (take_jump && !skip_jump) \
+         else if (take_jump && !skip_jump && !slot_jumped) \
          { \
             if (jump_target & 3) { jump_to(jump_target); } \
             else PC=actual->block+((jump_target-actual->start)>>2); \
@@ -136,24 +216,36 @@ static int skip_idle_turns(void)
    } \
    static void name##_OUT(void) \
    { \
+      const int in_slot = g_dev.r4300.delay_slot; \
+      const int refused = in_slot && enter_branch_in_slot(cop1); \
       const int take_jump = (condition); \
       const uint32_t jump_target = (destination); \
       int64_t *link_register = (link); \
-      if (cop1 && check_cop1_unusable()) return; \
-      if (take_jump && idle_over_page_end(jump_target) && skip_idle_turns()) return; \
+      if (refused || (cop1 && check_cop1_unusable())) return; \
+      if (take_jump && !in_slot && idle_over_page_end(jump_target) && skip_idle_turns()) return; \
       if (link_register != &reg[0]) \
       { \
          *link_register = SE32(PC->addr + 8); \
       } \
+      if (in_slot) \
+      { \
+         slot_branch.runs_slot = !likely || take_jump; \
+         slot_branch.next = take_jump ? jump_target : PC->addr + 8; \
+         return; \
+      } \
       if (!likely || take_jump) \
       { \
+         int slot_jumped; \
+         after_slot = take_jump ? jump_target : PC->addr + 8; \
          PC++; \
          g_dev.r4300.delay_slot=1; \
          UPDATE_DEBUGGER(); \
          PC->ops(); \
          cp0_update_count(); \
+         slot_jumped = !g_dev.r4300.delay_slot; \
          g_dev.r4300.delay_slot=0; \
-         if (take_jump && !skip_jump) \
+         if (slot_jumped) finish_branches_in_slots(); \
+         if (take_jump && !skip_jump && !slot_jumped) \
          { \
             jump_to(jump_target); \
          } \
@@ -174,7 +266,7 @@ static int skip_idle_turns(void)
    { \
       const int take_jump = (condition); \
       if (cop1 && check_cop1_unusable()) return; \
-      if (!take_jump || !skip_idle_turns()) name(); \
+      if (!take_jump || g_dev.r4300.delay_slot || !skip_idle_turns()) name(); \
    }
 
 /* Physical 4 KiB frame of page index `page` (address >> 12); kseg0 and kseg1
@@ -250,8 +342,9 @@ static void FIN_BLOCK(void)
       {
          PC->ops();
          /* Nor when the slot itself raised one: PC is at the vector, and
-          * Count, already up to date there, would count from it to here. */
-         if (!skip_jump)
+          * Count, already up to date there, would count from it to here. A
+          * branch in the slot (enter_branch_in_slot) has set PC as well. */
+         if (!skip_jump && g_dev.r4300.delay_slot)
          {
             actual = blk;
             PC = inst+1;

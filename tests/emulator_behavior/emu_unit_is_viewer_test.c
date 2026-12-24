@@ -26,13 +26,11 @@ void DebugMessage(int level, const char *message, ...)
 }
 
 void cp0_update_count(void) {}
-void add_interrupt_event(int type, unsigned int delay)
+void schedule_event(int type, mclock_t delay)
 {
-    assert(type == PI_INT && delay == PI_IO_WRITE_LEGACY_COUNT);
+    assert(type == PI_INT && delay == mclock_from_rcp(PI_IO_WRITE_CYCLES));
     ++io_events;
 }
-/* Device time's call; it is off here. */
-void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; assert(!"device time is off"); }
 int validate_pi_request(struct pi_controller *pi)
 {
     return !(pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY));

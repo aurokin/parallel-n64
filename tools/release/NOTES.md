@@ -23,6 +23,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the end of its cartridge there and each such load took 11 seconds. Of 874 game files
   we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
   Nagano 64) does the same, once a run.
+- **Homebrew made with libdragon** no longer freezes at full speed when it starts a
+  transfer from the cartridge right after writing to the cartridge. We saw this only
+  in libdragon's own test program, never in a game.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
@@ -139,10 +142,6 @@ speed. None stopped there that did not also stop in 0.2.0.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Without one, which is the default, it runs.
-- **Homebrew made with libdragon** may freeze at full speed when it starts a transfer
-  from the cartridge right after writing to the cartridge: the picture stands still.
-  So far this was seen only in libdragon's own test program, in 0.2.0 and 0.3.0 too; no
-  game was tried. With **Game Speed** set to N64 speed, that program runs to its end.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

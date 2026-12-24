@@ -151,6 +151,8 @@ void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words,
 }
 
 static uint8_t harness_eeprom[0x200], harness_sram[0x8000], harness_flash[0x20000];
+/* The save memories last as long as the process: nothing to write back. */
+static void keep_in_memory(void *unused) { (void)unused; }
 static int64_t seeded_gpr[32];
 static uint32_t seeded_cp0[32];
 static uint32_t seeded_cp0_mask;
@@ -543,9 +545,9 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
          whole_rom ? whole_rom : harness_rom, whole_rom ? whole_rom_size : HARNESS_ROM_SIZE,
-         NULL, NULL, harness_flash, NULL, NULL, harness_sram,
+         NULL, keep_in_memory, harness_flash, NULL, keep_in_memory, harness_sram,
          harness_rdram, CPU_HARNESS_RDRAM_SIZE,
-         NULL, NULL, harness_eeprom, sizeof(harness_eeprom), 0x8000,
+         NULL, keep_in_memory, harness_eeprom, sizeof(harness_eeprom), 0x8000,
          NULL, NULL, 0,
          vi_clock_from_tv_standard(SYSTEM_NTSC), 60,
          NULL, 0, NULL, 0);

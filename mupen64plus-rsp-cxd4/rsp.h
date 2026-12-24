@@ -110,7 +110,7 @@ typedef struct {
     p_func CheckInterrupts;
     p_func ProcessDList;
     p_func ProcessAList;
-    p_func ProcessRdpList;
+    void (*WriteDpc)(u32 reg, u32 value); /* DPC_START is register 0 */
     p_func ShowCFB;
 
     /* Called before an SP DMA writes [address, address + length) of RDRAM;

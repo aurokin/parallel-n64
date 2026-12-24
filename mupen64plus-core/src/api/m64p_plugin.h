@@ -67,7 +67,8 @@ typedef struct {
     void (*CheckInterrupts)(void);
     void (*ProcessDlistList)(void);
     void (*ProcessAlistList)(void);
-    void (*ProcessRdpList)(void);
+    /* Microcode writes the DPC register with this number (START is 0). */
+    void (*WriteDpc)(uint32_t reg, uint32_t value);
     void (*ShowCFB)(void);
 
     /* Called before an RSP DMA writes [address, address + length) of RDRAM

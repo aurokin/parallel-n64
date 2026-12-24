@@ -79,6 +79,8 @@ pu32 CR[NUMBER_OF_CP0_REGISTERS];
 u8 conf[32];
 
 int MF_SP_STATUS_TIMEOUT;
+unsigned cxd4_frozen_polls;
+#define DPC_STATUS_FREEZE 0x00000002ul
 
 void SP_CP0_MF(unsigned int rt, unsigned int rd)
 {
@@ -105,6 +107,11 @@ void SP_CP0_MF(unsigned int rt, unsigned int rd)
 #endif
         return;
     }
+    /* DPC_CURRENT or DPC_STATUS: the task waits for the RDP, which only the CPU
+     * can unfreeze (RSP_TASK_NEEDS_RDP). */
+    if ((rd == 0xA || rd == 0xB) && (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_FREEZE)
+            && ++cxd4_frozen_polls >= RSP_FROZEN_POLLS)
+        GET_RCP_REG(SP_STATUS_REG) |= SP_STATUS_HALT;
 #ifdef WAIT_FOR_CPU_HOST
     if (rd == 0x4) {
         MFC0_count[rt] += 1;
@@ -200,72 +207,18 @@ static void MT_SP_RESERVED(unsigned int rt)
     GET_RCP_REG(SP_SEMAPHORE_REG) = source;
     return;
 }
-/*
- * The command addresses keep bits 23:3. A START write is held (START_VALID,
- * DPC_STATUS bit 10) and ignored while one is already held; the next END
- * write makes it the read position. END is consumed at once, so END_VALID
- * never shows.
- */
-#define DPC_ADDRESS_MASK        0x00FFFFF8ul
-#define DPC_STATUS_FREEZE      0x00000002ul
-#define DPC_STATUS_START_VALID  0x00000400ul
+/* The core has the DPC registers for both processors (rdp_core.c). */
 static void MT_CMD_START(unsigned int rt)
 {
-    if (GET_RCP_REG(DPC_BUFBUSY_REG)) /* lock hazards not implemented */
-        message("MTC0\nCMD_START");
-    if (!(GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_START_VALID))
-        GET_RCP_REG(DPC_START_REG) = SR[rt] & DPC_ADDRESS_MASK;
-    GET_RCP_REG(DPC_STATUS_REG) |= DPC_STATUS_START_VALID;
-    return;
+    GET_RSP_INFO(WriteDpc)(0, SR[rt]);
 }
 static void MT_CMD_END(unsigned int rt)
 {
-    if (GET_RCP_REG(DPC_BUFBUSY_REG))
-        message("MTC0\nCMD_END"); /* This is just CA-related. */
-    GET_RCP_REG(DPC_END_REG) = SR[rt] & DPC_ADDRESS_MASK;
-    if (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_START_VALID) {
-        GET_RCP_REG(DPC_CURRENT_REG) = GET_RCP_REG(DPC_START_REG);
-        GET_RCP_REG(DPC_STATUS_REG) &= ~DPC_STATUS_START_VALID;
-    }
-    if (cxd4_budgeted && (GET_RCP_REG(DPC_STATUS_REG) & DPC_STATUS_FREEZE))
-        return;
-    if (GET_RSP_INFO(ProcessRdpList) == NULL) /* zilmar GFX #1.2 */
-        return;
-    GET_RSP_INFO(ProcessRdpList)();
-    return;
+    GET_RSP_INFO(WriteDpc)(1, SR[rt]);
 }
 static void MT_CMD_STATUS(unsigned int rt)
 {
-    pu32 DPC_STATUS_REG;
-
-    if (SR[rt] & 0xFFFFFD80ul) /* unsupported or reserved bits */
-        message("MTC0\nCMD_STATUS");
-    DPC_STATUS_REG = GET_RSP_INFO(DPC_STATUS_REG);
-
-    *DPC_STATUS_REG &= ~(!!(SR[rt] & 0x00000001) << 0);
-    *DPC_STATUS_REG |=  (!!(SR[rt] & 0x00000002) << 0);
-    if (SR[rt] & 0x00000004) {
-        u32 was_frozen = *DPC_STATUS_REG & DPC_STATUS_FREEZE;
-        *DPC_STATUS_REG &= ~DPC_STATUS_FREEZE;
-        if (cxd4_budgeted && was_frozen && GET_RCP_REG(DPC_CURRENT_REG) < GET_RCP_REG(DPC_END_REG)
-                && GET_RSP_INFO(ProcessRdpList))
-            GET_RSP_INFO(ProcessRdpList)();
-    }
-    *DPC_STATUS_REG |=  (!!(SR[rt] & 0x00000008) << 1);
-    *DPC_STATUS_REG &= ~(!!(SR[rt] & 0x00000010) << 2);
-    *DPC_STATUS_REG |=  (!!(SR[rt] & 0x00000020) << 2);
-/* Some NUS-CIC-6105 SP tasks try to clear some DPC cycle timers. */
-    GET_RCP_REG(DPC_TMEM_REG)     &= !(SR[rt] & 0x00000040) ? ~0u : 0u;
- /* GET_RCP_REG(DPC_PIPEBUSY_REG) &= !(SR[rt] & 0x00000080) ? ~0u : 0u; */
- /* GET_RCP_REG(DPC_BUFBUSY_REG)  &= !(SR[rt] & 0x00000100) ? ~0u : 0u; */
-    GET_RCP_REG(DPC_CLOCK_REG)    &= !(SR[rt] & 0x00000200) ? ~0u : 0u;
-    return;
-}
-static void MT_CMD_CLOCK(unsigned int rt)
-{
-    message("MTC0\nCMD_CLOCK"); /* read-only?? */
-    GET_RCP_REG(DPC_CLOCK_REG) = SR[rt];
-    return; /* Appendix says this is RW; elsewhere it says R. */
+    GET_RSP_INFO(WriteDpc)(3, SR[rt]);
 }
 static void MT_READ_ONLY(unsigned int rt)
 {
@@ -281,7 +234,7 @@ static void (*SP_CP0_MT[NUMBER_OF_CP0_REGISTERS])(unsigned int) = {
 MT_DMA_CACHE       ,MT_DMA_DRAM        ,MT_DMA_READ_LENGTH ,MT_DMA_WRITE_LENGTH,
 MT_SP_STATUS       ,MT_READ_ONLY       ,MT_READ_ONLY       ,MT_SP_RESERVED,
 MT_CMD_START       ,MT_CMD_END         ,MT_READ_ONLY       ,MT_CMD_STATUS,
-MT_CMD_CLOCK       ,MT_READ_ONLY       ,MT_READ_ONLY       ,MT_READ_ONLY
+MT_READ_ONLY       ,MT_READ_ONLY       ,MT_READ_ONLY       ,MT_READ_ONLY
 };
 
 /* An SP DMA stays inside the 4 KiB bank (DMEM or IMEM) that bit 12 of the
@@ -1172,6 +1125,7 @@ static INLINE void COP0(u32 inst)
         SP_CP0_MF(rt, rd);
         break;
     case 004:
+        cxd4_frozen_polls = 0;
         SP_CP0_MT[rd % NUMBER_OF_CP0_REGISTERS](rt);
         break;
     default:

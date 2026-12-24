@@ -37,7 +37,7 @@ tlb tlb_e[32];
 
 static struct precomp_instr current;
 static unsigned exceptions, runs;
-static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE, YIELD_ONCE, ENDLESS } task;
+static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE, YIELD_ONCE, ENDLESS, WAITS_FOR_RDP, HOLDS_LIST } task;
 
 static int full_sync; /* The task's drawing ends in this run. */
 static unsigned warnings;
@@ -86,18 +86,37 @@ static unsigned int CALL run_task(unsigned int cycles)
     last_budget = cycles;
     if (task == ENDLESS)
         return RSP_TASK_SPENT;
+    if (task == WAITS_FOR_RDP && (g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE))
+        return RSP_TASK_NEEDS_RDP;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
-    if (full_sync)
+    if (task == HOLDS_LIST)
+    {
+        rsp_write_dpc(DPC_START_REG, 0x100);
+        rsp_write_dpc(DPC_END_REG, 0x200);
+    }
+    else if (full_sync && g_dev.dp.device_time)
+        rdp_time_sync_full();
+    else if (full_sync)
         g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
     if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
     else if (task != INCOMPLETE && !(task == YIELD_ONCE && runs == 1))
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT | SP_STATUS_BROKE | SP_STATUS_TASKDONE;
     if (task == SOFTWARE_IRQ || task == SELF_HALT_IRQ ||
-        (task == COMPLETE && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
+        ((task == COMPLETE || task == WAITS_FOR_RDP) && (sp->regs[SP_STATUS_REG] & SP_STATUS_INTR_BREAK)))
         g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_SP;
     return 0;
+}
+
+/* The renderer reads a list that ends in a Sync Full. */
+static void read_list(void)
+{
+    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = g_dev.dp.dpc_regs[DPC_END_REG];
+    if (g_dev.dp.device_time)
+        rdp_time_sync_full();
+    else
+        g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
 }
 
 static void run_slice(unsigned budget) { run_task(budget); }
@@ -325,6 +344,55 @@ static void start_graphics(int timeslice, uint32_t flags)
     write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
 }
 
+/* With RDP time and no slice, a graphics task starts while the last picture's
+ * DP interrupt still waits for the CPU. That interrupt stays up, and a Sync
+ * Full in the new task gets one of its own. */
+static void check_unacknowledged_dp_interrupt(void)
+{
+    for (int floor = 0; floor < 2; ++floor)
+        for (int sync = 0; sync < 2; ++sync) {
+            reset();
+            ROM_PARAMS.rdp_field_floor = floor;
+            g_dev.dp.device_time = 1;
+            full_sync = sync;
+            g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
+            start_graphics(0, 0);
+            assert(runs == 1 && dp_raised());
+            assert(has_interrupt_event(DP_INT) == sync);
+            assert(has_interrupt_event(RDP_FLOOR_INT) == (floor && !sync));
+            if (!sync)
+                continue;
+            assert(get_event(DP_INT) == 100 + (floor ? FIELD : 0));
+            g_dev.r4300.mi.regs[MI_INTR_REG] &= ~MI_INTR_DP; /* the CPU takes the first */
+            while (get_next_event_type() != DP_INT)
+                remove_event(get_next_event_type());
+            fire(DP_INT);
+            assert(dp_raised() && !has_interrupt_event(DP_INT));
+        }
+
+    /* The same for a list that waited behind a freeze: the write that ends the
+     * freeze has it read. */
+    for (int older = 0; older < 2; ++older) {
+        const int floor = !older;
+
+        reset();
+        ROM_PARAMS.rdp_field_floor = floor;
+        init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+        gfx.processRDPList = read_list;
+        g_dev.dp.device_time = 1;
+        g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+        task = HOLDS_LIST;
+        start_graphics(0, 0);
+        assert(runs == 1 && !dp_raised() && !has_interrupt_event(DP_INT));
+        if (older)
+            g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
+        g_cp0_regs[CP0_COUNT_REG] = 1100;
+        write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+        assert(dp_raised() == older && get_event(DP_INT) == 1100 + (floor ? FIELD : 0));
+        assert(!has_interrupt_event(RDP_FLOOR_INT));
+    }
+}
+
 /* When a graphics task's DP interrupt comes, with and without the title-wide
  * minimum of one video field (ROM_PARAMS.rdp_field_floor). */
 static void check_field_floor(void)
@@ -396,11 +464,25 @@ static void check_field_floor(void)
     assert(get_event(RDP_FLOOR_INT) == 100 + FIELD && g_dev.sp.active == 0);
     start_graphics(1, 1);
     assert(g_cp0_regs[CP0_COUNT_REG] > 100 && get_event(RDP_FLOOR_INT) == 100 + FIELD);
+
+    /* Behind a freeze the drawing, and so the field, starts when it ends. */
+    reset();
+    ROM_PARAMS.rdp_field_floor = full_sync = 1;
+    init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+    gfx.processRDPList = read_list;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+    task = HOLDS_LIST;
+    start_graphics(0, 0);
+    assert(runs == 1 && !dp_raised() && !has_interrupt_event(DP_INT) && !has_interrupt_event(RDP_FLOOR_INT));
+    g_cp0_regs[CP0_COUNT_REG] = 1100;
+    write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+    assert(runs == 1 && !dp_raised() && get_event(DP_INT) == 1100 + FIELD);
 }
 
 int main(void)
 {
     check_field_floor();
+    check_unacknowledged_dp_interrupt();
 
     reset();
     assert(!has_interrupt_event(PI_INT));
@@ -567,17 +649,32 @@ int main(void)
     write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
     assert(warnings == 2);
 
-    /* A graphics task started while the DP is frozen waits for the
-     * unfreeze, which runs it even with an old BROKE still set. */
+    /* A frozen DP does not stop the RSP: a graphics task runs to its end and
+     * interrupts, and the unfreeze does not run it again. */
     reset();
     init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
     g_dev.sp.mem[0xfc0 / 4] = 1;
     g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
     g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT | SP_STATUS_BROKE;
-    write_rsp_regs(&g_dev.sp, 0x10, 0x1, UINT32_MAX);
-    assert(runs == 0 && !(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
+    write_rsp_regs(&g_dev.sp, 0x10, 0x105, UINT32_MAX);
+    assert(runs == 1 && (g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
+    fire_completion();
+    assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
     write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
     assert(runs == 1);
+
+    /* One whose command buffer is full waits, without an interrupt or an
+     * event, and goes on at the unfreeze. */
+    reset();
+    init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+    task = WAITS_FOR_RDP;
+    g_dev.sp.mem[0xfc0 / 4] = 1;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(runs == 1 && g_dev.sp.rsp_task_locked == 1 && !has_interrupt_event(SP_INT));
+    assert(!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
+    write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
+    assert(runs == 2 && g_dev.sp.rsp_task_locked == 0 && has_interrupt_event(SP_INT));
 
     /* A state saved while a task is yielded keeps the lock through the PRSP
      * trailer, so the CPU's next SP_STATUS write after SP_INT resumes the
@@ -599,19 +696,18 @@ int main(void)
             assert(runs == (with_trailer ? 2u : 1u));
         }
 
-        /* Banjo-Kazooie/Tooie save with a graphics task waiting on a frozen
-         * DP: HALT is clear but nothing is locked, and the unfreeze still
-         * starts the task after a load. */
+        /* Up to 0.3 a graphics task did not start while the DP was frozen.
+         * Banjo-Kazooie and Banjo-Tooie states hold one: HALT is clear but
+         * nothing is locked, and the unfreeze still starts it. */
         reset();
         init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
         g_dev.sp.mem[0xfc0 / 4] = 1;
         g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
-        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
-        assert(runs == 0 && g_dev.sp.rsp_task_locked == 0);
+        g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_INTR_BREAK;
         assert(rsp_trailer_write(&g_dev.sp, trailer));
         g_dev.sp.rsp_task_locked = 1;
         assert(rsp_trailer_apply(&g_dev.sp, trailer, sizeof trailer));
-        assert(g_dev.sp.rsp_task_locked == 0);
+        assert(runs == 0 && g_dev.sp.rsp_task_locked == 0);
         write_dpc_regs(&g_dev.dp, 0xc, DPC_STATUS_CLR_FREEZE, UINT32_MAX);
         assert(runs == 1);
     }

@@ -401,6 +401,9 @@ static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
 /* The CPU clock occupies an old padding word. Keep the original clock slot
  * for the synchronous RSP plugins that access it through the legacy ABI. */
 #define CPU_DPC_CLOCK_STATE_TAG UINT32_C(0xa5000000)
+/* DPC_STATUS has 11 bits; an end address (bits 23:3) fits above them. */
+#define DPC_STATUS_MASK UINT32_C(0x7ff)
+#define DPC_UNREAD_END_SHIFT 8
 
 static const unsigned char *find_chunk_sized(const unsigned char *chunks, size_t length,
       const char tag[4], uint32_t version, uint32_t max_payload, uint32_t *payload_size)
@@ -648,7 +651,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dpc_regs[DPC_END_REG]   = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = GETDATA(curr, uint32_t);
    const uint32_t cpu_dpc_clock = GETDATA(curr, uint32_t); /* Former padding. */
-   g_dev.dp.dpc_regs[DPC_STATUS_REG] = GETDATA(curr, uint32_t);
+   const uint32_t dpc_status = GETDATA(curr, uint32_t);
+   g_dev.dp.dpc_regs[DPC_STATUS_REG] = dpc_status & DPC_STATUS_MASK;
+   g_dev.dp.unread_end = (dpc_status & ~DPC_STATUS_MASK) >> DPC_UNREAD_END_SHIFT;
    curr += 11; /* Duplicated DPC status flags. */
    g_dev.dp.dpc_clock_phase = GETDATA(curr, uint8_t);
    if (g_dev.dp.dpc_clock_phase >= 3)
@@ -1277,7 +1282,9 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_END_REG]);
    WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_CURRENT_REG]);
    WRITEDATA(writer, uint32_t, CPU_DPC_CLOCK_STATE_TAG | g_dev.dp.dpc_cpu_clock);
-   WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_STATUS_REG]);
+   /* The register's unused bits carry the end of a list that waits behind a
+    * freeze with another one after it; zero otherwise, as in older states. */
+   WRITEDATA(writer, uint32_t, g_dev.dp.dpc_regs[DPC_STATUS_REG] | g_dev.dp.unread_end << DPC_UNREAD_END_SHIFT);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x1) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x2) != 0);
    WRITEDATA(writer, uint8_t, (g_dev.dp.dpc_regs[DPC_STATUS_REG] & 0x4) != 0);

@@ -24,6 +24,8 @@ RSP::JIT::CPU cpu;
 #endif
 int MFC0_count[32];
 int SP_STATUS_TIMEOUT;
+// Reads of DPC_CURRENT and DPC_STATUS under a freeze since the last MTC0.
+unsigned frozen_polls;
 // Set by an RSP write of SET_HALT to its own SP_STATUS (rsp/cp0.cpp).
 bool halted_by_mtc0;
 static bool external_imem_changed = true;
@@ -133,6 +135,7 @@ extern "C"
 
 		for (auto &count : RSP::MFC0_count)
 			count = 0;
+		RSP::frozen_polls = 0;
 
 		bool broke = false, spent = false;
 		RSP::halted_by_mtc0 = false;
@@ -150,6 +153,11 @@ extern "C"
 
 		if (spent)
 			return RSP_TASK_SPENT;
+		if (RSP::frozen_polls >= RSP_FROZEN_POLLS)
+		{
+			*RSP::rsp.SP_STATUS_REG &= ~SP_STATUS_HALT;
+			return RSP_TASK_NEEDS_RDP;
+		}
 		// From CXD4. A BROKE left over from an earlier task does not make
 		// this one a BREAK exit.
 		if (broke)

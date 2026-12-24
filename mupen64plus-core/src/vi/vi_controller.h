@@ -79,6 +79,9 @@ struct vi_controller
     mclock_t next_event;
     /* A field has ended and the frontend has not been given its frame. */
     unsigned int field_ended;
+    /* Device time: lines of fields begun since the last field's end and cut
+     * short because the VI was switched off and on (vi_set_raster_reg). */
+    unsigned int cut_lines;
 
     /* Development switch (main/device_time.h): the raster state machine. */
     unsigned int device_time;

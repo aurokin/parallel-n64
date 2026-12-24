@@ -175,6 +175,59 @@ static void bus_share(void)
     vi.device_time = 1;
 }
 
+/* Switched off and on, the VI begins its field again. Done more often than once
+ * a field, no field ends and the VI never interrupts, but the frontend must get
+ * its frames. `reg` is what switches it off when it is 0. */
+static void cut_fields_by(unsigned reg, uint32_t on, uint64_t every)
+{
+    enum { LINE = 3094, FIELD = 263 * LINE };
+    const unsigned lines = 1 + (unsigned)(every / LINE);
+    unsigned i, before;
+
+    ntsc(525, 400);
+    for (i = 1; frames < 20; ++i)
+    {
+        assert(i < 21 * 2001);
+        run_to(at(i * every));
+        write_reg(reg, 0);
+        write_reg(reg, on);
+        assert(vi.cut_lines <= 2000);
+    }
+    assert(interrupts == 0 && i > 20 * (2000 / (lines + 1)));
+
+    /* Left alone it runs a field of full length, whatever was cut before. */
+    before = frames;
+    start = now;
+    run_to(at(FIELD) - 1);
+    assert(interrupts == 1 && frames == before);
+    run_to(at(FIELD));
+    assert(frames == before + 1 && vi.cut_lines == 0);
+}
+
+static void cut_fields(void)
+{
+    enum { LINE = 3094, FIELD = 263 * LINE };
+    unsigned i;
+
+    cut_fields_by(VI_STATUS_REG, 2, 200);
+    cut_fields_by(VI_STATUS_REG, 2, 100 * LINE);
+    cut_fields_by(VI_V_SYNC_REG, 525, 5 * LINE);
+    cut_fields_by(VI_H_SYNC_REG, 3093, 5 * LINE);
+
+    /* A game that switches it off and on once in each of its fields gets no
+     * frame but those that end a field. */
+    ntsc(525, 2);
+    for (i = 0; i < 100; ++i)
+    {
+        run_to(now + (at(200 * LINE) - at(0)));
+        write_reg(VI_STATUS_REG, 0);
+        write_reg(VI_STATUS_REG, 2);
+        assert(frames == i);
+        run_to(now + (at(FIELD) - at(0)) + LATE);
+        assert(frames == i + 1);
+    }
+}
+
 int main(void)
 {
     enum { LINE = 3094, FIELD = 263 * LINE };
@@ -280,5 +333,6 @@ int main(void)
     assert(vi_field_rate_from_tv_standard(SYSTEM_NTSC) > 59.82 && vi_field_rate_from_tv_standard(SYSTEM_NTSC) < 59.83);
     assert(vi_field_rate_from_tv_standard(SYSTEM_PAL) > 49.91 && vi_field_rate_from_tv_standard(SYSTEM_PAL) < 49.93);
     bus_share();
+    cut_fields();
     return 0;
 }

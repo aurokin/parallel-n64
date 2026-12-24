@@ -109,6 +109,7 @@ void poweron_vi(struct vi_controller* vi)
 
    memset(&vi->raster, 0, sizeof(vi->raster));
    vi->field_ended = 0;
+   vi->cut_lines = 0;
    vi->next_event = 0;
    vi->delay = vi->next_vi = 5000;
 }
@@ -153,7 +154,8 @@ enum
 {
    VI_CTRL_TYPE_MASK = 0x3,
    VI_V_MASK         = 0x3ff,
-   VI_H_TOTAL_MASK   = 0xfff
+   VI_H_TOTAL_MASK   = 0xfff,
+   CUT_LINES_MAX     = 2000
 };
 
 struct vi_geometry
@@ -359,7 +361,10 @@ static void vi_catch_up(struct vi_controller* vi, mclock_t now)
       if (vi->raster.line_start == vi->next_event)
       {
          if (vi->raster.line == 0)
+         {
             vi->field_ended = 1;
+            vi->cut_lines   = 0;
+         }
          if (vi_clocking(vi) && interrupt_at(vi, vi->raster.field, vi->raster.line))
             raise_rcp_interrupt(vi->r4300, MI_INTR_VI);
       }
@@ -395,6 +400,7 @@ static void vi_start_field(struct vi_controller* vi)
    vi->raster.line_start = master_clock_now();
    vi->raster.remainder  = 0;
    vi->field_ended       = 0;
+   vi->cut_lines         = 0;
    vi_schedule(vi);
    vi_queue_event(vi);
 }
@@ -455,6 +461,15 @@ static void vi_set_raster_reg(struct vi_controller* vi, uint32_t reg, uint32_t v
    vi->regs[reg] = value;
    if (!was_clocking && vi_clocking(vi))
    {
+      /* Switched off and on more often than once a field, no field would end
+       * and the frontend never get control back. It gets a frame about every
+       * seven fields of lines then; the game sees nothing of that. */
+      vi->cut_lines += 1 + vi->raster.line;
+      if (vi->cut_lines > CUT_LINES_MAX)
+      {
+         vi->field_ended = 1;
+         vi->cut_lines   = 0;
+      }
       vi->raster.line       = 0;
       vi->raster.line_start = now;
       vi->raster.remainder  = 0;

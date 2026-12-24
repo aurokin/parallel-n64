@@ -13,7 +13,11 @@
  * FRAMES_AFTER frames later. A fresh process (forked) runs the same program,
  * loads the state at its first frame end and records FRAMES_AFTER frames
  * later; a third process runs without saving. All three records must be the
- * same bytes. */
+ * same bytes.
+ *
+ * A second program also switches the VI off and on in every pass. No field ends
+ * then; a frame does after a number of cut lines, which the state carries: the
+ * save is made to fall halfway to it. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -56,6 +60,7 @@ struct shared {
 
 static struct shared *sh;
 static enum role role;
+static int cuts_fields;
 static int frames;
 
 static uint32_t mips_addu(unsigned rd, unsigned rs, unsigned rt) { return mips_r(rs, rt, rd, 0, 0x21); }
@@ -80,7 +85,9 @@ static void record_end(struct record *r)
 static void frame_end(void)
 {
    ++frames;
-   if (role == SAVER && !sh->save_frame && frames >= SAVE_FRAME && transfers_in_flight()) {
+   if (cuts_fields && role != LOADER && frames == SAVE_FRAME)
+      g_dev.vi.cut_lines = 1000;
+   if (role == SAVER && !sh->save_frame && frames >= SAVE_FRAME && (cuts_fields || transfers_in_flight())) {
       sh->save_frame = frames;
       sh->saved_size = savestates_get_m64p_size();
       sh->saved_ok = sh->saved_size <= STATE_MAX && savestates_save_m64p(sh->saved, STATE_MAX);
@@ -151,6 +158,11 @@ static void build(struct mips_program *p)
    emit(p, mips_addu(S1, S1, T0));
    emit(p, mips_lw(T6, 0x10, T4));                /* VI_V_CURRENT: the line the raster is on */
    emit(p, mips_addu(S1, S1, T6));
+   if (cuts_fields) {
+      emit(p, mips_sw(R0, 0x00, T4));
+      emit(p, mips_ori(T1, R0, 2));
+      emit(p, mips_sw(T1, 0x00, T4));
+   }
    emit(p, mips_andi(T1, T0, 3));
    to_busy = emit(p, mips_bne(T1, R0, 0));        /* patched below */
    emit(p, mips_nop());
@@ -223,6 +235,7 @@ int main(void)
    if (sh == MAP_FAILED)
       return 2;
 
+   for (cuts_fields = 0; cuts_fields < 2; ++cuts_fields)
    for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e) {
       const struct record *s = &sh->end[SAVER];
       struct mips_program p;
@@ -249,7 +262,7 @@ int main(void)
 
       why = run_forked(e, &p, LOADER);
       diff = why ? 0 : differing(s, &sh->end[LOADER]);
-      ok = !why && sh->loaded_ok && diff == 0 && sh->loaded_read_pending && sh->loaded_si_event;
+      ok = !why && sh->loaded_ok && diff == 0 && (cuts_fields || (sh->loaded_read_pending && sh->loaded_si_event));
       printf("%s %-18s fresh process loads mid-transfer: SI read pending %d, SI event %d, %s, %zu bytes differ\n",
              ok ? "ok  " : "FAIL", cpu_engine_names[e], sh->loaded_read_pending, sh->loaded_si_event,
              why ? why : "finished", diff);

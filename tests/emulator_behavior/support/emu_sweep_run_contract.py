@@ -186,8 +186,9 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(self.sweep("--reference", str(self.out), "--gate", plan={"image": "stall"})[0], 0)
 
     def test_a_game_that_stands_still_has_stopped_only_if_the_reference_goes_on(self):
-        def log(last):
-            return {"log": f"Pictures: 1173 new in 4800 fields, the last at field {last}; at most 60 fields between two.\n"}
+        def log(last, longest=60):
+            return {"log": f"Pictures: 1173 new in 4800 fields, the last at field {last}; "
+                           f"at most {longest} fields between two.\n"}
 
         def check(*argv):
             with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -206,6 +207,17 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(check(candidate, "--reference", waiting)[0], 0)
         self.assertEqual(check(going, "--reference", candidate)[0], 0)
         self.assertEqual(check(candidate, "--reference", self.root / "none")[0], 2)
+        # A pause in the middle counts too, if it is seconds longer than the reference's.
+        paused, loading = self.root / "paused", self.root / "loading"
+        for directory, longest in ((paused, 876), (loading, 700)):
+            self.out = directory
+            self.assertEqual(self.sweep(plan=log(4798, longest))[0], 0)
+        self.assertEqual(check(paused, "--roms-out", roms)[0], 0)
+        self.assertEqual(roms.read_text().count("\n"), 2)
+        status, output = check(paused, "--reference", going)
+        self.assertEqual(status, 1)
+        self.assertIn("paused longer: Alpha (USA).z64: no new picture for 876 fields; the reference for at most 60", output)
+        self.assertEqual(check(paused, "--reference", loading)[0], 0)
 
     def test_rerun_skips_complete_runs_and_restarts_incomplete_ones(self):
         self.assertEqual(self.sweep()[0], 0)

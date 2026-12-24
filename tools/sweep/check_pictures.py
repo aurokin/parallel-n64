@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Find games that stopped: no new picture for the last seconds of a sweep run.
+"""Find games that stopped, for good or for seconds, in a sweep run.
 
     check_pictures.py RUN_DIR [--roms-out LIST]
     check_pictures.py RUN_DIR --reference REFERENCE_DIR
 
 Reads the record.json files of tools/sweep/run.py; no emulator is involved. A
-run stands still when it ends at least STILL_FIELDS after its last new
-picture. That alone may be a menu or a pause, so the question is whether an earlier
-release, with the same ROM and input, goes on. The first form lists the games
-that stand still and writes their paths, so that only those need a reference
-run. The second reports those whose reference run kept making pictures.
+run stands still when STILL_FIELDS pass without a new picture, at its end or
+before. That alone may be a menu or loading, so the question is what an earlier
+release does with the same ROM and input. The first form lists the games that
+stand still and writes their paths, so that only those need a reference run. The
+second reports those whose reference run went on to the end, or paused for
+LONGER_FIELDS less.
 Exit status: 0 when no game stopped, 1 when one did, 2 when nothing could be
 compared or a game that stands still has no reference run.
 """
@@ -22,7 +23,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STILL_FIELDS = 300  # five seconds
+STILL_FIELDS = 300   # five seconds
+LONGER_FIELDS = 180  # a pause this much longer than the reference's is not loading time
 
 
 def runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
@@ -42,6 +44,11 @@ def still_fields(record: dict[str, Any]) -> int | None:
     return pictures["fields"] - pictures["last"] if pictures["count"] else None
 
 
+def stands_still(record: dict[str, Any]) -> bool:
+    fields = still_fields(record)
+    return fields is not None and max(fields, record["pictures"]["longest"]) >= STILL_FIELDS
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("run", type=Path, help="result directory to check")
@@ -49,24 +56,32 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--roms-out", type=Path, help="write the paths of the games that stand still, for run.py --roms")
     args = parser.parse_args(argv)
     candidate = runs(args.run)
-    still = {key: record for key, record in candidate.items() if (still_fields(record) or 0) >= STILL_FIELDS}
+    still = {key: record for key, record in candidate.items() if stands_still(record)}
     unseen = sum(still_fields(record) is None for record in candidate.values())
     reference = runs(args.reference) if args.reference else {}
     stopped = missing = 0
     for key, record in sorted(still.items(), key=lambda item: item[1]["rom"]["name"]):
-        pictures, line = record["pictures"], f"{record['rom']['name']}: no new picture after field"
-        line += f" {pictures['last']} of {pictures['fields']}"
+        pictures = record["pictures"]
+        at_end = still_fields(record) >= STILL_FIELDS
+        line = f"{record['rom']['name']}: "
+        line += (f"no new picture after field {pictures['last']} of {pictures['fields']}" if at_end
+                 else f"no new picture for {pictures['longest']} fields")
         if args.reference:
             other = reference.get(key)
             waited = still_fields(other) if other else None
             if waited is None:
                 missing += 1
                 line = f"no reference: {line}"
-            elif waited < STILL_FIELDS:
+            elif at_end and waited < STILL_FIELDS:
                 stopped += 1
                 line = f"stopped: {line}; the reference goes on"
-            else:
+            elif pictures["longest"] >= max(STILL_FIELDS, other["pictures"]["longest"] + LONGER_FIELDS):
+                stopped += 1
+                line = f"paused longer: {line}; the reference for at most {other['pictures']['longest']}"
+            elif at_end:
                 line = f"both wait: {line}; the reference stands still from field {other['pictures']['last']}"
+            else:
+                line = f"both pause: {line}; the reference for {other['pictures']['longest']}"
         print(line)
     if args.roms_out:
         args.roms_out.write_text("".join(f"{record['rom']['path']}\n" for record in still.values()))

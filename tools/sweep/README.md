@@ -160,9 +160,10 @@ to retained records and starts no session. It exits 1 when a passing run in
 A game can stop for good in the middle of play and still pass: the default
 pattern has eight captures, and `frozen` needs five alike.
 [`check_pictures.py`](check_pictures.py) uses the core's own count instead, the
-`Pictures:` line in its log (`vi_controller.h`). A run stands still when its last
-new picture came at least 300 fields before the end. Many of those games wait at a
-menu, so an earlier release decides. Only they need it to run:
+`Pictures:` line in its log (`vi_controller.h`). A run stands still when 300 fields
+pass without a new picture, at its end or before. Many of those games wait at a
+menu or load, so an earlier release decides: one that goes on to the end, or whose
+longest pause is at least 180 fields shorter. Only these games need it to run:
 
 ```sh
 PARALLEL_N64_ACCURATE_TIMING_OVERRIDE=enabled python3 tools/sweep/run.py ... \

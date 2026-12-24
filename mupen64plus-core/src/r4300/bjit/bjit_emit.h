@@ -199,12 +199,13 @@ struct bjit_env
    void (*write_guarded[4])(void);
    const uint8_t *guard_over_plain, *guard_page;
    unsigned guard_load_flags, guard_store_flags;
-   /* With inline_mapped nonzero, an access whose page has the handlers
+   /* With *inline_mapped nonzero, an access whose page has the handlers
     * that translate through the TLB (read_nomem ...) looks the page up in
     * tlb_LUT_r or tlb_LUT_w, 1 << 20 entries, as virtual_to_physical_address
     * does, and continues inline when the entry is present and the physical
-    * page is plain RDRAM. */
-   int inline_mapped;
+    * page is plain RDRAM. Read while a block is compiled: the engine drops
+    * the blocks when it changes. */
+   const int *inline_mapped;
    void (*read_nomem[4])(void);
    void (*write_nomem[4])(void);
    uint32_t *tlb_lut_r, *tlb_lut_w;

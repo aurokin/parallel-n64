@@ -1327,19 +1327,19 @@ private:
          /* The checks first: from cost_access on the instruction is paid
           * for, and nothing after it may give up. */
          MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, slow.guarded, store, unaligned, size };
-         if (be.env.inline_mapped)
+         if (*be.env.inline_mapped)
          {
             access.entry = a.new_label();
             mapped_accesses.push_back(access);
          }
-         rdram_handlers(store, unaligned, size, be.env.inline_mapped ? access.entry : slow.guarded);
+         rdram_handlers(store, unaligned, size, *be.env.inline_mapped ? access.entry : slow.guarded);
          a.bind(slow.access);
          if (store)
             code_page_test(slow.entry);
          cost_access(insn, store, x86::eax, access.resume);
          a.bind(access.resume);
       }
-      else if (!be.env.inline_mapped)
+      else if (!*be.env.inline_mapped)
          rdram_handlers(store, unaligned, size, slow.guarded);
       else
       {

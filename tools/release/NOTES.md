@@ -25,6 +25,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   - **Star Wars: Rogue Squadron**: about 20 instead of 16.
   - **Jet Force Gemini**: about 29 instead of 24.
   - **Banjo-Tooie**: a steady 30 instead of 28 to 29.
+  - **Star Fox 64**: a few dropped pictures fewer.
 - **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
   the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
   Mario's storybook.

@@ -1,5 +1,6 @@
 /* SWL/SWR/SDL/SDR take store exceptions even though they merge bytes with
- * memory. Check the effective address in CP0, permissions and written bytes
+ * memory, and LWL/LWR/LDL/LDR, which read the aligned unit, still report the
+ * address they name (Accu64 2210 and 2211, on a console). Check the effective address in CP0, permissions and written bytes
  * through the real dispatch paths of all three engines. */
 #include <stdio.h>
 
@@ -31,6 +32,12 @@ static const struct test_case cases[] = {
    { "SDR full word", 0x2d, 7, SOURCE },
 };
 
+/* Only their faults are of interest here. */
+static const struct test_case loads[] = {
+   { "LWL", 0x22, 1, 0 }, { "LWR", 0x26, 1, 0 }, { "LWR full word", 0x26, 3, 0 },
+   { "LDL", 0x1a, 3, 0 }, { "LDR", 0x1b, 4, 0 }, { "LDR full word", 0x1b, 7, 0 },
+};
+
 static int failures;
 
 static void check(enum cpu_engine engine, const struct test_case *test, enum mapping mapping,
@@ -49,6 +56,7 @@ static void run(enum cpu_engine engine, const struct test_case *test, enum mappi
    const uint32_t initial[] = { (uint32_t)(OLD_BYTES >> 32), (uint32_t)OLD_BYTES };
    struct mips_program p = {0}, refill = {0}, general = {0};
    const uint32_t effective = VA + test->offset;
+   const int load = test->opcode < 0x28;
    const int stores = mapping == DIRTY || mapping == DIRTY_BESIDE_WIDE;
    uint32_t epc;
    uint64_t memory;
@@ -98,7 +106,8 @@ static void run(enum cpu_engine engine, const struct test_case *test, enum mappi
          stores ? 0 : mapping == UNMAPPED ? 1 : 2);
    if (!stores) {
       check(engine, test, mapping, "Cause.ExcCode", cpu_harness_cp0(CP0_CAUSE_REG) & CP0_CAUSE_EXCCODE_MASK,
-            mapping == CLEAN ? CP0_CAUSE_EXCCODE_MOD : CP0_CAUSE_EXCCODE_TLBS);
+            mapping == CLEAN ? CP0_CAUSE_EXCCODE_MOD : load ? CP0_CAUSE_EXCCODE_TLBL : CP0_CAUSE_EXCCODE_TLBS);
+      check(engine, test, mapping, "rt", cpu_harness_gpr(T2), SOURCE);
       check(engine, test, mapping, "EPC", cpu_harness_cp0(CP0_EPC_REG), epc);
       check(engine, test, mapping, "BadVAddr", cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_BADVADDR_REG), effective);
       check(engine, test, mapping, "Context", cp0_reg64(g_cp0_regs, g_cp0_regs_hi, CP0_CONTEXT_REG), VA >> 9);
@@ -113,9 +122,13 @@ int main(void)
    enum mapping mapping;
    size_t i;
 
-   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine)
+   for (engine = ENGINE_PURE; engine <= ENGINE_CACHED; ++engine) {
       for (i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
          for (mapping = UNMAPPED; mapping <= DIRTY_BESIDE_WIDE; ++mapping)
             run(engine, &cases[i], mapping);
+      for (i = 0; i < sizeof(loads) / sizeof(loads[0]); ++i)
+         for (mapping = UNMAPPED; mapping <= INVALID; ++mapping)
+            run(engine, &loads[i], mapping);
+   }
    return failures != 0;
 }

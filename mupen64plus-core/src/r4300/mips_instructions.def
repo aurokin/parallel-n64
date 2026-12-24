@@ -257,6 +257,12 @@ DECLARE_INSTRUCTION(DADDIU)
             || (g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W))) \
          && !((addr) = resolve_data_address(vaddr, align_mask, store)))
 
+/* The unaligned loads read the aligned unit. When that read faulted (it leaves
+ * address 0), BadVAddr still holds the instruction's own address (Accu64 2210,
+ * on a console). */
+#define KEEP_UNALIGNED_FAULT_ADDRESS(low_bits) \
+   do { if (!address) g_cp0_regs[CP0_BADVADDR_REG] |= (low_bits); } while (0)
+
 DECLARE_INSTRUCTION(LDL)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
@@ -286,6 +292,7 @@ DECLARE_INSTRUCTION(LDL)
        *lsrtp = (*lsrtp & old_mask) | (word << new_shift);
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 7);
 }
 
 DECLARE_INSTRUCTION(LDR)
@@ -316,6 +323,7 @@ DECLARE_INSTRUCTION(LDR)
        *lsrtp = (*lsrtp & old_mask) | (word >> new_shift);
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 7);
 }
 
 DECLARE_INSTRUCTION(LB)
@@ -379,6 +387,7 @@ DECLARE_INSTRUCTION(LWL)
        *lsrtp = SE32(((uint32_t) *lsrtp & old_mask) | ((uint32_t) word << new_shift));
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 3);
 }
 
 DECLARE_INSTRUCTION(LW)
@@ -456,6 +465,7 @@ DECLARE_INSTRUCTION(LWR)
              | (((uint32_t) *lsrtp & old_mask) | ((uint32_t) word >> new_shift)));
      }
    }
+   KEEP_UNALIGNED_FAULT_ADDRESS(lsaddr & 3);
 }
 
 DECLARE_INSTRUCTION(LWU)

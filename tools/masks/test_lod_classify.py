@@ -1,6 +1,6 @@
 """lod_classify.py must
-- map a provenance dump's taint onto the capture that shows it: through the VI geometry, the previous frame where
-  the VI draws nothing, and the frontend's integer reduction; from the last dump written before the capture; and
+- map a provenance dump's taint onto the capture that shows it: through the VI geometry and the
+  frontend's integer reduction, with nothing where the VI draws nothing; from the last dump written before the capture; and
   refuse a scanout whose VI filters read neighbouring pixels, or a capture that is no integer reduction;
 - mark an interlaced scanout above 1x unattributable (an empty sidecar that says so: no class explains a mover
   there) and refuse a 1x one as before; without the guard, or with it at 1x too, those tests fail;
@@ -546,18 +546,15 @@ class Sidecars(unittest.TestCase):
         mask, meta = self.sidecar(cap)
         self.assertEqual((self.only(mask), meta['frame']), ([(22, 20)], 1))
 
-    def test_where_the_vi_draws_nothing_the_previous_frames_taint_persists(self):
+    def test_where_the_vi_draws_nothing_the_previous_frames_taint_is_gone(self):
         # The previous scanout started 12 pixels left (HStart 0x60: the left clamp fired), so it drew presented
-        # X 0..15, which this scanout's clamp leaves undrawn: its taint there persists (blend_previous_frame).
-        # Upscaled (12, 101) shows at X 0, 1, Y 103 under the previous geometry.
+        # X 0..15, which this scanout's clamp leaves undrawn: black there, whatever the previous one showed.
         self.at(write_dump(self.dumps/'frame-000001.bin', [(2, 6, 50)], hstart=0x006002ec, options=BLEND), 1000)
         self.at(write_dump(self.dumps/'frame-000002.bin', [], frame=2, options=BLEND), 1500)
         (cap,) = self.prov_run()
         self.at(cap, 2000)
         self.assertEqual(self.write()[0], 0)
-        mask, meta = self.sidecar(cap)
-        self.assertEqual(self.only(mask), [(103, 0)])
-        self.assertEqual(Path(meta['previous']).name, 'frame-000001.bin')
+        self.assertEqual(self.sidecar(cap)[1]['taint_px'], 0)
 
     def test_a_capture_that_is_no_integer_reduction_gets_no_sidecar(self):
         self.at(write_dump(self.dumps/'frame-000001.bin', [(0, 10, 10)]), 1000)
@@ -729,23 +726,6 @@ class Footprint(Sidecars):
         self.assertEqual(rc, 1)
         self.assertIn('serrated (interlaced) scanout: not handled', err)
         self.assertFalse(Path(str(cap) + '.taint.png').exists())
-
-    def test_the_previous_frames_persisting_taint_grows_by_its_own_footprint(self):
-        # As test_where_the_vi_draws_nothing_the_previous_frames_taint_persists, with Toad Town's filters on in
-        # both scanouts: the previous one's sample (12, 101) spreads to samples x 8..15, y 99..102. Under its
-        # geometry (x_start 12 samples) samples 12..15 show at presented X 0..7, undrawn now: capture x 0..3, y
-        # 101..104. Samples 8..11 were never presented.
-        blend = dict(TOAD_TOWN[1], blend_previous_frame=1)
-        self.at(write_dump(self.dumps/'frame-000001.bin', [(2, 6, 50)], hstart=0x006002ec, status=TOAD_TOWN[0],
-                           options=blend), 1000)
-        self.at(write_dump(self.dumps/'frame-000002.bin', [], frame=2, status=TOAD_TOWN[0], options=blend), 1500)
-        (cap,) = self.prov_run()
-        self.at(cap, 2000)
-        rc, err = self.write()
-        self.assertEqual(rc, 0, err)
-        want = np.zeros((CAP_H, CAP_W), bool)
-        want[101:105, 0:4] = True
-        self.assertEqual(self.only(self.sidecar(cap)[0]), self.only(want))
 
 
 class FootprintClassify(Fixture):

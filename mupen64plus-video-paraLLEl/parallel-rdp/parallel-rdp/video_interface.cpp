@@ -830,7 +830,14 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	cmd.image_barrier(*scale_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 	                  0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
-	if (prev_scanout_image)
+	// Only an interlaced picture needs the previous image, for the rows of its
+	// other field. What any other picture leaves undrawn is black on a console,
+	// and an image of another size has its rows elsewhere.
+	const bool blend_previous = options.blend_previous_frame && serrate && prev_scanout_image &&
+	                            prev_scanout_image->get_width() == rt_info.width &&
+	                            prev_scanout_image->get_height() == rt_info.height;
+
+	if (blend_previous)
 	{
 		if (prev_image_is_external)
 		{
@@ -1036,7 +1043,7 @@ Vulkan::ImageHandle VideoInterface::scale_stage(Vulkan::CommandBuffer &cmd, cons
 	// To deal with weave interlacing and other "persistence effects", we blend in previous frame's result.
 	// This is somewhat arbitrary, but seems to work well enough in practice.
 
-	if (prev_scanout_image && options.blend_previous_frame)
+	if (blend_previous)
 	{
 		cmd.set_blend_enable(true);
 		cmd.set_blend_factors(VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA, VK_BLEND_FACTOR_DST_ALPHA);
@@ -1384,9 +1391,9 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	//    took, which it took only once every GPU write to the range had
 	//    landed in host memory (and only while reuse_warm says the title
 	//    repeats frames; with no copy, the scanout draws);
-	//  - the previous image: vi_blend_fields fills undrawn pixels with the
-	//    previous image's drawn ones, so that scanout's own previous image must
-	//    have been absent or have drawn the same pixels;
+	//  - the previous image: in a serrated scan vi_blend_fields fills undrawn
+	//    pixels with the previous image's drawn ones, so that scanout's own
+	//    previous image must have been absent or have drawn the same pixels;
 	//  - the fetch's upscaled-domain update copies native pixels that differ
 	//    from the reference copy; that scanout's update left them equal, so
 	//    this one would change nothing.
@@ -1426,7 +1433,8 @@ Vulkan::ImageHandle VideoInterface::scanout(VkImageLayout target_layout, const S
 	}
 
 	// Whether this image, if reused next time, is what that scanout would draw.
-	const bool blend_stable = !options.blend_previous_frame || !prev_scanout_image ||
+	const bool blend_stable = !options.blend_previous_frame || (regs.status & VI_CONTROL_SERRATE_BIT) == 0 ||
+	                          !prev_scanout_image ||
 	                          (prev_image_inputs_valid && same_inputs(prev_image_inputs, inputs, true));
 
 	regs.h_start *= scaling_factor;

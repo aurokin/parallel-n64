@@ -29,10 +29,9 @@ presented pixel showing sample s can change when a sample s + d changes, for d i
 lavapipe, not read from the code) before mapping it; with every filter off the footprint is the sample itself and the
 taint does not grow. An interlaced scanout above 1x is unattributable (UNATTRIBUTABLE below): its capture gets an
 empty sidecar that says so, so a mover there is explained by no class. It refuses a serrated 1x or degenerate
-scanout, downscaling with previous-frame blending, a
-1x scanout whose filters take the fetch-bug path (YScale below 1; not measured), and a scanout above 4x with any
-VI filter on (8x alone measured narrower than the table). Where the VI draws nothing, the
-previous scanout's drawn pixels persist and carry its taint, dilated by its own footprint. A capture older than
+scanout, a 1x scanout whose filters take the fetch-bug path (YScale below 1; not measured), and a scanout above 4x
+with any VI filter on (8x alone measured narrower than the table). Where the VI draws nothing the picture is black:
+only serrated scanouts are mixed with the one before them. A capture older than
 every dump of its scenario (a boot frame before the game's first RDP frame: the core dumps no scanout before it) has
 no taint to map: it gets a refusal record (<capture>.taint-refused.json) instead of a sidecar, and the run goes on.
 
@@ -446,7 +445,7 @@ def vi_path(d: Dump) -> dict:
                 gamma_dither=bool(status & (1 << 2)) and bool(o['gamma_dither']),
                 scale_size=(VI_SCANOUT_WIDTH * k, scale_h), crop=[c * k for c in crop],
                 downscale=min(o['downscale_steps'], int(np.log2(k)) if k > 1 else 0),
-                blend_previous=bool(o['blend_previous_frame']), fb32=(status & 3) == 3,
+                fb32=(status & 3) == 3,
                 width=vi[0], origin=vi[15] & 0xffffff)
 
 
@@ -594,30 +593,20 @@ def unattributable(d: Dump) -> str:
     return ''
 
 
-def presented_taint(d: Dump, previous: Dump | None) -> tuple[np.ndarray, dict]:
+def presented_taint(d: Dump) -> tuple[np.ndarray, dict]:
     """The dump's taint on its presented image, dilated by the footprint of the scanout's VI filters (Unclean for a
     VI path without a measured rule)."""
     g = vi_path(d)
     if g['serrate']:
         raise Unclean(f'{d.path}: serrated (interlaced) scanout: not handled')
     if g['degenerate']:
-        raise Unclean(f'{d.path}: degenerate VI frame (the presented image is a persisted earlier one)')
-    if g['downscale'] and g['blend_previous']:
-        raise Unclean(f'{d.path}: downscaling with previous-frame blending reads the previous image at other '
-                      'coordinates (video_interface.cpp): not handled')
+        raise Unclean(f'{d.path}: degenerate VI frame (black, or an earlier image)')
     g['footprint'] = footprint(d, g)
     drawn, fy, fx = presented_source(d, g)
     taint, inside = dilated_taint(d, g, fy, fx, g['footprint'])
     if (drawn & ~inside).any():
         raise Unclean(f'{d.path}: the VI reads outside the dumped framebuffer range')
     taint &= drawn
-    if g['blend_previous'] and previous is not None:
-        # vi_blend_fields.frag: where this pass draws nothing, the previous frame's freshly drawn pixels persist.
-        pg = vi_path(previous)
-        if not pg['degenerate'] and pg['scale_size'] == g['scale_size'] and pg['crop'] == g['crop']:
-            pdrawn, pfy, pfx = presented_source(previous, pg)
-            ptaint, pinside = dilated_taint(previous, pg, pfy, pfx, footprint(previous, pg))
-            taint |= ~drawn & pdrawn & pinside & ptaint
     for _ in range(g['downscale']):
         taint = block_any(taint, 2, 2)   # each step is a 2:1 linear blit
     if taint.shape != (d.size[1], d.size[0]):
@@ -635,14 +624,14 @@ def dump_dirs(log: Path) -> list[Path]:
     return dirs
 
 
-def dump_at(dumps: list[Path], capture: Path) -> tuple[Path, Path | None]:
-    """The dump of the scanout a capture shows, and the one before it. The runner captures while emulation is
+def dump_at(dumps: list[Path], capture: Path) -> Path:
+    """The dump of the scanout a capture shows. The runner captures while emulation is
     paused at the checkpoint, so that is the last dump written before the capture file."""
     t = capture.stat().st_mtime_ns
     before = [p for p in dumps if p.stat().st_mtime_ns <= t]
     if not before:
         raise NoDump(f'{capture}: no provenance dump was written before it')
-    return before[-1], (before[-2] if len(before) > 1 else None)
+    return before[-1]
 
 
 def refusal_path(capture: Path) -> Path:
@@ -667,21 +656,20 @@ def sidecar_current(capture: Path, sha: str, dirs: list[Path]) -> bool:
             and m.get('sidecar_sha256') == hashlib.sha256(png.read_bytes()).hexdigest())
 
 
-def capture_sidecar(capture: Path, sha: str, cur: Path, prev: Path | None) -> int:
-    """Writes the capture's sidecar from the dump of the scanout it shows (cur) and the one before it (prev); returns
-    its tainted pixel count."""
+def capture_sidecar(capture: Path, sha: str, cur: Path) -> int:
+    """Writes the capture's sidecar from the dump of the scanout it shows (cur); returns its tainted pixel count."""
     d = load_dump(cur)
     cap_h, cap_w = np.asarray(Image.open(capture)).shape[:2]
     if why := unattributable(d):
         png = Path(str(capture) + SIDECAR_SUFFIX)
         Image.fromarray(np.zeros((cap_h, cap_w), np.uint8), 'L').save(png)
         meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=sha, dump=str(cur),
-                    previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
+                    frame=d.frame, presented=list(d.size),
                     reduction=None, taint_px=0, unattributable=why,
                     sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(), vi=None)
         Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
         return 0
-    taint, g = presented_taint(d, load_dump(prev) if prev else None)
+    taint, g = presented_taint(d)
     ph, pw = taint.shape
     if ph % cap_h or pw % cap_w:
         raise Unclean(f'{capture}: capture {cap_w}x{cap_h} is not an integer reduction of the presented '
@@ -692,12 +680,12 @@ def capture_sidecar(capture: Path, sha: str, cur: Path, prev: Path | None) -> in
     png = Path(str(capture) + SIDECAR_SUFFIX)
     Image.fromarray(side.astype(np.uint8) * 255, 'L').save(png)
     meta = dict(schema=SIDECAR_SCHEMA, capture_sha256=sha, dump=str(cur),
-                previous=str(prev) if prev else None, frame=d.frame, presented=list(d.size),
+                frame=d.frame, presented=list(d.size),
                 reduction=[pw // cap_w, ph // cap_h], taint_px=int(side.sum()),
                 sidecar_sha256=hashlib.sha256(png.read_bytes()).hexdigest(),
                 vi={x: g[x] for x in ('k', 'h_start', 'h_end', 'v_start', 'v_res', 'x_start', 'x_add',
-                                      'y_start', 'y_add', 'crop', 'downscale', 'blend_previous',
-                                      'gamma_dither', 'filters', 'footprint')})
+                                      'y_start', 'y_add', 'crop', 'downscale', 'gamma_dither', 'filters',
+                                      'footprint')})
     Path(str(capture) + '.taint.json').write_text(json.dumps(meta, indent=1) + '\n')
     return meta['taint_px']
 
@@ -731,7 +719,7 @@ def write_sidecars(run: Path, resume: bool = False) -> int:
         for cp in points:
             capture, key = run/cp['capture_path'], f'{r["scenario"]}@{cp["after_frames"]}'
             try:
-                cur, prev = dump_at(dumps, capture)
+                cur = dump_at(dumps, capture)
             except NoDump as e:
                 for stale in (Path(str(capture) + SIDECAR_SUFFIX), Path(str(capture) + '.taint.json')):
                     stale.unlink(missing_ok=True)
@@ -741,7 +729,7 @@ def write_sidecars(run: Path, resume: bool = False) -> int:
                 refused.append(key)
                 continue
             refusal_path(capture).unlink(missing_ok=True)
-            capture_sidecar(capture, cp['capture_sha256'], cur, prev)
+            capture_sidecar(capture, cp['capture_sha256'], cur)
             done.append(key)
     print(f'{len(done)} sidecars in {run}'
           + (f'; {len(refused)} refused (no provenance dump before the capture): {" ".join(refused)}'

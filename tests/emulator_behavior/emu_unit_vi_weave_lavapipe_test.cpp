@@ -20,8 +20,8 @@
 //      one with a smaller YScale, so every row in range is shown; only the
 //      last row the mode reads may repeat, at the window's end;
 //   3. every output row shows the row the scan arithmetic gives;
-//   4. consecutive scanouts (field 0, field 1, ...) of one buffer are identical
-//      once the previous image is of the same mode;
+//   4. consecutive scanouts (field 0, field 1, ...) of one buffer are identical,
+//      the first after a mode change included;
 //   5. with the VI scale filter on (a ramp of one red step per two native
 //      lines), 1 and 4 still hold;
 //   6. with that filter on, the rows under the last line show nothing of the
@@ -39,8 +39,8 @@
 // with the images of the run that saved; loaded without the registers, the
 // count of differing scanouts is reported, not checked.
 //
-// A non-serrated picture that starts above the visible area ends at V_END
-// (run_start_above, every factor).
+// A non-serrated picture that moves up and down ends at V_END and leaves nothing
+// of the previous picture (run_shaken, every factor).
 //
 // Only one renderer exists at a time (Processor waits for its release). The
 // ctest runs 1x, 2x and 4x, about 1.6 GB at peak on lavapipe. VI_WEAVE_8X=1
@@ -148,9 +148,10 @@ const Pair pairs[] = {
 	  { { 0, 0x003a01ef, 0x0200068b }, { 1, 0x003c01f1, 0x0200068b } }, false },
 };
 
-// GoldenEye 007 in an explosion, from a saved machine state. Not interlaced.
-const Pair start_above = { "start-above", 0x00013016, 320, 0x006c02ec, 0x200,
-	                       { { 0, 0x001701f1, 0x400 }, { 0, 0x001701f1, 0x400 } }, true };
+// GoldenEye 007 in an explosion, from saved machine states. Not interlaced: these are not two fields, but
+// the highest and the lowest position of the shaken picture.
+const Pair shaken = { "shaken", 0x00013016, 320, 0x006c02ec, 0x200,
+	                  { { 0, 0x001701f1, 0x400 }, { 0, 0x0033020d, 0x400 } }, true };
 
 std::string find_lavapipe_icd()
 {
@@ -599,37 +600,40 @@ void run_unread_lines(Vulkan::Device &device, const Pair &pair, unsigned k)
 	fflush(stdout);
 }
 
-// A picture that starts above the visible area, as GoldenEye 007's does while an
-// explosion shakes the screen: the lines above are cut off, the rest is in its
-// place, and nothing is shown from V_END on.
-void run_start_above(Vulkan::Device &device, unsigned k)
+// A picture that is moved up and down, as GoldenEye 007 does while an explosion
+// shakes the screen: the framebuffer lines above the visible area are cut off, the
+// picture ends at V_END, and what it leaves uncovered is black, though the picture
+// before it was drawn there.
+void run_shaken(Vulkan::Device &device, unsigned k)
 {
-	const std::string tag = "start-above-" + std::to_string(k) + "x";
-	const Pair &pair = start_above;
-	const int first_line = (int(VI_V_OFFSET_NTSC) - 0x17) / 2;
-	const int lines = ((0x1f1 - 0x17) >> 1) - first_line;
 	Processor p;
 	if (!make(device, k, p))
 	{
-		fail(tag + ": lavapipe does not support the renderer");
+		fail("shaken: lavapipe does not support the renderer");
 		return;
 	}
-	draw_ramp(*p.cp, FB_A, pair.width, BLUE_A, true);
-	const Image image = scan(*p.cp, registers(pair, FB_A, pair.field[0], 0, false), false);
-	device.next_frame_context();
-	if (!image_ok(image, tag))
-		return;
-	const auto rows = column_rows(image, pair, k, BLUE_A, tag);
-	for (int u = 0; u < int(rows.size()); u++)
+	draw_ramp(*p.cp, FB_A, shaken.width, BLUE_A, true);
+	for (const Field &field : { shaken.field[0], shaken.field[1], shaken.field[0] })
 	{
-		const int expect = u < lines * int(k) ? first_line * int(k) + u : BLANK;
-		if (rows[u] == expect)
-			continue;
-		fail(tag + ": output row " + std::to_string(u) + " shows framebuffer row " + std::to_string(rows[u]) +
-		     ", expected " + std::to_string(expect));
-		break;
+		const std::string what = "shaken-" + std::to_string(k) + "x V_START " + std::to_string(field.v_start >> 16);
+		const Image image = scan(*p.cp, registers(shaken, FB_A, field, 0, false), false);
+		device.next_frame_context();
+		if (!image_ok(image, what))
+			return;
+		const Scan s = field_scan(field, k, 0, false);
+		const int top = s.top / 2, end = top + s.rows / 2; // 240 output lines, not 480
+		const auto rows = column_rows(image, shaken, k, BLUE_A, what);
+		for (int u = 0; u < int(rows.size()); u++)
+		{
+			const int expect = u >= top && u < end ? u - top : BLANK;
+			if (rows[u] == expect)
+				continue;
+			fail(what + ": output row " + std::to_string(u) + " shows framebuffer row " + std::to_string(rows[u]) +
+			     ", expected " + std::to_string(expect));
+			break;
+		}
 	}
-	printf("%-28s %ux: checked\n", pair.name, k);
+	printf("%-28s %ux: checked\n", shaken.name, k);
 	fflush(stdout);
 }
 
@@ -671,16 +675,15 @@ void run_pair(Vulkan::Device &device, const Pair &pair, unsigned k)
 		}
 		// Progressive: both fields drawn with field 0's registers (rule 1).
 		check_scan(column_rows(image, pair, k, BLUE_A, what), pair.field[0], k, 1, what);
-		// Scanout 0 keeps for one frame what the non-serrated readback showed
-		// above the field (the previous image fills undrawn rows), so identity
-		// is checked from scanout 1 on.
-		if (i == 1)
+		// Scanout 0 follows the non-serrated readback, whose image has another
+		// size, so nothing of it may show in the undrawn rows either.
+		if (i == 0)
 		{
 			first_hash = image.hash();
 			first = image;
 		}
-		else if (i > 1 && image.hash() != first_hash)
-			fail(what + ": differs from scanout 1: " + difference(image, first));
+		else if (image.hash() != first_hash)
+			fail(what + ": differs from scanout 0: " + difference(image, first));
 	}
 
 	mem_note(tag + " serrated done");
@@ -1054,7 +1057,7 @@ int main()
 		const std::string list = std::string(",") + only_pairs + ",";
 		return list.find(std::string(",") + pair.name + ",") != std::string::npos;
 	};
-	if (scales.empty() || (std::none_of(std::begin(pairs), std::end(pairs), selected) && !selected(start_above)))
+	if (scales.empty() || (std::none_of(std::begin(pairs), std::end(pairs), selected) && !selected(shaken)))
 	{
 		fail("VI_WEAVE_SCALES or VI_WEAVE_PAIRS selects nothing");
 		return 1;
@@ -1064,9 +1067,9 @@ int main()
 		if (k > 1)
 			upscaled.push_back(k);
 
-	if (selected(start_above))
+	if (selected(shaken))
 		for (unsigned k : scales)
-			run_start_above(device, k);
+			run_shaken(device, k);
 
 	for (const Pair &pair : pairs)
 	{

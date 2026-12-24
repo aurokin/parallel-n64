@@ -6,13 +6,14 @@
 
 Reads the record.json files of tools/sweep/run.py; no emulator is involved. A
 run stands still when STILL_FIELDS pass without a new picture, at its end or
-before, or when it never makes one. That alone may be a menu or loading, so the question is what an earlier
-release does with the same ROM and input. The first form lists the games that
+before, or when it never makes one. That alone may be a menu or loading, so the
+question is what an earlier release does with the same ROM and input. The first form lists the games that
 stand still and writes their paths, so that only those need a reference run. The
 second reports those whose reference run went on to the end or for LONGER_FIELDS
 more, or paused for LONGER_FIELDS less.
 Exit status: 0 when no game stopped, 1 when one did, 2 when nothing could be
-compared or a game that stands still has no reference run.
+compared, a run has no picture count (it ended before the core logged one) or a
+game that stands still has no reference run.
 """
 
 from __future__ import annotations
@@ -29,14 +30,19 @@ LONGER_FIELDS = 180  # a pause this much longer, or an end this much earlier, is
 
 
 def runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
-    """The latest run of every (ROM, input) whose core logged its pictures."""
+    """The latest run of every (ROM, input)."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
     for path in sorted((directory / "runs").glob("*/record.json")):
         record = json.loads(path.read_text())
         key = (record["rom_sha256"], record["input_hash"])
-        if record.get("pictures") and (key not in latest or latest[key]["ended"] < record["ended"]):
+        if key not in latest or latest[key]["ended"] < record["ended"]:
             latest[key] = record
     return latest
+
+
+def counted(records: dict[tuple[str, str], dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """The runs whose core logged its pictures."""
+    return {key: record for key, record in records.items() if record.get("pictures")}
 
 
 def still_fields(record: dict[str, Any]) -> int:
@@ -54,10 +60,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reference", type=Path, help="result directory of an earlier release")
     parser.add_argument("--roms-out", type=Path, help="write the paths of the games that stand still, for run.py --roms")
     args = parser.parse_args(argv)
-    candidate = runs(args.run)
+    every = runs(args.run)
+    candidate = counted(every)
+    uncounted = [record for key, record in every.items() if key not in candidate]
     still = {key: record for key, record in candidate.items() if stands_still(record)}
     unseen = sum(not record["pictures"]["count"] for record in candidate.values())
-    reference = runs(args.reference) if args.reference else {}
+    reference = counted(runs(args.reference)) if args.reference else {}
     stopped = missing = 0
     for key, record in sorted(still.items(), key=lambda item: item[1]["rom"]["name"]):
         pictures = record["pictures"]
@@ -88,14 +96,16 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 line = f"both pause: {line}; the reference for {other['longest']}"
         print(line)
+    for record in sorted(uncounted, key=lambda record: record["rom"]["name"]):
+        print(f"no picture count: {record['rom']['name']}: {record['verdict']}")
     if args.roms_out:
         args.roms_out.write_text("".join(f"{record['rom']['path']}\n" for record in still.values()))
     print(f"[pictures] {len(candidate)} runs, {len(still)} stand still"
           + (f", {stopped} stopped, {missing} without a reference" if args.reference else "")
-          + f", {unseen} without a picture count")
+          + f", {unseen} without a picture, {len(uncounted)} without a count")
     if stopped:
         return 1
-    return 0 if candidate and not missing else 2
+    return 0 if candidate and not missing and not uncounted else 2
 
 
 if __name__ == "__main__":

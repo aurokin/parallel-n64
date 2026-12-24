@@ -49,9 +49,10 @@ zip member. Other `run.py` options:
   sweep's passing run of the same ROM and input pattern
   ([Verdicts](#verdicts)).
 - `--gate` makes the sweep a gate: it exits 1 unless every listed ROM's
-  verdict is `pass` or, with `--reference`, the verdict that ROM had there
-  (a title that waits at a menu is `frozen` in both). Complete runs that are
-  skipped count with their recorded verdict.
+  verdict is `pass` or, with `--reference`, the verdict and sub-class that ROM
+  had there (a title that waits at a menu is `frozen` in both). A picture that
+  stands still more than one capture earlier than in the reference fails too.
+  Complete runs that are skipped count with their recorded verdict.
 - `--transport direct|adapter` selects the session transport
   ([regression README](../regression/README.md)); the default is `adapter`.
 - `--base-config` defaults to a generated `OUT/base.cfg` that turns off

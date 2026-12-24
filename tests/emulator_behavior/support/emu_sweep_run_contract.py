@@ -185,6 +185,26 @@ class SweepRun(unittest.TestCase):
         self.assertIn("gate: Alpha (USA).z64: stalled", output)
         self.assertEqual(self.sweep("--reference", str(self.out), "--gate", plan={"image": "stall"})[0], 0)
 
+    def test_the_gate_takes_a_failure_only_as_the_reference_had_it(self):
+        frames = [600, 1200, 1800, 2400, 3000]
+
+        def ended(verdict, sub_class=None, still=None):
+            return {"verdict": verdict, "sub_class": sub_class, "static_from_frame": still,
+                    "captures": [{"frame": frame} for frame in frames]}
+
+        menu = ended("frozen", "advanced-then-static", 2400)
+        for record, reference, failure in (
+                (ended("pass"), menu, None),
+                (menu, menu, None),
+                (ended("frozen", "advanced-then-static", 1800), menu, None),
+                (menu, None, "frozen (advanced-then-static)"),
+                (menu, ended("pass"), "frozen (advanced-then-static); the reference: pass"),
+                (ended("frozen", "advanced-then-static", 1200), menu,
+                 "frozen (advanced-then-static) from frame 1200; the reference from frame 2400"),
+                (ended("frozen", "static-from-start", 600), menu,
+                 "frozen (static-from-start); the reference: frozen (advanced-then-static)")):
+            self.assertEqual(run.gate_failure(record, reference), failure)
+
     def test_a_game_that_stands_still_has_stopped_only_if_the_reference_goes_on(self):
         def log(last, longest=60, count=1173):
             return {"log": f"Pictures: {count} new in 4800 fields, the last at field {last}; "
@@ -247,6 +267,13 @@ class SweepRun(unittest.TestCase):
         status, output = check(dark, "--reference", dark)
         self.assertEqual(status, 0)
         self.assertIn("cannot tell: Alpha (USA).z64", output)
+        # A run that ended before the core logged its pictures is no evidence either way.
+        silent = self.root / "silent"
+        self.out = silent
+        self.assertEqual(self.sweep()[0], 0)
+        status, output = check(silent, "--reference", going)
+        self.assertEqual(status, 2)
+        self.assertIn("no picture count: Alpha (USA).z64: pass", output)
 
     def test_rerun_skips_complete_runs_and_restarts_incomplete_ones(self):
         self.assertEqual(self.sweep()[0], 0)

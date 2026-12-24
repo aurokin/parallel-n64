@@ -333,6 +333,10 @@ static void SP_DMA(u32 length_reg, int to_dram)
         }
     }
     SP_DMA_finish(length_reg, bank, mem, dram);
+    /* A task that does nothing but transfer has to end as well: 8 bytes a
+     * clock, and as much again for a row as for 64 bytes. */
+    if (!cxd4_budgeted)
+        cxd4_task_budget -= (int)(count * (length / 8 + 8));
 }
 
 void SP_DMA_READ(void)

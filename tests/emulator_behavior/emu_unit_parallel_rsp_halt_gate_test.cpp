@@ -280,6 +280,23 @@ int main()
 	expect("endless register jump", parallelRSPDoRspCycles(1000), RSP_TASK_SPENT);
 	expect("endless register jump status", regs[4], 0);
 
+	/* A transfer costs its time on the bus too: a loop of 1 MiB transfers used
+	 * to start hundreds of them before its instructions had used up this. */
+	for (unsigned to_rdram = 0; to_rdram < 2; ++to_rdram)
+	{
+		reset(0);
+		hook_calls = read_calls = 0;
+		instruction(0, 0x3c01000f);  /* LUI at, 0xf */
+		instruction(4, 0x3421ffff);  /* ORI at, at, 0xffff: 256 rows of 4 KiB */
+		instruction(8, 0x3c020080);  /* LUI v0, 0x80: past the end of RDRAM */
+		instruction(12, 0x40820800); /* MTC0 v0, SP_DRAM_ADDR */
+		instruction(16, to_rdram ? 0x40811800 : 0x40811000); /* MTC0 at, SP_WR_LEN or SP_RD_LEN */
+		instruction(20, 0x08000003); /* J 12 */
+		expect("endless transfers", parallelRSPDoRspCycles(3000), RSP_TASK_SPENT);
+		expect("endless transfers status", regs[4], 0);
+		expect("endless transfers rows", hook_calls + read_calls, 256);
+	}
+
 	/* Nothing is lost or done twice where a long task is interrupted. */
 	reset(0);
 	instruction(0, 0x34024e20);  /* ORI v0, zero, 20000 */

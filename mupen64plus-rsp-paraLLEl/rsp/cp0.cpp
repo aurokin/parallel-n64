@@ -138,6 +138,15 @@ extern "C"
 		*rsp->cp0.cr[CP0_REGISTER_SP_STATUS] &= ~SP_STATUS_DMA_BUSY;
 	}
 
+	/* A task that does nothing but transfer has to end as well (task_spent):
+	 * 8 bytes a clock, and as much again for a row as for 64 bytes. A slice
+	 * at N64 speed counts its clocks elsewhere. */
+	static void charge_task_dma(RSP::CPUState *rsp, uint32_t length, unsigned count)
+	{
+		if (!rsp->budgeted)
+			rsp->remaining -= count * (length / 8 + 8);
+	}
+
 	static int rsp_dma_read(RSP::CPUState *rsp)
 	{
 		uint32_t length_reg = *rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH];
@@ -185,6 +194,7 @@ extern "C"
 		}
 
 		rsp_dma_finish(rsp, length_reg, bank, mem, dram);
+		charge_task_dma(rsp, length, count);
 
 #ifdef INTENSE_DEBUG
 		log_rsp_mem_parallel();
@@ -229,6 +239,7 @@ extern "C"
 		}
 
 		rsp_dma_finish(rsp, length_reg, bank, mem, dram);
+		charge_task_dma(rsp, length, count);
 #ifdef INTENSE_DEBUG
 		log_rsp_mem_parallel();
 #endif

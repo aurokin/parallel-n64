@@ -19,6 +19,9 @@ static unsigned interrupt_checks;
 
 static void check_interrupts(void) { ++interrupt_checks; }
 
+static unsigned dma_rows;
+static void before_dram_access(u32 address, u32 length) { (void)address; (void)length; ++dma_rows; }
+
 static void expect(const char *what, u32 actual, u32 expected)
 {
     if (actual != expected) {
@@ -219,6 +222,30 @@ int main(void)
     instruction(0x100, 0x08000040); /* J 0x100 */
     instruction(0x200, 0x08000080); /* J 0x200 */
     expect("branches in delay slots", cxd4DoRspCycles(1000), RSP_TASK_SPENT);
+
+    /* A transfer costs its time on the bus too: a loop of 1 MiB transfers used
+     * to start hundreds of them before its instructions had used up this. */
+    {
+        unsigned to_dram;
+
+        for (to_dram = 0; to_dram < 2; ++to_dram) {
+            reset(0);
+            GET_RSP_INFO(SP_RD_LEN_REG) = &cp0[2];
+            GET_RSP_INFO(SP_WR_LEN_REG) = &cp0[3];
+            GET_RSP_INFO(BeforeDramWrite) = before_dram_access;
+            GET_RSP_INFO(BeforeDramRead) = before_dram_access;
+            dma_rows = 0;
+            instruction(0, 0x3c01000f);  /* LUI at, 0xf */
+            instruction(4, 0x3421ffff);  /* ORI at, at, 0xffff: 256 rows of 4 KiB */
+            instruction(8, 0x3c020080);  /* LUI v0, 0x80: past the end of RDRAM */
+            instruction(12, 0x40820800); /* MTC0 v0, SP_DRAM_ADDR */
+            instruction(16, to_dram ? 0x40811800 : 0x40811000); /* MTC0 at, SP_WR_LEN or SP_RD_LEN */
+            instruction(20, 0x08000003); /* J 12 */
+            expect("endless transfers", cxd4DoRspCycles(3000), RSP_TASK_SPENT);
+            expect("endless transfers status", cp0[4], 0);
+            expect("endless transfers rows", dma_rows, 256);
+        }
+    }
 
     /* Nothing is lost or done twice where a long task is interrupted. */
     reset(0);

@@ -16,6 +16,8 @@
 #define OLD      UINT32_C(0x11223344)
 #define NEW      UINT32_C(0x55667788)
 
+#define SYSCALL  UINT32_C(0x0000000c)
+
 enum { WATCH_CODE = 23, BADVADDR_BEFORE = 0x1235 };
 
 static int failures;
@@ -79,8 +81,43 @@ static void stops(enum cpu_engine engine, const char *what, uint32_t epc, int in
    check(engine, what, (uint32_t)cpu_harness_gpr(S3), epc);
 }
 
+static unsigned frames;
+
+static void on_frame(void)
+{
+   if (++frames == 3)
+      cpu_harness_stop();
+}
+
+/* A handler with no branch that touches the watched word each time it runs:
+ * the exception waits again whenever EXL is cleared, and leaving the handler
+ * is the only place that looks for due events. Frames must still end. */
+static void frames_end(enum cpu_engine engine, const char *what, const uint32_t *handler, unsigned count)
+{
+   struct mips_program p = {0};
+
+   frames = 0;
+   cpu_harness_load(0x180, handler, count);
+   emit_li(&p, T0, KSEG0 + WORD);
+   emit_li(&p, T1, STATUS);
+   emit_li(&p, T2, WORD | CP0_WATCHLO_R);
+   emit(&p, mips_mtc0(T1, CP0_STATUS_REG));
+   emit(&p, mips_mtc0(T2, CP0_WATCHLO_REG));
+   emit(&p, mips_nop());
+   emit(&p, mips_nop());
+   emit(&p, SYSCALL);
+   emit(&p, mips_nop());
+   cpu_harness_set_frame_hook(on_frame);
+   cpu_harness_run(engine, p.words, p.count, 0x1000);
+   cpu_harness_set_frame_hook(NULL);
+   check(engine, what, frames, 3);
+}
+
 int main(void)
 {
+   const uint32_t leaves_by_eret[] = { mips_lw(S0, 0, T0), mips_eret() };
+   const uint32_t leaves_by_mtc0[] = {
+      mips_lw(S0, 0, T0), mips_mtc0(T1, CP0_STATUS_REG), mips_nop(), mips_nop(), SYSCALL };
    const uint32_t load[] = { mips_lw(S0, 0, T0) }, store[] = { mips_sw(T1, 0, T0) };
    const uint32_t slot[] = { mips_beq(R0, R0, 1), mips_sw(T1, 0, T0), mips_nop() };
    const uint32_t inside_handler[] = {
@@ -127,6 +164,14 @@ int main(void)
       check(e, "watched SW while EXL is set happens", cpu_harness_read_word(WORD), NEW);
       check(e, "the instruction after the Status write waits", cpu_harness_gpr(S6), 1);
       check(e, "Cause does not show the wait", cpu_harness_gpr(S5) & CP0_CAUSE_WATCH_WAITS, 0);
+   }
+   cpu_harness_set_fault_recovery(1);
+   for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
+   {
+      if (!cpu_engine_names[e])
+         continue;
+      frames_end(e, "frames while the exception waits, ERET", leaves_by_eret, 2);
+      frames_end(e, "frames while the exception waits, MTC0", leaves_by_mtc0, 5);
    }
    if (!failures)
       printf("ok watchpoint\n");

@@ -969,8 +969,8 @@ static void deliver_interrupt_after_mtc0(void)
       return;
    ADD_TO_PC(1);
    interrupt_unsafe_state = 1;
-   if (!take_waiting_watch_exception()
-         && (int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
+   take_waiting_watch_exception();
+   if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
    interrupt_unsafe_state = 0;
    ADD_TO_PC(-1);
 }
@@ -2850,7 +2850,7 @@ DECLARE_INSTRUCTION(ERET)
    llbit = 0;
    check_interrupt();
    last_addr = PCADDR;
-   if (take_waiting_watch_exception()) return;
+   take_waiting_watch_exception();
    if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
 }
 

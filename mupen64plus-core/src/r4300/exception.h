@@ -80,8 +80,10 @@ uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store);
 void exception_in_moved_slot(uint32_t branch, uint32_t slot, uint32_t status_before);
 
 /* Takes the watch exception of an access made while EXL or ERL was set, now
- * that both are clear and PC is at the next instruction. True if it did. */
-int take_waiting_watch_exception(void);
+ * that both are clear and PC is at the next instruction. The caller still has
+ * to look for a due event: a handler that makes such an access each time it
+ * runs, and has no branch, reaches no other check, and no frame would end. */
+void take_waiting_watch_exception(void);
 
 #endif /* M64P_R4300_EXCEPTION_H */
 

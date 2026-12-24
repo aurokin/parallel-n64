@@ -272,15 +272,14 @@ static int watch_refuses(uint64_t vaddr, uint64_t physical, int store)
    return 1;
 }
 
-int take_waiting_watch_exception(void)
+void take_waiting_watch_exception(void)
 {
    if (!(g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS)
          || (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_EXL | CP0_STATUS_ERL)))
-      return 0;
+      return;
    g_cp0_regs[CP0_CAUSE_REG] &= ~CP0_CAUSE_WATCH_WAITS;
    set_exception_cause(CP0_CAUSE_EXCCODE_WATCH);
    exception_general();
-   return 1;
 }
 
 uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)

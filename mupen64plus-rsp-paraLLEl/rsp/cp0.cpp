@@ -3,19 +3,20 @@
 #ifdef PARALLEL_INTEGRATION
 #include "../rsp_1.1.h"
 #include "m64p_plugin.h"
+#include "rsp/rsp_state.h"
 namespace RSP
 {
 extern RSP_INFO rsp;
 extern int MFC0_count[32];
 extern int SP_STATUS_TIMEOUT;
 extern bool halted_by_mtc0;
+extern unsigned frozen_polls;
 } // namespace RSP
 #endif
 
 using namespace RSP;
 
-static const uint32_t DPC_ADDRESS_MASK = 0x00fffff8u;
-static const uint32_t DPC_STATUS_START_VALID = 0x400u;
+static const uint32_t DPC_STATUS_FREEZE = 0x2u;
 
 extern "C"
 {
@@ -50,6 +51,16 @@ extern "C"
 			// Might be waiting for the CPU to set a signal bit on the STATUS register. Increment timeout
 			RSP::MFC0_count[rt] += 1;
 			if (RSP::MFC0_count[rt] >= RSP::SP_STATUS_TIMEOUT)
+			{
+				*RSP::rsp.SP_STATUS_REG |= SP_STATUS_HALT;
+				return MODE_CHECK_FLAGS;
+			}
+		}
+		else if ((rd == CP0_REGISTER_CMD_CURRENT || rd == CP0_REGISTER_CMD_STATUS) && !rsp->budgeted &&
+		         (*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_FREEZE))
+		{
+			// Waits for the RDP, which only the CPU can unfreeze (RSP_TASK_NEEDS_RDP).
+			if (++RSP::frozen_polls >= RSP_FROZEN_POLLS)
 			{
 				*RSP::rsp.SP_STATUS_REG |= SP_STATUS_HALT;
 				return MODE_CHECK_FLAGS;
@@ -263,6 +274,9 @@ extern "C"
 	{
 		uint32_t val = rsp->sr[rt];
 
+#ifdef PARALLEL_INTEGRATION
+		RSP::frozen_polls = 0;
+#endif
 		switch (static_cast<CP0Registers>(rd & 15))
 		{
 		case CP0_REGISTER_DMA_CACHE:
@@ -296,66 +310,20 @@ extern "C"
 			*rsp->cp0.cr[CP0_REGISTER_SP_SEMAPHORE] = 0;
 			break;
 
-		// The command addresses keep bits 23:3. A START write is held
-		// (START_VALID) and ignored while one is already held; the next END
-		// write makes it the read position. END is consumed at once, so
-		// END_VALID never shows.
+		// The core has the DPC registers for both processors (rdp_core.c).
 		case CP0_REGISTER_CMD_START:
-#ifdef INTENSE_DEBUG
-			fprintf(stderr, "CMD_START 0x%x\n", val & DPC_ADDRESS_MASK);
-#endif
-			if (!(*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_START_VALID))
-				*rsp->cp0.cr[CP0_REGISTER_CMD_START] = val & DPC_ADDRESS_MASK;
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= DPC_STATUS_START_VALID;
-			break;
-
 		case CP0_REGISTER_CMD_END:
-#ifdef INTENSE_DEBUG
-			fprintf(stderr, "CMD_END 0x%x\n", val & DPC_ADDRESS_MASK);
-#endif
-			*rsp->cp0.cr[CP0_REGISTER_CMD_END] = val & DPC_ADDRESS_MASK;
-			if (*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & DPC_STATUS_START_VALID)
-			{
-				*rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] = *rsp->cp0.cr[CP0_REGISTER_CMD_START];
-				*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~DPC_STATUS_START_VALID;
-			}
-
-#ifdef PARALLEL_INTEGRATION
-			if ((!rsp->budgeted || !(*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] & 2)) && RSP::rsp.ProcessRdpList)
-				RSP::rsp.ProcessRdpList();
-#endif
-			break;
-
-		case CP0_REGISTER_CMD_CLOCK:
-			*rsp->cp0.cr[CP0_REGISTER_CMD_CLOCK] = val;
-			break;
-
 		case CP0_REGISTER_CMD_STATUS:
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~(!!(val & 0x1) << 0);
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x2) << 0);
-			if (val & 0x4)
-			{
-				auto &status = *rsp->cp0.cr[CP0_REGISTER_CMD_STATUS];
-				bool was_frozen = (status & 2) != 0;
-				status &= ~2u;
 #ifdef PARALLEL_INTEGRATION
-				if (rsp->budgeted && was_frozen &&
-				    *rsp->cp0.cr[CP0_REGISTER_CMD_CURRENT] < *rsp->cp0.cr[CP0_REGISTER_CMD_END] &&
-				    RSP::rsp.ProcessRdpList)
-					RSP::rsp.ProcessRdpList();
+			RSP::rsp.WriteDpc((rd & 15) - CP0_REGISTER_CMD_START, val);
 #endif
-			}
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x8) << 1);
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] &= ~(!!(val & 0x10) << 2);
-			*rsp->cp0.cr[CP0_REGISTER_CMD_STATUS] |= (!!(val & 0x20) << 2);
-			*rsp->cp0.cr[CP0_REGISTER_CMD_TMEM_BUSY] &= !(val & 0x40) * -1;
-			*rsp->cp0.cr[CP0_REGISTER_CMD_CLOCK] &= !(val & 0x200) * -1;
 			break;
 
 		/* DMA_FULL and DMA_BUSY are read-only */
 		case CP0_REGISTER_DMA_FULL:
 		case CP0_REGISTER_DMA_BUSY:
 		case CP0_REGISTER_CMD_CURRENT:
+		case CP0_REGISTER_CMD_CLOCK:
 		case CP0_REGISTER_CMD_BUSY:
 		case CP0_REGISTER_CMD_PIPE_BUSY:
 		case CP0_REGISTER_CMD_TMEM_BUSY:

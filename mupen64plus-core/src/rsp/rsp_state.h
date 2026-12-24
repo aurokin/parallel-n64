@@ -66,6 +66,12 @@ struct rsp_arch_state
  * or yielded. The plugins count the budget at branches and jumps only, and
  * roughly: it bounds a task that never ends, it does not time one. */
 #define RSP_TASK_SPENT 0xffffffffu
+/* The same for a task that polls DPC_CURRENT or DPC_STATUS while the RDP is
+ * frozen. Nothing it waits for can happen before the CPU ends the freeze. */
+#define RSP_TASK_NEEDS_RDP 0xfffffffeu
+/* How many such polls in a row, with no COP0 write between them, tell a wait
+ * from a look at the registers. */
+#define RSP_FROZEN_POLLS 256
 /* No budget, for callers that know the task ends. */
 #define RSP_TASK_UNLIMITED 0x7fffffffu
 

@@ -112,6 +112,28 @@ static void pi_domain_registers(void)
     free(data);
 }
 
+/* Two command lists held back by a frozen RDP: START and END are the second
+ * one's, and the first one's end has no register of its own. */
+static void held_command_lists(void)
+{
+    static const uint32_t held[4] = { 0x1000, 0x1100, 0x100,
+        DPC_STATUS_FREEZE | DPC_STATUS_DMA_BUSY | DPC_STATUS_END_VALID | DPC_STATUS_START_VALID };
+    unsigned char* data;
+    size_t size;
+
+    memcpy(g_dev.dp.dpc_regs, held, sizeof(held));
+    g_dev.dp.unread_end = 0xfffff8;
+    data = save(&size);
+    memset(g_dev.dp.dpc_regs, 0, sizeof(held));
+    g_dev.dp.unread_end = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(memcmp(g_dev.dp.dpc_regs, held, sizeof(held)) == 0);
+    assert(g_dev.dp.unread_end == 0xfffff8);
+    free(data);
+    memset(g_dev.dp.dpc_regs, 0, sizeof(held));
+    g_dev.dp.unread_end = 0;
+}
+
 static void clear_device_time_state(void)
 {
     memset(&g_dev.vi.raster, 0, sizeof(g_dev.vi.raster));
@@ -302,6 +324,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    held_command_lists();
     transfer_pak();
     pif_parse();
     device_times();

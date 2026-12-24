@@ -13,9 +13,12 @@ It needs a graphics card and driver with Vulkan.
    (ParaLLEish)**, then **Load Content** and your game.
 
 If there is no picture, or RetroArch closes when the game starts, update the
-graphics driver first and check that step 1 took effect. Under Wine, use
-RetroArch 1.21.0: versions 1.22.0 to 1.22.2 need a Vulkan extension that Wine
-does not have.
+graphics driver first and check that step 1 took effect.
+
+On Windows, RetroArch 1.22.0 to 1.22.2 need a Vulkan extension that came with the
+graphics drivers of mid to late 2019: use RetroArch 1.21.0 on an older laptop
+whose graphics driver is from before that and gets no updates any more, and under
+Wine.
 
 ## What has been tested
 

@@ -18,10 +18,9 @@
  *   underflow, inexact) and the correctly rounded result are defined by the
  *   standard, and SSE implements binary32/binary64 exactly in all four
  *   rounding modes, so the flags are those of the operation; ares relies on
- *   the same host flags (checkFPUExceptions). The one choice IEEE leaves,
- *   detecting tininess before or after rounding, is the host's; it matters only
- *   for results within one rounding of the smallest normal, and is the same
- *   in ares.
+ *   the same host flags (checkFPUExceptions). IEEE leaves one choice, whether
+ *   a result is tiny before or after rounding. The VR4300 and SSE decide after
+ *   (Accu64 1817), AArch64 before; the AArch64 code corrects for it.
  * - Result classes are read from the bits again: a subnormal result and a NaN
  *   result are decided here (fpuCheckOutput), not by the host.
  * The core is built with -Ofast; nothing here relies on C floating-point
@@ -283,8 +282,7 @@ static unsigned host_d_to_int(unsigned rm, int is_long, uint64_t a, int64_t *r)
  * flush-to-zero, default NaN and every trap off), FPSR's cumulative flags
  * cleared before and read after, both restored. The flags are returned in
  * MXCSR's layout for conditions_of. As on x86, only zero, normal and
- * infinite operands get here. AArch64 detects tininess before rounding where
- * SSE detects it after (see the header comment). */
+ * infinite operands get here. */
 static uint64_t guest_fpcr(unsigned mips_rm)
 {
    static const uint64_t rmode[4] = { 0, 3, 1, 2 };
@@ -305,6 +303,20 @@ static unsigned mxcsr_of(uint64_t fpsr)
                       [after] "=&r" (after) \
                     : [guest] "r" (guest), [src] in_constraint (in))
 
+/* AArch64 reports underflow for every inexact value below the smallest normal,
+ * even one that rounds up to it. The VR4300 reports it only when the value is
+ * still below the smallest normal after rounding with an unbounded exponent.
+ * So when the result is the smallest normal, the operation is repeated with an
+ * operand scaled up by a power of two, away from the subnormals, and its result
+ * compared with the smallest normal scaled the same. Only products and CVT.S.D
+ * need this: a sum in this range is exact, and a quotient below a power of two
+ * is never above the last representable number below it. */
+#define FPSR_UFC UINT64_C(0x08)
+#define MIN_NORMAL_S UINT32_C(0x00800000)
+#define MIN_NORMAL_D UINT64_C(0x0010000000000000)
+#define SCALE_S (UINT32_C(64) << 23)
+#define SCALE_D (UINT64_C(512) << 52)
+
 static unsigned host_arith_s(enum host_op op, unsigned rm, uint32_t a, uint32_t b, uint32_t *r)
 {
    const uint64_t guest = guest_fpcr(rm);
@@ -321,6 +333,15 @@ static unsigned host_arith_s(enum host_op op, unsigned rm, uint32_t a, uint32_t 
       case HOST_SQRT: y = x; A64_RUN("fsqrt %s[dst], %s[src]", "=w", x, "w", y); break;
    }
    memcpy(r, &x, 4);
+   if (op == HOST_MUL && (after & FPSR_UFC) && (*r & 0x7FFFFFFF) == MIN_NORMAL_S)
+   {
+      /* The smaller factor is far below 1, so scaling it cannot overflow. */
+      const int a_smaller = (a & 0x7FFFFFFF) < (b & 0x7FFFFFFF);
+      uint32_t scaled;
+      host_arith_s(op, rm, a_smaller ? a + SCALE_S : a, a_smaller ? b : b + SCALE_S, &scaled);
+      if ((scaled & 0x7FFFFFFF) >= MIN_NORMAL_S + SCALE_S)
+         after &= ~FPSR_UFC;
+   }
    return mxcsr_of(after);
 }
 
@@ -340,6 +361,14 @@ static unsigned host_arith_d(enum host_op op, unsigned rm, uint64_t a, uint64_t 
       case HOST_SQRT: y = x; A64_RUN("fsqrt %d[dst], %d[src]", "=w", x, "w", y); break;
    }
    memcpy(r, &x, 8);
+   if (op == HOST_MUL && (after & FPSR_UFC) && (*r & INT64_MAX) == MIN_NORMAL_D)
+   {
+      const int a_smaller = (a & INT64_MAX) < (b & INT64_MAX);
+      uint64_t scaled;
+      host_arith_d(op, rm, a_smaller ? a + SCALE_D : a, a_smaller ? b : b + SCALE_D, &scaled);
+      if ((scaled & INT64_MAX) >= MIN_NORMAL_D + SCALE_D)
+         after &= ~FPSR_UFC;
+   }
    return mxcsr_of(after);
 }
 
@@ -352,6 +381,13 @@ static unsigned host_d_to_s(unsigned rm, uint64_t a, uint32_t *r)
    memcpy(&y, &a, 8);
    A64_RUN("fcvt %s[dst], %d[src]", "=w", x, "w", y);
    memcpy(r, &x, 4);
+   if ((after & FPSR_UFC) && (*r & 0x7FFFFFFF) == MIN_NORMAL_S)
+   {
+      uint32_t scaled;
+      host_d_to_s(rm, a + (UINT64_C(64) << 52), &scaled);
+      if ((scaled & 0x7FFFFFFF) >= MIN_NORMAL_S + SCALE_S)
+         after &= ~FPSR_UFC;
+   }
    return mxcsr_of(after);
 }
 

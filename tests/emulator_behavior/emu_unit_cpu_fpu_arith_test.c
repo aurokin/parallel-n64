@@ -17,6 +17,8 @@
  *   nor inexact is enabled; then it is flushed (to 0, or to the smallest
  *   normal when rounding away from zero) with underflow and inexact
  *   (fpuCheckOutput, fpuFlushResult);
+ * - tininess is decided after rounding (Accu64 1817);
+ * - a W result is sign-extended to 64 bits (Accu64 1805);
  * - conversions to an integer are unimplemented for subnormals, infinities,
  *   NaNs and values outside [-2^31, 2^31) (W) or (-2^53, 2^53) (L), and when
  *   rounding leaves the W range (fpuCheckInputConv, CHECK_FPE_CONV);
@@ -97,6 +99,9 @@ static const struct vector vectors[] = {
    { "MUL.S 2^-100*2^-100 underflow, FS", S, F_MUL, 0x0D800000, 0x0D800000, FS, 0, 0x00000000, FS | CU | CI | FU | FI },
    { "MUL.S underflow, FS with Underflow enabled", S, F_MUL, 0x0D800000, 0x0D800000, FS | EU, 1, UNTOUCHED, FS | EU | CE },
    { "MUL.S underflow, FS with Inexact enabled", S, F_MUL, 0x0D800000, 0x0D800000, FS | EI, 1, UNTOUCHED, FS | EI | CE },
+   { "MUL.S rounds up to the smallest normal", S, F_MUL, 0x00800001, 0x3F7FFFFE, 0, 0, 0x00800000, CI | FI },
+   { "MUL.S rounds up to the smallest normal only as a subnormal", S, F_MUL, 0x00FFFFFF, 0x3F000000, 0, 1, UNTOUCHED, CE },
+   { "MUL.D rounds up to the smallest normal", D, F_MUL, UINT64_C(0x0010000000000001), UINT64_C(0xBFEFFFFFFFFFFFFE), 0, 0, UINT64_C(0x8010000000000000), CI | FI },
    { "SUB.S exact subnormal result", S, F_SUB, 0x00800001, 0x00800000, 0, 1, UNTOUCHED, CE },
    { "SUB.S exact subnormal result, FS", S, F_SUB, 0x00800001, 0x00800000, FS, 0, 0x00000000, FS | CU | CI | FU | FI },
    { "SUB.S exact subnormal result, FS toward +inf", S, F_SUB, 0x00800001, 0x00800000, FS | RP, 0, 0x00800000, FS | RP | CU | CI | FU | FI },
@@ -117,6 +122,8 @@ static const struct vector vectors[] = {
    /* FCVT_S_D, FCVT_D_S. */
    { "CVT.S.D 1/3 inexact", D, F_CVT_S, UINT64_C(0x3FD5555555555555), 0, 0, 0, 0x3EAAAAAB, CI | FI },
    { "CVT.S.D 1e300 overflow", D, F_CVT_S, UINT64_C(0x7E37E43C8800759C), 0, 0, 0, 0x7F800000, CO | CI | FO | FI },
+   { "CVT.S.D rounds up to the smallest normal (Accu64)", D, F_CVT_S, UINT64_C(0x380FFFFFF0000000), 0, 0, 0, 0x00800000, CI | FI },
+   { "CVT.S.D rounds up to the smallest normal only as a subnormal", D, F_CVT_S, UINT64_C(0x380FFFFFE0000000), 0, 0, 1, UNTOUCHED, CE },
    { "CVT.D.S 1.5", S, F_CVT_D, 0x3FC00000, 0, 0, 0, UINT64_C(0x3FF8000000000000), 0 },
    { "CVT.D.S subnormal", S, F_CVT_D, 0x00000001, 0, 0, 1, UNTOUCHED, CE },
    /* FCVT_S_W, FCVT_D_L. */

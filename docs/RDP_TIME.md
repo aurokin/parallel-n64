@@ -253,6 +253,33 @@ Before the VI, 21 of the other 22 titles stayed within 0.3%. Shadows of the
 Empire takes another path through its menus after the smallest change (1.07), so
 it says nothing.
 
+## Picture rates on a console
+
+New pictures a second in captures whose uploaders name a real console, counted
+as frames that differ from the one before, and on the same scenes here at N64
+speed (2026-12-24, Intel, one run each). Ocarina's 20 and 30 are its published
+rates. The captures are 60 frames a second except Yakouchuu II's, which is 30.
+
+| Scene | Console | v0.2.0 | With the rates above |
+|---|---|---|---|
+| Ocarina of Time, play / pause menu | 20 / 30 | 20 / 30 | 20 / 30 |
+| Ocarina of Time, file menu | 30 | 60 | 30 to 33 |
+| Majora's Mask, file menu with two named files | 30 | 60 | 60 |
+| Nintama Rantarou, logo fade | 30 | 60 | 30 |
+| Nintama Rantarou, title fading in | 10 to 12 | 20 | 20 |
+| Yakouchuu II, title | 15 | 15 to 20 | 15 |
+| GoldenEye 007, gun barrel | 30 | 60, then 30 | 30 |
+| GoldenEye 007, blood after it | 15, then 24 | 30 | 30 |
+| Perfect Dark, flyover before Defection | 7 to 17 | 17 to 20 | 12 |
+| Conker's Bad Fur Day, N64 logo scene | 17 to 30 | 10 to 16 | 10 to 16 |
+
+A scene can only show a picture on a field, so a rate is a bound on the time of
+a frame and not a measurement of it. Where the model is still faster than the
+console, the CPU's waits for the bus are the largest part known to be missing.
+Conker's logo scene is the one place found where it is slower. It runs at the
+same rate without this option, so the drawing time is not the cause; the CPU's
+cost is (`CountPerOp`: 3 gives 13, 2 gives 19 and 1 gives 29 there).
+
 ## What it leaves out
 
 - **Rejected pixels.** Every pixel is taken to pass the depth test. A rejected

@@ -396,9 +396,9 @@ struct CPU::Impl
 	// At a head the budget cannot pay for. charge_block runs the part that
 	// fits, unless the run may end between blocks and a private run can go on
 	// from here. The second half of a pair still has to follow the first.
-	uint32_t unpaid(const ChargeHead &head) const
+	uint32_t unpaid(bool guarded) const
 	{
-		return ctx.state.whole_blocks && !head.guarded && !timed->state().paired ? MODE_BUDGET : MODE_CHARGE;
+		return ctx.state.whole_blocks && !guarded && !timed->state().paired ? MODE_BUDGET : MODE_CHARGE;
 	}
 
 	// Runs timed regions from the state's PC until control leaves them or
@@ -434,20 +434,21 @@ struct CPU::Impl
 				return ret;
 
 			ChargeHead &head = *ctx.head;
-			// Most stops are no miss: the private run or the budget ends here.
-			if (state.private_only && head.guarded)
-				return MODE_CHARGE;
 			const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+			const bool guarded = key ? head.guarded_taken : head.guarded;
+			// Most stops are no miss: the private run or the budget ends here.
+			if (state.private_only && guarded)
+				return MODE_CHARGE;
 			const ChargeCell &cell = head.cells[key][table.id() % ChargeHead::ways];
 			if (cell.from == table.id() && cell.clocks > state.remaining)
-				return unpaid(head);
+				return unpaid(guarded);
 
 			++table.stats.cells_filled;
 			const ChargeCell charge = price(head, key);
 			refresh_cells();
 			head.cells[key][table.id() % ChargeHead::ways] = charge;
 			if (charge.clocks > state.remaining)
-				return unpaid(head);
+				return unpaid(guarded);
 			ctx.resume_index = head.index;
 		}
 	}
@@ -1318,6 +1319,7 @@ void BlockCompiler::find_heads()
 		// The word behind the run counts: its last word may pair with it.
 		for (unsigned n = 0; n <= h.count; n++)
 			h.guarded = h.guarded || (flags[i + n] & RSP_TIMING_VISIBLE);
+		h.guarded_taken = (flags[i] & RSP_TIMING_VISIBLE) != 0;
 		heads->push_back(h);
 	}
 }
@@ -1356,7 +1358,7 @@ void BlockCompiler::link_heads()
 	}
 	for (ChargeHead &slot : h)
 	{
-		if (!slot.index || !reach[slot.index] || slot.guarded)
+		if (!slot.index || !reach[slot.index] || slot.guarded_taken)
 			continue;
 		const Info &branch = info[slot.index - 1];
 		if (!branch.branch || info[slot.index].branch || !is_local(branch))
@@ -2055,11 +2057,15 @@ void BlockCompiler::emit_charge_head(unsigned i)
 // The charge itself: pays from the head's cell, or goes to `stop`.
 void BlockCompiler::emit_charge(const ChargeHead &h, const Info &last, const Label &stop)
 {
-	if (h.guarded)
+	const bool always_taken = last.branch && !last.conditional;
+	if (always_taken ? h.guarded_taken : h.guarded)
 	{
 		Gp private_only = uc.new_gp32("private");
 		uc.load_u8(private_only, mem_ptr(st, STATE_OFFSET(private_only)));
-		uc.j(stop, test_nz(private_only));
+		if (last.branch && last.conditional && !h.guarded_taken)
+			uc.j(stop, ucmp_gt(private_only, cond)); // both are 0 or 1
+		else
+			uc.j(stop, test_nz(private_only));
 	}
 
 	const uint32_t set_bytes = sizeof(h.cells[0]);

@@ -83,7 +83,7 @@ struct Backend
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
    int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
    int32_t tlb_lut_r, tlb_lut_w, rdram_store_handler;
-   int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain, source_changed;
+   int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, count_rest, chain, source_changed;
    int32_t cost_state, cost_instructions, mapping_generation;
    /* cost_fetch and cost_data behind a stub that keeps every register the
     * block may have in use (build_cost_stub). */
@@ -1846,6 +1846,14 @@ private:
          a.sub(eax, state32(be.last_addr));
          a.shr(eax, 2);
          a.imul(eax, state32(be.count_per_op));
+         if (be.env.count_shift)
+         {
+            a.add(eax, state32(be.count_rest));
+            a.mov(x86::edx, eax);
+            a.and_(x86::edx, (1u << be.env.count_shift) - 1);
+            a.mov(state32(be.count_rest), x86::edx);
+            a.shr(eax, be.env.count_shift);
+         }
          a.add(eax, state32(be.count));
          a.mov(state32(be.count), eax);
       }
@@ -1999,6 +2007,7 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->next_interrupt, &b->next_interrupt)
      && displacement(env->reg + kBaseReg, env->skip_jump, &b->skip_jump)
      && displacement(env->reg + kBaseReg, env->count_per_op, &b->count_per_op)
+     && displacement(env->reg + kBaseReg, env->count_rest, &b->count_rest)
      && displacement(env->reg + kBaseReg, env->cp0_status, &b->cp0_status)
      && displacement(env->reg + kBaseReg, env->fpr_simple, &b->fpr_simple)
      && displacement(env->reg + kBaseReg, env->fpr_double, &b->fpr_double)

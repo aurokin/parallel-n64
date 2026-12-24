@@ -45,7 +45,7 @@ typedef struct _rom_params
    int fixedaudiopos;
    int audiosignal;
    int rdp_field_floor; /* see rdp_graphics_task_started */
-   unsigned int full_speed_count_per_op; /* replaces count_per_op at full speed; 0: none */
+   unsigned int full_speed_half_counts; /* replaces count_per_op at full speed, in half Count ticks; 0: none */
    int special_rom;
    unsigned int disableextramem;
 } rom_params;

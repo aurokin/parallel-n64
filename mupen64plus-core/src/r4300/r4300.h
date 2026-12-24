@@ -38,7 +38,19 @@ extern unsigned int r4300emu;
 extern uint32_t next_interrupt;
 extern uint32_t last_addr;
 #define COUNT_PER_OP_DEFAULT 2
-extern unsigned int count_per_op;
+/* What an instruction is charged: count_per_op Count ticks, or half as many
+ * with count_shift 1 (some titles at full speed). The half tick a charge
+ * leaves over waits in count_rest for the next one. */
+extern unsigned int count_per_op, count_shift, count_rest;
+
+/* The Count ticks that `bytes` of straight-line code add; the block JIT's
+ * tail does the same inline. */
+static inline uint32_t count_charge(uint32_t bytes)
+{
+   const uint32_t sum = (bytes >> 2) * count_per_op + count_rest;
+   count_rest = sum & ((1u << count_shift) - 1);
+   return sum >> count_shift;
+}
 extern cpu_instruction_table current_instruction_table;
 
 void r4300_init(void);

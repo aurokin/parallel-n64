@@ -322,10 +322,18 @@ m64p_error main_init(void)
    if (count_per_op <= 0)
       count_per_op = 2;
    /* Full speed: the RSP takes no time (machine_time_apply). */
-   if (ROM_PARAMS.full_speed_count_per_op && !g_dev.sp.timeslice)
+   count_shift = 0;
+   if (ROM_PARAMS.full_speed_half_counts && !g_dev.sp.timeslice)
    {
-      count_per_op = ROM_PARAMS.full_speed_count_per_op;
-      DebugMessage(M64MSG_INFO, "CountPerOp set to %u at full speed.", count_per_op);
+      count_per_op = ROM_PARAMS.full_speed_half_counts;
+      if (count_per_op % 2 == 0)
+         count_per_op /= 2;
+      else if (emumode == CORE_DYNAREC)   /* charges whole ticks only */
+         count_per_op = (count_per_op + 1) / 2;
+      else
+         count_shift = 1;
+      DebugMessage(M64MSG_INFO, "CountPerOp set to %u%s at full speed.", count_per_op,
+            count_shift ? "/2" : "");
    }
    if (cpu_time_settings.requested)
       DebugMessage(M64MSG_INFO, "CPU time: model; R4300Emulator %u%s, CountPerOp %u ignored.",

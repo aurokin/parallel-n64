@@ -118,6 +118,7 @@ void cp0_update_count(void) { }
 void savestates_load_set_pc(uint32_t value) { pc = value; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
+void vi_ensure_frame_end(struct vi_controller *vi) { (void)vi; }
 static void vi_changed(void) {}
 static struct rsp_arch_state rsp_regs;
 static int get_rsp(struct rsp_arch_state *state) { *state = rsp_regs; return 1; }

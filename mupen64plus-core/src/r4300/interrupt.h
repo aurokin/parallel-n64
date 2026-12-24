@@ -138,6 +138,10 @@ void load_eventqueue_infos(char *buf, int serviced, const unsigned char *saved_c
  * current wrap phase: what a load of the queue without its exact order does.
  * Engines that redispatch on save do it before the state is written. */
 void requeue_eventqueue(void);
+/* For a loaded state (vi_ensure_frame_end): whether its queue gets to the VI
+ * event soon, and a fresh queue without one. */
+int loaded_frame_end_is_near(void);
+void restart_loaded_events(void);
 
 #define VI_INT      0x001
 #define COMPARE_INT 0x002

@@ -361,6 +361,45 @@ static void remove_interrupt_event(void)
    set_next_interrupt_from_queue();
 }
 
+static void queue_wrap_marker(void);
+
+/* Whether the queue of a loaded state gets to its VI event within a second.
+ * Only a damaged one does not: a field lasts 43 ms at most. An event ahead of
+ * the VI holds it up if it is due later, and so does a wrap marker that
+ * special_int_handler would leave where it is. A marker that is not at Count
+ * 0 would do so once the VI event in front of it is taken. */
+int loaded_frame_end_is_near(void)
+{
+   const mclock_t now = fold_clock();
+   const uint32_t count = g_cp0_regs[CP0_COUNT_REG];
+   const int vi = scheduler_find(&q, VI_INT);
+   int i;
+
+   if (vi < 0 || q.events[vi].time - now < -MCLOCK_HZ
+         || (int32_t)(next_interrupt - count) > MCLOCK_HZ / MCLOCK_PER_COUNT)
+      return 0;
+   for (i = 0; i < (int)q.count; i++)
+   {
+      const mclock_t ahead = q.events[i].time - now;
+      const int marker = q.events[i].type == SPECIAL_INT;
+
+      if (marker && count_of(&q.events[i]) != 0)
+         return 0;
+      if (i < vi && (ahead > MCLOCK_HZ || (marker && ahead <= 0 && count > UINT32_C(0x10000000))))
+         return 0;
+   }
+   return q.events[vi].time - now <= MCLOCK_HZ;
+}
+
+void restart_loaded_events(void)
+{
+   DebugMessage(M64MSG_WARNING, "savestate: its pending events are damaged; the video interrupt starts over");
+   scheduler_clear(&q);
+   queue_wrap_marker();
+   add_interrupt_event_count(COMPARE_INT, g_cp0_regs[CP0_COMPARE_REG]);
+   set_next_interrupt_from_queue();
+}
+
 unsigned int get_event(int type)
 {
    const int position = scheduler_find(&q, type);

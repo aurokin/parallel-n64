@@ -6,4 +6,4 @@
 STUB(parallelRSPSetState) STUB(parallelRSPRomClosed) STUB(parallelRSPPluginGetVersion)
 STUB(parallelRSPInitiateRSP) STUB(parallelRSPGetState) STUB(parallelRSPDoRspCycles)
 STUB(parallelRSPRunSlice) STUB(parallelRSPIMEMChanged) STUB(parallelRSPRunPrivate)
-STUB(parallelRSPSetStallTiming)
+STUB(parallelRSPSetStallTiming) STUB(parallelRSPRunSliceAhead) STUB(parallelRSPSettle)

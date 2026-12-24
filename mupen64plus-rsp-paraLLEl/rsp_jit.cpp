@@ -382,7 +382,7 @@ struct CPU::Impl
 	{
 		CPUState &state = ctx.state;
 		ChargeTable &table = *timed;
-		const BlockFn fn = entry.region->fn;
+		BlockFn fn = entry.region->fn;
 		ctx.resume_index = entry.head->index;
 		++table.stats.region_runs;
 		table.name_state();
@@ -390,18 +390,36 @@ struct CPU::Impl
 		for (;;)
 		{
 			ctx.pipe = table.id();
-			const uint32_t ret = fn(&ctx);
+			uint32_t ret = fn(&ctx);
+			// Control goes from region to region every dozen instructions.
+			// One that is known is entered from here.
+			while (ret == MODE_ENTER && !state.has_delay_slot && state.remaining)
+			{
+				const TimedEntry &next = timed_entries[(state.pc & 0xffc) >> 2];
+				if (!next.region || timed_regions[next.region->start] != next.region)
+					break;
+				fn = next.region->fn;
+				ctx.resume_index = next.head->index;
+				ret = fn(&ctx);
+			}
 			table.set_id(ctx.pipe);
 			if (ret != MODE_CHARGE)
 				return ret;
 
-			++table.stats.cells_filled;
 			ChargeHead &head = *ctx.head;
+			// Most stops are no miss: the private run or the budget ends here.
+			if (state.private_only && head.guarded)
+				return MODE_CHARGE;
 			const unsigned key = rsp_timing_branch_key(state.has_delay_slot, state.branch_target);
+			const ChargeCell &cell = head.cells[key][table.id() % ChargeHead::ways];
+			if (cell.from == table.id() && cell.clocks > state.remaining)
+				return MODE_CHARGE;
+
+			++table.stats.cells_filled;
 			const ChargeEntry *charge = table.resolve(state.imem, state.pc >> 2, key, key ? 0 : head.count);
 			refresh_cells();
 			head.cells[key][table.id() % ChargeHead::ways] = { table.id(), charge->after, charge->clocks };
-			if (charge->clocks > state.remaining || (state.private_only && head.guarded))
+			if (charge->clocks > state.remaining)
 				return MODE_CHARGE;
 			ctx.resume_index = head.index;
 		}
@@ -429,6 +447,13 @@ struct CPU::Impl
 			if (state.private_only)
 				count = std::min<unsigned>(count, entry->private_count);
 			const uint16_t *clocks = table.prefix_clocks(entry);
+			// Where a run may stop short, it does not cut a block: a private
+			// one ends here, and an ordinary one does if a private run can
+			// take the block whole. Not between the halves of a pair: the
+			// second has to follow.
+			if (state.whole_blocks && !table.state().paired &&
+			    (state.private_only || entry->private_count >= entry->count))
+				return nullptr;
 			if (count && clocks[count - 1] > state.remaining)
 				count = unsigned(std::upper_bound(clocks, clocks + count, state.remaining) - clocks);
 			if (!count)
@@ -792,6 +817,21 @@ const ChargeStats *CPU::charge_stats() const
 rsp_timing *CPU::get_timing()
 {
 	return impl->timed ? &impl->timed->timing : nullptr;
+}
+
+bool CPU::next_block_private()
+{
+	impl->invalidate_code();
+	ChargeTable &table = *impl->timed;
+	table.enter();
+	const unsigned pc = (state->pc & 0xffc) >> 2;
+	const unsigned key = rsp_timing_branch_key(state->has_delay_slot, state->branch_target);
+	const ChargeEntry *entry = table.find(table.key_of(pc, key, 0));
+	if (!entry)
+		entry = table.resolve(state->imem, pc, key, 0);
+	const bool whole = entry->private_count >= entry->count;
+	table.leave();
+	return whole;
 }
 
 void CPU::invalidate_imem()

@@ -45,6 +45,7 @@
 #include "mi_controller.h"
 #include "new_dynarec/new_dynarec.h"
 #include "pi/pi_controller.h"
+#include "plugin/plugin.h"
 #include "r4300.h"
 #include "tlb.h"
 #include "r4300_core.h"
@@ -836,6 +837,7 @@ static void nmi_int_handler(void)
       | (CP0_STATUS_ERL | CP0_STATUS_BEV | CP0_STATUS_SR));
    g_cp0_regs[CP0_CAUSE_REG]  = 0x00000000;
    /* simulate the soft reset code which would run from the PIF ROM */
+   rsp_settle();
    pifbootrom_hle_execute(&g_dev);
    g_dev.sp.active = 0;
    /* clear all interrupts, reset interrupt counters back to 0 */
@@ -887,7 +889,6 @@ static void nmi_int_handler(void)
 #define RSP_IDLE_BATCHING 1
 #include "bjit/bjit.h"
 #include "cpu_time_model.h"
-#include "plugin/plugin.h"
 
 /* Count-budgeted RSP work across idle CPU wakes.
  *

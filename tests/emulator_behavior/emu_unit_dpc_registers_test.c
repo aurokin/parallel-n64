@@ -21,6 +21,7 @@ uint32_t *r4300_cp0_regs(void) { return cp0; }
 void signal_rcp_interrupt(struct r4300_core *r4300, uint32_t mi_intr) { (void)r4300; (void)mi_intr; }
 void raise_rcp_interrupt(struct r4300_core *r4300, uint32_t mi_intr) { (void)r4300; (void)mi_intr; }
 void rsp_sync(struct rsp_core *sp) { (void)sp; }
+void rsp_sync_registers(struct rsp_core *sp) { (void)sp; }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void poweron_fb(struct fb *fb) { (void)fb; }
 void rdp_time_count(struct rdp_core *core) { (void)core; }

@@ -60,6 +60,7 @@ static void start_task(void)
    g_dev.r4300.mi.regs[MI_INTR_MASK_REG] = MI_INTR_SP;
    rsp.runSlice = run_slice;
    rsp.runPrivate = NULL;
+   rsp.runSliceAhead = NULL;
    do_SP_Task(&g_dev.sp);
 }
 

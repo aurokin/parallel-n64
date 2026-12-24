@@ -226,6 +226,10 @@ struct ChargeHead
 	uint8_t count;    // words up to the next head: the run without a taken branch pending
 	bool enter_clean; // control can start here with no branch pending
 	bool guarded;     // a private run may have to stop in the run, so it stops here
+	// The same for a delay slot whose branch is taken: nothing but the slot's
+	// own word runs then, and it issues alone. What stands behind a loop that
+	// waits is often an MTC0, and must not stop the loop on every turn.
+	bool guarded_taken;
 	// A charge may cover more than the head's own run, where control cannot
 	// go anywhere else: the runs of the next `chain` heads, which follow by
 	// falling through, and behind a delay slot with its branch taken those of

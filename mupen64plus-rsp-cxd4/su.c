@@ -25,6 +25,7 @@ u32 inst_word;
 int cxd4_budgeted;
 int cxd4_delay_pending;
 static unsigned remaining;
+int cxd4_task_budget = 0x7fffffff; /* RSP_TASK_UNLIMITED */
 
 /* With stall timing a slice's budget is RSP clocks and each instruction
  * costs what the pipeline model says; without it, one unit each. */
@@ -1297,6 +1298,24 @@ struct rsp_decoded {
     u32 word;
     unsigned char vt, vs, vd;
 };
+
+/* Instructions a task may run past its budget to reach a branch outside a
+ * delay slot. */
+#define RSP_TASK_OVERDRAFT (1 << 20)
+
+/* For executing the branch just taken a second time: where its link overwrote
+ * the register its condition or target came from, a value that takes it to the
+ * same place (temp_PC). The link then replaces that value as it did the
+ * original. BGEZAL needs none, a link is never negative. */
+static void restore_branch_operand(u32 inst)
+{
+    const u32 op = inst >> 26, rs = (inst >> 21) & 31, rd = (inst >> 11) & 31;
+
+    if (op == 0 && (inst & 077) == 011 && rs == rd && rd != 0) /* JALR */
+        SR[rd] = FIT_IMEM(temp_PC);
+    else if (op == 1 && ((inst >> 16) & 31) == 020 && rs == 31) /* BLTZAL */
+        SR[31] = 0x80000000;
+}
 
 /* Keep the legacy threaded loop independent of slice exits and their
  * instruction address. Both expansions share every opcode handler. */

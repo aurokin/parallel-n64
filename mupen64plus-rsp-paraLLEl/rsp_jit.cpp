@@ -814,6 +814,21 @@ ReturnMode CPU::run()
 	return mode;
 }
 
+// A task that runs in one go counts CPUState::remaining down as a signed
+// number: here by a typical distance between jumps for every region entered,
+// in plain regions by the length of each loop taken (emit_delay_slot). It
+// stops between regions, and unless the code does nothing but branch from
+// delay slots, not in front of one: a savestate cannot hold that at full speed.
+static bool task_spent(CPUState &state)
+{
+	const int32_t region_cost = 16, overdraft = 1 << 20;
+	const int32_t left = int32_t(state.remaining);
+	if (left <= 0 && (!state.has_delay_slot || left < -overdraft))
+		return true;
+	state.remaining = uint32_t(left - region_cost);
+	return false;
+}
+
 template <bool Timed>
 ReturnMode CPU::dispatch()
 {
@@ -842,6 +857,8 @@ ReturnMode CPU::dispatch()
 		{
 			if (!block)
 				block = impl->get_block(state->pc);
+			if (!state->budgeted && task_spent(*state))
+				return MODE_BUDGET;
 			ret = block(&impl->ctx);
 		}
 		switch (ret)
@@ -1553,6 +1570,28 @@ void BlockCompiler::emit_latent_check()
 	});
 }
 
+// A plain region is about to loop from the delay slot `i` back to `target`.
+// The one that uses up the task's budget goes through the dispatcher, which
+// ends the run there (task_spent). Nothing else would stop a loop that does
+// not end.
+void BlockCompiler::emit_loop_count(unsigned i, unsigned target)
+{
+	Label spent = uc.new_label();
+	Gp left = uc.new_gp32("left");
+	uc.load_u32(left, mem_ptr(st, STATE_OFFSET(remaining)));
+	uc.j(spent, sub_s(left, Imm(i - target + 1)));
+	uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), left);
+
+	SyncSet set = capture(UNIT_ALL);
+	uint32_t pc = info[i - 1].target;
+	deferred.push_back([this, spent, left, set, pc] {
+		uc.bind(spent);
+		uc.store_u32(mem_ptr(st, STATE_OFFSET(remaining)), left);
+		emit_sync(set);
+		emit_chain(pc);
+	});
+}
+
 // Instruction `i` was the delay slot of the branch before it.
 void BlockCompiler::emit_delay_slot(unsigned i)
 {
@@ -1574,6 +1613,8 @@ void BlockCompiler::emit_delay_slot(unsigned i)
 	{
 		if (budgeted && last.conditional)
 			emit_polling_repeat(i);
+		if (!budgeted && !timed && target <= i)
+			emit_loop_count(i, target);
 		emit_sync(capture(live_in[target]));
 		uc.j(labels[target]);
 	}

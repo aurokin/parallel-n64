@@ -37,7 +37,7 @@ tlb tlb_e[32];
 
 static struct precomp_instr current;
 static unsigned exceptions, runs;
-static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE, YIELD_ONCE } task;
+static enum { COMPLETE, SOFTWARE_IRQ, HALT_ONLY, SELF_HALT_IRQ, INCOMPLETE, YIELD_ONCE, ENDLESS } task;
 
 static int full_sync; /* The task's drawing ends in this run. */
 static unsigned warnings;
@@ -77,11 +77,15 @@ void unprotect_framebuffers(struct rdp_core *dp) { (void)dp; }
 void new_frame(void) {}
 void mi_repeat_mode_changed(struct r4300_core *r4300) { (void)r4300; }
 
+static unsigned last_budget;
+
 static unsigned int CALL run_task(unsigned int cycles)
 {
     struct rsp_core *sp = &g_dev.sp;
-    (void)cycles;
     ++runs;
+    last_budget = cycles;
+    if (task == ENDLESS)
+        return RSP_TASK_SPENT;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
     if (full_sync)
@@ -237,12 +241,71 @@ static void test_boot_wait_ends_with_a_console_count(void)
     assert(plugin_state.sr[5] == 0x180000);
 }
 
+static void fire_overrun(void)
+{
+    assert(get_next_event_type() == SP_INT);
+    g_cp0_regs[CP0_COUNT_REG] = get_event(SP_INT);
+    gen_interrupt();
+}
+
 static void fire_completion(void)
 {
     assert(get_next_event_type() == SP_INT);
     g_cp0_regs[CP0_COUNT_REG] = get_event(SP_INT);
     gen_interrupt();
     assert(get_event(SP_INT) == 0);
+}
+
+/* A task that does not end within its budget keeps running beside the CPU: no
+ * interrupt, HALT clear, a smaller turn at each SP_INT, and none for the CPU's
+ * other writes. */
+static void test_endless_task_leaves_the_cpu_running(void)
+{
+    unsigned type, first;
+
+    for (type = 0; type <= 2; ++type)
+    {
+        reset();
+        g_dev.sp.mem[0xfc0 / 4] = type;
+        task = ENDLESS;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        first = last_budget;
+        assert(runs == 1 && g_dev.sp.rsp_task_locked == RSP_TASK_OVERRUN);
+        assert(!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT));
+        write_rsp_regs(&g_dev.sp, 0x10, 0x400, UINT32_MAX); /* SIG0: asks it to yield */
+        do_SP_Task(&g_dev.sp);                              /* as when the RDP unfreezes */
+        assert(runs == 1);
+        g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+        fire_overrun();
+        assert(runs == 2 && last_budget < first);
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == 0 && has_interrupt_event(SP_INT));
+
+        /* It may still end, like any other task. */
+        task = COMPLETE;
+        g_dev.sp.mem[0xfc0 / 4] = type;
+        fire_overrun();
+        assert(runs == 3 && g_dev.sp.rsp_task_locked == RSP_TASK_NONE);
+        fire_completion();
+        assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
+    }
+
+    /* The CPU stops it, and the next task is an ordinary one: it does not
+     * take the branch the endless one stopped in. */
+    reset();
+    task = ENDLESS;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    first = last_budget;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x2, UINT32_MAX);
+    plugin_state.pending_branch = 1;
+    plugin_state.branch_target = 0x40;
+    write_rsp_regs2(&g_dev.sp, 0x0, 0x0, UINT32_MAX);
+    assert(!plugin_state.pending_branch && !plugin_state.branch_target);
+    assert(g_dev.sp.rsp_task_locked == RSP_TASK_NONE && !has_interrupt_event(SP_INT));
+    task = COMPLETE;
+    write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+    assert(runs == 2 && last_budget == first);
+    fire_completion();
+    assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
 }
 
 static int dp_raised(void) { return (g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_DP) != 0; }
@@ -624,6 +687,7 @@ int main(void)
         assert(!(g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_SP));
         assert(!has_interrupt_event(SP_INT) && !has_interrupt_event(RSP_SLICE_INT));
     }
+    test_endless_task_leaves_the_cpu_running();
     test_task_on_the_clock_skips_the_failed_console_trap();
     test_boot_wait_ends_with_a_console_count();
     test_resumed_task_keeps_the_microcode_it_switched_to();

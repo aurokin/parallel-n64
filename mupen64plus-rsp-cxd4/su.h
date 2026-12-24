@@ -361,8 +361,14 @@ enum rsp_exit
 {
     RSP_EXIT_YIELD = 0,
     RSP_EXIT_BREAK,
-    RSP_EXIT_HALT /* the RSP set SP_STATUS.HALT itself through MTC0 */
+    RSP_EXIT_HALT, /* the RSP set SP_STATUS.HALT itself through MTC0 */
+    RSP_EXIT_SPENT /* the task used up cxd4_task_budget and goes on at SP_PC */
 };
+
+/* What run_task() may still run, in instructions counted at taken branches and
+ * where PC wraps
+ * (rsp_state.h, RSP_TASK_SPENT). */
+extern int cxd4_task_budget;
 
 NOINLINE extern enum rsp_exit run_task(void);
 

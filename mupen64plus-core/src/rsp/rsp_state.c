@@ -19,7 +19,8 @@ static const unsigned char rsp_trailer_magic[4] = { 'P', 'R', 'S', 'P' };
 /* Payload offsets; every field is little-endian. */
 enum
 {
-   OFF_CORE_FLAGS     = 0,   /* bit 0: the core holds a yielded task (rsp_task_locked) */
+   OFF_CORE_FLAGS     = 0,   /* bit 0: the core holds a yielded task (rsp_task_locked);
+                                bit 1: one that used up its budget (RSP_TASK_OVERRUN) */
    OFF_TIMEOUT        = 4,
    OFF_BRANCH_TARGET  = 8,
    OFF_PENDING_BRANCH = 12,
@@ -54,7 +55,7 @@ void rsp_state_encode(const struct rsp_arch_state* state, uint32_t task_locked,
    unsigned r, i;
 
    memset(payload, 0, RSP_TRAILER_PAYLOAD);
-   put32(payload + OFF_CORE_FLAGS, task_locked ? 1u : 0u);
+   put32(payload + OFF_CORE_FLAGS, task_locked == RSP_TASK_OVERRUN ? 3u : task_locked ? 1u : 0u);
    put32(payload + OFF_TIMEOUT, state->status_timeout);
    put32(payload + OFF_BRANCH_TARGET, state->branch_target);
    payload[OFF_PENDING_BRANCH] = state->pending_branch;
@@ -79,7 +80,8 @@ void rsp_state_decode(const unsigned char payload[RSP_TRAILER_PAYLOAD], struct r
 {
    unsigned r, i;
 
-   *task_locked = get32(payload + OFF_CORE_FLAGS) & 1u;
+   *task_locked = get32(payload + OFF_CORE_FLAGS) & 3u;
+   *task_locked = *task_locked == 3u ? RSP_TASK_OVERRUN : *task_locked & 1u;
    state->status_timeout = get32(payload + OFF_TIMEOUT);
    state->branch_target = get32(payload + OFF_BRANCH_TARGET);
    state->pending_branch = payload[OFF_PENDING_BRANCH];

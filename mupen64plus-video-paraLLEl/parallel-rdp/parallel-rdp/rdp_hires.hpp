@@ -323,7 +323,7 @@ private:
 	};
 	struct HiresKey;
 	template <typename Decode>
-	bool load_hires_descriptor(const HiresKey &key, ReplacementMeta &meta, Decode decode);
+	bool load_hires_descriptor(HiresKey key, uint16_t drawn_formatsize, ReplacementMeta &meta, Decode decode);
 	// A decoded replacement: RGBA8 mip levels, level 0 first. Built by the
 	// worker; the drawing thread only uploads it.
 	struct HiresDecodedImage
@@ -332,7 +332,7 @@ private:
 		std::vector<std::vector<uint8_t>> levels;
 	};
 	// Leaves out the `skip` largest levels.
-	static bool build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, HiresDecodedImage &decoded);
+	static bool build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, bool fill_edges, HiresDecodedImage &decoded);
 	// Loader callbacks, on the drawing thread.
 	bool upload_hires_slot(uint32_t slot, HiresDecodedImage &decoded);
 	void submit_hires_uploads();
@@ -371,6 +371,7 @@ private:
 	                                                 uint32_t sampled_low32,
 	                                                 uint32_t palette_crc,
 	                                                 uint16_t formatsize,
+	                                                 uint16_t drawn_formatsize,
 	                                                 uint64_t resolved_checksum64,
 	                                                 uint64_t selector_checksum64,
 	                                                 ReplacementMeta &meta);
@@ -534,6 +535,8 @@ private:
 		uint32_t sampled_height = 0;
 		uint32_t sampled_low32 = 0;
 		uint32_t sampled_palette_crc = 0;
+		// From the format drawn: a pack's own key may carry none.
+		bool fill_edges = false;
 
 		bool operator==(const HiresKey &other) const
 		{
@@ -548,7 +551,8 @@ private:
 			       sampled_width == other.sampled_width &&
 			       sampled_height == other.sampled_height &&
 			       sampled_low32 == other.sampled_low32 &&
-			       sampled_palette_crc == other.sampled_palette_crc;
+			       sampled_palette_crc == other.sampled_palette_crc &&
+			       fill_edges == other.fill_edges;
 		}
 	};
 

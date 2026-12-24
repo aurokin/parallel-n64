@@ -39,6 +39,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Texture packs**: what a game draws as solid stays solid where the pack's picture
   has see-through parts, such as the black panels behind the
   portraits on Mario Kart 64's Player Select.
+- **Texture packs**: thin dark lines along the seams of the sky in Ocarina of Time
+  are gone (seen with the Community Retexture pack).
 - **Banjo-Kazooie, Banjo-Tooie, Blast Corps, Donkey Kong 64 and Perfect Dark**: a savestate
   made at N64 speed no longer leaves the game without a picture at full speed. In 0.4.0 that
   happened with 12 of 40 test states. Some states are still refused, as before. The other
@@ -182,8 +184,6 @@ titles it can affect again with the final Linux version, at both speeds.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.
-- **With a texture pack**, the sky in Ocarina of Time shows thin lines along its
-  seams with the Ocarina of Time Community Retexture pack. Earlier releases do too.
 - **Texture packs**: a pause menu that the game draws over a copy of its own
   screen still has the original room behind it.
 

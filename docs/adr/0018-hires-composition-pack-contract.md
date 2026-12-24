@@ -113,6 +113,13 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    passes are unchanged.
 
    A kept pixel shows the colour the pack stores under the transparent texel.
+   Pure white within eight texels of a visible one is the exception: editors and
+   exporters leave it where a picture has no colour, and it showed as lines along
+   the seams of Ocarina of Time's sky. It takes the colour of the nearest visible
+   texel, or of a hidden colour in between, when the picture is loaded
+   (`rdp_hires_edge_fill.hpp`). Black stays: it
+   can be a drawn outline, as on Paper Mario's leaves. I and IA textures are left
+   out, since a game may read their colour as data.
    Where the draw reads no texture alpha the sampler filters RGB unweighted
    (ADR-0010 rule 2), as the console and an HLE renderer do. Reduced mip levels
    are the exception: a block that mixes opaque and transparent texels holds

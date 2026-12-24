@@ -4,6 +4,7 @@
 #include "rdp_renderer.hpp"
 #include "rdp_hires_ci_palette_policy.hpp"
 #include "rdp_hires_cutout_policy.hpp"
+#include "rdp_hires_edge_fill.hpp"
 #include "rdp_hires_mip_chain.hpp"
 #include "rdp_hires_load_origin_policy.hpp"
 #include "rdp_hires_runtime_policy.hpp"
@@ -508,11 +509,13 @@ void HiresReplacement::set_filter(unsigned mode)
 }
 
 // Worker side of a load: builds the mip chain. Colours the pack stores under
-// transparent texels are kept for draws that never read texture alpha.
+// transparent texels are kept for draws that never read texture alpha, except
+// right beside visible texels (rdp_hires_edge_fill.hpp).
 // Level 0 reuses the decoded payload; lower levels use the alpha-weighted
 // area reduce (rdp_hires_mip_chain.hpp), so cutout mips stay halo-free and
 // odd sizes keep their last row and column.
-bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, HiresDecodedImage &decoded)
+bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, unsigned skip, bool fill_edges,
+                                                 HiresDecodedImage &decoded)
 {
 	decoded.width = replacement.meta.repl_w;
 	decoded.height = replacement.meta.repl_h;
@@ -521,6 +524,8 @@ bool HiresReplacement::build_hires_decoded_image(ReplacementImage &replacement, 
 
 	decoded.levels.resize(1);
 	decoded.levels[0] = std::move(replacement.rgba8);
+	if (fill_edges)
+		detail::fill_hidden_edge_colours(decoded.levels[0], decoded.width, decoded.height);
 	detail::build_replacement_mip_chain(decoded.levels, decoded.width, decoded.height);
 	if (skip >= decoded.levels.size())
 		return false;
@@ -1917,8 +1922,9 @@ uint32_t HiresReplacement::hires_tile_slot(unsigned tile) const
 // true with meta.vk_image_index set when the key holds a slot, resident or
 // still loading; apply_hires_tile_binding() tells the two apart.
 template <typename Decode>
-bool HiresReplacement::load_hires_descriptor(const HiresKey &key, ReplacementMeta &meta, Decode decode)
+bool HiresReplacement::load_hires_descriptor(HiresKey key, uint16_t drawn_formatsize, ReplacementMeta &meta, Decode decode)
 {
+	key.fill_edges = detail::hires_edge_fill_applies(TextureFormat(drawn_formatsize & 0xffu));
 	if (!hires_resources.bindless_pool)
 		return false;
 	uint32_t slot = hires_loader.find(key, hires_frame);
@@ -1951,11 +1957,12 @@ bool HiresReplacement::load_hires_descriptor(const HiresKey &key, ReplacementMet
 		if (!known || skip < larger)
 		{
 			const uint64_t start = Util::get_current_time_nsecs();
-			const auto load = [decode, repl_w, repl_h, skip](HiresDecodedImage &decoded) {
+			const bool fill_edges = key.fill_edges;
+			const auto load = [decode, fill_edges, repl_w, repl_h, skip](HiresDecodedImage &decoded) {
 				ReplacementImage replacement = {};
 				return decode(replacement) &&
 				       replacement.meta.repl_w == repl_w && replacement.meta.repl_h == repl_h &&
-				       build_hires_decoded_image(replacement, skip, decoded);
+				       build_hires_decoded_image(replacement, skip, fill_edges, decoded);
 			};
 			const auto request = known ? hires_loader.enlarge(key, bytes[skip], hires_frame, load) :
 			                             hires_loader.request(key, bytes[skip], hires_frame, load);
@@ -1997,6 +2004,7 @@ bool HiresReplacement::resolve_hires_sampled_replacement_descriptor(uint32_t sam
                                                             uint32_t sampled_low32,
                                                             uint32_t palette_crc,
                                                             uint16_t formatsize,
+                                                            uint16_t drawn_formatsize,
                                                             uint64_t resolved_checksum64,
                                                             uint64_t selector_checksum64,
                                                             ReplacementMeta &meta)
@@ -2020,7 +2028,7 @@ bool HiresReplacement::resolve_hires_sampled_replacement_descriptor(uint32_t sam
 	key.sampled_low32 = sampled_low32;
 	key.sampled_palette_crc = palette_crc;
 	const ReplacementProvider *provider = replacement_provider;
-	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+	if (!load_hires_descriptor(key, drawn_formatsize, meta, [=](ReplacementImage &replacement) {
 		return provider->decode_sampled_rgba8_with_selector(
 			sampled_fmt, sampled_siz, sampled_tex_offset, sampled_stride, sampled_width, sampled_height,
 			sampled_low32, palette_crc, formatsize, selector_checksum64, &replacement);
@@ -2059,7 +2067,7 @@ bool HiresReplacement::resolve_hires_native_checksum_replacement_descriptor(uint
 	key.selector_checksum64 = selector_checksum64;
 	key.source = HiresKeySource::NativeChecksum;
 	const ReplacementProvider *provider = replacement_provider;
-	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+	if (!load_hires_descriptor(key, formatsize, meta, [=](ReplacementImage &replacement) {
 		return provider->decode_rgba8_native_with_selector(checksum64, formatsize, selector_checksum64, &replacement);
 	}))
 		return false;
@@ -2108,6 +2116,7 @@ bool HiresReplacement::resolve_hires_provider_resolution_descriptor(const ::RDP:
 			    resolution.identity.sampled_low32,
 			    resolution.identity.sampled_palette_crc,
 			    resolution.identity.formatsize,
+			    formatsize,
 			    resolution.resolved_checksum64,
 			    selector_checksum64,
 			    resolved_meta))
@@ -2201,7 +2210,7 @@ bool HiresReplacement::resolve_hires_compat_replacement_descriptor(uint64_t chec
 	const ReplacementProvider *provider = replacement_provider;
 	const bool indexed = palette != nullptr;
 	const ReplacementPalette draw_palette = indexed ? *palette : ReplacementPalette();
-	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+	if (!load_hires_descriptor(key, formatsize, meta, [=](ReplacementImage &replacement) {
 		return provider->decode_rgba8_compat_with_selector(checksum64, formatsize, selector_checksum64, &replacement,
 		                                                   indexed ? &draw_palette : nullptr);
 	}))
@@ -2225,7 +2234,7 @@ bool HiresReplacement::resolve_hires_jabo_replacement_descriptor(uint64_t key_lo
 	// Keep their decoded mip chains and resident descriptors distinct.
 	key.formatsize = formatsize;
 	const ReplacementProvider *provider = replacement_provider;
-	if (!load_hires_descriptor(key, meta, [=](ReplacementImage &replacement) {
+	if (!load_hires_descriptor(key, formatsize, meta, [=](ReplacementImage &replacement) {
 		return provider->decode_rgba8_jabo(key_lo, key_hi, formatsize & 0xffu, &replacement);
 	}))
 		return false;

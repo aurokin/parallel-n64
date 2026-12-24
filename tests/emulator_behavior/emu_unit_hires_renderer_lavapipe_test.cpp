@@ -893,6 +893,62 @@ void check_strips(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const 
 constexpr uint32_t PICTURE_ADDR = 0x300000, PICTURE_2_ADDR = 0x320000, PICTURE_IMAGE = 0x400000;
 constexpr unsigned PICTURE_ROWS = 24, STRIP_ROWS = 6;
 
+// A picture whose right quarter is transparent white, drawn without its alpha. The
+// white is an exporter's leftover in a colour texture and may be data in an
+// intensity one (rdp_hires_edge_fill.hpp).
+void check_hidden_edge(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path,
+                       const char *name, TextureFormat format, bool key_has_format, bool filled)
+{
+	for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
+		write16(rdram, CI_TEXTURE_ADDR + i * 2, uint16_t(i * 77 + 1));
+	std::vector<uint8_t> image = flat(0xc0, 0);
+	for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
+		if (i % TEX_DIM >= TEX_DIM * 3 / 4)
+			std::copy_n("\xff\xff\xff\0", 4, &image[4 * i]);
+	PHRBRecordV4 record = {};
+	record.sampled_low32 = rice_crc32_wrapped(rdram, RDRAM_SIZE, CI_TEXTURE_ADDR, TEX_DIM, TEX_DIM,
+	                                          uint32_t(TextureSize::Bpp16), TEX_DIM * 2);
+	record.formatsize = key_has_format ? formatsize_key(format, TextureSize::Bpp16) : 0;
+	const bool written = write_pack(path, record, { { 0, image } });
+	cp.configure_hires_replacement(true, { path });
+	if (!written || cp.get_hires_pack_status().state != HiresPackState::Loaded)
+	{
+		fail(std::string("hidden edge, ") + name + ": the pack did not load");
+		return;
+	}
+	const uint32_t bits16 = (uint32_t(format) << 21) | (2u << 19), line = (TEX_DIM * 2 / 8) << 9;
+	enqueue(cp, { 0x27u << 24, 0 });                                                        // SyncPipe
+	enqueue(cp, { (0x3du << 24) | bits16, CI_TEXTURE_ADDR });                               // SetTextureImage
+	enqueue(cp, { (0x35u << 24) | bits16, 7u << 24 });                                      // SetTile 7
+	enqueue(cp, { 0x31u << 24, 0 });                                                        // SyncLoad
+	enqueue(cp, { 0x33u << 24, (7u << 24) | ((TEX_DIM * TEX_DIM - 1) << 12) | (2048 / (TEX_DIM * 2 / 8)) }); // LoadBlock 7
+	enqueue(cp, { 0x27u << 24, 0 });                                                        // SyncPipe
+	enqueue(cp, { (0x35u << 24) | bits16 | line, (1u << 19) | (1u << 9) });                 // SetTile 0, clamped
+	enqueue(cp, { 0x32u << 24, (((TEX_DIM - 1) << 2) << 12) | ((TEX_DIM - 1) << 2) });      // SetTileSize 0
+	enqueue(cp, { (0x3fu << 24) | (2u << 19) | (FB_WIDTH - 1), fb_addr });                  // SetColorImage, RGBA16
+	enqueue(cp, { (0x2du << 24), ((FB_DIM << 2) << 12) | (FB_DIM << 2) });                  // SetScissor
+	enqueue(cp, { (0x2fu << 24) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 }); // opaque, no palette
+	// TEXEL0 for the colour, one for the alpha.
+	enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
+	              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (6u << 9) |
+	              (1u << 6) | (7u << 3) | 6u });
+	// Half a texel per pixel: the whole texture, with the strip.
+	enqueue(cp, { (0x24u << 24) | ((FB_DIM << 2) << 12) | (FB_DIM << 2), 0, (32u << 16) | 32u, (0x200u << 16) | 0x200u });
+	enqueue(cp, { 0x29u << 24, 0 });                                                        // SyncFull
+	cp.wait_for_timeline(cp.signal_timeline());
+
+	unsigned width = 0, height = 0, white = 0, picture = 0;
+	for (const RGBA &c : scan(cp, fb_addr, width, height))
+	{
+		white += c.r >= 0xf8 && c.g >= 0xf8 && c.b >= 0xf8;
+		picture += c.r == 0xc0 && c.g == 0 && c.b == (REPLACEMENT_B & 0xf8);
+	}
+	printf("hidden edge, %s: %u pixels of the picture, %u white\n", name, picture, white);
+	const bool right = filled ? white == 0 && picture >= FB_DIM * FB_DIM : white >= FB_DIM * FB_DIM / 8;
+	if (!right || !picture)
+		fail(std::string("hidden edge, ") + name + (filled ? ": the white shows" : ": the white was painted over"));
+}
+
 void set_color_image(CommandProcessor &cp, uint32_t addr, unsigned width)
 {
 	enqueue(cp, { 0x27u << 24, 0 });                                          // SyncPipe
@@ -1799,6 +1855,9 @@ int main()
 			check_blocks(*cp, rdram, fb, pack);
 			check_two_views(*cp, rdram, fb, pack);
 			check_strips(*cp, rdram, fb, pack);
+			check_hidden_edge(*cp, rdram, fb, pack, "RGBA16", TextureFormat::RGBA, true, true);
+			check_hidden_edge(*cp, rdram, fb, pack, "IA16", TextureFormat::IA, true, false);
+			check_hidden_edge(*cp, rdram, fb, pack, "IA16 keyed without a format", TextureFormat::IA, false, false);
 			check_picture_copy(*cp, rdram, pack);
 			check_live_state_continues(*cp, rdram, fb + 0x20000);
 			check_live_state_reset(*cp);

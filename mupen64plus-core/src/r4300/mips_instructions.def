@@ -995,10 +995,17 @@ DECLARE_INSTRUCTION(MTC0)
       g_cp0_regs[CP0_ENTRYLO1_REG] = rrt32 & UINT32_C(0x3FFFFFFF);
       break;
     case CP0_CONTEXT_REG:
-      /* PTEBase (63:23) is writable, BadVPN2 (22:4) is not. */
+    case CP0_XCONTEXT_REG:
+      /* PTEBase (63:23) is writable, BadVPN2 (22:4) is not. XContext shows
+       * bits 63:33 of the same PTEBase, and a write to either register sets
+       * all of it (Accu64 1700, on a console). XContext's own BadVPN2 and
+       * region are set by exceptions (n64-systemtest cop0 "XContext
+       * (masking)"). */
       g_cp0_regs[CP0_CONTEXT_REG] = (rrt32 & UINT32_C(0xFF800000))
                                   | (g_cp0_regs[CP0_CONTEXT_REG] & UINT32_C(0x007FFFF0));
       g_cp0_regs_hi[CP0_CONTEXT_REG] = (uint32_t)((uint64_t)rrt >> 32);
+      g_cp0_regs_hi[CP0_XCONTEXT_REG] = (g_cp0_regs_hi[CP0_XCONTEXT_REG] & 1)
+                                      | (g_cp0_regs_hi[CP0_CONTEXT_REG] & UINT32_C(0xFFFFFFFE));
       break;
     case CP0_PAGEMASK_REG:
       g_cp0_regs[CP0_PAGEMASK_REG] = rrt32 & UINT32_C(0x01FFE000);
@@ -1104,12 +1111,6 @@ DECLARE_INSTRUCTION(MTC0)
       break;
     case CP0_WATCHHI_REG:
       g_cp0_regs[CP0_WATCHHI_REG] = rrt32;
-      break;
-    case CP0_XCONTEXT_REG:
-      /* Only PTEBase (63:33) is writable; BadVPN2 and the region are set
-       * by exceptions (n64-systemtest cop0 "XContext (masking)"). */
-      g_cp0_regs_hi[CP0_XCONTEXT_REG] = (g_cp0_regs_hi[CP0_XCONTEXT_REG] & 1)
-         | ((uint32_t)((uint64_t)rrt >> 32) & UINT32_C(0xFFFFFFFE));
       break;
     case CP0_CACHEERR_REG:
       /* hardware ignores writes to the cache-error register */

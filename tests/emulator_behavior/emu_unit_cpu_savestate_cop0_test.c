@@ -53,8 +53,9 @@ static void emit_li64(struct mips_program *p, unsigned rt, uint64_t value)
 static const struct { unsigned reg; uint64_t written, read; const char *name; } regs[] = {
    { 14, UINT64_C(0x0123456789ABCDEF), UINT64_C(0x0123456789ABCDEF), "EPC" },
    { 30, UINT64_C(0x7654321089ABCDEF), UINT64_C(0x7654321089ABCDEF), "ErrorEPC" },
-   /* Context: PTEBase 63:23 is written, BadVPN2 keeps its power-on 0x7FFFF. */
-   { 4, UINT64_C(0x55555555AA812340), UINT64_C(0x55555555AAFFFFF0), "Context" },
+   /* Context: BadVPN2 keeps its power-on 0x7FFFF, and PTEBase 63:23 is what
+    * XContext, which shares it, writes next. */
+   { 4, UINT64_C(0x55555555AA812340), UINT64_C(0xAAAAAAAA127FFFF0), "Context" },
    /* XContext: PTEBase 63:33 is written, BadVPN2 and the region stay 0. */
    { 20, UINT64_C(0xAAAAAAAA12345670), UINT64_C(0xAAAAAAAA00000000), "XContext" },
    { 10, UINT64_C(0x400000123456A0FF), UINT64_C(0x400000123456A0FF), "EntryHi" },     /* region 1, VPN2 39:32 0x12 */

@@ -5,6 +5,12 @@ on:
     branches: [parallelish-reboot]
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "landing: everything a push runs. quick: the Linux core and the required suite, on few runners"
+        type: choice
+        options: [landing, quick]
+        default: landing
   workflow_call:
     inputs:
       version:
@@ -16,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.scope }}
   cancel-in-progress: true
 
 jobs:
@@ -25,11 +31,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Ubuntu 22.04 keeps the glibc a downloaded core needs old (2.35).
-          - { name: linux-x86_64, os: ubuntu-22.04 }
-          - { name: linux-aarch64, os: ubuntu-22.04-arm }
-          - { name: windows-x86_64, os: ubuntu-24.04 }
+        # Ubuntu 22.04 keeps the glibc a downloaded core needs old (2.35).
+        include: >-
+          ${{ fromJSON(inputs.scope == 'quick'
+            && '[{"name":"linux-x86_64","os":"ubuntu-22.04"}]'
+            || '[{"name":"linux-x86_64","os":"ubuntu-22.04"},
+                 {"name":"linux-aarch64","os":"ubuntu-22.04-arm"},
+                 {"name":"windows-x86_64","os":"ubuntu-24.04"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -60,10 +68,16 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Every second test of the suite's list on each runner, so that together they
+  # run each test once. More runners would not be faster: the longest tests take
+  # as long as half of the rest.
   test:
-    name: Tests (emu-required)
+    name: Tests (emu-required ${{ matrix.part }} of 2)
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2] }
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install packages
@@ -74,10 +88,174 @@ jobs:
       - name: Show the processor
         run: lscpu | grep -E '^(Model name|CPU family|Model|Stepping|Flags)'
       - name: Run the required suite
-        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)"
-      # Apart from the rest: these start fake frontends and expect no other.
+        run: ./run-tests.sh --profile emu-required -- -j"$(nproc)" -I ${{ matrix.part }},,2
+
+  # Apart from the rest: these start fake frontends and expect no other.
+  test-adapters:
+    name: Tests (adapter contracts)
+    if: ${{ inputs.scope != 'quick' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy zlib1g-dev python3-pil python3-numpy ripgrep
       - name: Run the adapter contracts
         run: ./run-tests.sh --profile emu-harness
+
+  # The Linux core as it ships, in a real frontend, on Mesa's software Vulkan
+  # driver: public test ROMs against the verdicts the repository expects, on
+  # the engine and the RSP that x86-64 uses by default.
+  test-roms:
+    name: Test ROMs (${{ matrix.name }})
+    needs: build
+    if: ${{ inputs.scope != 'quick' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: krom 1 of 3, suites: krom, part: 1/3 }
+          - { name: krom 2 of 3, suites: krom, part: 2/3 }
+          - { name: krom 3 of 3, suites: krom, part: 3/3 }
+          - { name: dillon and krom_rdp, suites: dillon krom_rdp, part: 1/1 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EMU_ENABLE_RUNTIME_CONFORMANCE: "1"
+      EMU_CONFORMANCE_RUNTIME_CLASS: linux-lavapipe-headless-vk-1x
+      EMU_CONFORMANCE_CPUCORES: block_jit
+      EMU_CONFORMANCE_RSPS: parallel
+      EMU_CONFORMANCE_GATING_ONLY: "1"
+      EMU_CONFORMANCE_PART: ${{ matrix.part }}
+      EMU_CONFORMANCE_OUT: conformance
+      RETROARCH_SESSION_POLL_SECONDS: "0.02"
+      PYTHONUNBUFFERED: "1"
+      RETROARCH_VIDEO_CONTEXT_DRIVER: headless_vk
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy zlib1g-dev libvulkan-dev mesa-vulkan-drivers python3-pil ripgrep
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: frontend
+        with:
+          path: frontend
+          key: frontend-${{ hashFiles('tools/adapters/build_retroarch_headless_linux.sh') }}
+      - name: Build the frontend
+        if: steps.frontend.outputs.cache-hit != 'true'
+        run: tools/adapters/build_retroarch_headless_linux.sh frontend
+      # Fetched each time: a cache would hand ROMs that we may not pass on to
+      # every pull request.
+      - name: Stage the ROMs
+        run: for suite in ${{ matrix.suites }}; do tools/conformance/fetch_test_roms.py --suite "$suite"; done
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paralleish-linux-x86_64
+          path: core
+      - name: Run
+        run: |
+          python3 -m zipfile -e core/*.zip core
+          export EMU_CONFORMANCE_CORE="$(find "$PWD/core" -name paralleish_libretro.so)"
+          export RETROARCH_BIN="$PWD/frontend/retroarch" RETROARCH_BASE_CONFIG="$PWD/frontend/base.cfg"
+          # Without ROMs it leaves with 77, which fails the step.
+          failed=0
+          for suite in ${{ matrix.suites }}; do
+            tests/emulator_behavior/support/emu_conformance_test_roms.sh "$suite" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: test-roms-${{ strategy.job-index }}
+          # Named one by one: a failed ROM's folder also has its savestate and
+          # save files, which hold parts of the ROM and must not be published.
+          path: |
+            conformance/**/results.jsonl
+            conformance/**/report.md
+            conformance/**/*.log
+            conformance/**/*.cfg
+            conformance/**/*.opt
+            conformance/**/*.png
+          retention-days: 7
+
+  # Not released: no Android device has run this build with the block JIT.
+  android:
+    name: Build android (unreleased)
+    if: ${{ !inputs.version && inputs.scope != 'quick' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the core
+        run: >
+          "$ANDROID_NDK_ROOT/ndk-build" -j"$(nproc)" NDK_PROJECT_PATH=.
+          APP_BUILD_SCRIPT=jni/Android.mk NDK_APPLICATION_MK=jni/Application.mk
+          APP_ABI="arm64-v8a x86_64"
+      - name: Check the core
+        run: |
+          readelf="$(echo "$ANDROID_NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/llvm-readelf)"
+          for abi in arm64-v8a x86_64; do
+            "$readelf" -dlW --dyn-syms "libs/$abi/paralleish_libretro.so" > core.txt
+            grep -E 'NEEDED|LOAD' core.txt
+            grep -q ' retro_run$' core.txt || { echo "$abi: no retro_run"; exit 1; }
+            # Names are only in the library as it was before stripping.
+            grep -q asmjit "obj/local/$abi/paralleish_libretro.so" || { echo "$abi: no block JIT"; exit 1; }
+            if grep NEEDED core.txt | grep -vE '\[lib(c|m|dl|log|z)\.so\]'; then
+              echo "$abi: needs a library that not every device has"; exit 1
+            fi
+            if grep -E '^ *LOAD ' core.txt | grep -v ' 0x4000$'; then
+              echo "$abi: devices with 16 KB pages cannot map these segments"; exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-unreleased
+          path: libs/arm64-v8a/paralleish_libretro.so
+          if-no-files-found: error
+          retention-days: 14
+
+  # The NDK's code with Android's C library linked in. The x86-64 programs run
+  # here, the arm64 ones below.
+  android-tests:
+    name: CPU tests (android ${{ matrix.abi }}, build)
+    if: ${{ !inputs.version && inputs.scope != 'quick' }}
+    strategy:
+      fail-fast: false
+      matrix: { abi: [arm64-v8a, x86_64] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/release/android_cpu_tests.sh build ${{ matrix.abi }}
+      - if: matrix.abi == 'x86_64'
+        run: tools/release/android_cpu_tests.sh run x86_64
+      - if: matrix.abi == 'arm64-v8a'
+        run: tar -cf android-cpu-tests.tar build/android-arm64-v8a
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.abi == 'arm64-v8a'
+        with:
+          name: android-cpu-tests
+          path: android-cpu-tests.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # On an ARM processor. Not Android's kernel settings or its rules for an app's
+  # executable memory.
+  test-android:
+    name: CPU tests (android arm64)
+    needs: android-tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-cpu-tests
+      - run: tar -xf android-cpu-tests.tar
+      - run: tools/release/android_cpu_tests.sh run arm64-v8a
 
   # The CPU engines, paraLLEl-RSP's recompiler, CXD4's NEON vector unit and the
   # renderer's command queue on an AArch64 processor, which reorders memory accesses
@@ -86,6 +264,7 @@ jobs:
   # instruction cache.
   test-aarch64:
     name: CPU tests (aarch64)
+    if: ${{ inputs.scope != 'quick' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:

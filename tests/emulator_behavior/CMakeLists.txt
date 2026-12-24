@@ -2026,6 +2026,16 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --seed 100001 --count 1000)
   add_test(NAME emu.unit.cpu_engine_fuzz_block_jit_threaded
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --seed 200001 --count 500)
+  # The cached interpreter, which may stop elsewhere when a case is cut short:
+  # its last PC and Count are not compared, but the handler's log is, which has
+  # the Count of every exception.
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --seed 600001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_wide
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --wide --seed 700001 --count 1000)
+  # An interrupt at a branch in the slot of a branch, which used to crash it.
+  add_test(NAME emu.unit.cpu_engine_fuzz_cached_branch_in_slot
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine cached_interpreter --seed 10009502 --count 1)
   # 64-bit addresses, which every engine leaves to the interpreter's checks.
   add_test(NAME emu.unit.cpu_engine_fuzz_wide
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --wide --seed 500001 --count 1000)
@@ -2043,6 +2053,7 @@ if(((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CPU_HARNESS_HOST)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit emu.unit.cpu_engine_fuzz_wide
+    emu.unit.cpu_engine_fuzz_cached emu.unit.cpu_engine_fuzz_cached_wide emu.unit.cpu_engine_fuzz_cached_branch_in_slot
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
 

@@ -74,7 +74,15 @@ struct ai_controller
    struct vi_controller* vi;
    uint32_t fixed_audio_pos;
    uint32_t audio_pos;
+   /* Bytes of the buffer in progress not handed to the backend yet. */
    uint32_t last_read;
+
+   /* Output while no buffer plays, frontend-side only and not in a state:
+    * machine time up to which it has been handed over (known: valid), and the
+    * fraction of a sample carried, in 1/(master units a second). */
+   mclock_t idle_from;
+   uint64_t idle_fraction;
+   unsigned int idle_known;
 
    /* Development switch (main/device_time.h): the rest is its state. */
    unsigned int device_time;
@@ -86,7 +94,7 @@ struct ai_controller
     * next, in 1/video-clock units. */
    unsigned int remainder;
    /* The last buffer ended on an 8 KiB boundary: the next one starts 8 KiB
-    * further on (the address counter's carry arrives a sample late). */
+    * further on (take_carry). Used with and without device time. */
    unsigned int carry;
 };
 
@@ -107,6 +115,17 @@ int read_ai_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_ai_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 
 void ai_end_of_dma_event(struct ai_controller* ai);
+
+/* Hands the backend what the DAC has played since the last hand-over: samples
+ * of the buffer in progress, or the time the AI has been idle. Called at every
+ * frame end, so that sound leaves with the frame it was played in and not when
+ * its buffer ends, and is read from RDRAM before a game that refills a buffer
+ * behind the DAC gets to it.
+ *
+ * Idle time is a push_audio_samples call with a NULL buffer and the size its
+ * samples would have. It comes between the buffers it lay between, so gaps are
+ * heard where they were and the stream is as long as machine time. */
+void ai_hand_over_played(struct ai_controller* ai);
 
 /* Tells the backend the sample format of the loaded AI registers. The backend
  * keeps the rate it was last told, and the AI otherwise tells it only when a

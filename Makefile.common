@@ -131,6 +131,7 @@ SOURCES_C += $(LIBRETRO_DIR)/libretro.c \
 				 $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
 				 $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
 				 $(AUDIO_LIBRETRO_DIR)/audio_backend_libretro.c \
+				 $(AUDIO_LIBRETRO_DIR)/audio_record.c \
 				 $(LIBRETRO_COMM_DIR)/file/config_file.c \
 				 $(LIBRETRO_COMM_DIR)/file/config_file_userdata.c \
 				 $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \

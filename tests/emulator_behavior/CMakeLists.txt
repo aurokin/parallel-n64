@@ -59,6 +59,11 @@ add_test(
 )
 
 add_test(
+  NAME emu.support.regression_compare_audio_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_compare_audio_contract.py"
+)
+
+add_test(
   NAME emu.support.regression_rdp_coverage_contract
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_rdp_coverage_contract.py"
 )
@@ -1380,6 +1385,7 @@ add_test(NAME emu.unit.ai_dma_bounds COMMAND emu_unit_ai_dma_bounds_test)
 # zeroed device.
 set(AUDIO_BACKEND_SOURCES
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/audio_libretro/audio_backend_libretro.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/plugin/audio_libretro/audio_record.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/audio_resampler.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/sinc_resampler.c"
   "${CMAKE_SOURCE_DIR}/libretro-common/audio/resampler/drivers/nearest_resampler.c"
@@ -1408,6 +1414,29 @@ target_include_directories(emu_unit_audio_idle_test PRIVATE
 set_target_properties(emu_unit_audio_idle_test PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
 target_link_libraries(emu_unit_audio_idle_test PRIVATE m)
 add_test(NAME emu.unit.audio_idle COMMAND emu_unit_audio_idle_test)
+
+add_executable(emu_unit_audio_idle_rate_test emu_unit_audio_idle_rate_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ai/ai_controller.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
+  ${AUDIO_BACKEND_SOURCES})
+target_include_directories(emu_unit_audio_idle_rate_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+set_target_properties(emu_unit_audio_idle_rate_test PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+target_link_libraries(emu_unit_audio_idle_rate_test PRIVATE m)
+add_test(NAME emu.unit.audio_idle_rate COMMAND emu_unit_audio_idle_rate_test)
+
+add_executable(emu_unit_audio_resample_test emu_unit_audio_resample_test.c ${AUDIO_BACKEND_SOURCES})
+target_include_directories(emu_unit_audio_resample_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+set_target_properties(emu_unit_audio_resample_test PROPERTIES C_STANDARD 99 C_EXTENSIONS ON)
+target_link_libraries(emu_unit_audio_resample_test PRIVATE m)
+add_test(NAME emu.unit.audio_resample COMMAND emu_unit_audio_resample_test)
 
 add_executable(emu_unit_device_time_switch_test
   emu_unit_device_time_switch_test.c)

@@ -41,6 +41,7 @@
 /* Cxd4 RSP */
 #include "../mupen64plus-rsp-cxd4/config.h"
 #include "plugin/audio_libretro/audio_plugin.h"
+#include "plugin/audio_libretro/audio_record.h"
 
 #ifndef PRESCALE_WIDTH
 #define PRESCALE_WIDTH  640
@@ -779,7 +780,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 #endif
    info->geometry.aspect_ratio = told_shape = picture_shape();
    info->timing.fps = frame_rate();
-   info->timing.sample_rate = 44100.0;
+   info->timing.sample_rate = AUDIO_RATE;
 }
 
 unsigned retro_get_region (void)
@@ -891,6 +892,7 @@ void retro_deinit(void)
 #endif
 
    deinit_audio_libretro();
+   audio_record_close();
 
    if (perf_cb.perf_log)
       perf_cb.perf_log();
@@ -1377,6 +1379,7 @@ bool retro_load_game(const struct retro_game_info *game)
    deinit_audio_libretro();
    init_audio_libretro(audio_buffer_size);
    initializing = true;
+   audio_record_open(game->path, retro_get_system_directory(), AUDIO_RATE);
 
    if (!retro_init_vulkan())
       return false;
@@ -1579,9 +1582,12 @@ void retro_run (void)
    explain_missing_picture();
 #endif
 
-   /* Idle output while no AI buffer plays (bit 30 of AI_STATUS: busy). It
-    * reads the status and writes no machine state. */
-   audio_frame_end_libretro(frame_rate(), (g_dev.ai.regs[AI_STATUS_REG] & UINT32_C(0x40000000)) != 0);
+   /* The sound of this frame, or its idle time. */
+   {
+      const int ai_busy = (g_dev.ai.regs[AI_STATUS_REG] & UINT32_C(0x40000000)) != 0;
+      ai_hand_over_played(&g_dev.ai);
+      audio_record('F', ai_busy, 0, NULL, 0);
+   }
 
    /* A frontend holding the RDRAM pointer may read or write it between
     * frames without passing the RDRAM guard; complete the outstanding RDP
@@ -1687,7 +1693,8 @@ bool retro_unserialize(const void * data, size_t size)
     if (!savestates_load_m64p(data, size))
        return false;
 #endif
-    audio_idle_reset_libretro();
+    audio_state_loaded_libretro();
+    audio_record('L', 0, 0, NULL, 0);
     {
         /* Rumble is latched frontend state, outside the savestate. */
         if (rumble.set_rumble_state)

@@ -372,6 +372,37 @@ means captures differ while residency and keying match.
 `--require-same-state` and `--require-same-captures` make it a check (the LOD
 and scale A/B of a confirmation run).
 
+## Sound
+
+A core started with `PARALLEL_N64_AUDIO_RECORD` set records what the game's
+audio interface plays and what the frontend receives, frame by frame
+([format](../../mupen64plus-core/src/plugin/audio_libretro/audio_record.h)).
+`enabled` writes `audio.n64audio` in the frontend's system directory; a
+directory name puts one file per game there. Recording changes no machine
+state. A minute of a game is about 20 MB.
+
+`run_scenarios.py --record-audio` records every scenario of a run in its bundle.
+It is not part of the condition, so such a run is judged by the same goldens
+and pairs with one that recorded nothing. Give `compare_audio.py` the two run
+directories.
+
+```sh
+# The first difference that matters: other samples, rate, length, timing, output.
+tools/regression/compare_audio.py RUN_A RUN_B
+# A change that only moves when sound reaches the frontend.
+tools/regression/compare_audio.py BEFORE AFTER --allow timing,output
+# One recording: steps a player would hear as a click, and sound against frames.
+tools/regression/compare_audio.py --check RECORDING
+tools/regression/compare_audio.py --wav RECORDING heard.wav
+```
+
+`content` compares the samples as the RSP left them in RDRAM, so two RSPs, two
+CPU engines or two renderers must agree in it as long as the game takes the
+same path. A game that runs at another speed in the two runs plays other
+sound for that reason alone: compare arms that share their machine timing.
+`--check` finds candidates; whether a step is a fault or the game's own sound
+needs a comparison or an ear.
+
 ## State ledger and differential
 
 End-state bytes are exact within one build and move with every CPU-visible

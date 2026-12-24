@@ -1835,6 +1835,7 @@ static void generate(uint64_t seed)
 }
 
 static uint32_t start_count;
+static mclock_t start_time;
 static int default_vi_rate, default_vi_rate_saved;
 
 /* Runs between power-on and the first instruction. */
@@ -1907,11 +1908,15 @@ static void prepare(void)
       add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
    }
    start_count = g_cp0_regs[CP0_COUNT_REG];
+   start_time = master_clock_now();
 }
 
 /* A second line of defence against a case that never stops (its handler
  * overwritten, say): end it at the third frame, or after as many Count
- * ticks in a case with a fast VI. */
+ * ticks in a case with a fast VI. In such a case a handler that never clears
+ * its interrupt gets its frames only once they are a whole field late, so the
+ * time is limited too: the frame limit alone would let it run for minutes. */
+#define CASE_TIME_LIMIT mclock_from_count(5000000)
 static unsigned frames, reference_frames;
 static int trace_cases;
 static void frame_watchdog(void)
@@ -1926,7 +1931,7 @@ static void frame_watchdog(void)
       remove_event(VI_INT);
       add_interrupt_event_count(VI_INT, g_dev.vi.next_vi);
    }
-   if (++frames >= current.frame_limit)
+   if (++frames >= current.frame_limit || (current.vi_period && master_clock_now() - start_time >= CASE_TIME_LIMIT))
       cpu_harness_stop();
 }
 

@@ -183,8 +183,8 @@ struct HiresDrawBinding
 	// For any texture rectangle: marks its queued setup so the shading stage
 	// reconstructs replacement point samples as rectangle samples.
 	void mark_tex_rect(TriangleSetup &queued_setup) const;
-	// The draw's InstanceIndices::hires_flags: the alpha-kill mark.
-	uint8_t instance_flags() const;
+	// The draw's InstanceIndices::hires_flags: the alpha-kill mark (ADR-0018).
+	uint8_t instance_flags(StaticRasterizationFlags normalized) const;
 	// For a non-flipped texture rectangle: patches its queued setup.
 	void lift_tex_rect_snap(TriangleSetup &queued_setup, unsigned upscaling) const;
 	// Hi-res bits to add to the draw's normalized static raster state.

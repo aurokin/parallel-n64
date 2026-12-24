@@ -1677,21 +1677,23 @@ StaticRasterizationFlags HiresDrawBinding::raster_flags(const StaticRasterizatio
                                                         const ConstantCombinerInputs (&constants)[2]) const
 {
 	StaticRasterizationFlags flags = 0;
-	if (detail::hires_cutout_preserves_surface(normalized, constants, replacements_attached) ||
-	    (alpha_kill && detail::hires_combined_alpha_decides(normalized, constants)))
+	if (detail::hires_texture_alpha_unread(normalized, constants, replacements_attached))
 	{
 		flags |= RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT;
-		// The bit only matters where a replaced texel can come back empty.
+		// The bit only matters where a replaced texel is sampled.
 		if (rule_counters && samples_replacement)
 			rule_counters->cutout_surface_draws++;
 	}
 	return flags;
 }
 
-// alpha_kill implies a bound replacement, so draws without one keep zero.
-uint8_t HiresDrawBinding::instance_flags() const
+// `normalized` are the draw's final static flags, with raster_flags() added.
+// Both reasons imply a bound replacement, so draws without one keep zero.
+uint8_t HiresDrawBinding::instance_flags(StaticRasterizationFlags normalized) const
 {
-	return alpha_kill ? INSTANCE_HIRES_ALPHA_KILL_BIT : uint8_t(0);
+	const bool texture_alpha_consumed = samples_replacement && detail::HiresCutout::samples_through_combiner(normalized) &&
+	                                    (normalized & RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT) == 0;
+	return alpha_kill || texture_alpha_consumed ? INSTANCE_HIRES_ALPHA_KILL_BIT : uint8_t(0);
 }
 
 void HiresReplacement::touch_bound_tiles()

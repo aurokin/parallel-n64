@@ -60,45 +60,26 @@ keying-convention family as ADR-0013/0014.
 Three class-level rules, all hi-res-gated (feature-off provably inert,
 ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
 
-1. **Cutout kill** (shaders/texture.h + shading.h): if a sampled
-   replacement texel has filtered alpha == 0, reject the pixel unless one of
-   the two rules below keeps it (`hires_replacement_cutout` ->
-   shade_pixel returns false). The
-   alpha-weighted RGB filter (ADR-0010 rule 2) guarantees filtered alpha
-   is 0 iff every contributing tap is transparent, so the kill region is
-   exactly the authored cutout, with clean filtered edges outside it.
-   Copy-pipe transport keeps raw alpha-bit semantics and is exempt.
+1. **The combined alpha cuts** (single cut, 2026-12-24; it replaces the
+   per-texel cutout, which rejected a pixel as soon as one sampled replacement
+   texel was empty). A draw that samples a replacement is under the alpha kill
+   of rule 2 when a texture reaches an alpha the draw consumes: pixels whose
+   combined alpha is < 8 are not written.
 
-   This fixed the dark-box/black-oval/blob family.
+   The consumed alphas are the final cycle's, which blends and scales
+   coverage, and with alpha compare on also cycle 0's reference. A render mode
+   that puts coverage in place of the combined alpha (`alpha_cvg_select`
+   without `cvg_times_alpha`, the usual opaque modes) consumes neither. Where
+   no texture reaches a consumed alpha, an empty texel says nothing about the
+   pixel: the console never looks at that alpha, and an HLE renderer does not
+   blend by it either. RGB plays no part.
 
-   *Surface rule (2026-10-31, simplified 2026-12-22):* keep the pixel when no
-   texture reaches an alpha the draw consumes. The consumed alphas are the
-   final cycle's, which blends and scales coverage, and with alpha compare on
-   also cycle 0's reference. A render mode that puts coverage in place of the
-   combined alpha (`alpha_cvg_select` without `cvg_times_alpha`, the usual
-   opaque modes) consumes neither. The console never looks at such a texture's
-   alpha, and an HLE renderer does not blend by it either, so an empty texel
-   says nothing about the pixel. RGB plays no part.
-
-   The rule first also asked for a texture-free RGB term, to keep the black
-   that packs store under transparent texels off the screen. That cut holes in
-   opaque objects: Batman Beyond draws its figures and pillars with a lit
-   texture and a constant alpha of one, and its pack is transparent where the
-   game's palette is.
-
-   Coverage in place of alpha was checked against GLideN64 with the original
-   pack (ADR-0005), which keeps these pixels too. In Paper Mario's battle scene
-   that is the game's own black outline on the leaves, which the cutout had
-   removed. On the roof beams of its story scene and one sewer wall the pack stores black under
-   the empty texels, and GLideN64 shows the same black.
-
-   *Combined alpha rule (2026-12-22):* also keep the pixel when the draw is
-   under the alpha kill (rule 2) and no texture reaches its RGB. Textures then
-   only shape the alpha, and rule 2 already drops every pixel whose combined
-   alpha is empty, so one empty sample must not decide alone. Ocarina of Time's
-   name-entry letters fade between two glyph masks,
-   `alpha = (T1 - T0) * PRIM_LOD_FRAC + T0` with `RGB = PRIM`. At a fraction of
-   zero T1 is invisible, yet its empty texels cut holes in the letter from T0.
+   Why not the texel: a pack's empty texel means "nothing here" for that
+   texture only. The draw may fade it out, invert it or add another texture,
+   and then the pixel still has content. The texel cut ended the glow around
+   Ocarina's and Majora's Mask's fairies and the lightning of Paper Mario's
+   storybook at a hard edge, and it needed an exception for Ocarina's
+   name-entry letters, `alpha = (T1 - T0) * PRIM_LOD_FRAC + T0`.
 
    What an empty replacement texel does to each kind of draw.
    `emu.unit.hires_cutout_policy` holds at least one case per row:
@@ -109,38 +90,48 @@ ADR-0002), no per-scene or per-descriptor overrides (ADR-0005):
    | Texture alpha selected but cancelled, or in a first cycle nobody reads | kept | It has no effect on the pixel |
    | Texture alpha selected, but the render mode replaces it with coverage | kept | The combined alpha is thrown away, also for alpha compare |
    | Alpha compare on a texture-free alpha | kept | The compare does not see the texture |
-   | Textures shape only the alpha, blended over memory | combined alpha decides | Rule 2 drops the pixel when the result is empty |
-   | Sprite: RGB and alpha from one texture | cut | The pack marks "nothing here", and the HLE blend shows nothing |
-   | Redraw effect: `T0 * T1 * SHADE` with a texture alpha | cut | Without force_blend the RDP would write the product as black |
-   | Alpha compare on a texture alpha, in either cycle | cut | The console rejects an empty texel too |
-   | Coverage multiplied by a texture alpha | cut | The console's coverage becomes zero too |
-   | Two pictures cross-faded in RGB and alpha | cut where either is empty | **Not shown to be right:** the other picture may still be visible |
-   | Two textures in RGB, alpha from one | cut where either is empty | **Not shown to be right:** the empty one's alpha may be unread |
-   | Inverted texture alpha (`1 - T0`) | cut | **Not shown to be right:** the combined alpha is full there |
+   | Sprite: RGB and alpha from one texture | cut | The combined alpha is empty too |
+   | Redraw effect: `T0 * T1 * SHADE` with a texture alpha | cut where the product's alpha is empty | Without force_blend the RDP would write the product as black |
+   | Coverage multiplied by a texture alpha | cut where the combined alpha is empty | The console's coverage becomes zero too |
+   | Two pictures cross-faded in RGB and alpha | combined alpha decides | The other picture may still be visible |
+   | Two textures in RGB, alpha from one | combined alpha decides | The other one's alpha is unread |
+   | Inverted texture alpha (`1 - T0`) | kept | The combined alpha is full there |
+   | Alpha compare on a first-cycle texture alpha, final alpha texture-free | the compare decides | As on the console |
    | Copy and fill pipes | outside this rule | They bypass the combiner; copy keeps its alpha-bit test |
 
    Mux inputs are followed symbolically at draw enqueue, with the constants
    uploaded for the draw: equal selectors with different resolved constants do
    not cancel, products by zero do, and COMBINED is followed back through cycle
    0 with the two-cycle texel swap. Anything not proven texture-free counts as
-   read. The result is carried by `RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT`; the
-   shader only checks it when a replacement sampled alpha zero. The bit is set
-   only with a replacement provider attached and the check is compiled only into
-   hi-res variants, so native passes are unchanged.
+   read. "No texture reaches a consumed alpha" is carried by
+   `RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT`, set only with a replacement
+   provider attached. The kill is compiled only into hi-res variants, so native
+   passes are unchanged.
 
    A kept pixel shows the colour the pack stores under the transparent texel.
-   For these draws the sampler filters RGB unweighted (ADR-0010 rule 2), as the
-   console and an HLE renderer do. Reduced mip levels are the exception: a
-   block that mixes opaque and transparent texels holds the opaque colour.
+   Where the draw reads no texture alpha the sampler filters RGB unweighted
+   (ADR-0010 rule 2), as the console and an HLE renderer do. Reduced mip levels
+   are the exception: a block that mixes opaque and transparent texels holds
+   the opaque colour.
 
-2. **HLE alpha kill** (RASTERIZATION_HIRES_ALPHA_KILL_BIT): draws that
-   sample a replaced texture and whose final blend cycle is a
+   Checked: Batman Beyond's figures and pillars (lit texture, constant alpha of
+   one, a pack that is transparent where the game's palette is) need the kept
+   rows. Coverage in place of alpha was checked against GLideN64 with the
+   original pack (ADR-0005), which keeps those pixels too: Paper Mario's black
+   leaf outlines in battle, and the black under the empty texels on its story
+   scene's roof beams and one sewer wall. Of the lab's 140 pack-on scenes at 4x
+   the single cut moved six: the fairies, the lightning, and the outline of
+   Mario Kart 64's portraits, which is about one pixel thinner.
+
+2. **HLE alpha kill** (`INSTANCE_HIRES_ALPHA_KILL_BIT`): draws under rule 1, and
+   draws that sample a replaced texture and whose final blend cycle is a
    src-alpha-over-memory closure (`1b == A_in`, `2a == MEM`,
    `2b == A_mem | 1-A_in`) kill pixels whose combined alpha is < 8
    (threshold absorbs alpha dither; an HLE renderer leaves such pixels
    under ~3% contribution). The eligibility bit is computed CPU-side at
    draw enqueue — where replacement hit state and depth-blend state meet —
-   and set on the normalized static raster state (triangle lane only).
+   and set on the draw's instance (triangle lane only; see the amendment
+   below).
    No firing case exists in the PM64 attract family (its draws route
    alpha through coverage), so this rule is a contract-completion guard
    for alpha-choreographed replaced content; it survives the full gate

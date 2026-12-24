@@ -136,7 +136,7 @@ public:
 	{
 		const auto binding = replacements.prepare_draw(tile, input.flags, depth);
 		const auto normalized = finalize(binding);
-		return record(normalized, tile, tiles, binding.instance_flags(),
+		return record(normalized, tile, tiles, binding.instance_flags(normalized.flags),
 		              replacements.attached(), ubershader);
 	}
 

@@ -87,8 +87,8 @@ enum StaticRasterizationFlagBits
 	RASTERIZATION_NEED_NOISE_BIT = 1 << 28,
 	RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT = 1 << 29,
 	RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT = 1 << 30,
-	// An empty replacement sample does not erase the pixel: the draw never reads
-	// texture alpha, or its combined alpha decides (ADR-0018). Its colour is
+	// No texture reaches an alpha the draw consumes, so an empty replacement
+	// texel does not cut the pixel (ADR-0018). The replacement's colour is
 	// filtered as the pack stores it, not weighted by alpha (ADR-0010).
 	RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT = 1u << 31
 };
@@ -185,9 +185,10 @@ struct DepthBlendState
 static_assert(sizeof(DepthBlendState) == 16, "DepthBlendState must be 16 bytes.");
 
 // InstanceIndices::hires_flags. Hi-res replacement HLE-alpha-kill (see
-// shading.h): the draw samples a replaced texture and its final blend cycle is
-// a src-alpha-over-memory mode, so pixels whose combined alpha is ~0 must not
-// be written at all, matching the HLE renderers packs are authored against.
+// shading.h): the draw samples a replaced texture and either a texture reaches
+// the alpha it consumes or its final blend cycle is a src-alpha-over-memory
+// mode, so pixels whose combined alpha is ~0 must not be written at all,
+// matching the HLE renderers packs are authored against.
 static constexpr uint8_t INSTANCE_HIRES_ALPHA_KILL_BIT = 1u << 0;
 
 // InstanceIndices::draw_flags. The draw is a texture rectangle (either

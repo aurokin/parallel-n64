@@ -40,19 +40,7 @@ const int TEXTURE_FORMAT_IA = 3;
 const int TEXTURE_FORMAT_I = 4;
 const uint HIRES_INVALID_DESC_INDEX = 0xffffffffu;
 
-// Set by sample_texture when a sampled replacement texel is a pack cutout
-// (filtered alpha == 0). Reset per pixel by the shading loop, which kills
-// the pixel outright: packs encode "no repaint content here" as alpha == 0
-// and are authored against HLE renderers whose always-on src-alpha blending
-// makes such pixels vanish. The faithful blender writes interior pixels
-// unblended (force_blend off), so a verbatim serve would draw them as
-// opaque black (pack art stores black RGB under transparent texels), and
-// serving the native texel instead cannot work either: redraw-effect quads
-// are invisible natively only because their texel products color-match a
-// background that is itself pack-recomposed. The only composition that
-// matches the pack contract is no write at all.
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-bool hires_replacement_cutout = false;
 // The draw never reads texture alpha: filter RGB as stored, not weighted by it.
 bool hires_raw_colour = false;
 #endif
@@ -913,14 +901,6 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 
 		t_base = sample_hires_replacement_texel_fp5(tile, hires_tile_index, hires_st_fp5, sample_quad, hires_linear,
 		                                             hires_lod, footprint, hires_rect_clamp);
-
-		// Flag empty replacement samples for the shading loop to interpret
-		// using the draw's empty-texel surface decision. The alpha-weighted RGB filter in
-		// hires_filtered_fetch_level guarantees filtered alpha == 0 iff
-		// every contributing tap is transparent, i.e. the repaint truly
-		// has no content for this pixel.
-		if (t_base.w == I16_C(0))
-			hires_replacement_cutout = true;
 
 		yuv = false;
 		// Replacement texels are already continuous RGBA filtered at the

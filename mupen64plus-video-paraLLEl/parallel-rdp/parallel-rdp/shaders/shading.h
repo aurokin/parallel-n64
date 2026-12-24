@@ -384,7 +384,6 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 
 	i16x4 texel0, texel1;
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-	hires_replacement_cutout = false;
 	hires_raw_colour = (static_state_flags & RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT) != 0;
 #endif
 
@@ -505,12 +504,6 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		}
 	}
 
-#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-	// The CPU decides once per draw whether an empty texel cuts (ADR-0018).
-	if (hires_replacement_cutout && (static_state_flags & RASTERIZATION_HIRES_CUTOUT_SURFACE_BIT) == 0)
-		return false;
-#endif
-
 	int rgb_dith, alpha_dith;
 	dither_coefficients(x, y >> int(interlace_en), static_state_dither >> 2, static_state_dither & 3, rgb_dith, alpha_dith);
 
@@ -571,9 +564,10 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	// HLE-alpha-kill (INSTANCE_HIRES_ALPHA_KILL_BIT): this draw samples
-	// a replacement and its final blend cycle is a src-alpha-over-memory
-	// mode. HLE renderers, which packs are authored against, blend such
-	// pixels away when combined alpha is ~0; the faithful blender would
+	// a replacement and either a texture reaches the alpha it consumes or its
+	// final blend cycle is a src-alpha-over-memory mode (ADR-0018). HLE
+	// renderers, which packs are authored against, blend such pixels away
+	// when combined alpha is ~0; the faithful blender would
 	// write them unblended (force_blend off ignores alpha on interior
 	// pixels), materializing effect quads choreographed to be invisible
 	// through shade alpha. The < 8 threshold absorbs alpha dither; an HLE

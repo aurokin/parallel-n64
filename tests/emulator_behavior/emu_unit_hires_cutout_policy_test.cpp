@@ -4,8 +4,8 @@
 
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_cutout_policy.hpp"
 
-// The draw kinds of ADR-0018's table: which ones an empty replacement texel
-// cuts, which keep their surface, and which leave it to the combined alpha.
+// The draw kinds of ADR-0018's table: which ones never consume a texture's
+// alpha and keep their surface, and which ones are cut by their combined alpha.
 
 using namespace RDP;
 
@@ -111,7 +111,8 @@ int main()
 	cases.back().constants[1].mulsub[3] = 40;
 	cases.push_back(two_cycle("dead first-cycle alpha", true, TEXTURE, TEXEL0, PASS, ONE));
 
-	// Cut: a texture reaches the alpha that blends, covers or is compared.
+	// Cut by the combined alpha: a texture reaches the alpha that blends, covers
+	// or is compared.
 	cases.push_back(one_cycle("ordinary sprite", false, TEXTURE, TEXEL0));
 	cases.push_back(one_cycle("texture alpha scales coverage", false, TEXTURE, TEXEL0, Texel0 | CoverageTimesAlpha));
 	cases.push_back(one_cycle("texture alpha scales the coverage used as alpha", false, TEXTURE, TEXEL0,
@@ -149,49 +150,18 @@ int main()
 	cases.push_back(one_cycle("copy pipe", false, TEXTURE, ONE, Texel0 | RASTERIZATION_COPY_BIT));
 	cases.push_back(one_cycle("fill pipe", false, TEXTURE, ONE, Texel0 | RASTERIZATION_FILL_BIT));
 
-	if (!check("surface", cases, [](const Case &test) {
-		    return detail::hires_cutout_preserves_surface(test.state, test.constants, true);
+	if (!check("texture alpha unread", cases, [](const Case &test) {
+		    return detail::hires_texture_alpha_unread(test.state, test.constants, true);
 	    }))
 		return EXIT_FAILURE;
 	for (const auto &test : cases)
 	{
-		if (detail::hires_cutout_preserves_surface(test.state, test.constants, false))
+		if (detail::hires_texture_alpha_unread(test.state, test.constants, false))
 		{
 			std::cerr << "FAIL: inert without replacements: " << test.name << '\n';
 			return EXIT_FAILURE;
 		}
 	}
 
-	// Under the alpha kill: does the combined alpha decide, or one empty sample?
-	std::vector<Case> blends;
-	const auto fade = alpha(2, 1, 6, 1); // (TEXEL1 - TEXEL0) * constant + TEXEL0
-	const auto prim = rgb(8, 8, 16, 3);
-	blends.push_back(two_cycle("Ocarina name-entry letters: constant RGB, faded masks", true, prim, fade, PASS, COMBINED,
-	                           Texel0 | Texel1));
-	blends.push_back(blends.back());
-	blends.back().name = "the same letters halfway through the fade";
-	blends.back().constants[0].mul[3] = 128;
-	blends.push_back(two_cycle("cross-faded pictures", false, rgb(2, 1, 10, 1), fade, PASS, COMBINED, Texel0 | Texel1));
-	blends.push_back(two_cycle("RGB that reads the faded alpha", false, prim, fade, rgb(3, 8, 7, 7), COMBINED,
-	                           Texel0 | Texel1));
-	blends.back().constants[1].muladd[0] = 255;
-	blends.push_back(one_cycle("shaded RGB, texture alpha", true, rgb(8, 8, 16, 4), TEXEL0));
-	blends.push_back(one_cycle("ordinary sprite", false, TEXTURE, TEXEL0));
-
-	// The combiner's nine-bit multiplier turns 512 into zero, so these two
-	// read no texture although their muxes name one.
-	Case wrapped = two_cycle("COMBINED multiplier 512 is zero", true, rgb(6, 7, 16, 6), ONE, rgb(1, 2, 0, 6), TEXEL0,
-	                         Texel0 | Texel1);
-	wrapped.constants[0].mulsub[1] = wrapped.constants[0].mulsub[2] = 255;
-	for (unsigned channel = 0; channel < 3; channel++)
-		wrapped.constants[0].mul[channel] = 255;
-	blends.push_back(wrapped);
-
-	if (!check("combined alpha", blends, [](const Case &test) {
-		    return detail::hires_combined_alpha_decides(test.state, test.constants);
-	    }))
-		return EXIT_FAILURE;
-
-	std::cout << "emu_unit_hires_cutout_policy_test: PASS (" << cases.size() << " surface cases; " << blends.size()
-	          << " combined-alpha cases)\n";
+	std::cout << "emu_unit_hires_cutout_policy_test: PASS (" << cases.size() << " cases)\n";
 }

@@ -216,7 +216,7 @@ int main()
 		TileReplacementMeta descriptor;
 		struct Binding
 		{
-			uint8_t instance_flags() const { return 0; }
+			uint8_t instance_flags(StaticRasterizationFlags) const { return 0; }
 		};
 		Binding prepare_draw(unsigned tile, StaticRasterizationFlags flags, const DepthBlendState &)
 		{

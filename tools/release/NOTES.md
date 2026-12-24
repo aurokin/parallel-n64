@@ -17,6 +17,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   a game started at full speed. States saved with older versions work too.
 - **Nintama Rantarou 64** can no longer stop with N64 speed when its sound and
   its drawing meet at a bad moment.
+- **Texture packs**: soft glows fade out instead of ending at a hard edge, such as
+  the fairies in Ocarina of Time and Majora's Mask and the lightning in Paper
+  Mario's storybook.
 
 **Which file**
 

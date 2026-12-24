@@ -26,17 +26,19 @@ int main(void)
       printf("%s, branch in a delay slot leaves the page: ", cpu_engine_names[e]);
       emit(&p, mips_beq(R0, R0, 3));               /* to word 4 */
       emit(&p, mips_j(BASE + 0x10000));
-      emit(&p, mips_addiu(S0, S0, 1));             /* the inner branch's slot */
-      emit(&p, mips_addiu(S1, S1, 1));             /* not reached */
-      emit(&p, mips_addiu(S2, S2, 1));
-      emit_stop(&p);
-      ok = cpu_harness_run(e, p.words, p.count, CODE) == 1 && cpu_harness_gpr(S0) == 1
+      emit(&p, mips_addiu(S0, S0, 1));             /* not reached */
+      emit(&p, mips_addiu(S1, S1, 1));             /* nor this */
+      emit(&p, mips_addiu(S2, S2, 1));             /* the inner branch's slot */
+      emit(&p, mips_addiu(S1, S1, 1));
+      emit_stop(&handler);
+      cpu_harness_load(CODE + 0x10000, handler.words, handler.count);
+      ok = cpu_harness_run(e, p.words, p.count, CODE) == 1 && cpu_harness_gpr(S0) == 0
          && cpu_harness_gpr(S1) == 0 && cpu_harness_gpr(S2) == 1;
       printf("%s\n", ok ? "ok" : "FAIL");
       failures += !ok;
 
       printf("%s, store at the end of the address space: ", cpu_engine_names[e]);
-      p.count = 0;
+      p.count = handler.count = 0;
       emit(&p, mips_sw(R0, -8, R0));
       emit(&p, mips_nop());
       emit(&handler, mips_addiu(S3, S3, 1));

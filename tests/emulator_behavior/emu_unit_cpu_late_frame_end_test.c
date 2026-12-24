@@ -3,7 +3,8 @@
  * away or for ever: one that runs for more than a field without a branch (into
  * memory that was never filled), one that writes Compare before its first
  * branch, an interrupt that its handler, without a branch, never clears, and
- * one that takes every VI in a delay slot, at a likely branch not taken. */
+ * one that takes every VI in a delay slot, where a store to MI_INTR_MASK (and
+ * once a likely branch not taken) looks at the event queue. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -35,7 +36,7 @@ int main(void)
 {
    static const char *const names[] = {
       "no branch for a field", "Compare before the first branch", "interrupt that stays pending",
-      "likely branch in a delay slot", "the same with the VI interrupt on"
+      "likely branch in a delay slot", "MI_INTR_MASK in a delay slot"
    };
    enum cpu_engine e;
    unsigned i;
@@ -75,10 +76,11 @@ int main(void)
 
             if (i == 4)
             {
+               back[1] = mips_sw(T2, 0x0C, T0);
                cpu_harness_load(0x180, handler, 4);
                emit(&p, mips_lui(T0, 0xA430));
-               emit(&p, mips_ori(T1, R0, 0x0080));
-               emit(&p, mips_sw(T1, 0x0C, T0)); /* MI_INTR_MASK: VI on */
+               emit(&p, mips_ori(T2, R0, 0x0080));
+               emit(&p, mips_sw(T2, 0x0C, T0)); /* MI_INTR_MASK: VI on */
                emit(&p, mips_ori(T1, R0, 0x0401));
                emit(&p, mips_mtc0(T1, COP0_STATUS));
             }

@@ -330,15 +330,16 @@ static size_t trailer_chunks_offset(const unsigned char *queue, size_t remaining
    return has_rdp_trailer(queue, remaining, end) ? end + RDP_TRAILER_SIZE : end;
 }
 
-/* Applies the PRDP noise seed; returns trailer_chunks_offset. */
+/* Applies the PRDP noise seed, a fresh renderer's 0 without one; returns
+ * trailer_chunks_offset. */
 static size_t load_rdp_trailer(const unsigned char *queue, size_t remaining)
 {
    const size_t end = queue_section_end(queue, remaining);
-   if (!has_rdp_trailer(queue, remaining, end))
-      return end;
-   if (read_le32(queue + end + 4) == RDP_TRAILER_VERSION && savestate_rdp_noise_set)
-      savestate_rdp_noise_set(read_le32(queue + end + 8));
-   return end + RDP_TRAILER_SIZE;
+   const int present = has_rdp_trailer(queue, remaining, end);
+   if (savestate_rdp_noise_set)
+      savestate_rdp_noise_set(present && read_le32(queue + end + 4) == RDP_TRAILER_VERSION ?
+            read_le32(queue + end + 8) : 0);
+   return present ? end + RDP_TRAILER_SIZE : end;
 }
 
 /* The payload of the chunk with this tag, version and payload size among
@@ -813,10 +814,17 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       cart->mode        = pak ? pak[8] & 1 : 0;
    }
    /* A state with a PRSP trailer restores the RSP task lock and register file.
-    * One without it (saved before the trailer existed) loads as it always
-    * has: the lock is dropped and the live RSP registers are kept. */
+    * One without it (saved before the trailer existed) drops the lock and gets
+    * the registers of a powered-on RSP. With the live ones the game would run
+    * on differently depending on what the RSP ran before the load. */
    if (chunks > remaining || !rsp_trailer_apply(&g_dev.sp, curr + chunks, remaining - chunks))
+   {
+      struct rsp_arch_state power_on;
       g_dev.sp.rsp_task_locked = 0;
+      rsp_state_power_on(&power_on);
+      if (rsp.setState)
+         rsp.setState(&power_on);
+   }
    g_dev.sp.active = 0;
    if (g_dev.sp.timeslice) {
       /* Either version's first three fields are the same. Version 1 has no

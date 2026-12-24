@@ -922,6 +922,23 @@ void check_picture_copy(CommandProcessor &cp, uint8_t *rdram, const std::string 
 	cp.configure_hires_replacement(false, {});
 }
 
+// A savestate without RDP registers loads the ones a powered-on RDP has.
+void check_live_state_reset(CommandProcessor &cp)
+{
+	std::vector<uint8_t> used(CommandProcessor::live_state_size), reset(used), fresh(used);
+	load_palette(cp, PALETTE_A_ADDR);
+	cp.save_live_state(used.data());
+	cp.reset_live_state();
+	cp.save_live_state(reset.data());
+	cp.power_on();
+	cp.save_live_state(fresh.data());
+	const auto tmem = [](const std::vector<uint8_t> &s) { return std::vector<uint8_t>(s.begin() + 1024, s.end()); };
+	if (used == fresh || tmem(used) == tmem(fresh))
+		fail("live state reset: nothing to reset");
+	if (reset != fresh)
+		fail("live state reset: not a powered-on RDP's registers and TMEM");
+}
+
 // Counts the shader compiles this thread waits for.
 struct CompileStalls : Util::LoggingInterface
 {
@@ -1185,6 +1202,7 @@ int main()
 			check_blocks(*cp, rdram, fb, pack);
 			check_two_views(*cp, rdram, fb, pack);
 			check_picture_copy(*cp, rdram, pack);
+			check_live_state_reset(*cp);
 		}
 	}
 	if (!status)

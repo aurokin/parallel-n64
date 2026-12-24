@@ -29,6 +29,8 @@ void add_interrupt_event_count(int type, unsigned int count)
 }
 int has_interrupt_event(int type) { (void)type; return 0; }
 void remove_event(int type) { (void)type; }
+int loaded_frame_end_is_near(void) { return 1; }
+void restart_loaded_events(void) {}
 /* Device time's calls; it is off here. */
 mclock_t master_clock_now(void) { abort(); }
 void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; abort(); }
@@ -101,6 +103,17 @@ static void fallback_reads(void)
     expect("unconfigured field fallback", vi.delay, 500000);
 }
 
+/* The register has ten bits: garbage above them must not hold up the frame. */
+static void ignores_bits_vsync_lacks(void)
+{
+    struct vi_controller vi = {0};
+    g_vi_clock_timing = 0;
+    g_vi_refresh_rate = 1500;
+    init_vi(&vi, 48681812, 60, NULL);
+    vi.regs[VI_V_SYNC_REG] = 0x7ffffc00 | 525;
+    expect("field with bits above V_SYNC's ten", vi_field_count(&vi), 789000);
+}
+
 /* A new picture is another frame buffer, not the other field of the same one. */
 static void counts_new_pictures(void)
 {
@@ -138,6 +151,7 @@ int main(void)
     check_timing(48681812, 60, 525, 0, 1500, 1500, 789000);
     check_timing(48681812, 60, 524, 0, 1500, 1500, 787500);
     fallback_reads();
+    ignores_bits_vsync_lacks();
     /* The frontend frame rate: 525-line systems run at 60 Hz, PAL at 50. */
     expect("NTSC refresh rate", vi_expected_refresh_rate_from_tv_standard(SYSTEM_NTSC), 60);
     expect("MPAL refresh rate", vi_expected_refresh_rate_from_tv_standard(SYSTEM_MPAL), 60);

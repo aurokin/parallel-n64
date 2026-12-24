@@ -83,6 +83,7 @@ int scheduled_event_time(int type, mclock_t *time)
     return pending != 0;
 }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; (void)serviced; (void)saved_clock; }
+void vi_ensure_frame_end(struct vi_controller *vi) { (void)vi; }
 
 static unsigned char* save(size_t* size)
 {

@@ -24,6 +24,7 @@
 #include "rdp_renderer.hpp"
 #include "rdp_device.hpp"
 #include "rdp_device_capability_policy.hpp"
+#include "rdp_x_range.hpp"
 #include "logging.hpp"
 #include "bitops.hpp"
 #include "luts.hpp"
@@ -47,6 +48,10 @@ Renderer::Renderer(CommandProcessor &processor_)
 
 Renderer::~Renderer()
 {
+	// Compiles still queued serve draws that will not come; on a cold driver
+	// cache they would hold the frontend for seconds while a game closes.
+	if (pipeline_worker)
+		pipeline_worker->discard_queued();
 }
 
 void Renderer::set_shader_bank(const ShaderBank *bank)
@@ -152,7 +157,7 @@ bool Renderer::init_renderer(const RendererOptions &requested)
 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 		info.domain = Vulkan::BufferDomain::Device;
 		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
-		tmem_instances = device->create_buffer(info);
+		tmem_instances = require_allocation(device->create_buffer(info));
 		device->set_name(*tmem_instances, "tmem-instances");
 		stream.tmem_upload_infos.reserve(Limits::MaxTMEMInstances);
 	}
@@ -163,7 +168,7 @@ bool Renderer::init_renderer(const RendererOptions &requested)
 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 		info.domain = Vulkan::BufferDomain::Device;
 		info.misc = Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
-		span_setups = device->create_buffer(info);
+		span_setups = require_allocation(device->create_buffer(info));
 		device->set_name(*span_setups, "span-setups");
 	}
 
@@ -357,34 +362,42 @@ void Renderer::init_buffers(const RendererOptions &options)
 	                                               upscaling_buffer_inputs(options.super_sampled_readback));
 
 	info.size = sizes.tile_binning;
-	tile_binning_buffer = device->create_buffer(info);
+	tile_binning_buffer = require_allocation(device->create_buffer(info));
 	device->set_name(*tile_binning_buffer, "tile-binning-buffer");
 
 	info.size = sizes.tile_binning_coarse;
-	tile_binning_buffer_coarse = device->create_buffer(info);
+	tile_binning_buffer_coarse = require_allocation(device->create_buffer(info));
 	device->set_name(*tile_binning_buffer_coarse, "tile-binning-buffer-coarse");
 
 	if (!caps.ubershader)
 	{
 		info.size = sizes.tile_binning;
-		per_tile_offsets = device->create_buffer(info);
+		per_tile_offsets = require_allocation(device->create_buffer(info));
 		device->set_name(*per_tile_offsets, "per-tile-offsets");
 
 		info.size = sizes.tile_work_list;
-		tile_work_list = device->create_buffer(info);
+		tile_work_list = require_allocation(device->create_buffer(info));
 		device->set_name(*tile_work_list, "tile-work-list");
 
 		info.size = sizes.per_tile_shaded_color;
-		per_tile_shaded_color = device->create_buffer(info);
+		per_tile_shaded_color = require_allocation(device->create_buffer(info));
 		device->set_name(*per_tile_shaded_color, "per-tile-shaded-color");
-		per_tile_shaded_depth = device->create_buffer(info);
+		per_tile_shaded_depth = require_allocation(device->create_buffer(info));
 		device->set_name(*per_tile_shaded_depth, "per-tile-shaded-depth");
 
 		info.size = sizes.per_tile_shaded_mask;
-		per_tile_shaded_coverage = device->create_buffer(info);
-		per_tile_shaded_shaded_alpha = device->create_buffer(info);
+		per_tile_shaded_coverage = require_allocation(device->create_buffer(info));
+		per_tile_shaded_shaded_alpha = require_allocation(device->create_buffer(info));
 		device->set_name(*per_tile_shaded_coverage, "per-tile-shaded-coverage");
 		device->set_name(*per_tile_shaded_shaded_alpha, "per-tile-shaded-shaded-alpha");
+
+		Vulkan::BufferCreateInfo indirect_info = {};
+		indirect_info.size = 4 * sizeof(uint32_t) * Limits::MaxStaticRasterizationStates;
+		indirect_info.domain = Vulkan::BufferDomain::Device;
+		indirect_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+
+		indirect_dispatch_buffer = require_allocation(device->create_buffer(indirect_info));
+		device->set_name(*indirect_dispatch_buffer, "indirect-dispatch-buffer");
 	}
 }
 
@@ -395,7 +408,7 @@ void Renderer::init_blender_lut()
 	info.domain = Vulkan::BufferDomain::Device;
 	info.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
 
-	blender_divider_lut_buffer = device->create_buffer(info, blender_lut);
+	blender_divider_lut_buffer = require_allocation(device->create_buffer(info, blender_lut));
 	device->set_name(*blender_divider_lut_buffer, "blender-divider-lut-buffer");
 
 	Vulkan::BufferViewCreateInfo view = {};
@@ -595,7 +608,7 @@ Renderer::MappedBuffer Renderer::RenderBuffers::create_buffer(
 
 	info.size = size;
 	Renderer::MappedBuffer buffer;
-	buffer.buffer = device.create_buffer(info);
+	buffer.buffer = require_allocation(device.create_buffer(info));
 	buffer.is_host = device.map_host_buffer(*buffer.buffer, 0) != nullptr;
 	return buffer;
 }
@@ -642,7 +655,7 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	const auto sizes = detail::scaled_buffer_sizes(factor, upscaling_buffer_inputs(caps.super_sample_readback));
 
 	info.size = rdram_size;
-	upscaling_reference_rdram = device->create_buffer(info);
+	upscaling_reference_rdram = require_allocation(device->create_buffer(info));
 	device->set_name(*upscaling_reference_rdram, "reference-rdram");
 
 	// If we're super-sampling we'll need to carry forward a u8 writemask per unscaled pixel.
@@ -651,11 +664,11 @@ void Renderer::allocate_upscaled_domain(unsigned factor)
 	// The SSAA resolve shader will convert this to a VRAM write mask if we also need to handle incoherent
 	// RDRAM.
 	info.size = sizes.multisampled_rdram;
-	upscaling_multisampled_rdram = device->create_buffer(info);
+	upscaling_multisampled_rdram = require_allocation(device->create_buffer(info));
 	device->set_name(*upscaling_multisampled_rdram, "multisampled-rdram");
 
 	info.size = sizes.multisampled_hidden_rdram;
-	upscaling_multisampled_hidden_rdram = device->create_buffer(info);
+	upscaling_multisampled_hidden_rdram = require_allocation(device->create_buffer(info));
 	device->set_name(*upscaling_multisampled_hidden_rdram, "multisampled-hidden-rdram");
 
 	// Both the first upscaled draw and a live replacement attachment can
@@ -703,7 +716,19 @@ void Renderer::update_hires_presented_pass(bool was_attached)
 		return;
 	case detail::HiresPresentationAction::Allocate:
 		// At 1x the extra pass keeps replacements out of native RDRAM.
-		allocate_upscaled_domain(1);
+		try
+		{
+			allocate_upscaled_domain(1);
+		}
+		catch (const std::bad_alloc &)
+		{
+			LOGE("No memory for the hi-res 1x presented pass; going on without the pack.\n");
+			hires.attach(nullptr);
+			picture_copy.enable(false);
+			upscaling_reference_rdram.reset();
+			upscaling_multisampled_rdram.reset();
+			upscaling_multisampled_hidden_rdram.reset();
+		}
 		break;
 	case detail::HiresPresentationAction::Release:
 		record_rdram_write_all();
@@ -738,7 +763,7 @@ void Renderer::set_rdram(Vulkan::Buffer *buffer, uint8_t *host_rdram, size_t off
 		info.size = size;
 		info.domain = Vulkan::BufferDomain::Host;
 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-		incoherent.staging_rdram = device->create_buffer(info);
+		incoherent.staging_rdram = require_allocation(device->create_buffer(info));
 		device->set_name(*incoherent.staging_rdram, "staging-rdram");
 
 		const auto div_round_up = [](size_t a, size_t b) -> size_t { return (a + b - 1) / b; };
@@ -750,7 +775,7 @@ void Renderer::set_rdram(Vulkan::Buffer *buffer, uint8_t *host_rdram, size_t off
 			readback_info.domain = Vulkan::BufferDomain::CachedCoherentHostPreferCached;
 			readback_info.size = rdram_size * Limits::NumSyncStates;
 			readback_info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-			incoherent.staging_readback = device->create_buffer(readback_info);
+			incoherent.staging_readback = require_allocation(device->create_buffer(readback_info));
 			device->set_name(*incoherent.staging_readback, "staging-readback");
 			incoherent.staging_readback_pages = div_round_up(readback_info.size, ImplementationConstants::IncoherentPageSize);
 		}
@@ -893,7 +918,7 @@ bool Renderer::set_replacement_provider(const ReplacementProvider *provider)
 	// The ubershader does not sample replacements.
 	picture_copy.enable(hires.replaces_pictures() && !caps.ubershader && prepare_picture_pipeline(false));
 	update_hires_presented_pass(was_attached);
-	return ready;
+	return ready && hires.attached() == (provider != nullptr);
 }
 
 void Renderer::begin_frame_context()
@@ -1113,7 +1138,7 @@ void Renderer::build_combiner_constants(DerivedSetup &setup, unsigned cycle) con
 		break;
 
 	case RGBMul::PrimLODFrac:
-		encode_rgb(output.mul, 0x01010101 * constants.prim_lod_frac);
+		encode_rgb(output.mul, 0x01010101u * constants.prim_lod_frac);
 		break;
 
 	case RGBMul::ConvertK5:
@@ -1334,11 +1359,9 @@ unsigned Renderer::compute_conservative_max_num_tiles(const TriangleSetup &setup
 	auto start_x = std::min(std::min(upper.first, lower.first), std::min(mid.first, mid1.first));
 	auto end_x = std::max(std::max(upper.second, lower.second), std::max(mid.second, mid1.second));
 
-	auto max_range_x = std::max(std::abs(start_x), std::abs(end_x));
-	// Effective X range is [-2048, 2047], but just make it [-2047, 2047] to match binning shader.
-	// If we interpolate X to something outside that range,
+	// If we interpolate X to something outside the rasterizer's range,
 	// we must assume the entire X range will be covered.
-	if (max_range_x > 2047 * scaling)
+	if (detail::x_range_overflows(start_x, end_x, scaling))
 	{
 		start_x = 0;
 		end_x = 0x7fffffff;
@@ -3570,16 +3593,9 @@ void Renderer::ensure_command_buffer()
 	if (!stream.cmd)
 		stream.cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 
-	if (!caps.ubershader && !indirect_dispatch_buffer)
+	if (!caps.ubershader && !indirect_dispatch_cleared)
 	{
-		Vulkan::BufferCreateInfo indirect_info = {};
-		indirect_info.size = 4 * sizeof(uint32_t) * Limits::MaxStaticRasterizationStates;
-		indirect_info.domain = Vulkan::BufferDomain::Device;
-		indirect_info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
-
-		indirect_dispatch_buffer = device->create_buffer(indirect_info);
-		device->set_name(*indirect_dispatch_buffer, "indirect-dispatch-buffer");
-
+		indirect_dispatch_cleared = true;
 		clear_indirect_buffer(*stream.cmd);
 		stream.cmd->barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 		                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

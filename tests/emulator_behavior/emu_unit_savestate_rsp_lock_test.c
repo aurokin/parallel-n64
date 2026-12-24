@@ -71,6 +71,7 @@ void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_
     slice_due = 0;
     if (type == RSP_SLICE_INT) memcpy(&slice_due, data + 4, 4); }
 int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
+void vi_ensure_frame_end(struct vi_controller *vi) { (void)vi; }
 void StateChanged(m64p_core_param param, int value)
 {
     if (param == M64CORE_STATE_LOADCOMPLETE)

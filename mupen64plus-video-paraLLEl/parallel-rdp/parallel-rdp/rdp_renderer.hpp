@@ -297,6 +297,7 @@ private:
 	Vulkan::BufferHandle tile_binning_buffer_coarse;
 
 	Vulkan::BufferHandle indirect_dispatch_buffer;
+	bool indirect_dispatch_cleared = false;
 	Vulkan::BufferHandle tile_work_list;
 	Vulkan::BufferHandle per_tile_offsets;
 	Vulkan::BufferHandle per_tile_shaded_color;

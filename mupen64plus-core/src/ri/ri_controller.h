@@ -50,6 +50,11 @@ struct ri_controller
 
     struct rdram rdram;
     struct rdram_bus bus;
+    /* What DMAs copied in this field, since when, and whether one was refused
+     * (ri/dma_work.h). */
+    uint32_t dma_work;
+    mclock_t dma_since;
+    int dma_refused;
 };
 
 void init_ri(struct ri_controller* ri,

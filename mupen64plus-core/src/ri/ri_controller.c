@@ -39,6 +39,9 @@ void poweron_ri(struct ri_controller* ri)
 
    poweron_rdram(&ri->rdram);
    rdram_bus_reset(&ri->bus);
+   ri->dma_work    = 0;
+   ri->dma_since   = 0;
+   ri->dma_refused = 0;
 
    /* MESS uses these, so we will too? (backported from CEN64) */
    ri->regs[RI_MODE_REG]    = 0xE;

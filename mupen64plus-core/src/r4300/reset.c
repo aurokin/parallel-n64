@@ -45,6 +45,7 @@ void reset_hard(void)
    /* gen_interrupt runs a pending reset before it consumes skip_jump; a jump
     * left by an exception in a delay slot must not survive the reset. */
    skip_jump = 0;
+   take_event_after_skip_jump = 0;
    /* Nor a frame end deferred from the previous program (a VI it took inside
     * an instruction): gen_interrupt hands any pending one to the frontend right
     * after the reset, a frame end a fresh process (r4300_init clears it) never

@@ -32,6 +32,9 @@ void cheat_apply_cheats(int entry);
 void cheat_init(void);
 void cheat_uninit(void);
 int cheat_add_new(const char *name, m64p_cheat_code *code_list, int num_codes);
+/* The codes in `text`, as a player types them: hexadecimal numbers with
+ * anything else between them, an address and a value in turn. */
+int cheat_add_text(const char *name, const char *text);
 int cheat_set_enabled(const char *name, int enabled);
 void cheat_delete_all(void);
 

@@ -49,6 +49,7 @@ typedef struct cheat_code
     unsigned int address;
     int value;
     int old_value;
+    int repeats;             /* codes after this one from the same repeat (50) code */
     struct list_head list;
 } cheat_code_t;
 
@@ -65,54 +66,71 @@ typedef struct cheat
 static LIST_HEAD(active_cheats);
 
 /* Private functions */
+
+/* Where `size` bytes at a cheat's address are in RDRAM, or NULL when there is
+ * no memory there: a code can name any address in 16 MB. A 16-bit code at an
+ * odd address reaches (a ^ 2) and the byte after it, in the next word at
+ * worst. */
+static uint8_t *cheat_memory(unsigned int address, unsigned int size)
+{
+    const uint32_t offset = (address & 0xFFFFFF) ^ (size == 2 ? S16 : S8);
+    if ((address & 0xFFFFFF) >= RDRAM_MAX_SIZE || offset + size > RDRAM_MAX_SIZE)
+        return NULL;
+    return (uint8_t*)g_dev.ri.rdram.dram + offset;
+}
+
+/* Reads settle outstanding RDP work first, like a DMA (ri/rdram_guard.h). */
 static uint16_t read_address_16bit(unsigned int address)
 {
+    const uint8_t *memory = cheat_memory(address, 2);
+    uint16_t value;
+    if (!memory)
+        return 0;
     rdram_guard_before_dma_read((address & ~3u) & 0x7fffff, 8);
-    return *(uint16_t*)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16)));
+    memcpy(&value, memory, sizeof(value));
+    return value;
 }
 
 static uint8_t read_address_8bit(unsigned int address)
 {
+    const uint8_t *memory = cheat_memory(address, 1);
+    if (!memory)
+        return 0;
     rdram_guard_before_dma_read(address & 0x7fffff, 1);
-    return *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
+    return *memory;
 }
 
 /* Cheats write RDRAM directly; order them against RDP work still in flight
  * (ri/rdram_guard.h) like a DMA. The equal-value test reads through the
- * guard, so it compares settled bytes. A 16-bit code at an odd address
- * writes (a ^ 2) and the byte after it, which can reach the next word. */
+ * guard, so it compares settled bytes. */
 static void update_address_16bit(unsigned int address, unsigned short new_value)
 {
-    if (read_address_16bit(address) == new_value)
+    uint8_t *memory = cheat_memory(address, 2);
+    if (!memory || read_address_16bit(address) == new_value)
         return;
     rdram_guard_before_dma((address & ~3u) & 0x7fffff, 8);
     invalidate_r4300_physical_range(address & 0xffffff, 2);
-    *(uint16_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16))) = new_value;
+    memcpy(memory, &new_value, sizeof(new_value));
 }
 
 static void update_address_8bit(unsigned int address, unsigned char new_value)
 {
-    if (read_address_8bit(address) == new_value)
+    uint8_t *memory = cheat_memory(address, 1);
+    if (!memory || read_address_8bit(address) == new_value)
         return;
     rdram_guard_before_dma(address & 0x7fffff, 1);
     invalidate_r4300_physical_range(address & 0xffffff, 1);
-    *(uint8_t *)(((uint8_t*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8))) = new_value;
+    *memory = new_value;
 }
 
 static int address_equal_to_8bit(unsigned int address, unsigned char value)
 {
-    unsigned char value_read;
-    rdram_guard_before_dma_read(address & 0x7fffff, 1);
-    value_read = *(unsigned char *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S8)));
-    return value_read == value;
+    return read_address_8bit(address) == value;
 }
 
 static int address_equal_to_16bit(unsigned int address, unsigned short value)
 {
-    unsigned short value_read;
-    rdram_guard_before_dma_read((address & ~3u) & 0x7fffff, 8);
-    value_read = *(unsigned short *)(((unsigned char*)g_dev.ri.rdram.dram + ((address & 0xFFFFFF)^S16)));
-    return value_read == value;
+    return read_address_16bit(address) == value;
 }
 
 // individual application - returns 0 if we are supposed to skip the next cheat
@@ -219,7 +237,6 @@ void cheat_apply_cheats(int entry)
     cheat_t *cheat;
     cheat_code_t *code;
     int skip;
-    int execute_next;
 
 
 #if 0
@@ -252,73 +269,26 @@ void cheat_apply_cheats(int entry)
                     }
                     break;
                 case ENTRY_VI:
+                    /* A condition decides about the next code. In front of
+                     * another condition it decides about that one's code too,
+                     * and in front of a repeat about every code it stands for. */
                     skip = 0;
-                    execute_next = 0;
                     list_for_each_entry_t(code, &cheat->cheat_codes, cheat_code_t, list)
                     {
+                        const unsigned int type = code->address >> 24;
+                        const int condition = (type >> 4) == 0xD;
+                        const int button = type == 0x88 || type == 0x89 || type == 0xA8 || type == 0xA9
+                            || (type >= 0xD8 && type <= 0xDB);
+
                         if (skip)
-                        {
-                            skip = 0;
-                            continue;
-                        }
-                        if (execute_next)
-                        {
-                            execute_next = 0;
-
-                            // if code needs GS button pressed, don't save old value
-                            if(((code->address & 0xFF000000) == 0xD8000000 ||
-                                (code->address & 0xFF000000) == 0xD9000000 ||
-                                (code->address & 0xFF000000) == 0xDA000000 ||
-                                (code->address & 0xFF000000) == 0xDB000000))
-                               execute_cheat(code->address, code->value, NULL);
-                            else
-                               execute_cheat(code->address, code->value, &code->old_value);
-
-                            continue;
-                        }
-                        // conditional cheat codes
-                        if((code->address & 0xF0000000) == 0xD0000000)
-                        {
-                            // if code needs GS button pressed and it's not, skip it
-                            if(((code->address & 0xFF000000) == 0xD8000000 ||
-                                (code->address & 0xFF000000) == 0xD9000000 ||
-                                (code->address & 0xFF000000) == 0xDA000000 ||
-                                (code->address & 0xFF000000) == 0xDB000000) &&
-                               !event_gameshark_active())
-                            {
-                                // skip next code
-                                skip = 1;
-                                continue;
-                            }
-
-                            if (execute_cheat(code->address, code->value, NULL))
-                            {
-                                // if condition true, execute next cheat code
-                                execute_next = 1;
-                            }
-                            else
-                            {
-                                // if condition false, skip next code
-                                skip = 1;
-                                continue;
-                            }
-                        }
-                        // GS button triggers cheat code
-                        else if((code->address & 0xFF000000) == 0x88000000 ||
-                                (code->address & 0xFF000000) == 0x89000000 ||
-                                (code->address & 0xFF000000) == 0xA8000000 ||
-                                (code->address & 0xFF000000) == 0xA9000000)
-                        {
-                            if(event_gameshark_active())
-                                execute_cheat(code->address, code->value, NULL);
-                        }
-                        // normal cheat code
-                        else
-                        {
-                            // exclude boot-time cheat codes
-                            if((code->address & 0xF0000000) != 0xF0000000)
-                                execute_cheat(code->address, code->value, &code->old_value);
-                        }
+                            skip = condition || code->repeats != 0;
+                        else if (button && !event_gameshark_active())
+                            skip = condition;
+                        else if (condition)
+                            skip = !execute_cheat(code->address, code->value, NULL);
+                        /* boot-time codes were written at boot */
+                        else if ((type >> 4) != 0xF)
+                            execute_cheat(code->address, code->value, button ? NULL : &code->old_value);
                     }
                     break;
                 default:
@@ -421,6 +391,7 @@ int cheat_add_new(const char *name, m64p_cheat_code *code_list, int num_codes)
               code->address = cur_addr;
               code->value = cur_value;
               code->old_value = CHEAT_CODE_MAGIC_VALUE;
+              code->repeats = code_count - 1 - j;
               list_add_tail(&code->list, &cheat->cheat_codes);
               cur_addr += incr_addr;
               cur_value += incr_value;
@@ -434,6 +405,7 @@ int cheat_add_new(const char *name, m64p_cheat_code *code_list, int num_codes)
            code->address   = code_list[i].address;
            code->value     = code_list[i].value;
            code->old_value = CHEAT_CODE_MAGIC_VALUE;
+           code->repeats   = 0;
 
            list_add_tail(&code->list, &cheat->cheat_codes);
         }
@@ -442,5 +414,39 @@ int cheat_add_new(const char *name, m64p_cheat_code *code_list, int num_codes)
     return 1;
 }
 
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
 
+int cheat_add_text(const char *name, const char *text)
+{
+    /* Each of the two parts of a code takes a digit and a separator at least. */
+    m64p_cheat_code *codes = malloc((strlen(text) / 4 + 1) * sizeof(*codes));
+    int parts = 0, added;
 
+    if (!codes)
+        return 0;
+    while (*text)
+    {
+        uint32_t part = 0;
+        if (hex_digit(*text) < 0)
+        {
+            ++text;
+            continue;
+        }
+        for (; hex_digit(*text) >= 0; ++text)
+            part = part << 4 | (uint32_t)hex_digit(*text);
+        if (parts & 1)
+            codes[parts / 2].value = part;
+        else
+            codes[parts / 2].address = part;
+        ++parts;
+    }
+    added = cheat_add_new(name, codes, parts / 2);
+    free(codes);
+    return added;
+}

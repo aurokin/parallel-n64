@@ -1,7 +1,10 @@
 /* The event queue holds its events at master time, but until the
  * machine-time epoch it must take them exactly as the Count-based queue it
  * replaced did: which event an interrupt check takes, and the value of
- * next_interrupt, are emulated behaviour, wrap heuristics and all.
+ * next_interrupt, are emulated behaviour, wrap heuristics and all. The one
+ * exception keeps the frontend alive (keep_due_frame_end_first in
+ * r4300/interrupt.c, and what gen_interrupt does after a CHECK_INT when the
+ * next event is a field late); the old queue below has it added.
  *
  * Part one checks how Count hangs off the clock through r4300/interrupt.c:
  * power-on, the passing of time, Count writes, Compare, and durations given
@@ -56,7 +59,7 @@ void generic_jump_to(uint32_t address) { current_instr.addr = address; }
 uint32_t cp0_upper_half_of(unsigned reg, uint32_t low) { (void)reg; (void)low; return 0; }
 unsigned int tlb_extended_entries;
 void tlb_change_addressing(uint32_t status) { g_cp0_regs[CP0_STATUS_REG] = status; }
-void exception_general(void) {}
+void interrupt_exception(void) {}
 void init_blocks(void) {}
 void free_blocks(void) {}
 void reset_hard(void) {}
@@ -147,6 +150,17 @@ static struct clock_view view_clock(void)
       view.time[i] = le64(saved + 24 + 12 * i);
    }
    return view;
+}
+
+/* The Count at which a listed event is due. */
+static uint32_t get_event_count(const struct clock_view *view, unsigned int i)
+{
+   struct master_clock clock;
+
+   clock.now = view->now;
+   clock.count_base = view->count_base;
+   clock.window = COUNT;
+   return mclock_count_due(&clock, view->time[i]);
 }
 
 static mclock_t time_of(int type)
@@ -456,6 +470,15 @@ static void test_state_conversion(void)
    CHECK(time_of(SPECIAL_INT) == 0);
 }
 
+/* What the walk reached; it has to reach all of it for the test to mean
+ * what it says. */
+static struct
+{
+   unsigned long taken, wraps, marker_waits, compare_matches, checks, full, soft_resets,
+      count_writes, exact_loads, reinserted_loads, converted_loads, master_durations, reorders,
+      slice_wakes, slice_count_writes, slice_loads, frame_ends_kept, late_events_taken;
+} reached;
+
 /***************************************************************************
  * Part two: the Count-based queue, as it was
  **************************************************************************/
@@ -564,8 +587,52 @@ static int ref_before_event(unsigned int evt1, unsigned int evt2, int type2)
    else return 0;
 }
 
+/* Whether an event is still ahead, by the time the new queue holds it at: it
+ * has already taken the step when the old one does. */
+static int is_ahead(const struct interrupt_event *event)
+{
+   const struct clock_view view = view_clock();
+   unsigned int i;
+
+   for (i = 0; i < view.count; i++)
+      if (view.type[i] == event->type && get_event_count(&view, i) == event->count)
+         return view.time[i] > view.now;
+   return (int32_t)(event->count - ref.count) > 0;
+}
+
+/* An event ahead does not go before a frame end that is due. */
+static void ref_keep_due_frame_end_first(struct node *event)
+{
+   const int frame_end = event->data.type == VI_INT && !is_ahead(&event->data);
+   struct node **from = &ref_q.first, **to = NULL, **link;
+
+   while (*from != event)
+      from = &(*from)->next;
+   if (frame_end)
+   {
+      for (link = &ref_q.first; *link != event && !to; link = &(*link)->next)
+         if (is_ahead(&(*link)->data))
+            to = link;
+   }
+   else if (is_ahead(&event->data))
+   {
+      for (link = &event->next; *link != NULL && !to; link = &(*link)->next)
+         if ((*link)->data.type == VI_INT && !is_ahead(&(*link)->data))
+            to = &(*link)->next;
+   }
+   if (!to)
+      return;
+   reached.frame_ends_kept++;
+   *from = event->next;
+   if (to == &event->next)
+      to = from;
+   event->next = *to;
+   *to = event;
+}
+
 static void ref_add_interrupt_event_count(int type, unsigned int count)
 {
+   const uint32_t next_interrupt_before = ref.next_interrupt;
    struct node* event;
    struct node* e;
    int special;
@@ -614,6 +681,9 @@ static void ref_add_interrupt_event_count(int type, unsigned int count)
          e->next = event;
       }
    }
+
+   ref_keep_due_frame_end_first(event);
+   ref.next_interrupt = ref_q.first == event ? count : next_interrupt_before;
 }
 
 static void ref_add_interrupt_event(int type, unsigned int delay)
@@ -866,8 +936,9 @@ static void ref_nmi_int_handler(void)
    ref_add_interrupt_event_count(VI_INT, ref.next_vi);
 }
 
-/* gen_interrupt, as far as the queue goes. */
-static void ref_gen_interrupt(int skipping_jump)
+/* gen_interrupt, as far as the queue goes. `late`: how many checks are first
+ * with an event a whole field late behind each, which is taken with them. */
+static void ref_gen_interrupt(int skipping_jump, int late)
 {
    if (skipping_jump)
    {
@@ -911,6 +982,8 @@ static void ref_gen_interrupt(int skipping_jump)
 
       default:
          ref_remove_interrupt_event();
+         if (late)
+            ref_gen_interrupt(0, late - 1);
          break;
    }
 }
@@ -938,15 +1011,6 @@ static uint64_t rng(void)
 }
 
 static uint32_t below(uint32_t bound) { return (uint32_t)(rng() % bound); }
-
-/* What the walk reached; it has to reach all of it for the test to mean
- * what it says. */
-static struct
-{
-   unsigned long taken, wraps, marker_waits, compare_matches, checks, full, soft_resets,
-      count_writes, exact_loads, reinserted_loads, converted_loads, master_durations, reorders,
-      slice_wakes, slice_count_writes, slice_loads;
-} reached;
 
 /* Nothing but a load may set the clock; time otherwise only passes. */
 static mclock_t last_now;
@@ -1022,11 +1086,21 @@ static void both_advance(uint32_t ticks)
  * Count ticks its handler credited. */
 static uint32_t both_gen_interrupt(void)
 {
-   const int type = ref_get_next_event_type();
+   int type = ref_get_next_event_type(), late = 0;
    const uint32_t count = ref.count;
 
    if (ref_q.first == NULL)
       return 0;
+   if (type == CHECK_INT)
+   {
+      const struct clock_view view = view_clock();
+
+      while (late + 1 < (int)view.count && view.type[late] == CHECK_INT
+            && view.now - view.time[late + 1] > MCLOCK_HZ / 50)
+         late++;
+      type = view.type[late];
+      reached.late_events_taken += late != 0;
+   }
 
    reached.taken++;
    if (type == SPECIAL_INT)
@@ -1043,7 +1117,7 @@ static uint32_t both_gen_interrupt(void)
    /* A wake credits a few instructions, or a run of idle-loop wakes. */
    slice_wake_ran = below(4) == 0 ? (48 + 2 * count_per_op) * below(65) : count_per_op * below(3);
    gen_interrupt();
-   ref_gen_interrupt(0);
+   ref_gen_interrupt(0, late);
    /* The next wake is 48 Count from where the handler left Count. */
    if (type == RSP_SLICE_INT && ref.slice_active)
       CHECK(time_of(RSP_SLICE_INT) == master_clock_now() + INT64_C(4) * 48);
@@ -1427,7 +1501,7 @@ static void walk(uint64_t seed, unsigned long steps)
          skip_jump = 0x80001000u;
          gen_interrupt();
          if (ref_q.first != NULL)
-            ref_gen_interrupt(1);
+            ref_gen_interrupt(1, 0);
       }
       else if (choice < 96)
       {
@@ -1468,11 +1542,12 @@ int main(void)
    if (getenv("EVENT_QUEUE_TEST_REPORT"))
       fprintf(stderr, "taken %lu wraps %lu marker_waits %lu compare_matches %lu checks %lu full %lu soft_resets %lu\n"
             "count_writes %lu exact_loads %lu reinserted_loads %lu converted_loads %lu master_durations %lu reorders %lu\n"
-            "slice_wakes %lu slice_count_writes %lu slice_loads %lu\n",
+            "slice_wakes %lu slice_count_writes %lu slice_loads %lu frame_ends_kept %lu late_events_taken %lu\n",
             reached.taken, reached.wraps, reached.marker_waits, reached.compare_matches, reached.checks,
             reached.full, reached.soft_resets, reached.count_writes, reached.exact_loads,
             reached.reinserted_loads, reached.converted_loads, reached.master_durations, reached.reorders,
-            reached.slice_wakes, reached.slice_count_writes, reached.slice_loads);
+            reached.slice_wakes, reached.slice_count_writes, reached.slice_loads,
+            reached.frame_ends_kept, reached.late_events_taken);
 
    step_name = "coverage";
    CHECK(reached.taken > 100000 && reached.wraps > 100 && reached.marker_waits > 100);
@@ -1480,6 +1555,7 @@ int main(void)
    CHECK(reached.count_writes > 1000 && reached.full > 10 && reached.master_durations > 1000);
    CHECK(reached.exact_loads > 100 && reached.reinserted_loads > 100 && reached.converted_loads > 100);
    CHECK(reached.reorders > 10);
+   CHECK(reached.frame_ends_kept > 100 && reached.late_events_taken > 100);
    CHECK(reached.slice_wakes > 10000 && reached.slice_count_writes > 1000 && reached.slice_loads > 1000);
    return 0;
 }

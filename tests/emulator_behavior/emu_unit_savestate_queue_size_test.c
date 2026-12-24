@@ -98,6 +98,7 @@ int has_interrupt_event(int type) { (void)type; return 0; }
 /* The PRMC payload the load handed to the queue, or NULL for none. */
 static const unsigned char *clock_loaded;
 int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
+void vi_ensure_frame_end(struct vi_controller *vi) { (void)vi; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock)
 {
     (void)serviced;

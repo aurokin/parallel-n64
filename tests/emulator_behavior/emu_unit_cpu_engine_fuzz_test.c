@@ -146,6 +146,8 @@ static const char *const item_names[ITEM_CLASSES] = {
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
 static uint64_t interrupt_count, instructions_run;
+/* Measured: 0.9% where the cost model has uncached lines, else below 0.2%. */
+#define RDRAM_STEPS_PERCENT 2u
 static uint64_t end_stop, end_watchdog, end_limit, end_other;
 
 /* ---- one generated case --------------------------------------------------- */
@@ -2005,9 +2007,11 @@ int main(int argc, char **argv)
             fprintf(stderr, "mapped reference fault at seed %" PRIu64 "\n", seed + i);
             return 1;
          }
+         /* Without a reference there is nothing to compare, and the emulator
+          * itself has crashed or hung on a program: a fault either way. */
          ++skipped;
-         if (trace_cases)
-            printf("  seed %" PRIu64 ": the reference faulted\n", seed + i);
+         printf("NO REFERENCE seed %" PRIu64 ": the pure interpreter %s\n", seed + i,
+                cpu_harness_hung ? "ran over the time limit (CPU_HARNESS_ALARM)" : "crashed");
          continue;
       }
       /* Only the three boot steps should be outside blocks here. A
@@ -2036,7 +2040,7 @@ int main(int argc, char **argv)
    }
 
    printf("%s: %" PRIu64 " cases from seed %" PRIu64 ", %" PRIu64 " mismatched, %" PRIu64
-         " skipped (reference fault), about %" PRIu64 " instructions\n",
+         " without a reference, about %" PRIu64 " instructions\n",
          cpu_engine_names[engine], i < count ? i + 1 : count, seed, failed, skipped, instructions_run);
    printf("  ended: stop %" PRIu64 ", watchdog %" PRIu64 ", exception limit %" PRIu64 ", other %" PRIu64 "\n",
          end_stop, end_watchdog, end_limit, end_other);
@@ -2062,11 +2066,22 @@ int main(int argc, char **argv)
    if (engine == ENGINE_BLOCK_JIT)
    {
       printf("  block JIT: %" PRIu64 " blocks compiled, %" PRIu64 " run, %" PRIu64 " dropped, %" PRIu64
-            " instructions outside blocks, %" PRIu64 " without host code, %" PRIu64 " found stale\n",
+            " instructions outside blocks (%" PRIu64 " in RDRAM), %" PRIu64 " without host code, %" PRIu64 " found stale\n",
             bjit_stats.blocks_compiled, bjit_stats.blocks_run, bjit_stats.blocks_invalidated,
-            bjit_stats.interpreter_steps, bjit_stats.native_failures, bjit_stats.verify_failures);
+            bjit_stats.interpreter_steps, bjit_stats.interpreter_steps_rdram, bjit_stats.native_failures,
+            bjit_stats.verify_failures);
       if (bjit_stats.verify_failures || (bjit_config.native && bjit_stats.native_failures))
          failed = 1;
+      /* What the block JIT hands to the interpreter agrees with it by itself,
+       * so too much of that would hide any fault of the engine. Outside RDRAM
+       * there is often no block to run; in RDRAM only a few cases have a
+       * reason. A run of a few cases may consist of those. */
+      if (count >= 100 && bjit_stats.interpreter_steps_rdram > instructions_run / 100 * RDRAM_STEPS_PERCENT)
+      {
+         printf("FAIL: more than %u%% of the instructions ran in the interpreter although they are in RDRAM\n",
+               RDRAM_STEPS_PERCENT);
+         failed = 1;
+      }
    }
-   return failed ? 1 : 0;
+   return failed || skipped ? 1 : 0;
 }

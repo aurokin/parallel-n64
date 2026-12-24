@@ -81,10 +81,8 @@ static void harness_rsp_set_state(const struct rsp_arch_state *state) { harness_
 /* ---- machine ----------------------------------------------------------- */
 static uint32_t harness_rdram[CPU_HARNESS_RDRAM_SIZE / 4];
 /* The cartridge is 8 KB, followed by inaccessible address space up to the end
- * of the cartridge window. fast_mem_access does not bound cartridge reads, so
- * a program that jumps far into the window would otherwise execute whatever
- * host memory lies there; a generated case can do that, and what it ran
- * would depend on earlier cases. Now such a fetch faults, every time. */
+ * of the cartridge window, so that a fetch or read the core does not bound
+ * faults every time instead of using whatever host memory lies there. */
 #define HARNESS_ROM_SIZE 0x2000
 #define HARNESS_ROM_WINDOW 0x10000000
 static uint8_t *harness_rom;
@@ -151,6 +149,8 @@ void cpu_harness_goldeneye(unsigned country, uint32_t pc, const uint32_t *words,
 }
 
 static uint8_t harness_eeprom[0x200], harness_sram[0x8000], harness_flash[0x20000];
+/* The save memories last as long as the process: nothing to write back. */
+static void keep_in_memory(void *unused) { (void)unused; }
 static int64_t seeded_gpr[32];
 static uint32_t seeded_cp0[32];
 static uint32_t seeded_cp0_mask;
@@ -539,7 +539,7 @@ static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t cou
    init_device(&g_dev, engine, 2, 0,
          NULL, set_audio_format_via_libretro, push_audio_samples_via_libretro, 0,
          harness_rom, HARNESS_ROM_SIZE,
-         NULL, NULL, harness_flash, NULL, NULL, harness_sram,
+         NULL, keep_in_memory, harness_flash, NULL, keep_in_memory, harness_sram,
          harness_rdram, CPU_HARNESS_RDRAM_SIZE,
          NULL, NULL, harness_eeprom, sizeof(harness_eeprom), 0x8000,
          NULL, NULL, 0,

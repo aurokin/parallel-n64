@@ -124,12 +124,6 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 	if (rdram_ptr)
 		host_rdram = static_cast<uint8_t *>(rdram_ptr) + rdram_offset_;
 
-	BufferCreateInfo info = {};
-	info.size = rdram_size;
-	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-	info.domain = BufferDomain::CachedCoherentHostPreferCached;
-	info.misc = BUFFER_MISC_ZERO_INITIALIZE_BIT;
-
 	if (const char *env = getenv("PARALLEL_RDP_DUMP_PATH"))
 	{
 		dump_writer.reset(new RDPDumpWriter);
@@ -145,73 +139,17 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 		}
 	}
 
-	if (rdram_ptr)
+	try
 	{
-		const auto decision = detail::decide_rdram_memory_path(
-				true,
-				device.get_device_features().supports_external_memory_host,
-				rdram_size,
-				rdram_offset,
-				device.get_device_features().host_memory_properties.minImportedHostPointerAlignment,
-				getenv("PARALLEL_RDP_ALLOW_EXTERNAL_HOST"));
-
-		if (decision.use_external_host_import)
-		{
-			// Imported buffers do not get Granite's default transfer usage.
-			// Live disable copies native RDRAM into the upscaled reference.
-			if (flags & (COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT | COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT |
-			             COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT))
-				info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-			info.size = decision.imported_size;
-			rdram = device.create_imported_host_buffer(info, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, rdram_ptr);
-			if (!rdram)
-				LOGE("Failed to allocate RDRAM with VK_EXT_external_memory_host.\n");
-		}
-
-		if (!rdram)
-		{
-			LOGW("VK_EXT_external_memory_host not supported or failed, falling back to a slower path.\n");
-			is_host_coherent = false;
-			rdram_offset = 0;
-			host_rdram = static_cast<uint8_t *>(rdram_ptr) + rdram_offset_;
-
-			BufferCreateInfo device_rdram = {};
-			device_rdram.size = rdram_size * 2; // Need twice the memory amount so we can also store a writemask.
-			device_rdram.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-			                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-			                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-
-			if (device.get_gpu_properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
-				device_rdram.domain = BufferDomain::CachedCoherentHostPreferCached;
-			else
-				device_rdram.domain = BufferDomain::Device;
-
-			device_rdram.misc = BUFFER_MISC_ZERO_INITIALIZE_BIT;
-			rdram = device.create_buffer(device_rdram);
-		}
+		init_memory(rdram_ptr, hidden_rdram_size);
+		init_renderer();
 	}
-	else
-		rdram = device.create_buffer(info);
-
-	if (!rdram)
-		LOGE("Failed to allocate RDRAM.\n");
-
-	info.size = hidden_rdram_size;
-	// Should be CachedHost, but seeing some insane bug on incoherent Arm systems for time being,
-	// so just forcing coherent memory here for now. Not sure what is going on.
-	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT) != 0 ?
-	              BufferDomain::CachedCoherentHostPreferCoherent : BufferDomain::Device;
-	info.misc = 0;
-	hidden_rdram = device.create_buffer(info);
-
-	info.size = 0x1000;
-	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT) != 0 ?
-	              BufferDomain::CachedCoherentHostPreferCoherent : BufferDomain::Device;
-	tmem = device.create_buffer(info);
-
-	clear_hidden_rdram();
-	clear_tmem();
-	init_renderer();
+	catch (const std::bad_alloc &)
+	{
+		LOGE("The device has no memory left for the renderer.\n");
+		is_supported = false;
+		is_out_of_memory = true;
+	}
 	if (shares_device && refuse_shared_device)
 		is_supported = false;
 
@@ -258,6 +196,87 @@ CommandProcessor::CommandProcessor(Vulkan::Device &device_, void *rdram_ptr,
 		detail::parse_hires_summary_interval_frames(getenv("PARALLEL_RDP_HIRES_SUMMARY_INTERVAL_FRAMES"));
 }
 
+// Everything here is needed: throws std::bad_alloc for what cannot be had.
+void CommandProcessor::init_memory(void *rdram_ptr, size_t hidden_rdram_size)
+{
+	BufferCreateInfo info = {};
+	info.size = rdram_size;
+	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+	info.domain = BufferDomain::CachedCoherentHostPreferCached;
+	info.misc = BUFFER_MISC_ZERO_INITIALIZE_BIT;
+
+	if (rdram_ptr)
+	{
+		const auto decision = detail::decide_rdram_memory_path(
+				true,
+				device.get_device_features().supports_external_memory_host,
+				rdram_size,
+				rdram_offset,
+				device.get_device_features().host_memory_properties.minImportedHostPointerAlignment,
+				getenv("PARALLEL_RDP_ALLOW_EXTERNAL_HOST"));
+
+		if (decision.use_external_host_import)
+		{
+			// Imported buffers do not get Granite's default transfer usage.
+			// Live disable copies native RDRAM into the upscaled reference.
+			if (flags & (COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT | COMMAND_PROCESSOR_FLAG_UPSCALING_4X_BIT |
+			             COMMAND_PROCESSOR_FLAG_UPSCALING_8X_BIT))
+				info.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+			info.size = decision.imported_size;
+			rdram = device.create_imported_host_buffer(info, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, rdram_ptr);
+			if (!rdram)
+				LOGE("Failed to allocate RDRAM with VK_EXT_external_memory_host.\n");
+		}
+
+		if (!rdram)
+		{
+			LOGW("VK_EXT_external_memory_host not supported or failed, falling back to a slower path.\n");
+			is_host_coherent = false;
+			rdram_offset = 0;
+
+			BufferCreateInfo device_rdram = {};
+			device_rdram.size = rdram_size * 2; // Need twice the memory amount so we can also store a writemask.
+			device_rdram.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+			                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+			                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+
+			if (device.get_gpu_properties().deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+				device_rdram.domain = BufferDomain::CachedCoherentHostPreferCached;
+			else
+				device_rdram.domain = BufferDomain::Device;
+
+			device_rdram.misc = BUFFER_MISC_ZERO_INITIALIZE_BIT;
+			rdram = device.create_buffer(device_rdram);
+		}
+	}
+	else
+		rdram = device.create_buffer(info);
+	require_allocation(rdram);
+
+	info.size = hidden_rdram_size;
+	// Should be CachedHost, but seeing some insane bug on incoherent Arm systems for time being,
+	// so just forcing coherent memory here for now. Not sure what is going on.
+	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_HIDDEN_RDRAM_BIT) != 0 ?
+	              BufferDomain::CachedCoherentHostPreferCoherent : BufferDomain::Device;
+	info.misc = 0;
+	hidden_rdram = require_allocation(device.create_buffer(info));
+
+	info.size = 0x1000;
+	info.domain = (flags & COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT) != 0 ?
+	              BufferDomain::CachedCoherentHostPreferCoherent : BufferDomain::Device;
+	tmem = require_allocation(device.create_buffer(info));
+
+	info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	info.domain = BufferDomain::CachedCoherentHostPreferCoherent;
+	tmem_staging = require_allocation(device.create_buffer(info));
+
+	if (!device.reserve_blocks())
+		throw std::bad_alloc();
+
+	clear_hidden_rdram();
+	clear_tmem();
+}
+
 CommandProcessor::~CommandProcessor()
 {
 	idle();
@@ -294,12 +313,6 @@ void CommandProcessor::begin_frame_context()
 
 void CommandProcessor::init_renderer()
 {
-	if (!rdram)
-	{
-		is_supported = false;
-		return;
-	}
-
 	renderer.set_device(&device);
 	renderer.set_rdram(rdram.get(), host_rdram, rdram_offset, rdram_size, is_host_coherent);
 	renderer.set_hidden_rdram(hidden_rdram.get());
@@ -347,6 +360,11 @@ void CommandProcessor::init_renderer()
 bool CommandProcessor::device_is_supported() const
 {
 	return is_supported;
+}
+
+bool CommandProcessor::out_of_memory() const
+{
+	return is_out_of_memory;
 }
 
 void CommandProcessor::set_validation_interface(ValidationInterface *iface)
@@ -1150,14 +1168,6 @@ void CommandProcessor::transfer_live_state(uint8_t *output, const uint8_t *input
 
 	// The TMEM storage buffer is normally device-local. Transfer on the same
 	// compute queue as the renderer and fence before reusing the staging buffer.
-	if (!tmem_staging)
-	{
-		BufferCreateInfo info = {};
-		info.domain = BufferDomain::CachedCoherentHostPreferCoherent;
-		info.size = 4096;
-		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-		tmem_staging = device.create_buffer(info);
-	}
 	if (input)
 	{
 		renderer.get_hires().tmem_restored(input + 1024);
@@ -1247,10 +1257,11 @@ void CommandProcessor::power_on()
 	hidden_cache.invalidate();
 }
 
-Vulkan::Buffer &CommandProcessor::hidden_rdram_host_view()
+// Null when there is no memory for the staging buffer.
+Vulkan::Buffer *CommandProcessor::hidden_rdram_host_view()
 {
 	if (hidden_rdram->get_allocation().is_host_allocation())
-		return *hidden_rdram;
+		return hidden_rdram.get();
 	if (!hidden_staging)
 	{
 		BufferCreateInfo info = {};
@@ -1259,7 +1270,7 @@ Vulkan::Buffer &CommandProcessor::hidden_rdram_host_view()
 		info.domain = BufferDomain::CachedHost;
 		hidden_staging = device.create_buffer(info);
 	}
-	return *hidden_staging;
+	return hidden_staging.get();
 }
 
 static uint64_t elapsed_us(std::chrono::steady_clock::time_point since)
@@ -1283,8 +1294,16 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::save_hidden_rdram(uint8
 		timing.cached = true;
 		return timing;
 	}
+	auto *staging = hidden_rdram_host_view();
+	if (!staging)
+	{
+		// The state gets what a write by the CPU leaves there.
+		LOGE("No memory to save hidden RDRAM.\n");
+		memset(packed, 0xff, halfwords / 4);
+		return timing;
+	}
 	renderer.lock_command_processing();
-	auto &view = hidden_rdram_host_view();
+	auto &view = *staging;
 	if (&view != hidden_rdram.get())
 	{
 		// The renderer writes hidden RDRAM on the async compute queue.
@@ -1318,8 +1337,13 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const
 	renderer.lock_command_processing();
 	renderer.record_rdram_write_all();
 	const size_t halfwords = hidden_rdram->get_create_info().size;
-	auto &view = hidden_rdram_host_view();
-	const bool staged = &view != hidden_rdram.get();
+	auto *view = hidden_rdram_host_view();
+	const bool staged = view != hidden_rdram.get();
+	if (!view)
+	{
+		LOGE("No memory to load hidden RDRAM.\n");
+		packed = nullptr;
+	}
 	auto cmd = device.request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
 	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
 	             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -1328,12 +1352,12 @@ CommandProcessor::HiddenTransferTiming CommandProcessor::load_hidden_rdram(const
 	else
 	{
 		started = std::chrono::steady_clock::now();
-		auto *hidden = static_cast<uint8_t *>(device.map_host_buffer(view, MEMORY_ACCESS_WRITE_BIT));
+		auto *hidden = static_cast<uint8_t *>(device.map_host_buffer(*view, MEMORY_ACCESS_WRITE_BIT));
 		detail::unpack_hidden_rdram(packed, packed ? packed_size : 0, hidden, halfwords);
-		device.unmap_host_buffer(view, MEMORY_ACCESS_WRITE_BIT);
+		device.unmap_host_buffer(*view, MEMORY_ACCESS_WRITE_BIT);
 		timing.cpu_us = elapsed_us(started);
 		if (staged)
-			cmd->copy_buffer(*hidden_rdram, 0, view, 0, halfwords);
+			cmd->copy_buffer(*hidden_rdram, 0, *view, 0, halfwords);
 	}
 	started = std::chrono::steady_clock::now();
 	cmd->barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,

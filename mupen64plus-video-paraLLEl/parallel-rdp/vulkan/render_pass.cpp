@@ -25,6 +25,7 @@
 #include "stack_allocator.hpp"
 #include "device.hpp"
 #include "quirks.hpp"
+#include <algorithm>
 #include <utility>
 #include <cstring>
 
@@ -47,10 +48,9 @@ void RenderPass::setup_subpasses(const VkRenderPassCreateInfo2 &create_info)
 		subpass_info.num_color_attachments = subpass.colorAttachmentCount;
 		subpass_info.num_input_attachments = subpass.inputAttachmentCount;
 		subpass_info.depth_stencil_attachment = *subpass.pDepthStencilAttachment;
-		memcpy(subpass_info.color_attachments, subpass.pColorAttachments,
-		       subpass.colorAttachmentCount * sizeof(*subpass.pColorAttachments));
-		memcpy(subpass_info.input_attachments, subpass.pInputAttachments,
-		       subpass.inputAttachmentCount * sizeof(*subpass.pInputAttachments));
+		// The arrays are null when their count is zero.
+		std::copy_n(subpass.pColorAttachments, subpass.colorAttachmentCount, subpass_info.color_attachments);
+		std::copy_n(subpass.pInputAttachments, subpass.inputAttachmentCount, subpass_info.input_attachments);
 
 		unsigned samples = 0;
 		for (unsigned att = 0; att < subpass_info.num_color_attachments; att++)

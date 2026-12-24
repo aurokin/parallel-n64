@@ -112,7 +112,8 @@ static int is_valid_rom(const unsigned char *buffer)
 
 /* If rom is a .v64 or .n64 image, byteswap or wordswap loadlength amount of
  * rom data to native .z64 before forwarding. Makes sure that data extraction
- * and MD5ing routines always deal with a .z64 image.
+ * and MD5ing routines always deal with a .z64 image. loadlength is a multiple
+ * of 4.
  */
 static void swap_rom(unsigned char* localrom, unsigned char* imagetype, int loadlength)
 {
@@ -370,9 +371,10 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    /* Clear Byte-swapped flag, since ROM is now deleted. */
    g_MemHasBeenBSwapped = 0;
-   /* allocate new buffer for ROM and copy into this buffer */
-   g_rom_size = size;
-   g_rom = (unsigned char *) malloc(size);
+   /* allocate new buffer for ROM and copy into this buffer. The core keeps the
+    * image in words, so one that ends inside a word is completed with zeroes. */
+   g_rom_size = (size + 3) & ~3u;
+   g_rom = (unsigned char *) calloc(1, g_rom_size);
    alternate_vi_timing = 0;
    g_vi_clock_timing = 0;
    g_vi_refresh_rate = DEFAULT_COUNT_PER_SCANLINE;
@@ -385,7 +387,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    /* Calculate MD5 hash  */
    md5_init(&state);
-   md5_append(&state, (const md5_byte_t*)g_rom, g_rom_size);
+   md5_append(&state, (const md5_byte_t*)g_rom, size);
    md5_finish(&state, digest);
    for ( i = 0; i < 16; ++i )
       sprintf(buffer+i*2, "%02X", digest[i]);
@@ -687,6 +689,7 @@ m64p_error close_rom(void)
 
    free(g_rom);
    g_rom = NULL;
+   g_rom_size = 0;
 
    /* Clear Byte-swapped flag, since ROM is now deleted. */
    g_MemHasBeenBSwapped = 0;

@@ -71,6 +71,7 @@ int has_interrupt_event(int type) { (void)type; return 0; }
 int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { (void)data; }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }
+void vi_ensure_frame_end(struct vi_controller *vi) { (void)vi; }
 static void vi_changed(void) {}
 static struct rsp_arch_state rsp_regs;
 static int get_rsp(struct rsp_arch_state* state) { *state = rsp_regs; return 1; }

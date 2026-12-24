@@ -34,6 +34,7 @@
 #include "../r4300/cp0_private.h"
 #include "../r4300/r4300_core.h"
 #include "../ri/rdram_detection_hack.h"
+#include "../ri/dma_work.h"
 #include "../ri/ri_controller.h"
 #include "../ri/safe_rdram.h"
 #include "../dd/dd_controller.h"
@@ -73,18 +74,23 @@ int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch)
    return 1;
 }
 
-static int validate_pi_dma_request(struct pi_controller *pi)
+static int validate_pi_dma_request(struct pi_controller *pi, unsigned int length_reg)
 {
    /* Hardware has one bus and no queue: a DMA asked for while the PI is busy
-    * sets the error bit and is dropped. */
-   if (pi->device_time)
-      return validate_pi_request(pi);
+    * sets the error bit and is dropped. At full speed the existing DMA overlap
+    * behaviour stays; only an IO event, which belongs to its CPU bus write, is
+    * not replaced by a new DMA. */
+   if ((pi->device_time || (pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY)) == PI_STATUS_IO_BUSY)
+         && !validate_pi_request(pi))
+      return 0;
 
-   /* Keep existing DMA overlap behavior. An IO-only event belongs to its
-    * CPU bus write and must not be replaced by a new DMA. */
-   if ((pi->regs[PI_STATUS_REG] & (PI_STATUS_IO_BUSY | PI_STATUS_DMA_BUSY)) != PI_STATUS_IO_BUSY)
-      return 1;
-   return validate_pi_request(pi);
+   /* Last, so that a dropped request takes nothing of the field's share. */
+   if (!dma_work_take(pi->ri, (pi->regs[length_reg] & 0xFFFFFF) + 1, 1))
+   {
+      pi->regs[PI_STATUS_REG] |= PI_STATUS_ERROR;
+      return 0;
+   }
+   return 1;
 }
 
 /* The 64DD registers and buffers and the cartridge's save memory answer on
@@ -161,7 +167,7 @@ static void dma_pi_read(struct pi_controller *pi)
    const uint8_t* dram;
    uint8_t* rom;
 
-   if (!validate_pi_dma_request(pi))
+   if (!validate_pi_dma_request(pi, PI_RD_LEN_REG))
       return;
    bus_cycles = pi_dma_cycles(pi, PI_RD_LEN_REG, 0);
 
@@ -366,7 +372,7 @@ static void dma_pi_write(struct pi_controller *pi)
    uint8_t* dram;
    const uint8_t* rom;
 
-   if (!validate_pi_dma_request(pi))
+   if (!validate_pi_dma_request(pi, PI_WR_LEN_REG))
       return;
    bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG, 0);
 

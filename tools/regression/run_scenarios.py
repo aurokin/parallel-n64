@@ -696,10 +696,10 @@ RENDERER_FAILURES = tuple(RendererFailure(name, re.compile(regex), tuple(sources
      ("parallel-rdp/rdp_hires.cpp:373",)),
     # The VI pass is skipped.
     ("vi-image", r"Failed to allocate (?:scale|downscale|deinterlace) image\.",
-     ("parallel-rdp/video_interface.cpp:808", "parallel-rdp/video_interface.cpp:1110")),
+     ("parallel-rdp/video_interface.cpp:823", "parallel-rdp/video_interface.cpp:1126")),
     # Submission failure and device loss: a frame's GPU work may never run.
-    ("queue-submit", r"vkQueueSubmit2 failed \(code: -?\d+\)", ("vulkan/device.cpp:1403", "vulkan/device.cpp:1817")),
-    ("device-wait-idle", r"vkDeviceWaitIdle failed with code: -?\d+", ("vulkan/device.cpp:2386",)),
+    ("queue-submit", r"vkQueueSubmit2 failed \(code: -?\d+\)", ("vulkan/device.cpp:1413", "vulkan/device.cpp:1647", "vulkan/device.cpp:1855")),
+    ("device-wait-idle", r"vkDeviceWaitIdle failed with code: -?\d+", ("vulkan/device.cpp:2451",)),
     ("fence-wait", r"Failed to wait for (?:fence|timeline semaphore)!", ("vulkan/fence.cpp:63", "vulkan/fence.cpp:70")),
     ("end-command-buffer", r"Failed to end command buffer\.", ("vulkan/command_buffer.cpp:3141",)),
     # Granite prints the numeric result; loaders, layers and frontends print its name.

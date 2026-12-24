@@ -222,6 +222,11 @@ EXPORT m64p_error CALL CoreDoCommand(m64p_command Command, int ParamInt, void *P
                return M64ERR_INVALID_STATE;
             l_DDDiskOpen = 0;
             return close_dd_disk();
+        case M64CMD_DDROM_CLOSE:
+            if (g_EmulatorRunning || !l_DDROMOpen)
+               return M64ERR_INVALID_STATE;
+            l_DDROMOpen = 0;
+            return close_ddrom();
         default:
             return M64ERR_INPUT_INVALID;
     }

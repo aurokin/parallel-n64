@@ -2751,6 +2751,8 @@ DECLARE_INSTRUCTION(TLBP)
 DECLARE_INSTRUCTION(ERET)
 {
    uint32_t target;
+   const uint32_t own = PCADDR;
+   const int nothing_before = own == last_addr;
    if (check_cop0_unusable()) return;
    cp0_update_count();
    /* An error exception (reset, NMI) returns through ErrorEPC and clears
@@ -2769,6 +2771,12 @@ DECLARE_INSTRUCTION(ERET)
    llbit = 0;
    check_interrupt();
    last_addr = PCADDR;
+   /* An ERET costs nothing itself. One that returns to itself, or that is all
+    * there is at an exception vector, can go round for ever without another
+    * instruction, and no frame would end while Count stands still. */
+   if (nothing_before && (PCADDR == own || own == UINT32_C(0x80000000) || own == UINT32_C(0x80000080)
+         || own == UINT32_C(0x80000180)))
+      charge_one_instruction();
    if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0) gen_interrupt();
 }
 

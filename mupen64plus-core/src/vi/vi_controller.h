@@ -79,6 +79,9 @@ struct vi_controller
     mclock_t next_event;
     /* A field has ended and the frontend has not been given its frame. */
     unsigned int field_ended;
+    /* Device time: lines of fields begun since the last field's end and cut
+     * short because the VI was switched off and on (vi_set_raster_reg). */
+    unsigned int cut_lines;
 
     /* Development switch (main/device_time.h): the raster state machine. */
     unsigned int device_time;
@@ -98,6 +101,11 @@ void poweron_vi(struct vi_controller* vi);
 
 /* Count between the main line's VI interrupts at the current VI_V_SYNC. */
 unsigned int vi_field_count(const struct vi_controller* vi);
+
+/* After a state is loaded: if its event queue or its raster is so damaged that
+ * no frame would end, drops the queue and starts a field, so that the frontend
+ * gets control back whatever the state does to the game. */
+void vi_ensure_frame_end(struct vi_controller* vi);
 
 int read_vi_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_vi_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);

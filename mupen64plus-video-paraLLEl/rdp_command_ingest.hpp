@@ -29,6 +29,9 @@ struct CommandIngestHooks
 	void (*raise_dp_interrupt)(void *userdata) = nullptr;
 };
 
+// The bytes behind the `dram` pointer: all the RDRAM a console can have.
+constexpr uint32_t CommandIngestRdramSize = 8 * 1024 * 1024;
+
 // Consumes the commands between DPC_CURRENT and DPC_END. A list moves only
 // CURRENT (to END); DPC_START keeps the address last latched by a START write,
 // so it is taken read-only.
@@ -79,21 +82,16 @@ inline void process_command_ingest(CommandIngestState &state,
 	}
 	else
 	{
-		if (DP_END > 0x7ffffff || DP_CURRENT > 0x7ffffff)
+		// The address registers reach 16 MB and RDRAM ends at 8: past it there
+		// is no memory, and the words read as zero.
+		const uint32_t backed_end = DP_END < CommandIngestRdramSize ? DP_END : CommandIngestRdramSize;
+		for (; offset < backed_end; offset += sizeof(uint64_t), state.cmd_ptr++)
 		{
-			return;
+			state.cmd_data[2 * state.cmd_ptr + 0] = *reinterpret_cast<const uint32_t *>(dram + offset);
+			state.cmd_data[2 * state.cmd_ptr + 1] = *reinterpret_cast<const uint32_t *>(dram + offset + 4);
 		}
-		else
-		{
-			do
-			{
-				offset &= 0xFFFFF8;
-				state.cmd_data[2 * state.cmd_ptr + 0] = *reinterpret_cast<const uint32_t *>(dram + offset);
-				state.cmd_data[2 * state.cmd_ptr + 1] = *reinterpret_cast<const uint32_t *>(dram + offset + 4);
-				offset += sizeof(uint64_t);
-				state.cmd_ptr++;
-			} while (--length > 0);
-		}
+		for (; offset < DP_END; offset += sizeof(uint64_t), state.cmd_ptr++)
+			state.cmd_data[2 * state.cmd_ptr + 0] = state.cmd_data[2 * state.cmd_ptr + 1] = 0;
 	}
 
 	while (state.cmd_cur - state.cmd_ptr < 0)

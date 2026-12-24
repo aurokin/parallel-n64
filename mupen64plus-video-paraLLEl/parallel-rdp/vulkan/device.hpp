@@ -221,6 +221,8 @@ public:
 	bool can_touch_swapchain_in_command_buffer(CommandBuffer::Type type) const;
 	void init_external_swapchain(const std::vector<ImageHandle> &swapchain_images);
 	void init_frame_contexts(unsigned count);
+	// See BufferPool::reserve. False when there is no memory for it.
+	bool reserve_blocks();
 	const VolkDeviceTable &get_device_table() const;
 
 	// Profiling
@@ -750,6 +752,7 @@ private:
 	std::function<void ()> queue_lock_callback;
 	std::function<void ()> queue_unlock_callback;
 	void flush_frame(QueueIndices physical_type);
+	void signal_refused_submission(VkSemaphore timeline, uint64_t value);
 	void submit_empty_inner(QueueIndices type, InternalFence *fence,
 	                        SemaphoreHolder *external_semaphore,
 	                        unsigned semaphore_count,

@@ -402,9 +402,10 @@ class InteractiveLifecycleContract(unittest.TestCase):
 
     def test_screenshot_timeout_names_the_unfinished_capture(self):
         self.start(600, FAKE_CAPTURE_DIR=str(self.bundle / "captures"), FAKE_CAPTURE_SECONDS="5")
-        result = self.screenshot(1)
+        # The adapter counts whole seconds: with 1 it can stop before the file is there.
+        result = self.screenshot(2)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("fake-0.png was still being written after 1s (0 bytes)", result.stderr)
+        self.assertIn("fake-0.png was still being written after 2s (0 bytes)", result.stderr)
 
     def test_back_to_back_screenshots_get_their_own_files(self):
         # Two checkpoints a few frames apart on a fast transport: the second

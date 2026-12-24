@@ -140,6 +140,23 @@ Over nine titles the RSP's DMA holds the bus for 1.3% (Donkey Kong 64) to 4.9%
 out. The RSP's DMA has a time of its own only with the RSP time slice, so
 without it nothing is charged.
 
+## A console's window for the cartridge load
+
+This is not RDP time, but it is a console figure for two other timed parts, the
+cartridge bus (`pi_dma_cycles`) and the RSP's pipeline (`rsp/rsp_timing.h`).
+
+The 6105 IPL3 has the RSP wait in a four-instruction loop while the CPU loads
+the first megabyte of the cartridge, and count the passes. The RSP boot code of
+Ocarina of Time and Jet Force Gemini tests what is left of the count, and takes
+the machine for a copy unless it is 0x4c000 to 0x4ffff. The games run on
+consoles, so a console makes 1,769,473 to 1,785,856 passes during the load: the
+load takes that many times as long as a pass, within 0.5% of the middle.
+
+The model makes 1,778,541 passes: 2048 pages of 6079 clocks for the load, seven
+clocks a pass. Neither number was fitted to this. The window bounds only their
+ratio. `emu.unit.rsp_stall_timing` checks that the count stays inside it, and
+`emu.unit.pi_dma_time` the length of the load.
+
 ## What needs a measurement
 
 No console was available. The numbers that are not measured, the one that

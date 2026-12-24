@@ -400,6 +400,11 @@ static void boot_wait_shape()
 		engine->run(load);
 		if (halted())
 			fail("the boot wait gave up while the boot segment was still loading");
+		/* Ocarina of Time and Jet Force Gemini take the machine for a copy if it
+		 * has not counted down to 0x4c000 to 0x4ffff by now (docs/RDP_TIME.md). */
+		const uint32_t left = capture(*engine).state.sr[5];
+		if (left < 0x4c000 || left > 0x4ffff)
+			fail("the boot wait's count is outside a console's window");
 		engine->run(patience - load - 1);
 		if (halted())
 			fail("the boot wait gave up a clock early");

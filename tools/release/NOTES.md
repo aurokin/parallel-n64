@@ -43,6 +43,12 @@ Reports from Windows and ARM are welcome.
 
 - 3D is drawn at 4x on a graphics card and 2x on integrated graphics. The
   console's own picture is one option away (**Upscaling: 1x**).
+- **Graphics card**: ParaLLEish needs Vulkan 1.1 with 16-bit and 8-bit storage. If
+  the graphics driver lacks one of them, a message says for a few seconds that Vulkan
+  did not start and the screen stays black, or RetroArch closes. On Windows, about an
+  NVIDIA GeForce GTX 600, AMD Radeon HD 7700, Intel HD Graphics 520 or newer has them,
+  with a driver from late 2018 or later. On Linux, Intel graphics have them from
+  Broadwell (2014) on. This comes from public driver reports, not from our own tests.
 - An installed `.phrb` texture pack is used without turning anything on.
 - **Game Speed** chooses between full speed (default) and **N64 speed**, which
   brings back much of the console's slowdown and load times for about twice
@@ -73,7 +79,10 @@ The other 14:
 - **Top Gear Rally 2** (USA) goes black after about 41 seconds and makes no new
   picture.
 - **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
-  and stays black; probably a bug of the game itself, not proven.
+  and stays black; probably a bug of the game itself, not proven. With a Controller
+  Pak plugged in it goes on. At full speed its story text also almost stands still,
+  because a load from past the end of the cartridge takes far too long. That one is
+  ours.
 
 The last two do the same in 0.2.0.
 
@@ -90,10 +99,13 @@ speed. None stopped there that did not also stop in 0.2.0.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Without one, which is the default, it runs.
-- **Homebrew made with libdragon** can hang at full speed when it starts a transfer
-  from the cartridge right after writing to the cartridge. So far this was seen only
-  in libdragon's own test program; no game was tried. With **Game Speed** set to N64
-  speed, that program runs to its end.
+- **Homebrew made with libdragon** may freeze at full speed when it starts a transfer
+  from the cartridge right after writing to the cartridge: the picture stands still.
+  So far this was seen only in libdragon's own test program, in 0.2.0 and 0.3.0 too; no
+  game was tried. With **Game Speed** set to N64 speed, that program runs to its end.
+- **RetroArch's Run-Ahead in Second Instance Mode** does not work with ParaLLEish:
+  RetroArch turns it off after the game starts, and then crashes when you close it.
+  The same happens with 0.2.0 and 0.3.0. Leave this setting off.
 - **Too little free video memory**: at 4x, which ParaLLEish chooses by itself on
   graphics cards with 4 GB or more, it needs about 1.5 GB of free video memory, and
   more with a texture pack. If other programs have taken too much, the game may close
@@ -103,6 +115,12 @@ speed. None stopped there that did not also stop in 0.2.0.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.
+- **With a texture pack**, some surfaces that the game draws as solid can turn
+  see-through where the pack's picture is transparent. In 140 scenes from six games, the
+  one case found is Mario Kart 64's Player Select, where the black panels behind the
+  portraits are missing. Outside those scenes, the sky in Ocarina of Time shows thin
+  dark lines along its seams with the Ocarina of Time Community Retexture pack. Earlier
+  releases do both.
 - **Texture packs**: a pause menu that the game draws over a copy of its own
   screen still has the original room behind it.
 

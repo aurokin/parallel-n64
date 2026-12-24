@@ -39,6 +39,71 @@ layout(set = 0, binding = 0, std430) readonly buffer VRAM32Buffer
     uint data[];
 } vram32;
 
+#if FB_EFFECT
+// The second TMEM of draws that sample the game's own picture (ADR-0045).
+//
+// This variant follows the same loads as the native one and writes, for each
+// TMEM instance such a draw samples, NUM_SLICES copies of TMEM: the native
+// texels, a mask, and one copy per upscaled sample. The mask is nonzero, and
+// holds the picture's pixel size (TextureSize), where a word was loaded from a
+// picture whose upscaled samples are still those of the native pixels in
+// RDRAM. A pixel that changed since holds the native word in every copy, and
+// where most of them changed the mask is 0 as well.
+struct TileInstance
+{
+    mem_u16 data[2048];
+};
+
+layout(constant_id = 1) const int NUM_SAMPLES = 1;
+layout(constant_id = 2) const int RDRAM_SIZE = 8 * 1024 * 1024;
+const int NUM_SLICES = NUM_SAMPLES + 2;
+
+// The mask and the samples as the last batch left them.
+layout(set = 0, binding = 1, std430) buffer FBEffectState
+{
+    TileInstance slices[];
+} fb_state;
+
+// Native TMEM as this batch finds it, in instance 0.
+layout(set = 0, binding = 2, std430) readonly buffer TMEMInstances
+{
+    TileInstance instances[];
+} tile_instances;
+
+layout(set = 0, binding = 3, std430) writeonly buffer FBEffectInstances
+{
+    TileInstance slices[];
+} fb_instances;
+
+layout(set = 0, binding = 4, std430) readonly buffer RDRAMUpscalingReference
+{
+    uint data[];
+} vram_reference;
+
+layout(set = 0, binding = 5, std430) readonly buffer RDRAMUpscaling
+{
+    mem_u16 data[];
+} vram_upscaled;
+
+layout(push_constant, std430) uniform Registers
+{
+    int num_uploads;
+    int state_valid;      // fb_state follows native TMEM up to this batch
+    int instance0_sampled; // a draw before the first load samples a picture
+} registers;
+
+const int FB_EFFECT_UPLOAD_SIZE_MASK = 0xff;
+const int FB_EFFECT_UPLOAD_SAMPLED_BIT = 1 << 8;
+
+// Where this word's current contents come from.
+const int FB_SOURCE_NATIVE = 0;  // not a picture, or one the upscaled samples no longer match
+const int FB_SOURCE_STATE = 1;   // unchanged in this batch
+const int FB_SOURCE_PICTURE = 2; // fb_source_index of the upscaled picture
+const int FB_SOURCE_CHANGED = 3; // a pixel within a picture that was written since: native in every sample
+int fb_source;
+int fb_source_index;
+int fb_source_size;
+#else
 layout(set = 0, binding = 1, std430) buffer TMEM16Buffer
 {
     mem_u16 data[2048];
@@ -58,6 +123,7 @@ layout(push_constant, std430) uniform Registers
 {
     int num_uploads;
 } registers;
+#endif
 
 const int TEXTURE_FMT_RGBA = 0;
 const int TEXTURE_FMT_YUV = 1;
@@ -87,7 +153,11 @@ struct UploadInfo
     int mode;
     float inv_tmem_stride_words;
     int dxt;
+#if FB_EFFECT
+    int fb_effect; // FB_EFFECT_UPLOAD_*
+#else
     int padding;
+#endif
 };
 
 layout(set = 1, binding = 0, std140) uniform UploadInfos
@@ -97,6 +167,61 @@ layout(set = 1, binding = 0, std140) uniform UploadInfos
 
 bool tmem_dirty;
 uint current_tmem_value;
+
+#if FB_EFFECT
+// This word was just loaded from the big-endian 16 bits at rdram_addr.
+//
+// A load reads whole 8-byte groups. A group counts as the picture while at least
+// half of its pixels are what the upscaled pass left there: one pixel the CPU
+// wrote can equal the old one by chance, half a group is unlikely to. In such a
+// group only the pixels that changed are native, as when a game smooths the
+// edges of its stored picture.
+void set_fb_source(UploadInfo info, int rdram_addr)
+{
+    fb_source = FB_SOURCE_NATIVE;
+    fb_source_size = info.fb_effect & FB_EFFECT_UPLOAD_SIZE_MASK;
+    if (fb_source_size == 0 || (rdram_addr & 1) != 0 || rdram_addr < 0 || rdram_addr >= RDRAM_SIZE)
+        return;
+
+    int group = (rdram_addr >> 3) << 1;
+    uvec2 changed = uvec2(vram32.data[group] ^ vram_reference.data[group],
+                          vram32.data[group + 1] ^ vram_reference.data[group + 1]);
+    // One bit per 16-bit word, in the order of rdram_addr.
+    bvec4 same = equal(uvec4(changed.x >> 16, changed.x & 0xffffu, changed.y >> 16, changed.y & 0xffffu), uvec4(0u));
+    if (fb_source_size == 3)
+        same = bvec4(changed.x == 0u, changed.x == 0u, changed.y == 0u, changed.y == 0u);
+    if (int(same.x) + int(same.y) + int(same.z) + int(same.w) < 2)
+        return;
+
+    fb_source = same[(rdram_addr >> 1) & 3] ? FB_SOURCE_PICTURE : FB_SOURCE_CHANGED;
+    fb_source_index = (rdram_addr >> 1) ^ 1;
+}
+
+uint fb_source_mask(uint word)
+{
+    if (fb_source == FB_SOURCE_STATE)
+        return uint(fb_state.slices[0].data[word]);
+    return fb_source != FB_SOURCE_NATIVE ? uint(fb_source_size) : 0u;
+}
+
+uint fb_source_sample(uint word, int i)
+{
+    if (fb_source == FB_SOURCE_STATE)
+        return uint(fb_state.slices[1 + i].data[word]);
+    if (fb_source == FB_SOURCE_PICTURE)
+        return uint(vram_upscaled.data[fb_source_index + i * (RDRAM_SIZE >> 1)]);
+    return current_tmem_value;
+}
+
+void store_fb_instance(uint word, int instance)
+{
+    int base = instance * NUM_SLICES;
+    fb_instances.slices[base].data[word] = mem_u16(current_tmem_value);
+    fb_instances.slices[base + 1].data[word] = mem_u16(fb_source_mask(word));
+    for (int i = 0; i < NUM_SAMPLES; i++)
+        fb_instances.slices[base + 2 + i].data[word] = mem_u16(fb_source_sample(word, i));
+}
+#endif
 
 int compute_upload_t(int offset, float inv_stride)
 {
@@ -314,6 +439,9 @@ void update_tmem_32(UploadInfo info, int tmem16_index, bool upper_tmem, bool yuv
     }
     current_tmem_value = word;
     tmem_dirty = true;
+#if FB_EFFECT
+    set_fb_source(info, rdram_addr + 2 * int(upper_tmem));
+#endif
 }
 
 void update_tmem_16(UploadInfo info, int tmem16_index)
@@ -456,6 +584,9 @@ void update_tmem_16(UploadInfo info, int tmem16_index)
 
     current_tmem_value = word;
     tmem_dirty = true;
+#if FB_EFFECT
+    set_fb_source(info, rdram_addr);
+#endif
 }
 
 void update_tmem_lut(UploadInfo info, int tmem16_index)
@@ -541,16 +672,29 @@ void update_tmem_lut(UploadInfo info, int tmem16_index)
 
     current_tmem_value = word;
     tmem_dirty = true;
+#if FB_EFFECT
+    fb_source = FB_SOURCE_NATIVE; // a palette is never a picture
+#endif
 }
 
 void main()
 {
     tmem_dirty = false;
+#if FB_EFFECT
+    current_tmem_value = uint(tile_instances.instances[0].data[gl_GlobalInvocationID.x]);
+    fb_source = registers.state_valid != 0 ? FB_SOURCE_STATE : FB_SOURCE_NATIVE;
+#else
     current_tmem_value = uint(tmem16.data[gl_GlobalInvocationID.x]);
+#endif
     int tmem16_index = int(gl_GlobalInvocationID.x) ^ 1;
     bool upper_tmem = tmem16_index >= 0x400;
 
+#if FB_EFFECT
+    if (registers.instance0_sampled != 0)
+        store_fb_instance(gl_GlobalInvocationID.x, 0);
+#else
     tile_instances.instances[0].data[gl_GlobalInvocationID.x] = mem_u16(current_tmem_value);
+#endif
 
     int num_uploads = registers.num_uploads;
     for (int i = 0; i < num_uploads; i++)
@@ -569,9 +713,24 @@ void main()
                 update_tmem_16(info, tmem16_index);
         }
 
+#if FB_EFFECT
+        if ((info.fb_effect & FB_EFFECT_UPLOAD_SAMPLED_BIT) != 0)
+            store_fb_instance(gl_GlobalInvocationID.x, i + 1);
+#else
         tile_instances.instances[i + 1].data[gl_GlobalInvocationID.x] = mem_u16(current_tmem_value);
+#endif
     }
 
+#if FB_EFFECT
+    if (fb_source != FB_SOURCE_STATE)
+    {
+        uint word = gl_GlobalInvocationID.x;
+        fb_state.slices[0].data[word] = mem_u16(fb_source_mask(word));
+        for (int i = 0; i < NUM_SAMPLES; i++)
+            fb_state.slices[1 + i].data[word] = mem_u16(fb_source_sample(word, i));
+    }
+#else
     if (tmem_dirty)
         tmem16.data[gl_GlobalInvocationID.x] = mem_u16(current_tmem_value);
+#endif
 }

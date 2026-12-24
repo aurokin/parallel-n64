@@ -232,7 +232,7 @@ struct UploadInfo
 	int32_t mode;
 	float inv_tmem_stride_words;
 	int32_t dxt;
-	int32_t padding;
+	int32_t fb_effect; // FB_EFFECT_UPLOAD_*, rdp_fb_effects.hpp
 };
 static_assert((sizeof(UploadInfo) & 15) == 0, "UploadInfo must be aligned to 16 bytes.");
 

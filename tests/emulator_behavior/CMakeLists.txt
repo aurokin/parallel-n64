@@ -765,6 +765,28 @@ add_test(NAME emu.unit.tex_rect_edge_clamp_lavapipe.8x COMMAND emu_unit_tex_rect
 set_tests_properties(emu.unit.tex_rect_edge_clamp_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
   ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
 
+add_executable(emu_unit_fb_effect_tracker_test emu_unit_fb_effect_tracker_test.cpp)
+target_include_directories(emu_unit_fb_effect_tracker_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/vulkan"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/volk"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/vulkan-headers/include"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/util")
+target_compile_features(emu_unit_fb_effect_tracker_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.fb_effect_tracker COMMAND emu_unit_fb_effect_tracker_test)
+
+# Draws that sample the game's own picture (ADR-0045) at 2x and 4x, on
+# lavapipe only. Skips without lavapipe.
+add_executable(emu_unit_fb_effect_lavapipe_test emu_unit_fb_effect_lavapipe_test.cpp)
+target_link_libraries(emu_unit_fb_effect_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.fb_effect_lavapipe COMMAND emu_unit_fb_effect_lavapipe_test)
+set_tests_properties(emu.unit.fb_effect_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+# 8x needs more than the default suite's 4 GB cap on lavapipe: the heavy tier runs it,
+# with the test-only upscaling fit override so lavapipe keeps 8x.
+add_test(NAME emu.unit.fb_effect_lavapipe.8x COMMAND emu_unit_fb_effect_lavapipe_test --scales 8)
+set_tests_properties(emu.unit.fb_effect_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 LABELS heavy
+  ENVIRONMENT PARALLEL_RDP_TEST_UPSCALING_FIT=off)
+
 # The footprint clamp of upscaled, replaced texture rectangles through the real
 # renderer, on lavapipe only: no replacement tap past the native footprint at
 # 2x and 4x, pack-off and 1x images pinned. Skips without lavapipe.

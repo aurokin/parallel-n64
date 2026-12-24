@@ -132,7 +132,7 @@ The framebuffer-read heuristic:
 - An **image's drawn extent** is `[address, address + width × (lowest line
   drawn + 1) × bytes per pixel)`. The lowest line is the bottom of each
   primitive drawn into the image, clipped to the scissor, as the renderer's
-  `update_deduced_height()` takes it. I4 images count as 8-bit, as the
+  `drawn_height()` takes it. I4 images count as 8-bit, as the
   renderer stores them. A depth image is tracked only from primitives with
   depth test or update, at the colour image's width and 16 bits per pixel.
 - The **current** image is the one the last primitive drew into. When a

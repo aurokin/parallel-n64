@@ -39,6 +39,7 @@ struct Rig
 {
 	std::vector<uint8_t> rdram = std::vector<uint8_t>(8 << 20);
 	HiresPictureCopy copy;
+	uint32_t undrawn = 0; // an address RDRAM does not hold the last draw of yet
 	std::vector<HiresPictureCopy::Picture> pictures;
 
 	Rig()
@@ -76,7 +77,9 @@ struct Rig
 		TileMeta meta = tile(shape.tmem_stride).meta;
 		if (shape.mode == UploadMode::Block)
 			meta.stride = 0;
-		copy.load(rdram.data(), rdram.size(), info, meta, true);
+		copy.load(rdram.data(), rdram.size(), info, meta, true, [this](uint32_t addr, uint32_t bytes) {
+			return undrawn < addr || undrawn >= addr + bytes;
+		});
 	}
 
 	void rectangle(const Shape &shape, uint32_t image, uint32_t row, uint32_t rows, uint32_t s = 0)
@@ -116,6 +119,23 @@ struct Rig
 		return info;
 	}
 };
+
+// A strip whose texels are not in RDRAM yet is no part of a picture.
+void check_undrawn_source()
+{
+	Rig rig;
+	rig.undrawn = SOURCE + 100 * 640;
+	rig.picture(TILES, SOURCE, IMAGE, 240);
+	rig.take();
+	for (const auto &picture : rig.pictures)
+		expect(picture.checksum != rig.checksum(SOURCE, 320, 240), "undrawn source: not the whole picture");
+	rig.pictures.clear();
+	rig.undrawn = 0;
+	rig.picture(TILES, SOURCE, IMAGE, 240);
+	rig.take();
+	expect(rig.pictures.size() == 1 && rig.pictures[0].checksum == rig.checksum(SOURCE, 320, 240),
+	       "undrawn source: whole again once it has landed");
+}
 
 void check_whole_pictures()
 {
@@ -275,6 +295,7 @@ void check_forget()
 int main()
 {
 	check_whole_pictures();
+	check_undrawn_source();
 	check_partial_and_scrolled();
 	check_source_writes();
 	check_checksum_reuse();

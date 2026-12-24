@@ -717,6 +717,10 @@ int sample_texture_copy_word(TileInfo tile, uint tmem_instance, ivec2 st, int s_
 	return samp;
 }
 
+#if defined(FB_EFFECT) && FB_EFFECT
+#include "fb_effect.h"
+#endif
+
 // sub_px counts output subpixels within the native pixel, of
 // 1 << sub_scaling_log2 (0 when the draw is snapped to native pixels).
 // t_line_step is the draw's per-line T step, and t_origin_bias the texture
@@ -724,6 +728,9 @@ int sample_texture_copy_word(TileInfo tile, uint tmem_instance, ivec2 st, int s_
 int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offset, int sub_px,
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
                         int sub_scaling_log2, int t_line_step, int t_origin_bias,
+#endif
+#if defined(FB_EFFECT) && FB_EFFECT
+                        ivec2 fb_sub, int fb_t_line_step,
 #endif
                         bool tlut, bool tlut_type)
 {
@@ -748,6 +755,12 @@ int sample_texture_copy(TileInfo tile, uint tmem_instance, ivec2 st, int s_offse
 		           ((repl.z & 0xf8u) >> 2u) |
 		           ((repl.w != 0u) ? 1u : 0u));
 	}
+#endif
+
+#if defined(FB_EFFECT) && FB_EFFECT
+	int fb_copy_texel;
+	if (!tlut && fb_effect_copy(tile, tmem_instance, st, s_offset, fb_sub, fb_t_line_step, fb_copy_texel))
+		return fb_copy_texel;
 #endif
 
 	st >>= 5;
@@ -811,6 +824,9 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
                      , ivec2 hires_point_bias, uint hires_tile_index, ivec4 hires_rect_st, bool hires_rect_clamp
 #endif
+#if defined(FB_EFFECT) && FB_EFFECT
+                     , FBEffectSample fb_sample
+#endif
                      )
 {
 	// Replacement addressing applies the clamp and mask in replacement space,
@@ -855,6 +871,44 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 	bool yuv = tile.fmt == TEXTURE_FORMAT_YUV;
 	ivec2 base_st = sum_frac >= 0x20 ? ivec2(s1, t1) : ivec2(s0, t0);
 	int chroma_frac = ((s0 & 1) << 4) | (frac.x >> 1);
+
+#if defined(FB_EFFECT) && FB_EFFECT
+	// The instance each tap reads: the native texels, or the upscaled sample
+	// of the picture the tap falls on.
+	uint tap_base = tmem_instance;
+	uint tap_10 = tmem_instance;
+	uint tap_01 = tmem_instance;
+	uint tap_11 = tmem_instance;
+	FBEffectTaps fb_taps;
+	fb_taps.instance00 = tmem_instance;
+	if (!yuv && fb_effect_taps(tile, tmem_instance, fb_sample, sample_quad, tlut, mid_texel_state && bilerp, fb_taps))
+	{
+		s0 = fb_taps.st0.x;
+		t0 = fb_taps.st0.y;
+		s1 = fb_taps.st1.x;
+		t1 = fb_taps.st1.y;
+		frac = fb_taps.frac;
+		sum_frac = frac.x + frac.y;
+		upper_lut = sum_frac >= 0x20;
+		mid_texel = mid_texel_state && bilerp && all(equal(frac, ivec2(0x10)));
+		if (mid_texel)
+			sum_frac = 0;
+		base_st = sum_frac >= 0x20 ? ivec2(s1, t1) : ivec2(s0, t0);
+		tap_base = sum_frac >= 0x20 ? fb_taps.instance11 : fb_taps.instance00;
+		tap_10 = fb_taps.instance10;
+		tap_01 = fb_taps.instance01;
+		tap_11 = fb_taps.instance11;
+	}
+#define TAP_BASE tap_base
+#define TAP_10 tap_10
+#define TAP_01 tap_01
+#define TAP_11 tap_11
+#else
+#define TAP_BASE tmem_instance
+#define TAP_10 tmem_instance
+#define TAP_01 tmem_instance
+#define TAP_11 tmem_instance
+#endif
 
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	bool replaced = tile_uses_hires_replacement(tile);
@@ -927,6 +981,12 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			base_st = ivec2(s0, t0);
 			s1 = s0;
 			t1 = t0;
+#if defined(FB_EFFECT) && FB_EFFECT
+			tap_base = fb_taps.instance00;
+			tap_10 = tap_base;
+			tap_01 = tap_base;
+			tap_11 = tap_base;
+#endif
 		}
 
 		switch (int(tile.fmt))
@@ -944,41 +1004,41 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			switch (int(tile.size))
 			{
 			case 0:
-				t_base = sample_texel_ci4_tlut(tile, tmem_instance, base_st, tile.palette, upper ? 3 : 0, addr_xor, tlut_type);
+				t_base = sample_texel_ci4_tlut(tile, TAP_BASE, base_st, tile.palette, upper ? 3 : 0, addr_xor, tlut_type);
 				if (bilerp)
 				{
-					t10 = sample_texel_ci4_tlut(tile, tmem_instance, ivec2(s1, t0), tile.palette, 1, addr_xor,
+					t10 = sample_texel_ci4_tlut(tile, TAP_10, ivec2(s1, t0), tile.palette, 1, addr_xor,
 					                            tlut_type);
-					t01 = sample_texel_ci4_tlut(tile, tmem_instance, ivec2(s0, t1), tile.palette, 2, addr_xor,
+					t01 = sample_texel_ci4_tlut(tile, TAP_01, ivec2(s0, t1), tile.palette, 2, addr_xor,
 					                            tlut_type);
 				}
 				if (mid_texel)
 				{
-					t11 = sample_texel_ci4_tlut(tile, tmem_instance, ivec2(s1, t1), tile.palette, 3, addr_xor,
+					t11 = sample_texel_ci4_tlut(tile, TAP_11, ivec2(s1, t1), tile.palette, 3, addr_xor,
 					                            tlut_type);
 				}
 				break;
 
 			case 1:
-				t_base = sample_texel_ci8_tlut(tile, tmem_instance, base_st, upper ? 3 : 0, addr_xor, tlut_type);
+				t_base = sample_texel_ci8_tlut(tile, TAP_BASE, base_st, upper ? 3 : 0, addr_xor, tlut_type);
 				if (bilerp)
 				{
-					t10 = sample_texel_ci8_tlut(tile, tmem_instance, ivec2(s1, t0), 1, addr_xor, tlut_type);
-					t01 = sample_texel_ci8_tlut(tile, tmem_instance, ivec2(s0, t1), 2, addr_xor, tlut_type);
+					t10 = sample_texel_ci8_tlut(tile, TAP_10, ivec2(s1, t0), 1, addr_xor, tlut_type);
+					t01 = sample_texel_ci8_tlut(tile, TAP_01, ivec2(s0, t1), 2, addr_xor, tlut_type);
 				}
 				if (mid_texel)
-					t11 = sample_texel_ci8_tlut(tile, tmem_instance, ivec2(s1, t1), 3, addr_xor, tlut_type);
+					t11 = sample_texel_ci8_tlut(tile, TAP_11, ivec2(s1, t1), 3, addr_xor, tlut_type);
 				break;
 
 			default:
-				t_base = sample_texel_ci32_tlut(tile, tmem_instance, base_st, upper ? 3 : 0, addr_xor, tlut_type);
+				t_base = sample_texel_ci32_tlut(tile, TAP_BASE, base_st, upper ? 3 : 0, addr_xor, tlut_type);
 				if (bilerp)
 				{
-					t10 = sample_texel_ci32_tlut(tile, tmem_instance, ivec2(s1, t0), 1, addr_xor, tlut_type);
-					t01 = sample_texel_ci32_tlut(tile, tmem_instance, ivec2(s0, t1), 2, addr_xor, tlut_type);
+					t10 = sample_texel_ci32_tlut(tile, TAP_10, ivec2(s1, t0), 1, addr_xor, tlut_type);
+					t01 = sample_texel_ci32_tlut(tile, TAP_01, ivec2(s0, t1), 2, addr_xor, tlut_type);
 				}
 				if (mid_texel)
-					t11 = sample_texel_ci32_tlut(tile, tmem_instance, ivec2(s1, t1), 3, addr_xor, tlut_type);
+					t11 = sample_texel_ci32_tlut(tile, TAP_11, ivec2(s1, t1), 3, addr_xor, tlut_type);
 				break;
 			}
 			break;
@@ -993,47 +1053,47 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			switch (int(tile.size))
 			{
 			case 0:
-				t_base = sample_texel_rgba4(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba4(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba4(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba4(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba4(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba4(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba4(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba4(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 1:
-				t_base = sample_texel_rgba8(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba8(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba8(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba8(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba8(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba8(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba8(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba8(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 2:
-				t_base = sample_texel_rgba16(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba16(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba16(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba16(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba16(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba16(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba16(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba16(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 3:
-				t_base = sample_texel_rgba32(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba32(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba32(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba32(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba32(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba32(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba32(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba32(tile, TAP_11, ivec2(s1, t1));
 				break;
 			}
 			break;
@@ -1044,12 +1104,12 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			uint chroma_x1 = (s1 + (s1 - s0)) >> 1;
 
 			// Only implement 16bpp for now. It's the only one that gives meaningful results.
-			t_base = sample_texel_yuv16(tile, tmem_instance, ivec2(s0, t0), chroma_x0);
+			t_base = sample_texel_yuv16(tile, TAP_BASE, ivec2(s0, t0), chroma_x0);
 			if (sample_quad)
 			{
-				t10 = sample_texel_yuv16(tile, tmem_instance, ivec2(s1, t0), chroma_x1);
-				t01 = sample_texel_yuv16(tile, tmem_instance, ivec2(s0, t1), chroma_x0);
-				t11 = sample_texel_yuv16(tile, tmem_instance, ivec2(s1, t1), chroma_x1);
+				t10 = sample_texel_yuv16(tile, TAP_10, ivec2(s1, t0), chroma_x1);
+				t01 = sample_texel_yuv16(tile, TAP_01, ivec2(s0, t1), chroma_x0);
+				t11 = sample_texel_yuv16(tile, TAP_11, ivec2(s1, t1), chroma_x1);
 			}
 			break;
 		}
@@ -1058,36 +1118,36 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			switch (int(tile.size))
 			{
 			case 0:
-				t_base = sample_texel_ci4(tile, tmem_instance, base_st, tile.palette);
+				t_base = sample_texel_ci4(tile, TAP_BASE, base_st, tile.palette);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ci4(tile, tmem_instance, ivec2(s1, t0), tile.palette);
-					t01 = sample_texel_ci4(tile, tmem_instance, ivec2(s0, t1), tile.palette);
+					t10 = sample_texel_ci4(tile, TAP_10, ivec2(s1, t0), tile.palette);
+					t01 = sample_texel_ci4(tile, TAP_01, ivec2(s0, t1), tile.palette);
 				}
 				if (mid_texel)
-					t11 = sample_texel_ci4(tile, tmem_instance, ivec2(s1, t1), tile.palette);
+					t11 = sample_texel_ci4(tile, TAP_11, ivec2(s1, t1), tile.palette);
 				break;
 
 			case 1:
-				t_base = sample_texel_rgba8(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba8(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba8(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba8(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba8(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba8(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba8(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba8(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			default:
-				t_base = sample_texel_ci32(tile, tmem_instance, base_st);
+				t_base = sample_texel_ci32(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ci32(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_ci32(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_ci32(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_ci32(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_ci32(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_ci32(tile, TAP_11, ivec2(s1, t1));
 				break;
 			}
 			break;
@@ -1096,47 +1156,47 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			switch (int(tile.size))
 			{
 			case 0:
-				t_base = sample_texel_ia4(tile, tmem_instance, base_st);
+				t_base = sample_texel_ia4(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ia4(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_ia4(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_ia4(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_ia4(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_ia4(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_ia4(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 1:
-				t_base = sample_texel_ia8(tile, tmem_instance, base_st);
+				t_base = sample_texel_ia8(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ia8(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_ia8(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_ia8(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_ia8(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_ia8(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_ia8(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 2:
-				t_base = sample_texel_ia16(tile, tmem_instance, base_st);
+				t_base = sample_texel_ia16(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ia16(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_ia16(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_ia16(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_ia16(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_ia16(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_ia16(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 3:
-				t_base = sample_texel_ci32(tile, tmem_instance, base_st);
+				t_base = sample_texel_ci32(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ci32(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_ci32(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_ci32(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_ci32(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_ci32(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_ci32(tile, TAP_11, ivec2(s1, t1));
 				break;
 			}
 			break;
@@ -1145,36 +1205,36 @@ i16x4 sample_texture(TileInfo tile, uint tmem_instance, ivec2 st, ivec2 st_ddx, 
 			switch (int(tile.size))
 			{
 			case 0:
-				t_base = sample_texel_rgba4(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba4(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba4(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba4(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba4(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba4(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba4(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba4(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			case 1:
-				t_base = sample_texel_rgba8(tile, tmem_instance, base_st);
+				t_base = sample_texel_rgba8(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_rgba8(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_rgba8(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_rgba8(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_rgba8(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_rgba8(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_rgba8(tile, TAP_11, ivec2(s1, t1));
 				break;
 
 			default:
-				t_base = sample_texel_ci32(tile, tmem_instance, base_st);
+				t_base = sample_texel_ci32(tile, TAP_BASE, base_st);
 				if (sample_quad)
 				{
-					t10 = sample_texel_ci32(tile, tmem_instance, ivec2(s1, t0));
-					t01 = sample_texel_ci32(tile, tmem_instance, ivec2(s0, t1));
+					t10 = sample_texel_ci32(tile, TAP_10, ivec2(s1, t0));
+					t01 = sample_texel_ci32(tile, TAP_01, ivec2(s0, t1));
 				}
 				if (mid_texel)
-					t11 = sample_texel_ci32(tile, tmem_instance, ivec2(s1, t1));
+					t11 = sample_texel_ci32(tile, TAP_11, ivec2(s1, t1));
 				break;
 			}
 			break;

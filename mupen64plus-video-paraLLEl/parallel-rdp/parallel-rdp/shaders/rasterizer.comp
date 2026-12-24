@@ -20,6 +20,15 @@
  * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
  * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
+
+// Three programs: native textures (0), replacements (1), and native textures
+// where a draw samples the game's own picture (2; fb_effect.h, ADR-0045).
+#if HIRES_REPLACEMENT == 2
+#undef HIRES_REPLACEMENT
+#define HIRES_REPLACEMENT 0
+#define FB_EFFECT 1
+#endif
+
 #include "small_types.h"
 
 layout(local_size_x_id = 0, local_size_y_id = 1) in;

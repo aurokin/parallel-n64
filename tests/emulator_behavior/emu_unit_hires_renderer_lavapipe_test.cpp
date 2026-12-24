@@ -866,6 +866,95 @@ void check_picture_copy(CommandProcessor &cp, uint8_t *rdram, const std::string 
 	finish(cp);
 	expect("source restored", Shown::Replacement);
 
+	// The RDP draws a red box and the game copies the picture at once, in the
+	// same list or in the next. A box in the source shows, although it has not
+	// landed in RDRAM yet; one right behind or right before it changes nothing.
+	const uint32_t first_drawn_image = image;
+	const uint32_t box_bytes = 12 * FB_WIDTH * 2;
+	const struct
+	{
+		const char *name;
+		uint32_t target;
+		bool in_source;
+	} boxes[] = {
+		{ "in the source", PICTURE_ADDR, true },
+		{ "right behind the source", PICTURE_ADDR + PICTURE_ROWS * FB_WIDTH * 2, false },
+		{ "right before the source", PICTURE_ADDR - box_bytes, false },
+	};
+	for (const auto &box : boxes)
+	{
+		for (const bool next_list : { false, true })
+		{
+			image = first_drawn_image;
+			fill_source(PICTURE_ADDR, 0);
+			set_color_image(cp, box.target, FB_WIDTH);
+			enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });                       // fill mode
+			enqueue(cp, { 0x37u << 24, 0xf801f801u });
+			enqueue(cp, { (0x36u << 24) | ((63u << 2) << 12) | (11u << 2), 0 });
+			enqueue(cp, { 0x27u << 24, 0 });
+			if (next_list)
+			{
+				enqueue(cp, { 0x29u << 24, 0 });
+				cp.signal_timeline();
+			}
+			next_image();
+			copy_picture(cp, PICTURE_ADDR);
+			finish(cp);
+			const std::string name = std::string("box ") + box.name + (next_list ? ", drawn by the list before" : ", same list");
+			if (read16(rdram, box.target) != 0xf801)
+				fail("picture, " + name + ": no box in RDRAM");
+			if (!box.in_source)
+			{
+				expect(name.c_str(), Shown::Replacement);
+				continue;
+			}
+			unsigned width = 0, height = 0, red = 0, replacement = 0;
+			for (const RGBA &c : scan(cp, image, width, height))
+			{
+				red += c.r == 0xf8 && !c.g && !c.b;
+				replacement += c.b == (REPLACEMENT_B & 0xf8);
+			}
+			printf("picture, %s: %u red, %u replacement pixels\n", name.c_str(), red, replacement);
+			if (!red || replacement)
+				fail("picture, " + name);
+			expect_native_texels(name.c_str(), PICTURE_ADDR, PICTURE_ROWS);
+		}
+	}
+	fill_source(PICTURE_ADDR, 0);
+	image = first_drawn_image;
+
+	// The bound depth image starts inside the source, but no draw writes depth.
+	// The renderer flushes draws early when it is idle, which must not show.
+	for (const bool flushed : { false, true })
+	{
+		enqueue(cp, { 0x3eu << 24, PICTURE_ADDR + 8 });
+		set_color_image(cp, 0x700000, FB_WIDTH);
+		enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });                           // fill mode
+		enqueue(cp, { (0x36u << 24) | ((63u << 2) << 12) | (31u << 2), 0 });
+		enqueue(cp, { 0x27u << 24, 0 });
+		if (flushed)
+			cp.flush();
+		next_image();
+		copy_picture(cp, PICTURE_ADDR);
+		finish(cp);
+		expect(flushed ? "source in an unwritten depth image, flushed" : "source in an unwritten depth image",
+		       Shown::Replacement);
+		image = first_drawn_image;
+	}
+	enqueue(cp, { 0x3eu << 24, 0 });
+
+	// The screen the list before copied the picture to is copied on, unchanged.
+	next_image();
+	copy_picture(cp, PICTURE_ADDR);
+	enqueue(cp, { 0x29u << 24, 0 });
+	cp.signal_timeline();
+	const uint32_t screen = image;
+	next_image();
+	copy_picture(cp, screen);
+	finish(cp);
+	expect("a copy of the last list's copy", Shown::Replacement);
+	image = first_drawn_image;
+
 	// The CPU rewrites the source once the strips are loaded: the texels that
 	// were copied decide, and they are what native RDRAM shows.
 	next_image();

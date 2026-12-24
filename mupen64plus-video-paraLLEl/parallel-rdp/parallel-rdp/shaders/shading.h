@@ -46,6 +46,10 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		return false;
 
 	uint setup_flags = uint(triangle_setup.elems[primitive_index].flags);
+#if defined(FB_EFFECT) && FB_EFFECT
+	// Coverage keeps the snap; a picture is still sampled per subsample.
+	const ivec2 unsnapped_pos = ivec2(x, y);
+#endif
 	if (SCALING_FACTOR > 1)
 	{
 		if ((setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0u)
@@ -65,6 +69,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	uvec4 states = uvec4(state_indices.elems[primitive_index].static_depth_tmem);
 	uint static_state_index = states.x;
 	uint tmem_instance_index = states.z;
+#if defined(FB_EFFECT) && FB_EFFECT
+	tmem_instance_index *= uint(FB_EFFECT_NUM_SLICES);
+#endif
 
 	StaticRasterizationState static_state = load_static_rasterization_state(static_state_index);
 	uint static_state_flags = static_state.flags;
@@ -198,6 +205,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 		                                 sub_scaling_log2, attr.dstzw_de.y, t_origin_bias,
 #endif
+#if defined(FB_EFFECT) && FB_EFFECT
+		                                 unsnapped_pos & (SCALING_FACTOR - 1), attr.dstzw_de.y,
+#endif
 		                                 tlut, tlut_type);
 		shaded.z_dith = texel0;
 		shaded.coverage_count = U8_C(COVERAGE_COPY_BIT);
@@ -264,6 +274,36 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	// rectangle's sample back onto its native footprint (tex_rect_edge_clamp.h).
 	ivec4 tex_stzw = span_setup.stzw;
 	int tex_dx = dx;
+#if defined(FB_EFFECT) && FB_EFFECT
+	// A rectangle samples a picture from its native sample plus the way to the
+	// subsample, so that strips meet and a snapped rectangle is as sharp as an
+	// unsnapped one (fb_effect.h). native_* interpolate the native sample.
+	FBEffectSample fb_sample = FBEffectSample(ivec2(0), ivec2(0), FB_EFFECT_TRIANGLE);
+	ivec4 native_stzw = span_setup.stzw;
+	int native_dx = dx;
+	if ((uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+	{
+		// The native sample of a perspective rectangle has no linear way to its subsamples.
+		fb_sample.mode = perspective ? FB_EFFECT_OFF : FB_EFFECT_RECTANGLE;
+		ivec2 native_pos = ivec2(x, y) & ~(SCALING_FACTOR - 1);
+		if ((setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0u)
+		{
+			int rect_xh = int(triangle_setup.elems[primitive_index].xh);
+			int rect_yh = int(triangle_setup.elems[primitive_index].yh);
+			native_pos = tex_rect_clamp_position(tex_rect_footprint(
+					rect_xh, int(triangle_setup.elems[primitive_index].xl),
+					rect_yh, int(triangle_setup.elems[primitive_index].yl), aa_enable,
+					(setup_flags & TRIANGLE_SETUP_INTERLACE_FIELD_BIT) != 0u,
+					(setup_flags & TRIANGLE_SETUP_INTERLACE_KEEP_ODD_BIT) != 0u), native_pos);
+			native_dx = native_pos.x - span_setup.interpolation_base_x;
+			if (native_pos.y != y)
+				native_stzw = tex_rect_row_stzw(rect_xh, rect_yh, attr.stzw, attr.dstzw_dx, attr.dstzw_de, native_pos.y);
+		}
+		fb_sample.offset = fb_effect_rectangle_offset(
+				clamp(unsnapped_pos - native_pos, ivec2(0), ivec2(SCALING_FACTOR - 1)),
+				attr.dstzw_dx.xy, attr.dstzw_dy.xy);
+	}
+#endif
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 	// The native sample coordinates of a replaced, unsnapped texture
 	// rectangle above 1x, and whether its replaced taps are clamped to them.
@@ -352,6 +392,12 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		(setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0u ? 0 : SCALING_LOG2;
 #endif
 
+#if defined(FB_EFFECT) && FB_EFFECT
+	fb_sample.st = st;
+	if (fb_sample.mode == FB_EFFECT_RECTANGLE)
+		fb_sample.st = interpolate_st_single(native_stzw, attr.dstzw_dx, native_dx, false);
+#endif
+
 	// Sample textures.
 	uint tile0 = uint(setup_tile) & 7u;
 	uint tile1 = (tile0 + 1) & 7u;
@@ -414,6 +460,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 		                        , hires_point_bias0, tile_info_index0, hires_rect_st, hires_rect_clamp
 #endif
+#if defined(FB_EFFECT) && FB_EFFECT
+		                        , fb_sample
+#endif
 		                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 		st = native_st0;
@@ -445,9 +494,18 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			}
 			else
 				st = no_perspective_divide(stw);
+#if defined(FB_EFFECT) && FB_EFFECT
+			// The next line's first sample has no subsamples of its own.
+			fb_sample.mode = FB_EFFECT_OFF;
+#endif
 		}
 		else
 		{
+#if defined(FB_EFFECT) && FB_EFFECT
+			// One output pixel on is one native pixel on, at the same subsample.
+			fb_sample.st = interpolate_st_single(
+					native_stzw, attr.dstzw_dx, native_dx + interpolation_direction * SCALING_FACTOR, perspective);
+#endif
 			st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + interpolation_direction * SCALING_FACTOR, perspective);
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
 			hires_point_dx = dx + interpolation_direction * SCALING_FACTOR;
@@ -494,6 +552,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			                        // too; it keeps its unclamped address.
 			                        , hires_point_bias1, tile_info_index1, hires_rect_st,
 			                        hires_rect_clamp && !uses_pipelined_texel1
+#endif
+#if defined(FB_EFFECT) && FB_EFFECT
+			                        , fb_sample
 #endif
 			                        );
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT

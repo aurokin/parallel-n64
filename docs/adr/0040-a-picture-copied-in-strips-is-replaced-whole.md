@@ -1,6 +1,6 @@
 # ADR-0040: A picture copied in strips is replaced whole
 
-- Status: Accepted (December 23, 2026)
+- Status: Accepted (December 23, 2026), amended 2026-12-24 (decision 6)
 
 ## Context
 
@@ -44,17 +44,22 @@ same image 328 wide, and that second width is the picture's.
    therefore lies on top. A timeline signal does not end it, because the host
    may wait for RDRAM between two strips. A loaded savestate forgets the strips
    before it.
-6. On a miss the strips stay as drawn. A copy that stops early, scrolls or skips
+6. The texels are read from RDRAM only when it holds all that was drawn into
+   them. A strip the RDP drew into since the last timeline signal is no part of
+   a picture; a draw of an earlier list is waited for (amended 2026-12-24: the
+   strips were read as they were, so a draw still on its way was hidden by the
+   picture of the old texels).
+7. On a miss the strips stay as drawn. A copy that stops early, scrolls or skips
    rows, or reads a source the game has drawn into, has another checksum. While
    the image still loads
    ([ADR-0029](0029-presented-pass-work-never-stalls-the-frame.md)), the native
    picture shows too. It is always one or the other, never a mix of strips.
-7. Copies are followed only while a loaded pack has a 16-bit image at least 256
+8. Copies are followed only while a loaded pack has a 16-bit image at least 256
    pixels wide. That is a bound, not a guess at a size: the renderer presents no
    narrower colour image upscaled, and a pack image is at least as large as what
    it replaces. The loader finds this out from the package it reads, so packages
    that exist need no new conversion.
-8. The source's texels are kept and compared, and the checksum is computed only
+9. The source's texels are kept and compared, and the checksum is computed only
    when one differs. The last four sources are kept.
 
 ## Consequences

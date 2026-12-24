@@ -549,6 +549,20 @@ static void attach_renderer_state(bool attach)
 
 static void show_warning(const char *text);
 
+#ifdef HAVE_PARALLEL
+/* The game runs on without a renderer, so without this the player gets a black
+ * screen. The message goes after eight seconds: it is shown again as long as
+ * there is no picture. Only a graphics start that failed counts. */
+static bool picture_missing;
+static unsigned frames_without_picture;
+static void explain_missing_picture(void)
+{
+   const char *reason = picture_missing ? parallel_init_failure() : NULL;
+   if (reason && frames_without_picture++ % 480 == 0)
+      show_warning(reason);
+}
+#endif
+
 void reinit_gfx_plugin(void)
 {
 #ifdef HAVE_PARALLEL
@@ -578,9 +592,9 @@ void reinit_gfx_plugin(void)
        if (!ready && log_cb)
           log_cb(RETRO_LOG_ERROR, "parallel-RDP init failed; nothing will be rendered.\n");
     }
-    /* The game keeps running, so without this the player gets a black screen. */
-    if (!ready)
-       show_warning("No picture: Vulkan did not start. Update the graphics driver.");
+    picture_missing = !ready;
+    frames_without_picture = 0;
+    explain_missing_picture();
 #endif
 }
 
@@ -1591,6 +1605,9 @@ void retro_run (void)
 #endif
 
    } while (emu_step_render());
+#ifdef HAVE_PARALLEL
+   explain_missing_picture();
+#endif
 
    /* Idle output while no AI buffer plays (bit 30 of AI_STATUS: busy). It
     * reads the status and writes no machine state. */

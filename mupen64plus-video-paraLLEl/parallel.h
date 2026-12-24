@@ -10,6 +10,8 @@ extern "C" {
 #endif
 
 bool parallel_init(const struct retro_hw_render_interface_vulkan *vulkan);
+/* Why there is no renderer, for the player, at most 62 characters; NULL while there is one. */
+const char *parallel_init_failure(void);
 void parallel_deinit(void);
 /* ParaLLEl-RDP noise-seed counter carried in savestates (see savestates.h). */
 uint32_t parallel_get_noise_state(void);

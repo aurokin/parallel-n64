@@ -1076,9 +1076,14 @@ add_executable(emu_unit_rdp_init_policy_test
 )
 target_include_directories(emu_unit_rdp_init_policy_test PRIVATE
   "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/vulkan-headers/include"
 )
 target_compile_features(emu_unit_rdp_init_policy_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.rdp_init_policy COMMAND emu_unit_rdp_init_policy_test)
+add_test(
+  NAME emu.support.shader_requirements
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_shader_requirements_contract.py" "${CMAKE_SOURCE_DIR}")
 
 add_executable(emu_unit_rdp_device_capability_policy_test
   emu_unit_rdp_device_capability_policy_test.cpp

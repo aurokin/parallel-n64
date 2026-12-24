@@ -130,11 +130,18 @@ static detail::HiresPackageSelection hires_selection;
 
 static unsigned hires_messages_sent = 0;
 
-enum HiresMessage { PackLoaded, NoPack, PackRejected, GPUUnsupported, BudgetFull, ReadErrors, PackOverlap, PackNeedsRestart, PackIndexing };
+enum HiresMessage { PackLoaded, NoPack, PackRejected, GPUUnsupported, BudgetFull, ReadErrors, PackOverlap, PackNeedsRestart, PackIndexing, PackUnmatched };
+
+// Frames a loaded pack has been in use without one of its textures being asked
+// for. Boot logos and menus are often missing from a pack, a whole minute of a
+// game is not.
+static unsigned hires_unmatched_frames = 0;
+constexpr unsigned HiresUnmatchedFramesLimit = 60 * 60;
 
 void reset_hires_messages()
 {
 	hires_messages_sent = 0;
+	hires_unmatched_frames = 0;
 }
 
 // Packs are on by default, so most sessions have none and that is no news.
@@ -268,6 +275,7 @@ static void apply_hires_search(PackageSearch result)
 		log_cb(RETRO_LOG_INFO, "Hi-res unconverted pack: %s.\n", path.c_str());
 	for (const auto &path : hires_selection.archives)
 		log_cb(RETRO_LOG_INFO, "Hi-res pack still in an archive: %s.\n", path.c_str());
+	hires_unmatched_frames = 0;
 	frontend->apply_hires_packages(std::move(result.packages), hires_memory_mb);
 	if (frontend->get_hires_pack_status().state == HiresPackState::Loaded)
 		log_cb(RETRO_LOG_INFO, "Hi-res textures enabled (path=%s, filter=%u).\n",
@@ -313,6 +321,13 @@ static void show_hires_status()
 				hires_message_once(PackOverlap, message);
 				break;
 			}
+		if (!residency.any_match() && ++hires_unmatched_frames == HiresUnmatchedFramesLimit)
+		{
+			std::snprintf(message, sizeof(message), "Hi-res textures: none of the textures in \"%s\" has matched this game yet. The pack may be for another game or version.",
+			              detail::hires_path_filename(pack.loaded_path).c_str());
+			hires_message_once(PackUnmatched, message);
+			log_cb(RETRO_LOG_WARN, "Hi-res pack in use for %u frames without a match: %s.\n", hires_unmatched_frames, pack.loaded_path.c_str());
+		}
 	}
 	else if (pack.state == HiresPackState::NotFound)
 	{

@@ -284,7 +284,9 @@ void test_failed_larger_copy_leaves_the_smaller_one()
 void test_sync_loads_inside_the_request()
 {
 	Rig rig(4, 1000, HiresLoadPolicy::Sync);
+	check(!rig.status.any_match(), "nothing has been asked for yet");
 	const auto first = rig.request(7, 100, 3);
+	check(rig.status.any_match(), "the pack matched something");
 	check(first.slot == 1 && first.resident && first.reserved_now, "a sync request returns a resident slot");
 	check(rig.uploaded == std::vector<uint32_t>({ 1 }) && rig.bound == std::vector<uint32_t>({ 1 }),
 	      "sync uploads and binds before the request returns");

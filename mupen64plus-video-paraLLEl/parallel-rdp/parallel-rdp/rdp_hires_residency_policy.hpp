@@ -259,5 +259,12 @@ struct HiresResidencyStatus
 	// Time the drawing thread spent loading: the whole load when it waits,
 	// reservation and upload otherwise. load_ms_worker sums the workers' decodes.
 	double load_ms_total = 0, load_ms_frame = 0, load_ms_max_frame = 0, load_ms_worker = 0;
+
+	// Whether a draw ever asked for an image of the pack, with whatever result.
+	bool any_match() const
+	{
+		return uploads || refused_saturated || refused_too_large || refused_no_slot || refused_deferred ||
+		       decode_failures || upload_failures;
+	}
 };
 }

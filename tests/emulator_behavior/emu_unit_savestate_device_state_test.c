@@ -113,6 +113,54 @@ static void pi_domain_registers(void)
     free(data);
 }
 
+/* The pak the game knew in each port, and the news it has not been told. */
+static void paks(void)
+{
+    struct game_controller* pads = g_dev.si.pif.controllers;
+    unsigned char* data;
+    size_t size;
+    unsigned i;
+
+    pads[0].slot = PAK_TRANSFER;
+    pads[1].slot = PAK_MEM;
+    pads[1].new_pak = 1;
+    pads[3].slot = PAK_RUMBLE;
+    pads[3].new_pak = 1;
+    g_dev.si.read_pending = 1;
+    g_dev.si.frame_parsed = now + 0x1ffff;
+    data = save(&size);
+    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+    {
+        pads[i].slot = PAK_NONE;
+        pads[i].new_pak = 0;
+    }
+    g_dev.si.read_pending = 0;
+    g_dev.si.frame_parsed = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(pads[0].pak == PAK_TRANSFER && !pads[0].new_pak && pads[0].pak_known);
+    assert(pads[1].pak == PAK_MEM && pads[1].new_pak);
+    assert(pads[2].pak == PAK_NONE && pads[2].pak_known);
+    assert(pads[3].pak == PAK_RUMBLE && pads[3].new_pak);
+    assert(g_dev.si.read_pending && g_dev.si.frame_parsed == now + 0x1ffff);
+    free(data);
+    memset(&g_dev.si, 0, sizeof(g_dev.si));
+
+    /* Four empty slots, and then a state of a core that did not save them. */
+    data = save(&size);
+    assert(savestates_load_m64p(data, size));
+    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+        assert(pads[i].pak == PAK_NONE && !pads[i].new_pak && pads[i].pak_known);
+    for (i = 0; memcmp(data + i, "PRSI", 4) != 0; ++i)
+        assert(i + 16 < size);
+    data[i + 12] &= 0x01;
+    data[i + 15] &= 0x07;
+    assert(savestates_load_m64p(data, size));
+    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+        assert(pads[i].pak == PAK_NONE && !pads[i].pak_known);
+    free(data);
+    memset(&g_dev.si, 0, sizeof(g_dev.si));
+}
+
 static void clear_device_time_state(void)
 {
     memset(&g_dev.vi.raster, 0, sizeof(g_dev.vi.raster));
@@ -284,6 +332,14 @@ static void transfer_pak(void)
 
     assert(savestates_load_m64p(with, with_size));
     assert(memcmp(pak, &saved, sizeof(saved)) == 0);
+    free(with);
+
+    /* A bank an MBC3 cannot select would read past the clock's registers. */
+    pak->gb_cart.mapper = GB_MBC3;
+    pak->gb_cart.ram_bank = 0x0f;
+    with = save(&with_size);
+    assert(savestates_load_m64p(with, with_size));
+    assert(pak->gb_cart.ram_bank <= 0x0c);
 
     memset(pak, 0, sizeof(*pak));
     assert(savestates_get_m64p_size() == without_size);
@@ -303,6 +359,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    paks();
     transfer_pak();
     pif_parse();
     device_times();

@@ -1602,6 +1602,18 @@ target_include_directories(emu_unit_savestate_vi_state_test PRIVATE
 target_compile_features(emu_unit_savestate_vi_state_test PRIVATE c_std_99 cxx_std_17)
 add_test(NAME emu.unit.savestate_vi_state COMMAND emu_unit_savestate_vi_state_test)
 
+add_executable(emu_unit_dd_disk_test
+  emu_unit_dd_disk_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/dd/dd_disk.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/dd/dd_rom.c")
+target_include_directories(emu_unit_dd_disk_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_dd_disk_test PRIVATE c_std_99)
+add_test(NAME emu.unit.dd_disk COMMAND emu_unit_dd_disk_test)
+
 add_executable(emu_unit_poweron_renderer_test
   emu_unit_poweron_renderer_test.c
   "${EMU_BEHAVIOR_SUPPORT_DIR}/vi_frame_state_model.cpp"

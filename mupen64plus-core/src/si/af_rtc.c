@@ -175,6 +175,7 @@ void init_af_rtc(struct af_rtc* rtc,
 {
    rtc->user_data = user_data;
    rtc->get_time = get_time;
+   rtc->present = 0;
    memset(rtc->offset, 0, sizeof(rtc->offset));
    rtc->saved_offset = rtc->offset;
    rtc->control[0] = 0x00;

@@ -52,9 +52,9 @@ trailer reading is bounded by the state's size, so this is safe.
    time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
    and `PRRB` while the CPU time development switch is on, `PRTP` with a cartridge in the
-   Transfer Pak, and last `PRIQ`.
+   Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
 
-Every state of a configuration (renderer, RDRAM size, Transfer Pak) has the same size, and
+Every state of a configuration (renderer, RDRAM size, Transfer Pak, 64DD) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
 have fixed sizes. `retro_serialize_size` measures a state without calling the
 renderer or reading machine state, so it answers from content load on, before
@@ -230,8 +230,17 @@ Written in every state, 4 payload bytes:
 
 | Offset | Size | Field |
 |---:|---:|---|
-| 0 | 1 | 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet |
-| 1 | 3 | little-endian. Bit 0: 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame. Bits 1 to 23: machine time until the PIF has parsed the frame last written to it, 0 if it has; bits 1 to 23 are 0 in states of cores that charged the parse to the read |
+| 0 | 1 | Bit 0: 1 while a DMA from the PIF is in flight: PIF RAM holds the answers and RDRAM has not received them yet. Bits 1 to 7: the paks, bits 0 to 6 |
+| 1 | 3 | little-endian. Bit 0: 1 while PIF RAM holds a CIC challenge's response instead of a joybus frame. Bits 1 to 18: machine time until the PIF has parsed the frame last written to it, 0 if it has; they are 0 in states of cores that charged the parse to the read. Bits 19 to 23: the paks, bits 7 to 11 |
+
+The paks are three bits for each port from port 1 up: bits 0 and 1 the pak
+the game last saw in the controller (0 none, 1 Controller Pak, 2 Rumble Pak,
+3 Transfer Pak), bit 2 set until a status command has told the game that it
+is a new one. An empty slot is 0, but 4 in port 1, so port 1 is 0 only in
+states of cores that did not save the paks. A pak that is not the one in the
+state is a new one to the game; in a state without paks it counts as an old
+one. Cores that did not save the paks take bits 19 to 23 for parse time, so
+their first read after loading a state with a pak in port 3 or 4 completes late.
 
 A DMA from the PIF samples the controllers and answers the joybus frame when
 it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then
@@ -466,11 +475,27 @@ bytes:
 | 4 | 2 | the mapper's ROM bank, little-endian |
 | 6 | 1 | the mapper's RAM bank or, for MBC3, clock register |
 | 7 | 1 | the cartridge's RAM is unlocked |
-| 8 | 1 | MBC1's banking mode |
+| 8 | 1 | MBC1's banking mode; MBC3: 1 if the last write to the latch was 0; HuC1 and HuC3: what 0xA000 shows |
 | 9 | 3 | zero |
 
-The cartridge's RAM is its save and, like the N64 cartridge's, is not in the
+The cartridge's RAM and MBC3's clock are its save and, like the N64 cartridge's, is not in the
 state. A state without the chunk loads with the pak off.
+
+## `PRDD` version 1: the 64DD
+
+Written only when content was loaded with a 64DD disk. 336 payload bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 76 | the drive's 19 registers from 0x05000500 up, 4 bytes each, little-endian |
+| 76 | 1 | the track's block a transfer is in, 0 or 1 |
+| 77 | 1 | the transfer reads the disk (0: writes) |
+| 78 | 1 | the program holds the transfer's reset bit |
+| 79 | 1 | zero |
+| 80 | 256 | the sector buffer, as the core holds it |
+
+The disk's contents are its save and not in the state. A state without the
+chunk leaves the drive as it is, so one made during a transfer does not resume it.
 
 ## `PRHR` version 1: hidden RDRAM
 

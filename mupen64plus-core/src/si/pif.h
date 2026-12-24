@@ -57,6 +57,13 @@ enum pif_commands
    PIF_CMD_RESET           = 0xff
 };
 
+/* Error bits the PIF sets in a command's receive length. */
+enum
+{
+   PIF_NO_REPLY  = 0x40, /* the device does not answer this command */
+   PIF_NO_DEVICE = 0x80
+};
+
 struct si_controller;
 
 struct pif

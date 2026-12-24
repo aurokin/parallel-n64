@@ -63,6 +63,11 @@ python3 tools/hts2phrb.py --cache "pack folder or file" --rom "game.z64" \
 
 See [pack setup](assets/TEXTURE_PACKS.md) for doing it by hand.
 
+**Saves.** RetroArch writes the game's save to disk when you close the game, and
+on x86, Windows and Android also every 10 seconds. On Linux on ARM it does not:
+a crash or a power cut loses everything since the game was started. Set
+**Settings > Saving > SaveRAM Autosave Interval** to 10 seconds there.
+
 **Two speeds.** **Core Options > Game Speed** chooses between:
 
 - **Full speed** (default): most of the console's slowdown is left out.
@@ -128,10 +133,11 @@ the removed renderers' headers are still listed in old dependency files.
 To play with a Game Boy cartridge in player 1's Transfer Pak, load both files
 as the "Cartridge and Game Boy Cartridge (Transfer Pak)" subsystem (RetroArch:
 Load Core, then the subsystem's entry in the main menu; or
-`--subsystem n64_cart_gb <n64 rom> <gb rom>`). Plain, MBC1, MBC3 and MBC5
-cartridges work, except for MBC3's clock and the camera. The Game Boy save is
-its own `.srm` file, named after the Game Boy ROM; another emulator's save
-works if it is copied there.
+`--subsystem n64_cart_gb <n64 rom> <gb rom>`). Plain, MBC1, MBC2,
+MBC3, MBC5, HuC1 and HuC3 cartridges work, MBC3's with their clock; HuC3's
+clock, infrared ports and the camera do not. The Game Boy save is its own
+`.srm` file, named after the Game Boy ROM; another emulator's save works if it
+is copied there, with the clock if that emulator appends it.
 
 ## Runtime Inputs
 

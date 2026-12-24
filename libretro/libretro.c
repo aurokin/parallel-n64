@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libretro.h>
 #ifndef NO_LIBCO
@@ -124,7 +125,12 @@ save_memory_data saved_memory;
 
 /* The Game Boy cartridge in player 1's Transfer Pak, if one was loaded. */
 static uint8_t* gb_rom;
-static uint8_t gb_save[GB_CART_MAX_RAM];
+static uint8_t gb_save[GB_CART_MAX_SAVE];
+
+static uint64_t host_seconds(void)
+{
+   return (uint64_t)time(NULL);
+}
 
 static struct gb_cart* gb_cartridge(void)
 {
@@ -146,9 +152,12 @@ static bool insert_gb_cartridge(const struct retro_game_info *info)
    memcpy(gb_rom, info->data, info->size);
    memset(gb_save, 0xff, sizeof(gb_save));
    if (init_gb_cart(gb_cartridge(), gb_rom, info->size, gb_save) == 0)
+   {
+      gb_cartridge()->host_time = host_seconds;
       return true;
+   }
    if (log_cb)
-      log_cb(RETRO_LOG_ERROR, "Transfer Pak: not a Game Boy cartridge with a supported mapper (plain, MBC1, MBC3 or MBC5).\n");
+      log_cb(RETRO_LOG_ERROR, "Transfer Pak: not a Game Boy cartridge with a supported mapper (plain, MBC1, MBC2, MBC3, MBC5, HuC1 or HuC3).\n");
    remove_gb_cartridge();
    return false;
 }
@@ -204,6 +213,9 @@ static bool content_loaded          = false;
 
 /* after the controller's CONTROL* member has been assigned we can update
  * them straight from here... */
+extern int input_has_mouse(void);
+extern void input_collect_mouse_motion(void);
+extern void inputSetPresent(unsigned port, int present);
 extern struct
 {
     CONTROL *control;
@@ -525,11 +537,16 @@ static void emu_step_initialize(void)
    CoreDoCommand(M64CMD_EXECUTE, 0, NULL);
 }
 
-/* Attaches the savestate and power-on hooks for the session's renderer, or
- * detaches them, and fixes the RDRAM size states are written for. */
+static void save_dd(unsigned char *payload) { dd_save_state(&g_dev.dd, payload); }
+static void load_dd(const unsigned char *payload) { dd_load_state(&g_dev.dd, payload); }
+
+/* Attaches the savestate and power-on hooks for the session's renderer and
+ * 64DD, or detaches them, and fixes the RDRAM size states are written for. */
 static void attach_renderer_state(bool attach)
 {
    savestate_rdram_size = attach ? main_configured_rdram_size() : 0;
+   savestate_dd_get = attach && g_dd_disk ? save_dd : NULL;
+   savestate_dd_set = attach && g_dd_disk ? load_dd : NULL;
 #if defined(HAVE_PARALLEL)
    savestate_live_rdp_get = attach ? parallel_get_live_rdp : NULL;
    savestate_live_rdp_set = attach ? parallel_set_live_rdp : NULL;
@@ -928,9 +945,40 @@ static void report_core_options(bool startup)
    memcpy(last, snapshot, sizeof(last));
 }
 
+/* A GB cartridge brings its Transfer Pak, which takes the slot of port 1. */
+static int chosen_pak(unsigned port, const char *option)
+{
+   if (port == 0 && gb_cartridge()->rom)
+      return PLUGIN_TRANSFER_PAK;
+   if (!strcmp(option, "rumble"))
+      return PLUGIN_RAW;
+   if (!strcmp(option, "memory"))
+      return PLUGIN_MEMPAK;
+   return PLUGIN_NONE;
+}
+
+static void plug_pak(unsigned port, int pak)
+{
+   /* If controller struct is not initialised yet, set pad_pak_types instead
+    * which will be looked at when initialising the controllers. */
+   if (!controller[port].control)
+   {
+      pad_pak_types[port] = pak;
+      return;
+   }
+   /* A Rumble Pak's motor stops when the pak is pulled out. */
+   if (controller[port].control->Plugin == PLUGIN_RAW && pak != PLUGIN_RAW && rumble.set_rumble_state)
+   {
+      rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, 0);
+      rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, 0);
+   }
+   controller[port].control->Plugin = pak;
+}
+
 void update_variables(bool startup)
 {
    struct retro_variable var;
+   unsigned port;
 
 #if defined(HAVE_PARALLEL)
    var.key = "parallel-n64-parallel-rdp-overscan";
@@ -1158,79 +1206,14 @@ void update_variables(bool startup)
    }
 
 
+   for (port = 0; port < 4; ++port)
    {
-      struct retro_variable pk1var = { "parallel-n64-pak1" };
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &pk1var) && pk1var.value)
-      {
-         int p1_pak = PLUGIN_NONE;
-         if (!strcmp(pk1var.value, "rumble"))
-            p1_pak = PLUGIN_RAW;
-         else if (!strcmp(pk1var.value, "memory"))
-            p1_pak = PLUGIN_MEMPAK;
-         if (gb_cartridge()->rom)
-            p1_pak = PLUGIN_TRANSFER_PAK;
-
-         /* If controller struct is not initialised yet, set pad_pak_types instead
-          * which will be looked at when initialising the controllers. */
-         if (controller[0].control)
-            controller[0].control->Plugin = p1_pak;
-         else
-            pad_pak_types[0] = p1_pak;
-
-      }
-   }
-
-   {
-      struct retro_variable pk2var = { "parallel-n64-pak2" };
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &pk2var) && pk2var.value)
-      {
-         int p2_pak = PLUGIN_NONE;
-         if (!strcmp(pk2var.value, "rumble"))
-            p2_pak = PLUGIN_RAW;
-         else if (!strcmp(pk2var.value, "memory"))
-            p2_pak = PLUGIN_MEMPAK;
-
-         if (controller[1].control)
-            controller[1].control->Plugin = p2_pak;
-         else
-            pad_pak_types[1] = p2_pak;
-
-      }
-   }
-
-   {
-      struct retro_variable pk3var = { "parallel-n64-pak3" };
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &pk3var) && pk3var.value)
-      {
-         int p3_pak = PLUGIN_NONE;
-         if (!strcmp(pk3var.value, "rumble"))
-            p3_pak = PLUGIN_RAW;
-         else if (!strcmp(pk3var.value, "memory"))
-            p3_pak = PLUGIN_MEMPAK;
-
-         if (controller[2].control)
-            controller[2].control->Plugin = p3_pak;
-         else
-            pad_pak_types[2] = p3_pak;
-
-      }
-   }
-
-   {
-      struct retro_variable pk4var = { "parallel-n64-pak4" };
-      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &pk4var) && pk4var.value)
-      {
-         int p4_pak = PLUGIN_NONE;
-         if (!strcmp(pk4var.value, "rumble"))
-            p4_pak = PLUGIN_RAW;
-         else if (!strcmp(pk4var.value, "memory"))
-            p4_pak = PLUGIN_MEMPAK;
-
-         if (controller[3].control)
-            controller[3].control->Plugin = p4_pak;
-         else
-            pad_pak_types[3] = p4_pak;
-      }
+      char key[] = "parallel-n64-pak1";
+      key[sizeof(key) - 2] += port;
+      var.key = key;
+      var.value = NULL;
+      if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+         plug_pak(port, chosen_pak(port, var.value));
    }
 
    report_core_options(startup);
@@ -1499,6 +1482,11 @@ void retro_unload_game(void)
              idle_yield_enabled ? "on" : "off",
              (unsigned long long)idle_yield_stats.probes, (unsigned long long)idle_yield_stats.qualified,
              (unsigned long long)idle_yield_stats.skips, (unsigned long long)idle_yield_stats.count);
+    /* Tells a game that recognised its save from one that formatted it again. */
+    if (log_cb)
+       log_cb(RETRO_LOG_INFO, "Save writes: EEPROM %u, SRAM %u, FlashRAM %u, Controller Paks %u %u %u %u.\n",
+             save_writes.eeprom, save_writes.sram, save_writes.flashram,
+             save_writes.paks[0], save_writes.paks[1], save_writes.paks[2], save_writes.paks[3]);
     /* What tools/sweep/check_pictures.py reads to find a game that has stopped. */
     if (log_cb)
        log_cb(RETRO_LOG_INFO, "Pictures: %u new in %u fields, the last at field %u; at most %u fields between two.\n",
@@ -1536,6 +1524,16 @@ void retro_unload_game(void)
  * seen until one of those calls. */
 static bool frontend_has_rdram;
 
+/* Only with a mouse plugged in: asking for input here is earlier in the frame
+ * than the game does, which would cost every other device latency. */
+static void collect_mouse_motion(void)
+{
+   if (!input_has_mouse())
+      return;
+   poll_cb();
+   input_collect_mouse_motion();
+}
+
 void retro_run (void)
 {
    static bool updated = false;
@@ -1551,6 +1549,8 @@ void retro_run (void)
          environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &info.geometry);
       }
    }
+
+   collect_mouse_motion();
 
    FAKE_SDL_TICKS += 16;
 
@@ -1609,7 +1609,7 @@ void *retro_get_memory_data(unsigned type)
       frontend_has_rdram = true;
       return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;
-   case MEMORY_GB_SAVE_RAM:      return gb_cartridge()->ram_size ? gb_save : NULL;
+   case MEMORY_GB_SAVE_RAM:      return gb_cart_save_size(gb_cartridge()) ? gb_save : NULL;
    }
 
    return NULL;
@@ -1632,7 +1632,7 @@ size_t retro_get_memory_size(unsigned type)
       return sizeof(saved_memory)-sizeof(saved_memory.disk);
 
    case MEMORY_GB_SAVE_RAM:
-      return gb_cartridge()->ram_size;
+      return gb_cart_save_size(gb_cartridge());
    }
 
    return 0;
@@ -1664,9 +1664,12 @@ bool retro_serialize(void *data, size_t size)
 #if defined(HAVE_PARALLEL)
        uint64_t started = parallel_save_timing_now_us();
 #endif
+       unsigned port;
        required_size = savestates_get_m64p_size();
        if (required_size == 0 || size < required_size)
           return false;
+       for (port = 0; port < GAME_CONTROLLERS_COUNT; ++port)
+          game_controller_look(&g_dev.si.pif.controllers[port]);
 
        saved = savestates_save_m64p(data, size);
 #if defined(HAVE_PARALLEL)
@@ -1710,47 +1713,11 @@ bool retro_unserialize(const void * data, size_t size)
     }
 }
 
-/*Needed to be able to detach controllers
- * for Lylat Wars multiplayer
- *
- * Only sets if controller struct is
- * initialised as addon paks do.
- */
+/* Lylat Wars multiplayer needs controllers that can be detached. */
 void retro_set_controller_port_device(unsigned in_port, unsigned device)
 {
    if (in_port < 4)
-   {
-      switch(device)
-      {
-         case RETRO_DEVICE_NONE:
-            if (controller[in_port].control){
-               controller[in_port].control->Present = 0;
-               break;
-            } else {
-               pad_present[in_port] = 0;
-               break;
-            }
-
-         case RETRO_DEVICE_MOUSE:
-            if (controller[in_port].control){
-               controller[in_port].control->Present = 2;
-               break;
-            } else {
-               pad_present[in_port] = 2;
-               break;
-            }
-
-         case RETRO_DEVICE_JOYPAD:
-         default:
-            if (controller[in_port].control){
-               controller[in_port].control->Present = 1;
-               break;
-            } else {
-               pad_present[in_port] = 1;
-               break;
-            }
-      }
-   }
+      inputSetPresent(in_port, device == RETRO_DEVICE_NONE ? 0 : device == RETRO_DEVICE_MOUSE ? 2 : 1);
 }
 
 /* Stubs */

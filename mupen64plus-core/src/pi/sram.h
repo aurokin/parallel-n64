@@ -66,4 +66,8 @@ void format_sram(uint8_t* sram);
 void dma_write_sram(struct pi_controller* pi);
 void dma_read_sram(struct pi_controller* pi);
 
+/* A CPU load or store in the first 128 KiB of domain 2. */
+int read_sram(void* opaque, uint32_t address, uint32_t* value);
+int write_sram(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
+
 #endif

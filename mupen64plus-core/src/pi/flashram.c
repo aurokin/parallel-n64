@@ -127,7 +127,7 @@ int read_flashram_status(void* opaque, uint32_t address, uint32_t* value)
 {
    struct pi_controller* pi = (struct pi_controller*)opaque;
 
-   if ((pi->use_flashram == -1) || ((address & 0xffff) != 0))
+   if ((pi->save_chip == SAVE_CHIP_UNKNOWN && pi->use_flashram == -1) || ((address & 0xffff) != 0))
    {
       DebugMessage(M64MSG_ERROR, "unknown read in read_flashram_status()");
       return -1;
@@ -141,7 +141,7 @@ int write_flashram_command(void* opaque, uint32_t address, uint32_t value, uint3
 {
    struct pi_controller* pi = (struct pi_controller*)opaque;
 
-   if ((pi->use_flashram == -1) || ((address & 0xffff) != 0))
+   if ((pi->save_chip == SAVE_CHIP_UNKNOWN && pi->use_flashram == -1) || ((address & 0xffff) != 0))
    {
       DebugMessage(M64MSG_ERROR, "unknown write in write_flashram_command()");
       return -1;

@@ -38,14 +38,16 @@ void main_check_inputs(void) {}
 
 void DebugMessage(int level, const char* fmt, ...) { (void)level; (void)fmt; }
 
+static int port_2;
+static uint32_t buttons;
 /* Port 1 holds a controller with no pak, as in the library sweep. */
 int egcvip_is_connected(void* opaque, enum pak_type* pak)
 {
     const int channel = *(const int*)opaque;
     *pak = PAK_NONE;
-    return channel == 0 ? CONT_JOYPAD : 0;
+    return channel == 0 || (channel == 1 && port_2) ? CONT_JOYPAD : 0;
 }
-uint32_t egcvip_get_input(void* opaque) { (void)opaque; return 0; }
+uint32_t egcvip_get_input(void* opaque) { (void)opaque; return buttons; }
 void rvip_rumble(void* opaque, enum rumble_action action) { (void)opaque; (void)action; }
 void poweron_transferpak(struct transferpak* pak) { (void)pak; }
 void transferpak_read_command(struct transferpak* pak, uint16_t address, uint8_t* data, size_t size)
@@ -111,16 +113,18 @@ int main(void)
     /* The last start that fits is answered as an empty slot: zero data, ~CRC. */
     frame_with_pak_command(PIF_RAM_SIZE - 38, PIF_CMD_PAK_READ);
     update_pif_write(si);
+    assert(si->pif.ram[PIF_RAM_SIZE - 2] == 0xA5);  /* the write runs nothing */
+    update_pif_read(si);
     for (pad = 0; pad < 32; ++pad)
         assert(si->pif.ram[PIF_RAM_SIZE - 33 + pad] == 0);
     assert(si->pif.ram[PIF_RAM_SIZE - 1] == 0xFF);
-    assert(memcmp(si->pif.controllers, before, sizeof(before)) == 0);
 
     /* libultra's layout for port 4: three skipped channels, then the read. */
     memset(si->pif.ram, 0xFF, PIF_RAM_SIZE);
     memcpy(si->pif.ram, "\x00\x00\x00\x03\x21\x02\x80\x01", 8);
     si->pif.ram[PIF_RAM_SIZE - 1] = 1;
     update_pif_write(si);
+    update_pif_read(si);
     assert(si->pif.ram[4] & 0x80);          /* nothing in port 4 */
 
     /* A four-controller read still answers port 1 and flags the others. */
@@ -132,5 +136,31 @@ int main(void)
     update_pif_read(si);
     assert(si->pif.ram[2] == 0x04 && si->pif.ram[4] == 0 && si->pif.ram[7] == 0);
     assert(si->pif.ram[10] == 0x84 && si->pif.ram[18] == 0x84 && si->pif.ram[26] == 0x84);
+
+    /* libultra writes this frame once and reads it for as long as the game
+     * polls: each read shows the ports as they are now. */
+    port_2 = 1;
+    buttons = 0x01010101;
+    update_pif_read(si);
+    assert(si->pif.ram[4] == 1 && si->pif.ram[10] == 0x04 && si->pif.ram[12] == 1);
+    port_2 = 0;
+    buttons = 0x02020202;
+    update_pif_read(si);
+    assert(si->pif.ram[4] == 2 && si->pif.ram[10] == 0x84);
+
+    /* 0xFD resets a channel, which gets no command; the next one is port 2's. */
+    memset(si->pif.ram, 0, PIF_RAM_SIZE);
+    memcpy(si->pif.ram, "\xfd\x01\x04\x01\xff\xff\xff\xff\xfe", 9);
+    port_2 = 1;
+    update_pif_write(si);
+    update_pif_read(si);
+    assert(si->pif.ram[2] == 0x04 && si->pif.ram[4] == 2);
+
+    /* A cartridge without a clock answers no clock command. */
+    memset(si->pif.ram, 0, PIF_RAM_SIZE);
+    memcpy(si->pif.ram + 4, "\x01\x03\x06\xff\xff\xff\xfe", 7);
+    update_pif_write(si);
+    update_pif_read(si);
+    assert(si->pif.ram[5] == 0x83);
     return 0;
 }

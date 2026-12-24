@@ -215,7 +215,7 @@ static void dma_pi_read(struct pi_controller *pi)
    }
    else if (sram_decodes(&pi->sram, pi->regs[PI_CART_ADDR_REG]))
    {
-      if (pi->use_flashram != 1)
+      if (!pi_has_flashram(pi))
       {
          dma_write_sram(pi);
          pi->use_flashram = -1;
@@ -381,7 +381,7 @@ static void dma_pi_write(struct pi_controller *pi)
       /* XXX: end of domain is wrong ? */
       if (sram_decodes(&pi->sram, pi->regs[PI_CART_ADDR_REG]))
       {
-         if (pi->use_flashram != 1)
+         if (!pi_has_flashram(pi))
          {
             dma_read_sram(pi);
             pi->use_flashram = -1;
@@ -490,6 +490,7 @@ void init_pi(struct pi_controller* pi,
    init_flashram(&pi->flashram, flashram_user_data, flashram_save, flashram_data);
    init_sram(&pi->sram, sram_user_data, sram_save, sram_data);
 
+   pi->save_chip = SAVE_CHIP_UNKNOWN;
    pi->use_flashram = 0;
 
    pi->r4300 = r4300;

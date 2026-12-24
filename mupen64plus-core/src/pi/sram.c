@@ -112,3 +112,35 @@ void dma_read_sram(struct pi_controller* pi)
       rdram_safe_write_byte(dram, (dram_addr+i)^S8, sram_i != UINT32_MAX ? sram[sram_i^S8] : 0);
    }
 }
+
+int read_sram(void* opaque, uint32_t address, uint32_t* value)
+{
+   const struct pi_controller* pi = (const struct pi_controller*)opaque;
+   const uint32_t offset = address & 0x1fffc;
+   unsigned i;
+
+   *value = 0;
+   for (i = 0; i < 4; ++i)
+   {
+      const uint32_t sram_i = sram_index(&pi->sram, offset + i);
+      *value = *value << 8 | (sram_i != UINT32_MAX ? pi->sram.data[sram_i ^ S8] : 0);
+   }
+   return 0;
+}
+
+int write_sram(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
+{
+   struct pi_controller* pi = (struct pi_controller*)opaque;
+   const uint32_t offset = address & 0x1fffc;
+   unsigned i;
+
+   for (i = 0; i < 4; ++i)
+   {
+      const uint32_t sram_i = sram_index(&pi->sram, offset + i);
+      const unsigned shift = 24 - 8 * i;
+      if (sram_i != UINT32_MAX && (mask >> shift & 0xff))
+         pi->sram.data[sram_i ^ S8] = (uint8_t)(value >> shift);
+   }
+   sram_save(&pi->sram);
+   return 0;
+}

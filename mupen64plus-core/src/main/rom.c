@@ -157,6 +157,7 @@ struct romdatabase_settings
    m64p_rom_settings settings;
    unsigned int countperop;
    unsigned int disableextramem;
+   int names_save_chip; /* the catalog says so; its default hides a missing line */
 };
 
 /* Join bounded catalog literals once; all existing parser cursors stay valid. */
@@ -283,6 +284,7 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
                if (!strcmp(line.value, types[i].name))
                {
                   result->settings.savetype = types[i].type;
+                  result->names_save_chip = types[i].type != CONTROLLER_PACK && types[i].type != NONE;
                   flags |= SAVE;
                   break;
                }
@@ -328,9 +330,14 @@ static int romdatabase_lookup(const md5_byte_t *md5, uint64_t crc,
    return 1;
 }
 
-/* The homebrew header (n64brew: "Advanced Homebrew ROM Header") has "ED" for a
- * game code, and the save chip the program expects in the high half of its
- * version byte. */
+/* n64brew's "Advanced Homebrew ROM Header" has "ED" for a game code. */
+static int is_homebrew_header(const unsigned char *header)
+{
+   return header[0x3c] == 'E' && header[0x3d] == 'D';
+}
+
+/* The homebrew header has the save chip the program expects in the high half
+ * of its version byte. */
 static void homebrew_savetype(const unsigned char *header, unsigned char *savetype)
 {
    static const unsigned char types[] = {
@@ -338,8 +345,27 @@ static void homebrew_savetype(const unsigned char *header, unsigned char *savety
    };
    const unsigned type = header[0x3f] >> 4;
 
-   if (header[0x3c] == 'E' && header[0x3d] == 'D' && type < sizeof(types))
+   if (is_homebrew_header(header) && type < sizeof(types))
       *savetype = types[type];
+}
+
+static int names_homebrew_chip(const unsigned char *header)
+{
+   return is_homebrew_header(header) && header[0x3f] >> 4 != 0;
+}
+
+static int is_sram(unsigned char savetype)
+{
+   return savetype == SRAM || savetype == SRAM_96KB || savetype == SRAM_128KB;
+}
+
+/* A hack can keep the ID of its game and save to another chip. The ID is taken
+ * at its word only for an image the catalog knows and does not contradict. */
+static int id_names_save_chip(unsigned char savetype, const struct romdatabase_settings *catalog)
+{
+   return catalog && (!catalog->names_save_chip ||
+         (is_sram(savetype) == is_sram(catalog->settings.savetype)
+          && (savetype == FLASH_RAM) == (catalog->settings.savetype == FLASH_RAM)));
 }
 
 m64p_error open_rom(const unsigned char* romimage, unsigned int size)
@@ -354,6 +380,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
    char cart_id[4];
    struct romdatabase_settings database;
    int database_matched;
+   int image_save_matched = 0;
    int cartridge_save_matched = 0, cartridge_cpop_matched = 0, cartridge_sidma_matched = 0;
    int patch_applied = 0;
 
@@ -438,7 +465,20 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
             break;
          }
       }
+      for (i = 0; i < sizeof(lut_crc_save)/sizeof(lut_crc_save[0]); ++i)
+      {
+         if (lut_crc_save[i].crc == lut_id)
+         {
+            cartridge_save_matched = image_save_matched = 1;
+            ROM_SETTINGS.savetype = lut_crc_save[i].savetype;
+            break;
+         }
+      }
    }
+   /* Doubutsu no Mori is the one title with a clock. Homebrew asks for one
+    * with bit 0 of the byte that names its save chip. */
+   ROM_PARAMS.has_clock = !strcmp(cart_id, "NAF") ||
+      (is_homebrew_header(g_rom) && (g_rom[0x3f] & 1));
 
    for (i = 0; i < sizeof(lut_audiosignal_id)/sizeof(lut_audiosignal_id[0]); ++i)
    {
@@ -599,6 +639,9 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    /* As upstream: exact MD5 first, then CRC only when it is unambiguous. */
    database_matched = romdatabase_lookup(digest, lut_id, &database);
+   ROM_PARAMS.save_chip_known = image_save_matched || (cartridge_save_matched
+         ? id_names_save_chip(ROM_SETTINGS.savetype, database_matched ? &database : NULL)
+         : database_matched ? database.names_save_chip : names_homebrew_chip(g_rom));
    if (database_matched)
    {
       char md5[33];

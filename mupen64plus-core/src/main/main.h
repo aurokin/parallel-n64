@@ -68,6 +68,15 @@ void main_check_inputs(void);
 
 void new_vi(void);
 
+/* How often the program has written to each save chip since main_init: pages
+ * or sectors of FlashRAM, DMAs or CPU stores of SRAM, 8-byte blocks of EEPROM,
+ * 32-byte blocks of a Controller Pak. */
+struct save_writes
+{
+   unsigned eeprom, sram, flashram, paks[4];
+};
+extern struct save_writes save_writes;
+
 m64p_error main_core_state_query(m64p_core_param param, int *rval);
 m64p_error main_core_state_set(m64p_core_param param, int val);
 

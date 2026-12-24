@@ -52,81 +52,74 @@ static uint8_t pak_data_crc(uint8_t *data)
    return crc;
 }
 
-static void read_controller_read_buttons(struct game_controller* cont, uint8_t* cmd)
+/* The CRC the pak commands send in the low five bits of their address. */
+static uint8_t pak_address_crc(uint16_t address)
 {
-    enum pak_type pak;
-    int connected = game_controller_is_connected(cont, &pak);
+   int bit;
+   uint8_t crc = 0;
 
-    if (!connected)
-        return;
-
-    *((uint32_t*)(cmd + 3)) = game_controller_get_input(cont);
+   for (bit = 15; bit >= 0; --bit)
+   {
+      const int xor_tap = (crc & 0x10) ? 0x15 : 0x00;
+      crc = (uint8_t)((crc << 1) & 0x1f);
+      if (bit >= 5 && (address >> bit & 1)) crc |= 1;
+      crc ^= xor_tap;
+   }
+   return crc;
 }
 
-
-static void controller_status_command(struct game_controller* cont, uint8_t* cmd)
+/* The device in the port and the pak in its slot. A pak that was not there
+ * at the last command is a new one, even if the slot was never seen empty. */
+static int look_at_port(struct game_controller* cont, enum pak_type* pak)
 {
-    enum pak_type pak;
-    int connected = game_controller_is_connected(cont, &pak);
+   const int connected = game_controller_is_connected(cont, pak);
 
-    if (cmd[1] & 0x80)
-        return;
-
-    if (!connected)
-    {
-        cmd[1] |= 0x80;
-        return;
-    }
-
-    if (connected == CONT_JOYPAD)
-      cmd[3] = 0x05;
-    else if (connected == CONT_MOUSE)
-      cmd[3] = 0x02;
-    cmd[4] = 0x00;
-
-    switch(pak)
-    {
-    case PAK_MEM:
-    case PAK_RUMBLE:
-    case PAK_TRANSFER:
-        cmd[5] = 1;
-        break;
-
-    case PAK_NONE:
-    default:
-        cmd[5] = 0;
-    }
+   cont->slot = *pak;
+   if (connected != CONT_JOYPAD)
+      *pak = PAK_NONE;
+   if (*pak != cont->pak)
+   {
+      cont->new_pak = *pak != PAK_NONE && cont->pak_known;
+      cont->pak     = *pak;
+   }
+   cont->pak_known = 1;
+   return connected;
 }
 
-static void controller_read_buttons_command(struct game_controller* cont, uint8_t* cmd)
+void game_controller_look(struct game_controller* cont)
 {
-    enum pak_type pak;
-    int connected = game_controller_is_connected(cont, &pak);
+   enum pak_type pak = PAK_NONE;
 
-    if (!connected)
-        cmd[1] |= 0x80;
-
-    /* NOTE: buttons reading is done in read_controller_read_buttons instead */
+   look_at_port(cont, &pak);
 }
 
-static void controller_read_pak_command(struct game_controller* cont, uint8_t* cmd)
+static void controller_status_command(struct game_controller* cont, int connected, enum pak_type pak, uint8_t* cmd)
 {
-    enum pak_type pak;
-    uint16_t address;
-    uint8_t* data;
-    uint8_t* crc;
-    int connected    = game_controller_is_connected(cont, &pak);
+   enum { PAK_IN = 1, PAK_ABSENT = 2, PAK_IS_NEW = 3 };
 
-    if (!connected)
-    {
-        cmd[1] |= 0x80;
-        return;
-    }
+   cmd[3] = connected == CONT_MOUSE ? 0x02 : 0x05;
+   cmd[4] = 0x00;
+   cmd[5] = pak == PAK_NONE ? PAK_ABSENT : cont->new_pak ? PAK_IS_NEW : PAK_IN;
+   /* The game knows now. */
+   cont->new_pak = 0;
+}
 
-    address = (cmd[3] << 8) | (cmd[4] & 0xe0);
-    data    = &cmd[5];
-    crc     = &cmd[5 + PAK_CHUNK_SIZE];
+/* The controller reaches its slot for a pak the game has been told of, at an
+ * address that arrived intact. Otherwise it answers as for an empty slot. */
+static enum pak_type reachable_pak(const struct game_controller* cont, enum pak_type pak, const uint8_t* cmd)
+{
+   const uint16_t address = (uint16_t)(cmd[3] << 8 | cmd[4]);
 
+   return cont->new_pak || pak_address_crc(address) != (address & 0x1f) ? PAK_NONE : pak;
+}
+
+static void controller_read_pak_command(struct game_controller* cont, enum pak_type pak, uint8_t* cmd)
+{
+    const uint16_t address = (cmd[3] << 8) | (cmd[4] & 0xe0);
+    uint8_t* data = &cmd[5];
+    uint8_t* crc  = &cmd[5 + PAK_CHUNK_SIZE];
+
+    pak = reachable_pak(cont, pak, cmd);
     switch (pak)
     {
        case PAK_NONE:
@@ -141,31 +134,18 @@ static void controller_read_pak_command(struct game_controller* cont, uint8_t* c
        case PAK_TRANSFER:
           transferpak_read_command(&cont->transferpak, address, data, PAK_CHUNK_SIZE);
           break;
-       default:
-          DebugMessage(M64MSG_WARNING, "Unknown plugged pak %d", (int)pak);
     }
 
     *crc = (pak == PAK_NONE) ? ~pak_data_crc(data) : pak_data_crc(data);
 }
 
-static void controller_write_pak_command(struct game_controller* cont, uint8_t* cmd)
+static void controller_write_pak_command(struct game_controller* cont, enum pak_type pak, uint8_t* cmd)
 {
-    enum pak_type pak;
-    uint16_t address;
-    uint8_t* data;
-    uint8_t* crc;
-    int       connected = game_controller_is_connected(cont, &pak);
+    const uint16_t address = (cmd[3] << 8) | (cmd[4] & 0xe0);
+    uint8_t* data = &cmd[5];
+    uint8_t* crc  = &cmd[5 + PAK_CHUNK_SIZE];
 
-    if (!connected)
-    {
-        cmd[1] |= 0x80;
-        return;
-    }
-
-    address = (cmd[3] << 8) | (cmd[4] & 0xe0);
-    data = &cmd[5];
-    crc = &cmd[5 + PAK_CHUNK_SIZE];
-
+    pak = reachable_pak(cont, pak, cmd);
     switch (pak)
     {
        case PAK_NONE:
@@ -180,14 +160,10 @@ static void controller_write_pak_command(struct game_controller* cont, uint8_t* 
        case PAK_TRANSFER:
           transferpak_write_command(&cont->transferpak, address, data, PAK_CHUNK_SIZE);
           break;
-       default:
-          DebugMessage(M64MSG_WARNING, "Unknown plugged pak %d", (int)pak);
     }
 
     *crc = (pak == PAK_NONE) ? ~pak_data_crc(data) : pak_data_crc(data);
 }
-
-extern struct si_controller g_si;
 
 void init_game_controller(struct game_controller *cont,
       void *cont_user_data,
@@ -219,31 +195,48 @@ uint32_t game_controller_get_input(struct game_controller* cont)
 }
 
 
+void poweron_game_controller(struct game_controller* cont)
+{
+   cont->pak_known = 0;
+   cont->new_pak   = 0;
+   cont->pak       = PAK_NONE;
+   cont->slot      = PAK_NONE;
+   poweron_transferpak(&cont->transferpak);
+}
+
 void process_controller_command(struct game_controller* cont, uint8_t* cmd)
 {
+   enum pak_type pak = PAK_NONE;
+   const int connected = look_at_port(cont, &pak);
+
+   if (!connected)
+   {
+      cmd[1] |= PIF_NO_DEVICE;
+      return;
+   }
+
    switch (cmd[2])
    {
       case PIF_CMD_STATUS:
       case PIF_CMD_RESET:
-         controller_status_command(cont, cmd);
-         break;
+         controller_status_command(cont, connected, pak, cmd);
+         return;
       case PIF_CMD_CONTROLLER_READ:
-         controller_read_buttons_command(cont, cmd);
-         break;
+      {
+         const uint32_t buttons = game_controller_get_input(cont);
+         memcpy(&cmd[3], &buttons, sizeof(buttons));
+         return;
+      }
       case PIF_CMD_PAK_READ:
-         controller_read_pak_command(cont, cmd);
-         break;
+         if (connected != CONT_JOYPAD)
+            break;
+         controller_read_pak_command(cont, pak, cmd);
+         return;
       case PIF_CMD_PAK_WRITE:
-         controller_write_pak_command(cont, cmd);
-         break;
+         if (connected != CONT_JOYPAD)
+            break;
+         controller_write_pak_command(cont, pak, cmd);
+         return;
    }
-}
-
-void read_controller(struct game_controller* cont, uint8_t* cmd)
-{
-    switch (cmd[2])
-    {
-       case PIF_CMD_CONTROLLER_READ:
-          read_controller_read_buttons(cont, cmd); break;
-    }
+   cmd[1] |= PIF_NO_REPLY;
 }

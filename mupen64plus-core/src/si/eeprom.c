@@ -21,9 +21,6 @@
 
 #include "eeprom.h"
 
-#include "../api/m64p_types.h"
-#include "../api/callbacks.h"
-
 #include <string.h>
 
 void init_eeprom(struct eeprom *eeprom,
@@ -89,43 +86,32 @@ void eeprom_status_command(struct eeprom* eeprom, uint8_t* cmd)
    }
 }
 
+/* The 4 kbit chip ignores the upper two bits of the block number. */
+static size_t block_offset(const struct eeprom* eeprom, uint8_t block)
+{
+   return (size_t)block * 8 % eeprom->size;
+}
+
 void eeprom_read_command(struct eeprom* eeprom, uint8_t* cmd)
 {
-   uint16_t address = cmd[3] * 8;
-   uint8_t* data = &cmd[4];
    if (eeprom->size == 0)
    {
       cmd[1] |= 0x80;
       return;
    }
-   /* read 8-byte block */
-   if (address < eeprom->size)
-   {
-      memcpy(data, &eeprom->data[address], 8);
-   }
-   else
-   {
-      DebugMessage(M64MSG_WARNING, "Invalid access to eeprom address=%04x", address);
-   }
+   memcpy(&cmd[4], &eeprom->data[block_offset(eeprom, cmd[3])], 8);
 }
 
 void eeprom_write_command(struct eeprom* eeprom, uint8_t* cmd)
 {
-   uint16_t address = cmd[3] * 8;
-   const uint8_t* data = &cmd[4];
    if (eeprom->size == 0)
    {
       cmd[1] |= 0x80;
       return;
    }
-   /* write 8-byte block */
-   if (address < eeprom->size)
-   {
-      memcpy(&eeprom->data[address], data, 8);
-      eeprom_save(eeprom);
-   }
-   else
-   {
-      DebugMessage(M64MSG_WARNING, "Invalid access to eeprom address=%04x", address);
-   }
+   memcpy(&eeprom->data[block_offset(eeprom, cmd[3])], &cmd[4], 8);
+   eeprom_save(eeprom);
+   /* The status: not busy with an earlier write. */
+   if (cmd[1] & 0x3f)
+      cmd[12] = 0;
 }

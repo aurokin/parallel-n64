@@ -42,8 +42,7 @@ void DebugMessage(int level, const char* fmt, ...) { (void)level; (void)fmt; }
 
 /* One controller, in port 1; nothing in the cartridge but where a test says. */
 static int eeprom_answers;
-void process_controller_command(struct game_controller* cont, uint8_t* cmd) { (void)cont; (void)cmd; }
-void read_controller(struct game_controller* cont, uint8_t* cmd)
+void process_controller_command(struct game_controller* cont, uint8_t* cmd)
 {
     if (cont != &g_dev.si.pif.controllers[0])
         cmd[1] |= 0x80;
@@ -57,7 +56,7 @@ void init_game_controller(struct game_controller *cont, void *cont_user_data,
       void* rpk_user_data, void (*rpk_rumble)(void*, enum rumble_action))
 { (void)cont; (void)cont_user_data; (void)cont_is_connected; (void)cont_get_input; (void)mpk_user_data;
   (void)mpk_save; (void)mpk_data; (void)rpk_user_data; (void)rpk_rumble; }
-void poweron_transferpak(struct transferpak* pak) { (void)pak; }
+void poweron_game_controller(struct game_controller* cont) { (void)cont; }
 int egcvip_is_connected(void* opaque, enum pak_type* pak) { (void)opaque; (void)pak; return 0; }
 uint32_t egcvip_get_input(void* opaque) { (void)opaque; return 0; }
 void rvip_rumble(void* opaque, enum rumble_action action) { (void)opaque; (void)action; }

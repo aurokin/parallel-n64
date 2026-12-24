@@ -79,6 +79,12 @@ void init_dd(struct dd_controller* dd,
 
 void poweron_dd(struct dd_controller* dd);
 
+/* The drive's part of a savestate, SAVESTATE_DD_PAYLOAD bytes: the registers
+ * (little-endian), what a transfer in progress needs beside them, and the
+ * sector buffer. The disk's contents are its save, which no state holds. */
+void dd_save_state(const struct dd_controller* dd, unsigned char* payload);
+void dd_load_state(struct dd_controller* dd, const unsigned char* payload);
+
 int read_dd_regs(void* opaque, uint32_t address, uint32_t* value);
 int write_dd_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask);
 

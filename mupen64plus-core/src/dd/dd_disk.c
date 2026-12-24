@@ -50,6 +50,7 @@ int dd_bm_mode_read;	/* BM MODE 0 = WRITE, MODE 1 = READ */
 int CUR_BLOCK;			/* Current Block */
 int dd_zone;			/* Current Zone */
 int dd_track_offset;	/* Offset to Track */
+extern int dd_bm_reset_hold;
 int disk_format;		/* Disk Dump Format */
 
 const unsigned int ddZoneSecSize[16] = { 232, 216, 208, 192, 176, 160, 144, 128,
@@ -104,7 +105,7 @@ m64p_error open_dd_disk(const unsigned char* diskimage, unsigned int size)
 		/* CONVERSION NEEDED INTERNALLY */
 		/* Load Disk only if it's not saved */
 		if (*((uint32_t *)g_dd_disk) != 0x16D348E8 && *((uint32_t *)g_dd_disk) != 0x56EE6322)
-			dd_convert_to_mame(diskimage);
+			return dd_convert_to_mame(diskimage);
 	}
 	else
 	{
@@ -218,14 +219,13 @@ void dd_update_bm(void *opaque)
 			}
 			else if (Cur_Sector < SECTORS_PER_BLOCK + 1)
 			{
+				/* The buffer holds this block's last sector. */
+				dd_write_sector(dd);
 				if (dd->regs[ASIC_BM_STATUS_CTL] & 0x01000000)
 				{
-					CUR_BLOCK = 1 - CUR_BLOCK;
-					Cur_Sector = 0;
-					dd_write_sector(dd);
-
 					/* next block */
-					Cur_Sector += 1;
+					CUR_BLOCK = 1 - CUR_BLOCK;
+					Cur_Sector = 1;
 					dd->regs[ASIC_BM_STATUS_CTL] &= ~0x01000000;
 					dd->regs[ASIC_CMD_STATUS] |= 0x40000000;
 				}
@@ -289,46 +289,94 @@ void dd_update_bm(void *opaque)
 	}
 }
 
+/* The bytes of the current block's sector `sector` that the drive's one-sector
+ * buffer exchanges with the disk, or NULL outside the disk: the program sets
+ * the track, the sector and the length. */
+static uint8_t *disk_sector(const struct dd_controller *dd, int sector, unsigned *length)
+{
+	const int64_t offset = (int64_t)dd_track_offset
+		+ (int64_t)(CUR_BLOCK * SECTORS_PER_BLOCK + sector) * ddZoneSecSize[dd_zone];
+
+	*length = (dd->regs[ASIC_HOST_SECBYTE] >> 16) + 1;
+	if (*length > sizeof(dd->sec_buf))
+		*length = sizeof(dd->sec_buf);
+	if (g_dd_disk == NULL || sector < 0 || offset < 0 || offset + *length > g_dd_disk_size)
+		return NULL;
+	return g_dd_disk + offset;
+}
+
+static int current_sector(const struct dd_controller *dd)
+{
+	const int sector = dd->regs[ASIC_CUR_SECTOR] >> 16;
+	return sector >= 0x5A ? sector - 0x5A : sector;
+}
+
 void dd_write_sector(void *opaque)
 {
-   unsigned i;
-   int Cur_Sector, offset;
 	struct dd_controller *dd = (struct dd_controller *) opaque;
+	unsigned i, length;
+	/* The buffer holds the sector before the one the drive has reached. */
+	uint8_t *sector = disk_sector(dd, current_sector(dd) - 1, &length);
 
-	/* WRITE SECTOR */
-	Cur_Sector = dd->regs[ASIC_CUR_SECTOR] >> 16;
-	if (Cur_Sector >= 0x5A)
-		Cur_Sector -= 0x5A;
-
-	offset = dd_track_offset;
-	offset += CUR_BLOCK * SECTORS_PER_BLOCK * ddZoneSecSize[dd_zone];
-	offset += (Cur_Sector - 1) * ddZoneSecSize[dd_zone];
-
-	for (i = 0; i <= (int)(dd->regs[ASIC_HOST_SECBYTE] >> 16); i++)
-		g_dd_disk[offset + i] = dd->sec_buf[i ^ 3];
+	for (i = 0; sector && i < length; i++)
+		sector[i] = dd->sec_buf[i ^ 3];
 }
 
 void dd_read_sector(void *opaque)
 {
-   unsigned i;
-   int offset, Cur_Sector;
 	struct dd_controller *dd = (struct dd_controller *) opaque;
+	unsigned i, length;
+	const uint8_t *sector = disk_sector(dd, current_sector(dd), &length);
 
-	/* READ SECTOR */
-	Cur_Sector = dd->regs[ASIC_CUR_SECTOR] >> 16;
-	if (Cur_Sector >= 0x5A)
-		Cur_Sector -= 0x5A;
+	for (i = 0; sector && i < length; i++)
+		dd->sec_buf[i ^ 3] = sector[i];
+}
 
-	offset = dd_track_offset;
-	offset += CUR_BLOCK * SECTORS_PER_BLOCK * ddZoneSecSize[dd_zone];
-	offset += Cur_Sector * ddZoneSecSize[dd_zone];
+void dd_save_state(const struct dd_controller* dd, unsigned char* payload)
+{
+	unsigned i;
 
-	for (i = 0; i <= (int)(dd->regs[ASIC_HOST_SECBYTE] >> 16); i++)
-		dd->sec_buf[i ^ 3] = g_dd_disk[offset + i];
+	for (i = 0; i < ASIC_REGS_COUNT; ++i, payload += 4)
+	{
+		payload[0] = (unsigned char)dd->regs[i];
+		payload[1] = (unsigned char)(dd->regs[i] >> 8);
+		payload[2] = (unsigned char)(dd->regs[i] >> 16);
+		payload[3] = (unsigned char)(dd->regs[i] >> 24);
+	}
+	payload[0] = CUR_BLOCK != 0;
+	payload[1] = dd_bm_mode_read != 0;
+	payload[2] = dd_bm_reset_hold != 0;
+	payload[3] = 0;
+	memcpy(payload + 4, dd->sec_buf, sizeof(dd->sec_buf));
+}
+
+void dd_load_state(struct dd_controller* dd, const unsigned char* payload)
+{
+	unsigned i;
+
+	for (i = 0; i < ASIC_REGS_COUNT; ++i, payload += 4)
+		dd->regs[i] = payload[0] | (uint32_t)payload[1] << 8 | (uint32_t)payload[2] << 16 | (uint32_t)payload[3] << 24;
+	CUR_BLOCK = payload[0] & 1;
+	dd_bm_mode_read = payload[1] & 1;
+	dd_bm_reset_hold = payload[2] & 1;
+	memcpy(dd->sec_buf, payload + 4, sizeof(dd->sec_buf));
+	/* Zone and offset follow from the track the last seek set. */
+	dd_set_zone_and_track_offset(dd);
 }
 
 /* CONVERSION */
-void dd_convert_to_mame(const unsigned char* diskimage)
+
+/* A disk whose system data names fewer bad tracks than each zone has asks for
+ * blocks past the image; they are empty. */
+static void read_block(uint8_t *block, const unsigned char *diskimage, unsigned offset, unsigned size)
+{
+    if (offset > SDK_FORMAT_DUMP_SIZE || size > SDK_FORMAT_DUMP_SIZE - offset)
+        memset(block, 0, size);
+    else
+        memcpy(block, diskimage + offset, size);
+}
+
+m64p_error dd_convert_to_mame(const unsigned char* diskimage)
 {
     /* Original code by Happy_ */
     const uint32_t ZoneSecSize[16] = { 232, 216, 208, 192, 176, 160, 144, 128,
@@ -383,6 +431,8 @@ void dd_convert_to_mame(const unsigned char* diskimage)
     memcpy(SystemData, diskimage, 0xE8);
 
     disktype = SystemData[5] & 0xF;
+    if (disktype >= 7)
+        return M64ERR_FILES;
 
     /* Prepare Input Offsets */
     for (zone = 1; zone < 16; zone++)
@@ -417,16 +467,16 @@ void dd_convert_to_mame(const unsigned char* diskimage)
             {
                 if ((block % 2) == 1)
                 {
-                	memcpy(BlockData1, diskimage + cur_offset, BLOCKSIZE(zone));
+                	read_block(BlockData1, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
-                    memcpy(BlockData0, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData0, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
                 }
                 else
                 {
-                    memcpy(BlockData0, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData0, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
-                    memcpy(BlockData1, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData1, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
                 }
                 block = 1 - block;
@@ -457,16 +507,16 @@ void dd_convert_to_mame(const unsigned char* diskimage)
             {
                 if ((block % 2) == 1)
                 {
-                    memcpy(BlockData1, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData1, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
-                    memcpy(BlockData0, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData0, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
                 }
                 else
                 {
-                    memcpy(BlockData0, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData0, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
-                    memcpy(BlockData1, diskimage + cur_offset, BLOCKSIZE(zone));
+                    read_block(BlockData1, diskimage, cur_offset, BLOCKSIZE(zone));
                     cur_offset += BLOCKSIZE(zone);
                 }
                 block = 1 - block;
@@ -478,4 +528,6 @@ void dd_convert_to_mame(const unsigned char* diskimage)
             OutOffset += BLOCKSIZE(zone);
         }
     }
+
+    return M64ERR_SUCCESS;
 }

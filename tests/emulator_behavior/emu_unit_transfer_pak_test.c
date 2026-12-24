@@ -11,7 +11,7 @@
 
 enum { BLOCK = 32, ROM_SIZE = 0x200000 };
 
-static uint8_t rom[ROM_SIZE], ram[GB_CART_MAX_RAM];
+static uint8_t rom[ROM_SIZE], ram[GB_CART_MAX_SAVE];
 static struct transferpak pak;
 
 void DebugMessage(int level, const char *message, ...) { (void)level; (void)message; }
@@ -148,6 +148,126 @@ static void check_mappers(void)
    assert(gb_get(0xa020) == 0xff);
 }
 
+static void check_small_mappers(void)
+{
+   /* MBC3's larger board: eight banks. */
+   insert(0x10, 5);
+   check_ram(8);
+
+   /* MBC2: address bit 8 tells its registers apart; 512 half bytes. */
+   insert(0x06, 0);
+   assert(gb_cart_save_size(&pak.gb_cart) == 0x200);
+   gb_set(0x2100, 0x1f);
+   assert(gb_get(0x5000) == 0x0f);
+   gb_set(0x2100, 0);
+   assert(gb_get(0x5000) == 1);
+   gb_set(0xa020, 0x05);
+   assert(gb_get(0xa020) == 0xff);
+   gb_set(0x0000, 0x0a);
+   gb_set(0xa020, 0x35);
+   assert(gb_get(0xa020) == 0xf5 && gb_get(0xa220) == 0xf5);
+
+   /* HuC1: RAM is always on, unless the infrared port is selected. */
+   insert(0xff, 3);
+   gb_set(0x2000, 0x3f);
+   assert(gb_get(0x5000) == 0x3f);
+   gb_set(0x4000, 2);
+   gb_set(0xa020, 0x61);
+   assert(ram[0x4020] == 0x61);
+   gb_set(0x0000, 0x0e);
+   assert(gb_get(0xa020) == 0xc0);
+   gb_set(0xa020, 1);
+   gb_set(0x0000, 0);
+   assert(gb_get(0xa020) == 0x61);
+
+   /* HuC3: 10 opens RAM, 0 write-protects it. */
+   insert(0xfe, 3);
+   gb_set(0x0000, 0x0a);
+   gb_set(0x4000, 3);
+   gb_set(0xa020, 0x62);
+   gb_set(0x0000, 0);
+   gb_set(0xa020, 0x63);
+   assert(gb_get(0xa020) == 0x62 && ram[0x6020] == 0x62);
+   gb_set(0x0000, 0x0b);
+   gb_set(0xa020, 0x64);
+   assert(gb_get(0xa020) == 0xff && ram[0x6020] == 0x62);
+}
+
+static uint64_t now;
+static uint64_t host_time(void) { return now; }
+
+static uint8_t clock_reg(uint8_t reg)
+{
+   gb_set(0x4000, reg);
+   return gb_get(0xa000);
+}
+
+static void latch(void)
+{
+   gb_set(0x6000, 0);
+   gb_set(0x6000, 1);
+}
+
+static void set_clock_reg(uint8_t reg, uint8_t value)
+{
+   gb_set(0x4000, reg);
+   gb_set(0xa000, value);
+}
+
+static void check_clock(void)
+{
+   uint8_t saved[GB_CLOCK_SIZE];
+
+   insert(0x10, 3);
+   pak.gb_cart.host_time = host_time;
+   assert(gb_cart_save_size(&pak.gb_cart) == 0x8000 + GB_CLOCK_SIZE);
+   now = 1000000;
+   assert(clock_reg(0x08) == 0xff);      /* locked, as the RAM is */
+   gb_set(0x0000, 0x0a);
+
+   /* A save without a clock starts one at 0. The program sees latched time. */
+   latch();
+   now += 86400 + 2 * 3600 + 3 * 60 + 4;
+   assert(clock_reg(0x08) == 0);
+   latch();
+   assert(clock_reg(0x08) == 4 && clock_reg(0x09) == 3 && clock_reg(0x0a) == 2);
+   assert(clock_reg(0x0b) == 1 && clock_reg(0x0c) == 0);
+
+   /* Stopped, it takes the time it is given and keeps it. */
+   set_clock_reg(0x0c, 0x41);
+   set_clock_reg(0x0b, 0xff);
+   set_clock_reg(0x0a, 23);
+   set_clock_reg(0x09, 59);
+   set_clock_reg(0x08, 58);
+   now += 500;
+   latch();
+   assert(clock_reg(0x08) == 58 && clock_reg(0x0c) == 0x41);
+
+   /* It runs on while the emulator is closed; day 511 is followed by day 0
+    * with the carry set, which stays until the program clears it. */
+   set_clock_reg(0x0c, 0x01);
+   memcpy(saved, ram + 0x8000, sizeof(saved));
+   insert(0x10, 3);
+   memcpy(ram + 0x8000, saved, sizeof(saved));
+   pak.gb_cart.host_time = host_time;
+   gb_set(0x0000, 0x0a);
+   now += 3;
+   latch();
+   assert(clock_reg(0x08) == 1 && clock_reg(0x0a) == 0 && clock_reg(0x0b) == 0);
+   assert(clock_reg(0x0c) == 0x80);
+
+   /* The host's clock set back does not turn it back. */
+   now -= 5000;
+   latch();
+   assert(clock_reg(0x08) == 1);
+   now += 2;
+   latch();
+   assert(clock_reg(0x08) == 3);
+
+   /* The RAM is untouched by all of it. */
+   assert(ram[0] == 0xff);
+}
+
 static void check_unsupported(void)
 {
    rom[0x147] = 0xfc;
@@ -161,6 +281,8 @@ int main(void)
 {
    check_power();
    check_mappers();
+   check_small_mappers();
+   check_clock();
    check_unsupported();
    return 0;
 }

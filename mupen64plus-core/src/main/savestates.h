@@ -132,6 +132,14 @@ extern void (*savestate_hidden_rdram_set)(const unsigned char *packed, size_t si
 extern void (*savestate_cpu_time_get)(unsigned char *payload);
 extern void (*savestate_cpu_time_set)(const unsigned char *payload);
 
+/* Optional "PRDD" chunk after "PRTP", before "PRIQ": the 64DD's registers and
+ * its sector buffer, SAVESTATE_DD_PAYLOAD bytes whose layout the drive defines
+ * (dd/dd_controller.c). Set at content load in a session with a disk; NULL
+ * writes no chunk. set is not called for a state without it. */
+#define SAVESTATE_DD_PAYLOAD 336u
+extern void (*savestate_dd_get)(unsigned char *payload);
+extern void (*savestate_dd_set)(const unsigned char *payload);
+
 /* "PRAT" chunk, written only while the accurate-timing core option is on
  * (main/device_time.h), after "PRSP" and the time-slice chunks: the
  * device-time members the option adds, little-endian. Without the option

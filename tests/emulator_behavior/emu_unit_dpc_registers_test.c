@@ -234,6 +234,21 @@ static void unfreeze_at_full_speed(void)
     expect("and starts no task", tasks, 0);
 }
 
+/* Only a Sync Full raises the DP interrupt; the end of a list does not. */
+static void end_without_sync(int timeslice)
+{
+    reset();
+    dp.sp->timeslice = timeslice;
+    cpu_write(DPC_START_REG, 0x1000);
+    cpu_write(DPC_END_REG, 0x1010);
+    expect("the list is read", lists, 1);
+    expect("no Sync Full, no DP interrupt", dp_signals, 0);
+    sync_full = 1;
+    cpu_write(DPC_END_REG, 0x1018);
+    expect("the list goes on", lists, 2);
+    expect("Sync Full, DP interrupt", dp_signals, 1);
+}
+
 int main(void)
 {
     cpu_masking();
@@ -245,5 +260,7 @@ int main(void)
     first_of_two();
     flush();
     unfreeze_at_full_speed();
+    end_without_sync(0);
+    end_without_sync(1);
     return 0;
 }

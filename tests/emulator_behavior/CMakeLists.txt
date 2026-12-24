@@ -59,6 +59,11 @@ add_test(
 )
 
 add_test(
+  NAME emu.support.regression_compare_audio_contract
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_compare_audio_contract.py"
+)
+
+add_test(
   NAME emu.support.regression_rdp_coverage_contract
   COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_regression_rdp_coverage_contract.py"
 )

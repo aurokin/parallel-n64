@@ -10,8 +10,9 @@
  *   NaN is an invalid operation with the canonical NaN 0x7FBFFFFF/
  *   0x7FF7FFFFFFFFFFFF as result (fpuCheckInputs, fpuCheckInput);
  * - otherwise the IEEE conditions of the operation set their causes; an
- *   enabled one takes the exception with fd unchanged and no flag for it, a
- *   disabled one sets its flag (checkFPUExceptions, fpeInexact...);
+ *   enabled one takes the exception with fd and every flag unchanged (rows
+ *   marked "Accu64": its tests 1802 to 1828, which a console passes);
+ *   without one each sets its flag (checkFPUExceptions, fpeInexact...);
  * - a tiny result is unimplemented unless FS is set and neither underflow
  *   nor inexact is enabled; then it is flushed (to 0, or to the smallest
  *   normal when rounding away from zero) with underflow and inexact
@@ -43,6 +44,7 @@ enum { F_ADD = 0, F_SUB = 1, F_MUL = 2, F_DIV = 3, F_SQRT = 4, F_ABS = 5, F_NEG 
 #define FS 0x1000000u
 #define EI 0x80u
 #define EU 0x100u
+#define EO 0x200u
 #define EZ 0x400u
 #define EV 0x800u
 #define CI 0x1000u
@@ -79,6 +81,8 @@ static const struct vector vectors[] = {
    { "ADD.S 1+2^-30 toward +inf", S, F_ADD, 0x3F800000, 0x30800000, RP, 0, 0x3F800001, RP | CI | FI },
    { "ADD.S max+max overflow", S, F_ADD, 0x7F7FFFFF, 0x7F7FFFFF, 0, 0, 0x7F800000, CO | CI | FO | FI },
    { "ADD.S max+max overflow toward zero", S, F_ADD, 0x7F7FFFFF, 0x7F7FFFFF, RZ, 0, 0x7F7FFFFF, RZ | CO | CI | FO | FI },
+   { "ADD.S max+max with only Overflow enabled (Accu64)", S, F_ADD, 0x7F7FFFFF, 0x7F7FFFFF, EO | FU, 1, UNTOUCHED, EO | CO | CI | FU },
+   { "ADD.S max+max with only Inexact enabled (Accu64)", S, F_ADD, 0x7F7FFFFF, 0x7F7FFFFF, EI, 1, UNTOUCHED, EI | CO | CI },
    { "DIV.S 1/0", S, F_DIV, 0x3F800000, 0x00000000, 0, 0, 0x7F800000, CZ | FZ },
    { "DIV.S 1/0 with Divide-by-zero enabled", S, F_DIV, 0x3F800000, 0x00000000, EZ, 1, UNTOUCHED, EZ | CZ },
    { "DIV.S 0/0 invalid (ST: -0/0)", S, F_DIV, 0x80000000, 0x00000000, 0, 0, 0x7FBFFFFF, CV | FV },

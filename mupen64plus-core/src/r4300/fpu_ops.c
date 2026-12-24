@@ -87,15 +87,18 @@ static int unimplemented(void)
    return 0;
 }
 
-/* fpeInexact & co.: each condition sets its cause; an enabled one makes the
- * operation take an exception, a disabled one sets its sticky flag. Returns
- * nonzero when an exception is taken. */
+/* Each condition sets its cause. When one of them is enabled the operation
+ * takes an exception (nonzero return) and no sticky flag changes, not even
+ * that of a condition which is not enabled (Accu64 1802, 1816 and 1825, which
+ * a console passes); otherwise each sets its flag. */
 static int raise(unsigned conditions)
 {
    const unsigned enables = (FCR31 >> FCSR_ENABLE_SHIFT) & 0x1F;
    FCR31 |= (uint32_t)conditions << FCSR_CAUSE_SHIFT;
-   FCR31 |= (uint32_t)(conditions & ~enables) << FCSR_FLAG_SHIFT;
-   return (conditions & enables) != 0;
+   if (conditions & enables)
+      return 1;
+   FCR31 |= (uint32_t)conditions << FCSR_FLAG_SHIFT;
+   return 0;
 }
 
 static int underflow_traps(void)

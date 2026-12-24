@@ -5,7 +5,8 @@
     !defined(CXD4_PORTABLE_DISPATCH)
 #define CXD4_PREDECODE
 #define RSP_CASE(op) rsp_op_##op:
-#if (defined(__x86_64__) || defined(__i386__)) && !defined(SP_EXECUTE_LOG)
+#if (defined(__x86_64__) || defined(__i386__)) && !defined(__clang__) && \
+    !defined(SP_EXECUTE_LOG)
 /* Threaded dispatch. Each handler fetches the next instruction and jumps to
  * its handler itself, so every handler has its own indirect jump and the
  * branch predictor learns which handler follows which. With the one shared
@@ -20,7 +21,11 @@
  * at most 30 operands, so only the 26 most executed handlers are direct
  * targets (94% of RSP instructions in F3D, F3DEX, F3DZEX and audio tasks);
  * the others go through rsp_cold, and a decode-cache miss through EX, both of
- * which keep the shared jump. Which handler runs is unchanged. */
+ * which keep the shared jump. Which handler runs is unchanged.
+ *
+ * Not for Clang: it moves registers on the edges of an asm goto, in blocks of
+ * their own, and a jump through a label's address goes past them, so a handler
+ * started with garbage in its registers. */
 #define CXD4_THREADED_DISPATCH
 #ifndef CXD4_SLICE_LOOP
 #define RSP_HOT_LABELS \

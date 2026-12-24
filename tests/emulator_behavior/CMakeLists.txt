@@ -133,6 +133,25 @@ add_test(
 set_tests_properties(tools.masks.rrect_classify tools.masks.rrect_classify_mutants PROPERTIES SKIP_RETURN_CODE 77
   LABELS optional-deps)
 
+# The class G taint variant (tools/taint-variants/nspan.patch, never ships): on this tree the patch applies; the
+# variant's tree passes --variant and checks that it is exactly the patch applied.
+add_test(
+  NAME emu.support.taint_variant_nspan
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_taint_variant_nspan_contract.py"
+)
+
+# Class G's mask classifier (tools/masks), as class E's: optional-deps, skips (77) without numpy or Pillow.
+add_test(
+  NAME tools.masks.nspan_classify
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" test_nspan_classify
+)
+add_test(
+  NAME tools.masks.nspan_classify_mutants
+  COMMAND python3 "${CMAKE_SOURCE_DIR}/tools/masks/run_tests.py" nspan_classify_mutants
+)
+set_tests_properties(tools.masks.nspan_classify tools.masks.nspan_classify_mutants PROPERTIES SKIP_RETURN_CODE 77
+  LABELS optional-deps)
+
 set(EMU_BEHAVIOR_SUPPORT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/support")
 
 add_test(

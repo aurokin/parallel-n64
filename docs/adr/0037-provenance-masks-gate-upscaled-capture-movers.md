@@ -1,7 +1,7 @@
 # ADR-0037: Provenance masks gate the fixes that move upscaled captures
 
-- Status: Accepted (2026-12-16), amended 2026-12-16 (class E), 2026-12-20 (class P)
-  and 2026-12-20 (class E after `disabled` is narrowed)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (class E), 2026-12-20 (class P),
+  2026-12-20 (class E after `disabled` is narrowed) and 2026-12-24 (class G)
 - Date: 2026-12-16
 
 This record is not in force, and no landing may cite a mask rule from it,
@@ -566,3 +566,60 @@ run.
   copy rectangle differ in coverage or in the texel copied. Section 3
   reserves S for the reverse change (step 4: the rectangles the base build
   snaps). The narrowing defines no such class, and runs no such lane.
+
+## Amendment 2026-12-24: class G, the native span rules
+
+Three landings move edges on the native grid above 1x: snapped rectangles
+take their native line's span, replaced rectangles cover the native pixels of
+their snapped draw, and flat screen triangles end on native pixels
+([ADR-0035](0035-accurate-and-enhanced-are-conditions-of-the-factor.md) and
+[ADR-0011](0011-texrect-rasterization-policy.md), amendments of 2026-12-24).
+They change which samples are drawn, not a sampled texel, so none of the
+existing classes covers them. One class covers all three: they act through the
+same span setup, and a draw is under at most one of them.
+
+- **Class G's condition.** A native pixel sets G when it lies in a native
+  column or row that holds an edge one of the rules can change:
+  - a fractional edge of a snapped 1- or 2-cycle rectangle. Its left and top
+    edge count with anti-aliasing only; without it neither draw covers those
+    pixels. Its right and bottom edge always count: the stored coverage
+    changes there, which the VI reads;
+  - a fractional left or top edge of a fill rectangle;
+  - a fractional edge of a replaced rectangle, and all of a replaced copy
+    whose left edge is fractional, because S steps from that edge;
+  - the last column of these rectangles when they read the next pixel's texel;
+  - the right column and the bottom row of a screen triangle's bounding box.
+    Where its slanted side is on the right, also the column before, and with a
+    slope of more than a pixel per line the three native lines at its right end.
+
+  An edge that the scissor makes counts as an edge.
+- **The mask is computed on the CPU** from the draw commands
+  (`tools/taint-variants/nspan.patch`, `PARALLEL_RDP_HIRES_X=0x1200`). The
+  rules act on whole native pixels that the command alone determines, so no
+  shader has to find them. The variant changes no shader and no draw. It
+  therefore renders as the landing, and `mask` requires that it reproduces the
+  **candidate's** captures and end states, where the other classes require the
+  base's (section 2).
+- **Propagation is coarser than section 1's.** A mark stays until an opaque
+  rectangle on the native grid covers the pixel. Draws that use depth take the
+  marks of their colour and their depth image over to each other, over the
+  whole area they are clipped to. A mask can only be too large.
+- **So its size is bounded.** A mask over more than a tenth of its capture
+  decides nothing: the classifier reports `G-WIDE`, which blocks. The bound was
+  set before any mask was computed.
+- **Rules.** There is no mask at factor 1 and any 1x mover fails. Both pack
+  modes can move: only the replaced rectangles need a pack.
+- **Limit.** Marks do not pass through texture loads. TMEM is loaded from
+  native RDRAM, which the rules never change. A tree that loads textures from
+  the upscaled picture needs the marks extended first.
+- **Tests, as section 9 asks of a class.**
+  - `emu.unit.native_span_taint`, in the variant, checks the marks of single
+    draws, how opaque rectangles remove them and how depth carries them.
+  - The classifier (`tools/masks/nspan_classify.py`) refuses masks for 1x
+    lanes, taint runs under another class's switch or without the G line, and
+    other classes' mask directories. Each of its mutants fails at least one of
+    its tests.
+  - `emu.support.taint_variant_nspan` checks that the patch applies to the
+    shipped tree and touches no shader, and in the variant that the tree is
+    exactly the patch applied.
+- **Not shown.** 8x, as section 7 asks of every class.

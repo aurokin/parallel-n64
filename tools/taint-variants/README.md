@@ -12,6 +12,7 @@ and shader bank are the same with or without the patch (ADR-0037 section 2).
 |---|---|---|
 | `edge` | `PARALLEL_RDP_HIRES_X=0x600`, dumps under `PARALLEL_RDP_HIRES_DIAG_DIR` | class E: the texture rectangle edge clamp and copy mode's native-line T (ADR-0011 and ADR-0035 amendments of 2026-12-16) |
 | `rrect` | `PARALLEL_RDP_HIRES_X=0xa00`, dumps under `PARALLEL_RDP_HIRES_DIAG_DIR` | class P: the footprint clamp of replaced texture rectangles (ADR-0011 and ADR-0010 amendments of 2026-12-20) |
+| `nspan` | `PARALLEL_RDP_HIRES_X=0x1200`, dumps under `PARALLEL_RDP_HIRES_DIAG_DIR` | class G: the native span rules of rectangles and flat screen triangles (ADR-0035 and ADR-0011 amendments of 2026-12-24) |
 | `lod` | `PARALLEL_RDP_HIRES_X=512`, with dumps under `PARALLEL_RDP_HIRES_DIAG_DIR`. `256` is the paint. | Class L: samples reached by a replaced texel whose clamped LOD the denominator fix changes. |
 
 ## Build a variant
@@ -52,6 +53,30 @@ in a class P mask. Unset, the switch changes nothing.
   shipped tree the same test checks that the patch applies.
 
 [../masks/rrect_classify.py](../masks/rrect_classify.py) builds the masks and classifies movers.
+
+## The `nspan` variant
+
+The native span rules move edges on the native pixel grid and touch no other pixel. So this variant marks on the
+CPU, from the draw commands, and changes no shader and no draw. With the switch at `0x1200` it keeps one bit per
+native pixel of RDRAM and writes it at every scanout in the format of the other variants.
+
+- **It renders as the landing**, not as the landing's base: its masks belong to the candidate's captures.
+- **What it marks.** The native columns and rows that hold an edge a rule can change; the whole rectangle for a
+  replaced copy with a fractional left edge, whose S steps from that edge; the last column of a snapped or replaced
+  rectangle that reads the next pixel's texel. A right or bottom edge between pixels counts without anti-aliasing too:
+  the coverage a draw stores there changes, and the VI reads it.
+- **How marks spread and end.** Draws that use depth take the marks of their colour and depth image over to each
+  other, over the whole area they are clipped to. Only an opaque rectangle on the native grid removes the marks it
+  covers. A mask is therefore larger than the pixels that can differ, and one over more than a tenth of a capture
+  decides nothing (`G-WIDE`).
+- **Limit.** Marks do not pass through texture loads. TMEM is loaded from native RDRAM, which the rules never change.
+  In a tree that also loads textures from the upscaled picture, a draw could show a marked pixel elsewhere: build the
+  masks without that, or extend the marks first.
+- **Adds its own test.** `emu.unit.native_span_taint` checks the marks of single draws. It needs no Vulkan.
+- **Checks itself.** `emu.support.taint_variant_nspan`, as for `rrect`; on a shipped tree it also checks that the
+  patch touches no shader.
+
+[../masks/nspan_classify.py](../masks/nspan_classify.py) builds the masks and classifies movers.
 
 ## The `lod` variant
 
@@ -101,13 +126,13 @@ things:
 ## Keep a variant current
 
 `emu.support.taint_variant_edge_applies` runs `apply.sh --check edge`, and `emu.support.taint_variant_rrect`
-runs `apply.sh --check rrect`; each fails once the tree moves under its patch. To refresh the patch, rebase the variant branch onto the new tree and write the diff again without the bank:
+runs `apply.sh --check rrect` and `emu.support.taint_variant_nspan` runs `apply.sh --check nspan`; each fails once the tree moves under its patch. To refresh the patch, rebase the variant branch onto the new tree and write the diff again without the bank:
 
 ```sh
 git diff --full-index <landing commit> <variant commit> -- . ':(exclude)*/slangmosh.hpp' > tools/taint-variants/edge.patch
 ```
 
-`rrect.patch` is written the same way from its own variant branch.
+`rrect.patch` and `nspan.patch` are written the same way from their own variant branches.
 
 A refreshed variant is a new build: the masks it writes are gated again (ADR-0037 section 2). That means its
 switch-unset run equals its base, and each mask-writing run reproduces the base's captures and end states.

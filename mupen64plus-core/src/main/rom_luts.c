@@ -323,7 +323,6 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
    { "NFH", 1 }, /* Bass Hunter 64 */
    { "NFL", 1 }, /* Madden NFL 2001 */
    { "NFQ", 1 }, /* Razor Freestyle Scooter */
-   { "NFU", 3 }, /* Conker's Bad Fur Day */
    { "NGC", 1 }, /* GT 64 - Championship Edition */
    { "NGM", 1 }, /* Mystical Ninja 2 Starring Goemon */
    { "NGT", 1 }, /* City-Tour GP - Zennihon GT Senshuken */

@@ -93,6 +93,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.
+- **Conker's Bad Fur Day** shows more new pictures a second at full speed, about 20
+  instead of 15 outdoors, and loads a little faster. Both are closer to the console.
 
 **Which file**
 
@@ -166,8 +168,7 @@ stopped there that did not also stop in 0.2.0.
   screens and fades often last about twice as long, for example in BattleTanx,
   BattleTanx: Global Assault, Kobe Bryant in NBA Courtside and Doubutsu no Mori. A few
   games also draw fewer pictures: Wetrix, Last Legion UX, Rugrats in Paris, Madden
-  Football 64 and South Park Rally by a fifth to a third, and the opening logo of
-  Conker's Bad Fur Day by up to almost half. This is probably not new in
+  Football 64 and South Park Rally by a fifth to a third. This is probably not new in
   0.4.0: these games get the same processor speed as in 0.3.0. If it bothers you, set
   **Game Speed** to N64 speed for that game; that costs about twice the CPU work.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The

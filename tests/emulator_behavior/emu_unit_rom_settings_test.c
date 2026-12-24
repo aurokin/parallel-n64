@@ -237,7 +237,8 @@ int main(void)
    /* Conflicting catalog entries must not replace cartridge save/timing rows. */
    assert(romdatabase_lookup(NULL, 0x34AEB154A4253B86ULL, &result));
    assert(result.countperop == 2); /* Conker translation inherits the catalog default. */
-   expect_header("NFUE", 0, 0x34AEB154A4253B86ULL, EEPROM_16KB, 3, 0, 0);
+   /* Conker has no timing row on purpose: charged more, it falls behind a console. */
+   expect_header("NFUE", 0, 0x34AEB154A4253B86ULL, EEPROM_16KB, 2, 0, 0);
    expect_header("NKIE", 1, 0x9E8FCDFA49F5652BULL, EEPROM_4KB, 1, 0, 0);
    expect_header("NIJE", 0, 0xAF9DCC151A723D88ULL, EEPROM_4KB, 1, 0, 0);
    assert(romdatabase_lookup(NULL, 0x0A1667C7293346A6ULL, &result));

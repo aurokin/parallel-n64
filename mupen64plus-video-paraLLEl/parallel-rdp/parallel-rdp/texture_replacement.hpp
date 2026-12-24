@@ -162,6 +162,8 @@ public:
 	// Why the first rejected package failed, e.g. "asset 3 payload ... lies outside ...".
 	const std::string &rejected_reason() const { return rejected_reason_; }
 	const std::string &loaded_path() const { return loaded_path_; }
+	// The name GLideN64 gives the game, with which the files of a folder pack start.
+	void set_game_name(const std::string &name) { game_name_ = name; }
 	std::vector<ReplacementPackageStats> package_stats() const;
 	bool has_phrb_compat_entries() const;
 	bool has_jabo_entries() const;
@@ -263,6 +265,10 @@ private:
 		const char *phrb_policy_key = "";
 		const char *phrb_replacement_id = "";
 		const char *phrb_sampled_object_id = "";
+		// A texture of a folder pack: its file below source_path, and the one
+		// that holds its alpha. Both also point into a string table.
+		const char *file = nullptr, *alpha_file = nullptr;
+		bool opaque = false;
 		uint64_t checksum64 = 0;
 		uint64_t data_offset = 0;
 		uint32_t data_size = 0;
@@ -464,6 +470,11 @@ private:
 	static bool is_usable_hts_entry(const Entry &entry, uint64_t file_size);
 	static bool read_hts_index(const std::string &path, const HtsIdentity &pack, std::vector<Entry> &entries, size_t &left_out);
 	static void write_hts_index(const std::string &path, const HtsIdentity &pack, const std::vector<Entry> &entries, size_t left_out);
+	static ReplacementLoadStatus parse_folder(const std::string &path, const std::string &game,
+	                                          const std::atomic<bool> *cancel, ParsedPackage &out);
+	static bool read_folder_texture(const Entry &entry, std::vector<uint8_t> &pixels);
+	// What the entries of a cache or folder have in common.
+	static void finish_cache_entries(const std::string &path, std::vector<Entry> entries, ParsedPackage &out);
 	static bool is_known_bad_image(const Entry &entry);
 	static bool read_blob(const Entry &entry, std::vector<uint8_t> &blob);
 	bool decode_entry_rgba8(const Entry &entry, ReplacementImage *out, const ReplacementPalette *palette = nullptr) const;
@@ -515,7 +526,7 @@ private:
 	mutable std::atomic<uint64_t> jabo_intensity_alpha_decodes_{0};
 	mutable std::atomic<uint64_t> compat_ci_live_palette_decodes_{0};
 	ReplacementLoadStatus load_error_ = ReplacementLoadStatus::NotFound;
-	std::string rejected_path_, rejected_reason_, loaded_path_;
+	std::string rejected_path_, rejected_reason_, loaded_path_, game_name_;
 };
 
 enum class HiresPackState { Disabled, NotFound, Rejected, Loaded, Unsupported };
@@ -536,5 +547,6 @@ struct HiresPackages
 	HiresPackStatus status;
 };
 
-HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths, const std::atomic<bool> *cancel = nullptr);
+HiresPackages load_hires_packages(const std::vector<std::string> &cache_paths, const std::atomic<bool> *cancel = nullptr,
+                                  const std::string &game_name = {});
 }

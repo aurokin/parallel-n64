@@ -36,7 +36,7 @@ ADR-0007 no longer hold for that form:
    1. `.phrb` files in `system/parallel-n64/hires/`, as in
       [ADR-0024](0024-pack-selection-identity.md);
    2. `.hts` caches in `hires/`: any file named
-      `<GLideN64 name>_HIRESTEXTURES.hts`, up to three folders down, so an
+      `<GLideN64 name>_HIRESTEXTURES.hts`, up to six folders down, so an
       archive can be extracted there as it is; and any `.hts` directly in the
       game's own folder. In byte order of their paths, later ones win;
    3. `system/Mupen64plus/cache/<GLideN64 name>_HIRESTEXTURES.hts`, where
@@ -80,6 +80,21 @@ ADR-0007 no longer hold for that form:
    the message says why. A `.htc` counts only where there is no `.hts`, since
    packs are often published in both forms.
 
+10. **Folders of pictures.** A folder in `hires/` is a pack when a picture in
+    it is named `<GLideN64 name>#...`, or when it has the game's name and holds
+    pictures named the Rice way for some game; so is
+    `system/Mupen64plus/hires_texture/<GLideN64 name>/`. It counts only where
+    there is no `.phrb`, `.hts` or `.htc`. The files stay where they are and are
+    decoded when a draw needs them, on the loader's threads. Names, order,
+    pairs of colour and alpha files and the alpha of intensity textures follow
+    the rules the converter has (`tools/hires_pack_loose_png.py`), so a folder
+    and its conversion give the same pictures. The start reads the size from
+    every file's header and keeps the sizes in `<folder>.index`, under the rules
+    of item 7; that file belongs to the pack as long as the file names are the
+    same. Pictures that could not be used are read again at every start, so one
+    that is repaired appears. PNG is decoded by code of our own (`texture_image_file.hpp`), since
+    the renderer has no dependency but zlib.
+
 ## Consequences
 
 - Extracting a pack below `hires/` is enough. "Use Texture Packs" still turns
@@ -88,10 +103,15 @@ ADR-0007 no longer hold for that form:
   without doing anything.
 - Evidence for a run names the pack file, whichever form it has.
 - A `.htc` pack takes the disk space of its unpacked copy as well as its own.
-- Folders of loose PNG files are still conversion inputs; the message says so.
+- Project64/Jabo packs, Glide64 `.dat` caches and `.dds` files are still
+  conversion inputs; the message says so.
+- A folder of pictures takes longer per texture than a `.hts` with stored
+  pixels: a PNG has to be decompressed and its rows rebuilt. Converting it is an
+  optimisation now, not a requirement.
 
 ## Verification
 
 - Unit: `emu.unit.hires_hts_cache` (both variants, every truncation, every
-  byte damaged, the index file, unpacking `.htc`, cancelling); `emu.unit.hires_cache_path`
+  byte damaged, the index file, unpacking `.htc`, cancelling); `emu.unit.hires_folder_pack` (every PNG form,
+  damaged files, names and pairs, the size file); `emu.unit.hires_cache_path`
   (order and names).

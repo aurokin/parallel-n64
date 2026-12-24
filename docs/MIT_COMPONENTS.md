@@ -52,6 +52,8 @@ files that contain local modifications.
 | `parallel-rdp/shaders/hires_addressing.h` | `c6833754` |
 | `parallel-rdp/shaders/hires_mip_filter.h` | `051ec699` |
 | `parallel-rdp/shaders/picture_copy.comp` | Pictures copied to the screen in strips (2026-12-23; ADR-0040) |
+| `parallel-rdp/texture_folder.hpp` | Packs that are folders of pictures (2026-12-24; ADR-0043) |
+| `parallel-rdp/texture_image_file.hpp` | Packs that are folders of pictures (2026-12-24; ADR-0043) |
 | `parallel-rdp/texture_keying.hpp` | `7b1e276f` |
 | `parallel-rdp/texture_replacement.cpp` | `8d5f2d40` |
 | `parallel-rdp/texture_replacement.hpp` | `8d5f2d40` |

@@ -106,6 +106,19 @@ int main(int argc, char **argv)
 	check(cache_paths({ compressed, any_compressed }) == Paths{ "/hires/PAPER MARIO/pack.HTC", compressed.path } &&
 	      cache_paths({ compressed, any_compressed, loose }) == Paths{ loose.path },
 	      "a .htc loads when the game has no .hts");
+	// Folders of pictures come last, and need the game's name in the file names
+	// or in the folder's.
+	const HiresListingEntry pictures = { "/hires/HD Pack", true, { "Paper Mario/Goombario/PAPER MARIO#0123ABCD#0#2_all.png" } };
+	const HiresListingEntry other_pictures = { "/hires/Other", true, { "ZELDA#0123ABCD#0#2_all.png" } };
+	const HiresListingEntry renamed_pictures = { "/hires/PAPER MARIO", true, { "Mario Story#0123ABCD#0#2_all.png" } };
+	check(cache_paths({ pictures, other_pictures, renamed_pictures }) == Paths{ "/hires/HD Pack", "/hires/PAPER MARIO" },
+	      "folders of this game's pictures load; those of other games do not");
+	check(cache_paths({ pictures, compressed }) == Paths{ compressed.path } && cache_paths({ pictures, loose }) == Paths{ loose.path },
+	      "a cache is taken before a folder of pictures");
+	const auto stadium_pictures = select_hires_packages("CP2J", "POKEMON STADIUM 2", {
+		{ "/hires/Stadium", true, { "POKEMON STADIUM 2#0123ABCD#0#2_all.png" } } });
+	check(stadium_pictures.paths.empty() && stadium_pictures.different_game.size() == 1,
+	      "pictures under a name two games share are reported, never loaded for the Japanese one");
 	const auto other_stadium = select_hires_packages("CP2J", "POKEMON STADIUM 2", {
 		{ "/hires/POKEMON STADIUM 2_HIRESTEXTURES.hts", false, {} } });
 	check(other_stadium.paths.empty() && other_stadium.different_game.size() == 1,

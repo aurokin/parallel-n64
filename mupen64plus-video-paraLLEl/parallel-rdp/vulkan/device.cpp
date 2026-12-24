@@ -1400,7 +1400,10 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
+	{
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+		signal_refused_submission(timeline_semaphore, timeline_value);
+	}
 
 	if (!ext.vk12_features.timelineSemaphore)
 		data.need_fence = true;
@@ -1814,11 +1817,38 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
+	{
 		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
+		signal_refused_submission(timeline_semaphore, timeline_value);
+	}
 	submissions.clear();
 
 	if (!ext.vk12_features.timelineSemaphore)
 		data.need_fence = true;
+}
+
+// Nothing will signal the timeline value of a submission that the driver
+// refused, and whoever waits for it would wait forever. Once the work before
+// it is done, signal it from the host, as if the submission had been empty.
+// On a lost device every wait returns anyway.
+void Device::signal_refused_submission(VkSemaphore timeline, uint64_t value)
+{
+	if (!ext.vk12_features.timelineSemaphore)
+		return;
+
+	const uint64_t before = value - 1;
+	VkSemaphoreWaitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO };
+	wait.semaphoreCount = 1;
+	wait.pSemaphores = &timeline;
+	wait.pValues = &before;
+	if (table->vkWaitSemaphores(device, &wait, 5ull * 1000 * 1000 * 1000) != VK_SUCCESS)
+		return;
+
+	VkSemaphoreSignalInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO };
+	signal.semaphore = timeline;
+	signal.value = value;
+	if (table->vkSignalSemaphore(device, &signal) != VK_SUCCESS)
+		LOGE("Failed to signal a refused submission.\n");
 }
 
 void Device::flush_frame(QueueIndices physical_type)

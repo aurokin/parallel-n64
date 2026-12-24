@@ -815,6 +815,9 @@ static void *resampler_sinc_new(const struct resampler_config *config,
    re->phase_table = re->main_buffer;
    re->buffer_l    = re->main_buffer + phase_elems;
    re->buffer_r    = re->buffer_l + 2 * re->taps;
+   /* The history the first samples are filtered with: silence, not what the
+    * allocator left there (often the end of the last session's sound). */
+   memset(re->buffer_l, 0, sizeof(float) * 4 * re->taps);
 
    switch (re->window_type)
    {

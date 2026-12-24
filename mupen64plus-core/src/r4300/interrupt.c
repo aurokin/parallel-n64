@@ -1120,5 +1120,10 @@ take_first_event:
          break;
    }
 
-   switch_to_frontend_if_pending();
+   /* A likely branch that is not taken checks here even in the delay slot of
+    * another branch, whose own check then has to hand over: code whose only
+    * check is in such a slot would never end a frame. An instruction that made
+    * the check itself (MTC0) asks when it is complete. */
+   if (!interrupt_unsafe_state)
+      take_deferred_frame_end();
 }

@@ -1,7 +1,7 @@
 # ADR-0037: Provenance masks gate the fixes that move upscaled captures
 
-- Status: Accepted (2026-12-16), amended 2026-12-16 (class E), 2026-12-20 (class P)
-  and 2026-12-20 (class E after `disabled` is narrowed)
+- Status: Accepted (2026-12-16), amended 2026-12-16 (class E), 2026-12-20 (class P),
+  2026-12-20 (class E after `disabled` is narrowed) and 2026-12-24 (class F)
 - Date: 2026-12-16
 
 This record is not in force, and no landing may cite a mask rule from it,
@@ -566,3 +566,13 @@ run.
   copy rectangle differ in coverage or in the texel copied. Section 3
   reserves S for the reverse change (step 4: the rectangles the base build
   snaps). The narrowing defines no such class, and runs no such lane.
+
+## Amendment 2026-12-24: what a tile of the game's own picture is
+
+[ADR-0045](0045-draws-of-the-games-own-picture-sample-its-upscaled-samples.md)
+replaces the copied tiles of ADR-0028 decision 10. Class F and the exception in
+section 4 read on accordingly: a write is of class F when at least one of its
+texture taps took an upscaled sample of a picture, and it takes the bits of the
+samples it read. Class F stays reserved. No variant computes it: that landing is
+judged by the native end state, which does not change, and by the scenes that
+read their own picture.

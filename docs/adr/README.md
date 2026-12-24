@@ -68,6 +68,7 @@ Status values:
 | [0039](0039-remove-the-x86-64-dynamic-recompiler.md) | Remove the x86-64 dynamic recompiler; AArch64 keeps `new_dynarec` until Android builds the block JIT | Accepted |
 | [0040](0040-a-picture-copied-in-strips-is-replaced-whole.md) | A picture copied to the screen in strips is replaced whole, in the presented image | Accepted |
 | [0041](0041-one-kind-of-ci4-palette-key-per-package.md) | A package has one kind of CI4 palette key, marked by the converter | Accepted |
+| [0045](0045-draws-of-the-games-own-picture-sample-its-upscaled-samples.md) | Draws of the game's own picture sample its upscaled samples | Proposed |
 
 ## Reserved Numbers
 

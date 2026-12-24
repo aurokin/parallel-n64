@@ -171,7 +171,10 @@ bool Renderer::init_renderer(const RendererOptions &requested)
 	init_buffers(options);
 	if (options.upscaling_factor > 1 && !init_internal_upscaling_factor(options))
 		return false;
-	return init_caps();
+	if (!init_caps())
+		return false;
+	init_fb_effects();
+	return true;
 }
 
 void Renderer::set_device(Vulkan::Device *device_)
@@ -845,6 +848,134 @@ bool Renderer::prepare_hires_rasterizer(bool background)
 	return prepare_pipeline(hires_rasterizer, cmd, background);
 }
 
+void Renderer::init_fb_effects()
+{
+	fb_effects = {};
+	const char *env = getenv("PARALLEL_RDP_FB_EFFECTS");
+	const bool enabled = env && strtol(env, nullptr, 0) != 0;
+	if (!enabled || caps.upscaling <= 1 || !caps.upscaled_domain || caps.ubershader || caps.super_sample_readback)
+		return;
+
+	const uint64_t slices = caps.upscaling * caps.upscaling + 2;
+	if (slices * Limits::MaxTMEMInstances * 0x1000 > device->get_gpu_properties().limits.maxStorageBufferRange)
+	{
+		LOGW("Framebuffer effects stay native: their TMEM copies exceed maxStorageBufferRange.\n");
+		return;
+	}
+	fb_effects.supported = true;
+}
+
+void Renderer::set_fb_effect_tmem_pipeline(Vulkan::CommandBuffer &cmd) const
+{
+	cmd.set_program(fb_effects.tmem_update.program);
+	cmd.set_specialization_constant_mask(7);
+	cmd.set_specialization_constant(0, ImplementationConstants::DefaultWorkgroupSize);
+	cmd.set_specialization_constant(1, caps.upscaling * caps.upscaling);
+	cmd.set_specialization_constant(2, uint32_t(rdram_size));
+}
+
+// Whether draws may sample pictures. The first call, at the first load that
+// reads one, starts building both programs; until they are there such draws
+// are drawn natively, as without this path, and no frame waits (ADR-0029).
+bool Renderer::fb_effects_ready()
+{
+	if (!fb_effects.supported)
+		return false;
+	const auto built = [](const PreparedPipeline &prepared) {
+		return prepared.program && prepared.program->get_pipeline(prepared.hash).pipeline != VK_NULL_HANDLE;
+	};
+	if (!fb_effects.requested)
+	{
+		fb_effects.requested = true;
+		// A capture run must not depend on how fast a pipeline compiles.
+		const bool background = !caps.force_sync;
+
+#ifdef PARALLEL_RDP_SHADER_DIR
+		auto &shaders = device->get_shader_manager();
+		fb_effects.rasterizer.program = shaders.register_compute("rdp://rasterizer.comp")->register_variant({
+			{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
+			{ "SMALL_TYPES", caps.supports_small_integer_arithmetic ? 1 : 0 },
+			{ "HIRES_REPLACEMENT", 2 },
+		})->get_program();
+		fb_effects.tmem_update.program = shaders.register_compute("rdp://tmem_update.comp")->register_variant({
+			{ "DEBUG_ENABLE", debug_channel ? 1 : 0 },
+			{ "FB_EFFECT", 1 },
+		})->get_program();
+#else
+		Vulkan::ResourceLayout layout;
+		ShaderBank bank(*device, layout, [&](const char *name, const char *define) -> int {
+			if (strcmp(define, "FB_EFFECT") == 0)
+				return 1;
+			if (strcmp(name, "rasterizer") == 0 && strcmp(define, "HIRES_REPLACEMENT") == 0)
+				return 2;
+			return resolve_shader_define(name, define);
+		});
+		fb_effects.rasterizer.program = bank.rasterizer;
+		fb_effects.tmem_update.program = bank.tmem_update;
+#endif
+
+		auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+		set_fb_effect_tmem_pipeline(*cmd);
+		prepare_pipeline(fb_effects.tmem_update, cmd, background);
+
+		cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
+		cmd->set_program(fb_effects.rasterizer.program);
+		cmd->set_specialization_constant_mask(7);
+		cmd->set_specialization_constant(0, ImplementationConstants::TileWidth);
+		cmd->set_specialization_constant(1, ImplementationConstants::TileHeight);
+		cmd->set_specialization_constant(2, Util::trailing_zeroes(caps.upscaling) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET);
+		prepare_pipeline(fb_effects.rasterizer, cmd, background);
+
+		const VkDeviceSize samples = caps.upscaling * caps.upscaling;
+		Vulkan::BufferCreateInfo info = {};
+		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+		info.domain = Vulkan::BufferDomain::Device;
+		info.size = (samples + 1) * 0x1000;
+		fb_effects.state = device->create_buffer(info);
+		info.size = (samples + 2) * Limits::MaxTMEMInstances * 0x1000;
+		fb_effects.instances = device->create_buffer(info);
+		if (!fb_effects.state || !fb_effects.instances)
+		{
+			LOGW("Framebuffer effects stay native: no memory for their TMEM copies.\n");
+			fb_effects.supported = false;
+			return false;
+		}
+		device->set_name(*fb_effects.state, "fb-effect-state");
+		device->set_name(*fb_effects.instances, "fb-effect-instances");
+	}
+	return built(fb_effects.rasterizer) && built(fb_effects.tmem_update);
+}
+
+// Whether the current draw samples a picture in the upscaled pass; if so, the
+// TMEM instance it reads is written for it.
+bool Renderer::mark_fb_effect_draw(unsigned tile)
+{
+	if (!fb_effects.tracker.any_live() || !should_render_upscaled() ||
+	    !fb_effects.tracker.draw_samples(tile, stream.static_raster_state.flags, tiles))
+		return false;
+
+	fb_effects.any_draw = true;
+	if (stream.tmem_upload_infos.empty())
+		fb_effects.instance0_sampled = true;
+	else
+		stream.tmem_upload_infos.back().fb_effect |= detail::FB_EFFECT_UPLOAD_SAMPLED_BIT;
+	return true;
+}
+
+// Returns UploadInfo::fb_effect for one load.
+int32_t Renderer::track_fb_effect_load(const UploadInfo &upload, uint32_t tile_stride)
+{
+	// The programs are asked for only when a load reads a picture.
+	const bool allow_live = fb_effects.tracker.reads_target(upload) && fb_effects_ready();
+	return fb_effects.tracker.load(upload, tile_stride, allow_live);
+}
+
+void Renderer::forget_fb_effect_tmem()
+{
+	fb_effects.tracker.forget_tmem();
+	fb_effects.state_valid = false;
+}
+
 void Renderer::set_picture_pipeline(Vulkan::CommandBuffer &cmd) const
 {
 #ifdef PARALLEL_RDP_SHADER_DIR
@@ -977,6 +1108,7 @@ void Renderer::power_on(Vulkan::CommandBuffer &cmd)
 	base_primitive_index = 0;
 	hires.power_on();
 	picture_copy.forget();
+	forget_fb_effect_tmem();
 
 	// The upscaled copies resynchronize from RDRAM only where it differs from
 	// the reference copy, so samples from before a reset would survive where the
@@ -1818,6 +1950,7 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 	deduce_static_texture_state(setup.tile & 7, setup.tile >> 3);
 	deduce_noise_state();
+	const bool fb_effect = mark_fb_effect_draw(setup.tile);
 
 	auto finalize = [&](const HiresDrawBinding &hires_draw) {
 		// Called once, right after prepare_draw: counts what this draw binds.
@@ -1833,6 +1966,8 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 
 		auto normalized_static_state = normalize_static_state(stream.static_raster_state);
 		normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
+		if (fb_effect)
+			normalized_static_state.texture_fmt |= detail::FB_EFFECT_STATE_BIT;
 		return normalized_static_state;
 	};
 	auto indices = stream.hires_batches.prepare_and_record(hires, setup.tile, tiles, stream.static_raster_state,
@@ -2055,6 +2190,48 @@ void Renderer::update_tmem_instances(Vulkan::CommandBuffer &cmd)
 	cmd.end_region();
 }
 
+// Write the TMEM copies this batch's picture draws sample. It reads the RDRAM
+// bytes the batch's loads read, so it belongs to the native pass's submission
+// and comes before that pass writes RDRAM.
+void Renderer::submit_fb_effect_tmem(Vulkan::CommandBuffer &cmd, const Vulkan::Buffer &native_instances)
+{
+	const bool loads = !stream.tmem_upload_infos.empty();
+	// Without a draw, only words that may still be sampled later need tracking.
+	if (!fb_effects.any_draw && !(loads && (fb_effects.state_valid || fb_effects.tracker.any_live())))
+		return;
+
+	cmd.begin_region("fb-effect-tmem");
+	set_fb_effect_tmem_pipeline(cmd);
+	cmd.set_storage_buffer(0, 0, *rdram, rdram_offset, rdram_size);
+	cmd.set_storage_buffer(0, 1, *fb_effects.state);
+	cmd.set_storage_buffer(0, 2, native_instances);
+	cmd.set_storage_buffer(0, 3, *fb_effects.instances);
+	cmd.set_storage_buffer(0, 4, *upscaling_reference_rdram);
+	cmd.set_storage_buffer(0, 5, *upscaling_multisampled_rdram);
+	auto *uploads = cmd.allocate_typed_constant_data<UploadInfo>(1, 0, std::max<size_t>(stream.tmem_upload_infos.size(), 1));
+	std::copy(stream.tmem_upload_infos.begin(), stream.tmem_upload_infos.end(), uploads);
+
+	struct Push
+	{
+		int32_t num_uploads, state_valid, instance0_sampled;
+	} push;
+	push.num_uploads = int32_t(stream.tmem_upload_infos.size());
+	push.state_valid = fb_effects.state_valid;
+	push.instance0_sampled = fb_effects.instance0_sampled;
+	cmd.push_constants(&push, 0, sizeof(push));
+
+	Vulkan::QueryPoolHandle start_ts, end_ts;
+	if (caps.timestamp >= 2)
+		start_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	cmd.dispatch(2048 / ImplementationConstants::DefaultWorkgroupSize, 1, 1);
+	if (caps.timestamp >= 2)
+	{
+		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+		device->register_time_interval("RDP GPU", std::move(start_ts), std::move(end_ts), "fb-effect-tmem");
+	}
+	cmd.end_region();
+}
+
 void Renderer::submit_span_setup_jobs(Vulkan::CommandBuffer &cmd, bool upscale)
 {
 	cmd.begin_region("span-setup");
@@ -2118,7 +2295,6 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 	cmd.set_storage_buffer(0, 4, *instance.gpu.state_indices.buffer);
 	cmd.set_storage_buffer(0, 5, *instance.gpu.span_info_offsets.buffer);
 	cmd.set_storage_buffer(0, 6, *span_setups);
-	cmd.set_storage_buffer(0, 7, tmem);
 	cmd.set_storage_buffer(0, 8, *instance.gpu.tile_info_state.buffer);
 	// Declared only by the replacement program.
 	cmd.set_storage_buffer(0, 13, *instance.gpu.hires_tile_levels.buffer);
@@ -2174,13 +2350,22 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 
 	uint32_t scale_log2_bit = (upscaling ? Util::trailing_zeroes(caps.upscaling) : 0u) << RASTERIZATION_UPSCALING_LOG2_BIT_OFFSET;
 
-	bool using_hires = false;
+	enum class Program { None, Native, Replacement, FBEffect };
+	Program current = Program::None;
 	for (unsigned i = 0; i < stream.hires_batches.static_cache().size(); i++)
 	{
 		const auto dispatch = stream.hires_batches.dispatch(i, upscaling, caps.force_sync);
-		if (i == 0 || dispatch.replace != using_hires)
+		auto &state = stream.hires_batches.static_cache().data()[i];
+		// A draw that also samples a replacement takes the picture's native texels.
+		const Program program = dispatch.replace ? Program::Replacement :
+		                        upscaling && (state.texture_fmt & detail::FB_EFFECT_STATE_BIT) ? Program::FBEffect :
+		                        Program::Native;
+		if (program != current)
 		{
-			if (dispatch.replace)
+			cmd.set_storage_buffer(0, 7, program == Program::FBEffect ? *fb_effects.instances : tmem);
+			if (program == Program::FBEffect)
+				cmd.set_program(fb_effects.rasterizer.program);
+			else if (program == Program::Replacement)
 			{
 				cmd.set_program(hires_rasterizer.program);
 				hires.bind(cmd);
@@ -2197,14 +2382,13 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 				cmd.set_program(shader_bank->rasterizer);
 #endif
 			}
-			using_hires = dispatch.replace;
+			current = program;
 		}
 
 		cmd.set_storage_buffer(1, 0, *tile_work_list,
 		                       i * sizeof(TileRasterWork) * caps.max_num_tile_instances,
 		                       sizeof(TileRasterWork) * caps.max_num_tile_instances);
 
-		auto &state = stream.hires_batches.static_cache().data()[i];
 		cmd.set_specialization_constant(2, state.flags | RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT | scale_log2_bit);
 		cmd.set_specialization_constant(3, state.combiner[0].rgb);
 		cmd.set_specialization_constant(4, state.combiner[0].alpha);
@@ -2213,7 +2397,7 @@ void Renderer::submit_rasterization(Vulkan::CommandBuffer &cmd, Vulkan::Buffer &
 
 		cmd.set_specialization_constant(7, state.dither |
 		                                   (state.texture_size << 8u) |
-		                                   (state.texture_fmt << 16u) |
+		                                   ((state.texture_fmt & ~detail::FB_EFFECT_STATE_BIT) << 16u) |
 		                                   (dispatch.replace ? detail::hires_filter_specialization(hires_filter) : 0u));
 		cmd.set_specialization_constant_mask(0xff);
 
@@ -2687,6 +2871,9 @@ void Renderer::submit_render_pass(Vulkan::CommandBuffer &cmd)
 	            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
 	            (!caps.ubershader ? VK_ACCESS_INDIRECT_COMMAND_READ_BIT : 0));
 
+	if (fb_effects.supported)
+		submit_fb_effect_tmem(cmd, need_tmem_upload ? *tmem_instances : *tmem);
+
 	if (need_render_pass && !caps.ubershader)
 	{
 		submit_rasterization(cmd, need_tmem_upload ? *tmem_instances : *tmem, false);
@@ -2920,6 +3107,9 @@ void Renderer::reset_context()
 	fb.depth_write_pending = false;
 
 	stream.tmem_upload_infos.clear();
+	fb_effects.any_draw = false;
+	fb_effects.instance0_sampled = false;
+	fb_effects.state_valid = fb_effects.tracker.any_live();
 }
 
 void Renderer::begin_new_context()
@@ -3535,6 +3725,14 @@ void Renderer::flush_queues(const PictureDraw *picture)
 
 	submit_render_pass_end(*stream.cmd);
 
+	if (fb_effects.supported && upscaled_pass)
+	{
+		if (fb.depth_write_pending)
+			fb_effects.tracker.add_target(fb.depth_addr, get_byte_size_for_bound_depth_framebuffer(), TextureSize::Bpp16);
+		fb_effects.tracker.add_target(fb.addr, get_byte_size_for_bound_color_framebuffer(),
+		                              fb.fmt == FBFormat::RGBA8888 ? TextureSize::Bpp32 : TextureSize::Bpp16);
+	}
+
 	begin_new_context();
 	if (presentation_only_pass)
 		submit_to_queue();
@@ -4046,6 +4244,8 @@ void Renderer::load_tile_iteration(uint32_t tile, const LoadTileInfo &info, uint
 
 	upload.inv_tmem_stride_words = 1.0f / float(upload.tmem_stride_words);
 	hires.tmem_load(tile, info, tmem_offset, upload.tmem_offset, upload.vram_width);
+	if (fb_effects.supported)
+		upload.fb_effect = track_fb_effect_load(upload, meta.stride);
 
 	stream.tmem_upload_infos.push_back(upload);
 	if (stream.tmem_upload_infos.size() + 1 >= Limits::MaxTMEMInstances)

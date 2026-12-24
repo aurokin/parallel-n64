@@ -1,6 +1,6 @@
 # ADR-0028: One machine, two outputs: technical strategy
 
-- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12, 2026-12-16, 2026-12-22 and 2026-12-23
+- Status: Proposed (draft for review; nothing here is implemented); amended 2026-12-12, 2026-12-16, 2026-12-22, 2026-12-23 and 2026-12-24
 - Date: 2026-12-11
 
 ## Context
@@ -291,6 +291,16 @@ Do not build it again unless one of these has changed: the copy costs next to
 nothing, or a title is found that needs exact order between RSP and CPU, which
 is a reason of accuracy and not of speed. The prototype was not tested for
 equal machine states, so these figures say nothing about its correctness.
+
+
+## Amendment (2026-12-24): framebuffer effects sample a second TMEM
+
+[ADR-0045](0045-draws-of-the-games-own-picture-sample-its-upscaled-samples.md)
+replaces the mechanism of decision 10. A load no longer has to map to one
+rectangle of the presented framebuffer: the presented pass follows the loads
+into a second TMEM that holds every upscaled sample, and each pixel decides on
+the GPU whether its samples still belong to the native data. The aim, the
+unchanged native pass and the switch with its byte-identical off state stay.
 
 ## Relation to other records
 

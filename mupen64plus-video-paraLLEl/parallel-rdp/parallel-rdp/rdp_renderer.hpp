@@ -26,6 +26,7 @@
 #include "rdp_coverage.hpp"
 #include "rdp_hires.hpp"
 #include "rdp_hires_pass_policy.hpp"
+#include "rdp_fb_effects.hpp"
 #include "rdp_upscaling_fit.hpp"
 #include "device.hpp"
 #include "rdp_common.hpp"
@@ -135,6 +136,8 @@ public:
 	void finish_picture_copy();
 	// Forgets the strips of a picture copy seen so far (HiresPictureCopy).
 	void forget_picture_copy() { picture_copy.forget(); }
+	// TMEM was replaced from outside: its picture texels are native ones now.
+	void forget_fb_effect_tmem();
 	// Running primitive count that offsets every primitive's noise seed. It is
 	// carried in savestates so a loaded state continues the saving run's noise.
 	uint32_t get_base_primitive_index() const { return base_primitive_index; }
@@ -235,6 +238,32 @@ private:
 	};
 	PreparedPipeline hires_rasterizer;
 	PreparedPipeline picture_pipeline;
+
+	// Draws that sample the game's own picture, in the upscaled pass
+	// (ADR-0045). Off at 1x, with the ubershader and with super-sampled
+	// readback, and off for every draw until both programs are built.
+	struct
+	{
+		detail::FBEffectTracker tracker;
+		PreparedPipeline rasterizer;
+		PreparedPipeline tmem_update;
+		Vulkan::BufferHandle instances; // per TMEM instance: native, mask, samples
+		Vulkan::BufferHandle state;     // mask and samples after the last batch
+		bool supported = false;
+		bool requested = false;
+		// The tracker held live words when the batch began, so the batches
+		// before it kept `state` up to date.
+		bool state_valid = false;
+		// Of the current batch.
+		bool any_draw = false;
+		bool instance0_sampled = false;
+	} fb_effects;
+	void init_fb_effects();
+	bool fb_effects_ready();
+	void set_fb_effect_tmem_pipeline(Vulkan::CommandBuffer &cmd) const;
+	bool mark_fb_effect_draw(unsigned tile);
+	int32_t track_fb_effect_load(const UploadInfo &upload, uint32_t tile_stride);
+	void submit_fb_effect_tmem(Vulkan::CommandBuffer &cmd, const Vulkan::Buffer &native_instances);
 	// Compiles what is set on `cmd`, which is then discarded. In the
 	// background, returns false until the pipeline is there.
 	bool prepare_pipeline(PreparedPipeline &prepared, Vulkan::CommandBufferHandle &cmd, bool background);

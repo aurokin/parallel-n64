@@ -4,7 +4,10 @@
 		{
 			"name": "tmem_update",
 			"compute": true,
-			"path": "tmem_update.comp"
+			"path": "tmem_update.comp",
+			"variants": [
+				{ "define": "FB_EFFECT", "count": 2, "resolve": true }
+			]
 		},
 		{
 
@@ -51,7 +54,7 @@
 			"compute": true,
 			"variants": [
 				{ "define": "SMALL_TYPES", "count": 2, "resolve": true },
-				{ "define": "HIRES_REPLACEMENT", "count": 2, "resolve": true }
+				{ "define": "HIRES_REPLACEMENT", "count": 3, "resolve": true }
 			]
 		},
 		{

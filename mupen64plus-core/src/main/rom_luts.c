@@ -379,6 +379,7 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NQ2", 1 }, /* Quake II */
    { "NRS", 1 }, /* Star Wars - Rogue Squadron */
    { "NJF", 1 }, /* Jet Force Gemini / Star Twins */
+   { "NB7", 1 }, /* Banjo-Tooie */
    { "", 0 }, /* End: no title */
 };
 

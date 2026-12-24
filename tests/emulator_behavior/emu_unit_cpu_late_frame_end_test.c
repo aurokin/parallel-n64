@@ -3,8 +3,9 @@
  * away or for ever: one that runs for more than a field without a branch (into
  * memory that was never filled), one that writes Compare before its first
  * branch, an interrupt that its handler, without a branch, never clears, and
- * one that takes every VI in a delay slot, where a store to MI_INTR_MASK (and
- * once a likely branch not taken) looks at the event queue. */
+ * one whose every VI comes due in a delay slot, where a store to MI_INTR_MASK
+ * (and once a likely branch not taken) looked at the event queue. The store
+ * leaves the event to its branch now. */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -105,8 +106,8 @@ int main(void)
             cpu_harness_run(e, p.words, p.count, CODE);
          }
          ok = frames == 3 && count >= TWO_FIELDS && count < SOON;
-         if (i == 4) /* the handler ran, and once from the slot (Cause.BD) */
-            ok = ok && cpu_harness_gpr(S0) >= 2 && in_slot;
+         if (i == 4) /* the handler ran, and never from the slot (Cause.BD): that lost the branch */
+            ok = ok && cpu_harness_gpr(S0) >= 2 && !in_slot;
          printf("%u frames by Count %08x%s\n", frames, count, ok ? "" : "  FAIL");
          failures += !ok;
       }

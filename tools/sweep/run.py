@@ -318,18 +318,41 @@ def passing_runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
     return runs
 
 
-def reference_verdicts(directory: Path) -> dict[tuple[str, str], str]:
-    """The latest verdict of every run in an earlier sweep, by (ROM sha256, input hash)."""
-    latest: dict[tuple[str, str], tuple[str, str]] = {}
+def reference_records(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    """The latest run of every ROM in an earlier sweep, by (ROM sha256, input hash)."""
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
     for path in directory.glob("runs/*/record.json"):
         try:
             record = json.loads(path.read_text())
         except (OSError, json.JSONDecodeError):
             continue
         key = (record["rom_sha256"], record["input_hash"])
-        if key not in latest or record["ended"] > latest[key][0]:
-            latest[key] = (record["ended"], record["verdict"])
-    return {key: verdict for key, (_, verdict) in latest.items()}
+        if key not in latest or record["ended"] > latest[key]["ended"]:
+            latest[key] = record
+    return latest
+
+
+def gate_failure(record: dict[str, Any], reference: dict[str, Any] | None) -> str | None:
+    """Why --gate rejects a run, or None when it passes or fails just as its reference did.
+
+    A title that waits at a menu is `frozen` in both sweeps; one that hangs at
+    boot has the same verdict but another sub-class, or stands still more than
+    one capture earlier. One capture is the spread between two good runs.
+    """
+    def name(run: dict[str, Any]) -> str:
+        return run["verdict"] + (f" ({run['sub_class']})" if run["sub_class"] else "")
+
+    if record["verdict"] == "pass":
+        return None
+    if reference is None:
+        return name(record)
+    if name(record) != name(reference):
+        return f"{name(record)}; the reference: {name(reference)}"
+    frames = [capture["frame"] for capture in reference["captures"]]
+    still, expected = record["static_from_frame"], reference["static_from_frame"]
+    if still in frames and expected in frames and frames.index(expected) - frames.index(still) > 1:
+        return f"{name(record)} from frame {still}; the reference from frame {expected}"
+    return None
 
 
 def write_contact(run_dir: Path, title: str, plan: dict[str, Any], captures: list[dict[str, Any]]) -> None:
@@ -439,7 +462,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="result directory of an earlier sweep; a run that would pass is `stalled` when "
                              "it stops changing scene well before that sweep's passing run of the same ROM")
     parser.add_argument("--gate", action="store_true",
-                        help="exit 1 unless every ROM's verdict is `pass` or the verdict of its --reference run")
+                        help="exit 1 unless every ROM's run is a `pass` or ends as its --reference run did")
     parser.add_argument("--transport", choices=rs.TRANSPORTS, default="adapter",
                         help="session transport (see tools/regression/README.md); default adapter")
     parser.add_argument("--no-option-check", action="store_true",
@@ -533,14 +556,12 @@ def main(argv: list[str] | None = None) -> int:
     index = json.loads(index_path.read_text()) if index_path.is_file() else {}
     retry = set(args.retry)
     counts = {"skip": 0, "run": 0, "failed": 0}
-    # --gate: a verdict other than pass is acceptable only where the reference
-    # sweep had the same one (a title that waits at a menu is `frozen` in both).
-    accepted = reference_verdicts(args.reference) if args.gate and args.reference is not None else {}
+    accepted = reference_records(args.reference) if args.gate and args.reference is not None else {}
     gated: list[str] = []
 
-    def gate(name: str, rom_sha256: str, input_hash: str, verdict: str) -> None:
-        if verdict != "pass" and accepted.get((rom_sha256, input_hash)) != verdict:
-            gated.append(f"{name}: {verdict}")
+    def gate(name: str, record: dict[str, Any]) -> None:
+        if failure := gate_failure(record, accepted.get((record["rom_sha256"], record["input_hash"]))):
+            gated.append(f"{name}: {failure}")
     for rom in roms:
         if args.limit is not None and counts["run"] >= args.limit:
             break
@@ -557,8 +578,7 @@ def main(argv: list[str] | None = None) -> int:
         action = resume_action(run_dir, retry)
         if action == "skip":
             counts["skip"] += 1
-            gate(rom.name, rom_id["sha256"], input_pattern.digest(pattern),
-                 json.loads((run_dir / "record.json").read_text())["verdict"])
+            gate(rom.name, json.loads((run_dir / "record.json").read_text()))
             continue
         if action in ("rerun", "restart"):
             run_dir.rename(run_dir.with_name(f"{key}.{'previous' if action == 'rerun' else 'incomplete'}-{int(time.time())}"))
@@ -574,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
             counts["failed"] += 1
             continue
         counts["run"] += 1
-        gate(rom.name, rom_id["sha256"], record["input_hash"], record["verdict"])
+        gate(rom.name, record)
         options_gate = record["options"]["gate"] or {}
         if options_gate.get("status") == "fail":
             print(f"[sweep] {rom.name}: options gate failed: {options_gate['detail']}", file=sys.stderr)
@@ -589,7 +609,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.gate:
         for line in gated:
             print(f"[sweep] gate: {line}", file=sys.stderr)
-        print(f"[sweep] gate: {len(gated)} verdicts are neither pass nor the reference's verdict")
+        print(f"[sweep] gate: {len(gated)} runs neither pass nor end as the reference's did")
     return 1 if counts["failed"] or (args.gate and gated) else 0
 
 

@@ -104,8 +104,9 @@ DYNAFLAGS += -DWIN32
 endif
 
 ### DYNAREC ###
-# AArch64's new_dynarec is the only dynamic recompiler. The other hosts run the
-# block JIT (below) or the cached interpreter.
+# AArch64's new_dynarec is the only dynamic recompiler, and only Android builds
+# it (jni/Android.mk). The other hosts run the block JIT (below) or the cached
+# interpreter.
 ifdef WITH_DYNAREC
 ifneq ($(WITH_DYNAREC), aarch64)
 $(error only AArch64 has a dynamic recompiler; build without WITH_DYNAREC=$(WITH_DYNAREC))

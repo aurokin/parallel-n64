@@ -1,7 +1,7 @@
 /* The default CPU engine, as a build's flags choose it (r4300/bjit/bjit.h).
  * Built once per flag set the core's Makefile gives a platform:
- * BJIT_NATIVE_BACKEND on x86-64 Linux and Windows, with NEW_DYNAREC on
- * AArch64 Linux, NEW_DYNAREC alone on Android arm64-v8a, neither on the rest
+ * BJIT_NATIVE_BACKEND on x86-64 Linux and Windows and AArch64 Linux,
+ * NEW_DYNAREC alone on Android arm64-v8a, neither on the rest
  * (i686, armv7). EXPECT_DEFAULT names the engine that build must default to.
  *
  * The frontend offers the CPU option's default value (core_options.h), and

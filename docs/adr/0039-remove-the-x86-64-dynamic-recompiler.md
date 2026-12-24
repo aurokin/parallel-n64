@@ -61,3 +61,12 @@ block JIT does not.
   that ran on it now run on the interpreters and the block JIT.
 - `new_dynarec` can go once the block JIT is built for Android and has run on a
   device there.
+
+## Amendment: ARM Linux without `new_dynarec` (2026-12-24)
+
+AArch64 Linux no longer builds `new_dynarec`. On a real ARM processor it crashed
+in 56 of 522 runs of the public CPU and RDP test ROMs (261 ROMs at both speeds)
+and gave wrong DADD and divide results in 10 more. The block JIT, the default
+there, ended all 522 in the same state, RDRAM and picture as the pure
+interpreter and as x86-64. A stored `dynamic_recompiler` setting runs the block
+JIT (decision 3).

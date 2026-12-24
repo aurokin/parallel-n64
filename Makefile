@@ -51,12 +51,6 @@ ifeq (,$(ARCH))
    ARCH = $(shell uname -m)
 endif
 
-# Target Dynarec: AArch64 only (Makefile.common).
-WITH_DYNAREC =
-ifeq ($(ARCH), aarch64)
-   WITH_DYNAREC = aarch64
-endif
-
 # x86 builds require SSE2: CXD4's vector paths and the FPU's host rounding
 # (fpu_ops.c) use it.
 ifeq ($(ARCH), $(filter $(ARCH), i386 i686 x86_64))
@@ -112,7 +106,6 @@ else ifneq (,$(findstring osx,$(platform)))
    PLATCFLAGS += -DHAVE_POSIX_MEMALIGN
 
    ifeq ($(shell uname -p),arm)
-	WITH_DYNAREC = 
 	CFLAGS += -DDONT_WANT_ARM_OPTIMIZATIONS
    endif
 
@@ -124,7 +117,6 @@ else ifneq (,$(findstring osx,$(platform)))
 		LDFLAGS  += $(TARGET_RULE)
 
        ifeq ($(arch),arm)
-	WITH_DYNAREC = 
 	CFLAGS += -DDONT_WANT_ARM_OPTIMIZATIONS
        endif
    endif

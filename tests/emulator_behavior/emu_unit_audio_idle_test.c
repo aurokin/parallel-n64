@@ -52,6 +52,8 @@ static size_t frontend(const int16_t *data, size_t frames)
 }
 retro_audio_sample_batch_t audio_batch_cb = frontend;
 
+static size_t refuses(const int16_t *data, size_t frames) { (void)data; (void)frames; return 0; }
+
 enum { NTSC_CLOCK = 48681812, RATE = 32000 };
 
 static void start(enum audio_idle_mode mode)
@@ -155,6 +157,23 @@ int main(void)
    assert(received > at);
    assert(memcmp(ram_before, ram, sizeof(ram)) == 0);
    assert(memcmp(&dev_before, &g_dev, sizeof(g_dev)) == 0);
+
+   /* RDRAM is only read: a buffer played twice is the same both times. The
+    * backend used to exchange its channels in place. */
+   start(AUDIO_IDLE_OFF);
+   hand_over(2048, 8000, -4000);
+   memcpy(ram_before, ram, sizeof(ram));
+   push_audio_samples_via_libretro(&g_dev.ai, ram, 2048 * 4);
+   assert(memcmp(ram_before, ram, sizeof(ram)) == 0);
+   assert(abs(last(0, 0) - 8000) < 16 && abs(last(0, 1) + 4000) < 16);
+
+   /* Any rate leaves room for input, and a frontend that takes nothing does
+    * not hold the core. */
+   set_audio_format_via_libretro(&g_dev.ai, 0, 16);
+   push_audio_samples_via_libretro(&g_dev.ai, ram, 2048 * 4);
+   audio_batch_cb = refuses;
+   push_audio_samples_via_libretro(&g_dev.ai, ram, 2048 * 4);
+   audio_batch_cb = frontend;
 
    deinit_audio_libretro();
    printf("ok\n");

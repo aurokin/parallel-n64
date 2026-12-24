@@ -35,8 +35,6 @@ static void push(void* opaque, const void* data, size_t size)
     assert(handed >= (unsigned char*)ram);
     assert(handed + size <= (unsigned char*)(ram + 64));
     assert(size != 0 && size % 4 == 0);
-    /* The real backend writes a whole four-byte frame at each iteration. */
-    memset((void*)data, 0x5a, size);
 }
 
 /* Audio handed over from RDRAM the RDP is still writing waits for it: the
@@ -52,6 +50,10 @@ static void push_copy(void* opaque, const void* data, size_t size)
     (void)opaque; (void)size;
     memcpy(&handed_first, data, 4);
 }
+
+static unsigned int format_rate;
+static void format(void* opaque, unsigned int frequency, unsigned int bits)
+{ (void)opaque; (void)bits; format_rate = frequency; }
 
 static void check_span(struct ai_controller* ai, uint32_t addr, uint32_t length,
         uint32_t unread, size_t expected, int poll)
@@ -101,12 +103,32 @@ int main(void)
     poweron_ai(&ai);
     write_ai_regs(&ai, AI_DRAM_ADDR_REG * 4, 0xa0000027, ~0u);
     write_ai_regs(&ai, AI_LEN_REG * 4, 0xfffc001f, ~0u);
-    assert(ai.fifo[0].address == 0x20 && ai.fifo[0].length == 0xfffc0018u);
-    /* The register keeps the written value: DMA duration (CPU-visible timing) reads it. */
-    assert(ai.regs[AI_LEN_REG] == 0xfffc001f);
+    /* The length register holds 18 bits, the lower three always zero. */
+    assert(ai.fifo[0].address == 0x20 && ai.fifo[0].length == 0x18u);
+    assert(ai.regs[AI_LEN_REG] == 0x18u);
     write_ai_regs(&ai, AI_DRAM_ADDR_REG * 4, 0xa000003f, ~0u);
     write_ai_regs(&ai, AI_LEN_REG * 4, 0xffffffff, ~0u);
-    assert(ai.fifo[1].address == 0x38 && ai.fifo[1].length == 0xfffffff8u);
+    assert(ai.fifo[1].address == 0x38 && ai.fifo[1].length == 0x3fff8u);
+
+    /* AI_DACRATE holds 14 bits. What a game or a loaded state has above them
+     * reaches no division: 0xffffffff made the period zero. */
+    {
+        static const uint32_t written[] = { 0xffffffffu, 0x7fffffffu, 0x3fffu, 0xffffc5f0u };
+        static const unsigned int rate[] = { 48681812 / 16384, 48681812 / 16384, 48681812 / 16384, 48681812 / 1521 };
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            init_ai(&ai, NULL, format, push, NULL, &ri, &vi, 0);
+            poweron_ai(&ai);
+            write_ai_regs(&ai, AI_DACRATE_REG * 4, written[i], ~0u);
+            write_ai_regs(&ai, AI_LEN_REG * 4, 32, ~0u);
+            assert(format_rate == rate[i] && ai.fifo[0].duration != 0);
+            format_rate = 0;
+            ai.regs[AI_DACRATE_REG] = written[i];
+            ai_format_after_load(&ai);
+            assert(format_rate == rate[i]);
+        }
+        init_ai(&ai, NULL, NULL, push, NULL, &ri, &vi, 0);
+    }
 
     {
         struct ai_controller guarded = {0};

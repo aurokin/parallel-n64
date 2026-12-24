@@ -47,13 +47,10 @@ extern retro_audio_sample_batch_t audio_batch_cb;
 
 static unsigned MAX_AUDIO_FRAMES = 2048;
 
-#define VI_INTR_TIME 500000
-
-/* Read header for type definition */
+/* The slowest DAC rate a 14-bit AI_DACRATE gives is 2,968 Hz (MPAL). A lower
+ * one would leave no room for a single input frame in the output buffers. */
+enum { MIN_GUEST_RATE = 2000 };
 static int GameFreq = 33600;
-static unsigned CountsPerSecond;
-static unsigned BytesPerSecond;
-static unsigned CountsPerByte;
 
 static const retro_resampler_t *resampler;
 static void *resampler_audio_data;
@@ -124,36 +121,15 @@ static void set_idle_decay(void)
    idle_decay = (float)exp(-1.0 / (GameFreq * 0.003));
 }
 
-static void aiDacrateChanged(void *user_data, unsigned int frequency, unsigned int bits)
-{
-   GameFreq        = frequency;
-   BytesPerSecond  = frequency * 4;
-   CountsPerSecond = VI_INTR_TIME * 60 /* TODO/FIXME - dehardcode */;
-   CountsPerByte   = CountsPerSecond / BytesPerSecond;
-   set_idle_decay();
-   audio_record('R', frequency, bits, NULL, 0);
-
-#if 0
-   printf("CountsPerByte: %d, GameFreq: %d\n", CountsPerByte, GameFreq);
-#endif
-}
-
-/* A fully compliant implementation is not really possible with just the zilmar spec.
- * We assume bits == 16 (assumption compatible with audio-sdl plugin implementation)
- */
+/* The AI plays 16-bit samples whatever AI_BITRATE holds: the register only
+ * sets the serial clock to the DAC. */
 void set_audio_format_via_libretro(void* user_data,
       unsigned int frequency, unsigned int bits)
 {
-   struct ai_controller* ai = (struct ai_controller*)user_data;
-   uint32_t saved_ai_dacrate = ai->regs[AI_DACRATE_REG];
-
-   /* notify plugin of the new frequency (can't do the same for bits) */
-   ai->regs[AI_DACRATE_REG] = ai->vi->clock / frequency - 1;
-
-   aiDacrateChanged(user_data, frequency, bits);
-
-   /* restore original registers values */
-   ai->regs[AI_DACRATE_REG] = saved_ai_dacrate;
+   (void)user_data;
+   GameFreq = frequency > MIN_GUEST_RATE ? (int)frequency : MIN_GUEST_RATE;
+   set_idle_decay();
+   audio_record('R', (uint32_t)GameFreq, bits, NULL, 0);
 }
 
 /* The most guest frames one pass through the resampler takes. */
@@ -185,6 +161,9 @@ static void resample_and_send(size_t frames)
    while (data.output_frames)
    {
       size_t ret          = audio_batch_cb(out, data.output_frames);
+      /* A frontend that takes nothing would be asked for ever. */
+      if (ret == 0 || ret > data.output_frames)
+         break;
       if (count_delivery) { accepted += ret; short_writes += (ret < data.output_frames); }
       data.output_frames -= ret;
       out                += ret * 2;

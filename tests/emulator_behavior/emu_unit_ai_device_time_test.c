@@ -40,7 +40,9 @@ static struct ai_controller ai;
 static struct ri_controller ri;
 static struct vi_controller vi;
 static void format(void* opaque, unsigned int frequency, unsigned int bits) { (void)opaque; (void)frequency; (void)bits; }
-static void push(void* opaque, const void* data, size_t size) { (void)opaque; (void)data; (void)size; }
+static uint32_t pushed_at;
+static void push(void* opaque, const void* data, size_t size)
+{ (void)opaque; (void)size; pushed_at = (uint32_t)((const unsigned char*)data - (const unsigned char*)ram); }
 
 static void write_reg(unsigned reg, uint32_t value) { write_ai_regs(&ai, reg * 4, value, ~0u); }
 static uint32_t read_reg(unsigned reg)
@@ -85,8 +87,51 @@ static void power_on(unsigned device_time)
     now = mclock_from_count(5000);
 }
 
+/* A producer that does what libultra's osAiSetNextBuffer does: a buffer that
+ * follows one ending on an 8 KiB boundary is programmed 8 KiB too low. The
+ * samples it meant must play, across an idle AI and a zero-length buffer. */
+static void check_carry(unsigned device_time)
+{
+    static const uint32_t meant[] = { 0x1000, 0x6000, 0x5000, 0xa000, 0x9000 };
+    int low = 0;
+    power_on(device_time);
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        queue(meant[i] - (low ? 0x2000 : 0), 0x1000);
+        low = ((meant[i] + 0x1000) & 0x1fff) == 0;
+        if (i == 2)
+        {
+            /* Nothing was sampled, so the carry still waits. */
+            finish(0);
+            assert(pushed_at == meant[i]);
+            queue(0x40, 0);
+            assert(ai.fifo[0].address == 0x40);
+        }
+        finish(0);
+        assert(pushed_at == meant[i]);
+    }
+    /* Back to back, the waiting buffer gets it when it takes over. */
+    power_on(device_time);
+    queue(0x1c00, 0x400);
+    queue(0x2000, 0x100);
+    finish(0);
+    assert(ai.fifo[0].address == 0x4000);
+    finish(0);
+    assert(pushed_at == 0x4000 && !ai.carry);
+    /* A title with a fixed address plays from it whatever it programmed. */
+    power_on(device_time);
+    ai.fixed_audio_pos = !device_time;
+    queue(0x1c00, 0x400);
+    queue(device_time ? 0x2000 : 0x5000, 0x400);
+    finish(0);
+    assert(ai.fifo[0].address == (device_time ? 0x4000 : 0x1c00));
+    finish(0);
+}
+
 int main(void)
 {
+    check_carry(0);
+    check_carry(1);
     power_on(1);
 
     /* A length write to the idle AI starts the DMA and raises the interrupt.

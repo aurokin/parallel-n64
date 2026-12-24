@@ -86,7 +86,7 @@ struct ai_controller
     * next, in 1/video-clock units. */
    unsigned int remainder;
    /* The last buffer ended on an 8 KiB boundary: the next one starts 8 KiB
-    * further on (the address counter's carry arrives a sample late). */
+    * further on (take_carry). Used with and without device time. */
    unsigned int carry;
 };
 

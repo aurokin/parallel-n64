@@ -105,6 +105,19 @@ class SyntheticRuns(unittest.TestCase):
         # Dark stretches that end on a picture stay a pass.
         self.assertEqual(self.classify(synthetic(list("abcdefgh"), blank=PLAN["captures"][:6]))["verdict"], "pass")
 
+    def test_a_stop_on_black_is_not_a_pass(self):
+        # Top Gear Rally 2, December 24: black from field 2435, but only the last four captures.
+        def run(blank, **pictures):
+            observation = synthetic(list("abcdkkkk"), blank=blank)
+            observation["pictures"] = {"count": 2096, "fields": 4800, "last": 2435, "longest": 225, **pictures}
+            result = self.classify(observation)
+            return result["verdict"], result["sub_class"]
+        black = PLAN["captures"][4:]
+        self.assertEqual(run(black), ("blank", "stopped-black"))
+        self.assertEqual(run(black, last=4600), ("pass", None))         # black only just now: loading
+        self.assertEqual(run([]), ("pass", None))                       # still, but at a menu
+        self.assertEqual(run(black, count=0, last=0), ("pass", None))   # the core cannot count this game
+
     def test_one_picture_with_local_motion_is_frozen(self):
         def thumb(level, ripple=0):
             return bytes([level] * 180 + [(level + ripple) % 256] * 12).hex()

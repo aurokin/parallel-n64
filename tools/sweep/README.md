@@ -124,7 +124,7 @@ reached every planned frame and has every planned capture.
 | `pass` | Complete, clean exit, not blank, not frozen. | |
 | `frozen` | Complete and clean, and either the last `frozen_min_captures` captures (default 5 of 8, so frames 2400–4800) show one unchanging picture (byte-identical, or no channel of any pixel more than one level apart, which is what the VI's dither filter does to a still screen), or every capture shows the last capture's picture apart from local motion (16x12 grayscale thumbnails within a mean difference of 4 levels). `static_from_frame` is where that unchanging tail starts. | `static-from-start` (every capture the same), `advanced-then-static` or `near-static` (one picture throughout, with something small still moving) |
 | `stalled` | Only with `--reference`. Complete, clean and otherwise a pass, but the reference run changed scene at least three more times after this run's last scene change. Consecutive captures show different scenes when their thumbnails differ by a mean of more than 6 levels. The record lists `scene_change_frames` and `missed_scene_change_frames`. | `behind-reference` |
-| `blank` | Complete and clean, and every capture is blank (at most three colours, or at least 99.5% of pixels with max RGB ≤ 8), or at least `frozen_min_captures` captures are blank and the last one is. | none, or `mostly-blank` |
+| `blank` | Complete and clean, and every capture is blank (at most three colours, or at least 99.5% of pixels with max RGB ≤ 8), or at least `frozen_min_captures` captures are blank and the last one is, or the last one is and the core logged no new picture in the last 300 fields. | none, `mostly-blank` or `stopped-black` |
 | `quit-fail` | Complete, but the frontend did not quit cleanly. `screen` keeps the visual class (`pass`, `frozen`, `blank`). | `quit-timeout`, `stop-failed` or `orphan-reaped` |
 | `hang` | The session stopped making progress before completing. | `step` (stepping stopped), `unresponsive` (another command timed out while the frontend was alive) or `ttl` (session TTL expired) |
 | `crash` | The frontend exited before completing. | |
@@ -141,6 +141,11 @@ moving water for the whole run, and BattleTanx: Global Assault black apart from
 an intro card at two captures. In that sweep's 220 runs no other run met
 either rule. A run that changes screens and then waits at a menu with
 something moving (a cursor, a background swirl) is still a `pass`.
+
+`stopped-black` comes from the December 24 library sweep, where Top Gear Rally 2
+and Jangou Simulation Mahjong Dou 64 went black halfway, never showed another
+picture and passed. No other of its 409 titles meets the rule. It needs the core's
+`Pictures:` line, which releases up to 0.2.0 do not log.
 
 `stalled` exists because a pass says only that pictures kept changing. On
 December 11 a Conker's Bad Fur Day intro stopped for good at frame 1,420

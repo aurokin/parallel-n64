@@ -88,6 +88,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   longer gets extra frames.
 - **Rumble with RetroArch's Run-Ahead** lasts as long as the game wants. Until now every
   frame switched it off again. A savestate made during a rumble goes on rumbling.
+- **Onegai Monsters** shows its cutscenes whole. Parts of them were black or full of
+  wrong blocks.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.

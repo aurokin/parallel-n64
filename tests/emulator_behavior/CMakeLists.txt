@@ -1077,6 +1077,11 @@ target_include_directories(emu_unit_x_range_test PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_features(emu_unit_x_range_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.x_range COMMAND emu_unit_x_range_test)
 
+add_executable(emu_unit_tile_binning_left_edge_lavapipe_test emu_unit_tile_binning_left_edge_lavapipe_test.cpp)
+target_link_libraries(emu_unit_tile_binning_left_edge_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.tile_binning_left_edge_lavapipe COMMAND emu_unit_tile_binning_left_edge_lavapipe_test)
+set_tests_properties(emu.unit.tile_binning_left_edge_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 add_executable(emu_unit_upscaling_fit_test emu_unit_upscaling_fit_test.cpp)
 target_include_directories(emu_unit_upscaling_fit_test PRIVATE "${CMAKE_SOURCE_DIR}")
 target_compile_features(emu_unit_upscaling_fit_test PRIVATE cxx_std_17)

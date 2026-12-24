@@ -822,6 +822,36 @@ parallel-n64 fixed it in `54329e41c` by flushing after as many states as fit
 in one binding and lowering the upscaling factor where buffers do not fit.
 Here, the split keeps the flush points.
 
+### Triangles entering from the left were binned across the whole screen
+
+Status: resolved, December 24, 2026.
+
+Onegai Monsters (Japan) draws its cutscenes at 640x480. Large parts of them were
+black or showed 8x8 blocks of other surfaces, at every factor (reported against
+ares as issue 139, which uses the same renderer).
+
+Tile binning computes an edge's X position in 64 bits to notice overflow
+(`madd_32_64` in `shaders/binning.h`). It added the edge's start position as an
+unsigned number. For an edge that starts left of the screen and crosses into
+it, the high word came out one too large, the position counted as an overflow
+and the triangle was binned across the whole scissor on the lines behind the
+crossing. The CPU counts the real extent to decide when a batch is full, so a
+batch could need more tile instances than the list has room for (32,768 at 1x).
+In a recorded cutscene frame one batch asked for 39,161 where 3,220 were right.
+Work past the end of the list is lost.
+
+Fix: the start position joins the sum with its sign, and the overflow test
+compares the high word with the low word's sign. The old test let a position from
+2^31 to 2^32 pass as a point left of the screen. The binned area is now close to
+what the CPU counts: a triangle wholly beside the scissor area still takes tiles
+in the column at its border, where the CPU counts none. The CPU's reserve of one
+full screen of tiles covers that. Where the list did not overflow the picture is
+the same, because the extra tiles held no coverage.
+`emu.unit.tile_binning_left_edge_lavapipe` draws two fans of such triangles as one
+batch and as one batch each and compares the pictures, and at 1x draws an edge
+that really overflows. Upstream parallel-rdp
+(`1cecd042`) has the same line.
+
 ### Exceptions dropped pending interrupts (Conker deadlock)
 
 Status: resolved, October 20, 2026.

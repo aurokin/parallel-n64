@@ -50,7 +50,10 @@ ivec4 madd_32_64(ivec4 a, int b, int c, out ivec4 hi_bits)
 	imulExtended(a, ivec4(b), hi, lo);
 	uvec4 carry;
 	lo = ivec4(uaddCarry(lo, uvec4(c), carry));
-	hi += ivec4(carry);
+	// c joins the 64-bit sum with its sign. Without it, an edge that starts left of
+	// the screen and crosses into it looked like an overflow, and the primitive was
+	// binned across the whole scissor.
+	hi += ivec4(carry) + (c >> 31);
 	hi_bits = hi;
 	return lo;
 }
@@ -72,10 +75,11 @@ ivec2 interpolate_xs(TriangleSetup setup, ivec4 ys, bool flip, int scaling)
 	xl_hi = mix(xl_hi, xm_hi, lessThan(ys, ivec4(scaling * setup.ym)));
 
 	// Handle overflow scenarios. Saturate 64-bit signed to 32-bit signed without 64-bit math.
-	xh = mix(xh, ivec4(0x7fffffff), greaterThan(xh_hi, ivec4(0)));
-	xh = mix(xh, ivec4(-0x80000000), lessThan(xh_hi, ivec4(-1)));
-	xl = mix(xl, ivec4(0x7fffffff), greaterThan(xl_hi, ivec4(0)));
-	xl = mix(xl, ivec4(-0x80000000), lessThan(xl_hi, ivec4(-1)));
+	// The value fits when the high word is the low word's sign.
+	xh = mix(xh, ivec4(0x7fffffff), greaterThan(xh_hi, xh >> 31));
+	xh = mix(xh, ivec4(-0x80000000), lessThan(xh_hi, xh >> 31));
+	xl = mix(xl, ivec4(0x7fffffff), greaterThan(xl_hi, xl >> 31));
+	xl = mix(xl, ivec4(-0x80000000), lessThan(xl_hi, xl >> 31));
 
 	ivec4 xh_shifted = quantize_x(xh);
 	ivec4 xl_shifted = quantize_x(xl);

@@ -281,7 +281,7 @@ static void forget_state(void)
    clear_pipeline();
    for (i = 0; i < DCACHE_LINES; ++i)
       cm.dtag[i] = CPU_TIME_DTAG(0, 0);
-   cm.itlb[0] = cm.itlb[1] = cm.fetch_vpn = UINT32_MAX;
+   cm.itlb[0] = cm.itlb[1] = cm.fetch_vpn = cm.fetch_other = UINT32_MAX;
    memset(cm.data_pages, 0xFF, sizeof(cm.data_pages));
    for (i = 0; i < CPU_TIME_MAPPED_PAGES; ++i)
       cm.pages[i].vpn = UINT32_MAX;
@@ -655,6 +655,10 @@ static void fetch_new_line(uint32_t pc)
       }
       else
          cm.itlb_oldest = cm.itlb[0] == vpn;
+      if (cm.fetch_generation != tlb_mapping_generation)
+         cm.fetch_vpn = cm.fetch_other = UINT32_MAX;
+      if (cm.fetch_vpn != vpn)
+         cm.fetch_other = cm.fetch_vpn;   /* the two pages used last are the two it holds */
       cm.fetch_vpn = cached ? vpn : UINT32_MAX;
       cm.fetch_generation = tlb_mapping_generation;
    }
@@ -1210,21 +1214,41 @@ int cpu_time_fetch_line(uint32_t pc)
    return cm.fetch.valid && cm.fetch.cached;
 }
 
-int cpu_time_enter(uint32_t pc, uint32_t op)
+/* Whether a fetch from the page of `pc` is known to be cached and to take no
+ * micro-TLB refill, as fetch_new_line() would find: unmapped, or one of the
+ * two pages of fetch_vpn and fetch_other, which then change places. */
+static int fetch_page_held(uint32_t pc)
 {
-   struct cpu_time_op d;
+   const uint32_t vpn = pc >> 12;
 
-   skipped_slot(pc);
-   if (!cpu_time_fetch_line(pc))
+   if ((pc & UINT32_C(0xC0000000)) == UINT32_C(0x80000000))
+      return 1;
+   if (cm.fetch_generation != tlb_mapping_generation)
       return 0;
-   cpu_time_decode(op, &d);
-   charge(CT_B_LOAD_INTERLOCK, cpu_time_interlock(&cm.pipe, &d));
-   if ((cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE) && (d.flags & (CPU_TIME_OP_LOAD | CPU_TIME_OP_STORE)))
+   if (cm.fetch_vpn != vpn)
+   {
+      if (cm.fetch_other != vpn)
+         return 0;
+      cm.fetch_other = cm.fetch_vpn;
+      cm.fetch_vpn = vpn;
+      cm.itlb_oldest = cm.itlb[0] == vpn;
+   }
+   return 1;
+}
+
+int cpu_time_enter(uint32_t pc, uint32_t op, const struct cpu_time_op *decoded, uint32_t itag)
+{
+   skipped_slot(pc);
+   /* A hit needs no lookup; the block names the line itself once it matters. */
+   if ((cm.itag[(pc >> 5) & (ICACHE_LINES - 1)] != itag || !fetch_page_held(pc)) && !cpu_time_fetch_line(pc))
+      return 0;
+   charge(CT_B_LOAD_INTERLOCK, cpu_time_interlock(&cm.pipe, decoded));
+   if ((cm.pipe.flags & CPU_TIME_PIPE_CACHED_STORE) && (decoded->flags & (CPU_TIME_OP_LOAD | CPU_TIME_OP_STORE)))
    {
       const uint32_t vaddr = (uint32_t)reg[(op >> 21) & 31] + (uint32_t)(int32_t)(int16_t)op;
       uint32_t paddr;
       int cached, mapped;
-      if (translate(vaddr, (d.flags & CPU_TIME_OP_STORE) != 0, &paddr, &cached, &mapped) && cached)
+      if (translate(vaddr, (decoded->flags & CPU_TIME_OP_STORE) != 0, &paddr, &cached, &mapped) && cached)
          charge(CT_B_STORE_BUSY, COST(store_busy));
    }
    clear_pipeline();

@@ -7,6 +7,8 @@
 
 #include <stdint.h>
 
+#include "r4300/cpu_time_private.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -88,10 +90,10 @@ struct bjit_insn
     * bjit.c, plan_costs, says what each part assumes. */
    uint8_t cost_flags;    /* BJIT_COST_* */
    uint8_t index;         /* its place in the block */
-   int8_t gpr_load, fpr_load, fpu_result;   /* what it leaves in the pipeline (struct cpu_time_pipe) */
    uint32_t cost_before;  /* cycles of the instructions before it in the block */
    uint32_t cost;         /* its own */
    uint32_t itag;         /* the I-cache tag its line has when it hits */
+   struct cpu_time_op model;   /* cpu_time_decode(op) */
 };
 
 /* Not the block's first instruction, and the first of its I-cache line. */

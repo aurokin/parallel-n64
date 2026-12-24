@@ -596,9 +596,10 @@ static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
       if (i == count - 1 && insn->may_store)
          flags |= BJIT_COST_MARK;
       insn->cost_flags = (uint8_t)flags;
-      insn->gpr_load = pipe.gpr_load = op.gpr_load;
-      insn->fpr_load = pipe.fpr_load = op.fpr_load;
-      insn->fpu_result = pipe.fpu_result = op.fpu_result;
+      insn->model = op;
+      pipe.gpr_load = op.gpr_load;
+      pipe.fpr_load = op.fpr_load;
+      pipe.fpu_result = op.fpu_result;
       total += insn->cost;
    }
 }
@@ -975,9 +976,9 @@ static void cost_sync(const struct bjit_insn *insn)
          s->now += cpu_time_settings.cost[CPU_TIME_P_store_busy];   /* cost_resume, cost_data */
       s->now += insn->cost_before;
       cpu_time_totals.instructions += insn->index;
-      s->pipe.gpr_load = before->gpr_load;
-      s->pipe.fpr_load = before->fpr_load;
-      s->pipe.fpu_result = before->fpu_result;
+      s->pipe.gpr_load = before->model.gpr_load;
+      s->pipe.fpr_load = before->model.fpr_load;
+      s->pipe.fpu_result = before->model.fpu_result;
       if (!(before->cost_flags & BJIT_COST_MARK))
          s->pipe.flags = before->cost_flags & BJIT_COST_LIKELY ? CPU_TIME_PIPE_LIKELY : 0;
       s->pipe.pc = before->addr;
@@ -1015,7 +1016,7 @@ static int cost_resume(const struct bjit_insn *insn)
 
 static int cost_enter(const struct bjit_insn *insn)
 {
-   if (cpu_time_enter(insn->addr, insn->op))
+   if (cpu_time_enter(insn->addr, insn->op, &insn->model, insn->itag))
       return 1;
    fetch_is_uncached = 1;
    return 0;

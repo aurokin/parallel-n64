@@ -125,8 +125,10 @@ struct cpu_time_state
    unsigned itlb_oldest;
    /* The page of the last mapped fetch lookup, when it was cached, and the
     * TLB generation it was looked up in. While both still hold, another
-    * lookup in that page would find it cached and change nothing. */
-   uint32_t fetch_vpn, fetch_generation;
+    * lookup in that page would find it cached and change nothing.
+    * fetch_other is the page looked up before it, on the same terms: the
+    * instruction micro-TLB's other entry. UINT32_MAX: none. */
+   uint32_t fetch_vpn, fetch_other, fetch_generation;
    /* Virtual pages that data accesses found mapped and cached, each at its
     * number modulo the size, UINT32_MAX for none: good while the TLB's
     * mappings are those of data_generation. */
@@ -150,18 +152,19 @@ extern struct cpu_time_state cpu_time_state;
 /* The pieces of cpu_time_instruction() that a block cannot settle when it is
  * compiled. The caller brings `now` up to date around each.
  *
- * cpu_time_enter: everything the instruction at `pc` is charged before its
- * base cycle and its own latency, for a block that starts there: a nullified
- * slot, the fetch, the interlocks and a busy data cache. The pipeline is
- * left clean. Returns zero, with only the slot and the fetch charged, if the
- * instruction is fetched uncached.
+ * cpu_time_enter: everything the instruction `op` at `pc` is charged before
+ * its base cycle and its own latency, for a block that starts there: a
+ * nullified slot, the fetch, the interlocks and a busy data cache. The
+ * pipeline is left clean. `itag` is what cpu_time_code_line gave for the line,
+ * `decoded` what cpu_time_decode gives for `op`. Returns zero, with only the
+ * slot and the fetch charged, if the instruction is fetched uncached.
  * cpu_time_fetch: the fetch alone. Returns whether the line is cached.
  * cpu_time_access: the load or store `op`, which will succeed, given
  * pipe.flags as the instruction before it left them. Returns whether it was
  * a store into the data cache.
  * cpu_time_charge_fpu: a COP1 arithmetic instruction's latency.
  * cpu_time_code_line: whether code at `pc` is cached now, and its itag. */
-int cpu_time_enter(uint32_t pc, uint32_t op);
+int cpu_time_enter(uint32_t pc, uint32_t op, const struct cpu_time_op *decoded, uint32_t itag);
 int cpu_time_fetch_line(uint32_t pc);
 int cpu_time_access(uint32_t vaddr, uint32_t op, int store, int dword);
 void cpu_time_charge_fpu(uint32_t op);

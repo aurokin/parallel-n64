@@ -570,7 +570,7 @@ private:
     * not written again; a store has left its own mark. */
    void cost_state_after(const bjit_insn &last)
    {
-      const uint32_t word = CPU_TIME_PIPE_WORD(last.gpr_load, last.fpr_load, last.fpu_result,
+      const uint32_t word = CPU_TIME_PIPE_WORD(last.model.gpr_load, last.model.fpr_load, last.model.fpu_result,
             last.cost_flags & BJIT_COST_LIKELY ? CPU_TIME_PIPE_LIKELY : 0);
       if (!(last.cost_flags & BJIT_COST_MARK)
             && (word != CPU_TIME_PIPE_CLEAN || (last.cost_flags & BJIT_COST_FLAGS_DIRTY)))

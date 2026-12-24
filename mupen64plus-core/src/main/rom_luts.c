@@ -375,6 +375,7 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
  * sound keep their length. N64 speed keeps the charges of the tables above
  * (main_init). An ID covers every retail region and revision of a title. */
 static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
+   { "NPD", 1 }, /* Perfect Dark */
    { "", 0 }, /* End: no title */
 };
 

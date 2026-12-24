@@ -306,12 +306,33 @@ uint32_t resolve_data_address(uint64_t vaddr, uint32_t align_mask, int store)
       return vaddr ? (uint32_t)vaddr : (uint32_t)physical | UINT32_C(0x80000000);
    }
 
-   if ((vaddr & align_mask) || !cp0_addressing_is_64bit(status) || !wide_address_exists(vaddr, status))
+   if (!cp0_addressing_is_64bit(status) && !(vaddr & UINT32_C(0x80000000)))
+   {
+      /* A wide address whose low half lies in the mapped lower 2 GiB. Kernel
+       * and supervisor mode look all of it up; user mode looks up the low half
+       * and keeps some of the upper bits only in BadVAddr (Accu64 2244 and
+       * 2245, on a console). */
+      const int user = !(status & (CP0_STATUS_EXL | CP0_STATUS_ERL))
+         && (status & CP0_STATUS_MODE_MASK) != CP0_STATUS_MODE_K && (status & CP0_STATUS_MODE_MASK) != CP0_STATUS_MODE_S;
+      const uint64_t looked_up = user ? (uint32_t)vaddr : vaddr;
+      const enum tlb_result result = (vaddr & align_mask) ? TLB_NO_ENTRY : tlb_find(looked_up, store, &physical);
+      if (result != TLB_FOUND)
+      {
+         if (vaddr & align_mask)
+            address_error_exception(looked_up, store);
+         else
+            tlb_exception(looked_up, store, result);
+         if (user)
+            g_cp0_regs_hi[CP0_BADVADDR_REG] = (uint32_t)(vaddr >> 32) & UINT32_C(0x3FFFFF00);
+         return 0;
+      }
+   }
+   else if ((vaddr & align_mask) || !cp0_addressing_is_64bit(status) || !wide_address_exists(vaddr, status))
    {
       address_error_exception(vaddr, store);
       return 0;
    }
-   if ((vaddr >> 62) != 2)
+   else if ((vaddr >> 62) != 2)
    {
       const enum tlb_result result = tlb_find(vaddr, store, &physical);
       if (result != TLB_FOUND)

@@ -2,7 +2,12 @@
  * sign-extended 32-bit one is looked up whole: the TLB compares its region and
  * all 27 bits of VPN2, a miss goes to the XTLB vector at 0x80, and an address
  * in no segment raises an address error (VR4300 User's Manual, "Memory
- * Management System"; n64-systemtest tlb64). */
+ * Management System"; n64-systemtest tlb64).
+ *
+ * With 32-bit addresses such an address still reaches the TLB when bit 31 is
+ * clear: kernel mode looks all of it up, user mode its low half only (Accu64
+ * 2244 and 2245, on a console). With bit 31 set it is an address error
+ * (n64-systemtest "LW with address not sign extended"). */
 #include <stdio.h>
 
 #include "support/cpu_harness.h"
@@ -31,7 +36,7 @@ static uint32_t dmfc0(unsigned rt, unsigned rd) { return (0x10u << 26) | (1u << 
 /* Runs `access` with T0 = `vaddr` and one global entry for WIDE's page. An
  * exception leaves its vector's number in S1 and its Cause and BadVAddr in S2
  * and S3. */
-static void run(enum cpu_engine engine, uint64_t vaddr, uint32_t access)
+static void run_in(enum cpu_engine engine, uint32_t status, uint64_t vaddr, uint32_t access)
 {
    static const uint16_t vectors[] = { 0x000, 0x080, 0x180 };
    const uint32_t data[] = { 0x11223344, 0x55667788 };
@@ -59,7 +64,7 @@ static void run(enum cpu_engine engine, uint64_t vaddr, uint32_t access)
    emit(&p, mips_mtc0(R0, CP0_PAGEMASK_REG));
    emit(&p, mips_mtc0(R0, CP0_INDEX_REG));
    emit(&p, mips_tlbwi());
-   emit_li(&p, T3, STATUS | CP0_STATUS_KX);
+   emit_li(&p, T3, status);
    emit(&p, mips_mtc0(T3, CP0_STATUS_REG));
    emit(&p, mips_nop());
    emit(&p, mips_nop());
@@ -68,13 +73,23 @@ static void run(enum cpu_engine engine, uint64_t vaddr, uint32_t access)
    check(engine, "program stopped", cpu_harness_run(engine, p.words, p.count, 0x1000), 1);
 }
 
+static void run(enum cpu_engine engine, uint64_t vaddr, uint32_t access)
+{
+   run_in(engine, STATUS | CP0_STATUS_KX, vaddr, access);
+}
+
+static void faulted(enum cpu_engine engine, const char *what, unsigned vector, unsigned code, uint64_t badvaddr)
+{
+   check(engine, what, cpu_harness_gpr(S1), vector);
+   check(engine, what, (cpu_harness_gpr(S2) >> 2) & 31, code);
+   check(engine, what, cpu_harness_gpr(S3), badvaddr);
+}
+
 static void faults(enum cpu_engine engine, const char *what, uint64_t vaddr, uint32_t access,
                    unsigned vector, unsigned code)
 {
    run(engine, vaddr, access);
-   check(engine, what, cpu_harness_gpr(S1), vector);
-   check(engine, what, (cpu_harness_gpr(S2) >> 2) & 31, code);
-   check(engine, what, cpu_harness_gpr(S3), vaddr);
+   faulted(engine, what, vector, code, vaddr);
 }
 
 /* A subroutine fetched through the entry, by the low 32 bits, which are all PC
@@ -160,6 +175,18 @@ int main(void)
       faults(e, "another region", WIDE | UINT64_C(0x4000000000000000), mips_lw(S0, 0, T0), XTLB, TLBL);
       faults(e, "store without an entry", WIDE + 0x10000000, mips_sw(S0, 0, T0), XTLB, TLBS);
       faults(e, "past the 40 bits of a region", UINT64_C(0x0000010000000000), mips_lw(S0, 0, T0), GENERAL, ADEL);
+
+      run_in(e, STATUS, WIDE, mips_lw(S0, 4, T0));
+      check(e, "32-bit kernel, LW through the entry", cpu_harness_gpr(S0), 0x55667788);
+      check(e, "32-bit kernel, LW through the entry, exception", cpu_harness_gpr(S1), 0);
+      run_in(e, STATUS, WIDE + 0x10000000, mips_lw(S0, 0, T0));
+      faulted(e, "32-bit kernel, no entry", REFILL, TLBL, WIDE + 0x10000000);
+      run_in(e, STATUS, UINT64_C(0x80100000), mips_lw(S0, 0, T0));
+      faulted(e, "32-bit kernel, bit 31 set", GENERAL, ADEL, UINT64_C(0x80100000));
+      /* The program stays in kseg0; the core does not refuse that to user mode. */
+      run_in(e, STATUS | CP0_STATUS_MODE_U, WIDE | UINT64_C(0xF000010000000000), mips_lw(S0, 0, T0));
+      faulted(e, "32-bit user, the entry is not the low half's", REFILL, TLBL, UINT64_C(0x3000010034400000));
+
       call_through_wide_entry(e);
       wide_entry_comes_and_goes(e);
    }

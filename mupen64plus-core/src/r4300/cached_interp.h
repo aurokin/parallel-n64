@@ -41,6 +41,7 @@ void jump_to_func(void);
 
 void invalidate_cached_interp_code(uint32_t address, size_t size);
 void code_store_hit(uint32_t page);
+void code_dma_done(void);
 
 /* Jumps to the given address. This is for the cached interpreter. */
 #define jump_to(a) { jump_to_address = a; jump_to_func(); }

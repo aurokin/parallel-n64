@@ -158,6 +158,14 @@ static int writew(writefn write_word, void *opaque, uint32_t address, uint32_t v
    return write_word(opaque, address, value, ~0U);
 }
 
+/* For the registers of a device that writes memory by DMA. */
+static void write_dma_regs(writefn write_word, void *opaque, uint32_t address, uint32_t value)
+{
+   writew(write_word, opaque, address, value);
+   if (r4300emu == CORE_INTERPRETER)
+      code_dma_done();
+}
+
 static int writed(writefn write_word, void *opaque, uint32_t address, uint64_t value)
 {
    int result;
@@ -615,22 +623,22 @@ static void read_rspregd(void)
 
 static void write_rspreg(void)
 {
-    writew(write_rsp_regs, &g_dev.sp, address, cpu_word);
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, cpu_word);
 }
 
 static void write_rspregb(void)
 {
-    writew(write_rsp_regs, &g_dev.sp, address, bus_word(address, 1));
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, bus_word(address, 1));
 }
 
 static void write_rspregh(void)
 {
-    writew(write_rsp_regs, &g_dev.sp, address, bus_word(address, 2));
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, bus_word(address, 2));
 }
 
 static void write_rspregd(void)
 {
-    writew(write_rsp_regs, &g_dev.sp, address, (uint32_t)(cpu_dword >> 32));
+    write_dma_regs(write_rsp_regs, &g_dev.sp, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -902,22 +910,22 @@ static void read_pid(void)
 
 static void write_pi(void)
 {
-    writew(write_pi_regs, &g_dev.pi, address, cpu_word);
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, cpu_word);
 }
 
 static void write_pib(void)
 {
-    writew(write_pi_regs, &g_dev.pi, address, bus_word(address, 1));
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, bus_word(address, 1));
 }
 
 static void write_pih(void)
 {
-    writew(write_pi_regs, &g_dev.pi, address, bus_word(address, 2));
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, bus_word(address, 2));
 }
 
 static void write_pid(void)
 {
-    writew(write_pi_regs, &g_dev.pi, address, (uint32_t)(cpu_dword >> 32));
+    write_dma_regs(write_pi_regs, &g_dev.pi, address, (uint32_t)(cpu_dword >> 32));
 }
 
 
@@ -984,22 +992,22 @@ static void read_sid(void)
 
 static void write_si(void)
 {
-    writew(write_si_regs, &g_dev.si, address, cpu_word);
+    write_dma_regs(write_si_regs, &g_dev.si, address, cpu_word);
 }
 
 static void write_sib(void)
 {
-    writew(write_si_regs, &g_dev.si, address, bus_word(address, 1));
+    write_dma_regs(write_si_regs, &g_dev.si, address, bus_word(address, 1));
 }
 
 static void write_sih(void)
 {
-    writew(write_si_regs, &g_dev.si, address, bus_word(address, 2));
+    write_dma_regs(write_si_regs, &g_dev.si, address, bus_word(address, 2));
 }
 
 static void write_sid(void)
 {
-    writew(write_si_regs, &g_dev.si, address, (uint32_t)(cpu_dword >> 32));
+    write_dma_regs(write_si_regs, &g_dev.si, address, (uint32_t)(cpu_dword >> 32));
 }
 
 static void read_pi_flashram_status(void)

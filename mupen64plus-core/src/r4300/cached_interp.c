@@ -78,8 +78,14 @@ uint32_t jump_to_address;
 static int idle_over_page_end(uint32_t target)
 {
    const uint32_t addr = PC->addr;
-   return target == addr && (addr & 0xFFF) == 0xFFC && (addr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)
-      && (addr & UINT32_C(0x0FFFFFFF)) != UINT32_C(0x0FFFFFFC) && *fast_mem_access(addr + 4) == 0;
+   const uint32_t *slot;
+   if (target != addr || (addr & 0xFFF) != 0xFFC)
+      return 0;
+   if ((addr & UINT32_C(0xC0000000)) == UINT32_C(0x80000000)
+         ? (addr & UINT32_C(0x0FFFFFFF)) == UINT32_C(0x0FFFFFFC) : !tlb_LUT_r[(addr + 4) >> 12])
+      return 0;
+   slot = fast_mem_access(addr + 4);
+   return slot && *slot == 0;
 }
 
 /* Skips the turns of an idle loop up to the next event, or returns 0. */
@@ -299,6 +305,20 @@ void code_store_hit(uint32_t page)
    {
       jump_to(PC->addr);
    }
+}
+
+/* A register store may have started a DMA, or an RSP task that made one, over
+ * the block being executed. Its page, or for a mapped one the kseg0 page of
+ * its frame, is then marked invalid. */
+void code_dma_done(void)
+{
+   uint32_t page, frame;
+   if (actual == NULL)
+      return;
+   page = actual->start >> 12;
+   frame = code_frame(page);
+   if (invalid_code[page] || (frame != UINT32_MAX && invalid_code[0x80000 | frame]))
+      code_store_hit(page);
 }
 
 #define CHECK_MEMORY() \

@@ -11,7 +11,8 @@
  * first is not code, so only a check of both words sees it), and code running
  * across a kseg0 page end (falling through, or a branch in the last word
  * whose delay slot is in the next page) is patched in the next page from
- * another page between two calls. */
+ * another page between two calls. An MI repeat store and an SP DMA write more
+ * than the stored word: they change the instructions ahead of them too. */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -117,6 +118,38 @@ static void straight_line(struct mips_program *p, uint32_t segment, enum store_k
    address = segment | (CODE + 4 * (uint32_t)target);
    p->words[li] = mips_lui(V1, (uint16_t)(address >> 16));
    p->words[li + 1] = mips_ori(V1, V1, (uint16_t)address);
+}
+
+/* The word after the next ones is written by a store in the MI's repeat mode
+ * that starts four words before it, or by an SP DMA. */
+static void write_ahead(struct mips_program *p, int dma)
+{
+   const size_t target = 24;
+   const uint32_t address = CODE + 4 * (uint32_t)target;
+   p->count = 0;
+   emit_li(p, A1, NEW_INSN);
+   if (dma) {
+      emit(p, mips_lui(V0, 0xA400));
+      emit(p, mips_sw(A1, 0, V0));
+      emit(p, mips_sw(A1, 4, V0));
+      emit(p, mips_lui(V0, 0xA404));
+      emit(p, mips_sw(R0, 0, V0));                          /* SP_MEM_ADDR */
+      emit_li(p, V1, address);
+      emit(p, mips_sw(V1, 4, V0));                          /* SP_DRAM_ADDR */
+      emit(p, mips_addiu(V1, R0, 7));
+      emit(p, mips_sw(V1, 12, V0));                         /* SP_WR_LEN */
+   } else {
+      emit_li(p, V1, 0xA0000000u | (address - 16));
+      emit(p, mips_lui(V0, 0xA430));
+      emit(p, mips_ori(A0, R0, 0x100 | 23));                /* MI_MODE: repeat 24 bytes */
+      emit(p, mips_sw(A0, 0, V0));
+      emit(p, mips_sw(A1, 0, V1));
+   }
+   while (p->count < target)
+      emit(p, mips_nop());
+   emit(p, OLD_INSN);
+   emit(p, mips_nop());
+   emit_stop(p);
 }
 
 /* The store sits in the delay slot of an in-page branch; taken, the branch
@@ -257,6 +290,10 @@ int main(void)
       }
       straight_line(&p, 0xA0000000u, ST_SW, 0);
       expect_t1(e, "uncached store to the next word", &p, 0x2222);
+      write_ahead(&p, 0);
+      expect_t1(e, "MI repeat store over the words ahead", &p, 0x2222);
+      write_ahead(&p, 1);
+      expect_t1(e, "SP DMA over the words ahead", &p, 0x2222);
       store_in_delay_slot(&p, 0xA0000000u, 1);
       expect_t1(e, "uncached store in a delay slot, branch taken to it", &p, 0x2222);
       store_in_delay_slot(&p, 0x80000000u, 1);

@@ -16,9 +16,9 @@
  * that address goes past them, so the handler starts with garbage in its
  * registers. GCC 13 does that, for Windows and with -fPIC, and Clang on x86.
  *
- * GCC merges most of these jumps into a few shared ones. That costs nothing
- * measurable: with -fno-crossjumping, which keeps one per handler, GCC 11 ran
- * recorded tasks no faster.
+ * GCC merges most of these jumps into a few shared ones. With
+ * -fno-crossjumping, which keeps one per handler, recorded tasks ran no faster
+ * with GCC 11, and 6% faster with GCC 13.
  *
  * Only the 26 most executed handlers are direct targets (94% of RSP
  * instructions in F3D, F3DEX, F3DZEX and audio tasks); the others go through

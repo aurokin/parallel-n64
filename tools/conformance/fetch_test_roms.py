@@ -77,8 +77,9 @@ def fetch_suite(name: str, suite: dict, tests: list[dict], dest: Path) -> int:
     if not pending:
         return 0
     if fetch["kind"] == "github-raw":
-        base = f"https://raw.githubusercontent.com/{fetch['repo']}/{fetch['commit']}/"
         for test in pending:
+            # A test can name an older commit of its suite: the one its reference belongs to.
+            base = f"https://raw.githubusercontent.com/{fetch['repo']}/{test.get('commit', fetch['commit'])}/"
             for path, sha in files(test):
                 if not staged(dest / name / path, sha):
                     store(dest / name / path, download(base + urllib.request.quote(path)), sha)

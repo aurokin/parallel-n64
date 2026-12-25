@@ -949,6 +949,13 @@ target_link_libraries(emu_unit_vi_dither_filter_lavapipe_test PRIVATE emu_parall
 add_test(NAME emu.unit.vi_dither_filter_lavapipe COMMAND emu_unit_vi_dither_filter_lavapipe_test)
 set_tests_properties(emu.unit.vi_dither_filter_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
+# LOD_FRACTION as a combiner input in 1-cycle mode, with texture LOD off and on,
+# on lavapipe only. Skips without lavapipe.
+add_executable(emu_unit_one_cycle_lod_fraction_lavapipe_test emu_unit_one_cycle_lod_fraction_lavapipe_test.cpp)
+target_link_libraries(emu_unit_one_cycle_lod_fraction_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.one_cycle_lod_fraction_lavapipe COMMAND emu_unit_one_cycle_lod_fraction_lavapipe_test)
+set_tests_properties(emu.unit.one_cycle_lod_fraction_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
 # VI scanout reuse through the real VI: every step's image with reuse equals
 # the image without it, and reuse is taken exactly when expected. Lavapipe
 # only; skips without it.

@@ -145,6 +145,9 @@ speed. None stopped there that did not also stop in 0.2.0.
   so in 0.2.0. At full speed it runs.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
+- **Mario Kart 64**: races with 4 players, and D.K.'s Jungle Parkway with 2 or more
+  players, run about one and a half times too fast at full speed. Set **Game Speed** to
+  N64 speed for those races. This was measured in the USA version.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Without one, which is the default, it runs.

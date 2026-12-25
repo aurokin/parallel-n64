@@ -25,6 +25,12 @@ draft release with the archives, their checksums and
 [`NOTES.md`](../tools/release/NOTES.md). It never publishes: the owner reviews
 the draft and publishes it by hand.
 
+Before any long test of a draft, start its Windows core with several games at
+full and at N64 speed; Wine will do. That core has only the CXD4 RSP, which
+Linux on x86-64 uses at full speed only when chosen, and CI builds the Windows
+core without running a game. A 0.4.0 draft crashed there within a second of the
+start while every Linux test passed.
+
 The version is one line, in
 [`libretro/core_version.h`](../libretro/core_version.h). The core reports it
 with its commit, and the workflow's version must be the same with a `v` in

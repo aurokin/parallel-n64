@@ -181,6 +181,8 @@ static void hires_message_once(HiresMessage event, const char *text)
 	if (hires_messages_sent & (1u << event))
 		return;
 	hires_messages_sent |= 1u << event;
+	// A report comes with the log, not with what was on the screen.
+	log_cb(event == PackLoaded || event == PackIndexing ? RETRO_LOG_INFO : RETRO_LOG_WARN, "%s\n", text);
 	show_message(text);
 }
 

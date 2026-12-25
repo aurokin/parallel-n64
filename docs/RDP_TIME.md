@@ -159,6 +159,16 @@ RDP-Timing-Tests; the column has sm64-lightning's figures, a second source, wher
 gives one. Its images were in banks of their own. sm64-lightning's source times lines
 in 2-cycle mode too, but its notes do not give the result.
 
+For lines in 2-cycle mode there is only a price **fitted by others, not measured**.
+The author of those notes has an emulator whose RDP model is fitted to the same
+console tests, within 5.8% on average
+([cen64 fork](https://github.com/lulebo/cen64), revision 5863bcd90, `PROFILING.md`,
+"Calibration"). The rectangles, put through that model, give a fixed part of 14.5
+cycles without depth, 54.0 with depth compared and updated and 73.2 with the colour
+read too in 1-cycle mode, and 14.6, 56.4 and 75.5 in 2-cycle mode. It has one line
+price for both modes, so a difference between them would only show as a worse fit, and
+the error of each test is not published.
+
 No price was changed for this table. Two things keep it from being a correction yet:
 
 - Most lines of the games that seem too fast are in 2-cycle mode. In Diddy Kong Racing's

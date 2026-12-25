@@ -407,7 +407,7 @@ static void state_round_trip(void)
     assert(g_dev.dp.time.next_sync && g_dev.dp.time.open);
     rdp_time_save(&g_dev.dp.time, payload);
     memset(&restored, 0xff, sizeof restored);
-    rdp_time_load_state(&restored, payload);
+    rdp_time_load_state(&restored, master_clock_now(), payload);
     rdp_time_save(&restored, again);
     assert(!memcmp(payload, again, sizeof payload));
     assert(!memcmp(&restored.registers, &g_dev.dp.time.registers, sizeof restored.registers));
@@ -415,7 +415,7 @@ static void state_round_trip(void)
     assert(restored.busy_until == g_dev.dp.time.busy_until && restored.next_sync == g_dev.dp.time.next_sync);
     assert(restored.sync_until && restored.sync_until == g_dev.dp.time.sync_until);
     assert(restored.work && restored.work == g_dev.dp.time.work && restored.exposed == g_dev.dp.time.exposed);
-    rdp_time_load_state(&restored, NULL);
+    rdp_time_load_state(&restored, master_clock_now(), NULL);
     assert(!restored.busy_until && !restored.next_sync && !restored.open);
 }
 
@@ -441,7 +441,7 @@ static void damaged_state(void)
             memset(payload + damage[i].at, damage[i].value, damage[i].bytes);
             if (list) /* no work in progress but what the state still counts */
                 memset(payload + 76, 0, 16);
-            rdp_time_load_state(&g_dev.dp.time, payload);
+            rdp_time_load_state(&g_dev.dp.time, master_clock_now(), payload);
             if (list)
                 rdp_time_list_end();
             rdp_time_bus(&g_dev.dp, 128, 0);
@@ -460,10 +460,49 @@ static void damaged_state(void)
         added = g_dev.dp.time.work - added;
         rdp_time_save(&g_dev.dp.time, payload);
         rdp_time_put64(payload + 76, 0 - added);
-        rdp_time_load_state(&g_dev.dp.time, payload);
+        rdp_time_load_state(&g_dev.dp.time, master_clock_now(), payload);
         submit(frame, 4);
         rdp_time_bus(&g_dev.dp, 128, 0);
         assert(g_dev.dp.time.work);
+    }
+}
+
+/* Nor may the interrupt of a drawing wait for hours: 2^40 is 98 minutes. */
+static void damaged_end(void)
+{
+    static const unsigned times[] = { 32, 40, 48, 68 }; /* busy_until, next_sync, counted, sync_until */
+    unsigned i, sign;
+    for (i = 0; i < 16; i++)
+        for (sign = 0; sign < 2; sign++) {
+            unsigned char payload[RDP_TIME_SAVE_SIZE];
+            const uint64_t wrong = sign ? UINT64_C(1) << 63 : UINT64_C(1) << 40;
+            unsigned k, waits = 0;
+            uint32_t start;
+            reset();
+            submit(frame, 5);
+            submit(frame, 5);
+            rdp_time_save(&g_dev.dp.time, payload);
+            for (k = 0; k < 4; k++)
+                if (i >> k & 1)
+                    rdp_time_put64(payload + times[k], wrong);
+            rdp_time_load_state(&g_dev.dp.time, master_clock_now(), payload);
+            start = g_cp0_regs[CP0_COUNT_REG];
+            while (has_interrupt_event(DP_INT)) {
+                assert(++waits < 8);
+                run_to(DP_INT);
+            }
+            assert(DP_PENDING && !BUSY);
+            /* Count runs at a quarter of the master clock. */
+            assert(g_cp0_regs[CP0_COUNT_REG] - start <= (RDP_TIME_SAVE_FAR >> 2) + 1);
+        }
+    /* The clock itself can be damaged: a drawing that ends soon after a time before zero. */
+    {
+        const mclock_t now = -((mclock_t)1 << 59);
+        unsigned char payload[RDP_TIME_SAVE_SIZE] = { 0 };
+        struct rdp_time loaded;
+        rdp_time_put64(payload + 32, (uint64_t)(now + 300000));
+        rdp_time_load_state(&loaded, now, payload);
+        assert(loaded.busy_until <= now + RDP_TIME_SAVE_FAR && loaded.counted <= loaded.busy_until);
     }
 }
 
@@ -727,6 +766,7 @@ int main(void)
     busy_counters();
     state_round_trip();
     damaged_state();
+    damaged_end();
     a_long_list_takes_its_time();
     title_floor();
     return 0;

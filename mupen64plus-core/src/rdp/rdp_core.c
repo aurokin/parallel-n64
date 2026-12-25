@@ -136,7 +136,7 @@ void poweron_rdp(struct rdp_core* dp)
     dp->dpc_cpu_clock = 0;
     dp->dpc_clock_last_count = r4300_cp0_regs()[CP0_COUNT_REG];
     dp->dpc_clock_phase = 0;
-    rdp_time_load_state(&dp->time, NULL);
+    rdp_time_load_state(&dp->time, 0, NULL);
     poweron_fb(&dp->fb);
 }
 

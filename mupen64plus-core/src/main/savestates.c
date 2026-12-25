@@ -993,7 +993,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
        * progress ends when it did, whatever takes the bus. */
       if (first)
          memcpy(padded, first, RDP_TIME_SAVE_SIZE_1);
-      rdp_time_load_state(&g_dev.dp.time, first ? padded : work);
+      rdp_time_load_state(&g_dev.dp.time, master_clock_now(), first ? padded : work);
    }
    else
       /* Made with drawing in progress, for a session where drawing takes no

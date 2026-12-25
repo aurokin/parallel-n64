@@ -489,9 +489,16 @@ static inline void rdp_time_save(const struct rdp_time *time, unsigned char *pay
    rdp_time_put(payload + 96, time->late);
 }
 
+/* 5.7 seconds in master clock units. For its drawing to end later than that, a
+ * game would have to send more than 850 full screens of the dearest mode
+ * without waiting for one of them. */
+#define RDP_TIME_SAVE_FAR ((mclock_t)1 << 30)
+
 /* payload NULL: a state without the chunk, nothing in progress. */
-static inline void rdp_time_load_state(struct rdp_time *time, const unsigned char *payload)
+static inline void rdp_time_load_state(struct rdp_time *time, mclock_t now, const unsigned char *payload)
 {
+   const mclock_t latest = now + RDP_TIME_SAVE_FAR;
+
    memset(time, 0, sizeof(*time));
    if (!payload)
       return;
@@ -524,6 +531,20 @@ static inline void rdp_time_load_state(struct rdp_time *time, const unsigned cha
       time->exposed = 2 * time->work;
    if (time->cost_exposed > 2 * (uint64_t)time->cost)
       time->cost_exposed = 2 * time->cost;
+   /* Nor may a game wait for minutes for a drawing that a damaged state has end
+    * then. The counters never lag behind by more than the drawing in progress. */
+   if (time->busy_until < 0)
+      time->busy_until = 0;
+   if (time->busy_until > latest)
+      time->busy_until = latest;
+   if (time->sync_until > latest)
+      time->sync_until = latest;
+   if (time->next_sync > latest)
+      time->next_sync = latest;
+   if (time->counted > time->busy_until)
+      time->counted = time->busy_until;
+   if (time->counted < time->busy_until - RDP_TIME_SAVE_FAR)
+      time->counted = time->busy_until - RDP_TIME_SAVE_FAR;
 }
 
 #ifdef __cplusplus

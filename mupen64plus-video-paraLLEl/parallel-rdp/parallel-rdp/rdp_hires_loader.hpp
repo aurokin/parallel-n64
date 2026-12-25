@@ -207,6 +207,8 @@ public:
 		refused_saturated.clear();
 		refused_no_slot.clear();
 		failed_larger.clear();
+		if (capacity)
+			start_workers();
 	}
 
 	HiresLoadPolicy load_policy() const { return policy; }
@@ -316,7 +318,7 @@ public:
 private:
 	Request admit(const Key &key, uint64_t bytes, uint64_t frame, Decode decode, uint32_t smaller_copy)
 	{
-		if (failed.count(key))
+		if (failed.count(key) || workers.empty())
 			return { HiresInvalidSlot, HiresAdmission::LoadFailed, false, false };
 		if (policy == HiresLoadPolicy::Async && pending && bytes > HiresPendingBytesCap - std::min(pending, HiresPendingBytesCap))
 		{
@@ -450,22 +452,35 @@ private:
 		}
 	}
 
+	// Before anything is reserved, as a thread may not be had. Fewer than wanted
+	// will do; without any, admit() turns requests away.
+	void start_workers()
+	{
+		try
+		{
+			workers.reserve(worker_count);
+			while (workers.size() < worker_count)
+			{
+#ifdef PARALLEL_RDP_SHADER_DIR
+				std::shared_ptr<Granite::Global::GlobalManagersHandle> globals(
+					new Granite::Global::GlobalManagersHandle(Granite::Global::create_thread_context()));
+				workers.emplace_back([this, globals]() {
+					Granite::Global::set_thread_context(**globals);
+					globals->reset();
+					work();
+				});
+#else
+				workers.emplace_back([this]() { work(); });
+#endif
+			}
+		}
+		catch (const std::exception &)
+		{
+		}
+	}
+
 	void push_job(uint32_t slot, Decode decode)
 	{
-		while (workers.size() < worker_count)
-		{
-#ifdef PARALLEL_RDP_SHADER_DIR
-			std::shared_ptr<Granite::Global::GlobalManagersHandle> globals(
-				new Granite::Global::GlobalManagersHandle(Granite::Global::create_thread_context()));
-			workers.emplace_back([this, globals]() {
-				Granite::Global::set_thread_context(**globals);
-				globals->reset();
-				work();
-			});
-#else
-			workers.emplace_back([this]() { work(); });
-#endif
-		}
 		Job job;
 		job.decode = std::move(decode);
 		job.slot = slot;

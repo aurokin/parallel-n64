@@ -592,6 +592,10 @@ void test_running_out_of_memory_is_a_failed_decode()
 		rig.pump_until(2, Unlimited, [&]() { return rig.loader.pending_bytes() == 0; }, "both are dealt with");
 		check(rig.status.decode_failures == 1 && rig.loader.resident(next.slot) && rig.loader.residency_policy().resident_bytes == 100,
 		      "one image without memory costs that image only");
+
+		Rig threadless(4, 1000, policy, 0);
+		check(threadless.request(1, 100, 1).slot == HiresInvalidSlot && threadless.loader.idle() &&
+		      threadless.loader.residency_policy().reserved_count == 0, "without a thread to load it nothing is left waiting");
 	}
 }
 

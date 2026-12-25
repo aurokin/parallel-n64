@@ -874,9 +874,17 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.vi.line_until        = 0;
       /* Without device time each frame end is queued a field after next_vi,
        * which a machine with it leaves at its first field. Left there, every
-       * field since power-on would end before the game goes on. */
-      if (!g_dev.vi.device_time && has_interrupt_event(VI_INT))
+       * field since power-on would end before the game goes on. The field's
+       * length, which such a machine never sets either, gives VI_CURRENT and
+       * the time a sound buffer plays. At full speed next_vi is the queued
+       * frame end, and the length stays: the registers may be the next
+       * field's by now. */
+      if (!g_dev.vi.device_time && has_interrupt_event(VI_INT)
+            && g_dev.vi.next_vi != get_event(VI_INT))
+      {
          g_dev.vi.next_vi = get_event(VI_INT);
+         g_dev.vi.delay   = vi_field_count(&g_dev.vi);
+      }
    }
    /* The buffers' own addresses, with or without device time: from
     * AI_DRAM_ADDR alone, a load with two buffers queued would hand over the

@@ -68,6 +68,7 @@ void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { return type == RSP_SLICE_INT && slice_due; }
 unsigned int get_event(int type) { (void)type; return 0; }
+unsigned int vi_field_count(const struct vi_controller* vi) { (void)vi; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { uint32_t type; memcpy(&type, data, 4);
     slice_due = 0;
     if (type == RSP_SLICE_INT) memcpy(&slice_due, data + 4, 4); }

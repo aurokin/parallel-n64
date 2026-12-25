@@ -63,6 +63,7 @@ void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
 unsigned int get_event(int type) { (void)type; return 0; }
+unsigned int vi_field_count(const struct vi_controller* vi) { (void)vi; return 0; }
 int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { assert((unsigned char)data[0] == 0xff); }
 void StateChanged(m64p_core_param param, int value) { (void)param; (void)value; }

@@ -74,6 +74,7 @@ void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
 unsigned int get_event(int type) { (void)type; return 0; }
+unsigned int vi_field_count(const struct vi_controller* vi) { (void)vi; return 0; }
 /* The queue's pending VI and AI events; 0 for none. */
 static mclock_t vi_event, ai_event;
 int scheduled_event_time(int type, mclock_t *time)

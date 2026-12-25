@@ -82,6 +82,7 @@ void vi_restart(struct vi_controller *vi) { (void)vi; }
 
 /* What savestates.c links against, as in emu_unit_savestate_queue_size_test. */
 int pi_finish_io_write(struct pi_controller *pi, uint32_t *latch) { (void)pi; (void)latch; return 0; }
+unsigned int vi_field_count(const struct vi_controller *vi) { (void)vi; return 0; }
 void mi_repeat_mode_changed(struct r4300_core *r4300) { (void)r4300; }
 void ai_format_after_load(struct ai_controller* ai) { (void)ai; }
 void flashram_after_load(struct pi_controller* pi) { (void)pi; }

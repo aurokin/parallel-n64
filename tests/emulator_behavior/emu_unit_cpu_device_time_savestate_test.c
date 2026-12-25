@@ -60,6 +60,7 @@ struct shared {
    int saved_ok, loaded_ok, save_frame;
    int loaded_read_pending, loaded_si_event;
    uint32_t full_speed_count;       /* Count passed in FULL_SPEED_FRAMES */
+   uint32_t full_speed_field;       /* Count a field lasts, right after the load */
    size_t saved_size;
    unsigned char saved[STATE_MAX];
    struct record end[3];
@@ -107,6 +108,7 @@ static void frame_end(void)
    if (role == FULL_SPEED_LOADER && frames == 1) {
       sh->loaded_ok = savestates_load_m64p(sh->saved, sh->saved_size);
       sh->full_speed_count = cpu_harness_cp0(9);
+      sh->full_speed_field = g_dev.vi.delay;
    }
    if (role == FULL_SPEED_LOADER && frames == 1 + FULL_SPEED_FRAMES) {
       sh->full_speed_count = cpu_harness_cp0(9) - sh->full_speed_count;
@@ -286,9 +288,9 @@ int main(void)
       sh->loaded_ok = 0;
       why = run_forked(e, &p, FULL_SPEED_LOADER);
       ok = !why && sh->loaded_ok && sh->full_speed_count > (FULL_SPEED_FRAMES - 1) * FIELD_COUNT &&
-           sh->full_speed_count < (FULL_SPEED_FRAMES + 1) * FIELD_COUNT;
-      printf("%s %-18s loads at full speed: %s, %u Count in %d frames\n", ok ? "ok  " : "FAIL", cpu_engine_names[e],
-             why ? why : "finished", (unsigned)sh->full_speed_count, FULL_SPEED_FRAMES);
+           sh->full_speed_count < (FULL_SPEED_FRAMES + 1) * FIELD_COUNT && sh->full_speed_field == FIELD_COUNT;
+      printf("%s %-18s loads at full speed: %s, %u Count in %d frames, %u a field\n", ok ? "ok  " : "FAIL", cpu_engine_names[e],
+             why ? why : "finished", (unsigned)sh->full_speed_count, FULL_SPEED_FRAMES, (unsigned)sh->full_speed_field);
       failures += !ok;
    }
    return failures ? 1 : 0;

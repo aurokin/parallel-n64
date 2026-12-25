@@ -36,7 +36,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
 - **Mario Kart 64**: races with 4 players no longer run one and a half times too fast at
   full speed. The same was true of D.K.'s Jungle Parkway with 2 or more players, and of
-  Bowser's Castle and Moo Moo Farm with 3.
+  Bowser's Castle and Moo Moo Farm with 3. With four players the race can slow down in
+  the heaviest moments.
 - **Penny Racers** / **Choro Q 64**: races with two or more players no longer run in
   slow motion at full speed. The race clock ran at 55 to 77% of real time, depending on
   the track and the number of players.

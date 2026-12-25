@@ -934,6 +934,10 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          memcpy(padded, first, RDP_TIME_SAVE_SIZE_1);
       rdp_time_load_state(&g_dev.dp.time, first ? padded : work);
    }
+   else
+      /* Made with drawing in progress, for a session where drawing takes no
+       * time: nothing would ever end it. */
+      g_dev.dp.dpc_regs[DPC_STATUS_REG] &= ~(DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY);
    /* Without a PRVI chunk the VI restarts from a fresh renderer's state rather
     * than keeping whatever this process last scanned out. */
    if (savestate_vi_state_set)

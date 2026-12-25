@@ -7,42 +7,26 @@
 #define RSP_CASE(op) rsp_op_##op:
 #if (defined(__x86_64__) || defined(__i386__)) && !defined(__clang__) && \
     !defined(SP_EXECUTE_LOG)
-/* Threaded dispatch. Each handler fetches the next instruction and jumps to
- * its handler itself, so every handler has its own indirect jump and the
- * branch predictor learns which handler follows which. With the one shared
- * dispatch jump it missed most transitions, and how often depended on how the
- * compiler laid out the loop: e8c0e4cc and 0139fbdb cost 9-16% at 1x that way
- * without executing more RSP instructions (final-20261120 ROUND2.md, part B).
+/* Threaded dispatch. Each handler fetches the next instruction itself and jumps
+ * to its handler, instead of going back to the top of the loop.
  *
- * GCC factors every computed goto into one shared jump, so the per-handler
- * jump is an asm goto, which the compiler treats as an ordinary branch to the
- * listed labels; the per-site operand stops identical copies from being
- * merged, and notrack matches GCC's own computed gotos. An asm statement takes
- * at most 30 operands, so only the 26 most executed handlers are direct
- * targets (94% of RSP instructions in F3D, F3DEX, F3DZEX and audio tasks);
- * the others go through rsp_cold, and a decode-cache miss through EX, both of
- * which keep the shared jump. Which handler runs is unchanged.
+ * The jump must be a computed goto. An asm goto to the handlers' labels is
+ * wrong with any compiler: it may load or move registers on the edge from the
+ * asm to a label, in front of the address the label has, and a jump through
+ * that address goes past them, so the handler starts with garbage in its
+ * registers. GCC 13 does that, for Windows and with -fPIC, and Clang on x86.
  *
- * Not for Clang: it moves registers on the edges of an asm goto, in blocks of
- * their own, and a jump through a label's address goes past them, so a handler
- * started with garbage in its registers. */
+ * GCC merges most of these jumps into a few shared ones. That costs nothing
+ * measurable: with -fno-crossjumping, which keeps one per handler, GCC 11 ran
+ * recorded tasks no faster.
+ *
+ * Only the 26 most executed handlers are direct targets (94% of RSP
+ * instructions in F3D, F3DEX, F3DZEX and audio tasks); the others go through
+ * rsp_cold, and a decode-cache miss through EX. Which handler runs is the same
+ * as without threading.
+ *
+ * Clang uses the loop's own jump. */
 #define CXD4_THREADED_DISPATCH
-#ifndef CXD4_SLICE_LOOP
-#define RSP_HOT_LABELS \
-    rsp_op_000, rsp_op_003, rsp_op_004, rsp_op_005, rsp_op_006, rsp_op_007, \
-    rsp_op_010, rsp_op_014, rsp_op_020, rsp_op_022, rsp_op_041, rsp_op_043, \
-    rsp_op_044, rsp_op_053, rsp_op_062, rsp_op_072, \
-    rsp_vector_020, rsp_vector_024, rsp_vector_027, rsp_vector_030, \
-    rsp_vector_031, rsp_vector_032, rsp_vector_033, rsp_vector_034, \
-    rsp_vector_035, rsp_vector_037, rsp_cold, EX
-#define RSP_DISPATCH(target) __asm__ goto ("notrack jmp *%0 # rsp dispatch %1" \
-           : : "r" (target), "i" (__LINE__) : : RSP_HOT_LABELS)
-#else
-/* In sliced code the instruction address is live across dispatch, including
- * branches in delay slots. Let the compiler generate the register moves
- * on every incoming edge to the handler. */
-#define RSP_DISPATCH(target) goto *(target)
-#endif
 #define RSP_NEXT() do { \
         const void *target_; \
         RSP_CHARGE(0, goto RSP_halted_CPU_exit_point); \
@@ -53,8 +37,7 @@
         target_ = decoded->word == inst_word ? decoded->fast : NULL; \
         if (target_ == NULL) \
             target_ = &&EX; \
-        RSP_DISPATCH(target_); \
-        __builtin_unreachable(); \
+        goto *target_; \
     } while (0)
 #else
 #define RSP_NEXT() goto rsp_next_instruction
@@ -400,5 +383,3 @@ RSP_halted_CPU_exit_point:
 
 #undef CXD4_THREADED_DISPATCH
 #undef RSP_OPERAND_PC
-#undef RSP_HOT_LABELS
-#undef RSP_DISPATCH

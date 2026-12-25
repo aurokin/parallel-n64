@@ -170,6 +170,12 @@ stopped there that did not also stop in 0.2.0.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.
+- At N64 speed, **Gauntlet Legends** (USA) can stop: the picture freezes and does not
+  come back. We saw it in one test run; it did not happen at full speed in our tests.
+  The cause is in the game's own code, where two things have to coincide within about a
+  millionth of a second; whether a console can stop there too is not known. If it
+  happens, load a savestate from shortly before: with other button presses the game went
+  on in our tests.
 - At N64 speed, Saikyou Habu Shougi pauses for about 40 seconds on its first start
   with a new Controller Pak, while it works through the pak. The next start takes about
   2 seconds. A console probably pauses too, but none has been measured.

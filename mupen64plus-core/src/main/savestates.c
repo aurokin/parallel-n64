@@ -331,7 +331,7 @@ static size_t accurate_chunk_size(void)
 /* "PRDT": RDP work in progress (rdp/rdp_time.h), written with RDP device time
  * on, after "PRAT". */
 static const char rdp_time_chunk_magic[4] = { 'P', 'R', 'D', 'T' };
-#define RDP_TIME_CHUNK_VERSION 2u
+#define RDP_TIME_CHUNK_VERSION 3u
 
 static size_t rdp_time_chunk_size(void)
 {
@@ -1070,15 +1070,20 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       const unsigned char *work = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, rdp_time_chunk_magic,
                RDP_TIME_CHUNK_VERSION, RDP_TIME_SAVE_SIZE);
-      const unsigned char *first = work || chunks > remaining ? NULL :
+      const unsigned char *second = work || chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, rdp_time_chunk_magic, 2u, RDP_TIME_SAVE_SIZE_2);
+      const unsigned char *first = work || second || chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, rdp_time_chunk_magic, 1u, RDP_TIME_SAVE_SIZE_1);
       unsigned char padded[RDP_TIME_SAVE_SIZE] = { 0 };
 
-      /* Version 1 is the start of version 2. With the rest zero, the work in
-       * progress ends when it did, whatever takes the bus. */
+      /* Each version is the start of the next. With the rest zero, the work in
+       * progress ends when it did, whatever takes the bus; in version 2 whatever
+       * the CPU takes. */
       if (first)
          memcpy(padded, first, RDP_TIME_SAVE_SIZE_1);
-      rdp_time_load_state(&g_dev.dp.time, master_clock_now(), first ? padded : work);
+      else if (second)
+         memcpy(padded, second, RDP_TIME_SAVE_SIZE_2);
+      rdp_time_load_state(&g_dev.dp.time, master_clock_now(), first || second ? padded : work);
    }
    else
       /* Made with drawing in progress, for a session where drawing takes no

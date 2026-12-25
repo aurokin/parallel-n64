@@ -131,6 +131,13 @@ static const uint16_t rdp_bus_exposure[4][2][3][2] = {
      { {  26, 215 }, { 199, 184 }, { 289, 267 } } }
 };
 
+/* The most that short accesses of the CPU cost, in the same terms and for the
+ * prices in ri/rdram_bus.h: a drawing with depth loses no more to one than a
+ * drawing without. Accu64 #1510 (depth and colour read) and CRP1 (no depth), and
+ * sm64-lightning's lab ROM (depth, no colour read). */
+#define RDP_CPU_EXPOSURE            161u
+#define RDP_CPU_EXPOSURE_DEPTH_ONLY 137u
+
 #define RDP_COST_SYNC_PIPE (50u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_TILE (33u * RDP_COST_CYCLE)
 #define RDP_COST_SYNC_LOAD (25u * RDP_COST_CYCLE)
@@ -160,6 +167,8 @@ struct rdp_time
     * longer it would take if someone else held the bus all that time. */
    uint64_t work, exposed;
    uint32_t cost_exposed; /* the same for `cost` */
+   uint64_t exposed_cpu;  /* the same if it is the CPU, a short access at a time */
+   uint32_t cost_exposed_cpu;
    uint32_t cost_exposed_vi; /* the same if it is the VI; 0 between lists, so not saved */
    uint32_t late;       /* delay not yet part of busy_until, below one cycle */
 };
@@ -369,15 +378,12 @@ static inline uint32_t rdp_time_atomic(const struct rdp_time_registers *r, uint3
 /* The doublewords of each triangle command, which the RDP reads one a cycle. */
 static const uint8_t rdp_triangle_words[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
 
-/* How much longer the command that cost `cost` would take if someone else
- * held the bus all that time; `banks` is 0 unless it is the VI. Its own words,
- * lines above the scissor, atomic mode's idle cycles and the syncs do not wait
- * for the bus. */
-static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsigned int banks, const uint32_t *w, uint32_t cost)
+/* The part of `cost` in which the command waits for the bus. Its own words,
+ * lines above the scissor, atomic mode's idle cycles and the syncs do not. */
+static inline uint32_t rdp_time_on_bus(const struct rdp_time_registers *r, const uint32_t *w, uint32_t cost)
 {
    const unsigned int op = (w[0] >> 24) & 63;
    const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
-   const unsigned int depth = ((r->other_modes[1] >> 4) & 1) + ((r->other_modes[1] >> 5) & 1);
    uint32_t idle;
 
    if (op >= 0x08 && op <= 0x0f)
@@ -386,18 +392,46 @@ static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsi
       idle = 2 * RDP_COST_CYCLE;
    else if (op == 0x36)
       idle = RDP_COST_CYCLE;
-   else if (op == 0x33 || op == 0x34) /* loads do nothing but read */
+   else if (op == 0x33 || op == 0x34)
       return cost - RDP_COST_CYCLE;
    else
       return 0;
    if (cost <= idle)
       return 0;
-   if (cycle_type >= 2) /* nor do Fill and Copy but write */
-      return cost - idle;
-   if ((r->other_modes[0] >> 23) & 1)
+   if (cycle_type < 2 && ((r->other_modes[0] >> 23) & 1))
       idle += RDP_COST_ATOMIC;
-   return (uint32_t)((uint64_t)(cost - idle) *
-         rdp_bus_exposure[banks][cycle_type][depth][(r->other_modes[1] >> 6) & 1] / 256);
+   return cost - idle;
+}
+
+/* How much longer that part would take if someone else held the bus all that
+ * time, in 1/256; `banks` is 0 unless it is the VI. */
+static inline uint32_t rdp_time_exposure(const struct rdp_time_registers *r, unsigned int banks, const uint32_t *w)
+{
+   const unsigned int op = (w[0] >> 24) & 63;
+   const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
+   const unsigned int depth = ((r->other_modes[1] >> 4) & 1) + ((r->other_modes[1] >> 5) & 1);
+
+   /* Loads do nothing but read, and Fill and Copy nothing but write. */
+   if (op == 0x33 || op == 0x34 || cycle_type >= 2)
+      return 256;
+   return rdp_bus_exposure[banks][cycle_type][depth][(r->other_modes[1] >> 6) & 1];
+}
+
+static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsigned int banks, const uint32_t *w, uint32_t cost)
+{
+   return (uint32_t)((uint64_t)rdp_time_on_bus(r, w, cost) * rdp_time_exposure(r, banks, w) / 256);
+}
+
+/* The same if it is the CPU. */
+static inline uint32_t rdp_time_exposed_cpu(const struct rdp_time_registers *r, const uint32_t *w, uint32_t cost)
+{
+   const unsigned int op = (w[0] >> 24) & 63;
+   const int depth_only = op != 0x33 && op != 0x34 && !((r->other_modes[0] >> 21) & 1) &&
+      (r->other_modes[1] & 0x30) && !(r->other_modes[1] & 0x40);
+   const uint32_t most = depth_only ? RDP_CPU_EXPOSURE_DEPTH_ONLY : RDP_CPU_EXPOSURE;
+   const uint32_t exposure = rdp_time_exposure(r, 0, w);
+
+   return (uint32_t)((uint64_t)rdp_time_on_bus(r, w, cost) * (exposure < most ? exposure : most) / 256);
 }
 
 /* The cost of one command, given whole, while nobody else uses the bus; keeps
@@ -454,12 +488,13 @@ int rdp_time_finished(struct rdp_core *dp);
 /* An RSP DMA is about to move `length` bytes of one row, to RDRAM if `write`:
  * what the RDP is drawing takes longer. */
 void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write);
-/* The same for anyone who keeps the bus from the RDP for `held` 1/256 RCP
- * cycles from machine time `at` on. */
+/* An access of the CPU keeps the bus from the RDP for `held` 1/256 RCP cycles
+ * from machine time `at` on. */
 void rdp_time_held(struct rdp_core *dp, mclock_t at, uint32_t held);
 
 /* Savestate payload ("PRDT", docs/SAVESTATE_FORMAT.md). */
-#define RDP_TIME_SAVE_SIZE 100u
+#define RDP_TIME_SAVE_SIZE 112u
+#define RDP_TIME_SAVE_SIZE_2 100u /* version 2 */
 #define RDP_TIME_SAVE_SIZE_1 68u /* version 1 */
 
 static inline void rdp_time_put(unsigned char *p, uint32_t v)
@@ -507,6 +542,8 @@ static inline void rdp_time_save(const struct rdp_time *time, unsigned char *pay
    rdp_time_put64(payload + 84, time->exposed);
    rdp_time_put(payload + 92, time->cost_exposed);
    rdp_time_put(payload + 96, time->late);
+   rdp_time_put64(payload + 100, time->exposed_cpu);
+   rdp_time_put(payload + 108, time->cost_exposed_cpu);
 }
 
 /* 5.7 seconds in master clock units. For its drawing to end later than that, a
@@ -542,6 +579,8 @@ static inline void rdp_time_load_state(struct rdp_time *time, mclock_t now, cons
    time->cost_exposed = rdp_time_get(payload + 92);
    time->cost_exposed_vi = 0;
    time->late         = rdp_time_get(payload + 96);
+   time->exposed_cpu  = rdp_time_get64(payload + 100);
+   time->cost_exposed_cpu = rdp_time_get(payload + 108);
    /* rdp_bus_exposure stays below 512/256, so work is never exposed twice over.
     * A damaged state can hold more, or exposed work of no length, by which
     * rdp_time_held would divide; and work that would soon wrap to none. */
@@ -551,6 +590,10 @@ static inline void rdp_time_load_state(struct rdp_time *time, mclock_t now, cons
       time->exposed = 2 * time->work;
    if (time->cost_exposed > 2 * (uint64_t)time->cost)
       time->cost_exposed = 2 * time->cost;
+   if (time->exposed_cpu > time->exposed)
+      time->exposed_cpu = time->exposed;
+   if (time->cost_exposed_cpu > time->cost_exposed)
+      time->cost_exposed_cpu = time->cost_exposed;
    /* Nor may a game wait for minutes for a drawing that a damaged state has end
     * then. The counters never lag behind by more than the drawing in progress. */
    if (time->busy_until < 0)

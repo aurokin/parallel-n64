@@ -93,12 +93,13 @@ static void rdp_time_start_work(struct rdp_core *dp)
    if (time->busy_until < now)
    {
       time->busy_until = time->counted = now;
-      time->work = time->exposed = 0;
+      time->work = time->exposed = time->exposed_cpu = 0;
       time->late = 0;
    }
    time->work += time->cost;
    time->exposed += time->cost_exposed;
-   time->cost_exposed = time->cost_exposed_vi = 0;
+   time->exposed_cpu += time->cost_exposed_cpu;
+   time->cost_exposed = time->cost_exposed_vi = time->cost_exposed_cpu = 0;
    time->busy_until += rdp_time_beside_vi(time->busy_until, time->cost / RDP_COST_CYCLE, exposure);
    time->cost %= RDP_COST_CYCLE;
 }
@@ -120,6 +121,7 @@ void rdp_time_command(const uint32_t *words)
       rdp_time_start_work(&g_dev.dp);
    time->cost += cost;
    time->cost_exposed += rdp_time_exposed(&time->registers, 0, words, cost);
+   time->cost_exposed_cpu += rdp_time_exposed_cpu(&time->registers, words, cost);
    time->cost_exposed_vi += rdp_time_exposed(&time->registers,
          rdp_time_banks(&time->registers, g_dev.vi.regs[VI_ORIGIN_REG]), words, cost);
    time->load_cycles += loaded;
@@ -180,24 +182,18 @@ int rdp_time_finished(struct rdp_core *dp)
    return 1;
 }
 
-void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write)
-{
-   const uint32_t words = (length + 7) / 8, transactions = (words + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS;
-
-   rdp_time_held(dp, master_clock_now(), words * RDP_BUS_WORD + transactions * (write ? RDP_BUS_WRITE : RDP_BUS_READ));
-}
-
-void rdp_time_held(struct rdp_core *dp, mclock_t at, uint32_t held)
+/* `exposed` is the time's `exposed` or `exposed_cpu`, for who has the bus. */
+static void rdp_time_put_off(struct rdp_core *dp, mclock_t at, uint32_t held, uint64_t exposed)
 {
    struct rdp_time *time = &dp->time;
    mclock_t delay, until;
    uint64_t late;
 
-   if (!dp->device_time || !time->exposed || at >= time->busy_until)
+   if (!dp->device_time || !exposed || at >= time->busy_until)
       return;
 
    /* The commands in progress at this moment are not known, only their sum. */
-   late = held * time->exposed / time->work;
+   late = held * exposed / time->work;
    late = time->late + late * VI_BUS_ALL / rdp_time_free(time->busy_until, (uint32_t)(time->exposed * 256 / time->work), &until);
    /* These delays are a few cycles each: what is left over is kept for the
     * next, or the rounding would show. */
@@ -210,4 +206,17 @@ void rdp_time_held(struct rdp_core *dp, mclock_t at, uint32_t held)
       time->sync_until += delay;
    if (time->next_sync > at)
       time->next_sync += delay;
+}
+
+void rdp_time_bus(struct rdp_core *dp, uint32_t length, int write)
+{
+   const uint32_t words = (length + 7) / 8, transactions = (words + RDP_BUS_WORDS - 1) / RDP_BUS_WORDS;
+
+   rdp_time_put_off(dp, master_clock_now(), words * RDP_BUS_WORD + transactions * (write ? RDP_BUS_WRITE : RDP_BUS_READ),
+         dp->time.exposed);
+}
+
+void rdp_time_held(struct rdp_core *dp, mclock_t at, uint32_t held)
+{
+   rdp_time_put_off(dp, at, held, dp->time.exposed_cpu);
 }

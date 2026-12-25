@@ -450,6 +450,7 @@ static void state_round_trip(void)
     assert(restored.busy_until == g_dev.dp.time.busy_until && restored.next_sync == g_dev.dp.time.next_sync);
     assert(restored.sync_until && restored.sync_until == g_dev.dp.time.sync_until);
     assert(restored.work && restored.work == g_dev.dp.time.work && restored.exposed == g_dev.dp.time.exposed);
+    assert(restored.exposed_cpu && restored.exposed_cpu == g_dev.dp.time.exposed_cpu);
     rdp_time_load_state(&restored, master_clock_now(), NULL);
     assert(!restored.busy_until && !restored.next_sync && !restored.open);
 }
@@ -463,6 +464,8 @@ static void damaged_state(void)
         { 76, 8, 0xff },
         { 84, 8, 0xff },               /* exposed */
         { 92, 4, 0xff },               /* cost_exposed */
+        { 100, 8, 0xff },              /* exposed_cpu */
+        { 108, 4, 0xff },              /* cost_exposed_cpu */
     };
     unsigned i, list;
     for (i = 0; i < sizeof damage / sizeof damage[0]; i++)
@@ -480,8 +483,10 @@ static void damaged_state(void)
             if (list)
                 rdp_time_list_end();
             rdp_time_bus(&g_dev.dp, 128, 0);
+            rdp_time_held(&g_dev.dp, master_clock_now(), RDRAM_BUS_HELD_ROW);
             assert(g_dev.dp.time.busy_until >= end && g_dev.dp.time.busy_until - end < 3 * 1000);
             assert(g_dev.dp.time.exposed <= 2 * g_dev.dp.time.work);
+            assert(g_dev.dp.time.exposed_cpu <= g_dev.dp.time.exposed);
         }
 
     /* Nor may the next list bring the work round to nothing. */
@@ -740,6 +745,84 @@ static uint32_t drawing_beside(const struct misses *m)
 #define ONE_BANK  0x424800u /* another row of the first line's bank */
 #define TWO_BANKS 0x624800u /* a row that stays open, as the first line's does */
 
+/* One access in each `period` Count beside a list that draws the same shape over
+ * and over, in the modes and at the addresses of three console tests:
+ *  - Accu64 #1510 parameter 1 (graphics-scheduling.md there): shaded triangles
+ *    of 160x32 with depth and colour read, everything in the second megabyte, a
+ *    halfword read each 384 Count. It took 62,476 to 69,095 Count longer with
+ *    the halfword in another megabyte and 104,431 to 110,607 with it in the
+ *    colour image. How long it drew is inferred: 176 triangles against 32 were
+ *    2,930,234 Count, and 64 more follow either, so 4.1 to 4.75 million.
+ *  - NZC1 to NZC3 (rdp-texture.md there): textured triangles of 96x24, colour
+ *    read and no depth, a word or a halfword each 384 Count. A read of another
+ *    page in the colour's megabyte took 11,536 to 13,086 there, more than here.
+ *  - sm64-lightning's lab ROM (its optimization-notes.md, "Per MB"): rectangles
+ *    of 320x192 with depth and no colour read, no picture, line misses. It gives
+ *    no ranges; 5% each way is ours.
+ * The bounds are RCP cycles of drawing for each access. */
+struct single
+{
+    const char *name;
+    uint32_t modes, color, depth, scan, shape[2];
+    unsigned shapes, period;
+    enum cpu_bus_access kind;
+    uint32_t line[2];
+    double low, high;
+};
+
+static uint32_t drawing_beside_one(const struct single *t, int with, unsigned *accesses)
+{
+    const uint32_t setup[][2] = { { 0x3f10013fu, t->color }, { 0x3e000000u, t->depth },
+        { 0x2d000000u, (320u * 4) << 12 | 240 * 4 }, { 0x2f000000u, t->modes } };
+    const uint32_t draw[][2] = { { 0x36000000u | t->shape[0] * 4 << 12 | t->shape[1] * 4, 0 } }, end[][2] = { SYNC_FULL };
+    unsigned i;
+    reset();
+    vi_share = t->scan ? 7462 * 240 / 262 : 0;
+    g_dev.vi.regs[VI_ORIGIN_REG] = t->scan;
+    submit(setup, 4);
+    for (i = 0; i < t->shapes; i++)
+        submit(draw, 1);
+    submit(end, 1);
+    *accesses = 0;
+    while (!DP_PENDING) {
+        const uint32_t due = with ? 100 + *accesses * t->period : UINT32_MAX;
+        if (due < get_event(DP_INT)) {
+            g_cp0_regs[CP0_COUNT_REG] = due;
+            cpu_time_bus_wait(t->kind, t->line[*accesses & 1], t->kind == CPU_BUS_READ ? 4 : 16, 0);
+            ++*accesses;
+        }
+        else
+            run_to(DP_INT);
+    }
+    return g_cp0_regs[CP0_COUNT_REG] - 100;
+}
+
+static void single_accesses_hold_drawing_up(void)
+{
+#define LOBES    1u << 6 | 3u << 4, 0x1dd820u, 0x1ee020u, 0x1fe800u, { 160, 32 }, 240, 384, CPU_BUS_READ
+#define PLAIN    1u << 6, 0x3c8020u, 0x4c0020u, 0x680000u, { 96, 24 }, 96, 384, CPU_BUS_READ
+#define LAYERS   3u << 4, 0x300000u, 0x40000u, 0, { 320, 192 }, 8, 60, CPU_BUS_DCACHE_FILL
+    static const struct single console[] = {
+        { "#1510, another bank", LOBES, { 0x5ecfecu, 0x5ecfecu }, 6.6, 8.5 },
+        { "#1510, the colour's bank", LOBES, { 0x1ecfecu, 0x1ecfecu }, 11.0, 13.4 },
+        { "NZC1, another bank", PLAIN, { 0x5c99e0u, 0x5c99e0u }, 5.9, 7.3 },
+        { "NZC1, the colour's bank", PLAIN, { 0x3c99e0u, 0x3c99e0u }, 12.1, 13.4 },
+        { "sm64-lightning, another bank", LAYERS, { 0x110000u, 0x118000u }, 9.6 * .95, 9.6 * 1.05 },
+        { "sm64-lightning, the depth's bank", LAYERS, { 0x60000u, 0x68000u }, 13.1 * .95, 13.1 * 1.05 },
+        { "sm64-lightning, the colour's bank", LAYERS, { 0x360000u, 0x368000u }, 14.1 * .95, 14.1 * 1.05 },
+    };
+    unsigned i;
+    for (i = 0; i < sizeof console / sizeof console[0]; i++) {
+        unsigned accesses;
+        const uint32_t alone = drawing_beside_one(&console[i], 0, &accesses);
+        const uint32_t with = drawing_beside_one(&console[i], 1, &accesses);
+        const double each = (with - alone) * 4. / 3 / accesses;
+        printf("%s: %.2f cycles for each of %u (%.1f to %.1f)\n", console[i].name, each, accesses, console[i].low, console[i].high);
+        fflush(stdout);
+        assert(each >= console[i].low && each <= console[i].high);
+    }
+}
+
 static void cpu_misses_hold_drawing_up(void)
 {
     /* How much later the interrupt came than with the misses of `beside`, or
@@ -775,16 +858,19 @@ static void cpu_misses_hold_drawing_up(void)
         assert(late >= console[i].low && late <= console[i].high);
     }
 
-    /* A line beside the picture, the depth or the scanout costs what it does
-     * where it opens its row, though the CPU's last access was to that row. */
+    /* A line beside the scanout costs what it does where it opens its row,
+     * though the CPU's last access was to that row; beside the picture or the
+     * depth more, since the drawing opens its own row again as well. */
     {
-        static const uint32_t image[] = { 0x140000u, 0x240000u, 0x3a0000u };
+        static const uint32_t image[] = { 0x3a0000u, 0x140000u, 0x240000u };
         const struct misses opened = CRP2(ONE_BANK);
+        const uint32_t beside_none = drawing_beside(&opened);
         for (i = 0; i < 3; i++) {
             const struct misses shared = { 1, 48, 0, 1024, CPU_BUS_DCACHE_FILL, 16, 0, { image[i], image[i] + 0x400 } };
-            assert(drawing_beside(&shared) == drawing_beside(&opened));
+            assert(i ? drawing_beside(&shared) > beside_none : drawing_beside(&shared) == beside_none);
         }
     }
+    single_accesses_hold_drawing_up();
 
     /* An access that gets the bus when the drawing is over delays nothing,
      * though the one queued DP_INT is still to come. */

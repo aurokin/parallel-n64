@@ -133,7 +133,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	bool mid_texel = (static_state_flags & RASTERIZATION_SAMPLE_MID_TEXEL_BIT) != 0;
 	bool uses_texel0 = (static_state_flags & RASTERIZATION_USES_TEXEL0_BIT) != 0;
 	bool uses_texel1 = (static_state_flags & RASTERIZATION_USES_TEXEL1_BIT) != 0;
-	bool uses_pipelined_texel1 = (static_state_flags & RASTERIZATION_USES_PIPELINED_TEXEL1_BIT) != 0;
+	bool reads_next_pixel = (static_state_flags & RASTERIZATION_USES_PIPELINED_TEXEL1_BIT) != 0;
+	bool uses_pipelined_texel1 = reads_next_pixel && !multi_cycle;
+	bool uses_next_texel0 = reads_next_pixel && multi_cycle;
 	bool uses_lod = (static_state_flags & RASTERIZATION_USES_LOD_BIT) != 0;
 	bool convert_one = (static_state_flags & RASTERIZATION_CONVERT_ONE_BIT) != 0;
 	bool bilerp0 = (static_state_flags & RASTERIZATION_BILERP_0_BIT) != 0;
@@ -578,6 +580,61 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		}
 	}
 
+	// The second combiner cycle's TEXEL1: the next pixel's TEXEL0, one pixel
+	// further along the span. Above 1x that is a native pixel on a texture
+	// rectangle, whose texels are laid out for native pixels, and an output pixel
+	// on a triangle: a native one would show distant textures twice.
+	// Unlike 1-cycle mode, the last pixel of a span does not read the next
+	// line's first pixel. With LOD on, the console takes the tile from the next
+	// pixel's LOD; this takes this pixel's.
+	i16x4 next_texel0 = texel0;
+	if (uses_next_texel0)
+	{
+		int next_pixel = interpolation_direction;
+		if ((uint(state_indices.elems[primitive_index].other.x) & INSTANCE_TEX_RECT_BIT) != 0u)
+			next_pixel *= SCALING_FACTOR;
+		st = interpolate_st_single(tex_stzw, attr.dstzw_dx, tex_dx + next_pixel, perspective);
+#if defined(FB_EFFECT) && FB_EFFECT
+		// The same step, at the same subsample.
+		fb_sample.st = interpolate_st_single(native_stzw, attr.dstzw_dx, native_dx + next_pixel, perspective);
+#endif
+		uint next_tile_info_index = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
+		TileInfo next_tile_info = load_tile_info(next_tile_info_index);
+#ifdef RASTERIZER_SPEC_CONSTANT
+		if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
+		{
+			next_tile_info.fmt = u8(TEX_FMT);
+			next_tile_info.size = u8(TEX_SIZE);
+		}
+#endif
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		ivec2 next_hires_bias = ivec2(0);
+		if (!sample_quad && tile_uses_hires_replacement(next_tile_info))
+		{
+			st = interpolate_hires_point_center(hires_point_stzw, attr.dstzw_dx, attr.dstzw_dy,
+			                                    hires_point_dx + next_pixel, perspective,
+			                                    hires_center_scaling_log2);
+			if (hires_point_rectangle)
+				next_hires_bias = hires_point_rectangle_bias(next_tile_info, attr.stzw.xy >> 16,
+				                                             attr.dstzw_dx.xy, attr.dstzw_dy.xy);
+		}
+#endif
+		next_texel0 = sample_texture(next_tile_info, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad,
+		                             mid_texel, false, bilerp0, derived.factors, i16x4(0)
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		                             // Past the footprint on the console too: no clamp to it.
+		                             , next_hires_bias, next_tile_info_index, hires_rect_st, false
+#endif
+#if defined(FB_EFFECT) && FB_EFFECT
+		                             , fb_sample
+#endif
+		                             );
+#if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
+		if (!sample_quad && !bilerp0 && tile_uses_hires_replacement(next_tile_info))
+			next_texel0 = texture_convert_factors(next_texel0, derived.factors);
+#endif
+	}
+
 	int rgb_dith, alpha_dith;
 	dither_coefficients(x, y >> int(interlace_en), static_state_dither >> 2, static_state_dither & 3, rgb_dith, alpha_dith);
 
@@ -601,13 +658,10 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		combined_inputs.constant_mul = derived.constant_mul1;
 		combined_inputs.constant_add = derived.constant_add1;
 
-		// Pipelining, texel1 is promoted to texel0 in cycle1.
-		// I don't think hardware ever intended for you to access texels in second cycle due to this nature.
-		i16x4 tmp_texel = combined_inputs.texel0;
-		combined_inputs.texel0 = combined_inputs.texel1;
-		// Following the pipelining, texel1 should become texel0 of next pixel,
-		// but let's not go there ...
-		combined_inputs.texel1 = tmp_texel;
+		// Pipelining: in cycle1, texel1 is promoted to texel0, and texel1 is the
+		// next pixel's texel0. Monster Truck Madness 64 draws its text that way.
+		combined_inputs.texel0 = texel1;
+		combined_inputs.texel1 = next_texel0;
 
 		// Resample the noise at some arbitrary other offset.
 		// This only matters if both noise combiner inputs take noise (very weird).

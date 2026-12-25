@@ -1582,11 +1582,8 @@ static bool combiner_uses_texel1(const StaticRasterizationState &state)
 
 static bool combiner_uses_pipelined_texel1(const StaticRasterizationState &state)
 {
-	// If you access Texel1 in cycle1 mode, you end up reading the next pixel's color for whatever reason.
-	if ((state.flags & RASTERIZATION_MULTI_CYCLE_BIT) == 0)
-		return combiner_accesses_texel1(state.combiner[1]);
-	else
-		return false;
+	// Texel1 in the last cycle, which is also the only cycle of CYCLE1 mode, is the next pixel's Texel0.
+	return combiner_accesses_texel1(state.combiner[1]);
 }
 
 static bool combiner_uses_lod_frac(const StaticRasterizationState &state)

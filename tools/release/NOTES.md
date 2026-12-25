@@ -20,6 +20,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
 - **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
   no Controller Pak is plugged in.
+- **Knife Edge: Nose Gunner** (USA and Japan) and **Batman Beyond: Return of the
+  Joker** (USA) no longer play much too fast at full speed.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder

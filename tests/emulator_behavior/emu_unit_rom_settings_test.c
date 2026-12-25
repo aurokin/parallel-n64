@@ -209,9 +209,10 @@ int main(void)
    /* Drawing takes time at full speed for the releases that need it, and for no
     * other region of them; a title opened later does not inherit it. */
    {
-      static const char timed[][5] = { "NMAJ" };
-      /* NGE and NPD: smooth play is right for these, and must stay. */
-      static const char plain[][5] = { "NMAE", "NGEE", "NPDE" };
+      static const char timed[][5] = { "NJQE", "NKEE", "NKEJ", "NMAJ" };
+      /* NGE and NPD: smooth play is right for these, and must stay. NJQP misses
+       * the rule by little. */
+      static const char plain[][5] = { "NMAE", "NJQP", "NGEE", "NPDE" };
       for (size_t i = 0; i < sizeof(timed) / sizeof(timed[0]); i++)
       {
          open_header(timed[i]);

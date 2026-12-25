@@ -398,7 +398,7 @@ at full speed too, the `dp` member of the N64 speed option and nothing else of
 it. At N64 speed the entry changes nothing. An entry carries the region letter,
 because one release says nothing about another.
 
-**An entry because the game stops.** All of this has to be shown:
+**The rule: the game stops.** All of this has to be shown:
 
 1. The game stops at full speed in every run that reaches the place, and in no
    run at N64 speed.
@@ -440,6 +440,62 @@ without the entry accepts it, but has no drawing time that would clear them.
 **What removes it.** The epoch of decision 6, when the RDP takes its time by
 default. Until then a title leaves the table when a change to the general model
 makes it fail its rule.
+
+## Amendment (2026-12-25): some titles play too fast at full speed
+
+A second reason for an entry in `lut_full_speed_rdp_time_id`, beside "the game
+stops".
+
+**The fault.** At full speed a finished RSP task is drawn at once. A game that
+advances its world by a fixed step for each picture, and relied on the drawing
+to hold it to 20 or 30 pictures a second, then plays up to twice too fast. For
+the player that is a bug, and nothing in the menu says that N64 speed cures it.
+
+**The rule.** All of these hold, for the release that is listed:
+
+1. Play itself follows the picture rate. A distance covered with the stick held,
+   or the game's own clock, shows it for each video field. A counter that runs
+   with the pictures does not.
+2. At full speed play runs at least 1.5 times as fast as at N64 speed in at least
+   one normal scene.
+3. The entry switches on the RDP's time and nothing else.
+4. A figure from a console stands beside it where one can be found. Where there
+   is none, this record says so.
+5. Menus, pause screens and attract scenes alone are no reason.
+
+A title that only shows more pictures at full speed, while its world keeps its
+pace, never gets an entry: there the extra pictures are what full speed is for.
+GoldenEye 007 and Perfect Dark are such titles.
+
+**What was measured.** New pictures in 366 video fields of play, the same input
+from the same state at each speed. "Entry" is full speed with the RDP's time.
+
+| Title and scene | Full speed | Entry | N64 speed | Full : N64 |
+|---|---|---|---|---|
+| Knife Edge (USA), first canyon | 363 | 284 | 269 | 1.35 |
+| Knife Edge (USA), canyon with enemies | 363 | 182 | 182 | 2.0 |
+| Knife Edge (Japan), start of the stage | 363 | 249 | 237 | 1.5 |
+| Knife Edge (Japan), light scene | 363 | 323 | 308 | 1.2 |
+| Knife Edge (Japan), boss | 363 | 182 | 181 | 2.0 |
+| Batman Beyond (USA), first room | 363 | 238 | 231 | 1.57 |
+| Batman Beyond (USA), a later room, three states | 181 to 183 | 181 | 181 | 1.0 |
+| Batman of the Future (Europe), first room | 363 | 268 | 262 | 1.39 |
+
+- **Knife Edge** flies on rails. Positions in RAM move 1.52 (start) and 2.1 (boss)
+  times as fast in the Japanese release. In the American one full speed is at the
+  boss when N64 speed, from the same state, is still in the canyon. A public
+  recording of a console shows 30 pictures a second in play. With the entry it is
+  30 to 53, by scene.
+- **Batman Beyond (USA)** walks 1.58 times as fast in the first room. In the later
+  room the game itself holds 30 pictures a second at every speed, and the entry
+  changes nothing. A public recording of a console shows roughly 25 to 30; it is
+  not clear enough for more. With the entry the first room shows about 39, so it is
+  still faster than on a console by that rough figure.
+- **Batman of the Future (Europe)** misses the 1.5 by little and has no entry. That
+  is the rule, not an oversight.
+- Looked at and left out: Knockout Kings 2000 (1.28 in the fight; more only in its
+  pause menu), South Park Rally, WCW Nitro and Madden NFL 2002 (play keeps its
+  pace). Blues Brothers 2000 has not been measured in play.
 
 ## Consequences
 

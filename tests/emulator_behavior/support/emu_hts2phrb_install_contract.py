@@ -284,13 +284,16 @@ class InstallCLI(unittest.TestCase):
         whole = self.cache.read_bytes()
         for suffix, data, message in ((".hts", b"", "is empty"), (".hts", b"not a pack, though long enough", "is incomplete"),
                                       (".htc", b"", "is empty"), (".htc", whole[:-20], "is incomplete"),
-                                      (".htc", b"not a pack", "is incomplete")):
+                                      (".htc", b"not a pack", "is incomplete"),
+                                      (".dat", b"", "is empty"), (".dat", b"not a pack", "is incomplete"),
+                                      (".dat", gzip.compress(bytes(64))[:-12], "is incomplete"),
+                                      (".dat", gzip.compress(struct.pack("<I", 0x20000) + b"half a record"), "is incomplete")):
             with self.subTest(suffix=suffix, size=len(data)):
                 broken = self.root / "broken" / f"MARIOKART64_HIRESTEXTURES{suffix}"
                 broken.parent.mkdir(exist_ok=True)
                 broken.write_bytes(data)
                 command[command.index("--cache") + 1] = str(broken)
-                result = subprocess.run(command + ["--name", "second"], cwd=self.root, text=True, capture_output=True, check=False)
+                result = subprocess.run(command + ["--name", "second", "--accept-glide64-pow2-padding"], cwd=self.root, text=True, capture_output=True, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertNotIn("Traceback", result.stderr)

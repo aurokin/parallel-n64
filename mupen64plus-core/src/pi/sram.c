@@ -74,6 +74,17 @@ void format_sram(uint8_t* sram)
    memset(sram, 0, SRAM_SIZE);
 }
 
+int blank_unused_sram(uint8_t* sram)
+{
+   size_t i;
+
+   for (i = 0; i < SRAM_SIZE; ++i)
+      if (sram[i] != 0)
+         return 0;
+   memset(sram, 0xff, SRAM_SIZE);
+   return 1;
+}
+
 void dma_write_sram(struct pi_controller* pi)
 {
    size_t i;

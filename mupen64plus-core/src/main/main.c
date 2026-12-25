@@ -390,6 +390,8 @@ m64p_error main_init(void)
       attach_banked_sram(&g_dev.pi.sram, saved_memory.flashram);
    else if (ROM_SETTINGS.savetype == SRAM_128KB)
       attach_large_sram(&g_dev.pi.sram, saved_memory.flashram);
+   else if (ROM_SETTINGS.savetype == SRAM && blank_unused_sram(saved_memory.sram))
+      DebugMessage(M64MSG_INFO, "No save in SRAM yet.");
    /* Otherwise the program's first access tells. */
    if (ROM_PARAMS.save_chip_known)
       g_dev.pi.save_chip =

@@ -407,6 +407,26 @@ static void transfer_pak(void)
     free(with);
 }
 
+/* A state holds none of the save chips: loading one leaves the save as it is,
+ * zeros included. */
+static void sram_is_not_in_a_state(void)
+{
+    static uint8_t chip[SRAM_SIZE], before[SRAM_SIZE];
+    unsigned char* data;
+    size_t size;
+
+    g_dev.pi.sram.data = chip;
+    memset(chip, 0x5a, sizeof(chip));
+    data = save(&size);
+    memset(chip, 0, sizeof(chip));
+    chip[0x2180] = 1;
+    memcpy(before, chip, sizeof(chip));
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.pi.sram.data == chip && memcmp(chip, before, sizeof(chip)) == 0);
+    g_dev.pi.sram.data = NULL;
+    free(data);
+}
+
 int main(void)
 {
     g_dev.ri.rdram.dram = ram;
@@ -419,6 +439,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    sram_is_not_in_a_state();
     drawing_in_progress();
     paks();
     cached_load();

@@ -61,7 +61,15 @@ static inline int sram_decodes(const struct sram* sram, uint32_t cart_addr)
 
 void sram_save(struct sram* sram);
 
+/* The SRAM part of a new save file, for a game with any save chip: zeros,
+ * which Animal Forest's clock setting there starts from. */
 void format_sram(uint8_t* sram);
+
+/* Before a game with SRAM starts, with its save file loaded: a part still all
+ * zeros was never saved to, and becomes 0xff like the other new save chips.
+ * To a game that only compares a checksum, zeros are a valid save. Returns
+ * whether it did. */
+int blank_unused_sram(uint8_t* sram);
 
 void dma_write_sram(struct pi_controller* pi);
 void dma_read_sram(struct pi_controller* pi);

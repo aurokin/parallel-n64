@@ -185,6 +185,36 @@ static void cpu_access(void)
     assert(pi.flashram.mode == FLASHRAM_MODE_SILICON_ID);
 }
 
+/* Waialae Country Club takes 0x2180 bytes whose sum is the word after them
+ * for a save, so a chip of zeros is one. */
+static void unused_sram(void)
+{
+    static uint8_t chip[SRAM_SIZE + 4], save[SRAM_SIZE];
+    static const size_t places[] = { 0, 0x2180, SRAM_SIZE - 1 };
+    size_t i;
+
+    /* A new save file, and one from a version that left the zeros in it. */
+    memset(chip, 0xee, sizeof(chip));
+    format_sram(chip);
+    for (i = 0; i < SRAM_SIZE; ++i)
+        assert(chip[i] == 0);
+    assert(blank_unused_sram(chip));
+    for (i = 0; i < SRAM_SIZE; ++i)
+        assert(chip[i] == 0xff);
+    assert(chip[SRAM_SIZE] == 0xee);
+    assert(!blank_unused_sram(chip));
+
+    /* One byte is a save. */
+    for (i = 0; i < sizeof(places) / sizeof(places[0]); ++i)
+    {
+        memset(save, 0, sizeof(save));
+        save[places[i]] = 1;
+        memcpy(chip, save, sizeof(save));
+        assert(!blank_unused_sram(chip));
+        assert(memcmp(chip, save, sizeof(save)) == 0);
+    }
+}
+
 int main(void)
 {
     struct pi_controller* pi = &g_dev.pi;
@@ -280,6 +310,7 @@ int main(void)
     assert(((uint8_t*)ram)[2 ^ S8] == 0x5a);
     banked_sram();
     large_sram();
+    unused_sram();
     cpu_access();
     return 0;
 }

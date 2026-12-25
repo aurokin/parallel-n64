@@ -187,6 +187,11 @@ stopped there that did not also stop in 0.2.0.
 - At N64 speed, some scenes still draw fewer pictures a second than on the console, by up
   to about a tenth in the scenes we compared, probably because the processor's memory
   accesses hold the drawing up too long. A few scenes draw more.
+- **Savestates made at N64 speed** are sometimes refused at full speed. The screen then
+  says that the state needs N64 speed. In our test with 12 games, 10 of 72 such states
+  were refused, six of them made 15 seconds or more after the start. 0.3.0 does this
+  too. It should help to load the state at N64 speed and save again a moment later; we
+  have not tested that.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** at full speed, with a Memory Pak

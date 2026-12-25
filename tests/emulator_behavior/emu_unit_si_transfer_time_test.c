@@ -188,6 +188,51 @@ static void check_rdram_order(void)
     rdram_guard_set_renderer(NULL);
 }
 
+/* A state made at N64 speed with a transfer in flight, loaded at full speed:
+ * the registers, the pending read and the SI event come back, device time does
+ * not. The transfer still ends. */
+static void check_full_speed_load(void)
+{
+    struct si_controller* si = &g_dev.si;
+    unsigned i;
+
+    /* A read: its 64 bytes reach RDRAM with the interrupt. */
+    poweron_si(si);
+    si->r4300->mi.regs[MI_INTR_REG] = 0;
+    si->device_time = 1;
+    for (i = 0; i < 63; ++i)
+        si->pif.ram[i] = (uint8_t)(i + 1);
+    mark_input_buffer();
+    write_reg(SI_DRAM_ADDR_REG, IN);
+    write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
+    si->device_time = 0;
+    assert(si->read_pending && *ram_byte(IN) == 0xA5);
+    finish();
+    for (i = 0; i < 63; ++i)
+        assert(*ram_byte(IN + i) == si->pif.ram[i] && *ram_byte(IN + i) != 0xA5);
+    assert(!si->read_pending && status() == INTERRUPT && (si->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SI));
+
+    /* A CPU store to PIF RAM: neither busy bit stays. */
+    poweron_si(si);
+    si->r4300->mi.regs[MI_INTR_REG] = 0;
+    si->device_time = 1;
+    write_pif_ram(si, PIF_RAM_BASE + 0x3c, 0x00000008, ~0u);
+    assert(status() == (DMA_BUSY | IO_BUSY));
+    si->device_time = 0;
+    finish();
+    assert(status() == INTERRUPT);
+    write_reg(SI_STATUS_REG, 0);
+    assert(status() == 0);
+
+    /* A reset takes the transfer with the event queue. */
+    si->device_time = 1;
+    write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
+    si->device_time = 0;
+    pending = 0;
+    si_drop_transfer(si);
+    assert(!si->read_pending && status() == 0);
+}
+
 int main(void)
 {
     static const struct { const char *name; uint64_t frame[8]; unsigned console_rcp_cycles; } rows[] = {
@@ -290,5 +335,7 @@ int main(void)
     write_reg(SI_DRAM_ADDR_REG, IN);
     write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
     assert(pending == 0 && *ram_byte(IN) != 0xA5 && (si->r4300->mi.regs[MI_INTR_REG] & MI_INTR_SI));
+
+    check_full_speed_load();
     return 0;
 }

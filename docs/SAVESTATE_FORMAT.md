@@ -246,7 +246,9 @@ their first read after loading a state with a pak in port 3 or 4 completes late.
 A DMA from the PIF samples the controllers and answers the joybus frame when
 it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then
 is) when it completes. Its completion is its SI event, stored in the event
-queue section; SI_STATUS's busy bits are in the body.
+queue section; SI_STATUS's busy bits are in the body. A state made with
+SI time and loaded without it (N64 speed into full speed) still completes the
+transfer at that event: the bytes reach RDRAM and both busy bits clear.
 
 A state without `PRSI`, or with a version this core does not know, loads with
 no read in flight and PIF RAM taken as a joybus frame. Cores that did not

@@ -126,7 +126,7 @@ struct bjit_stats
    uint64_t blocks_run;           /* entered from the dispatcher; chained entries are not counted */
    uint64_t blocks_invalidated;
    uint64_t interpreter_steps;    /* instructions run outside any block */
-   uint64_t interpreter_steps_rdram; /* those of them at a kseg address in RDRAM */
+   uint64_t interpreter_steps_rdram; /* those of them at a kseg address in RDRAM, while nothing is watched and no watch exception waits */
    uint64_t verify_failures;      /* a block's source had changed unreported */
    uint64_t native_failures;      /* blocks the backend could not compile */
 };

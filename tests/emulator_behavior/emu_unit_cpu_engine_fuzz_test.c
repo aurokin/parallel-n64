@@ -166,10 +166,10 @@ static const char *const item_names[ITEM_CLASSES] = {
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
 static uint64_t interrupt_count, instructions_run;
-/* Measured: 0.9% where the cost model has uncached lines, 12% with --rare,
- * which sets watch addresses and runs everything interpreted while they are
- * set, else below 0.2%. */
-#define RDRAM_STEPS_PERCENT (rare_items ? 20u : 2u)
+/* Measured: none in 36,000 cases of every kind. Steps while a watch address is
+ * set are not counted: everything is interpreted then, and one loop can run
+ * for millions of them. */
+#define RDRAM_STEPS_ONE_IN 1000u
 static uint64_t end_stop, end_watchdog, end_limit, end_other;
 
 /* ---- one generated case --------------------------------------------------- */
@@ -2389,12 +2389,12 @@ int main(int argc, char **argv)
          failed = 1;
       /* What the block JIT hands to the interpreter agrees with it by itself,
        * so too much of that would hide any fault of the engine. Outside RDRAM
-       * there is often no block to run; in RDRAM only a few cases have a
-       * reason. A run of a few cases may consist of those. */
-      if (count >= 100 && bjit_stats.interpreter_steps_rdram > instructions_run / 100 * RDRAM_STEPS_PERCENT)
+       * there is often no block to run; in RDRAM the only common reason, a
+       * watch address, is not counted. */
+      if (count >= 100 && bjit_stats.interpreter_steps_rdram > instructions_run / RDRAM_STEPS_ONE_IN)
       {
-         printf("FAIL: more than %u%% of the instructions ran in the interpreter although they are in RDRAM\n",
-               RDRAM_STEPS_PERCENT);
+         printf("FAIL: more than one in %u instructions ran in the interpreter although they are in RDRAM\n",
+               RDRAM_STEPS_ONE_IN);
          failed = 1;
       }
    }

@@ -155,13 +155,14 @@ stopped there that did not also stop in 0.2.0.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.
-- At N64 speed, a few games take a long time the first time they use a new Controller
-  Pak. Saikyou Habu Shougi takes about 40 seconds, once.
+- At N64 speed, Saikyou Habu Shougi pauses for about 40 seconds on its first start
+  with a new Controller Pak, while it works through the pak. The next start takes about
+  2 seconds. A console probably pauses too, but none has been measured.
+- At N64 speed, some scenes still run a little slower than on the console, by up to about
+  a tenth in the scenes we compared, probably because the processor's memory accesses hold
+  the drawing up too long.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
-- **Mario Kart 64**: at full speed, 4-player races run too fast on every course we
-  measured (1.3 to 1.6 times), and a few courses do with 2 or 3 players. Set **Game
-  Speed** to N64 speed for those races. This was measured in the USA version.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Play it without a Memory Pak, which is the default:

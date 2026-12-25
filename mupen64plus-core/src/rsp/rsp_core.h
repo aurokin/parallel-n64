@@ -148,7 +148,14 @@ struct rsp_slice_stats
 };
 extern struct rsp_slice_stats rsp_slice_stats;
 
+/* Before the CPU or a device touches the RSP: gives it the clocks that have
+ * passed and leaves SP memory, SP_PC and the plugin's registers as they are
+ * now. */
 void rsp_sync(struct rsp_core *sp);
+/* The same for a read of a register that only an instruction another processor
+ * can see changes (SP, DPC and MI, but not SP_PC), and for any access to MI.
+ * A plugin that has run ahead need not go back for it. */
+void rsp_sync_registers(struct rsp_core *sp);
 void rsp_slice_event(struct rsp_core *sp);
 void rsp_idle_slice_event(struct rsp_core *sp, unsigned prepaid);
 void do_SP_Task(struct rsp_core* sp);

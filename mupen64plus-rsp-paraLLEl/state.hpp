@@ -139,6 +139,10 @@ struct CPUState
 	// Compiled code exits before an observable instruction (BREAK, MTC0,
 	// semaphore MFC0) while set; see parallelRSPRunPrivate.
 	bool private_only = false;
+	// The dispatcher stops at the start of a block the budget does not cover
+	// whole, leaving the rest of the budget in `remaining`; see `ahead` in
+	// parallel.cpp.
+	bool whole_blocks = false;
 	// Host-only entry into a suspended compiled region. Its guest state
 	// has already been written back and survives discarding this pointer.
 	void *resume_entry = nullptr;

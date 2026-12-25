@@ -3,6 +3,7 @@
 #else
 #include "rsp_jit.hpp"
 #endif
+#include <algorithm>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +57,161 @@ extern "C"
 	}
 #endif
 
+	// Running ahead. The core grants the RSP its clocks in slices of a few
+	// dozen, because the CPU may look at it, or it at the CPU, at any time.
+	// Hardly any slice holds such a moment, and stopping costs more than the
+	// slice: the registers go back to memory, a block is cut in two. So when
+	// the clocks granted end, the RSP goes on, up to the next instruction
+	// another processor can see (as in a private run), and the slices that
+	// follow are paid from what it has done.
+	//
+	// The machine must not be able to tell. Until the grants catch up, DMEM and
+	// the register file are ahead of what the core has granted, and `ahead`
+	// keeps the RSP as it was where it left the grants. ahead_settle goes back
+	// there and runs exactly the clocks granted. That happens
+	//  - when the core is about to look (parallelRSPSettle, and GetState), and
+	//  - when a register the RSP can read has changed: what it has read ahead
+	//    may be wrong. It is run again up to now with the old values.
+	// IMEM is not kept, as a private run cannot start the DMA that would
+	// change it, and the core settles before it changes IMEM itself.
+	static const unsigned AHEAD_CLOCKS = 2048;
+	static struct
+	{
+		bool active;
+		unsigned spent;   // clocks run since the RSP was kept
+		unsigned granted; // how many of them the core has granted
+		uint32_t cr[16];
+		uint32_t pc_reg;
+		// The RSP where it left the grants.
+		uint32_t pc, has_delay_slot, branch_target;
+		uint32_t sr[33];
+		rsp_pipeline_state pipeline;
+		RSP::CP2 cp2;
+		alignas(64) uint8_t dmem[DMEM_SIZE];
+	} ahead;
+
+	// Runs until the budget is spent, the task halts, or a private run meets an
+	// instruction it must not issue.
+	static void run_budget(unsigned clocks, bool private_only, bool whole_blocks)
+	{
+		auto &state = RSP::cpu.get_state();
+		state.remaining = clocks;
+		state.private_only = private_only;
+		state.whole_blocks = whole_blocks;
+		const auto *timing = RSP::cpu.get_timing();
+		// The second half of a pair is already paid for; a region exit
+		// between the halves (a DMA, say) must not leave it for later.
+		while ((state.remaining || (timing && timing->state.paired)) &&
+		       !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+			if (RSP::cpu.run() == RSP::MODE_BUDGET)
+				break;
+		state.private_only = false;
+		state.whole_blocks = false;
+	}
+
+	static void write_pc()
+	{
+		*RSP::rsp.SP_PC_REG = 0x04001000 | (RSP::cpu.get_state().pc & 0xffc);
+	}
+
+	// The registers the RSP reads. The core has them in two arrays of eight,
+	// SP and DPC, and then they are compared and kept as such: the slices
+	// that find the RSP ahead do little else.
+	static bool cr_in_arrays;
+
+	static void find_cr_arrays()
+	{
+		uint32_t *const *cr = RSP::cpu.get_state().cp0.cr;
+		cr_in_arrays = true;
+		for (unsigned i = 0; i < 16; i++)
+			cr_in_arrays = cr_in_arrays && cr[i] == cr[i & 8] + (i & 7);
+	}
+
+	static void keep_registers()
+	{
+		uint32_t *const *cr = RSP::cpu.get_state().cp0.cr;
+		ahead.pc_reg = *RSP::rsp.SP_PC_REG;
+		if (cr_in_arrays)
+		{
+			memcpy(ahead.cr, cr[0], 32);
+			memcpy(ahead.cr + 8, cr[8], 32);
+			return;
+		}
+		for (unsigned i = 0; i < 16; i++)
+			ahead.cr[i] = *cr[i];
+	}
+
+	static bool registers_kept()
+	{
+		uint32_t *const *cr = RSP::cpu.get_state().cp0.cr;
+		if (ahead.pc_reg != *RSP::rsp.SP_PC_REG)
+			return false;
+		if (cr_in_arrays)
+			return !memcmp(ahead.cr, cr[0], 32) && !memcmp(ahead.cr + 8, cr[8], 32);
+		for (unsigned i = 0; i < 16; i++)
+			if (ahead.cr[i] != *cr[i])
+				return false;
+		return true;
+	}
+
+	// Goes on from the end of a slice of which `granted` clocks are left, and
+	// returns how many the caller still has to run.
+	static unsigned ahead_start(unsigned granted)
+	{
+		if (!RSP::cpu.next_block_private())
+			return granted;
+		auto &state = RSP::cpu.get_state();
+		ahead.pc = state.pc;
+		ahead.has_delay_slot = state.has_delay_slot;
+		ahead.branch_target = state.branch_target;
+		memcpy(ahead.sr, state.sr, sizeof(ahead.sr));
+		ahead.pipeline = RSP::cpu.get_timing()->state;
+		ahead.cp2 = state.cp2;
+		// The largest cost of running ahead. With a size the compiler knows it
+		// is a REP MOVS, which is slower than the library's copy.
+		static const volatile size_t dmem_size = DMEM_SIZE;
+		memcpy(ahead.dmem, state.dmem, dmem_size);
+		keep_registers();
+
+		run_budget(AHEAD_CLOCKS, true, true);
+		ahead.spent = AHEAD_CLOCKS - state.remaining;
+		ahead.granted = granted;
+		ahead.active = ahead.spent > granted;
+		// Not even past the clocks granted: what has run is simply done.
+		return ahead.active ? 0 : granted - ahead.spent;
+	}
+
+	// The RSP exactly as the clocks granted leave it.
+	static void ahead_settle()
+	{
+		if (!ahead.active)
+			return;
+		ahead.active = false;
+		auto &state = RSP::cpu.get_state();
+		if (ahead.granted != ahead.spent)
+		{
+			state.pc = ahead.pc;
+			state.has_delay_slot = ahead.has_delay_slot;
+			state.branch_target = ahead.branch_target;
+			memcpy(state.sr, ahead.sr, sizeof(ahead.sr));
+			RSP::cpu.get_timing()->state = ahead.pipeline;
+			state.cp2 = ahead.cp2;
+			memcpy(state.dmem, ahead.dmem, DMEM_SIZE);
+			state.resume_entry = nullptr;
+
+			uint32_t *now[16];
+			for (unsigned i = 0; i < 16; i++)
+			{
+				now[i] = state.cp0.cr[i];
+				state.cp0.cr[i] = &ahead.cr[i];
+			}
+			run_budget(ahead.granted, true, false);
+			for (unsigned i = 0; i < 16; i++)
+				state.cp0.cr[i] = now[i];
+		}
+		write_pc();
+	}
+
 	EXPORT void CALL parallelRSPIMEMChanged(void)
 	{
 		RSP::external_imem_changed = true;
@@ -67,10 +223,24 @@ extern "C"
 	// pipeline needs. A private run also stops before BREAK, any MTC0 or a
 	// semaphore read, the instructions another processor can observe or that
 	// read state with a side effect (rsp_plugin_functions.runPrivate).
-	static unsigned run_slice(unsigned instructions, bool private_only)
+	static unsigned run_slice(unsigned instructions, bool private_only, bool may_run_ahead)
 	{
 		if (!instructions || (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
 			return 0;
+		unsigned left = instructions;
+		if (ahead.active)
+		{
+			if (registers_kept())
+			{
+				const unsigned done = std::min(left, ahead.spent - ahead.granted);
+				ahead.granted += done;
+				left -= done;
+				if (!left)
+					return instructions;
+			}
+			ahead_settle();
+		}
+
 		RSP::cpu.set_budgeted(true);
 		if (RSP::external_imem_changed)
 		{
@@ -81,33 +251,48 @@ extern "C"
 		uint32_t pc = *RSP::rsp.SP_PC_REG & 0xffc;
 		if (state.pc != pc) state.resume_entry = nullptr;
 		state.pc = pc;
-		state.remaining = instructions;
-		state.private_only = private_only;
-		auto *timing = RSP::cpu.get_timing();
-		// The second half of a pair is already paid for; a region exit
-		// between the halves (a DMA, say) must not leave it for later.
-		while ((state.remaining || (timing && timing->state.paired)) &&
-		       !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
-			if (RSP::cpu.run() == RSP::MODE_BUDGET)
-				break;
-		state.private_only = false;
-		*RSP::rsp.SP_PC_REG = 0x04001000 | (state.pc & 0xffc);
+		may_run_ahead = may_run_ahead && !private_only && RSP::cpu.get_timing();
+		run_budget(left, private_only, may_run_ahead);
+		write_pc();
+		if (may_run_ahead && !(*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT))
+		{
+			left = ahead_start(state.remaining);
+			if (ahead.active)
+				return instructions;
+			if (left)
+				run_budget(left, false, false);
+			else
+				state.remaining = 0;
+			write_pc();
+		}
 		return instructions - state.remaining;
 	}
 
 	EXPORT void CALL parallelRSPSetStallTiming(int enabled)
 	{
+		ahead_settle();
 		RSP::cpu.set_stalls(enabled != 0);
 	}
 
 	EXPORT unsigned CALL parallelRSPRunPrivate(unsigned instructions)
 	{
-		return run_slice(instructions, true);
+		return run_slice(instructions, true, false);
 	}
 
 	EXPORT void CALL parallelRSPRunSlice(unsigned instructions)
 	{
-		run_slice(instructions, false);
+		run_slice(instructions, false, false);
+		ahead_settle();
+	}
+
+	EXPORT void CALL parallelRSPRunSliceAhead(unsigned instructions)
+	{
+		run_slice(instructions, false, true);
+	}
+
+	EXPORT void CALL parallelRSPSettle(void)
+	{
+		ahead_settle();
 	}
 
 	EXPORT unsigned int CALL parallelRSPDoRspCycles(unsigned int cycles)
@@ -116,6 +301,7 @@ extern "C"
 		if (*RSP::rsp.SP_STATUS_REG & SP_STATUS_HALT)
 			return 0;
 
+		ahead_settle();
 		RSP::external_imem_changed = true;
 		RSP::cpu.set_budgeted(false);
 		RSP::cpu.get_state().remaining = cycles < RSP_TASK_UNLIMITED ? cycles : RSP_TASK_UNLIMITED;
@@ -210,6 +396,7 @@ extern "C"
 
 	EXPORT int CALL parallelRSPGetState(struct rsp_arch_state *out)
 	{
+		ahead_settle();
 		const RSP::CPUState &state = RSP::cpu.get_state();
 		for (unsigned r = 0; r < 32; r++)
 			out->sr[r] = state.sr[r];
@@ -241,6 +428,7 @@ extern "C"
 
 	EXPORT void CALL parallelRSPSetState(const struct rsp_arch_state *in)
 	{
+		ahead.active = false;
 		RSP::CPUState &state = RSP::cpu.get_state();
 		for (unsigned r = 0; r < 32; r++)
 			state.sr[r] = in->sr[r];
@@ -276,6 +464,7 @@ extern "C"
 		if (Rsp_Info.DMEM == Rsp_Info.IMEM) /* usually dummy RSP data for testing */
 			return; /* DMA is not executed just because plugin initiates. */
 
+		ahead.active = false;
 		RSP::external_imem_changed = true;
 		RSP::cpu.get_state().resume_entry = nullptr;
 		RSP::rsp = Rsp_Info;
@@ -298,6 +487,7 @@ extern "C"
 		cr[0xD] = RSP::rsp.DPC_BUFBUSY_REG;
 		cr[0xE] = RSP::rsp.DPC_PIPEBUSY_REG;
 		cr[0xF] = RSP::rsp.DPC_TMEM_REG;
+		find_cr_arrays();
 
 		*cr[RSP::CP0_REGISTER_SP_STATUS] = SP_STATUS_HALT;
 		RSP::cpu.get_state().cp0.irq = RSP::rsp.MI_INTR_REG;

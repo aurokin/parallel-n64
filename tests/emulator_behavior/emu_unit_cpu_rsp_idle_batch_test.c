@@ -76,6 +76,7 @@ static void start_task(void)
    g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_INTR_BREAK;
    g_dev.sp.mem[0xfc0 / 4] = 2;
    rsp.runSlice = run_slice;
+   rsp.runSliceAhead = NULL;
    rsp.runPrivate = batching ? run_private : NULL;
    do_SP_Task(&g_dev.sp);
 }

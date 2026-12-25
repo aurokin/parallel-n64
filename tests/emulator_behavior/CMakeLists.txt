@@ -447,6 +447,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
   add_test(NAME emu.unit.rsp_stall_timing COMMAND emu_unit_rsp_stall_timing_test)
   set_tests_properties(emu.unit.rsp_stall_timing PROPERTIES TIMEOUT 60)
 
+  # The recompiler running ahead of its slices against CXD4, which does not.
+  add_executable(emu_unit_rsp_run_ahead_test
+    emu_unit_rsp_run_ahead_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    ${parallel_rsp_sources})
+  target_include_directories(emu_unit_rsp_run_ahead_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_run_ahead_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_run_ahead_test PRIVATE ${parallel_rsp_simd_options} -fcommon -O2)
+  target_link_libraries(emu_unit_rsp_run_ahead_test PRIVATE emu_asmjit pthread)
+  add_test(NAME emu.unit.rsp_run_ahead COMMAND emu_unit_rsp_run_ahead_test)
+  set_tests_properties(emu.unit.rsp_run_ahead PROPERTIES TIMEOUT 60)
+
   # The recompiler's stall-timing charge table against the model it
   # remembers. RSP_CHARGE_TEST_HOOKS compiles the plugin with the hooks these
   # two need (rsp_jit.hpp); no other target, and no core, defines it. The

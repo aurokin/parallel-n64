@@ -499,6 +499,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    if(strncmp((char *)curr, savestate_magic, 8)!=0)
       return 0;
 
+   rsp_settle();
    curr += 8;
 
    version = *curr++;
@@ -1500,6 +1501,8 @@ int savestates_save_m64p(unsigned char *data, size_t size)
 
    if (!data)
       return 0;
+
+   rsp_settle();
 
    writer.data = data;
    writer.offset = 0;

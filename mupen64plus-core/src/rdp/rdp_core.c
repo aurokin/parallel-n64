@@ -291,7 +291,10 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
 
    if (dp->sp->timeslice)
    {
-      if ((held || (reg == DPC_END_REG && !frozen)) && (*mi & MI_INTR_DP) && !rdp_hold_full_sync(dp))
+      /* With RDP time a Sync Full queues its own DP_INT: a line that is up is
+       * an older picture's and stays. */
+      if (!dp->device_time && (held || (reg == DPC_END_REG && !frozen)) &&
+          (*mi & MI_INTR_DP) && !rdp_hold_full_sync(dp))
          signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
       return 0;
    }

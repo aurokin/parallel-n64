@@ -2310,6 +2310,9 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   # 64-bit addresses, which every engine leaves to the interpreter's checks.
   add_test(NAME emu.unit.cpu_engine_fuzz_wide
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --wide --seed 500001 --count 1000)
+  # The first such TLB entry comes and the last one goes while blocks run.
+  add_test(NAME emu.unit.cpu_engine_fuzz_extended_tlb
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --extended-tlb --seed 1300001 --count 2000)
   # Watched addresses, the MI's modes, LL and SC, conversions at the edges.
   add_test(NAME emu.unit.cpu_engine_fuzz_rare
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --seed 1100001 --count 1000)
@@ -2319,6 +2322,12 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0)
+  # Interpreted until it has been met twice, as short programs need it to
+  # have both; the emulator waits longer (BJIT_WARM_UP).
+  add_test(NAME emu.unit.cpu_engine_fuzz_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-warm-up 2 --seed 700001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-warm-up 2 --seed 0)
   # Half a Count tick an instruction, whose remainder goes from block to block.
   add_test(NAME emu.unit.cpu_engine_fuzz_half_count
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --half-count --seed 500001 --count 1000)
@@ -2334,6 +2343,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
     emu.unit.cpu_engine_fuzz_half_count emu.unit.cpu_engine_fuzz_mapped_half_count
+    emu.unit.cpu_engine_fuzz_warm_up emu.unit.cpu_engine_fuzz_mapped_warm_up
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit emu.unit.cpu_engine_fuzz_wide
     emu.unit.cpu_engine_fuzz_rare emu.unit.cpu_engine_fuzz_cached_rare
     emu.unit.cpu_engine_fuzz_cached emu.unit.cpu_engine_fuzz_cached_wide emu.unit.cpu_engine_fuzz_cached_branch_in_slot
@@ -2374,6 +2384,10 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-threaded --cpu-time 1 --seed 200001 --count 300)
   add_test(NAME emu.unit.cpu_time_fuzz_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --seed 0)
+  add_test(NAME emu.unit.cpu_time_fuzz_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --bjit-warm-up 2 --seed 800001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_mapped_warm_up
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --bjit-warm-up 2 --seed 0)
   # With a bus model attached (cpu_time_bus_wait): both report every access.
   add_test(NAME emu.unit.cpu_time_fuzz_bus
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 400001 --count 1000)
@@ -2393,6 +2407,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   set_tests_properties(emu.unit.cpu_time_fuzz_bus emu.unit.cpu_time_fuzz_bus_mapped
     emu.unit.cpu_time_fuzz_watched_loop emu.unit.cpu_time_fuzz_waiting_watch_loop
     emu.unit.cpu_time_fuzz_kseg0_uncached
+    emu.unit.cpu_time_fuzz_warm_up emu.unit.cpu_time_fuzz_mapped_warm_up
     emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
     emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
     emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped

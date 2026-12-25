@@ -378,7 +378,8 @@ game stops for it: FIFA Soccer 64 needs the time its cache fills take.
 
 - **Engine.** Only the interpreter and the block JIT charge the model. With the
   option on, any other engine is replaced by the block JIT. A build without a
-  compiled block JIT (Android) keeps its engine and the flat charge, since only
+  compiled block JIT (hosts that have one: [ADR-0032](0032-block-jit-is-the-default-cpu-engine.md),
+  [ADR-0039](0039-remove-the-x86-64-dynamic-recompiler.md)) keeps its engine and the flat charge, since only
   the interpreter could charge the model there; the variable still turns it on.
 - **CountPerOp.** The model drives Count, so the per-cartridge table has no
   effect with the option on.

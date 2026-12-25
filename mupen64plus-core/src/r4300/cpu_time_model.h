@@ -130,9 +130,9 @@ int cpu_time_configure(const char *setting, char *error, size_t error_size);
 
 /* The setting to configure with: the variable's value, or "1" where the
  * accurate-timing option asks for the model and the variable does not name
- * values. A host without a compiled block JIT (Android) keeps its engine and
- * the flat charge under the option: only the interpreter could charge the
- * model there, which is too slow to play on. */
+ * values. A build without a compiled block JIT (bjit.h names the hosts that
+ * have one) keeps its engine and the flat charge under the option: only the
+ * interpreter could charge the model there, which is too slow to play on. */
 const char *cpu_time_resolve(const char *variable, int option);
 
 /* The parameter values in use as "name=value name=value ...", and a 32-bit

@@ -37,7 +37,7 @@
 int retro_stop_stepping(void);
 
 int r4300_block_jit;
-struct bjit_config bjit_config = { 1, BJIT_INLINE_ALL, 1 };
+struct bjit_config bjit_config = { 1, BJIT_INLINE_ALL, 1, BJIT_WARM_UP };
 struct bjit_stats bjit_stats;
 
 #define PAGE_SHIFT 12
@@ -89,6 +89,12 @@ static uint8_t code_page[PAGE_COUNT];
 /* Blocks dropped while a block may still be running. Their code is released
  * by the dispatcher, never from under the block that caused the drop. */
 static struct bjit_block *dead_blocks;
+/* The one test between two blocks for everything rare: nonzero while there may
+ * be dead blocks, while watching(), and after anything that may have changed
+ * mapped_accesses_inline(). Whatever changes WatchLo or whether the TLB has
+ * extended entries reports it with bjit_invalidate(0, 0): MTC0, the TLB
+ * writes, a loaded state and a reset. */
+static int unsettled;
 /* Set when any block is dropped. The running block leaves at its next
  * interpreter call, because it may be the one whose source changed. */
 static int exit_request;
@@ -557,6 +563,7 @@ static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
       cpu_time_decode(insn->op, &op);
       insn->index = (uint8_t)i;
       insn->itag = itag;
+      insn->load_stall = cost[CPU_TIME_P_load_interlock];
       insn->cost = 0;
       insn->cost_before = total;
       if (i && !(insn->addr & 31))
@@ -574,7 +581,10 @@ static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
          {
             enum cpu_timing_class cls;
             if (cpu_time_fpu_reads_operands(insn->op))
+            {
                flags |= BJIT_COST_FPU;
+               insn->fpu_cost = cpu_time_fpu_ordinary_latency(insn->op);
+            }
             else
                insn->cost += cpu_time_fpu_latency(insn->op, &cls);
          }
@@ -610,6 +620,36 @@ static unsigned hash_index(uint32_t vaddr)
    return (vaddr >> 2) & (HASH_SIZE - 1);
 }
 
+/* How often the dispatcher has met the addresses of a hash index with no
+ * block to run. Compiling an instruction costs as much as interpreting it
+ * many times, and a good part of a game's code runs only a few times: what a
+ * new scene brings, code that is rewritten, the rest of a block an interrupt
+ * returned into. The engines give the same results, so all this decides is
+ * time; addresses that share an index only compile sooner.
+ *
+ * How often is enough depends on the address, evenly from once to
+ * bjit_config.warm_up times. Much of a game's code runs once a picture: with
+ * one limit for all, a new scene's code would be compiled in one field again,
+ * only later. */
+static uint8_t warmth[HASH_SIZE];
+
+/* Where interpreting goes on without another look for a block: the address
+ * after the last instruction, up to the next branch or page. */
+#define NO_ADDRESS UINT32_C(1)
+static uint32_t cold_next = NO_ADDRESS;
+
+static int still_cold(uint32_t pc)
+{
+   const unsigned index = hash_index(pc);
+   uint8_t *const met = &warmth[index];
+   const uint32_t scattered = (index * UINT32_C(2654435761)) >> 16;
+
+   if (!bjit_config.warm_up || *met > (scattered * bjit_config.warm_up) >> 16)
+      return 0;
+   ++*met;
+   return 1;
+}
+
 /* Takes a block out of the cache. Its memory goes when the dispatcher next
  * runs. */
 static void drop_block(struct bjit_block *block)
@@ -637,6 +677,8 @@ static void drop_block(struct bjit_block *block)
    }
    block->hash_next = dead_blocks;
    dead_blocks = block;
+   unsettled = 1;
+   warmth[hash_index(block->vaddr)] = 0;
    exit_request = 1;
 }
 
@@ -691,6 +733,7 @@ void bjit_invalidate(uint32_t address, size_t size)
    if (size == 0)
    {
       invalidate_everything();
+      unsettled = 1;
       return;
    }
    /* 64-bit: a range that reaches the top of the address space must not
@@ -837,7 +880,9 @@ static void offer_chain(const struct bjit_block *block)
  * every block without host code. */
 static int source_changed;
 
-static struct bjit_block *find_block(uint32_t pc)
+/* The block at `pc`, made if there is none. NULL if its code cannot be
+ * compiled or, with `cold` set, is not to be yet. */
+static struct bjit_block *find_block(uint32_t pc, int *cold)
 {
    struct bjit_block *block;
    uint32_t paddr;
@@ -859,6 +904,11 @@ static struct bjit_block *find_block(uint32_t pc)
          offer_chain(block);   /* its slot may have gone to another block */
          return block;
       }
+   if (still_cold(pc))
+   {
+      *cold = 1;
+      return NULL;
+   }
    block = compile_block(pc, paddr, mapping);
    if (block)
       offer_chain(block);
@@ -1114,15 +1164,14 @@ static void bjit_branch_tail(uint32_t taken, uint32_t target)
 
 /* bjit_env.next_block: the code of the block at PC as a block's own tail
  * finds it, by the chain table. Whatever bjit_execute() checks between two
- * blocks sends the caller back to it: a stop, a dropped block (a loaded state
- * drops them all), the first or last TLB entry for a 64-bit address, another
- * cache mode of kseg0, and a line the model has as uncached. */
+ * blocks sends the caller back to it: a stop, what `unsettled` stands for (a
+ * loaded state is one), another cache mode of kseg0, and a line the model has
+ * as uncached. */
 static void *bjit_next_block(void)
 {
    const struct bjit_chain_entry *next;
 
-   if (stop | exit_request | (dead_blocks != NULL) | fetch_is_uncached | retro_stop_stepping()
-         | (inline_mapped != mapped_accesses_inline()))
+   if (stop | exit_request | unsettled | fetch_is_uncached | retro_stop_stepping())
       return NULL;
    if (charging && (((g_cp0_regs[CP0_CONFIG_REG] & 7) != 2) != kseg0_cached
             || (cpu_time_state.fetch.valid && !cpu_time_state.fetch.cached)))
@@ -1254,13 +1303,28 @@ static int watching(void)
       || (g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS);
 }
 
+/* Deals with what `unsettled` stands for. Returns watching(): the interpreter
+ * steps while that holds, and the flag stays up. */
+static int settle(void)
+{
+   if (inline_mapped != mapped_accesses_inline())
+   {
+      inline_mapped = !inline_mapped;
+      invalidate_everything();
+   }
+   release_dead_blocks();
+   unsettled = watching();
+   return unsettled;
+}
+
 void bjit_execute(void)
 {
    while (!stop && !retro_stop_stepping())
    {
       struct bjit_block *block;
-      if (dead_blocks)
-         release_dead_blocks();
+      const uint32_t pc = *pc_addr;
+      int cold = pc == cold_next, watched;
+      cold_next = NO_ADDRESS;
       if (charging)
       {
          const int cached = (g_cp0_regs[CP0_CONFIG_REG] & 7) != 2;
@@ -1268,33 +1332,29 @@ void bjit_execute(void)
          {
             kseg0_cached = cached;
             invalidate_everything();
-            release_dead_blocks();
          }
       }
-      if (inline_mapped != mapped_accesses_inline())
-      {
-         inline_mapped = !inline_mapped;
-         invalidate_everything();
-         release_dead_blocks();
-      }
-      block = watching() ? NULL : find_block(*pc_addr);
+      watched = unsettled && settle();
+      block = cold || watched ? NULL : find_block(pc, &cold);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
       if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid
-                  && !cpu_time_state.fetch.cached && cpu_time_state.fetch.line == *pc_addr >> 5)))
+                  && !cpu_time_state.fetch.cached && cpu_time_state.fetch.line == pc >> 5)))
          block = NULL;
       fetch_is_uncached = 0;
       if (!block)
       {
          ++bjit_stats.interpreter_steps;
-         if ((*pc_addr & UINT32_C(0xC0000003)) == UINT32_C(0x80000000)
+         if (!cold && (*pc_addr & UINT32_C(0xC0000003)) == UINT32_C(0x80000000)
                && (*pc_addr & UINT32_C(0x1FFFFFFF)) < RDRAM_MAX_SIZE
-               && !watching())
+               && !watched)
             ++bjit_stats.interpreter_steps_rdram;
          /* Code outside the cache (e.g. SP memory) can still write a
           * cached RDRAM page, including from a branch delay slot. */
          pure_interpreter_step();
          note_store();
+         if (cold && *pc_addr == pc + 4 && (*pc_addr & (PAGE_SIZE - 1)))
+            cold_next = *pc_addr;
          continue;
       }
       exit_request = 0;
@@ -1311,15 +1371,19 @@ void bjit_execute(void)
  *   PARALLEL_N64_BJIT_VERIFY=0|1   compare each block's source with memory
  *                                  before it runs (bjit_config.verify)
  *   PARALLEL_N64_BJIT_INLINE=MASK  BJIT_INLINE_* bits (bjit_config.inline_mask)
+ *   PARALLEL_N64_BJIT_WARM_UP=N    bjit_config.warm_up, 0 to 255
  * Unset, the configuration is left as it is. */
 static void read_run_switches(void)
 {
    const char *verify = getenv("PARALLEL_N64_BJIT_VERIFY");
    const char *mask = getenv("PARALLEL_N64_BJIT_INLINE");
+   const char *warm_up = getenv("PARALLEL_N64_BJIT_WARM_UP");
    if (verify && *verify)
       bjit_config.verify = strtol(verify, NULL, 0) != 0;
    if (mask && *mask)
       bjit_config.inline_mask = (unsigned)strtoul(mask, NULL, 0) & BJIT_INLINE_ALL;
+   if (warm_up && *warm_up)
+      bjit_config.warm_up = (unsigned)strtoul(warm_up, NULL, 0) & 0xFF;
 }
 
 void bjit_init(void)
@@ -1332,6 +1396,9 @@ void bjit_init(void)
    read_run_switches();
    pc_addr = &PC->addr;
    source_changed = 0;
+   unsettled = 1;
+   cold_next = NO_ADDRESS;
+   memset(warmth, 0, sizeof(warmth));
    /* The switch, not cpu_time_driving, which power-on sets and which may
     * not have run yet: with this engine selected the two are equal. */
    charging = cpu_time_settings.requested != 0;

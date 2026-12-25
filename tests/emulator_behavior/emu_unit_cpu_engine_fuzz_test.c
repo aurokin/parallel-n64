@@ -17,7 +17,7 @@
  *
  *   emu_unit_cpu_engine_fuzz_test [--engine NAME] [--seed N] [--count N] [--mapped]
  *                                 [--shrink] [--dump] [--trace] [--keep-going] [--wide]
- *                                 [--rare]
+ *                                 [--rare] [--extended-tlb]
  *
  * --mapped selects targeted code mapping and self-modification cases. They
  * repeat every MAPPED_CASES seeds, which is their default count.
@@ -30,9 +30,14 @@
  * conversions at the edge of a word, a long and the VR4300's own limits, a
  * timer interrupt within the next few instructions, and an SP DMA over the
  * running code.
+ * --extended-tlb lets a TLB entry with a 64-bit address come and go while the
+ * program runs, and turns 64-bit addressing on more often. The low half of its
+ * address is that of the data pages' mapping, so an engine that goes on with
+ * 32-bit lookups reads the wrong page.
  * For the block JIT: --bjit-threaded runs its blocks through the interpreter
  * (no host code), --bjit-inline MASK limits what a block does inline
  * (BJIT_INLINE_*, to bisect a mismatch to an instruction class), and
+ * --bjit-warm-up N interprets code the first N times it is met,
  * --bjit-no-verify stops it re-checking a block's source before each run,
  * so that only its invalidation keeps blocks current. With the check on, a
  * block found stale is a failure too: something wrote code unreported.
@@ -128,6 +133,9 @@ static int wide_addresses;
 /* --rare: set-ups a random word almost never makes. */
 static int rare_items;
 
+/* --extended-tlb: gen_extended_entry() among the remaps. */
+static int extended_tlb;
+
 /* --cpu-bus: the calls of cpu_time_bus_wait in this run. */
 static int cpu_bus;
 static struct { uint64_t digest, calls, last, backwards; } bus_log;
@@ -166,9 +174,10 @@ static const char *const item_names[ITEM_CLASSES] = {
 static uint64_t item_counts[ITEM_CLASSES];
 static uint64_t exception_counts[32];
 static uint64_t interrupt_count, instructions_run;
-/* Measured: none in 36,000 cases of every kind. Steps while a watch address is
- * set are not counted: everything is interpreted then, and one loop can run
- * for millions of them. */
+/* Measured: none in 36,000 cases of every kind. What the warm-up interprets is
+ * not counted, nor are steps while a watch address is set or a watch exception
+ * waits: everything is interpreted then, and one loop can run for millions of
+ * them. */
 #define RDRAM_STEPS_ONE_IN 1000u
 static uint64_t end_stop, end_watchdog, end_limit, end_other;
 
@@ -872,6 +881,47 @@ static void gen_remap(void)
       gen_stub_call();
 }
 
+/* Puts a 64-bit address into TLB entry 31, whose low half is MAPPED_DATA and
+ * whose pages are the data pages swapped, or takes it out again. Loads through
+ * the 32-bit mapping follow. Wired at 31 makes TLBWR write the same entry. */
+static void gen_extended_entry(void)
+{
+   const unsigned r = rnd(30) + 2;
+   const int come = chance(60);
+   const int random_write = chance(50);
+   const unsigned flags = TLB_G | TLB_V | TLB_D;
+   int loads = rnd(4);
+   item_counts[ITEM_REMAP]++;
+   put(mips_mfc0(r, CP0_ENTRYHI_REG));
+   put(mips_i(0x0C, r, r, 0xFF));                 /* andi: the ASID */
+   put(mips_addiu(AT, R0, come));
+   put(mips_r(0, AT, AT, 3, 0x3C));               /* dsll32: bit 35 */
+   put(mips_or(AT, AT, r));
+   put(mips_lui(r, come ? MAPPED_DATA >> 16 : 0x7E00));
+   put(mips_or(AT, AT, r));
+   put(mips_mtc0(AT, CP0_ENTRYHI_REG) | (1u << 21));   /* dmtc0 */
+   emit_address(r, come ? (((DATA_PHYS + 0x1000) >> 12) << 6) | flags : 0);
+   put(mips_mtc0(r, CP0_ENTRYLO0_REG));
+   emit_address(r, come ? ((DATA_PHYS >> 12) << 6) | flags : 0);
+   put(mips_mtc0(r, CP0_ENTRYLO1_REG));
+   put(mips_mtc0(R0, CP0_PAGEMASK_REG));
+   put(mips_addiu(r, R0, 31));
+   put(mips_mtc0(r, random_write ? CP0_WIRED_REG : CP0_INDEX_REG));
+   put(random_write ? 0x42000006 : mips_tlbwi());       /* TLBWR */
+   put(mips_i(0x0C, AT, AT, 0xFF));
+   put(mips_mtc0(AT, CP0_ENTRYHI_REG));
+   while (loads-- > 0)
+   {
+      const unsigned value = rnd(30) + 2;
+      const uint16_t offset = (uint16_t)(rnd(0x800) << 2);
+      put(mips_lui(AT, MAPPED_DATA >> 16));
+      put(mips_i(0x23, AT, value, offset));       /* lw, from either page */
+      wrote(value);
+   }
+   wrote(AT);
+   wrote(r);
+}
+
 /* An instruction that always raises, for a delay slot. */
 static uint32_t gen_raising(void)
 {
@@ -1250,7 +1300,11 @@ static void gen_item(void)
    else if (pick < 224) gen_eret();
    else if (pick < 264) gen_wide();
    else if (pick < 279) gen_alias_jump();
-   else if (pick < 286) gen_remap();
+   else if (pick < 286)
+   {
+      if (extended_tlb && chance(60)) gen_extended_entry();
+      else gen_remap();
+   }
    else if (pick < 298) gen_frame_end();
    else if (pick < 310) { item_counts[ITEM_MULDIV]++; gen_muldiv_edge(); }
    else put(gen_simple(0));
@@ -1358,7 +1412,7 @@ static uint32_t random_status(void)
    if (chance(50)) status |= CP0_STATUS_CU2;
    if (chance(55)) status |= CP0_STATUS_IE;
    if (chance(60)) status |= (rnd(256) << 8) | CP0_STATUS_IM7;
-   if (chance(8)) status |= CP0_STATUS_KX;
+   if (chance(extended_tlb ? 60 : 8)) status |= CP0_STATUS_KX;
    if (chance(5)) status |= CP0_STATUS_SX;
    if (chance(5)) status |= CP0_STATUS_UX;
    if (chance(10)) status |= rnd(4) << 3;                     /* KSU */
@@ -2246,12 +2300,14 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[a], "--mapped")) mapped = 1;
       else if (!strcmp(argv[a], "--wide")) wide_addresses = 1;
       else if (!strcmp(argv[a], "--rare")) rare_items = 1;
+      else if (!strcmp(argv[a], "--extended-tlb")) extended_tlb = 1;
       else if (!strcmp(argv[a], "--shrink")) do_shrink = 1;
       else if (!strcmp(argv[a], "--dump")) do_dump = 1;
       else if (!strcmp(argv[a], "--keep-going")) keep_going = 1;
       else if (!strcmp(argv[a], "--trace")) trace_cases = 1;
       else if (!strcmp(argv[a], "--bjit-threaded")) bjit_config.native = 0;
       else if (!strcmp(argv[a], "--bjit-no-verify")) bjit_config.verify = 0;
+      else if (!strcmp(argv[a], "--bjit-warm-up") && a + 1 < argc) bjit_config.warm_up = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--bjit-inline") && a + 1 < argc) bjit_config.inline_mask = (unsigned)strtoul(argv[++a], NULL, 0);
       else if (!strcmp(argv[a], "--cpu-time") && a + 1 < argc) cpu_time_setting = argv[++a];
       else if (!strcmp(argv[a], "--cpu-bus")) cpu_bus = 1;
@@ -2329,9 +2385,10 @@ int main(int argc, char **argv)
                 cpu_harness_hung ? "ran over the time limit (CPU_HARNESS_ALARM)" : "crashed");
          continue;
       }
-      /* Only the three boot steps should be outside blocks here. A
-       * silent fallback would pass every state comparison. */
-      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT
+      /* Only the three boot steps should be outside blocks here, unless code
+       * is interpreted first. A silent fallback would pass every state
+       * comparison. */
+      if (mapped && current.cart_pc && engine == ENGINE_BLOCK_JIT && !bjit_config.warm_up
             && bjit_stats.interpreter_steps - outside > 3)
       {
          fprintf(stderr, "cartridge code fell back at seed %" PRIu64 "\n", seed + i);

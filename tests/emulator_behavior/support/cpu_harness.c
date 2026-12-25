@@ -21,6 +21,7 @@
 #include "main/main.h"
 #include "main/rom.h"
 #include "memory/memory.h"
+#include "r4300/bjit/bjit.h"
 #include "r4300/cached_interp.h"
 #include "r4300/cp0_private.h"
 #include "r4300/r4300.h"
@@ -516,6 +517,14 @@ int cpu_harness_claim_block_jit_variant(void)
 /* The image cpu_harness_run_rom boots instead of the harness's small one. */
 static uint8_t *whole_rom;
 static size_t whole_rom_size;
+
+/* A test's program is short and mostly runs once. The block JIT compiles it
+ * at once instead of interpreting it first (bjit_config.warm_up), unless the
+ * test asks for that. */
+__attribute__((constructor)) static void compile_at_once(void)
+{
+   bjit_config.warm_up = 0;
+}
 
 static int run_machine(enum cpu_engine engine, const uint32_t *words, size_t count,
                        uint32_t load_address, const uint32_t *boot_words, size_t boot_count, int pif_boot)

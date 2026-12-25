@@ -84,6 +84,11 @@ static const uint16_t rdp_pixel_cost[2][2][2][2][2] = {
 #define RDP_COST_LINE_UPDATE  (27u * RDP_COST_CYCLE)
 #define RDP_TIMED_WIDTH 320u
 
+/* What a line of a triangle above the scissor costs: the RDP steps down the
+ * edges from the triangle's top, wherever that is. From a console, 8.6 cycles;
+ * docs/RDP_TIME.md. */
+#define RDP_COST_WALKED_LINE 2202u
+
 /* What the pipe idles after the last span of a primitive in atomic mode. The
  * programming manual gives 30 to 40 cycles; this is the middle. */
 #define RDP_COST_ATOMIC (35u * RDP_COST_CYCLE)
@@ -305,6 +310,18 @@ static inline uint32_t rdp_time_triangle(const struct rdp_time_registers *r, con
    return cost;
 }
 
+/* What stepping over a triangle's lines above the scissor costs. Lines beside
+ * it are stepped over too, but no console timing of those is known. */
+static inline uint32_t rdp_time_walk(const struct rdp_time_registers *r, const uint32_t *w)
+{
+   const int top = rdp_time_signed(w[1], 14) >> 2, scissor = rdp_time_scissor(r).top;
+   int end = (rdp_time_signed(w[0], 14) + 3) >> 2;
+
+   if (end > scissor)
+      end = scissor;
+   return end > top ? (uint32_t)(end - top) * RDP_COST_WALKED_LINE : 0;
+}
+
 /* What a load costs beside its command. A palette load writes one entry, four
  * times over, a cycle. `busy` gets the cycles DPC_TMEM_BUSY counts: all but
  * the fixed part, as on a console. */
@@ -354,15 +371,17 @@ static const uint8_t rdp_triangle_words[8] = { 4, 6, 12, 14, 12, 14, 20, 22 };
 
 /* How much longer the command that cost `cost` would take if someone else
  * held the bus all that time; `banks` is 0 unless it is the VI. Its own words,
- * atomic mode's idle cycles and the syncs do not wait for the bus. */
-static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsigned int banks, unsigned int op, uint32_t cost)
+ * lines above the scissor, atomic mode's idle cycles and the syncs do not wait
+ * for the bus. */
+static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsigned int banks, const uint32_t *w, uint32_t cost)
 {
+   const unsigned int op = (w[0] >> 24) & 63;
    const unsigned int cycle_type = (r->other_modes[0] >> 20) & 3;
    const unsigned int depth = ((r->other_modes[1] >> 4) & 1) + ((r->other_modes[1] >> 5) & 1);
    uint32_t idle;
 
    if (op >= 0x08 && op <= 0x0f)
-      idle = rdp_triangle_words[op - 8] * RDP_COST_CYCLE;
+      idle = rdp_triangle_words[op - 8] * RDP_COST_CYCLE + rdp_time_walk(r, w);
    else if (op == 0x24 || op == 0x25)
       idle = 2 * RDP_COST_CYCLE;
    else if (op == 0x36)
@@ -393,7 +412,8 @@ static inline uint32_t rdp_time_command_cost(struct rdp_time_registers *r, const
    {
       case 0x08: case 0x09: case 0x0a: case 0x0b:
       case 0x0c: case 0x0d: case 0x0e: case 0x0f:
-         return rdp_triangle_words[op - 8] * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_triangle(r, w));
+         return rdp_triangle_words[op - 8] * RDP_COST_CYCLE + rdp_time_walk(r, w) +
+               rdp_time_atomic(r, rdp_time_triangle(r, w));
       case 0x24: case 0x25: /* Texture Rectangle, and flipped */
          return 2 * RDP_COST_CYCLE + rdp_time_atomic(r, rdp_time_rectangle(r, w));
       case 0x36: /* Fill Rectangle */

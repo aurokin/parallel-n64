@@ -428,8 +428,9 @@ The price is the picture rate. In the mode menu after the question the game draw
 the model takes about 54 ms for one. A very short press can
 get lost there: 4 fields long and repeated every 100 fields it left the game in
 the menu for 2,000 fields, probably because it fell between two pictures each
-time. Held for 12 fields, or repeated every 97, it was taken. At N64 speed all
-three were taken.
+time. Held for 12 fields, or repeated every 97, it was taken. N64 speed does the
+same: there the short press left the game in the menu for 3,400 fields and the
+other two were taken.
 With the entry a run without a Controller Pak goes from the menu into a match.
 
 **Before an entry lands,** its microcode is checked for a wait on the drawing. At
@@ -488,39 +489,45 @@ at each speed. "Pictures" are new pictures at full speed, at full speed with the
 RDP's time (the entry), and at N64 speed. "Pace" is full speed against N64 speed
 by distance: the fields at which N64 speed shows the same views as full speed, from
 the first to the last clear match. In brackets the same from a position in RAM,
-over 44 fields.
+over 44 fields, where one was found. N64 speed here is the whole option, with the CPU
+cost model and SI time. Neither runs at full speed or comes with the entry. Without
+them N64 speed drew up to 23 pictures more in most of these scenes.
 
 | Title and scene | Pictures: full, entry, N64 | Pace |
 |---|---|---|
-| Knife Edge (USA), first canyon | 365, 285, 270 | 1.38 |
-| Knife Edge (USA), canyon, later | 365, 213, 193 | 1.93 (1.73) |
-| Knife Edge (USA), canyon with enemies | 365, 183, 183 | 2.00 (2.05) |
-| Knife Edge (USA), canyon into the boss | 365, 183, 183 | 2.00 (1.92) |
-| Knife Edge (Japan), first scene | 365, 251, 238 | 2.00 |
-| Knife Edge (Japan), light scene | 365, 324, 309 | 1.08 (1.00) |
-| Knife Edge (Japan), canyon | 365, 204, 200 | 1.83 |
-| Knife Edge (Europe), first scene | 365, 249, 238 | 1.70 (1.76) |
-| Knife Edge (Europe), light scene | 365, 362, 354 | 1.00 (1.00) |
-| Knife Edge (Europe), canyon | 365, 284, 264 | 1.83 (1.65) |
-| Batman Beyond (USA), first room | 365, 239, 232 | 1.60 (1.51) |
-| Batman Beyond (USA), a later room, three states | 182, 181, 181 | 1.0, from pictures |
-| Batman of the Future (Europe), first room | 365, 269, 263 | 1.45 (1.33) |
+| Knife Edge (USA), first canyon | 365, 285, 255 | 1.42 (1.16) |
+| Knife Edge (USA), canyon, later | 365, 213, 187 | 1.96 (1.82) |
+| Knife Edge (USA), canyon with enemies | 365, 183, 182 | 2.00 (2.05) |
+| Knife Edge (USA), canyon into the boss | 365, 183, 182 | 2.00 (1.92) |
+| Knife Edge (Japan), first scene | 365, 251, 238 | 1.93 |
+| Knife Edge (Japan), light scene | 365, 324, 308 | 1.12 (1.00) |
+| Knife Edge (Japan), canyon | 365, 204, 199 | 1.83 |
+| Knife Edge (Europe), first scene | 365, 249, 228 | 1.77 (1.91) |
+| Knife Edge (Europe), light scene | 365, 362, 355 | 1.03 (1.00) |
+| Knife Edge (Europe), canyon | 365, 284, 252 | 1.90 (1.83) |
+| Batman Beyond (USA), first room | 365, 239, 209 | 1.78 (1.68) |
+| Batman Beyond (USA), a later room, three states | 181, 181, 181 | 1.0, from pictures |
+| Batman of the Future (Europe), first room | 365, 269, 241 | 1.55 (1.46) |
 
 - **Knife Edge.** A public recording of a console shows 30 pictures a second in play.
-  The canyon scenes reach that with the entry. Light scenes show up to 53 in the
-  NTSC releases, and nearly as many at N64 speed, so if play follows the pictures
-  there they are still faster than on that console.
-- **Batman Beyond (USA)** meets the rule by little, and in one room of two. In the
+  Two of the three later canyon scenes of the USA release reach that with the entry,
+  and all three at N64 speed (30 to 31). Light scenes show up to 53 in the NTSC
+  releases, and up to 50 at N64 speed, so if play follows the pictures there they are
+  still faster than on that console.
+- **Batman Beyond (USA)** meets the rule in one room of two. In the
   later room the game itself holds 30 pictures a second at every speed and the entry
   changes nothing. A public recording of a console shows roughly 25 to 30; it is not
-  clear enough for more. With the entry the first room shows about 39, so it is still
-  faster than on a console by that rough figure.
-- **Batman of the Future (Europe)** misses the 1.5 by little and has no entry. That
-  is the rule, not an oversight.
+  clear enough for more. The first room shows about 39 with the entry and 34 at N64
+  speed, so both are still faster than on a console by that rough figure.
+- **Batman of the Future (Europe)** has no entry. It missed the 1.5 (1.45) until the
+  CPU cost model and SI time became part of N64 speed, and passes it by little now:
+  over 116 fields of the same walk its position in RAM gives 1.57, and that of the USA
+  release 1.76.
 - The microcode of both games tests only XBUS, DMA_BUSY and START_VALID in
   `DPC_STATUS`, so none of it waits on the drawing.
 - Looked at and left out: Knockout Kings 2000 (1.28 in the fight, by pictures; more
-  only in its pause menu), South Park Rally, WCW Nitro, Madden NFL 2001 and 2002
+  only in its pause menu; measured before the CPU cost model and SI time were part of
+  N64 speed), South Park Rally, WCW Nitro, Madden NFL 2001 and 2002
   (play keeps its pace). Blues Brothers 2000 has not been measured in play.
 
 ## Amendment (2026-12-25): SI time joins the option

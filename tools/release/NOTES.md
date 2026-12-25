@@ -22,7 +22,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
   about as many as at N64 speed.
 - **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (USA) now
-  play at about the pace of N64 speed. At full speed they ran up to twice as fast.
+  play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
 - **N64 speed** is closer to the console: the processor's instructions and memory accesses
   and reading the controllers now take about as long as on the console. Busy scenes can
   run slower for it, as they did there.

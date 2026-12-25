@@ -491,7 +491,8 @@ parents and leaves them.
 
 Drawing now takes its time for this title at full speed too, so a picture is
 still in the queue and its end lets the game thread go first. The game then draws
-12 pictures a second in its menu, as at N64 speed, instead of 60. ADR-0026's
+12 pictures a second in its menu, as at N64 speed, instead of 60. A press of 4
+fields can be lost there at either speed. ADR-0026's
 amendment of December 25 has the rule for that and the measurements.
 
 ### Single labels stayed native with a pack that replaces them

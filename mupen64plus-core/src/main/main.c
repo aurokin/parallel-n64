@@ -49,6 +49,7 @@
 #include "eventloop.h"
 #include "rom.h"
 #include "savestates.h"
+#include "title_code.h"
 #include "util.h"
 
 #include "../ai/ai_controller.h"
@@ -289,6 +290,7 @@ static void gs_apply_cheats(void)
 void new_vi(void)
 {
    gs_apply_cheats();
+   title_code_apply();
 
    main_check_inputs();
 }

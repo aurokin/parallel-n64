@@ -25,6 +25,7 @@
 #include "main/device_time.h"
 #include "main/machine_time.h"
 #include "main/cheat.h"
+#include "main/title_code.h"
 #include "main/version.h"
 #include "main/savestates.h"
 #include "main/rom.h"
@@ -1271,6 +1272,7 @@ static void apply_machine_time_switches(void)
    sw = accurate_timing_switches(accurate_timing_enabled(option.value), device_time,
          getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
    machine_time_apply(&g_dev, &sw);
+   title_code_select(!g_dev.sp.timeslice && !g_dev.dp.device_time);
    savestate_warning = report_savestate_warning;
    if (!log_cb)
       return;

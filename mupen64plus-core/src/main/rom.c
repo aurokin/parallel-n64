@@ -443,6 +443,8 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    memcpy(cart_id, g_rom + 0x3b, 3);
    cart_id[3] = '\0';
+   memcpy(ROM_PARAMS.game_code, g_rom + 0x3b, 4);
+   ROM_PARAMS.game_code[4] = '\0';
 
    /* Cartridge rows take precedence, including revisions and catalogued images. */
    if (!strcmp(cart_id, "NK4") && ROM_HEADER.destination_code == 'J'

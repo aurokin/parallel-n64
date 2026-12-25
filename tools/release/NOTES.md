@@ -23,6 +23,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the end of its cartridge there and each such load took 11 seconds. Of 874 game files
   we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
   Nagano 64) does the same, once a run.
+- **Mario Kart 64**: races with 4 players no longer run one and a half times too fast at
+  full speed. The same was true of D.K.'s Jungle Parkway with 2 or more players, and of
+  Bowser's Castle and Moo Moo Farm with 3.
 - **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
   more evenly, and loading a state no longer makes a click.
 - **Stunt Racer 64** no longer swaps left and right for a moment now and then.

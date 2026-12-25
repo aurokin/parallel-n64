@@ -364,6 +364,76 @@ under the PI alone as an example of the RSP giving up first. With the boot load
 exempted from PI time it still went blank, at this divide. The rule of that
 amendment stands on Banjo-Tooie.
 
+## Amendment (2026-12-25): Mario Kart 64 takes two steps a picture at full speed
+
+A new kind of title entry, in `main/title_code.c`: the game's own program is
+changed while it runs at full speed.
+
+**The fault.** Mario Kart 64 moves a race on by a fixed number of steps for every
+picture, chosen from the number of players and the course. It is the number of fields a
+picture took on the console: 2 as a rule, 3 with four players, 3 or 4 on D.K.'s Jungle
+Parkway, 3 with three players on Bowser's Castle and Moo Moo Farm. At full speed
+nearly every picture takes two fields, so three steps make the race half as fast again,
+the clock included. Drawing time does not cure it: with it four players still get
+179 pictures in 366 fields instead of 182, and 122 at N64 speed.
+
+**The change.** Five instructions store a 3 or a 4 into that number. At full speed they
+store a register that holds 2 at that place, the one the neighbouring branch stores.
+The rest of the game is as it was. At N64 speed nothing is changed.
+
+**Where it applies.** For the listed releases, and only if all five words are the
+game's own. If one differs, through a cheat code, a tool that writes RDRAM or a ROM hack, the
+program is another one: nothing is changed, and what was changed before goes back.
+
+**Why in RDRAM.** The other way was to replace the words as the CPU fetches them.
+Each engine reads code in its own way, and the interpreter would pay for a comparison
+with every instruction. In RDRAM one place serves them all, and the usual
+invalidation drops code that was already compiled.
+
+**Savestates** always hold the game's own words. A save puts them back in its copy; after
+a load, and once a field, the change is made again if it belongs there. So states from
+before this amendment load as they are, and one made at full speed goes on at N64 speed with
+the game's own steps. (The other way, full speed still refuses a state that was saved in
+the middle of an RSP task at N64 speed, as before.)
+
+**Measured** with player 1 as Mario, 50cc, throttle held, no steering: the race clock
+in seconds a second, over 360 to 660 fields. Distance on the straights agrees: 435 units
+a second before, 290 after, 290 with one player.
+
+The figures for N64 speed, here and above, are from a build that also charges the CPU cost
+model, which the option does not turn on yet.
+
+| Course, players | Full speed before | With the change | N64 speed |
+|---|---|---|---|
+| Luigi Raceway, 1 to 3 | 1.00 | 1.00 | 1.00 |
+| Luigi Raceway, 4 | 1.50 | 1.00 | 1.06 |
+| Toad's Turnpike, 4 | 1.46 | 1.00 | 1.00 |
+| Rainbow Road, 4 | 1.50 | 1.00 | 1.21 |
+| Bowser's Castle, 3 | 1.50 | 1.00 | 1.33 |
+| Bowser's Castle, 4 | 1.47 | 1.00 | 0.96 |
+| Moo Moo Farm, 3 | 1.45 | 1.00 | 1.16 |
+| Moo Moo Farm, 4 | 1.26 | 0.91 | 0.95 |
+| D.K.'s Jungle Parkway, 2 (Grand Prix) | 1.49 | 1.00 | 0.91 |
+| D.K.'s Jungle Parkway, 3 | 1.44 | 0.99 | 1.09 |
+| D.K.'s Jungle Parkway, 4 | 1.62 | 0.95 | 1.09 |
+| Battle, Skyscraper, 3 | 1.50 | 1.00 | |
+| Battle, Skyscraper, 4 | 1.46 | 0.99 | |
+| Battle, Block Fort, 4 | 0.99 | 0.99 | |
+
+- Below 1.00 some pictures take three fields at full speed too, and two steps are then
+  too few. In the last seconds of the run on Moo Moo Farm the clock falls to 0.7 (0.9
+  at N64 speed). Before the change the same seconds ran at 1.05 to 1.35.
+- Where the game already takes two steps nothing changes: the savestates of a Grand Prix
+  with one and with two players, a time trial and three players on Luigi Raceway are
+  identical byte for byte at six points over 1,800 fields.
+- Europe (both revisions) and Japan (both revisions): four players on Luigi Raceway go
+  from 1.50 (Europe) and 1.39 (Japan) to 1.00, one player stays the same. Europe's clock
+  is counted at 50 fields a second. Other courses were measured in the USA release only.
+- A run saved and loaded in every field, as run-ahead and rewind do, ends in the same
+  states as one that is not.
+- The LodgeNet release has the same code at other addresses. It was not measured and is
+  not listed. No console figure was found for any of this.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

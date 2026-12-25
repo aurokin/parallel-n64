@@ -102,6 +102,12 @@ extern void (*savestate_vi_state_set)(const unsigned char *payload);
  * RDRAM. Not called when only measuring a state. */
 extern void (*savestate_renderer_sync)(void);
 
+/* What a title's changed program needs (title_code.h). The first is called
+ * with the copy of RDRAM a save has just written, not when only measuring;
+ * the second once a load has filled RDRAM. */
+extern void (*savestate_rdram_saved)(unsigned char *rdram);
+extern void (*savestate_rdram_loaded)(void);
+
 /* Optional "PRDC" chunk after "PRVI": the DP command ingest's pending partial
  * command (a command split across DPC_END writes), SAVESTATE_DP_INGEST_PAYLOAD
  * bytes whose layout the renderer defines. get returns 0 if it cannot describe

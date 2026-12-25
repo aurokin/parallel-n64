@@ -268,6 +268,10 @@ static size_t dp_chunk_size(void)
 
 size_t savestate_rdram_size = 0;
 
+/* See savestates.h. */
+void (*savestate_rdram_saved)(unsigned char *rdram) = NULL;
+void (*savestate_rdram_loaded)(void) = NULL;
+
 /* Fixed for a configuration: two hidden bits per halfword of the RDRAM in use
  * (the device's, or before it exists the configured size). */
 static size_t hidden_payload_size(void)
@@ -662,6 +666,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dps_regs[DPS_BUFTEST_DATA_REG] = GETDATA(curr, uint32_t);
 
    COPYARRAY(g_dev.ri.rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+   /* Before savestates_load_set_pc, which drops all decoded code. */
+   if (savestate_rdram_loaded)
+      savestate_rdram_loaded();
    COPYARRAY(g_dev.sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
    if (g_dev.sp.timeslice && rsp.imemChanged) rsp.imemChanged();
    COPYARRAY(g_dev.si.pif.ram, curr, uint8_t, PIF_RAM_SIZE);
@@ -1295,6 +1302,8 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.dp.dps_regs[DPS_BUFTEST_DATA_REG]);
 
    WRITEARRAY(writer, g_dev.ri.rdram.dram, uint32_t, RDRAM_MAX_SIZE/4);
+   if (writer->data && savestate_rdram_saved)
+      savestate_rdram_saved(writer->data + writer->offset - RDRAM_MAX_SIZE);
    WRITEARRAY(writer, g_dev.sp.mem, uint32_t, SP_MEM_SIZE/4);
    WRITEARRAY(writer, g_dev.si.pif.ram, uint8_t, PIF_RAM_SIZE);
 

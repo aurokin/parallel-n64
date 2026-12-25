@@ -126,7 +126,9 @@ static void paks(void)
     pads[1].slot = PAK_MEM;
     pads[1].new_pak = 1;
     pads[3].slot = PAK_RUMBLE;
+    pads[2].rumblepak.motor = 1;
     pads[3].new_pak = 1;
+    g_dev.ai.carry = 1;
     g_dev.si.read_pending = 1;
     g_dev.si.frame_parsed = now + 0x1ffff;
     data = save(&size);
@@ -134,7 +136,9 @@ static void paks(void)
     {
         pads[i].slot = PAK_NONE;
         pads[i].new_pak = 0;
+        pads[i].rumblepak.motor = i != 2;
     }
+    g_dev.ai.carry = 0;
     g_dev.si.read_pending = 0;
     g_dev.si.frame_parsed = 0;
     assert(savestates_load_m64p(data, size));
@@ -142,6 +146,10 @@ static void paks(void)
     assert(pads[1].pak == PAK_MEM && pads[1].new_pak);
     assert(pads[2].pak == PAK_NONE && pads[2].pak_known);
     assert(pads[3].pak == PAK_RUMBLE && pads[3].new_pak);
+    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+        assert(pads[i].rumblepak.motor == (i == 2));
+    assert(g_dev.ai.carry == 1);
+    g_dev.ai.carry = 0;
     assert(g_dev.si.read_pending && g_dev.si.frame_parsed == now + 0x1ffff);
     free(data);
     memset(&g_dev.si, 0, sizeof(g_dev.si));

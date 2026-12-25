@@ -86,7 +86,8 @@ unsigned failures;
 
 void process_rdp_list(void) { rdp_lists++; }
 void check_interrupts(void) {}
-void show_cfb(void) {}
+unsigned shown_frames;
+void show_cfb(void) { shown_frames++; }
 
 uint32_t ram_pattern(uint32_t i) { return (i * 0x9e3779b1u) ^ 0x5a5a0000u; }
 
@@ -521,6 +522,33 @@ void endless_loop_returns()
 		check(returns_from_endless_loop(Config(k), 2), config_names[k], "loop without SP_STATUS reads",
 		      "the call did not return");
 }
+
+/* A picture is the VI's to present, whatever the task: an HVQM movie task
+ * (type 7) used to end the frontend's frame each time CXD4 was entered. */
+void task_presents_no_frame()
+{
+	for (int k = 0; k < CONFIGS; k++)
+		for (uint32_t type = 0; type < 9; type++)
+		{
+			std::memset(regs, 0, sizeof(regs));
+			std::memset(sp_memory, 0, IMEM_BASE * sizeof(sp_memory[0]));
+			sp_memory[0xfc0 / 4] = type;
+			for (unsigned i = 0; i < IMEM_BASE; i++)
+				sp_memory[IMEM_BASE + i] = BREAK;
+			rsp_arch_state state;
+			rsp_state_power_on(&state);
+			shown_frames = 0;
+			switch (Config(k))
+			{
+			case CXD4_TASK: cxd4SetState(&state); cxd4DoRspCycles(RSP_TASK_UNLIMITED); break;
+			case CXD4_SLICE: cxd4SetState(&state); cxd4_run_slice(SLICE); break;
+			case PAR_TASK: parallelRSPSetState(&state); parallelRSPIMEMChanged(); parallelRSPDoRspCycles(RSP_TASK_UNLIMITED); break;
+			default: parallelRSPSetState(&state); parallelRSPIMEMChanged(); parallelRSPRunSlice(SLICE); break;
+			}
+			check((regs[R_STATUS] & 1) && !shown_frames, config_names[k], "a task of any type",
+			      "type " + std::to_string(type) + " presented " + std::to_string(shown_frames) + " frames");
+		}
+}
 } // namespace
 
 int main()
@@ -535,6 +563,7 @@ int main()
 	dma_clears_busy();
 	branch_in_delay_slot();
 	endless_loop_returns();
+	task_presents_no_frame();
 	if (failures)
 	{
 		std::fprintf(stderr, "%u failures\n", failures);

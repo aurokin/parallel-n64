@@ -191,6 +191,48 @@ static void check_unknown_commands(void)
     connected = CONT_JOYPAD;
 }
 
+static unsigned motor_orders;
+static enum rumble_action motor_order;
+
+static void order_motor(void *userdata, enum rumble_action action)
+{
+    (void)userdata;
+    ++motor_orders;
+    motor_order = action;
+}
+
+/* The core knows whether the motor runs, for the savestate. Without its
+ * controller, or without power, it does not. */
+static void check_motor(void)
+{
+    static uint8_t storage[MEMPAK_SIZE];
+    unsigned way;
+
+    init_game_controller(&pad, NULL, is_connected, get_input, NULL, save, storage, NULL, order_motor);
+    plugged_pak = PAK_RUMBLE;
+    poweron_game_controller(&pad);
+    assert(status() == 1 && !pad.rumblepak.motor && motor_orders == 0);
+    for (way = 0; way < 4; ++way)
+    {
+        const uint8_t on = 1, off = 0;
+
+        rumblepak_write_command(&pad.rumblepak, 0x8000, &on, 1);
+        assert(!pad.rumblepak.motor);
+        rumblepak_write_command(&pad.rumblepak, 0xc000, &on, 1);
+        assert(pad.rumblepak.motor && motor_order == RUMBLE_START);
+        switch (way)
+        {
+            case 0: rumblepak_write_command(&pad.rumblepak, 0xc000, &off, 1); break;
+            case 1: plugged_pak = PAK_NONE; game_controller_look(&pad); plugged_pak = PAK_RUMBLE; break;
+            case 2: connected = CONT_NONE; game_controller_look(&pad); connected = CONT_JOYPAD; break;
+            case 3: poweron_game_controller(&pad); break;
+        }
+        assert(!pad.rumblepak.motor && motor_order == RUMBLE_STOP && motor_orders == 2 * (way + 1));
+        game_controller_look(&pad);
+        assert(!pad.rumblepak.motor && motor_orders == 2 * (way + 1));
+    }
+}
+
 int main(void)
 {
     static uint8_t blank[MEMPAK_SIZE];
@@ -205,6 +247,7 @@ int main(void)
     check_full_directory_repair();
     check_pak_swap();
     check_unknown_commands();
+    check_motor();
     saves = 0;
 
     init_game_controller(&controller, NULL, is_connected, NULL,

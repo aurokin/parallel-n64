@@ -206,6 +206,26 @@ static void load_paks(unsigned paks)
    }
 }
 
+/* Whether the motor of a Rumble Pak runs, a bit for each port. "PRSI" has no
+ * room left beside the paks, so the bits are in the last word of "PRAI". */
+#define MOTORS_SHIFT 8
+static unsigned save_motors(void)
+{
+   unsigned i, motors = 0;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      motors |= (unsigned)(g_dev.si.pif.controllers[i].rumblepak.motor != 0) << i;
+   return motors;
+}
+
+static void load_motors(unsigned motors)
+{
+   unsigned i;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      g_dev.si.pif.controllers[i].rumblepak.motor = motors >> i & 1;
+}
+
 /* The Transfer Pak and the mapper of its Game Boy cartridge, in sessions that
  * have one. Its RAM is battery-backed like the cartridge saves, which no
  * state holds either. */
@@ -263,6 +283,10 @@ static size_t dp_chunk_size(void)
 }
 
 size_t savestate_rdram_size = 0;
+
+/* See savestates.h. */
+void (*savestate_rdram_saved)(unsigned char *rdram) = NULL;
+void (*savestate_rdram_loaded)(void) = NULL;
 
 /* Fixed for a configuration: two hidden bits per halfword of the RDRAM in use
  * (the device's, or before it exists the configured size). */
@@ -660,6 +684,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dps_regs[DPS_BUFTEST_DATA_REG] = GETDATA(curr, uint32_t);
 
    COPYARRAY(g_dev.ri.rdram.dram, curr, uint32_t, RDRAM_MAX_SIZE/4);
+   /* Before savestates_load_set_pc, which drops all decoded code. */
+   if (savestate_rdram_loaded)
+      savestate_rdram_loaded();
    COPYARRAY(g_dev.sp.mem, curr, uint32_t, SP_MEM_SIZE/4);
    if (g_dev.sp.timeslice && rsp.imemChanged) rsp.imemChanged();
    COPYARRAY(g_dev.si.pif.ram, curr, uint8_t, PIF_RAM_SIZE);
@@ -863,6 +890,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.ai.dma_end   = ai ? read_le_time(ai + 8) : 0;
       g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
       g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;
+      load_motors(ai ? read_le32(ai + 20) >> MOTORS_SHIFT : 0);
 
       /* A buffer in flight in a state made without device time (no end
        * time) ends at its AI event, and the body's duration for it is in
@@ -1122,7 +1150,7 @@ static int fill_ai_state(unsigned char *payload, size_t size)
    write_le32(payload + 4, g_dev.ai.fifo[1].address);
    write_le_time(payload + 8, g_dev.ai.dma_end);
    write_le32(payload + 16, g_dev.ai.remainder);
-   write_le32(payload + 20, g_dev.ai.carry != 0);
+   write_le32(payload + 20, (g_dev.ai.carry != 0) | save_motors() << MOTORS_SHIFT);
    return 1;
 }
 
@@ -1330,6 +1358,8 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.dp.dps_regs[DPS_BUFTEST_DATA_REG]);
 
    WRITEARRAY(writer, g_dev.ri.rdram.dram, uint32_t, RDRAM_MAX_SIZE/4);
+   if (writer->data && savestate_rdram_saved)
+      savestate_rdram_saved(writer->data + writer->offset - RDRAM_MAX_SIZE);
    WRITEARRAY(writer, g_dev.sp.mem, uint32_t, SP_MEM_SIZE/4);
    WRITEARRAY(writer, g_dev.si.pif.ram, uint8_t, PIF_RAM_SIZE);
 

@@ -25,6 +25,7 @@
 #include "main/device_time.h"
 #include "main/machine_time.h"
 #include "main/cheat.h"
+#include "main/title_code.h"
 #include "main/version.h"
 #include "main/savestates.h"
 #include "main/rom.h"
@@ -220,6 +221,9 @@ static bool content_loaded          = false;
 extern int input_has_mouse(void);
 extern void input_collect_mouse_motion(void);
 extern void inputSetPresent(unsigned port, int present);
+/* The motor of a Rumble Pak: a new order, and what a loaded state says. */
+extern void input_set_motor(unsigned port, bool on);
+extern void input_motor_loaded(unsigned port, bool on);
 extern struct
 {
     CONTROL *control;
@@ -965,11 +969,8 @@ static void plug_pak(unsigned port, int pak)
       return;
    }
    /* A Rumble Pak's motor stops when the pak is pulled out. */
-   if (controller[port].control->Plugin == PLUGIN_RAW && pak != PLUGIN_RAW && rumble.set_rumble_state)
-   {
-      rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, 0);
-      rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, 0);
-   }
+   if (controller[port].control->Plugin == PLUGIN_RAW && pak != PLUGIN_RAW)
+      input_set_motor(port, false);
    controller[port].control->Plugin = pak;
 }
 
@@ -1276,6 +1277,7 @@ static int apply_machine_time_switches(void)
    sw = accurate_timing_switches(accurate_timing_enabled(option.value), device_time,
          getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
    machine_time_apply(&g_dev, &sw);
+   title_code_select(!g_dev.sp.timeslice && !g_dev.dp.device_time);
    full_speed_rdp_time = machine_time_full_speed(&g_dev, ROM_PARAMS.full_speed_rdp_time);
    savestate_warning = report_savestate_warning;
    if (!log_cb)
@@ -1722,16 +1724,11 @@ bool retro_unserialize(const void * data, size_t size)
     audio_state_loaded_libretro();
     audio_record('L', 0, 0, NULL, 0);
     {
-        /* Rumble is latched frontend state, outside the savestate. */
-        if (rumble.set_rumble_state)
-        {
-            unsigned port;
-            for (port = 0; port < 4; port++)
-            {
-                rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, 0);
-                rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, 0);
-            }
-        }
+        /* The frontend keeps a motor running until told otherwise. Run-Ahead
+         * loads a state in every frame, so a motor that goes on is left alone. */
+        unsigned port;
+        for (port = 0; port < GAME_CONTROLLERS_COUNT; port++)
+            input_motor_loaded(port, g_dev.si.pif.controllers[port].rumblepak.motor != 0);
         return true;
     }
 }

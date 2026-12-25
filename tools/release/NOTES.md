@@ -34,6 +34,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Stunt Racer 64** no longer swaps left and right for a moment now and then.
 - **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (USA) now
   play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
+- **Mario Kart 64**: races with 4 players no longer run one and a half times too fast at
+  full speed. The same was true of D.K.'s Jungle Parkway with 2 or more players, and of
+  Bowser's Castle and Moo Moo Farm with 3.
 - **N64 speed** is closer to the console: the processor's instructions and memory accesses
   and reading the controllers now take time, as they do there. Busy scenes can run slower
   for it. In all eight games compared with console recordings, scenes come within
@@ -73,6 +76,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Opposite directions on the D-pad**: left and right together, or up and down
   together, now give neither. A real D-pad cannot press both; a keyboard could.
 - **Monster Truck Madness 64**: letters no longer have a stray line at their left.
+- **Pokémon Puzzle League**: with the CXD4 RSP at full speed, the opening movie no
+  longer gets extra frames.
+- **Rumble with RetroArch's Run-Ahead** lasts as long as the game wants. Until now every
+  frame switched it off again. A savestate made during a rumble goes on rumbling.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.

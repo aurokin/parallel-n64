@@ -19,6 +19,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Top Gear Rally 2** (all versions), **CyberTiger** (USA), **Robotron 64** (Europe)
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
+- **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
   and start the game. A pack already in `Mupen64plus/cache` is found there. The

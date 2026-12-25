@@ -26,6 +26,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
 | [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
+| [Perfect Dark's opening flight is too fast at N64 speed](#perfect-darks-opening-flight-is-too-fast-at-n64-speed) | Open, December 25, 2026; cause unknown. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -476,6 +477,20 @@ debug build of the USA release reach that state. Such a task now gets 32
 fields' worth of RSP instructions in one go and then one field's worth per
 field, without an interrupt, until it ends or the CPU sets HALT
 (`RSP_TASK_OVERRUN` in `rsp_core.h`). No task that ends comes near the limit.
+
+### Perfect Dark's opening flight is too fast at N64 speed
+
+Status: open, December 25, 2026.
+
+The flight over the city that opens the game without input draws 384 pictures in 33
+seconds in a 60 Hz capture of a console, and 491 here at N64 speed: 4.0 fields a
+picture instead of 5.2. The pace follows the console's from second to second
+(correlation 0.96), so it is the same scene. With the flat CPU charge instead of the
+CPU cost model it is 623 pictures. This is the scene furthest from the console among
+the 27 in [ADR-0026](adr/0026-device-time-from-hardware-state.md).
+
+Not known: whether the capture was made with the game's high-resolution setting, which
+could explain it, and whether the drawing or the CPU is the limit in it.
 
 ## Resolved
 

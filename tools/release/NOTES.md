@@ -36,8 +36,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
 - **N64 speed** is closer to the console: the processor's instructions and memory accesses
   and reading the controllers now take time, as they do there. Busy scenes can run slower
-  for it. Of eleven scenes from six games compared with console recordings, ten came
-  within 6% of the console's speed.
+  for it. In seven of eight games compared with console recordings, scenes come within
+  about 6% of the console's speed on average. Perfect Dark's opening flight is still
+  about a fifth too fast.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder

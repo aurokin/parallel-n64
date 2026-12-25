@@ -563,51 +563,53 @@ the waits for the RDRAM bus come out slightly too long there
 ([RDP_TIME.md](../RDP_TIME.md)). What speaks for `si` itself is that its durations were
 measured on a console; what speaks for the cost model is the next table.
 
-**Openings of five more games beside a console.** Each runs by itself from
-power-on, so a 60 Hz capture of a console can be laid beside a run without input.
-Fields a picture at N64 speed:
+**Eight games beside a console.** Seven more games run by themselves from power-on or
+from one state, so a 60 Hz capture of a console can be laid beside a run without input:
+27 scenes with Body Harvest's two. Both sides count pictures that differ from the one
+before: in a capture a frame in which more than 0.2% of the pixels change, here a
+picture whose RDP commands or texels are not those of the last. Distance of the fields a
+picture from the console's, mean over a game's scenes without their signs, at N64 speed:
 
-| Scene | Pictures on the console | Console | `si`, flat CPU charge | `si` and the CPU cost model |
-|---|---:|---:|---:|---:|
-| Conker's Bad Fur Day, N64 logo scene | 599 | 2.72 | 4.68 | 2.64 |
-| Conker's Bad Fur Day, the first 213 pictures after it | 213 | 5.29 | 5.05 | 5.11 |
-| Diddy Kong Racing (Japan), first race | 497 | 2.97 | 2.60 | 2.99 |
-| Diddy Kong Racing (Japan), second race | 148 | 4.01 | 3.14 | 3.44 |
-| Banjo-Tooie, path scenes | 782 | 2.81 | 2.49 | 2.91 |
-| Banjo-Tooie, the scene after them | 482 | 2.75 | 2.43 | 2.90 |
-| Banjo-Kazooie, title scene | 631 | 2.49 | 2.24 | 2.60 |
-| Banjo-Kazooie, concert | 1,318 | 3.04 | 3.06 | 3.16 |
-| Majora's Mask, night scene | 505 | 3.01 | 3.00 | 3.17 |
+| Game | Scenes | `si`, flat CPU charge | `si` and the CPU cost model |
+|---|---:|---:|---:|
+| Banjo-Kazooie | 2 | 4.6% | 5.0% |
+| Banjo-Tooie | 12 | 6.6% | 6.4% |
+| Beetle Adventure Racing | 5 | 7.2% | 3.3% |
+| Body Harvest | 2 | 0.7% | 2.7% |
+| Conker's Bad Fur Day | 2 | 40.2% | 2.5% |
+| Diddy Kong Racing (Japan) | 2 | 22.4% | 3.4% |
+| Majora's Mask | 1 | 0.3% | 5.9% |
+| Perfect Dark | 1 | 38.4% | 21.8% |
+| Mean, each game once | | 15.1% | 6.4% |
 
-**The rule for the CPU cost model.** It is in the option only as long as, over all the
-scenes laid beside a console, it comes nearer to the console than the flat charge, both
-with `si`. Otherwise `si` stays and the flat charge comes back. Over the eleven
-stretches of the two tables:
+**The rule for the CPU cost model.** It is in the option only as long as the last line
+of that table is smaller with it than with the flat charge, both with `si`. Otherwise
+`si` stays and the flat charge comes back.
 
-| Distance from the console | `si`, flat CPU charge | `si` and the CPU cost model |
-|---|---:|---:|
-| Mean | 13.3% | 4.5% |
-| Mean without Conker's logo scene | 7.4% | 4.7% |
-| Largest | 72% | 14% |
-| Stretches in which it is the nearer one | 4 | 7 |
-
-The clearest scene is Diddy Kong Racing's first race: 12% too fast with the flat charge,
-within 1% with the model.
-
-- **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
-  Majora's night scene and Body Harvest's first stretch, 4 to 5% too slow. They run just
-  inside a field boundary on the console, so a small excess shows as a whole field.
-- **Still too fast with it:** Diddy Kong Racing's second race, by 14%.
+- **What the table says:** with the model no game but Perfect Dark is far off; with the
+  flat charge three are, by 22 to 40%. Over the other five games the two are about level
+  (3.9% and 4.7%), and the flat charge is the nearer one in Body Harvest and Majora's Mask.
+- **How scenes were matched.** By fields a picture over the same number of pictures. In
+  five scenes of Banjo-Tooie the capture misses pictures (gaps of 12 frames and more), so
+  there the length of the scene counts, and in Body Harvest the events. The first count
+  used the length wherever the numbers of pictures differed by more than 3%, and by it
+  the two are level (9.5% and 10.0%). That was wrong where the game fixes the length,
+  as in the first race of Diddy Kong Racing (about 1,495 fields with either charge, with
+  664 and 511 pictures; console 497), and where the capture's section ends elsewhere.
+  It was changed after the numbers were known. Fields a picture in all scenes, without
+  any such choice, give 15.5% and 6.3%.
 - **Conker's logo scene is faster with the model** because the flat charge there is the
   per-cartridge `CountPerOp` 3, 6 PClock for every instruction. The model charges 3.5 on
   average in that scene. 1.11 million instructions a picture at 6 PClock are 4.3 fields.
-- **Limits:** one capture of one console a game. Scenes were matched by their cuts and
-  picture counts, not picture by picture, and a new picture in a capture is a frame in
-  which more than 0.2% of the pixels change. Banjo-Kazooie's revision in the capture is
-  not known. Sections of ours can be a few pictures longer or shorter.
-- **Not decided by the CPU:** GoldenEye 007's blood after the gun barrel (console 15 a
-  second, 30 here) and Extreme-G (console 17 to 30, 30 here), the same with and without
-  the model. Ocarina of Time's title keeps 3 fields a picture everywhere.
+  Without this scene the means are 10.6% and 6.5%.
+- **Perfect Dark's flyover** is 22% too fast even with the model. The cause is not known
+  ([ISSUE_LOG.md](../ISSUE_LOG.md)).
+- **Limits:** one capture of one console a game. A change here that nobody could see
+  still counts as a new picture. Banjo-Kazooie's revision in the capture is not known.
+  WCW Nitro was left out: the CPU draws its opening, which this count does not see.
+- **Not decided by the CPU:** GoldenEye 007's blood after the gun barrel and Extreme-G,
+  the same with and without the model. Ocarina of Time's title keeps 3 fields a picture
+  everywhere.
 
 **Tetris 64** (Japan) runs with the whole option on: six sequences of presses, 4,800
 fields each, with as many pictures as without `si`. Its race between the SI's reply and

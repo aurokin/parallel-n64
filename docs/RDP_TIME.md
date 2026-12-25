@@ -362,6 +362,11 @@ as frames that differ from the one before, and on the same scenes here at N64
 speed (2026-12-24, Intel, one run each). Ocarina's 20 and 30 are its published
 rates. The captures are 60 frames a second except Yakouchuu II's, which is 30.
 
+Ours are finished pictures, whether or not they differ from the one before, so where a
+game draws the same picture twice ours is too high. GoldenEye's blood after the gun
+barrel was such a scene and is no longer here. The other rows were not checked for it;
+the comparison in ADR-0026 counts both sides alike.
+
 | Scene | Console | v0.2.0 | With the rates above |
 |---|---|---|---|
 | Ocarina of Time, play / pause menu | 20 / 30 | 20 / 30 | 20 / 30 |
@@ -371,7 +376,6 @@ rates. The captures are 60 frames a second except Yakouchuu II's, which is 30.
 | Nintama Rantarou, title fading in | 10 to 12 | 20 | 20 |
 | Yakouchuu II, title | 15 | 15 to 20 | 15 |
 | GoldenEye 007, gun barrel | 30 | 60, then 30 | 30 |
-| GoldenEye 007, blood after it | 15, then 24 | 30 | 30 |
 | Perfect Dark, flyover before Defection | 7 to 17 | 17 to 20 | 12 |
 | Conker's Bad Fur Day, N64 logo scene | 17 to 30 | 10 to 16 | 10 to 16 |
 

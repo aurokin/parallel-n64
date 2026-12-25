@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#define BANK(address) (((address) >> 20) & 15u)
+#define BANK(address) RDRAM_BUS_BANK(address)
 #define ROW(address)  ((uint16_t)((((address) >> 11) & 0x1ffu) + 1))
 
 void rdram_bus_reset(struct rdram_bus *bus)
@@ -26,10 +26,7 @@ static mclock_t beside_sp(struct rdram_bus *bus, mclock_t at, uint32_t address, 
       return bus->sp_until;
    /* In one bank each closes the other's row. */
    if (same_bank)
-   {
       taken += mclock_from_rcp(2 * RDRAM_BUS_PAGE);
-      bus->row[BANK(address)] = 0;
-   }
    bus->sp_from = grant + taken;
    bus->sp_until += taken;
    if (bus->sp_queued > grant)
@@ -41,7 +38,9 @@ uint32_t rdram_bus_cpu_access(struct rdram_bus *bus, mclock_t at, uint32_t addre
       const struct rdram_bus_load *load)
 {
    uint16_t *const row = &bus->row[BANK(address)];
+   const int same_bank = BANK(address) == BANK(bus->sp_address);
    mclock_t grant = at;
+   int sp_goes_on = 0;
    uint32_t halves;
 
    if (load->refresh_until > grant)
@@ -49,18 +48,25 @@ uint32_t rdram_bus_cpu_access(struct rdram_bus *bus, mclock_t at, uint32_t addre
    if (grant < bus->sp_until)
    {
       grant = beside_sp(bus, grant, address, bytes);
-      page &= BANK(address) != BANK(bus->sp_address);
+      page &= !same_bank;
+      sp_goes_on = grant < bus->sp_until;
    }
    else
       grant += mclock_from_rcp(RDRAM_BUS_RDP) * load->rdp / 256;
    if (page && *row != ROW(address))
       grant += mclock_from_rcp(RDRAM_BUS_PAGE);
-   *row = ROW(address);
+   /* In its own bank the RSP closes the row again as it goes on. */
+   *row = same_bank && sp_goes_on ? 0 : ROW(address);
 
    /* The master clock's unit is half a PClock. */
    halves = (uint32_t)(grant - at) + bus->half;
    bus->half = halves % MCLOCK_PER_PCLOCK;
    return halves / MCLOCK_PER_PCLOCK;
+}
+
+int rdram_bus_row_open(const struct rdram_bus *bus, uint32_t address)
+{
+   return bus->row[BANK(address)] == ROW(address);
 }
 
 static void put(unsigned char **to, uint64_t value, unsigned bytes)

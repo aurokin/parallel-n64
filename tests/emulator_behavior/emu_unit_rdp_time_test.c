@@ -545,31 +545,40 @@ static void the_picture_takes_its_share(void)
     }
 }
 
-/* Accu64's CRP1 on a console (rdp-raster.md there): sixteen draws of 96x224
- * pixels that read the colour and have no depth, under a visible picture, while
- * the CPU misses a cache every 48 Count, 26 times in each block of 1,536. The
- * drawing without the misses took 671,523 to 672,394 Count; here it is made as
- * long as that with more lines, so that as many misses fall into it. */
-static uint32_t missing(enum cpu_bus_access kind, uint32_t bytes, int dirty)
+/* The CPU misses a cache while the RDP draws, as in Accu64's CRP1 to CRP3
+ * (rdp-raster.md there): sixteen draws of 96x224 pixels that read the colour and
+ * have no depth, under a visible picture. The drawing without the misses took
+ * 671,523 to 672,394 Count; here it is made as long as that with more lines, so
+ * that as many misses fall into it. */
+struct misses
 {
-    static const uint32_t setup[][2] = { SCREEN, { 0x2f000000u, 1u << 6 } };
+    unsigned burst, period, step, count; /* `burst` in each `period` Count, `step` apart */
+    enum cpu_bus_access kind;
+    uint32_t bytes;
+    int dirty;           /* the line of the miss before is written back */
+    uint32_t line[2];    /* read in turns */
+};
+
+static uint32_t drawing_beside(const struct misses *m)
+{
+    static const uint32_t setup[][2] = { SCREEN, { 0x2f000000u, 1u << 6 }, { 0x3e000000u, 0x240000u } };
     static const uint32_t draw[][2] = { { 0x36000000u | (112u * 4) << 12 | 232 * 4, 16u * 4 << 12 | 8 * 4 } };
     static const uint32_t rest[][2] = { { 0x36000000u | (112u * 4) << 12 | 12 * 4, 16u * 4 << 12 | 8 * 4 }, SYNC_FULL };
     unsigned i, slot = 0;
     reset();
     vi_share = 7462 * 240 / 262;
     g_dev.vi.regs[VI_ORIGIN_REG] = 0x380000u;
-    submit(setup, 4);
+    submit(setup, 5);
     for (i = 0; i < 17; i++)
         submit(draw, 1);
     submit(rest, 2);
     while (!DP_PENDING) {
-        const uint32_t due = 100 + slot / 26 * 1536 + slot % 26 * 48;
-        if (kind != CPU_BUS_WRITE && due < get_event(DP_INT)) {
+        const uint32_t due = slot < m->count ? 100 + slot / m->burst * m->period + slot % m->burst * m->step : UINT32_MAX;
+        if (due < get_event(DP_INT)) {
             g_cp0_regs[CP0_COUNT_REG] = due;
-            cpu_time_bus_wait(kind, 0x420000u + (slot & 1) * 0x4000, bytes, 0);
-            if (dirty)
-                cpu_time_bus_wait(CPU_BUS_LINE_WRITE, 0x420000u + (~slot & 1) * 0x4000, bytes, 0);
+            cpu_time_bus_wait(m->kind, m->line[slot & 1], m->bytes, 0);
+            if (m->dirty)
+                cpu_time_bus_wait(CPU_BUS_LINE_WRITE, m->line[~slot & 1], m->bytes, 0);
             slot++;
         }
         else
@@ -579,13 +588,30 @@ static uint32_t missing(enum cpu_bus_access kind, uint32_t bytes, int dirty)
     return g_cp0_regs[CP0_COUNT_REG] - 100;
 }
 
+#define CRP1(kind, bytes, dirty) { 26, 1536, 48, UINT32_MAX, kind, bytes, dirty, { 0x422800u, 0x424800u } }
+#define CRP2(second)             { 1, 48, 0, 1024, CPU_BUS_DCACHE_FILL, 16, 0, { 0x422800u, second } }
+#define CRP3(dirty, second)      { 1, 96, 0, 1024, CPU_BUS_DCACHE_FILL, 16, dirty, { 0x422800u, second } }
+#define ONE_BANK  0x424800u /* another row of the first line's bank */
+#define TWO_BANKS 0x624800u /* a row that stays open, as the first line's does */
+
 static void cpu_misses_hold_drawing_up(void)
 {
-    static const struct { enum cpu_bus_access kind; uint32_t bytes; int dirty; uint32_t low, high; } console[] = {
-        { CPU_BUS_ICACHE_FILL, 32, 0, 125944, 130568 },
-        { CPU_BUS_DCACHE_FILL, 16, 0, 121336, 124424 },
-        { CPU_BUS_DCACHE_FILL, 16, 1, 145912, 150535 },
+    /* How much later the interrupt came than with the misses of `beside`, or
+     * than without any. CRP3's ranges are what both of its places have. Some
+     * figures are close to the edge: a change to how long drawing takes can
+     * move one out without being wrong. */
+    static const struct { const char *name; struct misses with, beside; uint32_t low, high; } console[] = {
+        { "CRP1, instruction lines", CRP1(CPU_BUS_ICACHE_FILL, 32, 0), { 0 }, 125944, 130568 },
+        { "CRP1, data lines", CRP1(CPU_BUS_DCACHE_FILL, 16, 0), { 0 }, 121336, 124424 },
+        { "CRP1, data lines written back", CRP1(CPU_BUS_DCACHE_FILL, 16, 1), { 0 }, 145912, 150535 },
+        { "CRP2, rows opened", CRP2(ONE_BANK), { 0 }, 8186, 10888 },
+        { "CRP2, rows open", CRP2(TWO_BANKS), { 0 }, 6010, 7432 },
+        { "CRP3, written back, rows opened", CRP3(1, ONE_BANK), CRP3(0, ONE_BANK), 1784, 2311 },
+        { "CRP3, written back, rows open", CRP3(1, TWO_BANKS), CRP3(0, TWO_BANKS), 3320, 3719 },
+        { "CRP2, rows opened against open", CRP2(ONE_BANK), CRP2(TWO_BANKS), 1393, 3983 },
+        { "CRP3, written back, the same", CRP3(1, ONE_BANK), CRP3(1, TWO_BANKS), 1395, 4367 },
     };
+    static const struct misses none = { 0 };
     uint32_t alone;
     unsigned i;
 
@@ -594,13 +620,24 @@ static void cpu_misses_hold_drawing_up(void)
     g_dev.sp.timeslice = g_dev.vi.device_time = 1;
     rdram_bus_attach();
     assert(cpu_time_bus_wait);
-    alone = missing(CPU_BUS_WRITE, 0, 0); /* no access at all */
+    alone = drawing_beside(&none);
     assert(alone > 671948 * .99 && alone < 671948 * 1.01);
     for (i = 0; i < sizeof console / sizeof console[0]; i++) {
-        const uint32_t late = missing(console[i].kind, console[i].bytes, console[i].dirty) - alone;
-        printf("CRP1 arm %u: %u Count later (%u to %u)\n", i, late, console[i].low, console[i].high);
+        const uint32_t late = drawing_beside(&console[i].with) - drawing_beside(&console[i].beside);
+        printf("%s: %u Count later (%u to %u)\n", console[i].name, late, console[i].low, console[i].high);
         fflush(stdout);
         assert(late >= console[i].low && late <= console[i].high);
+    }
+
+    /* A line beside the picture, the depth or the scanout costs what it does
+     * where it opens its row, though the CPU's last access was to that row. */
+    {
+        static const uint32_t image[] = { 0x140000u, 0x240000u, 0x3a0000u };
+        const struct misses opened = CRP2(ONE_BANK);
+        for (i = 0; i < 3; i++) {
+            const struct misses shared = { 1, 48, 0, 1024, CPU_BUS_DCACHE_FILL, 16, 0, { image[i], image[i] + 0x400 } };
+            assert(drawing_beside(&shared) == drawing_beside(&opened));
+        }
     }
 
     /* An access that gets the bus when the drawing is over delays nothing,

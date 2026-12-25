@@ -21,6 +21,8 @@
 
 #include "main/master_clock.h"
 
+#define RDRAM_BUS_BANK(address) (((address) >> 20) & 15u)
+
 #define RDRAM_BUS_PACKET        19u /* the RSP's 128 bytes */
 #define RDRAM_BUS_PAGE           5u /* opening a row */
 #define RDRAM_BUS_CPU_WORD      12u /* the CPU's word keeps the bus from the RSP */
@@ -30,12 +32,16 @@
 #define RDRAM_BUS_RDP           13u /* the wait beside an RDP that does nothing but move data */
 
 /* How long an access of the CPU keeps the bus from the RDP, in 1/256 RCP cycle
- * (rdp_time_held): what Accu64's CRP1 lost for each, over the part of its
- * drawing that waits for the bus. A word is taken to cost what the smaller line
- * does, and a word written what a line written back does. */
-#define RDRAM_BUS_HELD_ILINE  4820u /* 18.8 cycles, 32 bytes read */
-#define RDRAM_BUS_HELD_READ   4650u /* 18.2 cycles, 16 bytes read */
-#define RDRAM_BUS_HELD_WRITE   790u /* 3.1 cycles, 16 bytes written after a read */
+ * (rdp_time_held), over the part of the drawing that waits for the bus. From
+ * what Accu64's CRP1 to CRP3 lost for each data line read and written back, in
+ * a row the access opens and in one the CPU left open. An instruction line was
+ * measured only where it opens the row; in an open one it is taken to save what
+ * a data line does. A word is taken to cost what a data line does. */
+#define RDRAM_BUS_HELD_ILINE      4820u /* 18.8 cycles, 32 bytes read */
+#define RDRAM_BUS_HELD_READ       4592u /* 17.9 cycles, 16 bytes read */
+#define RDRAM_BUS_HELD_ROW        1536u /* 6.0 cycles of either: the row it opens */
+#define RDRAM_BUS_HELD_WRITE      2430u /* 9.5 cycles, 16 bytes written */
+#define RDRAM_BUS_HELD_WRITE_OPEN 1690u /* 6.6 cycles, the same in an open row */
 
 struct rdram_bus
 {
@@ -56,7 +62,8 @@ struct rdram_bus_load
 
 void rdram_bus_reset(struct rdram_bus *bus);
 
-/* A row of an RSP DMA, asked for at `now`. */
+/* A row of an RSP DMA, asked for at `now`. It closes the row the CPU left open
+ * in its bank. */
 static inline void rdram_bus_sp_row(struct rdram_bus *bus, mclock_t now, uint32_t address, uint32_t length)
 {
    const uint32_t words = (length + 7) / 8, packets = (words + 15) / 16;
@@ -65,6 +72,7 @@ static inline void rdram_bus_sp_row(struct rdram_bus *bus, mclock_t now, uint32_
       bus->sp_from = bus->sp_until = now;
    bus->sp_until += mclock_from_rcp(words + packets * (RDRAM_BUS_PACKET - 16));
    bus->sp_address = address;
+   bus->row[RDRAM_BUS_BANK(address)] = 0; /* the RSP opens its own there */
 }
 
 /* Someone asks for an RSP DMA at `now`; its rows follow. The registers hold one
@@ -91,6 +99,11 @@ static inline int rdram_bus_sp_full(const struct rdram_bus *bus, mclock_t now)
  * includes opening the row. */
 uint32_t rdram_bus_cpu_access(struct rdram_bus *bus, mclock_t at, uint32_t address, uint32_t bytes, int page,
       const struct rdram_bus_load *load);
+
+/* Whether the CPU's last access to the bank of `address` left its row open and no
+ * RSP DMA has used the bank since. The RDP, which closes rows too, is not known
+ * here. */
+int rdram_bus_row_open(const struct rdram_bus *bus, uint32_t address);
 
 /* In a savestate, times count from `now`, and a DMA that is over by then is left
  * out: nobody may ask about an earlier time after loading. NULL loads a bus at

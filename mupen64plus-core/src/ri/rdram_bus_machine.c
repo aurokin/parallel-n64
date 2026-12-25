@@ -8,11 +8,24 @@
 
 int rdram_bus_wanted = 1;
 
+/* How long the access keeps the bus from the RDP, in 1/256 RCP cycle. The row
+ * the CPU left open counts as closed again in a bank that the RDP draws in or
+ * the VI reads the picture from. */
+static uint32_t held_from_rdp(enum cpu_bus_access kind, uint32_t paddr, const struct rdp_time_registers *drawing)
+{
+   const unsigned int bank = RDP_BANK(paddr);
+   const int open = rdram_bus_row_open(&g_dev.ri.bus, paddr) && bank != RDP_BANK(drawing->color_address)
+      && bank != RDP_BANK(drawing->depth_address) && bank != RDP_BANK(g_dev.vi.regs[VI_ORIGIN_REG]);
+
+   if (kind == CPU_BUS_LINE_WRITE || kind == CPU_BUS_WRITE)
+      return open ? RDRAM_BUS_HELD_WRITE_OPEN : RDRAM_BUS_HELD_WRITE;
+   return (kind == CPU_BUS_ICACHE_FILL ? RDRAM_BUS_HELD_ILINE : RDRAM_BUS_HELD_READ) - (open ? RDRAM_BUS_HELD_ROW : 0);
+}
+
 static uint32_t machine_bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead)
 {
    const mclock_t at = master_clock_now() + mclock_from_pclock(ahead);
    const struct rdp_time *rdp = &g_dev.dp.time;
-   const int write = kind == CPU_BUS_LINE_WRITE || kind == CPU_BUS_WRITE;
    struct rdram_bus_load load;
    const mclock_t line = vi_line_start(&g_dev.vi, at);
 
@@ -25,8 +38,7 @@ static uint32_t machine_bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint3
    if (at < rdp->busy_until && rdp->work)
    {
       load.rdp = rdp->exposed >= rdp->work ? 256 : (uint32_t)(rdp->exposed * 256 / rdp->work);
-      rdp_time_held(&g_dev.dp, at, write ? RDRAM_BUS_HELD_WRITE :
-            kind == CPU_BUS_ICACHE_FILL ? RDRAM_BUS_HELD_ILINE : RDRAM_BUS_HELD_READ);
+      rdp_time_held(&g_dev.dp, at, held_from_rdp(kind, paddr, &rdp->registers));
    }
    /* A line write's own time includes the row it opens. */
    return rdram_bus_cpu_access(&g_dev.ri.bus, at, paddr, bytes, kind != CPU_BUS_LINE_WRITE, &load);

@@ -42,8 +42,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the track and the number of players.
 - **N64 speed** is closer to the console: the processor's instructions and memory accesses
   and reading the controllers now take time, as they do there. Busy scenes can run slower
-  for it. In all eight games compared with console recordings, scenes come within
-  about 6% of the console's speed on average.
+  for it. In the eight games compared with console recordings, the number of pictures a
+  second is on average within about 6% of the console's; single scenes can be up to about
+  a tenth off.
 - **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
@@ -144,7 +145,7 @@ it can be played through.
 395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
 were run again with a Controller Pak, because without one they wait at a prompt.
 Of the other 14, Top Gear Rally 2 (USA) and Jangou Simulation Mahjong Dou 64 no longer
-stop in this version. The rest:
+stop in 0.4.0. The rest:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
@@ -167,8 +168,9 @@ stopped there that did not also stop in 0.2.0.
   BattleTanx: Global Assault, Kobe Bryant in NBA Courtside and Doubutsu no Mori. A few
   games also draw fewer pictures: Wetrix, Last Legion UX, Rugrats in Paris, Madden
   Football 64 and South Park Rally by a fifth to a third, and the opening logo of
-  Conker's Bad Fur Day by up to almost half. If that bothers you, set **Game Speed** to
-  N64 speed for that game.
+  Conker's Bad Fur Day by up to almost half. This is probably not new in
+  0.4.0: these games get the same processor speed as in 0.3.0. If it bothers you, set
+  **Game Speed** to N64 speed for that game; that costs about twice the CPU work.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.
@@ -181,15 +183,15 @@ stopped there that did not also stop in 0.2.0.
 - At N64 speed, Saikyou Habu Shougi pauses for about 40 seconds on its first start
   with a new Controller Pak, while it works through the pak. The next start takes about
   2 seconds. A console probably pauses too, but none has been measured.
-- At N64 speed, some scenes still run a little slower than on the console, by up to about
-  a tenth in the scenes we compared, probably because the processor's memory accesses hold
-  the drawing up too long.
+- At N64 speed, some scenes still draw fewer pictures a second than on the console, by up
+  to about a tenth in the scenes we compared, probably because the processor's memory
+  accesses hold the drawing up too long. A few scenes draw more.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
-- **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
-  controller 1 it hangs after about 30 seconds, at either speed; at full speed
-  RetroArch stops responding too. Play it without a Memory Pak, which is the default:
-  then it runs.
+- **Known problem in Pro Mahjong Kiwame 64 (Japan):** at full speed, with a Memory Pak
+  in controller 1, the game can stop for good within about 30 seconds of the start, and
+  RetroArch may stop responding too. Play it without a Memory Pak, which is the default,
+  or at N64 speed.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

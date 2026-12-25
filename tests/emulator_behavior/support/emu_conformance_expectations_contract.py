@@ -150,6 +150,9 @@ PI_SUBTESTS = (
     "cart-writing: Write32, Read32 (end of rom)", "cart-writing: Write32, Read32 (same location)",
     "cart-writing: Write32, Read8", "cart-writing: Write64, Read32", "cart-writing: Write8, Read32", "cart: Read32",
 )
+# These need the console's store and load widths on the cartridge bus too. The
+# recompiler's conditions were recorded before the core had them.
+WIDTH_SUBTESTS = ("cart-writing: Write8 (with offset), Read32", "cart: Read16", "cart: Read8")
 
 
 class TimingAxisContract(unittest.TestCase):
@@ -199,13 +202,15 @@ class TimingAxisContract(unittest.TestCase):
         on = [c for c in exp["conditions"] if c.endswith("/accurate-timing")]
         self.assertEqual(sorted(c.rsplit("/", 1)[0] for c in on),
                          sorted(f"{e}/{r}" for e in ENGINES for r in RSPS))
-        for name in PI_SUBTESTS:
+        for name in PI_SUBTESTS + WIDTH_SUBTESTS:
             for cond in on:
+                if name in WIDTH_SUBTESTS and cond.startswith("dynamic_recompiler/"):
+                    continue
                 self.assertIsNone(expectations.expected_failure(entries[name], cond), (name, cond))
                 self.assertIsNotNone(expectations.expected_failure(entries[name], cond.rsplit("/", 1)[0]), (name, cond))
         # Nothing else differs between a condition and its accurate-timing twin.
         for name, entry in entries.items():
-            if name in PI_SUBTESTS:
+            if name in PI_SUBTESTS + WIDTH_SUBTESTS:
                 continue
             for cond in on:
                 twin = cond.rsplit("/", 1)[0]

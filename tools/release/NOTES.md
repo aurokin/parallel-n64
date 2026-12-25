@@ -189,8 +189,9 @@ stopped there that did not also stop in 0.2.0.
   accesses hold the drawing up too long. A few scenes draw more.
 - **Some savestates made at N64 speed** are refused at full speed. The screen then says
   that the state needs N64 speed. The state is not lost: it still loads at N64 speed.
-  0.3.0 refuses such states too. It should help to load the state at N64 speed and save
-  again a moment later; we have not tested that.
+  0.3.0 refuses such states too. To go on at full speed, load the state at N64 speed and
+  save again two or three times, a moment apart and in different slots. In our test about
+  half of such new states loaded at full speed.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** at full speed, with a Memory Pak

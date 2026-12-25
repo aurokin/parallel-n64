@@ -442,7 +442,8 @@ moves the power-on timeline of every game with that boot program.
 
 Pictures a second (Sync Fulls), without presses, over fields 20 to 300 of one
 run each, against consoles. The model has the triangle lines above the scissor
-and the CPU's cheaper access to an open row:
+and the CPU's cheaper access to an open row, two changes that are in no
+release and whose prices are still being worked on ([RDP_TIME.md](RDP_TIME.md)):
 
 | Menu | Console | Model |
 |------|---------|-------|
@@ -466,8 +467,10 @@ What a picture has, Ocarina's Options, then Majora's empty and named files:
 | Combiner changes | 18 | 23 | 23 |
 | Triangles | 110 | 152 | 229 |
 
-Ruled out as the single cause, each tried on these menus and most on a Diddy
-Kong Racing race as well:
+Unlikely as the single cause, each tried on these menus and most on a Diddy
+Kong Racing race as well. The race weighs little here: these were single runs,
+and its pace jumps with 1 to 3% of drawing time, because the game slows down
+after one late picture and speeds up again only after 20 fast ones:
 
 - Load Tile lines: all three have the same number.
 - All drawing a few percent dearer, and lines in 2-cycle mode: what the two

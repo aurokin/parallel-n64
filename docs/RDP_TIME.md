@@ -1,5 +1,11 @@
 # RDP time
 
+> **Not in a release.** This branch adds two changes to the model: what a CPU
+> access to an open row costs the drawing, and what the lines of a triangle
+> above the scissor cost. They were left out of 0.4.0. The prices are still
+> being worked on, above all what a CPU access costs the drawing, and
+> will change.
+
 How long the RDP takes to finish a command list, as the machine sees it. The
 model is `mupen64plus-core/src/rdp/rdp_time.h`; the decision is
 [ADR-0028](adr/0028-one-machine-two-outputs.md) decision 5 and its amendment
@@ -40,7 +46,7 @@ a measurement on a console.
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
 | Any other command | 1 cycle | n64brew, RDP commands |
 | Triangle and rectangle commands | 1 cycle per 64-bit word | **Inferred** from the width of the command bus. No measurement of edge setup was found |
-| A line of a triangle above the scissor | 8.6 cycles | **Fitted** to an NTSC console by [sm64-lightning](https://github.com/lulebo/sm64-lightning) (revision e1e6ebfb, `docs/optimization-notes.md`, rounds 47 and 48), from real frames cut into sections. Without those lines the console drew 24 frames 2.8% faster, and 12.4% in the scene with most of them. The RDP steps down the edges from the triangle's top. The notes give no frame's time in cycles, so the price cannot be worked out again from that. The RDP also steps over lines beside the scissor, which cost nothing here: **not measured** |
+| A line of a triangle above the scissor | 8.6 cycles | **Fitted** to an NTSC console by [sm64-lightning](https://github.com/lulebo/sm64-lightning) (revision e1e6ebfb, `docs/optimization-notes.md`, rounds 47 and 48), from real frames cut into sections. Without those lines the console drew 24 frames 2.8% faster, and 12.4% in the scene with most of them. The RDP steps down the edges from the triangle's top. The notes give no frame's time in cycles, so the price cannot be worked out again from that. The RDP also steps over lines beside the scissor, which cost nothing here: **not measured**. That these lines do not wait for the bus is **inferred**: they move no data |
 | 32-bit colour image | 0.84 cycles more per colour access of a pixel | **Inferred**: the colour read costs that much per 16 bits in the timing tests |
 | Fill and Copy | 184.9 cycles for a line of 320 16-bit pixels: 2.21 a doubleword touched and 1.52 a transaction of up to 16 | **Measured** for that line, by [Accu64](https://github.com/rcombs/Accu64) test 386. The split between the two is **inferred**, and so is Copy, which writes the same way |
 | Load Block | 40.4 cycles and 3.354 a doubleword | **Measured**: a line through Accu64's 128, 512 and 2,048 bytes (tests 1100, 1128), which it meets within 1% |
@@ -123,6 +129,21 @@ the draw stays the same. Cycles a line, with the primitive's own share:
 
 The place alone changes a line by up to 24 cycles, and not in the same way for
 both shapes. The model knows no places; it is within 1% and 4% of the means.
+
+A second source, the calibration ROM of
+[sm64-lightning](https://github.com/lulebo/sm64-lightning) (revision e1e6ebfb,
+`docs/optimization-notes.md` and `src/game/hwcal.c`), has a line's cost beside its
+pixels on a console, 1-cycle mode, from rectangles of 32x4 and 4x32 pixels:
+
+| Lines | Console | Model |
+|-------|---------|-------|
+| Plain | 14 | 14 |
+| Compare and update | 52 | 66 |
+| Compare, update and read | 72 | 74 |
+
+So a line with depth and no colour read is probably too dear here, as in the list
+of 64 pixels above (166 against 176). It is not changed yet: no source has the
+price of a line in 2-cycle mode, where games draw many of them.
 
 ## The RSP on the bus
 

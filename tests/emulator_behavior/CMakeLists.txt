@@ -1145,6 +1145,15 @@ target_include_directories(emu_unit_rdp_rdram_access_test PRIVATE
 target_compile_features(emu_unit_rdp_rdram_access_test PRIVATE cxx_std_11)
 add_test(NAME emu.unit.rdp_rdram_access COMMAND emu_unit_rdp_rdram_access_test)
 
+add_executable(emu_unit_rdp_load_scissor_test
+  emu_unit_rdp_load_scissor_test.cpp
+)
+target_include_directories(emu_unit_rdp_load_scissor_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl"
+)
+target_compile_features(emu_unit_rdp_load_scissor_test PRIVATE cxx_std_11)
+add_test(NAME emu.unit.rdp_load_scissor COMMAND emu_unit_rdp_load_scissor_test)
+
 add_executable(emu_unit_rdp_async_sync_test
   emu_unit_rdp_async_sync_test.cpp
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"

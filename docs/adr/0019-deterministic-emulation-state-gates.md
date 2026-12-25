@@ -76,7 +76,9 @@ with the RSP time slice the RDP registers and TMEM (`PRRG`). They now get their
 power-on values, which are what a fresh process that loads after one frame had
 in them, so end states recorded that way stay. Not covered: a state made at full
 speed never holds the RDP registers and TMEM, and a load there still keeps the
-live ones.
+live ones. One value is filled in: loaded before the game has set a scissor, such
+a state gets one from its VI registers, since the start value lets nothing be
+drawn and some games set theirs only at boot.
 
 Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
 carrying the VI frame counter that seeds gamma-dither noise

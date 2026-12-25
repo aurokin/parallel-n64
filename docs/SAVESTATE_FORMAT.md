@@ -620,6 +620,11 @@ derived. This chunk adds 5,132 bytes including its header. With ParaLLEl-RDP
 the total increase is 5,156 bytes with version 1 of `PRTS` and 5,184 bytes
 with version 2.
 
+A state without `PRRG`, or whose `PRRG` holds the empty scissor a renderer starts
+with, loaded before the game has set a scissor, gets the picture its VI registers
+show (`rdp_load_scissor.hpp`). A load at full speed otherwise keeps the RDP
+registers and TMEM the session has.
+
 ## `PRAT` version 1: the accurate-timing option
 
 Written only while the core option `parallel-n64-accurate-timing` is on,

@@ -2,6 +2,7 @@
 #include "rdp_command_ingest.hpp"
 #include "rdp_frame_mapping.hpp"
 #include "rdp_init_policy.hpp"
+#include "rdp_load_scissor.hpp"
 #include "rdp_rdram_access.hpp"
 #include "ri/rdram_guard.h"
 #include "rdp/rdp_time.h"
@@ -81,6 +82,8 @@ static unique_ptr<CommandProcessor> &frontend = released_by_deinit<unique_ptr<Co
 // later writers wait for it (ri/rdram_guard.h). Emulation thread only.
 static detail::RdramAccessTracker rdram_access;
 
+static detail::ScissorKeeper scissor_keeper;
+
 // Set at init when hi-res keying runs on the emulation thread under the
 // guard (COMMAND_PROCESSOR_FLAG_SINGLE_THREADED_COMMANDS_BIT).
 static bool hires_keying_inline;
@@ -112,6 +115,15 @@ static void accepted_commands_released()
 // whether commands were accepted since.
 static uint64_t timeline_before_scanout;
 static bool accepted_since_scanout;
+
+static void send_scissor(const uint32_t *words)
+{
+	if (!words || !frontend)
+		return;
+	rdram_access.observe(words, rdram_guard_generation(), [](uint32_t, uint32_t, detail::RdramAccess) {});
+	accepted_since_scanout = true;
+	frontend->enqueue_command(2, words);
+}
 
 static void finish_accepted_commands()
 {
@@ -473,6 +485,7 @@ void process_commands()
 					rdram_guard_mark(address, length);
 				}
 			});
+		scissor_keeper.observe(words);
 		accepted_since_scanout = true;
 		cb->frontend->enqueue_command(num_words, words);
 	};
@@ -973,6 +986,7 @@ bool init()
 	accepted_since_scanout = true;
 	width = 0;
 	height = 0;
+	send_scissor(scissor_keeper.for_new_renderer());
 	apply_pending_renderer_state();
 	rdram_guard_set_renderer(&guard_renderer);
 	no_picture = nullptr;
@@ -1455,6 +1469,7 @@ extern "C" void parallel_power_on(void)
 		RDP::pending_state = {};
 	// power_on completed the accepted work and reset the registers.
 	rdram_guard_retire();
+	RDP::scissor_keeper.power_on();
 	RDP::rdram_access.forget();
 }
 
@@ -1490,6 +1505,7 @@ extern "C" void parallel_get_live_rdp(unsigned char *payload)
 
 extern "C" void parallel_set_live_rdp(const unsigned char *payload)
 {
+	RDP::scissor_keeper.registers_loaded(payload);
 	if (payload)
 		RDP::rdram_access.restore(payload);
 	else
@@ -1592,5 +1608,14 @@ extern "C" void parallel_set_vi_state(const unsigned char *in)
 		state.encode(RDP::pending_state.vi);
 		RDP::pending_state.has_vi_registers = have_registers;
 		memcpy(RDP::pending_state.vi_registers, registers, sizeof(registers));
+	}
+
+	// Every load comes here, after parallel_set_live_rdp if it calls that.
+	if (have_registers)
+	{
+		const auto reg = [&registers](RDP::VIRegister which) { return registers[unsigned(which)]; };
+		RDP::send_scissor(RDP::scissor_keeper.loaded(RDP::detail::ViPicture{
+				reg(RDP::VIRegister::Width), reg(RDP::VIRegister::HStart), reg(RDP::VIRegister::VStart),
+				reg(RDP::VIRegister::XScale), reg(RDP::VIRegister::YScale) }));
 	}
 }

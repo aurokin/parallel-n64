@@ -798,6 +798,11 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.vi.field_ended       = flags & 1;
       g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
       g_dev.vi.cut_lines         = (flags >> 16) & 0xfff;
+      /* Without device time each frame end is queued a field after next_vi,
+       * which a machine with it leaves at its first field. Left there, every
+       * field since power-on would end before the game goes on. */
+      if (!g_dev.vi.device_time && has_interrupt_event(VI_INT))
+         g_dev.vi.next_vi = get_event(VI_INT);
    }
    /* The buffers' own addresses, with or without device time: from
     * AI_DRAM_ADDR alone, a load with two buffers queued would hand over the

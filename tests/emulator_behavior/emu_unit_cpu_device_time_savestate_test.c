@@ -17,7 +17,11 @@
  *
  * A second program also switches the VI off and on in every pass. No field ends
  * then; a frame does after a number of cut lines, which the state carries: the
- * save is made to fall halfway to it. */
+ * save is made to fall halfway to it.
+ *
+ * The state also loads at full speed, without device time. Frames then end a
+ * field apart from the first on: Count must pass whole fields, not run through
+ * the ends of all fields since power-on at once. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -33,6 +37,8 @@
 
 #define SAVE_FRAME 3
 #define FRAMES_AFTER 2
+#define FULL_SPEED_FRAMES 3
+#define FIELD_COUNT 789000u      /* 526 lines of 1500 */
 #define STATE_MAX (24u << 20)
 #define SI_BASE 0xA4800000u
 #define VI_BASE 0xA4400000u
@@ -41,7 +47,7 @@
 #define FRAME_OUT 0x00003000u
 #define FRAME_IN 0x00003100u
 
-enum role { SAVER, LOADER, PLAIN };
+enum role { SAVER, LOADER, PLAIN, FULL_SPEED_LOADER };
 
 struct record {
    size_t size;
@@ -53,6 +59,7 @@ struct record {
 struct shared {
    int saved_ok, loaded_ok, save_frame;
    int loaded_read_pending, loaded_si_event;
+   uint32_t full_speed_count;       /* Count passed in FULL_SPEED_FRAMES */
    size_t saved_size;
    unsigned char saved[STATE_MAX];
    struct record end[3];
@@ -85,7 +92,7 @@ static void record_end(struct record *r)
 static void frame_end(void)
 {
    ++frames;
-   if (cuts_fields && role != LOADER && frames == SAVE_FRAME)
+   if (cuts_fields && (role == SAVER || role == PLAIN) && frames == SAVE_FRAME)
       g_dev.vi.cut_lines = 1000;
    if (role == SAVER && !sh->save_frame && frames >= SAVE_FRAME && (cuts_fields || transfers_in_flight())) {
       sh->save_frame = frames;
@@ -96,6 +103,14 @@ static void frame_end(void)
       sh->loaded_ok = savestates_load_m64p(sh->saved, sh->saved_size);
       sh->loaded_read_pending = g_dev.si.read_pending;
       sh->loaded_si_event = has_interrupt_event(SI_INT);
+   }
+   if (role == FULL_SPEED_LOADER && frames == 1) {
+      sh->loaded_ok = savestates_load_m64p(sh->saved, sh->saved_size);
+      sh->full_speed_count = cpu_harness_cp0(9);
+   }
+   if (role == FULL_SPEED_LOADER && frames == 1 + FULL_SPEED_FRAMES) {
+      sh->full_speed_count = cpu_harness_cp0(9) - sh->full_speed_count;
+      cpu_harness_stop();
    }
    if ((role == LOADER && frames == 1 + FRAMES_AFTER) ||
        ((role == SAVER || role == PLAIN) && sh->save_frame && frames == sh->save_frame + FRAMES_AFTER)) {
@@ -200,7 +215,7 @@ static const char *run_forked(enum cpu_engine e, const struct mips_program *p, e
    if (pid == 0) {
       role = r;
       frames = 0;
-      g_dev.pi.device_time = g_dev.si.device_time = g_dev.vi.device_time = g_dev.ai.device_time = 1;
+      g_dev.pi.device_time = g_dev.si.device_time = g_dev.vi.device_time = g_dev.ai.device_time = r != FULL_SPEED_LOADER;
       cpu_harness_set_frame_hook(frame_end);
       _exit(cpu_harness_run_boot(e, p->words, p->count) ? 0 : 3);
    }
@@ -266,6 +281,14 @@ int main(void)
       printf("%s %-18s fresh process loads mid-transfer: SI read pending %d, SI event %d, %s, %zu bytes differ\n",
              ok ? "ok  " : "FAIL", cpu_engine_names[e], sh->loaded_read_pending, sh->loaded_si_event,
              why ? why : "finished", diff);
+      failures += !ok;
+
+      sh->loaded_ok = 0;
+      why = run_forked(e, &p, FULL_SPEED_LOADER);
+      ok = !why && sh->loaded_ok && sh->full_speed_count > (FULL_SPEED_FRAMES - 1) * FIELD_COUNT &&
+           sh->full_speed_count < (FULL_SPEED_FRAMES + 1) * FIELD_COUNT;
+      printf("%s %-18s loads at full speed: %s, %u Count in %d frames\n", ok ? "ok  " : "FAIL", cpu_engine_names[e],
+             why ? why : "finished", (unsigned)sh->full_speed_count, FULL_SPEED_FRAMES);
       failures += !ok;
    }
    return failures ? 1 : 0;

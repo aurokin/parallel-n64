@@ -254,6 +254,10 @@ A state without `PRSI`, or with a version this core does not know, loads with
 no read in flight and PIF RAM taken as a joybus frame. Cores that did not
 write the chunk copied a read's bytes to RDRAM at the request, so their
 states have nothing left to deliver.
+Version 0.3.0 and older do not deliver a pending read at full speed, nor at
+N64 speed, which had no SI time there. A state saved here with a transfer
+under way loses that read in them; after a CPU store to PIF RAM the SI stays
+busy.
 
 ## `PRVT` version 1: VI raster
 

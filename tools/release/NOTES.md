@@ -89,7 +89,7 @@ seconds of game time, with the same few button presses for all. That shows
 whether a title starts and keeps going, not whether it can be played through.
 395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
 were run again with a Controller Pak, because without one they wait at a prompt.
-The other 14:
+Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The rest:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
@@ -101,15 +101,13 @@ The other 14:
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
-- **Top Gear Rally 2** (USA) goes black after about 41 seconds and makes no new
-  picture.
 - **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
   and stays black; probably a bug of the game itself, not proven. With a Controller
   Pak plugged in it goes on. At full speed its story text also almost stands still,
   because a load from past the end of the cartridge takes far too long. That one is
   ours.
 
-The last two do the same in 0.2.0.
+The last one does the same in 0.2.0.
 
 New in this version: we also ran the 409 titles for about 80 seconds each at N64
 speed. None stopped there that did not also stop in 0.2.0.

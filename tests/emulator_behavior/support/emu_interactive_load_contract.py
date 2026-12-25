@@ -78,18 +78,22 @@ with log.open("a", buffering=1) as output:
                 continue
             # Delayed failure catches the old 0.5 second false-success bug.
             time.sleep(0.8)
-            if mode not in ("no-load", "late-record"):
+            if mode not in ("no-load", "late-record", "late-failure"):
                 output.write('[INFO] [State] Loading state "rom.state4".\n')
             if mode == "failure" or (mode == "retry" and attempt == 1):
                 output.write('[ERROR] [State] Failed to load state "rom.state4".\n')
             with (bundle / "load.events").open("a") as events:
                 events.write(f"done {time.monotonic()}\n")
             output.write("WAIT_LOAD_STATE DONE\n")
-            if mode == "late-record":
+            if mode in ("late-record", "late-failure"):
                 # The log line reaches the file after the barrier's reply.
                 output.flush()
                 time.sleep(0.5)
                 output.write('[INFO] [State] Loading state "rom.state4".\n')
+            if mode == "late-failure":
+                output.flush()
+                time.sleep(0.1)
+                output.write('[ERROR] [State] Failed to load state "rom.state4".\n')
 '''
 
 
@@ -207,6 +211,12 @@ class LoadContract(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("loaded slot 4", result.stdout)
         self.assertEqual(commands, ["LOAD_STATE_SLOT_PAUSED 4", "WAIT_LOAD_STATE"])
+
+    def test_refusal_logged_after_barrier_is_not_success(self):
+        result, commands = self.load("late-failure")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("loaded slot", result.stdout)
+        self.assertEqual(commands, ["LOAD_STATE_SLOT_PAUSED 4", "WAIT_LOAD_STATE"] * 2)
 
     def test_barrier_timeout_does_not_retry_uncertain_load(self):
         result, commands = self.load("barrier-timeout")

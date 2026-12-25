@@ -1522,6 +1522,11 @@ cmd_load_slot() {
       (( $(date +%s) < record_deadline )) || break
       sleep 0.1
     done
+    # A record that came after DONE may still be growing: a refusal is its last line.
+    if [[ "${load_log#*WAIT_LOAD_STATE DONE}" == *"[State] Loading state"* ]]; then
+      sleep 0.3
+      load_log="$(tail -c +"$((start_bytes + 1))" "$RA_LOG")"
+    fi
     if [[ "$load_log" == *"[State] Failed to load state"* ]]; then
       # Other frontend tasks (for example screenshots) may still be busy.
       (( attempt == 1 )) && sleep 1

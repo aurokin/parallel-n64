@@ -94,6 +94,7 @@ ACCURATE_TIMING_ENV = "PARALLEL_N64_ACCURATE_TIMING_OVERRIDE"
 ACCURATE_TIMING_LINE = "Accurate timing (core option): members"
 RDP_INIT_LINE = "sync frames for parallel-RDP."
 RUNTIME_CLASS_SCALE_RE = re.compile(r"-(\d+x)$")
+STATE_LOADING = "[State] Loading state"
 STATE_LOAD_FAILED = "[State] Failed to load state"
 # Session transports. `direct` writes inputs, steps, status and RAM reads to
 # the session FIFO itself; `adapter` starts the adapter once per command.
@@ -1289,6 +1290,13 @@ def run_scenario(scenario: Scenario, ctx: RunContext) -> dict[str, Any]:
             flags.add("hires-summary-missing")
     if STATE_LOAD_FAILED in log_text:
         flags.add("state-load-failed")
+        # The refusal can reach the log after the adapter has reported the load.
+        # Such a run went on from power-on. A retry that worked logs another load.
+        if record["load"] == "ok" and log_text.rfind(STATE_LOAD_FAILED) > log_text.rfind(STATE_LOADING):
+            record["load"] = "failed"
+            if record["exit_class"] in ("clean", "forced", "orphan-reaped"):
+                record["exit_class"] = "load-failed"
+                record["error"] = "the core refused the state; the run went on without it"
     record["renderer_failures"] = renderer_failures(log_text)
     if record["renderer_failures"]:
         flags.add("renderer-failure")

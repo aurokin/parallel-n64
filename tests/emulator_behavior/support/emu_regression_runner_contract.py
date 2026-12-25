@@ -201,7 +201,12 @@ elif sub == "load-slot":
         print("LOAD_STATE_SLOT_PAUSED failed to load state after retry.", file=sys.stderr)
         raise SystemExit(1)
     st["body"] = staged.read_bytes().hex()
+    if plan.get("load") == "retried":
+        emit("[State] Loading state")
+        emit("[State] Failed to load state")
     emit("[State] Loading state")
+    if plan.get("load") == "refused-late":
+        emit("[State] Failed to load state")
 elif sub == "screenshot":
     if plan.get("fail") == "empty-capture":
         raise SystemExit(0)
@@ -1272,6 +1277,21 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(self.gates(record)["load"], "fail")
         self.assertIn("state-load-failed", record["log_flags"])
         self.assertEqual(records["boot-power-on"]["exit_class"], "clean")
+
+    def test_refusal_logged_after_the_load_was_reported_fails_the_run(self):
+        result, records = self.run_runner("refused", "--select", "field-state", "--record-expectations",
+                                          plan={"load": "refused-late"})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        record = records["field-state"]
+        self.assertEqual((record["exit_class"], record["load"]), ("load-failed", "failed"))
+        self.assertEqual(self.gates(record)["load"], "fail")
+        self.assertEqual(list(self.root.glob("refused/expectations/*")), [])
+
+    def test_a_load_that_worked_on_the_retry_is_clean(self):
+        result, records = self.run_runner("retried", "--select", "field-state", plan={"load": "retried"})
+        record = records["field-state"]
+        self.assertEqual((record["exit_class"], record["load"]), ("clean", "ok"))
+        self.assertIn("state-load-failed", record["log_flags"])
 
     def test_renderer_failure_rejects_the_session_and_records_no_expectation(self):
         plan = {"log": [FAILURE_LINES["compute-pipeline"], FAILURE_LINES["dropped-work"]] * 2}

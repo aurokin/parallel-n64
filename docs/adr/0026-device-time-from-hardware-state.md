@@ -604,14 +604,16 @@ second, and so does the model; with the flat charge it is 20 to 30.
 
 The way of matching was changed after the first count. That count compared the length of
 a scene wherever the numbers of pictures differed by more than 3%, and gave 9.5% and
-10.0%, no winner. But the first race and Conker's logo last equally long in every
+10.0%, no winner; without Perfect Dark it was 5.3% and 8.3%, for the flat charge. But
+the first race and Conker's logo last equally long in every
 version, so their length says nothing about the pace. A length is now used only where the
 capture has gaps, whichever version it favours. Fields a picture in every scene, without
 that choice, give 15.5% and 6.3%.
 
 - **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
   Majora's night scene, Body Harvest and six of Banjo-Tooie's twelve scenes. It is mostly too slow there, by up to 11%.
-- **Too fast with either:** Perfect Dark, by 22% with the model. The cause is not known
+- **Too fast with either:** Perfect Dark. With the model a picture takes 22% fewer fields
+  than on the console, so 28% more are drawn. The cause is not known
   ([ISSUE_LOG.md](../ISSUE_LOG.md)), nor whether the console ran its high-resolution option.
 - **Not decided by the CPU:** GoldenEye 007's blood after the gun barrel and Extreme-G,
   the same with and without the model. Ocarina of Time's title keeps 3 fields a picture

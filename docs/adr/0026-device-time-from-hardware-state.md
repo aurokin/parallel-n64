@@ -509,6 +509,9 @@ them N64 speed drew up to 23 pictures more in most of these scenes.
 | Batman Beyond (USA), first room | 365, 239, 209 | 1.78 (1.68) |
 | Batman Beyond (USA), a later room, three states | 181, 181, 181 | 1.0, from pictures |
 | Batman of the Future (Europe), first room | 365, 269, 241 | 1.55 (1.46) |
+| Batman of the Future (Europe), second room, walking right | 363, 255, 219 | 1.80 (1.46) |
+| Batman of the Future (Europe), second room, another way | 364, 259, 222 | 1.33 (1.37) |
+| Batman of the Future (Europe), second room, fighting | 365, 255, 213 | 1.50 (1.46) |
 
 - **Knife Edge.** A public recording of a console shows 30 pictures a second in play.
   Two of the three later canyon scenes of the USA release reach that with the entry,
@@ -520,16 +523,21 @@ them N64 speed drew up to 23 pictures more in most of these scenes.
   changes nothing. A public recording of a console shows roughly 25 to 30; it is not
   clear enough for more. The first room shows about 39 with the entry and 34 at N64
   speed, so both are still faster than on a console by that rough figure.
-- **Batman of the Future (Europe)** has no entry. It missed the 1.5 (1.45) until the
-  CPU cost model and SI time became part of N64 speed, and passes it by little now:
-  over 116 fields of the same walk its position in RAM gives 1.57, and that of the USA
-  release 1.76.
+- **Batman of the Future (Europe)** sits at the line of the rule and not clearly past
+  it. The first room is over it by views (1.55) and by position over 116 fields (1.57;
+  the USA release 1.76), and under it over the first 44 (1.46). The second room, a
+  fight, is on both sides: 1.33 to 1.80 by views, from four to nine matches each, and
+  1.37 to 1.46 by position over 44 fields. The entry rests on the first room; rule 2
+  asks for one scene. Before the CPU cost model and SI time became part of N64 speed
+  that room gave 1.45. No console figure was found.
 - The microcode of both games tests only XBUS, DMA_BUSY and START_VALID in
   `DPC_STATUS`, so none of it waits on the drawing.
-- Looked at and left out: Knockout Kings 2000 (1.28 in the fight, by pictures; more
-  only in its pause menu; measured before the CPU cost model and SI time were part of
-  N64 speed), South Park Rally, WCW Nitro, Madden NFL 2001 and 2002
-  (play keeps its pace). Blues Brothers 2000 has not been measured in play.
+- Looked at and left out, against the same N64 speed: Knockout Kings 2000 (1.28 to
+  1.30 in the fight of the USA release, by pictures; up to 1.43 in the European one,
+  where only a knockdown and its count were reached), WCW Nitro (1.03 to 1.05), South
+  Park Rally (fewer pictures at full speed than at N64 speed; positions keep their
+  rate), Madden NFL 2001 and 2002 and Blues Brothers 2000 (more pictures, but play
+  keeps its pace).
 
 ## Amendment (2026-12-25): SI time joins the option
 

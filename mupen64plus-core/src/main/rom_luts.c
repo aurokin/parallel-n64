@@ -401,9 +401,10 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
  * commands need (machine_time_full_speed); nothing else of N64 speed is on.
  * ADR-0026's amendments of 2026-12-25 have the rules for an entry and the
  * measurements. The fourth letter is the region: one release says nothing about
- * another. Batman's European release is left out on purpose. */
+ * another. */
 static const char lut_full_speed_rdp_time_id[][5] = {
    "NJQE", /* Batman Beyond - Return of the Joker (USA): too fast */
+   "NJQP", /* Batman of the Future - Return of the Joker (Europe): too fast */
    "NKEE", /* Knife Edge - Nose Gunner (USA): too fast */
    "NKEJ", /* Knife Edge - Nose Gunner (Japan): too fast */
    "NKEP", /* Knife Edge - Nose Gunner (Europe): too fast */

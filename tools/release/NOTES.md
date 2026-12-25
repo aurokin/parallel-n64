@@ -35,8 +35,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
   more evenly, and loading a state no longer makes a click.
 - **Stunt Racer 64** no longer swaps left and right for a moment now and then.
-- **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (USA) now
-  play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
+- **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (in Europe
+  Batman of the Future) now play closer to the pace of N64 speed. At full speed Knife
+  Edge ran up to twice as fast, Batman about 1.8 times (USA) and 1.5 times (Europe).
 - **Mario Kart 64**: races with 4 players no longer run one and a half times too fast at
   full speed. The same was true of D.K.'s Jungle Parkway with 2 or more players, and of
   Bowser's Castle and Moo Moo Farm with 3. With four players the race can slow down in

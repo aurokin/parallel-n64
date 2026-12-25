@@ -75,7 +75,7 @@ the combiner selector actually delivers:
 | `combiner.cycle2_c1_texel0` | 2-cycle, first cycle reads TEXEL0 | this pixel's TEXEL0 (ordinary) |
 | `combiner.cycle2_c1_texel1` | 2-cycle, first cycle reads TEXEL1 | this pixel's TEXEL1, tile + 1 (ordinary multitexture) |
 | `combiner.cycle2_c2_texel0_is_texel1` | 2-cycle, second cycle reads TEXEL0 | this pixel's **TEXEL1** |
-| `combiner.cycle2_c2_texel1_next_pixel` | 2-cycle, second cycle reads TEXEL1 | the **next** pixel's TEXEL0. paraLLEl-RDP gives this pixel's TEXEL0 instead (`shading.h`); a scenario here exercises that approximation. |
+| `combiner.cycle2_c2_texel1_next_pixel` | 2-cycle, second cycle reads TEXEL1 | the **next** pixel's TEXEL0 |
 | `combiner.cycle2_c2_shade_alpha_next_pixel` | 2-cycle, second cycle reads SHADE_ALPHA | the next pixel's shade alpha on hardware |
 | `combiner.lod_frac` | a running cycle reads LOD_FRAC | |
 | `combiner.noise` | a running cycle reads NOISE (RGB A input) | |

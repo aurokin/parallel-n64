@@ -1261,7 +1261,8 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 {
 	const bool uses_texel0 = (raster_flags & RASTERIZATION_USES_TEXEL0_BIT) != 0;
 	const bool uses_texel1 = (raster_flags & RASTERIZATION_USES_TEXEL1_BIT) != 0 ||
-	                         (raster_flags & RASTERIZATION_USES_PIPELINED_TEXEL1_BIT) != 0;
+	                         (raster_flags & (RASTERIZATION_USES_PIPELINED_TEXEL1_BIT | RASTERIZATION_MULTI_CYCLE_BIT)) ==
+	                         RASTERIZATION_USES_PIPELINED_TEXEL1_BIT;
 	const unsigned base_tile = tile & 7u;
 	const unsigned texel1_tile = (base_tile + 1u) & 7u;
 	// Equal-offset load propagation preserves a pending render descriptor.

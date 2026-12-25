@@ -54,8 +54,13 @@ inline Value equation(Value a, Value b, Value c, Value d, unsigned symbol)
 	return {0, symbol, a.textures | b.textures | c.textures | d.textures};
 }
 
+// In the second cycle (swap) TEXEL0 is this pixel's TEXEL1, and TEXEL1 is the
+// next pixel's TEXEL0: the same texture as the first cycle's TEXEL0 but another
+// texel, so it has a symbol of its own and never cancels against that one.
 inline Value texture(unsigned slot, unsigned channel, bool swap)
 {
+	if (swap && slot == 1)
+		return {0, 24 + channel, 1u << 0};
 	slot ^= unsigned(swap);
 	return {0, 8 + slot * 4 + channel, 1u << slot};
 }

@@ -37,6 +37,11 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Loading a second game** without restarting RetroArch works.
 - **Cheats** with two conditions in a row, or a repeat after a condition, work as
   written, such as Duke Nukem 64's rapid fire.
+- **Stick at 200% sensitivity**: a full push no longer steers the wrong way.
+- **L, R and Start together** now reset the stick, as on the console's controller.
+  The game does not see Start while you hold all three, so that no longer pauses.
+- **Opposite directions on the D-pad**: left and right together, or up and down
+  together, now give neither. A real D-pad cannot press both; a keyboard could.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.
@@ -102,10 +107,10 @@ Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The res
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
 - **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
-  and stays black; probably a bug of the game itself, not proven. With a Controller
-  Pak plugged in it goes on. At full speed its story text also almost stands still,
-  because a load from past the end of the cartridge takes far too long. That one is
-  ours.
+  and stays black. This happens at full speed when you start without a Controller Pak
+  and keep the suggested name; the cause is not known yet. Plug in a Controller Pak,
+  or set **Game Speed** to N64 speed. At full speed its story text also almost stands
+  still, because a load from past the end of the cartridge takes far too long.
 
 The last one does the same in 0.2.0.
 
@@ -116,6 +121,8 @@ speed. None stopped there that did not also stop in 0.2.0.
 
 - **Known problem in N64 speed:** FIFA Soccer 64 (USA) stays black. It was already
   so in 0.2.0. At full speed it runs.
+- **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
+  built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Without one, which is the default, it runs.

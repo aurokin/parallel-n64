@@ -313,13 +313,15 @@ group, so the 284 failures shared by all six conditions are written once and
 only the differences (e.g. `Wired OOB/Random`, which fails on both
 interpreters with paraLLEl-RSP only) name conditions.
 
-The files also cover accurate-timing conditions, recorded from runs with
-`PARALLEL_N64_DEVICE_TIME=pi` (the option's switches): `systemtest.base` in
-all six, where 13 sub-tests (the cartridge write-then-read sequences, `cart:
-Read32` and `RSP running in parallel to the CPU`) pass and so gate; the
-timing, cycle and cop0hazard files in `dynamic_recompiler/parallel/accurate-timing`,
-where three Random sub-tests that fail on either timing fail with other
-values. Nothing that passes on the default timing fails there.
+The files also cover accurate-timing conditions. `systemtest.base` has them for
+every engine: there 16 sub-tests (the cartridge write-then-read sequences,
+`cart: Read8`, `Read16` and `Read32`, and `RSP running in parallel to the CPU`)
+pass that fail on the default timing, and so gate. The recompiler's conditions
+are older than the block JIT, and three of the 16 still fail in them. The
+timing, cycle and cop0hazard files have
+`dynamic_recompiler/parallel/accurate-timing`, where three Random sub-tests
+that fail on either timing fail with other values. Nothing that passes on the
+default timing fails there.
 
 Each run is compared with its condition's expectation, and every difference
 is named with the sub-test, the condition and the message:

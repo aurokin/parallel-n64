@@ -1,13 +1,8 @@
-<!-- To editors: this is the draft for 0.4.0. Add a line to "New since 0.3.0" in the
-commit that lands a change. The release workflow refuses notes that still have a
-comment: before the candidate, delete this one and settle the ones below. -->
-
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
 **New since 0.3.0**
 
-<!-- One entry for each change a player can notice. -->
 - **Windows, texture packs**: the pack converter now runs on Windows, and packs are
   found in any folder, also when its path has letters such as ü or ł in it. The
   same change was made for the 64DD's IPL file; that one has not been tried yet.
@@ -20,15 +15,14 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
 - **Jangou Simulation Mahjong Dou 64** (Japan): the story text now runs at its normal
   pace at full speed. It almost stood still before, because the game loads from past
-  the end of its cartridge there and each such load took 11 seconds.
+  the end of its cartridge there and each such load took 11 seconds. It also no
+  longer goes black after the name question when no Controller Pak is plugged in. In
+  return it draws fewer new pictures a second, about as many as at N64 speed.
 - **Rocket: Robot on Wheels** no longer stops for good now and then while the sound
   goes on.
 - **Gex 64** and **Rocket: Robot on Wheels**: a savestate loaded right after starting the
   game no longer leaves the picture frozen. In **Mario Party 2**, the first pictures after
   such a load no longer show broken figures and objects.
-- **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
-  no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
-  about as many as at N64 speed.
 - **Homebrew made with libdragon** no longer freezes at full speed when it starts a
   transfer from the cartridge right after writing to the cartridge. We saw this in
   libdragon's own test program.
@@ -59,6 +53,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
+- **Transfer Pak**: Game Boy cartridges with an MBC2, HuC1 or HuC3 chip are read too, and
+  the clock of MBC3 cartridges runs and is kept in the save. We have tested this with
+  our own test programs only, not with a game yet.
 - **Less input lag**: in most games, what you press shows on screen one video field
   sooner, 1/60 of a second (1/50 in PAL games). If you use RetroArch's Run-Ahead,
   set it one frame lower than before; if it was 1, turn it off.
@@ -147,8 +144,6 @@ Reports from Windows and ARM are welcome.
 
 **Games that did not run on by themselves**
 
-<!-- These are the results for 0.3.0. Replace them with the sweep of the 0.4.0 candidate. -->
-
 These results are from 0.3.0. We started 409 titles automatically at full speed
 and let each run for about 80 seconds of game time, with the same few button
 presses for all. That shows whether a title starts and keeps going, not whether
@@ -178,9 +173,9 @@ stopped there that did not also stop in 0.2.0.
   screens and fades often last about twice as long, for example in BattleTanx,
   BattleTanx: Global Assault, Kobe Bryant in NBA Courtside and Doubutsu no Mori. A few
   games also draw fewer pictures: Wetrix, Last Legion UX, Rugrats in Paris, Madden
-  Football 64 and South Park Rally by a fifth to a third. This is probably not new in
-  0.4.0: these games get the same processor speed as in 0.3.0. If it bothers you, set
-  **Game Speed** to N64 speed for that game; that costs about twice the CPU work.
+  Football 64 and South Park Rally by a fifth to a third. This is probably not
+  new in 0.4.0: these games get the same processor speed as in 0.3.0. If it bothers you,
+  set **Game Speed** to N64 speed for that game; that costs about twice the CPU work.
 - **The very first start** after you install or update ParaLLEish or the graphics driver
   can pause for a few seconds right after the game appears, about one second longer than
   in 0.3.0. The graphics driver prepares ParaLLEish's shaders then and normally keeps

@@ -110,6 +110,19 @@ so the model stays with the straight line. All but the last list ran with the
 picture off, as did the rectangles the pixel rates come from. For the last the
 model depends on the bank the picture is in, which the test does not say.
 
+Where a line lies in its 64 bytes was timed for one mode, and not used for the
+fit: textured, 1-cycle, colour read, atomic, no depth, picture off (Accu64's
+R0E4 and R0E7, revision 9eca3f96). The colour image moves by 8 bytes at a time,
+the draw stays the same. Cycles a line, with the primitive's own share:
+
+| Lines | Console, 8 places | Their mean | Model |
+|-------|-------------------|------------|-------|
+| 96 pixels on each of 24 | 206 to 228 | 219 | 222 |
+| 108 pixels, 4 less each of 27 | 134 to 158 | 145 | 139 |
+
+The place alone changes a line by up to 24 cycles, and not in the same way for
+both shapes. The model knows no places; it is within 1% and 4% of the means.
+
 ## The RSP on the bus
 
 Accu64's test 1162 lets the RSP read 261 to 263 rows of 320 bytes while the RDP
@@ -294,6 +307,10 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
 1. **Lines in 2-cycle mode**, and with a 32-bit colour image: the fixed cost of
    a line is known in 1-cycle mode only. Measure one triangle strip at widths of
    1 to 64 pixels.
+   Majora's Mask draws about 2,000 such lines a picture in its file menu, and
+   loads 3,080 lines by Load Tile (3). With two named files a console misses the
+   next field there; the model needs 7% more to do so, and with empty files it
+   may take at most 10% more.
 2. **Rejected pixels**: up to -35% if every one were charged as rejected. The
    rate is measured; what is missing is which pixels are rejected, which the
    machine side does not know.
@@ -303,6 +320,10 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
    not have, and Fill and loads. The same test with another mode would do.
 5. **What a CPU access costs the drawing** with depth, in 2-cycle mode, in Fill,
    Copy and loads, and for single words. Accu64's CRP1 with other modes would do.
+   Body Harvest's landing scene (ADR-0026, 2026-12-25) is probably too slow by
+   this: where smoke fills the picture a console shows a new one every 4 fields,
+   the model goes just over and needs 5 for some. Pictures 90 to 120 of the scene
+   take 131 fields, and 114 with the CPU's accesses and the RSP's costing nothing.
 6. **Triangle setup**: a command word a cycle. Measure many triangles of one
    pixel.
 7. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in

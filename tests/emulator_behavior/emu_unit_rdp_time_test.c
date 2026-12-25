@@ -247,6 +247,7 @@ static void narrow_lines(void)
         { 2, 1, 3,  16,  64,  0, 222.2 }, { 2, 0, 3,  16,  64, 0, 166.5 }, /* 1131, 1132 */
         { 2, 1, 3,  16,  24, 24, 184.3 }, { 2, 1, 3,  16,  48, 48, 291.3 }, /* width and END cadence */
         { 1, 1, 3,  20,  20, 20, 166.5 },                                  /* 1510, TPD1 */
+        { 0, 1, 0,  24,  96, 96, 217.0 }, { 0, 1, 0,  27, 108,  0, 142.7 }, /* 1437, R0E4 and R0E7: mean of 8 places */
     };
     unsigned i;
     for (i = 0; i < sizeof measured / sizeof measured[0]; i++) {

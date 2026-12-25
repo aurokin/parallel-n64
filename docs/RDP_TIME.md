@@ -1,5 +1,13 @@
 # RDP time
 
+> **Not in a release.** This branch changes three prices of the model: what a CPU
+> access to an open row costs the drawing, how long a CPU access holds drawing
+> with depth up, and the lines of a triangle above the scissor. With them the slow
+> scenes we compared with a console come close to it, but the fast ones run further
+> ahead of it than before. Something else takes too little time there, and it is not
+> known what. The tables below say of each price whether it is measured, inferred or
+> a **guess**; for the fixed part of a line in 2-cycle mode no console figure was found.
+
 How long the RDP takes to finish a command list, as the machine sees it. The
 model is `mupen64plus-core/src/rdp/rdp_time.h`; the decision is
 [ADR-0028](adr/0028-one-machine-two-outputs.md) decision 5 and its amendment

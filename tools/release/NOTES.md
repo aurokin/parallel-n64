@@ -75,7 +75,6 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   screen. The game used to close when it started.
 - **Fewer crashes and hangs**: a game that crashes, a damaged savestate or a faulty
   cheat code no longer takes RetroArch down or freezes it.
-- **Loading a second game** without restarting RetroArch works.
 - **Cheats** with two conditions in a row, or a repeat after a condition, work as
   written, such as Duke Nukem 64's rapid fire. Codes that are written once at the
   start (F0 and F1) also work after RetroArch's **Restart**; they were lost there.

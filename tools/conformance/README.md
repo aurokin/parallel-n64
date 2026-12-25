@@ -147,8 +147,10 @@ not known, so the suite is report-only, except for the 81 tests marked
 exactly (37 of them on RADV at 1x and anv at 1x and 4x, the 44 `Cycle1Texture…`
 ones on RADV, anv and lavapipe at 1x), so they gate as a regression baseline. A
 test's own `"gating"` flag overrides its suite's, and may only promote a test
-out of a report-only suite. The other 8 report and never gate; they are not
-known failures, since their references are unconfirmed. `repeater64` is not
+out of a report-only suite. The other 8 report and never gate. Seven of them
+are listed as known failures with a reason: three whose picture cannot be right
+for the ROM, and four where a software reference renderer agrees with this core.
+The eighth, `RDPTex0And1`, matches its picture. `repeater64` is not
 part of the profile; run it with `--select suite=repeater64`. The `timing` build gets
 45,000 frames (about 10 minutes headless): on this core "Compare (signalling
 2)" sets Compare behind Count for its small offsets and waits a full Count

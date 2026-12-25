@@ -764,7 +764,7 @@ def parse_hires(log_text: str) -> dict[str, Any]:
     if residency:
         fields = dict(re.findall(r"(\w+)=([^\s]+)", residency[-1].rstrip(".")))
         hires["residency"] = {
-            key: value if key == "mode" else float(value) if key.startswith("load_ms_") else int(value)
+            key: value if key == "mode" else float(value) if "_ms_" in key else int(value)
             for key, value in fields.items()
         }
     rules = RULES_RE.findall(log_text)

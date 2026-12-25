@@ -236,7 +236,8 @@ elif sub == "stop":
              f"mode={ran} budget=8589934592 resident=3 resident_bytes=128 high_water_bytes=128 "
              "uploads=3 upload_bytes=128 evictions=0 refused_saturated=0 refused_too_large=0 "
              "decode_failures=0 load_ms_total=1.500 load_ms_max_frame=0.750 heap_usage=0 heap_budget=0 "
-             "pending=0 refused_deferred=0 pending_frames_max=0 load_ms_worker=1.250."))
+             "pending=0 refused_deferred=0 pending_frames_max=0 load_ms_worker=1.250 "
+             "unsettled_frames=0 wait_ms_total=42.233 wait_ms_max=5.100 reduced=0 enlarged=0."))
         counts = plan.get("lookups", "lookups=5 hits=4 misses=1")
         draw_hits = plan.get("draw_hits", 3)
         emit(f"[INFO] Hi-res keying summary: {counts} "
@@ -980,6 +981,7 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(record["hires"]["draw_hits"], 3)
         self.assertEqual(gates["hires.residency"], "pass")
         self.assertEqual(record["hires"]["residency"]["load_ms_max_frame"], 0.75)
+        self.assertEqual(record["hires"]["residency"]["wait_ms_total"], 42.233)
         report = (self.root / "on/report.md").read_text()
         review = report.split("## Review queue")[1]
         self.assertIn(record["checkpoints"][0]["capture_path"], review)

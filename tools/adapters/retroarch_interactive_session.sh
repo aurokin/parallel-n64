@@ -785,13 +785,16 @@ EOF
     HIRES_PACK_LOOKUP="override"
     if [[ -z "$HIRES_CACHE_PATH" ]]; then
       # The shipped lookup: a pack the caller staged where the core searches.
-      if ! find -L "$BUNDLE_DIR/system/parallel-n64/hires" -name '*.phrb' -type f -print 2>/dev/null | grep -q .; then
-        echo "--mode on requires PARALLEL_RDP_HIRES_CACHE_PATH to point at a staged .phrb package," \
-             "or a pack staged under the bundle's system/parallel-n64/hires/<ident>/." >&2
+      # -quit: a pack can be a folder of many thousand pictures.
+      if [[ -z "$(find -L "$BUNDLE_DIR/system/parallel-n64/hires" -type f \( -iname '*.phrb' -o -iname '*.hts' \
+                  -o -iname '*.htc' -o -iname '*.png' -o -iname '*.bmp' -o -iname '*.jpg' -o -iname '*.jpeg' \
+                  -o -iname '*.dds' \) -print -quit 2>/dev/null)" ]]; then
+        echo "--mode on requires PARALLEL_RDP_HIRES_CACHE_PATH to point at a pack," \
+             "or a pack staged under the bundle's system/parallel-n64/hires." >&2
         exit 2
       fi
       HIRES_PACK_LOOKUP="system-directory"
-    elif [[ ! -f "$HIRES_CACHE_PATH" ]]; then
+    elif [[ ! -e "$HIRES_CACHE_PATH" ]]; then
       echo "PARALLEL_RDP_HIRES_CACHE_PATH does not exist: $HIRES_CACHE_PATH" >&2
       exit 2
     fi

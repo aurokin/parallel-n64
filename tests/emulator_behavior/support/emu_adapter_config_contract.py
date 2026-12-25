@@ -234,6 +234,22 @@ class AdapterConfigContract(unittest.TestCase):
                 self.launch(kind, "Linux", "bin/retroarch", explicit_frontend=False,
                             explicit_base=False, extra=False)
 
+    def test_every_kind_of_pack_the_core_reads_is_accepted(self):
+        folder = self.root / "a pack of pictures"
+        folder.mkdir()
+        self.env["PARALLEL_RDP_HIRES_CACHE_PATH"] = str(folder)
+        self.launch("interactive", "Linux", "retroarch", mode="on")
+        del self.env["PARALLEL_RDP_HIRES_CACHE_PATH"]
+        for name in ("GAME/pack.phrb", "GAME_HIRESTEXTURES.hts", "GAME_HIRESTEXTURES.htc",
+                     "my pack/GAME/x_all.PNG", "my pack/GAME/1.jpeg"):
+            with self.subTest(staged=name):
+                pack = self.root / f"bundle {self.counter + 1}/system/parallel-n64/hires" / name
+                pack.parent.mkdir(parents=True)
+                pack.write_text("offline fixture")
+                self.launch("interactive", "Linux", "retroarch", mode="on")
+        with self.assertRaisesRegex(AssertionError, "or a pack staged under the bundle"):
+            self.launch("interactive", "Linux", "retroarch", mode="on")
+
     def test_macos_app_name_and_mode_preserve_absent_or_empty_mvk(self):
         for kind in ("batch", "interactive"):
             for mode in ("off", "on"):

@@ -152,6 +152,13 @@ stopped there that did not also stop in 0.2.0.
 
 **Known limits**
 
+- **At full speed, some games load more slowly than at N64 speed**: black loading
+  screens and fades often last about twice as long, for example in BattleTanx,
+  BattleTanx: Global Assault, Kobe Bryant in NBA Courtside and Doubutsu no Mori. A few
+  games also draw fewer pictures: Wetrix, Last Legion UX, Rugrats in Paris, Madden
+  Football 64 and South Park Rally by a fifth to a third, and the opening logo of
+  Conker's Bad Fur Day by up to almost half. If that bothers you, set **Game Speed** to
+  N64 speed for that game.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.

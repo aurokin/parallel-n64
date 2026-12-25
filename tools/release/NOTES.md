@@ -26,6 +26,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Homebrew made with libdragon** no longer freezes at full speed when it starts a
   transfer from the cartridge right after writing to the cartridge. We saw this only
   in libdragon's own test program, never in a game.
+- **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
+  more evenly, and loading a state no longer makes a click.
+- **Stunt Racer 64** no longer swaps left and right for a moment now and then.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder

@@ -145,6 +145,9 @@ speed. None stopped there that did not also stop in 0.2.0.
 
 - **Known problem in N64 speed:** FIFA Soccer 64 (USA) stays black. It was already
   so in 0.2.0. At full speed it runs.
+- At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
+  game checks the Controller Paks between two reads of the controller, so a console
+  probably does the same.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Mario Kart 64**: at full speed, 4-player races run too fast on every course we

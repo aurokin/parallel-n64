@@ -17,6 +17,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   speed is unchanged; there none of 64 rides froze, but one other test run did.
 - **Pro Mahjong Kiwame 64** (Japan): at full speed the game no longer stops for good soon
   after the start when a Memory Pak is in controller 1. N64 speed is unchanged.
+- **Savestates** made at full speed now also hold the graphics chip's settings and texture
+  memory. Rocket: Robot on Wheels no longer shows a strip of old text when you load such a
+  state right after starting the game.
 
 **Which file**
 
@@ -113,9 +116,10 @@ titles it can affect again with the final Linux version, at both speeds.
   in 0.3.0. The graphics driver prepares ParaLLEish's shaders then and normally keeps
   them for later starts. We measured this with one game on one graphics chip: Ocarina of
   Time on an Intel chip paused for 3.4 to 3.7 seconds.
-- **Rocket: Robot on Wheels**: if you load a savestate right after starting the game, old
-  text can stay visible in a strip at the bottom of the picture, also in savestates you
-  make afterwards. Let the game run to its title screen first, then load.
+- **Rocket: Robot on Wheels**: if you load a savestate from 0.4.0 or older right after
+  starting the game, old text can stay visible in a strip at the bottom of the picture,
+  also in savestates you make afterwards. Let the game run to its title screen first,
+  then load.
 - **Tom and Jerry in Fists of Furry** can still freeze in a fight at full speed, for other
   reasons in the game: 2 of 240 test runs of two minutes did with the USA version, and 2 of
   110 with the European one.

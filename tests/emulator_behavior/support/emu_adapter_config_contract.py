@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import subprocess
@@ -67,6 +68,16 @@ class AdapterConfigContract(unittest.TestCase):
         self.uname = self.bin_dir / "uname"
         self.uname.write_text('#!/bin/sh\nprintf "%s\\n" "$FAKE_PLATFORM"\n')
         self.uname.chmod(0o755)
+        # The adapters refuse to start beside another RetroArch. In their process
+        # list this test's own processes count, and not what the host runs.
+        ps = self.bin_dir / "ps"
+        ps.write_text(f"""#!/bin/sh
+[ "$1" = -axo ] || exec {shlex.quote(shutil.which("ps"))} "$@"
+{shlex.quote(shutil.which("ps"))} "$@" | awk -v root={shlex.quote(str(self.root))} \\
+    'tolower($0) !~ /retroarch/ || index($0, root)'
+[ -z "$FAKE_OTHER_RETROARCH" ] || echo "$FAKE_OTHER_RETROARCH"
+""")
+        ps.chmod(0o755)
         self.base = self.root / "explicit base.cfg"
         self.base.write_text('video_driver = "base-value"\n')
         self.extra = self.root / "operator extra:config.cfg"
@@ -300,6 +311,18 @@ class AdapterConfigContract(unittest.TestCase):
                     result = self.invoke(adapter, args, {**self.env, "FAKE_PLATFORM": platform})
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertFalse(bundle.exists())
+
+    def test_another_retroarch_is_refused_and_named(self):
+        env = {**self.env, "FAKE_OTHER_RETROARCH": "4242 S retroarch /opt/retroarch --menu"}
+        args = ["--bundle-dir", str(self.root / "bundle"), "--rom", str(self.root / "rom"),
+                "--core", str(self.root / "core"), "--base-config", str(self.base),
+                "--retroarch-bin", str(self.frontend("retroarch"))]
+        for adapter, first in (("retroarch_interactive_session.sh", ["start"]),
+                               ("retroarch_stdin_session.sh", [])):
+            with self.subTest(adapter):
+                result = self.invoke(adapter, first + args, env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("4242", result.stderr)
 
     def test_missing_ripgrep_fails_before_staging(self):
         # Every tool of this host but rg.

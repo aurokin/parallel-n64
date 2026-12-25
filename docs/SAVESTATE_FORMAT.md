@@ -464,6 +464,8 @@ frozen; what is left is the start of a command whose remaining words a later
 DMEM, and the DPC registers in the body say where. If a second list waits
 behind the first, the body's `DPC_STATUS` word has the first one's end address
 shifted left by 8, above the register's 11 bits; otherwise those bits are zero.
+Version 0.4.0 and older do not know those bits, nor at full speed a list that
+waits: a state saved with commands behind a freeze is not supported there.
 The longest command (shaded, textured, Z-buffered triangle) is 22 doublewords,
 and the ingest consumes every complete command, so at most 21 are pending; the
 writer refuses (the save fails) and the reader ignores a payload with more, or

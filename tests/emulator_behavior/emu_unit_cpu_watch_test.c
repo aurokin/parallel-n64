@@ -124,6 +124,14 @@ int main(void)
       mips_mfc0(T4, CP0_STATUS_REG), mips_ori(T5, T4, CP0_STATUS_EXL), mips_mtc0(T5, CP0_STATUS_REG),
       mips_nop(), mips_nop(), mips_sw(T1, 0, T0), mips_mfc0(S5, CP0_CAUSE_REG), mips_addiu(S6, R0, 1),
       mips_mtc0(T4, CP0_STATUS_REG), mips_addiu(S6, R0, 2) };
+   /* The same, but the handler stops watching while the exception waits, and
+    * goes through more blocks before it reads Cause. */
+   const uint32_t unwatches[] = {
+      mips_mfc0(T4, CP0_STATUS_REG), mips_ori(T5, T4, CP0_STATUS_EXL), mips_mtc0(T5, CP0_STATUS_REG),
+      mips_nop(), mips_nop(), mips_sw(T1, 0, T0), mips_mtc0(R0, CP0_WATCHLO_REG),
+      mips_beq(R0, R0, 1), mips_nop(), mips_beq(R0, R0, 1), mips_nop(),
+      mips_mfc0(S5, CP0_CAUSE_REG), mips_addiu(S6, R0, 1),
+      mips_mtc0(T4, CP0_STATUS_REG), mips_addiu(S6, R0, 2) };
    /* Three passes over the same blocks, the later ones with WatchLo set. */
    const uint32_t later_blocks[] = {
       mips_beq(R0, R0, 1), mips_nop(), mips_beq(R0, R0, 1), mips_nop(), mips_lw(S0, 0, T0),
@@ -164,6 +172,11 @@ int main(void)
       check(e, "watched SW while EXL is set happens", cpu_harness_read_word(WORD), NEW);
       check(e, "the instruction after the Status write waits", cpu_harness_gpr(S6), 1);
       check(e, "Cause does not show the wait", cpu_harness_gpr(S5) & CP0_CAUSE_WATCH_WAITS, 0);
+
+      at = run(e, KSEG0 + WORD, WORD | CP0_WATCHLO_W, unwatches, 15);
+      stops(e, "WatchLo cleared while the exception waits", at + 14 * 4, 0);
+      check(e, "WatchLo cleared, the instruction after the Status write", cpu_harness_gpr(S6), 1);
+      check(e, "WatchLo cleared, Cause does not show the wait", cpu_harness_gpr(S5) & CP0_CAUSE_WATCH_WAITS, 0);
    }
    cpu_harness_set_fault_recovery(1);
    for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)

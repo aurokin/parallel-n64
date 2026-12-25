@@ -2778,12 +2778,22 @@ static void TLBWrite(unsigned int idx)
    tlb_write_entry(idx, &entry);
 }
 
+/* The first entry for a 64-bit address ends the block JIT's use of the lookup
+ * tables for data, and the last one that goes allows it again. */
+static void tlb_write_and_report(unsigned int idx)
+{
+   const int had_extended = tlb_extended_entries != 0;
+   TLBWrite(idx);
+   if (r4300_block_jit && had_extended != (tlb_extended_entries != 0))
+      bjit_invalidate(0, 0);
+}
+
 DECLARE_INSTRUCTION(TLBWI)
 {
    if (check_cop0_unusable()) return;
    int index = g_cp0_regs[CP0_INDEX_REG] & UINT32_C(0x3F);
    if (index < 32) /* the TLB has 32 entries */
-      TLBWrite(index);
+      tlb_write_and_report(index);
    ADD_TO_PC(1);
    refetch_after_tlb_change();
 }
@@ -2793,7 +2803,7 @@ DECLARE_INSTRUCTION(TLBWR)
    if (check_cop0_unusable()) return;
    cp0_update_count();
    g_cp0_regs[CP0_RANDOM_REG] = cp0_random_index();
-   TLBWrite(g_cp0_regs[CP0_RANDOM_REG]);
+   tlb_write_and_report(g_cp0_regs[CP0_RANDOM_REG]);
    ADD_TO_PC(1);
    refetch_after_tlb_change();
 }

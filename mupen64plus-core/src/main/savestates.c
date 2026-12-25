@@ -1000,7 +1000,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
     * One without it (saved before the trailer existed) drops the lock and gets
     * the registers of a powered-on RSP. With the live ones the game would run
     * on differently depending on what the RSP ran before the load. */
-   if (chunks > remaining || !rsp_trailer_apply(&g_dev.sp, curr + chunks, remaining - chunks))
+   const int rsp_known = chunks <= remaining && rsp_trailer_apply(&g_dev.sp, curr + chunks, remaining - chunks);
+   if (!rsp_known)
    {
       struct rsp_arch_state power_on;
       g_dev.sp.rsp_task_locked = 0;
@@ -1026,11 +1027,20 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
          g_dev.sp.last_count = cp0_regs[CP0_COUNT_REG] - (behind < 0x100000 ? behind : 0);
          g_dev.sp.phase = phase < 0x100000 ? phase : 0;
          g_dev.sp.graphics = read_le32(slice + 8);
-      } else if (!slice && g_dev.sp.rsp_task_locked) {
-         /* Import a legacy polling yield as a live instruction stream. */
-         remove_event(SP_INT);
+      } else if (!slice) {
+         /* Made at full speed. A task that yielded goes on as a live instruction
+          * stream. So does one that has not begun: up to 0.4.0 a graphics task
+          * started while the RDP was frozen waited for the end of the freeze, with
+          * nothing in the state but a running RSP, and nothing else would start it
+          * now. Its SP_INT, if any, is the task's before it. In a state without the
+          * RSP's registers it may be a yielded task's, which cannot go on. */
+         const int yielded = g_dev.sp.rsp_task_locked != 0;
+         const int waits = (g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE) &&
+                           g_dev.sp.mem[0xfc0/4] == 1 && (rsp_known || !has_interrupt_event(SP_INT));
+         if (yielded)
+            remove_event(SP_INT);
          g_dev.sp.rsp_task_locked = 0;
-         if (!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT))
+         if (!(g_dev.sp.regs[SP_STATUS_REG] & SP_STATUS_HALT) && (yielded || waits))
             do_SP_Task(&g_dev.sp);
       }
    }

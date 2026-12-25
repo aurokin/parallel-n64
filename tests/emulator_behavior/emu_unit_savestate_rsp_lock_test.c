@@ -65,9 +65,11 @@ int save_eventqueue_infos(char* data) {
 void save_master_clock(unsigned char* payload) { memset(payload, 0, SCHEDULER_SAVE_SIZE); }
 int interrupt_wrap_marker_serviced(void) { return 1; }
 void requeue_eventqueue(void) { }
-void do_SP_Task(struct rsp_core *sp) { (void)sp; }
-void remove_event(int type) { (void)type; }
-int has_interrupt_event(int type) { return type == RSP_SLICE_INT && slice_due; }
+static unsigned tasks_started;
+static int sp_int_queued;
+void do_SP_Task(struct rsp_core *sp) { (void)sp; ++tasks_started; }
+void remove_event(int type) { if (type == SP_INT) sp_int_queued = 0; }
+int has_interrupt_event(int type) { return (type == RSP_SLICE_INT && slice_due) || (type == SP_INT && sp_int_queued); }
 unsigned int get_event(int type) { (void)type; return 0; }
 unsigned int vi_field_count(const struct vi_controller* vi) { (void)vi; return 0; }
 void load_eventqueue_infos(char* data, int serviced, const unsigned char* saved_clock) { uint32_t type; memcpy(&type, data, 4);
@@ -141,6 +143,80 @@ static unsigned char* save(size_t* size)
     return data;
 }
 
+/* Loads a state made at full speed at N64 speed and returns how many tasks the
+ * load started. `queued` is the state's SP_INT. */
+static unsigned started_at_n64_speed(const unsigned char *data, size_t size, int queued)
+{
+    const unsigned before = tasks_started;
+    g_dev.sp.timeslice = 1;
+    sp_int_queued = queued;
+    assert(savestates_load_m64p(data, size));
+    g_dev.sp.timeslice = 0;
+    assert(g_dev.sp.rsp_task_locked == RSP_TASK_NONE);
+    return tasks_started - before;
+}
+
+/* The game runs on only if the task it has started ends. At N64 speed a task
+ * runs in slices, which a state made at full speed does not have, so the load
+ * starts them. */
+static void tasks_from_full_speed(void)
+{
+    const size_t tail = SAVESTATE_IRQ_CHUNK_SIZE + RSP_TRAILER_SIZE;
+    size_t size;
+    unsigned char *data;
+
+    /* 0.4.0 did not begin a graphics task while the RDP was frozen (Banjo-Kazooie
+     * starts them then): the RSP runs, no lock, no interrupt queued. */
+    g_dev.sp.rsp_task_locked = RSP_TASK_NONE;
+    g_dev.sp.regs[SP_STATUS_REG] = 0;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+    g_dev.sp.mem[0xfc0/4] = 1;
+    data = save(&size);
+    assert(started_at_n64_speed(data, size, 0) == 1);
+    assert(g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE);
+    /* The interrupt of the task before it may still wait, and stays. */
+    assert(started_at_n64_speed(data, size, 1) == 1 && sp_int_queued);
+    /* From before the trailer: the interrupt tells it from a yielded task, whose
+     * registers are lost. */
+    assert(started_at_n64_speed(data, size - tail, 0) == 1);
+    assert(started_at_n64_speed(data, size - tail, 1) == 0);
+    /* Full speed starts it when the freeze ends (emu_unit_dpc_registers_test.c). */
+    tasks_started = 0;
+    assert(savestates_load_m64p(data, size) && tasks_started == 0);
+    free(data);
+
+    /* Only a graphics task waited, and only for a freeze. */
+    g_dev.sp.mem[0xfc0/4] = 2;
+    data = save(&size);
+    assert(started_at_n64_speed(data, size, 0) == 0);
+    free(data);
+    g_dev.sp.mem[0xfc0/4] = 1;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = 0;
+    data = save(&size);
+    assert(started_at_n64_speed(data, size, 0) == 0);
+    free(data);
+
+    /* A yielded task goes on, and its own interrupt goes. */
+    g_dev.sp.rsp_task_locked = RSP_TASK_YIELDED;
+    data = save(&size);
+    assert(started_at_n64_speed(data, size, 1) == 1 && !sp_int_queued);
+    free(data);
+
+    /* A halted RSP has nothing to do. */
+    g_dev.sp.rsp_task_locked = RSP_TASK_NONE;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = DPC_STATUS_FREEZE;
+    g_dev.sp.regs[SP_STATUS_REG] = SP_STATUS_HALT;
+    data = save(&size);
+    assert(started_at_n64_speed(data, size, 0) == 0);
+    free(data);
+
+    g_dev.sp.regs[SP_STATUS_REG] = 0;
+    g_dev.dp.dpc_regs[DPC_STATUS_REG] = 0;
+    g_dev.sp.mem[0xfc0/4] = 0;
+    sp_int_queued = 0;
+    set_calls = 0;
+}
+
 int main(void)
 {
     size_t size, size2, i;
@@ -165,6 +241,7 @@ int main(void)
     plugin.vco = 0x81ff; plugin.vcc = 0x1234; plugin.vce = 0x5a;
     plugin.div_in = 0xfedc; plugin.div_out = 0x7fff; plugin.dp = 1;
     plugin.status_timeout = 16;
+    tasks_from_full_speed();
     g_dev.sp.rsp_task_locked = 1;
     data = save(&size);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - RSP_TRAILER_SIZE, "PRSP", 4) == 0);

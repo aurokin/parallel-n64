@@ -294,7 +294,10 @@ void update_pif_write(struct si_controller *si)
  *
  * The parse is counted in the PIF's program (GenericHeroGuy/pif-sm5-rom; an
  * instruction word takes 64 cycles): 95 words for any frame and 91 for a
- * command, and all of a skip and of a padding byte.
+ * command, and all of a skip and of a padding byte. A command whose lengths
+ * reach past PIF RAM is dropped there after 72 to 80 words and ends the frame:
+ * nothing is sent for it. libultra's Controller Pak frames end like that, with
+ * a byte of padding it never sets in front of the 0xFE.
  *
  * The time a reset (0xFD) holds the line is not known and not counted. Pro
  * Mahjong Kiwame 64 sends four before it looks for a Controller Pak.
@@ -320,6 +323,11 @@ uint32_t pif_frame_cycles(const struct pif* pif, uint32_t* parse)
          *parse += 1404;
       else if (tx & 0xC0)
          break;
+      else if (!pif_command_fits(pif, i - 1, channel))
+      {
+         *parse += 76 * 64;
+         break;
+      }
       else
       {
          const uint8_t rx = (i < PIF_RAM_SIZE) ? pif->ram[i] : 0;

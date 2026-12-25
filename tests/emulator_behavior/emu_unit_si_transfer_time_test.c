@@ -289,6 +289,19 @@ int main(void)
         assert(done > mclock_from_rcp(23019) * 0.98 && done < mclock_from_rcp(23019) * 1.02);
     }
 
+    /* A Controller Pak read as libultra sends it. Its frame is 40 bytes with a
+     * last one it never sets, so the 0xFE behind can stand where a command has
+     * its receive length. That command would reach past PIF RAM: the PIF drops
+     * it and sends nothing, and only its parse (72 to 80 instruction words of
+     * 64 cycles) adds to the time of the pak read. */
+    {
+        static const uint64_t pak_read[8] = { 0xff032102019dffff, ~0ull, ~0ull, ~0ull, 0xfffffffffffffffe, 0, 0, 1 };
+        static const uint64_t with_garbage[8] = { 0xff032102019dffff, ~0ull, ~0ull, ~0ull, 0xffffffffffffff21,
+            0xfe00000000000000, 0, 1 };
+        const mclock_t read = run_frame(pak_read), garbage = run_frame(with_garbage);
+        assert(garbage >= read + mclock_from_rcp(72 * 64) && garbage <= read + mclock_from_rcp(80 * 64));
+    }
+
     /* The four-controller read answered port 1 and no other. */
     run_frame(four_pads);
     assert(*ram_byte(IN + 2) == 0x04 && *ram_byte(IN + 4) == 0x12 && *ram_byte(IN + 7) == 0x78);

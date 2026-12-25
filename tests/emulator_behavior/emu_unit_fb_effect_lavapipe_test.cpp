@@ -11,6 +11,7 @@
 //
 // - One-to-one copies in copy mode, point sampled and bilinear, snapped and
 //   unsnapped, through a mirroring tile, and as 8-bit texels through a palette.
+// - The second combiner cycle's TEXEL1, which is the next pixel's TEXEL0.
 // - A picture narrower than a screen, and pictures of 8-bit and 32-bit pixels.
 // - A depth image, a strip loaded as one block, a strip drawn as a triangle,
 //   and strips whose load and draw are in different submissions.
@@ -93,7 +94,7 @@ struct Rdp
 	}
 };
 
-enum class Cycle : uint32_t { One = 0, Copy = 2, Fill = 3 };
+enum class Cycle : uint32_t { One = 0, Two = 1, Copy = 2, Fill = 3 };
 
 struct Image
 {
@@ -116,7 +117,7 @@ void set_modes(const Rdp &rdp, Cycle cycle, bool bilinear, bool tlut, uint32_t b
 	      (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), blend_and_depth });
 }
 
-// Both cycles output one combiner input: TEXEL0 (1) or PRIMITIVE (3).
+// Both cycles output one combiner input: TEXEL0 (1), TEXEL1 (2) or PRIMITIVE (3).
 void set_combine(const Rdp &rdp, uint32_t input)
 {
 	rdp({ (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
@@ -186,7 +187,8 @@ void copy_picture(const Rdp &rdp, const Copy &c)
 {
 	clear(rdp, { COPY });
 	set_modes(rdp, c.cycle, c.bilinear, c.palette);
-	set_combine(rdp, 1);
+	// The second cycle's TEXEL1 is the next pixel's TEXEL0.
+	set_combine(rdp, c.cycle == Cycle::Two ? 2 : 1);
 	if (c.palette)
 	{
 		rdp({ (0x3du << 24) | (RGBA << 21) | (B16 << 19), TLUT });
@@ -391,6 +393,8 @@ const NamedCopy copies[] = {
 	{ "triangle", { Cycle::One, false, 1, STRIP, 0, false, false, {}, Way::Triangle }, FB_WIDTH },
 	{ "other submission", { Cycle::One, false, 1, STRIP, 0, false, false, {}, Way::OtherSubmission }, FB_WIDTH },
 	{ "loaded state", { Cycle::One, false, 1, STRIP, 0, false, false, {}, Way::LoadedState }, FB_WIDTH },
+	{ "next pixel", { Cycle::Two }, FB_WIDTH },
+	{ "next pixel, triangle", { Cycle::Two, false, 1, STRIP, 0, false, false, {}, Way::Triangle }, FB_WIDTH },
 	{ "magnified", { Cycle::One, true, 4, 4, 1 }, FB_WIDTH },
 };
 
@@ -471,10 +475,15 @@ void run(uint8_t *rdram, unsigned scale, CommandProcessorFlags flags, bool effec
 		const Samples got = read_samples(cp, COPY, scale);
 		if (!effects)
 		{
-			// Point-sampled one-to-one copies are the 1x picture, pixel by pixel.
+			// Point-sampled one-to-one copies are the 1x picture, pixel by pixel. A triangle's next
+			// pixel is an output one: only its last column in a native pixel shows the next texel.
+			const bool output_step = c.copy.cycle == Cycle::Two && c.copy.way == Way::Triangle;
 			if (c.copy.zoom == 1)
-				expect_same(c.name + at + " against native pixels",
-				            compare(got, c.width, 200, [&](int x, int y) { return got.at(x - x % k, y - y % k); }));
+				expect_same(c.name + at + " against native pixels", compare(got, c.width, 200, [&](int x, int y) {
+					if (output_step)
+						return picture.at((x + 1) / k * k, y - y % k);
+					return got.at(x - x % k, y - y % k);
+				}));
 			continue;
 		}
 		if (c.copy.zoom > 1)
@@ -495,7 +504,9 @@ void run(uint8_t *rdram, unsigned scale, CommandProcessorFlags flags, bool effec
 				                  from_5_bits((STATE_TEXEL >> 1) & 31), 0xff };
 			if (c.copy.mirror)
 				return picture.at(32 * k - 1 - x, y);
-			RDP::RGBA p = (c.copy.source.addr == DEPTH ? depth : picture).at(x, y);
+			// At the same subsample: a rectangle's next pixel is a native one, a triangle's an output one.
+			const int next = c.copy.cycle != Cycle::Two ? 0 : c.copy.way == Way::Triangle ? 1 : k;
+			RDP::RGBA p = (c.copy.source.addr == DEPTH ? depth : picture).at(x + next, y);
 			if (c.copy.source.size == B8)
 				p.r = p.g = p.b = (x / k) & 1 ? p.g : p.r; // the byte each column stores
 			if (c.copy.palette)

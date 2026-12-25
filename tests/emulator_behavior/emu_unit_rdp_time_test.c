@@ -214,6 +214,41 @@ static void geometry(void)
     r.other_modes[0] |= 1u << 23;
     assert(cycles(r, triangle) == area + 35 && cycles(r, moved) == 4);
     r.other_modes[0] &= ~(1u << 23);
+    /* Lines above the scissor cost 8.6 cycles each and draw nothing, so they
+     * neither idle the pipe nor wait for the bus. */
+    r.scissor[0] |= 80u * 4;
+    assert(cycles(r, triangle) == 4 + 64 * 86 / 10);
+    r.scissor[0] = 0x2d000000u;
+    memcpy(moved, triangle, sizeof moved);
+    moved[0] = 0x08800000u | (-20 * 4 & 0x3fff);  /* from line -84 to -20 */
+    moved[1] = (uint32_t)(-20 * 4 & 0x3fff) << 16 | (-84 * 4 & 0x3fff);
+    assert(cycles(r, moved) == 4 + 64 * 86 / 10);
+    {
+        uint32_t loaded;
+        const uint32_t cost = rdp_time_command_cost(&r, moved, &loaded);
+        assert(rdp_time_exposed(&r, 0, moved, cost) == 0);
+    }
+    /* The upper half above it: only the wider lower half is drawn. */
+    r.scissor[0] |= 48u * 4;
+    whole = cycles(r, triangle);
+    r.scissor[0] = 0x2d000000u;
+    assert(whole > area / 2 && whole < area);
+    /* A triangle that starts on the scissor's first line has none above it. */
+    r.scissor[0] |= 16u * 4;
+    assert(cycles(r, triangle) == area);
+    r.scissor[0] = 0x2d000000u;
+    /* From line -32 on, half of it above the picture; ending below it adds
+     * nothing; and one that ends before it starts has no lines. */
+    memcpy(moved, triangle, sizeof moved);
+    moved[0] = 0x08800000u | 32 * 4;
+    moved[1] = (32u * 4) << 16 | (-32 * 4 & 0x3fff);
+    assert(cycles(r, moved) == whole);
+    moved[0] = 0x08800000u | 300 * 4;
+    moved[1] = (300u * 4) << 16 | 236 * 4;
+    assert(cycles(r, moved) > 4 && rdp_time_walk(&r, moved) == 0);
+    moved[0] = 0x08800000u | (-84 * 4 & 0x3fff);
+    moved[1] = (uint32_t)(-84 * 4 & 0x3fff) << 16 | (-20 * 4 & 0x3fff);
+    assert(cycles(r, moved) == 4);
     /* Half the lines of an interlaced scissor. */
     r.scissor[1] |= 1u << 25;
     assert(cycles(r, triangle) > area * 45 / 100 && cycles(r, triangle) < area * 55 / 100);

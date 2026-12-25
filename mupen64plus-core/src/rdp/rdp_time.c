@@ -118,9 +118,9 @@ void rdp_time_command(const uint32_t *words)
    if (cost > UINT32_MAX - time->cost)
       rdp_time_start_work(&g_dev.dp);
    time->cost += cost;
-   time->cost_exposed += rdp_time_exposed(&time->registers, 0, op, cost);
+   time->cost_exposed += rdp_time_exposed(&time->registers, 0, words, cost);
    time->cost_exposed_vi += rdp_time_exposed(&time->registers,
-         rdp_time_banks(&time->registers, g_dev.vi.regs[VI_ORIGIN_REG]), op, cost);
+         rdp_time_banks(&time->registers, g_dev.vi.regs[VI_ORIGIN_REG]), words, cost);
    time->load_cycles += loaded;
    time->open = 1;
 }

@@ -392,6 +392,7 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NFX", 2 }, /* Star Fox 64 / Lylat Wars */
    { "NGE", 1 }, /* GoldenEye 007 */
    { "NGX", 1 }, /* Gauntlet Legends */
+   { "NCR", 2 }, /* Penny Racers / Choro Q 64: races with two to four players ran slower than at N64 speed */
    { "", 0 }, /* End: no title */
 };
 

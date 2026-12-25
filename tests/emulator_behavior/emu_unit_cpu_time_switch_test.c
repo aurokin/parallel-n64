@@ -89,11 +89,6 @@ static void test_settings(void)
             && (savestate_cpu_time_set != NULL) == cases[i].on,
             name, error);
    }
-   /* The accurate-timing option asks for the build's values; values the
-    * variable names win, and without the option the variable stands alone. */
-   check(!strcmp(cpu_time_resolve(NULL, 1), "1") && !strcmp(cpu_time_resolve("0", 1), "1")
-         && !strcmp(cpu_time_resolve("high", 1), "high")
-         && !cpu_time_resolve(NULL, 0) && !strcmp(cpu_time_resolve("0", 0), "0"), "setting under the option", "");
    {
       /* Two settings with the same values have the same digest; others differ. */
       uint32_t nominal, high;

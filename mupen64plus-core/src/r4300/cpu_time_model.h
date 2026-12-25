@@ -1,12 +1,12 @@
 /* VR4300 cost model: how many PClock cycles each instruction takes.
  *
- * On with the accurate-timing option ("N64 speed"), or with
- * PARALLEL_N64_CPU_TIME set, both read at content load: the model then drives
- * COP0 Count. Every instruction is charged its modelled cost (one cycle, plus
- * cache line fills, uncached bus accesses, the write buffer, interlocks,
- * multi-cycle instructions, exception entry) in place of the flat CountPerOp
- * charge and its per-cartridge table. Off, the core charges as it always has
- * and none of this state exists in a savestate.
+ * DEVELOPMENT SWITCH, not an option. With PARALLEL_N64_CPU_TIME set at
+ * content load the model drives COP0 Count: every instruction is charged its
+ * modelled cost (one cycle, plus cache line fills, uncached bus accesses, the
+ * write buffer, interlocks, multi-cycle instructions, exception entry) in
+ * place of the flat CountPerOp charge and its per-cartridge table. Unset, the
+ * core charges as it always has and none of this state exists in a
+ * savestate.
  *
  * What is modelled and the evidence for each number:
  * docs/CPU_TIMING_INSTRUMENT.md. Cache tags are kept, never cache contents.
@@ -127,13 +127,6 @@ extern int cpu_time_active;
  * Returns zero for a setting it cannot read, with the reason in `error`;
  * the switch is then off, never on with some other values. */
 int cpu_time_configure(const char *setting, char *error, size_t error_size);
-
-/* The setting to configure with: the variable's value, or "1" where the
- * accurate-timing option asks for the model and the variable does not name
- * values. A host without a compiled block JIT (Android) keeps its engine and
- * the flat charge under the option: only the interpreter could charge the
- * model there, which is too slow to play on. */
-const char *cpu_time_resolve(const char *variable, int option);
 
 /* The parameter values in use as "name=value name=value ...", and a 32-bit
  * digest of them (the one a savestate records). */

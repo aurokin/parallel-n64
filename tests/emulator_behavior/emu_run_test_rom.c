@@ -7,10 +7,6 @@
  *                    [--cpu-time SETTING] [--frames N] [--until TEXT]
  *                    [--rdram FILE] [--bjit-inline MASK]
  *
- * --accurate is N64 speed as the core's option gives it, the CPU cost model
- * included. The cached interpreter does not charge that model, and the core
- * runs the block JIT in its place, so the two are refused together.
- *
  * It ends after N frames (default 3600) or once a printed line contains TEXT.
  * The last line states how it ended and what the screen decoders need: r30
  * and the VI's status, origin and width. --rdram writes the end state of RDRAM, big-endian.
@@ -156,12 +152,6 @@ int main(int argc, char **argv)
    setenv("PARALLEL_N64_ISVIEWER", "1", 0);
    SetDebugCallback(on_message, NULL);
    cpu_harness_claim_block_jit_variant();
-   cpu_time = cpu_time_resolve(cpu_time, accurate);
-   if (cpu_time && strcmp(cpu_time, "0") && engine == ENGINE_CACHED)
-   {
-      fprintf(stderr, "the cached interpreter has no CPU cost model\n");
-      return 2;
-   }
    if (cpu_time && !cpu_time_configure(cpu_time, text, sizeof(text)))
    {
       fprintf(stderr, "--cpu-time: %s\n", text);

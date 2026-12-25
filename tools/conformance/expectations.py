@@ -27,7 +27,7 @@ Commands (no emulator):
   expectations.py check RESULTS.jsonl...
       compare stored run records with the expectations; exit 0 clean,
       1 gating difference, 4 stale only
-  expectations.py update --reason TEXT [--drop CONDITION] RESULTS.jsonl...
+  expectations.py update --reason TEXT RESULTS.jsonl...
       rewrite expectations from complete run records; the reason must name a
       commit, and is stored with the date and the core's source commit
 """
@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from conformance.conditions import ALL, ConditionError, matches, parse, record_condition  # noqa: E402
+from conformance.conditions import ALL, ConditionError, parse, record_condition  # noqa: E402
 from conformance.decoders import SUBTEST_DECODERS  # noqa: E402
 
 SCHEMA = "n64-conformance-expectations/1"
@@ -208,13 +208,12 @@ def describe(test_id: str, comparison: dict[str, Any], limit: int = 40) -> list[
 
 
 def build(records: list[dict[str, Any]], previous: dict[str, Any] | None, reason: str, date: str,
-          core_commit: str, replace: bool = False, drop: Iterable[str] = ()) -> dict[str, Any]:
+          core_commit: str, replace: bool = False) -> dict[str, Any]:
     """A new expectation for one test from one complete record per condition.
 
     Conditions the records do not cover are kept from `previous` while the
     sub-test inventory is unchanged; with another inventory they must be
-    re-recorded too, or dropped with `replace`. Conditions that match a
-    pattern in `drop` are left out: the core has no such run any more.
+    re-recorded too, or dropped with `replace`.
     """
     test_id = records[0]["test"]
     by_cond: dict[str, dict[str, Any]] = {}
@@ -247,7 +246,7 @@ def build(records: list[dict[str, Any]], previous: dict[str, Any] | None, reason
     rom_sha = shas.pop()
     kept: list[str] = []
     if previous is not None:
-        kept = [c for c in previous["conditions"] if c not in by_cond and not any(matches(p, c) for p in drop)]
+        kept = [c for c in previous["conditions"] if c not in by_cond]
         old_inventory = [entry["name"] for entry in previous["subtests"]]
         if kept and (old_inventory != inventory or previous.get("rom_sha256") != rom_sha):
             if not replace:
@@ -330,8 +329,6 @@ def main(argv: list[str] | None = None) -> int:
     update.add_argument("--date", default=datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     update.add_argument("--replace", action="store_true",
                         help="drop conditions the records do not cover when the sub-test list changed")
-    update.add_argument("--drop", action="append", default=[], metavar="CONDITION",
-                        help="leave out conditions the core no longer runs (a pattern as in known_failures)")
     args = parser.parse_args(argv)
 
     manifest = json.loads(args.manifest.read_text())
@@ -381,8 +378,7 @@ def write_updates(records: list[dict[str, Any]], args: argparse.Namespace) -> in
     by_test: dict[str, list[dict[str, Any]]] = {}
     for record in records:
         by_test.setdefault(record["test"], []).append(record)
-    built = {test_id: build(rows, load(test_id, args.dir), reason, args.date, commit, args.replace,
-                            args.drop)
+    built = {test_id: build(rows, load(test_id, args.dir), reason, args.date, commit, args.replace)
              for test_id, rows in sorted(by_test.items())}
     # An exact engine (the block JIT) is expected to fail exactly as the pure
     # interpreter does; a difference is not recorded until it is explained.

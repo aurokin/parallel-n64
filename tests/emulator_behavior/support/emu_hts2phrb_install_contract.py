@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -260,6 +261,33 @@ class InstallCLI(unittest.TestCase):
         self.assertNotIn("install", json.loads(Path(report["report_path"]).read_text()))
         manual = self.run_converter("--reuse-existing", "--stdout-format", "summary", install=False)
         self.assertIn("suggested_install_path:", manual.stdout)
+
+    def test_pillow_is_needed_for_pictures_only(self):
+        (self.root / "none").mkdir()
+        (self.root / "none/PIL.py").write_text('raise ModuleNotFoundError("No module named \'PIL\'", name="PIL")\n')
+        pictures = {kind: self.root / kind / "MARIOKART64" for kind in ("rice", "jabo")}
+        for folder in pictures.values():
+            folder.mkdir(parents=True)
+        Image.new("RGBA", (4, 4)).save(pictures["rice"] / "MARIOKART64#11111111#0#2_all.png")
+        Image.new("RGBA", (4, 4)).save(pictures["jabo"] / f"{'a1' * 16}.png")
+        dat = self.root / "MARIOKART64_HIRESTEXTURES.dat"
+        texture = zlib.compress(bytes(16))
+        dat.write_bytes(gzip.compress(struct.pack("<I", 0x40820000) + struct.pack(
+            "<QiiHiiiiiiBi", 1, 2, 2, 0x8012, 0, 0, 0, 0, 0, 0, 1, len(texture)) + texture))
+        for source, needed in ((self.cache, False), (dat, True), (pictures["rice"], True), (pictures["jabo"], True)):
+            for pillow in (True, False):
+                with self.subTest(source=source.name, folder=source.parent.name, pillow=pillow):
+                    env = dict(os.environ, **({} if pillow else {"PYTHONPATH": str(self.root / "none")}))
+                    result = subprocess.run([sys.executable, str(REPO / "tools/hts2phrb.py"), "--cache", str(source),
+                                             "--rom", str(self.rom), "--install", str(self.system), "--replace",
+                                             "--accept-glide64-pow2-padding"],
+                                            cwd=self.root, env=env, text=True, capture_output=True, check=False)
+                    self.assertNotIn("Traceback", result.stderr)
+                    if pillow or not needed:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("needs Pillow. Windows: py -m pip install pillow.", result.stderr.splitlines()[-1])
 
     def test_plain_install_leaves_only_the_pack(self):
         before = {p.name for p in self.root.iterdir()}

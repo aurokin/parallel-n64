@@ -5116,6 +5116,11 @@ def main():
                 finish_install(result, install, args.replace)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"hts2phrb: {exc}\n")
+    except ModuleNotFoundError as exc:
+        if exc.name != "PIL":
+            raise
+        parser.exit(1, "hts2phrb: Converting this kind of pack needs Pillow. Windows: py -m pip install pillow. "
+                       "Ubuntu and Debian: sudo apt install python3-pil.\n")
     source_report = result.get("source_input_report") or {}
     port_note = source_report.get("port_specific_summary")
     if port_note:

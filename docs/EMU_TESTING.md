@@ -10,9 +10,8 @@ provided.
 - A C and C++ compiler.
 - zlib development libraries; the Vulkan core and texture-replacement
   provider test link `z`. No OpenGL development library is required.
-- `python3` on `PATH` with Pillow. `tools/hires_pack_materialize_package.py`
-  imports `PIL`, and the `hts2phrb` support tests in `emu-required` fail
-  without it.
+- `python3` on `PATH` with Pillow. The `hts2phrb` support tests in
+  `emu-required` make and convert pictures and fail without it.
 
 ## Profiles
 

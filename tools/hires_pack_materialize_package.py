@@ -6,7 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-from PIL import Image
 
 from hires_pack_common import (GL_COLOR_INDEX, decode_entry_rgba8, decompress_entry_blob,
                                index_cache_entries, read_entry_blob, write_json_file)
@@ -126,6 +125,7 @@ def _build_materialized_package(loader_manifest_path: Path,
                 rgba = (decompress_entry_blob(entry, read_entry_blob(cache_path, entry)) if indexed
                         else decode_entry_rgba8(cache_path, entry))
                 if emit_png_assets and not indexed:
+                    from PIL import Image
                     image = Image.frombytes('RGBA', (width, height), rgba)
                     if persist_assets:
                         image.save(output_dir / rel_path)

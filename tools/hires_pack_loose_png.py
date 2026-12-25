@@ -277,6 +277,8 @@ def _try_decode(paths):
             continue
         try:
             return _decode_image(path)
+        except ModuleNotFoundError:
+            raise
         except Exception:
             continue
     return None
@@ -348,6 +350,8 @@ def load_rice_texture(task):
             image = _try_decode([Path(task["path"])])
             if image is None:
                 return {"ok": False, "reason": "decode-failed"}
+    except ModuleNotFoundError:
+        raise
     except Exception as exc:  # untrusted input: report, never abort the pack
         return {"ok": False, "reason": "decode-failed", "detail": str(exc)}
 

@@ -115,7 +115,8 @@ void rdp_time_command(const uint32_t *words)
    uint32_t loaded;
    const uint32_t cost = rdp_time_command_cost(&time->registers, words, &loaded);
 
-   if (cost > UINT32_MAX - time->cost)
+   /* The exposed sums grow up to twice as fast as the cost. */
+   if ((uint64_t)time->cost + cost > UINT32_MAX / 2)
       rdp_time_start_work(&g_dev.dp);
    time->cost += cost;
    time->cost_exposed += rdp_time_exposed(&time->registers, 0, op, cost);

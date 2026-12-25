@@ -467,6 +467,30 @@ static void damaged_state(void)
     }
 }
 
+/* The dearest mode there is, exposed to a VI that reads the same bank: a long
+ * list takes as long as the same draws in a list each. */
+static void a_long_list_takes_its_time(void)
+{
+    static const uint32_t setup[][2] = {
+        { 0x3f000000u | 2u << 19 | 319, 0x100000u }, { 0x3e000000u, 0x140000u },
+        { 0x2d000000u, (320u * 4) << 12 | 240 * 4 }, { 0x2f000000u, 7u << 4 } };
+    static uint32_t draws[200][2];
+    mclock_t took[2];
+    unsigned i, single;
+    for (i = 0; i < 200; i++)
+        memcpy(draws[i], full_rectangle, sizeof draws[i]);
+    for (single = 0; single < 2; single++) {
+        reset();
+        vi_share = 7462;
+        g_dev.vi.regs[VI_ORIGIN_REG] = 0x100000u;
+        submit(setup, 4);
+        for (i = 0; i < 200; i += single ? 1 : 200)
+            submit(draws + i, single ? 1 : 200);
+        took[single] = g_dev.dp.time.busy_until - master_clock_now();
+    }
+    assert(took[0] > took[1] / 1000 * 999 && took[0] < took[1] / 1000 * 1001);
+}
+
 /* What 262 rows of 320 bytes that the RSP reads cost a drawing with colour read,
  * with and without the depth update: Accu64 test 1162, in Count. The other
  * modes are in proportion to the timing tests' slowdown from the VI off to the
@@ -703,6 +727,7 @@ int main(void)
     busy_counters();
     state_round_trip();
     damaged_state();
+    a_long_list_takes_its_time();
     title_floor();
     return 0;
 }

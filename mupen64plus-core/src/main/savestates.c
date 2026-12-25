@@ -210,9 +210,11 @@ static void load_paks(unsigned paks)
    }
 }
 
-/* Whether the motor of a Rumble Pak runs, a bit for each port. "PRSI" has no
- * room left beside the paks, so the bits are in the last word of "PRAI". */
+/* Whether the motor of a Rumble Pak runs, and whether a pak was pulled from an
+ * empty slot, a bit for each port. "PRSI" has no room left beside the paks, so
+ * the bits are in the last word of "PRAI". */
 #define MOTORS_SHIFT 8
+#define PULLED_SHIFT 12
 static unsigned save_motors(void)
 {
    unsigned i, motors = 0;
@@ -228,6 +230,23 @@ static void load_motors(unsigned motors)
 
    for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
       g_dev.si.pif.controllers[i].rumblepak.motor = motors >> i & 1;
+}
+
+static unsigned save_pulled(void)
+{
+   unsigned i, pulled = 0;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      pulled |= (unsigned)(g_dev.si.pif.controllers[i].pulled != 0) << i;
+   return pulled;
+}
+
+static void load_pulled(unsigned pulled)
+{
+   unsigned i;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      g_dev.si.pif.controllers[i].pulled = pulled >> i & 1;
 }
 
 /* The Transfer Pak and the mapper of its Game Boy cartridge, in sessions that
@@ -907,6 +926,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
       g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;
       load_motors(ai ? read_le32(ai + 20) >> MOTORS_SHIFT : 0);
+      load_pulled(ai ? read_le32(ai + 20) >> PULLED_SHIFT : 0);
 
       /* A buffer in flight in a state made without device time (no end
        * time) ends at its AI event, and the body's duration for it is in
@@ -1167,7 +1187,7 @@ static int fill_ai_state(unsigned char *payload, size_t size)
    write_le32(payload + 4, g_dev.ai.fifo[1].address);
    write_le_time(payload + 8, g_dev.ai.dma_end);
    write_le32(payload + 16, g_dev.ai.remainder);
-   write_le32(payload + 20, (g_dev.ai.carry != 0) | save_motors() << MOTORS_SHIFT);
+   write_le32(payload + 20, (g_dev.ai.carry != 0) | save_motors() << MOTORS_SHIFT | save_pulled() << PULLED_SHIFT);
    return 1;
 }
 

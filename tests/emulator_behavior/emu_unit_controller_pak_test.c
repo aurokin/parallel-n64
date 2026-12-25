@@ -118,7 +118,7 @@ static void check_pak_swap(void)
     poweron_game_controller(&pad);
 
     plugged_pak = PAK_NONE;
-    assert(status() == 2);
+    assert(status() == 0);
     plugged_pak = PAK_MEM;
     assert(!write_block(0x11) && storage[0x500] == 0 && saves == saves_before);
     assert(status() == 3);
@@ -169,6 +169,83 @@ static void check_pak_swap(void)
     connected = CONT_JOYPAD;
 }
 
+/* The answer to the status command, or to the reset command. */
+static uint8_t slot_after(uint8_t command)
+{
+    memcpy(frame, "\x01\x03\x00\xff\xff\xff", 6);
+    frame[2] = command;
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 3 && frame[3] == 5 && frame[4] == 0);
+    return frame[5];
+}
+
+/* 32 zeros and the complement of their CRC, whatever the slot reports. */
+static void check_empty_read(void)
+{
+    unsigned i;
+
+    memcpy(frame, "\x03\x21\x02\x05\x11", 5);
+    memset(frame + 5, 0xa5, 33);
+    process_controller_command(&pad, frame);
+    assert(frame[1] == 0x21);
+    for (i = 0; i < 32; ++i) assert(frame[5 + i] == 0);
+    assert(frame[37] == 0xff);
+}
+
+/* An empty slot tells whether a pak was pulled from it since power-on. */
+static void check_empty_slot(void)
+{
+    static uint8_t storage[MEMPAK_SIZE];
+
+    init_game_controller(&pad, NULL, is_connected, get_input, NULL, save, storage, NULL, NULL);
+    connected = CONT_JOYPAD;
+
+    /* Empty since power-on, however often the game asks. */
+    plugged_pak = PAK_NONE;
+    poweron_game_controller(&pad);
+    assert(slot_after(PIF_CMD_STATUS) == 0 && slot_after(PIF_CMD_STATUS) == 0);
+    assert(slot_after(PIF_CMD_RESET) == 0);
+    check_empty_read();
+
+    /* Pulled, whether or not the game had asked about the pak before. */
+    plugged_pak = PAK_MEM;
+    poweron_game_controller(&pad);
+    game_controller_look(&pad);
+    plugged_pak = PAK_NONE;
+    assert(slot_after(PIF_CMD_STATUS) == 2 && slot_after(PIF_CMD_STATUS) == 2);
+    check_empty_read();
+    /* The reset command is the status command that also centres the stick. */
+    assert(slot_after(PIF_CMD_RESET) == 2 && slot_after(PIF_CMD_STATUS) == 2);
+
+    /* Back in: new once. Then out again. */
+    plugged_pak = PAK_MEM;
+    check_empty_read();
+    assert(slot_after(PIF_CMD_STATUS) == 3 && slot_after(PIF_CMD_STATUS) == 1);
+    plugged_pak = PAK_NONE;
+    assert(slot_after(PIF_CMD_STATUS) == 2);
+
+    /* A controller that was unplugged starts anew. */
+    connected = CONT_NONE;
+    game_controller_look(&pad);
+    connected = CONT_JOYPAD;
+    assert(slot_after(PIF_CMD_STATUS) == 0);
+    plugged_pak = PAK_MEM;
+    assert(slot_after(PIF_CMD_STATUS) == 3);
+    connected = CONT_NONE;
+    plugged_pak = PAK_NONE;
+    game_controller_look(&pad);
+    connected = CONT_JOYPAD;
+    assert(slot_after(PIF_CMD_STATUS) == 0);
+
+    /* So does the console after a reset. */
+    plugged_pak = PAK_MEM;
+    assert(slot_after(PIF_CMD_STATUS) == 3);
+    plugged_pak = PAK_NONE;
+    assert(slot_after(PIF_CMD_STATUS) == 2);
+    poweron_game_controller(&pad);
+    assert(slot_after(PIF_CMD_STATUS) == 0);
+}
+
 /* What a device does not know it does not answer. */
 static void check_unknown_commands(void)
 {
@@ -181,7 +258,7 @@ static void check_unknown_commands(void)
     plugged_pak = PAK_MEM;
     memcpy(frame, "\x01\x03\x00\xff\xff\xff", 6);
     process_controller_command(&pad, frame);
-    assert(frame[1] == 3 && frame[3] == 2 && frame[4] == 0 && frame[5] == 2);
+    assert(frame[1] == 3 && frame[3] == 2 && frame[4] == 0 && frame[5] == 0);
     memcpy(frame, "\x03\x21\x02\x80\x01", 5);
     process_controller_command(&pad, frame);
     assert(frame[1] == 0x61);
@@ -248,6 +325,7 @@ int main(void)
     check_pak_swap();
     check_unknown_commands();
     check_motor();
+    check_empty_slot();
     saves = 0;
 
     init_game_controller(&controller, NULL, is_connected, NULL,

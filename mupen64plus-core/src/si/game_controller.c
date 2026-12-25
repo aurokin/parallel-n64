@@ -81,8 +81,12 @@ static int look_at_port(struct game_controller* cont, enum pak_type* pak)
    {
       rumblepak_off(&cont->rumblepak);
       cont->new_pak = *pak != PAK_NONE && cont->pak_known;
+      cont->pulled  = *pak == PAK_NONE;
       cont->pak     = *pak;
    }
+   /* Without its power the controller forgets; a mouse has no slot. */
+   if (connected != CONT_JOYPAD)
+      cont->pulled = 0;
    cont->pak_known = 1;
    return connected;
 }
@@ -96,11 +100,17 @@ void game_controller_look(struct game_controller* cont)
 
 static void controller_status_command(struct game_controller* cont, int connected, enum pak_type pak, uint8_t* cmd)
 {
-   enum { PAK_IN = 1, PAK_ABSENT = 2, PAK_IS_NEW = 3 };
+   /* Bit 0: a pak is in the slot. Bit 1: one was pulled since the reset, by the
+    * Nintendo 64 Programming Manual; a new pak shows both bits once. n64brew
+    * has 2 for every empty slot. No console was measured. */
+   enum { NEVER_A_PAK = 0, PAK_IN = 1, PAK_PULLED = 2, PAK_IS_NEW = 3 };
 
    cmd[3] = connected == CONT_MOUSE ? 0x02 : 0x05;
    cmd[4] = 0x00;
-   cmd[5] = pak == PAK_NONE ? PAK_ABSENT : cont->new_pak ? PAK_IS_NEW : PAK_IN;
+   if (pak == PAK_NONE)
+      cmd[5] = cont->pulled ? PAK_PULLED : NEVER_A_PAK;
+   else
+      cmd[5] = cont->new_pak ? PAK_IS_NEW : PAK_IN;
    /* The game knows now. */
    cont->new_pak = 0;
 }
@@ -200,6 +210,7 @@ void poweron_game_controller(struct game_controller* cont)
 {
    cont->pak_known = 0;
    cont->new_pak   = 0;
+   cont->pulled    = 0;
    cont->pak       = PAK_NONE;
    cont->slot      = PAK_NONE;
    rumblepak_off(&cont->rumblepak);

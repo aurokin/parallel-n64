@@ -128,6 +128,7 @@ static void paks(void)
     pads[1].new_pak = 1;
     pads[3].slot = PAK_RUMBLE;
     pads[2].rumblepak.motor = 1;
+    pads[2].pulled = 1;
     pads[3].new_pak = 1;
     g_dev.ai.carry = 1;
     g_dev.si.read_pending = 1;
@@ -138,6 +139,7 @@ static void paks(void)
         pads[i].slot = PAK_NONE;
         pads[i].new_pak = 0;
         pads[i].rumblepak.motor = i != 2;
+        pads[i].pulled = i != 2;
     }
     g_dev.ai.carry = 0;
     g_dev.si.read_pending = 0;
@@ -148,7 +150,7 @@ static void paks(void)
     assert(pads[2].pak == PAK_NONE && pads[2].pak_known);
     assert(pads[3].pak == PAK_RUMBLE && pads[3].new_pak);
     for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
-        assert(pads[i].rumblepak.motor == (i == 2));
+        assert(pads[i].rumblepak.motor == (i == 2) && pads[i].pulled == (i == 2));
     assert(g_dev.ai.carry == 1);
     g_dev.ai.carry = 0;
     assert(g_dev.si.read_pending && g_dev.si.frame_parsed == now + 0x1ffff);
@@ -159,7 +161,7 @@ static void paks(void)
     data = save(&size);
     assert(savestates_load_m64p(data, size));
     for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
-        assert(pads[i].pak == PAK_NONE && !pads[i].new_pak && pads[i].pak_known);
+        assert(pads[i].pak == PAK_NONE && !pads[i].new_pak && !pads[i].pulled && pads[i].pak_known);
     for (i = 0; memcmp(data + i, "PRSI", 4) != 0; ++i)
         assert(i + 16 < size);
     data[i + 12] &= 0x01;

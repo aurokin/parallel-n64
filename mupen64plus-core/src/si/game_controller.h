@@ -57,6 +57,9 @@ struct game_controller
      * game meant for the old pak never reaches the new one. */
     enum pak_type pak;
     uint8_t new_pak;
+    /* The slot is empty and a pak was pulled from it since the controller got
+     * its power. */
+    uint8_t pulled;
     /* 0 until the first command: a pak that is there at power-on is reported
      * as an old one (a guess; the documents do not say). */
     uint8_t pak_known;

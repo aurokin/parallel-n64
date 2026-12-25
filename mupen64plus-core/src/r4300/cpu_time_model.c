@@ -1368,16 +1368,20 @@ void cpu_time_charge_fpu(uint32_t op)
 
    if (((op >> 21) & 31) == 16 && function < 4)
    {
-      /* What most of these are, without the general classification. */
+      /* cpu_time_fpu_latency() for these four, without its classification:
+       * an operand that is not ordinary is one that ends them early. */
       const int product = function == 2;
+      unsigned latency = cpu_time_fpu_ordinary_latency(op);
       uint32_t fs, ft;
       memcpy(&fs, reg_cop1_simple[(op >> 11) & 31], sizeof(fs));
       memcpy(&ft, reg_cop1_simple[(op >> 16) & 31], sizeof(ft));
-      if (ordinary_single(fs, product) && ordinary_single(ft, product))
+      if (!(ordinary_single(fs, product) && ordinary_single(ft, product)) && latency > COST(fpu_trivial))
       {
-         charge(CT_B_FPU, cpu_time_fpu_ordinary_latency(op));
-         return;
+         CPU_TIMING_OBSERVE_EVENT(CT_E_FPU_TRIVIAL);
+         latency = COST(fpu_trivial);
       }
+      charge(CT_B_FPU, latency);
+      return;
    }
    charge(CT_B_FPU, cpu_time_fpu_latency(op, &cls));
 }

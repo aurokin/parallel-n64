@@ -28,6 +28,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
 | [San Francisco Rush (Europe) crashes when two players press Start together](#san-francisco-rush-europe-crashes-when-two-players-press-start-together) | Open, December 25, 2026; probably the game's own bug, not checked on a console. |
+| [A game closed in its first seconds compiles its shaders again](#a-game-closed-in-its-first-seconds-compiles-its-shaders-again) | Open, December 25, 2026; costs time at the next start only. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -521,6 +522,30 @@ is the same in the pure interpreter, the cached interpreter and the block JIT,
 at full speed and at N64 speed, with and without a Memory Pak. The USA release goes
 on when both press Start in the same field there. It is probably the European
 release's own bug. It was not checked on a console, and nothing is changed for it.
+
+### A game closed in its first seconds compiles its shaders again
+
+At its start the renderer compiles shaders in the background, for the first seconds of
+play. Since b35cd3619 closing a game no longer waits for those still queued; before, the
+frontend could stand still while it closed. A session that ends before the work is done
+leaves the rest of it to the next start.
+
+Counted on an Intel GPU with Mesa, ten games in default play at 1x, 1,200 fields each run
+as fast as they go (12 to 34 seconds). Each run followed one of 16 fields with the same,
+at first empty, cache. All threads together took 46% more instructions than version 0.3.0,
+all of it in the first 300 to 450 fields; after that the difference was 1 to 2%. Version
+0.3.0 finished the work when the 16 fields were over, so its long run found a full cache.
+The 46% is therefore the cost of a start right after so short a session, not of every
+start. In Super Mario 64 at 1x, the one game tried, a build with this change and 0.3.0 did
+the same work from an empty cache, and also from the one a session of 1,200 fields left:
+after that long both had kept their shaders.
+
+The emulation thread took 1.05% more in that count, from all changes since 0.3.0; no part
+of it was traced to this one. Not measured: how many seconds such a start loses, and
+whether a session closed too early keeps the shaders it had finished.
+
+Open: does it keep them, and can the rest be compiled at the next start without a cost to the
+player? This belongs with the pause of 1 to 2 seconds at the very first start.
 
 ## Resolved
 

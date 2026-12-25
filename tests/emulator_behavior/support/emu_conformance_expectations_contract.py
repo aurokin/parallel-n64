@@ -200,8 +200,9 @@ class TimingAxisContract(unittest.TestCase):
         exp = expectations.load("systemtest.base")
         entries = {e["name"]: e for e in exp["subtests"]}
         on = [c for c in exp["conditions"] if c.endswith("/accurate-timing")]
+        # At N64 speed the core runs the block JIT in the cached interpreter's place.
         self.assertEqual(sorted(c.rsplit("/", 1)[0] for c in on),
-                         sorted(f"{e}/{r}" for e in ENGINES for r in RSPS))
+                         sorted(f"{e}/{r}" for e in ENGINES if e != "cached_interpreter" for r in RSPS))
         for name in PI_SUBTESTS + WIDTH_SUBTESTS:
             for cond in on:
                 if name in WIDTH_SUBTESTS and cond.startswith("dynamic_recompiler/"):
@@ -268,6 +269,9 @@ class UpdateContract(unittest.TestCase):
         # A changed sub-test list cannot keep conditions it was not re-recorded for.
         grown = self.results("c.jsonl", record("dynamic_recompiler", "cxd4", {**BASE, "DIV": None}))
         self.assertEqual(self.update("--reason", "ROM rebuilt at 9abcdef0", grown), 2)
+        # A condition the core no longer runs is dropped by name; the others stay.
+        self.assertEqual(self.update("--reason", "engine replaced by 5678ef01", "--drop", "pure_interpreter/*", fixed), 0)
+        self.assertEqual(expectations.load("systemtest.base", self.root / "exp")["conditions"], ["dynamic_recompiler/cxd4"])
 
 
 class ParityContract(unittest.TestCase):

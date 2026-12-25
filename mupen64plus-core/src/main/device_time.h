@@ -97,6 +97,7 @@ struct device_time_switches
    unsigned char pi_implied; /* the PI's member turned the slice or stalls on */
    unsigned char pi_refused; /* ... over an explicit request to keep one off */
    unsigned char accurate;   /* the accurate-timing core option asked for them */
+   unsigned char cpu_time;   /* the option asks for the CPU cost model too (r4300/cpu_time_model.h) */
 };
 
 /* The rule behind both entry points below, for a member set already parsed.
@@ -121,6 +122,7 @@ static inline struct device_time_switches device_time_resolve(
    out.pi_implied = 0;
    out.pi_refused = 0;
    out.accurate   = 0;
+   out.cpu_time   = 0;
    if (out.members & DEVICE_TIME_PI)
    {
       out.pi_implied = !out.stalls;
@@ -170,14 +172,9 @@ static inline struct device_time_switches accurate_timing_switches(int accurate,
    out = device_time_resolve(device_time_members(device_time) | ACCURATE_TIMING_MEMBERS,
          timeslice, stalls);
    out.accurate = 1;
-   /* HOOK, CPU cost model (ADR-0026 decision 7). The model is built behind
-    * its own development switch. To make it part of this option:
-    * 1. add its flag to struct device_time_switches;
-    * 2. resolve it from its own variable in device_time_switches(), clear
-    *    when unset, so the option-off result still follows the variables;
-    * 3. set it to 1 on this line;
-    * 4. copy it to the CPU in machine_time_apply() (main/machine_time.h);
-    * 5. extend emu.unit.accurate_timing_option's option-on expectations. */
+   /* The model's own variable, PARALLEL_N64_CPU_TIME, also carries parameter
+    * values, so cpu_time_resolve() combines the two at content load. */
+   out.cpu_time = 1;
    return out;
 }
 

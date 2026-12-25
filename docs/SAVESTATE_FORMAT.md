@@ -418,9 +418,9 @@ A state without `PRDC` loads with nothing pending.
 
 ## `PRCT` version 1: the CPU cost model
 
-Written only while the CPU time development switch is on
-(`PARALLEL_N64_CPU_TIME`, [CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)),
-as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
+Written only while the CPU cost model is on, by the accurate-timing option or
+the switch `PARALLEL_N64_CPU_TIME`
+([CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)), as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
 decides how many cycles each instruction takes. 4,688 payload bytes, 4,700
 with the header; integers are little-endian.
 

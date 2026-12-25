@@ -12,6 +12,7 @@
 #include <string.h>
 
 struct device g_dev;
+int g_gs_vi_counter;
 /* savestates.c finishes a CPU write in flight when loading a state without PRPI. */
 int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch) { (void)pi; (void)latch; return 0; }
 

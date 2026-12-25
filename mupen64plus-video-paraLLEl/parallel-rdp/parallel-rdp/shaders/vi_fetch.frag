@@ -141,12 +141,13 @@ void main()
         tmp_accum += clamp(ivec3(fetch_color_offset(ivec2(-1, 1)).rgb >> 3u) - tmp_color, ivec3(-1), ivec3(1));
         tmp_accum += clamp(ivec3(fetch_color_offset(ivec2(+1, 1)).rgb >> 3u) - tmp_color, ivec3(-1), ivec3(1));
         tmp_accum += clamp(ivec3(fetch_color_offset(ivec2(0, 1)).rgb >> 3u) - tmp_color, ivec3(-1), ivec3(1));
-        color = (mid_pixel.rgb & 0xf8u) + tmp_accum;
+        // A 32-bit picture keeps its lower three bits.
+        color = mid_pixel.rgb + tmp_accum;
 
 #if defined(FETCH_BUG) && FETCH_BUG
         tmp_accum_bug += clamp(ivec3(fetch_color_offset(ivec2(-1, 0)).rgb >> 3u) - tmp_color, ivec3(-1), ivec3(1));
         tmp_accum_bug += clamp(ivec3(fetch_color_offset(ivec2(+1, 0)).rgb >> 3u) - tmp_color, ivec3(-1), ivec3(1));
-        color_bug = (mid_pixel.rgb & 0xf8u) + tmp_accum_bug;
+        color_bug = mid_pixel.rgb + tmp_accum_bug;
 #endif
     }
     else

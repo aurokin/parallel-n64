@@ -925,6 +925,13 @@ add_test(NAME emu.unit.vi_weave_lavapipe.8x COMMAND emu_unit_vi_weave_lavapipe_t
 set_tests_properties(emu.unit.vi_weave_lavapipe.8x PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900
   ENVIRONMENT VI_WEAVE_SCALES=8 LABELS heavy)
 
+# The VI's dither filter against its arithmetic, in 16-bit and 32-bit pictures.
+# Lavapipe only; skips without it.
+add_executable(emu_unit_vi_dither_filter_lavapipe_test emu_unit_vi_dither_filter_lavapipe_test.cpp)
+target_link_libraries(emu_unit_vi_dither_filter_lavapipe_test PRIVATE emu_parallel_rdp)
+add_test(NAME emu.unit.vi_dither_filter_lavapipe COMMAND emu_unit_vi_dither_filter_lavapipe_test)
+set_tests_properties(emu.unit.vi_dither_filter_lavapipe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+
 # VI scanout reuse through the real VI: every step's image with reuse equals
 # the image without it, and reuse is taken exactly when expected. Lavapipe
 # only; skips without it.

@@ -20,17 +20,15 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
 - **Jangou Simulation Mahjong Dou 64** (Japan): the story text now runs at its normal
   pace at full speed. It almost stood still before, because the game loads from past
-  the end of its cartridge there and each such load took 11 seconds. Of 874 game files
-  we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
-  Nagano 64) does the same, once a run.
+  the end of its cartridge there and each such load took 11 seconds.
 - **Rocket: Robot on Wheels** no longer stops for good now and then while the sound
   goes on.
 - **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
   no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
   about as many as at N64 speed.
 - **Homebrew made with libdragon** no longer freezes at full speed when it starts a
-  transfer from the cartridge right after writing to the cartridge. We saw this only
-  in libdragon's own test program, never in a game.
+  transfer from the cartridge right after writing to the cartridge. We saw this in
+  libdragon's own test program.
 - **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
   more evenly, and loading a state no longer makes a click.
 - **Stunt Racer 64** no longer swaps left and right for a moment now and then.
@@ -43,7 +41,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   and reading the controllers now take time, as they do there. Busy scenes can run slower
   for it. In all eight games compared with console recordings, scenes come within
   about 6% of the console's speed on average.
-  **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
+- **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
@@ -129,9 +127,10 @@ Reports from Windows and ARM are welcome.
 
 <!-- These are the results for 0.3.0. Replace them with the sweep of the 0.4.0 candidate. -->
 
-We start 409 titles automatically at full speed and let each run for about 80
-seconds of game time, with the same few button presses for all. That shows
-whether a title starts and keeps going, not whether it can be played through.
+These results are from 0.3.0. We started 409 titles automatically at full speed
+and let each run for about 80 seconds of game time, with the same few button
+presses for all. That shows whether a title starts and keeps going, not whether
+it can be played through.
 395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
 were run again with a Controller Pak, because without one they wait at a prompt.
 Of the other 14, Top Gear Rally 2 (USA) and Jangou Simulation Mahjong Dou 64 no longer
@@ -148,14 +147,16 @@ stop in this version. The rest:
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
 
-New in this version: we also ran the 409 titles for about 80 seconds each at N64
-speed. None stopped there that did not also stop in 0.2.0.
+In 0.3.0 we also ran the 409 titles for about 80 seconds each at N64 speed. None
+stopped there that did not also stop in 0.2.0.
 
 **Known limits**
 
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.
+- At N64 speed, a few games take a long time the first time they use a new Controller
+  Pak. Saikyou Habu Shougi takes about 40 seconds, once.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Mario Kart 64**: at full speed, 4-player races run too fast on every course we
@@ -163,7 +164,8 @@ speed. None stopped there that did not also stop in 0.2.0.
   Speed** to N64 speed for those races. This was measured in the USA version.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
-  RetroArch stops responding too. Without one, which is the default, it runs.
+  RetroArch stops responding too. Play it without a Memory Pak, which is the default:
+  then it runs.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

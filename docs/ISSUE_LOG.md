@@ -409,8 +409,8 @@ within 1%, and GoldenEye, Mario Kart 64 and Indiana Jones move by 1%. The slower
 ones are Wipeout 64 (0.98), Banjo-Tooie (0.95), Super Mario 64 (0.94), Space
 Invaders (0.93) and Perfect Dark (0.92). Shadows of the Empire (1.06) and Triple
 Play 2000 (1.12) probably reach other scenes, as they do after other small
-changes. The option includes `si` since December 25, when a console capture of Body
-Harvest showed that it belongs there (ADR-0026).
+changes. The option includes `si` since December 25: a console capture of Body Harvest
+showed that the CPU cost model is far too slow without it (ADR-0026).
 
 A savestate records whether it was made with the option (`PRAT`, written
 only with the option on, so other states are unchanged). Loading it under

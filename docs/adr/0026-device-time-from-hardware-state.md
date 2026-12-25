@@ -535,9 +535,10 @@ them N64 speed drew up to 23 pictures more in most of these scenes.
 
 `ACCURATE_TIMING_MEMBERS` is now `pi`, `si`, `dp` and `vi` (0x1B). It stayed out
 for Tetris 64, which freezes under `si` alone, and because no console showed that
-games are slowed by it. Both are answered.
+games are slowed by it. Tetris 64 runs with the whole option on (below), and console
+captures now show what the CPU cost model does without `si`.
 
-**A console shows it.** Body Harvest (USA) starts the next controller read as soon
+**The CPU cost model needs `si`.** Body Harvest (USA) starts the next controller read as soon
 as the last one has ended. With an SI that ends almost at once that is about 830
 reads a picture, and each wakes the game's controller thread. Beside the CPU cost
 model every one of them also drives the game's own code out of the instruction
@@ -552,7 +553,15 @@ run picture by picture. Fields, all at N64 speed:
 
 The events were matched by eye, so each console figure may be off by about 3 fields.
 No duration was changed for it: they are n64-systembench's, as before.
-The CPU cost model must therefore not be used without `si`.
+
+The table shows that the CPU cost model must not be used without `si`. It does not show
+that either is right: with the flat charge `si` changes nothing here, and both flat
+columns are nearer to the console than the two together, which are 24 fields (4.6%) too
+slow in the first stretch. Most of the excess lies in the pictures full of smoke, which
+take 4 fields on the console and sometimes 5 here. The likely cause, not proven, is that
+the waits for the RDRAM bus come out slightly too long there
+([RDP_TIME.md](../RDP_TIME.md)). What speaks for `si` itself is that its durations were
+measured on a console; what speaks for the cost model is the next table.
 
 **Openings of five more games beside a console.** Each runs by itself from
 power-on, so a 60 Hz capture of a console can be laid beside a run without input.
@@ -569,6 +578,21 @@ Fields a picture at N64 speed:
 | Banjo-Kazooie, title scene | 631 | 2.49 | 2.24 | 2.60 |
 | Banjo-Kazooie, concert | 1,318 | 3.04 | 3.06 | 3.16 |
 | Majora's Mask, night scene | 505 | 3.01 | 3.00 | 3.17 |
+
+**The rule for the CPU cost model.** It is in the option only as long as, over all the
+scenes laid beside a console, it comes nearer to the console than the flat charge, both
+with `si`. Otherwise `si` stays and the flat charge comes back. Over the eleven
+stretches of the two tables:
+
+| Distance from the console | `si`, flat CPU charge | `si` and the CPU cost model |
+|---|---:|---:|
+| Mean | 13.3% | 4.5% |
+| Mean without Conker's logo scene | 7.4% | 4.7% |
+| Largest | 72% | 14% |
+| Stretches in which it is the nearer one | 4 | 7 |
+
+The clearest scene is Diddy Kong Racing's first race: 12% too fast with the flat charge,
+within 1% with the model.
 
 - **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
   Majora's night scene and Body Harvest's first stretch, 4 to 5% too slow. They run just

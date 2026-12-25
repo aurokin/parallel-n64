@@ -196,6 +196,9 @@ def temporary_output_dir(install):
 
 def finish_install(report, install, replace=False):
     """Publish a completed package, preserving an existing target by default."""
+    if report["binary_package"].get("record_count") == 0:
+        # Installed, it would hide any other pack for the game.
+        raise ValueError("no texture in this pack can be used, so nothing was installed. Extract or download it again.")
     if report["gate_failures"]:
         return
     target = Path(install["target_path"])

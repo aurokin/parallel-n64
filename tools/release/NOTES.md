@@ -171,6 +171,11 @@ stopped there that did not also stop in 0.2.0.
   Football 64 and South Park Rally by a fifth to a third. This is probably not new in
   0.4.0: these games get the same processor speed as in 0.3.0. If it bothers you, set
   **Game Speed** to N64 speed for that game; that costs about twice the CPU work.
+- **The very first start** after you install or update ParaLLEish or the graphics driver
+  can pause for a few seconds right after the game appears, about one second longer than
+  in 0.3.0. The graphics driver prepares ParaLLEish's shaders then and normally keeps
+  them for later starts. We measured this with one game on one graphics chip: Ocarina of
+  Time on an Intel chip paused for 3.4 to 3.7 seconds.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.

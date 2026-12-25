@@ -46,7 +46,7 @@
 #define RDRAM_BUS_HELD_WORD       4122u /* 16.1 cycles, 1 to 8 bytes read */
 #define RDRAM_BUS_HELD_ROW        1536u /* 6.0 cycles of each: the row it opens */
 #define RDRAM_BUS_HELD_LINE_RDP   1920u /* 7.5 cycles more for a line in the drawing's banks */
-#define RDRAM_BUS_HELD_WORD_RDP    742u /* 2.9 cycles more for a word there */
+#define RDRAM_BUS_HELD_WORD_RDP    620u /* 2.4 cycles more for a word there */
 #define RDRAM_BUS_HELD_WRITE      2430u /* 9.5 cycles, 16 bytes written */
 #define RDRAM_BUS_HELD_WRITE_OPEN 1690u /* 6.6 cycles, the same in an open row */
 

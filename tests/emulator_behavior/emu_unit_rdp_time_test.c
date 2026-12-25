@@ -752,7 +752,7 @@ static uint32_t drawing_beside(const struct misses *m)
  *    halfword read each 384 Count. It took 62,476 to 69,095 Count longer with
  *    the halfword in another megabyte and 104,431 to 110,607 with it in the
  *    colour image. How long it drew is inferred: 176 triangles against 32 were
- *    2,930,234 Count, and 64 more follow either, so 4.1 to 4.75 million.
+ *    2,930,234 Count, and 64 more follow either, so 4.23 to 4.88 million.
  *  - NZC1 to NZC3 (rdp-texture.md there): textured triangles of 96x24, colour
  *    read and no depth, a word or a halfword each 384 Count. A read of another
  *    page in the colour's megabyte took 11,536 to 13,086 there, more than here.
@@ -803,8 +803,8 @@ static void single_accesses_hold_drawing_up(void)
 #define PLAIN    1u << 6, 0x3c8020u, 0x4c0020u, 0x680000u, { 96, 24 }, 96, 384, CPU_BUS_READ
 #define LAYERS   3u << 4, 0x300000u, 0x40000u, 0, { 320, 192 }, 8, 60, CPU_BUS_DCACHE_FILL
     static const struct single console[] = {
-        { "#1510, another bank", LOBES, { 0x5ecfecu, 0x5ecfecu }, 6.6, 8.5 },
-        { "#1510, the colour's bank", LOBES, { 0x1ecfecu, 0x1ecfecu }, 11.0, 13.4 },
+        { "#1510, another bank", LOBES, { 0x5ecfecu, 0x5ecfecu }, 6.5, 8.3 },
+        { "#1510, the colour's bank", LOBES, { 0x1ecfecu, 0x1ecfecu }, 10.8, 13.0 },
         { "NZC1, another bank", PLAIN, { 0x5c99e0u, 0x5c99e0u }, 5.9, 7.3 },
         { "NZC1, the colour's bank", PLAIN, { 0x3c99e0u, 0x3c99e0u }, 12.1, 13.4 },
         { "sm64-lightning, another bank", LAYERS, { 0x110000u, 0x118000u }, 9.6 * .95, 9.6 * 1.05 },

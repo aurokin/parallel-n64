@@ -25,7 +25,7 @@ only sharper, and it can replace a game's textures with a high-resolution pack.
 | System | What we have run |
 |---|---|
 | Linux on Intel/AMD processors | Developed here: the full test suite and many games, on real graphics cards |
-| Windows | Not on a real Windows PC yet. Super Mario 64 ran in Wine, with software graphics |
+| Windows | Not on a real Windows PC yet. Eight games ran in Wine, with software graphics |
 | Linux on ARM | No game on a real ARM machine yet, only the CPU tests. Three games ran under emulation, with software graphics |
 | Android, macOS | No download yet |
 

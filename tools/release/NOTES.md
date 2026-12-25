@@ -53,6 +53,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
+- **Waialae Country Club** (USA, Rev 1) now saves on its cartridge and no longer asks
+  for a Controller Pak at the start.
 - **Transfer Pak**: Game Boy cartridges with an MBC2, HuC1 or HuC3 chip are read too, and
   the clock of MBC3 cartridges runs and is kept in the save. We have tested this with
   our own test programs only, not with a game yet.
@@ -101,7 +103,11 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.
 - **Conker's Bad Fur Day** shows more new pictures a second at full speed, about 20
-  instead of 15 outdoors, and loads a little faster. Both are closer to the console.
+  instead of 15 outdoors, and loads a little faster. Both are closer to the console. In
+  another outdoor scene it shows about 30 instead of 20.
+- **GoldenEye 007** also shows more new pictures a second at full speed: about 60 instead
+  of 48 in two scenes we counted. In a third it showed 60 before too. Conker and GoldenEye
+  need somewhat more computing power for this.
 
 **Which file**
 
@@ -117,9 +123,11 @@ You need RetroArch with its video driver set to `vulkan`.
 
 - **Linux on x86-64** is where ParaLLEish is developed: the full test suite and
   many games run there, on real graphics cards.
-- **Windows**: no game has been run on a real Windows PC yet. Super Mario 64 ran
-  in Wine only, with RetroArch 1.21.0 and software graphics, and gave the same
-  picture as on Linux.
+- **Windows**: no game has been run on a real Windows PC yet. Eight games, among them
+  Super Mario 64, Ocarina of Time and GoldenEye, ran in Wine only, with RetroArch 1.21.0
+  and software graphics, and gave the same pictures as on Linux. On GitHub's Windows
+  machines, a test build of the same source gave the same results as on Linux in 261
+  public test programs.
 - **Linux on ARM**: no game has been run on a real ARM machine yet. The CPU tests
   pass on one. Super Mario 64, Ocarina of Time and GoldenEye ran under ARM
   emulation with software graphics and gave the same pictures as on x86-64
@@ -144,28 +152,39 @@ Reports from Windows and ARM are welcome.
 
 **Games that did not run on by themselves**
 
-These results are from 0.3.0. We started 409 titles automatically at full speed
-and let each run for about 80 seconds of game time, with the same few button
-presses for all. That shows whether a title starts and keeps going, not whether
-it can be played through.
-395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
-were run again with a Controller Pak, because without one they wait at a prompt.
-Of the other 14, Top Gear Rally 2 (USA) and Jangou Simulation Mahjong Dou 64 no longer
-stop in 0.4.0. The rest:
+We started 409 titles automatically at full speed and let each run for about 80
+seconds of game time, with the same few button presses for all. That shows whether
+a title starts and keeps going, not whether it can be played through.
+400 ran on without a sign of failure; 29 of them only did so with a Controller Pak,
+because without one they wait at a prompt. We count more strictly now: the 395 we gave
+for 0.3.0 included 16 titles that only waited at such a prompt or at a password screen.
+Counted the old way, it would be 396 now.
+Two titles that stopped in 0.3.0 now run on: Top Gear Rally 2 (USA) and Jangou
+Simulation Mahjong Dou 64 (Japan). The nine that did not run on:
 
-- **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
-  **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
-  Greatest Arcade Hits Volume 1**, **Custom Robo** and **Custom Robo V2** only
-  needed other button presses: with those, all nine got further when we tried it
-  shortly before 0.1.0.
+- **NBA in the Zone '98**, **Custom Robo** and **Custom Robo V2** only needed other
+  button presses: with those, all three got further when we tried it shortly before
+  0.1.0.
+- **Knife Edge: Nose Gunner** (USA) only needed longer button presses: with those, it got
+  further. With the short ones it got less far than in 0.3.0.
+- **Knockout Kings 2000** and **Rainbow Six** probably only need other button presses
+  too, but we have not tried that. The first keeps asking for a second Controller Pak,
+  the other waits for a password. Both did the same in 0.3.0.
 - **Mario no Photopie** stops at an error about its SmartMedia card, which
   ParaLLEish does not provide. Whether anything else is wrong is not known.
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
 
-In 0.3.0 we also ran the 409 titles for about 80 seconds each at N64 speed. None
-stopped there that did not also stop in 0.2.0.
+We also ran the 409 titles for about 80 seconds each at N64 speed. None stopped there
+that did not also stop in 0.3.0. Three get further there than in 0.3.0:
+**FIFA Soccer 64** (USA) no longer stays black, **Pro Mahjong Kiwame 64** (Japan) no
+longer stops after its opening, and **F1 Racing Championship** (Europe) went past its
+title screen in our run, where 0.3.0 stayed on it.
+
+Both runs used a build from just before the final one. The only change since then is
+what a game with SRAM finds on its cartridge when it has never saved. We ran the 34
+titles it can affect again with the final Linux version, at both speeds.
 
 **Known limits**
 
@@ -188,6 +207,8 @@ stopped there that did not also stop in 0.2.0.
   you can play there: it froze in every ride we tried, in 0.3.0 too. The fault is in the
   game. N64 speed avoids it nearly always: none of 64 rides froze there, but one other
   test run did.
+- At full speed, the menus of Knife Edge: Nose Gunner can miss a very short button press.
+  Hold the button for about a tenth of a second.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.
@@ -211,9 +232,11 @@ stopped there that did not also stop in 0.2.0.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** at full speed, with a Memory Pak
-  in controller 1, the game can stop for good within about 30 seconds of the start, and
-  RetroArch may stop responding too. Play it without a Memory Pak, which is the default,
-  or at N64 speed.
+  in controller 1, the game can stop for good within about 30 seconds of the start. Play it
+  without a Memory Pak, which is the default, or at N64 speed.
+- **J.League Tactics Soccer** (Japan, Rev 1) says that there is no Controller Pak even
+  when one is plugged in, and warns that play data cannot be saved. 0.3.0 does the same;
+  we don't know the cause yet.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

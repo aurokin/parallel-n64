@@ -27,9 +27,9 @@ Wine.
 
 - **Linux on x86-64** is where ParaLLEish is developed: the full test suite and
   many games run there, on real graphics cards.
-- **Windows**: no game has been run on a real Windows PC yet. Super Mario 64 ran
-  in Wine only, with RetroArch 1.21.0 and software graphics, and gave the same
-  picture as on Linux.
+- **Windows**: no game has been run on a real Windows PC yet. Eight games, among
+  them Super Mario 64, Ocarina of Time and GoldenEye, ran in Wine only, with
+  RetroArch 1.21.0 and software graphics, and gave the same pictures as on Linux.
 - **Linux on ARM**: no game has been run on a real ARM machine yet. The CPU tests
   pass on one. Super Mario 64, Ocarina of Time and GoldenEye ran under ARM
   emulation with software graphics and gave the same pictures as on x86-64

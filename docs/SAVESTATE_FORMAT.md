@@ -610,22 +610,25 @@ Version 1 chunks load with an idle pipeline. Without stall timing a version
 Written when ParaLLEl-RDP is the renderer, after `PRSP` (and `PRTS`). A display
 list can use registers and textures an earlier one set, and with the RSP time
 slice a list can span the save. Up to 0.4.0 only states with the time slice had
-it. A state without it, loaded at full speed, keeps the registers and TMEM of the
-session; with the time slice on, it loads the power-on ones. The 5,120-byte
+it. A state without it, or without its mark (the last slot), loaded at full speed
+keeps the registers and TMEM of the session. With the time slice on, one without
+it loads the power-on ones. The 5,120-byte
 payload has 1,024 bytes of register slots, followed by the 4,096 bytes of TMEM read
 back after draining the renderer. Each used slot is a little-endian u32.
 In order, the fields are scissor (4 slots), combiner inputs (16), raster
 flags/dither/texture size/format (4), two blend cycles (8), blend flags
 and coverage/Z modes (3), texture image (4), framebuffer (5), color and
 depth constants (10), conversion factors (6), RGB key components (9),
-and eight tile size/metadata records (14 slots per tile). Unused slots are
-zero. Renderer streams and Vulkan resource handles are reconstructed or
+and eight tile size/metadata records (14 slots per tile). The last slot is 1
+when a renderer gave the registers; it is 0 in states of 0.4.0 and older, and in
+one saved while no renderer ran, whose registers may be all zero. The other
+unused slots are zero. Renderer streams and Vulkan resource handles are reconstructed or
 derived. This chunk adds 5,132 bytes including its header.
 
 A state without `PRRG`, loaded before the game has set a scissor, gets the picture
 its VI registers show (`rdp_load_scissor.hpp`). So does one whose `PRRG` holds the
-empty scissor a renderer starts with, unless it has `PRTL`: cores that write that
-save an empty scissor only while the game has set none.
+empty scissor a renderer starts with, unless it has the mark: then the game had
+set none yet.
 
 ## `PRTL` version 1: which texture loads TMEM came from
 

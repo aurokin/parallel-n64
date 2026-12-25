@@ -3,7 +3,10 @@
 #define PARALLEL_RDP_LOAD_SCISSOR_HPP
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <vector>
 
 namespace RDP
 {
@@ -44,6 +47,21 @@ inline ScissorCommand scissor_after_load(const ViPicture &vi)
 	return ScissorCommand{ { 0x2d000000u, width << 14 | height << 2 } };
 }
 
+// The last register slot of a PRRG payload, which no register uses: 1 when a
+// renderer gave the registers. Cores up to 0.4.0 leave it 0, and so does a save
+// made while no renderer runs and no load has given registers.
+enum : size_t { RegistersGivenOffset = 1020 };
+
+inline void mark_registers_given(uint8_t *payload, bool given)
+{
+	payload[RegistersGivenOffset] = given;
+}
+
+inline bool registers_given(const uint8_t *payload)
+{
+	return payload[RegistersGivenOffset] == 1;
+}
+
 // The game's last SetScissor. A renderer starts with an empty scissor and then
 // draws nothing, and some games set theirs only once, at boot. So a renderer
 // that starts while a game runs gets the last one again, and a savestate
@@ -58,29 +76,35 @@ public:
 			give(words[0], words[1]);
 	}
 
-	void power_on() { given = false; }
+	void power_on() { given = own_empty = false; }
 
 	// A PRRG payload starts with the scissor (CommandProcessor::transfer_registers
 	// order: XLO, YLO, XHI, YHI). Null: the load put the registers back to their
-	// start values. A payload of an older core can hold those too: a state saved
-	// after a load that left the scissor empty. In an `exact` one the game had set
-	// none yet, and the run goes on as the saving one did.
-	void registers_loaded(const uint8_t *payload, bool exact)
+	// start values. A payload can hold those too: an older core's, saved after a
+	// load that left the scissor empty, or one saved without a renderer. Only in a
+	// renderer's own (registers_given) had the game set none yet, and the run goes
+	// on as the saving one did. That holds for this load alone: a later state
+	// without registers still gets a stand-in.
+	void registers_loaded(const uint8_t *payload)
 	{
-		given = false;
+		given = own_empty = false;
 		if (!payload)
 			return;
 		const auto slot = [payload](unsigned index) {
 			return (uint32_t(payload[4 * index]) | uint32_t(payload[4 * index + 1]) << 8) & 0xfff;
 		};
-		if (exact || (slot(0) | slot(1) | slot(2) | slot(3)))
+		if (slot(0) | slot(1) | slot(2) | slot(3))
 			give(0x2d000000u | slot(0) << 12 | slot(1), slot(2) << 12 | slot(3));
+		else
+			own_empty = registers_given(payload);
 	}
 
 	// Null when the renderer keeps what it has.
 	const uint32_t *loaded(const ViPicture &vi)
 	{
-		if (given)
+		const bool keep_empty = own_empty;
+		own_empty = false;
+		if (given || keep_empty)
 			return nullptr;
 		const ScissorCommand stand_in = scissor_after_load(vi);
 		give(stand_in.words[0], stand_in.words[1]);
@@ -100,6 +124,61 @@ private:
 
 	ScissorCommand command = {};
 	bool given = false;
+	bool own_empty = false;
+};
+
+// The registers and texture loads (PRRG, PRTL) a load gave while no renderer
+// ran: a save reports them, and the next renderer starts from them.
+class WaitingRegisters
+{
+public:
+	void load(const uint8_t *payload, size_t size, const uint8_t *loads, size_t loads_size)
+	{
+		clear();
+		registers.assign(payload, payload + size);
+		if (loads)
+			texture_loads.assign(loads, loads + loads_size);
+	}
+
+	void clear()
+	{
+		registers.clear();
+		texture_loads.clear();
+	}
+
+	void save(uint8_t *payload, size_t size) const { copy(registers, payload, size); }
+	void save_loads(uint8_t *payload, size_t size) const { copy(texture_loads, payload, size); }
+
+	// The stand-in the keeper gave for an empty scissor (ScissorKeeper::loaded).
+	void set_scissor(const uint32_t *words)
+	{
+		if (!words || registers.empty())
+			return;
+		const uint32_t slots[4] = { words[0] >> 12 & 0xfff, words[0] & 0xfff, words[1] >> 12 & 0xfff, words[1] & 0xfff };
+		for (unsigned i = 0; i < 16; i++)
+			registers[i] = uint8_t(slots[i / 4] >> (8 * (i % 4)));
+	}
+
+	// The game drew without a renderer: these are no longer its registers.
+	void commands_dropped()
+	{
+		if (!registers.empty())
+			mark_registers_given(registers.data(), false);
+	}
+
+	const uint8_t *get() const { return registers.empty() ? nullptr : registers.data(); }
+	const uint8_t *get_loads() const { return texture_loads.empty() ? nullptr : texture_loads.data(); }
+
+private:
+	static void copy(const std::vector<uint8_t> &from, uint8_t *to, size_t size)
+	{
+		if (from.empty())
+			memset(to, 0, size);
+		else
+			memcpy(to, from.data(), size);
+	}
+
+	std::vector<uint8_t> registers, texture_loads;
 };
 }
 }

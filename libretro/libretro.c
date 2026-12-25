@@ -70,6 +70,7 @@ int InitGfx(void);
 /* The renderer defines the PRVI payload that the savestate code frames. */
 typedef char parallel_vi_state_size_matches[(PARALLEL_VI_STATE_SIZE == SAVESTATE_VI_PAYLOAD) ? 1 : -1];
 typedef char parallel_dp_ingest_size_matches[(PARALLEL_DP_INGEST_STATE_SIZE == SAVESTATE_DP_INGEST_PAYLOAD) ? 1 : -1];
+typedef char parallel_live_rdp_given_matches[(PARALLEL_LIVE_RDP_GIVEN == SAVESTATE_LIVE_RDP_GIVEN) ? 1 : -1];
 
 #ifndef RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT
 /* Not in the bundled libretro.h yet. */

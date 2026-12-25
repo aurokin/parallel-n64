@@ -261,6 +261,10 @@ void save_state(CommandProcessor &cp, std::vector<uint8_t> &state)
 {
 	state.assign(CommandProcessor::live_state_size + CommandProcessor::texture_loads_size, 0xa5);
 	cp.save_live_state(state.data());
+	// The slot of the mark that parallel_get_live_rdp adds: no register uses it.
+	for (size_t i = 1020; i < 1024; i++)
+		if (state[i])
+			fail("a register uses the PRRG mark's slot");
 	cp.save_texture_loads(state.data() + CommandProcessor::live_state_size);
 }
 

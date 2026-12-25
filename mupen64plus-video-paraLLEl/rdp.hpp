@@ -22,6 +22,8 @@ void deinit();
 void begin_frame();
 
 void process_commands();
+// In place of process_commands while no renderer runs.
+void drop_commands();
 extern const struct retro_hw_render_interface_vulkan *vulkan;
 
 extern unsigned width;

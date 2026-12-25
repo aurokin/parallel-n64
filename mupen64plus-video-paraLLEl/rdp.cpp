@@ -60,7 +60,7 @@ static struct PendingRendererState
 	// The loaded state's VI registers, when the load gave them (has_vi_registers).
 	bool has_vi_registers = false;
 	uint32_t vi_registers[unsigned(VIRegister::Count)] = {};
-	std::vector<uint8_t> live_rdp, texture_loads;
+	detail::WaitingRegisters live_rdp;
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
 
@@ -147,9 +147,8 @@ static void apply_pending_renderer_state()
 	if (pending_state.has_vi)
 		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi),
 		                             pending_state.has_vi_registers ? pending_state.vi_registers : nullptr);
-	if (!pending_state.live_rdp.empty())
-		frontend->load_live_state(pending_state.live_rdp.data(),
-		                          pending_state.texture_loads.empty() ? nullptr : pending_state.texture_loads.data());
+	if (pending_state.live_rdp.get())
+		frontend->load_live_state(pending_state.live_rdp.get(), pending_state.live_rdp.get_loads());
 	if (!pending_state.hidden.empty())
 		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
 	pending_state = {};
@@ -443,6 +442,11 @@ static void show_hires_status()
 		              (unsigned long long)residency.decode_failures, residency.decode_failures == 1 ? "" : "s");
 		hires_message_once(ReadErrors, message);
 	}
+}
+
+void drop_commands()
+{
+	pending_state.live_rdp.commands_dropped();
 }
 
 void process_commands()
@@ -1496,16 +1500,16 @@ extern "C" void parallel_save_timing_note(int metric, uint64_t started_us)
 extern "C" void parallel_get_live_rdp(unsigned char *payload)
 {
 	static_assert(RDP::CommandProcessor::live_state_size == 5120, "PRRG v1");
+	static_assert(PARALLEL_LIVE_RDP_GIVEN == RDP::detail::RegistersGivenOffset, "PRRG mark");
 	if (RDP::frontend)
 	{
 		uint64_t started = parallel_save_timing_now_us();
 		RDP::frontend->save_live_state(payload);
+		RDP::detail::mark_registers_given(payload, true);
 		parallel_save_timing_note(RDP::detail::SaveTimingRdpSave, started);
 	}
-	else if (!RDP::pending_state.live_rdp.empty())
-		memcpy(payload, RDP::pending_state.live_rdp.data(), RDP::CommandProcessor::live_state_size);
 	else
-		memset(payload, 0, RDP::CommandProcessor::live_state_size);
+		RDP::pending_state.live_rdp.save(payload, RDP::CommandProcessor::live_state_size);
 }
 
 extern "C" void parallel_get_texture_loads(unsigned char *payload)
@@ -1513,15 +1517,13 @@ extern "C" void parallel_get_texture_loads(unsigned char *payload)
 	static_assert(RDP::CommandProcessor::texture_loads_size == 1280, "PRTL v1");
 	if (RDP::frontend)
 		RDP::frontend->save_texture_loads(payload);
-	else if (!RDP::pending_state.texture_loads.empty())
-		memcpy(payload, RDP::pending_state.texture_loads.data(), RDP::CommandProcessor::texture_loads_size);
 	else
-		memset(payload, 0, RDP::CommandProcessor::texture_loads_size);
+		RDP::pending_state.live_rdp.save_loads(payload, RDP::CommandProcessor::texture_loads_size);
 }
 
 extern "C" void parallel_set_live_rdp(const unsigned char *payload, const unsigned char *loads)
 {
-	RDP::scissor_keeper.registers_loaded(payload, loads != nullptr);
+	RDP::scissor_keeper.registers_loaded(payload);
 	if (payload)
 		RDP::rdram_access.restore(payload);
 	else
@@ -1530,17 +1532,14 @@ extern "C" void parallel_set_live_rdp(const unsigned char *payload, const unsign
 	{
 		// The registers and TMEM the RDP powers on with, not what ran before the load.
 		RDP::pending_state.live_rdp.clear();
-		RDP::pending_state.texture_loads.clear();
 		if (RDP::frontend)
 			RDP::frontend->reset_live_state();
 	}
 	else if (RDP::frontend)
 		RDP::frontend->load_live_state(payload, loads);
 	else
-	{
-		RDP::pending_state.live_rdp.assign(payload, payload + RDP::CommandProcessor::live_state_size);
-		RDP::pending_state.texture_loads.assign(loads, loads ? loads + RDP::CommandProcessor::texture_loads_size : loads);
-	}
+		RDP::pending_state.live_rdp.load(payload, RDP::CommandProcessor::live_state_size, loads,
+		                                 RDP::CommandProcessor::texture_loads_size);
 }
 
 extern "C" void parallel_savestate_sync(void)
@@ -1634,8 +1633,11 @@ extern "C" void parallel_set_vi_state(const unsigned char *in)
 	if (have_registers)
 	{
 		const auto reg = [&registers](RDP::VIRegister which) { return registers[unsigned(which)]; };
-		RDP::send_scissor(RDP::scissor_keeper.loaded(RDP::detail::ViPicture{
+		const uint32_t *stand_in = RDP::scissor_keeper.loaded(RDP::detail::ViPicture{
 				reg(RDP::VIRegister::Width), reg(RDP::VIRegister::HStart), reg(RDP::VIRegister::VStart),
-				reg(RDP::VIRegister::XScale), reg(RDP::VIRegister::YScale) }));
+				reg(RDP::VIRegister::XScale), reg(RDP::VIRegister::YScale) });
+		RDP::send_scissor(stand_in);
+		// The next renderer takes its registers from here, after the scissor.
+		RDP::pending_state.live_rdp.set_scissor(stand_in);
 	}
 }

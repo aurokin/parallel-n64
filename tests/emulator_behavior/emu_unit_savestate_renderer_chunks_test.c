@@ -119,7 +119,12 @@ static void hidden_set(const unsigned char* packed, size_t size)
 
 static const unsigned char *live_loaded;
 static unsigned live_sets;
-static void live_get(unsigned char *bytes) { memset(bytes, 0x75, SAVESTATE_LIVE_RDP_PAYLOAD); }
+static int live_given = 1;
+static void live_get(unsigned char *bytes)
+{
+    memset(bytes, 0x75, SAVESTATE_LIVE_RDP_PAYLOAD);
+    bytes[SAVESTATE_LIVE_RDP_GIVEN] = (unsigned char)live_given;
+}
 static const unsigned char *texture_loads_loaded;
 static void live_set(const unsigned char *bytes, const unsigned char *loads) { ++live_sets; live_loaded = bytes; texture_loads_loaded = loads; }
 static void texture_loads_get(unsigned char *bytes) { memset(bytes, 0x76, SAVESTATE_TEXTURE_LOADS_PAYLOAD); }
@@ -247,6 +252,15 @@ int main(void)
     assert(hidden_sets == 2 && hidden_loaded == NULL);
     free(old);
 
+    /* One saved while no renderer ran (or by 0.4.0 at N64 speed): at full speed
+     * the session's registers stay. */
+    live_given = 0;
+    old = save_exact(&size4);
+    live_sets = 0;
+    assert(size4 == size && savestates_load_m64p(old, size4) && live_sets == 0);
+    free(old);
+    live_given = 1;
+
     /* 4 MiB of RDRAM: a 512 KiB PRHR, and an 8 MiB state still loads there,
      * handing its whole payload over (the renderer fills what it covers). */
     g_dev.ri.rdram.dram_size = 4u << 20;
@@ -270,6 +284,7 @@ int main(void)
 
     /* A state with them but without the texture loads, as 0.4.0 makes at N64 speed. */
     savestate_texture_loads_get = NULL;
+    live_given = 0;
     data = save_exact(&size);
     assert(savestates_load_m64p(data, size));
     assert(live_loaded && live_loaded[0] == 0x75 && texture_loads_loaded == NULL);

@@ -41,6 +41,8 @@ int savestates_save_m64p(unsigned char *data, size_t size);
  * active; NULL writes no trailer. States without the trailer load unchanged. */
 extern uint32_t (*savestate_rdp_noise_get)(void);
 #define SAVESTATE_LIVE_RDP_PAYLOAD 5120u
+/* Byte of the payload that is 1 when a renderer gave it, and else 0. */
+#define SAVESTATE_LIVE_RDP_GIVEN 1020u
 extern void (*savestate_live_rdp_get)(unsigned char *payload);
 /* `loads` is the "PRTL" payload, or NULL when the state has none. */
 extern void (*savestate_live_rdp_set)(const unsigned char *payload, const unsigned char *loads);

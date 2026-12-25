@@ -29,6 +29,7 @@ void parallel_power_on(void);
  * command ("PRDC"; get returns 0 if it cannot describe it); hidden RDRAM packed
  * two bits per halfword ("PRHR"; set with NULL restores the power-on 3s). */
 #define PARALLEL_DP_INGEST_STATE_SIZE 176
+#define PARALLEL_LIVE_RDP_GIVEN 1020 /* SAVESTATE_LIVE_RDP_GIVEN */
 void parallel_savestate_sync(void);
 void parallel_get_live_rdp(unsigned char *payload);
 void parallel_set_live_rdp(const unsigned char *payload, const unsigned char *loads);

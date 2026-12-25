@@ -82,15 +82,17 @@ drawn and some games set theirs only at boot.
 
 Amendment (2026-12-25): with ParaLLEl-RDP every state holds the RDP registers and
 TMEM (`PRRG`), not only one with the RSP time slice, so the exception above is
-left only for states made before. They keep the live ones on purpose: some games
-set a register once, at boot, and power-on values would take it from them in the
-middle of a session. Every full-speed end state recorded before grows by 6,424
-bytes, so its hash changes; goldens are replaced with a justification naming this
-amendment. 1,292 of them (`PRTL`) name the texture loads TMEM came from: with a
-texture pack a tile would otherwise draw the image bound before the load over the
-restored texels. They are kept without a pack too, as pack-on end states must
-equal pack-off ones. TMEM comes back in the GPU
-copy that hidden RDRAM needs anyway, as run-ahead saves a state every frame.
+left only for states made before and for one saved while no renderer ran, which
+holds none (a mark in the chunk tells). They keep the live ones on purpose: some
+games set a register once, at boot, and power-on values would take it from them in
+the middle of a session. Every full-speed end state recorded before grows by 6,424
+bytes, so its hash changes. N64-speed ones grow by 1,292 and have the mark.
+Goldens are replaced with a justification naming this amendment. The 1,292 bytes
+(`PRTL`) name the texture loads TMEM came from: with a texture pack a tile would
+otherwise draw the image bound before the load over the restored texels. They are
+kept without a pack too, as pack-on end states must equal pack-off ones. TMEM
+comes back in the GPU copy that hidden RDRAM needs anyway, as run-ahead saves a
+state every frame.
 
 Amendment (2026-11-21): with ParaLLEl-RDP, states also end with a `PRVI` chunk
 carrying the VI frame counter that seeds gamma-dither noise

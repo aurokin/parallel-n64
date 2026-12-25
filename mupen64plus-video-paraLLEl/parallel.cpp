@@ -55,6 +55,8 @@ void parallelProcessRDPList(void)
 {
 	if (renderer_ready)
 		RDP::process_commands();
+	else
+		RDP::drop_commands();
 }
 
 void parallelRomClosed(void)

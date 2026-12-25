@@ -996,10 +996,11 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    {
       const unsigned char *live = chunks > remaining ? NULL :
             find_chunk(curr + chunks, remaining - chunks, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD);
-      /* States made at full speed by 0.4.0 and older have no such chunk. Loaded
-       * at full speed they keep the registers and TMEM of the session, which
-       * games that set some of them only at boot need. */
-      if (live || g_dev.sp.timeslice)
+      /* States made at full speed by 0.4.0 and older have no such chunk, and one
+       * saved while no renderer ran holds no registers. Loaded at full speed they
+       * keep the registers and TMEM of the session, which games that set some of
+       * them only at boot need. */
+      if ((live && live[SAVESTATE_LIVE_RDP_GIVEN] == 1) || g_dev.sp.timeslice)
          savestate_live_rdp_set(live, chunks > remaining ? NULL :
                find_chunk(curr + chunks, remaining - chunks, "PRTL", 1, SAVESTATE_TEXTURE_LOADS_PAYLOAD));
    }

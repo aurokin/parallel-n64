@@ -400,7 +400,9 @@ a frame and not a measurement of it. Where the model is still faster than the
 console, the CPU's waits for the bus are the largest part known to be missing.
 Conker's logo scene is the one place found where it is slower. It runs at the
 same rate without this option, so the drawing time is not the cause; the CPU's
-cost is (`CountPerOp`: 3 gives 13, 2 gives 19 and 1 gives 29 there).
+cost is (`CountPerOp`: 3 gives 13, 2 gives 19 and 1 gives 29 there). The table
+has the 3 this cartridge was charged until 0.4.0; since then it is 2, and N64
+speed uses the CPU cost model instead.
 
 ## What it leaves out
 

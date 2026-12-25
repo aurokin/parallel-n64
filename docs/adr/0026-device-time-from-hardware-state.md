@@ -572,8 +572,8 @@ the same number of pictures:
 
 | Scene | Pictures on the console | Console | `si`, flat CPU charge | `si` and the CPU cost model |
 |---|---:|---:|---:|---:|
-| Conker's Bad Fur Day, N64 logo scene | 599 | 2.72 | 4.81 | 2.66 |
-| Conker's Bad Fur Day, the first 213 pictures after it | 213 | 5.29 | 5.05 | 5.13 |
+| Conker's Bad Fur Day, N64 logo scene | 599 | 2.72 | 3.17 | 2.66 |
+| Conker's Bad Fur Day, the first 213 pictures after it | 213 | 5.29 | 4.93 | 5.13 |
 | Diddy Kong Racing (Japan), first race | 497 | 2.97 | 2.28 | 2.95 |
 | Diddy Kong Racing (Japan), second race | 148 | 4.01 | 3.14 | 3.76 |
 | Banjo-Kazooie, title scene | 631 | 2.49 | 2.29 | 2.64 |
@@ -586,33 +586,34 @@ the same number of pictures:
 **The rule for the CPU cost model.** It is in the option only as long as, over all the
 scenes laid beside a console, it comes nearer to the console than the flat charge, both
 with `si`. Otherwise `si` stays and the flat charge comes back. Each game counts once,
-with the mean distance of its scenes. The distance is in fields a picture,
+with the mean distance of its scenes, taken over equal numbers of pictures, so it can
+differ a little from the ratio of the figures above. The distance is in fields a picture,
 not in speed: a game that measures time keeps its pace when a picture takes longer.
 
 | Distance from the console, fields a picture | `si`, flat CPU charge | `si` and the CPU cost model |
 |---|---:|---:|
-| Conker's Bad Fur Day | 40.2% | 2.5% |
 | Diddy Kong Racing | 22.4% | 3.4% |
 | Perfect Dark | 15.6% | 5.8% |
+| Conker's Bad Fur Day | 12.3% | 2.5% |
 | Beetle Adventure Racing | 7.2% | 3.3% |
 | Banjo-Tooie | 6.6% | 6.4% |
 | Banjo-Kazooie | 4.6% | 5.0% |
 | Body Harvest | 0.7% | 2.7% |
 | Majora's Mask | 0.3% | 5.9% |
-| **Mean** | **12.2%** | **4.4%** |
+| **Mean** | **8.7%** | **4.4%** |
 
 The rule is met, and it rests on four scenes: both races of Diddy Kong Racing, Conker's
-logo and Perfect Dark. Without them the two are level (4.0% and 4.4%). In the first race
+logo and Perfect Dark. Without them the two are level (4.4% each). In the first race
 the console draws a steady 20 pictures a second, and so does the model; with the flat
 charge it is 20 to 30.
 
 The way of matching was changed after the results of the first count were known. That
 count compared the length of a scene wherever the numbers of pictures differed by more
-than 3%. It gives 6.6% and 8.0%, so the flat charge would win by it; without Perfect
-Dark it is 5.3% and 8.3%. But the first race and Conker's logo last equally long in
+than 3%. It gives 6.7% and 8.0%, so the flat charge would win by it; without Perfect
+Dark it is 5.4% and 8.3%. But the first race and Conker's logo last equally long in
 every version, so their length says nothing about the pace. A length is now used only
 where the capture has gaps, whichever version it favours. Fields a picture in every
-scene, without that choice, give 12.6% and 4.3%.
+scene, without that choice, give 9.1% and 4.3%.
 
 - **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
   Majora's night scene, Body Harvest and six of Banjo-Tooie's twelve scenes. It is mostly too slow there, by up to 11%.
@@ -623,9 +624,12 @@ scene, without that choice, give 12.6% and 4.3%.
   the same with and without the model. Ocarina of Time's title keeps 3 fields a picture
   everywhere. WCW Nitro was left out: the CPU draws its opening, which this count does
   not see.
-- **Conker's logo scene is faster with the model** because the flat charge there is the
-  per-cartridge `CountPerOp` 3, 6 PClock for every instruction. The model charges 3.5 on
-  average in that scene. 1.11 million instructions a picture at 6 PClock are 4.3 fields.
+- **Conker's logo scene is faster with the model** because the flat charge is 4 PClock for
+  every instruction and the model charges 3.5 on average in that scene.
+- **Conker's flat charge was higher until 0.4.0:** a `CountPerOp` of 3 for this cartridge,
+  6 PClock for every instruction. The flat column was then 4.81 and 5.05 fields, 40.2% from
+  the console, and the mean of the eight games 12.2%. The tables have the default charge
+  of 2. The model does not use it: both charges give the same run.
 - **Limits:** one capture of one console a game. Scenes were matched by their cuts and
   picture counts, not picture by picture, and a new picture in a capture is a frame in
   which more than 0.2% of the pixels change. In Perfect Dark's dark, slowly changing

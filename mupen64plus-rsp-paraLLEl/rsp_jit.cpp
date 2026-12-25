@@ -805,11 +805,11 @@ ReturnMode CPU::run()
 {
 	impl->invalidate_code();
 	if (!(state->budgeted && impl->timed))
-		return dispatch<false>();
+		return state->budgeted ? dispatch<false, false>() : dispatch<false, true>();
 	// The pipeline state is an id of the charge table while the dispatcher
 	// runs, and `timing.state` for everyone else.
 	impl->timed->enter();
-	ReturnMode mode = dispatch<true>();
+	ReturnMode mode = dispatch<true, false>();
 	impl->timed->leave();
 	return mode;
 }
@@ -819,17 +819,21 @@ ReturnMode CPU::run()
 // in plain regions by the length of each loop taken (emit_delay_slot). It
 // stops between regions, and unless the code does nothing but branch from
 // delay slots, not in front of one: a savestate cannot hold that at full speed.
-static bool task_spent(CPUState &state)
+// A field can enter more than 100,000 regions, so the count itself is only a
+// subtraction and a test of its sign; the rest is decided out of line.
+constexpr uint32_t REGION_COST = 16;
+
+static __attribute__((noinline, cold)) bool task_spent(CPUState &state)
 {
-	const int32_t region_cost = 16, overdraft = 1 << 20;
-	const int32_t left = int32_t(state.remaining);
-	if (left <= 0 && (!state.has_delay_slot || left < -overdraft))
-		return true;
-	state.remaining = uint32_t(left - region_cost);
-	return false;
+	const int32_t overdraft = 1 << 20;
+	const int32_t left = int32_t(state.remaining + REGION_COST);
+	if (left > 0 || (state.has_delay_slot && left >= -overdraft))
+		return false;
+	state.remaining = uint32_t(left);
+	return true;
 }
 
-template <bool Timed>
+template <bool Timed, bool Counted>
 ReturnMode CPU::dispatch()
 {
 	BlockFn block = impl->take_resume();
@@ -857,7 +861,7 @@ ReturnMode CPU::dispatch()
 		{
 			if (!block)
 				block = impl->get_block(state->pc);
-			if (!state->budgeted && task_spent(*state))
+			if (Counted && int32_t(state->remaining -= REGION_COST) < 0 && task_spent(*state))
 				return MODE_BUDGET;
 			ret = block(&impl->ctx);
 		}

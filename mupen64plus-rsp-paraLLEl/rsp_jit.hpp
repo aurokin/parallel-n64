@@ -113,7 +113,7 @@ public:
 #endif
 
 private:
-	template <bool Timed> ReturnMode dispatch();
+	template <bool Timed, bool Counted> ReturnMode dispatch();
 	struct Impl;
 	Impl *impl;
 	CPUState *state;

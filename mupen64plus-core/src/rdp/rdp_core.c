@@ -33,6 +33,11 @@
 
 #include <string.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+#include "main/master_clock.h"
+static void dpf_ev(const char *w, unsigned a, unsigned b) { static int on = -1; if (on < 0) on = getenv("DPF_E") != 0; if (on) printf("E %lld %s %x %x\n", (long long)master_clock_now(), w, a, b); }
+
 /* DPC_START, DPC_END and DPC_CURRENT hold a 24-bit, 8-byte-aligned address. */
 #define DPC_ADDRESS_MASK 0x00fffff8u
 
@@ -169,6 +174,7 @@ int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
    struct rdp_core* dp = (struct rdp_core*)opaque;
    uint32_t reg        = DPC_REG(address);
 
+   dpf_ev("dpc", reg, value & mask);
    rsp_sync(dp->sp);
    switch(reg)
    {
@@ -246,5 +252,6 @@ void rdp_interrupt_event(struct rdp_core* dp)
 {
    if (dp->device_time && !rdp_time_finished(dp))
       return;
+   dpf_ev("dpint", 0, 0);
    raise_rcp_interrupt(dp->r4300, MI_INTR_DP);
 }

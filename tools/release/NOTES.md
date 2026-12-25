@@ -18,6 +18,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   screen and RetroArch's log now say what, instead of staying black.
 - **Top Gear Rally 2** (all versions), **CyberTiger** (USA), **Robotron 64** (Europe)
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
+- **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
+  no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
+  about as many as at N64 speed.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
@@ -94,7 +97,8 @@ seconds of game time, with the same few button presses for all. That shows
 whether a title starts and keeps going, not whether it can be played through.
 395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
 were run again with a Controller Pak, because without one they wait at a prompt.
-Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The rest:
+Of the other 14, Top Gear Rally 2 (USA) and Jangou Simulation Mahjong Dou 64 no longer
+stop in this version. The rest:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
@@ -106,13 +110,6 @@ Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The res
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
-- **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
-  and stays black. This happens at full speed when you start without a Controller Pak
-  and keep the suggested name; the cause is not known yet. Plug in a Controller Pak,
-  or set **Game Speed** to N64 speed. At full speed its story text also almost stands
-  still, because a load from past the end of the cartridge takes far too long.
-
-The last one does the same in 0.2.0.
 
 New in this version: we also ran the 409 titles for about 80 seconds each at N64
 speed. None stopped there that did not also stop in 0.2.0.

@@ -600,7 +600,9 @@ on screen. Cores from before the chunk skip it by its length.
 
 ## `PRDT` version 2: RDP work in progress
 
-Written while RDP time is modelled ([RDP_TIME.md](RDP_TIME.md)), after `PRAT`:
+Written while RDP time is modelled ([RDP_TIME.md](RDP_TIME.md)), after `PRAT`.
+That is so at N64 speed, and at full speed for the titles of
+`lut_full_speed_rdp_time_id` (ADR-0026, 2026-12-25); content load decides it:
 112 bytes, `"PRDT"`, version 2, payload length 100, all little-endian. Six `u32`
 command words the cost of later commands depends on: both words of the last
 Set Other Modes and Set Scissor, and the first word of the last Set Color Image

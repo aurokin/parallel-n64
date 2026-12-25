@@ -46,6 +46,7 @@ typedef struct _rom_params
    int audiosignal;
    int rdp_field_floor; /* see rdp_graphics_task_started */
    unsigned int full_speed_half_counts; /* replaces count_per_op at full speed, in half Count ticks; 0: none */
+   int full_speed_rdp_time; /* the RDP takes time at full speed too (machine_time_full_speed) */
    int special_rom;
    int save_chip_known; /* savetype is this image's, not a guess from its cartridge ID */
    int has_clock; /* the cartridge has a real-time clock */

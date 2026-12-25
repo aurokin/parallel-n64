@@ -74,6 +74,8 @@ a crash or a power cut loses everything since the game was started. Set
 **Two speeds.** **Core Options > Game Speed** chooses between:
 
 - **Full speed** (default): most of the console's slowdown is left out.
+  Where a game stops without it, drawing takes its time here too
+  (`lut_full_speed_rdp_time_id` in `main/rom_luts.c`).
 - **N64 speed**: much of the console's slowdown and load times return. It needs
   about twice the CPU work, so heavy games may drop frames on slower devices,
   and a restart of the game.

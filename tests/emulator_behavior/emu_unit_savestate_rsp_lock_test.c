@@ -335,6 +335,25 @@ int main(void)
         free(old);
         assert(load_warnings(before_option, before_size, 1) == 0);
 
+        /* A title whose drawing takes time at full speed: only the RDP's time
+         * goes on, states made without it load, and one made with it loads
+         * where it is off. At N64 speed it is on already. */
+        assert(!machine_time_full_speed(&g_dev, 0) && !g_dev.dp.device_time);
+        assert(machine_time_full_speed(&g_dev, 1) && g_dev.dp.device_time);
+        assert(!g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time && !g_dev.vi.device_time);
+        assert(savestate_accurate_timing == 0);
+        assert(load_warnings(before_option, before_size, 1) == 0);
+        old = save(&size2);
+        assert(size2 > before_size && !has_accurate_chunk(old, size2));
+        assert(load_warnings(old, size2, 1) == 0);
+        machine_time_apply(&g_dev, &plain);
+        assert(!g_dev.dp.device_time);
+        assert(load_warnings(old, size2, 1) == 0);
+        free(old);
+        machine_time_apply(&g_dev, &accurate);
+        assert(!machine_time_full_speed(&g_dev, 1) && g_dev.dp.device_time);
+        machine_time_apply(&g_dev, &plain);
+
         /* Made with the option, no slice due, loaded with it off: it loads,
          * reports one line, and the option stays off. */
         assert(load_warnings(idle_on, idle_size, 1) == 1);

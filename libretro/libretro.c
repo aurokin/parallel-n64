@@ -1274,15 +1274,19 @@ static int apply_machine_time_switches(void)
    struct retro_variable option = { "parallel-n64-accurate-timing", NULL };
    const char *device_time = getenv("PARALLEL_N64_DEVICE_TIME");
    struct device_time_switches sw;
+   int full_speed_rdp_time;
 
    if (!environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &option))
       option.value = NULL;
    sw = accurate_timing_switches(accurate_timing_enabled(option.value), device_time,
          getenv("PARALLEL_N64_RSP_TIMESLICE"), getenv("PARALLEL_N64_RSP_STALLS"));
    machine_time_apply(&g_dev, &sw);
+   full_speed_rdp_time = machine_time_full_speed(&g_dev, ROM_PARAMS.full_speed_rdp_time);
    savestate_warning = report_savestate_warning;
    if (!log_cb)
       return sw.cpu_time;
+   if (full_speed_rdp_time)
+      log_cb(RETRO_LOG_INFO, "Drawing takes time at full speed: this title needs it.\n");
    /* The option's line names everything it resolved to; the development
     * switch's line keeps its meaning (members the variable named). */
    if (sw.accurate)

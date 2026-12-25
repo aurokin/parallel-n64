@@ -472,6 +472,29 @@ field, without an interrupt, until it ends or the CPU sets HALT
 
 ## Resolved
 
+### Jangou Simulation Mahjong Dou 64 stopped without a Controller Pak
+
+Status: resolved at full speed, December 25, 2026. No console run.
+
+Jangou Simulation Mahjong Dou 64 (Japan) went black 24 fields after "keep the
+name" was chosen, if no Controller Pak was plugged in and the title's demo match
+had not played since power-on. It happened in every run at full speed and in none
+at N64 speed.
+
+Two of the game's threads race. The end of a picture lets the game thread go on;
+at each retrace the drawing thread starts a picture if none is pending. After the
+name question the game thread switches drawing off (0x8002e6a4 = -1), loads,
+switches it on (2) and waits (0x8000c3d8). Only after that wait does it set the
+parents of objects 13 to 19 (0x8000ba7c). With drawing that took no time no
+picture was pending, so none could end: at the next retrace the drawing thread
+read through a null parent (0x80023498, address 0x48). The demo match sets these
+parents and leaves them.
+
+Drawing now takes its time for this title at full speed too, so a picture is
+still in the queue and its end lets the game thread go first. The game then draws
+12 pictures a second in its menu, as at N64 speed, instead of 60. ADR-0026's
+amendment of December 25 has the rule for that and the measurements.
+
 ### Single labels stayed native with a pack that replaces them
 
 Status: resolved 2026-12-23.

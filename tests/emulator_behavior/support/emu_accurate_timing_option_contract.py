@@ -58,6 +58,9 @@ class AccurateTimingOptionContract(unittest.TestCase):
         self.assertIn(f'"{KEY}"', apply)
         self.assertIn("accurate_timing_switches(accurate_timing_enabled(", apply)
         self.assertIn("machine_time_apply(&g_dev, &sw)", apply)
+        # It decides the size of a state, so it belongs to content load as well.
+        self.assertLess(apply.index("machine_time_apply("), apply.index("machine_time_full_speed(&g_dev, ROM_PARAMS.full_speed_rdp_time)"))
+        self.assertLess(apply.index("machine_time_full_speed("), apply.index("if (!log_cb)"))
         # A load under the other setting is reported, not silent (main/savestates.c).
         self.assertIn("savestate_warning = report_savestate_warning;", apply)
         self.assertIn("RETRO_LOG_WARN", function_body_args("report_savestate_warning"))

@@ -390,6 +390,71 @@ game stops for it: FIFA Soccer 64 needs the time its cache fills take.
 This replaces "the CPU cost model of decision 7 is not built" in the
 2026-12-16 amendment.
 
+## Amendment (2026-12-25): drawing takes time at full speed for some titles
+
+A second exception to decision 5. `lut_full_speed_rdp_time_id` in
+`main/rom_luts.c` names releases for which the RDP takes the time of its commands
+at full speed too, the `dp` member of the N64 speed option and nothing else of
+it. At N64 speed the entry changes nothing. An entry carries the region letter,
+because one release says nothing about another.
+
+**An entry because the game stops.** All of this has to be shown:
+
+1. The game stops at full speed in every run that reaches the place, and in no
+   run at N64 speed.
+2. The cause is shown in the game's code.
+3. The RDP's time alone cures it.
+4. The cure holds with a wide margin when the modelled time is scaled down, so
+   it does not rest on the last percent of the model.
+
+A game that only seems to run better does not qualify.
+
+Jangou Simulation Mahjong Dou 64 is the entry of this kind. At each retrace
+its drawing thread starts a picture if none is pending, and the end of a picture
+sets the flag that lets the game thread go on. After "keep the name" the game
+thread switches drawing off, loads, switches it on and waits for that flag. With
+drawing that takes no time nothing is pending by then, so the flag does not
+come. At the next retrace the drawing thread draws seven objects whose parents
+the game thread sets only after its wait, and faults on a null pointer. With the
+RDP's time a picture is still in the queue and its end lets the game thread go
+first. Without a Controller Pak the game went black in all 6 traced runs without
+the RDP's time, 3 of them with the PI's time on, and went on in all 9 with it.
+Scaled, the modelled time cures it from 50 % up (15 runs) and not at 40 % or
+below (15 runs). No interrupt comes in an order a console could not produce, so
+there is no rule for all titles in this. No console run is known.
+
+The price is the picture rate. In the mode menu after the question the game draws
+12 pictures a second with the entry, the same as at N64 speed, and 60 without it;
+the model takes about 54 ms for one. A very short press can
+get lost there: 4 fields long and repeated every 100 fields it left the game in
+the menu for 2,000 fields, probably because it fell between two pictures each
+time. Held for 12 fields, or repeated every 97, it was taken. At N64 speed all
+three were taken.
+With the entry a run without a Controller Pak goes from the menu into a match.
+
+**Before an entry lands,** its microcode is checked for a wait on the drawing. At
+full speed an RSP task runs in one go, with no time passing, so a loop that waits
+for one of the bits the RDP's time sets in `DPC_STATUS` (START_GCLK, PIPE_BUSY,
+CMD_BUSY) would spin until its budget is spent. Without the RDP's time the Sync
+Full of a list clears them at once. Jangou's microcode reads the register often,
+but tests only XBUS, DMA_BUSY and START_VALID, which the RDP's time does not touch.
+The check covers microcode stored uncompressed in the ROM.
+
+**Not the pace of N64 speed.** Drawing is timed from the start of the task and
+the RSP's own time is not counted, so a title may show somewhat more pictures
+than at N64 speed.
+
+**Savestates.** With the entry a state carries the RDP's work in progress
+(`PRDT`), as at N64 speed. States made before the entry have none and load as
+with an idle RDP. A state made while the RDP draws has its busy bits set. A core
+without the entry clears them on load; 0.3.0 and earlier do not, and have no
+drawing time that would. Nor do those raise the interrupt of a second Sync Full
+that still waits in the state.
+
+**What removes it.** The epoch of decision 6, when the RDP takes its time by
+default. Until then a title leaves the table when a change to the general model
+makes it fail its rule.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

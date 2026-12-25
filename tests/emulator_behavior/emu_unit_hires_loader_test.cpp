@@ -8,6 +8,7 @@
 #include <functional>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <set>
 #include <thread>
 #include <vector>
@@ -581,6 +582,19 @@ void test_resolution_is_independent_of_policy_and_timing()
 	      "a failing key holds its reservation only until its decode has failed");
 }
 
+void test_running_out_of_memory_is_a_failed_decode()
+{
+	for (const auto policy : { HiresLoadPolicy::Sync, HiresLoadPolicy::Async })
+	{
+		Rig rig(4, 1000, policy);
+		rig.loader.request(1, 100, 1, [](Image &) -> bool { throw std::bad_alloc(); });
+		const auto next = rig.request(2, 100, 1);
+		rig.pump_until(2, Unlimited, [&]() { return rig.loader.pending_bytes() == 0; }, "both are dealt with");
+		check(rig.status.decode_failures == 1 && rig.loader.resident(next.slot) && rig.loader.residency_policy().resident_bytes == 100,
+		      "one image without memory costs that image only");
+	}
+}
+
 // What a player gets when no harness selects a policy.
 void test_default_policy_is_async()
 {
@@ -920,6 +934,7 @@ int main()
 	test_async_failures_release_and_suppress_retries();
 	test_drain_with_jobs_in_flight();
 	test_resolution_is_independent_of_policy_and_timing();
+	test_running_out_of_memory_is_a_failed_decode();
 	test_default_policy_is_async();
 	test_pending_replacement_is_never_shown_partially();
 	test_settled_frames_present_what_sync_presents();

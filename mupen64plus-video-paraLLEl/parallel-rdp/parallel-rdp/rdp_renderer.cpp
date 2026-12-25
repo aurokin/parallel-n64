@@ -1593,10 +1593,9 @@ static bool combiner_uses_pipelined_texel1(const StaticRasterizationState &state
 
 static bool combiner_uses_lod_frac(const StaticRasterizationState &state)
 {
-	if ((state.flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0)
-		return combiner_accesses_lod_frac(state.combiner[0]) || combiner_accesses_lod_frac(state.combiner[1]);
-	else
-		return false;
+	// 1-cycle mode runs the second cycle's selectors only.
+	return combiner_accesses_lod_frac(state.combiner[1]) ||
+	       ((state.flags & RASTERIZATION_MULTI_CYCLE_BIT) != 0 && combiner_accesses_lod_frac(state.combiner[0]));
 }
 
 void Renderer::deduce_noise_state()

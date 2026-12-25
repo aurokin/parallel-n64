@@ -443,6 +443,11 @@ class FetchContract(unittest.TestCase):
                 (dest / "x/a/t.png").unlink()
                 fetch_test_roms.fetch_suite("x", github, tests, dest)
                 self.assertEqual(fetched[-1], "https://raw.githubusercontent.com/o/r/c/a/t.png")
+                # A test's own commit replaces the suite's.
+                (dest / "x/a/t.png").unlink()
+                files["https://raw.githubusercontent.com/o/r/old/a/t.png"] = b"picture"
+                fetch_test_roms.fetch_suite("x", github, [dict(tests[0], commit="old")], dest)
+                self.assertEqual(fetched[-1], "https://raw.githubusercontent.com/o/r/old/a/t.png")
                 tests[0]["reference"]["sha256"] = "0" * 64
                 (dest / "x/a/t.png").unlink()
                 with self.assertRaisesRegex(RuntimeError, "does not match"):
@@ -489,6 +494,9 @@ class ManifestContract(unittest.TestCase):
                 # A test's own flag only promotes it out of a report-only suite.
                 self.assertIs(test["gating"], True, test["id"])
                 self.assertIs(suites[test["suite"]].get("gating", True), False, test["id"])
+            if "commit" in test:
+                self.assertRegex(test["commit"], r"^[0-9a-f]{40}$", test["id"])
+                self.assertEqual(suites[test["suite"]]["fetch"]["kind"], "github-raw", test["id"])
             if "build_features" in test:
                 self.assertEqual(suites[test["suite"]]["fetch"]["kind"], "build", test["id"])
             if suites[test["suite"]]["decoder"] == "krom":

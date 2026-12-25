@@ -34,6 +34,11 @@
 
 #include <string.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+#include "main/master_clock.h"
+static void dpf_ev(const char *w, unsigned a, unsigned b) { static int on = -1; if (on < 0) on = getenv("DPF_E") != 0; if (on) printf("E %lld %s %x %x\n", (long long)master_clock_now(), w, a, b); }
+
 /* XXX: timing hacks */
 enum { DEFAULT_CPU_COUNT_PER_SCANLINE = 1500 };
 enum { NTSC_VERTICAL_RESOLUTION = 525 };
@@ -636,6 +641,7 @@ int write_vi_regs(void* opaque, uint32_t address,
     struct vi_controller* vi = (struct vi_controller*)opaque;
     uint32_t reg             = VI_REG(address);
 
+    dpf_ev("vi", reg, value & mask);
     switch (reg)
     {
        case VI_STATUS_REG:

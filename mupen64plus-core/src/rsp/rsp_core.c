@@ -43,6 +43,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <stdio.h>
+#include <stdlib.h>
+#include "main/master_clock.h"
+static void dpf_ev(const char *w, unsigned a, unsigned b) { static int on = -1; if (on < 0) on = getenv("DPF_E") != 0; if (on) printf("E %lld %s %x %x\n", (long long)master_clock_now(), w, a, b); }
+
 /* OSTask flags: set by the OS in a task it restarts after a yield. */
 #define OS_TASK_YIELDED 0x1u
 
@@ -817,6 +822,7 @@ void do_SP_Task(struct rsp_core* sp)
     const unsigned budget = overrun ? RSP_OVERRUN_BUDGET : RSP_TASK_BUDGET;
     unsigned result;
 
+    dpf_ev("task", task_type, sp->dp->dpc_regs[DPC_STATUS_REG]);
     if (sp->timeslice) {
         if (!sp->active) {
             pass_failed_console_test(sp);

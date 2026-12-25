@@ -466,6 +466,9 @@ behind the first, the body's `DPC_STATUS` word has the first one's end address
 shifted left by 8, above the register's 11 bits; otherwise those bits are zero.
 Version 0.4.0 and older do not know those bits, nor at full speed a list that
 waits: a state saved with commands behind a freeze is not supported there.
+They leave the bits in the states they save after it; a load drops
+`DMA_BUSY` without `FREEZE`, and `END_VALID` and the address without `FREEZE`
+and `START_VALID`, which mark no list that waits.
 The longest command (shaded, textured, Z-buffered triangle) is 22 doublewords,
 and the ingest consumes every complete command, so at most 21 are pending; the
 writer refuses (the save fails) and the reader ignores a payload with more, or

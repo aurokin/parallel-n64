@@ -223,6 +223,11 @@ static void held_command_lists(void)
 {
     static const uint32_t held[4] = { 0x1000, 0x1100, 0x100,
         DPC_STATUS_FREEZE | DPC_STATUS_DMA_BUSY | DPC_STATUS_END_VALID | DPC_STATUS_START_VALID };
+    static const struct { uint32_t saved, loaded; } stale[] = {
+        { DPC_STATUS_DMA_BUSY | DPC_STATUS_END_VALID, 0 },
+        { DPC_STATUS_DMA_BUSY | DPC_STATUS_END_VALID | DPC_STATUS_START_VALID, DPC_STATUS_START_VALID },
+        { DPC_STATUS_FREEZE | DPC_STATUS_DMA_BUSY | DPC_STATUS_END_VALID, DPC_STATUS_FREEZE | DPC_STATUS_DMA_BUSY },
+    };
     unsigned char* data;
     size_t size;
 
@@ -235,6 +240,19 @@ static void held_command_lists(void)
     assert(memcmp(g_dev.dp.dpc_regs, held, sizeof(held)) == 0);
     assert(g_dev.dp.unread_end == 0xfffff8);
     free(data);
+
+    /* 0.4.0 keeps the marks of the waiting lists when it loads such a state and
+     * saves again, although it has gone on: the freeze is over, or a new one
+     * has begun, with or without a list. They must not hold back the next one. */
+    for (unsigned i = 0; i < sizeof(stale) / sizeof(stale[0]); ++i)
+    {
+        g_dev.dp.dpc_regs[DPC_STATUS_REG] = stale[i].saved;
+        g_dev.dp.unread_end = 0x200;
+        data = save(&size);
+        assert(savestates_load_m64p(data, size));
+        assert(g_dev.dp.dpc_regs[DPC_STATUS_REG] == stale[i].loaded && g_dev.dp.unread_end == 0);
+        free(data);
+    }
     memset(g_dev.dp.dpc_regs, 0, sizeof(held));
     g_dev.dp.unread_end = 0;
 }

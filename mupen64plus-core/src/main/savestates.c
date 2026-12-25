@@ -689,7 +689,14 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.dp.dpc_regs[DPC_END_REG]   = GETDATA(curr, uint32_t);
    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = GETDATA(curr, uint32_t);
    const uint32_t cpu_dpc_clock = GETDATA(curr, uint32_t); /* Former padding. */
-   const uint32_t dpc_status = GETDATA(curr, uint32_t);
+   uint32_t dpc_status = GETDATA(curr, uint32_t);
+   /* Lists wait only behind a freeze, and a second one only with its START held
+    * (write_dpc_end). Version 0.4.0 does not know these bits: once it has loaded
+    * such a state, they stay in the ones it saves. */
+   if (!(dpc_status & DPC_STATUS_FREEZE))
+      dpc_status &= ~DPC_STATUS_DMA_BUSY;
+   if ((dpc_status & (DPC_STATUS_FREEZE | DPC_STATUS_START_VALID)) != (DPC_STATUS_FREEZE | DPC_STATUS_START_VALID))
+      dpc_status &= DPC_STATUS_MASK & ~DPC_STATUS_END_VALID;
    g_dev.dp.dpc_regs[DPC_STATUS_REG] = dpc_status & DPC_STATUS_MASK;
    g_dev.dp.unread_end = (dpc_status & ~DPC_STATUS_MASK) >> DPC_UNREAD_END_SHIFT;
    curr += 11; /* Duplicated DPC status flags. */

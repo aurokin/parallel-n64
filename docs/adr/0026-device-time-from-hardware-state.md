@@ -497,6 +497,66 @@ over 44 fields.
   only in its pause menu), South Park Rally, WCW Nitro, Madden NFL 2001 and 2002
   (play keeps its pace). Blues Brothers 2000 has not been measured in play.
 
+## Amendment (2026-12-25): SI time joins the option
+
+`ACCURATE_TIMING_MEMBERS` is now `pi`, `si`, `dp` and `vi` (0x1B). It stayed out
+for Tetris 64, which freezes under `si` alone, and because no console showed that
+games are slowed by it. Both are answered.
+
+**A console shows it.** Body Harvest (USA) starts the next controller read as soon
+as the last one has ended. With an SI that ends almost at once that is about 830
+reads a picture, and each wakes the game's controller thread. Beside the CPU cost
+model every one of them also drives the game's own code out of the instruction
+cache. The landing scene that opens a new game moves by one step a picture, so a
+60 Hz capture of a console (a public one, board NUS-CPU-05-1) can be laid beside a
+run picture by picture. Fields, all at N64 speed:
+
+| Stretch | Console | Flat CPU charge, no `si` | CPU cost model, no `si` | `si`, flat CPU charge | `si` and the CPU cost model |
+|---|---:|---:|---:|---:|---:|
+| Start of the scene to the first sight of the player (151 pictures) | 527 | 521 | 780 | 522 | 551 |
+| From there to the bubble round the player's head (31 pictures) | 94 | 94 | 146 | 94 | 93 |
+
+The events were matched by eye, so each console figure may be off by about 3 fields.
+No duration was changed for it: they are n64-systembench's, as before.
+The CPU cost model must therefore not be used without `si`.
+
+**Openings of five more games beside a console.** Each runs by itself from
+power-on, so a 60 Hz capture of a console can be laid beside a run without input.
+Fields a picture at N64 speed:
+
+| Scene | Pictures on the console | Console | `si`, flat CPU charge | `si` and the CPU cost model |
+|---|---:|---:|---:|---:|
+| Conker's Bad Fur Day, N64 logo scene | 599 | 2.72 | 4.68 | 2.64 |
+| Conker's Bad Fur Day, the first 213 pictures after it | 213 | 5.29 | 5.05 | 5.11 |
+| Diddy Kong Racing (Japan), first race | 497 | 2.97 | 2.60 | 2.99 |
+| Diddy Kong Racing (Japan), second race | 148 | 4.01 | 3.14 | 3.44 |
+| Banjo-Tooie, path scenes | 782 | 2.81 | 2.49 | 2.91 |
+| Banjo-Tooie, the scene after them | 482 | 2.75 | 2.43 | 2.90 |
+| Banjo-Kazooie, title scene | 631 | 2.49 | 2.24 | 2.60 |
+| Banjo-Kazooie, concert | 1,318 | 3.04 | 3.06 | 3.16 |
+| Majora's Mask, night scene | 505 | 3.01 | 3.00 | 3.17 |
+
+- **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
+  Majora's night scene and Body Harvest's first stretch, 4 to 5% too slow. They run just
+  inside a field boundary on the console, so a small excess shows as a whole field.
+- **Still too fast with it:** Diddy Kong Racing's second race, by 14%.
+- **Conker's logo scene is faster with the model** because the flat charge there is the
+  per-cartridge `CountPerOp` 3, 6 PClock for every instruction. The model charges 3.5 on
+  average in that scene. 1.11 million instructions a picture at 6 PClock are 4.3 fields.
+- **Limits:** one capture of one console a game. Scenes were matched by their cuts and
+  picture counts, not picture by picture, and a new picture in a capture is a frame in
+  which more than 0.2% of the pixels change. Banjo-Kazooie's revision in the capture is
+  not known. Sections of ours can be a few pictures longer or shorter.
+- **Not decided by the CPU:** GoldenEye 007's blood after the gun barrel (console 15 a
+  second, 30 here) and Extreme-G (console 17 to 30, 30 here), the same with and without
+  the model. Ocarina of Time's title keeps 3 fields a picture everywhere.
+
+**Tetris 64** (Japan) runs with the whole option on: six sequences of presses, 4,800
+fields each, with as many pictures as without `si`. Its race between the SI's reply and
+a graphics task has a margin of 2 ms now ([ISSUE_LOG.md](../ISSUE_LOG.md)).
+
+`ai` stays out. The EEPROM's own busy time after a write is still not modelled.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

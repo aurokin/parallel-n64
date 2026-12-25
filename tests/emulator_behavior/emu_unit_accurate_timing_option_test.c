@@ -27,7 +27,7 @@ static int same(struct device_time_switches a, struct device_time_switches b)
       a.pi_implied == b.pi_implied && a.pi_refused == b.pi_refused && a.accurate == b.accurate;
 }
 
-/* PARALLEL_N64_DEVICE_TIME with "pi", "dp" and "vi" added, as a user of the variable
+/* PARALLEL_N64_DEVICE_TIME with "pi", "si", "dp" and "vi" added, as a user of the variable
  * would write it: unchanged when it already names them ("1" and "all" are
  * whole values and cannot take a list). */
 static const char *with_option_members(const char *device_time, char *buffer, size_t size)
@@ -35,8 +35,8 @@ static const char *with_option_members(const char *device_time, char *buffer, si
    if ((device_time_members(device_time) & ACCURATE_TIMING_MEMBERS) == ACCURATE_TIMING_MEMBERS)
       return device_time;
    if (!device_time || !*device_time)
-      return "pi,dp,vi";
-   snprintf(buffer, size, "%s,pi,dp,vi", device_time);
+      return "pi,si,dp,vi";
+   snprintf(buffer, size, "%s,pi,si,dp,vi", device_time);
    return buffer;
 }
 
@@ -53,8 +53,8 @@ int main(void)
    assert(!accurate_timing_enabled("enabled "));
    assert(accurate_timing_enabled("enabled"));
 
-   /* The documented set: PI, RDP and VI device time, the slice and stalls, nothing else. */
-   assert(ACCURATE_TIMING_MEMBERS == (DEVICE_TIME_PI | DEVICE_TIME_DP | DEVICE_TIME_VI));
+   /* The documented set: PI, SI, RDP and VI device time, the slice and stalls, nothing else. */
+   assert(ACCURATE_TIMING_MEMBERS == (DEVICE_TIME_PI | DEVICE_TIME_SI | DEVICE_TIME_DP | DEVICE_TIME_VI));
    on = accurate_timing_switches(1, NULL, NULL, NULL);
    assert(on.members == ACCURATE_TIMING_MEMBERS && on.timeslice == 1 && on.stalls == 1);
    assert(on.accurate == 1 && on.pi_implied == 1 && on.pi_refused == 0);
@@ -85,8 +85,8 @@ int main(void)
          }
 
    /* The variables still add a member the option does not carry. */
-   on = accurate_timing_switches(1, "si", NULL, NULL);
-   assert(on.members == (ACCURATE_TIMING_MEMBERS | DEVICE_TIME_SI));
+   on = accurate_timing_switches(1, "ai", NULL, NULL);
+   assert(on.members == (ACCURATE_TIMING_MEMBERS | DEVICE_TIME_AI));
    /* ... and cannot take the RSP timing away. */
    on = accurate_timing_switches(1, NULL, "0", "0");
    assert(on.timeslice == 1 && on.stalls == 1 && on.pi_refused == 1);

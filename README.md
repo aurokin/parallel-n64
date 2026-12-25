@@ -80,11 +80,10 @@ a crash or a power cut loses everything since the game was started. Set
   about twice the CPU work, so heavy games may drop frames on slower devices,
   and a restart of the game.
   - These take about the time they took on the console: cartridge transfers (PI),
-    the graphics and audio processor's run time and stalls (RSP) and the length
-    of a video field (VI). Drawing time (RDP) is an estimate.
+    reading the controllers and EEPROM saves (SI), the graphics and audio
+    processor's run time and stalls (RSP) and the length of a video field (VI). Drawing time (RDP) is an estimate.
   - Not timed yet: what each CPU instruction and memory access really costs (every
-    instruction counts as the same time), the controllers (SI) and audio output
-    (AI). These use simple fixed or calculated times.
+    instruction counts as the same time) and audio output (AI). These use simple fixed or calculated times.
 
 ## Current Capabilities
 

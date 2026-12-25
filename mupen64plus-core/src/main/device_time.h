@@ -143,10 +143,10 @@ static inline struct device_time_switches device_time_switches(
  * default and read once at content load. It is a user option, not a
  * development switch (ADR-0026's 2026-12-16 amendment), and turns on
  * ACCURATE_TIMING_MEMBERS through the same rule as the environment: PI device
- * time with the RSP time slice and its stall timing, RDP time, and VI time.
- * The si and ai members are not in it: Tetris 64 freezes under si, ai has no
- * evidence yet, and the option must not knowingly break a title. */
-#define ACCURATE_TIMING_MEMBERS (DEVICE_TIME_PI | DEVICE_TIME_DP | DEVICE_TIME_VI)
+ * time with the RSP time slice and its stall timing, RDP time, VI time and SI
+ * time. Tetris 64 needs the first three beside si, which it freezes under
+ * alone. The ai member is not in it: it has no evidence yet. */
+#define ACCURATE_TIMING_MEMBERS (DEVICE_TIME_PI | DEVICE_TIME_SI | DEVICE_TIME_DP | DEVICE_TIME_VI)
 
 /* The option's value as the frontend reports it: on only for "enabled". */
 static inline int accurate_timing_enabled(const char *value)

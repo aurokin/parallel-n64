@@ -381,7 +381,7 @@ int main(void)
                 ;
             other[at + 12] = (unsigned char)(DEVICE_TIME_PI | DEVICE_TIME_DP);
             assert(load_warnings(other, idle_size, 1) == 1);
-            assert(strstr(last_warning, "members 0x11, loaded with members 0x19") != NULL);
+            assert(strstr(last_warning, "members 0x11, loaded with members 0x1b") != NULL);
             assert(last_player_text == NULL);
             free(other);
         }
@@ -389,7 +389,7 @@ int main(void)
         free(before_option);
 
         assert(g_dev.sp.timeslice && g_dev.sp.stalls && g_dev.pi.device_time);
-        assert(!g_dev.si.device_time && !g_dev.ai.device_time && g_dev.vi.device_time);
+        assert(g_dev.si.device_time && !g_dev.ai.device_time && g_dev.vi.device_time);
         g_dev.sp.active = 1;
         g_dev.sp.phase = 3;
         g_dev.sp.last_count = cp0[CP0_COUNT_REG] - 11;

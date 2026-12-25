@@ -393,6 +393,32 @@ static void check_unacknowledged_dp_interrupt(void)
     }
 }
 
+/* The renderer reads a list without a Sync Full. */
+static void read_list_no_sync(void)
+{
+    g_dev.dp.dpc_regs[DPC_CURRENT_REG] = g_dev.dp.dpc_regs[DPC_END_REG];
+}
+
+/* With RDP time and slices, a list the CPU starts leaves an older picture's DP
+ * interrupt up, and the running task's deadline where it is. */
+static void check_older_dp_interrupt_in_slices(void)
+{
+    reset();
+    init_rdp(&g_dev.dp, &g_dev.r4300, &g_dev.sp, &g_dev.ri);
+    gfx.processRDPList = read_list_no_sync;
+    ROM_PARAMS.rdp_field_floor = 1;
+    g_dev.dp.device_time = 1;
+    task = INCOMPLETE;
+    start_graphics(1, 0);
+    assert(get_event(RDP_FLOOR_INT) == 100 + FIELD);
+    g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
+    write_dpc_regs(&g_dev.dp, 0x0, 0x100, UINT32_MAX);
+    write_dpc_regs(&g_dev.dp, 0x4, 0x200, UINT32_MAX);
+    assert(g_dev.dp.dpc_regs[DPC_CURRENT_REG] == 0x200);
+    assert(dp_raised() && !has_interrupt_event(DP_INT));
+    assert(get_event(RDP_FLOOR_INT) == 100 + FIELD);
+}
+
 /* When a graphics task's DP interrupt comes, with and without the title-wide
  * minimum of one video field (ROM_PARAMS.rdp_field_floor). */
 static void check_field_floor(void)
@@ -483,6 +509,7 @@ int main(void)
 {
     check_field_floor();
     check_unacknowledged_dp_interrupt();
+    check_older_dp_interrupt_in_slices();
 
     reset();
     assert(!has_interrupt_event(PI_INT));

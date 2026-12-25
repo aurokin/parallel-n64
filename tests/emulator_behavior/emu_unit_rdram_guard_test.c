@@ -36,7 +36,27 @@ static void wait_for(uint64_t timeline)
    completed = timeline;
 }
 
-static const struct rdram_guard_renderer renderer = { drain, reached, wait_for };
+/* Marks were dropped: what had completed by then, and whether [0x200000, +8)
+ * was still marked. */
+static unsigned releases;
+static uint64_t completed_at_release;
+static int marked_at_release;
+
+static void released(void)
+{
+   ++releases;
+   completed_at_release = completed;
+   marked_at_release = rdram_guard_overlaps(0x200000, 8);
+}
+
+static unsigned finishes;
+
+static void finish_commands(void)
+{
+   ++finishes;
+}
+
+static const struct rdram_guard_renderer renderer = { drain, reached, wait_for, released, finish_commands };
 
 static void router(unsigned bank, int loads, int guarded)
 {
@@ -232,6 +252,59 @@ static void test_epochs(void)
    CHECK(rdram_guard_generation() != generation && !rdram_guard_pending() && waits == 2);
 }
 
+/* The renderer hears that marks were dropped once their work has completed
+ * and before the access that conflicted with them goes ahead (the check has
+ * not returned). */
+static void test_released(void)
+{
+   reset();
+   releases = 0;
+   rdram_guard_drain();
+   rdram_guard_retire();
+   rdram_guard_close_epoch(5);
+   CHECK(releases == 0); /* nothing was marked */
+
+   rdram_guard_mark(0x200000, 8);
+   rdram_guard_close_epoch(10);
+   rdram_guard_mark(0x300000, 8);
+   rdram_guard_before_dma(0x400000, 8);
+   CHECK(releases == 0);
+   rdram_guard_before_dma(0x200000, 8);
+   CHECK(releases == 1 && completed_at_release == 10 && !marked_at_release);
+
+   /* The next SyncFull drops an older closed set. */
+   rdram_guard_close_epoch(20);
+   rdram_guard_mark(0x200000, 8);
+   rdram_guard_close_epoch(30);
+   CHECK(releases == 2 && completed_at_release == 20);
+
+   /* So do a conflict with the open set and turning the guard off. */
+   rdram_guard_mark(0x500000, 8);
+   rdram_guard_before_dma(0x500000, 8);
+   CHECK(releases > 2 && !rdram_guard_pending());
+   releases = 0;
+   rdram_guard_mark(0x500000, 8);
+   rdram_guard_set_enabled(0);
+   CHECK(releases == 1);
+   rdram_guard_set_enabled(1);
+}
+
+/* A frontend with the RDRAM pointer waits for the commands, not for a drain.
+ * The marks stay, and nothing may count on them any more. */
+static void test_frontend(void)
+{
+   reset();
+   finishes = releases = 0;
+   rdram_guard_before_frontend();
+   CHECK(finishes == 0 && releases == 0); /* nothing was marked */
+   rdram_guard_mark(0x200000, 8);
+   rdram_guard_before_frontend();
+   CHECK(finishes == 1 && releases == 1 && drains == 0);
+   CHECK(rdram_guard_overlaps(0x200000, 8));
+   rdram_guard_before_dma(0x200000, 8);
+   CHECK(drains == 1);
+}
+
 static void test_cpu_store(void)
 {
    uint8_t *bytes = (uint8_t *)ram;
@@ -333,6 +406,8 @@ int main(void)
    test_cpu_store();
    test_reads();
    test_epochs();
+   test_released();
+   test_frontend();
    test_wait_causes();
 
    printf("%s\n", failures ? "FAILED" : "ok");

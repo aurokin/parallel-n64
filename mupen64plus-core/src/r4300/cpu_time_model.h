@@ -1,12 +1,12 @@
 /* VR4300 cost model: how many PClock cycles each instruction takes.
  *
- * DEVELOPMENT SWITCH, not an option. With PARALLEL_N64_CPU_TIME set at
- * content load the model drives COP0 Count: every instruction is charged its
- * modelled cost (one cycle, plus cache line fills, uncached bus accesses, the
- * write buffer, interlocks, multi-cycle instructions, exception entry) in
- * place of the flat CountPerOp charge and its per-cartridge table. Unset, the
- * core charges as it always has and none of this state exists in a
- * savestate.
+ * On with the accurate-timing option ("N64 speed"), or with
+ * PARALLEL_N64_CPU_TIME set, both read at content load: the model then drives
+ * COP0 Count. Every instruction is charged its modelled cost (one cycle, plus
+ * cache line fills, uncached bus accesses, the write buffer, interlocks,
+ * multi-cycle instructions, exception entry) in place of the flat CountPerOp
+ * charge and its per-cartridge table. Off, the core charges as it always has
+ * and none of this state exists in a savestate.
  *
  * What is modelled and the evidence for each number:
  * docs/CPU_TIMING_INSTRUMENT.md. Cache tags are kept, never cache contents.
@@ -128,6 +128,13 @@ extern int cpu_time_active;
  * the switch is then off, never on with some other values. */
 int cpu_time_configure(const char *setting, char *error, size_t error_size);
 
+/* The setting to configure with: the variable's value, or "1" where the
+ * accurate-timing option asks for the model and the variable does not name
+ * values. A host without a compiled block JIT (Android) keeps its engine and
+ * the flat charge under the option: only the interpreter could charge the
+ * model there, which is too slow to play on. */
+const char *cpu_time_resolve(const char *variable, int option);
+
 /* The parameter values in use as "name=value name=value ...", and a 32-bit
  * digest of them (the one a savestate records). */
 void cpu_time_describe(char *out, size_t size);
@@ -195,6 +202,26 @@ void cpu_time_log_session(void);
 void cpu_time_instruction(uint32_t pc, uint32_t op);
 void cpu_time_exception(void);
 void cpu_time_idle_skip(uint32_t count);
+
+/* Time the CPU spent on work the core does not run, charged to no
+ * instruction. Only while cpu_time_driving. */
+void cpu_time_pass(uint64_t pclock);
+
+/* A turn of a loop that idle_yield.c wants to multiply; only while
+ * cpu_time_driving, and between whole instructions.
+ *
+ * cpu_time_turn_end fills in what passed since cpu_time_turn_begin, and
+ * returns nonzero when the next turn has to cost the same: the model is as it
+ * was, but for the time, and nothing asked the bus, where a wait depends on
+ * the time. cpu_time_turns_run then runs `turns` more, all but their effect
+ * on Count. */
+struct cpu_time_turn
+{
+   uint64_t pclock, instructions;
+};
+void cpu_time_turn_begin(void);
+int cpu_time_turn_end(struct cpu_time_turn *turn);
+void cpu_time_turns_run(const struct cpu_time_turn *turn, uint64_t turns);
 
 /* The interpreter's idle loop (a branch to itself over a NOP) under the
  * model, from one event check to the next: from the check that found Count at

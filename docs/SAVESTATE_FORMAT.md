@@ -51,7 +51,7 @@ trailer reading is bounded by the state's size, so this is safe.
    `PRSI`, `PRVT`, `PRAI` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
    time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
-   and `PRRB` while the CPU time development switch is on, `PRTP` with a cartridge in the
+   and `PRRB` while the CPU cost model is on, `PRTP` with a cartridge in the
    Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size, Transfer Pak, 64DD) has the same size, and
@@ -99,6 +99,7 @@ The body's word for register 1, Random, also holds where its countdown is:
 | 15:8 | how long it has been there: Count ticks, below the ticks an instruction is charged |
 | 23:16 | after a write to Wired, how long until Random restarts at 31, in Count ticks; 0 otherwise |
 | 29:24 | with 23:16 not 0, the Wired from before that write, which the countdown follows until then |
+| 30 | an instruction is charged half a Count tick (GoldenEye 007, Quake II and Gauntlet Legends at full speed), and one half is not in Count yet; 0 otherwise |
 
 With the CPU time switch on, the unit is instructions in place of Count ticks.
 Older states hold the last value the program read, or 31, and a load goes on
@@ -415,9 +416,9 @@ A state without `PRDC` loads with nothing pending.
 
 ## `PRCT` version 1: the CPU cost model
 
-Written only while the CPU time development switch is on
-(`PARALLEL_N64_CPU_TIME`, [CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)),
-as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
+Written only while the CPU cost model is on, by the accurate-timing option or
+the switch `PARALLEL_N64_CPU_TIME`
+([CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)), as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
 decides how many cycles each instruction takes. 4,688 payload bytes, 4,700
 with the header; integers are little-endian.
 
@@ -454,7 +455,7 @@ constant for the session.
 
 ## `PRRB` version 1: the CPU on the RDRAM bus
 
-Written after `PRCT`, only with the CPU time development switch on
+Written after `PRCT`, only with the CPU cost model on
 (`ri/rdram_bus.h`): payload length 56, little-endian. Two `i64` in master clock
 units from now, both 0 when no RSP DMA has the bus: where its packets are counted
 from, and its end. Then `u32` the DMA's RDRAM address, `u32` a half PClock left

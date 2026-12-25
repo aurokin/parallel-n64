@@ -1063,6 +1063,11 @@ RdramWriteLog::Overlap Renderer::query_rdram_writes(uint32_t begin, uint32_t end
 	return rdram_writes.query(begin, end, since);
 }
 
+bool Renderer::rdram_writes_landed(uint64_t tag) const
+{
+	return processor.timeline_reached(tag);
+}
+
 void Renderer::retire_rdram_writes()
 {
 	std::lock_guard<std::mutex> holder{rdram_writes_lock};
@@ -3048,6 +3053,13 @@ void Renderer::enqueue_fence_wait(Vulkan::Fence fence)
 	active_submissions.fetch_add(1, std::memory_order_relaxed);
 	processor.enqueue_coherency_operation(std::move(op));
 	last_submit_ns = Util::get_current_time_nsecs();
+}
+
+void Renderer::order_timeline_after(Vulkan::Fence fence)
+{
+	CoherencyOperation op;
+	op.fence = std::move(fence);
+	processor.enqueue_coherency_operation(std::move(op));
 }
 
 void Renderer::submit_to_queue()

@@ -433,7 +433,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
    ROM_PARAMS.fixedaudiopos = DEFAULT_FIXED_AUDIO_POS;
    ROM_PARAMS.audiosignal = DEFAULT_AUDIO_SIGNAL;
    ROM_PARAMS.rdp_field_floor = 0;
-   ROM_PARAMS.full_speed_count_per_op = 0;
+   ROM_PARAMS.full_speed_half_counts = 0;
 
    memcpy(ROM_PARAMS.headername, ROM_HEADER.Name, 20);
    ROM_PARAMS.headername[20] = '\0';
@@ -602,7 +602,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
    {
       if (!strcmp(lut_full_speed_cpop_id[i].id, cart_id))
       {
-         ROM_PARAMS.full_speed_count_per_op = lut_full_speed_cpop_id[i].cpop;
+         ROM_PARAMS.full_speed_half_counts = lut_full_speed_cpop_id[i].cpop;
          break;
       }
    }

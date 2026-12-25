@@ -28,6 +28,14 @@
 #define RDRAM_BUS_REFRESH       52u /* RI_REFRESH as libultra sets it */
 #define RDRAM_BUS_RDP           13u /* the wait beside an RDP that does nothing but move data */
 
+/* How long an access of the CPU keeps the bus from the RDP, in 1/256 RCP cycle
+ * (rdp_time_held): what Accu64's CRP1 lost for each, over the part of its
+ * drawing that waits for the bus. A word is taken to cost what the smaller line
+ * does, and a word written what a line written back does. */
+#define RDRAM_BUS_HELD_ILINE  4820u /* 18.8 cycles, 32 bytes read */
+#define RDRAM_BUS_HELD_READ   4650u /* 18.2 cycles, 16 bytes read */
+#define RDRAM_BUS_HELD_WRITE   790u /* 3.1 cycles, 16 bytes written after a read */
+
 struct rdram_bus
 {
    mclock_t sp_from;      /* start of the packet that is counted from */

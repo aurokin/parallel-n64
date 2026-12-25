@@ -3,6 +3,10 @@
 
 #include <string.h>
 
+#ifdef RDRAM_GUARD_TRAP
+#include "rdram_guard_trap.h"
+#endif
+
 #ifdef MSB_FIRST
 #define GUARD_S8 0
 #define GUARD_S16 0
@@ -43,15 +47,22 @@ static unsigned open_set;
 static uint8_t bank_any[RDRAM_GUARD_BANKS], bank_out[RDRAM_GUARD_BANKS];
 static unsigned output_pages;
 
+static int inside_tasks, epoch_closed;
 static uint32_t generation;
 static const struct rdram_guard_renderer *renderer;
 static rdram_guard_bank_router bank_router;
+static rdram_guard_output_hook output_hook;
 static const uint32_t *rdram_words;
 static struct rdram_guard_stats stats;
 
 void rdram_guard_set_bank_router(rdram_guard_bank_router router)
 {
    bank_router = router;
+}
+
+void rdram_guard_set_output_hook(rdram_guard_output_hook hook)
+{
+   output_hook = hook;
 }
 
 void rdram_guard_set_renderer(const struct rdram_guard_renderer *r)
@@ -71,6 +82,11 @@ void rdram_guard_set_enabled(int on)
    else if (!rdram_guard_on)
       memset(&stats, 0, sizeof(stats)); /* a new session */
    rdram_guard_on = on != 0;
+}
+
+void rdram_guard_set_inside_tasks(int inside)
+{
+   inside_tasks = inside != 0;
 }
 
 uint32_t rdram_guard_generation(void)
@@ -99,6 +115,9 @@ static void update_union(unsigned page)
    if (old == now)
       return;
    rdram_guard_page[page] = now;
+#ifdef RDRAM_GUARD_TRAP
+   rdram_guard_trap_page(page);
+#endif
    if (!old && now)
    {
       if (bank_any[bank]++ == 0)
@@ -144,6 +163,8 @@ static void retire_set(struct mark_set *s)
    }
    s->count = 0;
    update_marked();
+   if (renderer && renderer->released)
+      renderer->released();
 }
 
 static int reached(uint64_t timeline)
@@ -191,6 +212,22 @@ void rdram_guard_drain_for(enum rdram_guard_cause cause)
    rdram_guard_retire();
 }
 
+void rdram_guard_before_frontend(void)
+{
+   if (!rdram_guard_pending())
+      return;
+   if (!renderer || !renderer->finish_commands)
+   {
+      rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
+      return;
+   }
+   ++stats.waits[RDRAM_GUARD_CAUSE_FRONTEND];
+   renderer->finish_commands();
+   /* The frontend's writes do not ask: nothing may count on the marks. */
+   if (renderer->released)
+      renderer->released();
+}
+
 void rdram_guard_close_epoch(uint64_t timeline)
 {
    complete_closed(RDRAM_GUARD_CAUSE_EPOCH_LIMIT);
@@ -200,6 +237,7 @@ void rdram_guard_close_epoch(uint64_t timeline)
       open_set ^= 1;
    }
    ++generation;
+   epoch_closed = 1;
 }
 
 void rdram_guard_route_all(int on)
@@ -271,7 +309,11 @@ static int mark_run(uint32_t start, uint32_t end)
    uint32_t page;
    set_bits(marking_set->any, start, end);
    if (marking_kind & RDRAM_GUARD_PAGE_OUTPUT)
+   {
       set_bits(marking_set->out, start, end);
+      if (output_hook)
+         output_hook(start << 3, (end - start) << 3);
+   }
    for (page = start / DW_PER_PAGE; page <= (end - 1) / DW_PER_PAGE; ++page)
       mark_page(page);
    return 0;
@@ -366,12 +408,25 @@ static enum rdram_guard_cause write_cause(uint32_t address, uint32_t length)
       RDRAM_GUARD_CAUSE_OUTPUT_WRITE : RDRAM_GUARD_CAUSE_INPUT_WRITE;
 }
 
+#ifdef RDRAM_GUARD_TRAP
+int rdram_guard_trap_conflict(uint32_t address, int store)
+{
+   const uint32_t dw = address >> 3;
+   const uint64_t bit = UINT64_C(1) << (dw & 63);
+   return ((store ? OPEN->any[dw >> 6] | CLOSED->any[dw >> 6] : OPEN->out[dw >> 6] | CLOSED->out[dw >> 6]) & bit) != 0;
+}
+#endif
+
 /* ---- DMA and other direct accesses ---- */
 
 void rdram_guard_before_dma(uint32_t address, uint32_t length)
 {
    if (!rdram_guard_pending())
       return;
+#ifdef RDRAM_GUARD_TRAP
+   if (rdram_guard_trap_broken())
+      return;
+#endif
    ++stats.dma_checks;
    {
       const int in_open = set_overlaps(OPEN, 0, address, length);
@@ -388,6 +443,15 @@ void rdram_guard_before_dma_read(uint32_t address, uint32_t length)
    ++stats.dma_checks;
    resolve(set_overlaps(OPEN, 1, address, length), set_overlaps(CLOSED, 1, address, length),
          RDRAM_GUARD_CAUSE_OUTPUT_READ);
+}
+
+void rdram_guard_before_renderer_read(uint32_t address, uint32_t length)
+{
+   if (!output_pages)
+      return;
+   ++stats.dma_checks;
+   if (set_overlaps(CLOSED, 1, address, length))
+      complete_closed(RDRAM_GUARD_CAUSE_OUTPUT_READ);
 }
 
 /* ---- CPU accesses (from the guarded bank handlers) ---- */
@@ -425,13 +489,22 @@ void rdram_guard_before_cpu_store(uint32_t address, unsigned size, uint64_t valu
    dw = address >> 3;
    word = dw >> 6;
    bit = UINT64_C(1) << (dw & 63);
+#ifdef RDRAM_GUARD_TRAP
+   if (rdram_guard_trap_broken())
+      return;
+#endif
    ++stats.cpu_checks;
    if (!((OPEN->any[word] | CLOSED->any[word]) & bit))
       return;
    /* Output pages may be changing under the comparison. */
    if (!(rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
          && !store_changes_memory(address, size, value))
+   {
+#ifdef RDRAM_GUARD_TRAP
+      rdram_guard_trap_allow_store(address);
+#endif
       return;
+   }
    resolve((OPEN->any[word] & bit) != 0, (CLOSED->any[word] & bit) != 0,
          ((OPEN->out[word] | CLOSED->out[word]) & bit) ?
          RDRAM_GUARD_CAUSE_OUTPUT_WRITE : RDRAM_GUARD_CAUSE_INPUT_WRITE);
@@ -456,12 +529,23 @@ void rdram_guard_before_cpu_load(uint32_t address, unsigned size)
 extern int r4300emu;
 #endif
 
+int rdram_guard_holds_cpu_writes(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == 2 /* CORE_DYNAREC */)
+      return 0;
+#endif
+   return rdram_guard_on;
+}
+
 void rdram_guard_end_ingest(void)
 {
 #ifdef NEW_DYNAREC
    /* The ARM recompilers access RDRAM inline without consulting the bank
-    * handlers, so complete the accepted work before the CPU resumes. */
-   if (r4300emu == 2 /* CORE_DYNAREC */)
+    * handlers, so complete the accepted work before the CPU resumes: at every
+    * range while the CPU runs inside an RSP task, else at each SyncFull. */
+   if (r4300emu == 2 /* CORE_DYNAREC */ && (inside_tasks || epoch_closed))
       rdram_guard_drain();
 #endif
+   epoch_closed = 0;
 }

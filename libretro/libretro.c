@@ -32,6 +32,9 @@
 #include "dd/dd_rom.h"
 #include "pi/pi_controller.h"
 #include "ri/rdram_guard.h"
+#ifdef RDRAM_GUARD_TRAP
+#include "ri/rdram_guard_trap.h"
+#endif
 #include "si/pif.h"
 #include "libretro_memory.h"
 #include "core_options.h"
@@ -1264,8 +1267,9 @@ static void report_savestate_warning(const char *log, const char *player)
  * core option and the development switches; see main/device_time.h.
  * Pipeline stall timing comes with the time slice; PARALLEL_N64_RSP_STALLS=0
  * keeps one clock per instruction, for comparing the two. PI device time,
- * which the option turns on, forces both on. */
-static void apply_machine_time_switches(void)
+ * which the option turns on, forces both on. Returns nonzero when the option
+ * asks for the CPU cost model. */
+static int apply_machine_time_switches(void)
 {
    struct retro_variable option = { "parallel-n64-accurate-timing", NULL };
    const char *device_time = getenv("PARALLEL_N64_DEVICE_TIME");
@@ -1278,7 +1282,7 @@ static void apply_machine_time_switches(void)
    machine_time_apply(&g_dev, &sw);
    savestate_warning = report_savestate_warning;
    if (!log_cb)
-      return;
+      return sw.cpu_time;
    /* The option's line names everything it resolved to; the development
     * switch's line keeps its meaning (members the variable named). */
    if (sw.accurate)
@@ -1292,31 +1296,36 @@ static void apply_machine_time_switches(void)
             "PARALLEL_N64_RSP_TIMESLICE or PARALLEL_N64_RSP_STALLS off, both stay enabled.\n");
    else if (sw.pi_implied)
       log_cb(RETRO_LOG_INFO, "Device time: pi implies RSP time slice and stalls; enabled.\n");
+   return sw.cpu_time;
 }
 
-/* Development switch for the CPU cost model, read once at content load; see
+/* The CPU cost model, on with the accurate-timing option or its own
+ * development switch, read once at content load; see
  * r4300/cpu_time_model.h for the setting's syntax. The log line states every
  * parameter value the run uses. PARALLEL_N64_CPU_BUS=0 leaves the waits for
  * the RDRAM bus out (ri/rdram_bus.h). A setting that cannot be read leaves the
  * switch off and says so: a run then never uses values other than the ones
  * it logged. */
-static void apply_cpu_time_switch(void)
+static void apply_cpu_time_switch(int option)
 {
    const char *bus = getenv("PARALLEL_N64_CPU_BUS");
+   const char *variable = getenv("PARALLEL_N64_CPU_TIME");
+   const char *setting = cpu_time_resolve(variable, option);
+   const char *source = setting == variable ? "CPU time (development switch)" : "Accurate timing (core option): CPU time";
    char text[1024];
 
    rdram_bus_wanted = !bus || strcmp(bus, "0") != 0;
-   if (!cpu_time_configure(getenv("PARALLEL_N64_CPU_TIME"), text, sizeof(text)))
+   if (!cpu_time_configure(setting, text, sizeof(text)))
    {
       if (log_cb)
-         log_cb(RETRO_LOG_ERROR, "CPU time (development switch): %s; the switch stays off.\n", text);
+         log_cb(RETRO_LOG_ERROR, "%s: %s; the switch stays off.\n", source, text);
       return;
    }
    if (!cpu_time_settings.requested || !log_cb)
       return;
    cpu_time_describe(text, sizeof(text));
-   log_cb(RETRO_LOG_INFO, "CPU time (development switch): model on, parameters %08x: %s.\n",
-         (unsigned)cpu_time_parameter_digest(), text);
+   log_cb(RETRO_LOG_INFO, "%s: model on, parameters %08x: %s.\n",
+         source, (unsigned)cpu_time_parameter_digest(), text);
 }
 
 /* The largest image anything can address: the cartridge's PI domain. */
@@ -1400,11 +1409,21 @@ bool retro_load_game(const struct retro_game_info *game)
    first_context_reset = true;
    core_settings_set_defaults();
    core_settings_autoselect_rsp_plugin();
-   apply_machine_time_switches();
-   apply_cpu_time_switch();
-   /* Only the budgeted RSP lets the CPU run while accepted RDP work is still
-    * outstanding, so only it needs RDRAM writes ordered against that work. */
-   rdram_guard_set_enabled(g_dev.sp.timeslice);
+   apply_cpu_time_switch(apply_machine_time_switches());
+   {
+      /* The guard lets the CPU run one SyncFull ahead of the GPU. The time
+       * slice needs it. PARALLEL_N64_RDRAM_GUARD=0 turns it off otherwise
+       * (development): SyncFull then waits for the renderer. */
+      const char *guard = getenv("PARALLEL_N64_RDRAM_GUARD");
+      const bool on = g_dev.sp.timeslice || !guard || !*guard || strtol(guard, NULL, 0) > 0;
+
+      rdram_guard_set_inside_tasks(g_dev.sp.timeslice);
+      rdram_guard_set_enabled(on);
+      if (log_cb)
+         log_cb(RETRO_LOG_INFO, on ?
+               "RDRAM guard: on, the CPU runs up to one SyncFull ahead of the renderer.\n" :
+               "RDRAM guard (development switch): off, SyncFull waits for the renderer.\n");
+   }
    memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
    attach_renderer_state(true);
    content_loaded = true;
@@ -1502,6 +1521,9 @@ void retro_unload_game(void)
              (unsigned long long)guest_faults.fpu_cause[1], (unsigned long long)guest_faults.fpu_cause[0],
              (unsigned long long)guest_faults.address_error, (unsigned long long)guest_faults.reserved_instruction,
              guest_faults.first_pc, guest_faults.first_fcr31);
+#ifdef RDRAM_GUARD_TRAP
+    rdram_guard_trap_report();
+#endif
     rdram_guard_set_enabled(0);
     attach_renderer_state(false);
 }
@@ -1591,9 +1613,9 @@ void retro_run (void)
 
    /* A frontend holding the RDRAM pointer may read or write it between
     * frames without passing the RDRAM guard; complete the outstanding RDP
-    * work before handing control back. */
+    * commands before handing control back. */
    if (frontend_has_rdram)
-      rdram_guard_drain_for(RDRAM_GUARD_CAUSE_FRONTEND);
+      rdram_guard_before_frontend();
 }
 
 void retro_reset (void)
@@ -1606,6 +1628,9 @@ void *retro_get_memory_data(unsigned type)
    switch (type)
    {
    case RETRO_MEMORY_SYSTEM_RAM:
+      /* The frontend may use the pointer before the next retro_run. */
+      if (!frontend_has_rdram)
+         rdram_guard_before_frontend();
       frontend_has_rdram = true;
       return g_rdram;
    case RETRO_MEMORY_SAVE_RAM:   return &saved_memory;

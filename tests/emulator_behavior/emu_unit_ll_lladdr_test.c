@@ -14,6 +14,7 @@ uint32_t *r4300_pc(void) { return &test_pc; }
 
 struct precomp_instr *PC;
 unsigned int llbit;
+unsigned int count_rest;
 int64_t reg[32];
 void init_interrupt(void) {}
 void master_clock_poweron(void) {}

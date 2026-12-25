@@ -41,6 +41,9 @@ No package manager is used. Profiles and prerequisites:
   RSPs, pack on/off, 1x/4x), not a re-recorded golden (ADR-0019, ADR-0025).
 - Hi-res-on regression captures fail on a reference hash change unless
   `--renderer-change` declares it (ADR-0004).
+- Core code that reads or writes RDRAM directly calls the guard first
+  (`mupen64plus-core/src/ri/rdram_guard.h`): the GPU may still be drawing
+  there. A missing call is a rare wrong read that ordinary runs do not show.
 - Never gate on image similarity, exact replacement-hit counts or another
   emulator's game output.
 - Verification is tiered with host-hour caps: commit, landing, deep

@@ -16,6 +16,12 @@ CPUFLAGS  :=
 
 UNAME=$(shell uname -a)
 
+# Test build: reports RDRAM accesses that bypass the RDRAM guard
+# (mupen64plus-core/src/ri/rdram_guard_trap.h).
+ifeq ($(RDRAM_GUARD_TRAP),1)
+   COREFLAGS += -DRDRAM_GUARD_TRAP
+endif
+
 ifeq ($(HAVE_VULKAN_DEBUG),1)
 HAVE_RSP_DUMP=1
 endif

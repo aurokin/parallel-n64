@@ -428,6 +428,17 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
     switch(reg)
     {
        case SP_STATUS_REG:
+          /* A task on the clock ends with "set SIG2, BREAK", two instructions
+           * in a row, and libultra's handler takes an SP interrupt without SIG2
+           * for a breakpoint. osSpTaskLoad clears SIG2 for the next task, and
+           * may do so while the last one ends. On a console the interrupt comes
+           * with the BREAK, so only a store between those two instructions can
+           * lose the signal. Here the RSP catches up in slices, at the latest in
+           * the rsp_sync above, and its interrupt waits for the next branch. */
+          if (sp->timeslice &&
+              (sp->r4300->mi.regs[MI_INTR_REG] & sp->r4300->mi.regs[MI_INTR_MASK_REG] & MI_INTR_SP) &&
+              take_interrupt_before_store())
+             return 0;
           update_sp_status(sp, value & mask);
        case SP_DMA_FULL_REG:
        case SP_DMA_BUSY_REG:
@@ -629,6 +640,7 @@ static void pass_failed_console_test(struct rsp_core* sp)
         memcmp(&sp->mem[PASSED], choice_and_trap, sizeof choice_and_trap) != 0)
         return;
 
+    rdram_guard_before_dma_read(boot, 8);
     if (stored[0] == sp->mem[ENTRY] && stored[1] == sp->mem[ENTRY + 1])
     {
         rsp_before_dram_write(boot, 8);
@@ -670,10 +682,14 @@ static void resume_with_saved_microcode(struct rsp_core* sp)
     if (!(sp->mem[FLAGS] & OS_TASK_YIELDED) || sp->mem[YIELD_SIZE] != 0xc00 ||
         sp->mem[UCODE_DATA] != sp->mem[YIELD_DATA] || area > 0x800000 - 0xc00)
         return;
+    rdram_guard_before_dma_read(area + 0xbfc, 4);
     saved = dram[(area + 0xbfc) / 4];
     if ((saved & 0xff800007) != 0 || saved == ucode || saved > 0x800000 - 0x1000 ||
-        ucode > 0x800000 - 0x1000 ||
-        memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
+        ucode > 0x800000 - 0x1000)
+        return;
+    rdram_guard_before_dma_read(ucode + SWITCH, sizeof switch_code);
+    rdram_guard_before_dma_read(saved + SWITCH, sizeof switch_code);
+    if (memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
         memcmp(&dram[(saved + SWITCH) / 4], switch_code, sizeof switch_code) != 0)
         return;
     sp->mem[UCODE] = saved;

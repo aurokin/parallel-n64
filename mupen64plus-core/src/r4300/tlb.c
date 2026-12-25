@@ -32,6 +32,7 @@
 #include "r4300.h"
 #include "r4300_core.h"
 #include "recomp.h"
+#include "ri/rdram_guard.h"
 
 #define XXH_INLINE_ALL
 #include "../../../mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/xxhash.h"
@@ -241,6 +242,7 @@ static void tlb_pages_unmapping(unsigned int idx)
          if (!invalid_code[i])
          {
             blocks[i]->code_frame = tlb_LUT_r[i];
+            rdram_guard_before_dma_read(tlb_LUT_r[i] & 0x7FF000, 0x1000);
             blocks[i]->code_hash = XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4], 0x1000);
             invalid_code[i] = 1;
          }
@@ -266,6 +268,7 @@ static void tlb_pages_mapped(unsigned int idx)
       {
          if(tlb_LUT_r[i] && blocks[i] && blocks[i]->code_hash && blocks[i]->code_frame == tlb_LUT_r[i])
          {
+            rdram_guard_before_dma_read(tlb_LUT_r[i] & 0x7FF000, 0x1000);
             if(blocks[i]->code_hash == XXH3_64bits((const void*)&g_dev.ri.rdram.dram[(tlb_LUT_r[i]&0x7FF000)/4],0x1000))
                invalid_code[i] = 0;
          }

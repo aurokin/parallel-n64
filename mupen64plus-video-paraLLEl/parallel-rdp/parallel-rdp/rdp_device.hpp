@@ -204,6 +204,8 @@ public:
 	bool prepare_live_hires() { return renderer.prepare_hires_pipeline(true); }
 	void apply_hires_packages(HiresPackages packages, unsigned budget_mb);
 	const HiresPackStatus &get_hires_pack_status() const { return hires_pack_status; }
+	// See HiresReplacement::set_host_read_hook. Set it before commands run.
+	void set_hires_host_read_hook(HiresReplacement::HostReadHook hook) { renderer.get_hires().set_host_read_hook(hook); }
 	const HiresResidencyStatus &get_hires_residency_status() const { return renderer.get_hires().residency_status(); }
 	void set_hires_filter(unsigned mode);
 	// Drains queued work, then hands the renderer the dump sink (or nullptr).
@@ -234,6 +236,12 @@ public:
 	void set_vi_register(VIRegister reg, uint32_t value);
 
 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts = {});
+	// The RDRAM the next scanout reads with the VI registers set so far. The
+	// offset may lie before RDRAM (huge, unsigned); the reads wrap.
+	void scanout_memory_range(unsigned &offset, unsigned &length) const { vi.scanout_memory_range(offset, length); }
+	// VideoInterface::hold_scanout_memory and release_scanout_memory.
+	void hold_scanout_memory(unsigned offset, unsigned length) { vi.hold_scanout_memory(offset, length); }
+	void release_scanout_memory() { vi.release_scanout_memory(); }
 	void scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height, const ScanoutOptions &opts = {});
 	void scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
 

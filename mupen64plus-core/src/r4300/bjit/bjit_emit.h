@@ -7,6 +7,8 @@
 
 #include <stdint.h>
 
+#include "r4300/cpu_time_private.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -46,6 +48,11 @@ enum bjit_kind
    /* The COP1 conversions and compares: bjit_env.fpu_convert or
     * fpu_compare does the instruction after the CU1 test. */
    BJ_FCONVERT, BJ_FCOMPARE,
+   /* MFC0 of a register whose word in memory is its value, inline in kernel
+    * mode; the interpreter's instruction tests Status.CU0 in the others. */
+   BJ_MFC0,
+   /* CACHE when nothing models the caches: only its address test is left. */
+   BJ_CACHE,
    /* Memory: inline for RDRAM through kseg0 or kseg1. */
    BJ_LB, BJ_LBU, BJ_LH, BJ_LHU, BJ_LW, BJ_LWU, BJ_LD,
    BJ_LWL, BJ_LWR, BJ_LDL, BJ_LDR, BJ_LWC1, BJ_LDC1,
@@ -83,10 +90,10 @@ struct bjit_insn
     * bjit.c, plan_costs, says what each part assumes. */
    uint8_t cost_flags;    /* BJIT_COST_* */
    uint8_t index;         /* its place in the block */
-   int8_t gpr_load, fpr_load, fpu_result;   /* what it leaves in the pipeline (struct cpu_time_pipe) */
    uint32_t cost_before;  /* cycles of the instructions before it in the block */
    uint32_t cost;         /* its own */
    uint32_t itag;         /* the I-cache tag its line has when it hits */
+   struct cpu_time_op model;   /* cpu_time_decode(op) */
 };
 
 /* Not the block's first instruction, and the first of its I-cache line. */
@@ -117,6 +124,7 @@ struct bjit_insn
 #define BJIT_IS_FPU_MOVE(kind) ((kind) >= BJ_MFC1 && (kind) <= BJ_MOV_D)
 #define BJIT_IS_FPU_ARITH(kind) ((kind) == BJ_FARITH_S || (kind) == BJ_FARITH_D)
 #define BJIT_IS_FPU_CALL(kind) ((kind) == BJ_FCONVERT || (kind) == BJ_FCOMPARE)
+#define BJIT_IS_COP0(kind)   ((kind) == BJ_MFC0 || (kind) == BJ_CACHE)
 /* The memory and transfer kinds that test Status.CU1 first. */
 #define BJIT_IS_COP1(kind)   (BJIT_IS_FPU_MOVE(kind) || (kind) == BJ_LWC1 || (kind) == BJ_LDC1 \
                               || (kind) == BJ_SWC1 || (kind) == BJ_SDC1)
@@ -148,6 +156,7 @@ struct bjit_env
    uint8_t *rdram;               /* host-endian 32-bit words */
    uint8_t *code_page;           /* one byte per 4 KiB of RDRAM: nonzero if a block reads it */
    uint32_t *cp0_status;
+   uint32_t *cp0_regs;           /* the 32 COP0 registers, low words */
    /* The COP1 register views, 32 pointers each (cp1.c, set_fpr_pointers):
     * 32-bit transfers, 64-bit transfers and the fs of MOV, the register
     * itself (fd of MOV). They change with Status.FR, so code reads the
@@ -182,6 +191,16 @@ struct bjit_env
     * No table entry is NULL, so while repeat mode is set every store goes
     * to the interpreter's instruction, whose handler repeats it. */
    void (*const *rdram_store_handler)(void);
+   /* While the RDRAM guard holds a mark in a bank the tables hold these
+    * wrappers instead (ri/rdram_guard.h). Code still accesses RDRAM inline
+    * when the wrapper replaced a plain handler (guard_over_plain, a byte per
+    * bank) and the access's page needs no check (guard_page, a byte of
+    * flags per 4 KiB): one of guard_load_flags or guard_store_flags set
+    * sends the access to the interpreter's instruction. */
+   void (*read_guarded[4])(void);
+   void (*write_guarded[4])(void);
+   const uint8_t *guard_over_plain, *guard_page;
+   unsigned guard_load_flags, guard_store_flags;
    /* With *inline_mapped nonzero, an access whose page has the handlers
     * that translate through the TLB (read_nomem ...) looks the page up in
     * tlb_LUT_r or tlb_LUT_w, 1 << 20 entries, as virtual_to_physical_address
@@ -247,11 +266,18 @@ struct bjit_env
 
    /* For the end of a branch done inline (inline_tail nonzero): Count and
     * its lazy base, the next event, the delay-slot exception marker, the
-    * Count units per instruction, and the function that takes an event. */
+    * Count units per instruction, and the function that takes an event. It
+    * returns the code of the block at the new PC, or NULL to leave to the
+    * dispatcher. */
    int inline_tail;
    uint32_t *count, *last_addr, *next_interrupt, *skip_jump;
    const unsigned *count_per_op;
-   void (*interrupt)(void);
+   unsigned count_shift;    /* count_charge(): when not 0, the tail carries */
+   unsigned *count_rest;    /* what the shift drops here */
+   void *(*event)(void);
+   /* The same without an event, after an instruction that ends its block
+    * (BJ_INTERP_END). Only for blocks that chain. */
+   void *(*next_block)(void);
    /* 1 << BJIT_CHAIN_BITS entries; null when blocks must not chain. */
    struct bjit_chain_entry *chain;
 

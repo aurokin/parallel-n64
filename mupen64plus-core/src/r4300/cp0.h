@@ -214,9 +214,10 @@ void cp0_update_count(void);
  * early)").
  *
  * The flat charge counts instructions as time that has passed at count_per_op
- * a piece, by the master clock, so a guest write to Count does not disturb
- * Random. That takes the time an idle loop was skipped for instructions, and
- * it is what the loop would have run. The CPU cost model counts them itself.
+ * a piece (half that with count_shift), by the master clock, so a guest write
+ * to Count does not disturb Random. That takes the time an idle loop was
+ * skipped for instructions, and it is what the loop would have run. The CPU
+ * cost model counts them itself.
  *
  * Count must be up to date (cp0_update_count) for all of these. */
 
@@ -239,9 +240,9 @@ void cp0_random_poweron(void);
 void cp0_random_wired_write(void);
 
 /* Random's word in a savestate. Bits 5:0 are its value; the rest places the
- * next step (docs/SAVESTATE_FORMAT.md). Older states hold the last value read,
- * and go on from there. The load needs the clock, Wired and the cost model in
- * place. */
+ * next step, and bit 30 is count_rest (docs/SAVESTATE_FORMAT.md). Older states
+ * hold the last value read, and go on from there. The load needs the clock,
+ * Wired and the cost model in place. */
 uint32_t cp0_random_save(void);
 void cp0_random_load(uint32_t word);
 

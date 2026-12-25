@@ -201,6 +201,11 @@ public:
 	void init(Vulkan::Device *device, bool descriptor_indexing);
 	void set_rdram(const uint8_t *host_rdram, size_t size);
 	const uint8_t *host_rdram() const { return cpu_rdram; }
+	// Called before keying reads host RDRAM, on the thread that processes
+	// commands. A host that lets commands run ahead of earlier GPU work waits
+	// here for output in [address, address + bytes). Null: nothing to wait for.
+	using HostReadHook = void (*)(uint32_t address, uint32_t bytes);
+	void set_host_read_hook(HostReadHook hook) { host_read_hook = hook; }
 	// Attaching (or detaching, with nullptr) resets all bindings and counters.
 	// Returns false when resources for the provider are unavailable; the
 	// provider is then left detached.
@@ -359,6 +364,19 @@ private:
 	Vulkan::Device *device = nullptr;
 	const uint8_t *cpu_rdram = nullptr;
 	size_t rdram_size = 0;
+	HostReadHook host_read_hook = nullptr;
+	void before_host_read(uint32_t address, uint32_t bytes) const
+	{
+		if (host_read_hook)
+			host_read_hook(address, bytes);
+	}
+	// The rows a key hashes, each at least row_stride bytes apart.
+	void before_host_read_rows(uint32_t address, uint32_t width, uint32_t height, TextureSize size, uint32_t row_stride) const
+	{
+		const uint32_t row_bytes = std::max(detail::compute_hires_texture_row_bytes(width, size), row_stride);
+		if (height)
+			before_host_read(address, row_stride * (height - 1) + row_bytes);
+	}
 	bool shader_supported = false;
 	const ReplacementProvider *replacement_provider = nullptr;
 	bool hires_gliden64_compat_crc_enabled = false;

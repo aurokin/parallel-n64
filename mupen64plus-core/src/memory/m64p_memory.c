@@ -1440,6 +1440,7 @@ int get_memory_type(uint32_t address)
  * TLB-mapped accesses and the block JIT's slow path all dispatch through
  * these tables. */
 static void (*guard_saved_access[2][2][RDRAM_GUARD_BANKS][4])(void);
+static uint8_t guard_over_plain[RDRAM_GUARD_BANKS];
 
 void map_region_w(uint16_t region, void (*write8)(void), void (*write16)(void),
       void (*write32)(void), void (*write64)(void));
@@ -1500,6 +1501,15 @@ static void read_rdram_guardedd(void)
    guard_saved(1)[3]();
 }
 
+void memory_get_guard_wrappers(struct memory_guard_wrappers *wrappers)
+{
+   wrappers->read[0] = read_rdram_guardedb;   wrappers->read[1] = read_rdram_guardedh;
+   wrappers->read[2] = read_rdram_guarded;    wrappers->read[3] = read_rdram_guardedd;
+   wrappers->write[0] = write_rdram_guardedb; wrappers->write[1] = write_rdram_guardedh;
+   wrappers->write[2] = write_rdram_guarded;  wrappers->write[3] = write_rdram_guardedd;
+   wrappers->over_plain = guard_over_plain;
+}
+
 static void route_rdram_bank(unsigned bank, int loads, int guarded)
 {
    unsigned seg;
@@ -1557,6 +1567,9 @@ static void route_rdram_bank(unsigned bank, int loads, int guarded)
          }
          map_region_w(region, write_rdram_guardedb, write_rdram_guardedh,
                write_rdram_guarded, write_rdram_guardedd);
+         /* Stores are routed whenever loads are, and frame-buffer tracking
+          * replaces both, so the store handlers tell for either. */
+         guard_over_plain[bank] = saved[0] == write_rdramb && (!seg || guard_over_plain[bank]);
       }
    }
 }
@@ -1564,6 +1577,11 @@ static void route_rdram_bank(unsigned bank, int loads, int guarded)
 #define R(x) read_ ## x ## b, read_ ## x ## h, read_ ## x, read_ ## x ## d
 #define W(x) write_ ## x ## b, write_ ## x ## h, write_ ## x, write_ ## x ## d
 #define RW(x) R(x), W(x)
+
+static void drop_code_under_rdp_output(uint32_t address, uint32_t length)
+{
+   invalidate_r4300_physical_range(address, length);
+}
 
 void poweron_memory(void)
 {
@@ -1573,6 +1591,7 @@ void poweron_memory(void)
    /* Accepted RDP work was completed by the renderer's power-on; restore any
     * routed banks before the map is rebuilt below. */
    rdram_guard_set_bank_router(route_rdram_bank);
+   rdram_guard_set_output_hook(drop_code_under_rdp_output);
    rdram_guard_set_memory(g_dev.ri.rdram.dram);
    rdram_guard_retire();
 
@@ -1889,6 +1908,14 @@ enum memory_handler_kind memory_handler_kind(void (*handler)(void))
          || handler == read_rdramd || handler == write_rdram || handler == write_rdramb
          || handler == write_rdramh || handler == write_rdramd)
       return MEMORY_HANDLER_RDRAM;
+   /* A guard wrapper waits for RDP work, then runs the handler it replaced at
+    * `address`: it is of that handler's kind. */
+   if (handler == read_rdram_guarded || handler == read_rdram_guardedb
+         || handler == read_rdram_guardedh || handler == read_rdram_guardedd)
+      return memory_handler_kind(guard_saved(1)[0]);
+   if (handler == write_rdram_guarded || handler == write_rdram_guardedb
+         || handler == write_rdram_guardedh || handler == write_rdram_guardedd)
+      return memory_handler_kind(guard_saved(0)[0]);
    if (handler == read_mi || handler == read_mib || handler == read_mih || handler == read_mid
          || handler == write_mi || handler == write_mib || handler == write_mih || handler == write_mid)
       return MEMORY_HANDLER_MI;
@@ -1913,7 +1940,13 @@ uint32_t *fast_mem_access(uint32_t address)
    address &= UINT32_C(0x1ffffffc);
 
    if (address < RDRAM_MAX_SIZE)
+   {
+      /* A fetch reads RDRAM like a load: the instruction and its delay slot
+       * must hold what the RDP wrote before them. */
+      if (rdram_guard_page[address >> RDRAM_GUARD_PAGE_SHIFT] & RDRAM_GUARD_PAGE_OUTPUT)
+         rdram_guard_before_dma_read(address, 8);
       return (uint32_t*)((uint8_t*)g_dev.ri.rdram.dram + address);
+   }
    else if (address >= UINT32_C(0x10000000))
    {
       const uint32_t offset = address - UINT32_C(0x10000000);

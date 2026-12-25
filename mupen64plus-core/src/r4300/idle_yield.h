@@ -22,13 +22,21 @@
  *   - its loads and stores reached only RDRAM (through the plain RDRAM
  *     handlers) and the MI registers;
  *   - afterwards every GPR, HI, LO, LLbit, COP0 register but Count, COP1
- *     register, MI register and RDRAM word it stored is as it was before.
+ *     register, MI register and RDRAM word it stored is as it was before;
+ *   - under the cost model (cpu_time_model.h), the model's caches, pipeline
+ *     and write buffer are too, and the turn did not use the RDRAM bus: the
+ *     first turn after an interrupt, which fills lines, does not qualify.
  * Such a turn depends on that state alone, which it leaves as it found it,
- * so each later turn repeats it exactly and lasts the same T Count. Count
- * then moves on by the whole turns that end before next_interrupt; the turn
- * in which the event falls runs on the engine, as it would have without the
- * skip. Interrupt checks inside a skipped turn would all have seen Count
- * below next_interrupt, so none is missed.
+ * so each later turn repeats it exactly and lasts the same time T. T need
+ * not be whole Count ticks, so it is kept in half ticks where a charge can
+ * leave one over. Count, what is left over of a tick, and the model's time
+ * and instructions (from which Random is read) then move on by the whole
+ * turns that end before next_interrupt; the turn in which the event falls
+ * runs on the engine, as it would have without the skip. Interrupt checks
+ * inside a skipped turn would all have seen Count below next_interrupt, so
+ * none is missed. As it is exact, it makes no
+ * difference which turns are traced and which skipped: what the probe
+ * remembers of a loop is not in the savestate, and need not be.
  *
  * Engines: the pure interpreter and the block JIT (whose J of such a loop goes
  * to the interpreter) trace with the interpreter's step; the cached

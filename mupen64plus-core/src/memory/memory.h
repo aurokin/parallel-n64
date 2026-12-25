@@ -138,6 +138,17 @@ enum memory_handler_kind
 };
 enum memory_handler_kind memory_handler_kind(void (*handler)(void));
 
+/* For the block JIT: the wrappers the RDRAM guard installs, by access size
+ * (byte, half, word, doubleword), and per 64 KiB bank (0..127) whether the
+ * handlers they replaced are the plain RDRAM ones. */
+struct memory_guard_wrappers
+{
+   void (*read[4])(void);
+   void (*write[4])(void);
+   const uint8_t *over_plain;
+};
+void memory_get_guard_wrappers(struct memory_guard_wrappers *wrappers);
+
 /* Returns a pointer to a block of contiguous memory
  * Can access RDRAM, SP_DMEM, SP_IMEM and ROM, using TLB if necessary
  * Useful for getting fast access to a zone with executable code.

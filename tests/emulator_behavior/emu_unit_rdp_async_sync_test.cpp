@@ -68,8 +68,8 @@ static unsigned dp_interrupts;
 static void enqueue(void *, unsigned, const uint32_t *words)
 {
 	if (rdram_guard_enabled())
-		tracker.observe(words, rdram_guard_generation(), [](uint32_t a, uint32_t l, bool out) {
-			if (out)
+		tracker.observe(words, rdram_guard_generation(), [](uint32_t a, uint32_t l, RdramAccess access) {
+			if (access == RdramAccess::Write)
 				rdram_guard_mark_output(a, l);
 			else
 				rdram_guard_mark(a, l);

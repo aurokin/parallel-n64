@@ -1021,6 +1021,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 				if (tlut_shadow_offset < sizeof(tlut_shadow))
 					max_copy = std::min<uint32_t>(bytes, uint32_t(sizeof(tlut_shadow)) - tlut_shadow_offset);
 
+				before_host_read(src_base_addr & ~7u, bytes + 8);
 				const uint32_t tlut_entry_count = bytes >> 1;
 				for (uint32_t entry = 0; entry < tlut_entry_count; entry++)
 				{
@@ -1040,6 +1041,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 			// image base address, ignoring the load tile's uls/ult offset; the pack keys
 			// were generated against that convention, so the keying shadow must match it.
 			// The TMEM mirror above keeps the offset address (real LoadTlut semantics).
+			before_host_read(info.tex_addr, max_copy);
 			bool palette_changed = false;
 			for (uint32_t i = 0; i < max_copy; i++)
 			{
@@ -1061,6 +1063,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 		             key_width_pixels,
 		             key_height_pixels))
 		{
+				before_host_read_rows(src_base_addr, key_width_pixels, key_height_pixels, info.size, row_stride_bytes);
 				uint32_t texture_crc = rice_crc32_wrapped(cpu_rdram, rdram_size, src_base_addr,
 				                                          key_width_pixels, key_height_pixels,
 				                                          uint32_t(info.size), row_stride_bytes);
@@ -1377,6 +1380,10 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		     detail::hires_source_view_needs_rekey(compat_view,
 		         replacement_tiles[resolve_tile].key_w, replacement_tiles[resolve_tile].key_h)))
 		{
+			// The view may reach past the load it came from, and the source may have
+			// been drawn to since.
+			before_host_read_rows(compat_view.address, compat_view.width, compat_view.height, resolve_meta.size,
+			                      compat_view.row_stride);
 			uint32_t compat_palette_entries = 0;
 			const uint64_t compat_checksum64 = compute_gliden64_compat_checksum64(
 				ci4_palette_keys(), cpu_rdram, rdram_size,

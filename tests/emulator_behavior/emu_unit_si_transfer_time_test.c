@@ -16,6 +16,7 @@
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "plugin/plugin.h"
+#include "ri/rdram_guard.h"
 #undef NDEBUG
 #include <assert.h>
 #include <string.h>
@@ -138,6 +139,55 @@ static mclock_t run_frame_after(const uint64_t frame[8], mclock_t wait)
 }
 static mclock_t run_frame(const uint64_t frame[8]) { return run_frame_after(frame, 0); }
 
+/* RDP work in flight: it writes the frame a DMA sends, and reads what the
+ * read's delivery overwrites. */
+static unsigned drains;
+static int rdp_reads_old;
+static void rdp_finishes(void)
+{
+    unsigned i;
+    ++drains;
+    for (i = 0; i < 64; ++i)
+        *ram_byte(OUT + i) = 0;
+    *ram_byte(OUT + 1) = 0xFE;
+    *ram_byte(OUT + 63) = 1;
+    rdp_reads_old = *ram_byte(IN) == 0xA5;
+}
+static int rdp_not_reached(uint64_t timeline) { (void)timeline; return 0; }
+static void rdp_wait(uint64_t timeline) { (void)timeline; rdp_finishes(); }
+static const struct rdram_guard_renderer rdp = { rdp_finishes, rdp_not_reached, rdp_wait };
+
+/* Both transfers order their RDRAM access against it, where it happens: the
+ * write at the request, the read when it delivers. */
+static void check_rdram_order(void)
+{
+    rdram_guard_set_renderer(&rdp);
+    rdram_guard_set_enabled(1);
+
+    memset(ram + OUT / 4, 0xFF, 64);
+    rdram_guard_mark_output(OUT, 64);
+    write_reg(SI_DRAM_ADDR_REG, OUT);
+    write_reg(SI_PIF_ADDR_WR64B_REG, PIF_RAM_BASE);
+    assert(drains == 1 && !rdram_guard_pending());
+    assert(g_dev.si.pif.ram[0] == 0 && g_dev.si.pif.ram[1] == 0xFE && g_dev.si.pif.ram[2] == 0);
+    finish();
+    write_reg(SI_STATUS_REG, 0);
+
+    mark_input_buffer();
+    rdp_reads_old = 0;
+    rdram_guard_mark(IN, 64);
+    write_reg(SI_DRAM_ADDR_REG, IN);
+    write_reg(SI_PIF_ADDR_RD64B_REG, PIF_RAM_BASE);
+    assert(drains == 1 && rdram_guard_pending());
+    finish();
+    assert(drains == 2 && rdp_reads_old && !rdram_guard_pending());
+    assert(*ram_byte(IN) == g_dev.si.pif.ram[0]);
+    write_reg(SI_STATUS_REG, 0);
+
+    rdram_guard_set_enabled(0);
+    rdram_guard_set_renderer(NULL);
+}
+
 int main(void)
 {
     static const struct { const char *name; uint64_t frame[8]; unsigned console_rcp_cycles; } rows[] = {
@@ -224,6 +274,8 @@ int main(void)
     assert(memcmp(si->pif.ram, "\x11\x22\xab\x44", 4) == 0);
     finish();
     assert(status() == INTERRUPT && si->pif.ram[0x3f] == 0);
+
+    check_rdram_order();
 
     /* The RDRAM address register holds 24 bits. */
     write_reg(SI_DRAM_ADDR_REG, 0xff123456);

@@ -364,6 +364,32 @@ under the PI alone as an example of the RSP giving up first. With the boot load
 exempted from PI time it still went blank, at this divide. The rule of that
 amendment stands on Banjo-Tooie.
 
+## Amendment (2026-12-24): the option includes the CPU cost model
+
+`parallel-n64-accurate-timing` now also turns on the CPU cost model of decision 7
+([CPU_TIMING_INSTRUMENT.md](../CPU_TIMING_INSTRUMENT.md)), with the values the
+core was built with, and with it the waits for the RDRAM bus
+([RDP_TIME.md](../RDP_TIME.md), "The CPU on the bus"). With the other devices
+timed and the CPU charged a flat rate, a game's own work is too short, and one
+game stops for it: FIFA Soccer 64 needs the time its cache fills take.
+
+- **Cost.** The bar is the slowest 1% of fields under 16 ms at 1x, not the 12 ms
+  first asked for: the mode exists for accuracy.
+
+- **Engine.** Only the interpreter and the block JIT charge the model. With the
+  option on, any other engine is replaced by the block JIT. A build without a
+  compiled block JIT (Android) keeps its engine and the flat charge, since only
+  the interpreter could charge the model there; the variable still turns it on.
+- **CountPerOp.** The model drives Count, so the per-cartridge table has no
+  effect with the option on.
+- **Switches.** `PARALLEL_N64_CPU_TIME` can still name other values. Like the
+  other switches, it cannot turn off what the option turns on.
+- **Savestates.** A state carries the model in `PRCT`. One without it loads
+  with cold caches. `PRAT` is unchanged by the model.
+
+This replaces "the CPU cost model of decision 7 is not built" in the
+2026-12-16 amendment.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

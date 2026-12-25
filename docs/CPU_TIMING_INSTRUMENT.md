@@ -139,10 +139,10 @@ never interlocks.
 
 ## Driving Count: the CPU time switch
 
-A development switch, not an option: no core option sets it, and it is off
-unless the environment variable `PARALLEL_N64_CPU_TIME` is set when content
-loads. With it on, the cost model drives COP0 Count in place of the flat
-`count_per_op` charge and the per-cartridge table behind it: Count is half
+The core option `parallel-n64-accurate-timing` turns the switch on with the
+build's values. The environment variable `PARALLEL_N64_CPU_TIME`, read when
+content loads, turns it on alone or names other values. With it on, the cost
+model drives COP0 Count in place of the flat `count_per_op` charge and the per-cartridge table behind it: Count is half
 the PClock the model has charged, rounded down, wherever the core brings
 Count up to date (a read of Count, a branch's end, an exception, a
 savestate). COP0 Random goes down by one for each instruction executed, as it
@@ -152,7 +152,7 @@ from Count.
 
 | Setting | Meaning |
 |---|---|
-| unset, empty or `0` | off; the core charges as it always has |
+| unset, empty or `0` | off; the core charges as it always has. With the option, the same as `1` |
 | `1` | on, with the build's parameter values |
 | a comma-separated list | on; each item is a table name, which sets every parameter, or `name=value` for one; items apply in order over the build's values |
 
@@ -168,6 +168,9 @@ The build's values are the nominal table with the make variable
 `CPU_TIME_COSTS` applied, which takes the same list
 (`make CPU_TIME_COSTS=high`, `make CPU_TIME_COSTS=icache_fill=46,store_busy=0`).
 It changes nothing while the switch is off.
+
+With the option the line starts `Accurate timing (core option): CPU time`
+instead of the switch's name, unless the variable names values.
 
 A setting the core cannot read leaves the switch off and logs an error; it
 never runs with values other than the ones it logs.
@@ -206,6 +209,27 @@ are on, and the log then says `CPU time: waits for the RDRAM bus on.`;
 table. `line_drain_open` is an estimate. The `low` and `high`
 tables leave the three `_open` costs alone.
 
+**The cold boot.** The core powers on with the RDRAM set up, as after a reset,
+so the part of IPL3 that sets it up never runs. On a console it does, uncached
+from DMEM, after IPL3 has set Count to zero. `ri/ri_controller.c` charges its
+time when IPL3 reads `RI_SELECT` to decide: 4.49 million PClock and 1.83 million
+for each 2 MB module, 87 ms with 4 MB and 126 ms with 8 MB. The numbers are the
+instructions of the retail 6102 boot code run on a model of the modules, at the
+costs above (about 21 PClock of each instruction are its fetch, for which the
+RCP register read stands in). They depend on one property of a module, the
+manual current value from which it answers without errors. 21 of 63 is assumed:
+half of the 40 mA swing at 0.95 mA a step (n64brew, *RDRAM*, "Current Control
+calibration"). From 11 to 26 the result is 70 to 96 ms with 4 MB, 91 to 144 ms
+with 8 MB. No console measurement of it is known, nor one of what an instruction
+fetched from DMEM costs. The only outside figure points to more: libdragon's
+authors give Nintendo's IPL3 nearly 500 ms cold and under 300 ms warm
+(`boot/README.md`), about 200 ms apart. A lower bound comes from BattleTanx, which
+sets a timer before its timer list exists if less than 500 ms have passed when it
+looks for controllers: without the charge that is 436 ms after Count's start, so
+the set-up takes at least 64 ms if the rest of the start-up is right. Boot code
+other than Nintendo's that reads `RI_SELECT` is charged the same time. Games see
+it as Count; the fields that end meanwhile reach the frontend as one.
+
 **Engines.** The pure interpreter reports every instruction to the model
 before running it. The block JIT works out what an instruction's
 word and its neighbours decide when it compiles a block (base cycles, the
@@ -221,7 +245,7 @@ switches the inline costs off for a comparison. The cached interpreter and
 AArch64's `new_dynarec` do not report. With the switch on the core therefore runs the
 pure interpreter if that is the engine asked for, and otherwise the block JIT
 (without a host backend it runs its blocks through the interpreter, which
-reports).
+reports, so there the option leaves the switch off).
 
 **Log.** At content load: `CPU time (development switch): model on, parameters
 <digest>: base=1 nullified=1 …`, every value in use and a 32-bit digest of

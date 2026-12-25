@@ -14,10 +14,12 @@
 #include "rdp/rdp_core.h"
 #include "rsp/rsp_core.h"
 #include "r4300/cp0_private.h"
+#include "r4300/cpu_time_model.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
 #include "r4300/r4300.h"
 #include "r4300/tlb.h"
+#include "ri/rdram_bus.h"
 
 struct device g_dev;
 rom_params ROM_PARAMS;
@@ -61,6 +63,8 @@ uint32_t vi_bus_share(const struct vi_controller *vi, mclock_t when, mclock_t *u
     *until = when < vi_from ? vi_from : fetching ? vi_to : when + 1000000000;
     return fetching ? vi_share : 0;
 }
+mclock_t vi_line_start(struct vi_controller *vi, mclock_t when) { (void)vi; (void)when; return -1; }
+uint32_t (*cpu_time_bus_wait)(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead);
 void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
@@ -538,6 +542,78 @@ static void the_picture_takes_its_share(void)
     }
 }
 
+/* Accu64's CRP1 on a console (rdp-raster.md there): sixteen draws of 96x224
+ * pixels that read the colour and have no depth, under a visible picture, while
+ * the CPU misses a cache every 48 Count, 26 times in each block of 1,536. The
+ * drawing without the misses took 671,523 to 672,394 Count; here it is made as
+ * long as that with more lines, so that as many misses fall into it. */
+static uint32_t missing(enum cpu_bus_access kind, uint32_t bytes, int dirty)
+{
+    static const uint32_t setup[][2] = { SCREEN, { 0x2f000000u, 1u << 6 } };
+    static const uint32_t draw[][2] = { { 0x36000000u | (112u * 4) << 12 | 232 * 4, 16u * 4 << 12 | 8 * 4 } };
+    static const uint32_t rest[][2] = { { 0x36000000u | (112u * 4) << 12 | 12 * 4, 16u * 4 << 12 | 8 * 4 }, SYNC_FULL };
+    unsigned i, slot = 0;
+    reset();
+    vi_share = 7462 * 240 / 262;
+    g_dev.vi.regs[VI_ORIGIN_REG] = 0x380000u;
+    submit(setup, 4);
+    for (i = 0; i < 17; i++)
+        submit(draw, 1);
+    submit(rest, 2);
+    while (!DP_PENDING) {
+        const uint32_t due = 100 + slot / 26 * 1536 + slot % 26 * 48;
+        if (kind != CPU_BUS_WRITE && due < get_event(DP_INT)) {
+            g_cp0_regs[CP0_COUNT_REG] = due;
+            cpu_time_bus_wait(kind, 0x420000u + (slot & 1) * 0x4000, bytes, 0);
+            if (dirty)
+                cpu_time_bus_wait(CPU_BUS_LINE_WRITE, 0x420000u + (~slot & 1) * 0x4000, bytes, 0);
+            slot++;
+        }
+        else
+            run_to(DP_INT);
+    }
+    assert(!BUSY && !has_interrupt_event(DP_INT) && !warnings);
+    return g_cp0_regs[CP0_COUNT_REG] - 100;
+}
+
+static void cpu_misses_hold_drawing_up(void)
+{
+    static const struct { enum cpu_bus_access kind; uint32_t bytes; int dirty; uint32_t low, high; } console[] = {
+        { CPU_BUS_ICACHE_FILL, 32, 0, 125944, 130568 },
+        { CPU_BUS_DCACHE_FILL, 16, 0, 121336, 124424 },
+        { CPU_BUS_DCACHE_FILL, 16, 1, 145912, 150535 },
+    };
+    uint32_t alone;
+    unsigned i;
+
+    reset();
+    cpu_time_driving = 1;
+    g_dev.sp.timeslice = g_dev.vi.device_time = 1;
+    rdram_bus_attach();
+    assert(cpu_time_bus_wait);
+    alone = missing(CPU_BUS_WRITE, 0, 0); /* no access at all */
+    assert(alone > 671948 * .99 && alone < 671948 * 1.01);
+    for (i = 0; i < sizeof console / sizeof console[0]; i++) {
+        const uint32_t late = missing(console[i].kind, console[i].bytes, console[i].dirty) - alone;
+        printf("CRP1 arm %u: %u Count later (%u to %u)\n", i, late, console[i].low, console[i].high);
+        fflush(stdout);
+        assert(late >= console[i].low && late <= console[i].high);
+    }
+
+    /* An access that gets the bus when the drawing is over delays nothing,
+     * though the one queued DP_INT is still to come. */
+    reset();
+    submit(frame, 5);
+    {
+        const mclock_t end = g_dev.dp.time.busy_until;
+        cpu_time_bus_wait(CPU_BUS_READ, 0x420000u, 4, (uint32_t)((end - master_clock_now()) / MCLOCK_PER_PCLOCK) + 1);
+        assert(g_dev.dp.time.busy_until == end && g_dev.dp.time.sync_until == end);
+    }
+    cpu_time_driving = 0;
+    rdram_bus_attach();
+    assert(!cpu_time_bus_wait);
+}
+
 /* A title whose graphics tasks take at least a field: the later of the two. */
 static void title_floor(void)
 {
@@ -570,6 +646,7 @@ int main(void)
     the_bus_holds_drawing_up();
     rsp_dma_holds_drawing_up();
     the_picture_takes_its_share();
+    cpu_misses_hold_drawing_up();
     sync_full_waits_for_the_work();
     two_frames_queued();
     busy_counters();

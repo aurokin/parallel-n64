@@ -596,6 +596,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.ri.regs[RI_CONFIG_REG]       = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_CURRENT_LOAD_REG] = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_SELECT_REG]       = GETDATA(curr, uint32_t);
+   g_dev.ri.cold = 0;
    g_dev.ri.regs[RI_REFRESH_REG]      = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_LATENCY_REG]      = GETDATA(curr, uint32_t);
    g_dev.ri.regs[RI_ERROR_REG]        = GETDATA(curr, uint32_t);
@@ -798,6 +799,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.vi.field_ended       = flags & 1;
       g_dev.vi.raster.leap       = ((flags >> 8) & 7) % 5;
       g_dev.vi.cut_lines         = (flags >> 16) & 0xfff;
+      g_dev.vi.line_until        = 0;
    }
    /* The buffers' own addresses, with or without device time: from
     * AI_DRAM_ADDR alone, a load with two buffers queued would hand over the

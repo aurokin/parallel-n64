@@ -1,12 +1,14 @@
 /* Every RDRAM writer the CPU can drive is ordered against marked RDP input
  * (ri/rdram_guard.h) on every engine: the pure and cached interpreters and
- * the block JIT, whose inline accesses test the bank's handler. A store to CPU_HARNESS_HOOK marks a span, as the
+ * the block JIT, whose inline accesses test the bank's handler and then the
+ * page's flags. A store to CPU_HARNESS_HOOK marks a span, as the
  * renderer does when it accepts a command. The drain callback records the
  * watched word, which must still hold its old value: the write waits for the
  * drain. Stores that do not change marked bytes, and stores with nothing
  * marked, must not drain. CPU-started SP DMA, SI DMA and PI DMA are checked
  * the same way. */
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "support/cpu_harness.h"
 #include "ri/rdram_guard.h"
@@ -443,6 +445,48 @@ static void begin(struct mips_program *p, int marked)
    }
 }
 
+static void renderer_read(const char *name, int output, int closed, uint32_t address, unsigned want)
+{
+   int ok;
+   drains = 0;
+   if (output)
+      rdram_guard_mark_output(DATA, 8);
+   else
+      rdram_guard_mark(DATA, 8);
+   if (closed)
+      rdram_guard_close_epoch(1);
+   rdram_guard_before_renderer_read(address, 8);
+   ok = drains == want && rdram_guard_overlaps(DATA, 8) == !want;
+   printf("%s renderer read of %s: waits=%u\n", ok ? "ok  " : "FAIL", name, drains);
+   failures += !ok;
+   rdram_guard_retire();
+}
+
+/* The renderer reads RDRAM in the middle of a command: it waits for output of
+ * the closed list, and must not wait for the list it is working on. */
+static void check_renderer_read(void)
+{
+   renderer_read("the closed list's output", 1, 1, DATA, 1);
+   renderer_read("memory beside it", 1, 1, DATA + 8, 0);
+   renderer_read("the closed list's input", 0, 1, DATA, 0);
+   renderer_read("the open list's output", 1, 0, DATA, 0);
+}
+
+/* TLB entry 1 maps the 4 KiB page at `va` (an even page) to `pa`. Uses T0. */
+static void emit_map_page(struct mips_program *p, uint32_t va, uint32_t pa)
+{
+   emit(p, mips_mtc0(R0, 5));                 /* PageMask */
+   emit_li(p, T0, ((pa >> 12) << 6) | 7);     /* D, V, G */
+   emit(p, mips_mtc0(T0, 2));                 /* EntryLo0 */
+   emit_li(p, T0, 1);                         /* G only */
+   emit(p, mips_mtc0(T0, 3));                 /* EntryLo1 */
+   emit_li(p, T0, 1);
+   emit(p, mips_mtc0(T0, 0));                 /* Index */
+   emit_li(p, T0, va);
+   emit(p, mips_mtc0(T0, 10));                /* EntryHi */
+   emit(p, mips_tlbwi());
+}
+
 /* A kuseg address whose low 23 bits name marked RDRAM still goes through the
  * TLB while the guard is busy and MI repeat mode is set. Here kuseg 0x20110000 maps to physical 0x120000, and each
  * store, made with the guard busy and repeat mode set, must write only there
@@ -460,17 +504,7 @@ static void check_kuseg_store_while_busy(enum cpu_engine e, const char *name, un
 
    p.count = 0;
    emit(&p, mips_nop());
-   /* TLB entry 1: VPN2 0x20110000, 4 KiB pages, even page -> 0x120000. */
-   emit(&p, mips_mtc0(R0, 5));                          /* PageMask */
-   emit_li(&p, T0, ((KUSEG_TARGET >> 12) << 6) | 7);    /* D, V, G */
-   emit(&p, mips_mtc0(T0, 2));                          /* EntryLo0 */
-   emit_li(&p, T0, 1);                                  /* G only */
-   emit(&p, mips_mtc0(T0, 3));                          /* EntryLo1 */
-   emit_li(&p, T0, 1);
-   emit(&p, mips_mtc0(T0, 0));                          /* Index */
-   emit_li(&p, T0, KUSEG_VA);
-   emit(&p, mips_mtc0(T0, 10));                         /* EntryHi */
-   emit(&p, mips_tlbwi());
+   emit_map_page(&p, KUSEG_VA, KUSEG_TARGET);
    /* Mark 8 bytes elsewhere: the guard is busy, the store is not into it. */
    emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
    emit(&p, mips_sw(R0, 0, K1));
@@ -539,6 +573,115 @@ static void check_kseg1_repeat_while_busy(enum cpu_engine e)
    rdram_guard_retire();
 }
 
+/* Instruction fetch reads RDRAM too. A routine lies in pending RDP output;
+ * calling it must wait and run what the RDP leaves there. With `warm` the CPU
+ * has already run it, so decoded or compiled code of the old bytes exists.
+ * `beside` marks the next page instead: no wait, the old code. `lead` NOPs
+ * come before the pending words: an engine that decodes ahead must order all
+ * it decodes, not only the words at the entry. */
+static void check_fetch(enum cpu_engine e, const char *name, int warm, int beside, unsigned lead)
+{
+   const uint32_t start = 0x00120000u, entry = 0x80000000u | start, routine = start + 4 * lead;
+   const uint32_t want = beside ? 1 : 2;
+   struct mips_program p;
+   int ran, ok;
+   p.count = 0;
+   emit(&p, mips_nop());
+   emit_li(&p, S1, 0x80000000u | DATA);
+   emit_li(&p, T0, entry);
+   if (lead)
+      emit(&p, mips_addiu(T0, T0, (int16_t)(4 * lead)));
+   emit_li(&p, T1, mips_addiu(T4, R0, 1));
+   emit(&p, mips_sw(T1, 0, T0));
+   emit_li(&p, T1, mips_jr(RA));
+   emit(&p, mips_sw(T1, 4, T0));
+   emit(&p, mips_sw(R0, 8, T0));
+   emit(&p, mips_sw(R0, 12, T0));
+   if (warm)
+   {
+      emit(&p, mips_jal(entry));
+      emit(&p, mips_nop());
+   }
+   emit(&p, mips_lui(K1, CPU_HARNESS_HOOK >> 16));
+   emit(&p, mips_sw(R0, 0, K1));
+   emit(&p, mips_jal(entry));
+   emit(&p, mips_nop());
+   emit(&p, mips_sw(T4, 0x40, S1));
+   emit_stop(&p);
+   drains = 0;
+   watch = routine;
+   mark_address = beside ? routine + 0x1000 : routine;
+   mark_length = 8;
+   mark_as_output = 1;
+   gpu_address = routine;
+   gpu_value = mips_addiu(T4, R0, 2);
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   ok = ran && drains == (beside ? 0 : 1) && cpu_harness_read_word(DATA + 0x40) == want;
+   printf("%s %-18s %s: drains=%u ran version %u\n", ok ? "ok  " : "FAIL",
+         cpu_engine_names[e], name, drains, cpu_harness_read_word(DATA + 0x40));
+   failures += !ok;
+   rdram_guard_retire();
+   mark_as_output = 0;
+   gpu_address = 0;
+}
+
+/* Games keep their data beside their pictures, so banks with a mark see
+ * thousands of accesses a frame to other pages. The block JIT must make those
+ * inline: none may reach the guard's handlers. The interpreters always do. */
+static void check_page_beside_mark(enum cpu_engine e, const char *name, uint32_t segment)
+{
+   const int inline_engine = e == ENGINE_PURE && getenv("CPU_HARNESS_PURE_AS_BLOCK_JIT") != NULL;
+   enum { ROUNDS = 32, PAGE = 0x2000 };
+   struct rdram_guard_stats before, after;
+   struct mips_program p;
+   uint64_t checks;
+   int ran, ok;
+   unsigned loop;
+
+   begin(&p, 1);
+   if (segment < 0x80000000u)
+      emit_map_page(&p, segment | (DATA + PAGE), DATA + PAGE);
+   emit_li(&p, S3, segment | (DATA + PAGE));
+   emit(&p, mips_ori(T5, R0, ROUNDS));
+   loop = p.count;
+   emit(&p, mips_sw(T2, 0, S3));
+   emit(&p, mips_lw(T4, 0, S3));
+   emit(&p, mips_sd(T4, 8, S3));
+   emit(&p, mips_ld(T4, 8, S3));
+   emit(&p, mips_sh(T4, 0x10, S3));
+   emit(&p, mips_load(0x25, T4, 0x10, S3));           /* LHU */
+   emit(&p, mips_sb(T4, 0x14, S3));
+   emit(&p, mips_load(0x24, T4, 0x14, S3));           /* LBU */
+   emit(&p, mips_swl(T4, 0x18, S3));
+   emit(&p, mips_lwr(T4, 0x1b, S3));
+   emit(&p, mips_addiu(T5, T5, -1));
+   emit(&p, mips_bne(T5, R0, (int16_t)(loop - p.count - 1)));
+   emit(&p, mips_sw(T4, 0x1c, S3));
+   emit(&p, mips_lw(T4, 0x1c, S3));
+   emit(&p, mips_sw(T4, 0x20, S3));
+   emit_stop(&p);
+
+   drains = 0;
+   watch = DATA;
+   mark_address = DATA;
+   mark_length = 8;
+   mark_as_output = 1;
+   rdram_guard_get_stats(&before);
+   ran = cpu_harness_run(e, p.words, p.count, CODE);
+   rdram_guard_get_stats(&after);
+   checks = after.cpu_checks - before.cpu_checks;
+   ok = ran && drains == 0 && cpu_harness_read_word(DATA + PAGE) == 0xcafef00du
+      && cpu_harness_read_word(DATA + PAGE + 0x0c) == 0xcafef00du
+      && cpu_harness_read_word(DATA + PAGE + 0x10) == 0xf00d0000u
+      && cpu_harness_read_word(DATA + PAGE + 0x20) == 0x0000000du
+      && (inline_engine ? checks == 0 : checks >= ROUNDS);
+   printf("%s %-18s %s page beside a mark: drains=%u checks=%u\n", ok ? "ok  " : "FAIL",
+         cpu_engine_names[e], name, drains, (unsigned)checks);
+   failures += !ok;
+   rdram_guard_retire();
+   mark_as_output = 0;
+}
+
 int main(void)
 {
    struct mips_program p;
@@ -553,6 +696,8 @@ int main(void)
    rdram_guard_set_enabled(1);
    rdram_guard_set_renderer(&renderer);
    cpu_harness_set_hook(mark);
+
+   check_renderer_read();
 
    for (e = ENGINE_PURE; e <= ENGINE_CACHED; ++e)
    {
@@ -571,6 +716,10 @@ int main(void)
       check_fpu_exceptions(e);
       check_load(e, "LW of RDP input", 0x23, 0, 0, 0, 0);
       check_load(e, "LW beside RDP output", 0x23, 8, 1, 0, 0);
+      check_fetch(e, "fetch of RDP output", 0, 0, 0);
+      check_fetch(e, "fetch of a routine whose end is RDP output", 0, 0, 8);
+      check_fetch(e, "fetch of RDP output already decoded", 1, 0, 0);
+      check_fetch(e, "fetch a page beside RDP output", 1, 1, 0);
       check_dma_read(e, "SP DMA from RDP output", 0, DATA, 1);
       check_dma_read(e, "SP DMA beside RDP output", 0, DATA + 8, 0);
       check_dma_read(e, "SI DMA from RDP output", 1, DATA, 1);
@@ -581,6 +730,16 @@ int main(void)
       check_kuseg_store_while_busy(e, "SW", 0x2B, 0x12345678u, 0);
       check_kuseg_store_while_busy(e, "SD", 0x3F, 0xcafef00du, 0x12345678u);
       check_kseg1_repeat_while_busy(e);
+      check_page_beside_mark(e, "kseg0", 0x80000000u);
+      check_page_beside_mark(e, "kseg1", 0xA0000000u);
+      check_page_beside_mark(e, "mapped", 0x20000000u);
+
+      begin(&p, 1);
+      emit_map_page(&p, KUSEG_VA, DATA);
+      emit_li(&p, S3, KUSEG_VA);
+      emit(&p, mips_sw(T2, 0, S3));
+      emit_stop(&p);
+      check(e, "SW through the TLB", &p, DATA, 8, DATA, waits);
 
       begin(&p, 1);
       emit(&p, mips_sw(T2, 0, S1));

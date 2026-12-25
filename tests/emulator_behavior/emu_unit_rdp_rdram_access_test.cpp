@@ -1,8 +1,8 @@
 // The RDRAM spans the renderer integration marks for each accepted RDP
 // command (rdp_rdram_access.hpp): texture loads read from the texture image as
-// Renderer::load_tile does, drawing reads and writes the colour image (and the
-// depth image when Z is compared or updated) down to the scissor, and state
-// the tracker has not seen marks all of RDRAM.
+// Renderer::load_tile does, drawing reads the colour image (and the depth
+// image when Z is compared or updated) down to the scissor and writes the rows
+// its primitives cover, and state the tracker has not seen marks all of RDRAM.
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -18,11 +18,16 @@ static int failures;
 struct Recorder
 {
 	std::vector<RdramSpan> spans;
-	std::vector<bool> output;
-	void operator()(uint32_t address, uint32_t length, bool written)
+	std::vector<RdramAccess> access;
+	void operator()(uint32_t address, uint32_t length, RdramAccess kind)
 	{
 		spans.push_back(RdramSpan{ address, length });
-		output.push_back(written);
+		access.push_back(kind);
+	}
+	void clear() { spans.clear(); access.clear(); }
+	bool is(size_t i, RdramAccess kind, uint32_t address, uint32_t length) const
+	{
+		return i < spans.size() && access[i] == kind && spans[i].address == address && spans[i].length == length;
 	}
 };
 
@@ -52,15 +57,15 @@ static void test_texture_loads()
 	// LoadBlock of 1024 16-bit texels: 2048 bytes from the image start, read only.
 	feed(t, r, op(0x33) | st(0, 0), (7u << 24) | st(1023, 0));
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x100000 && r.spans[0].length == 2048);
-	CHECK(!r.output[0]);
+	CHECK(r.access[0] == RdramAccess::Load);
 
 	// LoadBlock starting at texel 16 of row 2 (block t is in rows).
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x33) | st(16, 2), st(16 + 255, 0));
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x100000 + 2 * (16 + 64 * 2) && r.spans[0].length == 512);
 
 	// The renderer skips empty and oversized blocks; nothing is read.
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x33) | st(0, 0), st(2048, 0));
 	feed(t, r, op(0x33) | st(5, 0), st(3, 0));
 	CHECK(r.spans.empty());
@@ -73,7 +78,7 @@ static void test_texture_loads()
 	CHECK(r.spans[0].length == (7 * 64 + 32) * 2);
 
 	// An inverted tile reads nothing.
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x34) | st(0, 8 << 2), st(31 << 2, 4 << 2));
 	CHECK(r.spans.empty());
 
@@ -82,13 +87,13 @@ static void test_texture_loads()
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x100000 && r.spans[0].length == 512);
 
 	// Unaligned spans widen to whole doublewords.
-	r.spans.clear();
+	r.clear();
 	set_texture_image(t, r, 1, 100, 0x200003);
 	feed(t, r, op(0x34) | st(0, 0), st(4 << 2, 0));
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x200000 && r.spans[0].length == 8);
 
 	// 4-bit images are counted as 8-bit; 32-bit as four bytes a texel.
-	r.spans.clear();
+	r.clear();
 	set_texture_image(t, r, 0, 64, 0x300000);
 	feed(t, r, op(0x33) | st(0, 0), st(127, 0));
 	set_texture_image(t, r, 3, 64, 0x300000);
@@ -105,14 +110,14 @@ static void test_unknown_state()
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0 && r.spans[0].length == RdramAccessAll);
 
 	// Drawing with no colour image or scissor marks everything too.
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x36), 0);
 	CHECK(r.spans.size() == 1 && r.spans[0].length == RdramAccessAll);
 
 	// forget() returns to that state.
 	set_texture_image(t, r, 2, 64, 0x100000);
 	t.forget();
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x33) | st(0, 0), st(15, 0));
 	CHECK(r.spans.size() == 1 && r.spans[0].length == RdramAccessAll);
 }
@@ -125,49 +130,83 @@ static void set_frame(RdramAccessTracker &t, Recorder &r, bool z)
 	feed(t, r, op(0x2f), z ? 0x30 : 0);                         // Z compare and update
 }
 
+// The words of a primitive from Y `top` to `bottom` (10.2); a triangle's
+// (0x08-0x0f) may be negative. Its X coordinates do not matter here.
+static void draw(RdramAccessTracker &t, Recorder &r, unsigned code, int top, int bottom, uint32_t generation)
+{
+	const uint32_t mask = code < 0x10 ? 0x3fff : 0xfff;
+	feed(t, r, op(code) | (uint32_t(bottom) & mask), uint32_t(top) & mask, generation);
+}
+
 static void test_images()
 {
+	const uint32_t row = 320 * 2, image = row * 240;
 	RdramAccessTracker t;
 	Recorder r;
 	set_frame(t, r, false);
 	CHECK(r.spans.empty());
 
-	// A fill rectangle marks the colour image's 240 rows, not the depth image,
-	// as a span the command writes.
-	feed(t, r, op(0x36), 0, 5);
-	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x200000 && r.spans[0].length == 320 * 2 * 240);
-	CHECK(r.output[0]);
-
-	// Further drawing in the same guard generation marks nothing new.
-	feed(t, r, op(0x08), 0, 5);
-	feed(t, r, op(0x24), 0, 5);
-	CHECK(r.spans.size() == 1);
-
-	// After a retire (new generation) it is marked again.
-	feed(t, r, op(0x0c), 0, 6);
+	// A fill rectangle over rows 10..19: the colour image is read down to the
+	// scissor, and written only in those rows. Not the depth image.
+	draw(t, r, 0x36, 10 << 2, 19 << 2, 5);
 	CHECK(r.spans.size() == 2);
+	CHECK(r.is(0, RdramAccess::Image, 0x200000, image));
+	CHECK(r.is(1, RdramAccess::Write, 0x200000 + 10 * row, 10 * row));
 
-	// With Z the depth image is marked too, at two bytes a pixel.
-	r.spans.clear();
+	// Drawing inside rows already marked in this guard generation marks
+	// nothing; drawing past them marks what is new, on either side.
+	draw(t, r, 0x24, 12 << 2, 15 << 2, 5);
+	CHECK(r.spans.size() == 2);
+	draw(t, r, 0x08, 8 << 2, 30 << 2, 5);
+	CHECK(r.spans.size() == 4);
+	CHECK(r.is(2, RdramAccess::Write, 0x200000 + 8 * row, 2 * row));
+	CHECK(r.is(3, RdramAccess::Write, 0x200000 + 20 * row, 10 * row));
+
+	// After a retire (new generation) both are marked again. A triangle's part
+	// of a row counts as the row.
+	r.clear();
+	draw(t, r, 0x0c, (30 << 2) + 3, (31 << 2) + 1, 6);
+	CHECK(r.spans.size() == 2);
+	CHECK(r.is(0, RdramAccess::Image, 0x200000, image));
+	CHECK(r.is(1, RdramAccess::Write, 0x200000 + 30 * row, 2 * row));
+
+	// The scissor bounds the rows: a triangle from above the image to far
+	// below it, with Z. The depth image is marked too, at two bytes a pixel.
+	r.clear();
 	feed(t, r, op(0x2f), 0x10, 6);
-	feed(t, r, op(0x0d), 0, 6);
-	CHECK(r.spans.size() == 2);
-	CHECK(r.spans[1].address == 0x300000 && r.spans[1].length == 320 * 2 * 240);
+	draw(t, r, 0x0d, -400, 4000, 6);
+	CHECK(r.spans.size() == 4);
+	CHECK(r.is(0, RdramAccess::Image, 0x200000, image));
+	CHECK(r.is(1, RdramAccess::Image, 0x300000, image));
+	CHECK(r.is(2, RdramAccess::Write, 0x200000, image));
+	CHECK(r.is(3, RdramAccess::Write, 0x300000, image));
+
+	// So does its upper edge, and a primitive outside it writes nothing.
+	r.clear();
+	feed(t, r, op(0x2d) | st(0, 100 << 2), st(320 << 2, 120 << 2), 6);
+	draw(t, r, 0x24, 0, 99 << 2, 6);
+	CHECK(r.spans.size() == 2 && r.access[0] == RdramAccess::Image && r.access[1] == RdramAccess::Image);
+	r.clear();
+	draw(t, r, 0x24, 0, 239 << 2, 6);
+	CHECK(r.is(0, RdramAccess::Write, 0x200000 + 100 * row, 20 * row));
+	CHECK(r.is(1, RdramAccess::Write, 0x300000 + 100 * row, 20 * row));
 
 	// A new colour image is marked at once in the same generation.
-	r.spans.clear();
+	r.clear();
+	feed(t, r, op(0x2d), st(320 << 2, 0x3bd), 6);
 	feed(t, r, op(0x3f) | (3u << 19) | (160 - 1), 0x280000, 6);
-	feed(t, r, op(0x0a), 0, 6);
-	CHECK(r.spans.size() == 2 && r.spans[0].address == 0x280000 && r.spans[0].length == 160 * 4 * 240);
+	draw(t, r, 0x0a, 0, 239 << 2, 6);
+	CHECK(r.spans.size() == 4 && r.is(0, RdramAccess::Image, 0x280000, 160 * 4 * 240));
+	CHECK(r.is(2, RdramAccess::Write, 0x280000, 160 * 4 * 239));
 
 	// An I4 colour image is one byte a pixel in the renderer, as I8.
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x3f) | (0u << 19) | (320 - 1), 0x2c0000, 6);
-	feed(t, r, op(0x0a), 0, 6);
-	CHECK(r.spans.size() == 2 && r.spans[0].address == 0x2c0000 && r.spans[0].length == 320 * 240);
+	draw(t, r, 0x0a, 0, 4000, 6);
+	CHECK(r.spans.size() == 4 && r.is(2, RdramAccess::Write, 0x2c0000, 320 * 240));
 
 	// Commands that neither load nor draw mark nothing.
-	r.spans.clear();
+	r.clear();
 	feed(t, r, op(0x35), 0, 6); // SetTile
 	feed(t, r, op(0x3c), 0, 6); // SetCombine
 	feed(t, r, op(0x29), 0, 6); // SyncFull
@@ -184,6 +223,7 @@ static void test_restore()
 {
 	// Slot numbers follow CommandProcessor::transfer_live_state.
 	uint8_t payload[5120] = {};
+	put(payload, 1, 20 << 2);    // scissor ylo
 	put(payload, 3, 0x3bd);      // scissor yhi
 	put(payload, 32, 1);         // depth test
 	put(payload, 35, 0x123400);  // texture image address
@@ -199,11 +239,12 @@ static void test_restore()
 	t.restore(payload);
 	feed(t, r, op(0x33) | st(0, 0), st(31, 0));
 	CHECK(r.spans.size() == 1 && r.spans[0].address == 0x123400 && r.spans[0].length == 64);
-	r.spans.clear();
-	feed(t, r, op(0x0e), 0, 1);
-	CHECK(r.spans.size() == 2);
-	CHECK(r.spans[0].address == 0x200000 && r.spans[0].length == 320 * 2 * 240);
-	CHECK(r.spans[1].address == 0x300000 && r.spans[1].length == 320 * 2 * 240);
+	r.clear();
+	draw(t, r, 0x0e, 0, 4000, 1);
+	CHECK(r.spans.size() == 4);
+	CHECK(r.is(0, RdramAccess::Image, 0x200000, 320 * 2 * 240));
+	CHECK(r.is(2, RdramAccess::Write, 0x200000 + 20 * 640, 320 * 2 * 220));
+	CHECK(r.is(3, RdramAccess::Write, 0x300000 + 20 * 640, 320 * 2 * 220));
 }
 
 int main()

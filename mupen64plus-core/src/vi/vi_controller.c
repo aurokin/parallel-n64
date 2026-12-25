@@ -111,6 +111,7 @@ void poweron_vi(struct vi_controller* vi)
    vi->field_ended = 0;
    vi->cut_lines = 0;
    vi->next_event = 0;
+   vi->line_from = vi->line_until = 0;
    vi->delay = vi->next_vi = 5000;
 }
 
@@ -347,6 +348,7 @@ static void vi_schedule(struct vi_controller* vi)
 
    ahead = mclock_from_clock(cycles_between_lines(&g, raster->line, to), vi->clock, &remainder);
    vi->next_event = raster->line_start + (ahead != 0 ? ahead : 1);
+   vi->line_until = 0;
 }
 
 /* Handles every raster event up to machine time `now`: usually none or one. */
@@ -552,13 +554,22 @@ uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* u
    return fetching ? (uint32_t)(reads / line) : 0;
 }
 
-mclock_t vi_line_start(const struct vi_controller* vi, mclock_t when)
+mclock_t vi_line_start(struct vi_controller* vi, mclock_t when)
 {
    struct vi_raster raster = vi->raster;
+   struct vi_geometry g;
+   uint64_t remainder;
 
+   if (when >= vi->line_from && when < vi->line_until)
+      return vi->line_from;
    if (!vi->device_time || !vi_clocking(vi))
       return -1;
    raster_advance(vi, &raster, when);
+   vi_geometry(vi, raster.leap, &g);
+   remainder      = raster.remainder;
+   vi->line_from  = raster.line_start;
+   vi->line_until = raster.line_start + mclock_from_clock(raster.line < lines_in_field(g.v_total, raster.field) ?
+         cycles_between_lines(&g, raster.line, raster.line + 1) : g.line_cycles, vi->clock, &remainder);
    return raster.line_start;
 }
 

@@ -43,6 +43,7 @@ static void reset(u32 status)
     GET_RSP_INFO(SP_DMA_BUSY_REG) = &cp0[6];
     GET_RSP_INFO(SP_SEMAPHORE_REG) = &cp0[7];
     GET_RSP_INFO(MI_INTR_REG) = &mi;
+    GET_RSP_INFO(DPC_STATUS_REG) = &cp0[11];
     GET_RSP_INFO(CheckInterrupts) = check_interrupts;
     DMEM = (pu8)sp_memory;
     IMEM = DMEM + 0x1000;
@@ -268,6 +269,37 @@ int main(void)
     expect("long task iterations", sp_memory[0], 20000);
     expect("long task delay slots", sp_memory[1], 20000);
     expect("long task status", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
+
+    /* A task that waits for a frozen RDP gives the RSP back; what it waits for
+     * can only come from the CPU. It goes on from there after the unfreeze. */
+    reset(0);
+    cp0[11] = 2; /* DPC_STATUS: FREEZE */
+    instruction(0, 0x34020000);  /* ORI v0, zero, 0 */
+    instruction(4, 0x40015000);  /* loop: MFC0 at, DPC_CURRENT */
+    instruction(8, 0x1020fffe);  /* BEQ at, zero, loop */
+    instruction(12, 0x20420001); /* ADDI v0, v0, 1 */
+    instruction(16, 0xac020000); /* SW v0, 0(zero) */
+    instruction(20, 0x0000000d); /* BREAK */
+    expect("wait for a frozen RDP", cxd4DoRspCycles(RSP_TASK_UNLIMITED), RSP_TASK_NEEDS_RDP);
+    expect("waiting task is running", cp0[4], 0);
+    cp0[11] = 0;
+    cp0[10] = 0x100;
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
+    expect("goes on after the unfreeze", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
+    expect("no poll lost or done twice", sp_memory[0], RSP_FROZEN_POLLS + 1);
+
+    /* A COP0 write between the reads is work done, not a wait. */
+    reset(0);
+    cp0[11] = 2;
+    instruction(0, 0x34020400);  /* ORI v0, zero, 1024 */
+    instruction(4, 0x40015800);  /* loop: MFC0 at, DPC_STATUS */
+    instruction(8, 0x40803800);  /* MTC0 zero, SP_SEMAPHORE */
+    instruction(12, 0x2042ffff); /* ADDI v0, v0, -1 */
+    instruction(16, 0x1440fffc); /* BNE v0, zero, loop */
+    instruction(20, 0x00000000); /* NOP */
+    instruction(24, 0x0000000d);
+    cxd4DoRspCycles(RSP_TASK_UNLIMITED);
+    expect("looks at a frozen RDP run on", cp0[4], SP_STATUS_BROKE | SP_STATUS_HALT);
 
     return 0;
 }

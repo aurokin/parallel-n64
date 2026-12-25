@@ -98,8 +98,7 @@ enum
 {
     NORMAL_ROM,
     GOLDEN_EYE,
-    RAT_ATTACK,
-    PERFECT_DARK
+    RAT_ATTACK
 };
 
 #endif /* __ROM_H__ */

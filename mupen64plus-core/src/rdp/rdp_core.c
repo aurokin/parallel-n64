@@ -58,43 +58,117 @@ int rdp_hold_full_sync(struct rdp_core* dp)
    return 1;
 }
 
-/* FULL_SYNC in the submitted commands drives MI.DP. END alone only sets
- * the DMA limit, which can move repeatedly while the DPC is frozen. */
-static void process_sliced_list(struct rdp_core *dp)
+void rdp_delay_full_sync(struct rdp_core* dp)
 {
-   gfx.processRDPList();
-   if ((dp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(dp))
-      signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
+   /* With RDP time a Sync Full has queued its own DP_INT, and a line that is up
+    * belongs to an earlier picture the CPU has not acknowledged yet: it stays. */
+   if (dp->device_time || !(dp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) || rdp_hold_full_sync(dp))
+      return;
+   cp0_update_count();
+   add_interrupt_event(DP_INT, 4000);
+   dp->r4300->mi.regs[MI_INTR_REG] &= ~MI_INTR_DP;
 }
 
-static int update_dpc_status(struct rdp_core* dp, uint32_t w)
+/* Hands the commands from CURRENT to END to the renderer. FLUSH ends every
+ * transfer at once, so they are dropped. */
+static void read_commands(struct rdp_core* dp)
 {
-   /* see do_SP_Task for more info */
-   int do_sp_task_on_unfreeze = 0;
+   if (dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FLUSH)
+      dp->dpc_regs[DPC_CURRENT_REG] = dp->dpc_regs[DPC_END_REG];
+   else
+      gfx.processRDPList();
+}
+
+/* A freeze stops the RDP reading commands, not the registers: a transfer
+ * asked for meanwhile is there to see (CURRENT is its start, DMA_BUSY) and
+ * runs when the freeze ends. One more can wait behind it, marked by
+ * START_VALID and END_VALID; START and END then belong to that one, and
+ * unread_end is where the first ends.
+ *
+ * A console reads up to 240 bytes ahead into the RDP's own buffer even while
+ * frozen (a comment in n64-systemtest's RDP tests); here CURRENT stays put. */
+static int commands_wait(const struct rdp_core* dp)
+{
+   const uint32_t* regs = dp->dpc_regs;
+
+   return (regs[DPC_STATUS_REG] & DPC_STATUS_END_VALID) || regs[DPC_CURRENT_REG] < regs[DPC_END_REG];
+}
+
+static void run_waiting_commands(struct rdp_core* dp)
+{
+   uint32_t* regs = dp->dpc_regs;
+
+   regs[DPC_STATUS_REG] &= ~DPC_STATUS_DMA_BUSY;
+   if (regs[DPC_STATUS_REG] & DPC_STATUS_END_VALID)
+   {
+      const uint32_t end = regs[DPC_END_REG];
+
+      regs[DPC_END_REG] = dp->unread_end;
+      read_commands(dp);
+      regs[DPC_END_REG]     = end;
+      regs[DPC_CURRENT_REG] = regs[DPC_START_REG];
+      regs[DPC_STATUS_REG] &= ~(DPC_STATUS_START_VALID | DPC_STATUS_END_VALID);
+      dp->unread_end        = 0;
+   }
+   read_commands(dp);
+}
+
+static void write_dpc_end(struct rdp_core* dp, uint32_t end)
+{
+   uint32_t* regs = dp->dpc_regs;
+   const int frozen = (regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE) != 0;
+
+   /* A pending START becomes the read position; without one the transfer goes
+    * on from CURRENT. */
+   if ((regs[DPC_STATUS_REG] & (DPC_STATUS_START_VALID | DPC_STATUS_END_VALID)) == DPC_STATUS_START_VALID)
+   {
+      if (frozen && commands_wait(dp))
+      {
+         dp->unread_end = regs[DPC_END_REG];
+         regs[DPC_STATUS_REG] |= DPC_STATUS_END_VALID;
+      }
+      else
+      {
+         regs[DPC_CURRENT_REG] = regs[DPC_START_REG];
+         regs[DPC_STATUS_REG] &= ~DPC_STATUS_START_VALID;
+      }
+   }
+   regs[DPC_END_REG] = end;
+
+   if (!frozen || (regs[DPC_STATUS_REG] & DPC_STATUS_FLUSH))
+      read_commands(dp);
+   else if (commands_wait(dp))
+      regs[DPC_STATUS_REG] |= DPC_STATUS_DMA_BUSY;
+}
+
+static void write_dpc_status(struct rdp_core* dp, uint32_t w)
+{
+   uint32_t* status = &dp->dpc_regs[DPC_STATUS_REG];
 
    /* clear / set xbus_dmem_dma */
-   if (w & DPC_STATUS_CLR_XBUS_DMEM_DMA) dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_XBUS_DMEM_DMA;
-   if (w & DPC_STATUS_SET_XBUS_DMEM_DMA) dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_XBUS_DMEM_DMA;
+   if (w & DPC_STATUS_CLR_XBUS_DMEM_DMA) *status &= ~DPC_STATUS_XBUS_DMEM_DMA;
+   if (w & DPC_STATUS_SET_XBUS_DMEM_DMA) *status |= DPC_STATUS_XBUS_DMEM_DMA;
+
+   /* clear / set flush */
+   if (w & DPC_STATUS_CLR_FLUSH) *status &= ~DPC_STATUS_FLUSH;
+   if (w & DPC_STATUS_SET_FLUSH)
+   {
+      *status |= DPC_STATUS_FLUSH;
+      /* Lists that wait behind a freeze end here too. */
+      if (commands_wait(dp))
+         run_waiting_commands(dp);
+   }
 
    /* clear / set freeze */
    if (w & DPC_STATUS_CLR_FREEZE)
    {
-      unsigned int was_frozen = dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE;
-      dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_FREEZE;
-      if (dp->sp->timeslice && was_frozen && dp->dpc_regs[DPC_CURRENT_REG] < dp->dpc_regs[DPC_END_REG])
-         process_sliced_list(dp);
+      const int held = (*status & DPC_STATUS_FREEZE) && commands_wait(dp);
 
-      /* A task deferred by the freeze runs if the RSP is not halted; BROKE
-       * does not stop it (see update_sp_status). */
-      if (!(dp->sp->regs[SP_STATUS_REG] & SP_STATUS_HALT))
-         do_sp_task_on_unfreeze = 1;
+      *status &= ~DPC_STATUS_FREEZE;
+      if (held)
+         run_waiting_commands(dp);
    }
-
-   if (w & DPC_STATUS_SET_FREEZE) dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_FREEZE;
-
-   /* clear / set flush */
-   if (w & DPC_STATUS_CLR_FLUSH) dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_FLUSH;
-   if (w & DPC_STATUS_SET_FLUSH) dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_FLUSH;
+   if (w & DPC_STATUS_SET_FREEZE) *status |= DPC_STATUS_FREEZE;
 
    /* clear hardware counters */
    if (dp->device_time && (w & (DPC_STATUS_CLR_TMEM_CTR | DPC_STATUS_CLR_PIPE_CTR | DPC_STATUS_CLR_CMD_CTR)))
@@ -112,10 +186,37 @@ static int update_dpc_status(struct rdp_core* dp, uint32_t w)
       dp->dpc_cpu_clock = 0;
       dp->dpc_regs[DPC_CLOCK_REG] = 0;
    }
-
-   return do_sp_task_on_unfreeze;
 }
 
+/* A write by either processor. The rest of the registers is read-only. */
+static void write_dpc_reg(struct rdp_core* dp, uint32_t reg, uint32_t value, uint32_t mask)
+{
+   uint32_t* regs = dp->dpc_regs;
+
+   switch (reg)
+   {
+      case DPC_START_REG:
+         /* A START written while an earlier one is still pending is
+          * dropped; only the END write consumes it. */
+         if (!(regs[DPC_STATUS_REG] & DPC_STATUS_START_VALID))
+            regs[DPC_START_REG] = MASKED_WRITE(&regs[DPC_START_REG], value, mask) & DPC_ADDRESS_MASK;
+         regs[DPC_STATUS_REG] |= DPC_STATUS_START_VALID;
+         break;
+      case DPC_END_REG:
+         write_dpc_end(dp, MASKED_WRITE(&regs[DPC_END_REG], value, mask) & DPC_ADDRESS_MASK);
+         break;
+      case DPC_STATUS_REG:
+         write_dpc_status(dp, value & mask);
+         break;
+   }
+}
+
+/* The core raises the interrupt of a list the RSP starts when the RSP hands
+ * back to it (do_SP_Task, sync_after_private). */
+void rsp_write_dpc(uint32_t reg, uint32_t value)
+{
+   write_dpc_reg(&g_dev.dp, reg, value, UINT32_MAX);
+}
 
 void init_rdp(struct rdp_core* dp,
                  struct r4300_core* r4300,
@@ -131,6 +232,7 @@ void poweron_rdp(struct rdp_core* dp)
 {
     memset(dp->dpc_regs, 0, DPC_REGS_COUNT*sizeof(uint32_t));
     memset(dp->dps_regs, 0, DPS_REGS_COUNT*sizeof(uint32_t));
+    dp->unread_end = 0;
     dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_START_GCLK;
 
     dp->dpc_cpu_clock = 0;
@@ -164,58 +266,51 @@ int read_dpc_regs(void* opaque, uint32_t address, uint32_t* value)
     return 0;
 }
 
+/* FULL_SYNC in the commands drives MI.DP. END alone only sets the DMA limit,
+ * which can move repeatedly while the DPC is frozen. */
 int write_dpc_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask)
 {
    struct rdp_core* dp = (struct rdp_core*)opaque;
    uint32_t reg        = DPC_REG(address);
+   uint32_t* mi        = &dp->r4300->mi.regs[MI_INTR_REG];
+   uint32_t dp_pending;
+   int frozen, unfreeze, flush, held;
 
    rsp_sync(dp->sp);
-   switch(reg)
+   dp_pending = *mi & MI_INTR_DP;
+   frozen     = (dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE) != 0;
+   unfreeze   = reg == DPC_STATUS_REG && (value & mask & DPC_STATUS_CLR_FREEZE);
+   flush      = reg == DPC_STATUS_REG && (value & mask & DPC_STATUS_SET_FLUSH);
+   held       = frozen && unfreeze && commands_wait(dp);
+
+   /* The drawing starts now, whenever the task did. */
+   if (held && !dp->sp->timeslice)
+      rdp_graphics_task_started(0);
+
+   write_dpc_reg(dp, reg, value, mask);
+
+   if (dp->sp->timeslice)
    {
-      case DPC_STATUS_REG:
-         if (update_dpc_status(dp, value & mask) != 0)
-            do_SP_Task(dp->sp);
-      case DPC_CURRENT_REG:
-      case DPC_CLOCK_REG:
-      case DPC_BUFBUSY_REG:
-      case DPC_PIPEBUSY_REG:
-      case DPC_TMEM_REG:
-         return 0;
+      /* With RDP time a Sync Full queues its own DP_INT: a line that is up is
+       * an older picture's and stays. */
+      if (!dp->device_time && (held || (reg == DPC_END_REG && !frozen)) &&
+          (*mi & MI_INTR_DP) && !rdp_hold_full_sync(dp))
+         signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
+      return 0;
    }
 
-   switch(reg)
+   if (held)
    {
-      case DPC_START_REG:
-         /* A START written while an earlier one is still pending is
-          * dropped; only the END write consumes it. */
-         if (!(dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_START_VALID))
-            dp->dpc_regs[DPC_START_REG] = MASKED_WRITE(&dp->dpc_regs[DPC_START_REG], value, mask) & DPC_ADDRESS_MASK;
-         dp->dpc_regs[DPC_STATUS_REG] |= DPC_STATUS_START_VALID;
-         return 0;
-      case DPC_END_REG:
-         dp->dpc_regs[DPC_END_REG] = MASKED_WRITE(&dp->dpc_regs[DPC_END_REG], value, mask) & DPC_ADDRESS_MASK;
-         /* A pending START becomes the read position; without one the list
-          * continues from CURRENT. END itself is consumed at once, so
-          * END_VALID never shows. */
-         if (dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_START_VALID)
-         {
-            dp->dpc_regs[DPC_CURRENT_REG] = dp->dpc_regs[DPC_START_REG];
-            dp->dpc_regs[DPC_STATUS_REG] &= ~DPC_STATUS_START_VALID;
-         }
-         if (dp->sp->timeslice) {
-            if (!(dp->dpc_regs[DPC_STATUS_REG] & DPC_STATUS_FREEZE))
-               process_sliced_list(dp);
-         } else if (dp->device_time) {
-            gfx.processRDPList();
-         } else {
-            gfx.processRDPList();
-            signal_rcp_interrupt(dp->r4300, MI_INTR_DP);
-         }
-         return 0;
+      if (!dp_pending)
+         rdp_delay_full_sync(dp);
    }
+   else if (reg == DPC_END_REG && !frozen && (*mi & MI_INTR_DP))
+      signal_rcp_interrupt(dp->r4300, MI_INTR_DP); /* the commands had a Sync Full */
 
-   if (reg < DPC_REGS_COUNT)
-       dp->dpc_regs[reg] = MASKED_WRITE(&dp->dpc_regs[reg], value, mask);
+   /* At full speed a task that found its command buffer full gave up the RSP
+    * (do_SP_Task) and goes on now: the buffer has been read, or dropped. */
+   if ((unfreeze || flush) && !(dp->sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) && !has_interrupt_event(SP_INT))
+      do_SP_Task(dp->sp);
 
    return 0;
 }

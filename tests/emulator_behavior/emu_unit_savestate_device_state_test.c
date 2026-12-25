@@ -170,6 +170,28 @@ static void paks(void)
     memset(&g_dev.si, 0, sizeof(g_dev.si));
 }
 
+/* Two command lists held back by a frozen RDP: START and END are the second
+ * one's, and the first one's end has no register of its own. */
+static void held_command_lists(void)
+{
+    static const uint32_t held[4] = { 0x1000, 0x1100, 0x100,
+        DPC_STATUS_FREEZE | DPC_STATUS_DMA_BUSY | DPC_STATUS_END_VALID | DPC_STATUS_START_VALID };
+    unsigned char* data;
+    size_t size;
+
+    memcpy(g_dev.dp.dpc_regs, held, sizeof(held));
+    g_dev.dp.unread_end = 0xfffff8;
+    data = save(&size);
+    memset(g_dev.dp.dpc_regs, 0, sizeof(held));
+    g_dev.dp.unread_end = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(memcmp(g_dev.dp.dpc_regs, held, sizeof(held)) == 0);
+    assert(g_dev.dp.unread_end == 0xfffff8);
+    free(data);
+    memset(g_dev.dp.dpc_regs, 0, sizeof(held));
+    g_dev.dp.unread_end = 0;
+}
+
 /* A state made while the RDP draws has its busy bits set. They stay for a
  * session where drawing takes time, which ends the work in progress, and go
  * where it takes none: nothing there would clear them. */
@@ -397,6 +419,7 @@ int main(void)
     pi_domain_registers();
     drawing_in_progress();
     paks();
+    held_command_lists();
     transfer_pak();
     pif_parse();
     device_times();

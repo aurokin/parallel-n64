@@ -255,10 +255,25 @@ with the number of accesses that fit into the longer drawing, 0.63 for this mode
 what the RSP loses for the CPU's word plus a row to open, 17 cycles, which was
 measured another way.
 
-Only this one mode was measured, and only lines whose row had to be opened. For the
-rest there are **guesses**: other modes suffer in proportion to that table; a
+The model has this from that one mode and from lines whose row had to be opened. For
+the rest it has **guesses**: other modes suffer in proportion to that table; a
 word read costs what the data line does, a word written what the line written
 back does; and a line in a row that is still open costs no less.
+
+Two of these guesses are known to be wrong since 2026-12-25, and not changed yet.
+With depth compared and updated a console loses less to an access than the model, in
+RCP cycles for each, 1-cycle mode:
+
+| The CPU reads | Colour read | Bank | Console | Model |
+|---|---|---|---|---|
+| a halfword | yes | not the drawing's | 6.5 to 8.3 | 19.4 |
+| | | the colour's | 10.8 to 13.0 | 19.4 |
+| a 16-byte line | no | not the drawing's | 9.6 | 15.3 |
+| | | the depth's, the colour's | 13.1, 14.1 | 15.3 |
+
+The halfword is Accu64's test 1510, parameter 1 ("CPU halfword read placement and
+cadence" there). How long its drawing took is **inferred** from its two lists. The
+line is from sm64-lightning's lab ROM (revision e1e6ebfb, docs/optimization-notes.md).
 
 ## How long the RSP waits for its DMA
 
@@ -318,8 +333,9 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
    4 to 160 pixels.
 4. **What the RSP's DMA costs the drawing** in the modes Accu64's test 1162 does
    not have, and Fill and loads. The same test with another mode would do.
-5. **What a CPU access costs the drawing** with depth, in 2-cycle mode, in Fill,
-   Copy and loads, and for single words. Accu64's CRP1 with other modes would do.
+5. **What a CPU access costs the drawing** in 2-cycle mode, with depth only
+   compared, in Fill, Copy and loads. Accu64's CRP1 with other modes would do.
+   With depth compared and updated it is measured and not used yet, above.
    Body Harvest's landing scene (ADR-0026, 2026-12-25) is probably too slow by
    this: where smoke fills the picture a console shows a new one every 4 fields,
    the model goes just over and needs 5 for some. Pictures 90 to 120 of the scene

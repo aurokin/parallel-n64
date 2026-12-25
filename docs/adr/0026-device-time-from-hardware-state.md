@@ -586,9 +586,10 @@ the same number of pictures:
 **The rule for the CPU cost model.** It is in the option only as long as, over all the
 scenes laid beside a console, it comes nearer to the console than the flat charge, both
 with `si`. Otherwise `si` stays and the flat charge comes back. Each game counts once,
-with the mean distance of its scenes:
+with the mean distance of its scenes. The distance is in fields a picture,
+not in speed: a game that measures time keeps its pace when a picture takes longer.
 
-| Distance from the console | `si`, flat CPU charge | `si` and the CPU cost model |
+| Distance from the console, fields a picture | `si`, flat CPU charge | `si` and the CPU cost model |
 |---|---:|---:|
 | Conker's Bad Fur Day | 40.2% | 2.5% |
 | Diddy Kong Racing | 22.4% | 3.4% |
@@ -629,13 +630,37 @@ scene, without that choice, give 12.6% and 4.3%.
   picture counts, not picture by picture, and a new picture in a capture is a frame in
   which more than 0.2% of the pixels change. In Perfect Dark's dark, slowly changing
   scene it is a peak in the change of brightness; other thresholds give 374 to 394.
-  The options the console had were looked into for Perfect Dark only; those of the other
-  captures are unchecked. A scene also moves by chance: Diddy Kong Racing's second race is
-  2.7 to 7.5% too fast with the model in twelve runs from one state that differ by a small
-  delay. The other scenes were run once.
-  A picture of ours counts when its drawing commands or the texels they load differ from
-  the picture before it; swaps that show the same picture again are left out. A change in
-  the commands need not be visible. Banjo-Kazooie's revision in the capture is not known.
+- **The consoles' settings:** by two public lists only Banjo-Tooie, besides Perfect Dark,
+  has a widescreen option that a save keeps, and its capture shows the normal shape. 4 MB of memory
+  instead of 8 MB, four controllers or no Controller Pak move the scenes tried by at most
+  2%. The sound setting and the number of controllers are unknown for every capture.
+- **Banjo-Kazooie's version** in the capture is not known. The table has the first USA
+  version. The second is at 3.09 fields in the concert and 2.65 in the title scene with
+  the model, and as the first with the flat charge.
+- **Chance:** with a stall of a quarter of a field near the start, the model's figures
+  move by at most 0.4% in most scenes and by 0.9% in Conker's logo. Diddy Kong Racing's
+  races move by 1.8% and 7.1%, because that game's steps depend on the steps before
+  them: its second race takes 2.7 to 9.8% fewer fields a picture in six runs, the usual
+  one and five with a stall, and this comparison says little about it. Perfect Dark and Banjo-Tooie were run once.
+- **What counts as a picture of ours:** one whose drawing commands or loaded texels differ
+  from the picture before it. Swaps that show the same picture again are left out. A
+  change in the commands need not be visible.
+- **A known error in the model:** a CPU access to RDRAM holds the drawing up for 15 to 19
+  RCP cycles here while depth is on. **Measured** in 1-cycle mode: 6.5 to 8.3, and 10.8 to
+  13.0 in the colour image's bank, for a halfword read beside drawing with depth and
+  colour read (Accu64 test 1510, parameter 1; the length of its drawing is **inferred**);
+  9.6, and 13.1 to 14.1 in the banks of the drawing, for a 16-byte line beside drawing
+  with depth and no colour read (sm64-lightning's lab ROM). Other modes are not measured
+  ([RDP_TIME.md](../RDP_TIME.md)), so any figure there is a **guess**. On a trial branch
+  with these figures, a cheaper wait for an open row and a price for triangle lines above
+  the picture, six runs a scene and one for Perfect Dark, the slow scenes came closer to
+  the console and most of the fast ones went further away. So something else takes too little time in the fast
+  ones; what it is is not known. Neither is changed yet, since the one hides the other.
+- **Prices of drawing:** the pixels are **measured** in 1-cycle and 2-cycle mode with a
+  16-bit colour image, and Fill at one width; a 32-bit image and Copy are **inferred**. The
+  fixed part of a line is **measured** in 1-cycle mode only. In 2-cycle mode it is a
+  **guess**, and triangles in that mode take 63 to 77% of the drawing time in the five
+  scenes counted ([RDP_TIME.md](../RDP_TIME.md)).
 
 **Tetris 64** (Japan) runs with the whole option on: six sequences of presses, 4,800
 fields each, with as many pictures as without `si`. Its race between the SI's reply and

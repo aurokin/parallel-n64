@@ -1,8 +1,13 @@
+<!-- To editors: this is the draft for 0.5.0. Add a line to "New since 0.4.0" in the
+commit that lands a change. The release workflow refuses notes that still have a
+comment: before the candidate, delete this one and settle the ones below. -->
+
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
 **New since 0.4.0**
 
+<!-- One entry for each change a player can notice. -->
 - **Tom and Jerry in Fists of Furry**: pausing a busy fight no longer hangs the game at
   full speed, and a savestate made in such a hang goes on. Fights show about twice as many
   new pictures as in 0.4.0. In the European version busy moments no longer run about a sixth
@@ -10,114 +15,6 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Ms. Pac-Man Maze Madness**: the boat ride in the credits no longer freezes at full speed:
   none of 64 rides did, in 0.4.0 all 64. Now and then the water is black for a moment. N64
   speed is unchanged; there none of 64 rides froze, but one other test run did.
-
-**New since 0.3.0**
-
-- **Windows, texture packs**: the pack converter now runs on Windows, and packs are
-  found in any folder, also when its path has letters such as ü or ł in it. The
-  same change was made for the 64DD's IPL file; that one has not been tried yet.
-- **Linux on ARM**: the CPU choice **Dynamic Recompiler** is gone, because it crashed
-  or gave wrong results in some test programs. If you had chosen it, ParaLLEish now
-  uses the default, **Block JIT**.
-- **No picture**: if the graphics driver lacks something that ParaLLEish needs, the
-  screen and RetroArch's log now say what, instead of staying black.
-- **Top Gear Rally 2** (all versions), **CyberTiger** (USA), **Robotron 64** (Europe)
-  and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
-- **Jangou Simulation Mahjong Dou 64** (Japan): the story text now runs at its normal
-  pace at full speed. It almost stood still before, because the game loads from past
-  the end of its cartridge there and each such load took 11 seconds. It also no
-  longer goes black after the name question when no Controller Pak is plugged in. In
-  return it draws fewer new pictures a second, about as many as at N64 speed.
-- **Rocket: Robot on Wheels** no longer stops for good now and then while the sound
-  goes on.
-- **Gex 64** and **Rocket: Robot on Wheels**: a savestate loaded right after starting the
-  game no longer leaves the picture frozen. In **Mario Party 2**, the first pictures after
-  such a load no longer show broken figures and objects.
-- **Homebrew made with libdragon** no longer freezes at full speed when it starts a
-  transfer from the cartridge right after writing to the cartridge. We saw this in
-  libdragon's own test program.
-- **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
-  more evenly, and loading a state no longer makes a click.
-- **Stunt Racer 64** no longer swaps left and right for a moment now and then.
-- **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (in Europe
-  Batman of the Future) now play closer to the pace of N64 speed. At full speed Knife
-  Edge ran up to twice as fast, Batman about 1.8 times (USA) and 1.5 times (Europe).
-- **Tom and Jerry in Fists of Furry** freezes less often in fights at full speed. In test
-  runs of two minutes the USA version froze in 5 of 240, before in 19 of 120, and the
-  European one in none of 40, before in 18 of 110. The fault is in the game, and the USA
-  version can still freeze; at N64 speed we did not see it. In return busy fights show
-  about half as many new pictures or fewer, and in the European version they run about a
-  sixth slower than before, both as at N64 speed.
-- **Mario Kart 64**: races with 4 players no longer run one and a half times too fast at
-  full speed. The same was true of D.K.'s Jungle Parkway with 2 or more players, and of
-  Bowser's Castle and Moo Moo Farm with 3. With four players the race can slow down in
-  the heaviest moments.
-- **Penny Racers** / **Choro Q 64**: races with two or more players no longer run in
-  slow motion at full speed. The race clock ran at 50 to 82% of real time, depending on
-  the track and the number of players.
-- **N64 speed** is closer to the console: the processor's instructions and memory accesses
-  and reading the controllers now take time, as they do there. Busy scenes can run slower
-  for it. In the eight games compared with console recordings, the number of pictures a
-  second is on average within about 6% of the console's; single scenes can be up to about
-  a tenth off.
-- **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
-- **Turok 2** no longer shows a stray line under the picture when upscaled.
-- **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
-- **Waialae Country Club** (USA, Rev 1) now saves on its cartridge and no longer asks
-  for a Controller Pak at the start.
-- **Transfer Pak**: Game Boy cartridges with an MBC2, HuC1 or HuC3 chip are read too, and
-  the clock of MBC3 cartridges runs and is kept in the save. We have tested this with
-  our own test programs only, not with a game yet.
-- **Less input lag**: in most games, what you press shows on screen one video field
-  sooner, 1/60 of a second (1/50 in PAL games). If you use RetroArch's Run-Ahead,
-  set it one frame lower than before; if it was 1, turn it off.
-- **Major League Baseball Featuring Ken Griffey Jr.**: cut-off logos no longer flash
-  while the logos at the start fade out.
-- **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
-  of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder
-  and start the game. A pack already in `Mupen64plus/cache` is found there. The
-  game starts without waiting for the pack, and a message names the pack in use.
-  A `.htc` pack is unpacked beside itself on its first start, which needs disk
-  space. Project64 (Jabo) packs work too; if none of the pack's folders has the
-  ROM's name, such as `SUPER MARIO 64`, put the pack into a folder with that name.
-- **Texture packs that need more memory than the budget** show some textures with
-  less detail instead of the game's own.
-- **Texture packs**: replaced pictures no longer cover part of the frame around them
-  above 1x.
-- **Above 1x**, small sprites keep all their pixels. Stars, such as those in the
-  night sky of Majora's Mask, were missing a column or a row or were not drawn.
-  Bars that games draw as plain shapes, such as the gauge in Pilotwings 64, meet
-  their frame without a gap.
-- **Picture Shape** set to 16:9 now also applies when a game starts, not only when
-  you change the option while it runs.
-- **Too little free video memory**: ParaLLEish now lowers the upscaling and says so on
-  screen. The game used to close when it started.
-- **Fewer crashes and hangs**: a game that crashes, a damaged savestate or a faulty
-  cheat code no longer takes RetroArch down or freezes it.
-- **Cheats** with two conditions in a row, or a repeat after a condition, work as
-  written, such as Duke Nukem 64's rapid fire. Codes that are written once at the
-  start (F0 and F1) also work after RetroArch's **Restart**; they were lost there.
-- **Stick at 200% sensitivity**: a full push no longer steers the wrong way.
-- **L, R and Start together** now reset the stick, as on the console's controller.
-  The game does not see Start while you hold all three, so that no longer pauses.
-- **Opposite directions on the D-pad**: left and right together, or up and down
-  together, now give neither. A real D-pad cannot press both; a keyboard could.
-- **Monster Truck Madness 64**: letters no longer have a stray line at their left.
-- **Pokémon Puzzle League**: with the CXD4 RSP at full speed, the opening movie no
-  longer gets extra frames.
-- **Rumble with RetroArch's Run-Ahead** lasts as long as the game wants. Until now every
-  frame switched it off again. A savestate made during a rumble goes on rumbling.
-- **Onegai Monsters** shows its cutscenes whole. Parts of them were black or full of
-  wrong blocks.
-- **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
-  you close it. ParaLLEish works with one instance only: RetroArch says so and
-  goes on with that.
-- **Conker's Bad Fur Day** shows more new pictures a second at full speed, about 20
-  instead of 15 outdoors, and loads a little faster. Both are closer to the console. In
-  another outdoor scene it shows about 30 instead of 20.
-- **GoldenEye 007** also shows more new pictures a second at full speed: about 60 instead
-  of 48 in two scenes we counted. In a third it showed 60 before too. Conker and GoldenEye
-  need somewhat more computing power for this.
 
 **Which file**
 
@@ -162,6 +59,8 @@ Reports from Windows and ARM are welcome.
 
 **Games that did not run on by themselves**
 
+<!-- These are the results for 0.4.0. Replace them with the sweep of the 0.5.0 candidate. -->
+
 We started 409 titles automatically at full speed and let each run for about 80
 seconds of game time, with the same few button presses for all. That shows whether
 a title starts and keeps going, not whether it can be played through.
@@ -197,6 +96,8 @@ what a game with SRAM finds on its cartridge when it has never saved. We ran the
 titles it can affect again with the final Linux version, at both speeds.
 
 **Known limits**
+
+<!-- Written for 0.4.0: check every comparison with 0.3.0 and earlier, and what has been fixed since. -->
 
 - **At full speed, some games load more slowly than at N64 speed**: black loading
   screens and fades often last about twice as long, for example in BattleTanx,

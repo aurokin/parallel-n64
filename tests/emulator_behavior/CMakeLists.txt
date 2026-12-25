@@ -2324,8 +2324,13 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   # 620000756 does the same while a watch exception waits.
   add_test(NAME emu.unit.cpu_time_fuzz_waiting_watch_loop
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --cpu-time 1 --cpu-bus --seed 620000700 --count 100)
+  # 430020860 makes kseg0 uncached (Config.K0) and reads, from mapped code, a
+  # line that is still in the D-cache.
+  add_test(NAME emu.unit.cpu_time_fuzz_kseg0_uncached
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --cpu-time 1 --seed 430020800 --count 100)
   set_tests_properties(emu.unit.cpu_time_fuzz_bus emu.unit.cpu_time_fuzz_bus_mapped
     emu.unit.cpu_time_fuzz_watched_loop emu.unit.cpu_time_fuzz_waiting_watch_loop
+    emu.unit.cpu_time_fuzz_kseg0_uncached
     emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
     emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
     emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped

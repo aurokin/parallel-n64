@@ -98,8 +98,8 @@ static int native;
 /* Blocks report their instructions to the cost model (cpu_time_model.h).
  * Decided when the engine starts; every block is made after that. */
 static int charging;
-/* The two states of kseg0 costed blocks are made for: cached or not
- * (Config.K0). A change drops every block. */
+/* Whether kseg0 is cached (Config.K0). Costed blocks are only made while it
+ * is; a change drops every block. */
 static int kseg0_cached;
 
 /* Whether compiled accesses may go by the TLB's lookup tables. An entry for a
@@ -780,7 +780,9 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
    if (charging)
    {
       uint32_t itag = 0;
-      block->costed = native && BJIT_COSTS_INLINE && (bjit_config.inline_mask & BJIT_INLINE_COST)
+      /* Inline, a load or store at a kseg0 address only looks for its line in
+       * the D-cache, where it may still be when kseg0 is not cached any more. */
+      block->costed = native && kseg0_cached && BJIT_COSTS_INLINE && (bjit_config.inline_mask & BJIT_INLINE_COST)
          && (bjit_config.inline_mask & BJIT_INLINE_TAIL) && cpu_time_code_line(vaddr, &itag);
       if (block->costed)
          plan_costs(plan, count, itag);

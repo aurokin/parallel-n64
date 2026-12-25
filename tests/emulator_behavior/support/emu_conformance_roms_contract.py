@@ -7,6 +7,7 @@ expectation checks live in emu_conformance_expectations_contract.py and run
 from here, this file being the registered test.
 """
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import urllib.error
 import zlib
 
 REPO = Path(__file__).resolve().parents[3]
@@ -446,6 +449,28 @@ class FetchContract(unittest.TestCase):
                     fetch_test_roms.fetch_suite("x", github, tests, dest)
         finally:
             fetch_test_roms.download = original
+
+    def test_a_busy_server_is_asked_again_and_a_missing_file_is_not(self):
+        def answers(*codes):
+            replies = list(codes)
+
+            def urlopen(request, timeout):
+                code = replies.pop(0)
+                if code != 200:
+                    raise urllib.error.HTTPError(request.full_url, code, "refused", None, None)
+                return io.BytesIO(b"rom")
+            return urlopen
+
+        def download(*codes):
+            with mock.patch("urllib.request.urlopen", answers(*codes)), mock.patch("time.sleep") as sleep:
+                try:
+                    return fetch_test_roms.download("https://example.invalid/t.N64"), sleep.call_count
+                except urllib.error.HTTPError as error:
+                    return error.code, sleep.call_count
+
+        self.assertEqual(download(503, 429, 200), (b"rom", 2))
+        self.assertEqual(download(404, 200), (404, 0))
+        self.assertEqual(download(*[503] * 5, 200), (503, 4))
 
 
 class ManifestContract(unittest.TestCase):

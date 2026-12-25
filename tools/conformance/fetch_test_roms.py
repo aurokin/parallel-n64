@@ -18,12 +18,16 @@ import io
 import json
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
 DEFAULT_MANIFEST = Path(__file__).resolve().with_name("test_roms.json")
 DEFAULT_DEST = Path(__file__).resolve().parents[2] / "assets" / "conformance-roms"
+# Seconds before each further try when the server is busy or the line drops.
+RETRY_PAUSES = (5, 15, 30, 60)
 
 
 def sha256(data: bytes) -> str:
@@ -32,8 +36,18 @@ def sha256(data: bytes) -> str:
 
 def download(url: str) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "parallel-n64-conformance-fetch"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        return response.read()
+    for pause in (*RETRY_PAUSES, None):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return response.read()
+        except OSError as error:
+            # A file that is not there stays missing.
+            refused = isinstance(error, urllib.error.HTTPError) and error.code != 429 and error.code < 500
+            if refused or pause is None:
+                raise
+            print(f"[fetch]   {error}; again in {pause} s")
+            time.sleep(pause)
+    raise AssertionError("not reached")
 
 
 def store(path: Path, data: bytes, expected: str) -> None:

@@ -2067,7 +2067,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   # Tests that fork, which Windows cannot.
   set(CPU_TESTS_POSIX_ONLY
     compile_history opaque_resume frame_end_savestate reset_state start_state
-    reset_frame_end ai_savestate ai_rate_savestate)
+    reset_frame_end reset_cheats ai_savestate ai_rate_savestate)
   # Under an emulator (the AArch64 harness under qemu-user, the Windows one
   # under wine) everything may run several times slower, and code generation
   # slower still: longer limits.
@@ -2083,7 +2083,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
   endif()
   foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code empty_memory_fetch savestate_tlb_table fault_in_handler eret_loop dma_storm late_frame_end cached_page_bounds savestate_frame_end branch_in_slot store_conditional wide_address watch div_wide device_store_width pi_cart_write
-    reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
+    reset_code reset_cheats frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
     if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
       continue()
     endif()

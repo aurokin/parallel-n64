@@ -409,6 +409,8 @@ because one release says nothing about another.
    it does not rest on the last percent of the model.
 
 A game that only seems to run better does not qualify.
+Tom and Jerry in Fists of Furry has an entry without meeting this rule; the amendment
+"Tom and Jerry freezes less often" below says why.
 
 Jangou Simulation Mahjong Dou 64 is the entry of this kind. At each retrace
 its drawing thread starts a picture if none is pending, and the end of a picture
@@ -538,6 +540,66 @@ them N64 speed drew up to 23 pictures more in most of these scenes.
   Park Rally (fewer pictures at full speed than at N64 speed; positions keep their
   rate), Madden NFL 2001 and 2002 and Blues Brothers 2000 (more pictures, but play
   keeps its pace).
+
+## Amendment (2026-12-25): Tom and Jerry freezes less often
+
+Tom and Jerry in Fists of Furry (USA and Europe) has an entry in
+`lut_full_speed_rdp_time_id` as an exception. It meets neither rule above: the
+freeze comes in some runs and not in all, and the RDP's time makes it rare but
+does not cure it. It has the entry because a frozen fight is lost, and one run of two
+minutes in six froze.
+
+**The fault is the game's own.** The pieces of broken objects come from a pool of 50
+slots (count at 0x800e7488; taken at 0x8005d598, given back at 0x8005db40). While a
+flag (0x800ea4bc) is set, giving back is refused, and the caller at 0x8005d71c to
+0x8005d748 tries again for ever: the picture stands still. With the flag clear the
+same moment can end in a read through a missing model (0x800055b8, address 0x34). The
+pool fills up at every speed, at N64 speed too. No console run is known.
+
+**What was counted.** Runs of 7,204 fields from power-on with random presses. A run
+counts as frozen if its last picture came before field 7,180; those that stopped after
+field 6,600 were run on to field 10,804 and count only if nothing more was drawn.
+
+| Setting | USA | Europe |
+|---|---|---|
+| Full speed without the entry | 19 of 120 | 18 of 110 |
+| Full speed with the entry | 5 of 240 | 0 of 40 |
+| N64 speed | 0 of 120 | 0 of 40 |
+
+0.3.0 froze at the same presses and fields as the core without the entry, so the fault is
+not new. At N64 speed 12 more runs of the USA release over 36,004 fields did not freeze
+either.
+
+**Why not a higher CPU charge.** The count follows the number of pictures. A charge of 8
+half Count ticks an instruction left 7 of 240 and 0 of 110 and shows more pictures in
+light scenes. But the game counts at most 0.05 s a picture (0x80066494 to 0x800664dc: the
+time since the last one, divided by 0.05 and capped at 1). Below 20 pictures a second it
+plays in slow motion. With 8 it drew 12 a second in the heaviest fight found, and the
+fight clock ran at 0.50 to 0.65 of real time. Charges of 5 and 6, alone or with the RDP's
+time, dipped to 0.88 and 0.75 in some stretch.
+
+**The pace with the entry.** Thirteen fights (8 USA, 5 Europe): ten had the fewest
+pictures with the entry, three of the USA ones at a charge of 8. Each ran for 366 fields
+with and without presses. The table has the seconds on the fight clock in 60 fields, in the
+slowest stretch of each release in which it runs all the time. One picture moves the clock
+by up to 0.05.
+
+| Release | Without the entry | With it | N64 speed |
+|---|---|---|---|
+| USA | 0.99 | 0.96 | 0.95 |
+| Europe | 1.19 | 0.98 | 1.00 |
+
+In Europe 60 fields last 1.2 s. The clock keeps that without the entry and falls to about
+1.0 in heavy fights with it, as at N64 speed.
+
+**The price** is the picture rate. From the same three states of play the USA release
+draws 17 to 26 pictures a second with the entry, 18 to 20 at N64 speed and 48 to 60
+without the entry; the European one 25 or 50, 17 to 47 and 50. The microcode of both
+releases tests only XBUS, DMA_BUSY and START_VALID in `DPC_STATUS`. States made without
+the entry load and play on, also those of 0.3.0, and those made with it do in 0.3.0.
+
+**What removes it:** a change to the general model that makes the freeze as rare
+without the entry, or a run on a console that shows it freezes there as often.
 
 ## Amendment (2026-12-25): SI time joins the option
 

@@ -28,6 +28,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
 | [San Francisco Rush (Europe) crashes when two players press Start together](#san-francisco-rush-europe-crashes-when-two-players-press-start-together) | Open, December 25, 2026; probably the game's own bug, not checked on a console. |
+| [Tom and Jerry can freeze in a fight](#tom-and-jerry-can-freeze-in-a-fight) | Open, December 25, 2026; the game's own fault, made rare at full speed, not checked on a console. |
 | [A game closed in its first seconds compiles its shaders again](#a-game-closed-in-its-first-seconds-compiles-its-shaders-again) | Open, December 25, 2026; costs time at the next start only. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
@@ -522,6 +523,20 @@ is the same in the pure interpreter, the cached interpreter and the block JIT,
 at full speed and at N64 speed, with and without a Memory Pak. The USA release goes
 on when both press Start in the same field there. It is probably the European
 release's own bug. It was not checked on a console, and nothing is changed for it.
+
+### Tom and Jerry can freeze in a fight
+
+Status: open, December 25, 2026; the game's own fault, not checked on a console.
+
+In Tom and Jerry in Fists of Furry (USA and Europe) the picture can stand still in the
+middle of a fight. The pieces of broken objects come from a pool of 50 slots. While a flag
+is set the game refuses to take a slot back and tries again for ever; without the flag it
+can read through a missing model instead. At full speed 19 of 120 runs of two minutes with
+random presses froze (USA; Europe 18 of 110), at N64 speed none of 120 (Europe 0 of 40).
+
+Drawing takes its time for this game at full speed now, which leaves 5 of 240 (Europe 0 of
+40). The cause is in the game and is not touched. ADR-0026's amendment "Tom and Jerry
+freezes less often" has the addresses and the counts.
 
 ### A game closed in its first seconds compiles its shaders again
 

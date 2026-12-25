@@ -38,6 +38,12 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (in Europe
   Batman of the Future) now play closer to the pace of N64 speed. At full speed Knife
   Edge ran up to twice as fast, Batman about 1.8 times (USA) and 1.5 times (Europe).
+- **Tom and Jerry in Fists of Furry** freezes less often in fights at full speed. In test
+  runs of two minutes the USA version froze in 5 of 240, before in 19 of 120, and the
+  European one in none of 40, before in 18 of 110. The fault is in the game, and the USA
+  version can still freeze; at N64 speed we did not see it. In return busy fights show
+  about half as many new pictures or fewer, and in the European version they run about a
+  sixth slower than before, both as at N64 speed.
 - **Mario Kart 64**: races with 4 players no longer run one and a half times too fast at
   full speed. The same was true of D.K.'s Jungle Parkway with 2 or more players, and of
   Bowser's Castle and Moo Moo Farm with 3. With four players the race can slow down in

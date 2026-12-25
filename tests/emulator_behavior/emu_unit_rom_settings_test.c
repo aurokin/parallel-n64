@@ -218,7 +218,8 @@ int main(void)
    /* Drawing takes time at full speed for the releases that need it, and for no
     * other region of them; a title opened later does not inherit it. */
    {
-      static const char timed[][5] = { "NJQE", "NJQP", "NKEE", "NKEJ", "NKEP", "NMAJ" };
+      static const char timed[][5] = { "NJQE", "NJQP", "NKEE", "NKEJ", "NKEP", "NMAJ",
+                                        "NTJE", "NTJP" };
       /* NGE and NPD: smooth play is right for these, and must stay. */
       static const char plain[][5] = { "NMAE", "NGEE", "NPDE" };
       for (size_t i = 0; i < sizeof(timed) / sizeof(timed[0]); i++)

@@ -399,6 +399,8 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
  * stops in every run, or play itself follows the picture rate and runs at least
  * 1.5 times as fast as at N64 speed. For these the RDP takes the time its
  * commands need (machine_time_full_speed); nothing else of N64 speed is on.
+ * Tom and Jerry is an exception to both rules: a fault of its own stops some
+ * runs, and this makes that rare, not impossible.
  * ADR-0026's amendments of 2026-12-25 have the rules for an entry and the
  * measurements. The fourth letter is the region: one release says nothing about
  * another. */
@@ -409,6 +411,8 @@ static const char lut_full_speed_rdp_time_id[][5] = {
    "NKEJ", /* Knife Edge - Nose Gunner (Japan): too fast */
    "NKEP", /* Knife Edge - Nose Gunner (Europe): too fast */
    "NMAJ", /* Jangou Simulation Mahjong Dou 64: two of its threads race */
+   "NTJE", /* Tom and Jerry in Fists of Furry (USA): freezes in fights */
+   "NTJP", /* Tom and Jerry in Fists of Furry (Europe): freezes in fights */
 };
 
 static const uint64_t lut_cpop[][2] = {

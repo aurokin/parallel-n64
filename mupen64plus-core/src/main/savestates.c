@@ -129,7 +129,8 @@ static const char rdp_trailer_magic[4] = { 'P', 'R', 'D', 'P' };
 #define SLICE_PAYLOAD 12u
 #define SLICE_CHUNK_SIZE (12u + SLICE_PAYLOAD + (g_dev.sp.stalls ? RSP_PIPELINE_PAYLOAD : 0u))
 void (*savestate_live_rdp_get)(unsigned char *) = NULL;
-void (*savestate_live_rdp_set)(const unsigned char *) = NULL;
+void (*savestate_live_rdp_set)(const unsigned char *, const unsigned char *) = NULL;
+void (*savestate_texture_loads_get)(unsigned char *) = NULL;
 static size_t slice_chunk_size(void)
 {
    if (!g_dev.sp.timeslice) return 0;
@@ -138,7 +139,8 @@ static size_t slice_chunk_size(void)
 
 static size_t live_rdp_chunk_size(void)
 {
-   return savestate_live_rdp_get ? 12u + SAVESTATE_LIVE_RDP_PAYLOAD : 0;
+   return (savestate_live_rdp_get ? 12u + SAVESTATE_LIVE_RDP_PAYLOAD : 0) +
+      (savestate_texture_loads_get ? 12u + SAVESTATE_TEXTURE_LOADS_PAYLOAD : 0);
 }
 
 void (*savestate_cpu_time_get)(unsigned char *) = NULL;
@@ -375,8 +377,8 @@ static int all_zero(const unsigned char *p, size_t n)
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
- * "PRVT", "PRAI", "PRPL", "PRSP", then "PRTS" with the RSP time slice on, "PRRG" when
- * the renderer provides it, "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
+ * "PRVT", "PRAI", "PRPL", "PRSP", then "PRTS" with the RSP time slice on, "PRRG"
+ * and "PRTL" when the renderer provides them, "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
  * then "PRVI", "PRDC" and "PRHR"
  * when the renderer provides them. Returns the
  * offset, from the queue section at `queue`, of its end (where PRDP would be). */
@@ -998,7 +1000,8 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
        * at full speed they keep the registers and TMEM of the session, which
        * games that set some of them only at boot need. */
       if (live || g_dev.sp.timeslice)
-         savestate_live_rdp_set(live);
+         savestate_live_rdp_set(live, chunks > remaining ? NULL :
+               find_chunk(curr + chunks, remaining - chunks, "PRTL", 1, SAVESTATE_TEXTURE_LOADS_PAYLOAD));
    }
    /* A state without a PRDT chunk was made with the RDP immediate, so it has
     * no work in progress. */
@@ -1211,6 +1214,13 @@ static int fill_live_rdp(unsigned char *payload, size_t size)
 {
    (void)size;
    savestate_live_rdp_get(payload);
+   return 1;
+}
+
+static int fill_texture_loads(unsigned char *payload, size_t size)
+{
+   (void)size;
+   savestate_texture_loads_get(payload);
    return 1;
 }
 
@@ -1547,6 +1557,9 @@ static int savestates_write_m64p(savestate_writer *writer)
 
    /* The next display list can use registers and textures an earlier one set. */
    if (savestate_live_rdp_get && !write_chunk(writer, "PRRG", 1, SAVESTATE_LIVE_RDP_PAYLOAD, fill_live_rdp))
+      return 0;
+   if (savestate_texture_loads_get &&
+         !write_chunk(writer, "PRTL", 1, SAVESTATE_TEXTURE_LOADS_PAYLOAD, fill_texture_loads))
       return 0;
 
    if (savestate_accurate_timing) {

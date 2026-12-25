@@ -120,12 +120,15 @@ static void hidden_set(const unsigned char* packed, size_t size)
 static const unsigned char *live_loaded;
 static unsigned live_sets;
 static void live_get(unsigned char *bytes) { memset(bytes, 0x75, SAVESTATE_LIVE_RDP_PAYLOAD); }
-static void live_set(const unsigned char *bytes) { ++live_sets; live_loaded = bytes; }
+static const unsigned char *texture_loads_loaded;
+static void live_set(const unsigned char *bytes, const unsigned char *loads) { ++live_sets; live_loaded = bytes; texture_loads_loaded = loads; }
+static void texture_loads_get(unsigned char *bytes) { memset(bytes, 0x76, SAVESTATE_TEXTURE_LOADS_PAYLOAD); }
 
 static void attach(int on)
 {
     savestate_live_rdp_get = on ? live_get : NULL;
     savestate_live_rdp_set = on ? live_set : NULL;
+    savestate_texture_loads_get = on ? texture_loads_get : NULL;
     savestate_renderer_sync = on ? sync : NULL;
     savestate_rdp_noise_get = on ? noise_get : NULL;
     savestate_rdp_noise_set = on ? noise_set : NULL;
@@ -163,7 +166,7 @@ static unsigned char* save_exact(size_t* size)
 int main(void)
 {
     const size_t prhr_8 = 12 + (8u << 20) / 8, prdc = 12 + SAVESTATE_DP_INGEST_PAYLOAD,
-                 prrg = 12 + SAVESTATE_LIVE_RDP_PAYLOAD;
+                 prtl = 12 + SAVESTATE_TEXTURE_LOADS_PAYLOAD, prrg = 12 + SAVESTATE_LIVE_RDP_PAYLOAD + prtl;
     size_t size, size4, bare, i, rdram_at = 0;
     unsigned char *data, *old;
 
@@ -198,19 +201,20 @@ int main(void)
     size = savestates_get_m64p_size();
     assert(size == savestates_get_m64p_size());
     assert(syncs == 0 && noise_gets == 0 && vi_gets == 0 && dp_gets == 0 && hidden_gets == 0);
-    assert(size == bare + 12 + prrg + 24 + prdc + prhr_8);   /* PRDP, PRRG, PRVI, PRDC, PRHR */
+    assert(size == bare + 12 + prrg + 24 + prdc + prhr_8);   /* PRDP, PRRG, PRTL, PRVI, PRDC, PRHR */
 
     data = save_exact(&size);
     /* Two complete saves in save_exact (and one that did not fit). */
     assert(syncs >= 2 && dp_gets >= 2 && hidden_gets >= 2);
 
-    /* Order and sizes at the end: ... PRSP, PRRG, PRVI, PRDC, PRHR, PRIQ. */
+    /* Order and sizes at the end: ... PRSP, PRRG, PRTL, PRVI, PRDC, PRHR, PRIQ. */
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8, "PRHR", 4) == 0);
     assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 4) == 1 && le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 8) == (8u << 20) / 8);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc, "PRDC", 4) == 0);
     assert(le32(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 8) == SAVESTATE_DP_INGEST_PAYLOAD);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24, "PRVI", 4) == 0);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - prrg, "PRRG", 4) == 0);
+    assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - prtl, "PRTL", 4) == 0);
     assert(memcmp(data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - prrg - RSP_TRAILER_SIZE, "PRSP", 4) == 0);
 
     /* The renderer was drained before RDRAM was written. */
@@ -228,6 +232,8 @@ int main(void)
     assert(savestates_load_m64p(data, size));
     assert(noise_sets == 2 && noise_loaded == 77);
     assert(live_sets == 1 && live_loaded && live_loaded[0] == 0x75);
+    assert(texture_loads_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc - 24 - prtl + 12);
+    assert(texture_loads_loaded[0] == 0x76 && texture_loads_loaded[SAVESTATE_TEXTURE_LOADS_PAYLOAD - 1] == 0x76);
     assert(dp_sets == 1 && dp_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 - prdc + 12);
     assert(dp_loaded[0] == 0x40 && dp_loaded[SAVESTATE_DP_INGEST_PAYLOAD - 1] == (unsigned char)(0x40 + 175));
     assert(hidden_sets == 1 && hidden_loaded == data + size - SAVESTATE_IRQ_CHUNK_SIZE - prhr_8 + 12 && hidden_loaded_size == (8u << 20) / 8);
@@ -260,6 +266,13 @@ int main(void)
     }
     assert(savestates_load_m64p(data, size));
     assert(live_loaded && live_loaded[0] == 0x75 && live_loaded[SAVESTATE_LIVE_RDP_PAYLOAD - 1] == 0x75);
+    free(data);
+
+    /* A state with them but without the texture loads, as 0.4.0 makes at N64 speed. */
+    savestate_texture_loads_get = NULL;
+    data = save_exact(&size);
+    assert(savestates_load_m64p(data, size));
+    assert(live_loaded && live_loaded[0] == 0x75 && texture_loads_loaded == NULL);
     free(data);
 
     /* A state without the live RDP registers, with the time slice: power-on ones. */

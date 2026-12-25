@@ -60,7 +60,7 @@ static struct PendingRendererState
 	// The loaded state's VI registers, when the load gave them (has_vi_registers).
 	bool has_vi_registers = false;
 	uint32_t vi_registers[unsigned(VIRegister::Count)] = {};
-	std::vector<uint8_t> live_rdp;
+	std::vector<uint8_t> live_rdp, texture_loads;
 	std::vector<uint8_t> hidden; // packed; empty: power-on 3s
 } pending_state;
 
@@ -148,7 +148,8 @@ static void apply_pending_renderer_state()
 		frontend->set_vi_frame_state(VIFrameState::from_savestate(pending_state.vi),
 		                             pending_state.has_vi_registers ? pending_state.vi_registers : nullptr);
 	if (!pending_state.live_rdp.empty())
-		frontend->load_live_state(pending_state.live_rdp.data());
+		frontend->load_live_state(pending_state.live_rdp.data(),
+		                          pending_state.texture_loads.empty() ? nullptr : pending_state.texture_loads.data());
 	if (!pending_state.hidden.empty())
 		frontend->load_hidden_rdram(pending_state.hidden.data(), pending_state.hidden.size());
 	pending_state = {};
@@ -1507,9 +1508,20 @@ extern "C" void parallel_get_live_rdp(unsigned char *payload)
 		memset(payload, 0, RDP::CommandProcessor::live_state_size);
 }
 
-extern "C" void parallel_set_live_rdp(const unsigned char *payload)
+extern "C" void parallel_get_texture_loads(unsigned char *payload)
 {
-	RDP::scissor_keeper.registers_loaded(payload);
+	static_assert(RDP::CommandProcessor::texture_loads_size == 1280, "PRTL v1");
+	if (RDP::frontend)
+		RDP::frontend->save_texture_loads(payload);
+	else if (!RDP::pending_state.texture_loads.empty())
+		memcpy(payload, RDP::pending_state.texture_loads.data(), RDP::CommandProcessor::texture_loads_size);
+	else
+		memset(payload, 0, RDP::CommandProcessor::texture_loads_size);
+}
+
+extern "C" void parallel_set_live_rdp(const unsigned char *payload, const unsigned char *loads)
+{
+	RDP::scissor_keeper.registers_loaded(payload, loads != nullptr);
 	if (payload)
 		RDP::rdram_access.restore(payload);
 	else
@@ -1518,13 +1530,17 @@ extern "C" void parallel_set_live_rdp(const unsigned char *payload)
 	{
 		// The registers and TMEM the RDP powers on with, not what ran before the load.
 		RDP::pending_state.live_rdp.clear();
+		RDP::pending_state.texture_loads.clear();
 		if (RDP::frontend)
 			RDP::frontend->reset_live_state();
 	}
 	else if (RDP::frontend)
-		RDP::frontend->load_live_state(payload);
+		RDP::frontend->load_live_state(payload, loads);
 	else
+	{
 		RDP::pending_state.live_rdp.assign(payload, payload + RDP::CommandProcessor::live_state_size);
+		RDP::pending_state.texture_loads.assign(loads, loads ? loads + RDP::CommandProcessor::texture_loads_size : loads);
+	}
 }
 
 extern "C" void parallel_savestate_sync(void)

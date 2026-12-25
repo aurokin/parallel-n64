@@ -31,7 +31,8 @@ void parallel_power_on(void);
 #define PARALLEL_DP_INGEST_STATE_SIZE 176
 void parallel_savestate_sync(void);
 void parallel_get_live_rdp(unsigned char *payload);
-void parallel_set_live_rdp(const unsigned char *payload);
+void parallel_set_live_rdp(const unsigned char *payload, const unsigned char *loads);
+void parallel_get_texture_loads(unsigned char *payload);
 int parallel_get_dp_ingest(unsigned char *out);
 void parallel_set_dp_ingest(const unsigned char *in);
 void parallel_get_hidden_rdram(unsigned char *packed, size_t packed_size);

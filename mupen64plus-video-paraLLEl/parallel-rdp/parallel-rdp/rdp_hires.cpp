@@ -818,6 +818,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 
 void HiresReplacement::tile_set(unsigned tile, const TileMeta &meta)
 {
+	texture_loads.tile_set(tile, tiles, meta.offset);
 	// A tile re-pointed to a different TMEM offset must not keep serving a
 	// replacement keyed against its old window, nor let the draw-time
 	// compat lane CRC the old window's RDRAM address under the new
@@ -863,6 +864,7 @@ void HiresReplacement::tile_set(unsigned tile, const TileMeta &meta)
 
 void HiresReplacement::tmem_load_begin(unsigned tile)
 {
+	texture_loads.load_begin(tiles, tiles[tile & (Limits::MaxNumTiles - 1)].meta.offset);
 	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
 	{
 		if (should_alias_hires_load_binding(tiles[tile & (Limits::MaxNumTiles - 1)].meta, tiles[i].meta))
@@ -873,10 +875,201 @@ void HiresReplacement::tmem_load_begin(unsigned tile)
 	}
 }
 
+HiresReplacement::ReplacementTileState HiresReplacement::key_texture_load(const TileMeta &meta, const LoadTileInfo &info,
+                                                                       int32_t rdram_pitch)
+{
+	detail::TextureLoad load;
+	load.info = info;
+	const uint32_t key_width_pixels = load.width(), key_height_pixels = load.height();
+	const uint32_t row_stride_bytes = uint32_t(rdram_pitch) << (unsigned(info.size) - 1);
+	const uint32_t src_base_addr = load.source_address();
+
+	before_host_read_rows(src_base_addr, key_width_pixels, key_height_pixels, info.size, row_stride_bytes);
+	uint32_t texture_crc = rice_crc32_wrapped(cpu_rdram, rdram_size, src_base_addr,
+	                                          key_width_pixels, key_height_pixels,
+	                                          uint32_t(info.size), row_stride_bytes);
+	uint32_t palette_crc = 0, palette_entries = 0;
+
+	if (meta.fmt == TextureFormat::CI)
+	{
+		palette_entries = detail::compute_hires_ci_palette_entry_count(
+				meta.size, cpu_rdram, rdram_size, src_base_addr,
+				key_width_pixels, key_height_pixels, row_stride_bytes);
+		palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
+				ci4_palette_keys(), meta.size, meta.palette, tlut_shadow, sizeof(tlut_shadow),
+				tlut_shadow_valid, palette_entries);
+	}
+
+	const uint64_t checksum64 = detail::compose_hires_checksum64(texture_crc, palette_crc);
+	uint64_t resolved_checksum64 = checksum64;
+	uint64_t resolved_selector_checksum64 = 0;
+	const uint16_t formatsize = formatsize_key(meta.fmt, meta.size);
+	ReplacementMeta repl_meta = {};
+	bool ci4_reinterpreted = false;
+	ReplacementResolution resolution = {};
+	bool hit = replacement_provider->resolve_upload_candidate(
+		formatsize,
+		uint32_t(meta.fmt),
+		uint32_t(meta.size),
+		meta.offset,
+		row_stride_bytes,
+		key_width_pixels,
+		key_height_pixels,
+		texture_crc,
+		palette_crc,
+		0,
+		&resolution);
+	if (hit)
+	{
+		repl_meta = resolution.meta;
+		repl_meta.orig_w = key_width_pixels;
+		repl_meta.orig_h = key_height_pixels;
+		resolved_checksum64 = resolution.resolved_checksum64;
+		resolved_selector_checksum64 = resolution.resolved_selector_checksum64;
+	}
+	// GlideN64 keys a CI texture in rendering-tile terms even when the
+	// LoadTile descriptor is wider (Textures.cpp _loadHiresTexture:
+	// width <<= info.size - _pTexture->size, palette bank and cimax from
+	// the rendering tile's size). PM64 loads CI4 sprite sheets through
+	// CI8-sized load tiles, so the as-loaded key hashes the palette with
+	// CI8 extent over a 16-entry TLUT and can never match the pack.
+	// Re-key the same load extent as CI4 texels with the 16-entry bank
+	// palette and probe again; the texel CRC is byte-extent invariant.
+	uint64_t lookup_checksum64 = checksum64;
+	uint16_t lookup_formatsize = formatsize;
+	uint32_t lookup_key_w = key_width_pixels;
+	uint32_t lookup_key_h = key_height_pixels;
+	if (!hit && meta.fmt == TextureFormat::CI && meta.size == TextureSize::Bpp8 && tlut_shadow_valid)
+	{
+		const uint32_t ci4_width = key_width_pixels * 2;
+		const uint32_t ci4_entries = detail::compute_hires_ci_palette_entry_count(
+				TextureSize::Bpp4,
+				cpu_rdram,
+				rdram_size,
+				src_base_addr,
+				ci4_width,
+				key_height_pixels,
+				row_stride_bytes);
+		const uint32_t ci4_palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
+				ci4_palette_keys(), TextureSize::Bpp4,
+				detail::hires_ci4_lookup_palette(meta.size, meta.palette),
+				tlut_shadow,
+				sizeof(tlut_shadow),
+				tlut_shadow_valid,
+				ci4_entries);
+		const uint16_t ci4_formatsize = formatsize_key(TextureFormat::CI, TextureSize::Bpp4);
+		ReplacementResolution ci4_resolution = {};
+		if (ci4_palette_crc != 0 &&
+		    replacement_provider->resolve_upload_candidate(
+				ci4_formatsize,
+				uint32_t(TextureFormat::CI),
+				uint32_t(TextureSize::Bpp4),
+				meta.offset,
+				row_stride_bytes,
+				ci4_width,
+				key_height_pixels,
+				texture_crc,
+				ci4_palette_crc,
+				0,
+				&ci4_resolution))
+		{
+			ReplacementMeta ci4_meta = ci4_resolution.meta;
+			ci4_meta.orig_w = ci4_width;
+			ci4_meta.orig_h = key_height_pixels;
+			hit = true;
+			resolution = ci4_resolution;
+			repl_meta = ci4_meta;
+			resolved_checksum64 = ci4_resolution.resolved_checksum64;
+			resolved_selector_checksum64 = ci4_resolution.resolved_selector_checksum64;
+			ci4_reinterpreted = true;
+			lookup_checksum64 = detail::compose_hires_checksum64(texture_crc, ci4_palette_crc);
+			lookup_formatsize = ci4_formatsize;
+			palette_entries = ci4_entries;
+			lookup_key_w = ci4_width;
+			lookup_key_h = key_height_pixels;
+		}
+	}
+	// Residency cannot influence which candidate or selector wins.
+	if (hit)
+	{
+		hit = resolve_hires_provider_resolution_descriptor(
+			resolution,
+			lookup_formatsize,
+			lookup_key_w,
+			lookup_key_h,
+			repl_meta,
+			&resolved_selector_checksum64);
+		if (hit && ci4_reinterpreted)
+			rule_counters.ci8_as_ci4_hits++;
+		// Summary counters; a CI8-as-CI4 hit is not attributed to a sampled kind.
+		if (hit && !ci4_reinterpreted)
+		{
+			if (resolution.kind == ReplacementResolutionKind::SampledFamilySingleton)
+			{
+				if (resolution.ordered_surface_singleton)
+					hires_descriptor_sampled_ordered_surface_singleton_resolutions++;
+				else
+					hires_descriptor_sampled_family_singleton_resolutions++;
+			}
+			else if (resolution.kind == ReplacementResolutionKind::SampledExactSelector)
+				hires_descriptor_sampled_exact_selector_resolutions++;
+		}
+	}
+	ReplacementTileState repl_state;
+	detail::write_hires_lookup_tile_state(
+			repl_state,
+			hit,
+			resolved_checksum64,
+			lookup_checksum64,
+			resolved_selector_checksum64,
+			lookup_formatsize,
+			lookup_key_w,
+			lookup_key_h);
+	repl_state.jabo_source_hash = 0;
+	repl_state.repl_w = static_cast<uint16_t>(repl_meta.repl_w);
+	repl_state.repl_h = static_cast<uint16_t>(repl_meta.repl_h);
+	repl_state.vk_image_index = repl_meta.vk_image_index;
+	repl_state.keyed_rdram_addr = info.tex_addr;
+	repl_state.source_layout_binding = false;
+	repl_state.palette_entries = uint16_t(palette_entries);
+	repl_state.tlut_serial = tlut_serial;
+	repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(
+		lookup_formatsize, detail::hires_ci4_lookup_palette(meta.size, meta.palette));
+	return repl_state;
+}
+
+detail::HiresLoadTileSource HiresReplacement::load_tile_source(const detail::TextureLoad &load) const
+{
+	detail::HiresLoadTileSource source;
+	if (compat_keying_active() &&
+	    detail::hires_load_tile_source_supported(load.info.mode == UploadMode::Tile, load.info.size, load.size, load.row_offset))
+	{
+		source.address = load.source_address();
+		source.image_width = load.info.tex_width;
+		source.row_stride = load.row_bytes();
+		source.tmem_stride = load.stride;
+		source.format = load.fmt;
+		source.size = load.size;
+		source.valid = true;
+	}
+	return source;
+}
+
 void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32_t tmem_offset,
                                  int32_t tmem_address, int32_t rdram_pitch)
 {
 	auto &meta = tiles[tile].meta;
+	detail::TextureLoad load;
+	load.info = info;
+	load.offset = meta.offset;
+	load.stride = meta.stride;
+	load.fmt = meta.fmt;
+	load.size = meta.size;
+	load.palette = meta.palette;
+	load.row_offset = tmem_offset;
+	load.rdram_pitch = uint32_t(rdram_pitch);
+	texture_loads.loaded(tile & (Limits::MaxNumTiles - 1), tiles, load);
+
 	uint32_t key_width_pixels = 0;
 	uint32_t key_height_pixels = 0;
 	uint32_t key_start_x = 0;
@@ -910,18 +1103,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 		// point to the same TMEM region.
 		{
 			const uint32_t load_tmem_offset = meta.offset;
-			detail::HiresLoadTileSource source;
-			if (compat_keying_active() &&
-			    detail::hires_load_tile_source_supported(info.mode == UploadMode::Tile, info.size, meta.size, tmem_offset))
-			{
-				source.address = src_base_addr;
-				source.image_width = info.tex_width;
-				source.row_stride = row_stride_bytes;
-				source.tmem_stride = meta.stride;
-				source.format = meta.fmt;
-				source.size = meta.size;
-				source.valid = true;
-			}
+			const detail::HiresLoadTileSource source = load_tile_source(load);
 			hires_rdram_load_addr[tile & (Limits::MaxNumTiles - 1)] = info.tex_addr;
 			hires_load_tile_source[tile & (Limits::MaxNumTiles - 1)] = source;
 			for (unsigned alias = 0; alias < Limits::MaxNumTiles; alias++)
@@ -1063,157 +1245,8 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 		             key_width_pixels,
 		             key_height_pixels))
 		{
-				before_host_read_rows(src_base_addr, key_width_pixels, key_height_pixels, info.size, row_stride_bytes);
-				uint32_t texture_crc = rice_crc32_wrapped(cpu_rdram, rdram_size, src_base_addr,
-				                                          key_width_pixels, key_height_pixels,
-				                                          uint32_t(info.size), row_stride_bytes);
-				uint32_t palette_crc = 0, palette_entries = 0;
-
-				if (meta.fmt == TextureFormat::CI)
-				{
-					palette_entries = detail::compute_hires_ci_palette_entry_count(
-							meta.size, cpu_rdram, rdram_size, src_base_addr,
-							key_width_pixels, key_height_pixels, row_stride_bytes);
-					palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
-							ci4_palette_keys(), meta.size, meta.palette, tlut_shadow, sizeof(tlut_shadow),
-							tlut_shadow_valid, palette_entries);
-				}
-
-			const uint64_t checksum64 = detail::compose_hires_checksum64(texture_crc, palette_crc);
-			uint64_t resolved_checksum64 = checksum64;
-			uint64_t resolved_selector_checksum64 = 0;
-			const uint16_t formatsize = formatsize_key(meta.fmt, meta.size);
-			ReplacementMeta repl_meta = {};
-			bool ci4_reinterpreted = false;
-			ReplacementResolution resolution = {};
-			bool hit = replacement_provider->resolve_upload_candidate(
-				formatsize,
-				uint32_t(meta.fmt),
-				uint32_t(meta.size),
-				meta.offset,
-				row_stride_bytes,
-				key_width_pixels,
-				key_height_pixels,
-				texture_crc,
-				palette_crc,
-				0,
-				&resolution);
-			if (hit)
-			{
-				repl_meta = resolution.meta;
-				repl_meta.orig_w = key_width_pixels;
-				repl_meta.orig_h = key_height_pixels;
-				resolved_checksum64 = resolution.resolved_checksum64;
-				resolved_selector_checksum64 = resolution.resolved_selector_checksum64;
-			}
-			// GlideN64 keys a CI texture in rendering-tile terms even when the
-			// LoadTile descriptor is wider (Textures.cpp _loadHiresTexture:
-			// width <<= info.size - _pTexture->size, palette bank and cimax from
-			// the rendering tile's size). PM64 loads CI4 sprite sheets through
-			// CI8-sized load tiles, so the as-loaded key hashes the palette with
-			// CI8 extent over a 16-entry TLUT and can never match the pack.
-			// Re-key the same load extent as CI4 texels with the 16-entry bank
-			// palette and probe again; the texel CRC is byte-extent invariant.
-			uint64_t lookup_checksum64 = checksum64;
-			uint16_t lookup_formatsize = formatsize;
-			uint32_t lookup_key_w = key_width_pixels;
-			uint32_t lookup_key_h = key_height_pixels;
-			if (!hit && meta.fmt == TextureFormat::CI && meta.size == TextureSize::Bpp8 && tlut_shadow_valid)
-			{
-				const uint32_t ci4_width = key_width_pixels * 2;
-				const uint32_t ci4_entries = detail::compute_hires_ci_palette_entry_count(
-						TextureSize::Bpp4,
-						cpu_rdram,
-						rdram_size,
-						src_base_addr,
-						ci4_width,
-						key_height_pixels,
-						row_stride_bytes);
-				const uint32_t ci4_palette_crc = detail::compute_hires_ci_palette_crc_for_entries(
-						ci4_palette_keys(), TextureSize::Bpp4,
-						detail::hires_ci4_lookup_palette(meta.size, meta.palette),
-						tlut_shadow,
-						sizeof(tlut_shadow),
-						tlut_shadow_valid,
-						ci4_entries);
-				const uint16_t ci4_formatsize = formatsize_key(TextureFormat::CI, TextureSize::Bpp4);
-				ReplacementResolution ci4_resolution = {};
-				if (ci4_palette_crc != 0 &&
-				    replacement_provider->resolve_upload_candidate(
-						ci4_formatsize,
-						uint32_t(TextureFormat::CI),
-						uint32_t(TextureSize::Bpp4),
-						meta.offset,
-						row_stride_bytes,
-						ci4_width,
-						key_height_pixels,
-						texture_crc,
-						ci4_palette_crc,
-						0,
-						&ci4_resolution))
-				{
-					ReplacementMeta ci4_meta = ci4_resolution.meta;
-					ci4_meta.orig_w = ci4_width;
-					ci4_meta.orig_h = key_height_pixels;
-					hit = true;
-					resolution = ci4_resolution;
-					repl_meta = ci4_meta;
-					resolved_checksum64 = ci4_resolution.resolved_checksum64;
-					resolved_selector_checksum64 = ci4_resolution.resolved_selector_checksum64;
-					ci4_reinterpreted = true;
-					lookup_checksum64 = detail::compose_hires_checksum64(texture_crc, ci4_palette_crc);
-					lookup_formatsize = ci4_formatsize;
-					palette_entries = ci4_entries;
-					lookup_key_w = ci4_width;
-					lookup_key_h = key_height_pixels;
-				}
-			}
-			// Residency cannot influence which candidate or selector wins.
-			if (hit)
-			{
-				hit = resolve_hires_provider_resolution_descriptor(
-					resolution,
-					lookup_formatsize,
-					lookup_key_w,
-					lookup_key_h,
-					repl_meta,
-					&resolved_selector_checksum64);
-				if (hit && ci4_reinterpreted)
-					rule_counters.ci8_as_ci4_hits++;
-				// Summary counters; a CI8-as-CI4 hit is not attributed to a sampled kind.
-				if (hit && !ci4_reinterpreted)
-				{
-					if (resolution.kind == ReplacementResolutionKind::SampledFamilySingleton)
-					{
-						if (resolution.ordered_surface_singleton)
-							hires_descriptor_sampled_ordered_surface_singleton_resolutions++;
-						else
-							hires_descriptor_sampled_family_singleton_resolutions++;
-					}
-					else if (resolution.kind == ReplacementResolutionKind::SampledExactSelector)
-						hires_descriptor_sampled_exact_selector_resolutions++;
-				}
-			}
 			auto &repl_state = replacement_tiles[tile & (Limits::MaxNumTiles - 1)];
-			detail::write_hires_lookup_tile_state(
-					repl_state,
-					hit,
-					resolved_checksum64,
-					lookup_checksum64,
-					resolved_selector_checksum64,
-					lookup_formatsize,
-					lookup_key_w,
-					lookup_key_h);
-			repl_state.jabo_source_hash = 0;
-			repl_state.repl_w = static_cast<uint16_t>(repl_meta.repl_w);
-			repl_state.repl_h = static_cast<uint16_t>(repl_meta.repl_h);
-			repl_state.vk_image_index = repl_meta.vk_image_index;
-			repl_state.keyed_rdram_addr = info.tex_addr;
-			repl_state.source_layout_binding = false;
-			repl_state.palette_entries = uint16_t(palette_entries);
-			repl_state.tlut_serial = tlut_serial;
-			repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(
-				lookup_formatsize, detail::hires_ci4_lookup_palette(meta.size, meta.palette));
+			repl_state = key_texture_load(meta, info, rdram_pitch);
 			apply_hires_tile_binding(tile & (Limits::MaxNumTiles - 1), repl_state);
 			for (unsigned alias_tile = 0; alias_tile < Limits::MaxNumTiles; alias_tile++)
 			{
@@ -1228,13 +1261,12 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 			}
 
 			hires_lookup_total++;
-			if (hit)
+			if (repl_state.hit)
 				hires_lookup_hits++;
 			else
 				hires_lookup_misses++;
-
-			}
 		}
+	}
 }
 
 HiresReplacement::PictureImage HiresReplacement::picture_image(const detail::HiresPictureCopy::Picture &picture)
@@ -2220,14 +2252,14 @@ void HiresReplacement::power_on()
 		clear_hires_tile_binding(i);
 	}
 	hires_resident_loads.clear();
+	texture_loads.clear();
 	memset(tlut_shadow, 0, sizeof(tlut_shadow));
 	memset(tlut_tmem_shadow, 0, sizeof(tlut_tmem_shadow));
 	tlut_shadow_valid = false;
 }
 
-void HiresReplacement::tmem_restored(const uint8_t *tmem)
+void HiresReplacement::tmem_restored(const uint8_t *tmem, const uint8_t *loads)
 {
-	hires_resident_loads.clear();
 	// The renderer keeps TMEM as host-order halfwords and LoadTlut writes an
 	// entry to all four of its 8-byte word. An entry that is already tracked
 	// stays: its keying copy may come from the image base (see tmem_load).
@@ -2246,6 +2278,41 @@ void HiresReplacement::tmem_restored(const uint8_t *tmem)
 	}
 	tlut_shadow_valid = tlut_shadow_valid || changed;
 	tlut_serial += changed;
+
+	texture_loads.restore(loads);
+	hires_resident_loads.clear();
+	if (keying_active())
+	{
+		for (unsigned i = 0; i < texture_loads.resident_count(); i++)
+		{
+			const auto &load = texture_loads.resident(i);
+			hires_resident_loads.add(load.offset, load.span_bytes(), load.info.tex_addr, load_tile_source(load));
+		}
+	}
+	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+	{
+		const auto &tile = texture_loads.tile(i);
+		replacement_tiles[i] = {};
+		clear_hires_tile_binding(i);
+		hires_rdram_load_addr[i] = tile.known ? tile.load.info.tex_addr : 0;
+		hires_load_tile_source[i] = tile.known ? load_tile_source(tile.load) : detail::HiresLoadTileSource();
+		if (!tile.bound || !replacement_provider || !detail::hires_rdram_view_valid(cpu_rdram, rdram_size))
+			continue;
+		before_host_read_rows(tile.load.source_address(), tile.load.width(), tile.load.height(), tile.load.info.size,
+		                      tile.load.row_bytes());
+		if (detail::texture_load_matches(tile.load, tmem, cpu_rdram, rdram_size))
+		{
+			replacement_tiles[i] = key_texture_load(tile.load.meta(), tile.load.info, int32_t(tile.load.rdram_pitch));
+			apply_hires_tile_binding(i, replacement_tiles[i]);
+		}
+		else
+		{
+			// Whatever RDRAM holds there now, a draw must not key it either.
+			hires_rdram_load_addr[i] = 0;
+			hires_load_tile_source[i] = {};
+		}
+	}
+	submit_hires_uploads();
 }
 
 void HiresReplacement::clear_hires_tile_binding(unsigned tile)

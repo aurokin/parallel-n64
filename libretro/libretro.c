@@ -558,6 +558,7 @@ static void attach_renderer_state(bool attach)
 #if defined(HAVE_PARALLEL)
    savestate_live_rdp_get = attach ? parallel_get_live_rdp : NULL;
    savestate_live_rdp_set = attach ? parallel_set_live_rdp : NULL;
+   savestate_texture_loads_get = attach ? parallel_get_texture_loads : NULL;
    savestate_rdp_noise_get = attach ? parallel_get_noise_state : NULL;
    savestate_rdp_noise_set = attach ? parallel_set_noise_state : NULL;
    savestate_vi_state_get = attach ? parallel_get_vi_state : NULL;

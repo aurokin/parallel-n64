@@ -1156,7 +1156,13 @@ void CommandProcessor::save_live_state(uint8_t *payload)
 	renderer.unlock_command_processing();
 }
 
-void CommandProcessor::load_live_state(const uint8_t *payload)
+void CommandProcessor::save_texture_loads(uint8_t *payload)
+{
+	idle();
+	renderer.get_hires().save_texture_loads(payload);
+}
+
+void CommandProcessor::load_live_state(const uint8_t *payload, const uint8_t *loads)
 {
 	idle();
 	renderer.lock_command_processing();
@@ -1164,7 +1170,7 @@ void CommandProcessor::load_live_state(const uint8_t *payload)
 	renderer.set_scissor_state(scissor_state);
 	renderer.set_static_rasterization_state(static_state);
 	renderer.set_depth_blend_state(depth_blend);
-	renderer.get_hires().tmem_restored(payload + 1024);
+	renderer.get_hires().tmem_restored(payload + 1024, loads);
 	renderer.forget_picture_copy();
 	renderer.forget_fb_effect_tmem();
 
@@ -1209,7 +1215,7 @@ void CommandProcessor::reset_live_state()
 {
 	// Zeros are the power-on TMEM, but not every register's power-on value.
 	static const uint8_t zeros[live_state_size] = {};
-	load_live_state(zeros);
+	load_live_state(zeros, nullptr);
 	renderer.lock_command_processing();
 	reset_registers();
 	renderer.unlock_command_processing();
@@ -1251,6 +1257,10 @@ void CommandProcessor::transfer_registers(uint8_t *output, const uint8_t *input)
 		auto &m = tile.meta;
 		io.fields(s.slo, s.shi, s.tlo, s.thi);
 		io.fields(m.offset, m.stride, m.fmt, m.size, m.palette, m.mask_s, m.shift_s, m.mask_t, m.shift_t, m.flags);
+		// SetTile keeps masks to 10 bits, and they are shifted by: a damaged
+		// state must not exceed that.
+		m.mask_s = std::min<uint8_t>(m.mask_s, 10);
+		m.mask_t = std::min<uint8_t>(m.mask_t, 10);
 	}
 }
 

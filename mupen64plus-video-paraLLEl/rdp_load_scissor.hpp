@@ -62,9 +62,10 @@ public:
 
 	// A PRRG payload starts with the scissor (CommandProcessor::transfer_registers
 	// order: XLO, YLO, XHI, YHI). Null: the load put the registers back to their
-	// start values. A payload can hold those too: a state saved after a load that
-	// left the scissor empty.
-	void registers_loaded(const uint8_t *payload)
+	// start values. A payload of an older core can hold those too: a state saved
+	// after a load that left the scissor empty. In an `exact` one the game had set
+	// none yet, and the run goes on as the saving one did.
+	void registers_loaded(const uint8_t *payload, bool exact)
 	{
 		given = false;
 		if (!payload)
@@ -72,7 +73,7 @@ public:
 		const auto slot = [payload](unsigned index) {
 			return (uint32_t(payload[4 * index]) | uint32_t(payload[4 * index + 1]) << 8) & 0xfff;
 		};
-		if (slot(0) | slot(1) | slot(2) | slot(3))
+		if (exact || (slot(0) | slot(1) | slot(2) | slot(3)))
 			give(0x2d000000u | slot(0) << 12 | slot(1), slot(2) << 12 | slot(3));
 	}
 

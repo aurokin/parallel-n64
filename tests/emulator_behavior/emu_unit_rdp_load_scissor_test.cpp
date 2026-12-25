@@ -69,15 +69,21 @@ int main()
 	put(payload, 1, 16);
 	put(payload, 2, 0x4e0);
 	put(payload, 3, 0x3a0);
-	keeper.registers_loaded(payload);
+	keeper.registers_loaded(payload, false);
 	assert(!keeper.loaded(LOW));
 	assert(is_scissor(keeper.for_new_renderer(), 8, 16, 0x4e0, 0x3a0));
 	const uint8_t start_values[64] = {};
-	keeper.registers_loaded(start_values);
+	keeper.registers_loaded(start_values, false);
 	assert(!keeper.for_new_renderer());
 	assert(is_scissor(keeper.loaded(LOW), 0, 0, 320 * 4, 240 * 4));
 	keeper.observe(game);
-	keeper.registers_loaded(nullptr);
+	keeper.registers_loaded(nullptr, false);
 	assert(is_scissor(keeper.loaded(LOW), 0, 0, 320 * 4, 240 * 4));
+
+	// A core that saves with the texture loads saved what the game had: none.
+	keeper.registers_loaded(start_values, true);
+	assert(!keeper.loaded(LOW));
+	keeper.registers_loaded(payload, true);
+	assert(!keeper.loaded(LOW) && is_scissor(keeper.for_new_renderer(), 8, 16, 0x4e0, 0x3a0));
 	return 0;
 }

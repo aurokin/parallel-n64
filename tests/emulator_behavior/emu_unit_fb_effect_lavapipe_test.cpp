@@ -231,7 +231,7 @@ void copy_picture(const Rdp &rdp, const Copy &c)
 			std::vector<uint8_t> state(CommandProcessor::live_state_size);
 			rdp.cp.save_live_state(state.data());
 			std::fill(state.end() - TMEM_BYTES, state.end(), STATE_TEXEL & 0xff);
-			rdp.cp.load_live_state(state.data());
+			rdp.cp.load_live_state(state.data(), nullptr);
 		}
 		if (c.way == Way::Triangle)
 		{

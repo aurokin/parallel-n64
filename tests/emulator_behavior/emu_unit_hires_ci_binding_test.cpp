@@ -1,5 +1,6 @@
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_ci_binding_policy.hpp"
 #include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_hires_load_origin_policy.hpp"
+#include "mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_texture_loads.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -150,5 +151,67 @@ int main()
 		load(i * 8, 8, 0x500000 + i);
 	check(!loads.find(7 * 8) && loads.find(8 * 8) && loads.find(39 * 8)->address == 0x500000 + 39,
 	      "the oldest loads make room for new ones");
+
+	TileInfo tiles[Limits::MaxNumTiles];
+	detail::TextureLoads history;
+	for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+		tiles[i].meta.offset = 0x800 + i * 8;
+	const auto set_tile = [&](unsigned tile, uint32_t offset) {
+		history.tile_set(tile, tiles, offset);
+		tiles[tile].meta.offset = offset;
+	};
+	const auto load_texture = [&](unsigned tile, uint32_t address, uint32_t rows, UploadMode mode = UploadMode::Tile) {
+		detail::TextureLoad l;
+		l.info = { address, 32, 0, 0, 31 << 2, uint16_t((rows - 1) << 2), TextureFormat::I, TextureSize::Bpp8, mode };
+		l.offset = tiles[tile].meta.offset;
+		l.stride = 32;
+		l.size = TextureSize::Bpp8;
+		l.rdram_pitch = 32;
+		history.load_begin(tiles, l.offset);
+		history.loaded(tile, tiles, l);
+	};
+	const auto from = [&](unsigned tile) { return history.tile(tile).known ? history.tile(tile).load.info.tex_addr : 0u; };
+	set_tile(7, 0);
+	set_tile(0, 0);
+	load_texture(7, 0x1000, 16);
+	check(from(7) == 0x1000 && from(0) == 0x1000 && history.tile(0).bound && !history.tile(1).known,
+	      "a load belongs to every tile at its offset");
+	set_tile(0, 0x400);
+	check(!history.tile(0).known, "a tile moved to where nothing was loaded has no load");
+	load_texture(0, 0x2000, 16);
+	check(from(0) == 0x2000 && from(7) == 0x1000, "a load beside another leaves it");
+	set_tile(7, 0x700);
+	set_tile(7, 0);
+	check(from(7) == 0x1000 && !history.tile(7).bound, "a tile set back to a resident load finds it, without its key");
+	uint8_t saved[detail::TextureLoads::savestate_size], again[detail::TextureLoads::savestate_size];
+	history.save(saved);
+	load_texture(7, 0x3000, 40);
+	check(from(7) == 0x3000 && !history.tile(0).known && history.resident_count() == 1, "a load ends what it covers");
+	history.restore(saved);
+	history.save(again);
+	check(memcmp(saved, again, sizeof(saved)) == 0 && from(0) == 0x2000 && history.tile(0).bound && from(7) == 0x1000 &&
+	      !history.tile(7).bound && history.resident_count() == 2, "a savestate gives the history back");
+	history.load_begin(tiles, 0x400);
+	check(from(0) == 0x2000 && !history.tile(0).bound, "a rejected load still ends the key at its offset");
+	history.restore(nullptr);
+	check(!history.tile(0).known && history.resident_count() == 0, "a state without the history gives none");
+	// Damaged bytes: whatever is accepted is a load that can be followed.
+	uint32_t seed = 1;
+	for (unsigned n = 0; n < 20000; n++)
+	{
+		memcpy(again, saved, sizeof(saved));
+		for (unsigned k = 0; k < 6; k++)
+		{
+			seed = seed * 1664525u + 1013904223u;
+			again[(seed >> 8) % 96] = uint8_t(seed >> 24);
+		}
+		history.restore(again);
+		for (unsigned i = 0; i < Limits::MaxNumTiles; i++)
+		{
+			const auto &l = history.tile(i).load;
+			check(!history.tile(i).known || (l.height() >= 1 && l.height() <= 1024 && l.width() <= 4096 &&
+			      l.span_bytes() <= 0x1000 && l.info.size != TextureSize::Bpp4), "a damaged load is refused");
+		}
+	}
 	std::cout << "emu_unit_hires_ci_binding_test: PASS\n";
 }

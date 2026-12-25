@@ -42,7 +42,11 @@ int savestates_save_m64p(unsigned char *data, size_t size);
 extern uint32_t (*savestate_rdp_noise_get)(void);
 #define SAVESTATE_LIVE_RDP_PAYLOAD 5120u
 extern void (*savestate_live_rdp_get)(unsigned char *payload);
-extern void (*savestate_live_rdp_set)(const unsigned char *payload);
+/* `loads` is the "PRTL" payload, or NULL when the state has none. */
+extern void (*savestate_live_rdp_set)(const unsigned char *payload, const unsigned char *loads);
+/* "PRTL": which texture loads TMEM came from. */
+#define SAVESTATE_TEXTURE_LOADS_PAYLOAD 1280u
+extern void (*savestate_texture_loads_get)(unsigned char *payload);
 extern void (*savestate_rdp_noise_set)(uint32_t);
 
 /* "PRPI" chunk, always written, after the event queue (and "PRDP") and

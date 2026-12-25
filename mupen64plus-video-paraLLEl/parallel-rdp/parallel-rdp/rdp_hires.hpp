@@ -28,6 +28,7 @@
 #include "rdp_hires_dump.hpp"
 #include "rdp_hires_jabo_key.hpp"
 #include "rdp_hires_load_origin_policy.hpp"
+#include "rdp_texture_loads.hpp"
 #include "rdp_hires_loader.hpp"
 #include "rdp_hires_picture_copy.hpp"
 #include "rdp_hires_residency_policy.hpp"
@@ -247,8 +248,12 @@ public:
 	// Forgets what each tile and the TLUT were loaded from, as at power-on.
 	// Resident images and lookup counters are a cache and statistics and stay.
 	void power_on();
-	// A savestate replaced the 4 KB of TMEM: take over its palette.
-	void tmem_restored(const uint8_t *tmem);
+	// A savestate replaced the 4 KB of TMEM: take over its palette, and find the
+	// images of its textures again by the loads they came from. Null: the state
+	// does not name them, and each tile draws the game's texture until its next
+	// load.
+	void tmem_restored(const uint8_t *tmem, const uint8_t *loads);
+	void save_texture_loads(uint8_t *out) const { texture_loads.save(out); }
 	// Start of one TMEM load iteration, before it is decomposed for upload.
 	void tmem_load_begin(unsigned tile);
 	// The same iteration once decomposed: tmem_address is where it writes TMEM
@@ -351,6 +356,9 @@ private:
 	                                                  uint64_t *resolved_selector_checksum64 = nullptr,
 	                                                  const ReplacementPalette *palette = nullptr);
 	void apply_hires_tile_binding(unsigned tile, const ReplacementTileState &state);
+	// Keys the texels of one load, as they are in RDRAM now, and looks them up.
+	ReplacementTileState key_texture_load(const TileMeta &meta, const LoadTileInfo &info, int32_t rdram_pitch);
+	detail::HiresLoadTileSource load_tile_source(const detail::TextureLoad &load) const;
 	// Load-origin and source tracking and the draw-time key run for a provider
 	// or a dump sink; lookups and bindings need the provider.
 	bool keying_active() const { return replacement_provider != nullptr || hires_dump_sink != nullptr; }
@@ -435,6 +443,8 @@ private:
 	detail::HiresLoadTileSource hires_load_tile_source[Limits::MaxNumTiles] = {};
 	// Kept only while keying is active.
 	detail::HiresResidentLoads hires_resident_loads;
+	// The same history for a savestate, whatever keys: see TextureLoads.
+	detail::TextureLoads texture_loads;
 	uint8_t tlut_shadow[512] = {};
 	uint8_t tlut_tmem_shadow[2048] = {};
 	bool tlut_shadow_valid = false;

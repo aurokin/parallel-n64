@@ -228,7 +228,11 @@ public:
 	static constexpr size_t tmem_size = 4096;
 	static constexpr size_t live_state_size = 1024 + tmem_size;
 	void save_live_state(uint8_t *payload);
-	void load_live_state(const uint8_t *payload);
+	// `loads`: what save_texture_loads() gave with it, or null.
+	void load_live_state(const uint8_t *payload, const uint8_t *loads);
+	// Which texture loads TMEM came from, the same with and without a pack.
+	static constexpr size_t texture_loads_size = detail::TextureLoads::savestate_size;
+	void save_texture_loads(uint8_t *payload);
 	// The registers and TMEM of a powered-on RDP.
 	void reset_live_state();
 	void *get_tmem();

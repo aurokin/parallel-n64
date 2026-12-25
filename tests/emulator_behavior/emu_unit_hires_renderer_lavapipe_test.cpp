@@ -256,6 +256,19 @@ struct Draw
 	unsigned s0_fp5; // texture rectangle origin
 };
 
+// What a savestate holds of the RDP: registers, TMEM and the loads TMEM came from.
+void save_state(CommandProcessor &cp, std::vector<uint8_t> &state)
+{
+	state.assign(CommandProcessor::live_state_size + CommandProcessor::texture_loads_size, 0xa5);
+	cp.save_live_state(state.data());
+	cp.save_texture_loads(state.data() + CommandProcessor::live_state_size);
+}
+
+void load_state(CommandProcessor &cp, const std::vector<uint8_t> &state)
+{
+	cp.load_live_state(state.data(), state.data() + CommandProcessor::live_state_size);
+}
+
 void enqueue(CommandProcessor &cp, std::initializer_list<uint32_t> words)
 {
 	std::vector<uint32_t> w(words);
@@ -498,10 +511,10 @@ void check_palette_change(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr
 	load_palette(cp, PALETTE_B_ADDR);
 	expect_palette_image(cp, "between upload and draw", fb_addr, 0, other);
 	std::vector<uint8_t> state(CommandProcessor::live_state_size);
-	cp.save_live_state(state.data());
+	save_state(cp, state);
 	load_palette(cp, PALETTE_A_ADDR);
 	expect_palette_image(cp, "between two draws", fb_addr, a, 0);
-	cp.load_live_state(state.data());
+	load_state(cp, state);
 	expect_palette_image(cp, "by a savestate", fb_addr, 0, other);
 }
 
@@ -853,8 +866,8 @@ void check_picture_copy(CommandProcessor &cp, uint8_t *rdram, const std::string 
 	next_image();
 	copy_picture(cp, PICTURE_ADDR, 0, PICTURE_ROWS / 2);
 	std::vector<uint8_t> state(CommandProcessor::live_state_size);
-	cp.save_live_state(state.data());
-	cp.load_live_state(state.data());
+	save_state(cp, state);
+	load_state(cp, state);
 	copy_picture(cp, PICTURE_ADDR, PICTURE_ROWS / 2, PICTURE_ROWS);
 	finish(cp);
 	expect("a savestate loaded between the strips", Shown::Native);
@@ -863,7 +876,7 @@ void check_picture_copy(CommandProcessor &cp, uint8_t *rdram, const std::string 
 	// Saving alone changes nothing.
 	next_image();
 	copy_picture(cp, PICTURE_ADDR, 0, PICTURE_ROWS / 2);
-	cp.save_live_state(state.data());
+	save_state(cp, state);
 	copy_picture(cp, PICTURE_ADDR, PICTURE_ROWS / 2, PICTURE_ROWS);
 	finish(cp);
 	expect("a savestate saved between the strips", Shown::Replacement);
@@ -975,7 +988,7 @@ void check_picture_copy(CommandProcessor &cp, uint8_t *rdram, const std::string 
 	// were copied decide, and they are what native RDRAM shows.
 	next_image();
 	copy_picture(cp, PICTURE_ADDR);
-	cp.save_live_state(state.data()); // waits for the strips without ending the copy
+	save_state(cp, state); // waits for the strips without ending the copy
 	fill_source(PICTURE_ADDR, 9);
 	finish(cp);
 	expect("source rewritten after the copy", Shown::Replacement);
@@ -1032,16 +1045,36 @@ void check_live_state_reset(CommandProcessor &cp)
 {
 	std::vector<uint8_t> used(CommandProcessor::live_state_size), reset(used), fresh(used);
 	load_palette(cp, PALETTE_A_ADDR);
-	cp.save_live_state(used.data());
+	save_state(cp, used);
 	cp.reset_live_state();
-	cp.save_live_state(reset.data());
+	save_state(cp, reset);
 	cp.power_on();
-	cp.save_live_state(fresh.data());
+	save_state(cp, fresh);
 	const auto tmem = [](const std::vector<uint8_t> &s) { return std::vector<uint8_t>(s.begin() + 1024, s.end()); };
 	if (used == fresh || tmem(used) == tmem(fresh))
 		fail("live state reset: nothing to reset");
 	if (reset != fresh)
 		fail("live state reset: not a powered-on RDP's registers and TMEM");
+
+	// A tile mask is a shift count: one from a damaged state comes back within SetTile's.
+	const auto save_with_mask_t = [&](uint32_t mask, std::vector<uint8_t> &state) {
+		enqueue(cp, { (0x35u << 24) | (4u << 21) | (1u << 19), (5u << 24) | (mask << 14) });
+		save_state(cp, state);
+	};
+	save_with_mask_t(3, used);
+	save_with_mask_t(4, reset);
+	const size_t at = size_t(std::mismatch(used.begin(), used.end(), reset.begin()).first - used.begin());
+	if (at >= 1024)
+		fail("live state: a tile's mask is not in the state");
+	else
+	{
+		used[at] = 200;
+		load_state(cp, used);
+		save_state(cp, reset);
+		if (reset[at] != 10)
+			fail("live state: a tile mask of 200 loads as " + std::to_string(reset[at]));
+	}
+	cp.power_on();
 }
 
 // The rectangle of expect_palette_image alone, with whatever registers and TMEM the RDP has.
@@ -1073,8 +1106,8 @@ void check_live_state_continues(CommandProcessor &cp, uint8_t *rdram, uint32_t f
 	draw_with_current_state(cp);
 
 	std::vector<uint8_t> saved(CommandProcessor::live_state_size), again(saved);
-	cp.save_live_state(saved.data());
-	cp.save_live_state(again.data());
+	save_state(cp, saved);
+	save_state(cp, again);
 	if (again != saved)
 		fail("live state: a second save without drawing differs");
 	clear();
@@ -1092,18 +1125,199 @@ void check_live_state_continues(CommandProcessor &cp, uint8_t *rdram, uint32_t f
 		draw_with_current_state(cp);
 	};
 	something_else();
-	cp.save_live_state(again.data());
+	save_state(cp, again);
 	if (std::equal(saved.begin(), saved.begin() + 1024, again.begin()) ||
 	    std::equal(saved.begin() + 1024, saved.end(), again.begin() + 1024))
 		fail("live state: a save after other drawing holds the old registers or TMEM");
 	clear();
-	cp.load_live_state(saved.data());
-	cp.save_live_state(again.data());
+	load_state(cp, saved);
+	save_state(cp, again);
 	if (again != saved)
 		fail("live state: a save after a load differs from what was loaded");
 	draw_with_current_state(cp);
 	if (picture() != uninterrupted)
 		fail("live state: the picture after a load differs from an uninterrupted run's");
+}
+
+// A draw after a load, without a texture load of its own, shows the pack image
+// of the texture in the state's TMEM, not the one bound before the load.
+void check_pack_image_after_load(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+{
+	const uint32_t addr[2] = { CI_TEXTURE_ADDR, CI_TEXTURE_ADDR + TEX_DIM * TEX_DIM };
+	const std::vector<std::string> packs = { path + ".a.phrb", path + ".b.phrb" };
+	const auto fill = [&](unsigned at, unsigned texture) {
+		for (unsigned i = 0; i < TEX_DIM * TEX_DIM; i++)
+			rdram[(addr[at] + i) ^ 3u] = uint8_t(i * (texture ? 7 : 13) + 5);
+	};
+	PHRBRecordV4 record = {};
+	record.formatsize = formatsize_key(TextureFormat::I, TextureSize::Bpp8);
+	for (unsigned t = 0; t < 2; t++)
+	{
+		fill(t, t);
+		record.sampled_low32 = rice_crc32_wrapped(rdram, RDRAM_SIZE, addr[t], TEX_DIM, TEX_DIM,
+		                                          uint32_t(TextureSize::Bpp8), TEX_DIM);
+		if (!write_pack(packs[t], record, { { 0, t ? flat(0, 0xf8) : flat(0xf8, 0) } }))
+			fail("pack image after a load: writing the pack");
+	}
+	const auto load = [&](unsigned t) {
+		enqueue(cp, { 0x27u << 24, 0 });
+		enqueue(cp, { (0x3du << 24) | (4u << 21) | (2u << 19), addr[t] });                       // SetTextureImage, I16
+		enqueue(cp, { (0x35u << 24) | (4u << 21) | (2u << 19), 7u << 24 });
+		enqueue(cp, { 0x33u << 24, (7u << 24) | ((TEX_DIM * TEX_DIM / 2 - 1) << 12) | (2048 / (TEX_DIM / 8)) }); // LoadBlock
+	};
+	const auto render_tile = [&](unsigned offset_words) {
+		enqueue(cp, { 0x27u << 24, 0 });
+		enqueue(cp, { (0x35u << 24) | (4u << 21) | (1u << 19) | ((TEX_DIM / 8) << 9) | offset_words, (1u << 19) | (1u << 9) });
+		enqueue(cp, { 0x32u << 24, ((TEX_DIM - 1) << 14) | ((TEX_DIM - 1) << 2) });
+	};
+	enum { A, B, Native };
+	const auto expect = [&](const char *when, int wanted) {
+		enqueue(cp, { 0x27u << 24, 0 });
+		enqueue(cp, { (0x3fu << 24) | (2u << 19) | (FB_WIDTH - 1), fb_addr });
+		enqueue(cp, { 0x2du << 24, ((FB_DIM << 2) << 12) | (FB_DIM << 2) });
+		enqueue(cp, { (0x2fu << 24) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
+		enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (6u << 9) | (15u << 5) | 31u,
+		              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (6u << 9) |
+		              (1u << 6) | (7u << 3) | 6u });
+		draw_with_current_state(cp);
+		unsigned w = 0, h = 0, seen[2] = {};
+		for (const RGBA &c : scan(cp, fb_addr, w, h))
+		{
+			seen[A] += c.r == 0xf8 && c.g == 0 && c.b == (REPLACEMENT_B & 0xf8);
+			seen[B] += c.r == 0 && c.g == 0xf8 && c.b == (REPLACEMENT_B & 0xf8);
+		}
+		for (int t = A; t <= B; t++)
+			if (wanted == t ? seen[t] < FB_DIM * FB_DIM : seen[t] != 0)
+				fail(std::string("pack image after a load, ") + when + ": image " + "AB"[t] + " on " + std::to_string(seen[t]) + " pixels");
+	};
+
+	// The loads a state names are the same with and without a pack.
+	std::vector<uint8_t> state, without_pack;
+	cp.configure_hires_replacement(false, {});
+	cp.power_on();
+	load(0);
+	render_tile(0);
+	save_state(cp, without_pack);
+	cp.power_on();
+	cp.configure_hires_replacement(true, packs);
+	load(0);
+	render_tile(0);
+	save_state(cp, state);
+	if (state != without_pack)
+		fail("pack image after a load: a pack changes the state");
+	expect("A drawn", A);
+	save_state(cp, state);
+
+	load(1);
+	render_tile(0);
+	expect("B drawn", B);
+	load_state(cp, state);
+	expect("back to A", A);
+	std::vector<uint8_t> again;
+	load_state(cp, state);
+	save_state(cp, again);
+	if (again != state)
+		fail("pack image after a load: a save after it differs");
+
+	// Into a renderer that has drawn nothing.
+	cp.power_on();
+	load_state(cp, state);
+	expect("in a new renderer", A);
+
+	// A tile set only afterwards to where the texture lies.
+	load(1);
+	render_tile(0);
+	load_state(cp, state);
+	render_tile(0x100);
+	expect("a tile moved off the texture", Native);
+
+	// The game has put B where A came from: neither image is TMEM's for certain.
+	fill(0, 1);
+	load(1);
+	render_tile(0);
+	load_state(cp, state);
+	expect("the source overwritten", Native);
+	fill(0, 0);
+
+	// A state from before: which loads is unknown.
+	load(1);
+	render_tile(0);
+	cp.load_live_state(state.data(), nullptr);
+	expect("a state without the loads", Native);
+	load(0);
+	render_tile(0);
+	expect("the next load after it", A);
+	cp.configure_hires_replacement(false, {});
+	for (const auto &pack : packs)
+		unlink(pack.c_str());
+}
+
+// texture_load_matches() against what the renderer puts into TMEM, for loads of
+// every followed kind; one changed byte of the source is seen.
+void check_texture_load_matches(CommandProcessor &cp, uint8_t *rdram)
+{
+	constexpr uint32_t SOURCE = 0x180000, SOURCE_BYTES = 0x20000;
+	uint32_t seed = 0x2545f491;
+	const auto random = [&](uint32_t below) {
+		seed ^= seed << 13;
+		seed ^= seed >> 17;
+		seed ^= seed << 5;
+		return seed % below;
+	};
+	for (uint32_t i = 0; i < SOURCE_BYTES; i++)
+		rdram[SOURCE + i] = uint8_t(random(256));
+	std::vector<uint8_t> state;
+	unsigned seen_changes = 0, tried = 0, refused = 0;
+	for (unsigned n = 0; n < 600; n++)
+	{
+		const uint32_t size = 1 + random(3), block = random(2), bytes = 1u << (size - 1);
+		const uint32_t image_width = 8 * (1 + random(32));
+		const uint32_t width = std::min(image_width, 1 + random(block ? 256 : 64)), height = block ? 1 : 1 + random(24);
+		const uint32_t row_words = (width * bytes + 7) / 8;
+		uint32_t line = random(4) ? (size == 3 ? (row_words + 1) / 2 : row_words) : random(row_words + 2);
+		if (block)
+			line = 0;
+		const uint32_t s = random(2) ? 0 : random(image_width - width + 1), t = random(2) ? 0 : random(16);
+		const uint32_t offset = random(512), dt = block ? (random(4) ? 2048 / (1 + random(16)) : 0) : 0;
+		cp.power_on();
+		enqueue(cp, { (0x3du << 24) | (size << 19) | (image_width - 1), SOURCE + 8 * random(64) });
+		enqueue(cp, { (0x35u << 24) | (size << 19) | (line << 9) | offset, 3u << 24 });
+		if (block)
+			enqueue(cp, { (0x33u << 24) | (s << 12) | t, (3u << 24) | ((s + width - 1) << 12) | dt });
+		else
+			enqueue(cp, { (0x34u << 24) | (s << 14) | (t << 2), (3u << 24) | ((s + width - 1) << 14) | ((t + height - 1) << 2) });
+		save_state(cp, state);
+		detail::TextureLoads loads;
+		loads.restore(state.data() + CommandProcessor::live_state_size);
+		if (!loads.tile(3).bound)
+			continue;
+		const detail::TextureLoad &load = loads.tile(3).load;
+		tried++;
+		char name[160];
+		snprintf(name, sizeof(name), "load %u (%s, %u bits, %ux%u at %u,%u of %u, line %u, offset %u, dt %u)", n,
+		         block ? "block" : "tile", 8 * bytes, width, height, s, t, image_width, line, offset, dt);
+		if (!detail::texture_load_matches(load, state.data() + 1024, rdram, RDRAM_SIZE))
+		{
+			// The renderer leaves out the half pair that ends some 32-bit blocks, and
+			// keeps the first row of those that wrap around TMEM. Such a tile draws
+			// the game's texture.
+			if (size == 3 && (block ? row_words % 2 != 0 : height * line * 8 > 2048))
+				refused++;
+			else
+				fail(std::string("RDRAM check: not what TMEM holds after ") + name);
+			continue;
+		}
+		// The last row's first group is in TMEM whatever overlaps.
+		uint8_t &byte = rdram[(load.source_address() + (load.height() - 1) * load.row_bytes() + random(8)) ^ 3u];
+		byte ^= 0x10;
+		const bool seen = !detail::texture_load_matches(load, state.data() + 1024, rdram, RDRAM_SIZE);
+		byte ^= 0x10;
+		seen_changes += seen;
+		if (!seen && line >= row_words)
+			fail(std::string("RDRAM check: a changed byte is missed after ") + name);
+	}
+	if (tried < 500 || refused > tried / 50 || seen_changes < tried * 3 / 4)
+		fail("RDRAM check: " + std::to_string(tried) + " loads, " + std::to_string(refused) + " refused, " + std::to_string(seen_changes) + " changes seen");
 }
 
 // Counts the shader compiles this thread waits for.
@@ -1371,6 +1585,8 @@ int main()
 			check_picture_copy(*cp, rdram, pack);
 			check_live_state_continues(*cp, rdram, fb + 0x20000);
 			check_live_state_reset(*cp);
+			check_pack_image_after_load(*cp, rdram, fb + 0x20000, pack);
+			check_texture_load_matches(*cp, rdram);
 		}
 	}
 	if (!status)

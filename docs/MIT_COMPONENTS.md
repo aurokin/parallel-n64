@@ -43,6 +43,7 @@ files that contain local modifications.
 | `parallel-rdp/rdp_hires_texture_layout.hpp` | `c2522872` |
 | `parallel-rdp/rdp_hires_tile_levels.hpp` | Per-level replacement addressing table (2026-12-14; ADR-0033) |
 | `parallel-rdp/rdp_memory_path_policy.hpp` | `31ff74e2` |
+| `parallel-rdp/rdp_texture_loads.hpp` | Texture load history for savestates (2026-12-24; ADR-0019 amendment) |
 | `parallel-rdp/rdp_other_modes_policy.hpp` | `ab6975a3` |
 | `parallel-rdp/rdp_rect_setup_policy.hpp` | `71324b1f` |
 | `parallel-rdp/rdp_scissor_policy.hpp` | `2d4ad38a` |

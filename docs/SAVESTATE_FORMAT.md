@@ -49,7 +49,7 @@ trailer reading is bounded by the state's size, so this is safe.
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
    `PRSI`, `PRVT`, `PRAI`, `PRPL` and `PRSP`, then `PRTS` with the RSP time slice,
-   `PRRG` when ParaLLEl-RDP is the renderer, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
+   `PRRG` and `PRTL` when ParaLLEl-RDP is the renderer, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
    while the CPU cost model is on, `PRRB` with that or the RSP time slice, `PRTP`
    with a cartridge in the Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
@@ -622,9 +622,35 @@ and eight tile size/metadata records (14 slots per tile). Unused slots are
 zero. Renderer streams and Vulkan resource handles are reconstructed or
 derived. This chunk adds 5,132 bytes including its header.
 
-A state without `PRRG`, or whose `PRRG` holds the empty scissor a renderer starts
-with, loaded before the game has set a scissor, gets the picture its VI registers
-show (`rdp_load_scissor.hpp`).
+A state without `PRRG`, loaded before the game has set a scissor, gets the picture
+its VI registers show (`rdp_load_scissor.hpp`). So does one whose `PRRG` holds the
+empty scissor a renderer starts with, unless it has `PRTL`: cores that write that
+save an empty scissor only while the game has set none.
+
+## `PRTL` version 1: which texture loads TMEM came from
+
+Written with `PRRG`, after it. A texture pack's images are found by the texels a
+load read from RDRAM, which TMEM alone does not name. The 1,280-byte payload has
+40 records of 32 bytes: one for each tile, then up to 32 loads still whole in
+TMEM, oldest first. Unused records are zero. A record is eight little-endian
+u32:
+
+| Word | Contents |
+|---:|---|
+| 0 | RDRAM address of the texture image |
+| 1 | Image width (15:0), load command (19:16: 0 LoadTile, 1 LoadTlut, 2 LoadBlock), image format (23:20), image texel size (31:24) |
+| 2 | SL (15:0), SH (31:16) |
+| 3 | TL (15:0), TH or LoadBlock's dT (31:16) |
+| 4 | The load's tile descriptor: TMEM offset (15:0) and line (31:16) in bytes |
+| 5 | Its format (3:0), texel size (7:4) and palette (15:8); bit 16: the record is used; bit 17, tiles only: the tile was at this offset when the load was made |
+| 6 | Of a load done in parts: where this part's rows begin, in bytes of TMEM |
+| 7 | Texels from one row to the next in RDRAM |
+
+The records are kept with and without a pack, so a pack does not change a state.
+After a load each tile's image is looked up again, if RDRAM still holds the
+texels that are in TMEM. Else, and for a state without this chunk, the tile
+draws the game's own texture until its next texture load. This chunk adds 1,292
+bytes including its header.
 
 ## `PRAT` version 1: the accurate-timing option
 

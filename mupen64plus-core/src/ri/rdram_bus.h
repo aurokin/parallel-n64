@@ -35,10 +35,10 @@
  * (rdp_time_held), over the part of the drawing that waits for the bus. From
  * what Accu64's CRP1 to CRP3 lost for each data line read and written back, in
  * a row the access opens and in one the CPU left open. An instruction line was
- * measured only where it opens the row; in an open one it is taken to save what
- * a data line does. A word read is from Accu64's NZC1 to NZC3, where it left its
- * row open; that opening one costs it what it costs a line is taken for granted,
- * and that a word written costs what a line written does. In the bank of the
+ * measured only where it opens the row; that in an open one it saves what a data
+ * line does is a guess. A word read is from Accu64's NZC1 to NZC3, where it left its
+ * row open; that opening one costs it what it costs a line is a guess, and that
+ * a word written costs what a line written does is another. In the bank of the
  * colour or the depth image both have to open their rows again: a line there is
  * from sm64-lightning's lab ROM, a word from NZC1. */
 #define RDRAM_BUS_HELD_ILINE      4820u /* 18.8 cycles, 32 bytes read */

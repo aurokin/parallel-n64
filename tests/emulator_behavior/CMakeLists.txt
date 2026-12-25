@@ -2219,6 +2219,24 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   set_tests_properties(emu.unit.cpu_rsp_dma_code PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
     ENVIRONMENT "${CPU_TEST_ENV}")
 
+  # States saved while the RDP is frozen, with the real RSPs.
+  add_executable(emu_unit_cpu_frozen_rdp_savestate_test emu_unit_cpu_frozen_rdp_savestate_test.c
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c")
+  if(CPU_HARNESS_HOST STREQUAL "x64" AND DEFINED parallel_rsp_sources)
+    target_sources(emu_unit_cpu_frozen_rdp_savestate_test PRIVATE ${parallel_rsp_sources})
+    target_include_directories(emu_unit_cpu_frozen_rdp_savestate_test PRIVATE
+      "${parallel_rsp_dir}" "${parallel_rsp_dir}/arch/simd/rsp")
+    target_compile_definitions(emu_unit_cpu_frozen_rdp_savestate_test PRIVATE
+      CPU_HARNESS_PARALLEL_RSP ARCH_MIN_SSE2)
+  endif()
+  target_link_libraries(emu_unit_cpu_frozen_rdp_savestate_test PRIVATE emu_cpu_harness)
+  add_test(NAME emu.unit.cpu_frozen_rdp_savestate COMMAND emu_unit_cpu_frozen_rdp_savestate_test)
+  set_tests_properties(emu.unit.cpu_frozen_rdp_savestate PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+    ENVIRONMENT "${CPU_TEST_ENV}")
+  add_test(NAME emu.unit.cpu_frozen_rdp_savestate.block_jit COMMAND emu_unit_cpu_frozen_rdp_savestate_test)
+  set_tests_properties(emu.unit.cpu_frozen_rdp_savestate.block_jit PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+    ENVIRONMENT "CPU_HARNESS_PURE_AS_BLOCK_JIT=1;${CPU_TEST_ENV}")
+
   add_executable(emu_bench_rsp_dma_invalidate emu_bench_rsp_dma_invalidate.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c")
   if(CPU_HARNESS_HOST STREQUAL "x64" AND DEFINED parallel_rsp_sources)

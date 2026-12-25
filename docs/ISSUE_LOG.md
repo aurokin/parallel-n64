@@ -41,17 +41,28 @@ every Thar0 table of console results. What still fails:
   console boots with `0x34000000` (n64-systemtest
   `src/tests/startup/mod.rs`), as this core does. The manifest names the cell,
   so another failing cell fails the run.
-- Six krom RSP ROMs with reserved vector opcodes. Their cause is not known.
+- Three krom RDP ROMs, through their references: two pictures are older than their
+  ROM, and one ROM draws with random noise. With the 16 above these are the 19
+  ROMs that no change here can turn green; the manifest gives each its reason.
+- Four krom RDP ROMs with YUV textures drawn at twice their size: ragged edges
+  here, clean ones in the picture. A software reference renderer agrees with this
+  core. Left until a console shows which is right; no recorded scene uses YUV.
+- 44 krom RDP ROMs that read LOD_FRACTION in 1-cycle mode, where this core gives 0,
+  and one (`RDPTex0And1`) that reads the next pixel's texel in the second cycle.
+- Six krom RSP ROMs with reserved vector opcodes. All but VNULL read their
+  registers before the loads just in front have arrived. Left as they are: no game
+  is known to use these opcodes, and both RSPs would have to model the delay.
 - `krom_text.LL_LLD_SC_SCD`: the picture shows LLAddr as `FFFFFFFF` before the
   first LL, this core starts it at 0. Which one a console shows is not recorded.
 - n64-systemtest: 62 of 4637 at full speed and 61 at N64 speed, run without
   a frontend. By cause:
   - 46: the instruction and data caches are not modelled (CACHE operations,
-    TagLo, stale lines). A model would cost time in every access.
+    TagLo, stale lines). Left: a model would cost time in every access, and no
+    game is known to need it.
   - 1, at full speed only: the RSP runs each task to its end before the CPU
     continues.
   - 9: reverse-endian user mode, and the privilege checks of user and
-    supervisor mode. No known game leaves kernel mode.
+    supervisor mode. Left: no known game leaves kernel mode.
   - 1: code cannot run from an address that needs a 64-bit PC.
   - 1: a CPU store past the end of SP memory.
   - 4 RDP status rows need the RDP, which a run without a frontend has not.

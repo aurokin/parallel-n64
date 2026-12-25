@@ -699,6 +699,8 @@ a second before, 290 after, 290 with one player.
 - Below 1.00 some pictures take three fields at full speed too, and two steps are then
   too few. In the last seconds of the run on Moo Moo Farm the clock falls to 0.7 (0.9
   at N64 speed). Before the change the same seconds ran at 1.05 to 1.35.
+  Four players on Luigi Raceway do the same with all four karts in a pile at the wall:
+  the clock is right for the first 700 fields and falls to 0.83 at worst in the pile.
 - Where the game already takes two steps nothing changes: the savestates of a Grand Prix
   with one and with two players, a time trial and three players on Luigi Raceway are
   identical byte for byte at six points over 1,800 fields.

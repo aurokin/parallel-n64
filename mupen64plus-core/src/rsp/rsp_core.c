@@ -861,7 +861,11 @@ void do_SP_Task(struct rsp_core* sp)
         sp->regs2[SP_PC_REG] |= save_pc;
         new_frame();
 
-        if ((sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(sp->dp))
+        /* With RDP time a Sync Full in this task has queued its own DP_INT, and
+         * a line that is up belongs to an earlier picture the CPU has not
+         * acknowledged yet: it stays. */
+        if (!sp->dp->device_time &&
+            (sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(sp->dp))
 	{
 	    cp0_update_count();
             add_interrupt_event(DP_INT, 4000);

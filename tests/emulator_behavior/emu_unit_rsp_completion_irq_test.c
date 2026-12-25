@@ -91,7 +91,9 @@ static unsigned int CALL run_task(unsigned int cycles)
         return RSP_TASK_SPENT;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
-    if (full_sync)
+    if (full_sync && g_dev.dp.device_time)
+        rdp_time_sync_full();
+    else if (full_sync)
         g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
     if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
@@ -370,6 +372,33 @@ static void start_graphics(int timeslice, uint32_t flags)
     write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
 }
 
+/* With RDP time and no slice, a graphics task starts while the last picture's
+ * DP interrupt still waits for the CPU. That interrupt stays up, and a Sync
+ * Full in the new task gets one of its own. */
+static void check_unacknowledged_dp_interrupt(void)
+{
+    for (int floor = 0; floor < 2; ++floor)
+        for (int sync = 0; sync < 2; ++sync) {
+            reset();
+            ROM_PARAMS.rdp_field_floor = floor;
+            g_dev.dp.device_time = 1;
+            full_sync = sync;
+            g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
+            start_graphics(0, 0);
+            assert(runs == 1 && dp_raised());
+            assert(has_interrupt_event(DP_INT) == sync);
+            assert(has_interrupt_event(RDP_FLOOR_INT) == (floor && !sync));
+            if (!sync)
+                continue;
+            assert(get_event(DP_INT) == 100 + (floor ? FIELD : 0));
+            g_dev.r4300.mi.regs[MI_INTR_REG] &= ~MI_INTR_DP; /* the CPU takes the first */
+            while (get_next_event_type() != DP_INT)
+                remove_event(get_next_event_type());
+            fire(DP_INT);
+            assert(dp_raised() && !has_interrupt_event(DP_INT));
+        }
+}
+
 /* When a graphics task's DP interrupt comes, with and without the title-wide
  * minimum of one video field (ROM_PARAMS.rdp_field_floor). */
 static void check_field_floor(void)
@@ -446,6 +475,7 @@ static void check_field_floor(void)
 int main(void)
 {
     check_field_floor();
+    check_unacknowledged_dp_interrupt();
 
     reset();
     assert(!has_interrupt_event(PI_INT));

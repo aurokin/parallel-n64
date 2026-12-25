@@ -39,6 +39,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   for it. In seven of eight games compared with console recordings, scenes come within
   about 6% of the console's speed on average. Perfect Dark's opening flight is still
   about a fifth too fast.
+  **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
@@ -144,8 +145,6 @@ speed. None stopped there that did not also stop in 0.2.0.
 
 **Known limits**
 
-- **Known problem in N64 speed:** FIFA Soccer 64 (USA) stays black. It was already
-  so in 0.2.0. At full speed it runs.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.

@@ -207,7 +207,7 @@ RSP fails as `wrong-rsp`. Records also carry the core's embedded version and
 build commit (`core_version`, `core_build_commit`).
 
 `--accurate-timing` (N64 speed) runs every session with the core option
-`parallel-n64-accurate-timing` on (PI device time with the RSP time slice and
+`parallel-n64-accurate-timing` on (PI, SI and VI device time with the RSP time slice and
 its stall timing, ADR-0026's 2026-12-16 amendment, RDP time,
 [RDP_TIME.md](../../docs/RDP_TIME.md), and the CPU cost model,
 [CPU_TIMING_INSTRUMENT.md](../../docs/CPU_TIMING_INSTRUMENT.md)). That is a condition of

@@ -198,6 +198,9 @@ static void clock_advance(struct gb_cart* cart)
       memset(cart->clock, 0, CLOCK_TIME);
       return;
    }
+   /* Older emulators wrote the time in 32 bits; the rest is filled with 0xff. */
+   if (then >> 32 == 0xffffffff)
+      then &= 0xffffffff;
    control = clock_get(cart, CLOCK_CONTROL);
    /* The host's clock may have been set back. */
    if ((control & CONTROL_HALT) || now <= then)

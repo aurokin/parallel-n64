@@ -138,7 +138,7 @@ jobs:
           - { name: krom 1 of 3, suites: krom, part: 1/3 }
           - { name: krom 2 of 3, suites: krom, part: 2/3 }
           - { name: krom 3 of 3, suites: krom, part: 3/3 }
-          - { name: dillon and krom_rdp, suites: dillon krom_rdp, part: 1/1 }
+          - { name: "dillon, krom_rdp and krom_text", suites: dillon krom_rdp krom_text, part: 1/1 }
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

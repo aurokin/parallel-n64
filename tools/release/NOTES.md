@@ -23,6 +23,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the end of its cartridge there and each such load took 11 seconds. Of 874 game files
   we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
   Nagano 64) does the same, once a run.
+- **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
+  more evenly, and loading a state no longer makes a click.
+- **Stunt Racer 64** no longer swaps left and right for a moment now and then.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder

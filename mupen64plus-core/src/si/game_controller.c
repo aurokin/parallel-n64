@@ -79,6 +79,7 @@ static int look_at_port(struct game_controller* cont, enum pak_type* pak)
       *pak = PAK_NONE;
    if (*pak != cont->pak)
    {
+      rumblepak_off(&cont->rumblepak);
       cont->new_pak = *pak != PAK_NONE && cont->pak_known;
       cont->pak     = *pak;
    }
@@ -201,6 +202,7 @@ void poweron_game_controller(struct game_controller* cont)
    cont->new_pak   = 0;
    cont->pak       = PAK_NONE;
    cont->slot      = PAK_NONE;
+   rumblepak_off(&cont->rumblepak);
    poweron_transferpak(&cont->transferpak);
 }
 

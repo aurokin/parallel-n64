@@ -287,7 +287,7 @@ Written in every state, 24 payload bytes, little-endian:
 | 4 | 4 | RDRAM address of the buffer waiting behind it |
 | 8 | 8 | Machine time the buffer in progress ends at; 0 when no buffer has run with device time |
 | 16 | 4 | Fraction of a master unit carried from one buffer's duration to the next, in 1/video-clock units |
-| 20 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on |
+| 20 | 4 | Bit 0: the last buffer ended on an 8 KiB boundary, so the next starts 8 KiB further on. Bits 8 to 11, not about sound: the motor of the Rumble Pak in port 1 to 4 runs (`PRSI`, which has the paks, is full); 0 in older states, and older cores ignore them |
 
 The body holds the two buffers' lengths and durations and AI_STATUS's busy
 and full bits. With device time the duration of the buffer in progress is in

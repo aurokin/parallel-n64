@@ -62,6 +62,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Monster Truck Madness 64**: letters no longer have a stray line at their left.
 - **Pokémon Puzzle League**: with the CXD4 RSP at full speed, the opening movie no
   longer gets extra frames.
+- **Rumble with RetroArch's Run-Ahead** lasts as long as the game wants. Until now every
+  frame switched it off again. A savestate made during a rumble goes on rumbling.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.

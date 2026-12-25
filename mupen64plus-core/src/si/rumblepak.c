@@ -27,11 +27,19 @@ void init_rumblepak(struct rumblepak* rpk, void* user_data, void (*rumble)(void*
 {
    rpk->user_data = user_data;
    rpk->rumble = rumble;
+   rpk->motor = 0;
 }
 
 void rumblepak_rumble(struct rumblepak* rpk, enum rumble_action action)
 {
+    rpk->motor = action == RUMBLE_START;
     rpk->rumble(rpk->user_data, action);
+}
+
+void rumblepak_off(struct rumblepak* rpk)
+{
+   if (rpk->motor)
+      rumblepak_rumble(rpk, RUMBLE_STOP);
 }
 
 void rumblepak_read_command(struct rumblepak* rpk, uint16_t address, uint8_t *data, size_t size)

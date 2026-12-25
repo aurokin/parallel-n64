@@ -26,6 +26,8 @@ CONTROL Controls[4];
 void CALL inputInitiateControllers(CONTROL_INFO info);
 void inputSetPresent(unsigned port, int present);
 void input_collect_mouse_motion(void);
+void input_set_motor(unsigned port, bool on);
+void input_motor_loaded(unsigned port, bool on);
 
 static int16_t stick_x, stick_y;
 static int16_t mouse_x;
@@ -113,6 +115,41 @@ static void check_mouse(void)
    Controls[0].Present = 1;
 }
 
+static unsigned motor_calls;
+static uint16_t strong[4], weak[4];
+
+static bool set_rumble(unsigned port, enum retro_rumble_effect effect, uint16_t strength)
+{
+   ++motor_calls;
+   *(effect == RETRO_RUMBLE_STRONG ? &strong[port] : &weak[port]) = strength;
+   return true;
+}
+
+/* A loaded state changes a motor only where it runs and should not, or the
+ * other way round: Run-Ahead loads one in every frame. */
+static void check_motor(void)
+{
+   unsigned i, before;
+
+   rumble.set_rumble_state = set_rumble;
+   Controls[1].Plugin = PLUGIN_RAW;
+   input_set_motor(1, true);
+   expect(strong[1] == 0xffff && weak[1] == 0xffff, "the game starts the motor");
+   before = motor_calls;
+   for (i = 0; i < 60; ++i)
+      input_motor_loaded(1, true);
+   expect(motor_calls == before, "a motor that goes on is left alone");
+   input_motor_loaded(1, false);
+   expect(strong[1] == 0 && weak[1] == 0, "a state from a quiet moment stops it");
+   input_motor_loaded(1, true);
+   expect(strong[1] == 0xffff, "a state from a rumble starts it");
+   Controls[1].Plugin = PLUGIN_MEMPAK;
+   input_motor_loaded(1, true);
+   expect(strong[1] == 0, "but not without a Rumble Pak");
+   expect(strong[0] == 0 && strong[2] == 0, "the other controllers stay quiet");
+   rumble.set_rumble_state = NULL;
+}
+
 int main(void)
 {
    CONTROL_INFO info = {0};
@@ -140,6 +177,7 @@ int main(void)
 
    check_buttons();
    check_mouse();
+   check_motor();
 
    astick_sensitivity = 200;
    check_axes(INT16_MAX, 0, 127, 0);

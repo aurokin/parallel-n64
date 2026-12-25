@@ -190,6 +190,26 @@ static void load_paks(unsigned paks)
    }
 }
 
+/* Whether the motor of a Rumble Pak runs, a bit for each port. "PRSI" has no
+ * room left beside the paks, so the bits are in the last word of "PRAI". */
+#define MOTORS_SHIFT 8
+static unsigned save_motors(void)
+{
+   unsigned i, motors = 0;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      motors |= (unsigned)(g_dev.si.pif.controllers[i].rumblepak.motor != 0) << i;
+   return motors;
+}
+
+static void load_motors(unsigned motors)
+{
+   unsigned i;
+
+   for (i = 0; i < GAME_CONTROLLERS_COUNT; ++i)
+      g_dev.si.pif.controllers[i].rumblepak.motor = motors >> i & 1;
+}
+
 /* The Transfer Pak and the mapper of its Game Boy cartridge, in sessions that
  * have one. Its RAM is battery-backed like the cartridge saves, which no
  * state holds either. */
@@ -824,6 +844,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       g_dev.ai.dma_end   = ai ? read_le_time(ai + 8) : 0;
       g_dev.ai.remainder = ai ? read_le32(ai + 16) : 0;
       g_dev.ai.carry     = ai ? read_le32(ai + 20) & 1 : 0;
+      load_motors(ai ? read_le32(ai + 20) >> MOTORS_SHIFT : 0);
 
       /* A buffer in flight in a state made without device time (no end
        * time) ends at its AI event, and the body's duration for it is in
@@ -1066,7 +1087,7 @@ static int fill_ai_state(unsigned char *payload, size_t size)
    write_le32(payload + 4, g_dev.ai.fifo[1].address);
    write_le_time(payload + 8, g_dev.ai.dma_end);
    write_le32(payload + 16, g_dev.ai.remainder);
-   write_le32(payload + 20, g_dev.ai.carry != 0);
+   write_le32(payload + 20, (g_dev.ai.carry != 0) | save_motors() << MOTORS_SHIFT);
    return 1;
 }
 

@@ -36,9 +36,14 @@ struct rumblepak
     /* external rumble sink */
     void* user_data;
     void (*rumble)(void*,enum rumble_action);
+    /* The last order a game gave: the motor runs until another one. */
+    uint8_t motor;
 };
 
 void init_rumblepak(struct rumblepak* rpk, void* user_data, void (*rumble)(void*,enum rumble_action));
+
+/* No power or no controller: the motor stands still. */
+void rumblepak_off(struct rumblepak* rpk);
 
 void rumblepak_rumble(struct rumblepak* rpk, enum rumble_action action);
 

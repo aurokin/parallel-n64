@@ -73,6 +73,27 @@ struct
     BUTTONS buttons;
 } controller[4];
 
+/* What the frontend was last told of each motor. */
+static bool motor_runs[4];
+
+void input_set_motor(unsigned port, bool on)
+{
+   const uint16_t strength = on ? 0xFFFF : 0;
+
+   motor_runs[port] = on;
+   if (!rumble.set_rumble_state)
+      return;
+   rumble.set_rumble_state(port, RETRO_RUMBLE_WEAK, strength);
+   rumble.set_rumble_state(port, RETRO_RUMBLE_STRONG, strength);
+}
+
+void input_motor_loaded(unsigned port, bool on)
+{
+   on = on && controller[port].control && controller[port].control->Plugin == PLUGIN_RAW;
+   if (on != motor_runs[port])
+      input_set_motor(port, on);
+}
+
 static void inputGetKeys_default( int Control, BUTTONS *Keys );
 typedef void (*get_keys_t)(int, BUTTONS*);
 static get_keys_t getKeys = inputGetKeys_default;
@@ -235,19 +256,8 @@ EXPORT void CALL inputControllerCommand(int Control, unsigned char *Command)
                 unsigned int dwAddress = (Command[3] << 8) + (Command[4] & 0xE0);
                 Data[32] = DataCRC( Data, 32 );
 
-                if ((dwAddress == PAK_IO_RUMBLE) && (rumble.set_rumble_state))
-                {
-                    if (*Data)
-                    {
-                        rumble.set_rumble_state(Control, RETRO_RUMBLE_WEAK, 0xFFFF);
-                        rumble.set_rumble_state(Control, RETRO_RUMBLE_STRONG, 0xFFFF);
-                    }
-                    else
-                    {
-                        rumble.set_rumble_state(Control, RETRO_RUMBLE_WEAK, 0);
-                        rumble.set_rumble_state(Control, RETRO_RUMBLE_STRONG, 0);
-                    }
-                }
+                if (dwAddress == PAK_IO_RUMBLE)
+                    input_set_motor(Control, *Data != 0);
             }
 
             break;

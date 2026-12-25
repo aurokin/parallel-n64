@@ -409,8 +409,6 @@ because one release says nothing about another.
    it does not rest on the last percent of the model.
 
 A game that only seems to run better does not qualify.
-Tom and Jerry in Fists of Furry has an entry without meeting this rule; the amendment
-"Tom and Jerry freezes less often" below says why.
 
 Jangou Simulation Mahjong Dou 64 is the entry of this kind. At each retrace
 its drawing thread starts a picture if none is pending, and the end of a picture
@@ -542,6 +540,9 @@ them N64 speed drew up to 23 pictures more in most of these scenes.
   keeps its pace).
 
 ## Amendment (2026-12-25): Tom and Jerry freezes less often
+
+**Replaced.** The entry is gone; the amendment "Tom and Jerry no longer hangs in a
+pause" below has what took its place. The fault and the counts here still hold.
 
 Tom and Jerry in Fists of Furry (USA and Europe) has an entry in
 `lut_full_speed_rdp_time_id` as an exception. It meets neither rule above: the
@@ -808,6 +809,63 @@ a second before, 290 after, 290 with one player.
   states as one that is not.
 - The LodgeNet release has the same code at other addresses. It was not measured and is
   not listed. No console figure was found for any of this.
+
+## Amendment (2026-12-25): Tom and Jerry no longer hangs in a pause
+
+`main/title_code.c` also has a word for Tom and Jerry in Fists of Furry (USA and Europe).
+The rules of the amendment above hold: full speed only, all words or none, and states
+always hold the game's own words. The entry for drawing time is gone, and with it the lower
+picture rate and slower fights.
+
+**One word.** When all 50 slots are taken, the caller at 0x8005d71c frees an old one with
+0x8005db40. That function refuses while the game is paused (0x800ea4bc is 1), and the
+caller tries again for ever: a pause in a fight with a full pool stands still for good. Its
+third argument, 1, frees the slot in a pause too; the loop that moves the pieces passes it
+(0x8005fdac). The word at 0x8005d72c (Europe 0x8005d6fc) passes 0 and now passes 1. The
+word before it, the call, is only checked.
+
+**Not before the game runs.** After power-on or a reset IPL3 sums the first megabyte of the
+program for several fields and does not start one whose sum is wrong. Mario Kart 64's words
+are summed in the first field, this one is not. So nothing is changed while VI_V_INTR holds
+the 1,023 that the boot ROM leaves there; the game writes its own line when it sets up the
+VI.
+
+**Taken out byte by byte.** A cheat code writes one or two bytes of a word. When a word no
+longer is the changed one, every byte of ours goes back to the game's, so the code's bytes
+stand in the game's own word, as without this file.
+Known limit: a code's byte that equals ours cannot be told from ours and goes back too. Here
+that is one byte of 0x8005d72c: a code that writes 0000 to its low half, or clears the
+word, leaves 0x3000 there.
+
+**Counted** at full speed, from power-on with random presses for two minutes:
+
+| | Without the word | With it | N64 speed |
+|---|---|---|---|
+| USA: runs that stop | 19 of 120 | 1 of 120 | 0 of 120 |
+| Europe | 18 of 110 | 2 of 110 | 0 of 40 |
+
+- The three runs that still stop do so at the same field without the word.
+  They are other faults of the game: two read through a model that is no longer in memory
+  (0x800055b8, address 0x34), one ends at 0x8003d750. Why was not looked into.
+- Against 0.4.0, which has the entry for drawing time, with the same presses: USA 2 of 240
+  with the word and 5 of 240 in 0.4.0, Europe 2 of 110 and 2 of 110. Four of 0.4.0's seven
+  hang in the pause. None of the four with the word does: two read the missing model, two
+  end between 0x8003d750 and 0x8003d7ac. A run counts as stopped when nothing new comes in
+  its last 120 of 7,204 fields; runs with a last picture inside those were run on to field
+  10,804 in both versions, and one of them, in 0.4.0, had stopped.
+- In 48 fights of 90 seconds with a pause every five seconds, 16 stop with neither the word
+  nor the entry, 1 in 0.4.0 (the pause) and 1 with the word (the missing model). The word
+  gives twice as many pictures there as 0.4.0.
+- Europe's fight clock, from nine states with and without presses, 16 seconds each: at the
+  right pace in all 251 stretches of 60 fields with the word. In 0.4.0 it ran at 81 to 87%
+  of it in 34 of 255, and at 97% on average.
+- Five states saved in a frozen fight play on when they are loaded.
+- The fight clock and the number of pictures are those without the word, in 14 stretches of
+  fights with and without presses.
+- States go both ways between 0.3.0, the core without the word, the one with it and N64
+  speed. As before, full speed refuses a state saved in the middle of an RSP task.
+
+None of this was checked on a console.
 
 ## Consequences
 

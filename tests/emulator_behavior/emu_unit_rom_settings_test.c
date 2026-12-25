@@ -218,10 +218,10 @@ int main(void)
    /* Drawing takes time at full speed for the releases that need it, and for no
     * other region of them; a title opened later does not inherit it. */
    {
-      static const char timed[][5] = { "NJQE", "NJQP", "NKEE", "NKEJ", "NKEP", "NMAJ",
-                                        "NTJE", "NTJP" };
-      /* NGE and NPD: smooth play is right for these, and must stay. */
-      static const char plain[][5] = { "NMAE", "NGEE", "NPDE" };
+      static const char timed[][5] = { "NJQE", "NJQP", "NKEE", "NKEJ", "NKEP", "NMAJ" };
+      /* NGE and NPD: smooth play is right for these, and must stay. NTJ has a
+       * change of its own program instead (title_code.c). */
+      static const char plain[][5] = { "NMAE", "NGEE", "NPDE", "NTJE", "NTJP" };
       for (size_t i = 0; i < sizeof(timed) / sizeof(timed[0]); i++)
       {
          open_header(timed[i]);

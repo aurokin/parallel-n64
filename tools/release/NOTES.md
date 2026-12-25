@@ -1,6 +1,13 @@
 ParaLLEish is a Nintendo 64 core for RetroArch with accurate low-level
 graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
+**New since 0.4.0**
+
+- **Tom and Jerry in Fists of Furry**: pausing a busy fight no longer hangs the game at
+  full speed, and a savestate made in such a hang goes on. Fights show about twice as many
+  new pictures as in 0.4.0. In the European version busy moments no longer run about a sixth
+  slower. 0.4.0 had accepted both to make the hang rare.
+
 **New since 0.3.0**
 
 - **Windows, texture packs**: the pack converter now runs on Windows, and packs are
@@ -207,6 +214,9 @@ titles it can affect again with the final Linux version, at both speeds.
   you can play there: it froze in every ride we tried, in 0.3.0 too. The fault is in the
   game. N64 speed avoids it nearly always: none of 64 rides froze there, but one other
   test run did.
+- **Tom and Jerry in Fists of Furry** can still freeze in a fight at full speed, for other
+  reasons in the game: 2 of 240 test runs of two minutes did with the USA version, and 2 of
+  110 with the European one.
 - At full speed, the menus of Knife Edge: Nose Gunner can miss a very short button press.
   Hold the button for about a tenth of a second.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The

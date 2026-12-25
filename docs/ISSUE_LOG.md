@@ -28,7 +28,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
 | [San Francisco Rush (Europe) crashes when two players press Start together](#san-francisco-rush-europe-crashes-when-two-players-press-start-together) | Open, December 25, 2026; probably the game's own bug, not checked on a console. |
-| [Tom and Jerry can freeze in a fight](#tom-and-jerry-can-freeze-in-a-fight) | Open, December 25, 2026; the game's own fault, made rare at full speed, not checked on a console. |
+| [Tom and Jerry can freeze in a fight](#tom-and-jerry-can-freeze-in-a-fight) | Open, December 25, 2026; the game's own faults, the frequent one worked around at full speed, not checked on a console. |
 | [Ms. Pac-Man freezes in the credits](#ms-pac-man-freezes-in-the-credits) | Open, December 25, 2026; the game's own fault, comes at full speed, not checked on a console. |
 | [A game closed in its first seconds compiles its shaders again](#a-game-closed-in-its-first-seconds-compiles-its-shaders-again) | Open, December 25, 2026; costs time at the next start only. |
 
@@ -529,15 +529,17 @@ release's own bug. It was not checked on a console, and nothing is changed for i
 
 Status: open, December 25, 2026; the game's own fault, not checked on a console.
 
-In Tom and Jerry in Fists of Furry (USA and Europe) the picture can stand still in the
-middle of a fight. The pieces of broken objects come from a pool of 50 slots. While a flag
-is set the game refuses to take a slot back and tries again for ever; without the flag it
-can read through a missing model instead. At full speed 19 of 120 runs of two minutes with
-random presses froze (USA; Europe 18 of 110), at N64 speed none of 120 (Europe 0 of 40).
+In Tom and Jerry in Fists of Furry (USA and Europe) the picture can stand still for good
+when the game is paused in a fight. The pieces of broken objects come from a pool of 50
+slots. If it is full in a pause, the game refuses to take a slot back and tries again for
+ever. At full speed 19 of 120 runs of two minutes with random presses froze (USA; Europe 18
+of 110), at N64 speed none of 120 (Europe 0 of 40).
 
-Drawing takes its time for this game at full speed now, which leaves 5 of 240 (Europe 0 of
-40). The cause is in the game and is not touched. ADR-0026's amendment "Tom and Jerry
-freezes less often" has the addresses and the counts.
+At full speed the core changes one word of the game's code, so that a slot is always given
+back (`main/title_code.c`). That leaves 2 of 240 and 2 of 110, and those have other causes:
+two read through a model that is no longer in memory, two end near 0x8003d750. Neither was
+looked into. ADR-0026's amendment "Tom and Jerry no longer hangs in a pause" has the
+addresses and the counts.
 
 ### Ms. Pac-Man freezes in the credits
 

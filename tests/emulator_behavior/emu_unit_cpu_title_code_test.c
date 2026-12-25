@@ -2,7 +2,8 @@
  * places, and at full speed all five must store 2 (main/title_code.c). A
  * program with the same five stores at the game's addresses runs here on every
  * engine, over several fields: the change must reach code that has already
- * run, no savestate may hold it, and a state must load at either speed. */
+ * run, no savestate may hold it, and a state must load at either speed. The
+ * other titles' words are checked in RDRAM only, from the console's boot on. */
 #include <stdio.h>
 #include <string.h>
 
@@ -30,7 +31,7 @@ static const struct release other_title = { "NKTG", 0, 0x0114, { 0x17b8, 0x195c,
 static const unsigned from[5] = { V1, V1, V1, V1, T5 };
 static const uint32_t games[5] = { 3, 3, 3, 3, 4 }, twos[5] = { 2, 2, 2, 2, 2 }, edited[5] = { 4, 3, 3, 3, 4 }, cheated[5] = { 0, 3, 3, 3, 4 };
 
-static unsigned char state[STATE_MAX];
+static unsigned char state[STATE_MAX], boot_state[STATE_MAX];
 static const struct release *release;
 static const char *what;
 static int frames, full_speed, other_speed, every_field, cheat, failures;
@@ -57,13 +58,13 @@ static void check(const char *when)
    memset(rdram(variable()), 0, 5 * 4);
 }
 
-static int state_holds(uint32_t word)
+static unsigned state_holds(uint32_t word)
 {
    size_t i;
+   unsigned found = 0;
    for (i = 0; i + 4 <= STATE_MAX; i += 4)
-      if (!memcmp(state + i, &word, 4))
-         return 1;
-   return 0;
+      found += !memcmp(state + i, &word, 4);
+   return found;
 }
 
 static void frame_end(void)
@@ -160,6 +161,135 @@ static void run(enum cpu_engine engine, const char *name, int at_full_speed, int
    }
 }
 
+/* The titles whose words are changed one by one. The words stand in RDRAM here
+ * and are not run: this checks which word becomes which, and when. A cheat code
+ * is written over half of one of them. */
+struct word { uint32_t at, game, ours; };
+struct program { const char *code; unsigned revision; struct word words[6]; };
+static const struct program programs[] = {
+   { "NTJE", 0, { { 0x5d728, 0x0c0176d0, 0x0c0176d0 }, { 0x5d72c, 0x00003021, 0x24060001 } } },
+   { "NTJP", 0, { { 0x5d6f8, 0x0c0176c4, 0x0c0176c4 }, { 0x5d6fc, 0x00003021, 0x24060001 } } },
+};
+static const struct program *program;
+static const struct word *cheated_word;
+static uint32_t with_cheat;   /* that word while the code is on */
+static int low_half;
+
+#define EACH_WORD(w) for (w = program->words; w < program->words + 6 && w->at; ++w)
+
+static void words_are(int ours, int cheat_on, const char *when)
+{
+   const struct word *w;
+   EACH_WORD(w)
+   {
+      const uint32_t want = cheat_on && w == cheated_word ? with_cheat : ours ? w->ours : w->game;
+      if (*rdram(w->at) != want)
+      {
+         printf("FAIL %s, code at %06x, %s: %06x holds %08x, not %08x\n", program->code,
+               cheated_word->at + 2 * low_half, when, w->at, *rdram(w->at), want);
+         ++failures;
+      }
+   }
+}
+
+/* One word's new value can be another's own. */
+static unsigned games_words(uint32_t value)
+{
+   const struct word *w;
+   unsigned n = 0;
+   EACH_WORD(w)
+      n += w->game == value;
+   return n;
+}
+
+static void state_is_the_games(void)
+{
+   const struct word *w;
+   memset(state, 0, sizeof(state));
+   if (!savestates_save_m64p(state, STATE_MAX))
+      ++failures;
+   EACH_WORD(w)
+      if (state_holds(w->game) != games_words(w->game) || state_holds(w->ours) != games_words(w->ours))
+      {
+         printf("FAIL %s: the state does not hold the game's own program\n", program->code);
+         ++failures;
+      }
+}
+
+static void place_words(void)
+{
+   const struct word *w;
+   memcpy(ROM_PARAMS.game_code, program->code, 5);
+   ROM_HEADER.mask_ROM_version = program->revision;
+   title_code_select(full_speed);
+   EACH_WORD(w)
+      *rdram(w->at) = w->game;
+   g_dev.vi.regs[VI_V_INTR_REG] = 1023;   /* as the boot ROM leaves it */
+}
+
+static void check_words(void)
+{
+   char code[32];
+   switch (++frames)
+   {
+      case 1:   /* IPL3 still sums the program */
+         words_are(0, 0, "before the game has set up the VI");
+         if (!savestates_save_m64p(boot_state, STATE_MAX))
+            ++failures;
+         g_dev.vi.regs[VI_V_INTR_REG] = 2;
+         break;
+      case 2:   /* the field's end has put ours in place */
+         words_are(full_speed, 0, "running");
+         if (cheated_word == program->words && !low_half)
+            state_is_the_games();
+         words_are(full_speed, 0, "after a save");
+         snprintf(code, sizeof(code), "%08X 1357", 0x81000000u | (cheated_word->at + 2 * low_half));
+         with_cheat = low_half ? (cheated_word->game & 0xffff0000u) | 0x1357 : (cheated_word->game & 0xffff) | 0x13570000;
+         if (!cheat_add_text("test", code))
+            ++failures;
+         break;
+      case 3:   /* written in the field's end before this one */
+         words_are(0, 1, "a cheat code is on");
+         if (!cheat_set_enabled("test", 0) || !savestates_save_m64p(state, STATE_MAX))
+            ++failures;
+         break;
+      case 4:
+         words_are(full_speed, 0, "the cheat code is off");
+         full_speed = !full_speed;
+         title_code_select(full_speed);
+         if (!savestates_load_m64p(state, STATE_MAX))
+            ++failures;
+         words_are(0, 1, "loaded at the other speed, saved with the cheat code on");
+         if (!savestates_load_m64p(boot_state, STATE_MAX))
+            ++failures;
+         words_are(0, 0, "a state from the boot loaded");
+         break;
+      case 5:
+         words_are(0, 0, "a field after that");
+         g_dev.vi.regs[VI_V_INTR_REG] = 2;
+         break;
+      default:
+         words_are(full_speed, 0, "the game runs again");
+         cpu_harness_stop();
+   }
+   cheat_apply_cheats(ENTRY_VI);
+}
+
+static void run_words(int at_full_speed)
+{
+   struct mips_program p = {0};
+   full_speed = at_full_speed; frames = 0;
+   emit(&p, mips_beq(R0, R0, -1));
+   emit(&p, mips_nop());
+   cpu_harness_run(ENGINE_PURE, p.words, p.count, CODE);
+   cheat_delete_all();
+   if (frames != 6)
+   {
+      printf("FAIL %s: ended after %d fields\n", program->code, frames);
+      ++failures;
+   }
+}
+
 int main(void)
 {
    enum cpu_engine e;
@@ -187,6 +317,18 @@ int main(void)
       }
    release = &other_title;
    run(ENGINE_PURE, "another title", 1, 0, games);
+   cpu_harness_set_frame_hook(check_words);
+   cpu_harness_set_prepare_hook(place_words);
+   for (r = 0; r < sizeof(programs) / sizeof(programs[0]); ++r)
+   {
+      program = &programs[r];
+      EACH_WORD(cheated_word)
+         for (low_half = 0; low_half < 2; ++low_half)
+         {
+            run_words(1);
+            run_words(0);
+         }
+   }
    title_code_select(0);
    printf("%d failures\n", failures);
    return failures != 0;

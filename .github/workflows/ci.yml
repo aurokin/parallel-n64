@@ -46,7 +46,7 @@ jobs:
         run: |
           sudo apt-get update -q
           if [ "${{ matrix.name }}" = windows-x86_64 ]; then
-            sudo apt-get install -qy g++-mingw-w64-x86-64-posix libz-mingw-w64-dev
+            sudo apt-get install -qy g++-mingw-w64-x86-64-posix libz-mingw-w64-dev wine64
           else
             sudo apt-get install -qy zlib1g-dev
           fi
@@ -71,6 +71,20 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
           retention-days: 14
+      # What the compiler makes of the RSP interpreter's jumps depends on its version and options, so this runs
+      # the release's own object files: for Windows, then with this runner's GCC 13 and -fPIC (the Linux release has GCC 11).
+      - name: Run the RSP interpreter as built here
+        if: matrix.name == 'windows-x86_64'
+        run: |
+          objects="mupen64plus-rsp-cxd4/rsp.o mupen64plus-core/src/rsp/rsp_state.o"
+          build="-std=gnu11 -O2 -DM64P_PLUGIN_API -D__LIBRETRO__ -Imupen64plus-core/src -Imupen64plus-core/src/api
+            -Ilibretro-common/include -Ilibretro tests/emulator_behavior/emu_unit_cxd4_task_vs_slice_test.c $objects"
+          x86_64-w64-mingw32-gcc-posix $build -static -o task_vs_slice.exe
+          WINEDEBUG=-all /usr/lib/wine/wine64 ./task_vs_slice.exe
+          rm $objects
+          make $objects
+          gcc $build -lm -o task_vs_slice
+          ./task_vs_slice
 
   # Every second test of the suite's list on each runner, so that together they
   # run each test once. More runners would not be faster: the longest tests take

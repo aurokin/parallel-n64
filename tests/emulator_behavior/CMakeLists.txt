@@ -331,6 +331,20 @@ foreach(dispatch IN LISTS cxd4_dispatch_variants)
   set_tests_properties(emu.unit.cxd4_dispatch_${dispatch} PROPERTIES TIMEOUT 10)
 endforeach()
 
+add_executable(emu_unit_cxd4_task_vs_slice_test
+  emu_unit_cxd4_task_vs_slice_test.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c")
+target_include_directories(emu_unit_cxd4_task_vs_slice_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_definitions(emu_unit_cxd4_task_vs_slice_test PRIVATE M64P_PLUGIN_API __LIBRETRO__)
+target_compile_options(emu_unit_cxd4_task_vs_slice_test PRIVATE -fcommon)
+add_test(NAME emu.unit.cxd4_task_vs_slice COMMAND emu_unit_cxd4_task_vs_slice_test)
+set_tests_properties(emu.unit.cxd4_task_vs_slice PROPERTIES TIMEOUT 10)
+
 add_executable(emu_unit_rdram_guard_test
   emu_unit_rdram_guard_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c")

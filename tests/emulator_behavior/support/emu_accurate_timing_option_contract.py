@@ -69,6 +69,15 @@ class AccurateTimingOptionContract(unittest.TestCase):
         # What the option resolves to also decides the CPU cost model.
         self.assertIn("apply_cpu_time_switch(apply_machine_time_switches());", load)
 
+    def test_full_speed_runs_without_the_rdram_guard(self):
+        # emu.unit.rdram_guard tests the rule; here, that content load uses it and nothing else turns the guard on.
+        load = re.search(r"^bool retro_load_game\(.*?^\}", SOURCE, re.S | re.M).group(0)
+        self.assertIn("const bool on = rdram_guard_for_session(g_dev.sp.timeslice, "
+                      'getenv("PARALLEL_N64_RDRAM_GUARD"));', load)
+        self.assertLess(load.index("apply_machine_time_switches()"), load.index("rdram_guard_for_session("))
+        self.assertEqual(re.findall(r"rdram_guard_set_enabled\((.*?)\);", SOURCE), ["on", "0"])
+        self.assertIn('on && !g_dev.sp.timeslice ? " (development switch)" : ""', load)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1413,9 +1413,7 @@ bool retro_load_game(const struct retro_game_info *game)
       /* The guard lets the CPU run one SyncFull ahead of the GPU. The time
        * slice needs it. Without the slice SyncFull waits for the renderer,
        * unless PARALLEL_N64_RDRAM_GUARD=1 (development) turns the guard on. */
-      const char *guard = getenv("PARALLEL_N64_RDRAM_GUARD");
-      const bool asked = guard && strtol(guard, NULL, 0) > 0;
-      const bool on = g_dev.sp.timeslice || asked;
+      const bool on = rdram_guard_for_session(g_dev.sp.timeslice, getenv("PARALLEL_N64_RDRAM_GUARD"));
 
       rdram_guard_set_inside_tasks(g_dev.sp.timeslice);
       rdram_guard_set_enabled(on);

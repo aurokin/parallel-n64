@@ -62,6 +62,7 @@
 #define M64P_RI_RDRAM_GUARD_H
 
 #include <stdint.h>
+#include <stdlib.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -117,6 +118,14 @@ void rdram_guard_set_renderer(const struct rdram_guard_renderer *renderer);
 /* Marking does nothing while disabled. Disabling drains; enabling starts a
  * new session's statistics. */
 void rdram_guard_set_enabled(int enabled);
+
+/* Whether a session runs with the guard. N64 speed (the time slice) needs it.
+ * At full speed only the development setting turns it on: `setting` is
+ * PARALLEL_N64_RDRAM_GUARD, NULL when unset. */
+static inline int rdram_guard_for_session(int timeslice, const char *setting)
+{
+   return timeslice || (setting && strtol(setting, NULL, 0) > 0);
+}
 
 /* Whether the CPU also runs inside an RSP task (the time slice), so between
  * the DPC ranges of one task and not only after its SyncFull. */

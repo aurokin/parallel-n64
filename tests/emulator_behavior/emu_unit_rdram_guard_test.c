@@ -392,6 +392,17 @@ static void test_wait_causes(void)
    CHECK(d[RDRAM_GUARD_CAUSE_OTHER] == 0);
 }
 
+/* Full speed runs without the guard unless a developer asks for it. */
+static void test_session_default(void)
+{
+   CHECK(!rdram_guard_for_session(0, NULL));
+   CHECK(!rdram_guard_for_session(0, ""));
+   CHECK(!rdram_guard_for_session(0, "0"));
+   CHECK(rdram_guard_for_session(0, "1"));
+   CHECK(rdram_guard_for_session(1, NULL));
+   CHECK(rdram_guard_for_session(1, "0"));
+}
+
 int main(void)
 {
    rdram_guard_set_bank_router(router);
@@ -409,6 +420,7 @@ int main(void)
    test_released();
    test_frontend();
    test_wait_causes();
+   test_session_default();
 
    printf("%s\n", failures ? "FAILED" : "ok");
    return failures ? 1 : 0;

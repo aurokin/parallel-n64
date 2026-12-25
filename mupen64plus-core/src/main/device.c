@@ -22,6 +22,7 @@
 #include "device.h"
 
 #include "ai/ai_controller.h"
+#include "main/main.h"
 #include "memory/memory.h"
 #include "pi/pi_controller.h"
 #include "r4300/r4300_core.h"
@@ -116,4 +117,8 @@ void poweron_device(struct device* dev)
      * when VI_CONTROL_REG[1:0] is set to non zero value */
     vi_restart(&dev->vi);
     rdram_bus_attach();
+
+    /* Cheat codes start again as well: RDRAM is empty, so those written once at
+     * boot are gone. */
+    g_gs_vi_counter = 0;
 }

@@ -48,7 +48,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   cheat code no longer takes RetroArch down or freezes it.
 - **Loading a second game** without restarting RetroArch works.
 - **Cheats** with two conditions in a row, or a repeat after a condition, work as
-  written, such as Duke Nukem 64's rapid fire.
+  written, such as Duke Nukem 64's rapid fire. Codes that are written once at the
+  start (F0 and F1) also work after RetroArch's **Restart** and in a second game;
+  they were lost there.
 - **Stick at 200% sensitivity**: a full push no longer steers the wrong way.
 - **L, R and Start together** now reset the stick, as on the console's controller.
   The game does not see Start while you hold all three, so that no longer pauses.

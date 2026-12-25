@@ -37,6 +37,11 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Loading a second game** without restarting RetroArch works.
 - **Cheats** with two conditions in a row, or a repeat after a condition, work as
   written, such as Duke Nukem 64's rapid fire.
+- **Stick at 200% sensitivity**: a full push no longer steers the wrong way.
+- **L, R and Start together** now reset the stick, as on the console's controller.
+  The game does not see Start while you hold all three, so that no longer pauses.
+- **Opposite directions on the D-pad**: left and right together, or up and down
+  together, now give neither. A real D-pad cannot press both; a keyboard could.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.

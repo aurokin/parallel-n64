@@ -2275,6 +2275,9 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
   # 64-bit addresses, which every engine leaves to the interpreter's checks.
   add_test(NAME emu.unit.cpu_engine_fuzz_wide
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --wide --seed 500001 --count 1000)
+  # The first such TLB entry comes and the last one goes while blocks run.
+  add_test(NAME emu.unit.cpu_engine_fuzz_extended_tlb
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --bjit-no-verify --extended-tlb --seed 1300001 --count 2000)
   # Watched addresses, the MI's modes, LL and SC, conversions at the edges.
   add_test(NAME emu.unit.cpu_engine_fuzz_rare
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --seed 1100001 --count 1000)

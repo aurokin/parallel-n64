@@ -29,6 +29,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
 | [San Francisco Rush (Europe) crashes when two players press Start together](#san-francisco-rush-europe-crashes-when-two-players-press-start-together) | Open, December 25, 2026; probably the game's own bug, not checked on a console. |
 | [Tom and Jerry can freeze in a fight](#tom-and-jerry-can-freeze-in-a-fight) | Open, December 25, 2026; the game's own fault, made rare at full speed, not checked on a console. |
+| [Ms. Pac-Man freezes in the credits](#ms-pac-man-freezes-in-the-credits) | Open, December 25, 2026; the game's own fault, comes at full speed, not checked on a console. |
 | [A game closed in its first seconds compiles its shaders again](#a-game-closed-in-its-first-seconds-compiles-its-shaders-again) | Open, December 25, 2026; costs time at the next start only. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
@@ -537,6 +538,25 @@ random presses froze (USA; Europe 18 of 110), at N64 speed none of 120 (Europe 0
 Drawing takes its time for this game at full speed now, which leaves 5 of 240 (Europe 0 of
 40). The cause is in the game and is not touched. ADR-0026's amendment "Tom and Jerry
 freezes less often" has the addresses and the counts.
+
+### Ms. Pac-Man freezes in the credits
+
+Status: open, December 25, 2026; the game's own fault, not checked on a console.
+
+The credits of Ms. Pac-Man Maze Madness (USA) have a boat ride that can be played. At full
+speed the picture stands still for good 4 to 17 seconds into it, in 24 of 24 rides. Other
+runs froze in the same way on each CPU engine, with and without a pak, and in 0.3.0. At N64
+speed none of 64 rides froze, but one other run did. We saw no freeze outside the ride.
+
+Every object that is drawn needs one of 180 records (0x8010ada0). When none is free,
+0x80008b58 returns -1, and the code at 0x800830a0 uses that as a pointer (store at
+0x800830c8). The ride creates trail objects per picture (0x800852dc, 0x80085728,
+0x80085e28, 0x80085ee4) and removes them by time, so sixty pictures a second make twice as
+many as thirty. With these births halved in memory, all four rides that froze went on.
+
+Drawing time for this title leaves 10 of 64 rides frozen and halves the picture rate of
+many light scenes in the whole game. A higher CPU charge ends the freezes and plays the
+busiest scenes in slow motion. Neither was taken for a scene in the credits.
 
 ### A game closed in its first seconds compiles its shaders again
 

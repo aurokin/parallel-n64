@@ -189,6 +189,10 @@ stopped there that did not also stop in 0.2.0.
 - **Rocket: Robot on Wheels**: if you load a savestate right after starting the game, old
   text can stay visible in a strip at the bottom of the picture, also in savestates you
   make afterwards. Let the game run to its title screen first, then load.
+- **Ms. Pac-Man Maze Madness** freezes at full speed in the credits, in the boat ride that
+  you can play there: it froze in every ride we tried, in 0.3.0 too. The fault is in the
+  game. N64 speed avoids it nearly always: none of 64 rides froze there, but one other
+  test run did.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.

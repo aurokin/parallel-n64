@@ -121,6 +121,8 @@ speed. None stopped there that did not also stop in 0.2.0.
 
 - **Known problem in N64 speed:** FIFA Soccer 64 (USA) stays black. It was already
   so in 0.2.0. At full speed it runs.
+- **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
+  built into a processor, and slower than in 0.2.0. Use 2x there, the default.
 - **Known problem in Pro Mahjong Kiwame 64 (Japan):** with a Memory Pak in
   controller 1 it hangs after about 30 seconds, at either speed; at full speed
   RetroArch stops responding too. Without one, which is the default, it runs.

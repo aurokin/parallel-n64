@@ -2245,7 +2245,12 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 400001 --count 1000)
   add_test(NAME emu.unit.cpu_time_fuzz_bus_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --seed 0)
+  # 250028627 loops for 2 million instructions with a watch address set. The
+  # limit on interpreted code must not count those.
+  add_test(NAME emu.unit.cpu_time_fuzz_watched_loop
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 250028600 --count 100)
   set_tests_properties(emu.unit.cpu_time_fuzz_bus emu.unit.cpu_time_fuzz_bus_mapped
+    emu.unit.cpu_time_fuzz_watched_loop
     emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
     emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
     emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped

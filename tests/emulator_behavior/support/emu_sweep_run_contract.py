@@ -238,6 +238,13 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("paused longer: Alpha (USA).z64: no new picture for 876 fields; the reference for at most 60", output)
         self.assertEqual(check(paused, "--reference", loading)[0], 0)
+        # A reference still loading at its end (Quake II: 565 fields against 416) paused for that long too.
+        unfinished = self.root / "unfinished"
+        self.out = unfinished
+        self.assertEqual(self.sweep(plan=log(4000, 148))[0], 0)
+        status, output = check(paused, "--reference", unfinished)
+        self.assertEqual(status, 0)
+        self.assertIn("both pause: Alpha (USA).z64: no new picture for 876 fields; the reference for 800", output)
         # A freeze is one also where the reference comes to wait at a screen, seconds later.
         early = self.root / "early"
         self.out = early

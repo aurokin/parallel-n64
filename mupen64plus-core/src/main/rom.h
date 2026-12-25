@@ -99,6 +99,7 @@ enum
     NORMAL_ROM,
     GOLDEN_EYE,
     RAT_ATTACK,
+    ROCKET_ROBOT, /* cpu_has_buffer_cached */
     PERFECT_DARK
 };
 

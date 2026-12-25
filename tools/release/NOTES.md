@@ -23,6 +23,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the end of its cartridge there and each such load took 11 seconds. Of 874 game files
   we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
   Nagano 64) does the same, once a run.
+- **Rocket: Robot on Wheels** no longer stops for good now and then while the sound
+  goes on.
 - **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
   no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
   about as many as at N64 speed.

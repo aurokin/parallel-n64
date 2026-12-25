@@ -170,6 +170,26 @@ static void paks(void)
     memset(&g_dev.si, 0, sizeof(g_dev.si));
 }
 
+/* Which buffer the CPU may have in its data cache (cached_load) is in the
+ * unused bits of the PI_STATUS word, whose register keeps its own. */
+static void cached_load(void)
+{
+    unsigned char* data;
+    size_t size;
+
+    g_dev.pi.regs[PI_STATUS_REG] = PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
+    g_dev.r4300.cached_load = 0xfffff8;
+    data = save(&size);
+    g_dev.pi.regs[PI_STATUS_REG] = 0;
+    g_dev.r4300.cached_load = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.pi.regs[PI_STATUS_REG] == (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY));
+    assert(g_dev.r4300.cached_load == 0xfffff8);
+    free(data);
+    g_dev.pi.regs[PI_STATUS_REG] = 0;
+    g_dev.r4300.cached_load = 0;
+}
+
 /* A state made while the RDP draws has its busy bits set. They stay for a
  * session where drawing takes time, which ends the work in progress, and go
  * where it takes none: nothing there would clear them. */
@@ -397,6 +417,7 @@ int main(void)
     pi_domain_registers();
     drawing_in_progress();
     paks();
+    cached_load();
     transfer_pak();
     pif_parse();
     device_times();

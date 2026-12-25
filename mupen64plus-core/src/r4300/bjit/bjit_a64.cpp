@@ -1263,6 +1263,8 @@ private:
          a.sxtw(a64::x1, a64::w0);
          a.cmp(a64::x1, a64::x0);
          a.b_ne(slow.entry);
+         if (CACHE_OP_DROPS_DATA(rt_of(op)))
+            store_imm32(be.env.cached_load, 0);
       }
       end_slow_path(slow);
    }

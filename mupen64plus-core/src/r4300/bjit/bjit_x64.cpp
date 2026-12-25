@@ -81,7 +81,7 @@ struct Backend
    bjit_env env;
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
-   int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
+   int32_t hi, lo, pc, delay_slot, cached_load, code_page, readmem[4], writemem[4];
    int32_t cp0_status, cp0_regs, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
    int32_t tlb_lut_r, tlb_lut_w, rdram_store_handler;
    int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, count_rest, chain, source_changed;
@@ -1373,6 +1373,8 @@ private:
          a.movsxd(x86::rdx, x86::eax);
          a.cmp(x86::rdx, x86::rax);
          a.jne(slow.entry);
+         if (CACHE_OP_DROPS_DATA(rt_of(op)))
+            a.mov(state32(be.cached_load), 0);
       }
       end_slow_path(slow);
    }
@@ -2367,6 +2369,7 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->lo, &b->lo)
      && displacement(env->reg + kBaseReg, env->pc, &b->pc)
      && displacement(env->reg + kBaseReg, env->delay_slot, &b->delay_slot)
+     && displacement(env->reg + kBaseReg, env->cached_load, &b->cached_load)
      && displacement(env->reg + kBaseReg, env->code_page, &b->code_page)
      && displacement(env->reg + kBaseReg, env->count, &b->count)
      && displacement(env->reg + kBaseReg, env->last_addr, &b->last_addr)

@@ -170,6 +170,10 @@ static size_t rdp_trailer_size(void)
    return savestate_rdp_noise_get ? RDP_TRAILER_SIZE : 0;
 }
 
+/* PI_STATUS has 4 bits; an RDRAM address (24 bits) fits above them. */
+#define PI_STATUS_MASK UINT32_C(0xff)
+#define PI_CACHED_LOAD_SHIFT 8
+
 static const char pi_chunk_magic[4] = { 'P', 'R', 'P', 'I' };
 #define PI_CHUNK_VERSION 1u
 
@@ -585,7 +589,9 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
    g_dev.pi.regs[PI_CART_ADDR_REG] = GETDATA(curr, uint32_t);
    g_dev.pi.regs[PI_RD_LEN_REG] = GETDATA(curr, uint32_t);
    g_dev.pi.regs[PI_WR_LEN_REG] = GETDATA(curr, uint32_t);
-   g_dev.pi.regs[PI_STATUS_REG] = GETDATA(curr, uint32_t);
+   const uint32_t pi_status = GETDATA(curr, uint32_t);
+   g_dev.pi.regs[PI_STATUS_REG] = pi_status & PI_STATUS_MASK;
+   g_dev.r4300.cached_load = pi_status >> PI_CACHED_LOAD_SHIFT;
    g_dev.pi.regs[PI_BSD_DOM1_LAT_REG] = GETDATA(curr, uint32_t);
    g_dev.pi.regs[PI_BSD_DOM1_PWD_REG] = GETDATA(curr, uint32_t);
    g_dev.pi.regs[PI_BSD_DOM1_PGS_REG] = GETDATA(curr, uint32_t);
@@ -1248,7 +1254,9 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_CART_ADDR_REG]);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_RD_LEN_REG]);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_WR_LEN_REG]);
-   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_STATUS_REG]);
+   /* The register's unused bits carry an RDRAM address for one title (cached_load);
+    * zero otherwise, as in older states. */
+   WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_STATUS_REG] | g_dev.r4300.cached_load << PI_CACHED_LOAD_SHIFT);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_LAT_REG]);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_PWD_REG]);
    WRITEDATA(writer, uint32_t, g_dev.pi.regs[PI_BSD_DOM1_PGS_REG]);

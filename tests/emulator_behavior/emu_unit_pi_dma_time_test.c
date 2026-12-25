@@ -275,6 +275,41 @@ static void check_loads_in_pieces(void)
     pi->device_time = 1;
 }
 
+/* Rocket: Robot on Wheels: the same load again, with nothing to drop the CPU's
+ * copy of the buffer between. It keeps the bus as long as the first, in one
+ * event, ends with the same registers and brings nothing to RDRAM
+ * (cpu_has_buffer_cached). A reset during a load leaves no copy to keep. */
+static void check_repeated_load(void)
+{
+    struct pi_controller *pi = &g_dev.pi;
+    const mclock_t whole = from_cart_at(0x400, 0x10000000, 4096);
+    unsigned i;
+
+    g_dev.r4300.special_rom = ROCKET_ROBOT;
+    assert(from_cart(0x10000000, 4096) == whole && *byte_at(ram, 0x13ff) == *byte_at(rom, 0xfff));
+    memset(ram, 0xee, sizeof(ram));
+    request(0x400, 0x10000000, 4096);
+    assert(pending == 1 && event_delay == whole && !pi->load.left);
+    assert((reg(PI_STATUS_REG) & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY)) == (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY));
+    next_event(0);
+    assert(!pending && reg(PI_STATUS_REG) == PI_STATUS_INTERRUPT);
+    assert(reg(PI_DRAM_ADDR_REG) == 0x1400 && reg(PI_CART_ADDR_REG) == 0x10001000);
+    for (i = 0; i < sizeof(ram); ++i)
+        assert(*byte_at(ram, i) == 0xee);
+
+    request(0x2000, 0x10000000, 4096);
+    next_event(0);
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
+    request(0x2000, 0x10000000, 4096);
+    while (pending)
+        next_event(0);
+    for (i = 0; i < 4096; ++i)
+        assert(*byte_at(ram, 0x2000 + i) == *byte_at(rom, i));
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    g_dev.r4300.special_rom = NORMAL_ROM;
+    g_dev.r4300.cached_load = 0;
+}
+
 int main(void)
 {
     struct pi_controller *pi = &g_dev.pi;
@@ -299,6 +334,7 @@ int main(void)
     set_domain(2, 0xff, 0xff, 0x00, 0x03);
     check_poll_timing();
     check_loads_in_pieces();
+    check_repeated_load();
     assert(from_cart(0x10000000, 8) == mclock_from_rcp(199));
     within(8, 193, 8);
     assert(from_cart(0x10000000, 128) == mclock_from_rcp(1579));

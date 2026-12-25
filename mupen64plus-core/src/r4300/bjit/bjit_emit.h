@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include "r4300/cache_op.h"
 #include "r4300/cpu_time_private.h"
 
 #ifdef __cplusplus
@@ -156,6 +157,7 @@ struct bjit_env
    int64_t *hi, *lo;
    uint32_t *pc;
    unsigned int *delay_slot;
+   uint32_t *cached_load;        /* r4300_core.h */
    uint8_t *rdram;               /* host-endian 32-bit words */
    uint8_t *code_page;           /* one byte per 4 KiB of RDRAM: nonzero if a block reads it */
    uint32_t *cp0_status;

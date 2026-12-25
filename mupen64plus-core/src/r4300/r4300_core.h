@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "cache_op.h"
 #include "cp0.h"
 #include "cp1.h"
 #include "interrupt.h"
@@ -35,6 +36,11 @@
 struct r4300_core
 {
    unsigned int delay_slot;
+
+   /* Where in RDRAM the last cartridge load went; zero once a CACHE
+    * instruction has dropped data cache lines since (CACHE_OP_DROPS_DATA).
+    * Always zero but for ROCKET_ROBOT (pi_controller.c). */
+   uint32_t cached_load;
 
    /* The RDRAM handlers the block JIT's inline stores stand in for, indexed
     * by log2 of the access size; NULL while MI repeat mode is set, so that

@@ -217,6 +217,15 @@ A state without `PRPI` (saved before it existed), or with a version this
 core does not know, loads with no write in flight: IO-busy is cleared and the
 write's PI event is dropped, since the value it would return is unknown.
 
+## `PI_STATUS`: the buffer of the last cartridge load
+
+The body's `PI_STATUS` word has the register in bits 7:0. For Rocket: Robot on
+Wheels bits 31:8 are the RDRAM address of the last cartridge load, zero once a
+CACHE instruction has dropped data cache lines since (`pi_controller.c`,
+`cpu_has_buffer_cached`). For every other title they are zero, as in older states.
+Version 0.3.0 loads the whole word, so there the game can read the address in the
+register's upper bits.
+
 ## Device time chunks
 
 `PRSI` and the chunks after it up to `PRSP` hold the state of device time, a

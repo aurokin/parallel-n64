@@ -695,7 +695,10 @@ DECLARE_INSTRUCTION(SWR)
 DECLARE_INSTRUCTION(CACHE)
 {
    const uint64_t lsvaddr = (uint64_t)irs + (uint64_t)(int64_t)iimmediate;
+   const unsigned cache_op = (unsigned)(&irt - reg);   /* the rt field, no register */
    ADD_TO_PC(1);
+   if (CACHE_OP_DROPS_DATA(cache_op))
+      g_dev.r4300.cached_load = 0;
    /* There is no cache to act on; only the address can fail. It is no load, so
     * WatchLo alone does not send it to be resolved. */
    if (!data_address_is_plain(lsvaddr, 3))

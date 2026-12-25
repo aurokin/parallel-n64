@@ -1409,6 +1409,7 @@ void bjit_init(void)
    env.lo = &lo;
    env.pc = pc_addr;
    env.delay_slot = &g_dev.r4300.delay_slot;
+   env.cached_load = &g_dev.r4300.cached_load;
    env.rdram = (uint8_t *)g_dev.ri.rdram.dram;
    env.code_page = code_page;
    env.cp0_status = &g_cp0_regs[CP0_STATUS_REG];

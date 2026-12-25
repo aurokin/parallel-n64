@@ -33,6 +33,9 @@
 #include "../r4300/interrupt.h"
 #include "../r4300/cp0_private.h"
 #include "../r4300/r4300_core.h"
+#ifdef NEW_DYNAREC
+#include "../r4300/r4300.h"
+#endif
 #include "../ri/rdram_detection_hack.h"
 #include "../ri/dma_work.h"
 #include "../ri/ri_controller.h"
@@ -149,7 +152,8 @@ static uint64_t pi_dma_cycles(const struct pi_controller *pi, unsigned int lengt
 
 /* Schedules a DMA's completion: after its bus time, or after the fixed
  * duration the main line gives this path. The data has already moved. A load
- * from ROM with device time does not come here: see the ROM load below. */
+ * from ROM with device time comes here only when it leaves RDRAM alone
+ * (cpu_has_buffer_cached): see the ROM load below. */
 static void schedule_pi_dma_end(int use_bus_time, uint64_t bus_cycles, uint32_t legacy_count)
 {
    cp0_update_count();
@@ -266,6 +270,33 @@ static void invalidate_rdram_span(uint32_t start, uint32_t end)
       end = 0x800000;
    /* Whole words at both aliases: a misaligned first block starts inside one. */
    invalidate_r4300_physical_range(start, end - start);
+}
+
+/* Rocket: Robot on Wheels starts a message's load again on every pass of the
+ * loop that waits for it. When the first copy is in, it frees the buffer (the
+ * link of the free list is its first word) and takes it again 36 us later; one
+ * of the repeats lands in between. On a console the link is in the data cache,
+ * and the CPU reads it from there whatever the PI does to RDRAM. There is no
+ * cache here, and with the link gone the game's main thread faults.
+ *
+ * So for this title a load into the buffer of the last one leaves RDRAM alone
+ * while no CACHE instruction has dropped a line since. It invalidates every
+ * buffer before it starts a load, so one that brings something new is never
+ * taken for a repeat. new_dynarec does not run CACHE instructions, and goes
+ * without. */
+static int cpu_has_buffer_cached(struct pi_controller *pi, uint32_t dram)
+{
+   int cached;
+
+   if (pi->r4300->special_rom != ROCKET_ROBOT)
+      return 0;
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return 0;
+#endif
+   cached                 = dram && pi->r4300->cached_load == dram;
+   pi->r4300->cached_load = dram;
+   return cached;
 }
 
 /* Copies ROM (cartridge or 64DD IPL) into RDRAM as the PI does.
@@ -422,9 +453,21 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
       && length == 0x100000;
    const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);
    struct rom_blocks at      = { start_cart, start_dram, length, 128, 1 };
+   const int cached          = cpu_has_buffer_cached(pi, start_dram);
    uint64_t bus_cycles       = 0;
 
-   if (pi->device_time)
+   if (cached)
+   {
+      /* The bus runs, and nothing comes to RDRAM: not in pieces either. */
+      uint32_t blocks = 0;
+      while (at.left)
+      {
+         next_rom_block(&at);
+         ++blocks;
+      }
+      bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG, blocks);
+   }
+   else if (pi->device_time)
    {
       pi->load.cart  = start_cart;
       pi->load.dram  = start_dram;
@@ -452,7 +495,7 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    /* mark both DMA and IO as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
 
-   if (pi->device_time)
+   if (pi->device_time && !cached)
    {
       cp0_update_count();
       pi->load.due = master_clock_now();
@@ -464,7 +507,7 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
     * thread allocates while the main thread waits for 64 KB of ROM loads. The
     * loader needs about 11,000 instructions, more than the short main-line
     * durations leave it, and the main thread then writes through NULL. */
-   schedule_pi_dma_end((g_dev.sp.stalls && boot_load)
+   schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load)
          || g_dev.r4300.special_rom == RAT_ATTACK, bus_cycles, duration);
 }
 
@@ -485,6 +528,8 @@ static void dma_pi_write(struct pi_controller *pi)
 
    if (pi->regs[PI_CART_ADDR_REG] < 0x10000000 && !(pi->regs[PI_CART_ADDR_REG] >= 0x06000000 && pi->regs[PI_CART_ADDR_REG] < 0x08000000))
    {
+      pi->r4300->cached_load = 0;
+
       /* XXX: end of domain is wrong ? */
       if (sram_decodes(&pi->sram, pi->regs[PI_CART_ADDR_REG]))
       {
@@ -737,7 +782,11 @@ int write_pi_regs(void* opaque, uint32_t address,
          if (value & mask & PI_STATUS_RESET)
          {
             pi->regs[PI_STATUS_REG] = 0;
-            pi->load.left = 0; /* what has not arrived never does */
+            if (pi->load.left)
+            {
+               pi->load.left = 0; /* what has not arrived never does */
+               pi->r4300->cached_load = 0; /* and the same load again brings it */
+            }
             while (has_interrupt_event(PI_INT))
                remove_event(PI_INT);
          }

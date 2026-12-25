@@ -85,6 +85,7 @@ static void banked_sram(void)
     uint8_t* bytes = (uint8_t*)ram;
     unsigned bank, i;
 
+    pi.r4300 = &g_dev.r4300;
     pi.ri = &ri;
     ri.rdram.dram = ram;
     ri.rdram.dram_size = 0x800000;
@@ -124,6 +125,7 @@ static void large_sram(void)
     uint8_t* bytes = (uint8_t*)ram;
     unsigned i;
 
+    pi.r4300 = &g_dev.r4300;
     pi.ri = &ri;
     ri.rdram.dram = ram;
     ri.rdram.dram_size = 0x800000;
@@ -153,6 +155,7 @@ static void cpu_access(void)
     static uint8_t chip[SRAM_SIZE + 4];
     uint32_t value;
 
+    pi.r4300 = &g_dev.r4300;
     pi.ri = &ri;
     ri.rdram.dram = ram;
     ri.rdram.dram_size = 0x800000;
@@ -185,6 +188,7 @@ static void cpu_access(void)
 int main(void)
 {
     struct pi_controller* pi = &g_dev.pi;
+    pi->r4300 = &g_dev.r4300;
     pi->ri = &g_dev.ri;
     pi->ri->rdram.dram = ram;
     pi->ri->rdram.dram_size = 0x800000;

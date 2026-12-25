@@ -48,7 +48,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Less input lag**: in most games, what you press shows on screen one video field
-  sooner, 1/60 of a second (1/50 in PAL games).
+  sooner, 1/60 of a second (1/50 in PAL games). If you use RetroArch's Run-Ahead,
+  set it one frame lower than before; if it was 1, turn it off.
 - **Major League Baseball Featuring Ken Griffey Jr.**: cut-off logos no longer flash
   while the logos at the start fade out.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder

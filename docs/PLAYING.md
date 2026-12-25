@@ -20,6 +20,23 @@ At N64 speed:
   (RSP) and the length of a video field (VI). Drawing time (RDP) is an estimate.
 - Not timed yet: audio output (AI). It uses a simple calculated time.
 
+## Less delay with Run-Ahead
+
+RetroArch can hide the frames a game itself takes to answer a button. Under
+**Settings > Latency**, set **Run-Ahead** to **Single Instance Mode** and the
+number of frames to **1**. Try more as long as the start of a movement does not
+jump. Every frame costs the time of another emulated frame. Some games, such as
+Paper Mario, can answer in the very next picture and have nothing to hide.
+
+Do not use the second instance: this core cannot run twice, so RetroArch shows
+a message and goes on with one instance. RetroArch 1.19 and older name these
+settings differently: turn on **Run-Ahead to Reduce Latency** and turn off
+**Use Second Instance for Run-Ahead**, which is on at first.
+
+From version 0.4.0 on, most games answer one frame sooner by themselves. If you
+chose the number for an older version, set it one lower; if it was 1, turn
+Run-Ahead off.
+
 ## Transfer Pak
 
 To play with a Game Boy cartridge in player 1's Transfer Pak, load both files

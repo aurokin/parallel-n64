@@ -124,7 +124,10 @@ enum { PI_ROM_BLOCK_CYCLES = 28 };
 static uint64_t pi_dma_bus_cycles(const struct pi_controller *pi, uint32_t cart,
       uint32_t length, uint32_t rom_blocks)
 {
-   const uint32_t *bsd = &pi->regs[pi_address_in_domain2(cart) ? PI_BSD_DOM2_LAT_REG : PI_BSD_DOM1_LAT_REG];
+   /* A ROM load is on domain 1 to its end, also where a 64DD IPL load runs
+    * into domain 2's addresses. */
+   const int domain2   = !rom_blocks && pi_address_in_domain2(cart);
+   const uint32_t *bsd = &pi->regs[domain2 ? PI_BSD_DOM2_LAT_REG : PI_BSD_DOM1_LAT_REG];
    const uint64_t lat  = bsd[PI_BSD_DOM1_LAT_REG - PI_BSD_DOM1_LAT_REG] & 0xff;
    const uint64_t pwd  = bsd[PI_BSD_DOM1_PWD_REG - PI_BSD_DOM1_LAT_REG] & 0xff;
    const unsigned pgs  = bsd[PI_BSD_DOM1_PGS_REG - PI_BSD_DOM1_LAT_REG] & 0x0f;
@@ -163,6 +166,8 @@ static void schedule_pi_dma_end(int use_bus_time, uint64_t bus_cycles, uint32_t 
       add_interrupt_event(PI_INT, legacy_count);
 }
 
+static void finish_rom_load_before_dma(struct pi_controller *pi);
+
 /* Copies data from the PI into RDRAM */
 static void dma_pi_read(struct pi_controller *pi)
 {
@@ -175,6 +180,7 @@ static void dma_pi_read(struct pi_controller *pi)
 
    if (!validate_pi_dma_request(pi, PI_RD_LEN_REG))
       return;
+   finish_rom_load_before_dma(pi);
    bus_cycles = pi_dma_cycles(pi, PI_RD_LEN_REG, 0);
 
    /* Every RDRAM-to-cartridge path below reads at most this span, but for the
@@ -348,7 +354,9 @@ static uint32_t next_rom_block(struct rom_blocks *at)
 /* Copies up to `blocks` blocks into RDRAM and returns how many there were. */
 static uint32_t copy_rom_blocks(struct pi_controller *pi, struct rom_blocks *at, uint32_t blocks)
 {
-   const int dd_ipl           = at->cart >= 0x06000000 && at->cart < 0x08000000;
+   /* No load starts from 0x08000000 to the cartridge's 0x10000000: a piece
+    * there belongs to an IPL load that runs past the end of its range. */
+   const int dd_ipl           = at->cart >= 0x06000000 && at->cart < 0x10000000;
    const uint8_t *rom         = dd_ipl ? pi->dd_rom.rom : pi->cart_rom.rom;
    const size_t rom_size      = dd_ipl ? pi->dd_rom.rom_size : pi->cart_rom.rom_size;
    const uint32_t rom_base    = dd_ipl ? 0x06000000 : 0x10000000;
@@ -414,6 +422,15 @@ static void copy_rom_load(struct pi_controller *pi, uint32_t blocks)
    pi->load.first = 0;
 }
 
+/* At full speed a DMA may start while another one runs. What is still to come
+ * of a load from a state made with device time then lands first, as it would
+ * have at the load's request: later it would overwrite the new DMA's bytes. */
+static void finish_rom_load_before_dma(struct pi_controller *pi)
+{
+   if (pi->load.left)
+      copy_rom_load(pi, UINT32_MAX);
+}
+
 /* Schedules the next piece's arrival: the bus time of what is left now, less
  * that of what is left after it, so all pieces add up to the whole load. */
 static void schedule_rom_load(struct pi_controller *pi)
@@ -421,6 +438,7 @@ static void schedule_rom_load(struct pi_controller *pi)
    struct rom_blocks at = { pi->load.cart, pi->load.dram, pi->load.left, 128, pi->load.first };
    uint32_t blocks = 0;
    uint64_t cycles;
+   const mclock_t now = master_clock_now();
    mclock_t wait;
 
    while (blocks < ROM_LOAD_PIECE && at.left)
@@ -432,9 +450,13 @@ static void schedule_rom_load(struct pi_controller *pi)
    if (at.left)
       cycles -= pi_dma_bus_cycles(pi, at.cart, at.left, 1) - PI_ROM_BLOCK_CYCLES;
 
-   /* From when the last piece was due, not from when its event ran. */
+   /* From when the last piece was due, not from when its event ran. An event
+    * never runs a second off: only a damaged state says so, and the PI would
+    * stay busy for as long as it says. */
+   if (pi->load.due < now - MCLOCK_HZ || pi->load.due > now + MCLOCK_HZ)
+      pi->load.due = now;
    pi->load.due += mclock_from_rcp(cycles);
-   wait = pi->load.due - master_clock_now();
+   wait = pi->load.due - now;
    schedule_event(PI_INT, wait > 0 ? wait : 0);
 }
 
@@ -524,6 +546,7 @@ static void dma_pi_write(struct pi_controller *pi)
 
    if (!validate_pi_dma_request(pi, PI_WR_LEN_REG))
       return;
+   finish_rom_load_before_dma(pi);
    bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG, 0);
 
    if (pi->regs[PI_CART_ADDR_REG] < 0x10000000 && !(pi->regs[PI_CART_ADDR_REG] >= 0x06000000 && pi->regs[PI_CART_ADDR_REG] < 0x08000000))

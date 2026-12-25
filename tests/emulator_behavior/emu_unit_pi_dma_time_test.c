@@ -272,7 +272,46 @@ static void check_loads_in_pieces(void)
         assert(*byte_at(ram, 0x1000 + i) == *byte_at(rom, i));
     assert(*byte_at(ram, 0x2000) == 0xee);
     write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+
+    /* The same, and the program starts a second load into the same buffer
+     * before that event: the second load's bytes stay. */
     pi->device_time = 1;
+    request(0x1000, 0x10000000, 4096);
+    next_event(0);
+    pi->device_time = 0;
+    request(0x1800, 0x10008000, 1024);
+    assert(pending == 2);
+    for (--pending; pending; --pending)
+        pi_end_of_dma_event(pi);
+    pi_end_of_dma_event(pi);
+    for (i = 0; i < 4096; ++i)
+        assert(*byte_at(ram, 0x1000 + i) == *byte_at(rom, i >= 0x800 && i < 0xc00 ? 0x8000 + i - 0x800 : i));
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    pi->device_time = 1;
+
+    /* A damaged state's time for the next piece does not keep the PI busy:
+     * the rest takes its bus time from now on. */
+    static const mclock_t damaged[] = { INT64_MAX, INT64_MAX / 2, INT64_MIN, INT64_MIN / 2 };
+    for (i = 0; i < sizeof(damaged) / sizeof(damaged[0]); ++i)
+    {
+        request(0x1000, 0x10000000, 4096);
+        pi->load.due = damaged[i];
+        next_event(0);
+        const mclock_t start = clock_now;
+        while (pending)
+            next_event(0);
+        assert(clock_now - start == from_cart_at(0x1400, 0x10000400, 3072));
+        write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    }
+
+    /* A 64DD IPL load that runs past the end of its range stays the IPL's, on
+     * domain 1, to its last byte. */
+    pi->dd_rom.rom = (uint8_t*)rom + 0x1000;
+    pi->dd_rom.rom_size = 0x4000;
+    check_load_progress(0x400, 0x07fffcc0, 0x3137);
+    check_load_progress(0x400, 0x07fff000, 0x2000);
+    pi->dd_rom.rom = NULL;
+    pi->dd_rom.rom_size = 0;
 }
 
 /* Rocket: Robot on Wheels: the same load again, with nothing to drop the CPU's

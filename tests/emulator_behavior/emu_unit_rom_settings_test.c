@@ -69,6 +69,18 @@ static void expect_odd_size(unsigned size, unsigned order)
    assert(close_rom() == M64ERR_SUCCESS);
 }
 
+/* Opens a synthetic ROM with this cartridge ID; what the title tables gave it
+ * stays in ROM_PARAMS. */
+static void open_header(const char *code)
+{
+   unsigned char rom[4096] = {0x80, 0x37, 0x12, 0x40};
+   put_be32(rom + 0x10, 0x12345678);
+   put_be32(rom + 0x14, 0x9ABCDEF0);
+   memcpy(rom + 0x3b, code, 4);
+   assert(open_rom(rom, sizeof(rom)) == M64ERR_SUCCESS);
+   assert(close_rom() == M64ERR_SUCCESS);
+}
+
 static void expect_md5(const char *md5, unsigned save, unsigned cpop, unsigned disableextramem)
 {
    md5_byte_t digest[16];
@@ -194,6 +206,24 @@ int main(void)
    expect_header("NBOE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 0);
    assert(ROM_PARAMS.special_rom == NORMAL_ROM);
+   /* Drawing takes time at full speed for the releases that need it, and for no
+    * other region of them; a title opened later does not inherit it. */
+   {
+      static const char timed[][5] = { "NMAJ" };
+      /* NGE and NPD: smooth play is right for these, and must stay. */
+      static const char plain[][5] = { "NMAE", "NGEE", "NPDE" };
+      for (size_t i = 0; i < sizeof(timed) / sizeof(timed[0]); i++)
+      {
+         open_header(timed[i]);
+         assert(ROM_PARAMS.full_speed_rdp_time);
+         assert(!ROM_PARAMS.full_speed_half_counts && !ROM_PARAMS.rdp_field_floor);
+      }
+      for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++)
+      {
+         open_header(plain[i]);
+         assert(!ROM_PARAMS.full_speed_rdp_time);
+      }
+   }
    /* Conflicting catalog entries must not replace cartridge save/timing rows. */
    assert(romdatabase_lookup(NULL, 0x34AEB154A4253B86ULL, &result));
    assert(result.countperop == 2); /* Conker translation inherits the catalog default. */

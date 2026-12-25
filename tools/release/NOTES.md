@@ -18,6 +18,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   screen and RetroArch's log now say what, instead of staying black.
 - **Top Gear Rally 2** (all versions), **CyberTiger** (USA), **Robotron 64** (Europe)
   and **Chameleon Twist 2** (Europe) no longer freeze at full speed.
+- **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
+  no Controller Pak is plugged in.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder

@@ -9,8 +9,10 @@
  * Here the "early" measurement runs with no RDRAM, a NULL PC and no RSP plugin
  * (reading any of them would crash), and must equal the size of a state
  * written once they exist, for the renderer hooks attached or not and for 4
- * and 8 MiB of RDRAM. */
+ * and 8 MiB of RDRAM, and for a title whose drawing takes time at full speed
+ * (machine_time_full_speed), which adds a chunk. */
 #include "main/device.h"
+#include "main/machine_time.h"
 #include "main/rom.h"
 #include "main/savestates.h"
 #include "plugin/plugin.h"
@@ -130,18 +132,25 @@ static void first_frame(size_t rdram_size)
 int main(void)
 {
     static const size_t rdram_sizes[2] = { 4u << 20, 8u << 20 };
-    unsigned r, on;
+    unsigned r, on, timed;
+    size_t plain = 0;
 
     for (on = 0; on < 2; on++)
         for (r = 0; r < 2; r++)
+        for (timed = 0; timed < 2; timed++)
         {
             size_t early, later, i;
             unsigned char* data;
 
             attach((int)on);
             content_loaded(rdram_sizes[r]);
+            assert(machine_time_full_speed(&g_dev, (int)timed) == (int)timed);
             early = savestates_get_m64p_size();
             assert(early != 0);
+            if (!timed)
+                plain = early;
+            else
+                assert(early > plain);
 
             first_frame(rdram_sizes[r]);
             later = savestates_get_m64p_size();

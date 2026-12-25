@@ -29,6 +29,12 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   ROM's name, such as `SUPER MARIO 64`, put the pack into a folder with that name.
 - **Texture packs that need more memory than the budget** show some textures with
   less detail instead of the game's own.
+- **Texture packs**: replaced pictures no longer cover part of the frame around them
+  above 1x.
+- **Above 1x**, small sprites keep all their pixels. Stars, such as those in the
+  night sky of Majora's Mask, were missing a column or a row or were not drawn.
+  Bars that games draw as plain shapes, such as the gauge in Pilotwings 64, meet
+  their frame without a gap.
 - **Picture Shape** set to 16:9 now also applies when a game starts, not only when
   you change the option while it runs.
 - **Too little free video memory**: ParaLLEish now lowers the upscaling and says so on

@@ -4,7 +4,8 @@
 - Date: pre-reboot (default); exemptions 2026-06-10 and 2026-06-11; round-up
   amended 2026-11-20; edge clamp and copy-mode T amended 2026-12-16; replaced
   rectangles' footprint clamp amended 2026-12-20; unreplaced copy strips
-  snapped under either option value amended 2026-12-20
+  snapped under either option value amended 2026-12-20; lifted rectangles
+  keep their native pixels amended 2026-12-24
 
 ## Context
 
@@ -209,3 +210,29 @@ evidence.
   Its shader code stays, so the bank is unchanged.
   `emu.unit.tex_rect_copy_bleed_lavapipe` now checks that its copy
   rectangles at 2x and 4x with the option off equal 1x scaled.
+
+## Amendment 2026-12-24: a lifted rectangle keeps its native pixels
+
+- **The fault.** Lifting the snap of a replaced rectangle also moved its left,
+  right and top edges off the native grid, to their own quarter pixels. What
+  the game drew beside it stayed on the grid, so the replacement covered part
+  of its frame or left a strip of background. Only the bottom edge was handled,
+  by the round-up of decision 2.
+- **The rule.** Lifting the snap changes which texel an upscaled sample shows,
+  not which samples the rectangle covers. A lifted rectangle, 1-cycle, 2-cycle
+  or copy, covers the native pixels its snapped draw covers, with their
+  coverage. The tile-byte bit of the round-up marks it
+  (`TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT`); the queued edges stay the
+  game's, and the native pass does not read the bit
+  ([ADR-0020](0020-replacement-stays-out-of-rdram.md)).
+- **It replaces** the bottom round-up, which is its case for one edge, and the
+  completion of a copy rectangle's right edge, which no queued setup reached
+  any more.
+- **Unchanged:** the sample positions, the footprint clamp (amendment of
+  2026-12-20), rectangles without a replacement, rectangles that were not
+  snapped, and factor 1.
+- **What it costs.** A replaced sprite at a fractional position moves in whole
+  native pixels, as it does without a pack, not in quarter pixels.
+- **Evidence:** `emu.unit.replaced_rect_clamp_lavapipe` now checks that no
+  sample is drawn outside the native pixels the 1x pass draws;
+  `emu.unit.hires_tex_rect_lift` checks which setups carry the bit.

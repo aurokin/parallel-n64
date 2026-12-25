@@ -84,6 +84,21 @@ ivec4 interpolate_snapped(ivec4 dvalue, int dy)
     return dy_shifted * dvalue + dy_masked * (dvalue >> SCALING_LOG2);
 }
 
+// The native columns [x, y) whose first sample a triangle covers on a native
+// line, given by its first sub-row: what the native pass draws without
+// anti-aliasing. No column is left where x >= y.
+ivec2 native_columns(TriangleSetup setup, int sub_row, bool flip)
+{
+    int yh_base = int(setup.yh) & ~(SUBPIXELS - 1);
+    int xh = setup.xh + (sub_row - yh_base) * setup.dxhdy;
+    int xl = sub_row < int(setup.ym) ? setup.xm + (sub_row - yh_base) * setup.dxmdy :
+                                       setup.xl + (sub_row - int(setup.ym)) * setup.dxldy;
+    ivec2 x = quantize_x(ivec4(xh, xl, 0, 0)).xy;
+    if (!flip)
+        x = x.yx;
+    return (x + 7) >> 3;
+}
+
 void main()
 {
     ivec3 job_indices = ivec3(texelFetch(uInterpolationJobs, int(gl_WorkGroupID.x)).xyz);
@@ -148,19 +163,23 @@ void main()
         span_setup.interpolation_base_x = base_x;
     }
 
-    // A snapped copy-mode rectangle (DISABLE_UPSCALING with SKIP_XFRAC: a
-    // texture rectangle under native-tex-rect, or any Texture Rectangle Flip)
-    // is shaded only at the first sample of each native pixel (shading.h), and
-    // that sample takes the native pixel's texel. So its coverage, row
-    // validity and the start_x that S steps from must be the native pass's:
-    // evaluate this row's native line at factor 1 and scale the span up below.
-    // At the upscaled grid, a fractional left or top edge lies past the native
-    // pixel's first sample, which dropped that native column or row and
-    // started S one native pixel late.
-    bool native_copy_span = SCALING_FACTOR > 1 &&
-        (setup.flags & TRIANGLE_SETUP_SKIP_XFRAC_BIT) != 0 &&
+    // A snapped draw (DISABLE_UPSCALING: a texture rectangle under
+    // native-tex-rect, any Texture Rectangle Flip, any fill rectangle) is
+    // shaded only at the first sample of each native pixel (shading.h), and
+    // that sample stands for the native pixel. So its coverage, row validity
+    // and span ends must be the native pass's: evaluate this row's native line
+    // at factor 1 and scale the span up below. At the upscaled grid, a
+    // fractional left or top edge lies past the native pixel's first sample,
+    // which dropped a native column or row that anti-aliasing, copy or fill
+    // draws at 1x (and started a copy's S one native pixel late).
+    // A replaced rectangle whose snap was lifted covers the same pixels. It is
+    // shaded per upscaled sample, for the detail of its replacement, but its
+    // edges have to meet what the game drew around it on the native grid.
+    bool snapped = SCALING_FACTOR > 1 &&
         (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0;
-    int span_scaling_log2 = native_copy_span ? 0 : SCALING_LOG2;
+    bool native_span = snapped || (SCALING_FACTOR > 1 &&
+        setup_tile_is_lifted_rectangle(uint(setup.tile)));
+    int span_scaling_log2 = native_span ? 0 : SCALING_LOG2;
     int span_scaling = 1 << span_scaling_log2;
     int span_y = y >> (SCALING_LOG2 - span_scaling_log2);
 
@@ -174,10 +193,11 @@ void main()
     ivec4 y_subs = y_sub + ivec4(0, 1, 2, 3);
     int ylo = max(setup.yh, scissor.ylo) * span_scaling;
     int yl = int(setup.yl);
-    // Hi-res replacement: a texture rectangle whose native-resolution snap was
-    // lifted covers its whole last native line when upscaled. The native pass
-    // (SCALING_FACTOR == 1) keeps the game's edge; it writes RDRAM (ADR-0020).
-    if (SCALING_FACTOR > 1 && (int(setup.tile) & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT) != 0)
+
+    // Half of a bar or panel drawn as two triangles also has the rows down to
+    // the end of its last native line (rdp_screen_triangle_policy.hpp).
+    bool native_footprint = SCALING_FACTOR > 1 && setup_tile_is_native_footprint(uint(setup.tile));
+    if (native_footprint)
         yl = (yl + 3) & ~3;
     int yhi = min(yl, scissor.yhi) * span_scaling;
 
@@ -213,6 +233,47 @@ void main()
         xright = xh_shifted;
     }
 
+    if (native_footprint)
+    {
+        // The half's box in 1/8 native pixels. The slanted side meets the
+        // horizontal one at its corner. Vertices lie on quarter pixels, the edge
+        // walk reaches them with a rounding error.
+        bool major_vertical = setup.dxhdy == 0;
+        bool flat_top = setup.ym == setup.yh;
+        int corner_y = int(flat_top ? setup.yh : setup.yl) - (int(setup.yh) & ~(SUBPIXELS - 1));
+        int corner = !major_vertical ? setup.xh + corner_y * setup.dxhdy :
+                     flat_top ? setup.xl : setup.xm + corner_y * setup.dxmdy;
+        corner = ((corner + (1 << 12)) >> 13) << 1;
+        int vertical = quantize_x(ivec4(major_vertical ? setup.xh : flat_top ? setup.xl : setup.xm)).x;
+        int box_left = min(corner, vertical);
+        int box_right = max(corner, vertical);
+
+        // The columns this half draws at 1x on this native line. Rows above the
+        // first whole line of the shape go with that line.
+        int native_row = (y >> SCALING_LOG2) * SUBPIXELS;
+        int first_row = max(native_row, (int(setup.yh) + SUBPIXELS - 1) & ~(SUBPIXELS - 1));
+        ivec2 columns = first_row < int(setup.yl) ? native_columns(setup, first_row, flip) : ivec2(0);
+
+        // The right edge goes to the end of its native pixel where this half draws
+        // that pixel. All rows of that native line do, also those where a slanted
+        // edge has left the pixel: a line has one span, and the other half of a bar
+        // cannot know that this one is there. The rows above the first whole line
+        // only do where the span reaches the pixel, but for a rounding error.
+        int last_column = ((box_right + 7) >> 3) - 1;
+        ivec4 column_start = ivec4(last_column * (8 * SCALING_FACTOR));
+        bool draws_last = (box_right & 7) != 0 && columns.x <= last_column && last_column < columns.y;
+        bvec4 extend = bvec4(uvec4(draws_last) & (uvec4(first_row == native_row) | uvec4(greaterThanEqual(xright, column_start - 1))));
+        xright = mix(xright, column_start + 8 * SCALING_FACTOR, extend);
+
+        // The added rows are the native pixels this half draws, from the box's own left edge.
+        bvec4 added = greaterThanEqual(y_subs, ivec4(int(setup.yl) * SCALING_FACTOR));
+        int added_left = columns.x == (box_left + 7) >> 3 ? box_left : columns.x * 8;
+        // Without a column the line is invalid.
+        ivec2 added_span = columns.x < columns.y ? ivec2(added_left, columns.y * 8) : ivec2(8, 0);
+        xleft = mix(xleft, ivec4(added_span.x * SCALING_FACTOR), added);
+        xright = mix(xright, ivec4(added_span.y * SCALING_FACTOR), added);
+    }
+
     bvec4 invalid_line = greaterThan(xleft >> 1, xright >> 1);
 
     ivec4 lo_scissor = ivec4(span_scaling * (scissor.xlo << 1));
@@ -234,28 +295,19 @@ void main()
     int start_x = min4(xleft) >> 3;
     int end_x = max4(xright) >> 3;
 
-    // COPY-mode coverage includes the whole native pixel containing the right
-    // edge (xl). At upscale the inclusive end_x lands on that pixel's first
-    // sub-column only, leaving its remaining sub-columns uncovered -- a
-    // sub-native vertical gap where abutting copy rects meet. Complete the
-    // native pixel for unsnapped copy rects, capped at the scissor's stock
-    // bound; snapped rects (DISABLE_UPSCALING) keep stock behavior.
-    if (SCALING_FACTOR > 1 &&
-        (setup.flags & TRIANGLE_SETUP_SKIP_XFRAC_BIT) != 0 &&
-        (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0)
-    {
-        end_x = min(end_x | (SCALING_FACTOR - 1), int(hi_scissor.x) >> 3);
-    }
-
     // Back to upscaled units: the native span covers whole native pixels.
     // Invalid lines keep their sentinels.
-    if (native_copy_span)
+    if (native_span)
     {
         xleft = mix(xleft << SCALING_LOG2, xleft, invalid_line);
         xright <<= SCALING_LOG2;
         start_x <<= SCALING_LOG2;
         end_x = (end_x << SCALING_LOG2) | (SCALING_FACTOR - 1);
     }
+
+    // In pixels of the grid the draw is shaded on.
+    span_setup.lodlength = int(flip ? (end_x - span_setup.interpolation_base_x) :
+                                      (span_setup.interpolation_base_x - start_x)) >> (snapped ? SCALING_LOG2 : 0);
 
     span_setup.xleft = xleft;
     span_setup.xright = xright;
@@ -267,6 +319,5 @@ void main()
         if (((y >> SCALING_LOG2) & 1) != int(keep_odd_field))
             span_setup.valid_line = U16_C(0);
 
-    span_setup.lodlength = int(flip ? (end_x - span_setup.interpolation_base_x) : (span_setup.interpolation_base_x - start_x));
     store_span_setup(gl_GlobalInvocationID.x, span_setup);
 }

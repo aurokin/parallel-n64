@@ -34,14 +34,14 @@ TriangleSetup queued_tex_rect(uint32_t yl, bool copy, bool native_resolution_tex
 }
 
 // Everything the native pass reads from a queued setup. The snap bit is read
-// only where SCALING_FACTOR > 1 (shading.h, span_setup.comp), the round-up bit
-// only by span setup at SCALING_FACTOR > 1, and the texrect mark only inside
+// only where SCALING_FACTOR > 1 (shading.h, span_setup.comp), as is the
+// native-span bit, and the texrect mark only inside
 // replacement sampling, which the native pass never runs (ADR-0020).
 bool same_for_native_pass(const TriangleSetup &a, const TriangleSetup &b)
 {
 	const uint8_t flag_mask = uint8_t(~TRIANGLE_SETUP_DISABLE_UPSCALING_BIT);
 	const uint8_t tile_mask = uint8_t(~(TRIANGLE_SETUP_TILE_HIRES_TEX_RECT_BIT |
-	                                    TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT));
+	                                    TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT));
 	return a.xh == b.xh && a.xm == b.xm && a.xl == b.xl &&
 	       a.yh == b.yh && a.ym == b.ym && a.yl == b.yl &&
 	       a.dxhdy == b.dxhdy && a.dxmdy == b.dxmdy && a.dxldy == b.dxldy &&
@@ -72,12 +72,13 @@ int main()
 					// Copy-mode rects are snapped under either option value (ADR-0035 section 5).
 					check(lift.was_snapped == (snap_option || copy), "the lift must report the snap it cleared");
 
-					const bool round_up = (with_pack.tile & TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT) != 0;
-					check(round_up == lift.rounds_up_bottom, "the round-up report must match the setup");
-					// Copy rects always have a fractional edge (yl |= 3); an unsnapped
-					// 1- or 2-cycle rect presents its own partial last line.
-					check(round_up == (upscaling > 1 && (without_pack.yl & 3) != 0 && (snap_option || copy)),
-					      "only an upscaled fractional bottom edge of a snapped or copy rect rounds up");
+					// An unsnapped 1- or 2-cycle rect presents its own partial pixels.
+					const bool native_span = (with_pack.tile & TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT) != 0;
+					check(native_span == (upscaling > 1 && (snap_option || copy)),
+					      "every upscaled rect whose snap is lifted, and no other, keeps its native pixels");
+					// Copy rects always have a fractional bottom edge (yl |= 3).
+					check(lift.rounds_up_bottom == (native_span && (without_pack.yl & 3) != 0),
+					      "the round-up report must name the fractional bottom edges");
 				}
 
 	return 0;

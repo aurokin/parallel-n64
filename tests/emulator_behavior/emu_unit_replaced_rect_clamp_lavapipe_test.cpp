@@ -26,6 +26,8 @@
 //   which a tap across the period's end would make it do;
 // - the last native pixel keeps replacement detail: its samples in a row are
 //   not all equal, as a screen-space clamp would make them.
+// - it covers exactly the native pixels the 1x pass draws, also where its
+//   edges lie between pixels (rdp_hires_tex_rect_policy.hpp).
 // Without the clamp the far edge's taps reach the next native texel's
 // replacement block, and point draws with r below the factor, or samples past a
 // fractional edge, reach it on both sides.
@@ -443,13 +445,15 @@ std::string where(const Case &c, unsigned scale, int x, int y)
 void check_replaced(const Case &c, const Samples &u)
 {
 	const int k = int(u.scale);
-	unsigned drawn = 0, marker = 0, falls = 0;
+	unsigned drawn = 0, outside = 0, marker = 0, falls = 0;
 	for (int y = 0; y < int(u.height); y++)
 		for (int x = 0; x < int(u.width); x++)
 		{
 			if (!u.drawn(x, y))
 				continue;
 			drawn++;
+			outside += x < k * int(c.x_first) || x >= k * int(c.x_last + 1) || y < k * int(c.y_first) ||
+			           y >= k * int(c.y_last + 1);
 			const RGBA &p = u.at(x, y);
 			if (c.check == Check::NoMarker && p.b)
 			{
@@ -484,8 +488,10 @@ void check_replaced(const Case &c, const Samples &u)
 	printf("%s %ux pack on: %u samples drawn, %u marker, %u falling, %u flat rows in the last native column\n", c.name,
 	       u.scale, drawn, marker, falls, flat_rows);
 	const std::string at = std::string(c.name) + " " + std::to_string(u.scale) + "x pack on: ";
-	if (drawn < unsigned(k * k) * (c.x_last - c.x_first + 1) * (c.y_last - c.y_first + 1))
+	if (drawn - outside < unsigned(k * k) * (c.x_last - c.x_first + 1) * (c.y_last - c.y_first + 1))
 		fail(at + "fewer samples drawn than the native pixels cover");
+	if (outside)
+		fail(at + std::to_string(outside) + " samples drawn outside the native pixels the 1x pass draws");
 	if (marker)
 		fail(at + std::to_string(marker) + " samples filtered a replacement texel outside the native footprint");
 	if (falls)

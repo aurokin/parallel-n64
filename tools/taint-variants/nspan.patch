@@ -1,0 +1,928 @@
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
+index 209eaed944c67ab8941cfced65024bcec9de8cec..37eb5ff8105101de0117ef9cd7c0c405b44b700d 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.cpp
+@@ -1445,13 +1445,77 @@ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImag
+ 	}
+ 	renderer.unlock_command_processing();
+ 
++	// DIAG (never lands): close the provenance frame on the frame this scanout shows.
++	const bool provenance = renderer.hires_provenance_enabled();
++	unsigned prov_offset = 0, prov_length = 0;
++	uint32_t vi_info[16] = {};
++	if (provenance)
++	{
++		wait_for_timeline(signal_timeline());
++		vi.scanout_memory_range(prov_offset, prov_length);
++		vi.get_diag_scanout_info(vi_info);
++	}
++
+ 	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
++
++	if (provenance)
++	{
++		Renderer::HiresScanoutStamp stamp;
++		if (scanout && renderer.hires_provenance_dumping())
++			stamp = hires_scanout_stamp(*scanout, target_layout);
++		const uint32_t options[16] = {
++			opts.vi.aa, opts.vi.scale, opts.vi.serrate, opts.vi.dither_filter, opts.vi.divot_filter,
++			opts.vi.gamma_dither, opts.blend_previous_frame, 0u /* upscale_deinterlacing: bob is removed */,
++			opts.persist_frame_on_invalid_input, opts.downscale_steps, opts.crop_overscan_pixels,
++			opts.crop_rect.enable, opts.crop_rect.left, opts.crop_rect.right, opts.crop_rect.top, opts.crop_rect.bottom,
++		};
++		memcpy(stamp.options, options, sizeof(options));
++		renderer.hires_provenance_frame_end(prov_offset, prov_length, vi_info, 16, stamp);
++	}
+ 	// The next scanout asks only about writes after this one, and about
+ 	// writes still in flight.
+ 	renderer.retire_rdram_writes();
+ 	return scanout;
+ }
+ 
++// DIAG (never lands): read back the presented image and hash it, so a capture
++// of it can be matched to the provenance dump of this scanout.
++Renderer::HiresScanoutStamp CommandProcessor::hires_scanout_stamp(const Vulkan::Image &image, VkImageLayout layout)
++{
++	Renderer::HiresScanoutStamp stamp;
++	stamp.width = image.get_width();
++	stamp.height = image.get_height();
++
++	Vulkan::BufferCreateInfo info = {};
++	info.size = VkDeviceSize(stamp.width) * stamp.height * sizeof(uint32_t);
++	info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++	info.domain = Vulkan::BufferDomain::CachedHost;
++	auto buffer = device.create_buffer(info);
++
++	auto cmd = device.request_command_buffer();
++	if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
++		cmd->image_barrier(image, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++		                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
++		                   VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
++	cmd->copy_image_to_buffer(*buffer, image, 0, {}, { stamp.width, stamp.height, 1 }, 0, 0,
++	                          { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
++	if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
++		cmd->image_barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout,
++		                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
++		                   VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_SHADER_READ_BIT);
++	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++	             VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++	Vulkan::Fence fence;
++	device.submit(cmd, &fence);
++	fence->wait();
++
++	auto *rgba = static_cast<const uint8_t *>(device.map_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT));
++	stamp.hash = Renderer::hires_scanout_hash(rgba, stamp.width, stamp.height);
++	stamp.rgba.assign(rgba, rgba + info.size);
++	device.unmap_host_buffer(*buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
++	return stamp;
++}
++
+ Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts)
+ {
+ 	return scanout(opts, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
+index 331cb149bdf8be3666a67de24859f3e2f6b0c097..97762d8771abfd27a4c7e9ff3f27c6e0832cd5f5 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_device.hpp
+@@ -311,6 +311,8 @@ private:
+ 	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
+ 
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
++	// DIAG (never lands): provenance stamp of a presented image.
++	Renderer::HiresScanoutStamp hires_scanout_stamp(const Vulkan::Image &image, VkImageLayout layout);
+ 
+ #define OP(x) void op_##x(const uint32_t *words)
+ 	OP(fill_triangle); OP(fill_z_buffer_triangle); OP(texture_triangle); OP(texture_z_buffer_triangle);
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_native_span_taint.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_native_span_taint.hpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa8ecabee1ad62aba1111df7e8793c49da948b0a
+--- /dev/null
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_native_span_taint.hpp
+@@ -0,0 +1,302 @@
++// SPDX-License-Identifier: MIT
++//
++// DIAG (never lands): which native pixels the native-span rules can change above
++// 1x (tools/taint-variants/README.md, the `nspan` variant).
++//
++// The rules move the edges of three kinds of draw on the native grid and touch
++// no other pixel, so the renderer's own commands say where a picture may
++// differ. This marks those pixels in a bitmap over RDRAM halfwords, on the CPU:
++// no shader, no draw and no picture changes.
++//
++// A mark is too large rather than too small:
++// - it covers whole native pixels;
++// - it stays until an opaque rectangle on the native grid covers the pixel;
++// - draws that use depth merge the marks of the colour and the depth image over
++//   the whole area they are clipped to.
++#pragma once
++
++#include "rdp_data_structures.hpp"
++#include <algorithm>
++#include <cstdlib>
++#include <stddef.h>
++#include <vector>
++
++namespace RDP
++{
++class NativeSpanTaint
++{
++public:
++	struct Target
++	{
++		uint32_t color_addr = 0, width = 0, depth_addr = 0;
++		unsigned pixel_bytes = 2;
++	};
++
++	struct Draw
++	{
++		// As queued: marked as a lifted rectangle or as a bar half.
++		TriangleSetup setup = {};
++		bool rectangle = false;
++		// Writes the colour and coverage of every pixel inside it, whatever the
++		// picture and the depth image hold (opaque_draw()).
++		bool opaque = false;
++		// Above 1x the draw writes the upscaled picture. Otherwise it leaves the
++		// samples there as they are, and with them their marks.
++		bool upscaled = true;
++		StaticRasterizationFlags raster_flags = 0;
++		DepthBlendFlags depth_flags = 0;
++		ScissorState scissor = {};
++		Target target;
++	};
++
++	static bool opaque_draw(StaticRasterizationFlags raster, const DepthBlendState &blend)
++	{
++		if ((raster & (RASTERIZATION_ALPHA_TEST_BIT | RASTERIZATION_CVG_TIMES_ALPHA_BIT)) != 0 ||
++		    (blend.flags & (DEPTH_BLEND_DEPTH_TEST_BIT | DEPTH_BLEND_DEPTH_UPDATE_BIT | DEPTH_BLEND_AA_BIT |
++		                    DEPTH_BLEND_COLOR_ON_COVERAGE_BIT)) != 0)
++			return false;
++		const bool forced = (blend.flags & DEPTH_BLEND_FORCE_BLEND_BIT) != 0;
++		const auto reads = [](const BlendModes &m) {
++			return m.blend_1a == BlendMode1A::MemoryColor || m.blend_2a == BlendMode2A::MemoryColor ||
++			       m.blend_2b == BlendMode2B::MemoryAlpha;
++		};
++		if (reads(blend.blend_cycles[0]) || ((blend.flags & DEPTH_BLEND_MULTI_CYCLE_BIT) != 0 && reads(blend.blend_cycles[1])))
++			return false;
++		return blend.coverage_mode == CoverageMode::Zap || (blend.coverage_mode == CoverageMode::Clamp && !forced);
++	}
++
++	void init(size_t rdram_size)
++	{
++		bits.assign((rdram_size / 2 + 31) / 32, 0);
++		num_entries = rdram_size / 2;
++		merge = {};
++	}
++
++	void draw(const Draw &d)
++	{
++		if ((d.depth_flags & (DEPTH_BLEND_DEPTH_TEST_BIT | DEPTH_BLEND_DEPTH_UPDATE_BIT)) != 0)
++			note_depth_use(d);
++		if (d.rectangle)
++			rectangle(d);
++		else if ((d.setup.tile & 0xc0) == TRIANGLE_SETUP_TILE_NATIVE_FOOTPRINT_BIT)
++			bar(d);
++	}
++
++	// Call before the marks are read.
++	void flush()
++	{
++		if (!merge.active)
++			return;
++		const Merge m = merge;
++		merge = {};
++		for (int y = m.y0; y <= m.y1; y++)
++		{
++			for (int x = m.x0; x <= m.x1; x++)
++			{
++				const size_t depth = entry(m.target.depth_addr, 2, m.target.width, x, y, 0);
++				bool any = get(depth);
++				for (unsigned i = 0; i < parts(m.target); i++)
++					any = any || get(entry(m.target.color_addr, m.target.pixel_bytes, m.target.width, x, y, i));
++				if (!any)
++					continue;
++				put(depth, true);
++				for (unsigned i = 0; i < parts(m.target); i++)
++					put(entry(m.target.color_addr, m.target.pixel_bytes, m.target.width, x, y, i), true);
++			}
++		}
++	}
++
++	const std::vector<uint32_t> &words() const { return bits; }
++
++private:
++	std::vector<uint32_t> bits;
++	size_t num_entries = 0;
++
++	// Draws of one colour and depth image pair since the last flush.
++	struct Merge
++	{
++		bool active = false;
++		Target target;
++		int x0 = 0, x1 = -1, y0 = 0, y1 = -1;
++	} merge;
++
++	static unsigned parts(const Target &t) { return t.pixel_bytes == 4 ? 2 : 1; }
++
++	static size_t entry(uint32_t addr, unsigned pixel_bytes, uint32_t width, int x, int y, unsigned part)
++	{
++		return (size_t(addr) + (size_t(y) * width + size_t(x)) * pixel_bytes) / 2 + part;
++	}
++
++	bool get(size_t e) const { return e < num_entries && ((bits[e / 32] >> (e % 32)) & 1u) != 0; }
++
++	void put(size_t e, bool value)
++	{
++		if (e >= num_entries)
++			return;
++		const uint32_t bit = 1u << (e % 32);
++		bits[e / 32] = value ? bits[e / 32] | bit : bits[e / 32] & ~bit;
++	}
++
++	// Pixels x0..x1, y0..y1, all inclusive, kept inside the scissor's pixels.
++	void mark(const Draw &d, int x0, int x1, int y0, int y1)
++	{
++		x0 = std::max(x0, int(d.scissor.xlo >> 2));
++		y0 = std::max(y0, int(d.scissor.ylo >> 2));
++		x1 = std::min(x1, int(d.scissor.xhi >> 2));
++		y1 = std::min(y1, (int(d.scissor.yhi) + 3) >> 2);
++		const bool depth = (d.depth_flags & DEPTH_BLEND_DEPTH_UPDATE_BIT) != 0;
++		for (int y = y0; y <= y1; y++)
++		{
++			for (int x = x0; x <= x1; x++)
++			{
++				for (unsigned i = 0; i < parts(d.target); i++)
++					put(entry(d.target.color_addr, d.target.pixel_bytes, d.target.width, x, y, i), true);
++				if (depth)
++					put(entry(d.target.depth_addr, 2, d.target.width, x, y, 0), true);
++			}
++		}
++	}
++
++	void note_depth_use(const Draw &d)
++	{
++		const bool same = merge.active && merge.target.color_addr == d.target.color_addr &&
++		                  merge.target.depth_addr == d.target.depth_addr && merge.target.width == d.target.width &&
++		                  merge.target.pixel_bytes == d.target.pixel_bytes;
++		if (!same)
++		{
++			flush();
++			merge.active = true;
++			merge.target = d.target;
++			merge.x0 = merge.y0 = 1 << 12;
++		}
++		merge.x0 = std::min(merge.x0, int(d.scissor.xlo >> 2));
++		merge.y0 = std::min(merge.y0, int(d.scissor.ylo >> 2));
++		merge.x1 = std::max(merge.x1, std::min(int(d.scissor.xhi >> 2), int(d.target.width) - 1));
++		merge.y1 = std::max(merge.y1, (int(d.scissor.yhi) + 3) >> 2);
++	}
++
++	void rectangle(const Draw &d)
++	{
++		const auto &setup = d.setup;
++		const bool fill = (d.raster_flags & RASTERIZATION_FILL_BIT) != 0;
++		const bool copy = (d.raster_flags & RASTERIZATION_COPY_BIT) != 0;
++		const bool aa = (d.raster_flags & RASTERIZATION_AA_BIT) != 0;
++		const bool snapped = (setup.flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0;
++		const bool lifted = (int(setup.tile) & TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT) != 0;
++		if (!snapped && !lifted)
++			return;
++
++		// Quarter pixels, cut by the scissor, whose edges can be fractional too.
++		const int left = std::max(setup.xh >> 13, int(d.scissor.xlo));
++		const int right = std::min(setup.xl >> 13, int(d.scissor.xhi));
++		const int top = std::max(int(setup.yh), int(d.scissor.ylo));
++		const int bottom = std::min(int(setup.yl), int(d.scissor.yhi));
++		if (right < left || bottom <= top)
++		{
++			// Outside the scissor, but by less than the native pixel they share:
++			// without the rules a lifted rectangle draws samples there.
++			if ((right >> 2) >= (left >> 2) && ((bottom - 1) >> 2) >= (top >> 2))
++				mark(d, left >> 2, right >> 2, top >> 2, (bottom - 1) >> 2);
++			return;
++		}
++		const int x0 = left >> 2, x1 = right >> 2, y0 = top >> 2, y1 = (bottom - 1) >> 2;
++		const int last_column = copy || fill ? x1 : std::max((right - 1) >> 2, x0);
++		const bool frac_left = (left & 3) != 0, frac_right = (right & 3) != 0;
++		const bool frac_top = (top & 3) != 0, frac_bottom = (bottom & 3) != 0;
++
++		// Fill and opaque copy rectangles write whole native pixels. All but a
++		// fractional left column and top row are the same with and without the rules.
++		// Of other opaque rectangles only the inside is.
++		// A copy into a 32-bit image, which the console cannot do, leaves pixels out.
++		if (fill || (copy && snapped && d.target.pixel_bytes != 4 && (d.raster_flags & RASTERIZATION_ALPHA_TEST_BIT) == 0))
++			clear(d, (left + 3) >> 2, std::min(x1, (int(d.scissor.xhi) - 1) >> 2), (top + 3) >> 2, y1);
++		else if (snapped && !copy && d.opaque)
++			clear(d, (left + 3) >> 2, (right >> 2) - 1, (top + 3) >> 2, (bottom >> 2) - 1);
++
++		// A snapped copy has the native span with and without the rules.
++		if (snapped && copy)
++			return;
++		// S and T of a lifted copy step from its left edge.
++		if (lifted && copy && frac_left)
++		{
++			mark(d, x0, x1, y0, y1);
++			return;
++		}
++
++		// A snapped draw without anti-aliasing covers the pixels whose first
++		// sample is inside, with and without the rules: none in a fractional left
++		// column or top row. In a fractional right column or bottom row it draws
++		// the same colour, but the coverage it stores (and may multiply its alpha
++		// by) is the native pixel's. Fill draws any pixel it touches, whole.
++		const bool start_edge = lifted || aa || fill;
++		if (frac_left && start_edge)
++			mark(d, x0, x0, y0, y1);
++		if (frac_top && start_edge)
++			mark(d, x0, x1, y0, y0);
++		if ((frac_right && !fill) || (lifted && copy))
++			mark(d, x1, x1, y0, y1);
++		if (frac_bottom && !fill)
++			mark(d, x0, x1, y1, y1);
++		// The last pixel of a line takes its TEXEL1 from the next line or not,
++		// by the length of the span.
++		if ((d.raster_flags & RASTERIZATION_USES_PIPELINED_TEXEL1_BIT) != 0)
++			mark(d, last_column, last_column, y0, y1);
++	}
++
++	void clear(const Draw &d, int x0, int x1, int y0, int y1)
++	{
++		// Every other line keeps what it had.
++		if (!d.upscaled || (d.setup.flags & TRIANGLE_SETUP_INTERLACE_FIELD_BIT) != 0)
++			return;
++		// Marks reach the images' other half before one half is cleared.
++		flush();
++		x0 = std::max(x0, int(d.scissor.xlo + 3) >> 2);
++		x1 = std::min(x1, int(d.target.width) - 1);
++		const bool byte_pixels = d.target.pixel_bytes == 1;
++		// Halfwords that lie in the rectangle with both their pixels.
++		if (byte_pixels)
++		{
++			x0 = (x0 + 1) & ~1;
++			x1 = ((x1 + 1) & ~1) - 1;
++		}
++		for (int y = y0; y <= y1; y++)
++			for (int x = x0; x <= x1; x += byte_pixels ? 2 : 1)
++				for (unsigned i = 0; i < parts(d.target); i++)
++					put(entry(d.target.color_addr, d.target.pixel_bytes, d.target.width, x, y, i), false);
++	}
++
++	// The right column and the bottom row of a bar half's box, whichever part of
++	// them it fills.
++	void bar(const Draw &d)
++	{
++		const auto &setup = d.setup;
++		const bool flat_top = setup.ym == setup.yh;
++		const bool major_vertical = setup.dxhdy == 0;
++		const int32_t vertical_x = major_vertical ? setup.xh : flat_top ? setup.xl : setup.xm;
++		const int32_t slanted_x = !major_vertical ? setup.xh : flat_top ? setup.xl : setup.xm;
++		const int32_t slope = !major_vertical ? setup.dxhdy : flat_top ? setup.dxldy : setup.dxmdy;
++		const int32_t from_y = major_vertical && flat_top ? setup.ym : setup.yh & ~3;
++		// Both ends of the slanted side; an edge can lie a rounding error off its pixel.
++		const int64_t at_top = int64_t(slanted_x) + int64_t(setup.yh - from_y) * slope;
++		const int64_t at_bottom = int64_t(slanted_x) + int64_t(setup.yl - from_y) * slope;
++		const int error = 1 << 12;
++		const int64_t left = std::min({ int64_t(vertical_x), at_top, at_bottom }) - error;
++		const int64_t right = std::max({ int64_t(vertical_x), at_top, at_bottom });
++		const int x0 = int(left >> 15), x1 = int((right + error) >> 15);
++		const int y0 = setup.yh >> 2, y1 = (setup.yl - 1) >> 2;
++		mark(d, int((right - error) >> 15), x1, y0, y1);
++		mark(d, x0, x1, y1, y1);
++		if (vertical_x < right)
++		{
++			// A native line whose right column the half draws is filled from the
++			// slanted side, which moves by the slope within that line.
++			mark(d, x1 - 1, x1, y0, y1);
++			if (std::abs(int64_t(slope)) * 4 > 1 << 15)
++			{
++				const bool at_first_line = at_top > at_bottom;
++				mark(d, x0, x1, at_first_line ? y0 : std::max(y0, y1 - 2), at_first_line ? std::min(y1, y0 + 2) : y1);
++			}
++		}
++	}
++};
++}
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
+index 405f95f83e8c03f3580445e4adfc18979f95d27a..ecf04f427702fbb36fb8bda2ae55b37135fc7d71 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.cpp
+@@ -31,6 +31,13 @@
+ #include "timer.hpp"
+ #include <limits>
+ #include <stdlib.h>
++#include <stdio.h>
++#include <zlib.h>
++#ifndef _WIN32
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++#endif
+ #ifdef PARALLEL_RDP_SHADER_DIR
+ #include "global_managers.hpp"
+ #include "os_filesystem.hpp"
+@@ -221,6 +228,8 @@ bool Renderer::init_caps()
+ 	if (caps.force_generic)
+ 		LOGI("Forcing generic rasterizer shader.\n");
+ 
++	init_native_span_taint();
++
+ 	if (env.has_subgroup_override)
+ 	{
+ 		LOGI("Allow subgroups = %d\n", int(allow_subgroup));
+@@ -1862,6 +1871,9 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup
+ 	if (draw_class != HiresDrawClass::Primitive && caps.upscaling > 1)
+ 		indices.draw_flags |= INSTANCE_TEX_RECT_BIT;
+ 	stream.state_indices.add(indices);
++	if (caps.native_span_taint && caps.upscaling > 1)
++		record_native_span_taint(stream.triangle_setup.last(),
++		                         draw_class != HiresDrawClass::Primitive || shape == CoverageShape::FillRectangle);
+ 
+ 	fb.color_write_pending = true;
+ 	if (stream.depth_blend_state.flags & DEPTH_BLEND_DEPTH_UPDATE_BIT)
+@@ -3157,6 +3169,132 @@ bool Renderer::has_upscaled_domain() const
+ 	return caps.upscaled_domain;
+ }
+ 
++void Renderer::init_native_span_taint()
++{
++	// Bit 512 is the dump every variant has, bit 4096 this variant's marks.
++	const char *hires_x = getenv("PARALLEL_RDP_HIRES_X");
++	caps.native_span_taint = hires_x && strtoul(hires_x, nullptr, 0) == 0x1200u;
++	if (!caps.native_span_taint)
++		return;
++	if (const char *dir = getenv("PARALLEL_RDP_HIRES_DIAG_DIR"))
++	{
++		// One subdirectory per renderer: every RetroArch process numbers its
++		// scanouts from 0, and the log line below names where they went.
++		hires_diag_dir = dir;
++#ifndef _WIN32
++		struct timespec ts = {};
++		clock_gettime(CLOCK_REALTIME, &ts);
++		char sub[64];
++		snprintf(sub, sizeof(sub), "/%ld-%lld%09ld", long(getpid()), (long long)ts.tv_sec, long(ts.tv_nsec));
++		mkdir(hires_diag_dir.c_str(), 0755);
++		hires_diag_dir += sub;
++		if (mkdir(hires_diag_dir.c_str(), 0755) != 0)
++		{
++			LOGE("paraLLEl-RDP hires diag: cannot create %s\n", hires_diag_dir.c_str());
++			hires_diag_dir.clear();
++		}
++#endif
++	}
++	LOGI("paraLLEl-RDP hires diag: LOD-change provenance (not tracked by this variant), dump %s%s\n",
++	     hires_diag_dir.empty() ? "off" : hires_diag_dir.c_str(), hires_diag_dir.empty() ? "" : " (taint)");
++	LOGI("paraLLEl-RDP nspan diag: native span taint (mask bit G; rendering unchanged)\n");
++}
++
++void Renderer::record_native_span_taint(const TriangleSetup &setup, bool rectangle)
++{
++	if (!native_span_taint_ready)
++	{
++		native_span_taint.init(rdram_size);
++		native_span_taint_ready = true;
++	}
++	NativeSpanTaint::Draw draw;
++	draw.setup = setup;
++	draw.rectangle = rectangle;
++	draw.upscaled = should_render_upscaled();
++	draw.opaque = NativeSpanTaint::opaque_draw(stream.static_raster_state.flags, stream.depth_blend_state);
++	draw.raster_flags = stream.static_raster_state.flags;
++	draw.depth_flags = stream.depth_blend_state.flags;
++	draw.scissor = stream.scissor_state;
++	draw.target.color_addr = fb.addr;
++	draw.target.width = fb.width;
++	draw.target.depth_addr = fb.depth_addr;
++	draw.target.pixel_bytes = fb.fmt == FBFormat::RGBA8888 ? 4 : (fb.fmt == FBFormat::RGBA5551 || fb.fmt == FBFormat::IA88) ? 2 : 1;
++	native_span_taint.draw(draw);
++}
++
++uint64_t Renderer::hires_scanout_hash(const uint8_t *rgba, unsigned width, unsigned height)
++{
++	uint64_t hash = 0;
++	for (size_t i = 0, n = size_t(width) * height; i < n; i++)
++		for (unsigned c = 0; c < 3; c++)
++			hash = hash * 0x100000001b3ull + rgba[i * 4 + c];
++	return hash;
++}
++
++void Renderer::hires_provenance_frame_end(unsigned offset, unsigned length, const uint32_t *vi_info, unsigned vi_info_count,
++                                          const HiresScanoutStamp &stamp)
++{
++	if (!caps.native_span_taint || !native_span_taint_ready)
++		return;
++	native_span_taint.flush();
++
++	const uint32_t frame = hires_diag_frame++;
++	const size_t slice_entries = rdram_size / 2;
++	const size_t hw0 = offset / 2;
++	if (hires_diag_dir.empty() || !length || hw0 >= slice_entries)
++		return;
++	const size_t nhw = std::min<size_t>((length + 1) / 2, slice_entries - hw0);
++
++	char path[4096];
++	snprintf(path, sizeof(path), "%s/frame-%06u.bin", hires_diag_dir.c_str(), frame);
++	FILE *file = fopen(path, "wb");
++	if (!file)
++	{
++		LOGE("paraLLEl-RDP hires diag: cannot write %s\n", path);
++		return;
++	}
++
++	// The layout is lod_classify.py's load_dump: 64 little-endian words, then per
++	// slice no colour ([0, 0]) and [first word, count, packed size] + zlib stream.
++	uint32_t header[64] = {};
++	header[0] = 0x564f5250u; // "PROV"
++	header[1] = 2;
++	header[2] = frame;
++	header[5] = caps.upscaling;
++	header[6] = uint32_t(rdram_size);
++	header[7] = offset;
++	header[8] = length;
++	header[9] = uint32_t(hw0);
++	header[10] = uint32_t(nhw);
++	header[12] = uint32_t(fb.fmt);
++	header[14] = stamp.width;
++	header[15] = stamp.height;
++	for (unsigned i = 0; i < vi_info_count && i < 16; i++)
++		header[16 + i] = vi_info[i];
++	header[32] = uint32_t(stamp.hash);
++	header[33] = uint32_t(stamp.hash >> 32);
++	for (unsigned i = 0; i < 16; i++)
++		header[48 + i] = stamp.options[i];
++	header[35] = 1; // taint words zlib-compressed
++	fwrite(header, sizeof(header), 1, file);
++
++	// Marks are whole native pixels: every sample's slice has the same words.
++	const auto &words = native_span_taint.words();
++	const size_t first = hw0 / 32, count = (hw0 + nhw - 1) / 32 - first + 1;
++	uLongf packed_size = compressBound(uLong(count * sizeof(uint32_t)));
++	std::vector<uint8_t> packed(packed_size);
++	if (compress2(packed.data(), &packed_size, reinterpret_cast<const Bytef *>(words.data() + first),
++	              uLong(count * sizeof(uint32_t)), 1) != Z_OK)
++		packed_size = 0;
++	for (size_t slice = 0; slice < size_t(caps.upscaling) * caps.upscaling; slice++)
++	{
++		const uint32_t head[5] = { 0, 0, uint32_t(slice * slice_entries / 32 + first), uint32_t(count), uint32_t(packed_size) };
++		fwrite(head, sizeof(head), 1, file);
++		fwrite(packed.data(), 1, packed_size, file);
++	}
++	fclose(file);
++}
++
+ const Vulkan::Buffer *Renderer::get_upscaled_rdram_buffer() const
+ {
+ 	return upscaling_multisampled_rdram.get();
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
+index 50ea1507e2230c7eadd9a3829e6f59af494a4ca7..7e0dfa61f12c7a27f9c17242acc08c00edb6b345 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/rdp_renderer.hpp
+@@ -31,6 +31,9 @@
+ #include "rdp_common.hpp"
+ #include "worker_thread.hpp"
+ #include "rdram_write_log.hpp"
++#include "rdp_native_span_taint.hpp"
++#include <string>
++#include <vector>
+ #include <mutex>
+ #include <unordered_set>
+ 
+@@ -192,6 +195,26 @@ public:
+ 	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
+ 	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
+ 
++	// DIAG (never lands): the native span rules' taint (rdp_native_span_taint.hpp),
++	// dumped at every scanout to PARALLEL_RDP_HIRES_DIAG_DIR in the format of the
++	// other variants (version 2), stamped with the size and hash of the image the
++	// scanout presented.
++	struct HiresScanoutStamp
++	{
++		unsigned width = 0, height = 0;
++		uint64_t hash = 0; // hires_scanout_hash() of the presented image
++		// ScanoutOptions, in the order of lod_classify.py's OPTION_NAMES.
++		uint32_t options[16] = {};
++		std::vector<uint8_t> rgba;
++	};
++	bool hires_provenance_enabled() const { return caps.native_span_taint; }
++	bool hires_provenance_dumping() const { return caps.native_span_taint && !hires_diag_dir.empty(); }
++	void hires_provenance_frame_end(unsigned offset, unsigned length, const uint32_t *vi_info, unsigned vi_info_count,
++	                                const HiresScanoutStamp &stamp);
++	// Polynomial hash (multiplier 0x100000001b3, mod 2^64) over R, G, B of
++	// every pixel, rows top to bottom; RGBA8 input.
++	static uint64_t hires_scanout_hash(const uint8_t *rgba, unsigned width, unsigned height);
++
+ 	void lock_command_processing();
+ 	void unlock_command_processing();
+ 
+@@ -205,6 +228,14 @@ private:
+ 	Vulkan::BufferHandle upscaling_multisampled_rdram;
+ 	Vulkan::BufferHandle upscaling_multisampled_hidden_rdram;
+ 
++	// DIAG (never lands)
++	NativeSpanTaint native_span_taint;
++	bool native_span_taint_ready = false;
++	uint32_t hires_diag_frame = 0;
++	std::string hires_diag_dir;
++	void init_native_span_taint();
++	void record_native_span_taint(const TriangleSetup &setup, bool rectangle);
++
+ 	void validate_draw_state() const;
+ 
+ 	struct
+@@ -468,6 +499,8 @@ private:
+ 		bool subgroup_depth_blend = false;
+ 		bool super_sample_readback = false;
+ 		bool super_sample_readback_dither = false;
++		// DIAG (never lands): PARALLEL_RDP_HIRES_X=0x1200
++		bool native_span_taint = false;
+ 		unsigned upscaling = 1;
+ 		// Framebuffers have an upscaled-domain copy rendered by a second, presented pass.
+ 		bool upscaled_domain = false;
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
+index 6ecbfc7377118fd5349a32ad38a48cb2a2c70799..f2cb02ca5a3797f9f5b1fd2fc9f5fae31b42326f 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.cpp
+@@ -367,6 +367,20 @@ VideoInterface::Registers VideoInterface::decode_vi_registers(const uint32_t *re
+ 	return reg;
+ }
+ 
++void VideoInterface::get_diag_scanout_info(uint32_t *info) const
++{
++	auto reg = decode_vi_registers(vi_registers, nullptr);
++	const uint32_t words[16] = {
++		uint32_t(reg.vi_width), uint32_t(reg.vi_offset), reg.status, uint32_t(reg.h_start), uint32_t(reg.h_res),
++		uint32_t(reg.v_start), uint32_t(reg.v_res), uint32_t(reg.max_x), uint32_t(reg.max_y), uint32_t(reg.init_y_add),
++		uint32_t(reg.is_pal), vi_registers[unsigned(VIRegister::XScale)], vi_registers[unsigned(VIRegister::YScale)],
++		vi_registers[unsigned(VIRegister::HStart)], vi_registers[unsigned(VIRegister::VStart)],
++		vi_registers[unsigned(VIRegister::Origin)],
++	};
++	for (unsigned i = 0; i < 16; i++)
++		info[i] = words[i];
++}
++
+ void VideoInterface::scanout_memory_range(unsigned &offset, unsigned &length) const
+ {
+ 	uint32_t regs[unsigned(VIRegister::Count)];
+diff --git a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
+index 3b03bbbbf1c487bd8515bf6a4708487b5a7e4a19..3fd8ead215f98cb47c146d22af8490da150bceef 100644
+--- a/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
++++ b/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp/video_interface.hpp
+@@ -107,6 +107,9 @@ public:
+ 
+ 	Vulkan::ImageHandle scanout(VkImageLayout target_layout, const ScanoutOptions &options = {}, unsigned scale_factor = 1);
+ 	void scanout_memory_range(unsigned &offset, unsigned &length) const;
++	// DIAG (never lands): decoded scanout registers for the provenance dump
++	// (Renderer::hires_provenance_frame_end). Fills 16 words.
++	void get_diag_scanout_info(uint32_t *info) const;
+ 	void set_shader_bank(const ShaderBank *bank);
+ 
+ 	enum PerScanlineRegisterBits
+diff --git a/tests/emulator_behavior/CMakeLists.txt b/tests/emulator_behavior/CMakeLists.txt
+index 1294290d80403676515c9ad9f0dfa81358617622..ec41efcf5592269380f76a16adc601e0ed729f2e 100644
+--- a/tests/emulator_behavior/CMakeLists.txt
++++ b/tests/emulator_behavior/CMakeLists.txt
+@@ -137,7 +137,7 @@ set_tests_properties(tools.masks.rrect_classify tools.masks.rrect_classify_mutan
+ # variant's tree passes --variant and checks that it is exactly the patch applied.
+ add_test(
+   NAME emu.support.taint_variant_nspan
+-  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_taint_variant_nspan_contract.py"
++  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/support/emu_taint_variant_nspan_contract.py" --variant
+ )
+ 
+ # Class G's mask classifier (tools/masks), as class E's: optional-deps, skips (77) without numpy or Pillow.
+@@ -1179,6 +1179,14 @@ target_include_directories(emu_unit_rdp_screen_triangle_policy_test PRIVATE
+ target_compile_features(emu_unit_rdp_screen_triangle_policy_test PRIVATE cxx_std_17)
+ add_test(NAME emu.unit.rdp_screen_triangle_policy COMMAND emu_unit_rdp_screen_triangle_policy_test)
+ 
++# DIAG (never lands): the marks of the native span rules.
++add_executable(emu_unit_native_span_taint_test emu_unit_native_span_taint_test.cpp)
++target_include_directories(emu_unit_native_span_taint_test PRIVATE
++  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
++)
++target_compile_features(emu_unit_native_span_taint_test PRIVATE cxx_std_17)
++add_test(NAME emu.unit.native_span_taint COMMAND emu_unit_native_span_taint_test)
++
+ add_executable(emu_unit_command_ring_policy_test
+   emu_unit_command_ring_policy_test.cpp
+ )
+diff --git a/tests/emulator_behavior/emu_unit_native_span_taint_test.cpp b/tests/emulator_behavior/emu_unit_native_span_taint_test.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..065645ef5ff90cb5a6a364c59fb4950c00852c51
+--- /dev/null
++++ b/tests/emulator_behavior/emu_unit_native_span_taint_test.cpp
+@@ -0,0 +1,217 @@
++// SPDX-License-Identifier: MIT
++//
++// DIAG (never lands): the marks of the native span rules (rdp_native_span_taint.hpp).
++// Which pixels a draw marks, that marks outlive draws that may not cover them,
++// that opaque fills remove them, and that depth carries them between images.
++#include "rdp_native_span_taint.hpp"
++#include <cstdio>
++#include <set>
++#include <utility>
++
++using namespace RDP;
++
++namespace
++{
++constexpr uint32_t COLOR = 0x100000, OTHER = 0x140000, DEPTH = 0x180000, WIDTH = 320;
++using Pixels = std::set<std::pair<int, int>>;
++int failures;
++
++struct Marks : NativeSpanTaint
++{
++	Marks() { init(8 * 1024 * 1024); }
++	Pixels at(uint32_t addr)
++	{
++		flush();
++		Pixels out;
++		for (int y = 0; y < 240; y++)
++			for (int x = 0; x < int(WIDTH); x++)
++			{
++				const size_t e = addr / 2 + size_t(y) * WIDTH + x;
++				if ((words()[e / 32] >> (e % 32)) & 1u)
++					out.insert({ x, y });
++			}
++		return out;
++	}
++};
++
++// Edges in quarter pixels.
++NativeSpanTaint::Draw rect(int x0, int y0, int x1, int y1, StaticRasterizationFlags raster)
++{
++	NativeSpanTaint::Draw d;
++	d.rectangle = true;
++	d.setup.xh = x0 << 13;
++	d.setup.xl = d.setup.xm = x1 << 13;
++	d.setup.yh = int16_t(y0);
++	d.setup.ym = d.setup.yl = int16_t(y1);
++	d.setup.flags = TRIANGLE_SETUP_FLIP_BIT | TRIANGLE_SETUP_DISABLE_UPSCALING_BIT;
++	d.raster_flags = raster;
++	d.scissor = { 0, 0, WIDTH << 2, 240 << 2 };
++	d.target = { COLOR, WIDTH, DEPTH, 2 };
++	return d;
++}
++
++Pixels box(int x0, int y0, int x1, int y1)
++{
++	Pixels out;
++	for (int y = y0; y <= y1; y++)
++		for (int x = x0; x <= x1; x++)
++			out.insert({ x, y });
++	return out;
++}
++
++Pixels operator|(Pixels a, const Pixels &b)
++{
++	a.insert(b.begin(), b.end());
++	return a;
++}
++
++void check(const char *what, const Pixels &got, const Pixels &want)
++{
++	if (got == want)
++		return;
++	failures++;
++	std::printf("FAIL %s: %zu pixels marked, %zu expected\n", what, got.size(), want.size());
++}
++}
++
++int main()
++{
++	const auto fractional = [](StaticRasterizationFlags f) { return rect(41, 82, 163, 121, f); };
++	{
++		Marks m;
++		m.draw(fractional(0));
++		check("a snapped rectangle without anti-aliasing: where its stored coverage is a part", m.at(COLOR),
++		      box(40, 20, 40, 30) | box(10, 30, 40, 30));
++	}
++	{
++		Marks m;
++		m.draw(rect(40, 80, 160, 120, RASTERIZATION_AA_BIT));
++		check("an anti-aliased one on whole pixels", m.at(COLOR), {});
++		m.draw(rect(40, 80, 160, 120, RASTERIZATION_USES_PIPELINED_TEXEL1_BIT));
++		check("one that reads the next pixel's texel: its last column", m.at(COLOR), box(39, 20, 39, 29));
++	}
++	{
++		Marks m;
++		m.draw(fractional(RASTERIZATION_AA_BIT));
++		const Pixels edges = box(10, 20, 10, 30) | box(40, 20, 40, 30) | box(10, 20, 40, 20) | box(10, 30, 40, 30);
++		check("an anti-aliased one between pixels: its four edges", m.at(COLOR), edges);
++		m.draw(rect(0, 0, 1280, 960, 0));
++		check("a draw that may leave pixels keeps the marks", m.at(COLOR), edges);
++		m.draw(rect(80, 0, 1276, 959, RASTERIZATION_FILL_BIT));
++		check("a fill removes the marks it covers", m.at(COLOR), box(10, 20, 10, 30) | box(10, 20, 19, 20) | box(10, 30, 19, 30));
++		const Pixels left = m.at(COLOR);
++		auto native_only = rect(0, 0, 1276, 959, RASTERIZATION_FILL_BIT);
++		native_only.upscaled = false;
++		m.draw(native_only);
++		check("a fill that is not drawn above 1x removes none", m.at(COLOR), left);
++		auto copy32 = rect(0, 0, 1276, 959, RASTERIZATION_COPY_BIT);
++		copy32.target.pixel_bytes = 4;
++		m = Marks();
++		auto wide = fractional(RASTERIZATION_AA_BIT);
++		wide.target.pixel_bytes = 4;
++		m.draw(wide);
++		const Pixels before = m.at(COLOR);
++		m.draw(copy32);
++		check("nor does a copy into a 32-bit image", m.at(COLOR), before);
++	}
++	{
++		Marks m;
++		m.draw(fractional(RASTERIZATION_AA_BIT));
++		auto d = rect(41, 82, 163, 121, 0);
++		d.opaque = true;
++		m.draw(d);
++		check("an opaque rectangle clears its inside, not its edges", m.at(COLOR),
++		      box(10, 20, 10, 30) | box(40, 20, 40, 30) | box(10, 20, 40, 20) | box(10, 30, 40, 30));
++		d = rect(0, 0, 1280, 960, 0);
++		d.opaque = true;
++		m.draw(d);
++		check("a larger one clears them all", m.at(COLOR), {});
++		DepthBlendState blend = {};
++		check("opaque: plain", NativeSpanTaint::opaque_draw(0, blend) ? Pixels{} : box(0, 0, 0, 0), {});
++		blend.flags = DEPTH_BLEND_FORCE_BLEND_BIT;
++		blend.blend_cycles[0].blend_2a = BlendMode2A::MemoryColor;
++		check("not opaque: blended", NativeSpanTaint::opaque_draw(0, blend) ? box(0, 0, 0, 0) : Pixels{}, {});
++		blend = {};
++		blend.coverage_mode = CoverageMode::Save;
++		check("not opaque: keeps the coverage", NativeSpanTaint::opaque_draw(0, blend) ? box(0, 0, 0, 0) : Pixels{}, {});
++	}
++	{
++		Marks m;
++		auto d = fractional(RASTERIZATION_COPY_BIT);
++		m.draw(d);
++		check("a snapped copy", m.at(COLOR), {});
++		d.setup.flags &= ~TRIANGLE_SETUP_DISABLE_UPSCALING_BIT;
++		d.setup.tile = TRIANGLE_SETUP_TILE_HIRES_NATIVE_SPAN_BIT;
++		m.draw(d);
++		check("a replaced copy with a fractional left edge: all of it", m.at(COLOR), box(10, 20, 40, 30));
++	}
++	{
++		Marks m;
++		auto d = fractional(RASTERIZATION_AA_BIT);
++		d.setup.flags &= ~TRIANGLE_SETUP_DISABLE_UPSCALING_BIT;
++		m.draw(d);
++		check("a rectangle that was never snapped", m.at(COLOR), {});
++		d = fractional(RASTERIZATION_AA_BIT);
++		d.scissor = { 60, 0, 101, 100 };
++		m.draw(d);
++		check("a scissored one: the edges the scissor makes", m.at(COLOR),
++		      box(25, 20, 25, 24) | box(15, 20, 25, 20));
++		m = Marks();
++		d = rect(56, 16, 106, 21, 0);
++		d.scissor = { 0, 23, WIDTH << 2, 100 };
++		m.draw(d);
++		check("one that ends in the native line where the scissor starts: that line", m.at(COLOR), box(14, 5, 26, 5));
++		m = Marks();
++		d.scissor = { 0, 24, WIDTH << 2, 100 };
++		m.draw(d);
++		check("one that ends a line before it", m.at(COLOR), {});
++	}
++	{
++		// Depth carries a mark from one colour image to the next.
++		Marks m;
++		auto d = fractional(RASTERIZATION_AA_BIT);
++		d.depth_flags = DEPTH_BLEND_DEPTH_UPDATE_BIT;
++		m.draw(d);
++		NativeSpanTaint::Draw triangle = rect(0, 0, 4, 4, 0);
++		triangle.rectangle = false;
++		triangle.depth_flags = DEPTH_BLEND_DEPTH_TEST_BIT;
++		triangle.target.color_addr = OTHER;
++		m.draw(triangle);
++		check("depth taken over by another colour image", m.at(OTHER), m.at(COLOR));
++		check("which is marked at all", m.at(OTHER).empty() ? Pixels{} : Pixels{ { 0, 0 } }, { { 0, 0 } });
++	}
++	{
++		// The upper left half of the bar (10.25, 20.5)-(40.75, 30.25) and its lower right half.
++		Marks m;
++		NativeSpanTaint::Draw d = rect(0, 0, 0, 0, 0);
++		d.rectangle = false;
++		const int32_t slope = -(122 << 13) / 39;
++		d.setup = {};
++		d.setup.tile = TRIANGLE_SETUP_TILE_NATIVE_FOOTPRINT_BIT;
++		d.setup.yh = d.setup.ym = 82;
++		d.setup.yl = 121;
++		d.setup.xh = 41 << 13;
++		d.setup.xl = 163 << 13;
++		d.setup.dxldy = slope;
++		m.draw(d);
++		const Pixels box_ends = box(40, 20, 40, 30) | box(10, 30, 40, 30);
++		check("a bar half with its slanted side on the right, 3 pixels per line: two columns, the bottom row and three lines",
++		      m.at(COLOR), box_ends | box(39, 20, 39, 30) | box(10, 20, 40, 22));
++		m = Marks();
++		d.setup.dxldy = -(1 << 11);
++		d.setup.xh = (163 << 13) - 39 * (1 << 11);
++		m.draw(d);
++		check("one with a steep slanted side: two columns and the bottom row", m.at(COLOR), box(39, 20, 40, 30) | box(38, 30, 40, 30));
++		m = Marks();
++		d.setup.ym = 121;
++		d.setup.dxldy = slope;
++		d.setup.xh = 163 << 13;
++		d.setup.dxhdy = 0;
++		d.setup.xm = (163 << 13) - 2 * slope;
++		d.setup.dxmdy = slope;
++		m.draw(d);
++		check("the other half, slanted on the left: right column and bottom row", m.at(COLOR), box_ends);
++	}
++	std::printf(failures ? "%d failures\n" : "ok\n", failures);
++	return failures != 0;
++}

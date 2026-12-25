@@ -105,6 +105,11 @@ ivec2 interpolate_xs(TriangleSetup setup, ivec4 ys, bool flip, int scaling)
 
 bool bin_primitive(TriangleSetup setup, ivec2 lo, ivec2 hi, int scaling, ScissorState scissor)
 {
+	// Half of a bar or panel also fills the native pixels that it draws at 1x,
+	// down to the end of its last native line (span_setup.comp).
+	bool native_footprint = scaling > 1 && setup_tile_is_native_footprint(uint(setup.tile));
+	int yl = scaling * int(native_footprint ? (int(setup.yl) + 3) & ~3 : int(setup.yl));
+
 	// First clip Y range based on scissor.
 	lo.y = max(lo.y, scaling * (scissor.ylo >> 2));
 	hi.y = min(hi.y, scaling * ((scissor.yhi + 3) >> 2) - 1);
@@ -114,7 +119,7 @@ bool bin_primitive(TriangleSetup setup, ivec2 lo, ivec2 hi, int scaling, Scissor
 
 	// First, we clip start/end against y_lo, y_hi.
 	start_y = max(start_y, scaling * int(setup.yh));
-	end_y = min(end_y, scaling * int(setup.yl) - 1);
+	end_y = min(end_y, yl - 1);
 
 	// Y is clipped out, exit early.
 	if (end_y < start_y)
@@ -124,7 +129,21 @@ bool bin_primitive(TriangleSetup setup, ivec2 lo, ivec2 hi, int scaling, Scissor
 
 	// Sample the X ranges for min and max Y, and potentially the mid-point as well.
 	ivec4 ys = ivec4(start_y, end_y, clamp(setup.ym * scaling + ivec2(-1, 0), ivec2(start_y), ivec2(end_y)));
+	if (native_footprint)
+	{
+		// What is added on a native line depends on where the edges are on its first
+		// sub-row, or on the shape's first whole line. One side is vertical and one
+		// slanted, so the ends of the range are enough.
+		int line = SUBPIXELS_Y * scaling;
+		int first_line = ((int(setup.yh) + 3) & ~3) * scaling;
+		ys = ivec4(ys.xy, max(ys.xy / line * line, ivec2(first_line)));
+		ys = clamp(ys, ivec4(scaling * int(setup.yh)), ivec4(scaling * int(setup.yl) - 1));
+	}
 	ivec2 x_range = interpolate_xs(setup, ys, flip, scaling);
+	// The added rows start at the shape's own left edge. That lies in the native
+	// pixel before the slanted one where the slanted edge is on a pixel boundary.
+	if (native_footprint)
+		x_range = ivec2((x_range.x - 1) & ~(scaling - 1), x_range.y | (scaling - 1));
 
 	// For FILL_COPY_RASTER_BIT we're inclusive, if not, exclusive.
 	int x_bias = (setup.flags & TRIANGLE_SETUP_FILL_COPY_RASTER_BIT) != 0 ? 4 : 3;

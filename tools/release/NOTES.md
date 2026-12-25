@@ -108,9 +108,10 @@ Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The res
   CGB's stays blank.
 - **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
   and stays black. This happens at full speed when you start without a Controller Pak
-  and keep the suggested name; the cause is not known yet. Plug in a Controller Pak,
-  or set **Game Speed** to N64 speed. At full speed its story text also almost stands
-  still, because a load from past the end of the cartridge takes far too long.
+  and keep the suggested name, because a picture is drawn sooner than on a console
+  and the game then crashes. Plug in a Controller Pak, or set **Game Speed** to N64
+  speed. At full speed its story text also almost stands still, because a load from
+  past the end of the cartridge takes far too long.
 
 The last one does the same in 0.2.0.
 
@@ -144,10 +145,9 @@ speed. None stopped there that did not also stop in 0.2.0.
 
 **If you use texture packs**
 
-The converter, `tools/hts2phrb.py`, is in the source code, not in the downloads
-below; [the README](https://github.com/aurokin/parallel-n64#playing) shows how to
-use it. If you converted these packs with a converter from before
-0.2.0, convert them again:
+[Converting a pack](https://github.com/aurokin/parallel-n64/blob/HEAD/docs/PLAYING.md#converting-a-texture-pack)
+is only needed for Glide64 packs (`.dat`). If you converted these packs with a converter
+from before 0.2.0, convert them again:
 
 - Packs made with GLideN64's alternative palette checksum setting. The
   converter knows three such packs by itself; for any other, add

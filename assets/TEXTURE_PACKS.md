@@ -11,7 +11,7 @@ its own rights.
 
 ## Format Contract
 
-- The core reads packs as they are published, GLideN64 `.hts` and `.htc` caches
+- The core reads packs as they are published, GLideN64 `.hts` and `.htc` caches,
   folders of Rice-named pictures and Project64 packs, as well as `.phrb` packages
   ([ADR-0043](../docs/adr/0043-packs-are-read-as-they-are-published.md)). The
   "Use Texture Packs" core option is on by default. Below the frontend's system
@@ -117,8 +117,8 @@ For Glide64 `.dat` packs, extract the pack and run the converter with your ROM a
 frontend's system directory:
 
 ```sh
-python3 tools/hts2phrb.py --cache "extracted/SUPER MARIO 64_HIRESTEXTURES.hts" \
-  --rom "roms/Super Mario 64.z64" --install "system"
+python3 tools/hts2phrb.py --cache "extracted/SUPER MARIO 64_HIRESTEXTURES.dat" \
+  --rom "roms/Super Mario 64.z64" --install "system" --accept-glide64-pow2-padding
 ```
 
 This checks the pairing before conversion and installs to

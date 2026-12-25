@@ -1,5 +1,9 @@
 # Documentation
 
+- [Playing: the details](PLAYING.md) — Transfer Pak, N64 speed, moving saves.
+- [Building and testing](DEVELOPMENT.md) — build, tests, runtime inputs and the
+  repository map.
+
 ## Architecture
 
 - [Architecture decisions](adr/README.md) — durable decisions with their

@@ -183,6 +183,30 @@ static void held_command_lists(void)
     g_dev.dp.unread_end = 0;
 }
 
+/* A state made while the RDP draws has its busy bits set. They stay for a
+ * session where drawing takes time, which ends the work in progress, and go
+ * where it takes none: nothing there would clear them. */
+static void drawing_in_progress(void)
+{
+    const uint32_t busy = DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY;
+    uint32_t* status = &g_dev.dp.dpc_regs[DPC_STATUS_REG];
+    unsigned char* data;
+    size_t size;
+
+    g_dev.dp.device_time = 1;
+    *status = busy | DPC_STATUS_START_GCLK | DPC_STATUS_XBUS_DMEM_DMA;
+    data = save(&size);
+    *status = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(*status == (busy | DPC_STATUS_START_GCLK | DPC_STATUS_XBUS_DMEM_DMA));
+
+    g_dev.dp.device_time = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(*status == (DPC_STATUS_START_GCLK | DPC_STATUS_XBUS_DMEM_DMA));
+    free(data);
+    *status = 0;
+}
+
 static void clear_device_time_state(void)
 {
     memset(&g_dev.vi.raster, 0, sizeof(g_dev.vi.raster));
@@ -384,6 +408,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    drawing_in_progress();
     paks();
     held_command_lists();
     transfer_pak();

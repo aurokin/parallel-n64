@@ -209,6 +209,8 @@ def load_jabo_texture(task):
     """Process-pool worker: decode one file to a zlib RGBA8 blob or a failure reason."""
     try:
         content, width, height, rgba = decode_jabo_image(Path(task["path"]))
+    except ImportError:
+        raise
     except Exception as exc:  # untrusted input: report, never abort the pack
         return {"ok": False, "reason": "decode-failed", "detail": str(exc)}
     return {

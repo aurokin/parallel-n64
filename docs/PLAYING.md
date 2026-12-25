@@ -35,9 +35,10 @@ them](../README.md#add-a-texture-pack). Converting is needed for Glide64 packs
 checks that the pack is labelled for your game.
 
 1. **Install Python 3** from [python.org](https://www.python.org/downloads/)
-   (most Linux systems have it already). The converter also needs Pillow. On
-   Windows, install it with `py -m pip install pillow`; on Linux, install your
-   system's package, such as `python3-pil` on Ubuntu and Debian.
+   (most Linux systems have it already). For Glide64 packs and packs made of
+   picture files, the converter also needs Pillow. On Windows, install it with
+   `py -m pip install pillow`; on Linux, install your system's package, such as
+   `python3-pil` on Ubuntu and Debian.
 2. **Get the converter.** On
    [the project's page](https://github.com/aurokin/parallel-n64), choose
    **Code > Download ZIP** and unpack it. The converter in the source code of

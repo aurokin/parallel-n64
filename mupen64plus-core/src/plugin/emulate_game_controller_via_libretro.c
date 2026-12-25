@@ -290,7 +290,8 @@ static int axis_value(int32_t value)
    return value > 127 ? 127 : value < -127 ? -127 : value;
 }
 
-/* What the hardware makes of buttons held together. The D-pad is one piece and
+/* What the hardware makes of buttons held together. That opposite D-pad
+ * directions cancel is inferred, not documented: the D-pad is one piece and
  * rocks one way at a time. L, R and Start are the controller's own reset: it
  * reports that in place of Start, with its stick at the centre. */
 static void apply_controller_hardware(BUTTONS* Keys)

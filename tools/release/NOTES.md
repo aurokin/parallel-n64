@@ -23,6 +23,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the end of its cartridge there and each such load took 11 seconds.
 - **Rocket: Robot on Wheels** no longer stops for good now and then while the sound
   goes on.
+- **Gex 64** and **Rocket: Robot on Wheels**: a savestate loaded right after starting the
+  game no longer leaves the picture frozen. In **Mario Party 2**, the first pictures after
+  such a load no longer show broken figures and objects.
 - **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
   no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
   about as many as at N64 speed.
@@ -176,6 +179,9 @@ stopped there that did not also stop in 0.2.0.
   in 0.3.0. The graphics driver prepares ParaLLEish's shaders then and normally keeps
   them for later starts. We measured this with one game on one graphics chip: Ocarina of
   Time on an Intel chip paused for 3.4 to 3.7 seconds.
+- **Rocket: Robot on Wheels**: if you load a savestate right after starting the game, old
+  text can stay visible in a strip at the bottom of the picture, also in savestates you
+  make afterwards. Let the game run to its title screen first, then load.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The
   game checks the Controller Paks between two reads of the controller, so a console
   probably does the same.

@@ -47,8 +47,9 @@ struct rdp_core;
  * load. It does not know which pixels pass the depth test (all of them are
  * taken to), or what the PI takes from the bus; the RSP's DMA it knows with
  * the RSP time slice, the CPU's accesses with the CPU cost model, and what the
- * VI fetches from its registers. docs/RDP_TIME.md gives the source of each
- * constant and how far it is from a measurement. */
+ * VI fetches from its registers. Each price below says whether it is measured
+ * on a console, inferred from such a figure, or a guess; docs/RDP_TIME.md has
+ * the sources and, for lines and triangles, every console figure by mode. */
 
 /* Costs are in 1/256 RCP cycle. */
 #define RDP_COST_CYCLE 256u
@@ -60,7 +61,7 @@ struct rdp_core;
 #define RDP_BANKS_DEPTH 2u /* the depth image is in the colour image's bank */
 
 /* One 16-bit pixel by [depth in the colour bank][cycle type 2][Z update]
- * [Z compare][colour read], from console timings of a full 320x240 rectangle
+ * [Z compare][colour read]. Measured: console timings of a full 320x240 rectangle
  * with the VI off, less a cycle per line. It holds each line's fixed cost
  * below too, spread over the 320 pixels. What the VI takes comes on top. */
 static const uint16_t rdp_pixel_cost[2][2][2][2][2] = {
@@ -72,12 +73,14 @@ static const uint16_t rdp_pixel_cost[2][2][2][2][2] = {
      { { {  524,  539 }, {  628,  817 } }, { {  639,  923 }, {  929, 1218 } } } }   /* 2-cycle */
 };
 /* What a 32-bit colour image adds to each colour access of a pixel: another
- * two bytes, at what the colour read costs above. */
+ * two bytes, at what the colour read costs above. Inferred. */
 #define RDP_COST_WIDE_ACCESS 214u
 
 /* What a line costs however few pixels it has: this, and more for each access
- * the modes add. Fitted to 22 console timings of narrow lines (Accu64),
- * most of them met within 10%; docs/RDP_TIME.md. */
+ * the modes add. Measured in 1-cycle mode: fitted to 22 console timings of
+ * narrow lines (Accu64), most of them met within 10%. With depth and no colour
+ * read two sources have 10 to 14 cycles less. The same in 2-cycle mode is a
+ * guess, and most lines of the games are in it. */
 #define RDP_COST_LINE         (14u * RDP_COST_CYCLE)
 #define RDP_COST_LINE_READ    ( 8u * RDP_COST_CYCLE)
 #define RDP_COST_LINE_COMPARE (25u * RDP_COST_CYCLE)
@@ -85,12 +88,12 @@ static const uint16_t rdp_pixel_cost[2][2][2][2][2] = {
 #define RDP_TIMED_WIDTH 320u
 
 /* What a line of a triangle above the scissor costs: the RDP steps down the
- * edges from the triangle's top, wherever that is. From a console, 8.6 cycles;
- * docs/RDP_TIME.md. */
+ * edges from the triangle's top, wherever that is. Inferred: 8.6 cycles fit the
+ * times of real frames on a console (sm64-lightning). */
 #define RDP_COST_WALKED_LINE 2202u
 
 /* What the pipe idles after the last span of a primitive in atomic mode. The
- * programming manual gives 30 to 40 cycles; this is the middle. */
+ * programming manual gives 30 to 40 cycles; the middle is a guess. */
 #define RDP_COST_ATOMIC (35u * RDP_COST_CYCLE)
 
 /* Fill, Copy and loads cost by the doubleword. Both rates are what consoles
@@ -116,8 +119,9 @@ static const uint16_t rdp_pixel_cost[2][2][2][2][2] = {
 
 /* How much longer drawing takes for a cycle that someone else holds the bus,
  * in 1/256, by [banks][cycle type 2][depth: none, compared or updated, both]
- * [colour read]. Accu64 test 1162 has the two 1-cycle modes with depth and
- * colour read; the others follow from the console's slowdown with the VI on.
+ * [colour read]. Measured for the two 1-cycle modes with depth and colour read
+ * (Accu64 test 1162); the others are inferred from the console's slowdown with
+ * the VI on.
  * Only the VI is known to read the colour bank, so the RSP has the first
  * four. docs/RDP_TIME.md. */
 static const uint16_t rdp_bus_exposure[4][2][3][2] = {
@@ -133,8 +137,10 @@ static const uint16_t rdp_bus_exposure[4][2][3][2] = {
 
 /* The most that short accesses of the CPU cost, in the same terms and for the
  * prices in ri/rdram_bus.h: a drawing with depth loses no more to one than a
- * drawing without. Accu64 #1510 (depth and colour read) and CRP1 (no depth), and
- * sm64-lightning's lab ROM (depth, no colour read). */
+ * drawing without. Measured in 1-cycle mode: no depth (Accu64 CRP1, NZC1), depth
+ * compared and updated with colour read (#1510) and without (sm64-lightning's
+ * lab ROM). Guesses, no console figure is known: 2-cycle mode, depth only
+ * compared or only updated, Fill, Copy and loads. */
 #define RDP_CPU_EXPOSURE            161u
 #define RDP_CPU_EXPOSURE_DEPTH_ONLY 137u
 

@@ -124,6 +124,42 @@ the draw stays the same. Cycles a line, with the primitive's own share:
 The place alone changes a line by up to 24 cycles, and not in the same way for
 both shapes. The model knows no places; it is within 1% and 4% of the means.
 
+## Line and triangle prices by mode
+
+What each price of a 16-bit picture rests on, with every console figure found so far
+(2026-12-25). A triangle costs its command words, one a cycle (**inferred**), and its
+lines; a line costs a fixed part and its pixels. RCP cycles; `con` is a console, `mod`
+the model. Lists of lines are Accu64's, above, as cycles a line. "Rectangle" is
+sm64-lightning's lab ROM (revision e1e6ebf, docs/optimization-notes.md): the fixed part,
+from 1,000 rectangles of 32x4 against 4x32 pixels, and a triangle of 12x12.
+
+| Mode | Depth | Colour read | A pixel at full width, con / mod | Fixed part, mod | Console figures for narrow lines, con / mod | Status of the fixed part |
+|---|---|---|---|---|---|---|
+| 1-cycle | none | no | 1.05 / 1.05 | 14 | lists 125 / 111 and 77 / 63; rectangle 14 / 14 | **Measured**, and the sources differ: 14 too cheap by the lists, right by the rectangle |
+| 1-cycle | none | yes | 2.12 / 2.13 | 22 | lists 240 / 221, 141 / 122, 24 / 24, 219 / 222, 145 / 139 | **Measured**: up to 19 too cheap, by width |
+| 1-cycle | compared | no | - / 2.28 | 39 | list 196 / 199 | **Measured** |
+| 1-cycle | compared | yes | - / 3.03 | 47 | lists 263 / 259, 52 / 50, 79 / 75 | **Measured** |
+| 1-cycle | compared and updated | no | 2.86 / 2.94 | 66 | list 166 / 176; rectangle 52 / 66; triangle 808 / 1,011 | **Measured**: 10 to 14 too dear by both sources |
+| 1-cycle | compared and updated | yes | 3.64 / 3.66 | 74 | lists 222 / 219, 184 / 181, 291 / 288; rectangle 72 / 74; triangle 1,105 / 1,161 | **Measured** |
+| 1-cycle | updated only | either | - | 41, 49 | none | **Inferred**: the sum of the parts |
+| 2-cycle | none | no | 2.06 / 2.05 | 14 | none | **Guess**: as in 1-cycle mode |
+| 2-cycle | compared and updated | yes | 3.41 / 3.62 | 74 | none | **Guess**: as in 1-cycle mode |
+| 2-cycle | the others | either | - | as in 1-cycle mode | none | **Guess**: as in 1-cycle mode |
+
+The pixels at full width are **measured** in all these modes, 2-cycle too, by
+RDP-Timing-Tests; the column has sm64-lightning's figures, a second source, where it
+gives one. Its images were in banks of their own. sm64-lightning's source times lines
+in 2-cycle mode too, but its notes do not give the result.
+
+No price was changed for this table. Two things keep it from being a correction yet:
+
+- Most lines of the games that seem too fast are in 2-cycle mode. In Diddy Kong Racing's
+  second race and in Beetle Adventure Racing those triangles take 63 to 73% of the
+  drawing time, and in Banjo-Kazooie, which fits a console, 77%. So the mode by itself
+  does not explain what is missing, and no console figure says what its lines cost.
+- The measured errors point both ways. The kinds that are too cheap are rare in those
+  games, and the kind that is too dear would make them faster still.
+
 ## The RSP on the bus
 
 Accu64's test 1162 lets the RSP read 261 to 263 rows of 320 bytes while the RDP
@@ -307,8 +343,17 @@ its short one, and the ranges of the second use the model's length of its drawin
 Not met: a read of another page in the colour's bank held the second one up 11,536
 to 13,086 Count, about 5% more than the model has.
 
-Not measured: 2-cycle mode, depth only compared or only updated, Fill, Copy and,
-for one access, loads. That 0.63 is the most there too is a **guess**. In 24 real
+What the CPU's figure rests on in each mode:
+
+| Drawing | Figure | Status |
+|---|---|---|
+| 1-cycle, colour read, no depth | 0.63 | **Measured**: CRP1 to CRP3, NZC1 to NZC3 |
+| 1-cycle, colour read, depth compared and updated | 0.63 | **Measured**: test 1510, parameter 1, with an **inferred** length of its drawing |
+| 1-cycle, depth compared and updated, colour written | 0.54 | **Measured**: sm64-lightning's lab ROM |
+| 1-cycle, depth only compared or only updated | 0.63, 0.54 without colour read | **Guess**: as with both |
+| 2-cycle | 0.05 and 0.34 without depth, 0.54 to 0.63 with it | **Guess**: the RSP's, but no more than in 1-cycle mode |
+| Fill, Copy, loads | 0.63 | **Guess**: the RSP's figure is 1, itself a guess |
+ In 24 real
 frames of Super Mario 64 sm64-lightning found 8.0 to 9.3 cycles for a miss in a
 bank without the picture and 10.6 to 12.6 in the colour's.
 
@@ -379,11 +424,6 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
    not have, and Fill and loads. The same test with another mode would do.
 5. **What a CPU access costs the drawing** in 2-cycle mode, with depth only
    compared, in Fill, Copy and loads. Accu64's CRP1 with other modes would do.
-   With depth compared and updated it is measured and not used yet, above.
-   Body Harvest's landing scene (ADR-0026, 2026-12-25) is probably too slow by
-   this: where smoke fills the picture a console shows a new one every 4 fields,
-   the model goes just over and needs 5 for some. Pictures 90 to 120 of the scene
-   take 131 fields, and 114 with the CPU's accesses and the RSP's costing nothing.
 6. **Triangle setup**: a command word a cycle. Measure many triangles of one
    pixel.
 7. **Atomic primitives** (30 to 40 cycles) and **palette loads**: under 1% in

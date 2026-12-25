@@ -210,7 +210,7 @@ on a free bus; `ri/rdram_bus.c` adds what it waits for. All of it is from Accu64
 
 | Wait | Cycles | From |
 |---|---|---|
-| Another row of the bank than the last | 5 | 8 to 10 PClock a load over 64 loads (#942), 6 to 10 for one (#2512), 7 between two line fills (#789 to #793) |
+| Another row of the bank than the last, or a row that an RSP DMA closed | 5 | 8 to 10 PClock a load over 64 loads (#942), 6 to 10 for one (#2512), 7 between two line fills (#789 to #793) |
 | Refresh, once a raster line | up to 52 | `RI_REFRESH` as libultra sets it; #2518 has 32 to 64 for each |
 | The RSP's DMA: 128 bytes at a time | 19 a packet | #2840, below |
 | The RDP | 13 beside a fill | #975 to #980, 16 to 23 PClock a load |
@@ -243,22 +243,52 @@ sixteen times 96x224 pixels with colour read and no depth, beside a visible
 picture. The drawing alone took 671,523 to 672,394 Count. Its interrupt came
 later by:
 
-| Each access | Console, Count | The bus is held for |
+| Each access | Console, Count | Model |
 |---|---|---|
-| Instruction line, 32 bytes read | 125,944 to 130,568 | 18.8 cycles |
-| Data line, 16 bytes read | 121,336 to 124,424 | 18.2 |
-| Data line read, another written back | 145,912 to 150,535 | 18.2 and 3.1 |
+| Instruction line, 32 bytes read | 125,944 to 130,568 | 128,724 |
+| Data line, 16 bytes read | 121,336 to 124,424 | 121,492 |
+| Data line read, another written back | 145,912 to 150,535 | 150,388 |
 
-The last column is what makes the model meet the middle of the console's range,
-with the number of accesses that fit into the longer drawing, 0.63 for this mode
-(the table under "The RSP on the bus") and the VI's share on top. It is close to
-what the RSP loses for the CPU's word plus a row to open, 17 cycles, which was
-measured another way.
+CRP1 takes turns between two rows of one bank, so each read opens a row. CRP2
+(test 1597) and CRP3 (test 2443) have the same drawing and 1,024 accesses, 48 and
+96 Count apart, and also take turns between two banks, where both rows stay open:
 
-Only this one mode was measured, and only lines whose row had to be opened. For the
-rest there are **guesses**: other modes suffer in proportion to that table; a
-word read costs what the data line does, a word written what the line written
-back does; and a line in a row that is still open costs no less.
+| 1,024 accesses | Console, Count | Model |
+|---|---|---|
+| CRP2, data line read, row opened | 8,186 to 10,888 | 9,264 |
+| CRP2, the same, row open | 6,010 to 7,432 | 6,168 |
+| CRP3, what writing another line back adds, rows opened | 1,784 to 2,311 | 1,804 |
+| CRP3, the same, rows open | 3,320 to 3,719 | 3,407 |
+| CRP2, how much less a read takes in open rows | 1,393 to 3,983 | 3,096 |
+| CRP3, the same for a read and a line written back | 1,395 to 4,367 | 1,493 |
+
+For what writing back adds, these are the ranges that both of CRP3's places have.
+An access keeps the bus from the drawing for so many RCP cycles:
+
+| | Opens its row | Row open |
+|---|---|---|
+| Instruction line read | 18.8 | 12.8, a **guess**: it saves what the data line does |
+| Data line read | 17.9 | 11.9 |
+| Data line written back | 9.5 | 6.6 |
+
+These are chosen to be inside every range above, with 0.63 for this mode (the
+table under "The RSP on the bus") and the VI's share on top. Where the lines of one
+bank are written back, a read finds the row that the write before it opened, which
+is why writing back adds so little there. The 11.9 is close to the 12 cycles that
+the RSP loses for the CPU's word in an open row, which was measured another way.
+
+Several figures are close to the edge of their range: a later change to how long
+drawing takes can leave one without being wrong itself.
+
+A row counts as open if the CPU's last access to its bank left it so and no RSP DMA
+has used the bank since. In a bank that holds the colour image, the depth image or
+the picture on the screen it never does, since the drawing and the scanout open rows
+of their own there: a **guess**, as the tests keep the CPU's lines away from all
+three. A texture load opens rows in the bank of the texture image too; that is left
+out, as it lasts only as long as the load. The other **guesses**: the
+remaining modes suffer in proportion to that table; a word read costs what the data
+line does, and a word written what the line written back does, with its row open or
+not.
 
 ## How long the RSP waits for its DMA
 

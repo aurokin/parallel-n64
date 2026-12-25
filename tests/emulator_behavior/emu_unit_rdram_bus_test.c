@@ -107,6 +107,37 @@ int main(void)
       assert(rdram_bus_cpu_access(&bus, 7000 + mclock_from_rcp(19), 0x100000, 4, 1, &idle) == 0);
    }
 
+   /* An RSP DMA closes the CPU's row in its own bank, and closes it again after
+    * every access of the CPU beside it, but leaves other banks alone. */
+   {
+      const struct rdram_bus_load idle = { 0, 0 };
+      const mclock_t ended = 1000 + mclock_from_rcp(8 * 19 + 200);
+      struct rdram_bus bus;
+      rdram_bus_reset(&bus);
+      rdram_bus_cpu_access(&bus, 100, 0x100000, 4, 1, &idle);
+      rdram_bus_cpu_access(&bus, 200, 0x200000, 4, 1, &idle);
+      assert(rdram_bus_row_open(&bus, 0x100000) && rdram_bus_row_open(&bus, 0x200000));
+      rdram_bus_sp_row(&bus, 1000, 0x180000, 1024);
+      assert(!rdram_bus_row_open(&bus, 0x100000) && rdram_bus_row_open(&bus, 0x200000));
+      for (i = 0; i < 2; ++i)
+      {
+         rdram_bus_cpu_access(&bus, 1010 + 100 * i, 0x100000, 4, 1, &idle);
+         rdram_bus_cpu_access(&bus, 1050 + 100 * i, 0x200000, 4, 1, &idle);
+         assert(!rdram_bus_row_open(&bus, 0x100000) && rdram_bus_row_open(&bus, 0x200000));
+      }
+      /* Once it has ended, the CPU opens its row again and keeps it. */
+      assert(bus.sp_until < ended);
+      assert(rdram_bus_cpu_access(&bus, ended, 0x100000, 16, 0, &idle) == 0);
+      assert(rdram_bus_row_open(&bus, 0x100000));
+      rdram_bus_sp_row(&bus, 2 * ended, 0x180000, 1024);
+      assert(rdram_bus_cpu_access(&bus, 3 * ended, 0x100000, 4, 1, &idle) >= 7);
+      assert(rdram_bus_row_open(&bus, 0x100000));
+      /* So does an access that gets the bus only when the DMA ends. */
+      rdram_bus_sp_row(&bus, 4 * ended, 0x180000, 8);
+      rdram_bus_cpu_access(&bus, 4 * ended, 0x100000, 4, 1, &idle);
+      assert(rdram_bus_row_open(&bus, 0x100000));
+   }
+
    /* DMA_BUSY and DMA_FULL: 12 clocks of setup, then the packets. One behind
     * another waits for it and needs no setup of its own. */
    {

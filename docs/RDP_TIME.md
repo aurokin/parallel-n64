@@ -310,7 +310,7 @@ An access keeps the bus from the drawing for so many RCP cycles:
 | Data line written back, and a word written, a **guess** | 9.5 | 6.6 |
 
 A line read in the bank of the colour or the depth image costs 7.5 more, a word
-2.9: the drawing has to open its row again too. The lines are chosen to be inside every range above, with 0.63 for this mode (the
+2.4: the drawing has to open its row again too. The lines are chosen to be inside every range above, with 0.63 for this mode (the
 table under "The RSP on the bus") and the VI's share on top. Where the lines of one
 bank are written back, a read finds the row that the write before it opened, which
 is why writing back adds so little there. The 11.9 is close to the 12 cycles that
@@ -325,10 +325,10 @@ short accesses of the CPU cost a drawing with depth no more than one without:
 
 | Drawing, 1-cycle | The CPU reads | Bank | Console, RCP cycles for each | Model |
 |---|---|---|---|---|
-| Colour read, depth compared and updated | a halfword | another | 6.6 to 8.5 | 7.1 |
-| | | the colour's | 11.0 to 13.4 | 13.3 |
+| Colour read, depth compared and updated | a halfword | another | 6.5 to 8.3 | 7.1 |
+| | | the colour's | 10.8 to 13.0 | 13.0 |
 | Colour read, no depth | a word or halfword | another | 5.9 to 7.3 | 6.8 |
-| | | the colour's, a page of the drawing | 12.1 to 13.4 | 12.8 |
+| | | the colour's, a page of the drawing | 12.1 to 13.4 | 12.5 |
 | Depth compared and updated, colour written | a line, its row opened | another | 9.6 | 9.6 |
 | | | the depth's | 13.1 | 13.6 |
 | | | the colour's | 14.1 | 13.6 |
@@ -341,7 +341,7 @@ to NZC3), in Count for a whole drawing; the last is sm64-lightning's lab ROM
 How long the first one drew is **inferred** from what its long list took more than
 its short one, and the ranges of the second use the model's length of its drawing.
 Not met: a read of another page in the colour's bank held the second one up 11,536
-to 13,086 Count, about 5% more than the model has.
+to 13,086 Count, about 8% more than the model has.
 
 What the CPU's figure rests on in each mode:
 

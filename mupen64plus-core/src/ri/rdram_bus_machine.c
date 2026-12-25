@@ -14,12 +14,15 @@ int rdram_bus_wanted = 1;
 static uint32_t held_from_rdp(enum cpu_bus_access kind, uint32_t paddr, const struct rdp_time_registers *drawing)
 {
    const unsigned int bank = RDP_BANK(paddr);
-   const int open = rdram_bus_row_open(&g_dev.ri.bus, paddr) && bank != RDP_BANK(drawing->color_address)
-      && bank != RDP_BANK(drawing->depth_address) && bank != RDP_BANK(g_dev.vi.regs[VI_ORIGIN_REG]);
+   const int shared = bank == RDP_BANK(drawing->color_address) || bank == RDP_BANK(drawing->depth_address);
+   const int open = rdram_bus_row_open(&g_dev.ri.bus, paddr) && !shared && bank != RDP_BANK(g_dev.vi.regs[VI_ORIGIN_REG]);
 
    if (kind == CPU_BUS_LINE_WRITE || kind == CPU_BUS_WRITE)
       return open ? RDRAM_BUS_HELD_WRITE_OPEN : RDRAM_BUS_HELD_WRITE;
-   return (kind == CPU_BUS_ICACHE_FILL ? RDRAM_BUS_HELD_ILINE : RDRAM_BUS_HELD_READ) - (open ? RDRAM_BUS_HELD_ROW : 0);
+   if (kind == CPU_BUS_READ)
+      return RDRAM_BUS_HELD_WORD + (shared ? RDRAM_BUS_HELD_WORD_RDP : 0) - (open ? RDRAM_BUS_HELD_ROW : 0);
+   return (kind == CPU_BUS_ICACHE_FILL ? RDRAM_BUS_HELD_ILINE : RDRAM_BUS_HELD_READ)
+      + (shared ? RDRAM_BUS_HELD_LINE_RDP : 0) - (open ? RDRAM_BUS_HELD_ROW : 0);
 }
 
 static uint32_t machine_bus_wait(enum cpu_bus_access kind, uint32_t paddr, uint32_t bytes, uint32_t ahead)

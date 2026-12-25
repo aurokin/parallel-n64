@@ -270,9 +270,11 @@ An access keeps the bus from the drawing for so many RCP cycles:
 |---|---|---|
 | Instruction line read | 18.8 | 12.8, a **guess**: it saves what the data line does |
 | Data line read | 17.9 | 11.9 |
-| Data line written back | 9.5 | 6.6 |
+| Word read | 16.1, a **guess**: what the row costs a line | 10.1 |
+| Data line written back, and a word written, a **guess** | 9.5 | 6.6 |
 
-These are chosen to be inside every range above, with 0.63 for this mode (the
+A line read in the bank of the colour or the depth image costs 7.5 more, a word
+2.9: the drawing has to open its row again too. The lines are chosen to be inside every range above, with 0.63 for this mode (the
 table under "The RSP on the bus") and the VI's share on top. Where the lines of one
 bank are written back, a read finds the row that the write before it opened, which
 is why writing back adds so little there. The 11.9 is close to the 12 cycles that
@@ -281,15 +283,41 @@ the RSP loses for the CPU's word in an open row, which was measured another way.
 Several figures are close to the edge of their range: a later change to how long
 drawing takes can leave one without being wrong itself.
 
+The drawing loses that times a figure for its mode. For an RSP DMA that is the
+table under "The RSP on the bus", which was measured with rows of 320 bytes. The
+short accesses of the CPU cost a drawing with depth no more than one without:
+
+| Drawing, 1-cycle | The CPU reads | Bank | Console, RCP cycles for each | Model |
+|---|---|---|---|---|
+| Colour read, depth compared and updated | a halfword | another | 6.6 to 8.5 | 7.1 |
+| | | the colour's | 11.0 to 13.4 | 13.3 |
+| Colour read, no depth | a word or halfword | another | 5.9 to 7.3 | 6.8 |
+| | | the colour's, a page of the drawing | 12.1 to 13.4 | 12.8 |
+| Depth compared and updated, colour written | a line, its row opened | another | 9.6 | 9.6 |
+| | | the depth's | 13.1 | 13.6 |
+| | | the colour's | 14.1 | 13.6 |
+
+So the CPU's figure is the table's, but at most 0.63, and 0.54 with depth and no
+colour read. The first two are Accu64's test 1510, parameter 1
+("CPU halfword read placement and cadence" there) and parameters 19 to 21 (NZC1
+to NZC3), in Count for a whole drawing; the last is sm64-lightning's lab ROM
+(revision e1e6ebf, docs/optimization-notes.md, "Per MB"), which gives no range.
+How long the first one drew is **inferred** from what its long list took more than
+its short one, and the ranges of the second use the model's length of its drawing.
+Not met: a read of another page in the colour's bank held the second one up 11,536
+to 13,086 Count, about 5% more than the model has.
+
+Not measured: 2-cycle mode, depth only compared or only updated, Fill, Copy and,
+for one access, loads. That 0.63 is the most there too is a **guess**. In 24 real
+frames of Super Mario 64 sm64-lightning found 8.0 to 9.3 cycles for a miss in a
+bank without the picture and 10.6 to 12.6 in the colour's.
+
 A row counts as open if the CPU's last access to its bank left it so and no RSP DMA
 has used the bank since. In a bank that holds the colour image, the depth image or
 the picture on the screen it never does, since the drawing and the scanout open rows
-of their own there: a **guess**, as the tests keep the CPU's lines away from all
-three. A texture load opens rows in the bank of the texture image too; that is left
-out, as it lasts only as long as the load. The other **guesses**: the
-remaining modes suffer in proportion to that table; a word read costs what the data
-line does, and a word written what the line written back does, with its row open or
-not.
+of their own there. For the picture on the screen that is a **guess**. A texture load opens rows in the bank of the texture image too; that is left
+out, as it lasts only as long as the load. That
+writing costs no more in the drawing's banks is a **guess** too.
 
 ## How long the RSP waits for its DMA
 

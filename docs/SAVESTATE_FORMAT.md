@@ -634,12 +634,12 @@ for a state made with the option loaded with it off while an RSP time slice
 is due, logs why it refuses. Either way it also shows the player a sentence
 on screen. Cores from before the chunk skip it by its length.
 
-## `PRDT` version 2: RDP work in progress
+## `PRDT` version 3: RDP work in progress
 
 Written while RDP time is modelled ([RDP_TIME.md](RDP_TIME.md)), after `PRAT`.
 That is so at N64 speed, and at full speed for the titles of
 `lut_full_speed_rdp_time_id` (ADR-0026, 2026-12-25); content load decides it:
-112 bytes, `"PRDT"`, version 2, payload length 100, all little-endian. Six `u32`
+124 bytes, `"PRDT"`, version 3, payload length 112, all little-endian. Six `u32`
 command words the cost of later commands depends on: both words of the last
 Set Other Modes and Set Scissor, and the first word of the last Set Color Image
 and Set Texture Image. Then a `u32` cost not yet turned into time, in 1/256 RCP
@@ -652,6 +652,8 @@ cycles not yet in `DPC_TMEM_BUSY`; two `u32`, the addresses of the colour and th
 `u64`, the cost of the work since the RDP last idled and how much longer it
 would take with the bus taken all that time, both in 1/256 RCP cycles; and two
 `u32`, the second of these for the cost not yet turned into time, and the delay
-below one cycle not yet added. Version 1 loads with these zero: the work in
-progress then ends when it did. A state without the chunk loads with no work in progress. A core
+below one cycle not yet added. Version 3 adds a `u64` and a `u32`, the same as the
+second `u64` and the first `u32` of version 2 if it is the CPU that takes the bus,
+a short access at a time. An older version loads with what it lacks zero: the
+work in progress then ends when it did, in version 2 unless the RSP takes the bus. A state without the chunk loads with no work in progress. A core
 with RDP time off skips it and delivers a queued DP event at its Count.

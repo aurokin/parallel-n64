@@ -60,6 +60,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Opposite directions on the D-pad**: left and right together, or up and down
   together, now give neither. A real D-pad cannot press both; a keyboard could.
 - **Monster Truck Madness 64**: letters no longer have a stray line at their left.
+- **Pokémon Puzzle League**: with the CXD4 RSP at full speed, the opening movie no
+  longer gets extra frames.
 - **RetroArch's Run-Ahead in Second Instance Mode** no longer crashes RetroArch when
   you close it. ParaLLEish works with one instance only: RetroArch says so and
   goes on with that.

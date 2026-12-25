@@ -50,8 +50,13 @@ def still_fields(record: dict[str, Any]) -> int:
     return record["pictures"]["fields"] - record["pictures"]["last"]
 
 
+def longest_still(record: dict[str, Any]) -> int:
+    """The longest time without a new picture, counting a pause that the end of the run cut short."""
+    return max(still_fields(record), record["pictures"]["longest"])
+
+
 def stands_still(record: dict[str, Any]) -> bool:
-    return max(still_fields(record), record["pictures"]["longest"]) >= STILL_FIELDS
+    return longest_still(record) >= STILL_FIELDS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -88,13 +93,13 @@ def main(argv: list[str] | None = None) -> int:
             elif at_end and (not pictures["count"] or other["last"] >= pictures["last"] + LONGER_FIELDS):
                 stopped += 1
                 line = f"stopped earlier: {line}; the reference after field {other['last']}"
-            elif pictures["longest"] >= max(STILL_FIELDS, other["longest"] + LONGER_FIELDS):
+            elif pictures["longest"] >= max(STILL_FIELDS, longest_still(reference[key]) + LONGER_FIELDS):
                 stopped += 1
-                line = f"paused longer: {line}; the reference for at most {other['longest']}"
+                line = f"paused longer: {line}; the reference for at most {longest_still(reference[key])}"
             elif at_end:
                 line = f"both wait: {line}; the reference stands still from field {other['last']}"
             else:
-                line = f"both pause: {line}; the reference for {other['longest']}"
+                line = f"both pause: {line}; the reference for {longest_still(reference[key])}"
         print(line)
     for record in sorted(uncounted, key=lambda record: record["rom"]["name"]):
         print(f"no picture count: {record['rom']['name']}: {record['verdict']}")

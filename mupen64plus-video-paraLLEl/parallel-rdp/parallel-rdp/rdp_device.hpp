@@ -242,6 +242,8 @@ public:
 	// VideoInterface::hold_scanout_memory and release_scanout_memory.
 	void hold_scanout_memory(unsigned offset, unsigned length) { vi.hold_scanout_memory(offset, length); }
 	void release_scanout_memory() { vi.release_scanout_memory(); }
+	// VideoInterface::set_scanout_ordered.
+	void set_scanout_ordered(bool enable) { vi.set_scanout_ordered(enable); }
 	void scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height, const ScanoutOptions &opts = {});
 	void scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
 

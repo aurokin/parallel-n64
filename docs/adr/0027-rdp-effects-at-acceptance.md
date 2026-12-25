@@ -83,6 +83,12 @@ MI.DP when it consumes Sync Full.
    keeps vertex data in the row behind a small image that its scissor
    includes, and waited there every frame.) And the block JIT stays inline in
    a routed bank when the access's 4 KiB page carries no conflicting mark.
+   *Amendment (2026-12-25):* at full speed the checks are off again and Sync
+   Full waits for the GPU. `PARALLEL_N64_RDRAM_GUARD=1` (development) turns
+   them on. Two things are open before they can be the default there: long
+   pictures at 4x that have not been traced to a cause, and a texture pack
+   switched on during a game, which the checks refuse because keying would
+   have to move to the emulation thread. With the time slice they stay on.
 7. **Direction.** Texture-load source bytes are to be captured on the
    emulation thread at acceptance, so that only RDP output needs marking.
    A load whose source is RDP output still in flight keeps the GPU-ordered

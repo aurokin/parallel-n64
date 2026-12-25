@@ -3,8 +3,9 @@
  * The renderer accepts RDP commands on the emulation thread, inside the
  * DPC_END write that delivers them, but its worker thread and the host GPU
  * read and write RDRAM for those commands later, at a time that depends on
- * the host. The CPU keeps running meanwhile: past the last SyncFull always,
- * and with the RSP time slice also between the commands of one task. An
+ * the host. The CPU keeps running meanwhile: past the last SyncFull while the
+ * guard is on, and with the RSP time slice also between the commands of one
+ * task. (With the guard off SyncFull waits for the renderer.) An
  * unordered access could then land before or after the GPU's, and the emulated
  * result would depend on host timing.
  *

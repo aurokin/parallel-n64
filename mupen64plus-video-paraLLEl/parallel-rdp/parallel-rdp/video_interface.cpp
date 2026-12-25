@@ -459,8 +459,9 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const uint32_t *vi_regs, co
 		// What was recorded for the upscaled copy still has to run, and it reads
 		// RDRAM: later timeline values wait for it as they do below.
 		Vulkan::Fence fence;
-		device->submit(async_cmd, &fence);
-		renderer->order_timeline_after(std::move(fence));
+		device->submit(async_cmd, scanout_ordered ? &fence : nullptr);
+		if (scanout_ordered)
+			renderer->order_timeline_after(std::move(fence));
 		return {};
 	}
 	vram_image->set_layout(Vulkan::Layout::General);
@@ -530,8 +531,9 @@ Vulkan::ImageHandle VideoInterface::vram_fetch_stage(const uint32_t *vi_regs, co
 	// Timeline values signalled from now on also wait for this read of RDRAM.
 	Vulkan::Semaphore sem;
 	Vulkan::Fence fence;
-	device->submit(async_cmd, &fence, 1, &sem);
-	renderer->order_timeline_after(std::move(fence));
+	device->submit(async_cmd, scanout_ordered ? &fence : nullptr, 1, &sem);
+	if (scanout_ordered)
+		renderer->order_timeline_after(std::move(fence));
 	device->add_wait_semaphore(Vulkan::CommandBuffer::Type::Generic, std::move(sem),
 	                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, true);
 

@@ -1411,17 +1411,18 @@ bool retro_load_game(const struct retro_game_info *game)
    apply_cpu_time_switch(apply_machine_time_switches());
    {
       /* The guard lets the CPU run one SyncFull ahead of the GPU. The time
-       * slice needs it. PARALLEL_N64_RDRAM_GUARD=0 turns it off otherwise
-       * (development): SyncFull then waits for the renderer. */
+       * slice needs it. Without the slice SyncFull waits for the renderer,
+       * unless PARALLEL_N64_RDRAM_GUARD=1 (development) turns the guard on. */
       const char *guard = getenv("PARALLEL_N64_RDRAM_GUARD");
-      const bool on = g_dev.sp.timeslice || !guard || !*guard || strtol(guard, NULL, 0) > 0;
+      const bool asked = guard && strtol(guard, NULL, 0) > 0;
+      const bool on = g_dev.sp.timeslice || asked;
 
       rdram_guard_set_inside_tasks(g_dev.sp.timeslice);
       rdram_guard_set_enabled(on);
       if (log_cb)
-         log_cb(RETRO_LOG_INFO, on ?
-               "RDRAM guard: on, the CPU runs up to one SyncFull ahead of the renderer.\n" :
-               "RDRAM guard (development switch): off, SyncFull waits for the renderer.\n");
+         log_cb(RETRO_LOG_INFO, "RDRAM guard%s: %s.\n",
+               on && !g_dev.sp.timeslice ? " (development switch)" : "",
+               on ? "on, the CPU runs up to one SyncFull ahead of the renderer" : "off, SyncFull waits for the renderer");
    }
    memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
    attach_renderer_state(true);

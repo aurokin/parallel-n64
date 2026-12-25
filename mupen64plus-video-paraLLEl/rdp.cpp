@@ -1103,7 +1103,9 @@ void complete_frame()
 			vi_aa, vi_scale, dither_filter, divot_filter, gamma_dither, interlacing, downscaling_steps, overscan);
 	// The GPU reads the scanned-out image after this returns. Later RDRAM
 	// writers wait for it as they do for a command's input, which also tells
-	// the VI that a repeated frame's memory is unchanged.
+	// the VI that a repeated frame's memory is unchanged. Without the guard
+	// nothing waits for the scanout, and SyncFull must not start to.
+	frontend->set_scanout_ordered(rdram_guard_enabled());
 	if (rdram_guard_enabled())
 	{
 		unsigned offset = 0, length = 0;

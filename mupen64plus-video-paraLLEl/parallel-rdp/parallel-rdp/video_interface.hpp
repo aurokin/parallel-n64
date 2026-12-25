@@ -150,6 +150,10 @@ public:
 	// frame, an exported image, the debug channel, or when RDRAM is not
 	// host-coherent. scanout() says how the range is proven unchanged.
 	void set_scanout_reuse(bool enable);
+	// Whether timeline values signalled after a scanout wait for its read of
+	// RDRAM (the default). A caller that never let RDRAM writers wait for a
+	// scanout turns it off, so its waits do not grow by the scanout.
+	void set_scanout_ordered(bool enable) { scanout_ordered = enable; }
 	struct ReuseStatistics
 	{
 		uint64_t reused = 0;      // scanouts that returned the previous image
@@ -275,6 +279,7 @@ private:
 	};
 	ScanoutReuse reuse;
 	ReuseStatistics reuse_stats;
+	bool scanout_ordered = true;
 	uint64_t held_begin = 0, held_end = 0; // the next scanout's promise; empty if none
 	// Drawn scanouts left that copy their range. Copying costs a pass over the
 	// range on every drawn scanout, which a title that never repeats a frame

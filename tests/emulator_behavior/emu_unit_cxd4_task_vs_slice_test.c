@@ -15,7 +15,8 @@
 #include "plugin/plugin.h"
 #include "rsp/rsp_state.h"
 
-enum { CASES = 400, LENGTH = 200, HALTED = 1, SP_STATUS = 4, SP_PC = 8, REGISTERS = 18 };
+enum { CASES = 400, LENGTH = 400, HALTED = 1, SP_STATUS = 4, SP_PC = 8, REGISTERS = 18,
+    TARGETS = 6, FIRST_TARGET = 25 };
 
 /* rsp_state.c and rsp.c name them. */
 rsp_plugin_functions rsp;
@@ -42,36 +43,49 @@ static uint32_t next(uint32_t below)
     return (seed >> 8) % below;
 }
 
-static int is_branch(uint32_t word)
+/* Registers FIRST_TARGET to 30 hold the addresses JR and JALR go to, spread
+ * over the program. No instruction writes them. */
+static uint32_t target(uint32_t which) { return (which + 1) * LENGTH / TARGETS; }
+
+static uint32_t scalar(void)
 {
-    const uint32_t op = word >> 26;
-    return op >= 1 && op <= 7;
+    const uint32_t r = next(FIRST_TARGET + 1);
+    return r == FIRST_TARGET ? 31 : r;
 }
 
 /* One instruction of any kind that does not end the task. The DMAs move 8 bytes
- * each and start at address 0, so LENGTH of them stay inside DMEM and rdram. */
-static uint32_t instruction(uint32_t at, int may_branch)
+ * each and start at address 0, so LENGTH of them stay inside DMEM and rdram.
+ * Branches may follow each other, so some are in a delay slot. All go to beyond
+ * their own delay slot, so every program ends. */
+static uint32_t instruction(uint32_t at)
 {
     static const uint8_t special[] = { 0, 2, 3, 4, 6, 7, 32, 33, 34, 35, 36, 37, 38, 39, 42, 43 };
     static const uint8_t memory[] = { 32, 33, 35, 36, 37, 39, 40, 41, 43 };
     static const uint8_t vector[] = { 0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 17, 19, 20, 21, 29,
         32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 53, 54, 55 };
-    const uint32_t rs = next(32) << 21, rt = next(32) << 16, rd = next(32) << 11, any = next(0x10000);
+    const uint32_t rs = scalar() << 21, rt = scalar() << 16, rd = scalar() << 11, any = next(0x10000);
+    const uint32_t vt = next(32) << 16, vd = next(32) << 11;
+    uint32_t i;
 
-    switch (next(may_branch ? 10 : 7)) {
+    switch (next(11)) {
     case 0: return rs | rt | rd | next(32) << 6 | special[next(sizeof special)];
     case 1: return (8 + next(8)) << 26 | rs | rt | any; /* ADDI to LUI */
     case 2: return (uint32_t)memory[next(sizeof memory)] << 26 | rs | rt | any;
-    case 3: return (next(2) ? 50u : 58u) << 26 | rs | rt | next(12) << 11 | next(0x800); /* LWC2, SWC2 */
-    case 4: return 18u << 26 | next(4) * 2 << 21 | rt | rd | next(16) << 7;             /* MFC2, CFC2, MTC2, CTC2 */
-    case 5: return 18u << 26 | 1u << 25 | next(16) << 21 | rt | rd | next(32) << 6 | vector[next(sizeof vector)];
+    case 3: return (next(2) ? 50u : 58u) << 26 | rs | vt | next(12) << 11 | next(0x800); /* LWC2, SWC2 */
+    case 4: return 18u << 26 | next(4) * 2 << 21 | rt | vd | next(16) << 7;             /* MFC2, CFC2, MTC2, CTC2 */
+    case 5: return 18u << 26 | 1u << 25 | next(16) << 21 | vt | vd | next(32) << 6 | vector[next(sizeof vector)];
     case 6:
         if (next(2))
             return 16u << 26 | rt;                             /* MFC0 SP_MEM_ADDR */
         return 16u << 26 | 4u << 21 | (2 + next(2)) << 11;     /* MTC0 r0, SP_RD_LEN or SP_WR_LEN */
     case 7: return (4 + next(4)) << 26 | rs | rt | (1 + next(6));                        /* BEQ to BGTZ, forward */
     case 8: return 1u << 26 | rs | (next(2) | next(2) << 4) << 16 | (1 + next(6));       /* BLTZ, BGEZ and their AL forms */
-    default: return (2 + next(2)) << 26 | (at + 2 + next(6));                            /* J, JAL, forward */
+    case 9: return (2 + next(2)) << 26 | (at + 2 + next(6));                             /* J, JAL, forward */
+    default:
+        for (i = 0; i < TARGETS - 1 && target(i) < at + 2; i++) { }
+        if (target(i) < at + 2)
+            return 0;
+        return (FIRST_TARGET + i) << 21 | (next(2) ? rd | 9 : 8);                        /* JALR, JR */
     }
 }
 
@@ -137,12 +151,14 @@ int main(void)
         rsp_state_power_on(&start);
         for (i = 1; i < 32; i++)
             start.sr[i] = next(0x10000) << 16 | next(0x10000);
+        for (i = 0; i < TARGETS; i++)
+            start.sr[FIRST_TARGET + i] = target(i) * 4;
         for (i = 0; i < 0x1000 / 4; i++) {
             memory[i] = next(0x10000) << 16 | next(0x10000);
             program[i] = 13; /* BREAK */
         }
         for (i = 0; i < LENGTH; i++)
-            program[i] = instruction(i, i > 0 && !is_branch(program[i - 1]));
+            program[i] = instruction(i);
         run(memory, &start, 0, &task);
         run(memory, &start, 1 + n % 13, &sliced);
         if (!(task.registers[SP_STATUS] & HALTED) || !same(&task, &sliced)) {

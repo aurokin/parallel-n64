@@ -27,6 +27,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
+| [San Francisco Rush (Europe) crashes when two players press Start together](#san-francisco-rush-europe-crashes-when-two-players-press-start-together) | Open, December 25, 2026; probably the game's own bug, not checked on a console. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -504,6 +505,22 @@ texture rectangle.
 A console that runs one of the 44 ROMs from the commit in the manifest settles
 it: the texture shows, or the screen stays empty. If it stays empty, the
 condition in `combiner_uses_lod_frac()` (`rdp_renderer.cpp`) goes back.
+
+### San Francisco Rush (Europe) crashes when two players press Start together
+
+Status: open, December 25, 2026; probably the game's own bug, not checked on a
+console.
+
+On the screen for choosing players, the game draws no new picture once both
+players press Start in the same field. With the two presses 10 or 20 fields
+apart it goes on.
+
+The game's thread reads the pointer to the second player's data while it is
+still zero (the load at `800ae5e0`, address 1), and dies of the TLB miss. This
+is the same in the pure interpreter, the cached interpreter and the block JIT,
+at full speed and at N64 speed, with and without a Memory Pak. The USA release goes
+on when both press Start in the same field there. It is probably the European
+release's own bug. It was not checked on a console, and nothing is changed for it.
 
 ## Resolved
 

@@ -34,6 +34,7 @@ uint32_t skip_jump, next_interrupt, last_addr;
 unsigned int count_per_op = 2, r4300emu = CORE_INTERPRETER;
 int stop, reset_hard_job, g_gs_vi_counter;
 tlb tlb_e[32];
+uint32_t tlb_LUT_r[0x100000];
 
 static struct precomp_instr current;
 static unsigned exceptions, runs;
@@ -55,6 +56,8 @@ void DebugMessage(int level, const char *message, ...)
 void cp0_update_count(void) {}
 uint32_t *r4300_cp0_regs(void) { return g_cp0_regs; }
 uint32_t *r4300_pc(void) { return &current.addr; }
+/* The real one raises the refill exception for a page without a TLB entry. Here every use counts as one. */
+uint32_t virtual_to_physical_address(struct r4300_core *r4300, uint32_t address, int w) { (void)r4300; (void)address; (void)w; ++exceptions; return 0; }
 void interrupt_exception(void) { ++exceptions; g_cp0_regs[CP0_STATUS_REG] |= CP0_STATUS_EXL; }
 void generic_jump_to(uint32_t address) { current.addr = address; }
 void invalidate_r4300_cached_code(uint32_t address, size_t size) { (void)address; (void)size; }
@@ -88,7 +91,9 @@ static unsigned int CALL run_task(unsigned int cycles)
         return RSP_TASK_SPENT;
     /* Microcode may reuse the task descriptor in DMEM before returning. */
     sp->mem[0xfc0 / 4] = 0xdeadbeef;
-    if (full_sync)
+    if (full_sync && g_dev.dp.device_time)
+        rdp_time_sync_full();
+    else if (full_sync)
         g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
     if (task == HALT_ONLY || task == SELF_HALT_IRQ)
         sp->regs[SP_STATUS_REG] |= SP_STATUS_HALT;
@@ -308,6 +313,48 @@ static void test_endless_task_leaves_the_cpu_running(void)
     assert(g_dev.r4300.mi.regs[MI_INTR_REG] == MI_INTR_SP);
 }
 
+/* The RSP may only be ahead of its grants while the CPU can't be fetching code
+ * from SP memory: not from there, and not with the dynarec, which reads it
+ * without a sync. To ask must not raise an exception when the PC is on a page
+ * without a TLB entry. */
+static unsigned ahead_runs;
+static void run_slice_ahead(unsigned budget) { ++ahead_runs; (void)budget; }
+static void test_rsp_is_not_ahead_of_code_in_sp_memory(void)
+{
+    static const struct { uint32_t pc; unsigned emu, ahead; } cases[] = {
+        { 0x80001000, CORE_INTERPRETER, 1 },
+        { 0x80001000, CORE_PURE_INTERPRETER, 1 },
+        { 0x80001000, CORE_DYNAREC, 0 },
+        { 0xa4000040, CORE_INTERPRETER, 0 },
+        { 0x84001ffc, CORE_INTERPRETER, 0 },
+        { 0xa4040010, CORE_INTERPRETER, 1 },
+        { 0x00002008, CORE_INTERPRETER, 1 }, /* no entry */
+        { 0x7f000008, CORE_INTERPRETER, 1 }, /* RDRAM */
+        { 0xc0001008, CORE_INTERPRETER, 0 }, /* SP memory */
+    };
+    const unsigned emu = r4300emu;
+
+    tlb_LUT_r[0x7f000] = 0x80200fff;
+    tlb_LUT_r[0xc0001] = 0x84001fff;
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i)
+    {
+        reset();
+        task = INCOMPLETE;
+        g_dev.sp.timeslice = 1;
+        rsp.runSliceAhead = run_slice_ahead;
+        write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+        ahead_runs = 0;
+        current.addr = cases[i].pc;
+        r4300emu = cases[i].emu;
+        g_cp0_regs[CP0_COUNT_REG] = get_event(RSP_SLICE_INT);
+        gen_interrupt();
+        assert(ahead_runs == cases[i].ahead && runs == !cases[i].ahead && !exceptions);
+    }
+    tlb_LUT_r[0x7f000] = tlb_LUT_r[0xc0001] = 0;
+    r4300emu = emu;
+    rsp.runSliceAhead = NULL;
+}
+
 static int dp_raised(void) { return (g_dev.r4300.mi.regs[MI_INTR_REG] & MI_INTR_DP) != 0; }
 
 static void fire(int type)
@@ -323,6 +370,33 @@ static void start_graphics(int timeslice, uint32_t flags)
     g_dev.sp.mem[0xfc0 / 4] = 1;
     g_dev.sp.mem[0xfc4 / 4] = flags;
     write_rsp_regs(&g_dev.sp, 0x10, 0x125, UINT32_MAX);
+}
+
+/* With RDP time and no slice, a graphics task starts while the last picture's
+ * DP interrupt still waits for the CPU. That interrupt stays up, and a Sync
+ * Full in the new task gets one of its own. */
+static void check_unacknowledged_dp_interrupt(void)
+{
+    for (int floor = 0; floor < 2; ++floor)
+        for (int sync = 0; sync < 2; ++sync) {
+            reset();
+            ROM_PARAMS.rdp_field_floor = floor;
+            g_dev.dp.device_time = 1;
+            full_sync = sync;
+            g_dev.r4300.mi.regs[MI_INTR_REG] |= MI_INTR_DP;
+            start_graphics(0, 0);
+            assert(runs == 1 && dp_raised());
+            assert(has_interrupt_event(DP_INT) == sync);
+            assert(has_interrupt_event(RDP_FLOOR_INT) == (floor && !sync));
+            if (!sync)
+                continue;
+            assert(get_event(DP_INT) == 100 + (floor ? FIELD : 0));
+            g_dev.r4300.mi.regs[MI_INTR_REG] &= ~MI_INTR_DP; /* the CPU takes the first */
+            while (get_next_event_type() != DP_INT)
+                remove_event(get_next_event_type());
+            fire(DP_INT);
+            assert(dp_raised() && !has_interrupt_event(DP_INT));
+        }
 }
 
 /* When a graphics task's DP interrupt comes, with and without the title-wide
@@ -401,6 +475,7 @@ static void check_field_floor(void)
 int main(void)
 {
     check_field_floor();
+    check_unacknowledged_dp_interrupt();
 
     reset();
     assert(!has_interrupt_event(PI_INT));
@@ -709,5 +784,6 @@ int main(void)
     test_task_on_the_clock_skips_the_failed_console_trap();
     test_boot_wait_ends_with_a_console_count();
     test_resumed_task_keeps_the_microcode_it_switched_to();
+    test_rsp_is_not_ahead_of_code_in_sp_memory();
     return 0;
 }

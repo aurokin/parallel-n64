@@ -108,7 +108,8 @@ enum
    BJIT_INLINE_UNALIGNED = 1 << 12, /* LWL LWR LDL LDR SWL SWR SDL SDR */
    BJIT_INLINE_MAPPED = 1 << 13,  /* loads and stores through a present TLB entry */
    BJIT_INLINE_COST   = 1 << 14,  /* the cost model's cycles; needs BJIT_INLINE_TAIL */
-   BJIT_INLINE_ALL    = 0x7FFF
+   BJIT_INLINE_COP0   = 1 << 15,  /* MFC0 of a register that just sits there; CACHE at full speed */
+   BJIT_INLINE_ALL    = 0xFFFF
 };
 
 struct bjit_config
@@ -125,7 +126,7 @@ struct bjit_stats
    uint64_t blocks_run;           /* entered from the dispatcher; chained entries are not counted */
    uint64_t blocks_invalidated;
    uint64_t interpreter_steps;    /* instructions run outside any block */
-   uint64_t interpreter_steps_rdram; /* those of them at a kseg address in RDRAM */
+   uint64_t interpreter_steps_rdram; /* those of them at a kseg address in RDRAM, while nothing is watched and no watch exception waits */
    uint64_t verify_failures;      /* a block's source had changed unreported */
    uint64_t native_failures;      /* blocks the backend could not compile */
 };

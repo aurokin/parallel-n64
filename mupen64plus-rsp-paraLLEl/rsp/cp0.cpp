@@ -24,10 +24,23 @@ extern "C"
 	void log_rsp_mem_parallel(void);
 #endif
 
+	// What a DMA under way sets in SP_STATUS, DMA_FULL or DMA_BUSY. The
+	// registers' memory never holds these bits.
+	uint32_t RSP_DMA_BITS(RSP::CPUState *rsp, unsigned rd)
+	{
+		const uint32_t dma = rsp->dma_status(int32_t(rsp->granted - rsp->remaining));
+		return rd == CP0_REGISTER_SP_STATUS ? dma :
+		       (dma & (rd == CP0_REGISTER_DMA_BUSY ? SP_STATUS_DMA_BUSY : SP_STATUS_DMA_FULL)) != 0;
+	}
+
 	int RSP_MFC0(RSP::CPUState *rsp, unsigned rt, unsigned rd)
 	{
 		rd &= 15;
 		uint32_t res = *rsp->cp0.cr[rd];
+#ifdef PARALLEL_INTEGRATION
+		if (rd >= CP0_REGISTER_SP_STATUS && rd <= CP0_REGISTER_DMA_BUSY && rsp->budgeted && rsp->dma_pending)
+			res |= RSP_DMA_BITS(rsp, rd);
+#endif
 		if (rt)
 			rsp->sr[rt] = res;
 
@@ -147,8 +160,17 @@ extern "C"
 			rsp->remaining -= count * (length / 8 + 8);
 	}
 
+	static void rsp_dma_start(RSP::CPUState *rsp)
+	{
+		if (!rsp->budgeted || !rsp->before_dma)
+			return;
+		rsp->before_dma(int32_t(rsp->granted - rsp->remaining));
+		rsp->dma_pending = true;
+	}
+
 	static int rsp_dma_read(RSP::CPUState *rsp)
 	{
+		rsp_dma_start(rsp);
 		uint32_t length_reg = *rsp->cp0.cr[CP0_REGISTER_DMA_READ_LENGTH];
 		uint32_t length = ((length_reg & 0xFFF) | 7) + 1;
 		uint32_t skip = (length_reg >> 20) & 0xFF8;
@@ -204,6 +226,7 @@ extern "C"
 
 	static void rsp_dma_write(RSP::CPUState *rsp)
 	{
+		rsp_dma_start(rsp);
 		uint32_t length_reg = *rsp->cp0.cr[CP0_REGISTER_DMA_WRITE_LENGTH];
 		uint32_t length = ((length_reg & 0xFFF) | 7) + 1;
 		uint32_t skip = (length_reg >> 20) & 0xFF8;

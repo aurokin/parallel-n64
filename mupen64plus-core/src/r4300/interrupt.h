@@ -55,6 +55,15 @@ const struct scheduler *interrupt_queue(void);
 
 void raise_maskable_interrupt(uint32_t cause);
 
+/* For a device's register write. The engines look for an interrupt only at a
+ * branch, so one that was raised some instructions ago can still be waiting
+ * when a store runs, though a console's CPU would have taken it before. Where
+ * the store destroys what the handler has to read, the device calls this
+ * first: nonzero means the CPU has now taken the interrupt, with EPC at the
+ * store, and the write must not happen. Always 0 with new_dynarec, whose PC is
+ * not known here. */
+int take_interrupt_before_store(void);
+
 /* What a CPU engine owes the clock. It adds the Count ticks of what it has
  * run to the COP0 Count word before anything can read Count or schedule an
  * event (cp0_update_count, or its own cycle counter written back), and calls

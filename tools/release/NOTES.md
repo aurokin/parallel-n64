@@ -23,12 +23,20 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   the end of its cartridge there and each such load took 11 seconds. Of 874 game files
   we ran, only Nagano Winter Olympics '98 (USA, Europe, and Japan's Hyper Olympics in
   Nagano 64) does the same, once a run.
+- **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
+  no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
+  about as many as at N64 speed.
 - **Homebrew made with libdragon** no longer freezes at full speed when it starts a
   transfer from the cartridge right after writing to the cartridge. We saw this only
   in libdragon's own test program, never in a game.
 - **Sound** is clearer: high tones are dulled much less. It also reaches RetroArch
   more evenly, and loading a state no longer makes a click.
 - **Stunt Racer 64** no longer swaps left and right for a moment now and then.
+- **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (USA) now
+  play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
+- **N64 speed** is closer to the console: the processor's instructions and memory accesses
+  and reading the controllers now take about as long as on the console. Busy scenes can
+  run slower for it, as they did there.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
@@ -113,7 +121,8 @@ seconds of game time, with the same few button presses for all. That shows
 whether a title starts and keeps going, not whether it can be played through.
 395 ran on without a sign of failure, the same ones as in 0.2.0; eight of them
 were run again with a Controller Pak, because without one they wait at a prompt.
-Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The rest:
+Of the other 14, Top Gear Rally 2 (USA) and Jangou Simulation Mahjong Dou 64 no longer
+stop in this version. The rest:
 
 - **NBA in the Zone '98**, **Beetle Adventure Racing!** (USA and Japan),
   **Destruction Derby 64**, **64 Oozumou 2**, **Space Invaders**, **Midway's
@@ -125,13 +134,6 @@ Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The res
 - **Wide-Boy64 AGB** and **Wide-Boy64 CGB** are adapters for handheld hardware,
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
-- **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
-  and stays black. This happens at full speed when you start without a Controller Pak
-  and keep the suggested name, because a picture is drawn sooner than on a console
-  and the game then crashes. Plug in a Controller Pak, or set **Game Speed** to N64
-  speed.
-
-The last one does the same in 0.2.0.
 
 New in this version: we also ran the 409 titles for about 80 seconds each at N64
 speed. None stopped there that did not also stop in 0.2.0.

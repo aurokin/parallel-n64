@@ -52,6 +52,7 @@
 
 unsigned int r4300emu = 0;
 unsigned int count_per_op = COUNT_PER_OP_DEFAULT;
+unsigned int count_shift, count_rest;
 unsigned int llbit;
 uint64_t cop2_latch;
 /* ARM dynarecs define these globals in their assembly linkage block. */

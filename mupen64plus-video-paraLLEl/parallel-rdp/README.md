@@ -85,6 +85,11 @@ Measures RDP rendering time spent on GPU using Vulkan timestamps.
 At end of a run, reports average time spent per render pass,
 and how many render passes are flushed per frame.
 
+### `PARALLEL_RDP_TEST_DELAY_US=N`
+
+For tests. Holds back each batch of work and each completion signal by a random 0 to N microseconds.
+Emulated state and pictures must not change with it.
+
 ### `PARALLEL_RDP_SUBGROUP=0`
 
 Force-disables use of Vulkan subgroup operations,

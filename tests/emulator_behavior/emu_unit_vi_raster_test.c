@@ -228,6 +228,39 @@ static void cut_fields(void)
     }
 }
 
+/* vi_line_start() remembers a line; the answer has to be the one it works out
+ * without that, after any mix of times, events and register writes. */
+static void line_starts(uint32_t v_sync, uint32_t v_intr)
+{
+    static const uint32_t h_sync[] = { 3093, 3000, 0x150000 | 3093 }, v_syncs[] = { 525, 524, 300 };
+    enum { LINE = 3094 };
+    uint32_t r = 1;
+    unsigned i;
+
+    ntsc(v_sync, v_intr);
+    run_to(at(100 * LINE) + 7);
+    assert(vi_line_start(&vi, now) == at(100 * LINE) && vi_line_start(&vi, at(101 * LINE) - 1) == at(100 * LINE));
+    assert(vi_line_start(&vi, at(101 * LINE)) == at(101 * LINE) && vi_line_start(&vi, now) == at(100 * LINE));
+    for (i = 0; i < 200000; ++i)
+    {
+        struct vi_controller fresh;
+        mclock_t when;
+        r = r * 1664525 + 1013904223;
+        run_to(now + (r >> 8) % 3000);
+        if (i % 977 == 0)
+            write_reg(VI_H_SYNC_REG, h_sync[(r >> 20) % 3]);
+        if (i % 1361 == 0)
+            write_reg(VI_V_SYNC_REG, v_syncs[(r >> 20) % 3]);
+        if (i % 5003 == 0)
+            write_reg(VI_STATUS_REG, (r >> 20) % 4);
+        when = now + (r >> 24) * 8;
+        fresh = vi;
+        fresh.line_until = 0;
+        assert(vi_line_start(&vi, when) == vi_line_start(&fresh, when));
+        assert(vi_line_start(&vi, when) == vi_line_start(&fresh, when));
+    }
+}
+
 int main(void)
 {
     enum { LINE = 3094, FIELD = 263 * LINE };
@@ -246,6 +279,9 @@ int main(void)
     assert(frames == 699);
     run_to(at(700 * (uint64_t)FIELD));
     assert(frames == 700);
+
+    line_starts(525, 2);
+    line_starts(524, 2);
 
     /* V_CURRENT is the half-line the raster is on, read without moving it. */
     ntsc(525, 2);

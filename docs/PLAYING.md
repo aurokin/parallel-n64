@@ -9,12 +9,16 @@ texture packs.
 most of the console's slowdown, and **N64 speed**, which brings much of it back
 with the load times.
 
-- These take about the time they took on the console: cartridge transfers (PI),
-  the graphics and audio processor's run time and stalls (RSP) and the length
-  of a video field (VI). Drawing time (RDP) is an estimate.
-- Not timed yet: what each CPU instruction and memory access really costs (every
-  instruction counts as the same time), the controllers (SI) and audio output
-  (AI). These use simple fixed or calculated times.
+A few games would play too fast at full speed, or stop. For them drawing takes
+its time there too.
+
+At N64 speed:
+
+- These take about the time they took on the console: the CPU's instructions,
+  caches and memory accesses, cartridge transfers (PI), reading the controllers
+  and EEPROM saves (SI), the graphics and audio processor's run time and stalls
+  (RSP) and the length of a video field (VI). Drawing time (RDP) is an estimate.
+- Not timed yet: audio output (AI). It uses a simple calculated time.
 
 ## Transfer Pak
 

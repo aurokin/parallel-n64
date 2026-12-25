@@ -163,6 +163,12 @@ private:
 	std::vector<ChargeHead> *const heads;
 	// Stall timing: whether a straight run begins at the instruction.
 	bool head[MAX_REGION] = {};
+	// Stall timing: reads of the DMA bits, which end a run.
+	bool clock_read[MAX_REGION] = {};
+	// Heads whose run the code that falls into them has paid for.
+	bool paid[MAX_REGION] = {};
+	// Heads at a delay slot that also pay for the run at the branch target.
+	bool pays_target[MAX_REGION] = {};
 
 	// Region.
 	uint32_t words[MAX_REGION];
@@ -178,6 +184,8 @@ private:
 	UnitMask live_in[MAX_REGION] = {};
 	UnitMask live_out[MAX_REGION] = {};
 	Label labels[MAX_REGION];
+	// Behind the charge of a head: where a path goes on that has paid.
+	Label landing[MAX_REGION];
 
 	// Emission state.
 	Gp st;
@@ -230,6 +238,9 @@ private:
 	bool is_local(const Info &branch) const;
 	void analyze();
 	void find_heads();
+	void link_heads();
+	ChargeHead *head_at(unsigned i) const;
+	UnitMask live_at(unsigned i) const;
 
 	// Control flow and exits (rsp_jit.cpp).
 	void emit_instruction(unsigned i);
@@ -241,6 +252,7 @@ private:
 	void emit_pending_branch(const Info &last);
 	void emit_budget_check(unsigned i);
 	void emit_charge_head(unsigned i);
+	void emit_charge(const ChargeHead &h, const Info &last, const Label &stop);
 	void emit_resume_entry();
 	SyncSet cached_registers() const;
 	void emit_resume_stub(const Label &stub, const Label &resume, const Info &last, const SyncSet &cached);

@@ -146,6 +146,7 @@ void poweron_cp0(void)
    memset(g_cp0_regs, 0, CP0_REGS_COUNT * sizeof(g_cp0_regs[0]));
    /* The value MFC0 of an unimplemented register returns (the last MTC0). */
    cp0_latch = 0;
+   count_rest = 0;
    g_cp0_regs[CP0_RANDOM_REG] = UINT32_C(31);
    g_cp0_regs[CP0_STATUS_REG]= UINT32_C(0x34000000);
    set_fpr_pointers(g_cp0_regs[CP0_STATUS_REG]);
@@ -201,7 +202,7 @@ void cp0_update_count(void)
    if (r4300emu != CORE_DYNAREC)
    {
 #endif
-      g_cp0_regs[CP0_COUNT_REG] += ((PC->addr - last_addr) >> 2) * count_per_op;
+      g_cp0_regs[CP0_COUNT_REG] += count_charge(PC->addr - last_addr);
       last_addr = PC->addr;
 #ifdef NEW_DYNAREC
    }
@@ -217,20 +218,22 @@ static struct
    uint32_t old_wired; /* seen until `start` */
 } random_from;
 
-/* What one instruction and one tick add to random_now(). */
+/* What one instruction and one tick add to random_now(); the tick is half a
+ * Count tick where that is an instruction's charge. */
 static int64_t random_unit(void)
 {
-   return cpu_time_driving ? 1 : mclock_from_count(count_per_op);
+   return cpu_time_driving ? 1 : mclock_from_count(count_per_op) >> count_shift;
 }
 
 static int64_t random_tick(void)
 {
-   return cpu_time_driving ? 1 : MCLOCK_PER_COUNT;
+   return cpu_time_driving ? 1 : MCLOCK_PER_COUNT >> count_shift;
 }
 
 static int64_t random_now(void)
 {
-   return cpu_time_driving ? (int64_t)cpu_time_instructions_passed() : master_clock_now();
+   return cpu_time_driving ? (int64_t)cpu_time_instructions_passed()
+      : master_clock_now() + (int64_t)count_rest * random_tick();
 }
 
 /* Which countdown Random follows at `now`, and how far that has come. */
@@ -281,11 +284,13 @@ uint32_t cp0_random_save(void)
       | (uint32_t)(elapsed % random_unit() / random_tick()) << 8;
    if (left > 0)
       word |= (uint32_t)(left / random_tick()) << 16 | (wired & 63) << 24;
-   return word;
+   return word | count_rest << 30;
 }
 
 void cp0_random_load(uint32_t word)
 {
+   /* Before random_now(), which counts it. No older state has the bit. */
+   count_rest = (word >> 30) & ((1u << count_shift) - 1);
    const int64_t now = random_now(), left = ((word >> 16) & 0xFF) * random_tick();
    const uint32_t wired = (left ? word >> 24 : g_cp0_regs[CP0_WIRED_REG]) & 63;
    uint32_t steps = (31 - word) & 63;

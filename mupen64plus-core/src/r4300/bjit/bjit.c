@@ -32,6 +32,7 @@
 #include "r4300/pure_interp.h"
 #include "r4300/r4300.h"
 #include "r4300/tlb.h"
+#include "ri/rdram_guard.h"
 
 int retro_stop_stepping(void);
 
@@ -97,8 +98,8 @@ static int native;
 /* Blocks report their instructions to the cost model (cpu_time_model.h).
  * Decided when the engine starts; every block is made after that. */
 static int charging;
-/* The two states of kseg0 costed blocks are made for: cached or not
- * (Config.K0). A change drops every block. */
+/* Whether kseg0 is cached (Config.K0). Costed blocks are only made while it
+ * is; a change drops every block. */
 static int kseg0_cached;
 
 /* Whether compiled accesses may go by the TLB's lookup tables. An entry for a
@@ -238,6 +239,11 @@ static uint8_t decode_plain(uint32_t op)
       case 25: kind = BJ_DADDIU; target = RT(op); break;
 
       case 16:
+         /* Random and Count are worked out when they are read, and seven
+          * numbers name no register (read_cop0_register). */
+         if (RS(op) == 0 && (mask & BJIT_INLINE_COP0) && RD(op) != CP0_RANDOM_REG && RD(op) != CP0_COUNT_REG
+               && RD(op) != 7 && !(RD(op) >= 21 && RD(op) <= 25) && RD(op) != 31)
+            return BJ_MFC0;
          /* MFC0 and DMFC0 change nothing a block depends on. Every other COP0
           * instruction can change the mapping or the mode (MTC0 to EntryHi
           * or Status, the TLB writes, ERET) or take an interrupt, so the
@@ -307,6 +313,8 @@ static uint8_t decode_plain(uint32_t op)
       case 41: return (mask & BJIT_INLINE_STORE) ? BJ_SH : BJ_INTERP;
       case 43: return (mask & BJIT_INLINE_STORE) ? BJ_SW : BJ_INTERP;
       case 63: return (mask & BJIT_INLINE_STORE) ? BJ_SD : BJ_INTERP;
+
+      case 47: return (mask & BJIT_INLINE_COP0) && !charging ? BJ_CACHE : BJ_INTERP;
 
       default: return BJ_INTERP;
    }
@@ -588,9 +596,10 @@ static void plan_costs(struct bjit_insn *insns, unsigned count, uint32_t itag)
       if (i == count - 1 && insn->may_store)
          flags |= BJIT_COST_MARK;
       insn->cost_flags = (uint8_t)flags;
-      insn->gpr_load = pipe.gpr_load = op.gpr_load;
-      insn->fpr_load = pipe.fpr_load = op.fpr_load;
-      insn->fpu_result = pipe.fpu_result = op.fpu_result;
+      insn->model = op;
+      pipe.gpr_load = op.gpr_load;
+      pipe.fpr_load = op.fpr_load;
+      pipe.fpu_result = op.fpu_result;
       total += insn->cost;
    }
 }
@@ -755,6 +764,9 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
     * the first word of cartridge code. */
    if (paddr >= CART_BASE && available > g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE))
       available = (unsigned)(g_dev.pi.cart_rom.rom_size - (paddr - CART_BASE));
+   /* Decoding reads the page's words as a fetch does (fast_mem_access). */
+   if (paddr < CART_BASE)
+      rdram_guard_before_dma_read(paddr, available);
    const unsigned count = build_plan(vaddr, words, available / 4, plan);
    const unsigned index = hash_index(vaddr);
    struct bjit_block *block = malloc(sizeof(*block) + count * sizeof(plan[0]));
@@ -768,7 +780,9 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
    if (charging)
    {
       uint32_t itag = 0;
-      block->costed = native && BJIT_COSTS_INLINE && (bjit_config.inline_mask & BJIT_INLINE_COST)
+      /* Inline, a load or store at a kseg0 address only looks for its line in
+       * the D-cache, where it may still be when kseg0 is not cached any more. */
+      block->costed = native && kseg0_cached && BJIT_COSTS_INLINE && (bjit_config.inline_mask & BJIT_INLINE_COST)
          && (bjit_config.inline_mask & BJIT_INLINE_TAIL) && cpu_time_code_line(vaddr, &itag);
       if (block->costed)
          plan_costs(plan, count, itag);
@@ -964,9 +978,9 @@ static void cost_sync(const struct bjit_insn *insn)
          s->now += cpu_time_settings.cost[CPU_TIME_P_store_busy];   /* cost_resume, cost_data */
       s->now += insn->cost_before;
       cpu_time_totals.instructions += insn->index;
-      s->pipe.gpr_load = before->gpr_load;
-      s->pipe.fpr_load = before->fpr_load;
-      s->pipe.fpu_result = before->fpu_result;
+      s->pipe.gpr_load = before->model.gpr_load;
+      s->pipe.fpr_load = before->model.fpr_load;
+      s->pipe.fpu_result = before->model.fpu_result;
       if (!(before->cost_flags & BJIT_COST_MARK))
          s->pipe.flags = before->cost_flags & BJIT_COST_LIKELY ? CPU_TIME_PIPE_LIKELY : 0;
       s->pipe.pc = before->addr;
@@ -1004,7 +1018,7 @@ static int cost_resume(const struct bjit_insn *insn)
 
 static int cost_enter(const struct bjit_insn *insn)
 {
-   if (cpu_time_enter(insn->addr, insn->op))
+   if (cpu_time_enter(insn->addr, insn->op, &insn->model, insn->itag))
       return 1;
    fetch_is_uncached = 1;
    return 0;
@@ -1096,6 +1110,34 @@ static void bjit_branch_tail(uint32_t taken, uint32_t target)
    last_addr = *pc_addr;
    if ((int)(g_cp0_regs[CP0_COUNT_REG] - next_interrupt) >= 0)
       gen_interrupt();
+}
+
+/* bjit_env.next_block: the code of the block at PC as a block's own tail
+ * finds it, by the chain table. Whatever bjit_execute() checks between two
+ * blocks sends the caller back to it: a stop, a dropped block (a loaded state
+ * drops them all), the first or last TLB entry for a 64-bit address, another
+ * cache mode of kseg0, and a line the model has as uncached. */
+static void *bjit_next_block(void)
+{
+   const struct bjit_chain_entry *next;
+
+   if (stop | exit_request | (dead_blocks != NULL) | fetch_is_uncached | retro_stop_stepping()
+         | (inline_mapped != mapped_accesses_inline()))
+      return NULL;
+   if (charging && (((g_cp0_regs[CP0_CONFIG_REG] & 7) != 2) != kseg0_cached
+            || (cpu_time_state.fetch.valid && !cpu_time_state.fetch.cached)))
+      return NULL;
+   next = chain_slot(*pc_addr);
+   return next->vaddr == *pc_addr ? next->code : NULL;
+}
+
+/* bjit_env.event: takes the event that is due. At N64 speed the RSP's wakes
+ * come about every thirty instructions, and the dispatcher's search costs more
+ * than most of them do. */
+static void *bjit_event(void)
+{
+   gen_interrupt();
+   return bjit_next_block();
 }
 
 /* What a COP1 arithmetic instruction does when the shared function in
@@ -1201,6 +1243,17 @@ static void run_threaded(const struct bjit_block *block)
 }
 
 /* ---- the engine ------------------------------------------------------------- */
+
+/* Whether something is watched or a watch exception waits. Blocks hold accesses
+ * that do not ask WatchLo, and MFC0s that would show the waiting exception's
+ * bit of Cause. There are no blocks to chain to then: the MTC0 that sets
+ * WatchLo drops them all. */
+static int watching(void)
+{
+   return (g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W))
+      || (g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS);
+}
+
 void bjit_execute(void)
 {
    while (!stop && !retro_stop_stepping())
@@ -1224,7 +1277,7 @@ void bjit_execute(void)
          invalidate_everything();
          release_dead_blocks();
       }
-      block = g_cp0_regs[CP0_WATCHLO_REG] & (CP0_WATCHLO_R | CP0_WATCHLO_W) ? NULL : find_block(*pc_addr);
+      block = watching() ? NULL : find_block(*pc_addr);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
       if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid
@@ -1235,7 +1288,8 @@ void bjit_execute(void)
       {
          ++bjit_stats.interpreter_steps;
          if ((*pc_addr & UINT32_C(0xC0000003)) == UINT32_C(0x80000000)
-               && (*pc_addr & UINT32_C(0x1FFFFFFF)) < RDRAM_MAX_SIZE)
+               && (*pc_addr & UINT32_C(0x1FFFFFFF)) < RDRAM_MAX_SIZE
+               && !watching())
             ++bjit_stats.interpreter_steps_rdram;
          /* Code outside the cache (e.g. SP memory) can still write a
           * cached RDRAM page, including from a branch delay slot. */
@@ -1271,6 +1325,7 @@ static void read_run_switches(void)
 void bjit_init(void)
 {
    struct bjit_env env;
+   struct memory_guard_wrappers guard;
    size_t i;
 
    bjit_shutdown();
@@ -1290,6 +1345,7 @@ void bjit_init(void)
    env.rdram = (uint8_t *)g_dev.ri.rdram.dram;
    env.code_page = code_page;
    env.cp0_status = &g_cp0_regs[CP0_STATUS_REG];
+   env.cp0_regs = g_cp0_regs;
    env.fpr_simple = (void **)reg_cop1_simple;
    env.fpr_double = (void **)reg_cop1_double;
    env.fpr_full = (void **)reg_cop1_fgr;
@@ -1308,6 +1364,13 @@ void bjit_init(void)
    env.read_rdram[0] = read_rdramb;   env.read_rdram[1] = read_rdramh;
    env.read_rdram[2] = read_rdram;    env.read_rdram[3] = read_rdramd;
    env.rdram_store_handler = g_dev.r4300.rdram_store_handler;
+   memory_get_guard_wrappers(&guard);
+   memcpy(env.read_guarded, guard.read, sizeof(guard.read));
+   memcpy(env.write_guarded, guard.write, sizeof(guard.write));
+   env.guard_over_plain = guard.over_plain;
+   env.guard_page = rdram_guard_page;
+   env.guard_load_flags = RDRAM_GUARD_PAGE_OUTPUT;
+   env.guard_store_flags = RDRAM_GUARD_PAGE_INPUT | RDRAM_GUARD_PAGE_OUTPUT;
    inline_mapped = mapped_accesses_inline();
    env.inline_mapped = &inline_mapped;
    env.read_nomem[0] = read_nomemb;   env.read_nomem[1] = read_nomemh;
@@ -1344,7 +1407,10 @@ void bjit_init(void)
    env.next_interrupt = &next_interrupt;
    env.skip_jump = &skip_jump;
    env.count_per_op = &count_per_op;
-   env.interrupt = gen_interrupt;
+   env.count_shift = count_shift;
+   env.count_rest = &count_rest;
+   env.event = bjit_event;
+   env.next_block = bjit_next_block;
    env.chain = (env.inline_tail && (bjit_config.inline_mask & BJIT_INLINE_CHAIN)) ? chain_table : NULL;
    env.check_source = bjit_config.verify;
    env.source_changed = &source_changed;

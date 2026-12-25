@@ -95,10 +95,11 @@ static void oracle(const ChargeRecord &r)
 			if (i)
 			{
 				/* A block is the delay slot alone, or runs to the end of
-				 * its group of 16, a branch or an observable instruction. */
+				 * its group of 16, a branch, an observable instruction or a
+				 * read of the DMA bits. */
 				rsp_timing_op last;
 				rsp_timing_decode(imem[pc + i - 1], &last);
-				if (r.branch || (pc + i) % 16 == 0 || (last.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH)))
+				if (r.branch || (pc + i) % 16 == 0 || (last.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK | RSP_TIMING_BRANCH)))
 					break;
 			}
 			const rsp_pipeline_state before = model.state;
@@ -762,6 +763,76 @@ static void region_programs(unsigned first, unsigned count)
 	if (!runs) fail("no region ever ran");
 }
 
+/* Loops that wait for a device, with an instruction another processor can see
+ * right behind them, or in the delay slot itself. A private run stops before
+ * that one, and on no other turn: as long as the loop goes round, compiled
+ * code pays for it. */
+static void waiting_loops()
+{
+	static const struct
+	{
+		const char *what;
+		Program program;
+		bool waits; /* a private run goes round until its clocks are spent */
+	} loops[] = {
+		{ "BEQ, MTC0 behind it", { mfc0(T0, 10), lw(T1, 0), beq(T0, 0, 2, 0), NOP, mtc0(T1, 7), BREAK }, true },
+		{ "BEQ, BREAK behind it", { mfc0(T0, 10), beq(T0, 0, 1, 0), addiu(T2, T2, 1), BREAK }, true },
+		{ "BEQ, MTC0 in its slot", { mfc0(T0, 10), beq(T0, 0, 1, 0), mtc0(T1, 7), BREAK }, false },
+		{ "J, MTC0 behind it", { mfc0(T0, 10), bne(T0, 0, 1, 5), addiu(T2, T2, 1), j(0), NOP, mtc0(T1, 7), BREAK }, true },
+		{ "J, MTC0 in its slot", { mfc0(T0, 10), bne(T0, 0, 1, 5), addiu(T2, T2, 1), j(0), mtc0(T1, 7), BREAK }, false },
+		/* A DMA into unused IMEM ends the region behind the slot, so the slot
+		 * must not have paid for the run at the loop's start. The branch in
+		 * between makes that a run of its own, which a slot may pay for. */
+		{ "BEQ, DMA into IMEM in its slot",
+		  { ori(T1, 0, 0x1800), mtc0(T1, 0), mtc0(0, 1), mfc0(T0, 10), bne(T0, 0, 4, 9), NOP, addiu(T2, T2, 1),
+		    beq(0, 0, 7, 3), mtc0(0, 2), BREAK }, false },
+		{ "JR, MTC0 behind it", { mfc0(T0, 10), bne(T0, 0, 1, 5), addiu(T2, T2, 1), jr(0), NOP, mtc0(T1, 7), BREAK }, true },
+	};
+	for (const auto &loop : loops)
+	{
+		begin(RSP::JIT::CHARGE_REGIONS);
+		empty_table();
+		start(cxd4, loop.program);
+		Snapshot now = capture(cxd4);
+		restore(parallel, now);
+		for (unsigned cut = 0; !halted(); cut++)
+		{
+			if (cut > 200) fail("a waiting loop did not end");
+			const unsigned slice = cut == 20 ? 2048 : 1 + cut * 37 % 90;
+			const bool private_run = cut % 2 == 0;
+			const uint64_t entered = stats().region_runs, charged = trace.size();
+			unsigned spent = slice;
+			if (private_run)
+				spent = parallelRSPRunPrivate(slice);
+			else
+				parallelRSPRunSlice(slice);
+			const Snapshot jit = capture(parallel);
+			/* CXD4 gets the clocks a private run spent, so comparing would not
+			 * show an instruction issued too early. These loops have one on
+			 * every turn. */
+			if (private_run && !loop.waits && spent > 40)
+				fail("a private run went past an MTC0 in a delay slot");
+			if (cut == 20 && loop.waits)
+			{
+				if (spent != slice) fail("a private run left a loop that waits");
+				if (stats().region_runs - entered > 8 || trace.size() - charged > 8)
+				{
+					std::fprintf(stderr, "%s: %llu region runs and %llu charges by the dispatcher in %u clocks\n", loop.what,
+					             (unsigned long long)(stats().region_runs - entered),
+					             (unsigned long long)(trace.size() - charged), slice);
+					fail("a waiting loop leaves compiled code on its turns");
+				}
+			}
+			restore(cxd4, now);
+			if (spent) cxd4_run_slice(spent);
+			now = capture(cxd4);
+			same_cut(loop.what, "regions", slice, cut, now, jit);
+			if (cut == 40) now.registers[12] = 0x1000; /* DPC_CURRENT */
+			restore(parallel, now);
+		}
+	}
+}
+
 /* A state loaded from another moment of the same task, as a rewind loads
  * it: the pipeline history the table last left is not the one that goes on,
  * and the table is not emptied in between. */
@@ -996,6 +1067,7 @@ int main(int argc, char **argv)
 
 	id_exactness();
 	region_programs(1, 300);
+	waiting_loops();
 	generated();
 	devices();
 	private_runs();

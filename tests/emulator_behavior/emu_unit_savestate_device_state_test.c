@@ -161,6 +161,30 @@ static void paks(void)
     memset(&g_dev.si, 0, sizeof(g_dev.si));
 }
 
+/* A state made while the RDP draws has its busy bits set. They stay for a
+ * session where drawing takes time, which ends the work in progress, and go
+ * where it takes none: nothing there would clear them. */
+static void drawing_in_progress(void)
+{
+    const uint32_t busy = DPC_STATUS_PIPE_BUSY | DPC_STATUS_CMD_BUSY;
+    uint32_t* status = &g_dev.dp.dpc_regs[DPC_STATUS_REG];
+    unsigned char* data;
+    size_t size;
+
+    g_dev.dp.device_time = 1;
+    *status = busy | DPC_STATUS_START_GCLK | DPC_STATUS_XBUS_DMEM_DMA;
+    data = save(&size);
+    *status = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(*status == (busy | DPC_STATUS_START_GCLK | DPC_STATUS_XBUS_DMEM_DMA));
+
+    g_dev.dp.device_time = 0;
+    assert(savestates_load_m64p(data, size));
+    assert(*status == (DPC_STATUS_START_GCLK | DPC_STATUS_XBUS_DMEM_DMA));
+    free(data);
+    *status = 0;
+}
+
 static void clear_device_time_state(void)
 {
     memset(&g_dev.vi.raster, 0, sizeof(g_dev.vi.raster));
@@ -193,12 +217,15 @@ static void device_times(void)
     data = save(&size);
 
     clear_device_time_state();
+    /* vi_line_start answers from here until line_until; it is the old raster's. */
+    g_dev.vi.line_until = INT64_MAX;
     vi_event = raster.line_start + 5;
     ai_event = end + 5;
     assert(savestates_load_m64p(data, size));
     vi_event = ai_event = 0;
     assert(g_dev.vi.raster.line == 37 && g_dev.vi.raster.leap == 3 && g_dev.vi.raster.remainder == 12345);
     assert(g_dev.vi.raster.line_start == raster.line_start && g_dev.vi.next_event == next && g_dev.vi.field_ended == 1);
+    assert(g_dev.vi.line_until == 0);
     assert(g_dev.ai.dma_end == end && g_dev.ai.remainder == 54321 && g_dev.ai.carry == 1);
     assert(g_dev.ai.fifo[0].address == 0x1000 && g_dev.ai.fifo[1].address == 0x3000);
     free(data);
@@ -359,6 +386,7 @@ int main(void)
     pc = 0x80000400;
 
     pi_domain_registers();
+    drawing_in_progress();
     paks();
     transfer_pak();
     pif_parse();

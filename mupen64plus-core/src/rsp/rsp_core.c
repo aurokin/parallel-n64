@@ -31,7 +31,9 @@
 #include "main/rom.h"
 #include "memory/memory.h"
 #include "plugin/plugin.h"
+#include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
+#include "r4300/tlb.h"
 #include "../rdp/rdp_core.h"
 #include "../ri/dma_work.h"
 #include "../ri/ri_controller.h"
@@ -81,6 +83,57 @@ static void dma_sp_finish(struct rsp_core* sp, uint32_t l, unsigned int bank,
     sp->regs[SP_WR_LEN_REG]    = (l & 0xff800000) | 0xff8;
 }
 
+/* Where the RSP's own clock stands `clocks` into what it was last granted, or
+ * before that if negative. It runs a grant after the machine's clock has passed
+ * it, or ahead of it. Without stall timing the RSPs do not say how far they
+ * are. */
+static mclock_t rsp_time(const struct rsp_core* sp, int32_t clocks)
+{
+    return sp->stalls ? sp->granted_at + (mclock_t)clocks * MCLOCK_PER_RCP : master_clock_now();
+}
+
+void rsp_grant(struct rsp_core* sp, uint32_t ticks)
+{
+    sp->granted_at = master_clock_now() - ticks;
+}
+
+/* A DMA moves its data the moment it is asked for, and takes its time only on
+ * the clock: DMA_BUSY and DMA_FULL say how far a console's would be. The bits
+ * are never in the registers' memory. They answer for any time since the last
+ * DMA was asked for, not only for now. */
+static void dma_sp_start(struct rsp_core* sp, mclock_t now)
+{
+    if (!sp->timeslice)
+        return;
+    sp->dma_at = now;
+    rdram_bus_sp_dma(&sp->ri->bus, now);
+}
+
+static void cpu_starts_dma(struct rsp_core* sp)
+{
+    if (!sp->timeslice)
+        return;
+    cp0_update_count();
+    dma_sp_start(sp, master_clock_now());
+}
+
+static uint32_t dma_sp_status(const struct rsp_core* sp, mclock_t now)
+{
+    return !sp->timeslice || !sp->stalls ? 0 :
+        (rdram_bus_sp_busy(&sp->ri->bus, now) ? SP_STATUS_DMA_BUSY : 0) |
+        (rdram_bus_sp_full(&sp->ri->bus, now) ? SP_STATUS_DMA_FULL : 0);
+}
+
+void rsp_before_dma(int32_t clocks)
+{
+    dma_sp_start(&g_dev.sp, rsp_time(&g_dev.sp, clocks));
+}
+
+uint32_t rsp_dma_status(int32_t clocks)
+{
+    return dma_sp_status(&g_dev.sp, rsp_time(&g_dev.sp, clocks));
+}
+
 /* A DMA row holds up the RDP, and the CPU (ri/rdram_bus.h). Without the time
  * slice a whole task runs in no time, so when its DMAs happen says nothing. */
 static void rsp_takes_bus(struct rsp_core* sp, uint32_t address, uint32_t length, int write)
@@ -88,7 +141,7 @@ static void rsp_takes_bus(struct rsp_core* sp, uint32_t address, uint32_t length
     if (!sp->timeslice)
         return;
     rdp_time_bus(sp->dp, length, write);
-    rdram_bus_sp_row(&sp->ri->bus, master_clock_now(), address, length);
+    rdram_bus_sp_row(&sp->ri->bus, sp->dma_at, address, length);
 }
 
 static void dma_sp_write(struct rsp_core* sp, uint32_t l, unsigned length, unsigned count, unsigned skip)
@@ -334,6 +387,7 @@ void poweron_rsp(struct rsp_core* sp)
 {
     struct rsp_arch_state plugin_state;
 
+    rsp_settle();
     memset(sp->mem, 0, SP_MEM_SIZE);
     if (sp->timeslice && rsp.imemChanged) rsp.imemChanged();
     memset(sp->regs, 0, SP_REGS_COUNT*sizeof(uint32_t));
@@ -382,9 +436,17 @@ int read_rsp_regs(void* opaque, uint32_t address, uint32_t* value)
     struct rsp_core* sp = (struct rsp_core*)opaque;
     uint32_t reg        = RSP_REG(address);
 
-    rsp_sync(sp);
+    rsp_sync_registers(sp);
     *value = (reg < SP_REGS_COUNT) ? sp->regs[reg] : 0u;
 
+    if (sp->timeslice && (reg == SP_STATUS_REG || reg == SP_DMA_BUSY_REG || reg == SP_DMA_FULL_REG))
+    {
+        uint32_t dma;
+        cp0_update_count();
+        dma = dma_sp_status(sp, master_clock_now());
+        *value |= reg == SP_STATUS_REG ? dma :
+            (dma & (reg == SP_DMA_BUSY_REG ? SP_STATUS_DMA_BUSY : SP_STATUS_DMA_FULL)) != 0;
+    }
     if (reg == SP_STATUS_REG)
         deliver_observed_completion(sp);
     if (reg == SP_SEMAPHORE_REG)
@@ -428,6 +490,17 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
     switch(reg)
     {
        case SP_STATUS_REG:
+          /* A task on the clock ends with "set SIG2, BREAK", two instructions
+           * in a row, and libultra's handler takes an SP interrupt without SIG2
+           * for a breakpoint. osSpTaskLoad clears SIG2 for the next task, and
+           * may do so while the last one ends. On a console the interrupt comes
+           * with the BREAK, so only a store between those two instructions can
+           * lose the signal. Here the RSP catches up in slices, at the latest in
+           * the rsp_sync above, and its interrupt waits for the next branch. */
+          if (sp->timeslice &&
+              (sp->r4300->mi.regs[MI_INTR_REG] & sp->r4300->mi.regs[MI_INTR_MASK_REG] & MI_INTR_SP) &&
+              take_interrupt_before_store())
+             return 0;
           update_sp_status(sp, value & mask);
        case SP_DMA_FULL_REG:
        case SP_DMA_BUSY_REG:
@@ -455,7 +528,10 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
           skip     = ((l >> 20) & 0xff8);
 
           if (dma_work_take(sp->ri, length, count))
+          {
+              cpu_starts_dma(sp);
               dma_sp_write(sp, l, length, count, skip);
+          }
           break;
        case SP_WR_LEN_REG:
           l        = sp->regs[SP_WR_LEN_REG];
@@ -463,7 +539,10 @@ int write_rsp_regs(void* opaque, uint32_t address, uint32_t value, uint32_t mask
           count    = ((l >> 12) & 0xff) + 1;
           skip     = ((l >> 20) & 0xff8);
           if (dma_work_take(sp->ri, length, count))
+          {
+              cpu_starts_dma(sp);
               dma_sp_read(sp, l, length, count, skip);
+          }
           break;
        case SP_SEMAPHORE_REG:
           sp->regs[SP_SEMAPHORE_REG] = 0;
@@ -534,6 +613,29 @@ static void report_self_halt(const struct rsp_core* sp, uint32_t task_type)
           (unsigned)task_type, (unsigned)(sp->regs2[SP_PC_REG] & 0xffc));
 }
 
+/* Code in SP memory (a boot program beside an RSP task) is fetched without a
+ * sync, so the RSP may not be ahead while the CPU runs there. On the way in
+ * fast_mem_access settles it; the dynarec does not go through that, so with it
+ * the RSP is never ahead. */
+static int cpu_may_fetch_from_sp_memory(void)
+{
+    uint32_t pc = *r4300_pc();
+
+    if (r4300emu == CORE_DYNAREC)
+        return 1;
+    if ((pc & 0xc0000000) != 0x80000000)
+    {
+        /* Only a look: virtual_to_physical_address raises the refill
+         * exception for a page without an entry. The CPU raises it when it
+         * gets there, and does not fetch. */
+        const uint32_t page = tlb_LUT_r[pc >> 12];
+        if (!page)
+            return 0;
+        pc = (page & 0xfffff000) | (pc & 0xfff);
+    }
+    return (pc & 0x1fffe000) == 0x04000000;
+}
+
 /* Grants the RSP the clocks that have passed. Four ticks per architectural
  * Count and three per RSP clock; retain thirds across observation points.
  * An instruction takes one clock, or with sp->stalls as many as its
@@ -551,8 +653,12 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
     sp->phase = ticks % 3;
     sp->last_count = now;
     if (!budget) return;
+    rsp_grant(sp, (uint32_t)ticks - 3 * prepaid);
     uint32_t mi = sp->r4300->mi.regs[MI_INTR_REG];
-    rsp.runSlice(budget);
+    if (rsp.runSliceAhead && !cpu_may_fetch_from_sp_memory())
+        rsp.runSliceAhead(budget);
+    else
+        rsp.runSlice(budget);
     if (sp->regs[SP_STATUS_REG] & SP_STATUS_HALT) {
         sp->active = 0;
         remove_event(RSP_SLICE_INT);
@@ -568,6 +674,13 @@ static void sync_after_private(struct rsp_core *sp, unsigned prepaid)
 struct rsp_slice_stats rsp_slice_stats;
 
 void rsp_sync(struct rsp_core *sp)
+{
+    ++rsp_slice_stats.syncs;
+    sync_after_private(sp, 0);
+    rsp_settle();
+}
+
+void rsp_sync_registers(struct rsp_core *sp)
 {
     ++rsp_slice_stats.syncs;
     sync_after_private(sp, 0);
@@ -629,6 +742,7 @@ static void pass_failed_console_test(struct rsp_core* sp)
         memcmp(&sp->mem[PASSED], choice_and_trap, sizeof choice_and_trap) != 0)
         return;
 
+    rdram_guard_before_dma_read(boot, 8);
     if (stored[0] == sp->mem[ENTRY] && stored[1] == sp->mem[ENTRY + 1])
     {
         rsp_before_dram_write(boot, 8);
@@ -670,10 +784,14 @@ static void resume_with_saved_microcode(struct rsp_core* sp)
     if (!(sp->mem[FLAGS] & OS_TASK_YIELDED) || sp->mem[YIELD_SIZE] != 0xc00 ||
         sp->mem[UCODE_DATA] != sp->mem[YIELD_DATA] || area > 0x800000 - 0xc00)
         return;
+    rdram_guard_before_dma_read(area + 0xbfc, 4);
     saved = dram[(area + 0xbfc) / 4];
     if ((saved & 0xff800007) != 0 || saved == ucode || saved > 0x800000 - 0x1000 ||
-        ucode > 0x800000 - 0x1000 ||
-        memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
+        ucode > 0x800000 - 0x1000)
+        return;
+    rdram_guard_before_dma_read(ucode + SWITCH, sizeof switch_code);
+    rdram_guard_before_dma_read(saved + SWITCH, sizeof switch_code);
+    if (memcmp(&dram[(ucode + SWITCH) / 4], switch_code, sizeof switch_code) != 0 ||
         memcmp(&dram[(saved + SWITCH) / 4], switch_code, sizeof switch_code) != 0)
         return;
     sp->mem[UCODE] = saved;
@@ -743,7 +861,11 @@ void do_SP_Task(struct rsp_core* sp)
         sp->regs2[SP_PC_REG] |= save_pc;
         new_frame();
 
-        if ((sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(sp->dp))
+        /* With RDP time a Sync Full in this task has queued its own DP_INT, and
+         * a line that is up belongs to an earlier picture the CPU has not
+         * acknowledged yet: it stays. */
+        if (!sp->dp->device_time &&
+            (sp->r4300->mi.regs[MI_INTR_REG] & MI_INTR_DP) && !rdp_hold_full_sync(sp->dp))
 	{
 	    cp0_update_count();
             add_interrupt_event(DP_INT, 4000);

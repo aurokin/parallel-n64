@@ -5,6 +5,11 @@
 #include "rdp_rdram_access.hpp"
 #include "ri/rdram_guard.h"
 #include "rdp/rdp_time.h"
+#ifdef RDRAM_GUARD_TRAP
+extern "C" {
+#include "ri/rdram_guard_trap.h"
+}
+#endif
 #include "savestate_timing.hpp"
 #include "timeline_trace_file.hpp"
 #include "rdp_hires_dump_writer.hpp"
@@ -97,8 +102,30 @@ static void wait_accepted_commands(uint64_t timeline)
 		frontend->wait_for_timeline(timeline);
 }
 
+static void accepted_commands_released()
+{
+	if (frontend)
+		frontend->release_scanout_memory();
+}
+
+// The timeline value the last frame signalled just before its scanout, and
+// whether commands were accepted since.
+static uint64_t timeline_before_scanout;
+static bool accepted_since_scanout;
+
+static void finish_accepted_commands()
+{
+	if (!frontend)
+		return;
+	if (accepted_since_scanout)
+		frontend->idle();
+	else
+		frontend->wait_for_timeline(timeline_before_scanout);
+}
+
 static const rdram_guard_renderer guard_renderer = {
-	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands,
+	drain_accepted_commands, accepted_commands_reached, wait_accepted_commands, accepted_commands_released,
+	finish_accepted_commands,
 };
 
 static void apply_pending_renderer_state()
@@ -427,19 +454,26 @@ void process_commands()
 		// Mark before handing over: from here on the renderer may access
 		// these bytes at any host time until a retire.
 		if (rdram_guard_enabled())
-			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length, bool output) {
-				if (output)
+			rdram_access.observe(words, rdram_guard_generation(), [](uint32_t address, uint32_t length, detail::RdramAccess access) {
+				if (access == detail::RdramAccess::Write)
+				{
+#ifdef RDRAM_GUARD_TRAP
+					if (rdram_guard_trap_checks_writes())
+						rdram_guard_trap_may_write(address, length);
+#endif
 					rdram_guard_mark_output(address, length);
+				}
 				else
 				{
 					// Hi-res keying reads a load's source on this thread as soon
 					// as the command is handed over; RDP output still in flight
 					// there (a texture rendered last frame) must be complete.
-					if (hires_keying_inline)
+					if (hires_keying_inline && access == detail::RdramAccess::Load)
 						rdram_guard_before_dma_read(address, length);
 					rdram_guard_mark(address, length);
 				}
 			});
+		accepted_since_scanout = true;
 		cb->frontend->enqueue_command(num_words, words);
 	};
 	hooks.signal_timeline = [](void *userdata) -> uint64_t {
@@ -482,6 +516,15 @@ void process_commands()
 		if (end > current)
 			rdram_guard_before_dma_read(current, end - current);
 	}
+#ifdef RDRAM_GUARD_TRAP
+	const bool check_writes = frontend && rdram_guard_trap_checks_writes();
+	if (check_writes)
+	{
+		frontend->idle();
+		rdram_guard_retire();
+		rdram_guard_trap_begin_writes();
+	}
+#endif
 	detail::process_command_ingest(
 			state,
 			DRAM,
@@ -496,6 +539,14 @@ void process_commands()
 	cmd_ptr = state.cmd_ptr;
 	if (timed)
 		rdp_time_list_end();
+#ifdef RDRAM_GUARD_TRAP
+	if (check_writes)
+	{
+		frontend->idle();
+		rdram_guard_retire();
+		rdram_guard_trap_end_writes();
+	}
+#endif
 	rdram_guard_end_ingest();
 }
 
@@ -895,6 +946,10 @@ bool init()
 		return false;
 	}
 
+	// A key may read more than its load marked, or read it at a later draw.
+	if (hires_keying_inline)
+		frontend->set_hires_host_read_hook(rdram_guard_before_renderer_read);
+
 	RDP::Quirks quirks;
 	quirks.set_native_texture_lod(native_texture_lod);
 	quirks.set_native_resolution_tex_rect(native_tex_rect);
@@ -914,6 +969,8 @@ bool init()
 
 	timeline_value = 0;
 	pending_timeline_value = 0;
+	timeline_before_scanout = 0;
+	accepted_since_scanout = true;
 	width = 0;
 	height = 0;
 	apply_pending_renderer_state();
@@ -1033,6 +1090,8 @@ void complete_frame()
 	}
 
 	timeline_value = frontend->signal_timeline();
+	timeline_before_scanout = timeline_value;
+	accepted_since_scanout = false;
 
 	detail::forward_vi_registers(
 			[&](VIRegister reg, uint32_t value) {
@@ -1042,6 +1101,17 @@ void complete_frame()
 
 	ScanoutOptions opts = detail::make_scanout_options(
 			vi_aa, vi_scale, dither_filter, divot_filter, gamma_dither, interlacing, downscaling_steps, overscan);
+	// The GPU reads the scanned-out image after this returns. Later RDRAM
+	// writers wait for it as they do for a command's input, which also tells
+	// the VI that a repeated frame's memory is unchanged.
+	if (rdram_guard_enabled())
+	{
+		unsigned offset = 0, length = 0;
+		frontend->scanout_memory_range(offset, length);
+		rdram_guard_mark(offset & ~7u, length + (offset & 7u));
+		if (rdram_guard_holds_cpu_writes())
+			frontend->hold_scanout_memory(offset & ~7u, (length + (offset & 7u) + 7u) & ~7u);
+	}
 	auto image = frontend->scanout(opts);
 	unsigned index = vulkan->get_sync_index(vulkan->handle);
 

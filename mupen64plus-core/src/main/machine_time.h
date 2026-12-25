@@ -42,4 +42,17 @@ static inline void machine_time_apply(struct device *dev, const struct device_ti
    savestate_accurate_timing = sw->accurate ? ACCURATE_TIMING_MEMBERS : 0;
 }
 
+/* A title that needs drawing to take time (ROM_PARAMS.full_speed_rdp_time)
+ * gets the RDP's time there, and only that. Content load calls it once, right
+ * after machine_time_apply: the flag decides the size of a savestate, which a
+ * frontend may ask for before the first frame. At N64 speed the flag is on
+ * already. Returns whether it changed the machine. */
+static inline int machine_time_full_speed(struct device *dev, int rdp_time)
+{
+   if (!rdp_time || dev->sp.timeslice || dev->dp.device_time)
+      return 0;
+   dev->dp.device_time = 1;
+   return 1;
+}
+
 #endif

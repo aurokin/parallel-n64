@@ -7,6 +7,7 @@
  * An ordinary ERET keeps its timing: the first case compares Count. */
 #include <stdio.h>
 
+#include "r4300/r4300.h"
 #include "support/cpu_harness.h"
 
 #define CODE 0x00001000u
@@ -101,6 +102,13 @@ int main(void)
       p = returns_to(KSEG0_CODE + (uint32_t)p.count * 4);
       emit(&p, mips_eret());
       failures += frames_end(e, "returns to itself", &p, 0);
+
+      /* At half a tick an instruction, every second round moves Count. */
+      count_per_op = 1;
+      count_shift = 1;
+      failures += frames_end(e, "returns to itself, half a tick an instruction", &p, 0);
+      count_per_op = COUNT_PER_OP_DEFAULT;
+      count_shift = 0;
 
       p.count = 0;
       emit(&p, BREAK);

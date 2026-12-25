@@ -190,6 +190,8 @@ static void load_page(struct flashram *flashram, const uint32_t *dram)
 {
    unsigned int i;
 
+   /* A whole page, however short the DMA. */
+   rdram_guard_before_dma_read(flashram->write_pointer, FLASHRAM_PAGE_SIZE);
    for (i = 0; i < FLASHRAM_PAGE_SIZE; ++i)
       flashram->page_buf[i] = rdram_safe_read_byte((const uint8_t*)dram, (flashram->write_pointer + i) ^ S8);
 }

@@ -45,6 +45,7 @@
 #include "mi_controller.h"
 #include "new_dynarec/new_dynarec.h"
 #include "pi/pi_controller.h"
+#include "plugin/plugin.h"
 #include "r4300.h"
 #include "tlb.h"
 #include "r4300_core.h"
@@ -52,6 +53,7 @@
 #include "recomp.h"
 #include "reset.h"
 #include "ri/dma_work.h"
+#include "ri/rdram_guard.h"
 #include "rsp/rsp_core.h"
 #include "si/si_controller.h"
 #include "vi/vi_controller.h"
@@ -761,6 +763,29 @@ void raise_maskable_interrupt(uint32_t cause)
    wrapped_exception_general();
 }
 
+int take_interrupt_before_store(void)
+{
+#ifdef NEW_DYNAREC
+   if (r4300emu == CORE_DYNAREC)
+      return 0;
+#endif
+   if (!(g_cp0_regs[CP0_STATUS_REG] & g_cp0_regs[CP0_CAUSE_REG] & UINT32_C(0xff00)) ||
+       (g_cp0_regs[CP0_STATUS_REG] & (CP0_STATUS_IE | CP0_STATUS_EXL | CP0_STATUS_ERL)) != CP0_STATUS_IE)
+      return 0;
+
+   /* The interpreters step PC past a store before they make it. EPC has to
+    * name the store, which runs again when the handler returns. If Count has
+    * been brought up to date since, the store is in it and is not taken out. */
+   if (r4300emu == CORE_PURE_INTERPRETER)
+      PC->addr -= 4;
+   else
+      PC--;
+   if ((int32_t)(last_addr - PC->addr) > 0)
+      last_addr = PC->addr;
+   wrapped_exception_general();
+   return 1;
+}
+
 static void special_int_handler(void)
 {
    if (g_cp0_regs[CP0_COUNT_REG] > UINT32_C(0x10000000))
@@ -812,6 +837,7 @@ static void nmi_int_handler(void)
       | (CP0_STATUS_ERL | CP0_STATUS_BEV | CP0_STATUS_SR));
    g_cp0_regs[CP0_CAUSE_REG]  = 0x00000000;
    /* simulate the soft reset code which would run from the PIF ROM */
+   rsp_settle();
    pifbootrom_hle_execute(&g_dev);
    g_dev.sp.active = 0;
    /* clear all interrupts, reset interrupt counters back to 0 */
@@ -863,7 +889,6 @@ static void nmi_int_handler(void)
 #define RSP_IDLE_BATCHING 1
 #include "bjit/bjit.h"
 #include "cpu_time_model.h"
-#include "plugin/plugin.h"
 
 /* Count-budgeted RSP work across idle CPU wakes.
  *
@@ -908,6 +933,7 @@ static unsigned run_idle_private(void)
        count_per_op == 0 || count_per_op > 16)
       return 0;
    /* BEQ zero, zero, -1 or J to itself, then a NOP. */
+   rdram_guard_before_dma_read(pc & 0x7fffff, 8);
    op = g_dev.ri.rdram.dram + ((pc & 0x7fffff) >> 2);
    if (op[1] || (op[0] != 0x1000ffff && op[0] != (0x08000000 | ((pc >> 2) & 0x3ffffff))))
       return 0;
@@ -937,6 +963,7 @@ static unsigned run_idle_private(void)
    /* Budget the regular schedule grants by the last of those wakes. */
    initial_ticks = 4 * (now - sp->last_count) + sp->phase;
    maximum = (initial_ticks + 4 * ahead[steps]) / 3;
+   rsp_grant(sp, initial_ticks);
    consumed = rsp.runPrivate(maximum);
    if (consumed != maximum)
    {

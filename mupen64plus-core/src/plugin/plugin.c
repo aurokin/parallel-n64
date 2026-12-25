@@ -23,6 +23,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef RDRAM_GUARD_TRAP
+#include "ri/rdram_guard_trap.h"
+#endif
 #include "plugin.h"
 
 #include "r4300/r4300_core.h"
@@ -116,7 +119,11 @@ static m64p_error plugin_start_gfx(void)
       //fill in regular N64 ROM header
       gfx_info.HEADER = (unsigned char *) g_rom;
    }
+#ifdef RDRAM_GUARD_TRAP
+   gfx_info.RDRAM = rdram_guard_trap_install(g_rdram);
+#else
    gfx_info.RDRAM = (unsigned char *) g_rdram;
+#endif
    gfx_info.DMEM = (unsigned char *) g_dev.sp.mem;
    gfx_info.IMEM = (unsigned char *) g_dev.sp.mem + 0x1000;
    gfx_info.MI_INTR_REG = &(g_dev.r4300.mi.regs[MI_INTR_REG]);
@@ -207,7 +214,7 @@ static m64p_error plugin_start_input(void)
 /* RSP. Each plugin also exposes its register file for savestates. */
 extern void cxd4_run_slice(unsigned instructions);
 extern void cxd4_set_stall_timing(int enabled);
-#define DEFINE_RSP(X, slice, invalidate, private_run, stall_timing) \
+#define DEFINE_RSP(X, slice, invalidate, private_run, ahead_run, settle, stall_timing) \
     EXPORT m64p_error CALL X##PluginGetVersion(m64p_plugin_type *, int *, int *, const char **, int *); \
     EXPORT unsigned int CALL X##DoRspCycles(unsigned int Cycles); \
     EXPORT void CALL X##InitiateRSP(RSP_INFO Rsp_Info, unsigned int *CycleCount); \
@@ -221,17 +228,19 @@ extern void cxd4_set_stall_timing(int enabled);
         X##InitiateRSP, \
         X##RomClosed, \
         X##GetState, \
-        X##SetState, slice, invalidate, private_run, stall_timing \
+        X##SetState, slice, invalidate, private_run, ahead_run, settle, stall_timing \
     }
 
-DEFINE_RSP(cxd4, cxd4_run_slice, NULL, NULL, cxd4_set_stall_timing);
+DEFINE_RSP(cxd4, cxd4_run_slice, NULL, NULL, NULL, NULL, cxd4_set_stall_timing);
 #ifdef HAVE_PARALLEL_RSP
 extern void parallelRSPRunSlice(unsigned instructions);
 extern void parallelRSPIMEMChanged(void);
 extern unsigned parallelRSPRunPrivate(unsigned instructions);
+extern void parallelRSPRunSliceAhead(unsigned instructions);
+extern void parallelRSPSettle(void);
 extern void parallelRSPSetStallTiming(int enabled);
 DEFINE_RSP(parallelRSP, parallelRSPRunSlice, parallelRSPIMEMChanged, parallelRSPRunPrivate,
-      parallelRSPSetStallTiming);
+      parallelRSPRunSliceAhead, parallelRSPSettle, parallelRSPSetStallTiming);
 #endif
 
 rsp_plugin_functions rsp;
@@ -268,6 +277,8 @@ static m64p_error plugin_start_rsp(void)
    rsp_info.ShowCFB = gfx.showCFB;
    rsp_info.BeforeDramWrite = rsp_before_dram_write;
    rsp_info.BeforeDramRead = rsp_before_dram_read;
+   rsp_info.BeforeDma = rsp_before_dma;
+   rsp_info.DmaStatus = rsp_dma_status;
 
    /* call the RSP plugin  */
    rsp.initiateRSP(rsp_info, NULL);

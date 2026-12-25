@@ -81,9 +81,9 @@ struct Backend
    void (*enter)(void *) = nullptr;
    /* Displacements from env.reg. */
    int32_t hi, lo, pc, delay_slot, code_page, readmem[4], writemem[4];
-   int32_t cp0_status, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
+   int32_t cp0_status, cp0_regs, fpr_simple, fpr_double, fpr_full, fpr_fs_simple, fpu_result, fcr31;
    int32_t tlb_lut_r, tlb_lut_w, rdram_store_handler;
-   int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, chain, source_changed;
+   int32_t count, last_addr, next_interrupt, skip_jump, count_per_op, count_rest, chain, source_changed;
    int32_t cost_state, cost_instructions, mapping_generation;
    /* cost_fetch and cost_data behind a stub that keeps every register the
     * block may have in use (build_cost_stub). */
@@ -147,6 +147,13 @@ public:
          else if (insn.kind == BJ_INTERP_END)
          {
             interpreter_call(insn);
+            if (be.env.chain)
+            {
+               call((const void *)be.env.next_block);
+               a.test(x86::rax, x86::rax);
+               a.jz(leave);
+               a.jmp(x86::rax);
+            }
             falls_through = false;
          }
          else if (insn.kind == BJ_INTERP)
@@ -186,7 +193,12 @@ public:
       if (event_used)
       {
          a.bind(event);
-         call((const void *)be.env.interrupt);
+         const Label out = a.new_label();
+         call((const void *)be.env.event);
+         a.test(x86::rax, x86::rax);
+         a.jz(out);
+         a.jmp(x86::rax);
+         a.bind(out);
          a.jmp(x86::r14);
       }
       if (be.env.check_source)
@@ -235,6 +247,11 @@ private:
       bool in_slot;
       bool pc_is_current;   /* PC already names this instruction */
       CacheMap resume_map;  /* the copies the inline code holds at `resume` */
+      /* A load or store whose bank's handler is not the plain one goes to
+       * `guarded`, which goes on to `access`, the inline access, or `entry`. */
+      bool memory = false, store = false;
+      unsigned size = 0;
+      Label guarded, access;
    };
 
    /* What is known about a branch where its tail is emitted. */
@@ -265,7 +282,7 @@ private:
    struct MappedAccess
    {
       const bjit_insn *insn;
-      Label entry, resume, slow;
+      Label entry, resume, slow, guarded;
       bool store, unaligned;
       unsigned size;
    };
@@ -524,11 +541,18 @@ private:
    {
       a.bind(access.entry);
       a.mov(x86::ebp, x86::eax);
-      translate(access.store, access.unaligned, access.size, access.slow);
+      /* A mapped page beside a guard's mark has its own check: past
+       * slow.access the cost is that of the address in eax. */
+      const Label marked = a.new_label(), plain = a.new_label();
+      translate(access.store, access.unaligned, access.size, access.slow, access.guarded, marked);
+      a.bind(plain);
       if (access.store)
          code_page_test(access.slow);
       cost_access(*access.insn, access.store, x86::ebp, access.resume);
       a.jmp(access.resume);
+      a.bind(marked);
+      guard_check(access.store, access.size, plain, access.slow);
+      a.jmp(access.slow);
    }
 
    /* No block was made from the page the store at eax writes. */
@@ -546,7 +570,7 @@ private:
     * not written again; a store has left its own mark. */
    void cost_state_after(const bjit_insn &last)
    {
-      const uint32_t word = CPU_TIME_PIPE_WORD(last.gpr_load, last.fpr_load, last.fpu_result,
+      const uint32_t word = CPU_TIME_PIPE_WORD(last.model.gpr_load, last.model.fpr_load, last.model.fpu_result,
             last.cost_flags & BJIT_COST_LIKELY ? CPU_TIME_PIPE_LIKELY : 0);
       if (!(last.cost_flags & BJIT_COST_MARK)
             && (word != CPU_TIME_PIPE_CLEAN || (last.cost_flags & BJIT_COST_FLAGS_DIRTY)))
@@ -619,6 +643,8 @@ private:
          muldiv(insn, in_slot, slot_join);
       else if (BJIT_IS_TRAP(insn.kind))
          trap(insn, in_slot, slot_join);
+      else if (BJIT_IS_COP0(insn.kind))
+         cop0(insn, in_slot, slot_join);
       else
          alu(insn);
    }
@@ -1051,6 +1077,37 @@ private:
       end_slow_path(slow);
    }
 
+   /* BJ_MFC0: kernel mode is told by Status.KSU alone; with EXL or ERL set
+    * over another mode the interpreter's instruction finds it out. BJ_CACHE:
+    * data_address_error() for a word. */
+   void cop0(const bjit_insn &insn, bool in_slot, const Label &slot_join)
+   {
+      const uint32_t op = insn.op;
+      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+
+      if (insn.kind == BJ_MFC0)
+      {
+         a.test(state32(be.cp0_status), 0x18);   /* CP0_STATUS_MODE_MASK */
+         a.jnz(slow.entry);
+         if (rt_of(op))
+         {
+            a.movsxd(x86::rax, state32(be.cp0_regs + 4 * (int32_t)rd_of(op)));
+            commit(rt_of(op), x86::rax);
+         }
+      }
+      else
+      {
+         load(x86::rax, rs_of(op));
+         a.add(x86::rax, simm_of(op));
+         a.test(x86::eax, 3);
+         a.jnz(slow.entry);
+         a.movsxd(x86::rdx, x86::eax);
+         a.cmp(x86::rdx, x86::rax);
+         a.jne(slow.entry);
+      }
+      end_slow_path(slow);
+   }
+
    /* TGE ... TNEI (DECLARE_TRAP): a 64-bit compare of rs with rt or with
     * the sign-extended immediate, unsigned for the U forms. A taken trap is
     * raised by the interpreter's instruction; an untaken one does nothing. */
@@ -1228,7 +1285,8 @@ private:
    /* A load or store. The inline path is taken when the interpreter's
     * instruction would do exactly this: the address is a sign-extended
     * 32-bit value, aligned for the access, and the handler for its 64 KiB
-    * region is the plain RDRAM one. (The table is consulted, not assumed:
+    * region is the plain RDRAM one, or the RDRAM guard's wrapper of it for a
+    * page that needs no check (guard_check). (The table is consulted, not assumed:
     * regions change handler while a frame buffer is being tracked.) A store
     * also requires that no block was made from the page it writes.
     * Everything else goes to the interpreter's instruction, out of line.
@@ -1242,7 +1300,7 @@ private:
       const x86::Gp rax = x86::rax, eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx,
                     rdx = x86::rdx, edx = x86::edx;
       unsigned size;   /* log2 of the access size */
-      const SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
+      SlowPath slow = begin_slow_path(insn, in_slot, slot_join);
 
       switch (insn.kind)
       {
@@ -1255,6 +1313,11 @@ private:
       /* The partial forms take any address (data_address_error with mask 0)
        * and access the aligned word or doubleword that holds it. */
       const bool unaligned = BJIT_IS_UNALIGNED(insn.kind);
+      slow.memory = true;
+      slow.store = store;
+      slow.size = size;
+      slow.guarded = a.new_label();
+      slow.access = a.new_label();
       if (BJIT_IS_COP1(insn.kind))
          cu1_guard(slow);
 
@@ -1275,29 +1338,32 @@ private:
       {
          /* The checks first: from cost_access on the instruction is paid
           * for, and nothing after it may give up. */
-         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, store, unaligned, size };
+         MappedAccess access = { &insn, Label(), a.new_label(), slow.entry, slow.guarded, store, unaligned, size };
          if (*be.env.inline_mapped)
          {
             access.entry = a.new_label();
             mapped_accesses.push_back(access);
          }
-         rdram_handlers(store, unaligned, size, *be.env.inline_mapped ? access.entry : slow.entry);
+         rdram_handlers(store, unaligned, size, *be.env.inline_mapped ? access.entry : slow.guarded);
+         a.bind(slow.access);
          if (store)
             code_page_test(slow.entry);
          cost_access(insn, store, x86::eax, access.resume);
          a.bind(access.resume);
       }
       else if (!*be.env.inline_mapped)
-         rdram_handlers(store, unaligned, size, slow.entry);
+         rdram_handlers(store, unaligned, size, slow.guarded);
       else
       {
          Label mapped = a.new_label(), join = a.new_label();
          rdram_handlers(store, unaligned, size, mapped);
          a.jmp(join);
          a.bind(mapped);
-         translate(store, unaligned, size, slow.entry);
+         translate(store, unaligned, size, slow.entry, slow.guarded, slow.guarded);
          a.bind(join);
       }
+      if (!costed)
+         a.bind(slow.access);
       a.and_(eax, 0x7FFFFF);
 
       if (store && !costed)
@@ -1435,14 +1501,17 @@ private:
     * present entry of tlb_LUT_r (loads) or tlb_LUT_w (stores, also the
     * read of a partial store) gives the physical page; the access then
     * continues as the kseg0 one at that address would, if that page is
-    * plain RDRAM. Everything else goes to `slow` with nothing changed.
+    * plain RDRAM. Everything else goes to `slow` with nothing changed, or, with
+    * ecx the page index of the address in eax, to `guarded` for a bank that
+    * is not mapped and to `mapped_guarded` for the page a mapping gave.
     * Leaves the physical address, kseg0 form, in eax. */
-   void translate(bool store, bool unaligned, unsigned size, const Label &slow)
+   void translate(bool store, bool unaligned, unsigned size, const Label &slow, const Label &guarded,
+         const Label &mapped_guarded)
    {
       const x86::Gp eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx, rdx = x86::rdx, edx = x86::edx;
       a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_nomem[size] : be.env.read_nomem[size]));
       a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
-      a.jne(slow);
+      a.jne(guarded);
       a.lea(ecx, x86::ptr(x86::rax, -0x7F000000));
       a.cmp(ecx, 0x41000000);   /* 0x7F000000 up to 0xBFFFFFFF */
       a.jb(slow);
@@ -1456,7 +1525,7 @@ private:
       a.or_(eax, edx);
       a.mov(ecx, eax);
       a.shr(ecx, 16);
-      rdram_handlers(store, unaligned, size, slow);
+      rdram_handlers(store, unaligned, size, mapped_guarded);
    }
 
    /* LWL LWR LDL LDR (mips_instructions.def), with rax the RDRAM offset of
@@ -1598,9 +1667,42 @@ private:
       }
    }
 
+   /* The bank's handler (eax the address in kseg0 or kseg1 form, ecx its page
+    * index) is not the plain one. If it is the RDRAM guard's wrapper of the
+    * plain one and the page needs no check, the access goes on at `clean`;
+    * otherwise this goes to `otherwise` or falls through. A store in MI repeat
+    * mode always does: its gate is NULL (rdram_handlers). */
+   void guard_check(bool store, unsigned size, const Label &clean, const Label &otherwise)
+   {
+      const x86::Gp eax = x86::eax, rcx = x86::rcx, ecx = x86::ecx, rdx = x86::rdx;
+      a.mov(rdx, (uint64_t)(uintptr_t)(store ? be.env.write_guarded[size] : be.env.read_guarded[size]));
+      a.cmp(x86::qword_ptr(x86::rbx, rcx, 3, store ? be.writemem[size] : be.readmem[size]), rdx);
+      a.jne(otherwise);
+      if (store)
+      {
+         a.cmp(x86::qword_ptr(x86::rbx, be.rdram_store_handler + (int32_t)(size * sizeof(void *))), 0);
+         a.je(otherwise);
+      }
+      a.and_(ecx, 0x7F);
+      a.mov(rdx, (uint64_t)(uintptr_t)be.env.guard_over_plain);
+      a.cmp(x86::byte_ptr(rdx, rcx), 0);
+      a.je(otherwise);
+      a.mov(ecx, eax);
+      a.shr(ecx, 12);
+      a.and_(ecx, 0x7FF);
+      a.mov(rdx, (uint64_t)(uintptr_t)be.env.guard_page);
+      a.test(x86::byte_ptr(rdx, rcx), store ? be.env.guard_store_flags : be.env.guard_load_flags);
+      a.jz(clean);
+   }
+
    void slow_path(const SlowPath &slow)
    {
       const bjit_insn &insn = *slow.insn;
+      if (slow.memory)
+      {
+         a.bind(slow.guarded);
+         guard_check(slow.store, slow.size, slow.access, slow.entry);
+      }
       a.bind(slow.entry);
       if (costed)
       {
@@ -1808,6 +1910,14 @@ private:
          a.sub(eax, state32(be.last_addr));
          a.shr(eax, 2);
          a.imul(eax, state32(be.count_per_op));
+         if (be.env.count_shift)
+         {
+            a.add(eax, state32(be.count_rest));
+            a.mov(x86::edx, eax);
+            a.and_(x86::edx, (1u << be.env.count_shift) - 1);
+            a.mov(state32(be.count_rest), x86::edx);
+            a.shr(eax, be.env.count_shift);
+         }
          a.add(eax, state32(be.count));
          a.mov(state32(be.count), eax);
       }
@@ -1961,6 +2071,7 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
      && displacement(env->reg + kBaseReg, env->next_interrupt, &b->next_interrupt)
      && displacement(env->reg + kBaseReg, env->skip_jump, &b->skip_jump)
      && displacement(env->reg + kBaseReg, env->count_per_op, &b->count_per_op)
+     && displacement(env->reg + kBaseReg, env->count_rest, &b->count_rest)
      && displacement(env->reg + kBaseReg, env->cp0_status, &b->cp0_status)
      && displacement(env->reg + kBaseReg, env->fpr_simple, &b->fpr_simple)
      && displacement(env->reg + kBaseReg, env->fpr_double, &b->fpr_double)
@@ -1979,9 +2090,11 @@ extern "C" int bjit_backend_init(const struct bjit_env *env)
        * be in reach, not only the first: a wrapped displacement would
        * compare some other word. The store gate folds the access size in
        * the same way, so its four entries have to be in reach too. */
-      int32_t last_page, last_gate;
+      int32_t last_page, last_gate, last_cop0;
       ok = displacement(env->reg + kBaseReg, env->tlb_lut_r + ((1u << 20) - 1), &last_page)
-        && displacement(env->reg + kBaseReg, env->rdram_store_handler + 3, &last_gate);
+        && displacement(env->reg + kBaseReg, env->rdram_store_handler + 3, &last_gate)
+        && displacement(env->reg + kBaseReg, env->cp0_regs, &b->cp0_regs)
+        && displacement(env->reg + kBaseReg, env->cp0_regs + 31, &last_cop0);
    }
    ok = ok && displacement(env->reg + kBaseReg, env->cost_state, &b->cost_state)
      && displacement(env->reg + kBaseReg, env->cost_state + 1, &b->mapping_generation)

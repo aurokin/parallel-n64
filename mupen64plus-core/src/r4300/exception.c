@@ -111,7 +111,7 @@ static void update_count_before_faulting_access(void)
    }
    if ((int32_t)(pc - last_addr) > 0)
    {
-      g_cp0_regs[CP0_COUNT_REG] += ((pc - last_addr) >> 2) * count_per_op;
+      g_cp0_regs[CP0_COUNT_REG] += count_charge(pc - last_addr);
       last_addr = pc;
    }
 }
@@ -124,7 +124,7 @@ void charge_one_instruction(void)
    if (cpu_time_driving)
       cpu_time_fold();
    else
-      g_cp0_regs[CP0_COUNT_REG] += count_per_op;
+      g_cp0_regs[CP0_COUNT_REG] += count_charge(4);
 }
 
 /* Ends the entry of an exception that was raised while a handler ran (EXL

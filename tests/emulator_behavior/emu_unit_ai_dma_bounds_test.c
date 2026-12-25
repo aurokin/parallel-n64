@@ -145,6 +145,15 @@ int main(void)
         guarded.last_read = 16;
         read_ai_regs(&guarded, AI_LEN_REG * 4, &remaining);
         assert(drains == 1 && handed_first == 0x11223344u && !rdram_guard_pending());
+
+        /* The backend also writes the samples, so RDP work that still reads them comes first. */
+        rdram_guard_mark(32, 8);
+        guarded.fifo[0].address = 32;
+        guarded.fifo[0].length = 16;
+        guarded.fifo[0].duration = 0;
+        guarded.last_read = 16;
+        read_ai_regs(&guarded, AI_LEN_REG * 4, &remaining);
+        assert(drains == 2 && !rdram_guard_pending());
         rdram_guard_set_enabled(0);
     }
     return 0;

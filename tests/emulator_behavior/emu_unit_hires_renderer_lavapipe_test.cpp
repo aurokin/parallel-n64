@@ -46,6 +46,7 @@
 #include "device.hpp"
 #include "logging.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -602,6 +603,15 @@ void check_blocks(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const 
 	expect_palette_image(cp, "block no tile points at any more", fb_addr, 0, green);
 }
 
+// The end of the texture bytes keying announced since this was last cleared.
+std::atomic<uint32_t> announced_end;
+
+void announce_read(uint32_t address, uint32_t bytes)
+{
+	if (address >= CI_TEXTURE_ADDR && address < CI_TEXTURE_ADDR + TEX_DIM * TEX_DIM)
+		announced_end = std::max(announced_end.load(), address + bytes);
+}
+
 // One CI4 load drawn at two heights, which a pack holds as two textures.
 void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
 {
@@ -640,8 +650,14 @@ void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, con
 	enqueue(cp, { (0x35u << 24) | ci4 | ((row_bytes / 8) << 9), (1u << 19) | (1u << 9) }); // SetTile 0, clamped
 	set_rows(TEX_DIM / 2);
 	expect_palette_image(cp, "half of the load", fb_addr, half, 0);
+	// The larger view is keyed at its draw, with no load to announce the read.
+	announced_end = 0;
+	cp.set_hires_host_read_hook(announce_read);
 	set_rows(TEX_DIM);
 	expect_palette_image(cp, "the whole load", fb_addr, 0, whole);
+	if (announced_end < CI_TEXTURE_ADDR + row_bytes * TEX_DIM)
+		fail("the whole load: keying read RDRAM without announcing it");
+	cp.set_hires_host_read_hook(nullptr);
 	set_rows(TEX_DIM / 2);
 	expect_palette_image(cp, "half of the load again", fb_addr, half, 0);
 }

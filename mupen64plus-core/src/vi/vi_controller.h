@@ -77,6 +77,10 @@ struct vi_controller
     /* Device time: machine time of the next raster event. Zero until a
      * raster has been started. */
     mclock_t next_event;
+    /* What vi_line_start() found last: a line and when the next one begins.
+     * line_until is 0 for nothing, and set so by whatever changes the raster
+     * or its registers. */
+    mclock_t line_from, line_until;
     /* A field has ended and the frontend has not been given its frame. */
     unsigned int field_ended;
     /* Device time: lines of fields begun since the last field's end and cut
@@ -120,8 +124,8 @@ double vi_field_rate_from_tv_standard(m64p_system_type tv_standard);
 uint32_t vi_bus_share(const struct vi_controller* vi, mclock_t when, mclock_t* until);
 
 /* When the raster line that machine time `when` falls in began, or -1 without
- * a raster. */
-mclock_t vi_line_start(const struct vi_controller* vi, mclock_t when);
+ * a raster. The CPU's bus asks at every cache miss, mostly in one line. */
+mclock_t vi_line_start(struct vi_controller* vi, mclock_t when);
 
 /* Starts the VI's events after power-on or a reset that emptied the queue. */
 void vi_restart(struct vi_controller* vi);

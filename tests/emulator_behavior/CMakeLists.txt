@@ -466,6 +466,26 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|aarch64|arm64|ARM64)$")
   add_test(NAME emu.unit.rsp_stall_timing COMMAND emu_unit_rsp_stall_timing_test)
   set_tests_properties(emu.unit.rsp_stall_timing PROPERTIES TIMEOUT 60)
 
+  # The recompiler running ahead of its slices against CXD4, which does not.
+  add_executable(emu_unit_rsp_run_ahead_test
+    emu_unit_rsp_run_ahead_test.cpp
+    "${CMAKE_SOURCE_DIR}/mupen64plus-rsp-cxd4/rsp.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
+    ${parallel_rsp_sources})
+  target_include_directories(emu_unit_rsp_run_ahead_test PRIVATE
+    "${parallel_rsp_dir}"
+    "${parallel_rsp_dir}/arch/simd/rsp"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+    "${CMAKE_SOURCE_DIR}/libretro")
+  target_compile_definitions(emu_unit_rsp_run_ahead_test PRIVATE
+    PARALLEL_INTEGRATION HAVE_PARALLEL_RSP M64P_PLUGIN_API ${parallel_rsp_simd_definitions} __LIBRETRO__)
+  target_compile_options(emu_unit_rsp_run_ahead_test PRIVATE ${parallel_rsp_simd_options} -fcommon -O2)
+  target_link_libraries(emu_unit_rsp_run_ahead_test PRIVATE emu_asmjit pthread)
+  add_test(NAME emu.unit.rsp_run_ahead COMMAND emu_unit_rsp_run_ahead_test)
+  set_tests_properties(emu.unit.rsp_run_ahead PROPERTIES TIMEOUT 60)
+
   # The recompiler's stall-timing charge table against the model it
   # remembers. RSP_CHARGE_TEST_HOOKS compiles the plugin with the hooks these
   # two need (rsp_jit.hpp); no other target, and no core, defines it. The
@@ -592,6 +612,23 @@ target_include_directories(emu_unit_event_queue_count_order_test PRIVATE
 target_compile_definitions(emu_unit_event_queue_count_order_test PRIVATE M64P_CORE_PROTOTYPES)
 target_compile_features(emu_unit_event_queue_count_order_test PRIVATE c_std_99)
 add_test(NAME emu.unit.event_queue_count_order COMMAND emu_unit_event_queue_count_order_test)
+
+# COP1's short way for ordinary single-precision operands against the one
+# that asks the host's flags. Built as the core is: -Ofast is what could
+# break it.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|aarch64|arm64")
+  add_executable(emu_unit_fpu_ordinary_test emu_unit_fpu_ordinary_test.c)
+  target_include_directories(emu_unit_fpu_ordinary_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  )
+  target_compile_definitions(emu_unit_fpu_ordinary_test PRIVATE M64P_CORE_PROTOTYPES)
+  target_compile_options(emu_unit_fpu_ordinary_test PRIVATE -Ofast)
+  add_test(NAME emu.unit.fpu_ordinary COMMAND emu_unit_fpu_ordinary_test)
+  set_tests_properties(emu.unit.fpu_ordinary PROPERTIES TIMEOUT 60)
+endif()
 
 # Savestates record the queue's wrap phase and every load applies the saving
 # run's: the real savestates.c, interrupt.c and scheduler.c.
@@ -1370,6 +1407,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
   add_executable(emu_unit_tlb_code_hash_test
     emu_unit_tlb_code_hash_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   )
   target_include_directories(emu_unit_tlb_code_hash_test PRIVATE
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1387,6 +1425,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
     emu_unit_ll_lladdr_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   )
   target_include_directories(emu_unit_ll_lladdr_test PRIVATE
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1404,6 +1443,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang
     emu_unit_ll_lladdr_pure_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
   )
   target_include_directories(emu_unit_ll_lladdr_pure_test PRIVATE
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1422,6 +1462,7 @@ add_executable(emu_unit_xkphys_alias_test
   emu_unit_xkphys_alias_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
 )
 target_include_directories(emu_unit_xkphys_alias_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1439,6 +1480,7 @@ add_executable(emu_unit_tlb_high_physical_test
   emu_unit_tlb_high_physical_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/cp0.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_guard.c"
 )
 target_include_directories(emu_unit_tlb_high_physical_test PRIVATE
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
@@ -1826,6 +1868,8 @@ add_test(NAME emu.unit.rdram_bus COMMAND emu_unit_rdram_bus_test)
 add_executable(emu_unit_rdp_time_test
   emu_unit_rdp_time_test.c
   support/cpu_time_model_off.c
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus_machine.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_time.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
@@ -2065,7 +2109,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     # rewriting its own code takes 2.4 s on an idle desktop, more on a busy host.
     set(CPU_TEST_ENV "CPU_HARNESS_ALARM=30")
   endif()
-  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code empty_memory_fetch savestate_tlb_table fault_in_handler eret_loop dma_storm late_frame_end cached_page_bounds savestate_frame_end branch_in_slot store_conditional wide_address watch div_wide device_store_width pi_cart_write
+  foreach(cpu_test rdram_guard fpu_slow_path rsp_idle_batch rsp_task_end code_store_interrupt opaque_resume branch_matrix interior_entry word_access link_in_delay_slot self_modifying_code delay_slot_fetch_fault mult overflow_trap lwr_upper_word software_interrupt random_wired half_count exception_count compile_history savestate_resume mtc0_interrupt_boundary dma_code_invalidation tlb_code_store start_state frame_end_savestate count_write reset_state reset_frame_end interrupt_cause_ce load_into_r0 cop0_width tlb_entry address_error fpu_fcsr fpu_compare_nan fpu_fr_mode cop0_unusable move_into_r0 mtc0_source tlb_asid fpu_arith fpu_inline cop1_fast_paths savestate_cop0 tlb_address_width merge_store dpc_clock pi_write_savestate master_clock_state mi_repeat unreported_code_write jump_target_fetch_interrupt interpreted_branch_slot_fault page_end_branch eret_target_fetch_interrupt tlb_alias_stale_code empty_memory_fetch savestate_tlb_table fault_in_handler eret_loop dma_storm late_frame_end cached_page_bounds savestate_frame_end branch_in_slot store_conditional wide_address watch div_wide device_store_width pi_cart_write
     reset_code frontend_rdram_code device_time_savestate ai_savestate ai_rate_savestate idle_yield)
     if(WIN32 AND cpu_test IN_LIST CPU_TESTS_POSIX_ONLY)
       continue()
@@ -2089,6 +2133,14 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
       set_tests_properties(emu.unit.cpu_${cpu_test}.all_guarded PROPERTIES
         TIMEOUT ${CPU_TEST_TIMEOUT} ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=1;${CPU_TEST_ENV}")
     endif()
+  endforeach()
+  # The block JIT's way past the guard in a page without marks: every inline
+  # access goes through its page check (EMU_CPU_HARNESS_GUARD_ALL=2). The
+  # tests of memory accesses and of stores that change code.
+  foreach(cpu_test word_access merge_store lwr_upper_word load_into_r0 address_error cop1_fast_paths mi_repeat tlb_entry tlb_code_store tlb_alias_stale_code self_modifying_code code_store_interrupt)
+    add_test(NAME emu.unit.cpu_${cpu_test}.guarded_clean COMMAND emu_unit_cpu_${cpu_test}_test)
+    set_tests_properties(emu.unit.cpu_${cpu_test}.guarded_clean PROPERTIES TIMEOUT ${CPU_TEST_TIMEOUT}
+      ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=2;CPU_HARNESS_PURE_AS_BLOCK_JIT=1;${CPU_TEST_ENV}")
   endforeach()
 
   # SP DMA that RSP microcode starts, run by the real RSPs: they are linked
@@ -2267,20 +2319,40 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unverified
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --seed 0)
+  # Half a Count tick an instruction, whose remainder goes from block to block.
+  add_test(NAME emu.unit.cpu_engine_fuzz_half_count
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --half-count --seed 500001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_mapped_half_count
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --half-count --seed 0)
   # The same cases through the interpreter, and with host code that does not
-  # chain (0x3fbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
+  # chain (0xbfbf leaves out BJIT_INLINE_CHAIN), where only the dispatcher
   # keeps mapped blocks current.
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_threaded
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-threaded --seed 0)
   add_test(NAME emu.unit.cpu_engine_fuzz_mapped_unchained
-    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0x3fbf --seed 0)
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --bjit-no-verify --bjit-inline 0xbfbf --seed 0)
   set_tests_properties(emu.unit.cpu_engine_fuzz_mapped emu.unit.cpu_engine_fuzz_mapped_unverified
     emu.unit.cpu_engine_fuzz_mapped_threaded emu.unit.cpu_engine_fuzz_mapped_unchained
+    emu.unit.cpu_engine_fuzz_half_count emu.unit.cpu_engine_fuzz_mapped_half_count
     emu.unit.cpu_engine_fuzz_reference emu.unit.cpu_engine_fuzz_block_jit emu.unit.cpu_engine_fuzz_wide
     emu.unit.cpu_engine_fuzz_rare emu.unit.cpu_engine_fuzz_cached_rare
     emu.unit.cpu_engine_fuzz_cached emu.unit.cpu_engine_fuzz_cached_wide emu.unit.cpu_engine_fuzz_cached_branch_in_slot
     emu.unit.cpu_engine_fuzz_block_jit_unverified emu.unit.cpu_engine_fuzz_block_jit_threaded
     PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT} ENVIRONMENT "${CPU_TEST_ENV}")
+
+  # Every RDRAM access through the RDRAM guard's handlers, in pages without
+  # marks: plain, mapped and with the cost model.
+  add_test(NAME emu.unit.cpu_engine_fuzz_guarded_clean
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --seed 500001 --count 1000)
+  add_test(NAME emu.unit.cpu_engine_fuzz_guarded_clean_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --seed 0)
+  add_test(NAME emu.unit.cpu_time_fuzz_guarded_clean
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 600001 --count 1000)
+  add_test(NAME emu.unit.cpu_time_fuzz_guarded_clean_mapped
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --seed 0)
+  set_tests_properties(emu.unit.cpu_engine_fuzz_guarded_clean emu.unit.cpu_engine_fuzz_guarded_clean_mapped
+    emu.unit.cpu_time_fuzz_guarded_clean emu.unit.cpu_time_fuzz_guarded_clean_mapped PROPERTIES TIMEOUT ${CPU_FUZZ_TIMEOUT}
+    ENVIRONMENT "EMU_CPU_HARNESS_GUARD_ALL=2;${CPU_TEST_ENV}")
 
   # The same fuzzer with the VR4300 cost model driving Count
   # (r4300/cpu_time_model.h, --cpu-time): the block JIT has to charge every
@@ -2307,7 +2379,20 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 400001 --count 1000)
   add_test(NAME emu.unit.cpu_time_fuzz_bus_mapped
     COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --mapped --cpu-time 1 --cpu-bus --seed 0)
+  # 250028627 loops for 2 million instructions with a watch address set. The
+  # limit on interpreted code must not count those.
+  add_test(NAME emu.unit.cpu_time_fuzz_watched_loop
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --cpu-time 1 --cpu-bus --seed 250028600 --count 100)
+  # 620000756 does the same while a watch exception waits.
+  add_test(NAME emu.unit.cpu_time_fuzz_waiting_watch_loop
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --cpu-time 1 --cpu-bus --seed 620000700 --count 100)
+  # 430020860 makes kseg0 uncached (Config.K0) and reads, from mapped code, a
+  # line that is still in the D-cache.
+  add_test(NAME emu.unit.cpu_time_fuzz_kseg0_uncached
+    COMMAND emu_unit_cpu_engine_fuzz_test --engine block_jit --rare --cpu-time 1 --seed 430020800 --count 100)
   set_tests_properties(emu.unit.cpu_time_fuzz_bus emu.unit.cpu_time_fuzz_bus_mapped
+    emu.unit.cpu_time_fuzz_watched_loop emu.unit.cpu_time_fuzz_waiting_watch_loop
+    emu.unit.cpu_time_fuzz_kseg0_uncached
     emu.unit.cpu_time_fuzz_reference emu.unit.cpu_time_fuzz_block_jit
     emu.unit.cpu_time_fuzz_block_jit_high emu.unit.cpu_time_fuzz_block_jit_low
     emu.unit.cpu_time_fuzz_block_jit_threaded emu.unit.cpu_time_fuzz_mapped

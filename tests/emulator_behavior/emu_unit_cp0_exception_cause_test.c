@@ -12,6 +12,7 @@
  * AArch64 new_dynarec delivery path in interrupt.c. */
 
 #include "main/device.h"
+#include "plugin/plugin.h"
 #include "r4300/cp0_private.h"
 #include "r4300/exception.h"
 #include "r4300/interrupt.h"
@@ -35,7 +36,7 @@ uint32_t skip_jump;
 unsigned int r4300emu = CORE_PURE_INTERPRETER;
 uint32_t next_interrupt;
 uint32_t last_addr;
-unsigned int count_per_op = 2;
+unsigned int count_per_op = 2, count_shift, count_rest;
 uint32_t FCR31;
 int stop;
 int reset_hard_job;
@@ -79,6 +80,7 @@ void si_end_of_dma_event(struct si_controller *si) { (void)si; }
 void si_drop_transfer(struct si_controller *si) { (void)si; }
 void pi_end_of_dma_event(struct pi_controller *pi) { (void)pi; }
 void ai_end_of_dma_event(struct ai_controller *ai) { (void)ai; }
+rsp_plugin_functions rsp;
 void rsp_sync(struct rsp_core *sp) { (void)sp; }
 void rsp_slice_event(struct rsp_core *sp) { (void)sp; }
 void rsp_interrupt_event(struct rsp_core *sp) { (void)sp; }

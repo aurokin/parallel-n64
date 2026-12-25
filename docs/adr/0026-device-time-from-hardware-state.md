@@ -364,6 +364,232 @@ under the PI alone as an example of the RSP giving up first. With the boot load
 exempted from PI time it still went blank, at this divide. The rule of that
 amendment stands on Banjo-Tooie.
 
+## Amendment (2026-12-24): the option includes the CPU cost model
+
+`parallel-n64-accurate-timing` now also turns on the CPU cost model of decision 7
+([CPU_TIMING_INSTRUMENT.md](../CPU_TIMING_INSTRUMENT.md)), with the values the
+core was built with, and with it the waits for the RDRAM bus
+([RDP_TIME.md](../RDP_TIME.md), "The CPU on the bus"). With the other devices
+timed and the CPU charged a flat rate, a game's own work is too short, and one
+game stops for it: FIFA Soccer 64 needs the time its cache fills take.
+
+- **Cost.** The bar is the slowest 1% of fields under 16 ms at 1x, not the 12 ms
+  first asked for: the mode exists for accuracy.
+
+- **Engine.** Only the interpreter and the block JIT charge the model. With the
+  option on, any other engine is replaced by the block JIT. A build without a
+  compiled block JIT (Android) keeps its engine and the flat charge, since only
+  the interpreter could charge the model there; the variable still turns it on.
+- **CountPerOp.** The model drives Count, so the per-cartridge table has no
+  effect with the option on.
+- **Switches.** `PARALLEL_N64_CPU_TIME` can still name other values. Like the
+  other switches, it cannot turn off what the option turns on.
+- **Savestates.** A state carries the model in `PRCT`. One without it loads
+  with cold caches. `PRAT` is unchanged by the model.
+
+This replaces "the CPU cost model of decision 7 is not built" in the
+2026-12-16 amendment.
+
+## Amendment (2026-12-25): drawing takes time at full speed for some titles
+
+A second exception to decision 5. `lut_full_speed_rdp_time_id` in
+`main/rom_luts.c` names releases for which the RDP takes the time of its commands
+at full speed too, the `dp` member of the N64 speed option and nothing else of
+it. At N64 speed the entry changes nothing. An entry carries the region letter,
+because one release says nothing about another.
+
+**The rule: the game stops.** All of this has to be shown:
+
+1. The game stops at full speed in every run that reaches the place, and in no
+   run at N64 speed.
+2. The cause is shown in the game's code.
+3. The RDP's time alone cures it.
+4. The cure holds with a wide margin when the modelled time is scaled down, so
+   it does not rest on the last percent of the model.
+
+A game that only seems to run better does not qualify.
+
+Jangou Simulation Mahjong Dou 64 is the entry of this kind. At each retrace
+its drawing thread starts a picture if none is pending, and the end of a picture
+sets the flag that lets the game thread go on. After "keep the name" the game
+thread switches drawing off, loads, switches it on and waits for that flag. With
+drawing that takes no time nothing is pending by then, so the flag does not
+come. At the next retrace the drawing thread draws seven objects whose parents
+the game thread sets only after its wait, and faults on a null pointer. With the
+RDP's time a picture is still in the queue and its end lets the game thread go
+first. Without a Controller Pak the game went black in all 6 traced runs without
+the RDP's time, 3 of them with the PI's time on, and went on in all 9 with it.
+Scaled, the modelled time cures it from 50 % up (15 runs) and not at 40 % or
+below (15 runs). No interrupt comes in an order a console could not produce, so
+there is no rule for all titles in this. No console run is known.
+
+The price is the picture rate. In the mode menu after the question the game draws
+12 pictures a second with the entry, the same as at N64 speed, and 60 without it;
+the model takes about 54 ms for one. A very short press can
+get lost there: 4 fields long and repeated every 100 fields it left the game in
+the menu for 2,000 fields, probably because it fell between two pictures each
+time. Held for 12 fields, or repeated every 97, it was taken. N64 speed does the
+same: there the short press left the game in the menu for 3,400 fields and the
+other two were taken.
+With the entry a run without a Controller Pak goes from the menu into a match.
+
+**Before an entry lands,** its microcode is checked for a wait on the drawing. At
+full speed an RSP task runs in one go, with no time passing, so a loop that waits
+for one of the bits the RDP's time sets in `DPC_STATUS` (START_GCLK, PIPE_BUSY,
+CMD_BUSY) would spin until its budget is spent. Without the RDP's time the Sync
+Full of a list clears them at once. Jangou's microcode reads the register often,
+but tests only XBUS, DMA_BUSY and START_VALID, which the RDP's time does not touch.
+The check covers microcode stored uncompressed in the ROM.
+
+**Not the pace of N64 speed.** Drawing is timed from the start of the task and
+the RSP's own time is not counted, so a title may show somewhat more pictures
+than at N64 speed.
+
+**Savestates.** With the entry a state carries the RDP's work in progress
+(`PRDT`), as at N64 speed. States made before the entry have none and load as
+with an idle RDP. A state made while the RDP draws has its busy bits set. A core
+without the entry clears them on load; 0.3.0 and earlier do not, and have no
+drawing time that would. Nor do those raise the interrupt of a second Sync Full
+that still waits in the state.
+
+**What removes it.** The epoch of decision 6, when the RDP takes its time by
+default. Until then a title leaves the table when a change to the general model
+makes it fail its rule.
+
+## Amendment (2026-12-25): some titles play too fast at full speed
+
+A second reason for an entry in `lut_full_speed_rdp_time_id`, beside "the game
+stops".
+
+**The fault.** At full speed a finished RSP task is drawn at once. A game that
+advances its world by a fixed step for each picture, and relied on the drawing
+to hold it to 20 or 30 pictures a second, then plays up to twice too fast. For
+the player that is a bug, and nothing in the menu says that N64 speed cures it.
+
+The entry does what it does for the first reason: it switches on the RDP's time and
+nothing else.
+
+**The rule.** All of these hold, for the release that is listed:
+
+1. Play itself follows the picture rate. A distance covered with the stick held,
+   or the game's own clock, shows it for each video field. A counter that runs
+   with the pictures does not.
+2. At full speed play runs at least 1.5 times as fast as at N64 speed in at least
+   one normal scene.
+3. A figure from a console stands beside it where one can be found. Where there
+   is none, this record says so.
+4. Menus, pause screens and attract scenes alone are no reason.
+
+A title that only shows more pictures at full speed, while its world keeps its
+pace, never gets an entry: there the extra pictures are what full speed is for.
+GoldenEye 007 and Perfect Dark are such titles.
+
+**What was measured.** From one state of play, the same input for 366 video fields
+at each speed. "Pictures" are new pictures at full speed, at full speed with the
+RDP's time (the entry), and at N64 speed. "Pace" is full speed against N64 speed
+by distance: the fields at which N64 speed shows the same views as full speed, from
+the first to the last clear match. In brackets the same from a position in RAM,
+over 44 fields, where one was found. N64 speed here is the whole option, with the CPU
+cost model and SI time. Neither runs at full speed or comes with the entry. Without
+them N64 speed drew up to 23 pictures more in most of these scenes.
+
+| Title and scene | Pictures: full, entry, N64 | Pace |
+|---|---|---|
+| Knife Edge (USA), first canyon | 365, 285, 255 | 1.42 (1.16) |
+| Knife Edge (USA), canyon, later | 365, 213, 187 | 1.96 (1.82) |
+| Knife Edge (USA), canyon with enemies | 365, 183, 182 | 2.00 (2.05) |
+| Knife Edge (USA), canyon into the boss | 365, 183, 182 | 2.00 (1.92) |
+| Knife Edge (Japan), first scene | 365, 251, 238 | 1.93 |
+| Knife Edge (Japan), light scene | 365, 324, 308 | 1.12 (1.00) |
+| Knife Edge (Japan), canyon | 365, 204, 199 | 1.83 |
+| Knife Edge (Europe), first scene | 365, 249, 228 | 1.77 (1.91) |
+| Knife Edge (Europe), light scene | 365, 362, 355 | 1.03 (1.00) |
+| Knife Edge (Europe), canyon | 365, 284, 252 | 1.90 (1.83) |
+| Batman Beyond (USA), first room | 365, 239, 209 | 1.78 (1.68) |
+| Batman Beyond (USA), a later room, three states | 181, 181, 181 | 1.0, from pictures |
+| Batman of the Future (Europe), first room | 365, 269, 241 | 1.55 (1.46) |
+
+- **Knife Edge.** A public recording of a console shows 30 pictures a second in play.
+  Two of the three later canyon scenes of the USA release reach that with the entry,
+  and all three at N64 speed (30 to 31). Light scenes show up to 53 in the NTSC
+  releases, and up to 50 at N64 speed, so if play follows the pictures there they are
+  still faster than on that console.
+- **Batman Beyond (USA)** meets the rule in one room of two. In the
+  later room the game itself holds 30 pictures a second at every speed and the entry
+  changes nothing. A public recording of a console shows roughly 25 to 30; it is not
+  clear enough for more. The first room shows about 39 with the entry and 34 at N64
+  speed, so both are still faster than on a console by that rough figure.
+- **Batman of the Future (Europe)** has no entry. It missed the 1.5 (1.45) until the
+  CPU cost model and SI time became part of N64 speed, and passes it by little now:
+  over 116 fields of the same walk its position in RAM gives 1.57, and that of the USA
+  release 1.76.
+- The microcode of both games tests only XBUS, DMA_BUSY and START_VALID in
+  `DPC_STATUS`, so none of it waits on the drawing.
+- Looked at and left out: Knockout Kings 2000 (1.28 in the fight, by pictures; more
+  only in its pause menu; measured before the CPU cost model and SI time were part of
+  N64 speed), South Park Rally, WCW Nitro, Madden NFL 2001 and 2002
+  (play keeps its pace). Blues Brothers 2000 has not been measured in play.
+
+## Amendment (2026-12-25): SI time joins the option
+
+`ACCURATE_TIMING_MEMBERS` is now `pi`, `si`, `dp` and `vi` (0x1B). It stayed out
+for Tetris 64, which freezes under `si` alone, and because no console showed that
+games are slowed by it. Both are answered.
+
+**A console shows it.** Body Harvest (USA) starts the next controller read as soon
+as the last one has ended. With an SI that ends almost at once that is about 830
+reads a picture, and each wakes the game's controller thread. Beside the CPU cost
+model every one of them also drives the game's own code out of the instruction
+cache. The landing scene that opens a new game moves by one step a picture, so a
+60 Hz capture of a console (a public one, board NUS-CPU-05-1) can be laid beside a
+run picture by picture. Fields, all at N64 speed:
+
+| Stretch | Console | Flat CPU charge, no `si` | CPU cost model, no `si` | `si`, flat CPU charge | `si` and the CPU cost model |
+|---|---:|---:|---:|---:|---:|
+| Start of the scene to the first sight of the player (151 pictures) | 527 | 521 | 780 | 522 | 551 |
+| From there to the bubble round the player's head (31 pictures) | 94 | 94 | 146 | 94 | 93 |
+
+The events were matched by eye, so each console figure may be off by about 3 fields.
+No duration was changed for it: they are n64-systembench's, as before.
+The CPU cost model must therefore not be used without `si`.
+
+**Openings of five more games beside a console.** Each runs by itself from
+power-on, so a 60 Hz capture of a console can be laid beside a run without input.
+Fields a picture at N64 speed:
+
+| Scene | Pictures on the console | Console | `si`, flat CPU charge | `si` and the CPU cost model |
+|---|---:|---:|---:|---:|
+| Conker's Bad Fur Day, N64 logo scene | 599 | 2.72 | 4.68 | 2.64 |
+| Conker's Bad Fur Day, the first 213 pictures after it | 213 | 5.29 | 5.05 | 5.11 |
+| Diddy Kong Racing (Japan), first race | 497 | 2.97 | 2.60 | 2.99 |
+| Diddy Kong Racing (Japan), second race | 148 | 4.01 | 3.14 | 3.44 |
+| Banjo-Tooie, path scenes | 782 | 2.81 | 2.49 | 2.91 |
+| Banjo-Tooie, the scene after them | 482 | 2.75 | 2.43 | 2.90 |
+| Banjo-Kazooie, title scene | 631 | 2.49 | 2.24 | 2.60 |
+| Banjo-Kazooie, concert | 1,318 | 3.04 | 3.06 | 3.16 |
+| Majora's Mask, night scene | 505 | 3.01 | 3.00 | 3.17 |
+
+- **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
+  Majora's night scene and Body Harvest's first stretch, 4 to 5% too slow. They run just
+  inside a field boundary on the console, so a small excess shows as a whole field.
+- **Still too fast with it:** Diddy Kong Racing's second race, by 14%.
+- **Conker's logo scene is faster with the model** because the flat charge there is the
+  per-cartridge `CountPerOp` 3, 6 PClock for every instruction. The model charges 3.5 on
+  average in that scene. 1.11 million instructions a picture at 6 PClock are 4.3 fields.
+- **Limits:** one capture of one console a game. Scenes were matched by their cuts and
+  picture counts, not picture by picture, and a new picture in a capture is a frame in
+  which more than 0.2% of the pixels change. Banjo-Kazooie's revision in the capture is
+  not known. Sections of ours can be a few pictures longer or shorter.
+- **Not decided by the CPU:** GoldenEye 007's blood after the gun barrel (console 15 a
+  second, 30 here) and Extreme-G (console 17 to 30, 30 here), the same with and without
+  the model. Ocarina of Time's title keeps 3 fields a picture everywhere.
+
+**Tetris 64** (Japan) runs with the whole option on: six sequences of presses, 4,800
+fields each, with as many pictures as without `si`. Its race between the SI's reply and
+a graphics task has a margin of 2 ms now ([ISSUE_LOG.md](../ISSUE_LOG.md)).
+
+`ai` stays out. The EEPROM's own busy time after a write is still not modelled.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

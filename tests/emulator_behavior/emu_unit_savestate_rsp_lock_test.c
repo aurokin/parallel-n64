@@ -335,6 +335,25 @@ int main(void)
         free(old);
         assert(load_warnings(before_option, before_size, 1) == 0);
 
+        /* A title whose drawing takes time at full speed: only the RDP's time
+         * goes on, states made without it load, and one made with it loads
+         * where it is off. At N64 speed it is on already. */
+        assert(!machine_time_full_speed(&g_dev, 0) && !g_dev.dp.device_time);
+        assert(machine_time_full_speed(&g_dev, 1) && g_dev.dp.device_time);
+        assert(!g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time && !g_dev.vi.device_time);
+        assert(savestate_accurate_timing == 0);
+        assert(load_warnings(before_option, before_size, 1) == 0);
+        old = save(&size2);
+        assert(size2 > before_size && !has_accurate_chunk(old, size2));
+        assert(load_warnings(old, size2, 1) == 0);
+        machine_time_apply(&g_dev, &plain);
+        assert(!g_dev.dp.device_time);
+        assert(load_warnings(old, size2, 1) == 0);
+        free(old);
+        machine_time_apply(&g_dev, &accurate);
+        assert(!machine_time_full_speed(&g_dev, 1) && g_dev.dp.device_time);
+        machine_time_apply(&g_dev, &plain);
+
         /* Made with the option, no slice due, loaded with it off: it loads,
          * reports one line, and the option stays off. */
         assert(load_warnings(idle_on, idle_size, 1) == 1);
@@ -362,7 +381,7 @@ int main(void)
                 ;
             other[at + 12] = (unsigned char)(DEVICE_TIME_PI | DEVICE_TIME_DP);
             assert(load_warnings(other, idle_size, 1) == 1);
-            assert(strstr(last_warning, "members 0x11, loaded with members 0x19") != NULL);
+            assert(strstr(last_warning, "members 0x11, loaded with members 0x1b") != NULL);
             assert(last_player_text == NULL);
             free(other);
         }
@@ -370,7 +389,7 @@ int main(void)
         free(before_option);
 
         assert(g_dev.sp.timeslice && g_dev.sp.stalls && g_dev.pi.device_time);
-        assert(!g_dev.si.device_time && !g_dev.ai.device_time && g_dev.vi.device_time);
+        assert(g_dev.si.device_time && !g_dev.ai.device_time && g_dev.vi.device_time);
         g_dev.sp.active = 1;
         g_dev.sp.phase = 3;
         g_dev.sp.last_count = cp0[CP0_COUNT_REG] - 11;
@@ -386,6 +405,32 @@ int main(void)
         again = save(&size2);
         assert(size2 == size && memcmp(again, data, size) == 0);
         free(again);
+
+        /* The RSP is a slice behind the machine, for which an SP DMA and the
+         * one behind it are over. It still finds both busy after loading. */
+        {
+            const mclock_t behind = mclock_from_count(48) + 2, end = master_clock_now() - 3;
+            struct rdram_bus *bus = &g_dev.ri.bus, saved;
+            mclock_t at;
+
+            g_dev.sp.phase = 2;
+            g_dev.sp.last_count = cp0[CP0_COUNT_REG] - 48;
+            rdram_bus_reset(bus);
+            bus->sp_from = end - 900;
+            bus->sp_until = end - mclock_from_rcp(RDRAM_BUS_SP_SETUP);
+            bus->sp_queued = bus->sp_until - 90;
+            saved = *bus;
+            free(data);
+            data = save(&size);
+            rdram_bus_reset(bus);
+            g_dev.sp.active = g_dev.sp.phase = g_dev.sp.last_count = 0;
+            assert(savestates_load_m64p(data, size));
+            assert(rdram_bus_sp_busy(bus, end - 1) && rdram_bus_sp_full(bus, end - 91));
+            for (at = master_clock_now() - behind; at <= master_clock_now(); at++)
+                assert(rdram_bus_sp_busy(bus, at) == rdram_bus_sp_busy(&saved, at) &&
+                       rdram_bus_sp_full(bus, at) == rdram_bus_sp_full(&saved, at));
+            assert(bus->sp_from == saved.sp_from);
+        }
 
         machine_time_apply(&g_dev, &plain);
         assert(!g_dev.sp.timeslice && !g_dev.sp.stalls && !g_dev.pi.device_time);

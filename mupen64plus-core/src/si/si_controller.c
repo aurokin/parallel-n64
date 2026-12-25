@@ -96,6 +96,7 @@ static void dma_si_write(struct si_controller* si)
    if (!si_dma_accepted(si))
       return;
 
+   rdram_guard_before_dma_read(si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC), PIF_RAM_SIZE);
    for (i = 0; i < PIF_RAM_SIZE; i += 4)
    {
       const uint32_t dram_i = (si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0xFFFFFFFC))+i;
@@ -137,6 +138,7 @@ static void deliver_pif_ram(struct si_controller* si)
    const uint32_t dram = si->regs[SI_DRAM_ADDR_REG] & UINT32_C(0x00FFFFFC);
    int i;
 
+   rdram_guard_before_dma(dram, PIF_RAM_SIZE);
    for (i = 0; i < PIF_RAM_SIZE; i += 4)
    {
       const uint32_t value = *(uint32_t*)(&si->pif.ram[i]);
@@ -259,7 +261,8 @@ void poweron_si(struct si_controller* si)
 
 void si_drop_transfer(struct si_controller* si)
 {
-    if (!si->device_time)
+    /* Without device time only a state made with it leaves these two. */
+    if (!si->device_time && !si->read_pending && !(si->regs[SI_STATUS_REG] & SI_STATUS_IO_BUSY))
        return;
     si->regs[SI_STATUS_REG] &= ~SI_STATUS_BUSY;
     si->read_pending = 0;
@@ -328,12 +331,20 @@ void si_end_of_dma_event(struct si_controller* si)
 {
    if (!si->device_time)
    {
+      /* A transfer from a state made with device time ends as it began: a
+       * read has still to reach RDRAM, a CPU store holds both busy bits. */
+      if (si->read_pending)
+      {
+         deliver_pif_ram(si);
+         si->read_pending = 0;
+      }
+
       main_check_inputs();
 
       si->pif.ram[0x3f] = 0x0;
 
       /* trigger SI interrupt */
-      si->regs[SI_STATUS_REG] &= ~SI_STATUS_DMA_BUSY;
+      si->regs[SI_STATUS_REG] &= ~SI_STATUS_BUSY;
       si->regs[SI_STATUS_REG] |= SI_STATUS_INTERRUPT;
       raise_rcp_interrupt(si->r4300, MI_INTR_SI);
       return;

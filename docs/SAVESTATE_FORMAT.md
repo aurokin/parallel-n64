@@ -51,8 +51,8 @@ trailer reading is bounded by the state's size, so this is safe.
    `PRSI`, `PRVT`, `PRAI` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
    time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
-   and `PRRB` while the CPU time development switch is on, `PRTP` with a cartridge in the
-   Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
+   while the CPU cost model is on, `PRRB` with that or the RSP time slice, `PRTP`
+   with a cartridge in the Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
 
 Every state of a configuration (renderer, RDRAM size, Transfer Pak, 64DD) has the same size, and
 equal machine states give equal bytes: the queue section and every trailer
@@ -99,6 +99,7 @@ The body's word for register 1, Random, also holds where its countdown is:
 | 15:8 | how long it has been there: Count ticks, below the ticks an instruction is charged |
 | 23:16 | after a write to Wired, how long until Random restarts at 31, in Count ticks; 0 otherwise |
 | 29:24 | with 23:16 not 0, the Wired from before that write, which the countdown follows until then |
+| 30 | an instruction is charged half a Count tick (GoldenEye 007, Quake II and Gauntlet Legends at full speed), and one half is not in Count yet; 0 otherwise |
 
 With the CPU time switch on, the unit is instructions in place of Count ticks.
 Older states hold the last value the program read, or 31, and a load goes on
@@ -245,7 +246,9 @@ their first read after loading a state with a pak in port 3 or 4 completes late.
 A DMA from the PIF samples the controllers and answers the joybus frame when
 it is requested, and copies the 64 bytes to RDRAM (at SI_DRAM_ADDR as it then
 is) when it completes. Its completion is its SI event, stored in the event
-queue section; SI_STATUS's busy bits are in the body.
+queue section; SI_STATUS's busy bits are in the body. A state made with
+SI time and loaded without it (N64 speed into full speed) still completes the
+transfer at that event: the bytes reach RDRAM and both busy bits clear.
 
 A state without `PRSI`, or with a version this core does not know, loads with
 no read in flight and PIF RAM taken as a joybus frame. Cores that did not
@@ -415,9 +418,9 @@ A state without `PRDC` loads with nothing pending.
 
 ## `PRCT` version 1: the CPU cost model
 
-Written only while the CPU time development switch is on
-(`PARALLEL_N64_CPU_TIME`, [CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)),
-as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
+Written only while the CPU cost model is on, by the accurate-timing option or
+the switch `PARALLEL_N64_CPU_TIME`
+([CPU_TIMING_INSTRUMENT.md](CPU_TIMING_INSTRUMENT.md)), as the last chunk before `PRIQ`: the state of the VR4300 cost model, which then
 decides how many cycles each instruction takes. 4,688 payload bytes, 4,700
 with the header; integers are little-endian.
 
@@ -452,14 +455,17 @@ this core's loads, continues with this core's values and logs a warning. The
 chunk's presence is decided at content load, so `retro_serialize_size` stays
 constant for the session.
 
-## `PRRB` version 1: the CPU on the RDRAM bus
+## `PRRB` version 2: the RDRAM bus
 
-Written after `PRCT`, only with the CPU time development switch on
-(`ri/rdram_bus.h`): payload length 56, little-endian. Two `i64` in master clock
-units from now, both 0 when no RSP DMA has the bus: where its packets are counted
-from, and its end. Then `u32` the DMA's RDRAM address, `u32` a half PClock left
+Written after `PRCT`, with the CPU cost model or the RSP time slice on
+(`ri/rdram_bus.h`): payload length 64, little-endian. Three `i64` in master clock
+units, 0 when no RSP DMA is under way for the RSP: where its packets are counted
+from; when `DMA_BUSY` clears; and when `DMA_FULL` clears, 0 as well when none
+waits behind it. They count from one Count before the clocks the RSP has yet to
+run (`PRTS`), or from now when it is halted. Then `u32` the DMA's RDRAM address, `u32` a half PClock left
 over (0 or 1), and 16 `u16`, the open row in each megabyte: its number plus one,
-0 for not known. Without the chunk the bus is at rest and no row is open.
+0 for not known. Without the chunk the bus is at rest and no row is open. No
+release wrote version 1, which had no `DMA_FULL`; it is skipped.
 
 ## `PRTP` version 1: the Transfer Pak
 
@@ -584,8 +590,8 @@ with version 2.
 
 Written only while the core option `parallel-n64-accurate-timing` is on,
 after `PRTS` and `PRRG`: 16 bytes, `"PRAT"`, version 1, payload length 4,
-and the device-time members the option adds as a little-endian `u32` (25: 1, PI
-device time, 8, VI time, and 16, RDP time; cores before VI time wrote 17, and before RDP time 1. The option also turns on the RSP time slice and stall timing,
+and the device-time members the option adds as a little-endian `u32` (27: 1, PI
+device time, 2, SI time, 8, VI time, and 16, RDP time; cores before SI time wrote 25, before VI time 17, and before RDP time 1. The option also turns on the RSP time slice and stall timing,
 which `PRTS` version 2 carries.) A state made with the option off has no
 `PRAT` and is byte for byte the state of a core without the option. A load
 compares the chunk with the running setting and never changes the setting.
@@ -596,7 +602,9 @@ on screen. Cores from before the chunk skip it by its length.
 
 ## `PRDT` version 2: RDP work in progress
 
-Written while RDP time is modelled ([RDP_TIME.md](RDP_TIME.md)), after `PRAT`:
+Written while RDP time is modelled ([RDP_TIME.md](RDP_TIME.md)), after `PRAT`.
+That is so at N64 speed, and at full speed for the titles of
+`lut_full_speed_rdp_time_id` (ADR-0026, 2026-12-25); content load decides it:
 112 bytes, `"PRDT"`, version 2, payload length 100, all little-endian. Six `u32`
 command words the cost of later commands depends on: both words of the last
 Set Other Modes and Set Scissor, and the first word of the last Set Color Image

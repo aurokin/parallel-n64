@@ -77,6 +77,11 @@ typedef struct {
     /* Called before an RSP DMA reads [address, address + length) of RDRAM,
      * so RDP output still being written is complete first. */
     void (*BeforeDramRead)(uint32_t address, uint32_t length);
+    /* In a time slice: microcode starts an SP DMA, and what SP_STATUS_DMA_BUSY
+     * and SP_STATUS_DMA_FULL are for it. `clocks` is how many RSP clocks have
+     * passed since the slice began. */
+    void (*BeforeDma)(int32_t clocks);
+    uint32_t (*DmaStatus)(int32_t clocks);
 } RSP_INFO;
 
 typedef struct {

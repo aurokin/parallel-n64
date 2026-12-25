@@ -158,7 +158,12 @@ public:
 	// Drops the writes that have landed in host-visible RDRAM, then queries:
 	// latest_tag is non-zero while a write to [begin, end) is in flight.
 	RdramWriteLog::Overlap query_rdram_writes_in_flight(uint32_t begin, uint32_t end);
+	// Whether a write with this tag (Overlap::latest_tag) has landed.
+	bool rdram_writes_landed(uint64_t tag) const;
 	void retire_rdram_writes();
+	// Timeline values signalled from now on wait for `fence` too: work outside
+	// the renderer that reads RDRAM (the scanout). Any thread.
+	void order_timeline_after(Vulkan::Fence fence);
 	// Any write the renderer does not see as a draw: power-on fills, hidden
 	// RDRAM loads, upscaled copies allocated, cleared or reseeded.
 	void record_rdram_write_all();

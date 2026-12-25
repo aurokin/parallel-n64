@@ -376,7 +376,7 @@ ADR's "Known issues at landing" section has the detail.
 
 The **Game Speed** core option (`parallel-n64-accurate-timing`; "Full speed"
 is the default, "N64 speed" takes effect at the next content load) turns on
-the `pi`, `dp` and `vi` members, so it carries that cost (about 1.4 to 1.6 times the
+the `pi`, `si`, `dp` and `vi` members, so it carries that cost (about 1.4 to 1.6 times the
 frame time on average and up to about 1.7 times, on the host class above; the
 option's info text says "about twice the CPU work", after a later measurement in
 ADR-0026, and what is not timed yet) and none of the failures in the table, all of which need
@@ -391,14 +391,13 @@ path, not the field length alone; the likeliest cause is the yield quantum of
 a task run inside the CPU's status write, which the slice does not use. Not
 yet repeated on paraLLEl-RSP.
 
-Tetris 64 freezes with `si` alone, and passes with PI and RDP time beside it by a
-small margin. At its first EEPROM access the game waits for the serial interface on the queue that also receives "graphics
-task done", and takes whichever message comes first for the EEPROM's. The
-EEPROM's reply has to win: it used to end about 50 microseconds after the
-graphics task, and now ends 50 to 81 before it (`pi,dp,si`, with and without
-`vi` and the development CPU cost model). RDP time decides the other side of
-that race, so a changed drawing cost can bring the freeze back
-([RDP_TIME.md](RDP_TIME.md) lists the numbers that are not measured).
+Tetris 64 freezes with `si` alone, and passes with PI and RDP time beside it. At its
+first EEPROM access the game waits for the serial interface on the queue that also
+receives "graphics task done", and takes whichever message comes first for the
+EEPROM's. The EEPROM's reply has to win. On December 23 it won by 50 to 81
+microseconds. With the whole option on (December 25) the game still runs when every
+SI read takes 2.0 ms longer, and freezes at 2.4 ms (900 fields without input,
+measured without a renderer).
 
 SI time leaves out the EEPROM's busy time: a console's chip works for up to
 about 6 ms after a block is written and reports itself busy meanwhile, and here
@@ -410,8 +409,8 @@ within 1%, and GoldenEye, Mario Kart 64 and Indiana Jones move by 1%. The slower
 ones are Wipeout 64 (0.98), Banjo-Tooie (0.95), Super Mario 64 (0.94), Space
 Invaders (0.93) and Perfect Dark (0.92). Shadows of the Empire (1.06) and Triple
 Play 2000 (1.12) probably reach other scenes, as they do after other small
-changes. Whether a console is as slow there is not known, so `si` stays out of
-the option.
+changes. The option includes `si` since December 25, when a console capture of Body
+Harvest showed that it belongs there (ADR-0026).
 
 A savestate records whether it was made with the option (`PRAT`, written
 only with the option on, so other states are unchanged). Loading it under
@@ -479,6 +478,30 @@ field, without an interrupt, until it ends or the CPU sets HALT
 (`RSP_TASK_OVERRUN` in `rsp_core.h`). No task that ends comes near the limit.
 
 ## Resolved
+
+### Jangou Simulation Mahjong Dou 64 stopped without a Controller Pak
+
+Status: resolved at full speed, December 25, 2026. No console run.
+
+Jangou Simulation Mahjong Dou 64 (Japan) went black 24 fields after "keep the
+name" was chosen, if no Controller Pak was plugged in and the title's demo match
+had not played since power-on. It happened in every run at full speed and in none
+at N64 speed.
+
+Two of the game's threads race. The end of a picture lets the game thread go on;
+at each retrace the drawing thread starts a picture if none is pending. After the
+name question the game thread switches drawing off (0x8002e6a4 = -1), loads,
+switches it on (2) and waits (0x8000c3d8). Only after that wait does it set the
+parents of objects 13 to 19 (0x8000ba7c). With drawing that took no time no
+picture was pending, so none could end: at the next retrace the drawing thread
+read through a null parent (0x80023498, address 0x48). The demo match sets these
+parents and leaves them.
+
+Drawing now takes its time for this title at full speed too, so a picture is
+still in the queue and its end lets the game thread go first. The game then draws
+12 pictures a second in its menu, as at N64 speed, instead of 60. A press of 4
+fields can be lost there at either speed. ADR-0026's
+amendment of December 25 has the rule for that and the measurements.
 
 ### Single labels stayed native with a pack that replaces them
 

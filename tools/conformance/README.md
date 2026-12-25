@@ -206,10 +206,11 @@ selects another RSP; and a session whose launch-time core options name another
 RSP fails as `wrong-rsp`. Records also carry the core's embedded version and
 build commit (`core_version`, `core_build_commit`).
 
-`--accurate-timing` runs every session with the core option
+`--accurate-timing` (N64 speed) runs every session with the core option
 `parallel-n64-accurate-timing` on (PI device time with the RSP time slice and
-its stall timing, ADR-0026's 2026-12-16 amendment, and RDP time,
-[RDP_TIME.md](../../docs/RDP_TIME.md)). That is a condition of
+its stall timing, ADR-0026's 2026-12-16 amendment, RDP time,
+[RDP_TIME.md](../../docs/RDP_TIME.md), and the CPU cost model,
+[CPU_TIMING_INSTRUMENT.md](../../docs/CPU_TIMING_INSTRUMENT.md)). That is a condition of
 its own, `<engine>/<rsp>/accurate-timing`, with its own expectations; the
 default-timing condition keeps the two-part form. Records state
 `accurate_timing`, and the timing is checked like the RSP: a session whose
@@ -217,6 +218,8 @@ core log lacks the option's `Accurate timing (core option): members` line
 under `--accurate-timing`, or has it without, fails as `wrong-timing`, as
 does one whose launch-time core options disagree, and the runner refuses an
 `--extra-append-config` whose `core_options_path` sets the option otherwise.
+The cached interpreter does not charge the CPU cost model, so the core runs the
+block JIT in its place there: that condition fails as `wrong-engine`.
 An inherited `PARALLEL_N64_ACCURATE_TIMING_OVERRIDE` never reaches a session.
 
 ## Without a frontend
@@ -231,8 +234,9 @@ cmake --build build/ctest --target emu_run_test_rom
 tools/conformance/headless_roms.py --roms assets/conformance-roms --out artifacts/headless-roms
 ```
 
-It runs all three engines at both timings with CXD4 (`--conditions` takes
-other `<engine>/<rsp>/<timing>` patterns), compares every record with the
+It runs the three engines with CXD4 at both timings, the cached interpreter at
+the default one only (`--conditions` takes other `<engine>/<rsp>/<timing>`
+patterns), compares every record with the
 manifest and the sub-test expectations, and lists where an engine differs from
 the pure interpreter. `krom.RDPTestCPU` and `krom.RDPTestRSP` need drawn pixels
 and are left out. It is a tool, not a gate: it runs neither the shipped core nor
@@ -315,7 +319,7 @@ only the differences (e.g. `Wired OOB/Random`, which fails on both
 interpreters with paraLLEl-RSP only) name conditions.
 
 The files also cover accurate-timing conditions. `systemtest.base` has them for
-every engine: there `RSP running in parallel to the CPU` passes, which fails on
+every engine but the cached interpreter: there `RSP running in parallel to the CPU` passes, which fails on
 the default timing, and so gates. The cartridge write-then-read sequences and
 `cart: Read8`, `Read16` and `Read32` pass on either timing. The recompiler, which
 only AArch64 builds have, has not been recorded since: its default conditions

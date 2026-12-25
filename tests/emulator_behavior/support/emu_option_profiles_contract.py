@@ -208,6 +208,8 @@ class OptionProfilesContract(unittest.TestCase):
         self.assertIn("does not declare PARALLEL_N64_CPU_TIME", gate["detail"])
         decl.put(op.Entry("env", "PARALLEL_N64_CPU_TIME", "on", "fps arm", "--declared-env"))
         self.assertEqual(op.check(decl, defaults(), cpu)[0]["status"], "pass")
+        guard = line + "RDRAM guard (development switch): off, SyncFull waits for the renderer.\n"
+        self.assertIn("does not declare PARALLEL_N64_RDRAM_GUARD", op.check(decl, defaults(), guard)[0]["detail"])
         unknown = line + "Some time (development switch): on.\n"
         self.assertIn("no run declares", op.check(decl, defaults(), unknown)[0]["detail"])
 

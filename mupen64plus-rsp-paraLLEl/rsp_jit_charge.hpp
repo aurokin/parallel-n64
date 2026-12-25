@@ -52,6 +52,7 @@ struct BlockTiming
 	rsp_pipeline_state entry;
 	unsigned count;
 	unsigned private_count;
+	unsigned clockless_count; // words before one that reads the DMA bits
 	unsigned clocks[width];
 	rsp_pipeline_state after[width];
 
@@ -63,7 +64,7 @@ struct BlockTiming
 		// The model reads a branch target only for its key.
 		const uint32_t target = key == 2 ? 4 : 0;
 		entry = timing.state;
-		private_count = width;
+		private_count = clockless_count = width;
 		unsigned sum = 0;
 		// A pending taken branch leaves after the first word. Otherwise
 		// stop on the branch itself: only then is the slot's target known.
@@ -77,11 +78,14 @@ struct BlockTiming
 			count = i + 1;
 
 			// Visibility belongs to the issue (possibly a pair), but a
-			// DMA can change the next word, so end at the actual MTC0.
+			// DMA can change the next word, so end at the actual MTC0. A
+			// read of the clock needs all before it charged, and no more.
 			const auto &op = timing.cache[pc + i];
-			if (op.visible)
+			if (op.visible & RSP_TIMING_VISIBLE)
 				private_count = i;
-			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_BRANCH))
+			if (op.visible & RSP_TIMING_CLOCK)
+				clockless_count = i;
+			if (op.alone.flags & (RSP_TIMING_VISIBLE | RSP_TIMING_CLOCK | RSP_TIMING_BRANCH))
 				break;
 		}
 		timing.state = entry;
@@ -178,6 +182,7 @@ struct alignas(32) ChargeEntry
 	uint16_t clocks;       // what the prefix costs
 	uint8_t count;         // words in the prefix
 	uint8_t private_count; // whole blocks: the words a private run may issue
+	uint8_t clockless_count; // and those it may issue with CPUState::hold_clock
 };
 static_assert(sizeof(ChargeEntry) == 32, "Two entries to a cache line.");
 
@@ -214,7 +219,9 @@ struct ChargeCell
 // generated code tests one cell (emit_charge_head); a miss leaves the region
 // and the dispatcher fills the cell from the ChargeTable. So a cell is only
 // ever a copy of what the table says, for the words the region was compiled
-// from, and it dies with the table's state ids.
+// from, and it dies with the table's state ids. The more runs one charge
+// covers the better: what a run computes for the next one to overwrite has to
+// be right at a head where the region can stop, and nowhere else.
 struct ChargeHead
 {
 	static constexpr unsigned ways = 4;
@@ -224,6 +231,18 @@ struct ChargeHead
 	uint8_t count;    // words up to the next head: the run without a taken branch pending
 	bool enter_clean; // control can start here with no branch pending
 	bool guarded;     // a private run may have to stop in the run, so it stops here
+	bool reads_clock; // the same with CPUState::hold_clock, for all the runs the head pays for
+	// `guarded` for a delay slot whose branch is taken: nothing but the slot's
+	// own word runs then, and it issues alone. What stands behind a loop that
+	// waits is often an MTC0, and must not stop the loop on every turn.
+	bool guarded_taken;
+	// A charge may cover more than the head's own run, where control cannot
+	// go anywhere else: the runs of the next `chain` heads, which follow by
+	// falling through, and behind a delay slot with its branch taken those of
+	// the target head, `taken` places from this one, and of its chain. 0: the
+	// target charges for itself.
+	uint8_t chain;
+	int16_t taken;
 };
 static_assert(sizeof(ChargeCell) == 8, "Generated code scales by 8.");
 
@@ -339,11 +358,48 @@ public:
 			entry->clocks = uint16_t(scratch.clocks[count - 1]);
 			entry->count = uint8_t(count);
 			entry->private_count = uint8_t(scratch.private_count);
+			entry->clockless_count = uint8_t(scratch.clockless_count);
 			if (!prefix)
 				for (unsigned i = 0; i < count; i++)
 					prefixes[entry - entries.get()].clocks[i] = uint16_t(scratch.clocks[i]);
 			return entry;
 		}
+	}
+
+	// One run of a charge that covers several.
+	struct Run
+	{
+		uint16_t pc;
+		uint8_t branch;
+		uint8_t count; // as resolve's prefix
+	};
+
+	// The charge for `count` runs in a row from the state as it stands,
+	// which stays the state. Never fails: when the ids run out on the way,
+	// the two states a cell names get new ones.
+	ChargeCell resolve_runs(const uint32_t *imem, const Run *runs, unsigned count)
+	{
+		const rsp_pipeline_state from = state();
+		name_state();
+		uint32_t before = resets;
+		unsigned start = current;
+		uint32_t clocks = 0;
+		for (unsigned i = 0; i < count; i++)
+		{
+			const ChargeEntry *entry = resolve(imem, runs[i].pc, runs[i].branch, runs[i].count);
+			clocks += entry->clocks;
+			take(entry);
+		}
+		unsigned after = current;
+		while (resets != before)
+		{
+			const rsp_pipeline_state to = states[after];
+			before = resets;
+			start = intern_state(from);
+			after = intern_state(to);
+		}
+		current = uint16_t(start);
+		return { uint16_t(start), uint16_t(after), clocks };
 	}
 
 	// A whole block's cumulative clocks, word by word.

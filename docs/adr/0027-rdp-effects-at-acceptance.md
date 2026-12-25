@@ -64,6 +64,25 @@ MI.DP when it consumes Sync Full.
    *Amendment (2026-12-14):* PI device time also turns the time slice on
    (ADR-0026's amendment of the same date). Selection is still fixed at
    content load and still a development switch.
+   *Amendment (2026-12-22):* the checks of decision 4 no longer depend on the
+   time slice. They are on in every session, so Sync Full returns to the guest
+   without waiting for the GPU and the CPU runs at most one Sync Full ahead of
+   it. `PARALLEL_N64_RDRAM_GUARD=0` (development) brings the wait back; the
+   emulated machine is the same either way. Making this the default closed
+   three paths that the time slice alone had left open:
+   - instruction fetch from pending RDP output, including code decoded before
+     the RDP command was accepted;
+   - the RDRAM a scanout reads on the GPU after the CPU has moved on, now
+     marked as input;
+   - the first request for the RDRAM pointer by a frontend, which completes
+     outstanding work before the pointer is handed out.
+
+   Two refinements keep the checks cheap. For drawing, decision 3's span down
+   to the scissor's lower edge is what a writer waits for; a reader waits only
+   for the rows a primitive covers, because no other byte changes. (One game
+   keeps vertex data in the row behind a small image that its scissor
+   includes, and waited there every frame.) And the block JIT stays inline in
+   a routed bank when the access's 4 KiB page carries no conflicting mark.
 7. **Direction.** Texture-load source bytes are to be captured on the
    emulation thread at acceptance, so that only RDP output needs marking.
    A load whose source is RDP output still in flight keeps the GPU-ordered
@@ -105,6 +124,8 @@ MI.DP when it consumes Sync Full.
   through the guarded path on each CPU engine.
 - Hi-res keying that reads RDRAM while processing a command must run on the
   emulation thread until decision 7 is implemented.
+  It announces every span it hashes, at a load and at a draw: a draw may
+  hash more of a texture than its load covered.
   [ADR-0020](0020-replacement-stays-out-of-rdram.md) still keeps
   replacements out of RDRAM.
 - The ARM recompilers take the slow fallback in decision 4. Their cost is not
@@ -123,9 +144,22 @@ Linux, one RADV and one ANV host.
 - The checks cost under 1% of frame time: a recompiled store or load outside
   a marked 4 KiB page costs what it did before, and a DMA check that finds
   no conflict takes 4–6 ns about 2,000–2,500 times per frame.
+- With the checks on in every session (2026-12-22), frame time against
+  waiting at each Sync Full, one core, paired runs, on an Intel Arc host
+  whose frontend does not wait for the GPU every frame:
+
+  | Scene | 1x | 4x |
+  |---|---|---|
+  | Super Mario 64 | 0.65 [0.63, 0.75] | 0.86 [0.82, 0.93] |
+  | Mario Kart 64 | 0.76 [0.65, 0.80] | 0.75 [0.72, 0.88] |
+  | Conker's Bad Fur Day | 0.92 [0.82, 1.00] | 0.93 [0.88, 1.02] |
+  | Paper Mario | 0.68 [0.60, 0.72] | 0.63 [0.60, 0.67] |
+  | Paper Mario, texture pack | 0.49 [0.43, 0.58] | 0.71 [0.39, 0.73] |
+
+  A frontend that does wait for the GPU every frame hides most of this.
 - The time slice as a whole cost a median 19% at 1x and 22% at 4x on the
   headless ANV host before asynchronous Sync Full; that cost is in RSP
   scheduling, renderer command hand-off and GPU waits, not in the checks.
-- Not yet established: the cost with asynchronous Sync Full on a presenting
-  path, the 21 of 55 hard titles not yet run with the time slice on, and the
+- Not yet established: the gain with a display attached (the frontend above
+  is headless), the 21 of 55 hard titles not yet run with the time slice on, and the
   ARM and i386 recompilers.

@@ -133,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
     tests = [t for t in manifest["tests"] if t["suite"] in SUITES
              and t["id"] not in NEEDS_RENDERER and selected(t, args.selectors)]
     wanted = [conditions.condition(engine, rsp, accurate) for engine in ENGINES for rsp in conditions.RSPS
-              for accurate in (False, True)]
+              for accurate in (False, True)
+              # At N64 speed the core runs the block JIT in the cached interpreter's place.
+              if not (accurate and engine == "cached_interpreter")]
     wanted = [c for c in wanted if any(conditions.matches(p, c) for p in args.conditions)]
     if not tests or not wanted:
         parser.error("nothing selected")

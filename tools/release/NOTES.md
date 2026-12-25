@@ -102,10 +102,10 @@ Of the other 14, Top Gear Rally 2 (USA) no longer stops in this version. The res
   which is not emulated; that is probably why AGB's picture stands still and
   CGB's stays blank.
 - **Jangou Simulation Mahjong Dou 64** (Japan) goes black after about 45 seconds
-  and stays black; probably a bug of the game itself, not proven. With a Controller
-  Pak plugged in it goes on. At full speed its story text also almost stands still,
-  because a load from past the end of the cartridge takes far too long. That one is
-  ours.
+  and stays black. This happens at full speed when you start without a Controller Pak
+  and keep the suggested name; the cause is not known yet. Plug in a Controller Pak,
+  or set **Game Speed** to N64 speed. At full speed its story text also almost stands
+  still, because a load from past the end of the cartridge takes far too long.
 
 The last one does the same in 0.2.0.
 

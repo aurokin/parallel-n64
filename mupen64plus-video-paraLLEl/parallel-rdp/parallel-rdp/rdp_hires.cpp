@@ -1777,6 +1777,8 @@ bool HiresReplacement::init_hires_resources(unsigned requested_capacity)
 	// Replace the live resources only after all allocations succeed. The
 	// loader goes first: it drops reservations against the outgoing slots.
 	hires_loader.reset(requested_capacity, hires_residency_status.budget, hires_load_policy);
+	if (!hires_loader.has_workers())
+		LOGW("Hi-res textures are not shown: the system could not start a thread to load them.\n");
 	hires_resources = {};
 	hires_resources.capacity = requested_capacity;
 	hires_resources.images.resize(requested_capacity);

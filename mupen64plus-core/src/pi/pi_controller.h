@@ -59,17 +59,13 @@ enum pi_registers
 };
 
 /* How long a CPU write to the PI bus (cartridge, IS-Viewer) keeps the PI
- * IO-busy. The main line's figure is 0x1000 Count. A console takes 134 RCP
- * cycles from the store to IO-busy clearing (n64-systembench's "PI IO W"
+ * IO-busy, at either speed. A console takes 134 RCP cycles from the store to
+ * IO-busy clearing (n64-systembench's "PI IO W"
  * row); n64-systemtest's hardware "Temp value decay" test agrees: the written
  * value is still on the bus after 10 iterations of a 3-instruction loop and
  * gone after 110. The console figure was measured with the domain 1 timing
  * every commercial header sets and is not yet derived from the registers. */
-enum
-{
-   PI_IO_WRITE_LEGACY_COUNT = 0x1000,
-   PI_IO_WRITE_CYCLES       = 134
-};
+#define PI_IO_WRITE_CYCLES 134u
 
 enum pi_status
 {
@@ -136,12 +132,9 @@ int pi_finish_io_write(struct pi_controller* pi, uint32_t* latch);
 
 /* Schedules the end of a CPU write to the PI bus. The caller has set IO-busy
  * and brought Count up to date. */
-static inline void pi_schedule_io_write_end(const struct pi_controller* pi)
+static inline void pi_schedule_io_write_end(void)
 {
-   if (pi->device_time)
-      schedule_event(PI_INT, mclock_from_rcp(PI_IO_WRITE_CYCLES));
-   else
-      add_interrupt_event(PI_INT, PI_IO_WRITE_LEGACY_COUNT);
+   schedule_event(PI_INT, mclock_from_rcp(PI_IO_WRITE_CYCLES));
 }
 
 /* Whether an access to domain 2 is for a FlashRAM chip. */

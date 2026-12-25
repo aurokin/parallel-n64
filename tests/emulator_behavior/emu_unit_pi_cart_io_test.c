@@ -12,10 +12,10 @@ int g_rom_size;
 void cp0_update_count(void) {}
 static unsigned events, interrupts, removals, clears, pending;
 static int event_type;
-static unsigned event_delay;
-void add_interrupt_event(int type, unsigned int delay) { ++events; ++pending; event_type=type; event_delay=delay; }
-/* Device time's call; it is off here. */
-void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; assert(!"device time is off"); }
+static mclock_t event_delay;
+void schedule_event(int type, mclock_t delay) { ++events; ++pending; event_type=type; event_delay=delay; }
+/* A DMA's delay is in Count without device time. */
+void add_interrupt_event(int type, unsigned int delay) { schedule_event(type, mclock_from_count(delay)); }
 void remove_event(int type) { assert(type == PI_INT && pending); --pending; ++removals; }
 int has_interrupt_event(int type) { assert(type == PI_INT); return pending != 0; }
 void raise_rcp_interrupt(struct r4300_core* cpu, uint32_t intr) { (void)cpu; assert(intr == MI_INTR_PI); ++interrupts; }
@@ -59,8 +59,8 @@ static void fire_pi(struct pi_controller *pi)
 
 /* n64-systemtest's "Temp value decay" stores, runs N iterations of a
  * 3-instruction loop and reads: the value must survive N = 10 and be gone at
- * N = 110. With device time the write's duration holds that for every
- * CountPerOp a ROM setting can choose (1-3). */
+ * N = 110. The write's duration holds that for every CountPerOp a ROM
+ * setting can choose (1-3), at either speed: device_time is 0 in this test. */
 static void check_decay_window(void)
 {
     const mclock_t busy = mclock_from_rcp(PI_IO_WRITE_CYCLES);
@@ -89,7 +89,7 @@ int main(void)
     /* The next read returns the written value and finishes the write. */
     write_cart_rom(pi, 0x10000000, 0, ~0u);
     assert(pi->regs[PI_STATUS_REG] == PI_STATUS_IO_BUSY);
-    assert(events == 1 && event_type == PI_INT && event_delay == PI_IO_WRITE_LEGACY_COUNT);
+    assert(events == 1 && event_type == PI_INT && event_delay == mclock_from_rcp(PI_IO_WRITE_CYCLES));
     assert(read_word(pi) == 0);
     assert(pi->regs[PI_STATUS_REG] == 0 && pending == 0 && removals == 1);
     assert(read_word(pi) == 0xfc000000);

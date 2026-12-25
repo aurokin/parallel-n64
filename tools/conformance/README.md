@@ -321,10 +321,11 @@ only the differences (e.g. `Wired OOB/Random`, which fails on both
 interpreters with paraLLEl-RSP only) name conditions.
 
 The files also cover accurate-timing conditions. `systemtest.base` has them for
-every engine: there 16 sub-tests (the cartridge write-then-read sequences,
-`cart: Read8`, `Read16` and `Read32`, and `RSP running in parallel to the CPU`)
-pass that fail on the default timing, and so gate. The recompiler's conditions
-are older than the block JIT, and three of the 16 still fail in them. The
+every engine: there `RSP running in parallel to the CPU` passes, which fails on
+the default timing, and so gates. The cartridge write-then-read sequences and
+`cart: Read8`, `Read16` and `Read32` pass on either timing. The recompiler, which
+only AArch64 builds have, has not been recorded since: its default conditions
+still list these 15 as failures, its accurate ones three of them. The
 timing, cycle and cop0hazard files have
 `dynamic_recompiler/parallel/accurate-timing`, where three Random sub-tests
 that fail on either timing fail with other values. Nothing that passes on the

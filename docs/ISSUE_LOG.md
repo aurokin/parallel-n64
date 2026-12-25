@@ -53,16 +53,13 @@ every Thar0 table of console results. What still fails:
   is known to use these opcodes, and both RSPs would have to model the delay.
 - `krom_text.LL_LLD_SC_SCD`: the picture shows LLAddr as `FFFFFFFF` before the
   first LL, this core starts it at 0. Which one a console shows is not recorded.
-- n64-systemtest: 80 of 4637 at full speed and 61 at N64 speed, run without
+- n64-systemtest: 62 of 4637 at full speed and 61 at N64 speed, run without
   a frontend. By cause:
   - 46: the instruction and data caches are not modelled (CACHE operations,
     TagLo, stale lines). Left: a model would cost time in every access, and no
     game is known to need it.
-  - 19, at full speed only: 18 because a cartridge write keeps the PI busy for
-    0x1000 Count, about 40 times as long as on a console, and one because the RSP
-    runs each task to its end before the CPU continues. The first also hangs
-    libdragon's own test ROM (`test_debug_sdfs`): it queues a cartridge DMA
-    behind the write and waits for ever.
+  - 1, at full speed only: the RSP runs each task to its end before the CPU
+    continues.
   - 9: reverse-endian user mode, and the privilege checks of user and
     supervisor mode. Left: no known game leaves kernel mode.
   - 1: code cannot run from an address that needs a 64-bit PC.

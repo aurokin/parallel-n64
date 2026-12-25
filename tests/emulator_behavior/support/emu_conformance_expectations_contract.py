@@ -206,8 +206,12 @@ class TimingAxisContract(unittest.TestCase):
             for cond in on:
                 if name in WIDTH_SUBTESTS and cond.startswith("dynamic_recompiler/"):
                     continue
+                twin = cond.rsplit("/", 1)[0]
                 self.assertIsNone(expectations.expected_failure(entries[name], cond), (name, cond))
-                self.assertIsNotNone(expectations.expected_failure(entries[name], cond.rsplit("/", 1)[0]), (name, cond))
+                # A cartridge write takes a console's time at either timing. The recompiler, which only
+                # AArch64 builds have, has not been recorded since.
+                fails = name.startswith("RSP running") or twin.startswith("dynamic_recompiler/")
+                self.assertEqual(expectations.expected_failure(entries[name], twin) is not None, fails, (name, twin))
         # Nothing else differs between a condition and its accurate-timing twin.
         for name, entry in entries.items():
             if name in PI_SUBTESTS + WIDTH_SUBTESTS:

@@ -34,6 +34,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -432,7 +433,15 @@ private:
 			queued.erase(next);
 			holder.unlock();
 			const auto start = std::chrono::steady_clock::now();
-			job.decoded = job.decode(job.image);
+			try
+			{
+				job.decoded = job.decode(job.image);
+			}
+			catch (const std::exception &)
+			{
+				// No memory for it: the draw keeps the game's own texture.
+				job.image = {};
+			}
 			job.decode = nullptr;
 			job.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 			holder.lock();

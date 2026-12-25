@@ -132,6 +132,16 @@ int main(void)
       assert(!rdram_bus_sp_busy(&loaded, 50) && !rdram_bus_sp_full(&loaded, 50));
    }
 
+   /* A packet of a damaged state that starts in a minute keeps the CPU no longer
+    * than one that is due. */
+   {
+      static const unsigned char state[RDRAM_BUS_SAVE_SIZE] = { 0, 0, 0, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 4 };
+      const struct rdram_bus_load idle = { 0, 0 };
+      struct rdram_bus bus;
+      rdram_bus_load(&bus, 1000, state);
+      assert(rdram_bus_cpu_access(&bus, 1000, 0x400000, 4, 1, &idle) < 100000);
+   }
+
    /* A saved bus goes on as the first one does, at another machine time. */
    {
       const struct rdram_bus_load idle = { 0, 0 };

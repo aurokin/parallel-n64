@@ -698,8 +698,8 @@ static void test_savestate(void)
    for (e = 0; e < 2; ++e)
    {
       const char *const engine = cpu_engine_names[engines[e]];
-      struct outcome plain, saving, loaded, bare, across;
-      size_t at;
+      struct outcome plain, saving, loaded, bare, far, across;
+      size_t at, i;
       char name[96], detail[96];
 
       configure("1");
@@ -727,6 +727,18 @@ static void test_savestate(void)
       snprintf(name, sizeof(name), "%s: a state without the chunk loads and starts the model cold", engine);
       snprintf(detail, sizeof(detail), "Count %u, with the chunk %u", (unsigned)bare.count, (unsigned)loaded.count);
       check(at > 0 && bare.stopped && bare.count != loaded.count, name, detail);
+
+      /* A damaged state's times are taken for no more than a console could
+       * need: a Count that jumps by 2^31 or more leaves no event due, and no
+       * field ends for as long as it takes to come round. */
+      memcpy(other, saved, saved_size);
+      other[at + 12 + 31] = 4;                       /* the writes that are waiting */
+      for (i = 0; i < 4; ++i)
+         memcpy(other + at + 12 + 32 + 8 * i, "\xff\xff\xff\x7f\x01\0\0", 8);   /* 0x17fffffff PClock */
+      far = run_resume(engines[e], &p, LOAD, other, saved_size);
+      snprintf(name, sizeof(name), "%s: a buffered write that ends in a minute ends soon", engine);
+      snprintf(detail, sizeof(detail), "Count %u, undamaged %u", (unsigned)far.count, (unsigned)loaded.count);
+      check(far.stopped && far.count - loaded.count < 100000, name, detail);
 
       /* Across the switch, both ways: a state made with it loads without
        * it, and a state made without it loads with it. */

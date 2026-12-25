@@ -1529,6 +1529,11 @@ void cpu_time_savestate_write(unsigned char *payload)
    }
 }
 
+/* PClock. Four writes and what they wait for take under a thousand and a fetch
+ * takes 2,961 at most. A damaged state may hold more, and a Count that jumps by
+ * 2^31 leaves no event due and no field ending until it comes round. */
+#define SAVE_FAR UINT32_C(0x10000)
+
 void cpu_time_savestate_load(const unsigned char *payload)
 {
    unsigned i;
@@ -1556,6 +1561,8 @@ void cpu_time_savestate_load(const unsigned char *payload)
    cm.pipe.pc = get_le32(payload + SAVE_PREV_PC);
    cm.fetch.line = get_le32(payload + SAVE_FETCH_LINE);
    cm.fetch_cost = get_le32(payload + SAVE_FETCH_COST);
+   if (cm.fetch_cost > SAVE_FAR)
+      cm.fetch_cost = SAVE_FAR;
    cm.itlb[0] = get_le32(payload + SAVE_ITLB);
    cm.itlb[1] = get_le32(payload + SAVE_ITLB + 4);
    cm.pipe.gpr_load = payload[SAVE_PREV_GPR_LOAD] & 31;
@@ -1564,8 +1571,11 @@ void cpu_time_savestate_load(const unsigned char *payload)
    cm.write_pending = payload[SAVE_WRITE_PENDING] <= WRITE_BUFFER_ENTRIES
       ? payload[SAVE_WRITE_PENDING] : WRITE_BUFFER_ENTRIES;
    for (i = 0; i < cm.write_pending; ++i)
-      cm.write_done[i] = cm.now + ((uint64_t)get_le32(payload + SAVE_WRITE_DONE + 8 * i)
-            | ((uint64_t)get_le32(payload + SAVE_WRITE_DONE + 8 * i + 4) << 32));
+   {
+      const uint32_t left = get_le32(payload + SAVE_WRITE_DONE + 8 * i);
+      const int too_far = left > SAVE_FAR || get_le32(payload + SAVE_WRITE_DONE + 8 * i + 4);
+      cm.write_done[i] = cm.now + (too_far ? SAVE_FAR : left);
+   }
    for (i = 0; i < ICACHE_LINES; ++i)
       cm.itag[i] = get_le32(payload + SAVE_ITAG + 4 * i);
    for (i = 0; i < DCACHE_LINES; ++i)

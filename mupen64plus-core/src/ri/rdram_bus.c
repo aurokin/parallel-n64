@@ -98,6 +98,9 @@ void rdram_bus_save(const struct rdram_bus *bus, mclock_t now, unsigned char *pa
       put(&payload, bus->row[i], 2);
 }
 
+/* No packet starts this long after a state is made, in master clock units. */
+#define SAVE_FAR 0x20000
+
 void rdram_bus_load(struct rdram_bus *bus, mclock_t now, const unsigned char *payload)
 {
    const mclock_t base = now - mclock_from_rcp(RDRAM_BUS_SP_SETUP);
@@ -110,7 +113,9 @@ void rdram_bus_load(struct rdram_bus *bus, mclock_t now, const unsigned char *pa
    from = (mclock_t)get(&payload, 8);
    if ((left = (mclock_t)get(&payload, 8)) != 0)
    {
-      bus->sp_from  = now + from;
+      /* The CPU waits for the packet's end: a damaged state must not make Count
+       * jump past every event. */
+      bus->sp_from  = now + (from > SAVE_FAR ? SAVE_FAR : from);
       bus->sp_until = base + left;
    }
    if ((left = (mclock_t)get(&payload, 8)) != 0)

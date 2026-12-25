@@ -89,6 +89,12 @@ static uint8_t code_page[PAGE_COUNT];
 /* Blocks dropped while a block may still be running. Their code is released
  * by the dispatcher, never from under the block that caused the drop. */
 static struct bjit_block *dead_blocks;
+/* The one test between two blocks for everything rare: nonzero while there may
+ * be dead blocks, while watching(), and after anything that may have changed
+ * mapped_accesses_inline(). Whatever changes WatchLo or whether the TLB has
+ * extended entries reports it with bjit_invalidate(0, 0): MTC0, the TLB
+ * writes, a loaded state and a reset. */
+static int unsettled;
 /* Set when any block is dropped. The running block leaves at its next
  * interpreter call, because it may be the one whose source changed. */
 static int exit_request;
@@ -637,6 +643,7 @@ static void drop_block(struct bjit_block *block)
    }
    block->hash_next = dead_blocks;
    dead_blocks = block;
+   unsettled = 1;
    exit_request = 1;
 }
 
@@ -691,6 +698,7 @@ void bjit_invalidate(uint32_t address, size_t size)
    if (size == 0)
    {
       invalidate_everything();
+      unsettled = 1;
       return;
    }
    /* 64-bit: a range that reaches the top of the address space must not
@@ -1114,15 +1122,14 @@ static void bjit_branch_tail(uint32_t taken, uint32_t target)
 
 /* bjit_env.next_block: the code of the block at PC as a block's own tail
  * finds it, by the chain table. Whatever bjit_execute() checks between two
- * blocks sends the caller back to it: a stop, a dropped block (a loaded state
- * drops them all), the first or last TLB entry for a 64-bit address, another
- * cache mode of kseg0, and a line the model has as uncached. */
+ * blocks sends the caller back to it: a stop, what `unsettled` stands for (a
+ * loaded state is one), another cache mode of kseg0, and a line the model has
+ * as uncached. */
 static void *bjit_next_block(void)
 {
    const struct bjit_chain_entry *next;
 
-   if (stop | exit_request | (dead_blocks != NULL) | fetch_is_uncached | retro_stop_stepping()
-         | (inline_mapped != mapped_accesses_inline()))
+   if (stop | exit_request | unsettled | fetch_is_uncached | retro_stop_stepping())
       return NULL;
    if (charging && (((g_cp0_regs[CP0_CONFIG_REG] & 7) != 2) != kseg0_cached
             || (cpu_time_state.fetch.valid && !cpu_time_state.fetch.cached)))
@@ -1254,13 +1261,25 @@ static int watching(void)
       || (g_cp0_regs[CP0_CAUSE_REG] & CP0_CAUSE_WATCH_WAITS);
 }
 
+/* Deals with what `unsettled` stands for. Returns watching(): the interpreter
+ * steps while that holds, and the flag stays up. */
+static int settle(void)
+{
+   if (inline_mapped != mapped_accesses_inline())
+   {
+      inline_mapped = !inline_mapped;
+      invalidate_everything();
+   }
+   release_dead_blocks();
+   unsettled = watching();
+   return unsettled;
+}
+
 void bjit_execute(void)
 {
    while (!stop && !retro_stop_stepping())
    {
       struct bjit_block *block;
-      if (dead_blocks)
-         release_dead_blocks();
       if (charging)
       {
          const int cached = (g_cp0_regs[CP0_CONFIG_REG] & 7) != 2;
@@ -1268,16 +1287,9 @@ void bjit_execute(void)
          {
             kseg0_cached = cached;
             invalidate_everything();
-            release_dead_blocks();
          }
       }
-      if (inline_mapped != mapped_accesses_inline())
-      {
-         inline_mapped = !inline_mapped;
-         invalidate_everything();
-         release_dead_blocks();
-      }
-      block = watching() ? NULL : find_block(*pc_addr);
+      block = unsettled && settle() ? NULL : find_block(*pc_addr);
       /* A line first fetched uncached stays so for the model until another
        * one is fetched, whatever has changed since. */
       if (block && block->costed && (fetch_is_uncached || (cpu_time_state.fetch.valid
@@ -1332,6 +1344,7 @@ void bjit_init(void)
    read_run_switches();
    pc_addr = &PC->addr;
    source_changed = 0;
+   unsettled = 1;
    /* The switch, not cpu_time_driving, which power-on sets and which may
     * not have run yet: with this engine selected the two are equal. */
    charging = cpu_time_settings.requested != 0;

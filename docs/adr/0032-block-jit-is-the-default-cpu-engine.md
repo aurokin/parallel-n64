@@ -54,7 +54,9 @@ Evidence weighed for the switch:
    compiles `bjit_none.c`, which runs block JIT blocks through the
    interpreter. The other builds keep their old defaults:
    - the dynamic recompiler where one is built (for example armv7, and
-     Android, whose `jni/Android.mk` builds no backend);
+     Android, whose `jni/Android.mk` built no backend; since then its 64-bit
+     builds have one, see the amendment in
+     [ADR-0039](0039-remove-the-x86-64-dynamic-recompiler.md));
    - the cached interpreter first on iOS;
    - the cached interpreter elsewhere (for example i686,
      [ADR-0030](0030-drop-the-32-bit-x86-recompiler.md)).

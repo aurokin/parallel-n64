@@ -291,6 +291,19 @@ class InstallCLI(unittest.TestCase):
                         self.assertEqual(result.returncode, 1)
                         self.assertIn("needs Pillow. Windows: py -m pip install pillow.", result.stderr.splitlines()[-1])
 
+    def test_a_pack_without_a_usable_picture_is_not_installed(self):
+        for kind, name in (("rice", "MARIOKART64#11111111#0#2_all.png"), ("jabo", f"{'a1' * 16}.png")):
+            with self.subTest(kind=kind):
+                folder = self.root / kind / "MARIOKART64"
+                folder.mkdir(parents=True)
+                (folder / name).write_bytes(b"not a picture")
+                result = subprocess.run([sys.executable, str(REPO / "tools/hts2phrb.py"), "--cache", str(folder),
+                                         "--rom", str(self.rom), "--install", str(self.system)],
+                                        cwd=self.root, text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("no texture in this pack can be used", result.stderr)
+                self.assertEqual([p for p in self.system.rglob("*") if p.is_file()], [])
+
     def test_plain_install_leaves_only_the_pack(self):
         before = {p.name for p in self.root.iterdir()}
         # Left by conversions that were killed: one long ago, one that may still run.

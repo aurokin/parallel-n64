@@ -15,6 +15,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Ms. Pac-Man Maze Madness**: the boat ride in the credits no longer freezes at full speed:
   none of 64 rides did, in 0.4.0 all 64. Now and then the water is black for a moment. N64
   speed is unchanged; there none of 64 rides froze, but one other test run did.
+- **Pro Mahjong Kiwame 64** (Japan): at full speed the game no longer stops for good soon
+  after the start when a Memory Pak is in controller 1. N64 speed is unchanged.
 
 **Which file**
 
@@ -141,9 +143,6 @@ titles it can affect again with the final Linux version, at both speeds.
   half of such new states loaded at full speed.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
-- **Known problem in Pro Mahjong Kiwame 64 (Japan):** at full speed, with a Memory Pak
-  in controller 1, the game can stop for good within about 30 seconds of the start. Play it
-  without a Memory Pak, which is the default, or at N64 speed.
 - **J.League Tactics Soccer** (Japan, Rev 1) says that there is no Controller Pak even
   when one is plugged in, and warns that play data cannot be saved. 0.3.0 does the same;
   we don't know the cause yet.

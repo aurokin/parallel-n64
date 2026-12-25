@@ -212,6 +212,9 @@ int main(void)
    assert(ROM_PARAMS.full_speed_half_counts == 2);
    expect_header("NCRJ", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 2);
+   /* Both releases of Pro Mahjong Kiwame 64 race a display list at one tick. */
+   expect_header("NKMJ", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
+   assert(ROM_PARAMS.full_speed_half_counts == 1);
    expect_header("NBOE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 0);
    assert(ROM_PARAMS.special_rom == NORMAL_ROM);

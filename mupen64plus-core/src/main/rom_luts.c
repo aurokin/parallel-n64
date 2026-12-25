@@ -377,9 +377,9 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
    { "NYW", 1 }, /* Harvest Moon 64 */
 };
 
-/* Titles that drop pictures at full speed because the emulated CPU is charged too
- * much time, with a lower charge that was checked in play: scenes, movement and
- * sound keep their length. N64 speed keeps the charges of the tables above
+/* Titles that drop pictures or hang at full speed because the emulated CPU is
+ * charged too much time, with a lower charge that was checked in play: scenes,
+ * movement and sound keep their length. N64 speed keeps the charges of the tables above
  * (main_init). The charge is in half Count ticks an instruction. An ID covers
  * every retail region and revision of a title. */
 static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
@@ -392,6 +392,7 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NGE", 1 }, /* GoldenEye 007 */
    { "NGX", 1 }, /* Gauntlet Legends */
    { "NCR", 2 }, /* Penny Racers / Choro Q 64: races with two to four players ran slower than at N64 speed */
+   { "NKM", 1 }, /* Pro Mahjong Kiwame 64: at one tick, with a Memory Pak, the RSP starts a display list the CPU is still writing and never ends */
    { "", 0 }, /* End: no title */
 };
 

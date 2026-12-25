@@ -1,10 +1,10 @@
 """Check that the RDP shaders never leave LOD_FRACTION uninitialised.
 
 The rasterizer computes `lod_frac` only when RASTERIZATION_USES_LOD_BIT is
-set. In 1-cycle mode without TEX_LOD_EN the bit is clear, but the combiner can
-still select LOD_FRACTION (krom_rdp's Cycle1TextureRectangle ROMs do). GLSL
-leaves an uninitialised local undefined, so the output then depended on the
-driver. The renderer defines it as 0 in that case; see shading.h.
+set: texture LOD is on, or a combiner cycle that runs reads LOD_FRACTION. GLSL
+leaves an uninitialised local undefined, so without a value a draw that slipped
+past that rule would depend on the driver. What a 1-cycle draw reads is checked
+by emu.unit.one_cycle_lod_fraction_lavapipe.
 
 This is a source check: there is no display-free way to run the shaders here.
 It proves every function-local `lod_frac` in the shader sources has an

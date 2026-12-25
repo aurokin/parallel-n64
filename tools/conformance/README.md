@@ -20,7 +20,7 @@ run it serially on a host with no other RetroArch process.
 | `dillon` | [Dillonb/n64-tests](https://github.com/Dillonb/n64-tests) release `latest` (2024-10-13) | none declared; ROMs embed Nintendo's IPL3 | fetched by sha256, not committed |
 | `systemtest` | [thelemmy/nemu64-test](https://github.com/thelemmy/nemu64-test) `9a8b9f7d` (n64-systemtest 3.0.0, base features) | MIT; libdragon's open-source IPL3 | built reproducibly from source, not committed |
 | `systemtest_timing` | the same source, built once per feature set: `timing`, `cycle`, `cop0hazard` | as `systemtest` | built reproducibly from source, not committed; not gating |
-| `krom_rdp` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e`, the `RDP/` tests with a reference picture | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; 37 tests gating, the rest report only |
+| `krom_rdp` | [PeterLemon/N64](https://github.com/PeterLemon/N64) `7085543e` (44 ROMs from `f231f59f`), the `RDP/` tests with a reference picture | as `krom` | ROMs and reference PNGs fetched by sha256, not committed; 37 tests gating, the rest report only |
 | `repeater64` | [HailToDodongo/repeater64](https://github.com/HailToDodongo/repeater64) release `v2` (`repeat64.z64`) | none declared for the repository (sources carry an MIT header); libdragon's open-source IPL3 | fetched by sha256, never redistributed; not gating |
 
 [`test_roms.json`](test_roms.json) pins every ROM by sha256 and records each
@@ -76,9 +76,14 @@ How each suite reports, and what the decoder reads
   ones), so for them the decoder first finds which framebuffer row each
   reference row shows (rows may repeat, never skip, at most 8 in all) and
   then compares pixels exactly. Those references cannot check a primitive's
-  vertical extent to the row. Most of them also predate a later change to
-  their ROM (for example the 2017 "Fix Combine Mode" commit), so a remaining
-  difference there is not evidence by itself. There is
+  vertical extent to the row. Some of them also predate a later change to
+  their ROM. For the 44 `Cycle1Texture…` ROMs that is the commit "Fix Combine
+  Mode" (July 2017), so the manifest takes those ROMs from the commit before it
+  (`commit` in the test's entry), to which their pictures belong. These 44 are
+  also the only evidence, with the software reference, for what LOD_FRACTION is
+  in 1-cycle mode: no document says it, and a console check would settle it
+  ([issue log](../../docs/ISSUE_LOG.md#lod_fraction-in-1-cycle-mode-without-a-console-reference)).
+  There is
   no tolerance: "never gate on image similarity" holds, and the suite reports
   only, because nobody has established whether those pictures come from a
   console or an emulator. It stays report-only until a hardware replay of the

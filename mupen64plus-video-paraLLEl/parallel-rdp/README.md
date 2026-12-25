@@ -207,7 +207,10 @@ but at the cost of lots of added complexity and it wouldn't be quite correct any
 - CombinedColor/Alpha in first cycle is cleared to zero. Some games read this in first cycle,
   and reference renderer will read whatever was generated last pixel.
   This causes issues in some cases, where cycle accuracy would have caused the feedback to converge to zero over time.
-- Reading LODFrac in 1 cycle mode. This is currently ignored. The results generated seem non-sensical. Never seen this in the wild.
+- (changed in this copy) Upstream ignores LODFrac in 1 cycle mode. Here it is computed as in 2-cycle mode,
+  with texture LOD on or off. 44 public test ROM pictures and the reference agree on that; no document or console
+  capture confirms it (docs/ISSUE_LOG.md, "LOD_FRACTION in 1-cycle mode without a console reference"). It is taken from the larger of the coordinate steps across and down the screen. The reference counts only
+  the step across in 1-cycle mode, so a triangle with mip levels can still get another fraction than there.
 - Using TexLOD in copy mode. This is currently ignored. The results generated seem non-sensical. Never seen this in the wild.
 - Reading MemoryColor in first blender cycle in 2-cycle mode. Reference seems to wait until the second cycle before updating this value,
   despite memory coverage being updated right away. The sensible thing to do is to allow reading memory color in first cycle.

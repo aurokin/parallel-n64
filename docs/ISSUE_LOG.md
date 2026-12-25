@@ -26,6 +26,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
 | [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
+| [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
 
@@ -469,6 +470,35 @@ debug build of the USA release reach that state. Such a task now gets 32
 fields' worth of RSP instructions in one go and then one field's worth per
 field, without an interrupt, until it ends or the CPU sets HALT
 (`RSP_TASK_OVERRUN` in `rsp_core.h`). No task that ends comes near the limit.
+
+### LOD_FRACTION in 1-cycle mode without a console reference
+
+Status: open, December 25, 2026; computed as in 2-cycle mode, not checked on a
+console.
+
+A 1-cycle draw whose combiner reads LOD_FRACTION with texture LOD off used to
+get 0. It gets the fraction 2-cycle mode computes now, which is `0xff` for a
+texture rectangle.
+
+- For it: 44 of krom's RDP ROMs (`Cycle1TextureRectangle…`,
+  `Cycle1TextureTriangle…`) multiply the texture's alpha by the fraction, and
+  their public reference pictures show the texture. All 44 match in every pixel.
+  The software reference (Angrylion) gives the same fraction.
+- Not known: whether a console made those pictures.
+- No document gives the value, and no console test measures it. The Programming
+  Manual lists LOD_FRACTION as a combiner input without an exception for 1-cycle
+  mode (12.6 Color Combiner) and does not name the cycle type among the things
+  the fraction depends on (13.7 Tile Selection, which describes it only with
+  texture LOD on). That it is computed the same way is inferred from this. n64brew
+  (Reality Display Processor/Commands, Set Combine Mode) speaks against it: it
+  calls LOD_FRACTION "not valid" in 1-cycle mode, itself marked TOVERIFY.
+- Accu64's LOD fraction rows (2627, 2629) passed on a console, but all of them
+  draw in 2-cycle mode. Which pixels' coordinates 1-cycle mode takes the steps
+  from is not covered either.
+
+A console that runs one of the 44 ROMs from the commit in the manifest settles
+it: the texture shows, or the screen stays empty. If it stays empty, the
+condition in `combiner_uses_lod_frac()` (`rdp_renderer.cpp`) goes back.
 
 ## Resolved
 

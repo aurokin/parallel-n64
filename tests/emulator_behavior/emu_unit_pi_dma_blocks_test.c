@@ -17,6 +17,7 @@ void cp0_update_count(void) {}
 static unsigned pending;
 void add_interrupt_event(int type, unsigned int delay) { (void)type; (void)delay; ++pending; }
 /* Device time's call; it is off here. */
+mclock_t master_clock_now(void) { return 0; }
 void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; assert(!"device time is off"); }
 void remove_event(int type) { (void)type; assert(pending); --pending; }
 int has_interrupt_event(int type) { (void)type; return pending != 0; }

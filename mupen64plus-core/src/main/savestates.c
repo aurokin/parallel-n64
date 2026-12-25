@@ -185,6 +185,8 @@ static const char vi_timing_chunk_magic[4] = { 'P', 'R', 'V', 'T' };
 #define VI_TIMING_CHUNK_VERSION 1u
 static const char ai_chunk_magic[4] = { 'P', 'R', 'A', 'I' };
 #define AI_CHUNK_VERSION 1u
+static const char pi_load_chunk_magic[4] = { 'P', 'R', 'P', 'L' };
+#define PI_LOAD_CHUNK_VERSION 1u
 
 /* A pak other than the one the game knew when the state was saved is a new
  * one to it, as after a swap on a console. Port 1 is never 0 in a state that
@@ -340,7 +342,7 @@ static int all_zero(const unsigned char *p, size_t n)
 /* Trailers follow the event queue section: first the fixed-size "PRDP"
  * noise seed (when the renderer provides one), then self-describing chunks
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
- * "PRVT", "PRAI", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
+ * "PRVT", "PRAI", "PRPL", "PRSP", then "PRTS" and "PRRG" with the RSP time slice on,
  * "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
  * then "PRVI", "PRDC" and "PRHR"
  * when the renderer provides them. Returns the
@@ -772,6 +774,26 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       if (!pi_bus)
          pi_finish_io_write(&g_dev.pi, &unknown);
    }
+   /* Without the chunk nothing of a load is still to come: its bytes are in
+    * the state's RDRAM. */
+   {
+      const unsigned char *load = chunks > remaining ? NULL :
+            find_chunk(curr + chunks, remaining - chunks, pi_load_chunk_magic,
+               PI_LOAD_CHUNK_VERSION, SAVESTATE_PI_LOAD_PAYLOAD);
+      const uint32_t left = load ? read_le32(load + 8) : 0;
+
+      memset(&g_dev.pi.load, 0, sizeof(g_dev.pi.load));
+      /* The next piece lands at the PI event, so there is no load without one. */
+      if (left & 0x1FFFFFF && has_interrupt_event(PI_INT) &&
+            (g_dev.pi.regs[PI_STATUS_REG] & PI_STATUS_DMA_BUSY))
+      {
+         g_dev.pi.load.cart  = read_le32(load) & ~UINT32_C(1);
+         g_dev.pi.load.dram  = read_le32(load + 4) & 0xFFFFFE;
+         g_dev.pi.load.left  = left & 0x1FFFFFF;
+         g_dev.pi.load.first = left >> 31;
+         g_dev.pi.load.due   = read_le_time(load + 12);
+      }
+   }
    /* Without the chunk no read is in flight: cores that did not write it
     * put a read's bytes in RDRAM when it was requested. */
    {
@@ -1072,6 +1094,19 @@ static int fill_vi_timing(unsigned char *payload, size_t size)
    write_le_time(payload + 8, g_dev.vi.raster.line_start);
    write_le_time(payload + 16, g_dev.vi.next_event);
    write_le32(payload + 24, (g_dev.vi.field_ended != 0) | (g_dev.vi.raster.leap << 8) | (g_dev.vi.cut_lines << 16));
+   return 1;
+}
+
+static int fill_pi_load(unsigned char *payload, size_t size)
+{
+   memset(payload, 0, size);
+   if (g_dev.pi.load.left)
+   {
+      write_le32(payload, g_dev.pi.load.cart);
+      write_le32(payload + 4, g_dev.pi.load.dram);
+      write_le32(payload + 8, g_dev.pi.load.left | (uint32_t)(g_dev.pi.load.first != 0) << 31);
+      write_le_time(payload + 12, g_dev.pi.load.due);
+   }
    return 1;
 }
 
@@ -1409,6 +1444,8 @@ static int savestates_write_m64p(savestate_writer *writer)
             fill_vi_timing))
       return 0;
    if (!write_chunk(writer, ai_chunk_magic, AI_CHUNK_VERSION, SAVESTATE_AI_PAYLOAD, fill_ai_state))
+      return 0;
+   if (!write_chunk(writer, pi_load_chunk_magic, PI_LOAD_CHUNK_VERSION, SAVESTATE_PI_LOAD_PAYLOAD, fill_pi_load))
       return 0;
 
    {

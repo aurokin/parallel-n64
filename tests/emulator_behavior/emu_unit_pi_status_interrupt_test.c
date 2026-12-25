@@ -12,6 +12,7 @@ int g_rom_size;
 void cp0_update_count(void) {}
 static unsigned pending;
 void add_interrupt_event(int type, unsigned int delay) { (void)type; (void)delay; ++pending; }
+mclock_t master_clock_now(void) { return 0; }
 /* A CPU write to the cartridge; DMAs use the one above without device time. */
 void schedule_event(int type, mclock_t delay) { (void)type; (void)delay; ++pending; }
 void remove_event(int type) { (void)type; assert(pending); --pending; }

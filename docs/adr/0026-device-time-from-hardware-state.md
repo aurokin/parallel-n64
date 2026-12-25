@@ -631,6 +631,48 @@ a graphics task has a margin of 2 ms now ([ISSUE_LOG.md](../ISSUE_LOG.md)).
 - Per-cartridge entries tuned against instant DMAs may become wrong. Those
   titles are the first to check.
 
+## Amendment (2026-12-25): a cartridge load arrives over its time
+
+With device time a load from ROM no longer puts all its bytes into RDRAM when it is
+requested. They land in order over the time decision 3 gives the load, and
+PI_DRAM_ADDR and PI_CART_ADDR move with them. The load ends when it did before.
+
+**Why.** Bass Rush (Japan) stopped drawing with `si` in the option. When it leaves one
+screen, the function it runs every field asks its Controller Pak thread for something.
+That thread is waiting for a controller read, so the function waits too, and the main
+thread goes on and loads the next screen's code over it. The read ends 1.15 ms after
+the vertical interrupt and the function returns. The load is requested at 1.07 ms and
+takes 1.56 ms; the code the function returns to is 3,672 bytes into it, so on the bus it
+is replaced only at about 1.77 ms. With all bytes moved at the request it was gone, and the game ran in
+a loop for good. Two of eight press sequences left that screen, and both stopped. With
+the bytes landing over the load's time, and nothing else changed, both go on. Without
+`si` the read ends at once and the function never waits.
+
+**The console's behaviour.** The rate is n64-systembench's, as before. The order, and
+that PI_DRAM_ADDR shows how far a load has come, is what libdragon's decompressors are
+built on: they run during the load and take every byte more than 16 below the register
+as arrived (`src/compress/lz4_dec_fast.S`, `aplib_dec_fast.S`; `src/dma.c` reports a
+load's progress the same way). The hardware moves blocks of up to 128 bytes.
+
+**Pieces of 1 KiB.** Eight blocks land together, when the last of them is due. So no byte
+is early, and one can be up to 0.2 ms late. A machine that loads without a pause has
+about 90 such events a field; with single blocks it would have 700. Bass Rush does the
+same with pieces of 1, 8 and 64 blocks.
+
+**Full speed** keeps moving everything at the request. This race needs a wait shorter than
+the load. Controller reads take no time there, so the one in Bass Rush cannot happen. A
+wait for a graphics or audio task could in principle be such a wait too; no title is
+known to do that.
+
+**Not covered.** Loads from save memory and from the 64DD's buffers, and all transfers to
+the cartridge, still move at the request.
+
+**Savestates.** The chunk `PRPL` holds what is still to come
+([SAVESTATE_FORMAT.md](../SAVESTATE_FORMAT.md)). A state without it has nothing to come:
+its bytes were moved at the request. A state from N64 speed loaded at full speed gets
+the rest at the next piece's time. A core that does not know the chunk never brings the
+rest.
+
 ## Evidence
 
 - n64brew wiki, Peripheral Interface, Serial Interface and Audio Interface

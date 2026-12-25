@@ -20,7 +20,8 @@ struct device g_dev;
 int g_rom_size;
 void cp0_update_count(void) {}
 static unsigned pending, sram_reads, sram_writes;
-static mclock_t event_delay;
+static mclock_t event_delay, clock_now;
+mclock_t master_clock_now(void) { return clock_now; }
 void add_interrupt_event(int type, unsigned int delay) { assert(type == PI_INT); ++pending; event_delay = mclock_from_count(delay); }
 void schedule_event(int type, mclock_t delay) { assert(type == PI_INT); ++pending; event_delay = delay; }
 void remove_event(int type) { (void)type; assert(pending); --pending; }
@@ -52,22 +53,46 @@ static void set_domain(int domain, uint32_t lat, uint32_t pwd, uint32_t pgs, uin
     write_pi_regs(&g_dev.pi, base + 12, rls, ~0u);
 }
 
-/* Starts a DMA of `size` bytes and returns the time its completion event is
- * scheduled after, having delivered that event. */
+/* Starts a DMA of `size` bytes and returns the time until it is over, having
+ * delivered its events (a ROM load with device time has one for each KiB). */
 static mclock_t dma(uint32_t length_reg, uint32_t cart, uint32_t size)
 {
     struct pi_controller *pi = &g_dev.pi;
+    const mclock_t start = clock_now;
     write_pi_regs(pi, PI_CART_ADDR_REG * 4, cart, ~0u);
     write_pi_regs(pi, PI_DRAM_ADDR_REG * 4, 0x400, ~0u);
     write_pi_regs(pi, length_reg * 4, size - 1, ~0u);
-    assert(pending == 1 && (pi->regs[PI_STATUS_REG] & PI_STATUS_DMA_BUSY));
-    --pending;
-    pi_end_of_dma_event(pi);
+    do
+    {
+        assert(pending == 1 && (pi->regs[PI_STATUS_REG] & PI_STATUS_DMA_BUSY));
+        clock_now += event_delay;
+        --pending;
+        pi_end_of_dma_event(pi);
+    } while (pending);
     assert(!(pi->regs[PI_STATUS_REG] & (PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY | PI_STATUS_ERROR)));
-    return event_delay;
+    return clock_now - start;
 }
 
 static mclock_t from_cart(uint32_t cart, uint32_t size) { return dma(PI_WR_LEN_REG, cart, size); }
+
+/* The bus time of the whole load at once: what its pieces have to add up to. */
+static mclock_t from_cart_at(uint32_t dram, uint32_t cart, uint32_t size)
+{
+    const uint32_t len = (size + 1) & ~1u, pages = ((cart + len - 1) >> 9) - (cart >> 9) + 1;
+    uint32_t at = dram, left = size, first = 1, max = 128, blocks = 0;
+    while (left)
+    {
+        const uint32_t m = at & 7, row = 0x800 - (at & 0x7ff);
+        const uint32_t block = max - m < row ? max - m : row, chunk = left < block ? left : block, read = (chunk + 1) & ~1u;
+        const uint32_t written = chunk <= m ? 0 : first && chunk < 127 - m ? chunk - m : (chunk - m + 1) & ~1u;
+        left = read < left ? left - read : 0;
+        at = (at + written + 7) & ~7u;
+        max = row < 8 ? 128 - m : 128;
+        first = 0;
+        ++blocks;
+    }
+    return mclock_from_rcp(pages * (0x40 + 15) + len / 2 * (0x12 + 3 + 2) + 28 * blocks);
+}
 
 /* The model's cycles for a cartridge DMA of `size` bytes against a console's. */
 static void within(uint32_t size, unsigned console_cycles, unsigned percent)
@@ -139,6 +164,117 @@ static void check_poll_timing(void)
     assert(split * 10 >= 186 * 9 && split * 10 <= 195 * 11);
 }
 
+static uint32_t reg(unsigned r) { uint32_t v; read_pi_regs(&g_dev.pi, r * 4, &v); return v; }
+static uint8_t *byte_at(uint32_t *words, uint32_t address) { return (uint8_t*)words + (address ^ S8); }
+
+static void request(uint32_t dram, uint32_t cart, uint32_t size)
+{
+    struct pi_controller *pi = &g_dev.pi;
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    write_pi_regs(pi, PI_DRAM_ADDR_REG * 4, dram, ~0u);
+    write_pi_regs(pi, PI_CART_ADDR_REG * 4, cart, ~0u);
+    write_pi_regs(pi, PI_WR_LEN_REG * 4, size - 1, ~0u);
+}
+
+/* The time to the next event passes, and `late` more: an engine takes an
+ * event at the end of a block of instructions. */
+static void next_event(mclock_t late)
+{
+    assert(pending == 1);
+    clock_now += event_delay + late;
+    --pending;
+    pi_end_of_dma_event(&g_dev.pi);
+}
+
+/* A load with device time brings the bytes a load without it does. They come
+ * in order: at any moment every byte below PI_DRAM_ADDR has arrived and no
+ * byte from there on, which is what libdragon's decompressors read the
+ * register for. The PI stays busy, and raises nothing, until the last byte.
+ * Late events do not make the load longer. */
+static void check_load_progress(uint32_t dram, uint32_t cart, uint32_t size)
+{
+    static uint32_t want[sizeof(ram) / sizeof(ram[0])];
+    struct pi_controller *pi = &g_dev.pi;
+    const uint32_t end = dram + size + 16;
+    const mclock_t start = clock_now;
+    uint32_t end_dram, end_cart, before = dram, i;
+    unsigned pieces = 0;
+
+    memset(ram, 0xee, sizeof(ram));
+    pi->device_time = 0;
+    request(dram, cart, size);
+    next_event(0);
+    end_dram = reg(PI_DRAM_ADDR_REG);
+    end_cart = reg(PI_CART_ADDR_REG);
+    memcpy(want, ram, sizeof(ram));
+
+    clock_now = start;
+    memset(ram, 0xee, sizeof(ram));
+    pi->device_time = 1;
+    request(dram, cart, size);
+    for (;;)
+    {
+        const uint32_t now = reg(PI_DRAM_ADDR_REG);
+        const int busy = pending != 0;
+
+        assert(reg(PI_STATUS_REG) == (busy ? PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY : PI_STATUS_INTERRUPT));
+        assert(now >= before && now - before <= 1024);
+        for (i = dram & ~7u; i < end; ++i)
+            assert(*byte_at(ram, i) == (i < now ? *byte_at(want, i) : 0xee));
+        if (!busy)
+            break;
+        before = now;
+        ++pieces;
+        next_event(pieces % 3 * 40);
+    }
+    assert(reg(PI_DRAM_ADDR_REG) == end_dram && reg(PI_CART_ADDR_REG) == end_cart);
+    assert(memcmp(ram, want, sizeof(ram)) == 0);
+    assert(pieces >= size / 1024 && pieces <= size / 1024 + 2);
+    clock_now -= (pieces % 3) * 40; /* the last event was this late */
+    assert(clock_now - start == from_cart_at(dram, cart, size));
+}
+
+static void check_loads_in_pieces(void)
+{
+    struct pi_controller *pi = &g_dev.pi;
+    unsigned i;
+
+    for (i = 0; i < sizeof(rom); ++i)
+        ((uint8_t*)rom)[i] = (uint8_t)(i * 7 + (i >> 8)) & 0x7f; /* never 0xee */
+    check_load_progress(0x400, 0x10000000, 1024);
+    check_load_progress(0x400, 0x10000000, 1025);
+    check_load_progress(0x24e3a0, 0x10012340, 0x2000);
+    check_load_progress(0x7fe, 0x10000102, 9001);
+    check_load_progress(0x7fc, 0x10000102, 10);
+    check_load_progress(0x12346, 0x100001fe, 5000);
+    check_load_progress(0x12340, 0x10000000 + sizeof(rom) - 3000, 3000);
+
+    /* A reset stops the load: what has not arrived never does, and the next
+     * load is whole. */
+    memset(ram, 0xee, sizeof(ram));
+    request(0x1000, 0x10000000, 4096);
+    next_event(0);
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_RESET, ~0u);
+    assert(!pending && !(reg(PI_STATUS_REG) & PI_STATUS_DMA_BUSY));
+    assert(*byte_at(ram, 0x13ff) != 0xee && *byte_at(ram, 0x1400) == 0xee);
+    check_load_progress(0x400, 0x10000000, 4096);
+
+    /* A state made with device time and loaded without it: the rest lands at
+     * the next piece's event, and the load is over. */
+    memset(ram, 0xee, sizeof(ram));
+    request(0x1000, 0x10000000, 4096);
+    next_event(0);
+    pi->device_time = 0;
+    next_event(0);
+    assert(!pending && reg(PI_STATUS_REG) == PI_STATUS_INTERRUPT);
+    assert(reg(PI_DRAM_ADDR_REG) == 0x2000 && reg(PI_CART_ADDR_REG) == 0x10001000);
+    for (i = 0; i < 4096; ++i)
+        assert(*byte_at(ram, 0x1000 + i) == *byte_at(rom, i));
+    assert(*byte_at(ram, 0x2000) == 0xee);
+    write_pi_regs(pi, PI_STATUS_REG * 4, PI_STATUS_CLR_INTR, ~0u);
+    pi->device_time = 1;
+}
+
 int main(void)
 {
     struct pi_controller *pi = &g_dev.pi;
@@ -162,6 +298,7 @@ int main(void)
     set_domain(1, 0x40, 0x12, 0x07, 0x03);
     set_domain(2, 0xff, 0xff, 0x00, 0x03);
     check_poll_timing();
+    check_loads_in_pieces();
     assert(from_cart(0x10000000, 8) == mclock_from_rcp(199));
     within(8, 193, 8);
     assert(from_cart(0x10000000, 128) == mclock_from_rcp(1579));

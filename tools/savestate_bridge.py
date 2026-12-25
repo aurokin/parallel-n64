@@ -347,7 +347,7 @@ def trailers(body: bytes, queue_at: int) -> tuple[int | None, list[tuple[bytes, 
 
     PRDP is 12 bytes ("PRDP", version 1, counter). Each later chunk is a
     4-byte tag, a version and a payload length (little-endian), then the
-    payload: "PRCP", "PRMC", "PRPI", "PRSP", then "PRVI", "PRDC" and "PRHR"
+    payload: "PRCP", "PRMC", "PRPI", "PRPL", "PRSP", then "PRVI", "PRDC" and "PRHR"
     when ParaLLEl-RDP saved the state (docs/SAVESTATE_FORMAT.md).
     """
     offset = trailer_offset(body, queue_at)

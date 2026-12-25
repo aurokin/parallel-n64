@@ -14,6 +14,7 @@ static unsigned events, interrupts, removals, clears, pending;
 static int event_type;
 static mclock_t event_delay;
 void schedule_event(int type, mclock_t delay) { ++events; ++pending; event_type=type; event_delay=delay; }
+mclock_t master_clock_now(void) { return 0; }
 /* A DMA's delay is in Count without device time. */
 void add_interrupt_event(int type, unsigned int delay) { schedule_event(type, mclock_from_count(delay)); }
 void remove_event(int type) { assert(type == PI_INT && pending); --pending; ++removals; }

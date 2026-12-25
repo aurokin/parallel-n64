@@ -102,6 +102,9 @@ static int pi_address_in_domain2(uint32_t cart)
        || (cart >= 0x08000000 && cart < 0x10000000);
 }
 
+/* RCP cycles the RDRAM side of one ROM buffer transfer takes. */
+enum { PI_ROM_BLOCK_CYCLES = 28 };
+
 /* RCP cycles a DMA of `length` bytes at PI address `cart` keeps the bus.
  *
  * The PI moves 16 bits at a time. Each page of 4 << PGS bytes the transfer
@@ -131,7 +134,7 @@ static uint64_t pi_dma_bus_cycles(const struct pi_controller *pi, uint32_t cart,
     * even for a single halfword, and a second step at the RDRAM row edge.
     * Charge each buffer once, including a partial last one. Keep the prior
     * tail estimate for devices and directions without those measurements. */
-   const uint64_t rdram = rom_blocks ? 28 * rom_blocks : (len / 128) * 28 + (len % 128);
+   const uint64_t rdram = rom_blocks ? PI_ROM_BLOCK_CYCLES * rom_blocks : (len / 128) * 28 + (len % 128);
    return pages * (lat + 15) + (len / 2) * (pwd + rls + 2) + rdram;
 }
 
@@ -145,9 +148,8 @@ static uint64_t pi_dma_cycles(const struct pi_controller *pi, unsigned int lengt
 }
 
 /* Schedules a DMA's completion: after its bus time, or after the fixed
- * duration the main line gives this path. The data has already moved: RDRAM
- * (or the device) holds all of it from the start, which never withholds a
- * byte hardware would have delivered by then. */
+ * duration the main line gives this path. The data has already moved. A load
+ * from ROM with device time does not come here: see the ROM load below. */
 static void schedule_pi_dma_end(int use_bus_time, uint64_t bus_cycles, uint32_t legacy_count)
 {
    cp0_update_count();
@@ -282,62 +284,67 @@ static void invalidate_rdram_span(uint32_t start, uint32_t end)
  * These rules reproduce n64-systemtest's hardware-checked cart_memory DMA
  * results. Bytes whose source lies outside the ROM are not written, as
  * before. */
-static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
-      size_t rom_size, uint32_t rom_base, uint32_t offset_mask)
+struct rom_blocks
 {
-   const uint32_t start_cart = pi->regs[PI_CART_ADDR_REG];
-   const uint32_t start_dram = pi->regs[PI_DRAM_ADDR_REG] & 0xFFFFFF;
-   /* IPL3 loads 1 MiB immediately after the boot code. With pipeline
-    * stalls the x105 semaphore wait lasts seven clocks per pass, longer
-    * than this load at the usual bus timing. Time this transfer even
-    * when testing stalls in isolation. PI device time always times it,
-    * and content load never runs it without stalls (main/device_time.h). */
-   const int boot_load       = (start_cart == 0x10001000 || start_cart == 0x06001000)
-      && (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) == 0xFFFFF;
-   const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);
-   uint64_t bus_cycles;
-   uint32_t blocks           = 0;
-   uint8_t *dram             = (uint8_t*)pi->ri->rdram.dram;
-   uint32_t cart             = start_cart;
-   uint32_t dram_address     = start_dram;
-   uint32_t remaining        = (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) + 1;
-   uint32_t max_block        = 128;
-   uint32_t written_end      = start_dram;  /* past the last byte written; not wrapped */
-   int first_block           = 1;
+   uint32_t cart, dram;   /* where the next block reads and lands; dram is not wrapped */
+   uint32_t left;         /* bytes still asked for */
+   uint32_t max_block;
+   int first;
+};
 
-   while (remaining > 0)
+/* Moves on by one block and returns the bytes it writes at the old `dram`. */
+static uint32_t next_rom_block(struct rom_blocks *at)
+{
+   const uint32_t misalign = at->dram & 7;
+   const uint32_t row_left = 0x800 - (at->dram & 0x7FF);
+   const uint32_t block    = (at->max_block - misalign) < row_left ? (at->max_block - misalign) : row_left;
+   const uint32_t chunk    = at->left < block ? at->left : block;
+   const uint32_t read     = (chunk + 1) & ~UINT32_C(1);
+   uint32_t written = 0;
+
+   if (chunk > misalign)
+      written = (at->first && chunk < 127 - misalign) ?
+         chunk - misalign : ((chunk - misalign + 1) & ~UINT32_C(1));
+
+   at->cart     += read;
+   at->left      = read < at->left ? at->left - read : 0;
+   at->dram      = (at->dram + written + 7) & ~UINT32_C(7);
+   at->max_block = row_left < 8 ? 128 - misalign : 128;
+   at->first     = 0;
+   return written;
+}
+
+/* Copies up to `blocks` blocks into RDRAM and returns how many there were. */
+static uint32_t copy_rom_blocks(struct pi_controller *pi, struct rom_blocks *at, uint32_t blocks)
+{
+   const int dd_ipl           = at->cart >= 0x06000000 && at->cart < 0x08000000;
+   const uint8_t *rom         = dd_ipl ? pi->dd_rom.rom : pi->cart_rom.rom;
+   const size_t rom_size      = dd_ipl ? pi->dd_rom.rom_size : pi->cart_rom.rom_size;
+   const uint32_t rom_base    = dd_ipl ? 0x06000000 : 0x10000000;
+   const uint32_t offset_mask = dd_ipl ? 0x1FFFFFF : 0x3FFFFFF;
+   const uint32_t start_dram  = at->dram;
+   uint8_t *dram              = (uint8_t*)pi->ri->rdram.dram;
+   uint32_t written_end       = start_dram;  /* past the last byte written; not wrapped */
+   uint32_t done;
+
+   for (done = 0; done < blocks && at->left; ++done)
    {
-      const uint32_t misalign = dram_address & 7;
-      const uint32_t row_left = 0x800 - (dram_address & 0x7FF);
-      const uint32_t block    = (max_block - misalign) < row_left ? (max_block - misalign) : row_left;
-      const uint32_t chunk    = remaining < block ? remaining : block;
-      const uint32_t read     = (chunk + 1) & ~UINT32_C(1);
-      uint32_t written = 0;
+      const uint32_t cart = at->cart, to = at->dram;
+      const uint32_t written = next_rom_block(at);
       uint32_t i;
-
-      if (chunk > misalign)
-         written = (first_block && chunk < 127 - misalign) ?
-            chunk - misalign : ((chunk - misalign + 1) & ~UINT32_C(1));
 
       /* Each block is ordered against RDP work still in flight before its
        * bytes land (ri/rdram_guard.h). */
       if (written)
-         rdram_guard_before_dma(dram_address & 0xFFFFFF, written);
+         rdram_guard_before_dma(to & 0xFFFFFF, written);
       for (i = 0; i < written; ++i)
       {
          const uint32_t rom_index = ((cart + i - rom_base) & offset_mask) ^ S8;
          if (rom != NULL && rom_index < rom_size)
-            rdram_safe_write_byte(dram, ((dram_address + i) & 0xFFFFFF) ^ S8, rom[rom_index]);
+            rdram_safe_write_byte(dram, ((to + i) & 0xFFFFFF) ^ S8, rom[rom_index]);
       }
       if (written)
-         written_end = dram_address + written;
-
-      ++blocks;
-      cart         += read;
-      remaining     = read < remaining ? remaining - read : 0;
-      dram_address  = (dram_address + written + 7) & ~UINT32_C(7);
-      max_block     = row_left < 8 ? 128 - misalign : 128;
-      first_block   = 0;
+         written_end = to + written;
    }
 
    /* Only the bytes written, not the padding the address register also
@@ -345,24 +352,119 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    invalidate_rdram_span(start_dram, written_end < 0x1000000 ? written_end : 0x1000000);
    if (written_end > 0x1000000)
       invalidate_rdram_span(0, written_end - 0x1000000);
+   return done;
+}
+
+/* A ROM load with device time.
+ *
+ * The bytes reach RDRAM in order while the bus brings them, and PI_DRAM_ADDR
+ * follows them. libdragon's decompressors rely on both: they run while the
+ * load does and take every byte more than 16 below the register as arrived
+ * (src/compress/lz4_dec_fast.S, .Lwaitdma). Bass Rush needs it without
+ * knowing: it loads code over a function that has not returned yet, and on
+ * a console returns from it before the load gets there.
+ *
+ * The rate is pi_dma_bus_cycles(), so a load ends when it did before. It
+ * lands in pieces of 8 blocks (1 KiB, about 0.2 ms from a cartridge), each
+ * when its last byte is due: a byte is never early and up to a piece late.
+ * The hardware's step is one block; 8 keep the events of a machine that
+ * loads without a pause near 90 a field instead of 700. */
+enum { ROM_LOAD_PIECE = 8 };
+
+static void copy_rom_load(struct pi_controller *pi, uint32_t blocks)
+{
+   /* Only a load's first block can be unusual, and it is in the first piece. */
+   struct rom_blocks at = { pi->load.cart, pi->load.dram, pi->load.left, 128, pi->load.first };
+
+   copy_rom_blocks(pi, &at, blocks);
+   pi->load.cart  = at.cart;
+   pi->load.dram  = at.dram & 0xFFFFFF;
+   pi->load.left  = at.left;
+   pi->load.first = 0;
+}
+
+/* Schedules the next piece's arrival: the bus time of what is left now, less
+ * that of what is left after it, so all pieces add up to the whole load. */
+static void schedule_rom_load(struct pi_controller *pi)
+{
+   struct rom_blocks at = { pi->load.cart, pi->load.dram, pi->load.left, 128, pi->load.first };
+   uint32_t blocks = 0;
+   uint64_t cycles;
+   mclock_t wait;
+
+   while (blocks < ROM_LOAD_PIECE && at.left)
+   {
+      next_rom_block(&at);
+      ++blocks;
+   }
+   cycles = pi_dma_bus_cycles(pi, pi->load.cart, pi->load.left, blocks);
+   if (at.left)
+      cycles -= pi_dma_bus_cycles(pi, at.cart, at.left, 1) - PI_ROM_BLOCK_CYCLES;
+
+   /* From when the last piece was due, not from when its event ran. */
+   pi->load.due += mclock_from_rcp(cycles);
+   wait = pi->load.due - master_clock_now();
+   schedule_event(PI_INT, wait > 0 ? wait : 0);
+}
+
+static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
+      size_t rom_size, uint32_t rom_base, uint32_t offset_mask)
+{
+   const uint32_t start_cart = pi->regs[PI_CART_ADDR_REG];
+   const uint32_t start_dram = pi->regs[PI_DRAM_ADDR_REG] & 0xFFFFFF;
+   const uint32_t length     = (pi->regs[PI_WR_LEN_REG] & 0xFFFFFF) + 1;
+   /* IPL3 loads 1 MiB immediately after the boot code. With pipeline
+    * stalls the x105 semaphore wait lasts seven clocks per pass, longer
+    * than this load at the usual bus timing. Time this transfer even
+    * when testing stalls in isolation. PI device time always times it,
+    * and content load never runs it without stalls (main/device_time.h). */
+   const int boot_load       = (start_cart == 0x10001000 || start_cart == 0x06001000)
+      && length == 0x100000;
+   const uint32_t duration   = legacy_rom_dma_duration(pi, rom_size, rom_base, offset_mask);
+   struct rom_blocks at      = { start_cart, start_dram, length, 128, 1 };
+   uint64_t bus_cycles       = 0;
+
+   if (pi->device_time)
+   {
+      pi->load.cart  = start_cart;
+      pi->load.dram  = start_dram;
+      pi->load.left  = length;
+      pi->load.first = 1;
+      while (at.left)
+         next_rom_block(&at);
+   }
+   else
+   {
+      const uint32_t blocks = copy_rom_blocks(pi, &at, UINT32_MAX);
+      bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG, blocks);
+   }
 
    /* HACK: monitor PI DMA to trigger RDRAM size detection
     * hack just before initial cart ROM loading. */
    if (start_cart == 0x10001000 || start_cart == 0x06001000)
       force_detected_rdram_size_hack();
 
-   bus_cycles = pi_dma_cycles(pi, PI_WR_LEN_REG, blocks);
-   pi->regs[PI_CART_ADDR_REG] = cart;
-   pi->regs[PI_DRAM_ADDR_REG] = dram_address & 0xFFFFFF;
+   /* The registers get their end values now; read_pi_regs shows a load's
+    * progress until it is over. */
+   pi->regs[PI_CART_ADDR_REG] = at.cart;
+   pi->regs[PI_DRAM_ADDR_REG] = at.dram & 0xFFFFFF;
 
    /* mark both DMA and IO as busy */
    pi->regs[PI_STATUS_REG] |= PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY;
+
+   if (pi->device_time)
+   {
+      cp0_update_count();
+      pi->load.due = master_clock_now();
+      schedule_rom_load(pi);
+      return;
+   }
 
    /* Rat Attack's main thread uses a buffer that its low-priority loader
     * thread allocates while the main thread waits for 64 KB of ROM loads. The
     * loader needs about 11,000 instructions, more than the short main-line
     * durations leave it, and the main thread then writes through NULL. */
-   schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load)
+   schedule_pi_dma_end((g_dev.sp.stalls && boot_load)
          || g_dev.r4300.special_rom == RAT_ATTACK, bus_cycles, duration);
 }
 
@@ -506,6 +608,7 @@ void init_pi(struct pi_controller* pi,
 void poweron_pi(struct pi_controller* pi)
 {
     memset(pi->regs, 0, PI_REGS_COUNT*sizeof(uint32_t));
+    memset(&pi->load, 0, sizeof(pi->load));
 
     poweron_cart_rom(&pi->cart_rom);
     poweron_dd_rom(&pi->dd_rom);
@@ -521,6 +624,12 @@ int read_pi_regs(void* opaque, uint32_t address, uint32_t* value)
     uint32_t reg             = PI_REG(address);
 
     *value                   = (reg < PI_REGS_COUNT) ? pi->regs[reg] : 0u;
+
+    /* During a ROM load with device time the address registers move with it. */
+    if (pi->load.left && reg == PI_DRAM_ADDR_REG)
+        *value = pi->load.dram;
+    if (pi->load.left && reg == PI_CART_ADDR_REG)
+        *value = pi->load.cart;
 
     /* Bit 3 reports the PI interrupt latch: DMA completion sets it and only
      * a PI_STATUS clear-interrupt write drops it. MI_INTR already holds that
@@ -546,9 +655,10 @@ int read_pi_regs(void* opaque, uint32_t address, uint32_t* value)
  * PI_RD_LEN (RDRAM to PI) reads 0x7F; n64brew reports that much and no
  * hardware test here checks it.
  *
- * The core moves the data when the DMA is requested and the address
- * registers already hold their end values from then on; the length
- * registers follow them. Neither changes when the DMA ends. */
+ * The length registers take these values when the DMA is requested, and the
+ * end of the DMA does not change them. The address registers hold their end
+ * values from then on too, but a ROM load with device time shows them
+ * moving (read_pi_regs). */
 enum { PI_LEN_AFTER_DMA = 0x7F };
 
 static uint32_t pi_wr_len_after_dma(uint32_t dram_address, uint32_t wr_len)
@@ -627,6 +737,7 @@ int write_pi_regs(void* opaque, uint32_t address,
          if (value & mask & PI_STATUS_RESET)
          {
             pi->regs[PI_STATUS_REG] = 0;
+            pi->load.left = 0; /* what has not arrived never does */
             while (has_interrupt_event(PI_INT))
                remove_event(PI_INT);
          }
@@ -665,6 +776,18 @@ void pi_end_of_dma_event(struct pi_controller* pi)
    {
       pi->regs[PI_STATUS_REG] &= ~PI_STATUS_IO_BUSY;
       return;
+   }
+   /* The next piece of a ROM load is due. Without device time the load is
+    * from a state made with it, and all of the rest lands. */
+   if (pi->load.left)
+   {
+      copy_rom_load(pi, pi->device_time ? ROM_LOAD_PIECE : UINT32_MAX);
+      if (pi->load.left)
+      {
+         cp0_update_count();
+         schedule_rom_load(pi);
+         return;
+      }
    }
    pi->regs[PI_STATUS_REG] &= ~(PI_STATUS_DMA_BUSY | PI_STATUS_IO_BUSY);
    raise_rcp_interrupt(pi->r4300, MI_INTR_PI);

@@ -106,6 +106,16 @@ struct pi_controller
     /* Development switch (main/device_time.h): durations from the bus. */
     unsigned int device_time;
 
+    /* A ROM load in progress with device time: where its next block reads and
+     * lands, the bytes still to come (0: no load), whether that block is the
+     * first, and the machine time the next piece lands. */
+    struct
+    {
+        uint32_t cart, dram, left;
+        int first;
+        mclock_t due;
+    } load;
+
     struct r4300_core* r4300;
     struct ri_controller *ri;
 };

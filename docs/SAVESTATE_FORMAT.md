@@ -48,7 +48,7 @@ trailer reading is bounded by the state's size, so this is safe.
 2. Self-describing chunks: a 4-byte tag, a `u32` version, a `u32` payload
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
-   `PRSI`, `PRVT`, `PRAI` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
+   `PRSI`, `PRVT`, `PRAI`, `PRPL` and `PRSP`, then `PRTS` (and `PRRG`) with the RSP
    time slice, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
    while the CPU cost model is on, `PRRB` with that or the RSP time slice, `PRTP`
@@ -305,6 +305,27 @@ A state without `PRAI`, or with a version this core does not know, loads
 with the addresses from AI_DRAM_ADDR and no carry. A buffer in flight in a
 state with no end time (made without device time) loaded with device time
 ends at its pending AI event, and its duration is converted from Count.
+
+## `PRPL` version 1: cartridge load in progress
+
+Written in every state, 20 payload bytes, little-endian. All 0 when no load from ROM
+is in progress, or without device time:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | PI address the next block is read from |
+| 4 | 4 | RDRAM address it lands at |
+| 8 | 4 | Bits 24:0: bytes still to come, 0 when there is no load. Bit 31: the next block is the load's first, which has rules of its own for a misaligned address (`pi_controller.c`) |
+| 12 | 8 | Machine time the next piece lands |
+
+The body's RDRAM holds what has landed. Its PI address registers hold the values they
+have after the load; a read during the load gives this chunk's. The next piece lands at
+the PI event in the queue section. A state loaded without device time gets all of the
+rest at that event, and the load is over.
+
+A state without `PRPL`, or with a version this core does not know, loads with nothing
+to come: the cores before it moved a load's bytes when it was requested. They skip the
+chunk, so a load in progress in a newer state never completes its bytes there.
 
 ## `PRSP` version 1: RSP state
 

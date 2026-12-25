@@ -74,9 +74,17 @@ extern void (*savestate_rdp_noise_set)(uint32_t);
 #define SAVESTATE_AI_PAYLOAD 24u
 #define SAVESTATE_AI_CHUNK_SIZE (12u + SAVESTATE_AI_PAYLOAD)
 
+/* "PRPL" chunk, always written, after "PRAI": a ROM load in progress with
+ * device time (pi_controller.h's `load`), all 0 without one. A state without
+ * the chunk has none: the cores before it moved a load's bytes when it was
+ * requested. */
+#define SAVESTATE_PI_LOAD_PAYLOAD 20u
+#define SAVESTATE_PI_LOAD_CHUNK_SIZE (12u + SAVESTATE_PI_LOAD_PAYLOAD)
+
 /* The device-state chunks written between "PRPI" and "PRSP". */
 #define SAVESTATE_DEVICE_CHUNKS_SIZE \
-   (SAVESTATE_SI_CHUNK_SIZE + SAVESTATE_VI_TIMING_CHUNK_SIZE + SAVESTATE_AI_CHUNK_SIZE)
+   (SAVESTATE_SI_CHUNK_SIZE + SAVESTATE_VI_TIMING_CHUNK_SIZE + SAVESTATE_AI_CHUNK_SIZE + \
+    SAVESTATE_PI_LOAD_CHUNK_SIZE)
 
 /* "PRIQ" version 1, the last chunk of every state: the event queue section is
  * an exact checkpoint, the queue the saving run goes on with, and the one-byte

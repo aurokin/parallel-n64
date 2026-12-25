@@ -39,7 +39,7 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   Bowser's Castle and Moo Moo Farm with 3. With four players the race can slow down in
   the heaviest moments.
 - **Penny Racers** / **Choro Q 64**: races with two or more players no longer run in
-  slow motion at full speed. The race clock ran at 55 to 77% of real time, depending on
+  slow motion at full speed. The race clock ran at 50 to 82% of real time, depending on
   the track and the number of players.
 - **N64 speed** is closer to the console: the processor's instructions and memory accesses
   and reading the controllers now take time, as they do there. Busy scenes can run slower

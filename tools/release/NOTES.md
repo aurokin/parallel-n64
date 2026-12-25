@@ -36,9 +36,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   play at close to the pace of N64 speed. At full speed they ran up to twice as fast.
 - **N64 speed** is closer to the console: the processor's instructions and memory accesses
   and reading the controllers now take time, as they do there. Busy scenes can run slower
-  for it. In seven of eight games compared with console recordings, scenes come within
-  about 6% of the console's speed on average. Perfect Dark's opening flight still
-  draws over a quarter more pictures than on the console.
+  for it. In all eight games compared with console recordings, scenes come within
+  about 6% of the console's speed on average.
   **FIFA Soccer 64** (USA) now starts at N64 speed; it stayed black there before.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Fuurai no Shiren 2** (Japan) finds its save again after a restart.

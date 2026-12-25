@@ -565,7 +565,10 @@ measured on a console; what speaks for the cost model is the next table.
 
 **Scenes of eight games beside a console.** Seven run by themselves from power-on, so a
 60 Hz capture of a console can be laid beside a run without input. Body Harvest is the
-table above. Fields a picture at N64 speed, over the same number of pictures:
+table above. Perfect Dark (USA, Rev 1) runs here with its high-resolution and widescreen
+options written to memory. The console had both on: widescreen by the page of the
+capture, high resolution by the pace of its menus. Fields a picture at N64 speed, over
+the same number of pictures:
 
 | Scene | Pictures on the console | Console | `si`, flat CPU charge | `si` and the CPU cost model |
 |---|---:|---:|---:|---:|
@@ -578,7 +581,7 @@ table above. Fields a picture at N64 speed, over the same number of pictures:
 | Majora's Mask, night scene | 505 | 3.01 | 3.00 | 3.19 |
 | Beetle Adventure Racing, five scenes of the intro | 1,597 | 1.79 to 2.23 | 1.68 to 2.02 | 1.72 to 2.17 |
 | Banjo-Tooie, twelve scenes of its attract mode | 11,364 | 2.15 to 2.85 | 2.03 to 2.54 | 2.27 to 3.08 |
-| Perfect Dark, flight over the city (33 s) | 384 | 5.17 | 3.18 | 4.03 |
+| Perfect Dark, flight over the city (33 s) | 384 | 5.17 | 4.36 | 5.47 |
 
 **The rule for the CPU cost model.** It is in the option only as long as, over all the
 scenes laid beside a console, it comes nearer to the console than the flat charge, both
@@ -588,33 +591,33 @@ with the mean distance of its scenes:
 | Distance from the console | `si`, flat CPU charge | `si` and the CPU cost model |
 |---|---:|---:|
 | Conker's Bad Fur Day | 40.2% | 2.5% |
-| Perfect Dark | 38.4% | 21.8% |
 | Diddy Kong Racing | 22.4% | 3.4% |
+| Perfect Dark | 15.6% | 5.8% |
 | Beetle Adventure Racing | 7.2% | 3.3% |
 | Banjo-Tooie | 6.6% | 6.4% |
 | Banjo-Kazooie | 4.6% | 5.0% |
 | Body Harvest | 0.7% | 2.7% |
 | Majora's Mask | 0.3% | 5.9% |
-| **Mean** | **15.1%** | **6.4%** |
+| **Mean** | **12.2%** | **4.4%** |
 
-The rule is met, and it rests on three scenes: Diddy Kong Racing's first race, Conker's
-logo and Perfect Dark. Without Diddy Kong Racing, Perfect Dark and Conker's logo the two
-are level (4.0% and 4.4%). In the first race the console draws a steady 20 pictures a
-second, and so does the model; with the flat charge it is 20 to 30.
+The rule is met, and it rests on four scenes: both races of Diddy Kong Racing, Conker's
+logo and Perfect Dark. Without them the two are level (4.0% and 4.4%). In the first race
+the console draws a steady 20 pictures a second, and so does the model; with the flat
+charge it is 20 to 30.
 
-The way of matching was changed after the first count. That count compared the length of
-a scene wherever the numbers of pictures differed by more than 3%, and gave 9.5% and
-10.0%, no winner; without Perfect Dark it was 5.3% and 8.3%, for the flat charge. But
-the first race and Conker's logo last equally long in every
-version, so their length says nothing about the pace. A length is now used only where the
-capture has gaps, whichever version it favours. Fields a picture in every scene, without
-that choice, give 15.5% and 6.3%.
+The way of matching was changed after the results of the first count were known. That
+count compared the length of a scene wherever the numbers of pictures differed by more
+than 3%. It gives 6.6% and 8.0%, so the flat charge would win by it; without Perfect
+Dark it is 5.3% and 8.3%. But the first race and Conker's logo last equally long in
+every version, so their length says nothing about the pace. A length is now used only
+where the capture has gaps, whichever version it favours. Fields a picture in every
+scene, without that choice, give 12.6% and 4.3%.
 
 - **Where the model is further off than the flat charge:** Banjo-Kazooie's concert,
   Majora's night scene, Body Harvest and six of Banjo-Tooie's twelve scenes. It is mostly too slow there, by up to 11%.
-- **Too fast with either:** Perfect Dark. With the model a picture takes 22% fewer fields
-  than on the console, so 28% more are drawn. The cause is not known
-  ([ISSUE_LOG.md](../ISSUE_LOG.md)), nor whether the console ran its high-resolution option.
+- **Perfect Dark needs the console's settings.** Earlier counts here ran it with the wrong
+  one: at the default low resolution the flight looked 22% too fast with the model
+  ([ISSUE_LOG.md](../ISSUE_LOG.md#perfect-darks-opening-flight-looked-too-fast-at-n64-speed)).
 - **Not decided by the CPU:** GoldenEye 007's blood after the gun barrel and Extreme-G,
   the same with and without the model. Ocarina of Time's title keeps 3 fields a picture
   everywhere. WCW Nitro was left out: the CPU draws its opening, which this count does
@@ -626,6 +629,10 @@ that choice, give 15.5% and 6.3%.
   picture counts, not picture by picture, and a new picture in a capture is a frame in
   which more than 0.2% of the pixels change. In Perfect Dark's dark, slowly changing
   scene it is a peak in the change of brightness; other thresholds give 374 to 394.
+  The options the console had were looked into for Perfect Dark only; those of the other
+  captures are unchecked. A scene also moves by chance: Diddy Kong Racing's second race is
+  2.7 to 7.5% too fast with the model in twelve runs from one state that differ by a small
+  delay. The other scenes were run once.
   A picture of ours counts when its drawing commands or the texels they load differ from
   the picture before it; swaps that show the same picture again are left out. A change in
   the commands need not be visible. Banjo-Kazooie's revision in the capture is not known.

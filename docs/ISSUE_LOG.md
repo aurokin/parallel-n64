@@ -26,7 +26,6 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
 | [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
-| [Perfect Dark's opening flight is too fast at N64 speed](#perfect-darks-opening-flight-is-too-fast-at-n64-speed) | Open, December 25, 2026; cause unknown. |
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
 
 ### Public conformance ROMs expose CPU, boot and RSP failures
@@ -477,20 +476,6 @@ fields' worth of RSP instructions in one go and then one field's worth per
 field, without an interrupt, until it ends or the CPU sets HALT
 (`RSP_TASK_OVERRUN` in `rsp_core.h`). No task that ends comes near the limit.
 
-### Perfect Dark's opening flight is too fast at N64 speed
-
-Status: open, December 25, 2026.
-
-The flight over the city that opens the game without input draws 384 pictures in 33
-seconds in a 60 Hz capture of a console, and 491 here at N64 speed: 4.0 fields a
-picture instead of 5.2. The pace follows the console's from second to second
-(correlation 0.96), so it is the same scene. With the flat CPU charge instead of the
-CPU cost model it is 623 pictures. This is the scene furthest from the console among
-the 27 in [ADR-0026](adr/0026-device-time-from-hardware-state.md).
-
-Not known: whether the capture was made with the game's high-resolution setting, which
-could explain it, and whether the drawing or the CPU is the limit in it.
-
 ### LOD_FRACTION in 1-cycle mode without a console reference
 
 Status: open, December 25, 2026; computed as in 2-cycle mode, not checked on a
@@ -521,6 +506,21 @@ it: the texture shows, or the screen stays empty. If it stays empty, the
 condition in `combiner_uses_lod_frac()` (`rdp_renderer.cpp`) goes back.
 
 ## Resolved
+
+### Perfect Dark's opening flight looked too fast at N64 speed
+
+Status: resolved, December 25, 2026; the comparison used other settings than the console.
+
+The flight over the city that opens the game draws 384 pictures in 33 seconds in a 60 Hz
+capture of a console. The run beside it drew 491, with the first USA version and the
+game's default options. The capture was made with the widescreen option on, as its page
+says, and in all likelihood with the high-resolution one: the console's menus take 2
+fields a picture until a save is chosen and 3 after that, which they take here only in
+high resolution.
+
+With both options on, Rev 1 draws 363 pictures at N64 speed and 455 with the flat CPU
+charge. The two options come from the save, so a run from power-on without input never
+has them. A comparison with a capture has to use the settings of the capture.
 
 ### Jangou Simulation Mahjong Dou 64 stopped without a Controller Pak
 

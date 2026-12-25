@@ -20,7 +20,7 @@ struct change
    uint32_t game, ours;
 };
 
-enum { WORDS = 5 };
+enum { WORDS = 6 };
 
 struct title_code
 {
@@ -54,6 +54,22 @@ struct title_code
    { jal, function, function }, \
    { jal + 4, 0x00003021, 0x24060001 } } /* move a2,zero -> li a2,1 */
 
+/* The credits of Ms. Pac-Man Maze Madness are a boat ride whose objects are
+ * created per picture and removed by time. At full speed there are twice as
+ * many pictures a second and so twice as many objects, more than the game has
+ * drawing records and vertices for, and it reads through pointers that are
+ * not there. The first four words halve how often the four places create one.
+ * The other two bound the index into the picture's 1,024 vertices, whose
+ * overrun destroys the pointer behind them: v1 held the same address half as
+ * a1, so its instruction is free for that. */
+#define HALF_AS_MANY "Ms. Pac-Man: half as many new objects a picture in the credits", { \
+   { 0x852e0, 0x24040100, 0x24040200 }, /* one in 256 -> one in 512 */ \
+   { 0x85728, 0x30420001, 0x30420003 }, /* every 2nd picture -> every 4th */ \
+   { 0x85e2c, 0x30420003, 0x30420007 }, /* every 4th -> every 8th */ \
+   { 0x85eec, 0x30420003, 0x30420007 }, \
+   { 0x07f74, 0x3c03800d, 0x304203fc }, /* lui v1 -> andi v0,v0,0x3fc */ \
+   { 0x07f80, 0x8c644790, 0x8ca44790 } } /* lw a0,(v1) -> lw a0,(a1) */
+
 static const struct title_code titles[] = {
    { "NKTE", 0, TWO_STEPS(0x0114, 0x17b8, 0x195c, 0x1b38, 0x1b6c, 0x1b80) },
    { "NKTP", 0, TWO_STEPS(0x0254, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
@@ -62,6 +78,7 @@ static const struct title_code titles[] = {
    { "NKTJ", 1, TWO_STEPS(0xc8ec, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
    { "NTJE", 0, GIVE_BACK(0x5d728, 0x0c0176d0) },
    { "NTJP", 0, GIVE_BACK(0x5d6f8, 0x0c0176c4) },
+   { "NP9E", 0, HALF_AS_MANY },
 };
 
 static const struct title_code *title;
@@ -110,6 +127,8 @@ static uint32_t without_ours(const struct change *w, uint32_t word)
 
 /* After power-on or a reset IPL3 loads the first megabyte of the program and
  * sums it for several fields, and does not start a program whose sum is wrong.
+ * Ms. Pac-Man's is packed: its loader then unpacks the game and copies from what
+ * it has already unpacked, four of our words among it. The wait must cover both.
  * The boot ROM leaves 1,023 in VI_V_INTR, a line no picture has; the game puts
  * its own there when it sets up the VI. */
 static int boots(void) { return (g_dev.vi.regs[VI_V_INTR_REG] & 0x3ff) == 0x3ff; }

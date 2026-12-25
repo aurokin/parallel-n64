@@ -169,6 +169,8 @@ struct program { const char *code; unsigned revision; struct word words[6]; };
 static const struct program programs[] = {
    { "NTJE", 0, { { 0x5d728, 0x0c0176d0, 0x0c0176d0 }, { 0x5d72c, 0x00003021, 0x24060001 } } },
    { "NTJP", 0, { { 0x5d6f8, 0x0c0176c4, 0x0c0176c4 }, { 0x5d6fc, 0x00003021, 0x24060001 } } },
+   { "NP9E", 0, { { 0x852e0, 0x24040100, 0x24040200 }, { 0x85728, 0x30420001, 0x30420003 }, { 0x85e2c, 0x30420003, 0x30420007 },
+                  { 0x85eec, 0x30420003, 0x30420007 }, { 0x07f74, 0x3c03800d, 0x304203fc }, { 0x07f80, 0x8c644790, 0x8ca44790 } } },
 };
 static const struct program *program;
 static const struct word *cheated_word;

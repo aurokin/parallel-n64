@@ -867,6 +867,49 @@ word, leaves 0x3000 there.
 
 None of this was checked on a console.
 
+## Amendment (2026-12-25): Ms. Pac-Man's credits no longer run out of room
+
+`main/title_code.c` also has six words for Ms. Pac-Man Maze Madness (USA). The rules of the
+two amendments above hold.
+
+**The fault.** The boat ride in the credits makes trail objects per picture and removes them
+by time. At full speed there are twice as many pictures as the game had in mind, and it
+runs out of two things: 180 drawing records, and 1,024 vertices a picture.
+
+**The words.** For the records, four constants halve how often an object is made
+(0x800852e0, 0x80085728, 0x80085e2c, 0x80085eec). For the vertices, the function that gives
+them out (0x80007f6c) has no limit, and the pointer to the buffer stands right behind it.
+All five callers take four at a time, so the index is masked with 0x3fc and nothing behind
+the buffer is overwritten. An instruction that loaded an address half a second time is free
+for the mask. A picture with too many draws the first ones wrong: the water behind the scene
+is black in it. Stopping at the last four instead would need the instructions at other
+places, and a state saved between two of them would go wrong in the game's own program.
+
+**Not before the program is unpacked.** The first megabyte of this game is a loader and a
+packed program. The loader fills 0x80000400 to 0x800cd790 and copies from what it has
+already unpacked, and four of the six words are sources of such copies. So the wait for the
+game's own VI_V_INTR has to last longer here than IPL3's sum. It does: the loader does not
+write the VI.
+
+**Counted** at full speed, for the ride from four savestates with 16 sets of presses each,
+otherwise from power-on with random presses for two minutes:
+
+- Without the words 24 of 24 rides stopped and with 0.4.0's code all 64, with the words none
+  of 64, at N64 speed none of 64.
+  In five of the 64 a press of A starts the classic arcade game after the ride, at field
+  3,185 or 3,248. It draws its pictures without the RDP; all five went on to the end.
+- The 107 runs that do not come to the ride are the same with and without the words, display
+  list for display list. Of the 13 that do, 12 stopped without them and none with them.
+- Outside the ride no picture used more than 572 of the 1,024 vertices (those 107 runs and 80
+  of a minute from 20 places in play). In the ride the index passed the end in 3 of 64; the
+  water was black for one to three fields.
+- The ride has fewer rings on the water than at N64 speed: 50 trail objects on average
+  over its first 20 seconds, 74 at N64 speed, 128 without the words.
+- States go both ways between 0.3.0, the core without the words, the one with them and N64
+  speed.
+
+None of this was checked on a console.
+
 ## Consequences
 
 - The epoch replaces every golden, with a justification naming it.

@@ -7,6 +7,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   full speed, and a savestate made in such a hang goes on. Fights show about twice as many
   new pictures as in 0.4.0. In the European version busy moments no longer run about a sixth
   slower. 0.4.0 had accepted both to make the hang rare.
+- **Ms. Pac-Man Maze Madness**: the boat ride in the credits no longer freezes at full speed:
+  none of 64 rides did, in 0.4.0 all 64. Now and then the water is black for a moment. N64
+  speed is unchanged; there none of 64 rides froze, but one other test run did.
 
 **New since 0.3.0**
 
@@ -210,10 +213,6 @@ titles it can affect again with the final Linux version, at both speeds.
 - **Rocket: Robot on Wheels**: if you load a savestate right after starting the game, old
   text can stay visible in a strip at the bottom of the picture, also in savestates you
   make afterwards. Let the game run to its title screen first, then load.
-- **Ms. Pac-Man Maze Madness** freezes at full speed in the credits, in the boat ride that
-  you can play there: it froze in every ride we tried, in 0.3.0 too. The fault is in the
-  game. N64 speed avoids it nearly always: none of 64 rides froze there, but one other
-  test run did.
 - **Tom and Jerry in Fists of Furry** can still freeze in a fight at full speed, for other
   reasons in the game: 2 of 240 test runs of two minutes did with the USA version, and 2 of
   110 with the European one.

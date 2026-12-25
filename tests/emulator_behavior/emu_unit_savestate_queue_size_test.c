@@ -95,6 +95,7 @@ void requeue_eventqueue(void) { }
 void do_SP_Task(struct rsp_core *sp) { (void)sp; }
 void remove_event(int type) { (void)type; }
 int has_interrupt_event(int type) { (void)type; return 0; }
+unsigned int get_event(int type) { (void)type; return 0; }
 /* The PRMC payload the load handed to the queue, or NULL for none. */
 static const unsigned char *clock_loaded;
 int scheduled_event_time(int type, mclock_t *time) { (void)type; (void)time; return 0; }

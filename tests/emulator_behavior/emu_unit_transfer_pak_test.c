@@ -264,6 +264,12 @@ static void check_clock(void)
    latch();
    assert(clock_reg(0x08) == 3);
 
+   /* A save from an older emulator has only 32 bits of the host's time. */
+   memset(ram + 0x8000 + GB_CLOCK_SIZE - 4, 0xff, 4);
+   now += 10;
+   latch();
+   assert(clock_reg(0x08) == 13);
+
    /* The RAM is untouched by all of it. */
    assert(ram[0] == 0xff);
 }

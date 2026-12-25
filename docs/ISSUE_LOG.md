@@ -25,6 +25,7 @@ that ADRs and tool documentation link to; they are not work to do.
 | [Apple arm64 CXD4 shuffles are unqualified](#apple-arm64-cxd4-shuffles-are-unqualified) | Open, October 30, 2026; untested, not a known defect. |
 | [Machine-time switches freeze or blank some titles](#machine-time-switches-freeze-or-blank-some-titles) | Open, December 16, 2026; switches off by default, no failure with nothing set. |
 | [8x upscaling exceeds a 128 MiB maxStorageBufferRange](#8x-upscaling-exceeds-a-128-mib-maxstoragebufferrange) | Known limitation, December 17, 2026; up to 4x fits every device; 8x not run on such a device. |
+| [File menus run too fast at N64 speed](#file-menus-run-too-fast-at-n64-speed) | Open, December 25, 2026; about 8% of the drawing time is missing, cause unknown. |
 | [RSP corners without a console reference](#rsp-corners-without-a-console-reference) | Open, December 16, 2026; both RSPs follow one rule in both run modes, not yet checked on a console. |
 | [Perfect Dark's opening flight is too fast at N64 speed](#perfect-darks-opening-flight-is-too-fast-at-n64-speed) | Open, December 25, 2026; cause unknown. |
 | [LOD_FRACTION in 1-cycle mode without a console reference](#lod_fraction-in-1-cycle-mode-without-a-console-reference) | Open, December 25, 2026; computed as in 2-cycle mode, not checked on a console. |
@@ -436,6 +437,54 @@ speed" no task yields, so the mark stays without effect there; both sessions
 play to their end. In-game saves are not affected. Passing the check at
 "Full speed" would need the boot load on bus time with stall timing, which
 moves the power-on timeline of every game with that boot program.
+
+### File menus run too fast at N64 speed
+
+Pictures a second (Sync Fulls), without presses, over fields 20 to 300 of one
+run each, against consoles. The model has the triangle lines above the scissor
+and the CPU's cheaper access to an open row:
+
+| Menu | Console | Model |
+|------|---------|-------|
+| Ocarina of Time, main screen | 30 | 31 |
+| Ocarina of Time, Options | 30 | 41 |
+| Majora's Mask, empty files | 60 | 60 |
+| Majora's Mask, two named files | 30 | 45 |
+
+The trials below were made before the open row was cheaper. In them the two menus
+that are too fast needed about 8% more drawing time, and the one that fits could
+take 4 to 5% more. The model is `rdp/rdp_time.h`
+([RDP_TIME.md](RDP_TIME.md)).
+
+What a picture has, Ocarina's Options, then Majora's empty and named files:
+
+| | Options | Empty | Named |
+|---|---|---|---|
+| Load Block | 90 | 57 | 92 |
+| Load Tile, and its lines | 97, 3,080 | 97, 3,080 | 97, 3,080 |
+| Sync Load, Sync Pipe, Sync Tile | 190, 252, 3 | 157, 210, 3 | 192, 245, 3 |
+| Combiner changes | 18 | 23 | 23 |
+| Triangles | 110 | 152 | 229 |
+
+Ruled out as the single cause, each tried on these menus and most on a Diddy
+Kong Racing race as well:
+
+- Load Tile lines: all three have the same number.
+- All drawing a few percent dearer, and lines in 2-cycle mode: what the two
+  fast menus need slows the race or the empty files too much.
+- More bus time taken by the RSP: the race becomes much too slow.
+- 20% more RSP time: not enough, alone or with 4% more drawing time.
+- Triangle setup: the cost of a 12x12 triangle is already 5 to 24% over a
+  console's (sm64-lightning).
+
+The only lead is Load Block, 1.6 times as frequent in the two fast menus. With
+700 cycles more for each the menus give 30, 55 and 30, and the race nearly fits.
+That is not its price: two console sources give 40 to 45 cycles for its fixed
+part, as the model has. Something else that happens once for each texture change
+may be behind it.
+
+Acceptance: a cost with a console measurement behind it that brings Options and
+the named files to 30 and leaves the empty files at 60.
 
 ### RSP corners without a console reference
 

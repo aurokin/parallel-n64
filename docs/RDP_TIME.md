@@ -40,6 +40,7 @@ a measurement on a console.
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
 | Any other command | 1 cycle | n64brew, RDP commands |
 | Triangle and rectangle commands | 1 cycle per 64-bit word | **Inferred** from the width of the command bus. No measurement of edge setup was found |
+| A line of a triangle above the scissor | 8.6 cycles | **Fitted** to an NTSC console by [sm64-lightning](https://github.com/lulebo/sm64-lightning) (revision e1e6ebfb, `docs/optimization-notes.md`, rounds 47 and 48), from real frames cut into sections. Without those lines the console drew 24 frames 2.8% faster, and 12.4% in the scene with most of them. The RDP steps down the edges from the triangle's top. The notes give no frame's time in cycles, so the price cannot be worked out again from that. The RDP also steps over lines beside the scissor, which cost nothing here: **not measured** |
 | 32-bit colour image | 0.84 cycles more per colour access of a pixel | **Inferred**: the colour read costs that much per 16 bits in the timing tests |
 | Fill and Copy | 184.9 cycles for a line of 320 16-bit pixels: 2.21 a doubleword touched and 1.52 a transaction of up to 16 | **Measured** for that line, by [Accu64](https://github.com/rcombs/Accu64) test 386. The split between the two is **inferred**, and so is Copy, which writes the same way |
 | Load Block | 40.4 cycles and 3.354 a doubleword | **Measured**: a line through Accu64's 128, 512 and 2,048 bytes (tests 1100, 1128), which it meets within 1% |
@@ -361,6 +362,10 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
 8. **32-bit colour images** and **the VI in the depth image's bank**: none of
    the 31 titles draws to one or shows the other. The VI there is charged as if
    it had a bank of its own.
+9. **Lines of a triangle that are stepped over**: beside the scissor, in 2-cycle
+   mode, with depth, and with an interlaced scissor, where every line above it is
+   charged but only every other one inside it. The one price is a fit over frames
+   that mix the modes.
 
 Updates a second over 3,000 fields, against the model before 2026-12-23, where
 Fill and loads cost about half and a line one cycle and whole groups of pixels:

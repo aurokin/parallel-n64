@@ -533,13 +533,13 @@ class RegressionRunnerContract(unittest.TestCase):
         status = ["PLAYING", 7]
 
         def frontend():
-            while status:
-                with (bundle / "retroarch.stdin").open() as commands:
-                    for command in commands:
-                        reply = (f"GET_STATUS {status[0]} n64,rom,crc32=1,frame={status[1]}"
-                                 if command.startswith("GET_STATUS") else command.strip())
-                        with log.open("a") as out:
-                            out.write(f"[INFO] {reply}\n")
+            # Opened for writing too, as in the session: no end of file, so no command is lost with a closing reader.
+            with os.fdopen(os.open(bundle / "retroarch.stdin", os.O_RDWR)) as commands:
+                for command in commands:
+                    reply = (f"GET_STATUS {status[0]} n64,rom,crc32=1,frame={status[1]}"
+                             if command.startswith("GET_STATUS") else command.strip())
+                    with log.open("a") as out:
+                        out.write(f"[INFO] {reply}\n")
 
         thread = threading.Thread(target=frontend, daemon=True)
         thread.start()

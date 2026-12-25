@@ -883,12 +883,12 @@ bool init()
 	// it must do so on the emulation thread (ADR-0020 keeps the result out of
 	// RDRAM). Otherwise the core option chooses. PARALLEL_RDP_SINGLE_THREADED_COMMAND
 	// can still ask the command processor for the emulation thread.
-	// Only a session with a pack needs that: the option is on by default, and
-	// without a pack nothing is keyed.
+	// Only a session with a pack or the texture dump needs that: the option is
+	// on by default, and without either nothing is keyed.
 	const char *hires_override = getenv("PARALLEL_RDP_HIRES_CACHE_PATH");
-	hires_keying_inline = hires_textures && rdram_guard_enabled() &&
+	hires_keying_inline = rdram_guard_enabled() && (hires_dump || (hires_textures &&
 	                      !select_hires_files(hires_cache_path, hires_ident, hires_gliden_name,
-	                                          hires_override ? hires_override : "").paths.empty();
+	                                          hires_override ? hires_override : "").paths.empty()));
 	hires_enabled_live = false;
 	const detail::CommandThreadChoice command_thread =
 			detail::choose_command_thread(commands_on_emulation_thread, hires_keying_inline);

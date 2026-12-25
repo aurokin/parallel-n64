@@ -162,6 +162,15 @@ static void frozen(void (*write)(uint32_t, uint32_t), int timeslice)
     expect("one list read", lists, 3);
     expect("from its start", seen_current, 0x100);
     expect("to its end", seen_end, 0x200);
+
+    /* END taken back to where the list begins: there is no transfer left. */
+    write(DPC_STATUS_REG, DPC_STATUS_SET_FREEZE);
+    write(DPC_START_REG, 0x100);
+    write(DPC_END_REG, 0x200);
+    write(DPC_END_REG, 0x100);
+    write(DPC_STATUS_REG, DPC_STATUS_CLR_FREEZE);
+    expect("no list read", lists, 3);
+    expect("no transfer after the freeze", dp.dpc_regs[DPC_STATUS_REG], 0);
 }
 
 static uint32_t first_end;

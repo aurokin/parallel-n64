@@ -164,7 +164,8 @@ static void write_dpc_status(struct rdp_core* dp, uint32_t w)
    {
       const int held = (*status & DPC_STATUS_FREEZE) && commands_wait(dp);
 
-      *status &= ~DPC_STATUS_FREEZE;
+      /* END may have gone back to CURRENT: then no list waits any more. */
+      *status &= ~(DPC_STATUS_FREEZE | DPC_STATUS_DMA_BUSY);
       if (held)
          run_waiting_commands(dp);
    }

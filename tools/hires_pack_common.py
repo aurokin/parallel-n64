@@ -477,14 +477,20 @@ def parse_glide64_dat(cache_path: Path, spool=None):
     formatsize, so entries carry formatsize 0 (match any formatsize). The
     zlib RGBA8 blobs go to `spool`.
     """
-    spool = spool if spool is not None else BlobSpool()
+    try:
+        return _read_glide64_dat(cache_path, spool if spool is not None else BlobSpool())
+    except (EOFError, zlib.error, gzip.BadGzipFile) as exc:
+        raise damaged_cache_error(cache_path) from exc
+
+
+def _read_glide64_dat(cache_path: Path, spool):
     entries = []
     skip_reason_counts = Counter()
     format_counts = Counter()
     with gzip.open(cache_path, "rb") as fp:
         config_raw = fp.read(4)
         if len(config_raw) != 4:
-            raise ValueError(f"Truncated Glide64 cache: {cache_path}")
+            raise EOFError
         config = struct.unpack("<I", config_raw)[0]
         if config == TXCACHE_FORMAT_VERSION:
             raise ValueError(f"{cache_path} is a GLideN64 cache, not a Glide64 .dat cache")
@@ -497,14 +503,12 @@ def parse_glide64_dat(cache_path: Path, spool=None):
             if not header:
                 break
             if len(header) != GLIDE64_DAT_RECORD.size:
-                skip_reason_counts["truncated-record"] += 1
-                break
+                raise EOFError
             (checksum64, width, height, gr_format, _small_lod, _large_lod, _aspect,
              tiles, _untiled_width, _untiled_height, is_hires, data_size) = GLIDE64_DAT_RECORD.unpack(header)
             payload = fp.read(data_size)
             if len(payload) != data_size:
-                skip_reason_counts["truncated-record"] += 1
-                break
+                raise EOFError
             base_format = gr_format & ~GR_TEXFMT_GZ
             format_counts[f"0x{base_format:02x}"] += 1
             if tiles:

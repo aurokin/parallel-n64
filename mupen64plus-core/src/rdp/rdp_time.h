@@ -515,6 +515,15 @@ static inline void rdp_time_load_state(struct rdp_time *time, const unsigned cha
    time->cost_exposed = rdp_time_get(payload + 92);
    time->cost_exposed_vi = 0;
    time->late         = rdp_time_get(payload + 96);
+   /* rdp_bus_exposure stays below 512/256, so work is never exposed twice over.
+    * A damaged state can hold more, or exposed work of no length, by which
+    * rdp_time_held would divide; and work that would soon wrap to none. */
+   if (time->work >> 48)
+      time->work = 0;
+   if (time->exposed > 2 * time->work)
+      time->exposed = 2 * time->work;
+   if (time->cost_exposed > 2 * (uint64_t)time->cost)
+      time->cost_exposed = 2 * time->cost;
 }
 
 #ifdef __cplusplus

@@ -419,6 +419,54 @@ static void state_round_trip(void)
     assert(!restored.busy_until && !restored.next_sync && !restored.open);
 }
 
+/* A damaged state must not stop the machine: exposed work of no length would
+ * divide by zero at the next access to the bus. */
+static void damaged_state(void)
+{
+    static const struct { unsigned at, bytes; unsigned char value; } damage[] = {
+        { 76, 8, 0 },                  /* work */
+        { 76, 8, 0xff },
+        { 84, 8, 0xff },               /* exposed */
+        { 92, 4, 0xff },               /* cost_exposed */
+    };
+    unsigned i, list;
+    for (i = 0; i < sizeof damage / sizeof damage[0]; i++)
+        for (list = 0; list < 2; list++) {
+            unsigned char payload[RDP_TIME_SAVE_SIZE];
+            mclock_t end;
+            reset();
+            submit(frame, 5);
+            rdp_time_save(&g_dev.dp.time, payload);
+            end = g_dev.dp.time.busy_until;
+            memset(payload + damage[i].at, damage[i].value, damage[i].bytes);
+            if (list) /* no work in progress but what the state still counts */
+                memset(payload + 76, 0, 16);
+            rdp_time_load_state(&g_dev.dp.time, payload);
+            if (list)
+                rdp_time_list_end();
+            rdp_time_bus(&g_dev.dp, 128, 0);
+            assert(g_dev.dp.time.busy_until >= end && g_dev.dp.time.busy_until - end < 3 * 1000);
+            assert(g_dev.dp.time.exposed <= 2 * g_dev.dp.time.work);
+        }
+
+    /* Nor may the next list bring the work round to nothing. */
+    {
+        unsigned char payload[RDP_TIME_SAVE_SIZE];
+        uint64_t added;
+        reset();
+        submit(frame, 5);
+        added = g_dev.dp.time.work;
+        submit(frame, 4);
+        added = g_dev.dp.time.work - added;
+        rdp_time_save(&g_dev.dp.time, payload);
+        rdp_time_put64(payload + 76, 0 - added);
+        rdp_time_load_state(&g_dev.dp.time, payload);
+        submit(frame, 4);
+        rdp_time_bus(&g_dev.dp, 128, 0);
+        assert(g_dev.dp.time.work);
+    }
+}
+
 /* What 262 rows of 320 bytes that the RSP reads cost a drawing with colour read,
  * with and without the depth update: Accu64 test 1162, in Count. The other
  * modes are in proportion to the timing tests' slowdown from the VI off to the
@@ -654,6 +702,7 @@ int main(void)
     two_frames_queued();
     busy_counters();
     state_round_trip();
+    damaged_state();
     title_floor();
     return 0;
 }

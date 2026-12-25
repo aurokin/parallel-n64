@@ -11,7 +11,10 @@
 // The cases that matter are copy-mode rectangles with fractional top or left
 // edges: the native pass draws the native pixel that contains the edge, and a
 // snapped upscaled draw shades that pixel at its first sample, which lies
-// before the edge. 1- and 2-cycle rectangles with the same edges are controls.
+// before the edge. Anti-aliased 1- and 2-cycle rectangles are the same: any
+// covered sample of a native pixel draws it, down to rectangles thinner than a
+// pixel (stars, sparks). Without anti-aliasing the first sample decides, so
+// those with the same edges are controls.
 //
 // Every texel of the 16x16 RGBA16 tile has its own colour (red 2s + 1, green
 // 2t + 1), so each output sample names the texel it shows. Each case draws into
@@ -107,7 +110,9 @@ enum class Cycle
 {
 	Copy,
 	One,
-	Two
+	Two,
+	OneAA,
+	TwoAA
 };
 
 // The colour image a case draws, as RDRAM holds it at 1x: the box of non-zero
@@ -156,6 +161,22 @@ const Case cases[] = {
 	  { 9, 9, 15, 15, 0x043b65f899e9ab47ull } },
 	{ "2-cycle, edges at .25", Cycle::Two, false, 33, 33, 61, 61, S2, T2, 0x400, 0x400, 0, 0,
 	  { 9, 9, 15, 15, 0xee726c9a817f66a8ull } },
+	{ "1-cycle AA, edges at .25", Cycle::OneAA, false, 33, 33, 61, 61, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 15, 15, 0x015d6a9d3a6d83f2ull } },
+	{ "1-cycle AA, edges at .5", Cycle::OneAA, false, 34, 34, 62, 62, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 15, 15, 0xcec8a39122654c39ull } },
+	{ "1-cycle AA, edges at .75", Cycle::OneAA, false, 35, 35, 63, 63, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 15, 15, 0xb9b2f88efe0d59deull } },
+	{ "2-cycle AA, edges at .5", Cycle::TwoAA, false, 34, 34, 62, 62, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 15, 15, 0xcec8a39122654c39ull } },
+	{ "1-cycle AA, half a pixel inside one", Cycle::OneAA, false, 33, 33, 35, 35, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 8, 8, 0xfe7607aa90bd643cull } },
+	{ "1-cycle AA, half a pixel across two", Cycle::OneAA, false, 35, 33, 37, 37, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 9, 9, 0x13b05a70843fefbcull } },
+	{ "1-cycle AA, scissor at 8.5", Cycle::OneAA, false, 32, 32, 60, 60, S2, T2, 0x400, 0x400, 34, 34,
+	  { 8, 8, 14, 14, 0x4590376a8528bb45ull } },
+	{ "1-cycle AA flip, edges at .5", Cycle::OneAA, true, 34, 34, 62, 62, S2, T2, 0x400, 0x400, 0, 0,
+	  { 8, 8, 15, 15, 0x88610bcf5087f445ull } },
 	{ "1-cycle flip, edges at .5", Cycle::One, true, 34, 34, 62, 62, S2, T2, 0x400, 0x400, 0, 0,
 	  { 9, 9, 15, 15, 0xe342ef472c564469ull } },
 };
@@ -175,8 +196,10 @@ void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)
 	else
 	{
 		// SetOtherModes: 1- or 2-cycle, point sampled, bi_lerp 0/1, no dither; the blender passes the pixel through.
-		enqueue(cp, { (0x2fu << 24) | (c.cycle == Cycle::Two ? 1u << 20 : 0u) | (1u << 11) | (1u << 10) |
-		              (3u << 6) | (3u << 4), 0 });
+		const bool two = c.cycle == Cycle::Two || c.cycle == Cycle::TwoAA;
+		const bool aa = c.cycle == Cycle::OneAA || c.cycle == Cycle::TwoAA;
+		enqueue(cp, { (0x2fu << 24) | (two ? 1u << 20 : 0u) | (1u << 11) | (1u << 10) |
+		              (3u << 6) | (3u << 4), aa ? 1u << 3 : 0u });
 		// SetCombine: colour and alpha = TEXEL0 in both cycles (in the second cycle that is the texel of tile + 1).
 		enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
 		              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |

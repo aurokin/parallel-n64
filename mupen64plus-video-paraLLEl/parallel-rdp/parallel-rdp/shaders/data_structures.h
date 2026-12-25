@@ -43,8 +43,11 @@ const uint INSTANCE_HIRES_ALPHA_KILL_BIT = 1u << 0u;
 #endif
 // InstanceIndices::draw_flags, the first byte of other; see rdp_data_structures.hpp.
 const uint INSTANCE_TEX_RECT_BIT = 1u << 0u;
-// Bit 6 of TriangleSetup::tile, read by span setup; see rdp_data_structures.hpp.
-const int TRIANGLE_SETUP_TILE_HIRES_ROUND_UP_YL_BIT = 1 << 6;
+// Bits 6 and 7 of TriangleSetup::tile; see rdp_data_structures.hpp.
+// A replaced texture rectangle whose snap was lifted.
+bool setup_tile_is_lifted_rectangle(uint tile) { return (tile & 0xc0u) == 0xc0u; }
+// Half of a bar drawn as two triangles, whose right and bottom edge end on native pixels.
+bool setup_tile_is_native_footprint(uint tile) { return (tile & 0xc0u) == 0x40u; }
 
 const int RASTERIZATION_INTERLACE_FIELD_BIT = 1 << 0;
 const int RASTERIZATION_INTERLACE_KEEP_ODD_BIT = 1 << 1;

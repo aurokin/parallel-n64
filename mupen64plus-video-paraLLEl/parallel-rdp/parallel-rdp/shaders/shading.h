@@ -46,6 +46,9 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		return false;
 
 	uint setup_flags = uint(triangle_setup.elems[primitive_index].flags);
+	// Upscaled samples per step of the grid the draw is shaded on, log2: a
+	// snapped draw is shaded per native pixel, on its native span (span_setup.comp).
+	int shade_grid_log2 = 0;
 #if defined(FB_EFFECT) && FB_EFFECT
 	// Coverage keeps the snap; a picture is still sampled per subsample.
 	const ivec2 unsnapped_pos = ivec2(x, y);
@@ -54,6 +57,7 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	{
 		if ((setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) != 0u)
 		{
+			shade_grid_log2 = SCALING_LOG2;
 			x &= ~(SCALING_FACTOR - 1);
 			y &= ~(SCALING_FACTOR - 1);
 		}
@@ -223,7 +227,15 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 		return x >= span_setup.start_x && x <= span_setup.end_x;
 	}
 
-	int coverage = compute_coverage(span_setup.xleft, span_setup.xright, x);
+	// A replaced rectangle whose snap was lifted takes its texels per upscaled
+	// sample, but the coverage of its native pixel (span_setup.comp).
+	int coverage_grid_log2 = shade_grid_log2;
+	if (SCALING_FACTOR > 1 &&
+	    setup_tile_is_lifted_rectangle(uint(triangle_setup.elems[primitive_index].tile)))
+		coverage_grid_log2 = SCALING_LOG2;
+	int coverage = compute_coverage(u16x4(uvec4(span_setup.xleft) >> coverage_grid_log2),
+	                                u16x4(uvec4(span_setup.xright) >> coverage_grid_log2),
+	                                x >> coverage_grid_log2);
 
 	// There is no way we can gain coverage here.
 	// Reject work as fast as possible.
@@ -476,15 +488,16 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 	// A very awkward mechanism where we peek into the next pixel, or in some cases, the next scanline's first pixel.
 	if (uses_pipelined_texel1)
 	{
-		bool valid_line = uint(span_setups.elems[SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1)].valid_line) != 0u;
+		int next_line = SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo) + (1 << shade_grid_log2);
+		bool valid_line = uint(span_setups.elems[next_line].valid_line) != 0u;
 		bool long_span = span_setup.lodlength >= 8;
-		bool end_span = x == (flip ? span_setup.end_x : span_setup.start_x);
+		bool end_span = (x >> shade_grid_log2) == ((flip ? span_setup.end_x : span_setup.start_x) >> shade_grid_log2);
 
 		if (end_span && long_span && valid_line)
 		{
-			ivec3 stw = span_setups.elems[SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1)].stzw.xyw >> 16;
+			ivec3 stw = span_setups.elems[next_line].stzw.xyw >> 16;
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
-			hires_point_stzw = span_setups.elems[SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1)].stzw;
+			hires_point_stzw = span_setups.elems[next_line].stzw;
 			hires_point_dx = 0;
 #endif
 			if (perspective)

@@ -398,7 +398,7 @@ at full speed too, the `dp` member of the N64 speed option and nothing else of
 it. At N64 speed the entry changes nothing. An entry carries the region letter,
 because one release says nothing about another.
 
-**An entry because the game stops.** All of this has to be shown:
+**The rule: the game stops.** All of this has to be shown:
 
 1. The game stops at full speed in every run that reaches the place, and in no
    run at N64 speed.
@@ -454,6 +454,74 @@ that still waits in the state.
 **What removes it.** The epoch of decision 6, when the RDP takes its time by
 default. Until then a title leaves the table when a change to the general model
 makes it fail its rule.
+
+## Amendment (2026-12-25): some titles play too fast at full speed
+
+A second reason for an entry in `lut_full_speed_rdp_time_id`, beside "the game
+stops".
+
+**The fault.** At full speed a finished RSP task is drawn at once. A game that
+advances its world by a fixed step for each picture, and relied on the drawing
+to hold it to 20 or 30 pictures a second, then plays up to twice too fast. For
+the player that is a bug, and nothing in the menu says that N64 speed cures it.
+
+The entry does what it does for the first reason: it switches on the RDP's time and
+nothing else.
+
+**The rule.** All of these hold, for the release that is listed:
+
+1. Play itself follows the picture rate. A distance covered with the stick held,
+   or the game's own clock, shows it for each video field. A counter that runs
+   with the pictures does not.
+2. At full speed play runs at least 1.5 times as fast as at N64 speed in at least
+   one normal scene.
+3. A figure from a console stands beside it where one can be found. Where there
+   is none, this record says so.
+4. Menus, pause screens and attract scenes alone are no reason.
+
+A title that only shows more pictures at full speed, while its world keeps its
+pace, never gets an entry: there the extra pictures are what full speed is for.
+GoldenEye 007 and Perfect Dark are such titles.
+
+**What was measured.** From one state of play, the same input for 366 video fields
+at each speed. "Pictures" are new pictures at full speed, at full speed with the
+RDP's time (the entry), and at N64 speed. "Pace" is full speed against N64 speed
+by distance: the fields at which N64 speed shows the same views as full speed, from
+the first to the last clear match. In brackets the same from a position in RAM,
+over 44 fields.
+
+| Title and scene | Pictures: full, entry, N64 | Pace |
+|---|---|---|
+| Knife Edge (USA), first canyon | 365, 285, 270 | 1.38 |
+| Knife Edge (USA), canyon, later | 365, 213, 193 | 1.93 (1.73) |
+| Knife Edge (USA), canyon with enemies | 365, 183, 183 | 2.00 (2.05) |
+| Knife Edge (USA), canyon into the boss | 365, 183, 183 | 2.00 (1.92) |
+| Knife Edge (Japan), first scene | 365, 251, 238 | 2.00 |
+| Knife Edge (Japan), light scene | 365, 324, 309 | 1.08 (1.00) |
+| Knife Edge (Japan), canyon | 365, 204, 200 | 1.83 |
+| Knife Edge (Europe), first scene | 365, 249, 238 | 1.70 (1.76) |
+| Knife Edge (Europe), light scene | 365, 362, 354 | 1.00 (1.00) |
+| Knife Edge (Europe), canyon | 365, 284, 264 | 1.83 (1.65) |
+| Batman Beyond (USA), first room | 365, 239, 232 | 1.60 (1.51) |
+| Batman Beyond (USA), a later room, three states | 182, 181, 181 | 1.0, from pictures |
+| Batman of the Future (Europe), first room | 365, 269, 263 | 1.45 (1.33) |
+
+- **Knife Edge.** A public recording of a console shows 30 pictures a second in play.
+  The canyon scenes reach that with the entry. Light scenes show up to 53 in the
+  NTSC releases, and nearly as many at N64 speed, so if play follows the pictures
+  there they are still faster than on that console.
+- **Batman Beyond (USA)** meets the rule by little, and in one room of two. In the
+  later room the game itself holds 30 pictures a second at every speed and the entry
+  changes nothing. A public recording of a console shows roughly 25 to 30; it is not
+  clear enough for more. With the entry the first room shows about 39, so it is still
+  faster than on a console by that rough figure.
+- **Batman of the Future (Europe)** misses the 1.5 by little and has no entry. That
+  is the rule, not an oversight.
+- The microcode of both games tests only XBUS, DMA_BUSY and START_VALID in
+  `DPC_STATUS`, so none of it waits on the drawing.
+- Looked at and left out: Knockout Kings 2000 (1.28 in the fight, by pictures; more
+  only in its pause menu), South Park Rally, WCW Nitro, Madden NFL 2001 and 2002
+  (play keeps its pace). Blues Brothers 2000 has not been measured in play.
 
 ## Consequences
 

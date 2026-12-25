@@ -21,6 +21,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Jangou Simulation Mahjong Dou 64** no longer goes black after the name question when
   no Controller Pak is plugged in. It now draws fewer pictures a second at full speed,
   about as many as at N64 speed.
+- **Knife Edge: Nose Gunner** and **Batman Beyond: Return of the Joker** (USA) now
+  play at about the pace of N64 speed. At full speed they ran up to twice as fast.
 - **Turok 2** no longer shows a stray line under the picture when upscaled.
 - **Texture packs need no conversion**: extract a pack (`.hts`, `.htc` or a folder
   of pictures) into the `parallel-n64/hires` folder of RetroArch's system folder

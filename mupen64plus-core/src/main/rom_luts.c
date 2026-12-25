@@ -396,11 +396,17 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
 };
 
 /* Releases that need drawing to take time at full speed too: without it the game
- * stops in every run. For these the RDP takes the time its commands need
- * (machine_time_full_speed); nothing else of N64 speed is on. ADR-0026's
- * amendment of 2026-12-25 has the rule for an entry and the measurements. The
- * fourth letter is the region: one release says nothing about another. */
+ * stops in every run, or play itself follows the picture rate and runs at least
+ * 1.5 times as fast as at N64 speed. For these the RDP takes the time its
+ * commands need (machine_time_full_speed); nothing else of N64 speed is on.
+ * ADR-0026's amendments of 2026-12-25 have the rules for an entry and the
+ * measurements. The fourth letter is the region: one release says nothing about
+ * another. Batman's European release is left out on purpose. */
 static const char lut_full_speed_rdp_time_id[][5] = {
+   "NJQE", /* Batman Beyond - Return of the Joker (USA): too fast */
+   "NKEE", /* Knife Edge - Nose Gunner (USA): too fast */
+   "NKEJ", /* Knife Edge - Nose Gunner (Japan): too fast */
+   "NKEP", /* Knife Edge - Nose Gunner (Europe): too fast */
    "NMAJ", /* Jangou Simulation Mahjong Dou 64: two of its threads race */
 };
 

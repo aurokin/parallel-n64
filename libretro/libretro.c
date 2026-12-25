@@ -37,6 +37,7 @@
 #include "core_options.h"
 #include "core_options_log.h"
 #include "core_version.h"
+#include "frontend_log.h"
 #include "second_instance.h"
 
 /* Cxd4 RSP */
@@ -867,19 +868,13 @@ static bool retro_init_vulkan(void)
 
 void retro_init(void)
 {
-   struct retro_log_callback log;
    unsigned colorMode = RETRO_PIXEL_FORMAT_XRGB8888;
    uint64_t serialization_quirks = RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE;
 
    screen_pitch = 0;
 
-   if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
-      log_cb = log.log;
-   else
-      log_cb = NULL;
-
-   if (log_cb)
-      log_cb(RETRO_LOG_INFO, "ParaLLEish: Vulkan paraLLEl-RDP core.\n");
+   log_cb = frontend_log(environ_cb);
+   log_cb(RETRO_LOG_INFO, "ParaLLEish: Vulkan paraLLEl-RDP core.\n");
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_PERF_INTERFACE, &perf_cb))
       perf_get_cpu_features_cb = perf_cb.get_cpu_features;

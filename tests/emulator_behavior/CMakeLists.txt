@@ -1555,6 +1555,13 @@ target_include_directories(emu_unit_core_options_log_test PRIVATE
 target_compile_features(emu_unit_core_options_log_test PRIVATE c_std_99)
 add_test(NAME emu.unit.core_options_log COMMAND emu_unit_core_options_log_test)
 
+add_executable(emu_unit_frontend_log_test emu_unit_frontend_log_test.c)
+target_include_directories(emu_unit_frontend_log_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include")
+target_compile_features(emu_unit_frontend_log_test PRIVATE c_std_99)
+add_test(NAME emu.unit.frontend_log COMMAND emu_unit_frontend_log_test)
+
 add_executable(emu_unit_second_instance_test
   emu_unit_second_instance_test.c
   "${CMAKE_SOURCE_DIR}/libretro/second_instance.c")

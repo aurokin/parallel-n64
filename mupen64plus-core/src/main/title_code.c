@@ -20,7 +20,7 @@ struct change
    uint32_t game, ours;
 };
 
-enum { WORDS = 13 };
+enum { WORDS = 16 };
 
 struct title_code
 {
@@ -45,6 +45,17 @@ struct title_code
    { d, 0xac230000 | v, 0xac240000 | v }, \
    { e, 0xac2d0000 | v, 0xac240000 | v } } /* sw t5 -> a0 */
 
+/* A countered attack puts character 0 of Tom and Jerry in Fists of Furry at
+ * a frame that two of its animations do not have. The sparkles of a long held
+ * attack button then read pose 0, which is none, and a multiplication with a
+ * denormal stops the thread. Here there are no sparkles without a pose, as the
+ * function does without an animation. v0 is the pose; at `p` the game loads the
+ * factor, which moves down by one word. */
+#define NO_POSE(p) \
+   { p + 0x00, 0x3c014040, 0x10400084 }, /* lui at -> beqz v0: the function's end */ \
+   { p + 0x04, 0x44812000, 0x3c014040 }, /* mtc1 at,f4 -> lui at */ \
+   { p + 0x08, 0x00000000, 0x44812000 }  /* nop -> mtc1 at,f4 */
+
 /* Tom and Jerry in Fists of Furry keeps thrown objects and the pieces of broken
  * ones in 50 slots. When all are taken it gives an old one back and moves the
  * last into the gap. That goes wrong in two ways. While the game is paused the
@@ -63,7 +74,7 @@ struct title_code
  * back does.
  * A savestate can be made anywhere in here and go on in the other program. So the
  * calls return to a place where both do the right thing. */
-#define TAKE_THE_PLACE(work, at, spot, next, give, list, remove, again, on) "Tom and Jerry: with full slots a new piece takes an old one's place", { \
+#define TAKE_THE_PLACE(pose, work, at, spot, next, give, list, remove, again, on) "Tom and Jerry: two freezes in fights", { \
    { work, 0x00000000, 0xafb202a8 },              /* nop -> sw s2,0x2a8(sp) */ \
    { at - 0x44, 0x00000000, 0x3c06800e },         /* nop -> lui a2 */ \
    { at - 0x3c, 0x24060001, 0x8cc60000 | spot },  /* li a2,1 -> lw a2,spot(a2) */ \
@@ -76,7 +87,8 @@ struct title_code
    { at + 0x64, 0x2a220032, 0x24840000 | list },  /* slti v0,s1,50 -> addiu a0,a0,list */ \
    { at + 0x68, 0x5040fff6, remove },             /* beqzl v0 -> jal */ \
    { at + 0x6c, 0x24110002, 0x02002821 },         /* li s1,2 -> move a1,s0 */ \
-   { at + 0x70, again, on } }                     /* j */
+   { at + 0x70, again, on },                      /* j */ \
+   NO_POSE(pose) }
 
 /* The credits of Ms. Pac-Man Maze Madness are a boat ride whose objects are
  * created per picture and removed by time. At full speed there are twice as
@@ -100,8 +112,8 @@ static const struct title_code titles[] = {
    { "NKTP", 1, TWO_STEPS(0x0174, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
    { "NKTJ", 0, TWO_STEPS(0xdb04, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
    { "NKTJ", 1, TWO_STEPS(0xc8ec, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
-   { "NTJE", 0, TAKE_THE_PLACE(0x5de54, 0x5d6d8, 0xaef8, 0x8c6341b4, 0x0c0176d0, 0x3c78, 0x0c016935, 0x080175c7, 0x080175ea) },
-   { "NTJP", 0, TAKE_THE_PLACE(0x5de24, 0x5d6a8, 0xb338, 0x8c634224, 0x0c0176c4, 0x40b8, 0x0c016929, 0x080175bb, 0x080175de) },
+   { "NTJE", 0, TAKE_THE_PLACE(0x3d770, 0x5de54, 0x5d6d8, 0xaef8, 0x8c6341b4, 0x0c0176d0, 0x3c78, 0x0c016935, 0x080175c7, 0x080175ea) },
+   { "NTJP", 0, TAKE_THE_PLACE(0x3d700, 0x5de24, 0x5d6a8, 0xb338, 0x8c634224, 0x0c0176c4, 0x40b8, 0x0c016929, 0x080175bb, 0x080175de) },
    { "NP9E", 0, HALF_AS_MANY },
 };
 

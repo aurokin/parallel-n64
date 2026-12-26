@@ -1141,3 +1141,24 @@ amendment:
 - Europe, 24 states of fights, 4 sets of presses each: 1 of 96 in 0.4.0 (the pause), none with
   the one word and none here. With full slots, 2 sets each: 6 of 48 in 0.4.0, none in the
   other two.
+
+## Amendment (2026-12-26): Tom and Jerry: no sparkle without a pose
+
+Three more words for Tom and Jerry in Fists of Furry, for the second of the two stops that
+were left, between 0x8003d750 and 0x8003d7ac.
+
+**The fault.** 0x800390d0 puts a character whose attack is countered at frame 18 of an
+animation. In two of them (actions 0x0d and 0x0e) character 0 has 14 frames where
+the others have 19, so there is no pose for frame 18 and the table gives 0. When the attack
+button has been held long enough, 0x8003d61c makes sparkles at the character's hand and
+reads pose 0. That is no pose: `mul.s` gets a denormal number, and the thread stops. It is
+the game's own mistake and has nothing to do with speed: 0.4.0 stops there too. It was not
+checked on a console.
+
+**The words**, 0x8003d770 to 0x8003d778 (Europe 0x8003d700 to 0x8003d708): without a pose
+the function ends without sparkles, as it already does for a character without an
+animation. The two instructions that were there move down by one, over an empty one.
+
+**Counted** at full speed: two fights stopped here, 330 and 157 fields after loading, with
+and without the words of the amendment above. With these three words both go on with the
+same presses. The runs in the table above have them too.

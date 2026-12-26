@@ -9,10 +9,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 
 <!-- One entry for each change a player can notice. -->
 - **Tom and Jerry in Fists of Furry**: a busy fight no longer hangs the game at full speed
-  when you pause it or when a thrown object breaks. A savestate made in the pause that hangs
-  goes on. Fights show about twice as many
-  new pictures as in 0.4.0. In the European version busy moments no longer run about a sixth
-  slower. 0.4.0 had accepted both to make the hang rare.
+  when you pause it, when a thrown object breaks or when an attack is countered while its
+  button is held. A savestate made in the pause that hangs goes on. Fights show about twice
+  as many new pictures as in 0.4.0. In the European version busy moments no longer run about
+  a sixth slower. 0.4.0 had accepted both to make the hang rare.
 - **Ms. Pac-Man Maze Madness**: the boat ride in the credits no longer freezes at full speed:
   none of 64 rides did, in 0.4.0 all 64. Now and then the water is black for a moment. N64
   speed is unchanged; there none of 64 rides froze, but one other test run did.
@@ -151,8 +151,6 @@ titles it can affect again with the final Linux version, at both speeds.
   starting the game, old text can stay visible in a strip at the bottom of the picture,
   also in savestates you make afterwards. Let the game run to its title screen first,
   then load.
-- **Tom and Jerry in Fists of Furry** can still freeze in a fight when an attack is countered
-  while its button is held, as in 0.4.0.
 - At full speed, the menus of Knife Edge: Nose Gunner can miss a very short button press.
   Hold the button for about a tenth of a second.
 - At N64 speed, AeroFighters Assault sometimes misses a button press in a menu. The

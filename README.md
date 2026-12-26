@@ -90,7 +90,7 @@ Packs** off.
 |---|---|
 | **Game Speed** | **Full speed** (default) leaves most of the console's slowdown out. **N64 speed** brings much of it back, with the load times, and needs about twice the CPU work ([what it covers](docs/PLAYING.md#n64-speed)) |
 | **Picture > Upscaling** | How sharp 3D is drawn. `1x (Original)` is the console's picture. Choose a lower factor if a game runs slowly |
-| **Controllers** | What is plugged into each controller, and how the stick feels. **Automatic** (default) gives a game a Memory Pak in controller 1 if it can only save there, otherwise the Rumble Pak or Memory Pak it uses |
+| **Controllers** | What is plugged into each controller, and how the stick feels. **Automatic** (default from 0.5.0) gives a game a Memory Pak in controller 1 if it can only save there, otherwise the Rumble Pak or Memory Pak it uses |
 
 Options marked **(Restart)** take effect when you start the game again.
 
@@ -114,8 +114,8 @@ Options marked **(Restart)** take effect when you start the game again.
   chosen. A controller holds one pak at a time. A game that can only save to a Memory Pak
   gets that one, so it does not rumble; a game with vibration that also saves without one
   gets the Rumble Pak. A Memory Pak that already holds saves stays plugged in. If you want
-  the other pak, choose it there yourself. A savestate brings back the paks it was made
-  with; if the one you need is missing, reset the game.
+  the other pak, choose it there yourself. On Automatic, a savestate brings back the paks
+  it was made with; if the one you need is missing, reset the game.
 - **A second player cannot save on their own Memory Pak.** Set **Player 2 Controller Pak
   Slot** to Memory Pak in the same menu.
 - **Saves are gone after a crash or a power cut, on Linux on ARM.** RetroArch writes them

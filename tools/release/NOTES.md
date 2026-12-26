@@ -145,6 +145,10 @@ titles it can affect again with the final Linux version, at both speeds.
 - At N64 speed, Saikyou Habu Shougi pauses for about 40 seconds on its first start
   with a new Controller Pak, while it works through the pak. The next start takes about
   2 seconds. A console probably pauses too, but none has been measured.
+- **Jangou Simulation Mahjong Dou 64** (Japan) does not look for a Memory Pak while four
+  controllers are plugged in, and RetroArch plugs in four. To save, set **Settings > Input >
+  Maximum Users** to 1 and start the game again; set it back for games with more players.
+  A console with four controllers probably does the same, but none has been measured.
 - At N64 speed, some scenes still draw fewer pictures a second than on the console, by up
   to about a tenth in the scenes we compared, probably because the processor's memory
   accesses hold the drawing up too long. A few scenes draw more.

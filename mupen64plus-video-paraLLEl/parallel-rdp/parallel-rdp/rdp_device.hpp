@@ -212,6 +212,7 @@ public:
 	// The sink must outlive its use: unset it before destroying it.
 	void set_hires_dump_sink(HiresDumpSink *sink);
 	// Read at a drained frame boundary or after set_hires_dump_sink.
+	const HiresRuleCounters &get_hires_rule_counters() const { return renderer.get_hires().rules(); }
 	const HiresDumpCounters &get_hires_dump_counters() const { return renderer.get_hires().dump_counters(); }
 	// Whether the draw-time (compat) key runs for the attached pack; set by
 	// apply_hires_packages, which drains first.

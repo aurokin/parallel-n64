@@ -125,6 +125,19 @@ int main()
 	      "general triangles retain signed derivatives before perspective division");
 	check((hires_point_center_offset(texel_step / 2, texel_step / 4, 0) >> 16) == 12,
 	      "sheared mappings include both screen derivatives");
+	// Filtered rectangles: the native coordinate belongs to the native pixel's centre.
+	check(hires_filtered_rectangle_offset(texel_step, -texel_step, 0) == 0, "a filtered rectangle does not move at 1x");
+	check((hires_filtered_rectangle_offset(texel_step, 0, 1) >> 16) == -8 &&
+	      (hires_filtered_rectangle_offset(texel_step, 0, 2) >> 16) == -12 &&
+	      (hires_filtered_rectangle_offset(-texel_step, 0, 2) >> 16) == 12,
+	      "a filtered rectangle's first output pixel lies before the native centre, against the signed step");
+	check((hires_filtered_rectangle_offset(texel_step / 2, 0, 2) >> 16) == -6,
+	      "a magnified filtered rectangle goes back by half its step");
+	check(hires_filtered_rectangle_offset(4 * texel_step, 0, 0) == 0 &&
+	      (hires_filtered_rectangle_offset(2 * texel_step, 0, 2) >> 16) == -8 &&
+	      (hires_filtered_rectangle_offset(0, -2 * texel_step, 2) >> 16) == 8 &&
+	      (hires_filtered_rectangle_offset(4 * texel_step, 0, 2) >> 16) == 0,
+	      "a minified filtered rectangle starts at its first texel's edge, not before it");
 	const int center_1x = 3 * 32 + (hires_point_center_offset(texel_step, 0, 0) >> 16);
 	const int center_4x = 3 * 32 + (hires_point_center_offset(texel_step, 0, 2) >> 16);
 	check(position_at_scale(center_1x, false, true, 1.0f, false, 32) == 3.0f,

@@ -21,6 +21,27 @@ int hires_point_center_offset(int delta_x, int delta_y, int scaling_log2)
 	       ((delta_y & ~0x7fff) >> (scaling_log2 + 1));
 }
 
+// The native filter puts texel i's centre on integer coordinate i, and hires_tap_position() adds the half
+// texel that shows it in the middle of its replacement block. So the coordinate the hardware computes for a
+// native pixel belongs to that pixel's centre. An upscaled rectangle evaluates it at each output pixel's
+// upper-left corner instead, which moves the picture by 1/2 - 1/(2N) native pixels to the upper left. This
+// offset puts output pixel j of N at (j + 1/2)/N - 1/2 native pixels from that centre. It is 0 at 1x.
+//
+// A rectangle drawn smaller than its texture steps by more than a texel, and the hardware skips the texels
+// between two native pixels. Half such a step back from the first texel's centre is before the texture's edge,
+// so the way back is at most half a texel: the output pixels then spread over the skipped texels, and
+// rectangles that show neighbouring parts of one picture join without a gap.
+int hires_filtered_rectangle_offset(int delta_x, int delta_y, int scaling_log2)
+{
+	if (scaling_log2 == 0)
+		return 0;
+	const int half_texel = 16 << 16;
+	int back = hires_point_center_offset(delta_x, delta_y, 0);
+	back = back > half_texel ? half_texel : back;
+	back = back < -half_texel ? -half_texel : back;
+	return hires_point_center_offset(delta_x, delta_y, scaling_log2) - back;
+}
+
 // A point rectangle starts in floor(origin), including reflected rectangles
 // authored at either edge of that texel. Rebase the constant origin phase to
 // the low edge for positive traversal or the high edge for negative traversal;

@@ -31,6 +31,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Twisted Edge Extreme Snowboarding** (and the European Twisted Edge Snowboarding): the
   sound no longer stays off when you load a savestate right after starting the game. States
   saved by 0.4.0 play on with sound too.
+- **Texture packs**: score displays, portraits and other flat pictures from a pack no
+  longer sit too far to the upper left when upscaling (3/8 of a console pixel at 4x). In
+  F-Zero X the frames around the drivers' portraits are even again.
 
 **Which file**
 

@@ -459,6 +459,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 				hires_point_bias0 = hires_point_rectangle_bias(tile_info0, attr.stzw.xy >> 16,
 				                                                attr.dstzw_dx.xy, attr.dstzw_dy.xy);
 		}
+		else if (sample_quad && hires_point_rectangle && tile_uses_hires_replacement(tile_info0))
+		{
+			st = interpolate_hires_filtered_rectangle(hires_point_stzw, attr.dstzw_dx, attr.dstzw_dy,
+			                                          hires_point_dx, hires_center_scaling_log2);
+		}
 #endif
 		texel0 = sample_texture(tile_info0, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel, false, bilerp0, derived.factors, i16x4(0)
 #if defined(HIRES_REPLACEMENT) && HIRES_REPLACEMENT
@@ -549,6 +554,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 					hires_point_bias1 = hires_point_rectangle_bias(tile_info1, attr.stzw.xy >> 16,
 					                                                attr.dstzw_dx.xy, attr.dstzw_dy.xy);
 			}
+			else if (sample_quad && hires_point_rectangle && tile_uses_hires_replacement(tile_info1))
+			{
+				st = interpolate_hires_filtered_rectangle(hires_point_stzw, attr.dstzw_dx, attr.dstzw_dy,
+				                                          hires_point_dx, hires_center_scaling_log2);
+			}
 #endif
 			texel1 = sample_texture(tile_info1, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad, mid_texel,
 			                        convert_one, bilerp1, derived.factors, texel0
@@ -607,6 +617,11 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
 			if (hires_point_rectangle)
 				next_hires_bias = hires_point_rectangle_bias(next_tile_info, attr.stzw.xy >> 16,
 				                                             attr.dstzw_dx.xy, attr.dstzw_dy.xy);
+		}
+		else if (sample_quad && hires_point_rectangle && tile_uses_hires_replacement(next_tile_info))
+		{
+			st = interpolate_hires_filtered_rectangle(hires_point_stzw, attr.dstzw_dx, attr.dstzw_dy,
+			                                          hires_point_dx + next_pixel, hires_center_scaling_log2);
 		}
 #endif
 		next_texel0 = sample_texture(next_tile_info, tmem_instance_index, st, st_ddx, st_ddy, tlut, tlut_type, sample_quad,

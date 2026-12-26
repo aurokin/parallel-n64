@@ -76,6 +76,17 @@ inline bool draw_needs_replacement(unsigned tile, StaticRasterizationFlags flags
 	return false;
 }
 
+// Whether shade_pixel places this upscaled texture rectangle's replacement with
+// hires_filtered_rectangle_offset(). A rectangle that keeps its native-resolution
+// snap samples at native pixels, where the offset is 0.
+inline bool places_filtered_rectangle(unsigned tile, uint32_t setup_flags, StaticRasterizationFlags flags,
+                                      const TileInfo (&tiles)[Limits::MaxNumTiles])
+{
+	return (flags & RASTERIZATION_SAMPLE_MODE_BIT) != 0 &&
+	       (flags & (RASTERIZATION_COPY_BIT | RASTERIZATION_PERSPECTIVE_CORRECT_BIT)) == 0 &&
+	       (setup_flags & TRIANGLE_SETUP_DISABLE_UPSCALING_BIT) == 0 && draw_needs_replacement(tile, flags, tiles);
+}
+
 // Above 1x the existing presented domain stays allocated independently
 // of provider lifetime. Only a real detach needs to overwrite its samples.
 enum class HiresPresentationAction

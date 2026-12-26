@@ -141,6 +141,9 @@ struct HiresRuleCounters
 	uint64_t stale_palette_retires = 0;
 	// Pictures copied in strips and drawn whole from the pack.
 	uint64_t picture_draws = 0;
+	// Filtered texture rectangles that sample a replacement above 1x: the draws
+	// hires_filtered_rectangle_offset() places (ADR-0010).
+	uint64_t texrect_filtered_placements = 0;
 };
 
 // The hi-res bindless set. The backend's BindlessDescriptorPool only writes a
@@ -213,6 +216,7 @@ public:
 	bool attach(const ReplacementProvider *provider);
 	bool supported() const { return shader_supported; }
 	bool attached() const { return replacement_provider != nullptr; }
+	const HiresRuleCounters &rules() const { return rule_counters; }
 	// Frame boundary, with no draw buffered. Uploads the images the worker has
 	// finished, within the per-frame budget, and binds the tiles waiting on them.
 	void begin_frame();

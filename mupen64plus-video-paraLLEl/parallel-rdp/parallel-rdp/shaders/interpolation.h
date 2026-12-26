@@ -109,6 +109,16 @@ ivec2 interpolate_hires_point_center(ivec4 stzw, ivec4 dstzw_dx, ivec4 dstzw_dy,
 	}
 	return no_perspective_divide(stw >> 16);
 }
+
+// Filtered texture rectangle, never perspective: see hires_filtered_rectangle_offset().
+ivec2 interpolate_hires_filtered_rectangle(ivec4 stzw, ivec4 dstzw_dx, ivec4 dstzw_dy, int dx, int center_scaling_log2)
+{
+	ivec3 stw = stzw.xyw + ((dstzw_dx.xyw & ~0x1f) >> SCALING_LOG2) * dx;
+	stw.xy += ivec2(
+			hires_filtered_rectangle_offset(dstzw_dx.x, dstzw_dy.x, center_scaling_log2),
+			hires_filtered_rectangle_offset(dstzw_dx.y, dstzw_dy.y, center_scaling_log2));
+	return no_perspective_divide(stw >> 16);
+}
 #endif
 
 void interpolate_stz(ivec4 stzw, ivec4 dstzw_dx, ivec4 dstzw_dy, int dx, int coverage, bool perspective, bool uses_lod,

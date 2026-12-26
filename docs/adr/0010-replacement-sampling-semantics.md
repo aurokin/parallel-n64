@@ -1,6 +1,6 @@
 # ADR-0010: Replacement sampling: sub-texel fp5, direct sampling, CPU mips, trilinear
 
-- Status: Accepted, amended (latest 2026-12-20)
+- Status: Accepted, amended (latest 2026-12-26)
 - Date: 2026-06-10 (sequence of commits, each falsification-backed)
 
 ## Context
@@ -389,3 +389,44 @@ read, with rule 8's clamped-tile convention: linear taps in
 per mip level. Rule 8's addressing, the point reconstruction phase and the
 copy path are otherwise unchanged. The footprint, scope and evidence are in
 [ADR-0011](0011-texrect-rasterization-policy.md), amendment of 2026-12-20.
+
+## Amendment (2026-12-26) — filtered rectangles keep their place above 1x
+
+Rule 8 maps a coordinate of the native filter to a replacement by adding half
+a texel, because that filter puts texel i's centre on the integer i. At 1x
+this shows the middle of texel i's block on the pixel that shows texel i. An
+upscaled replaced rectangle evaluated the coordinate at each output pixel's
+upper-left corner and added the same half texel, so its picture lay
+`1/2 - 1/(2N)` native pixels too far to the upper left: 1/4 at 2x, 3/8 at 4x.
+F-Zero X's race portraits, one 32x32 picture with a frame one texel wide,
+showed it: with a pack the frame was thin at the left and top and wide at the
+right and bottom. Point-sampled rectangles were centred already
+(2026-11-02) and did not have this fault.
+
+Above 1x, a filtered, non-copy, replaced texture rectangle now adds
+`d/(2N) - sign(d) * min(|d|, 1)/2` to S and T, with d the signed step in
+texels per native pixel.
+
+- **Steps up to one texel** (same size or magnified): the coordinate the
+  hardware computes for a native pixel belongs to that pixel's centre at every
+  factor, as at 1x.
+- **Longer steps** (minified): the hardware skips the texels between two
+  native pixels. Half such a step before the first texel's centre lies outside
+  the texture, where the clamp would hold the first samples and leave a wider
+  step at the join with a neighbour. Going back only half a texel starts at the
+  first texel's edge and spreads the output pixels over the skipped texels, as
+  the point path does.
+
+A picture drawn in tiles or strips therefore goes through their joins evenly.
+The footprint clamp (2026-12-20) is unchanged and still limits this in two
+cases: a minified tile does not show the last texels that its native samples
+skip, and a magnified one repeats or blends its last texel as on the console.
+
+The offset is 0 at 1x, and for swapped-axis rectangles, which stay snapped.
+The pipelined TEXEL1 and the second cycle's next pixel take the same offset.
+Triangles are unchanged: a game that draws a flat picture as two triangles
+keeps the old place, because a triangle's coordinates carry no such pixel grid.
+
+`emu.unit.replaced_rect_clamp_lavapipe` checks the point of the replacement
+that every sample shows at 2x, 4x and 8x: rectangles at one and two texels a
+pixel, mirrored, with fractional edges, and four of them joined to one picture.

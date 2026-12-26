@@ -2014,6 +2014,11 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 		normalized_static_state.flags |= hires_draw.raster_flags(normalized_static_state, derived_setup.constants);
 		if (fb_effect)
 			normalized_static_state.texture_fmt |= detail::FB_EFFECT_STATE_BIT;
+		if (hires_draw.rule_counters && hires_draw.replacements_attached && caps.upscaling > 1 && !caps.ubershader &&
+		    draw_class != HiresDrawClass::Primitive &&
+		    detail::places_filtered_rectangle(setup.tile, stream.triangle_setup.last().flags,
+		                                      normalized_static_state.flags, tiles))
+			hires_draw.rule_counters->texrect_filtered_placements++;
 		return normalized_static_state;
 	};
 	auto indices = stream.hires_batches.prepare_and_record(hires, setup.tile, tiles, stream.static_raster_state,

@@ -770,7 +770,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     "compat_lookups_unkeyed=%llu compat_lookups_after_miss=%llu compat_lookups_rekey=%llu "
 	     "compat_rekey_confirmed=%llu compat_gate_skipped_misses=%llu compat_ci_live_palette_textures=%llu "
 	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu stale_palette_retires=%llu "
-	     "picture_draws=%llu.\n",
+	     "picture_draws=%llu texrect_filtered_placements=%llu.\n",
 	     label, u(c.alpha_kill_draws),
 	     u(provider_stats.jabo_intensity_alpha_textures), u(c.ci8_as_ci4_hits), u(c.formatsize_mismatch_drops),
 	     u(c.view_exceeds_key_draws), u(c.stale_binding_drops), u(c.overlap_binding_drops),
@@ -780,7 +780,7 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     u(c.compat_lookups_unkeyed), u(c.compat_lookups_after_miss), u(c.compat_lookups_rekey),
 	     u(c.compat_rekey_confirmed), u(c.compat_gate_skipped_misses), u(provider_stats.compat_ci_live_palette_textures),
 	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits), u(c.stale_palette_retires),
-	     u(c.picture_draws));
+	     u(c.picture_draws), u(c.texrect_filtered_placements));
 	if (hires_jabo_lane_enabled)
 		LOGI("Hi-res Jabo summary%s: entries=%u hits=%llu misses=%llu md5=%llu memo_hits=%llu.\n",
 		     label,

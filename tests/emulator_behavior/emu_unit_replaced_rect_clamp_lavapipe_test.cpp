@@ -28,6 +28,10 @@
 //   not all equal, as a screen-space clamp would make them.
 // - it covers exactly the native pixels the 1x pass draws, also where its
 //   edges lie between pixels (rdp_hires_tex_rect_policy.hpp).
+// - a filtered draw at one or more texels per pixel shows the replacement where the 1x
+//   pass shows its texels: output sample j of N in a native pixel shows the
+//   point (j + 1/2)/N of the way through that pixel's step (ADR-0010), also
+//   across the joins of rectangles that show the parts of one picture.
 // Without the clamp the far edge's taps reach the next native texel's
 // replacement block, and point draws with r below the factor, or samples past a
 // fractional edge, reach it on both sides.
@@ -43,6 +47,7 @@
 #include "context.hpp"
 #include "device.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -307,6 +312,36 @@ const Case cases[] = {
 	  false },
 };
 
+// Four rectangles that show the four quarters of the atlas's art next to each
+// other, as games draw a picture larger than TMEM. Upscaled, the art must go
+// through the joins without a doubled or a missing sample.
+struct Join
+{
+	const char *name;
+	int step; // native texels a pixel on both axes, negative mirrored
+};
+
+const Join joins[] = { { "joined", 1 }, { "joined minified", 2 }, { "joined mirrored", -1 },
+	                   { "joined mirrored minified", -2 } };
+
+constexpr unsigned JOIN_FIRST = 8; // the first native pixel on both axes
+
+unsigned join_pixels(const Join &j)
+{
+	return (ART_HI - ART_LO + 1) / 2 / unsigned(std::abs(j.step));
+}
+
+Case join_piece(const Join &j, unsigned column, unsigned row)
+{
+	const unsigned n = join_pixels(j), half = (ART_HI - ART_LO + 1) / 2;
+	const auto origin = [&](unsigned piece) {
+		return (j.step > 0 ? ART_LO + piece * half : ART_HI - piece * half) << 5;
+	};
+	const unsigned x = JOIN_FIRST + column * n, y = JOIN_FIRST + row * n;
+	return { j.name, &ATLAS, x << 2, y << 2, (x + n) << 2, (y + n) << 2, origin(column), origin(row),
+		     uint16_t(j.step * 1024), uint16_t(j.step * 1024), true, false, 2, Check::NoMarker, x, x + n - 1, y, y + n - 1, false };
+}
+
 void draw(CommandProcessor &cp, const Case &c, uint32_t fb_addr)
 {
 	const Texture &tex = *c.tex;
@@ -441,6 +476,49 @@ std::string where(const Case &c, unsigned scale, int x, int y)
 	return std::string(c.name) + " " + std::to_string(scale) + "x (" + std::to_string(x) + ", " + std::to_string(y) + ")";
 }
 
+// Both ramps are linear, so a sample's red and green tell which point of the
+// replacement it shows. The nx x ny native pixels from (x0, y0) show the
+// texture's whole art, ds and dt native texels a pixel, a negative step from
+// its far edge, in the given number of pieces on each axis with a rectangle
+// each. The samples must go through every piece evenly from edge to edge. Only
+// the clamp holds them back: taps stay on the texels the piece's native samples
+// read, which on a minified one leave out the last texels.
+void check_place(const std::string &name, const Samples &u, const Texture &tex, unsigned x0, unsigned y0, unsigned nx,
+                 unsigned ny, double ds, double dt, unsigned pieces)
+{
+	const int k = int(u.scale);
+	const double texels = &tex == &ATLAS ? ART_HI - ART_LO + 1 : tex.dim;
+	const double piece = texels / pieces;
+	// Half a texel of the mip level that the filter reads, in native texels: the first and the last tap.
+	const double margin = 0.5 * std::max(1.0 / REPL_SCALE, std::max(std::abs(ds), std::abs(dt)) / k);
+	// The replacement texel shown, a fraction between two of them where the filter blends.
+	const auto position = [&](int i, double d) {
+		const double step = std::abs(d), along = (i + 0.5) / k * step;
+		const double first = std::floor(along / piece) * piece, last = first + piece - step + 1;
+		const double at = std::min(std::max(along, first + margin), last - margin);
+		return (d < 0 ? texels - at : at) * REPL_SCALE - 0.5;
+	};
+	unsigned placed = 0, misplaced = 0;
+	for (int y = 0; y < k * int(ny); y++)
+		for (int x = 0; x < k * int(nx); x++)
+		{
+			const double u_pos = position(x, ds), v_pos = position(y, dt);
+			// ST has 5 fraction bits: 1/32 native texel is 0.9 steps of the ramp.
+			const RGBA &p = u.at(k * int(x0) + x, k * int(y0) + y);
+			const double red = 8 + 14 * u_pos, green = 8 + 14 * v_pos;
+			const bool off = p.r < red - 2 || p.r > red + 2 || p.g < green - 2 || p.g > green + 2;
+			if (off && !misplaced)
+				fprintf(stderr, "%s %dx sample (%d, %d): shows %u, %u; the texel's point here is %.1f, %.1f\n", name.c_str(),
+				        k, x, y, p.r, p.g, red, green);
+			misplaced += off;
+			placed++;
+		}
+	printf("%s %dx pack on: %u samples checked for their place, %u wrong\n", name.c_str(), k, placed, misplaced);
+	if (misplaced)
+		fail(name + " " + std::to_string(k) + "x pack on: " + std::to_string(misplaced) + " of " + std::to_string(placed) +
+		     " samples show another point of the replacement");
+}
+
 // The clamp's properties on an upscaled replaced rectangle.
 void check_replaced(const Case &c, const Samples &u)
 {
@@ -473,6 +551,12 @@ void check_replaced(const Case &c, const Samples &u)
 				falls += fell;
 			}
 		}
+	// A magnified draw shows a blend with the next texel on its last pixel, as at 1x, so only steps of a texel
+	// or more fill their pixels exactly.
+	const int step = int16_t(c.dsdx);
+	if (c.bilinear && (step >= ONE || -step >= ONE) && c.dtdy == ONE)
+		check_place(c.name, u, *c.tex, c.x_first, c.y_first, c.x_last - c.x_first + 1, c.y_last - c.y_first + 1,
+		            step / 1024.0, 1.0, 1);
 	unsigned flat_rows = 0;
 	if (c.detail && k > 1)
 	{
@@ -712,7 +796,11 @@ int main(int argc, char **argv)
 					fail(std::string(c.name) + ": the packs did not load");
 					continue;
 				}
+				const uint64_t placed = cp->get_hires_rule_counters().texrect_filtered_placements;
 				draw(*cp, c, fb);
+				if ((cp->get_hires_rule_counters().texrect_filtered_placements != placed) !=
+				    (pack && c.bilinear && run.scale > 1))
+					fail(digest_key(c, run.scale, pack) + ": the count of placed filtered rectangles is wrong");
 				if (run.scale == 1 && i == 0 && !pack)
 				{
 					// The rectangle's top-left pixel is the first drawn output pixel.
@@ -755,6 +843,23 @@ int main(int argc, char **argv)
 				else
 					digests_checked++;
 			}
+		}
+		for (size_t i = 0; i < std::size(joins) && run.scale > 1; i++)
+		{
+			const Join &j = joins[i];
+			const uint32_t fb = 0x200000 + uint32_t(2 * std::size(cases) + i) * FB_SPACING;
+			memset(rdram + fb, 0, VIEW_ROWS * FB_WIDTH * 4);
+			cp->set_hires_filter(2);
+			cp->configure_hires_replacement(true, packs);
+			const uint64_t placed = cp->get_hires_rule_counters().texrect_filtered_placements;
+			for (unsigned piece = 0; piece < 4; piece++)
+				draw(*cp, join_piece(j, piece & 1, piece >> 1), fb);
+			if (cp->get_hires_rule_counters().texrect_filtered_placements != placed + 4)
+				fail(std::string(j.name) + ": not every piece counts as a placed filtered rectangle");
+			Samples s;
+			if (read_samples(*cp, fb, run.scale, ox1, oy1, s))
+				check_place(j.name, s, ATLAS, JOIN_FIRST, JOIN_FIRST, 2 * join_pixels(j), 2 * join_pixels(j), j.step, j.step,
+				            2);
 		}
 	}
 	free(rdram);

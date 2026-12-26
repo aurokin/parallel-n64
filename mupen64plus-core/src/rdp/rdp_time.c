@@ -115,11 +115,14 @@ void rdp_time_command(const uint32_t *words)
    const unsigned int op = (words[0] >> 24) & 63;
    uint32_t loaded;
    const uint32_t cost = rdp_time_command_cost(&time->registers, words, &loaded);
+   /* Lists that come over the XBUS are read from DMEM and leave the bus alone. */
+   const uint32_t read = g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_XBUS_DMEM_DMA ? 0 :
+         rdp_time_triangle_read(&time->registers, words);
 
    /* The exposed sums grow up to twice as fast as the cost. */
-   if ((uint64_t)time->cost + cost > UINT32_MAX / 2)
+   if ((uint64_t)time->cost + cost + read > UINT32_MAX / 2)
       rdp_time_start_work(&g_dev.dp);
-   time->cost += cost;
+   time->cost += cost + read;
    time->cost_exposed += rdp_time_exposed(&time->registers, 0, words, cost);
    time->cost_exposed_cpu += rdp_time_exposed_cpu(&time->registers, words, cost);
    time->cost_exposed_vi += rdp_time_exposed(&time->registers,

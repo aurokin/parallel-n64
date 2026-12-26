@@ -428,6 +428,23 @@ static inline uint32_t rdp_time_exposed(const struct rdp_time_registers *r, unsi
    return (uint32_t)((uint64_t)rdp_time_on_bus(r, w, cost) * rdp_time_exposure(r, banks, w) / 256);
 }
 
+/* How much longer the drawing takes because the RDP reads the words of a
+ * triangle from RDRAM meanwhile: the bus time of that read, at the price that
+ * a second user of the bus has for the drawing. That the RDP's own read costs
+ * what the RSP's does is inferred. The other commands have no such part here:
+ * they are a word or two, and the console times behind the prices of loads,
+ * rectangles and syncs hold it already. */
+static inline uint32_t rdp_time_triangle_read(const struct rdp_time_registers *r, const uint32_t *w)
+{
+   const unsigned int op = (w[0] >> 24) & 63;
+   uint32_t words;
+
+   if (op < 0x08 || op > 0x0f)
+      return 0;
+   words = rdp_triangle_words[op - 8];
+   return (words * RDP_BUS_WORD + words * RDP_BUS_READ / RDP_BUS_WORDS) * rdp_time_exposure(r, 0, w) / 256;
+}
+
 /* The same if it is the CPU. */
 static inline uint32_t rdp_time_exposed_cpu(const struct rdp_time_registers *r, const uint32_t *w, uint32_t cost)
 {

@@ -1,6 +1,7 @@
 /* RDP time (rdp/rdp_time.h): what a command list costs, held to published
  * console timings, and when the machine sees a Sync Full. */
 #undef NDEBUG
+#include <math.h>
 #include <assert.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -369,6 +370,36 @@ static void sync_full_waits_for_the_work(void)
     g_cp0_regs[CP0_COUNT_REG] += FRAME_TICKS / 2;
     submit(frame + 4, 1);
     assert(get_event(DP_INT) - 100 <= due + 1);
+}
+
+/* A triangle's own words are read over the bus that the drawing uses, unless
+ * they come from DMEM. */
+static void triangles_are_read_from_rdram(void)
+{
+    static const uint32_t modes[][2] = { SCREEN, { 0x2f000000u, 0x70 } }; /* depth and colour read */
+    static const struct { uint32_t op, words; } kinds[] = { { 0x08, 4 }, { 0x0f, 22 } };
+    unsigned i, xbus, k;
+
+    for (k = 0; k < 2; k++) {
+        /* 12 lines of up to 12 pixels */
+        const uint32_t triangle[44] = { kinds[k].op << 24 | 1u << 23 | 48, 48u << 16, 12u << 16, 0, 0, 0, 12u << 16, (uint32_t)-65536 };
+        mclock_t took[2];
+        double bus;
+
+        for (xbus = 0; xbus < 2; xbus++) {
+            reset();
+            g_dev.dp.dpc_regs[DPC_STATUS_REG] |= xbus ? DPC_STATUS_XBUS_DMEM_DMA : 0;
+            for (i = 0; i < 4; i++)
+                rdp_time_command(modes[i]);
+            for (i = 0; i < 1000; i++)
+                rdp_time_command(triangle);
+            rdp_time_list_end();
+            took[xbus] = g_dev.dp.time.busy_until;
+        }
+        /* a doubleword a cycle and 3 for each 128 bytes, times the 247/256 of this mode */
+        bus = (kinds[k].words * 1.035 + kinds[k].words / 16.0 * 3.04) * 247 / 256;
+        assert(fabs((double)(took[0] - took[1]) / MCLOCK_PER_RCP / 1000 - bus) < 0.1);
+    }
 }
 
 static void two_frames_queued(void)
@@ -920,6 +951,7 @@ int main(void)
     the_picture_takes_its_share();
     cpu_misses_hold_drawing_up();
     sync_full_waits_for_the_work();
+    triangles_are_read_from_rdram();
     two_frames_queued();
     busy_counters();
     state_round_trip();

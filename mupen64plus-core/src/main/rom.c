@@ -726,8 +726,8 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    if (!strcmp(ROM_PARAMS.headername, "GOLDENEYE"))
       ROM_PARAMS.special_rom = GOLDEN_EYE;
-   else if (!strcmp(ROM_PARAMS.headername, "RAT ATTACK"))
-      ROM_PARAMS.special_rom = RAT_ATTACK;
+   else if (!strcmp(ROM_PARAMS.headername, "RAT ATTACK") || !strcmp(cart_id, "NSJ"))
+      ROM_PARAMS.special_rom = CARTRIDGE_BUS_TIME;
    else if (!strcmp(cart_id, "NSU"))
       ROM_PARAMS.special_rom = ROCKET_ROBOT;
    /* By cartridge ID: the Japanese release and the debug builds spell the

@@ -20,6 +20,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Savestates** made at full speed now also hold the graphics chip's settings and texture
   memory. Rocket: Robot on Wheels no longer shows a strip of old text when you load such a
   state right after starting the game.
+- **J.League Tactics Soccer** (Japan) now finds the Memory Pak at full speed and can save.
+  It starts about a third of a second later. A savestate from an earlier version goes on
+  without the pak: reset the game once.
 
 **Which file**
 
@@ -147,9 +150,6 @@ titles it can affect again with the final Linux version, at both speeds.
   half of such new states loaded at full speed.
 - **GoldenEye 007 at 4x** runs slower than full speed on very small graphics chips
   built into a processor, and slower than in 0.2.0. Use 2x there, the default.
-- **J.League Tactics Soccer** (Japan, Rev 1) says that there is no Controller Pak even
-  when one is plugged in, and warns that play data cannot be saved. 0.3.0 does the same;
-  we don't know the cause yet.
 - **Texture packs**: background pictures that a game copies to the screen in
   strips, such as the houses in Ocarina of Time, can cost some speed when they
   come from the pack.

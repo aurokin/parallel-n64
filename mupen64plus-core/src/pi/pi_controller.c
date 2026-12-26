@@ -528,9 +528,12 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
    /* Rat Attack's main thread uses a buffer that its low-priority loader
     * thread allocates while the main thread waits for 64 KB of ROM loads. The
     * loader needs about 11,000 instructions, more than the short main-line
-    * durations leave it, and the main thread then writes through NULL. */
+    * durations leave it, and the main thread then writes through NULL.
+    * J.League Tactics Soccer asks once, soon after the start, whether its pak
+    * thread has found a Controller Pak. With the short durations it asks before
+    * the thread has looked, and then plays without saves. */
    schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load)
-         || g_dev.r4300.special_rom == RAT_ATTACK, bus_cycles, duration);
+         || g_dev.r4300.special_rom == CARTRIDGE_BUS_TIME, bus_cycles, duration);
 }
 
 /* Copies data from the PI into RDRAM. */

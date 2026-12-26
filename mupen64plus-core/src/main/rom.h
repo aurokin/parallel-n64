@@ -98,7 +98,7 @@ enum
 {
     NORMAL_ROM,
     GOLDEN_EYE,
-    RAT_ATTACK,
+    CARTRIDGE_BUS_TIME, /* rom_to_rdram_dma */
     ROCKET_ROBOT, /* cpu_has_buffer_cached */
     PERFECT_DARK
 };

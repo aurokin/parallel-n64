@@ -473,8 +473,9 @@ int main(void)
     --pending;
     pi_end_of_dma_event(pi);
 
-    /* Rat Attack's threads are ordered by how long its ROM loads take. */
-    g_dev.r4300.special_rom = RAT_ATTACK;
+    /* The threads of Rat Attack and J.League Tactics Soccer are ordered by how
+     * long ROM loads take. */
+    g_dev.r4300.special_rom = CARTRIDGE_BUS_TIME;
     assert(from_cart(0x10000000, 1024) == mclock_from_rcp(12158));
     return 0;
 }

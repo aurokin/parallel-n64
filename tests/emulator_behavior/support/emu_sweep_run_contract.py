@@ -323,8 +323,12 @@ class SweepRun(unittest.TestCase):
             return self.root / name
 
         before = self.out
-        plan = {"log": "Pictures: 2000 new in 4800 fields, the last at field 4798; at most 60 fields between two.\n"}
+        plan = {"log": "Controller 1, Automatic: Memory Pak, the game saves on it.\n"
+                       "Controller 2, Automatic: no pak, the game uses none.\n"
+                       "Controller 1, Automatic: Rumble Pak, as after a reset.\n"
+                       "Pictures: 2000 new in 4800 fields, the last at field 4798; at most 60 fields between two.\n"}
         self.assertEqual(self.sweep(plan=plan)[0], 0)
+        self.assertEqual([r["automatic_paks"] for r in self.records().values()], [{"1": "memory", "2": "none"}] * 2)
         self.assertEqual({r["verdict"] for r in self.records().values()}, {"pass"})
         self.assertTrue(all("end_savefile_sha256" in r for r in self.records().values()))
         self.assertEqual(check(before, "--reference", before)[0], 0)
@@ -377,6 +381,33 @@ class SweepRun(unittest.TestCase):
         status, output = check(edited("redrawn", count=0, moved=(30,), **timed), "--reference", uncounted)
         self.assertEqual(status, 1)
         self.assertIn("1 of 4 captures (frame 30)", output)
+
+        # Another pak is its own kind of change; on Automatic the core's log says which pak the game held.
+        def paks(name, values, automatic=None, **fields):
+            options = {f"parallel-n64-pak{port}": value for port, value in enumerate(values, 1)}
+            return edited(name, options={"effective": options, "requested": {}}, automatic_paks=automatic or {}, **fields)
+
+        by_hand = paks("by-hand", ["memory", "none", "none", "none"])
+        auto = ["auto"] * 4
+        for name, values, chosen, status, words in (
+                ("same", auto, {"1": "memory", "2": "none", "3": "none", "4": "none"}, 0, "0 changed"),
+                ("empty", ["memory", "empty", "empty", "empty"], None, 0, "0 changed"),
+                ("rumble", auto, dict.fromkeys("1234", "rumble"), 1,
+                 "controller 1 memory -> rumble; controller 2 none -> rumble; controller 3"),
+                ("unlogged", auto, {"1": "memory"}, 2, "pak not known: Alpha (USA).z64")):
+            result, output = check(paks(name, values, chosen), "--reference", by_hand)
+            self.assertEqual(result, status, output)
+            self.assertIn(words, output)
+        # Automatic without a logged pak says nothing on both sides either.
+        silent = paks("silent", auto)
+        status, output = check(silent, "--reference", silent)
+        self.assertEqual(status, 2)
+        self.assertIn("pak not known: Alpha (USA).z64", output)
+        moved = paks("moved", auto, dict.fromkeys("1234", "none"), moved=(30,))
+        status, output = check(moved, "--reference", by_hand)
+        self.assertEqual(status, 1)
+        self.assertRegex(output, r"(?m)^other pak: Alpha \(USA\).z64 \w{12}: controller 1 memory -> none; 1 of 4 captures")
+        self.assertNotRegex(output, r"(?m)^(changed|look first): ")
 
         # Runs that cannot be compared are not runs without a change.
         self.assertEqual(check(slow, "--reference", before)[0], 2)

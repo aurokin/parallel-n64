@@ -34,6 +34,18 @@ def logged_pictures(log_text: str) -> dict[str, int] | None:
     return dict(zip(("count", "fields", "last", "longest"), map(int, found[-1]))) if found else None
 
 
+PAK_LINE = re.compile(r"Controller ([1-4]), Automatic: (Memory Pak|Rumble Pak|no pak), ")
+PAK_VALUES = {"Memory Pak": "memory", "Rumble Pak": "rumble", "no pak": "none"}
+
+
+def logged_paks(log_text: str) -> dict[str, str]:
+    """The pak the core gave each controller that is on Automatic, when the game started."""
+    paks: dict[str, str] = {}
+    for port, pak in PAK_LINE.findall(log_text):
+        paks.setdefault(port, PAK_VALUES[pak])  # a reset logs the lines again
+    return paks
+
+
 # Five seconds without a new picture, by the core's count: the game stands still.
 STILL_FIELDS = 300
 

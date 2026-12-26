@@ -295,7 +295,7 @@ def observe(record: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     return {"exit_class": exit_class, "error": error, "log_flags": record["log_flags"],
             "frames_run": record["frames_run"], "captures": captures,
             "load_failure_logged": verdicts.load_failure_logged(log_text),
-            "pictures": verdicts.logged_pictures(log_text)}
+            "pictures": verdicts.logged_pictures(log_text), "automatic_paks": verdicts.logged_paks(log_text)}
 
 
 def passing_runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
@@ -405,6 +405,7 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
         **result,
         "frames_planned": pattern["frames"], "frames_reached": record["frames_run"],
         "captures": observation["captures"], "pictures": observation["pictures"],
+        "automatic_paks": observation["automatic_paks"],
         "end_savefile_sha256": record["end_savefile_sha256"],
         "exit_class": observation["exit_class"], "error": observation["error"], "log_flags": record["log_flags"],
         "orphans": record["orphans"],

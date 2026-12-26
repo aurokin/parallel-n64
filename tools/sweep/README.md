@@ -206,6 +206,11 @@ that lasts 100 fields more count. Games over one of those two limits are listed 
 are `look first`, Waialae among them; at N64 speed, where 0.4.0 also changed the CPU's
 timing, it is 168.
 
+A game that held another pak in some controller is listed before all others, as `other
+pak`. Its pictures and save may differ for that reason alone. The pak is the option's
+value, or on Automatic the one the core logged when the game started (`automatic_paks` in
+the record), so a sweep on the default can be held against one with the paks set by hand.
+
 A line in the causes file closes one change. Its five fields are separated by tabs: the
 ROM's file name, the digest the check prints beside it, the commit, the run that shows
 the commit to be the cause, and what both pictures show, for example `names missing in
@@ -214,11 +219,17 @@ another result needs a new line. One commit may close many games, but each needs
 look. `--sheets` writes both runs of every open game one above the other.
 
 The check exits 2 when it cannot vouch for a game: one that only one of the two sweeps
-ran, an unfinished run or retry, no picture count, a harness error, or a record without
-the save's hash. `--part` allows games left out on purpose and lists them; `--no-saves`
+ran, an unfinished run or retry, no picture count, a harness error, a pak that one side
+does not know, or a record without the save's hash. `--part` allows games left out on purpose and lists them; `--no-saves`
 accepts records from before `run.py` kept that hash. A directory with two cores or two
 configurations is refused, because runs of one would hide lost runs of the other: use
 one `--out` per core and speed.
+
+Paks set by hand that differ between games are different configurations too: give each
+choice of paks its own `--out`, with its games in a `--roms` list. Run a sweep on
+Automatic that is held against them in the same groups, each with its own `--out`, and
+check group by group. A single sweep of all games finds `no reference` for the games of
+the other groups and exits 2, with `--part` too.
 
 A game that draws into the buffer on screen counts no pictures. Its captures decide at
 N64 speed too. A change that moves every picture by a field, as 0.4.0's presentation

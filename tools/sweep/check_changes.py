@@ -8,6 +8,8 @@ compares the retained records of tools/sweep/run.py; no emulator is involved.
 At full speed two runs of one core are equal, so any other capture, picture
 count or save is a change. At N64 speed a change in timing moves every capture:
 there the picture count, the longest still picture and the save decide.
+Another pak in a controller is a change of its own kind, listed first as `other pak`:
+the game was given something else, so its pictures say nothing about the emulation.
 A line in FILE closes one change: the game's ROM file name, the change's digest as
 printed here, the commit, the run that shows the commit to be the cause, and what
 both pictures show, separated by tabs. The digest covers both cores and both
@@ -15,7 +17,8 @@ results, so a line closes nothing but the change it was written for.
 Exit status: 0 when every change has its line, 1 when one has none, 2 when a line
 is malformed, a directory holds more than one core or configuration, nothing could
 be compared, or some game could not: an unfinished run, no run on one side (unless
---part), no picture count, a harness error, or no save hash (unless --no-saves).
+--part), no picture count, a harness error, a pak that one side does not
+know, or no save hash (unless --no-saves).
 """
 
 from __future__ import annotations
@@ -34,6 +37,8 @@ from check_pictures import longest_still, records, runs, unfinished
 COUNT_SHARE = 0.05   # a picture count that moved by this share is looked at first
 LONGER_FIELDS = 100  # a still picture that lasts this much longer is no spread between two good runs
 TIMING_OPTION = "parallel-n64-accurate-timing"
+PAK_OPTION = "parallel-n64-pak"
+PORTS = "1234"
 
 
 def n64_speed(record: dict[str, Any]) -> bool:
@@ -57,13 +62,40 @@ def look_first(record: dict[str, Any], reference: dict[str, Any]) -> bool:
             or longest_still(record) >= longest_still(reference) + LONGER_FIELDS)
 
 
+def pak(record: dict[str, Any], port: str) -> str | None:
+    """What the controller held: the option's value, or what the core chose on Automatic. None if the record
+    does not say."""
+    options = record["options"]["effective"] or record["options"]["requested"]
+    value = options.get(PAK_OPTION + port)
+    if value == "auto":
+        return record.get("automatic_paks", {}).get(port)
+    return "none" if value == "empty" else value  # 0.4.0 called the empty slot `none`
+
+
+def pak_unknown(record: dict[str, Any], reference: dict[str, Any]) -> bool:
+    """Whether a pak cannot be compared: one side does not say, or was on Automatic and logged none. Records that
+    both lack the option are older than this check and pass."""
+    for port in PORTS:
+        sides = [pak(run, port) for run in (record, reference)]
+        automatic = "auto" in [(run["options"]["effective"] or run["options"]["requested"]).get(PAK_OPTION + port)
+                               for run in (record, reference)]
+        if None in sides and (automatic or sides != [None, None]):
+            return True
+    return False
+
+
+def other_paks(record: dict[str, Any], reference: dict[str, Any]) -> list[str]:
+    return [f"controller {port} {before} -> {now}" for port in PORTS
+            if (before := pak(reference, port)) != (now := pak(record, port))]
+
+
 def has_save_hash(record: dict[str, Any]) -> bool:
     return "end_savefile_sha256" in record  # None is a run without a save
 
 
 def changes(record: dict[str, Any], reference: dict[str, Any]) -> list[str]:
     """What differs, in words; empty when the game does what it did."""
-    found = []
+    found = other_paks(record, reference)
     for name in ("verdict", "sub_class"):
         if record[name] != reference[name]:
             found.append(f"{name} {reference[name]} -> {record[name]}")
@@ -87,7 +119,7 @@ def changes(record: dict[str, Any], reference: dict[str, Any]) -> list[str]:
 def digest(record: dict[str, Any], reference: dict[str, Any]) -> str:
     """Names one change: this ROM and input, both cores, and what the game did with each."""
     captures = exact(record, reference)
-    return hashlib.sha256(json.dumps([record["rom_sha256"], record["input_hash"], *(
+    return hashlib.sha256(json.dumps([record["rom_sha256"], record["input_hash"], other_paks(record, reference), *(
         [run["core_sha256"], run["verdict"], run["sub_class"], run["pictures"], run.get("end_savefile_sha256"),
          [[c["frame"], c["sha256"]] for c in run["captures"]] if captures else None]
         for run in (reference, record))], sort_keys=True).encode()).hexdigest()[:12]
@@ -164,25 +196,28 @@ def main(argv: list[str] | None = None) -> int:
             unusable.append(f"no picture count: {name}: {reference['verdict']} -> {record['verdict']}")
         elif n64_speed(record) != n64_speed(reference):
             unusable.append(f"other speed than the reference: {name}")
+        elif pak_unknown(record, reference):
+            unusable.append(f"pak not known: {name}")
         else:
             compared += 1
             if not (has_save_hash(record) and has_save_hash(reference)):
                 unsaved.append(name)
             if found := changes(record, reference):
-                changed.append((not look_first(record, reference), -count_change(record, reference), name,
+                changed.append((0 if other_paks(record, reference) else 1 if look_first(record, reference) else 2,
+                                -count_change(record, reference), name,
                                 digest(record, reference), found, record, reference))
     missing = [references[key]["rom"]["name"] for key in references.keys() - candidates.keys()]
     if not args.part:
         unusable += [f"not in this run: {name}" for name in missing]
     changed.sort(key=lambda entry: entry[:4])
     opened = 0
-    for later, _, name, change, found, record, reference in changed:
+    for kind, _, name, change, found, record, reference in changed:
         if (name, change) in causes:
             commit, shown, seen = causes[name, change]
             print(f"closed: {name} {change}: {'; '.join(found)} | {commit}, {shown}: {seen}")
             continue
         opened += 1
-        print(f"{'changed' if later else 'look first'}: {name} {change}: {'; '.join(found)}")
+        print(f"{('other pak', 'look first', 'changed')[kind]}: {name} {change}: {'; '.join(found)}")
         if args.sheets:
             write_sheet(args.sheets / f"{Path(name).stem} {change}.jpg", args, record, reference)
     for name, change in sorted(causes.keys() - {(entry[2], entry[3]) for entry in changed}):

@@ -1030,3 +1030,42 @@ each is closest to the same field without the change: 0.2 colour steps a pixel
 apart (median; 1.8 at most), where one field's own movement is 4.2. SI time does
 the same there: of every tenth field none is equal, 0.14 steps apart (median;
 0.7 at most), with this change 0.19 and 0.7.
+
+## Amendment (2026-12-26): ROM transfers take their bus time in three titles
+
+Another exception to decision 5. At full speed a ROM transfer ends after
+`length / 8` Counts, about 71 times sooner than on a console.
+`CARTRIDGE_BUS_TIME` in `main/rom.c` names the titles whose transfers take the
+bus time of decision 3 there too, and nothing else of the option: the bytes
+still move at the request, only the end comes later. Three need it, because the
+short transfers bring their threads into an order that breaks the game:
+
+- Rat Attack: the main thread uses a buffer that a loader thread has not
+  allocated yet.
+- J.League Tactics Soccer: the game asks for its Controller Pak before its pak
+  thread has looked.
+- Mahjong Hourouki Classic: a retrace comes while the game registers its sound
+  player.
+
+**Mahjong Hourouki Classic.** The game registers its sound player and gives it
+its first event a few hundred instructions later. A sound thread that runs in
+between follows a null pointer and stops, and the game stays silent. In a trace
+of every interrupt the retrace came inside that code in each of nine silent
+runs, held back until the game let interrupts in again in eight of them, and in
+none of 13 runs with sound. After libultra's wait of half a second from power-on
+the game makes two SI and about 15 ROM transfers, always the same, so every
+start hits the gap.
+
+A small shift is luck: transfers 20 Counts longer give sound, SI transfers 5,000
+Counts longer do not. With the bus time the game has sound, and also with 19
+scaled values from 10 to 200% of it. Apart from the sound data it streams, its
+transfers take 0.28 s in the first minute instead of 0.004, 0.2 s of that at the
+boot. A console could hit the gap too, if its retrace came there; whether one
+ever does is not known.
+
+**What removes it.** The epoch of decision 6, when every title's transfers take
+their bus time. That would gain the console's order of loading and running in
+every game, not only in the three where somebody noticed. It would cost loading
+time, 12.4 ms for each 64 KiB as on a console, and every end state and many
+recorded pictures would move, so all goldens would have to be qualified again.
+Three titles so far speak for doing it.

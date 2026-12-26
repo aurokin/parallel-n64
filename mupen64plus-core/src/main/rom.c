@@ -739,7 +739,7 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 
    if (!strcmp(ROM_PARAMS.headername, "GOLDENEYE"))
       ROM_PARAMS.special_rom = GOLDEN_EYE;
-   else if (!strcmp(ROM_PARAMS.headername, "RAT ATTACK") || !strcmp(cart_id, "NSJ"))
+   else if (!strcmp(ROM_PARAMS.headername, "RAT ATTACK") || !strcmp(cart_id, "NSJ") || !strcmp(cart_id, "NMH"))
       ROM_PARAMS.special_rom = CARTRIDGE_BUS_TIME;
    else if (!strcmp(cart_id, "NSU"))
       ROM_PARAMS.special_rom = ROCKET_ROBOT;

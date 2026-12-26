@@ -42,6 +42,9 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   way, a savestate of these five games made with 0.5.0 may show no picture in 0.4.0.
 - **Banjo-Kazooie, Banjo-Tooie and Donkey Kong 64** at full speed: a picture no longer takes
   some of its moving textures and lighting from the next one. The difference is small.
+- **Mahjong Hourouki Classic** (Japan) now has sound at full speed; it was silent from the
+  start. It starts 0.2 seconds later. A savestate made without sound stays silent: reset the
+  game once.
 
 **Which file**
 

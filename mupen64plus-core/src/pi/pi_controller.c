@@ -531,7 +531,10 @@ static void rom_to_rdram_dma(struct pi_controller *pi, const uint8_t *rom,
     * durations leave it, and the main thread then writes through NULL.
     * J.League Tactics Soccer asks once, soon after the start, whether its pak
     * thread has found a Controller Pak. With the short durations it asks before
-    * the thread has looked, and then plays without saves. */
+    * the thread has looked, and then plays without saves.
+    * Mahjong Hourouki Classic registers its sound player before the player's
+    * first event exists. With the short durations the retrace always comes in
+    * between, and the sound thread stops on a null pointer. */
    schedule_pi_dma_end(pi->device_time || (g_dev.sp.stalls && boot_load)
          || g_dev.r4300.special_rom == CARTRIDGE_BUS_TIME, bus_cycles, duration);
 }

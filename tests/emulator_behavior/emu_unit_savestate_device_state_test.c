@@ -265,6 +265,14 @@ static void device_times(void)
     assert(g_dev.ai.dma_end == end && g_dev.ai.remainder == 54321 && g_dev.ai.carry == 1);
     assert(g_dev.ai.fifo[0].address == 0x1000 && g_dev.ai.fifo[1].address == 0x3000);
     free(data);
+
+    /* A frame the session still owes is not the state's. */
+    g_dev.vi.frame_due = 0;
+    data = save(&size);
+    g_dev.vi.frame_due = 1;
+    assert(savestates_load_m64p(data, size));
+    assert(g_dev.vi.frame_due == 0);
+    free(data);
 }
 
 /* Makes a saved state one of an earlier core, which writes the AI chunk

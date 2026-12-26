@@ -13,11 +13,14 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
   minutes of play: in their slowest scenes Mario Kart 64 goes from 15 to 23 a second,
   Dual Heroes from 11 to 21 and Mortal Kombat Mythologies from 20 to 30. Loading is often
   quicker too: Doubutsu no Mori's longest pause drops from five seconds to two. Your
-  computer's processor has more to do for it: up to about a quarter more in half of these
-  games, more in the others, and twice as much or more in 18. The heaviest scene we
-  measured needs a tenth more than before. All the others we measured still need less
-  than that scene did before. The other games run as before, 32 of them because they
-  would stop or run too fast, or because we could not tell.
+  computer's processor has more to do for it: up to about an eighth more in half of these
+  games, more in the others, and twice as much or more in 16. No scene we measured needs
+  more than the heaviest one did before. The other games run as before, 32 of them because
+  they would stop or run too fast, or because we could not tell.
+- **Less work while a game waits**: when a game is done early and only waits for the next
+  picture, the core now skips the waiting. The game itself runs exactly as without it. In 65
+  of the 409 games your computer's processor has at least a twentieth less to do over two
+  minutes, in 39 of them at least a quarter less. N64 speed gains too.
 - **Tom and Jerry in Fists of Furry**: a busy fight no longer hangs the game at full speed
   when you pause it, when a thrown object breaks or when an attack is countered while its
   button is held. A savestate made in the pause that hangs goes on. Fights show about twice

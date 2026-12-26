@@ -217,7 +217,7 @@ void cpu_time_pass(uint64_t pclock);
  * on Count. */
 struct cpu_time_turn
 {
-   uint64_t pclock, instructions;
+   uint64_t pclock, instructions, nullified;
 };
 void cpu_time_turn_begin(void);
 int cpu_time_turn_end(struct cpu_time_turn *turn);

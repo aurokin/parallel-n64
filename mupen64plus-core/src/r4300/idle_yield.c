@@ -1,4 +1,4 @@
-/* Idle skip for the yield-loop form of an idle thread; see idle_yield.h. */
+/* Idle skip for loops that wait; see idle_yield.h. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,16 +26,18 @@ static struct { uint32_t index, word; } stored[IDLE_YIELD_MAX_STORES];
 static unsigned stored_count;
 static int trace_failed;
 
-/* What the probe last learnt about one loop head: the length of its last
+/* What the probe last learnt about a loop head: the length of its last
  * qualifying turn, and a back-off after turns that did not qualify so a loop
- * that never does is not traced on every pass. */
-static struct
+ * that never does is not traced on every pass. By address, so that two loops
+ * in turn do not make each other forget. */
+struct memo
 {
    uint32_t head;
    uint32_t turn;
    unsigned misses;
    unsigned wait;
-} memo;
+};
+static struct memo memos[64];
 
 /* The loop of the last pass, for counting entries. */
 static uint32_t entry_head;
@@ -45,7 +47,7 @@ void idle_yield_init(void)
    const char *env = getenv("PARALLEL_N64_IDLE_YIELD");
    idle_yield_enabled = !(env && *env && strtol(env, NULL, 0) == 0);
    idle_yield_tracing = 0;
-   memset(&memo, 0, sizeof(memo));
+   memset(memos, 0, sizeof(memos));
    memset(&idle_yield_stats, 0, sizeof(idle_yield_stats));
    entry_head = 0;
    idle_yield_disturbed = 1;
@@ -256,11 +258,190 @@ static uint32_t count_left_over(void)
    return cpu_time_driving ? cpu_time_left_over() : count_rest;
 }
 
-static void missed(void)
+static void missed(struct memo *memo)
 {
-   const unsigned shift = memo.misses < 8 ? memo.misses : 8;
-   ++memo.misses;
-   memo.wait = (1u << shift) - 1;
+   const unsigned shift = memo->misses < 8 ? memo->misses : 8;
+   ++memo->misses;
+   memo->wait = (1u << shift) - 1;
+}
+
+/* ---- loops that wait ------------------------------------------------------- */
+
+/* Instructions idle_wait_head() reads, and calls inside one another. */
+#define WAIT_MAX_WORDS 96
+#define WAIT_MAX_CALLS 4
+
+/* The registers an instruction of a loop that waits makes another from, and that
+ * one, as bit masks without r0 and sp. Returns 0 for one such a loop does not
+ * have. */
+static int wait_registers(uint32_t op, uint32_t *reads, uint32_t *writes)
+{
+   const uint32_t rs = UINT32_C(1) << ((op >> 21) & 0x1F), rt = UINT32_C(1) << ((op >> 16) & 0x1F);
+   const uint32_t rd = UINT32_C(1) << ((op >> 11) & 0x1F);
+   const uint32_t ignored = UINT32_C(1) | UINT32_C(1) << 29;
+
+   *reads = *writes = 0;
+   switch (op >> 26)
+   {
+      case 0:
+         switch (op & 0x3F)
+         {
+            case 12: return 0;                                  /* SYSCALL */
+            case 13: break;                                     /* BREAK, behind a test */
+            case 8: break;                                      /* JR */
+            case 9: *writes = rd; break;                        /* JALR: past a branch, or refused by the trace */
+            default: *reads = rs | rt; *writes = rd; break;
+         }
+         break;
+      case 1: case 2: case 4: case 5: case 6: case 7:
+      case 20: case 21: case 22: case 23: break;
+      case 3: *writes = UINT32_C(1) << 31; break;
+      case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15:
+      case 24: case 25:
+      case 32: case 33: case 35: case 36: case 37: case 39: case 55: /* whole loads */
+         *reads = rs; *writes = rt; break;
+      case 43: case 63:                                         /* SW, SD: a register saved */
+         if (((op >> 21) & 0x1F) != 29)
+            return 0;
+         break;
+      default: return 0;
+   }
+   *reads &= ~ignored;
+   *writes &= ~ignored;
+   return 1;
+}
+
+/* Whether a register is made from its own value of the turn before, by way of
+ * others too: from[r] are the values at the head that r has at the end. */
+static int feeds_itself(const uint32_t from[32], uint32_t written)
+{
+   unsigned r, q;
+   for (r = 0; r < 32; ++r)
+   {
+      uint32_t all = from[r], seen = 0;
+      if (!(written >> r & 1))
+         continue;
+      while (all & written & ~seen)
+         for (q = 0; q < 32; ++q)
+            if ((all & written & ~seen) >> q & 1)
+            {
+               seen |= UINT32_C(1) << q;
+               all |= from[q];
+            }
+      if (all >> r & 1)
+         return 1;
+   }
+   return 0;
+}
+
+static int wait_loop_at(uint32_t addr, uint32_t head)
+{
+   uint32_t back[WAIT_MAX_CALLS], from[32], pc = head, written = 0;
+   unsigned calls = 0, words, r;
+
+   for (r = 0; r < 32; ++r)
+      from[r] = UINT32_C(1) << r;
+
+   for (words = 0; words < WAIT_MAX_WORDS; ++words)
+   {
+      const uint32_t *word = probe_word(pc);
+      const int closes = pc == addr && !calls;
+      uint32_t next = pc + 4, op, reads, writes;
+      int k;
+
+      if (!word)
+         return 0;
+      op = *word;
+      if (has_delay_slot(op))
+      {
+         const uint32_t target = (op >> 26) == 2 || (op >> 26) == 3
+            ? ((op & UINT32_C(0x3FFFFFF)) << 2) | ((pc + 4) & UINT32_C(0xF0000000))
+            : pc + 4 + (uint32_t)((int32_t)(int16_t)op * 4);
+         next = pc + 8;
+         if (closes)
+            ;
+         else if ((op >> 26) == 0)
+         {
+            if ((op & 0x3F) == 8)                               /* JR: only back from a call */
+            {
+               if (((op >> 21) & 0x1F) != 31 || !calls)
+                  return 0;
+               next = back[--calls];
+            }
+         }
+         else if ((op >> 26) == 3)
+         {
+            if (calls == WAIT_MAX_CALLS)
+               return 0;
+            back[calls++] = pc + 8;
+            next = target;
+         }
+         else if (target <= pc)                                 /* a loop inside */
+            return 0;
+         else if ((op >> 26) == 2)
+            next = target;
+      }
+      /* The instruction, and then its slot. */
+      for (k = 0; k < (has_delay_slot(op) ? 2 : 1); ++k)
+      {
+         if (k && (!(word = probe_word(pc + 4)) || has_delay_slot(*word)))
+            return 0;
+         if (!wait_registers(*word, &reads, &writes))
+            return 0;
+         if (writes)
+         {
+            uint32_t values = 0;
+            for (r = 0; r < 32; ++r)
+               if (reads >> r & 1)
+                  values |= from[r];
+            for (r = 0; r < 32; ++r)
+               if (writes >> r & 1)
+                  from[r] = values;
+            written |= writes;
+         }
+      }
+      if (closes)
+         return !feeds_itself(from, written);
+      pc = next;
+   }
+   return 0;
+}
+
+uint32_t idle_wait_head(uint32_t addr, uint32_t op)
+{
+   uint32_t head;
+
+   switch (op >> 26)
+   {
+      case 1: if (((op >> 16) & 0x1F) >= 4) return 0;           /* no BLTZAL ... */
+              /* fall through */
+      case 4: case 5: case 6: case 7: case 20: case 21: case 22: case 23:
+         head = addr + 4 + (uint32_t)((int32_t)(int16_t)op * 4);
+         break;
+      case 2:
+         head = ((op & UINT32_C(0x3FFFFFF)) << 2) | ((addr + 4) & UINT32_C(0xF0000000));
+         break;
+      default: return 0;
+   }
+   return addr - head <= 4 * WAIT_MAX_WORDS && wait_loop_at(addr, head) ? head : 0;
+}
+
+/* The instructions a turn may take: no more than idle_wait_head() reads, but
+ * for a yield loop. When the wait is over the trace would otherwise go on with
+ * what the game does next. A loop that waits can be shorter than the four
+ * words of a yield loop, and memory can end behind it. */
+static unsigned turn_limit(uint32_t head)
+{
+   uint32_t word[4];
+   unsigned i;
+   for (i = 0; i < 4; ++i)
+   {
+      const uint32_t *const at = probe_word(head + 4 * i);
+      if (!at)
+         return WAIT_MAX_WORDS;
+      word[i] = *at;
+   }
+   return idle_yield_form(head + 8, word[2], word[3], word[0], word[1]) ? IDLE_YIELD_MAX_STEPS : WAIT_MAX_WORDS;
 }
 
 static int stores_undone(void)
@@ -272,44 +453,50 @@ static int stores_undone(void)
    return 1;
 }
 
-void idle_yield_after_jump(uint32_t head, int (*step)(void))
+int idle_yield_after_jump(uint32_t head, int (*step)(void))
 {
    struct cpu_state before, after;
    struct scheduler queue;
    struct cpu_time_turn model;
+   struct memo *const memo = &memos[(head >> 2) % (sizeof(memos) / sizeof(memos[0]))];
    uint32_t start, now, distance, turn, rest;
    uint64_t parts, turns, passed;
    unsigned shift;
-   unsigned steps;
-   int back = 0;
+   unsigned steps, limit;
+   int back = 0, event;
 
-   if (idle_yield_tracing)
-      return;
+   /* Not at the head when the interrupt check of the J took an event. */
+   if (idle_yield_tracing || PC->addr != head)
+      return 0;
    /* Entries: idle_yield_disturbed is set by every event and exception (and
     * cleared only here and by a trace), so the first pass after one, or into
     * another loop, is an entry. Both happen at the same points with the skip
     * on and off, so the count does not depend on it. */
-   if (idle_yield_disturbed || head != entry_head)
+   event = idle_yield_disturbed;
+   if (event || head != entry_head)
       ++idle_yield_stats.entries;
    idle_yield_disturbed = 0;
    entry_head = head;
 
-   if (!idle_yield_enabled || !quiet_at(head))
-      return;
-   if (memo.head != head)
+   if (!idle_yield_enabled || g_dev.sp.active)
+      return -1;
+   if (!quiet_at(head))
+      return 0;
+   if (memo->head != head)
    {
-      memset(&memo, 0, sizeof(memo));
-      memo.head = head;
+      memset(memo, 0, sizeof(*memo));
+      memo->head = head;
    }
-   if (memo.wait)
-   {
-      --memo.wait;
-      return;
-   }
+   /* An event may change what kept a turn from qualifying, and an engine that
+    * was told -1 has not counted its turns since. */
+   if (event)
+      memo->wait >>= 2;
+   if (memo->wait)
+      return --memo->wait >= 15 ? -1 : 0;
    /* A skip needs the traced turn and at least one more before the event. */
    distance = next_interrupt - g_cp0_regs[CP0_COUNT_REG];
-   if ((int32_t)distance <= 0 || (memo.turn && distance <= 2 * memo.turn))
-      return;
+   if ((int32_t)distance <= 0 || (memo->turn && distance <= 2 * memo->turn))
+      return 0;
 
    start = g_cp0_regs[CP0_COUNT_REG];
    rest = count_left_over();
@@ -322,8 +509,9 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    idle_yield_disturbed = 0;
    ++idle_yield_stats.probes;
 
+   limit = turn_limit(head);
    idle_yield_tracing = 1;
-   for (steps = 0; steps < IDLE_YIELD_MAX_STEPS; ++steps)
+   for (steps = 0; steps < limit; ++steps)
    {
       if (!probe_allows_at(PC->addr) || !step())
          break;
@@ -340,8 +528,8 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    if (!back || !quiet_at(head) || !stores_undone()
          || memcmp(&queue, interrupt_queue(), sizeof(queue)) != 0)
    {
-      missed();
-      return;
+      missed(memo);
+      return 1;
    }
    capture(&after);
    now = g_cp0_regs[CP0_COUNT_REG];
@@ -349,12 +537,12 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    if (memcmp(&before, &after, sizeof(before)) != 0 || turn == 0 || turn >= UINT32_C(0x10000000)
          || (cpu_time_driving && !cpu_time_turn_end(&model)))
    {
-      missed();
-      return;
+      missed(memo);
+      return 1;
    }
    ++idle_yield_stats.qualified;
-   memo.misses = 0;
-   memo.turn = turn;
+   memo->misses = 0;
+   memo->turn = turn;
 
    /* A turn may end with a part of a tick left over: count in those parts,
     * as whole ticks would not add up. */
@@ -367,10 +555,10 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
     * comparisons agree for every Count the skipped turns pass through. */
    distance = next_interrupt - now;
    if (next_interrupt <= now || (int32_t)distance <= 0)
-      return;
+      return 1;
    turns = (((uint64_t)distance << shift) - 1 - rest) / parts;
    if (!turns)
-      return;
+      return 1;
    passed = rest + turns * parts;
    g_cp0_regs[CP0_COUNT_REG] = now + (uint32_t)(passed >> shift);
    if (cpu_time_driving)
@@ -384,4 +572,5 @@ void idle_yield_after_jump(uint32_t head, int (*step)(void))
    ++idle_yield_stats.skips;
    idle_yield_stats.turns += turns;
    idle_yield_stats.count += passed >> shift;
+   return 1;
 }

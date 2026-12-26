@@ -1,6 +1,7 @@
-/* The yield-loop idle skip (r4300/idle_yield.h) is exact: a synthetic idle
- * thread spinning in `for (;;) yield();` gives the same machine with the skip
- * on as with it off (PARALLEL_N64_IDLE_YIELD=0), on every engine.
+/* The idle skip for loops that wait (r4300/idle_yield.h) is exact: a synthetic
+ * idle thread spinning in `for (;;) yield();`, and one that waits for a word
+ * the interrupt handler changes, give the same machine with the skip on as
+ * with it off (PARALLEL_N64_IDLE_YIELD=0), on every engine.
  *
  * yield() is shaped like libultra's osYieldThread: it saves registers to a
  * thread record and a stack frame, links and unlinks the record, disables
@@ -22,6 +23,12 @@
  * under the CPU cost model, where a turn may end inside a tick. yield() is on
  * another page than the loop, as osYieldThread is, so a turn leaves the
  * loop's block and comes back to it.
+ *
+ * The threads that wait have the loops games have: a load, a branch back; the
+ * load in the slot of a branch to itself; the load in a function with a stack
+ * frame; a test that leaves and a J back; the last words of a cartridge. Only
+ * the block JIT skips them. Loops that look alike but count their turns,
+ * store, or read Count must run in full on every engine.
  *
  * What the probe has learnt of a loop is not in the savestate, so a state
  * loaded in the middle must go on the same in the process that made it as in
@@ -52,7 +59,8 @@
 #define STACK_TOP 0x80030000u
 #define RECORDS 0x80010000u  /* event count, then Count, EPC, Cause, Random per event */
 
-enum variant { IDLE, BUSY, READS_COUNT };
+enum variant { IDLE, BUSY, READS_COUNT,
+   WAIT_WORD, WAIT_SLOT, WAIT_CALL, WAIT_JUMP, WAIT_ROM_END, WAIT_COUNTS, WAIT_STORES, WAIT_CLOCK, VARIANTS };
 
 /* What happens at the third event: nothing, or the machine is saved and
  * loaded, going on with what the probe learnt or, as in a new process,
@@ -66,6 +74,7 @@ struct outcome
    uint32_t count;
    uint32_t data[64];
    uint32_t stack[64];
+   uint64_t instructions, nullified;   /* the cost model's totals */
    struct idle_yield_stats stats;
 };
 
@@ -97,8 +106,21 @@ static enum reload reload;
 static unsigned events_seen;
 static int reloaded;
 
+/* A loop of two words at the very end of a cartridge whose size is no
+ * multiple of 4 KiB: what looks for the four of a yield loop there must not
+ * read past it. */
+#define ROM_SIZE 0x1804u
+#define ROM_LOOP (0x90000000u + ROM_SIZE - 8)
+static int loop_in_rom;
+
 static void prepare(void)
 {
+   if (loop_in_rom)
+   {
+      uint32_t *const last = (uint32_t *)(void *)(cpu_harness_cartridge(ROM_SIZE) + ROM_SIZE - 8);
+      last[0] = mips_beq(R0, R0, -1);
+      last[1] = mips_lw(V0, 0, S1);
+   }
    count_per_op = charge->cpo;
    count_shift = charge->shift;
 }
@@ -195,9 +217,76 @@ static void load_thread(uint32_t code, uint32_t yield, uint32_t yield_phys, uint
    cpu_harness_load(yield_phys + 0x200, y.words, y.count);
 }
 
+/* The thread that waits until the handler has counted one more event, then
+ * works for a few instructions (more after each event) and waits again. */
+static void load_waiting_thread(uint32_t code, uint32_t yield, uint32_t yield_phys, enum variant v)
+{
+   struct mips_program loop, f;
+   size_t head, leave = 0, back;
+
+   loop.count = 0;
+   emit(&loop, mips_lui(S1, RECORDS >> 16));
+   emit(&loop, mips_addiu(S2, R0, 0));
+   emit(&loop, mips_addiu(V0, R0, 0));
+   head = loop.count;
+#define BACK_TO_HEAD ((int16_t)((int)head - (int)loop.count - 1))
+   switch (v)
+   {
+      case WAIT_SLOT:
+         emit(&loop, mips_i(0x14, V0, S2, 0xFFFF));   /* BEQL to itself */
+         emit(&loop, mips_lw(V0, 0, S1));
+         break;
+      case WAIT_CALL:
+         emit(&loop, mips_jal(yield + 0x200));
+         emit(&loop, mips_nop());
+         emit(&loop, mips_beq(V0, S2, BACK_TO_HEAD));
+         emit(&loop, mips_nop());
+         break;
+      case WAIT_JUMP:
+         emit(&loop, mips_lui(T0, RECORDS >> 16));
+         emit(&loop, mips_lw(V0, 0, T0));
+         leave = emit(&loop, mips_i(0x15, V0, S2, 0));  /* BNEL: its slot is nullified in every turn that waits */
+         emit(&loop, mips_nop());
+         emit(&loop, mips_j(code + 0x100 + 4 * (uint32_t)head));
+         emit(&loop, mips_nop());
+         loop.words[leave] = mips_i(0x15, V0, S2, (uint16_t)(loop.count - leave - 1));
+         break;
+      default:
+         emit(&loop, mips_lui(T0, RECORDS >> 16));
+         emit(&loop, mips_lw(V0, 0, T0));
+         if (v == WAIT_COUNTS)
+            emit(&loop, mips_addiu(S3, S3, 1));
+         if (v == WAIT_STORES)
+            emit(&loop, mips_sw(V0, 0x800, T0));
+         if (v == WAIT_CLOCK)
+            emit(&loop, mips_mfc0(S3, 9));
+         emit(&loop, mips_beq(V0, S2, BACK_TO_HEAD));
+         emit(&loop, mips_nop());
+   }
+#undef BACK_TO_HEAD
+   emit(&loop, mips_addu(S2, V0, R0));
+   emit(&loop, mips_addu(T1, V0, R0));
+   back = emit(&loop, mips_addiu(T1, T1, -1));
+   emit(&loop, mips_bne(T1, R0, (int16_t)((int)back - (int)loop.count - 1)));
+   emit(&loop, mips_addiu(S0, S0, 3));
+   emit(&loop, mips_j(code + 0x100 + 4 * (uint32_t)head));
+   emit(&loop, mips_nop());
+   cpu_harness_load(CODE_PHYS + 0x100, loop.words, loop.count);
+
+   f.count = 0;
+   emit(&f, mips_addiu(SP, SP, -8));
+   emit(&f, mips_sw(S1, 0, SP));
+   emit(&f, mips_lui(S1, RECORDS >> 16));
+   emit(&f, mips_lw(V0, 0, S1));
+   emit(&f, mips_lw(S1, 0, SP));
+   emit(&f, mips_jr(RA));
+   emit(&f, mips_addiu(SP, SP, 8));
+   cpu_harness_load(yield_phys + 0x200, f.words, f.count);
+}
+
 /* The general exception vector: record the event, move Compare on, return;
  * the EVENTS-th event stops the run. Only k0 and k1 are used. */
-static void load_handler(void)
+static void load_handler(uint32_t period)
 {
    struct mips_program h;
    size_t branch;
@@ -233,7 +322,7 @@ static void load_handler(void)
    emit(&h, mips_sll(K1, K1, 3));
    emit(&h, mips_mfc0(K0, 11));
    emit(&h, mips_addu(K0, K0, K1));
-   emit_li(&h, K1, PERIOD);
+   emit_li(&h, K1, period);
    emit(&h, mips_addu(K0, K0, K1));
    emit(&h, mips_mtc0(K0, 11));
    /* The value the thread wrote to COP0 last, so that reads of registers
@@ -258,8 +347,12 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
    else
       setenv("PARALLEL_N64_IDLE_YIELD", "0", 1);
 
-   load_thread(code, yield, yield_phys, data, v);
-   load_handler();
+   if (v >= WAIT_WORD)
+      load_waiting_thread(code, yield, yield_phys, v);
+   else
+      load_thread(code, yield, yield_phys, data, v);
+   /* The short loops that wait make enough turns in less time. */
+   load_handler(v >= WAIT_WORD ? PERIOD / 4 : PERIOD);
 
    p.count = 0;
    if (mapped)
@@ -294,7 +387,9 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
    emit(&p, mips_mtc0(T0, 11));
    emit_li(&p, T1, 0x8001u);           /* IM7 and IE; EXL, ERL, BEV clear */
    emit(&p, mips_mtc0(T1, 12));
-   emit_li(&p, T0, code + 0x100);
+   emit_li(&p, S1, RECORDS);
+   loop_in_rom = v == WAIT_ROM_END;
+   emit_li(&p, T0, loop_in_rom ? ROM_LOOP : code + 0x100);
    emit(&p, mips_jr(T0));
    emit(&p, mips_nop());
 
@@ -302,6 +397,7 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
    cpu_harness_set_hook(at_event);
    events_seen = fills = 0;
    reloaded = 0;
+   memset(&cpu_time_totals, 0, sizeof(cpu_time_totals));
    if (cpu_harness_run(engine, p.words, p.count, 0x1000) != 1)
       return 0;
 
@@ -316,6 +412,8 @@ static int run(enum cpu_engine engine, int mapped, enum variant v, int skip, str
       out->data[i] = cpu_harness_read_word(data_phys + 4 * i);
       out->stack[i] = cpu_harness_read_word((STACK_TOP & 0x7FFFFF) - 256 + 4 * i);
    }
+   out->instructions = cpu_time_totals.instructions;
+   out->nullified = cpu_time_totals.nullified;
    out->stats = idle_yield_stats;
    return out->records[0] == EVENTS && reloaded == (reload != NO_RELOAD);
 }
@@ -325,6 +423,7 @@ static int same_machine(const struct outcome *a, const struct outcome *b)
    return !memcmp(a->records, b->records, sizeof(a->records))
        && !memcmp(a->gpr, b->gpr, sizeof(a->gpr))
        && a->count == b->count
+       && a->instructions == b->instructions && a->nullified == b->nullified
        && !memcmp(a->data, b->data, sizeof(a->data))
        && !memcmp(a->stack, b->stack, sizeof(a->stack));
 }
@@ -360,20 +459,33 @@ static int form_cases(void)
    return failures;
 }
 
+/* The harness can give the pure interpreter's runs to the block JIT. */
+static int is_block_jit(enum cpu_engine engine)
+{
+   return engine == ENGINE_BLOCK_JIT || (engine == ENGINE_PURE && getenv("CPU_HARNESS_PURE_AS_BLOCK_JIT") != NULL);
+}
+
 /* The skip on against off, and where it applies. */
 static int skip_case(enum cpu_engine engine, int mapped, enum variant v)
 {
-   static const char *const variants[] = { "idle", "busy", "reads-count" };
+   static const char *const variants[VARIANTS] = { "idle", "busy", "reads-count", "waits", "waits, load in the slot",
+      "waits, load in a function", "waits, J back", "waits, last words of the ROM",
+      "waits and counts", "waits and stores", "waits and reads-count" };
    static struct outcome off, on;
-   const int skips = v == IDLE && !charge->bus;
+   /* The bus is only used where the loop and the function share cache lines. */
+   const int skips = (v == IDLE && !charge->bus) || v == WAIT_WORD || v == WAIT_SLOT || v == WAIT_JUMP || v == WAIT_ROM_END
+      || (v == WAIT_CALL && !charge->bus);
+   /* Only a loop that closes in a form of idle_yield.h counts as entered. */
+   const int seen = v <= READS_COUNT || (v <= WAIT_ROM_END && is_block_jit(engine));
    int ok;
 
    reload = NO_RELOAD;
    ok = run(engine, mapped, v, 0, &off) && run(engine, mapped, v, 1, &on);
    ok = ok && same_machine(&off, &on) && off.stats.skips == 0 && off.stats.turns == 0
-      && off.stats.entries > 0 && off.stats.entries == on.stats.entries
-      && (skips ? on.stats.skips > 0 && on.stats.turns > 1000 : on.stats.skips == 0);
-   if (ok && !epcs_vary(&on))
+      && (off.stats.entries > 0) == seen && off.stats.entries == on.stats.entries
+      && (skips && seen ? on.stats.skips > 0 && on.stats.turns > 1000 : on.stats.skips == 0);
+   /* A loop with one branch takes them all there. */
+   if (ok && v < WAIT_WORD && !epcs_vary(&on))
    {
       printf("every event came at the same place: this case proves little\n");
       ok = 0;
@@ -388,19 +500,19 @@ static int skip_case(enum cpu_engine engine, int mapped, enum variant v)
    return ok;
 }
 
-static int reload_case(enum cpu_engine engine, int mapped)
+static int reload_case(enum cpu_engine engine, int mapped, enum variant v)
 {
    static struct outcome here, fresh;
    int ok;
 
    reload = RELOAD_HERE;
-   ok = run(engine, mapped, IDLE, 1, &here);
+   ok = run(engine, mapped, v, 1, &here);
    reload = RELOAD_FRESH;
-   ok = run(engine, mapped, IDLE, 1, &fresh) && ok;
+   ok = run(engine, mapped, v, 1, &fresh) && ok;
    reload = NO_RELOAD;
    ok = ok && same_machine(&here, &fresh);
-   printf("%s %s, %s, %s: a loaded state goes on the same here and in a new process, Count at stop %08x and %08x\n",
-         ok ? "ok  " : "FAIL", cpu_engine_names[engine], charge->name, mapped ? "mapped" : "kseg0",
+   printf("%s %s, %s, %s, %s: a loaded state goes on the same here and in a new process, Count at stop %08x and %08x\n",
+         ok ? "ok  " : "FAIL", cpu_engine_names[engine], charge->name, mapped ? "mapped" : "kseg0", v == IDLE ? "idle" : "waits",
          here.count, fresh.count);
    return ok;
 }
@@ -433,9 +545,14 @@ int main(void)
             continue;
          for (mapped = 0; mapped < (charge->yield == YIELD_PHYS ? 2u : 1u); ++mapped)
          {
-            for (v = IDLE; v <= READS_COUNT; ++v)
+            /* The interpreters run the loops that wait in full, which takes
+             * long and is the same at every charge: once is enough. */
+            const int waits = is_block_jit(engines[e]) || (c == 0 && !mapped);
+            for (v = IDLE; v < (waits ? VARIANTS : WAIT_WORD); ++v)
                failures += !skip_case(engines[e], (int)mapped, (enum variant)v);
-            failures += !reload_case(engines[e], (int)mapped);
+            failures += !reload_case(engines[e], (int)mapped, IDLE);
+            if (waits)
+               failures += !reload_case(engines[e], (int)mapped, WAIT_CALL);
          }
       }
    }

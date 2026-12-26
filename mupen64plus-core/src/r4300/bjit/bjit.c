@@ -58,6 +58,7 @@ struct bjit_block
    uint32_t mapping;                /* exact entry guard, before physical address masking */
    uint32_t count;                  /* instructions, a branch's delay slot included */
    int costed;                      /* the code adds the cost model's cycles itself */
+   int waits;                       /* the head of a loop of idle_yield.h */
    void *code;                      /* host code, or NULL: run by run_threaded */
    struct bjit_block *hash_next;
    struct bjit_block *page_next;    /* the other blocks on this physical page */
@@ -127,6 +128,53 @@ static struct bjit_chain_entry *chain_slot(uint32_t vaddr)
 {
    return &chain_table[(vaddr >> 2) & ((1u << BJIT_CHAIN_BITS) - 1)];
 }
+
+/* The heads of the loops that idle_yield.h may skip, by address, as compiled
+ * branches back to them show. Blocks do not jump to such a block: it goes
+ * through the dispatcher, which tries the skip. When there is nothing to gain
+ * it is offered like any other, until the next event. */
+static uint32_t waiting_heads[64];
+static struct bjit_chain_entry offers[8];
+static unsigned offer_count;
+
+static uint32_t *waiting_head(uint32_t vaddr)
+{
+   return &waiting_heads[(vaddr >> 2) % (sizeof(waiting_heads) / sizeof(waiting_heads[0]))];
+}
+
+static int offers_expired(void)
+{
+   return offer_count && idle_yield_disturbed && !g_dev.sp.active;
+}
+
+/* After an event or an exception, which may have ended what the loop waits for
+ * or made room for a skip. While a time-sliced RSP task runs there is none. */
+static void withdraw_offers(void)
+{
+   if (!offers_expired())
+      return;
+   while (offer_count)
+   {
+      const struct bjit_chain_entry *const offer = &offers[--offer_count];
+      struct bjit_chain_entry *const slot = chain_slot(offer->vaddr);
+      if (slot->code == offer->code)
+      {
+         slot->vaddr = BJIT_CHAIN_EMPTY;
+         slot->code = NULL;
+      }
+   }
+}
+
+static int offered(const struct bjit_block *block)
+{
+   unsigned i;
+   for (i = 0; i < offer_count; ++i)
+      if (offers[i].vaddr == block->vaddr && offers[i].code == block->code)
+         return 1;
+   return 0;
+}
+
+static void note_waiting_head(uint32_t vaddr);
 
 /* ---- decoding ------------------------------------------------------------ */
 #define RS(op) (((op) >> 21) & 31)
@@ -376,14 +424,9 @@ static int decode_branch(uint32_t op, uint32_t addr, struct bjit_insn *insn)
 
 /* The interpreter's idle-loop tests (IS_RELATIVE_IDLE_LOOP and
  * IS_ABSOLUTE_IDLE_LOOP): a branch to itself over a NOP skips Count to the
- * next event. Those branches stay with the interpreter, as does the J that
- * closes a yield loop (idle_yield.h), whose head words are the two at
- * addr - 8 on the same page; `at` points to the branch in the page's source.
- * The interpreter tests the form again when it runs the J. */
-static int is_idle_loop(uint32_t op, uint32_t addr, uint32_t slot, const uint32_t *at)
+ * next event. Those branches stay with the interpreter. */
+static int is_idle_loop(uint32_t op, uint32_t addr, uint32_t slot)
 {
-   if ((addr & 0xFFF) >= 8 && idle_yield_form(addr, op, slot, at[-2], at[-1]))
-      return 1;
    if (slot != 0)
       return 0;
    switch (op >> 26)
@@ -403,6 +446,16 @@ static void set_interp(struct bjit_insn *insn, uint8_t kind, int stores)
    insn->likely = 0;
    insn->link = 0;
    insn->may_store = (uint8_t)stores;
+}
+
+/* The head of the loop of idle_yield.h that the branch closes, or 0. The head
+ * words of a yield loop are the two at addr - 8 on the same page; `at` points
+ * to the branch in the page's source. */
+static uint32_t loop_head(uint32_t op, uint32_t addr, uint32_t slot, const uint32_t *at)
+{
+   if ((addr & 0xFFF) >= 8 && idle_yield_form(addr, op, slot, at[-2], at[-1]))
+      return addr - 8;
+   return idle_wait_head(addr, op);
 }
 
 /* Decodes the block that starts at `vaddr`. It ends after a branch and its
@@ -434,10 +487,13 @@ static unsigned build_plan(uint32_t vaddr, const uint32_t *words, unsigned in_pa
             if ((bjit_config.inline_mask & BJIT_INLINE_BRANCH)
                   && !has_delay_slot(slot_op)
                   && decode_plain(slot_op) != BJ_INTERP_END
-                  && !is_idle_loop(op, insn->addr, slot_op, &words[n])
+                  && !is_idle_loop(op, insn->addr, slot_op)
                   && decode_branch(op, insn->addr, insn))
             {
                struct bjit_insn *slot = &insns[n + 1];
+               const uint32_t head = loop_head(op, insn->addr, slot_op, &words[n]);
+               if (head)
+                  note_waiting_head(head);
                insn->may_store = 0;
                slot->op = slot_op;
                slot->addr = insn->addr + 4;
@@ -833,6 +889,7 @@ static struct bjit_block *compile_block(uint32_t vaddr, uint32_t paddr, uint32_t
          plan_charges(plan, count);
    }
    memcpy(block->insns, plan, count * sizeof(plan[0]));
+   block->waits = *waiting_head(vaddr) == vaddr;
    block->code = NULL;
    if (native)
    {
@@ -867,11 +924,42 @@ static int source_unchanged(const struct bjit_block *block)
  * check their mapping even when source verification is disabled. */
 static void offer_chain(const struct bjit_block *block)
 {
+   if (block->waits && !offered(block))
+      return;
    if (block->code && (bjit_config.inline_mask & BJIT_INLINE_CHAIN))
    {
       chain_slot(block->vaddr)->vaddr = block->vaddr;
       chain_slot(block->vaddr)->code = block->code;
    }
+}
+
+static void offer_waiting(const struct bjit_block *block)
+{
+   if (!block->code)
+      return;
+   if (offer_count == sizeof(offers) / sizeof(offers[0]))
+      return;
+   offers[offer_count].vaddr = block->vaddr;
+   offers[offer_count++].code = block->code;
+   offer_chain(block);
+}
+
+static void note_waiting_head(uint32_t vaddr)
+{
+   struct bjit_block *block;
+   if (*waiting_head(vaddr) == vaddr)
+      return;
+   *waiting_head(vaddr) = vaddr;
+   for (block = hash_table[hash_index(vaddr)]; block; block = block->hash_next)
+      if (block->vaddr == vaddr)
+      {
+         block->waits = 1;
+         if (block->code && chain_slot(vaddr)->code == block->code)
+         {
+            chain_slot(vaddr)->vaddr = BJIT_CHAIN_EMPTY;
+            chain_slot(vaddr)->code = NULL;
+         }
+      }
 }
 
 /* With verify on, host code compares its own source each time it is
@@ -1166,7 +1254,8 @@ static void bjit_branch_tail(uint32_t taken, uint32_t target)
  * finds it, by the chain table. Whatever bjit_execute() checks between two
  * blocks sends the caller back to it: a stop, what `unsettled` stands for (a
  * loaded state is one), another cache mode of kseg0, and a line the model has
- * as uncached. */
+ * as uncached. It comes after an event and after an MTC0, which may let one
+ * in, so the offers of loops that wait may have ended. */
 static void *bjit_next_block(void)
 {
    const struct bjit_chain_entry *next;
@@ -1176,6 +1265,7 @@ static void *bjit_next_block(void)
    if (charging && (((g_cp0_regs[CP0_CONFIG_REG] & 7) != 2) != kseg0_cached
             || (cpu_time_state.fetch.valid && !cpu_time_state.fetch.cached)))
       return NULL;
+   withdraw_offers();
    next = chain_slot(*pc_addr);
    return next->vaddr == *pc_addr ? next->code : NULL;
 }
@@ -1325,6 +1415,7 @@ void bjit_execute(void)
       const uint32_t pc = *pc_addr;
       int cold = pc == cold_next, watched;
       cold_next = NO_ADDRESS;
+      withdraw_offers();
       if (charging)
       {
          const int cached = (g_cp0_regs[CP0_CONFIG_REG] & 7) != 2;
@@ -1356,6 +1447,14 @@ void bjit_execute(void)
          if (cold && *pc_addr == pc + 4 && (*pc_addr & (PAGE_SIZE - 1)))
             cold_next = *pc_addr;
          continue;
+      }
+      if (block->waits && !offered(block))
+      {
+         const int ran = idle_yield_after_jump(pc, bjit_idle_yield_step);
+         if (ran > 0)
+            continue;
+         if (ran < 0)
+            offer_waiting(block);
       }
       exit_request = 0;
       ++bjit_stats.blocks_run;
@@ -1399,6 +1498,8 @@ void bjit_init(void)
    unsettled = 1;
    cold_next = NO_ADDRESS;
    memset(warmth, 0, sizeof(warmth));
+   memset(waiting_heads, 0, sizeof(waiting_heads));
+   offer_count = 0;
    /* The switch, not cpu_time_driving, which power-on sets and which may
     * not have run yet: with this engine selected the two are equal. */
    charging = cpu_time_settings.requested != 0;

@@ -361,7 +361,7 @@ void cpu_time_idle_skip(uint32_t count)
 static struct
 {
    struct cpu_time_state state;
-   uint64_t instructions, bus_accesses;
+   uint64_t instructions, nullified, bus_accesses;
 } turn_start;
 
 static void write_buffer_expire(void);
@@ -371,6 +371,7 @@ void cpu_time_turn_begin(void)
    write_buffer_expire();
    memcpy(&turn_start.state, &cm, offsetof(struct cpu_time_state, pages));
    turn_start.instructions = cpu_time_totals.instructions;
+   turn_start.nullified = cpu_time_totals.nullified;
    turn_start.bus_accesses = cpu_time_totals.bus_accesses;
 }
 
@@ -382,6 +383,7 @@ int cpu_time_turn_end(struct cpu_time_turn *turn)
    write_buffer_expire();
    turn->pclock = cm.now - was->now;
    turn->instructions = cpu_time_totals.instructions - turn_start.instructions;
+   turn->nullified = cpu_time_totals.nullified - turn_start.nullified;
    if (cpu_time_totals.bus_accesses != turn_start.bus_accesses
          || memcmp(&cm.pipe, &was->pipe, sizeof(cm.pipe))
          || cm.fetch.line != was->fetch.line || cm.fetch.valid != was->fetch.valid
@@ -404,6 +406,7 @@ void cpu_time_turns_run(const struct cpu_time_turn *turn, uint64_t turns)
 
    CPU_TIMING_OBSERVE_IDLE_SKIP(turns * turn->pclock / 2);
    cpu_time_totals.instructions += turns * turn->instructions;
+   cpu_time_totals.nullified += turns * turn->nullified;
    cm.now += turns * turn->pclock;
    cm.folded += (cm.now - cm.folded) & ~UINT64_C(1);
    for (i = 0; i < cm.write_pending; ++i)

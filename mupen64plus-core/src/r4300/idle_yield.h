@@ -1,4 +1,5 @@
-/* Idle skip for the yield-loop form of an idle thread.
+/* Idle skip for loops that wait: the yield loop of an idle thread, and loops
+ * that only read until an interrupt changes what they read.
  *
  * A libultra idle thread written as `for (;;) osYieldThread();` spins in
  *
@@ -11,10 +12,19 @@
  * a few hundred instructions that load and store memory, so the branch-to-
  * itself skip (the engines' _IDLE forms) never applies to it.
  *
- * This skip is exact. When an engine's J at H + 8 lands on H, the next turn of
- * the loop runs through the interpreter with its memory accesses traced. It is
- * the turn the engine would run anyway, so nothing is undone when it does not
- * qualify. It qualifies when
+ * Games also wait for the next frame in loops like
+ *
+ *     H:      LUI  v0, ...
+ *     H + 4:  LW   v0, ...(v0)      (sometimes in a function called here)
+ *     H + 8:  BEQ  v0, v1, H
+ *     H + 12: NOP
+ *
+ * idle_wait_head() finds the branches that may close one.
+ *
+ * This skip is exact. With an engine at H, the next turn of the loop runs
+ * through the interpreter with its memory accesses traced. It is the turn the
+ * engine would run anyway, so nothing is undone when it does not qualify. It
+ * qualifies when
  *   - it came back to H within IDLE_YIELD_MAX_STEPS instructions with no
  *     event, exception or interrupt taken and no event queued;
  *   - it read nothing that depends on the time (no MFC0 of Count or Random)
@@ -34,14 +44,17 @@
  * turns that end before next_interrupt; the turn in which the event falls
  * runs on the engine, as it would have without the skip. Interrupt checks
  * inside a skipped turn would all have seen Count below next_interrupt, so
- * none is missed. As it is exact, it makes no
- * difference which turns are traced and which skipped: what the probe
- * remembers of a loop is not in the savestate, and need not be.
+ * none is missed. As it is exact, it makes no difference which turns are
+ * traced and which skipped: what the probe remembers of a loop is not in the
+ * savestate, and need not be.
  *
- * Engines: the pure interpreter and the block JIT (whose J of such a loop goes
- * to the interpreter) trace with the interpreter's step; the cached
- * interpreter gives the J its own instruction (J_YIELD) and traces with its
- * instructions. new_dynarec does not take the skip (nor count the loop's passes). */
+ * Engines: the interpreters give the J of a yield loop its own instruction
+ * (J_YIELD) and trace with their instructions; they run the loops that wait in
+ * full. The block JIT sends the block at the head of either kind through its
+ * dispatcher, which traces with the pure interpreter's step. It lets blocks
+ * jump straight to it again while there is nothing to gain: until the next
+ * event after a -1, and through all wakes of a time-sliced RSP task.
+ * new_dynarec does not take the skip (nor count the loop's passes). */
 #ifndef M64P_R4300_IDLE_YIELD_H
 #define M64P_R4300_IDLE_YIELD_H
 
@@ -81,13 +94,28 @@ static inline int idle_yield_form(uint32_t addr, uint32_t jump, uint32_t slot,
  * translates). */
 int idle_yield_jump_at(uint32_t addr, uint32_t jump);
 
-/* Called by an engine right after it has executed the J of a yield loop
- * (with its delay slot and interrupt check). If PC is at `head`, runs one
- * traced turn with `step` and, when the turn qualifies, moves Count on by
- * whole turns. `step` executes the instruction at PC (a branch with its delay
- * slot) and returns 1, or executes nothing and returns 0 to end the trace.
- * Returns with PC wherever execution has got to. */
-void idle_yield_after_jump(uint32_t head, int (*step)(void));
+/* Where the branch or J `op` at `addr` goes back to, if it may close a loop
+ * that waits, else 0: from the head to the branch, through the functions it
+ * calls, the loop stores nothing but registers on the stack, has no loop
+ * inside, and makes no register from its own value of the turn before, so that
+ * after a few turns each one repeats the last.
+ *
+ * It is a hint. It reads the code in a straight line, past forward branches,
+ * when the block JIT compiles the branch, so it can be wrong both ways. The
+ * trace decides: a wrong yes costs a traced turn now and then, a wrong no
+ * leaves the loop running. */
+uint32_t idle_wait_head(uint32_t addr, uint32_t op);
+
+/* Called by an engine when it is at the head of such a loop: the interpreters
+ * right after the J of a yield loop (with its delay slot and interrupt check),
+ * the block JIT between two blocks. If PC is at `head`, runs one traced turn
+ * with `step` and, when the turn qualifies, moves Count on by whole turns.
+ * `step` executes the instruction at PC (a branch with its delay slot) and
+ * returns 1, or executes nothing and returns 0 to end the trace. Returns with
+ * PC wherever execution has got to: 1 when it ran anything, 0 when the engine
+ * is to run the loop and ask again at its next turn, -1 when there is no use
+ * in asking before the next event. */
+int idle_yield_after_jump(uint32_t head, int (*step)(void));
 
 /* 0 turns the skip off (PARALLEL_N64_IDLE_YIELD=0 at r4300_init). */
 extern int idle_yield_enabled;
@@ -102,12 +130,12 @@ extern int idle_yield_disturbed;
 
 /* Per session (cleared by idle_yield_init), never saved, and read by nothing
  * that emulates: the core logs them at unload. `entries` counts the passes
- * through a yield loop's J that follow an event, an exception or another
- * loop, i.e. the times execution settled into an idle loop; it is counted
- * with the skip on or off, and is the same either way. */
+ * by the head of such a loop that follow an event, an exception or another
+ * loop, i.e. the times execution settled into an idle loop. It is counted
+ * with the skip off too. */
 struct idle_yield_stats
 {
-   uint64_t entries;       /* times a yield loop was entered */
+   uint64_t entries;       /* times such a loop was entered */
    uint64_t probes;        /* turns traced */
    uint64_t qualified;     /* of those, turns that qualified */
    uint64_t skips;         /* times Count moved on */

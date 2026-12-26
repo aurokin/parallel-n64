@@ -1252,9 +1252,9 @@ interpreter, 602 fields):
   Jam 2000 and two baseball games the loop was not read.
 - In 4 the CPU sleeps for the rest of the field at both charges, and nothing changes.
 
-The engines skip a branch to itself and the yield loop (`idle_yield.h`), and none of
-these. A turn of the first eleven leaves everything as it was, so an exact skip is
-possible there, also for the time such loops take at two ticks.
+When this was counted the engines skipped a branch to itself and the yield loop
+(`idle_yield.h`), and none of these. The next amendment skips those whose turns leave
+everything as it was.
 
 Of the 281 titles 137 show no stretch with 5 % more drawings or buffer changes. In 47 of
 them the work rises by a tenth or more in the median stretch. They gain shorter pauses
@@ -1279,3 +1279,71 @@ with three sets of presses: they draw to the end. N64 speed is our model, not a 
 
 **What removes it.** The epoch of decision 6: with the CPU cost model in every mode
 there is no flat charge, and both the default and this table go.
+
+## Amendment (2026-12-26): loops that wait for an interrupt are skipped
+
+A game that is done before the next field often reads one word again and again until an
+interrupt changes it. With the lower charge it does so about twice as often for the same
+time, and each turn costs the host. The block JIT now skips such turns.
+
+**Exact, not recognised.** The skip is the one of the yield loop (`idle_yield.h`): one real
+turn of the loop runs with its memory accesses traced. Only if it read and wrote nothing
+but RDRAM and the MI registers, did not read Count or Random, met no event, and left every
+register, every word and the cost model as they were, does Count move on by whole turns, to
+the last one that ends before the next event. The turn in which the event falls runs as
+always. So the clock, the machine and the pictures are the same with and without the skip,
+and what the probe has learnt is not in the savestate.
+
+**Which loops are tried** is a hint, `idle_wait_head()`, taken when the JIT compiles a
+branch back: no store but to the stack, no loop inside, no register made from its own value
+of the turn before. A wrong hint costs time, never correctness. The JIT sends the head of
+such a loop through its dispatcher, which tries the skip, and lets blocks jump straight to
+it while there is nothing to gain: after several turns that did not qualify, until the next
+event, and while a time-sliced RSP task runs. A trace of such a loop ends after 96
+instructions, so that it does not follow the game when the wait is over. The interpreters
+run these loops in full.
+
+**What stays.** Loops that read Count (two All-Star Baseball games), draw random numbers
+(the idle thread of three wrestling games), pass messages in a circle (two Clay Fighters)
+or poll a device register. The three wrestling games do 27 to 35 % less work all the same:
+their idle loop used to leave the compiled code at every turn.
+
+**Checked**, the lower charge without this change against with it, all the same:
+
+- 36 heavy scenes, 602 fields, at the old charge, the new one and N64 speed: every drawing
+  command, and the whole savestate at field 600 byte for byte.
+- All 409 titles from power-on with random presses, 3,604 fields, at their own charge and at
+  N64 speed: the drawing commands, and the savestates at fields 600, 1500, 2400 and 3600;
+  and 604 fields more from the state of field 2400. The drawing commands also over 7,204
+  fields with other presses, at their own charge. The host's clock stood still, as Doubutsu
+  no Mori reads it through its cartridge.
+- Six of the scenes with a save and a load in every field, as run-ahead does.
+- Five games in RetroArch (Tsumi to Batsu, Harvest Moon 64, J.League Live 64, NBA Jam 2000,
+  WrestleMania 2000), 3,000 fields with presses at full speed and at N64 speed: all 500
+  pictures, one every 60 fields.
+- 18 runs of the CPU fuzz test and 24,000 more random programs, the block JIT against the
+  pure interpreter, at both flat charges and with the cost model.
+- The unit test runs loops of these shapes, and some that must not be skipped, with the skip
+  on and off on each engine and charge, and loads a state in the middle of the wait.
+
+**What it saves**, in host instructions a field without a renderer:
+
+| | Without | With |
+|---|---|---|
+| Battlezone, heaviest scene at the old charge: old charge | 58.6 M | 54.7 M |
+| The same at the new charge | 64.9 M | 54.8 M |
+| Heaviest of the 36 scenes, new charge | 64.9 M | 55.9 M |
+| Scenes at 40 M or more, new charge | 14 | 9 |
+| 36 scenes, new charge over the old one without the skip, median | 1.42 | 1.25 |
+| 281 titles with the new charge from power-on, two minutes, median | 14.4 M | 12.8 M |
+| The same as a ratio to the old charge without the skip, median | 1.24 | 1.13 |
+| Of these at twice the work or more | 18 | 16 |
+| Titles of all 409 at 30 M or more | 28 | 22 |
+
+In these two minutes 49 of the 281 titles save 5 % or more, and 34 a quarter or more. Of
+the 128 whose charge stays it is 16 and 5: Nushi Zuri 64 and Harvest Moon 64 save half. The
+worst of all titles costs 1.3 % more. At N64 speed, in the first minute, 79 of the 409 save
+5 % or more and 38 a quarter or more. With the new charge and the skip no measured scene
+needs more than the heaviest did at the old charge.
+
+**Not verified.** Field times on a real host. new_dynarec does not take the skip.

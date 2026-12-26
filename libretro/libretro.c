@@ -1505,8 +1505,8 @@ void retro_unload_game(void)
              (unsigned long long)rsp_slice_stats.wakes, (unsigned long long)rsp_slice_stats.syncs,
              (unsigned long long)rsp_slice_stats.idle_batches, (unsigned long long)rsp_slice_stats.idle_skipped,
              (unsigned long long)rsp_slice_stats.idle_issued);
-    /* Always, so a session with no yield loop (0) is told apart from a core
-     * or a log without the line. */
+    /* Always, so a session with no loop that waits (0) is told apart from a
+     * core or a log without the line. */
     if (log_cb)
        log_cb(RETRO_LOG_INFO, "Idle yield: entered %llu loops, skipped %llu turns (skip %s; %llu turns traced, "
              "%llu qualified, %llu skips, %llu Count).\n",

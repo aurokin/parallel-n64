@@ -665,6 +665,7 @@ add_executable(emu_unit_savestate_wrap_phase_test
   emu_unit_savestate_wrap_phase_test.c
   support/cpu_time_model_off.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c"
@@ -1768,6 +1769,7 @@ add_test(
 add_executable(emu_unit_savestate_rsp_lock_test
   emu_unit_savestate_rsp_lock_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
@@ -1783,6 +1785,7 @@ add_executable(emu_unit_savestate_vi_state_test
   emu_unit_savestate_vi_state_test.c
   "${EMU_BEHAVIOR_SUPPORT_DIR}/vi_frame_state_model.cpp"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
@@ -1825,6 +1828,7 @@ add_test(NAME emu.unit.poweron_renderer COMMAND emu_unit_poweron_renderer_test)
 add_executable(emu_unit_savestate_renderer_chunks_test
   emu_unit_savestate_renderer_chunks_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
@@ -1839,6 +1843,7 @@ add_test(NAME emu.unit.savestate_renderer_chunks COMMAND emu_unit_savestate_rend
 add_executable(emu_unit_savestate_queue_size_test
   emu_unit_savestate_queue_size_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
@@ -1853,6 +1858,7 @@ add_test(NAME emu.unit.savestate_queue_size COMMAND emu_unit_savestate_queue_siz
 add_executable(emu_unit_savestate_device_state_test
   emu_unit_savestate_device_state_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
@@ -1867,6 +1873,7 @@ add_test(NAME emu.unit.savestate_device_state COMMAND emu_unit_savestate_device_
 add_executable(emu_unit_savestate_early_size_test
   emu_unit_savestate_early_size_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/savestates.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/util.c")
@@ -1904,6 +1911,7 @@ add_executable(emu_unit_rsp_completion_irq_test
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rsp/rsp_state.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_time.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
@@ -1930,6 +1938,7 @@ add_executable(emu_unit_rdp_time_test
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/ri/rdram_bus_machine.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_core.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_time.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/rdp/rdp_depth.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/interrupt.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/main/scheduler.c"
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/mi_controller.c")
@@ -2111,7 +2120,7 @@ if(((CMAKE_SYSTEM_NAME MATCHES "^(Linux|Android)$" AND CPU_HARNESS_HOST)
     ${CPU_HARNESS_CORE}/ri/rdram_detection_hack.c ${CPU_HARNESS_CORE}/ri/rdram_guard.c
     ${CPU_HARNESS_CORE}/ri/rdram_bus.c ${CPU_HARNESS_CORE}/ri/rdram_bus_machine.c
     ${CPU_HARNESS_CORE}/vi/vi_controller.c
-    ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/rdp_time.c ${CPU_HARNESS_CORE}/rdp/fb.c
+    ${CPU_HARNESS_CORE}/rdp/rdp_core.c ${CPU_HARNESS_CORE}/rdp/rdp_time.c ${CPU_HARNESS_CORE}/rdp/rdp_depth.c ${CPU_HARNESS_CORE}/rdp/fb.c
     ${CPU_HARNESS_CORE}/rsp/rsp_core.c ${CPU_HARNESS_CORE}/rsp/rsp_state.c
     ${CPU_HARNESS_CORE}/ai/ai_controller.c
     ${CPU_HARNESS_CORE}/pi/pi_controller.c ${CPU_HARNESS_CORE}/pi/sram.c

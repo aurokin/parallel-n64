@@ -255,6 +255,7 @@ void new_frame(void)
 
 void mupen_main_exit(void)
 {
+   rdp_depth_free();
    /* now begin to shut down */
 #ifdef DBG
    if (g_DebuggerActive)

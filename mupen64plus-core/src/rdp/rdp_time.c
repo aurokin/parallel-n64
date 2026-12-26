@@ -113,10 +113,12 @@ void rdp_time_command(const uint32_t *words)
 {
    struct rdp_time *time = &g_dev.dp.time;
    const unsigned int op = (words[0] >> 24) & 63;
-   uint32_t loaded;
-   const uint32_t cost = rdp_time_command_cost(&time->registers, words, &loaded);
+   uint32_t loaded, cost, read;
+
+   time->registers.depth = rdp_depth_followed();
+   cost = rdp_time_command_cost(&time->registers, words, &loaded);
    /* Lists that come over the XBUS are read from DMEM and leave the bus alone. */
-   const uint32_t read = g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_XBUS_DMEM_DMA ? 0 :
+   read = g_dev.dp.dpc_regs[DPC_STATUS_REG] & DPC_STATUS_XBUS_DMEM_DMA ? 0 :
          rdp_time_triangle_read(&time->registers, words);
 
    /* The exposed sums grow up to twice as fast as the cost. */

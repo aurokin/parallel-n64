@@ -323,6 +323,152 @@ static void the_fixed_part_of_a_line(void)
     }
 }
 
+/* Depth followed at N64 speed (rdp/rdp_depth.h). */
+static struct rdp_depth depth;
+
+#define PRIMITIVE_DEPTH(z, dz) { 0x2e000000u, (z) << 16 | (dz) }
+/* Texture Rectangle over the whole screen, whose depth is the primitive one. */
+static const uint32_t whole_screen[4] = { 0x24000000u | (320u * 4) << 12 | 240 * 4, 0 };
+
+static uint32_t at_depth(struct rdp_time_registers *r, uint32_t z, const uint32_t *words)
+{
+    const uint32_t set[2] = PRIMITIVE_DEPTH(z, 0);
+    cycles(*r, set);
+    return cycles(*r, words);
+}
+
+static struct rdp_time_registers deep_screen(unsigned cycle_type, unsigned read, unsigned z)
+{
+    static const uint32_t depth_image[2] = { 0x3e000000u, DEPTH(0) };
+    struct rdp_time_registers r = screen(cycle_type, read, z);
+    uint32_t loaded;
+    rdp_depth_reset(&depth);
+    r.depth = &depth;
+    r.other_modes[1] |= 4; /* primitive depth */
+    rdp_time_command_cost(&r, depth_image, &loaded);
+    return r;
+}
+
+/* The depth image's own format keeps what it stores, and the order. */
+static void depth_format(void)
+{
+    uint32_t stored, last = 0;
+    for (stored = 0; stored < 0x4000; stored++) {
+        const uint32_t z = rdp_depth_decode(stored);
+        assert(rdp_depth_encode(z) == stored && z < 0x40000 && (!stored || z > last));
+        last = z;
+    }
+    assert(last == 0x3ffff);
+}
+
+/* Full screens that pass the depth test against the same that fail it, and
+ * lines that fail, on a console (sm64-lightning, revision e1e6ebfb,
+ * docs/optimization-notes.md, "RDPLAB results"). */
+static void failing_pixels(void)
+{
+    static const struct { unsigned cycle_type, read; double share; } measured[] = { { 0, 0, .48 }, { 0, 1, .59 }, { 1, 1, .71 } };
+    static const uint32_t narrow[4] = { 0x24000000u | (16u * 4) << 12 | 40 * 4, (8u * 4) << 12 | 8 * 4 };
+    static const uint32_t wide[4] = { 0x24000000u | (40u * 4) << 12 | 16 * 4, (8u * 4) << 12 | 8 * 4 };
+    struct rdp_time_registers r;
+    double line;
+    for (unsigned i = 0; i < sizeof measured / sizeof measured[0]; i++) {
+        double pass, fail;
+        r = deep_screen(measured[i].cycle_type, measured[i].read, 3);
+        pass = at_depth(&r, 0x1000, whole_screen);
+        fail = at_depth(&r, 0x2000, whole_screen);
+        assert(fabs(fail / pass - measured[i].share) < .01);
+        assert(at_depth(&r, 0x0800, whole_screen) == pass);
+    }
+    r = deep_screen(0, 1, 3);
+    at_depth(&r, 0x1000, whole_screen);
+    line = ((double)at_depth(&r, 0x2000, narrow) - at_depth(&r, 0x2000, wide)) / 24;
+    assert(fabs(line - 44) < 2.5);
+}
+
+/* Which pixels fail: those behind what was drawn before, in the picture that
+ * was drawn there, and not those of the surface itself. */
+static void what_the_depth_image_holds(void)
+{
+    static const uint32_t left_half[4] = { 0x24000000u | (160u * 4) << 12 | 240 * 4, 0 };
+    static const uint32_t to_depth[2] = { 0x3f000000u | 2u << 19 | 319, DEPTH(0) };
+    static const uint32_t to_color[2] = { 0x3f000000u | 2u << 19 | 319, 0x100000u };
+    static const uint32_t far_away[2] = { 0x37000000u, 0xfffcfffcu };
+    static const uint32_t clear[2] = { 0x36000000u | (319u * 4) << 12 | (239u * 4), 0 };
+    static const uint32_t other_image[2] = { 0x3e000000u, 0x280000u };
+    struct rdp_time_registers r = deep_screen(0, 0, 3), decal;
+    const uint32_t pass = at_depth(&r, 0x1000, whole_screen), fail = at_depth(&r, 0x2000, whole_screen);
+    uint32_t loaded, modes;
+
+    r = deep_screen(0, 0, 3);
+    at_depth(&r, 0x1000, left_half);
+    {
+        const uint32_t half = at_depth(&r, 0x2000, whole_screen);
+        assert(half > (pass + fail) / 2 * 97 / 100 && half < (pass + fail) / 2 * 108 / 100);
+    }
+    /* Fill clears the depth image through the colour image's registers. */
+    at_depth(&r, 0x1000, whole_screen);
+    modes = r.other_modes[0];
+    rdp_time_command_cost(&r, to_depth, &loaded);
+    rdp_time_command_cost(&r, far_away, &loaded);
+    r.other_modes[0] = 0x2f000000u | 3u << 20;
+    rdp_time_command_cost(&r, clear, &loaded);
+    r.other_modes[0] = modes;
+    rdp_time_command_cost(&r, to_color, &loaded);
+    assert(at_depth(&r, 0x2000, whole_screen) == pass);
+    assert(at_depth(&r, 0x3000, whole_screen) == fail);
+    /* Nothing is known of another image. */
+    rdp_time_command_cost(&r, other_image, &loaded);
+    assert(at_depth(&r, 0x3000, whole_screen) == pass);
+    /* Without the update the image keeps what it held. */
+    r = deep_screen(0, 0, 1);
+    at_depth(&r, 0x1000, whole_screen);
+    assert(depth.cell[10][10] == RDP_DEPTH_FAR);
+    /* A decal passes on the surface it lies on and nowhere else. */
+    r = deep_screen(0, 0, 3);
+    at_depth(&r, 0x1000, whole_screen);
+    decal = r;
+    decal.other_modes[1] |= 3u << 10;
+    assert(at_depth(&decal, 0x1000, whole_screen) == pass);
+    assert(at_depth(&decal, 0x0800, whole_screen) == fail);
+    /* Beside and below what is followed every pixel passes, and nothing is written. */
+    r.scissor[1] = 0xfffu << 12 | 0xfffu;
+    {
+        static const uint32_t huge[4] = { 0x24000000u | 0xfffu << 12 | 0xfffu, 0 };
+        at_depth(&r, 0x0100, huge);
+        at_depth(&r, 0x3000, huge);
+    }
+}
+
+/* A triangle's depth runs across it: the same one again passes nowhere behind
+ * itself, and one that starts nearer and ends further away fails in part. */
+static void triangle_depth(void)
+{
+    struct rdp_time_registers r = deep_screen(0, 0, 3);
+    uint32_t flat[12] = { /* the left lower half of 256x256 from (0, 0), depth 0x10000 of 0x40000 */
+        0x09800000u | 240 * 4, 240u * 4 << 16, 0, 0, 0, 0, 0, 1u << 16, 0x10000u << 13, 0, 0, 0
+    };
+    uint32_t behind[12], through[12], first, hidden, part;
+
+    r.other_modes[1] &= ~4u;
+    memcpy(behind, flat, sizeof flat);
+    behind[8] = 0x18000u << 13;
+    memcpy(through, flat, sizeof flat);
+    through[8] = 0x0c000u << 13;  /* level with the other at the 120th pixel */
+    through[9] = 0x4000u / 120 << 13;
+    first = cycles(r, flat);
+    hidden = cycles(r, behind);
+    part = cycles(r, through);
+    assert(hidden < first * 60 / 100 && hidden > first * 40 / 100);
+    assert(part > hidden * 105 / 100 && part < first * 98 / 100);
+
+    /* A slope passes in front of its own neighbours. */
+    r = deep_screen(0, 0, 3);
+    r.other_modes[1] &= ~4u;
+    first = cycles(r, through);
+    through[8] -= 1u << 13;
+    assert(cycles(r, through) == first);
+}
+
 static void loads(void)
 {
     struct rdp_time_registers r = screen(0, 0, 0);
@@ -958,8 +1104,32 @@ static void title_floor(void)
     ROM_PARAMS.rdp_field_floor = 0;
 }
 
+/* Full speed follows no depth and holds no memory for it, also in the titles
+ * whose drawing takes time there; N64 speed does from the first command on. */
+static void depth_only_at_n64_speed(void)
+{
+    static const uint32_t command[2] = { 0x3e000000u, DEPTH(0) };
+    for (unsigned n64 = 0; n64 < 2; n64++) {
+        reset();
+        g_dev.sp.timeslice = n64;
+        rdp_time_command(command);
+        assert(!g_dev.dp.time.registers.depth == !n64);
+        assert(!rdp_depth_followed() == !n64);
+    }
+    rdp_depth_followed()->cell[3][3] = 5;
+    poweron_rdp(&g_dev.dp);
+    assert(rdp_depth_followed()->cell[3][3] == RDP_DEPTH_FAR);
+    rdp_depth_free();
+    g_dev.sp.timeslice = 0;
+}
+
 int main(void)
 {
+    depth_format();
+    failing_pixels();
+    what_the_depth_image_holds();
+    triangle_depth();
+    depth_only_at_n64_speed();
     rectangles_take_what_a_console_takes();
     geometry();
     narrow_lines();

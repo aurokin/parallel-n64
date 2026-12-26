@@ -49,7 +49,7 @@ trailer reading is bounded by the state's size, so this is safe.
    length, then the payload. A reader skips chunks it does not know, or does
    not know the version of, by their length. Currently `PRCP`, `PRMC`, `PRPI`,
    `PRSI`, `PRVT`, `PRAI`, `PRPL` and `PRSP`, then `PRTS` with the RSP time slice,
-   `PRRG` and `PRTL` when ParaLLEl-RDP is the renderer, `PRAT` with the accurate-timing option, `PRDT` with RDP time,
+   `PRRG` and `PRTL` when ParaLLEl-RDP is the renderer, `PRAT` with the accurate-timing option, `PRDT` with RDP time, `PRDZ` with that and the RSP time slice,
    then, when ParaLLEl-RDP is the renderer, `PRVI`, `PRDC` and `PRHR`, then `PRCT`
    while the CPU cost model is on, `PRRB` with that or the RSP time slice, `PRTP`
    with a cartridge in the Transfer Pak, `PRDD` with a 64DD disk, and last `PRIQ`.
@@ -721,3 +721,15 @@ second `u64` and the first `u32` of version 2 if it is the CPU that takes the bu
 a short access at a time. An older version loads with what it lacks zero: the
 work in progress then ends when it did, in version 2 unless the RSP takes the bus. A state without the chunk loads with no work in progress. A core
 with RDP time off skips it and delivers a queued DP event at its Count.
+
+## `PRDZ` version 1: roughly what the depth image holds
+
+Written at N64 speed, after `PRDT`: which pixels fail the depth test changes how
+long a drawing takes ([RDP_TIME.md](RDP_TIME.md), "Pixels that fail the depth
+test"). 23,068 bytes, `"PRDZ"`, version 1, payload length 23,056, all
+little-endian. Four `u32`: the address of the depth image the rest is of, the
+last Set Fill Color, and the Z and the delta Z of the last Set Primitive Depth.
+Then 144 rows of 80 `u16`, one for every 8 pixels of 4 lines: 14 bits, as the RDP
+writes a depth, 0x3fff for far away or not known. A state without the chunk, or
+with one that this core does not know, loads with nothing in the depth image:
+every pixel passes until the game clears it, which it does for the next picture.

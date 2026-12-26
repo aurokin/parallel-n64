@@ -1,12 +1,13 @@
 # RDP time
 
-> **Not in a release.** This branch changes three prices of the model: what a CPU
+> **Not in a release.** This branch changes these prices of the model: what a CPU
 > access to an open row costs the drawing, how long a CPU access holds drawing
-> with depth up, and the lines of a triangle above the scissor. With them the slow
-> scenes we compared with a console come close to it, but the fast ones run further
-> ahead of it than before. Something else takes too little time there, and it is not
-> known what. The tables below say of each price whether it is measured, inferred or
-> a **guess**; for the fixed part of a line in 2-cycle mode no console figure was found.
+> with depth up, the lines of a triangle above the scissor, a line with depth and
+> no colour read, and pixels that fail the depth test. With them the slow scenes we
+> compared with a console come close to it, but the fast ones run further ahead of
+> it than before. Something else takes too little time there, and it is not known
+> what. The tables below say of each price whether it is measured, inferred or a
+> **guess**; for the fixed part of a line in 2-cycle mode no console figure was found.
 
 How long the RDP takes to finish a command list, as the machine sees it. The
 model is `mupen64plus-core/src/rdp/rdp_time.h`; the decision is
@@ -44,6 +45,8 @@ a measurement on a console.
 |------|-------|-------|
 | 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and whether the colour and the depth image share an RDRAM bank | 1.05 to 4.76 cycles, 32 entries, less a line's cost over 320 pixels | **Measured.** The average times with the VI off of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less a cycle a line. The unit test holds the model to them within 0.5% |
 | A line of a primitive | 14 cycles, 8 more with colour read, 25 with depth compare, 27 with depth update; 52 with depth compared and updated and no colour read | The parts are **fitted** to 22 console timings in Accu64, below. The 52 is **measured**, by the rectangles of [sm64-lightning](https://github.com/lulebo/sm64-lightning)'s lab ROM; the parts would add up to 66. The same in 2-cycle mode and for 32-bit images is a **guess**: all of them are in 1-cycle mode at 16 bits |
+| A pixel that fails the depth test | with colour read 0.59 (1-cycle) and 0.71 (2-cycle) of one that is compared and updated, without it 0.48 (1-cycle) | **Measured** by sm64-lightning's lab ROM, each image in a bank of its own. **Guesses**: 2-cycle mode without colour read, 2.05 cycles, as a pixel without depth; and with both images in one bank the same share, or without colour read the same time |
+| A line of which every pixel fails | 44 cycles with colour read, otherwise as a drawn one | **Measured** there in 1-cycle mode. In 2-cycle mode a **guess** |
 | A primitive in atomic mode | 35 cycles after its last span | Programming Manual 12.2: 30 to 40 null cycles. The middle is a **guess**; not measured |
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
 | Any other command | 1 cycle | n64brew, RDP commands |
@@ -179,6 +182,48 @@ it from being a correction of the games:
   does not explain what is missing, and no console figure says what its lines cost.
 - The measured errors point both ways. The kinds that are too cheap are rare in those
   games, and the kind that was too dear makes them faster still.
+
+## Pixels that fail the depth test
+
+A pixel behind what is there already costs about half to two thirds of one that is
+drawn, and in many scenes a third to a half of the compared pixels are such. Which ones
+fail stands in the depth image, and that is with the renderer: on the GPU, late, and not
+the same with every driver. So the model keeps a coarse picture of it for itself
+(`mupen64plus-core/src/rdp/rdp_depth.h`): one depth for every 8 pixels of 4 lines, from
+the command words alone and in integers. The same input gives the same time on every
+host, and it is in the savestate ([`PRDZ`](SAVESTATE_FORMAT.md)).
+
+A drawing's depth in the middle of such a cell is compared with the cell's, and all its
+pixels in the cell pass or fail together. It may lie behind by what the surface itself
+changes over a pixel, or a surface would hide its own neighbour's edge. Decal mode
+passes within that distance on either side. A cell takes a new depth if the drawing
+covers half of it. Fill into the depth image clears it.
+
+It does not know the depth that the CPU or the RSP writes, or what is drawn into the
+depth image in another mode than Fill; and it has one depth image at a time, so a game
+that changes to another and back starts from nothing. Nothing known counts as far away,
+and there every pixel passes, as all did before.
+
+How close it comes, against [Angrylion](https://github.com/ata4/angrylion-rdp-plus)
+drawing the same commands (2026-12-26, no console in this): share of the compared
+pixels that fail, and what the difference is worth in points of the scene's drawing time.
+
+| Scenes | Exact | Model | Difference in drawing time |
+|---|---|---|---|
+| 15 of sm64-lightning's bench ROM | 4 to 55% | 3 to 54% | 0.0 to -0.6 points |
+| Body Harvest, figure / bubble | 47 / 38% | 46 / 38% | -0.2 / 0.0 |
+| Perfect Dark, flight | 51% | 50% | -0.2; single pictures up to -1.6 |
+| Majora's Mask, night | 35% | 37% | +0.1 |
+| Diddy Kong Racing, both races | 17 / 29% | 18 / 29% | 0.0 |
+| Beetle Adventure Racing, five races | 11 to 23% | 14 to 25% | +0.1 to +0.2 |
+| Conker's Bad Fur Day, two scenes | 11 / 18% | 12 / 19% | +0.1 / +0.2 |
+| Banjo-Kazooie, concert / title | 6 / 10% | 9 / 11% | +0.3 / +0.1 |
+
+It misses most in small opaque drawings, where the edge of a surface runs through a cell,
+and finds too many in decals, whose tolerance is a pixel's change and not a cell's.
+
+It is kept at N64 speed only. At full speed there is no such picture and no memory for
+it, also for the titles whose drawing takes time there.
 
 ## The RSP on the bus
 
@@ -436,9 +481,9 @@ title's whole drawing time over 31 titles, before the rates of 2026-12-23.
    loads 3,080 lines by Load Tile (3). With two named files a console misses the
    next field there; the model needs 7% more to do so, and with empty files it
    may take at most 10% more.
-2. **Rejected pixels**: up to -35% if every one were charged as rejected. The
-   rate is measured; what is missing is which pixels are rejected, which the
-   machine side does not know.
+2. **Failing pixels** in 2-cycle mode without colour read, with the depth image in
+   the colour's bank, with depth only compared, and into a 32-bit image. The lab ROM
+   that gave the other rates would do.
 3. **Fill at other widths, Copy, and Load Tile by lines.** Measure Fill at widths of
    4 to 160 pixels.
 4. **What the RSP's DMA costs the drawing** in the modes Accu64's test 1162 does
@@ -544,9 +589,8 @@ branch). How much longer a picture took, against its distance from the console
 
 ## What it leaves out
 
-- **Rejected pixels.** Every pixel is taken to pass the depth test. A rejected
-  one costs 44% to 96% as much, by mode, but which are rejected is known only on the
-  GPU. Scenes with much hidden overdraw are charged too much.
+- **The exact depth image.** Which pixels fail the depth test comes from a coarse
+  picture of it, above.
 - **What the RDP takes from the RSP and the VI**, and without the CPU cost model
   what it and the CPU take from each other. Scenes that depend on this are charged
   too little.

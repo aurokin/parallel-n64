@@ -338,6 +338,16 @@ static size_t rdp_time_chunk_size(void)
    return g_dev.dp.device_time ? 12u + RDP_TIME_SAVE_SIZE : 0;
 }
 
+/* "PRDZ": roughly what the depth image holds (rdp/rdp_depth.h), written at
+ * N64 speed, after "PRDT". */
+static const char rdp_depth_chunk_magic[4] = { 'P', 'R', 'D', 'Z' };
+#define RDP_DEPTH_CHUNK_VERSION 1u
+
+static size_t rdp_depth_chunk_size(void)
+{
+   return g_dev.dp.device_time && g_dev.sp.timeslice ? 12u + RDP_DEPTH_SAVE_SIZE : 0;
+}
+
 /* "PRMC": the master clock and each pending event's master time, written in
  * every state after "PRCP". The queue section before the trailers keeps
  * listing the events in order as (type, Count). */
@@ -386,7 +396,7 @@ static int all_zero(const unsigned char *p, size_t n)
  * (tag, version, payload length, payload): "PRCP", "PRMC", "PRPI", "PRSI",
  * "PRVT", "PRAI", "PRPL", "PRSP", then "PRTS" with the RSP time slice on, "PRRG"
  * and "PRTL" when the renderer provides them, "PRAT" with the accurate-timing option on, "PRDT" with RDP device time on,
- * then "PRVI", "PRDC" and "PRHR"
+ * "PRDZ" with it and the RSP time slice on, then "PRVI", "PRDC" and "PRHR"
  * when the renderer provides them. Returns the
  * offset, from the queue section at `queue`, of its end (where PRDP would be). */
 static size_t queue_section_end(const unsigned char *queue, size_t remaining)
@@ -534,7 +544,7 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       size_t full = savestates_get_m64p_size();
       size_t qlen = EVENT_QUEUE_SAVE_SIZE + rdp_trailer_size() + SAVESTATE_PI_CHUNK_SIZE +
          SAVESTATE_DEVICE_CHUNKS_SIZE + RSP_TRAILER_SIZE +
-         slice_chunk_size() + live_rdp_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + vi_chunk_size() + dp_chunk_size() +
+         slice_chunk_size() + live_rdp_chunk_size() + accurate_chunk_size() + rdp_time_chunk_size() + rdp_depth_chunk_size() + vi_chunk_size() + dp_chunk_size() +
          hidden_chunk_size() + CPU_CHUNK_SIZE + SAVESTATE_IRQ_CHUNK_SIZE + CLOCK_CHUNK_SIZE +
          cpu_time_chunk_size() + rdram_bus_chunk_size() + transferpak_chunk_size() + dd_chunk_size();
       if (!data || full == 0 || qlen > full || size < full - qlen + 4)
@@ -1084,6 +1094,10 @@ int savestates_load_m64p(const unsigned char *data, size_t size)
       else if (second)
          memcpy(padded, second, RDP_TIME_SAVE_SIZE_2);
       rdp_time_load_state(&g_dev.dp.time, master_clock_now(), first || second ? padded : work);
+      if (rdp_depth_followed())
+         rdp_depth_load(rdp_depth_followed(), chunks > remaining ? NULL :
+               find_chunk(curr + chunks, remaining - chunks, rdp_depth_chunk_magic,
+                  RDP_DEPTH_CHUNK_VERSION, RDP_DEPTH_SAVE_SIZE));
    }
    else
       /* Made with drawing in progress, for a session where drawing takes no
@@ -1181,6 +1195,17 @@ static int fill_rdp_time(unsigned char *payload, size_t size)
 {
    (void)size;
    rdp_time_save(&g_dev.dp.time, payload);
+   return 1;
+}
+
+static int fill_rdp_depth(unsigned char *payload, size_t size)
+{
+   const struct rdp_depth *depth = rdp_depth_followed();
+
+   (void)size;
+   if (!depth) /* out of memory */
+      return 0;
+   rdp_depth_save(depth, payload);
    return 1;
 }
 
@@ -1640,6 +1665,9 @@ static int savestates_write_m64p(savestate_writer *writer)
 
    if (g_dev.dp.device_time &&
          !write_chunk(writer, rdp_time_chunk_magic, RDP_TIME_CHUNK_VERSION, RDP_TIME_SAVE_SIZE, fill_rdp_time))
+      return 0;
+   if (rdp_depth_chunk_size() &&
+         !write_chunk(writer, rdp_depth_chunk_magic, RDP_DEPTH_CHUNK_VERSION, RDP_DEPTH_SAVE_SIZE, fill_rdp_depth))
       return 0;
 
    if (savestate_vi_state_get)

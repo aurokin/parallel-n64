@@ -280,6 +280,57 @@ static void earlier_drawing_time_versions(void)
     g_dev.dp.device_time = 0;
 }
 
+/* What the depth image holds goes with a state made at N64 speed. A state
+ * without it, which cores up to 0.4.0 and full speed make, loads as an image of
+ * which nothing is known, never as what the session had. */
+static void followed_depth(void)
+{
+    struct rdp_depth *depth, was;
+    unsigned char *data, *chunk;
+    size_t size;
+
+    g_dev.dp.device_time = 1;
+    g_dev.sp.timeslice = 1;
+    depth = rdp_depth_followed();
+    rdp_depth_reset(depth);
+    depth->image = 0x240000;
+    depth->fill = 0xfffcfffcu;
+    depth->primitive[0] = 0x1234;
+    depth->primitive[1] = 0x56;
+    for (unsigned row = 0; row < RDP_DEPTH_ROWS; ++row)
+        for (unsigned column = 0; column < RDP_DEPTH_COLUMNS; ++column)
+            depth->cell[row][column] = (uint16_t)((row * 977 + column * 31) & RDP_DEPTH_FAR);
+    was = *depth;
+    data = save(&size);
+    memset(depth, 0x11, sizeof(*depth));
+    assert(savestates_load_m64p(data, size));
+    assert(memcmp(depth, &was, sizeof(was)) == 0);
+
+    for (chunk = data; memcmp(chunk, "PRDZ", 4); ++chunk)
+        assert(chunk < data + size - 12 - RDP_DEPTH_SAVE_SIZE);
+    /* A damaged one holds no depth that the image could not. */
+    memset(chunk + 12, 0xff, RDP_DEPTH_SAVE_SIZE);
+    assert(savestates_load_m64p(data, size));
+    assert(depth->image == 0xffffff && depth->primitive[0] == 0x7fff && depth->primitive[1] == 0xffff);
+    assert(depth->cell[0][0] == RDP_DEPTH_FAR);
+
+    memmove(chunk, chunk + 12 + RDP_DEPTH_SAVE_SIZE, (size_t)(data + size - (chunk + 12 + RDP_DEPTH_SAVE_SIZE)));
+    *depth = was;
+    assert(savestates_load_m64p(data, size - 12 - RDP_DEPTH_SAVE_SIZE));
+    rdp_depth_reset(&was);
+    assert(memcmp(depth, &was, sizeof(was)) == 0);
+    free(data);
+    rdp_depth_free();
+    g_dev.sp.timeslice = 0;
+
+    /* Full speed writes none, with drawing that takes time or without. */
+    data = save(&size);
+    for (chunk = data; chunk + 4 <= data + size; ++chunk)
+        assert(memcmp(chunk, "PRDZ", 4) != 0);
+    free(data);
+    g_dev.dp.device_time = 0;
+}
+
 /* Two command lists held back by a frozen RDP: START and END are the second
  * one's, and the first one's end has no register of its own. */
 static void held_command_lists(void)
@@ -678,6 +729,7 @@ int main(void)
     sram_is_not_in_a_state();
     drawing_in_progress();
     earlier_drawing_time_versions();
+    followed_depth();
     paks();
     cached_load();
     held_command_lists();

@@ -88,6 +88,7 @@ SOURCES_C += \
 	$(CORE_DIR)/src/vi/vi_controller.c \
 	$(CORE_DIR)/src/rdp/rdp_core.c \
 	$(CORE_DIR)/src/rdp/rdp_time.c \
+	$(CORE_DIR)/src/rdp/rdp_depth.c \
 	$(CORE_DIR)/src/rdp/fb.c \
 	$(CORE_DIR)/src/rsp/rsp_core.c \
 	$(CORE_DIR)/src/rsp/rsp_state.c \

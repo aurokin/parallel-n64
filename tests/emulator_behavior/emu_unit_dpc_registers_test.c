@@ -32,6 +32,7 @@ void do_SP_Task(struct rsp_core *sp) { (void)sp; ++tasks; }
 void poweron_fb(struct fb *fb) { (void)fb; }
 void rdp_time_count(struct rdp_core *core) { (void)core; }
 int rdp_time_finished(struct rdp_core *core) { (void)core; return 1; }
+struct rdp_depth *rdp_depth_followed(void) { return 0; }
 
 /* The graphics task's minimum time (emu_unit_rsp_completion_irq_test.c) stays off. */
 rom_params ROM_PARAMS;

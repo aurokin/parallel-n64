@@ -16,6 +16,7 @@
 #include "r4300/r4300.h"
 #include "r4300/r4300_core.h"
 #include "r4300/exception.h"
+#include "r4300/interrupt.h"
 #include "r4300/idle_yield.h"
 #include "r4300/cpu_time_model.h"
 #include "ri/rdram_bus.h"
@@ -39,6 +40,7 @@
 #include "si/pif.h"
 #include "libretro_memory.h"
 #include "pak_choice.h"
+#include "ahead_saves.h"
 #include "core_options.h"
 #include "core_options_log.h"
 #include "core_version.h"
@@ -1439,6 +1441,15 @@ bool retro_load_game(const struct retro_game_info *game)
    }
    memset(&rsp_slice_stats, 0, sizeof(rsp_slice_stats));
    attach_renderer_state(true);
+   {
+      /* Not the 64DD disk: 70 MB is too much to compare in every frame. */
+      const struct save_region saves[] = {
+         { &saved_memory, sizeof(saved_memory) - sizeof(saved_memory.disk) },
+         { gb_save, sizeof(gb_save) },
+         { &save_writes, sizeof(save_writes) },
+      };
+      ahead_saves_start(saves, sizeof(saves) / sizeof(*saves));
+   }
    content_loaded = true;
 
    return true;
@@ -1478,6 +1489,7 @@ void retro_unload_game(void)
 
     close_images();
     remove_gb_cartridge();
+    ahead_saves_start(NULL, 0);
     emu_initialized = false;
     content_loaded = false;
     if (rdram_guard_enabled() && log_cb)
@@ -1692,6 +1704,24 @@ size_t retro_serialize_size (void)
     return savestates_get_m64p_size();
 }
 
+#ifndef RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT
+/* Not in the bundled libretro.h yet. */
+#define RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT (72 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#endif
+
+/* Whether the frontend saves and loads this state on its own, to run frames
+ * again, and not for the player. */
+static bool state_for_going_back(void)
+{
+    enum { RUNAHEAD_SAME_INSTANCE = 1, ROLLBACK_NETPLAY = 3, FAST_SAVESTATES = 4 };
+    int context = 0, enabled = 0;
+
+    if (environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context))
+       return context >= RUNAHEAD_SAME_INSTANCE && context <= ROLLBACK_NETPLAY;
+    /* Frontends from before that call. */
+    return environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && (enabled & FAST_SAVESTATES);
+}
+
 bool retro_serialize(void *data, size_t size)
 {
     size_t required_size;
@@ -1712,6 +1742,8 @@ bool retro_serialize(void *data, size_t size)
           game_controller_look(&g_dev.si.pif.controllers[port]);
 
        saved = savestates_save_m64p(data, size);
+       if (saved && state_for_going_back())
+          ahead_saves_keep(master_clock_now());
 #if defined(HAVE_PARALLEL)
        parallel_save_timing_note(PARALLEL_SAVE_TIMING_SAVE_CALL, started);
 #endif
@@ -1736,6 +1768,8 @@ bool retro_unserialize(const void * data, size_t size)
     if (!savestates_load_m64p(data, size))
        return false;
 #endif
+    if (state_for_going_back())
+       ahead_saves_back(master_clock_now());
     audio_state_loaded_libretro();
     audio_record('L', 0, 0, NULL, 0);
     pak_choice_state_loaded(g_dev.si.pif.controllers);

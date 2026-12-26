@@ -243,6 +243,14 @@ target_include_directories(emu_unit_pak_choice_test PRIVATE
 target_compile_features(emu_unit_pak_choice_test PRIVATE c_std_99)
 add_test(NAME emu.unit.pak_choice COMMAND emu_unit_pak_choice_test)
 
+add_executable(emu_unit_ahead_saves_test
+  emu_unit_ahead_saves_test.c
+  "${CMAKE_SOURCE_DIR}/libretro/ahead_saves.c"
+)
+target_include_directories(emu_unit_ahead_saves_test PRIVATE "${CMAKE_SOURCE_DIR}/libretro")
+target_compile_features(emu_unit_ahead_saves_test PRIVATE c_std_99)
+add_test(NAME emu.unit.ahead_saves COMMAND emu_unit_ahead_saves_test)
+
 add_executable(emu_unit_transfer_pak_test
   emu_unit_transfer_pak_test.c
   "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/transferpak.c"

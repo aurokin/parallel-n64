@@ -55,6 +55,21 @@ that still have one. The 409-title results come from the automatic sweep. It cal
 a title "frozen" when its last pictures are all the same, which a menu waiting for
 a button also is: look at each one before naming it.
 
+Then compare the sweep of the candidate's own core with the last release's, once at full
+speed and once at N64 speed:
+
+```sh
+python3 tools/sweep/check_changes.py RESULTS/new --reference RESULTS/last-release \
+  --causes causes.tsv --sheets RESULTS/changed
+```
+
+Publish only when it exits 0 at both speeds. 1 means that a changed game has no line in
+`causes.tsv` yet: look at both pictures and name the commit and the run that shows it.
+2 means that something was not compared, such as a game that did not run. A line holds for
+the two cores it was written for, so a new candidate needs its own. Keep the release's
+records, saves included: they are the reference for the next one.
+[tools/sweep/README.md](../tools/sweep/README.md#games-that-changed) has the details.
+
 `NOTES.md`, `INSTALL.md` and the README say what was tested on each platform.
 Update all three when that changes.
 

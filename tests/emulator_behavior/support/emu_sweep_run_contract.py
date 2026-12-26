@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 from pathlib import Path
 import contextlib
 import sys
@@ -13,6 +14,7 @@ import zipfile
 
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tools/sweep"))
+import check_changes  # noqa: E402
 import check_pictures  # noqa: E402
 import check_progress  # noqa: E402
 import report  # noqa: E402
@@ -227,6 +229,17 @@ class SweepRun(unittest.TestCase):
         self.assertEqual(check(candidate, "--reference", waiting)[0], 0)
         self.assertEqual(check(going, "--reference", candidate)[0], 0)
         self.assertEqual(check(candidate, "--reference", self.root / "none")[0], 2)
+        # A stopped game whose retry left no record: the run moved aside is no result, and the game is not fine either.
+        retried = self.root / "retried"
+        shutil.copytree(candidate, retried)
+        for run_dir in list((retried / "runs").iterdir()):
+            run_dir.rename(run_dir.with_name(f"{run_dir.name}.previous-1"))
+            shutil.copytree(next((going / "runs").glob(run_dir.name)), run_dir)
+        self.assertEqual(check(retried, "--reference", going)[0], 0)
+        (run_dir / "record.json").unlink()
+        status, output = check(retried, "--reference", going)
+        self.assertEqual(status, 2)
+        self.assertIn(f"unfinished run: {run_dir}", output)
         # A pause in the middle counts too, if it is seconds longer than the reference's.
         paused, loading = self.root / "paused", self.root / "loading"
         for directory, longest in ((paused, 876), (loading, 700)):
@@ -291,6 +304,122 @@ class SweepRun(unittest.TestCase):
         status, output = check(silent, "--reference", going)
         self.assertEqual(status, 2)
         self.assertIn("no picture count: Alpha (USA).z64: pass", output)
+
+    def test_a_changed_game_stays_open_until_its_cause_is_named(self):
+        def check(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
+                return check_changes.main([str(a) for a in argv]), out.getvalue()
+
+        def edited(name, *, count=2000, longest=60, moved=(), **fields):
+            """`before` as another core might have run it; every verdict in it stays `pass`."""
+            shutil.copytree(before, self.root / name)
+            for path in (self.root / name).glob("runs/*/record.json"):
+                record = json.loads(path.read_text())
+                record["pictures"].update(count=count, longest=longest)
+                for capture in record["captures"]:
+                    if capture["frame"] in moved:
+                        capture["sha256"] = "0" * 64
+                path.write_text(json.dumps({**record, **fields}))
+            return self.root / name
+
+        before = self.out
+        plan = {"log": "Pictures: 2000 new in 4800 fields, the last at field 4798; at most 60 fields between two.\n"}
+        self.assertEqual(self.sweep(plan=plan)[0], 0)
+        self.assertEqual({r["verdict"] for r in self.records().values()}, {"pass"})
+        self.assertTrue(all("end_savefile_sha256" in r for r in self.records().values()))
+        self.assertEqual(check(before, "--reference", before)[0], 0)
+        picture = edited("picture", moved=(30, 40))
+        for run_dir, words in ((edited("few", count=2001), r"changed: Alpha \(USA\).z64 \w{12}: 2000 -> 2001 pictures"),
+                               (picture, r"changed: Alpha \(USA\).z64 \w{12}: 2 of 4 captures \(frame 30, 40\)"),
+                               (edited("many", count=2100), r"look first: Alpha \(USA\).z64 \w{12}: 2000 -> 2100 pictures"),
+                               (edited("save", end_savefile_sha256="0" * 64), r"changed: Alpha \(USA\).z64 \w{12}: save file")):
+            status, output = check(run_dir, "--reference", before)
+            self.assertEqual(status, 1)
+            self.assertRegex(output, words)
+
+        # A line closes the one change it was written for, and has to say what both pictures show.
+        causes, sheets = self.root / "causes.tsv", self.root / "sheets"
+        lines = [f"{name}\t{change}\t0123abc\trun of its parent\tnames missing in the player list\n" for name, change
+                 in re.findall(r"^changed: (.*) (\w{12}): ", check(picture, "--reference", before)[1], re.M)]
+        self.assertEqual(len(lines), 2)
+        causes.write_text(lines[0])
+        status, output = check(picture, "--reference", before, "--causes", causes, "--sheets", sheets)
+        self.assertEqual(status, 1)
+        self.assertIn("closed: Alpha (USA).z64", output)
+        self.assertEqual([p.name[:13] for p in sheets.iterdir()], ["Beta (Europe)"])
+        causes.write_text("".join(lines))
+        self.assertEqual(check(picture, "--reference", before, "--causes", causes)[0], 0)
+        for other in (edited("crash", moved=(30, 40), verdict="crash"),
+                      edited("rebuilt", moved=(30, 40), core_sha256="1" * 64)):
+            status, output = check(other, "--reference", before, "--causes", causes)
+            self.assertEqual(status, 1, output)
+            self.assertIn("2 without a cause", output)
+            self.assertIn("unused line: Alpha (USA).z64", output)
+        for bad in (lines[0].replace("names missing in the player list", ""), lines[0].replace("0123abc", "better"),
+                    lines[0] * 2):
+            causes.write_text(bad)
+            self.assertEqual(check(picture, "--reference", before, "--causes", causes)[0], 2)
+
+        # At N64 speed captures and small count changes are timing; 5 %, a longer still picture or the save are not.
+        timed = {"options": {"effective": None, "requested": {"parallel-n64-accurate-timing": "enabled"}}}
+        slow = edited("slow", longest=205, **timed)
+        for name, fields, status, words in (
+                ("timing", {"count": 2099, "longest": 304, "moved": (30, 40)}, 0, "0 changed"),
+                ("count", {"count": 1900, "longest": 205}, 1, "2000 -> 1900 pictures"),
+                ("still", {"longest": 363}, 1, "still for 205 -> 363 fields"),
+                ("chip", {"longest": 205, "end_savefile_sha256": "0" * 64}, 1, "save file")):
+            result, output = check(edited(name, **fields, **timed), "--reference", slow)
+            self.assertEqual(result, status, output)
+            self.assertIn(words, output)
+        # A game that draws into the buffer on screen counts no pictures: there the captures decide after all.
+        uncounted = edited("uncounted", count=0, **timed)
+        self.assertEqual(check(uncounted, "--reference", uncounted)[0], 0)
+        status, output = check(edited("redrawn", count=0, moved=(30,), **timed), "--reference", uncounted)
+        self.assertEqual(status, 1)
+        self.assertIn("1 of 4 captures (frame 30)", output)
+
+        # Runs that cannot be compared are not runs without a change.
+        self.assertEqual(check(slow, "--reference", before)[0], 2)
+        self.assertEqual(check(before, "--reference", self.root / "none")[0], 2)
+        # A game the sweep lost is no clean result either, unless only a part was meant to run.
+        lost = edited("lost")
+        beta = next(p.parent for p in lost.glob("runs/*/record.json")
+                    if "Beta" in json.loads(p.read_text())["rom"]["name"])
+        shutil.rmtree(beta)
+        status, output = check(lost, "--reference", before)
+        self.assertEqual(status, 2)
+        self.assertIn("not in this run: Beta (Europe).zip", output)
+        status, output = check(lost, "--reference", before, "--part")
+        self.assertEqual(status, 0, output)
+        self.assertIn("left out: Beta (Europe).zip", output)
+        # A retry that left no record: the run that was moved aside does not stand in for it, with --part neither.
+        shutil.copytree(before / "runs" / beta.name, beta.with_name(f"{beta.name}.previous-1"))
+        status, output = check(lost, "--reference", before, "--part")
+        self.assertEqual(status, 2)
+        self.assertIn(f"unfinished run: {beta}", output)
+        # Nor do another core's runs, or those of another configuration, in the same directory.
+        shutil.rmtree(beta.with_name(f"{beta.name}.previous-1"))
+        for name in ("core_sha256", "config_hash"):
+            record = json.loads((before / "runs" / beta.name / "record.json").read_text())
+            beta.mkdir(exist_ok=True)
+            (beta / "record.json").write_text(json.dumps({**record, name: "1" * 64}))
+            status, output = check(lost, "--reference", before)
+            self.assertEqual(status, 2)
+            self.assertIn(f"more than one {name}", output)
+        # A save without a hash was not compared, and a harness error says nothing about the core.
+        old = edited("old")
+        for path in old.glob("runs/*/record.json"):
+            record = json.loads(path.read_text())
+            del record["end_savefile_sha256"]
+            path.write_text(json.dumps(record))
+        status, output = check(before, "--reference", old)
+        self.assertEqual(status, 2)
+        self.assertIn("save not compared: Alpha (USA).z64", output)
+        self.assertEqual(check(before, "--reference", old, "--no-saves")[0], 0)
+        failed = edited("failed", verdict="error")
+        status, output = check(failed, "--reference", failed)
+        self.assertEqual(status, 2)
+        self.assertIn("harness error: Alpha (USA).z64", output)
 
     def test_rerun_skips_complete_runs_and_restarts_incomplete_ones(self):
         self.assertEqual(self.sweep()[0], 0)

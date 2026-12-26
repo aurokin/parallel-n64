@@ -186,6 +186,44 @@ with either core is listed as `cannot tell`; look at its captures.
 On December 24 this found Nintama Rantarou 64 stopped at N64 speed from field
 2,359, where the core before it went on.
 
+### Games that changed
+
+A `pass` says that a game ran on, not that it shows what it showed before. On
+December 25 Waialae Country Club passed with the names missing in its player list.
+[`check_changes.py`](check_changes.py) compares a sweep with the last release's and
+exits 1 until every changed game has a line that names its cause:
+
+```sh
+python3 tools/sweep/check_changes.py RESULTS/new --reference RESULTS/release \
+  --causes causes.tsv --sheets RESULTS/changed
+```
+
+At full speed any other capture, picture count, verdict or save is a change. At N64
+speed (`parallel-n64-accurate-timing`) a change in timing moves every capture, so only
+the verdict, the save, a picture count that moved by 5 % and a longest still picture
+that lasts 100 fields more count. Games over one of those two limits are listed first, as
+`look first`. Of 409 titles at full speed, 0.4.0 changed 57 against 0.3.0 and 9 of them
+are `look first`, Waialae among them; at N64 speed, where 0.4.0 also changed the CPU's
+timing, it is 168.
+
+A line in the causes file closes one change. Its five fields are separated by tabs: the
+ROM's file name, the digest the check prints beside it, the commit, the run that shows
+the commit to be the cause, and what both pictures show, for example `names missing in
+the player list`. The digest covers both cores and both results, so another build or
+another result needs a new line. One commit may close many games, but each needs its own
+look. `--sheets` writes both runs of every open game one above the other.
+
+The check exits 2 when it cannot vouch for a game: one that only one of the two sweeps
+ran, an unfinished run or retry, no picture count, a harness error, or a record without
+the save's hash. `--part` allows games left out on purpose and lists them; `--no-saves`
+accepts records from before `run.py` kept that hash. A directory with two cores or two
+configurations is refused, because runs of one would hide lost runs of the other: use
+one `--out` per core and speed.
+
+A game that draws into the buffer on screen counts no pictures. Its captures decide at
+N64 speed too. A change that moves every picture by a field, as 0.4.0's presentation
+did, marks every game at full speed; align the captures first.
+
 ## Input
 
 [`patterns/default.json`](patterns/default.json) runs 4800 frames, with a

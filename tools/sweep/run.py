@@ -405,6 +405,7 @@ def run_one(rom: Path, identity: dict[str, Any], run_dir: Path, pattern: dict[st
         **result,
         "frames_planned": pattern["frames"], "frames_reached": record["frames_run"],
         "captures": observation["captures"], "pictures": observation["pictures"],
+        "end_savefile_sha256": record["end_savefile_sha256"],
         "exit_class": observation["exit_class"], "error": observation["error"], "log_flags": record["log_flags"],
         "orphans": record["orphans"],
         "rom": {"name": rom.name, "path": str(rom), "member": identity["member"], "size": identity["size"]},

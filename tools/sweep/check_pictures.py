@@ -12,8 +12,8 @@ stand still and writes their paths, so that only those need a reference run. The
 second reports those whose reference run went on to the end or for LONGER_FIELDS
 more, or paused for LONGER_FIELDS less.
 Exit status: 0 when no game stopped, 1 when one did, 2 when nothing could be
-compared, a run has no picture count (it ended before the core logged one) or a
-game that stands still has no reference run.
+compared, a run has no picture count (it ended before the core logged one) or left
+no record at all, or a game that stands still has no reference run.
 """
 
 from __future__ import annotations
@@ -29,11 +29,23 @@ from verdicts import STILL_FIELDS
 LONGER_FIELDS = 180  # a pause this much longer, or an end this much earlier, is not loading time
 
 
+def records(directory: Path) -> list[dict[str, Any]]:
+    """Every record of a sweep, without the runs that run.py --retry moved aside: they are not its result."""
+    found = [(path.parent.name, json.loads(path.read_text()))
+             for path in sorted((directory / "runs").glob("*/record.json"))]
+    return [record for name, record in found if record["key"] == name]
+
+
+def unfinished(directory: Path) -> list[str]:
+    """Runs that were started, or moved aside by run.py for another try, and left no record."""
+    keys = {path.name.partition(".")[0] for path in (directory / "runs").glob("*") if path.is_dir()}
+    return sorted(key for key in keys if not (directory / "runs" / key / "record.json").is_file())
+
+
 def runs(directory: Path) -> dict[tuple[str, str], dict[str, Any]]:
     """The latest run of every (ROM, input)."""
     latest: dict[tuple[str, str], dict[str, Any]] = {}
-    for path in sorted((directory / "runs").glob("*/record.json")):
-        record = json.loads(path.read_text())
+    for record in records(directory):
         key = (record["rom_sha256"], record["input_hash"])
         if key not in latest or latest[key]["ended"] < record["ended"]:
             latest[key] = record
@@ -111,14 +123,17 @@ def main(argv: list[str] | None = None) -> int:
         print(line)
     for record in sorted(uncounted, key=lambda record: record["rom"]["name"]):
         print(f"no picture count: {record['rom']['name']}: {record['verdict']}")
+    lost = [f"unfinished run: {directory / 'runs' / key}"
+            for directory in (args.run, args.reference) if directory for key in unfinished(directory)]
+    print("".join(f"{line}\n" for line in lost), end="")
     if args.roms_out:
         args.roms_out.write_text("".join(f"{record['rom']['path']}\n" for record in still.values()))
     print(f"[pictures] {len(candidate)} runs, {len(still)} stand still"
           + (f", {stopped} stopped, {missing} without a reference" if args.reference else "")
-          + f", {unseen} without a picture, {len(uncounted)} without a count")
+          + f", {unseen} without a picture, {len(uncounted)} without a count, {len(lost)} unfinished")
     if stopped:
         return 1
-    return 0 if candidate and not missing and not uncounted else 2
+    return 0 if candidate and not missing and not uncounted and not lost else 2
 
 
 if __name__ == "__main__":

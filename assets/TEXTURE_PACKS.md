@@ -65,6 +65,10 @@ its own rights.
   Rice checksum64 + formatsize + selector, or Jabo MD5, counted in separate
   namespaces. Rice and Jabo do not hide each other; at draw time Rice wins
   before Jabo is tried, so cross-lane competition cannot be diagnosed this way.
+- A texture is looked up at the size of its tile. A flat picture whose tile is
+  one texel larger than the part that shows is then looked up at that part's
+  size too, so a pack may hold it under either
+  ([ADR-0006](../docs/adr/0006-replacement-identity.md)).
 - `PARALLEL_RDP_HIRES_CACHE_PATH` overrides game scoping. It loads only the
   named `.phrb`, `.hts` or `.htc` file, or the sorted top-level `*.phrb` files in the
   named directory (without any, its `*.hts` files, then its `*.htc` files). Any other path, including an extension-less file, logs

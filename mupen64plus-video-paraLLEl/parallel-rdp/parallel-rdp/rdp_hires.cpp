@@ -179,10 +179,8 @@ static uint32_t scan_rdram_ci_max_index(
 static uint64_t compute_gliden64_compat_checksum64(
 	detail::HiresCI4PaletteKeys ci4_keys,
 	const uint8_t *cpu_rdram, size_t rdram_size,
-	uint32_t rdram_load_addr,
 	const TileMeta &meta,
-	const TileSize &tile_size,
-	const detail::HiresLoadTileSource &source,
+	const detail::HiresCompatView &view,
 	const uint8_t *tlut_shadow,
 	bool tlut_shadow_valid,
 	uint32_t &palette_entries)
@@ -191,12 +189,9 @@ static uint64_t compute_gliden64_compat_checksum64(
 	if (!cpu_rdram || rdram_size == 0)
 		return 0;
 
-	detail::HiresCompatView view;
-	if (!detail::compute_hires_compat_view(meta, tile_size, rdram_load_addr, source, view))
-		return 0;
 	const uint32_t tile_width = view.width, tile_height = view.height;
 	const uint32_t bpl = view.row_stride;
-	rdram_load_addr = view.address;
+	const uint32_t rdram_load_addr = view.address;
 
 	// GlideN64 uses the tile descriptor's size (meta.size), not SetTextureImage's size.
 	// For IA textures, SetTextureImage.size may be 16bpp while tile.size is 8bpp.
@@ -346,6 +341,9 @@ bool HiresReplacement::attach(const ReplacementProvider *provider)
 	hires_descriptor_native_checksum_generic_fallback_resolutions = 0;
 	hires_descriptor_compat_resolutions = 0;
 	for (auto &memo : hires_strong_memo)
+		memo = {};
+	hires_strong_read_memo = {};
+	for (auto &memo : hires_rect_read_memo)
 		memo = {};
 	hires_strong_draw_hits = 0;
 	hires_compat_draw_time_hits = 0;
@@ -721,11 +719,13 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     r.wait_ms_total, r.wait_ms_max, (unsigned long long)r.reduced,
 	     (unsigned long long)r.enlarged);
 	uint64_t strong_computations = 0, strong_memo_hits = 0;
-	for (const auto &memo : hires_strong_memo)
-	{
+	const auto add_strong = [&](const detail::HiresStrongHashMemo &memo) {
 		strong_computations += memo.computations;
 		strong_memo_hits += memo.hits;
-	}
+	};
+	for (const auto &memo : hires_strong_memo)
+		add_strong(memo);
+	add_strong(hires_strong_read_memo);
 	LOGI("Hi-res strong-hash summary%s: draw_hits=%llu computations=%llu memo_hits=%llu.\n",
 	     label, static_cast<unsigned long long>(hires_strong_draw_hits),
 	     static_cast<unsigned long long>(strong_computations), static_cast<unsigned long long>(strong_memo_hits));
@@ -770,7 +770,8 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     "compat_lookups_unkeyed=%llu compat_lookups_after_miss=%llu compat_lookups_rekey=%llu "
 	     "compat_rekey_confirmed=%llu compat_gate_skipped_misses=%llu compat_ci_live_palette_textures=%llu "
 	     "repoint_origin_adoptions=%llu source_layout_retires=%llu compat_wildcard_hits=%llu stale_palette_retires=%llu "
-	     "picture_draws=%llu texrect_filtered_placements=%llu.\n",
+	     "picture_draws=%llu texrect_filtered_placements=%llu compat_read_size_lookups=%llu compat_read_size_hits=%llu "
+	     "compat_read_size_known_misses=%llu.\n",
 	     label, u(c.alpha_kill_draws),
 	     u(provider_stats.jabo_intensity_alpha_textures), u(c.ci8_as_ci4_hits), u(c.formatsize_mismatch_drops),
 	     u(c.view_exceeds_key_draws), u(c.stale_binding_drops), u(c.overlap_binding_drops),
@@ -780,7 +781,8 @@ void HiresReplacement::emit_hires_summary(const char *label, bool include_duplic
 	     u(c.compat_lookups_unkeyed), u(c.compat_lookups_after_miss), u(c.compat_lookups_rekey),
 	     u(c.compat_rekey_confirmed), u(c.compat_gate_skipped_misses), u(provider_stats.compat_ci_live_palette_textures),
 	     u(c.repoint_origin_adoptions), u(c.source_layout_retires), u(c.compat_wildcard_hits), u(c.stale_palette_retires),
-	     u(c.picture_draws), u(c.texrect_filtered_placements));
+	     u(c.picture_draws), u(c.texrect_filtered_placements), u(c.compat_read_size_lookups), u(c.compat_read_size_hits),
+	     u(c.compat_read_size_known_misses));
 	if (hires_jabo_lane_enabled)
 		LOGI("Hi-res Jabo summary%s: entries=%u hits=%llu misses=%llu md5=%llu memo_hits=%llu.\n",
 		     label,
@@ -1106,6 +1108,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 			const detail::HiresLoadTileSource source = load_tile_source(load);
 			hires_rdram_load_addr[tile & (Limits::MaxNumTiles - 1)] = info.tex_addr;
 			hires_load_tile_source[tile & (Limits::MaxNumTiles - 1)] = source;
+			hires_rect_read_memo[tile & (Limits::MaxNumTiles - 1)] = {};
 			for (unsigned alias = 0; alias < Limits::MaxNumTiles; alias++)
 			{
 				if (alias == (tile & (Limits::MaxNumTiles - 1)))
@@ -1114,6 +1117,7 @@ void HiresReplacement::tmem_load(unsigned tile, const LoadTileInfo &info, uint32
 				{
 					hires_rdram_load_addr[alias] = info.tex_addr;
 					hires_load_tile_source[alias] = source;
+					hires_rect_read_memo[alias] = {};
 				}
 			}
 		}
@@ -1291,8 +1295,49 @@ HiresReplacement::PictureImage HiresReplacement::picture_image(const detail::Hir
 	return image;
 }
 
+// The packages' keys for one view of a tile's load, in GLideN64's order: the Rice
+// key, a record that names only a part of it, then the strong hash.
+// Jabo packages key by MD5 instead; try them only after the Rice key misses.
+bool HiresReplacement::resolve_hires_draw_key(const TileMeta &meta, const detail::HiresCompatView &view,
+                                              uint64_t checksum64, bool tlut_ia16, detail::HiresStrongHashMemo &strong_memo,
+                                              HiresDrawKey &key)
+{
+	key = {};
+	key.checksum64 = checksum64;
+	const uint16_t formatsize = formatsize_key(meta.fmt, meta.size);
+	const auto resolve = [&](uint64_t candidate) {
+		return replacement_provider->resolve_upload_candidate(
+			formatsize, uint32_t(meta.fmt), uint32_t(meta.size), meta.offset, meta.stride,
+			0, 0, uint32_t(candidate), uint32_t(candidate >> 32), 0, &key.resolution);
+	};
+	const auto resolve_wildcard = [&](uint64_t candidate) {
+		const bool found = replacement_provider->resolve_wildcard_candidate(candidate, formatsize, &key.resolution);
+		rule_counters.compat_wildcard_hits += found;
+		return found;
+	};
+	if ((checksum64 != 0 && resolve(checksum64)) || resolve_wildcard(checksum64))
+		return true;
+
+	size_t texture_bytes = 0;
+	if (detail::pack_hires_strong_source(cpu_rdram, rdram_size, view, meta.fmt, meta.size,
+	                                     tlut_shadow_valid ? tlut_shadow : nullptr, meta.palette,
+	                                     hires_strong_scratch, texture_bytes))
+	{
+		const uint64_t strong = strong_memo.resolve(checksum64, hires_strong_scratch, texture_bytes);
+		key.strong = resolve(strong) || resolve_wildcard(strong);
+		if (key.strong)
+		{
+			key.checksum64 = strong;
+			return true;
+		}
+	}
+	key.jabo = hires_jabo_lane_enabled &&
+	    resolve_hires_jabo_draw_candidate(meta, view, checksum64, tlut_ia16, &key.resolution, &key.jabo_source_hash);
+	return key.jabo;
+}
+
 HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizationFlags raster_flags,
-                                                const DepthBlendState &depth_blend)
+                                                const DepthBlendState &depth_blend, const detail::HiresRectRead &rect_read)
 {
 	const bool uses_texel0 = (raster_flags & RASTERIZATION_USES_TEXEL0_BIT) != 0;
 	const bool uses_texel1 = (raster_flags & RASTERIZATION_USES_TEXEL1_BIT) != 0 ||
@@ -1362,6 +1407,10 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 	// at draw time using the masked rendering view. LoadTile retains its source
 	// crop/stride; LoadBlock keeps the existing TMEM-line/DXT convention.
 	bool compat_gate_skipped_miss = false;
+	// The part of each sampled tile this draw reads, where a texture rectangle
+	// reads all but the last row or column of it (rdp_hires_rect_read.hpp).
+	detail::HiresCompatView read_views[2];
+	bool read_view_valid[2] = {};
 	for (unsigned slot = 0; slot < 2; slot++)
 	{
 		if (!sampled_slots[slot])
@@ -1378,6 +1427,9 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		    hires_rdram_load_addr[resolve_tile] != 0 &&
 		    detail::compute_hires_compat_view(resolve_meta, resolve_size,
 		        hires_rdram_load_addr[resolve_tile], hires_load_tile_source[resolve_tile], compat_view);
+		read_view_valid[slot] = compat_view_valid && replacement_provider &&
+		    detail::hires_rect_read_view(rect_read, resolve_meta, resolve_size, compat_view, read_views[slot]);
+		const auto &read_view = read_views[slot];
 		auto &binding = replacement_tiles[resolve_tile];
 		if (binding.hit && detail::hires_source_binding_must_retire(
 		        binding.source_layout_binding, compat_view_valid, compat_view))
@@ -1419,9 +1471,7 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 			                      compat_view.row_stride);
 			uint32_t compat_palette_entries = 0;
 			const uint64_t compat_checksum64 = compute_gliden64_compat_checksum64(
-				ci4_palette_keys(), cpu_rdram, rdram_size,
-				hires_rdram_load_addr[resolve_tile],
-				resolve_meta, resolve_size, hires_load_tile_source[resolve_tile],
+				ci4_palette_keys(), cpu_rdram, rdram_size, resolve_meta, compat_view,
 				tlut_shadow, tlut_shadow_valid,
 				compat_palette_entries);
 			if (!replacement_provider)
@@ -1444,6 +1494,19 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 				rule_counters.compat_rekey_confirmed++;
 				continue;
 			}
+			// This load is already bound at the size the rectangle reads.
+			auto &read_memo = hires_rect_read_memo[resolve_tile];
+			const uint16_t compat_formatsize = formatsize_key(resolve_meta.fmt, resolve_meta.size);
+			const bool read_known = read_view_valid[slot] &&
+			    read_memo.matches(compat_checksum64, compat_formatsize, compat_view, read_view);
+			if (read_known && read_memo.found() && prior_state.hit && prior_state.keyed_to_read &&
+			    prior_state.jabo_source_hash == 0 &&
+			    prior_state.key_w == read_view.width && prior_state.key_h == read_view.height)
+			{
+				rule_counters.compat_rekey_confirmed++;
+				continue;
+			}
+
 			if (prior_state.hit)
 			{
 				rule_counters.compat_lookups_rekey++;
@@ -1463,50 +1526,29 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 				hires_compat_draw_time_ci_attempts++;
 
 			{
-				const uint16_t compat_formatsize = formatsize_key(resolve_meta.fmt, resolve_meta.size);
-				const uint32_t compat_low32 = uint32_t(compat_checksum64 & 0xffffffffu);
-				const uint32_t compat_palette_crc = uint32_t(compat_checksum64 >> 32u);
-				ReplacementResolution compat_resolution = {};
-				bool compat_hit = compat_checksum64 != 0 && replacement_provider->resolve_upload_candidate(
-					compat_formatsize,
-					uint32_t(resolve_meta.fmt), uint32_t(resolve_meta.size),
-					resolve_meta.offset, resolve_meta.stride,
-					0, 0, compat_low32, compat_palette_crc, 0, &compat_resolution);
-				const auto resolve_wildcard = [&](uint64_t key) {
-					const bool found = replacement_provider->resolve_wildcard_candidate(
-						key, compat_formatsize, &compat_resolution);
-					rule_counters.compat_wildcard_hits += found;
-					return found;
-				};
-				compat_hit = compat_hit || resolve_wildcard(compat_checksum64);
-				// GLideN64 tries StrongCRC32 only after the Rice source-view miss.
-				uint64_t lookup_checksum64 = compat_checksum64;
-				bool strong_hit = false;
-				if (!compat_hit)
+				HiresDrawKey draw_key;
+				// What the key covers: the tile's view, or the part the rectangle reads.
+				const detail::HiresCompatView *key_view = &compat_view;
+				uint64_t rice_checksum64 = compat_checksum64;
+				bool compat_hit = resolve_hires_draw_key(resolve_meta, compat_view, compat_checksum64, tlut_ia16,
+				                                         hires_strong_memo[resolve_tile], draw_key);
+				if (!compat_hit && read_view_valid[slot] && !(read_known && !read_memo.found()))
 				{
-					size_t texture_bytes = 0;
-					if (detail::pack_hires_strong_source(cpu_rdram, rdram_size, compat_view,
-					        resolve_meta.fmt, resolve_meta.size, tlut_shadow_valid ? tlut_shadow : nullptr,
-					        resolve_meta.palette, hires_strong_scratch, texture_bytes))
+					rule_counters.compat_read_size_lookups++;
+					rice_checksum64 = compute_gliden64_compat_checksum64(
+						ci4_palette_keys(), cpu_rdram, rdram_size, resolve_meta, read_view,
+						tlut_shadow, tlut_shadow_valid, compat_palette_entries);
+					compat_hit = resolve_hires_draw_key(resolve_meta, read_view, rice_checksum64, tlut_ia16,
+					                                    hires_strong_read_memo, draw_key);
+					read_memo.store(compat_checksum64, compat_formatsize, compat_view, read_view, compat_hit);
+					if (compat_hit)
 					{
-						const uint64_t strong = hires_strong_memo[resolve_tile].resolve(
-							compat_checksum64, hires_strong_scratch, texture_bytes);
-						strong_hit = replacement_provider->resolve_upload_candidate(
-							compat_formatsize, uint32_t(resolve_meta.fmt), uint32_t(resolve_meta.size),
-							resolve_meta.offset, resolve_meta.stride, 0, 0,
-							uint32_t(strong), uint32_t(strong >> 32), 0, &compat_resolution) ||
-						    resolve_wildcard(strong);
-						if (strong_hit)
-							lookup_checksum64 = strong;
+						key_view = &read_view;
+						rule_counters.compat_read_size_hits++;
 					}
-					compat_hit = strong_hit;
 				}
-				// Jabo packages key by MD5 instead; try them only after the Rice key misses.
-				uint64_t jabo_source_hash = 0;
-				const bool jabo_hit = !compat_hit && hires_jabo_lane_enabled &&
-				    resolve_hires_jabo_draw_candidate(resolve_meta, compat_view, compat_checksum64,
-				        tlut_ia16, &compat_resolution, &jabo_source_hash);
-				compat_hit = compat_hit || jabo_hit;
+				else if (!compat_hit && read_view_valid[slot])
+					rule_counters.compat_read_size_known_misses++;
 				// Decided on key resolution alone, before residency can refuse
 				// the image, so what is dumped never depends on the budget.
 				if (!compat_hit && hires_dump_sink)
@@ -1514,8 +1556,8 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 
 				if (compat_hit)
 				{
-					const uint32_t compat_w = compat_view.width, compat_h = compat_view.height;
-					ReplacementMeta compat_repl_meta = compat_resolution.meta;
+					const uint32_t compat_w = key_view->width, compat_h = key_view->height;
+					ReplacementMeta compat_repl_meta = draw_key.resolution.meta;
 					compat_repl_meta.orig_w = compat_w;
 					compat_repl_meta.orig_h = compat_h;
 
@@ -1524,12 +1566,12 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 						sizeof(tlut_tmem_shadow), resolve_meta.size == TextureSize::Bpp4,
 						resolve_meta.palette, tlut_ia16);
 					compat_hit = resolve_hires_provider_resolution_descriptor(
-						compat_resolution, compat_formatsize, compat_w, compat_h,
+						draw_key.resolution, compat_formatsize, compat_w, compat_h,
 						compat_repl_meta, nullptr, palette.count ? &palette : nullptr);
 
 					auto &repl_state = replacement_tiles[resolve_tile];
 					detail::write_hires_lookup_tile_state(
-						repl_state, compat_hit, lookup_checksum64, compat_checksum64,
+						repl_state, compat_hit, draw_key.checksum64, rice_checksum64,
 						0, compat_formatsize, compat_w, compat_h);
 					repl_state.repl_w = static_cast<uint16_t>(compat_repl_meta.repl_w);
 					repl_state.repl_h = static_cast<uint16_t>(compat_repl_meta.repl_h);
@@ -1537,19 +1579,20 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 					repl_state.keyed_rdram_addr = hires_rdram_load_addr[resolve_tile];
 					repl_state.ci4_palette = detail::make_hires_ci4_palette_binding(compat_formatsize, resolve_meta.palette);
 					repl_state.source_layout_binding = compat_view.source_layout;
-					repl_state.keyed_per_view = other_view;
+					repl_state.keyed_to_read = key_view == &read_view;
+					repl_state.keyed_per_view = other_view || repl_state.keyed_to_read;
 					repl_state.key_tmem_stride = compat_view.source_layout ? 0 : uint16_t(resolve_meta.stride);
 					// A Jabo binding has its own check, jabo_source_hash.
-					repl_state.palette_entries = jabo_hit ? 0 : uint16_t(compat_palette_entries);
+					repl_state.palette_entries = draw_key.jabo ? 0 : uint16_t(compat_palette_entries);
 					repl_state.tlut_serial = tlut_serial;
-					repl_state.jabo_source_hash = jabo_hit ? jabo_source_hash : 0;
-					repl_state.indexed_palette_hash = compat_resolution.meta.indexed ? palette.hash() : 0;
+					repl_state.jabo_source_hash = draw_key.jabo ? draw_key.jabo_source_hash : 0;
+					repl_state.indexed_palette_hash = draw_key.resolution.meta.indexed ? palette.hash() : 0;
 					apply_hires_tile_binding(resolve_tile, repl_state);
 					if (compat_hit)
 					{
-						if (strong_hit)
+						if (draw_key.strong)
 							hires_strong_draw_hits++;
-						if (jabo_hit)
+						if (draw_key.jabo)
 							hires_jabo_draw_hits++;
 						else
 						{
@@ -1584,8 +1627,9 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 		const bool texel1_live = uses_texel1 ||
 		                         (raster_flags & RASTERIZATION_TEX_LOD_ENABLE_BIT) != 0;
 		const unsigned rebase_tiles[2] = { base_tile, texel1_tile };
-		for (unsigned t : rebase_tiles)
+		for (unsigned slot = 0; slot < 2; slot++)
 		{
+			const unsigned t = rebase_tiles[slot];
 			if (t == texel1_tile && t != base_tile && !texel1_live)
 				continue;
 			auto &repl_state = replacement_tiles[t];
@@ -1625,6 +1669,10 @@ HiresDrawBinding HiresReplacement::prepare_draw(uint32_t tile, StaticRasterizati
 			if (!detail::compute_hires_compat_view(tiles[t].meta, tiles[t].size,
 			        hires_rdram_load_addr[t], hires_load_tile_source[t], display_view))
 				continue;
+			// The key covers what this rectangle reads, so that is what it shows.
+			if (repl_state.keyed_to_read && read_view_valid[slot] &&
+			    repl_state.key_w == read_views[slot].width && repl_state.key_h == read_views[slot].height)
+				display_view = read_views[slot];
 			const uint32_t display_w = display_view.width, display_h = display_view.height;
 			if (repl_state.orig_w != display_w || repl_state.orig_h != display_h)
 			{
@@ -2249,6 +2297,7 @@ void HiresReplacement::power_on()
 		replacement_tiles[i] = {};
 		hires_rdram_load_addr[i] = 0;
 		hires_load_tile_source[i] = {};
+		hires_rect_read_memo[i] = {};
 		clear_hires_tile_binding(i);
 	}
 	hires_resident_loads.clear();
@@ -2293,6 +2342,7 @@ void HiresReplacement::tmem_restored(const uint8_t *tmem, const uint8_t *loads)
 	{
 		const auto &tile = texture_loads.tile(i);
 		replacement_tiles[i] = {};
+		hires_rect_read_memo[i] = {};
 		clear_hires_tile_binding(i);
 		hires_rdram_load_addr[i] = tile.known ? tile.load.info.tex_addr : 0;
 		hires_load_tile_source[i] = tile.known ? load_tile_source(tile.load) : detail::HiresLoadTileSource();

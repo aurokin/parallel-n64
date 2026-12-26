@@ -218,9 +218,11 @@ int main()
 		{
 			uint8_t instance_flags(StaticRasterizationFlags) const { return 0; }
 		};
-		Binding prepare_draw(unsigned tile, StaticRasterizationFlags flags, const DepthBlendState &)
+		Binding prepare_draw(unsigned tile, StaticRasterizationFlags flags, const DepthBlendState &,
+		                     const detail::HiresRectRead &rect_read)
 		{
 			check(flags == RASTERIZATION_USES_TEXEL1_BIT, "lookup sees the original flags");
+			check(rect_read.valid && rect_read.hi[1] == 160, "lookup sees what the rectangle reads");
 			snapshot[tile].replacement = descriptor;
 			return {};
 		}
@@ -233,13 +235,16 @@ int main()
 		return draw;
 	};
 	batches.reset();
-	auto queued = batches.prepare_and_record(late, 3, tiles, normalized, {}, false, finalize);
+	detail::HiresRectRead rect_read;
+	rect_read.hi[1] = 160;
+	rect_read.valid = true;
+	auto queued = batches.prepare_and_record(late, 3, tiles, normalized, {}, rect_read, false, finalize);
 	check(batches.any() && batches.static_cache().data()[queued.static_index].flags == first,
 	      "renderer records normalized state with the newly resolved hit");
 	check(batches.tile_cache().data()[queued.tile_indices[3]].replacement.repl_w == resident.repl_w,
 	      "renderer snapshots the resolved tile");
 	batches.reset();
-	batches.prepare_and_record(late, 3, tiles, normalized, {}, true, finalize);
+	batches.prepare_and_record(late, 3, tiles, normalized, {}, rect_read, true, finalize);
 	check(!batches.any(), "renderer forwards ubershader mode to selection");
 
 	check_disable_presentation();

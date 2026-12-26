@@ -2021,8 +2021,11 @@ void Renderer::draw_shaded_primitive(TriangleSetup &setup, const AttributeSetup 
 			hires_draw.rule_counters->texrect_filtered_placements++;
 		return normalized_static_state;
 	};
+	const auto rect_read = draw_class != HiresDrawClass::Primitive && hires.attached() ?
+	                           detail::hires_rect_read(setup, attr, stream.static_raster_state.flags) :
+	                           detail::HiresRectRead();
 	auto indices = stream.hires_batches.prepare_and_record(hires, setup.tile, tiles, stream.static_raster_state,
-	                                                       stream.depth_blend_state, caps.ubershader, finalize);
+	                                                       stream.depth_blend_state, rect_read, caps.ubershader, finalize);
 	indices.depth_blend_index = stream.depth_blend_state_cache.add(stream.depth_blend_state);
 	indices.tile_instance_index = uint8_t(stream.tmem_upload_infos.size());
 	if (draw_class != HiresDrawClass::Primitive && caps.upscaling > 1)

@@ -25,6 +25,7 @@
 #include "rdp_data_structures.hpp"
 #include "rdp_hires_ci_binding_policy.hpp"
 #include "rdp_hires_compat_view.hpp"
+#include "rdp_hires_rect_read.hpp"
 #include "rdp_hires_dump.hpp"
 #include "rdp_hires_jabo_key.hpp"
 #include "rdp_hires_load_origin_policy.hpp"
@@ -144,6 +145,12 @@ struct HiresRuleCounters
 	// Filtered texture rectangles that sample a replacement above 1x: the draws
 	// hires_filtered_rectangle_offset() places (ADR-0010).
 	uint64_t texrect_filtered_placements = 0;
+	// Draw slots of texture rectangles missed at their tile's size and looked up
+	// at the size they read, those found so, and those skipped because the same
+	// load was already missed (rdp_hires_rect_read.hpp).
+	uint64_t compat_read_size_lookups = 0;
+	uint64_t compat_read_size_hits = 0;
+	uint64_t compat_read_size_known_misses = 0;
 };
 
 // The hi-res bindless set. The backend's BindlessDescriptorPool only writes a
@@ -274,8 +281,9 @@ public:
 	// A draw sampling tile `tile` (and its TEXEL1 peer) with these raster flags,
 	// after the renderer has deduced its texture state. Settles the draw's
 	// bindings in the tiles' TileInfo::replacement and marks them used.
+	// rect_read is what a texture rectangle reads, invalid for other draws.
 	HiresDrawBinding prepare_draw(uint32_t tile, StaticRasterizationFlags raster_flags,
-	                              const DepthBlendState &depth_blend);
+	                              const DepthBlendState &depth_blend, const detail::HiresRectRead &rect_read);
 	// Whether pictures copied in strips can have replacements.
 	bool replaces_pictures() const
 	{
@@ -338,6 +346,18 @@ private:
 	bool resolve_hires_jabo_draw_candidate(const TileMeta &tile_meta, const detail::HiresCompatView &view,
 	                                       uint64_t rice_checksum64, bool tlut_ia16, ReplacementResolution *out,
 	                                       uint64_t *source_hash);
+	// What the packages hold for one view of a tile's load.
+	struct HiresDrawKey
+	{
+		ReplacementResolution resolution = {};
+		// The key it was found under, the strong one if `strong`.
+		uint64_t checksum64 = 0;
+		uint64_t jabo_source_hash = 0;
+		bool strong = false;
+		bool jabo = false;
+	};
+	bool resolve_hires_draw_key(const TileMeta &meta, const detail::HiresCompatView &view, uint64_t checksum64,
+	                            bool tlut_ia16, detail::HiresStrongHashMemo &strong_memo, HiresDrawKey &key);
 	uint64_t hires_jabo_binding_hash(const TileMeta &tile_meta, const detail::HiresCompatView &view, bool tlut_ia16) const;
 	bool resolve_hires_native_checksum_replacement_descriptor(uint64_t checksum64, uint16_t formatsize, uint64_t selector_checksum64, ReplacementMeta &meta, HiresNativeChecksumDetailClass detail_class = HiresNativeChecksumDetailClass::Exact);
 	bool resolve_hires_sampled_replacement_descriptor(uint32_t sampled_fmt,
@@ -433,6 +453,8 @@ private:
 		// Found for a view larger than the load's first key, so each other view of
 		// the load is looked up under its own key too.
 		bool keyed_per_view = false;
+		// Found at the size a texture rectangle reads, not the tile's.
+		bool keyed_to_read = false;
 		// The key or live admission depended on qualified LoadTile source rows.
 		bool source_layout_binding = false;
 		bool valid = false;
@@ -467,6 +489,8 @@ private:
 	uint64_t hires_descriptor_native_checksum_generic_fallback_resolutions = 0;
 	uint64_t hires_descriptor_compat_resolutions = 0;
 	detail::HiresStrongHashMemo hires_strong_memo[Limits::MaxNumTiles];
+	detail::HiresStrongHashMemo hires_strong_read_memo;
+	detail::HiresRectReadMemo hires_rect_read_memo[Limits::MaxNumTiles];
 	std::vector<uint8_t> hires_strong_scratch;
 	uint64_t hires_strong_draw_hits = 0;
 	uint64_t hires_compat_draw_time_hits = 0;

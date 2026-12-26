@@ -37,6 +37,7 @@ files that contain local modifications.
 | `parallel-rdp/rdp_hires_mip_chain.hpp` | Area mip chain for replacements (2026-12-16; ADR-0010 amendment) |
 | `parallel-rdp/rdp_hires_pass_policy.hpp` | `553e4a27` |
 | `parallel-rdp/rdp_hires_picture_copy.hpp` | Pictures copied to the screen in strips (2026-12-23; ADR-0040) |
+| `parallel-rdp/rdp_hires_rect_read.hpp` | What a rectangle reads of its tile (2026-12-26; ADR-0006 amendment) |
 | `parallel-rdp/rdp_hires_residency_policy.hpp` | Phase 1 residency replacement (2026-10-30; original MIT policy `2aece304`) |
 | `parallel-rdp/rdp_hires_runtime_policy.hpp` | `94dd3e86` |
 | `parallel-rdp/rdp_hires_strong_hash.hpp` | `65341153` |

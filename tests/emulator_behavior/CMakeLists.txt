@@ -1126,6 +1126,14 @@ target_include_directories(emu_unit_hires_tex_rect_lift_test PRIVATE
 target_compile_features(emu_unit_hires_tex_rect_lift_test PRIVATE cxx_std_17)
 add_test(NAME emu.unit.hires_tex_rect_lift COMMAND emu_unit_hires_tex_rect_lift_test)
 
+add_executable(emu_unit_hires_rect_read_test emu_unit_hires_rect_read_test.cpp)
+target_include_directories(emu_unit_hires_rect_read_test PRIVATE
+  "${CMAKE_SOURCE_DIR}"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-video-paraLLEl/parallel-rdp/parallel-rdp"
+)
+target_compile_features(emu_unit_hires_rect_read_test PRIVATE cxx_std_17)
+add_test(NAME emu.unit.hires_rect_read COMMAND emu_unit_hires_rect_read_test)
+
 add_executable(emu_unit_hires_picture_copy_test emu_unit_hires_picture_copy_test.cpp)
 target_include_directories(emu_unit_hires_picture_copy_test PRIVATE
   "${CMAKE_SOURCE_DIR}"

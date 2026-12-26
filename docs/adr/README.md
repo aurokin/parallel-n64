@@ -33,7 +33,7 @@ Status values:
 | [0003](0003-architecture-boundaries.md) | Renderer and repository boundaries | Accepted, amended |
 | [0004](0004-hires-on-validation-methodology.md) | Hi-res-on validation methodology | Accepted, amended |
 | [0005](0005-gliden64-oracle-policy.md) | GlideN64 oracle policy | Accepted |
-| [0006](0006-replacement-identity.md) | Rice-compatible draw-time identity | Accepted |
+| [0006](0006-replacement-identity.md) | Rice-compatible draw-time identity | Accepted, amended |
 | [0007](0007-pack-pipeline-phrb-only.md) | PHRB-only runtime pack pipeline | Superseded by 0043 |
 | [0008](0008-fixture-and-evidence-authority.md) | Fixture and evidence authority | Partially superseded |
 | [0009](0009-interactive-adapter-and-deterministic-play.md) | Bounded stdin control and paused stepping | Accepted, amended |

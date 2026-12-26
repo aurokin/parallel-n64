@@ -34,6 +34,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Texture packs**: score displays, portraits and other flat pictures from a pack no
   longer sit too far to the upper left when upscaling (3/8 of a console pixel at 4x). In
   F-Zero X the frames around the drivers' portraits are even again.
+- **Texture packs**: more of a pack's flat pictures show up, for example the whole labels in
+  the menus of Mario Kart 64, which had lost their lower edge.
 
 **Which file**
 

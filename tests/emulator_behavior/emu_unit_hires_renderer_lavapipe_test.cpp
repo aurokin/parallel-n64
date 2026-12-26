@@ -33,6 +33,10 @@
 // A CI4 texture of bank 1 has two images, under the keys of banks 1 and 2. The
 // pack's own mark decides which of them is drawn.
 //
+// Games end a rectangle's tile one texel too far. A pack that holds the texture at
+// the size the rectangle reads is found there, after the tile's own size, and a
+// texture the pack does not have is hashed at that size once for each load.
+//
 // A picture larger than TMEM is copied to the screen in strips, and a pack
 // replaces it as one image. The presented image must hold the whole
 // replacement or the whole native picture, what the game draws next stays on
@@ -677,6 +681,196 @@ void check_two_views(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, con
 	cp.set_hires_host_read_hook(nullptr);
 	set_rows(TEX_DIM / 2);
 	expect_palette_image(cp, "half of the load again", fb_addr, half, 0);
+}
+
+// A strip of 32x6 texels whose tile ends one row, or one row and one column, too
+// far: what follows it in memory is not part of the picture.
+void check_strips(CommandProcessor &cp, uint8_t *rdram, uint32_t fb_addr, const std::string &path)
+{
+	constexpr unsigned rows = 6, pitch = TEX_DIM;
+	constexpr uint32_t addr = 0x140000;
+	// Away from the corner, which the VI crops.
+	constexpr unsigned LEFT = 16, TOP = 16;
+	for (unsigned i = 0; i < pitch * TEX_DIM; i++)
+		write16(rdram, addr + i * 2, uint16_t((i * 2654435761u) >> 16) | 1u);
+	const auto key = [&](unsigned w, unsigned h) {
+		return rice_crc32_wrapped(rdram, RDRAM_SIZE, addr, w, h, uint32_t(TextureSize::Bpp16), pitch * 2);
+	};
+	struct Shape
+	{
+		const char *name;
+		bool block;
+		unsigned width, tile_width, tile_rows;
+	};
+	const Shape shapes[] = {
+		{ "LoadTile, a row too long", false, 32, 32, 7 },
+		{ "LoadBlock, a row too long", true, 32, 32, 7 },
+		{ "LoadTile, a row and a column too long", false, 31, 32, 7 },
+		{ "LoadBlock, a column too long", true, 31, 32, 6 },
+	};
+	const uint32_t rgba16_image = 2u << 19, line = (pitch * 2 / 8) << 9;
+	for (const Shape &shape : shapes)
+	{
+		const auto load = [&]() {
+			enqueue(cp, { (0x3du << 24) | rgba16_image | (pitch - 1), addr });                 // SetTextureImage
+			enqueue(cp, { (0x35u << 24) | rgba16_image | line, 7u << 24 });                    // SetTile 7
+			enqueue(cp, { 0x31u << 24, 0 });                                                   // SyncLoad
+			if (shape.block)
+				enqueue(cp, { 0x33u << 24, (7u << 24) | ((pitch * 7 - 1) << 12) | (2048 / (pitch * 2 / 8)) }); // LoadBlock 7
+			else
+				enqueue(cp, { 0x34u << 24, (7u << 24) | (((shape.tile_width - 1) << 2) << 12) | ((shape.tile_rows - 1) << 2) }); // LoadTile 7
+			enqueue(cp, { 0x27u << 24, 0 });                                                   // SyncPipe
+			enqueue(cp, { (0x35u << 24) | rgba16_image | line, (1u << 19) | (1u << 9) });      // SetTile 0, clamped
+			enqueue(cp, { 0x32u << 24, (((shape.tile_width - 1) << 2) << 12) | ((shape.tile_rows - 1) << 2) }); // SetTileSize 0
+		};
+		const auto draw_rows = [&](unsigned first, unsigned count, unsigned width) {
+			enqueue(cp, { (0x24u << 24) | (((LEFT + width) << 2) << 12) | ((TOP + first + count) << 2),
+			              ((LEFT << 2) << 12) | ((TOP + first) << 2),
+			              first << 5, (0x400u << 16) | 0x400u });                               // TextureRectangle, one to one
+		};
+		const auto begin = [&]() {
+			enqueue(cp, { (0x3fu << 24) | rgba16_image | (FB_WIDTH - 1), fb_addr });           // SetColorImage
+			enqueue(cp, { (0x2du << 24), ((FB_DIM << 2) << 12) | (FB_DIM << 2) });             // SetScissor
+			enqueue(cp, { (0x2fu << 24) | (3u << 20), 0 });                                    // SetOtherModes: fill
+			enqueue(cp, { 0x37u << 24, 0 });                                                   // SetFillColor
+			enqueue(cp, { (0x36u << 24) | (((FB_DIM - 1) << 2) << 12) | ((FB_DIM - 1) << 2), 0 }); // FillRectangle
+			enqueue(cp, { 0x27u << 24, 0 });                                                   // SyncPipe
+			// 1-cycle, bilinear, no dither; colour and alpha = TEXEL0.
+			enqueue(cp, { (0x2fu << 24) | (1u << 13) | (1u << 11) | (1u << 10) | (3u << 6) | (3u << 4), 0 });
+			enqueue(cp, { (0x3cu << 24) | (15u << 20) | (31u << 15) | (7u << 12) | (7u << 9) | (15u << 5) | 31u,
+			              (15u << 28) | (15u << 24) | (7u << 21) | (7u << 18) | (1u << 15) | (7u << 12) | (1u << 9) |
+			              (1u << 6) | (7u << 3) | 1u });
+		};
+		const auto finish_draws = [&]() {
+			enqueue(cp, { 0x29u << 24, 0 });                                                   // SyncFull
+			cp.wait_for_timeline(cp.signal_timeline());
+		};
+		// How many pixels the presented image shows in this colour.
+		const auto count = [&](uint8_t red, uint8_t green) {
+			unsigned w = 0, h = 0, n = 0;
+			for (const RGBA &p : scan(cp, fb_addr, w, h))
+				n += p.r == red && p.g == green && p.b == (REPLACEMENT_B & 0xf8);
+			return n / (w / FB_WIDTH);
+		};
+		const auto attach = [&](const std::vector<PackImage> &images) {
+			PHRBRecordV4 record = {};
+			record.formatsize = formatsize_key(TextureFormat::RGBA, TextureSize::Bpp16);
+			record.sampled_low32 = images[0].texture_crc;
+			std::vector<PackImage> pack = images;
+			pack[0].texture_crc = 0;
+			cp.configure_hires_replacement(false, {});
+			const bool written = write_pack(path, record, pack);
+			cp.configure_hires_replacement(true, { path });
+			if (written && cp.get_hires_pack_status().state == HiresPackState::Loaded)
+				return true;
+			fail(std::string(shape.name) + ": the pack did not load");
+			return false;
+		};
+		const auto image = [&](uint8_t red, uint8_t green, uint32_t crc) {
+			PackImage out = { 0, flat(red, green) };
+			out.texture_crc = crc;
+			return out;
+		};
+		const uint32_t read_key = key(shape.width, rows), tile_key = key(shape.tile_width, shape.tile_rows);
+		const unsigned pixels = shape.width * rows;
+		const auto expect = [&](const char *what, unsigned got, unsigned want) {
+			printf("strip, %s, %s: %u of %u\n", shape.name, what, got, want);
+			if (got != want)
+				fail(std::string("strip, ") + shape.name + ": " + what);
+		};
+
+		// Only the size read is in the pack. A draw of the whole tile has no
+		// picture there and keeps the game's own, then the strip shows its again.
+		if (!attach({ image(0xc0, 0, read_key) }))
+			return;
+		begin();
+		load();
+		draw_rows(0, rows, shape.width);
+		finish_draws();
+		expect("pixels from the pack at the size read", count(0xc0, 0), pixels);
+		if (shape.tile_rows > rows)
+		{
+			draw_rows(0, shape.tile_rows, shape.tile_width);
+			finish_draws();
+			expect("pixels from the pack when the whole tile shows", count(0xc0, 0), 0);
+		}
+		draw_rows(0, rows, shape.width);
+		draw_rows(0, rows, shape.width);
+		finish_draws();
+		expect("pixels from the pack after that", count(0xc0, 0), pixels);
+		expect("lookups for one load", unsigned(cp.get_hires_rule_counters().compat_read_size_lookups), 1);
+
+		// A savestate holds the same with and without the pack, and one loaded
+		// after the texture was replaced shows the strip again.
+		std::vector<uint8_t> state, without_pack;
+		save_state(cp, state);
+		const auto draw_black = [&]() {
+			begin();
+			enqueue(cp, { 0x29u << 24, 0 });                                                   // SyncFull
+			cp.wait_for_timeline(cp.signal_timeline());
+		};
+		draw_black();
+		expect("pixels before the savestate", count(0xc0, 0), 0);
+		load_state(cp, state);
+		draw_rows(0, rows, shape.width);
+		finish_draws();
+		expect("pixels from the pack after a savestate", count(0xc0, 0), pixels);
+		if (!attach({ image(0xc0, 0, read_key) }))
+			return;
+		cp.power_on();
+		begin();
+		load();
+		draw_rows(0, rows, shape.width);
+		finish_draws();
+		save_state(cp, state);
+		cp.configure_hires_replacement(false, {});
+		cp.power_on();
+		begin();
+		load();
+		draw_rows(0, rows, shape.width);
+		finish_draws();
+		save_state(cp, without_pack);
+		if (state != without_pack)
+			fail(std::string("strip, ") + shape.name + ": the pack changes the savestate");
+		if (!attach({ image(0xc0, 0, read_key) }))
+			return;
+
+		// Two rows short of the tile, or from its second row on: not this rule's.
+		if (shape.tile_rows > rows)
+		{
+			begin();
+			load();
+			draw_rows(0, rows - 1, shape.width);
+			draw_rows(1, rows, shape.width);
+			finish_draws();
+			expect("lookups for other parts of the tile", unsigned(cp.get_hires_rule_counters().compat_read_size_lookups), 0);
+		}
+
+		// Both sizes are in the pack: the tile's own size wins, as before.
+		if (!attach({ image(0xc0, 0, read_key), image(0, 0x80, tile_key) }))
+			return;
+		begin();
+		load();
+		draw_rows(0, rows, shape.width);
+		finish_draws();
+		expect("pixels under the tile's own key", count(0, 0x80), pixels);
+		expect("lookups beside a hit", unsigned(cp.get_hires_rule_counters().compat_read_size_lookups), 0);
+
+		// Neither is: one lookup for each load, however often it is drawn.
+		if (!attach({ image(0xc0, 0, read_key ^ 1u) }))
+			return;
+		begin();
+		for (unsigned loads = 0; loads < 2; loads++)
+		{
+			load();
+			for (unsigned draws = 0; draws < 5; draws++)
+				draw_rows(0, rows, shape.width);
+		}
+		finish_draws();
+		expect("lookups for two loads the pack does not have",
+		       unsigned(cp.get_hires_rule_counters().compat_read_size_lookups), 2);
+		expect("draws that knew", unsigned(cp.get_hires_rule_counters().compat_read_size_known_misses), 8);
+	}
 }
 
 constexpr uint32_t PICTURE_ADDR = 0x300000, PICTURE_2_ADDR = 0x320000, PICTURE_IMAGE = 0x400000;
@@ -1586,6 +1780,7 @@ int main()
 			check_ci4_key_kind(*cp, rdram, fb, pack);
 			check_blocks(*cp, rdram, fb, pack);
 			check_two_views(*cp, rdram, fb, pack);
+			check_strips(*cp, rdram, fb, pack);
 			check_picture_copy(*cp, rdram, pack);
 			check_live_state_continues(*cp, rdram, fb + 0x20000);
 			check_live_state_reset(*cp);

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "rdp_data_structures.hpp"
+#include "rdp_hires_rect_read.hpp"
 #include "rdp_hires_runtime_policy.hpp"
 #include "rdp_hires_tile_levels.hpp"
 #include <bitset>
@@ -143,9 +144,9 @@ public:
 	InstanceIndices prepare_and_record(Replacements &replacements, unsigned tile,
 	                                   const TileInfo (&tiles)[Limits::MaxNumTiles],
 	                                   const StaticRasterizationState &input, const DepthBlendState &depth,
-	                                   bool ubershader, Finalize finalize)
+	                                   const HiresRectRead &rect_read, bool ubershader, Finalize finalize)
 	{
-		const auto binding = replacements.prepare_draw(tile, input.flags, depth);
+		const auto binding = replacements.prepare_draw(tile, input.flags, depth, rect_read);
 		const auto normalized = finalize(binding);
 		return record(normalized, tile, tiles, binding.instance_flags(normalized.flags),
 		              replacements.attached(), ubershader);

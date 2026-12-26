@@ -373,11 +373,16 @@ static const struct cart_cpop_entry { char id[4]; unsigned char cpop; } lut_cpop
    { "NYW", 1 }, /* Harvest Moon 64 */
 };
 
-/* Titles that drop pictures or hang at full speed because the emulated CPU is
- * charged too much time, with a lower charge that was checked in play: scenes,
- * movement and sound keep their length. N64 speed keeps the charges of the tables above
- * (main_init). The charge is in half Count ticks an instruction. An ID covers
- * every retail region and revision of a title. */
+/* The charge at full speed, in half Count ticks an instruction, for a known title
+ * that would be charged more and has no entry below. With two whole ticks, the usual
+ * charge, many games had no time left for all their pictures. N64 speed keeps
+ * the charges of the tables above (main_init). */
+#define FULL_SPEED_HALF_COUNTS 2
+
+/* Titles with a charge of their own at full speed. An ID covers every retail
+ * region and revision of a title. The first group was checked in play. The rest
+ * keeps the charge the tables above give it, because with the default it stops,
+ * runs too fast, or could not be judged (ADR-0026, 2026-12-26). */
 static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NPD", 2 }, /* Perfect Dark */
    { "NQ2", 1 }, /* Quake II */
@@ -389,6 +394,41 @@ static const struct cart_cpop_entry lut_full_speed_cpop_id[] = {
    { "NGX", 1 }, /* Gauntlet Legends */
    { "NCR", 2 }, /* Penny Racers / Choro Q 64: races with two to four players ran slower than at N64 speed */
    { "NKM", 1 }, /* Pro Mahjong Kiwame 64: at one tick, with a Memory Pak, the RSP starts a display list the CPU is still writing and never ends */
+   /* stop with the lower charge */
+   { "NBX", 6 }, /* BattleTanx */
+   { "NBQ", 6 }, /* BattleTanx - Global Assault */
+   { "N7I", 4 }, /* FIFA Soccer 64 */
+   { "NXF", 6 }, /* Xena Warrior Princess - The Talisman of Fate */
+   { "NFU", 4 }, /* Conker's Bad Fur Day: a black screen of 10 seconds at the start */
+   /* a clock, or play itself, runs too fast with it */
+   { "N9C", 4 }, /* NASCAR 99 */
+   { "NN2", 4 }, /* NASCAR 2000 */
+   { "NQ9", 4 }, /* NFL Quarterback Club 99 */
+   { "NIC", 4 }, /* Indy Racing 2000 */
+   { "NWM", 4 }, /* WCW Mayhem */
+   { "NB9", 4 }, /* NBA Jam 99 */
+   { "NWT", 6 }, /* Wetrix */
+   { "NSW", 4 }, /* Star Wars - Shadows of the Empire */
+   { "NLC", 4 }, /* Automobili Lamborghini */
+   { "NKE", 4 }, /* Knife Edge - Nose Gunner */
+   /* not decided: only menus, still scenes or motion without a clock were seen */
+   { "NW3", 6 }, /* WCW Nitro */
+   { "NSP", 4 }, /* Superman */
+   { "NAY", 4 }, /* Aidyn Chronicles */
+   { "NT4", 4 }, /* CyberTiger */
+   { "NHO", 4 }, /* NHL Blades of Steel '99 */
+   { "NRI", 4 }, /* The New Tetris */
+   { "N3H", 4 }, /* International Track & Field 2000 */
+   { "NCC", 4 }, /* Command & Conquer */
+   { "NQC", 4 }, /* NFL Quarterback Club 2001 */
+   { "NL2", 4 }, /* Top Gear Rally 2 */
+   { "NPR", 4 }, /* South Park Rally */
+   { "NPM", 4 }, /* Premier Manager 64 */
+   { "NTK", 4 }, /* Turok 3 - Shadow of Oblivion */
+   { "NEA", 4 }, /* PGA European Tour */
+   { "NBJ", 4 }, /* Bakushou Jinsei 64 */
+   { "NR7", 4 }, /* Robot Poncots 64 */
+   { "NHP", 4 }, /* Heiwa Pachinko World 64 */
    { "", 0 }, /* End: no title */
 };
 

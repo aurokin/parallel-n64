@@ -1162,3 +1162,120 @@ animation. The two instructions that were there move down by one, over an empty 
 **Counted** at full speed: two fights stopped here, 330 and 157 fields after loading, with
 and without the words of the amendment above. With these three words both go on with the
 same presses. The runs in the table above have them too.
+
+## Amendment (2026-12-26): the CPU is charged half as much at full speed
+
+At full speed the RSP, the RDP and the cartridge take almost no time, but the CPU was
+charged two Count ticks for every instruction. A game that needs more instructions for a
+picture than fit into its fields then drops pictures, although the host has time to
+spare. The default is now one tick (`FULL_SPEED_HALF_COUNTS`, 2 half ticks). N64 speed
+is unchanged.
+
+**Who gets it.** Every title the core knows, because its cartridge ID has a save chip
+row or the database lists the image as a game (its name has none of "(PD)", "(GPL)",
+"(Unl)" and " BIOS "), that was charged more and has no entry in
+`lut_full_speed_cpop_id`: 281 of the 409 titles tested, 272 of them from two ticks and 9
+from three. The other 128 keep what they had: 94 were at one tick or less already, 32
+are in the table, and the two Wide-Boy64 cartridges are not known. Homebrew and test
+ROMs keep two ticks, also those the database lists, and so do cheat devices and the
+menus of copiers. Nobody judged them at one, and at one 13 more of n64-systemtest's
+cartridge tests fail: the ROM logs with cartridge writes, a write keeps the PI busy for
+134 RCP cycles, and the next access comes before that ends. With the write at 100 cycles
+the failures are the same as at two ticks. In all 409 titles, two minutes each with two
+sets of presses, no such write was lost.
+
+**Who keeps the old charge.** A title passes when its pictures stay at or under a top
+rate that the game itself reaches at the old charge, and no clock, timer or music runs
+ahead. The 32 that do not pass, or could not be judged, keep what they had:
+
+- Stop: BattleTanx, BattleTanx - Global Assault, FIFA Soccer 64, Xena. With each set of
+  presses tried at the lower charge, and with none at the old one. Why was not looked
+  into.
+- Conker's Bad Fur Day: its first picture comes after 10 seconds instead of 3. The game
+  waits until half a second after power-on with a timer that its own timer code
+  stretches, and at two ticks the boot takes longer than that, so it does not wait.
+- Too fast: NASCAR 99, NASCAR 2000, NFL Quarterback Club 99, Indy Racing 2000, WCW
+  Mayhem and NBA Jam 99 by their clocks; Wetrix, Star Wars - Shadows of the Empire,
+  Automobili Lamborghini and Knife Edge by how fast play moves.
+- Not decided, because only menus, still scenes or motion without a clock were seen: the
+  17 in the table's last group.
+
+**What was measured.** Two minutes from power-on with random presses, and from each run
+four places in play with and without input, at the old charge, at the new one and at N64
+speed, paks as Automatic plugs them in:
+
+| 281 titles with the new charge, 2,229 stretches of six seconds | Old charge | New charge |
+|---|---|---|
+| Stretches at least 5 % behind N64 speed's pictures | 265 | 32 |
+| Titles with such a stretch | 84 | 13 |
+
+Pictures are buffer changes here. 97 titles show at least a tenth more of them in some
+stretch (349 stretches). One shows fewer in play: Blues Brothers 2000, 48 a second
+instead of 57 in one stretch, and N64 speed shows 21 there. Pictures a second at the old
+charge, the new one and N64 speed: Mario Kart 64 15, 23, 25; Dual Heroes 11, 21, 23;
+Mortal Kombat Mythologies 20, 30, 30; NBA Courtside 12, 22, 22.
+
+A last run compared the main branch with this table, 409 titles, two minutes each: no
+title stops that does not stop without it, and the 126 titles whose charge is the same
+draw exactly the same. Of the titles that take cartridge time, Rat Attack runs, J.League
+Tactics Soccer finds its pak and Mahjong Hourouki Classic has sound. Ms. Pac-Man's ride
+froze in 0 of 64 runs at either charge. Before its fix Tom and Jerry stopped in 1 of 350
+runs of two minutes at the new charge and in 2 of 350 at the old one; with the fix none
+of 350 stops at the new charge.
+
+**What it costs.** More instructions for the console mean more for the host. Counted as
+host instructions a field:
+
+| | Old charge | New charge |
+|---|---|---|
+| 281 titles from power-on, without a renderer, median | 10.6 M | 14.4 M |
+| Titles of all 409 at 30 M or more | 10 | 28 |
+| Titles of all 409 at 40 M or more | 1 | 2 |
+| Heaviest scene found, with the renderer (Battlezone) | 59 M | 66 M |
+
+For the 281 titles the ratio is 1.24 in the median; a quarter of them are at 1.61 or
+more, 18 at 2 or more, the highest at 4.5. In 36 heavy scenes with the renderer at 2x on
+a graphics chip it is 1.42 in the median and 2.07 at most.
+
+Where the extra work goes was counted by instruction address in these scenes (cached
+interpreter, 602 fields):
+
+- In 12 scenes the instructions rise by no more than the finished drawings, which rise
+  by 39 to 135 %. No loop was found there that grows much faster than the drawings; one
+  that waits the same share of the time at both charges would not show.
+- In one, The Powerpuff Girls, 9 % more drawings come with 40 % more instructions. A
+  sixth of those are in two loops that look like waiting; the rest was not read.
+- In 19 it is mostly waiting (65 % or more of the extra instructions), and 10 of these
+  gain 5 to 41 % more drawings as well. Six of them read a word of memory until the next
+  field changes it; five do so through a function; three wrestling games draw random
+  numbers in their idle thread, two Clay Fighters pass messages in a circle, and in NBA
+  Jam 2000 and two baseball games the loop was not read.
+- In 4 the CPU sleeps for the rest of the field at both charges, and nothing changes.
+
+The engines skip a branch to itself and the yield loop (`idle_yield.h`), and none of
+these. A turn of the first eleven leaves everything as it was, so an exact skip is
+possible there, also for the time such loops take at two ticks.
+
+Of the 281 titles 137 show no stretch with 5 % more drawings or buffer changes. In 47 of
+them the work rises by a tenth or more in the median stretch. They gain shorter pauses
+while loading at most.
+
+**Savestates.** 89 titles, three states each, 0.4.0 against this charge in both
+directions, 2,400 fields after loading with two sets of random presses: none was
+refused, and none stops because of the charge. In 0.4.0 International Track & Field 2000
+shows no new picture after field 1,958 with one set of presses, also from its own state;
+at this charge it goes on. Toukon Road 2 can freeze on its wrestler select screen. From
+a state just before it and with 200 sets of presses 22 runs stop at the new charge, 20
+at the old one and 22 at N64 speed.
+
+**Jangou.** Its drawing-time entry above was measured at two ticks. At one tick, without
+a Controller Pak and with "keep the name" answered at nine times, 9 of 9 runs go on;
+without the entry 6 of 6 stop, 3 at each charge.
+
+**Not verified.** Play beyond two minutes, sound by ear, field times on a real host, and
+how much of Jangou's drawing time is needed at one tick. Of releases outside the 409
+only Pokemon Stadium, Pokemon Stadium 2 and Dezaemon 3D (all Japan) ran, two minutes
+with three sets of presses: they draw to the end. N64 speed is our model, not a console.
+
+**What removes it.** The epoch of decision 6: with the CPU cost model in every mode
+there is no flat charge, and both the default and this table go.

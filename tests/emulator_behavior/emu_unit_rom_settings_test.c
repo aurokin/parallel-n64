@@ -233,6 +233,37 @@ int main(void)
    /* Both releases of Pro Mahjong Kiwame 64 race a display list at one tick. */
    expect_header("NKMJ", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 1);
+   /* A title without an entry gets the default, known by its save chip row or only by
+    * the database; one charged less already keeps that. */
+   open_header("NPWE"); /* Pilotwings 64: three ticks at N64 speed */
+   assert(ROM_PARAMS.full_speed_half_counts == 2);
+   expect_header("NROE", 0, 0xF050746C247B820BULL, NONE, 3, 0, 0); /* Road Rash 64 */
+   assert(ROM_PARAMS.full_speed_half_counts == 2);
+   /* Homebrew and unknown images are not charged less. */
+   open_header("ZZZE");
+   assert(ROM_PARAMS.full_speed_half_counts == 0);
+   open_header("NMAE");
+   assert(ROM_PARAMS.full_speed_half_counts == 0);
+   /* Nor is what the database lists beside the games. */
+   {
+      static const uint64_t other[] = {
+         0xE87D098B4C70341CULL, /* Neon64 V1.0 (PD) */
+         0x549EA1B0F666F794ULL, /* CD64 BIOS Direct-Upgrade V1.08 */
+      };
+      for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++)
+      {
+         assert(romdatabase_lookup(NULL, other[i], &result));
+         expect_header("\0\0\0\0", 0, other[i], result.settings.savetype, 2, 0, 0);
+         assert(ROM_PARAMS.full_speed_half_counts == 0);
+      }
+   }
+   /* A title that stops or runs too fast with the default keeps its own charge. */
+   open_header("NXFE");
+   assert(ROM_PARAMS.full_speed_half_counts == 6);
+   open_header("N7IE");
+   assert(ROM_PARAMS.full_speed_half_counts == 4);
+   open_header("N9CP");
+   assert(ROM_PARAMS.full_speed_half_counts == 4);
    expect_header("NBOE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 1, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 0);
    assert(ROM_PARAMS.special_rom == NORMAL_ROM);
@@ -247,7 +278,8 @@ int main(void)
       {
          open_header(timed[i]);
          assert(ROM_PARAMS.full_speed_rdp_time);
-         assert(!ROM_PARAMS.full_speed_half_counts && !ROM_PARAMS.rdp_field_floor);
+         assert(ROM_PARAMS.full_speed_half_counts == (strncmp(timed[i], "NKE", 3) ? 0 : 4));
+         assert(!ROM_PARAMS.rdp_field_floor);
       }
       for (size_t i = 0; i < sizeof(plain) / sizeof(plain[0]); i++)
       {

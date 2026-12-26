@@ -387,6 +387,13 @@ static int id_names_save_chip(unsigned char savetype, const struct romdatabase_s
           && (savetype == FLASH_RAM) == (catalog->settings.savetype == FLASH_RAM)));
 }
 
+/* The database also lists homebrew, cheat devices and the menus of copiers. */
+static int names_a_game(const char *goodname)
+{
+   return !strstr(goodname, "(PD)") && !strstr(goodname, "(GPL)")
+         && !strstr(goodname, "(Unl)") && !strstr(goodname, " BIOS ");
+}
+
 m64p_error open_rom(const unsigned char* romimage, unsigned int size)
 {
 #include "rom_luts.c"
@@ -689,6 +696,13 @@ m64p_error open_rom(const unsigned char* romimage, unsigned int size)
     * and records in a Controller Pak: without one "the game will not be saved". */
    if (!strcmp(cart_id, "NMG"))
       ROM_PARAMS.title_pak = TITLE_PAK_MEMORY;
+
+   /* Only for a game we know: its cartridge ID has a save chip row (so its hacks
+    * too), or the database lists the image as a game. Homebrew was not judged with
+    * the lower charge, and 13 more of n64-systemtest's cartridge tests fail with it. */
+   if (!ROM_PARAMS.full_speed_half_counts && 2 * count_per_op > FULL_SPEED_HALF_COUNTS
+         && (cartridge_save_matched || (database_matched && names_a_game(database.settings.goodname))))
+      ROM_PARAMS.full_speed_half_counts = FULL_SPEED_HALF_COUNTS;
 
    DebugMessage(M64MSG_INFO, "CountPerOp set to %u.", count_per_op);
    DebugMessage(M64MSG_INFO, "Save type: %u; DisableExtraMem: %u; ROM catalog: %s.",

@@ -10,7 +10,8 @@ most of the console's slowdown, and **N64 speed**, which brings much of it back
 with the load times.
 
 A few games would play too fast at full speed, or stop. For them drawing takes
-its time there too.
+its time there too, or the console's processor gets less done in each picture's
+time than in other games.
 
 At N64 speed:
 

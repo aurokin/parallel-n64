@@ -8,6 +8,16 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 **New since 0.4.0**
 
 <!-- One entry for each change a player can notice. -->
+- **Smoother games at full speed**: 281 of the 409 games we test now have more time to
+  finish each picture. 97 of them showed at least a tenth more pictures somewhere in two
+  minutes of play: in their slowest scenes Mario Kart 64 goes from 15 to 23 a second,
+  Dual Heroes from 11 to 21 and Mortal Kombat Mythologies from 20 to 30. Loading is often
+  quicker too: Doubutsu no Mori's longest pause drops from five seconds to two. Your
+  computer's processor has more to do for it: up to about a quarter more in half of these
+  games, more in the others, and twice as much or more in 18. The heaviest scene we
+  measured needs a tenth more than before. All the others we measured still need less
+  than that scene did before. The other games run as before, 32 of them because they
+  would stop or run too fast, or because we could not tell.
 - **Tom and Jerry in Fists of Furry**: a busy fight no longer hangs the game at full speed
   when you pause it, when a thrown object breaks or when an attack is countered while its
   button is held. A savestate made in the pause that hangs goes on. Fights show about twice
@@ -135,13 +145,10 @@ titles it can affect again with the final Linux version, at both speeds.
 
 <!-- Written for 0.4.0: check every comparison with 0.3.0 and earlier, and what has been fixed since. -->
 
-- **At full speed, some games load more slowly than at N64 speed**: black loading
-  screens and fades often last about twice as long, for example in BattleTanx,
-  BattleTanx: Global Assault, Kobe Bryant in NBA Courtside and Doubutsu no Mori. A few
-  games also draw fewer pictures: Wetrix, Last Legion UX, Rugrats in Paris, Madden
-  Football 64 and South Park Rally by a fifth to a third. This is probably not
-  new in 0.4.0: these games get the same processor speed as in 0.3.0. If it bothers you,
-  set **Game Speed** to N64 speed for that game; that costs about twice the CPU work.
+- **At full speed, a few games still load more slowly or draw fewer pictures than at N64
+  speed**, because they keep the old processor speed: for example BattleTanx,
+  BattleTanx: Global Assault, Wetrix and South Park Rally. If it bothers you, set **Game
+  Speed** to N64 speed for that game; that costs about twice the CPU work.
 - **The very first start** after you install or update ParaLLEish or the graphics driver
   can pause for a few seconds right after the game appears, about one second longer than
   in 0.3.0. The graphics driver prepares ParaLLEish's shaders then and normally keeps

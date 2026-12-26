@@ -43,7 +43,7 @@ a measurement on a console.
 | Cost | Value | Basis |
 |------|-------|-------|
 | 16-bit pixel, 1-cycle and 2-cycle mode, by colour read, depth compare, depth update, and whether the colour and the depth image share an RDRAM bank | 1.05 to 4.76 cycles, 32 entries, less a line's cost over 320 pixels | **Measured.** The average times with the VI off of [RDP-Timing-Tests](https://github.com/Thar0/RDP-Timing-Tests) for a 320x240 rectangle, less a cycle a line. The unit test holds the model to them within 0.5% |
-| A line of a primitive | 14 cycles, 8 more with colour read, 25 with depth compare, 27 with depth update | **Fitted** to 22 console timings in Accu64, below. The same in 2-cycle mode and for 32-bit images is a **guess**: all of them are in 1-cycle mode at 16 bits |
+| A line of a primitive | 14 cycles, 8 more with colour read, 25 with depth compare, 27 with depth update; 52 with depth compared and updated and no colour read | The parts are **fitted** to 22 console timings in Accu64, below. The 52 is **measured**, by the rectangles of [sm64-lightning](https://github.com/lulebo/sm64-lightning)'s lab ROM; the parts would add up to 66. The same in 2-cycle mode and for 32-bit images is a **guess**: all of them are in 1-cycle mode at 16 bits |
 | A primitive in atomic mode | 35 cycles after its last span | Programming Manual 12.2: 30 to 40 null cycles. The middle is a **guess**; not measured |
 | Sync Pipe, Sync Tile, Sync Load | 50, 33, 25 cycles | n64brew, RDP commands, which gives them as measured |
 | Any other command | 1 cycle | n64brew, RDP commands |
@@ -108,7 +108,7 @@ Cycles a line, tapers from the width given to nothing:
 | Zero width, read | 24 | 24 |
 | 16, compare and read | 79 | 75 |
 | 64, compare, update and read | 222 | 219 |
-| 64, compare and update | 166 | 176 |
+| 64, compare and update | 166 | 163 |
 | 24 on every line, compare, update and read | 184 | 181 |
 | 48 on every line, compare, update and read | 291 | 288 |
 | 20 on every line, compare, update and read, each image in its own bank, a picture on the screen | 166 | 160 to 179 |
@@ -148,7 +148,7 @@ from 1,000 rectangles of 32x4 against 4x32 pixels, and a triangle of 12x12.
 | 1-cycle | none | yes | 2.12 / 2.13 | 22 | lists 240 / 221, 141 / 122, 24 / 24, 219 / 222, 145 / 139 | **Measured**: up to 19 too cheap, by width |
 | 1-cycle | compared | no | - / 2.28 | 39 | list 196 / 199 | **Measured** |
 | 1-cycle | compared | yes | - / 3.03 | 47 | lists 263 / 259, 52 / 50, 79 / 75 | **Measured** |
-| 1-cycle | compared and updated | no | 2.86 / 2.94 | 66 | list 166 / 176; rectangle 52 / 66; triangle 808 / 1,011 | **Measured**: 10 to 14 too dear by both sources |
+| 1-cycle | compared and updated | no | 2.86 / 2.94 | 52 | list 166 / 163; rectangle 52 / 52; triangle 808 / 847 | **Measured**: the rectangle's figure. The sum of the parts, 66, was 10 to 14 too dear by both sources |
 | 1-cycle | compared and updated | yes | 3.64 / 3.66 | 74 | lists 222 / 219, 184 / 181, 291 / 288; rectangle 72 / 74; triangle 1,105 / 1,161 | **Measured** |
 | 1-cycle | updated only | either | - | 41, 49 | none | **Inferred**: the sum of the parts |
 | 2-cycle | none | no | 2.06 / 2.05 | 14 | none | **Guess**: as in 1-cycle mode |
@@ -170,14 +170,15 @@ read too in 1-cycle mode, and 14.6, 56.4 and 75.5 in 2-cycle mode. It has one li
 price for both modes, so a difference between them would only show as a worse fit, and
 the error of each test is not published.
 
-No price was changed for this table. Two things keep it from being a correction yet:
+Only the line with depth and no colour read was changed for this table. Two things keep
+it from being a correction of the games:
 
 - Most lines of the games that seem too fast are in 2-cycle mode. In Diddy Kong Racing's
   second race and in Beetle Adventure Racing those triangles take 63 to 73% of the
   drawing time, and in Banjo-Kazooie, which fits a console, 77%. So the mode by itself
   does not explain what is missing, and no console figure says what its lines cost.
 - The measured errors point both ways. The kinds that are too cheap are rare in those
-  games, and the kind that is too dear would make them faster still.
+  games, and the kind that was too dear makes them faster still.
 
 ## The RSP on the bus
 

@@ -78,13 +78,15 @@ static const uint16_t rdp_pixel_cost[2][2][2][2][2] = {
 
 /* What a line costs however few pixels it has: this, and more for each access
  * the modes add. Measured in 1-cycle mode: fitted to 22 console timings of
- * narrow lines (Accu64), most of them met within 10%. With depth and no colour
- * read two sources have 10 to 14 cycles less. The same in 2-cycle mode is a
- * guess, and most lines of the games are in it. */
+ * narrow lines (Accu64), most of them met within 10%. With depth compared and
+ * updated and no colour read the parts add up to too much: a console takes 52
+ * cycles (sm64-lightning's rectangles). The same in 2-cycle mode is a guess,
+ * and most lines of the games are in it. */
 #define RDP_COST_LINE         (14u * RDP_COST_CYCLE)
 #define RDP_COST_LINE_READ    ( 8u * RDP_COST_CYCLE)
 #define RDP_COST_LINE_COMPARE (25u * RDP_COST_CYCLE)
 #define RDP_COST_LINE_UPDATE  (27u * RDP_COST_CYCLE)
+#define RDP_COST_LINE_DEPTH_ONLY (52u * RDP_COST_CYCLE)
 #define RDP_TIMED_WIDTH 320u
 
 /* What a line of a triangle above the scissor costs: the RDP steps down the
@@ -234,6 +236,8 @@ static inline struct rdp_time_rate rdp_time_rate(const struct rdp_time_registers
          rate.pixel = wide;
    }
    rate.line = RDP_COST_LINE + read * RDP_COST_LINE_READ + compare * RDP_COST_LINE_COMPARE + update * RDP_COST_LINE_UPDATE;
+   if (compare && update && !read)
+      rate.line = RDP_COST_LINE_DEPTH_ONLY;
    rate.pixel -= (rate.line - RDP_COST_CYCLE + RDP_TIMED_WIDTH / 2) / RDP_TIMED_WIDTH;
    return rate;
 }

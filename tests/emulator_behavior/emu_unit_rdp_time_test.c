@@ -305,6 +305,24 @@ static void narrow_lines(void)
     }
 }
 
+/* What a line costs beside its pixels, as a console has it from rectangles of
+ * the same area: 32 lines of 4 pixels against 4 lines of 32 (sm64-lightning,
+ * revision e1e6ebfb, docs/optimization-notes.md, "RDPLAB results"). */
+static void the_fixed_part_of_a_line(void)
+{
+    static const struct { unsigned read, z; double cycles; } measured[] = { { 0, 0, 14 }, { 0, 3, 52 }, { 1, 3, 72 } };
+    static const uint32_t narrow[4] = { 0x24000000u | (12u * 4) << 12 | 40 * 4, (8u * 4) << 12 | 8 * 4 };
+    static const uint32_t wide[4] = { 0x24000000u | (40u * 4) << 12 | 12 * 4, (8u * 4) << 12 | 8 * 4 };
+    for (unsigned i = 0; i < sizeof measured / sizeof measured[0]; i++) {
+        struct rdp_time_registers r = screen(0, measured[i].read, measured[i].z);
+        const double line = ((double)cycles(r, narrow) - cycles(r, wide)) / 28;
+        if (line < measured[i].cycles - 2.5 || line > measured[i].cycles + 2.5) {
+            fprintf(stderr, "read %u depth %u: a line costs %.1f, measured %.1f\n", measured[i].read, measured[i].z, line, measured[i].cycles);
+            assert(0);
+        }
+    }
+}
+
 static void loads(void)
 {
     struct rdp_time_registers r = screen(0, 0, 0);
@@ -945,6 +963,7 @@ int main(void)
     rectangles_take_what_a_console_takes();
     geometry();
     narrow_lines();
+    the_fixed_part_of_a_line();
     loads();
     the_bus_holds_drawing_up();
     rsp_dma_holds_drawing_up();

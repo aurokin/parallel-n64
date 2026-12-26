@@ -372,7 +372,8 @@ What the CPU's figure rests on in each mode:
 | 1-cycle, depth only compared or only updated | 0.63, 0.54 without colour read | **Guess**: as with both |
 | 2-cycle | 0.05 and 0.34 without depth, 0.54 to 0.63 with it | **Guess**: the RSP's, but no more than in 1-cycle mode |
 | Fill, Copy, loads | 0.63 | **Guess**: the RSP's figure is 1, itself a guess |
- In 24 real
+
+In 24 real
 frames of Super Mario 64 sm64-lightning found 8.0 to 9.3 cycles for a miss in a
 bank without the picture and 10.6 to 12.6 in the colour's.
 

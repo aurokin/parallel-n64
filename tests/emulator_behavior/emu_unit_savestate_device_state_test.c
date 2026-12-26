@@ -217,6 +217,69 @@ static void drawing_in_progress(void)
     *status = 0;
 }
 
+static uint32_t le32(const unsigned char* p)
+{
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* Versions 1 and 2 of "PRDT" are the start of version 3. What they lack loads
+ * as zero, never as what the session had. */
+static void earlier_drawing_time_versions(void)
+{
+    static const struct { uint32_t version, length; } made[] = { { 1, 68 }, { 2, 100 }, { 3, 112 } };
+    struct rdp_time* time = &g_dev.dp.time;
+    struct rdp_time was;
+
+    g_dev.dp.device_time = 1;
+    memset(&was, 0, sizeof(was));
+    was.registers.other_modes[0] = 0x2f102000u;
+    was.registers.depth_address = 0x240000u;
+    was.cost = 5000;
+    was.open = 1;
+    was.busy_until = now + 90000;
+    was.counted = now + 10;
+    was.sync_until = now + 80000;
+    was.work = 700000;
+    was.exposed = 400000;
+    was.cost_exposed = 3000;
+    was.late = 77;
+    was.exposed_cpu = 200000;
+    was.cost_exposed_cpu = 1000;
+    for (unsigned i = 0; i < sizeof(made) / sizeof(made[0]); ++i)
+    {
+        const uint32_t cut = 112 - made[i].length;
+        unsigned char *data, *chunk;
+        size_t size;
+
+        *time = was;
+        g_dev.dp.unread_end = 0;
+        data = save(&size);
+        for (chunk = data; memcmp(chunk, "PRDT", 4); ++chunk)
+            assert(chunk < data + size - 124);
+        assert(le32(chunk + 4) == 3 && le32(chunk + 8) == 112);
+        chunk[4] = (unsigned char)made[i].version;
+        chunk[8] = (unsigned char)made[i].length;
+        memmove(chunk + 12 + made[i].length, chunk + 124, (size_t)(data + size - (chunk + 124)));
+        memset(time, 0x11, sizeof(*time));
+        assert(savestates_load_m64p(data, size - cut));
+        free(data);
+
+        assert(time->registers.other_modes[0] == was.registers.other_modes[0]);
+        assert(time->registers.depth_address == was.registers.depth_address);
+        assert(time->cost == was.cost && time->open == was.open);
+        assert(time->busy_until == was.busy_until && time->counted == was.counted);
+        assert(time->sync_until == (made[i].version >= 2 ? was.sync_until : 0));
+        assert(time->work == (made[i].version >= 2 ? was.work : 0));
+        assert(time->exposed == (made[i].version >= 2 ? was.exposed : 0));
+        assert(time->cost_exposed == (made[i].version >= 2 ? was.cost_exposed : 0));
+        assert(time->late == (made[i].version >= 2 ? was.late : 0));
+        assert(time->exposed_cpu == (made[i].version >= 3 ? was.exposed_cpu : 0));
+        assert(time->cost_exposed_cpu == (made[i].version >= 3 ? was.cost_exposed_cpu : 0));
+    }
+    memset(time, 0, sizeof(*time));
+    g_dev.dp.device_time = 0;
+}
+
 /* Two command lists held back by a frozen RDP: START and END are the second
  * one's, and the first one's end has no register of its own. */
 static void held_command_lists(void)
@@ -614,6 +677,7 @@ int main(void)
     pi_domain_registers();
     sram_is_not_in_a_state();
     drawing_in_progress();
+    earlier_drawing_time_versions();
     paks();
     cached_load();
     held_command_lists();

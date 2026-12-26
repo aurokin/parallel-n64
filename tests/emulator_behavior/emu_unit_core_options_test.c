@@ -59,6 +59,10 @@ static void check_table(void)
          defaults += !strcmp(a->values[i].value, a->default_value);
       }
       assert(i >= 2 && defaults == 1);
+      /* 0.4.0 stored "none" as its default for every pak: it must not match. */
+      if (!strncmp(a->key, "parallel-n64-pak", 16))
+         for (i = 0; a->values[i].value; i++)
+            assert(strcmp(a->values[i].value, "none"));
       for (b = a + 1; b->key; b++)
          assert(strcmp(a->key, b->key));
    }

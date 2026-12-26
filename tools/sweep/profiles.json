@@ -26,7 +26,7 @@
       "port1_accessory": {
         "option": "parallel-n64-pak1",
         "value": "memory",
-        "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is none (option_profiles.json sweep-port1-memory)."
+        "reason": "State-moving on purpose: many games stop at a Controller Pak prompt or skip save menus without one, so the sweep boots every game with a Controller Pak in port 1 to reach gameplay. Sweep only; shipped is Automatic (option_profiles.json sweep-port1-memory)."
       },
       "options": {
         "parallel-n64-parallel-rdp-upscaling": "1x",

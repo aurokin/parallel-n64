@@ -51,6 +51,7 @@ KINDS = ("core-option", "env", "pack")
 PACK_DELIVERIES = ("env-path", "system-directory")
 UPSCALING_KEY = "parallel-n64-parallel-rdp-upscaling"
 HIRES_KEY = "parallel-n64-parallel-rdp-hirestex"
+PAK_KEYS = tuple(f"parallel-n64-pak{port}" for port in range(1, 5))
 BUDGET_ENV = "PARALLEL_RDP_HIRES_GPU_BUDGET_MB"
 CACHE_PATH_ENV = "PARALLEL_RDP_HIRES_CACHE_PATH"
 
@@ -158,6 +159,19 @@ class Declaration:
             if ("core-option", key) not in self.entries:
                 self.put(Entry("core-option", key, value, "the shipped default depends on the host (GPU kind, "
                                "installed packs); a run names it", "axis:presentation"))
+
+    def pin_paks(self, values: dict[str, list[str]]) -> None:
+        """Declare empty controllers where nothing chose otherwise.
+
+        What ships plugs in what the game can use. The scenes are recorded
+        without a pak. `values` is what each option of the core offers: 0.4.0
+        and older call an empty slot `none`.
+        """
+        for key in PAK_KEYS:
+            if key in values and ("core-option", key) not in self.entries:
+                self.put(Entry("core-option", key, "none" if "none" in values[key] else "empty",
+                               "the shipped default picks a pak for the game; scenes are recorded without one",
+                               "axis:paks"))
 
     def of_kind(self, kind: str) -> dict[str, str]:
         return {k: e.value for (kd, k), e in self.entries.items() if kd == kind}

@@ -247,6 +247,11 @@ class BenchmarkContracts(unittest.TestCase):
         # A cell without a pack turns replacement off: an installed pack would load by default.
         self.assertEqual(bench.options("dynamic_recompiler", "4x", None, "parallel")
                          ["parallel-n64-parallel-rdp-hirestex"], "disabled")
+        # Automatic paks came after 0.4.0: a cell leaves the controllers of both empty.
+        for empty in ("none", "empty"):
+            decl = bench.declaration("dynamic_recompiler", "4x", None, "parallel", [("parallel-n64-pak1", "memory")],
+                                     defaults={"values": {f"parallel-n64-pak{port}": [empty, "memory"] for port in (1, 2)}})
+            self.assertEqual((decl.core_options["parallel-n64-pak1"], decl.core_options["parallel-n64-pak2"]), ("memory", empty))
         # The legacy pins are gone unless a profile asks for them (native LOD ships enabled).
         self.assertNotIn("parallel-n64-parallel-rdp-native-texture-lod", bench.options("dynamic_recompiler", "4x", None, "parallel"))
         self.assertEqual(bench.options("dynamic_recompiler", "4x", None, "parallel", profile="enhanced-4x+native-lod-off")

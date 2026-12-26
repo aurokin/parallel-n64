@@ -38,6 +38,7 @@
 #endif
 #include "si/pif.h"
 #include "libretro_memory.h"
+#include "pak_choice.h"
 #include "core_options.h"
 #include "core_options_log.h"
 #include "core_version.h"
@@ -234,6 +235,7 @@ extern struct
 /* ...but it won't be at least the first time we're called, in that case set
  * these instead for input_plugin to read. */
 int pad_pak_types[4];
+
 int pad_present[4] = {1, 1, 1, 1};
 
 static void n64DebugCallback(void* aContext, int aLevel, const char* aMessage)
@@ -949,19 +951,7 @@ static void report_core_options(bool startup)
    memcpy(last, snapshot, sizeof(last));
 }
 
-/* A GB cartridge brings its Transfer Pak, which takes the slot of port 1. */
-static int chosen_pak(unsigned port, const char *option)
-{
-   if (port == 0 && gb_cartridge()->rom)
-      return PLUGIN_TRANSFER_PAK;
-   if (!strcmp(option, "rumble"))
-      return PLUGIN_RAW;
-   if (!strcmp(option, "memory"))
-      return PLUGIN_MEMPAK;
-   return PLUGIN_NONE;
-}
-
-static void plug_pak(unsigned port, int pak)
+void pak_choice_plug(unsigned port, int pak)
 {
    /* If controller struct is not initialised yet, set pad_pak_types instead
     * which will be looked at when initialising the controllers. */
@@ -974,6 +964,43 @@ static void plug_pak(unsigned port, int pak)
    if (controller[port].control->Plugin == PLUGIN_RAW && pak != PLUGIN_RAW)
       input_set_motor(port, false);
    controller[port].control->Plugin = pak;
+}
+
+/* Shows a warning on screen for eight seconds. RetroArch's plain text display
+ * fits 62 characters. */
+static void show_warning(const char *text)
+{
+   struct retro_message_ext message = { 0 };
+
+   message.msg      = text;
+   message.duration = 8000;
+   message.priority = 1;
+   message.level    = RETRO_LOG_WARN;
+   message.target   = RETRO_MESSAGE_TARGET_OSD;
+   message.type     = RETRO_MESSAGE_TYPE_NOTIFICATION;
+   message.progress = -1;
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message))
+   {
+      struct retro_message plain = { text, 480 };
+      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &plain);
+   }
+}
+
+bool pak_choice_holds_saves(unsigned port)
+{
+   return mempak_has_notes(saved_memory.mempack[port]) != 0;
+}
+
+void pak_choice_log(unsigned port, int pak, const char *reason)
+{
+   if (log_cb)
+      log_cb(RETRO_LOG_INFO, "Controller %u, Automatic: %s, %s.\n", port + 1,
+            pak == PLUGIN_MEMPAK ? "Memory Pak" : pak == PLUGIN_RAW ? "Rumble Pak" : "no pak", reason);
+}
+
+void pak_choice_warn(const char *text)
+{
+   show_warning(text);
 }
 
 void update_variables(bool startup)
@@ -1214,7 +1241,10 @@ void update_variables(bool startup)
       var.key = key;
       var.value = NULL;
       if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-         plug_pak(port, chosen_pak(port, var.value));
+      {
+         /* A GB cartridge brings its Transfer Pak, which takes the slot of port 1. */
+         pak_choice_option(port, port == 0 && gb_cartridge()->rom ? "transfer" : var.value, !first_time);
+      }
    }
 
    report_core_options(startup);
@@ -1230,26 +1260,6 @@ static void format_saved_memory(void)
    format_mempak(saved_memory.mempack[2]);
    format_mempak(saved_memory.mempack[3]);
    format_disk(saved_memory.disk);
-}
-
-/* Shows a warning on screen for eight seconds. RetroArch's plain text display
- * fits 62 characters. */
-static void show_warning(const char *text)
-{
-   struct retro_message_ext message = { 0 };
-
-   message.msg      = text;
-   message.duration = 8000;
-   message.priority = 1;
-   message.level    = RETRO_LOG_WARN;
-   message.target   = RETRO_MESSAGE_TARGET_OSD;
-   message.type     = RETRO_MESSAGE_TYPE_NOTIFICATION;
-   message.progress = -1;
-   if (!environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message))
-   {
-      struct retro_message plain = { text, 480 };
-      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &plain);
-   }
 }
 
 /* A savestate whose accurate-timing setting is not the running one. */
@@ -1591,6 +1601,7 @@ void retro_run (void)
          emu_step_initialize();
          /* Apply options after the core has initialized. */
          update_variables(false);
+         pak_choice_start();
 #ifdef NO_LIBCO
          EmuThreadInit();
 #endif
@@ -1623,6 +1634,7 @@ void retro_run (void)
 
 void retro_reset (void)
 {
+    pak_choice_start();
     CoreDoCommand(M64CMD_RESET, 1, (void*)0);
 }
 
@@ -1726,6 +1738,7 @@ bool retro_unserialize(const void * data, size_t size)
 #endif
     audio_state_loaded_libretro();
     audio_record('L', 0, 0, NULL, 0);
+    pak_choice_state_loaded(g_dev.si.pif.controllers);
     {
         /* The frontend keeps a motor running until told otherwise. Run-Ahead
          * loads a state in every frame, so a motor that goes on is left alone. */

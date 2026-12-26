@@ -169,19 +169,20 @@ static void check_short_drive_rom(void)
    assert(close_ddrom() == M64ERR_SUCCESS);
 }
 
-/* The clock follows the cartridge, if there is one. */
+/* Automatic paks and the clock follow the cartridge, if there is one. */
 static void check_disk_after_a_cartridge(void)
 {
    static const uint8_t image[4096] = { 0x80, 0x27, 0x07, 0x40 };
    static unsigned char cartridge[1];
 
+   ROM_PARAMS.title_pak = TITLE_PAK_MEMORY;
    ROM_PARAMS.has_clock = 1;
    g_rom = cartridge;
    assert(open_ddrom(image, sizeof(image)) == M64ERR_SUCCESS && close_ddrom() == M64ERR_SUCCESS);
-   assert(ROM_PARAMS.has_clock);
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_MEMORY && ROM_PARAMS.has_clock);
    g_rom = NULL;
    assert(open_ddrom(image, sizeof(image)) == M64ERR_SUCCESS && close_ddrom() == M64ERR_SUCCESS);
-   assert(!ROM_PARAMS.has_clock);
+   assert(ROM_PARAMS.title_pak == TITLE_PAK_NONE && !ROM_PARAMS.has_clock);
 }
 
 int main(void)

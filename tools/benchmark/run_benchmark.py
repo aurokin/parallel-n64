@@ -310,7 +310,7 @@ def prepare_scene(scene, args, root):
 
 
 def declaration(engine, scale, pack, rsp, extra=(), profile=None, declared_env=(), delivery="env-path",
-                hires_load=None):
+                hires_load=None, defaults=None):
     """What a run sets: the option profile (default shipped) plus the cell's own axes.
 
     Every cell names its engine, RSP, scale and hi-res setting, so a default
@@ -334,6 +334,7 @@ def declaration(engine, scale, pack, rsp, extra=(), profile=None, declared_env=(
         decl.add_axis("core-option", key, value, "--core-option from the caller (recorded in the summary)",
                       f"--core-option:{key}")
     decl.pin_presentation()  # a cell without a pack must not pick up an installed one unless the caller asks
+    decl.pin_paks((defaults or {}).get("values", {}))  # the same controllers on a core from before Automatic
     for name, value in declared_env:
         decl.put(profiles.Entry("env", name, value, "--declared-env: set around the frontend by the caller "
                                 "(fps arm wrapper)", f"--declared-env:{name}"))
@@ -389,7 +390,7 @@ def linux_run(args, inputs, engine, scale, pack, frames, out):
                video_force_aspect="true", custom_viewport_width="1280", custom_viewport_height="960",
                custom_viewport_x="0", custom_viewport_y="0")
     decl = declaration(engine, scale, pack, args.rsp, args.core_option, args.option_profile, args.declared_env,
-                       hires_load=args.hires_load)
+                       hires_load=args.hires_load, defaults=getattr(args, "defaults", None))
     write_json(out / "option-declaration.json", decl.to_json())
     launch = profiles.render_opt(decl.core_options)
     (out / "core-options.opt").write_text(launch)
@@ -494,7 +495,7 @@ class Android:
                    video_driver="vulkan", input_overlay_enable="false", log_to_file="true",
                    log_to_file_timestamp="false", video_gpu_screenshot="false")
         decl = declaration(engine, scale, pack, self.args.rsp, self.args.core_option, self.args.option_profile,
-                           self.args.declared_env, delivery="system-directory")
+                           self.args.declared_env, delivery="system-directory", defaults=getattr(self.args, "defaults", None))
         write_json(out / "option-declaration.json", decl.to_json())
         opts = decl.core_options
         if pack:

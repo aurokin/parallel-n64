@@ -20,6 +20,11 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Savestates** made at full speed now also hold the graphics chip's settings and texture
   memory. Rocket: Robot on Wheels no longer shows a strip of old text when you load such a
   state right after starting the game.
+- **Controller Pak slots are now Automatic**: a game that can only save to a Memory Pak
+  gets one in controller 1, and other games with vibration get a Rumble Pak; a second
+  player's own Memory Pak has to be chosen in the options. An "Empty" from 0.4.0 becomes
+  Automatic too: choose **Empty** again under **Controllers** if you want it. A pak you
+  chose yourself stays.
 
 **Which file**
 

@@ -324,7 +324,9 @@ renderer lowered to fit the device's limits fails the gate.
 Lanes run what ships unless they declare otherwise. Two shipped defaults
 depend on the machine, the scale (picked by GPU) and hi-res replacement (on
 when a pack is installed), so every run writes both: 1x and off unless its
-profile or an axis says otherwise.
+profile or an axis says otherwise. A third depends on the game: Automatic plugs
+a pak into the controllers. The scenes are recorded without one, so the scenario
+runner writes empty slots unless the profile names a pak.
 [`option_profiles.json`](option_profiles.json) names every setting a run may
 change, each with its reason: `shipped` (nothing), `enhanced-4x` (4x; native
 texture LOD is the shipped default, `native-lod-off` its study arm), `pinned-defaults` (two pins equal to the defaults that

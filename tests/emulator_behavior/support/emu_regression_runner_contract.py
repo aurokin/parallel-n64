@@ -790,7 +790,8 @@ class RegressionRunnerContract(unittest.TestCase):
         # What ships picks a scale by GPU and loads installed packs, so the session names both.
         self.assertEqual((self.root / "scale-1x" / rec["bundle"] / "core-options.launch.opt").read_text(),
                          'parallel-n64-parallel-rdp-upscaling = "1x"\n'
-                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n')
+                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n'
+                         'parallel-n64-pak1 = "none"\n')
         self.assertEqual(rec["upscaling"], {"requested": "1x", "core": "1x"})
         self.assertEqual(self.gates(rec)["upscaling"], "pass")
         self.assertEqual(self.gates(rec)["options"], "pass")
@@ -798,11 +799,13 @@ class RegressionRunnerContract(unittest.TestCase):
         rec = records["boot-power-on"]
         self.assertEqual((self.root / "scale-4x" / rec["bundle"] / "core-options.launch.opt").read_text(),
                          'parallel-n64-parallel-rdp-upscaling = "4x"\n'
-                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n')
-        # The scale, hi-res off and the runner's sync loading are the only entries of a shipped 4x session.
+                         'parallel-n64-parallel-rdp-hirestex = "disabled"\n'
+                         'parallel-n64-pak1 = "none"\n')
+        # The scale, hi-res off, no pak and the runner's sync loading are the only entries of a shipped 4x session.
         self.assertEqual([(e["source"], e["key"], e["value"]) for e in rec_declaration(self.root / "scale-4x", rec)["entries"]],
                          [("axis:scale", "parallel-n64-parallel-rdp-upscaling", "4x"),
                           ("axis:presentation", "parallel-n64-parallel-rdp-hirestex", "disabled"),
+                          ("axis:paks", "parallel-n64-pak1", "none"),
                           ("axis:hires-load", "PARALLEL_RDP_HIRES_LOAD", "sync")])
         # A core that logs no scale line rendered at 1x.
         _, records = self.run_runner("scale-old", "--select", "boot-power-on", "--runtime-class", "fake-1x",
@@ -856,7 +859,8 @@ class RegressionRunnerContract(unittest.TestCase):
 
     def test_enhanced_profile_launch_file_is_byte_identical_with_the_old_pins(self):
         # The 4x lanes' launch file before profiles: the adapter's fixed pins
-        # (native texture LOD ships enabled, so no lane pins it).
+        # (native texture LOD ships enabled, so no lane pins it), and the pak slots
+        # the runner has written since Automatic became their default.
         _, records = self.run_runner("enhanced", "--select", "boot-power-on",
                                      "--option-profile", "enhanced-4x+pinned-defaults")
         rec = records["boot-power-on"]
@@ -864,7 +868,8 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual((self.root / "enhanced" / rec["bundle"] / "core-options.launch.opt").read_text(),
                          'parallel-n64-parallel-rdp-upscaling = "4x"\n'
                          'parallel-n64-parallel-rdp-hirestex = "disabled"\n'
-                         'parallel-n64-parallel-rdp-native-tex-rect = "enabled"\n')
+                         'parallel-n64-parallel-rdp-native-tex-rect = "enabled"\n'
+                         'parallel-n64-pak1 = "none"\n')
         self.assertEqual(rec["condition"], "off:fake-4x")
         self.assertEqual(rec["options"]["diff"], {
             "parallel-n64-parallel-rdp-upscaling": {"default": "auto", "effective": "4x"},
@@ -935,7 +940,8 @@ class RegressionRunnerContract(unittest.TestCase):
         self.assertEqual(rec["condition"], "on:fake-1x")
         self.assertEqual((self.root / "pack-1x" / rec["bundle"] / "core-options.launch.opt").read_text(),
                          'parallel-n64-parallel-rdp-upscaling = "1x"\n'
-                         'parallel-n64-parallel-rdp-hirestex = "enabled"\n')
+                         'parallel-n64-parallel-rdp-hirestex = "enabled"\n'
+                         'parallel-n64-pak1 = "none"\n')
         self.assertEqual(self.gates(rec)["options"], "pass")
 
     def test_capture_failure_records_failure_and_continues(self):

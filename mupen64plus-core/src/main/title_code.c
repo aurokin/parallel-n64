@@ -20,7 +20,7 @@ struct change
    uint32_t game, ours;
 };
 
-enum { WORDS = 6 };
+enum { WORDS = 13 };
 
 struct title_code
 {
@@ -45,14 +45,38 @@ struct title_code
    { d, 0xac230000 | v, 0xac240000 | v }, \
    { e, 0xac2d0000 | v, 0xac240000 | v } } /* sw t5 -> a0 */
 
-/* Tom and Jerry in Fists of Furry keeps the pieces of broken objects in 50
- * slots. When all are taken it gives an old one back first. The function for
- * that refuses while the game is paused, unless its third argument is 1, and
- * this caller passes 0 and tries again for ever: the pause never ends. Here it
- * passes 1, as another caller does. */
-#define GIVE_BACK(jal, function) "Tom and Jerry: a full pool always gives a slot back", { \
-   { jal, function, function }, \
-   { jal + 4, 0x00003021, 0x24060001 } } /* move a2,zero -> li a2,1 */
+/* Tom and Jerry in Fists of Furry keeps thrown objects and the pieces of broken
+ * ones in 50 slots. When all are taken it gives an old one back and moves the
+ * last into the gap. That goes wrong in two ways. While the game is paused the
+ * function for it refuses, and the caller tries again for ever. And a thrown
+ * object that hits something breaks into pieces while the game still works on
+ * it: with full slots its own can be the one that is given back, or it is the
+ * last and moves, and the game reads the model of what is there now, which for
+ * a flat piece is a null pointer.
+ * Here a new piece takes the place of an old one, so nothing moves, and never
+ * that of the object the game works on. The loop over the objects notes its
+ * address, s2, in a word of its stack frame that the game does not use; `spot` is
+ * that word, always at one place because only the main loop calls it. The search
+ * leaves this one out: when it gets there, it takes that slot as its end (a0), so it
+ * goes on through all others and stops before it, also when no slot is marked as free
+ * to go. The old piece is taken out of the list of `list`, as the function for giving
+ * back does.
+ * A savestate can be made anywhere in here and go on in the other program. So the
+ * calls return to a place where both do the right thing. */
+#define TAKE_THE_PLACE(work, at, spot, next, give, list, remove, again, on) "Tom and Jerry: with full slots a new piece takes an old one's place", { \
+   { work, 0x00000000, 0xafb202a8 },              /* nop -> sw s2,0x2a8(sp) */ \
+   { at - 0x44, 0x00000000, 0x3c06800e },         /* nop -> lui a2 */ \
+   { at - 0x3c, 0x24060001, 0x8cc60000 | spot },  /* li a2,1 -> lw a2,spot(a2) */ \
+   { at + 0x00, 0x00021482, 0x52060004 },         /* srl v0,v0,18 -> beql s0,a2: next slot, and */ \
+   { at + 0x04, 0x14460003, 0x02202021 },         /* bne v0,a2 -> move a0,s1: the new end */ \
+   { at + 0x0c, 0x3c03800c, 0x54400001 },         /* lui v1 -> bnel v0,zero: this one, and */ \
+   { at + 0x10, next, 0x00801821 },               /* lw v1 -> move v1,a0: end of the search */ \
+   { at + 0x50, give, 0x10000003 },               /* jal -> b, over the return of that call */ \
+   { at + 0x60, 0x26310001, 0x3c04800e },         /* addiu s1,s1,1 -> lui a0 */ \
+   { at + 0x64, 0x2a220032, 0x24840000 | list },  /* slti v0,s1,50 -> addiu a0,a0,list */ \
+   { at + 0x68, 0x5040fff6, remove },             /* beqzl v0 -> jal */ \
+   { at + 0x6c, 0x24110002, 0x02002821 },         /* li s1,2 -> move a1,s0 */ \
+   { at + 0x70, again, on } }                     /* j */
 
 /* The credits of Ms. Pac-Man Maze Madness are a boat ride whose objects are
  * created per picture and removed by time. At full speed there are twice as
@@ -76,8 +100,8 @@ static const struct title_code titles[] = {
    { "NKTP", 1, TWO_STEPS(0x0174, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
    { "NKTJ", 0, TWO_STEPS(0xdb04, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
    { "NKTJ", 1, TWO_STEPS(0xc8ec, 0x1798, 0x193c, 0x1b18, 0x1b4c, 0x1b60) },
-   { "NTJE", 0, GIVE_BACK(0x5d728, 0x0c0176d0) },
-   { "NTJP", 0, GIVE_BACK(0x5d6f8, 0x0c0176c4) },
+   { "NTJE", 0, TAKE_THE_PLACE(0x5de54, 0x5d6d8, 0xaef8, 0x8c6341b4, 0x0c0176d0, 0x3c78, 0x0c016935, 0x080175c7, 0x080175ea) },
+   { "NTJP", 0, TAKE_THE_PLACE(0x5de24, 0x5d6a8, 0xb338, 0x8c634224, 0x0c0176c4, 0x40b8, 0x0c016929, 0x080175bb, 0x080175de) },
    { "NP9E", 0, HALF_AS_MANY },
 };
 

@@ -535,11 +535,17 @@ slots. If it is full in a pause, the game refuses to take a slot back and tries 
 ever. At full speed 19 of 120 runs of two minutes with random presses froze (USA; Europe 18
 of 110), at N64 speed none of 120 (Europe 0 of 40).
 
-At full speed the core changes one word of the game's code, so that a slot is always given
-back (`main/title_code.c`). That leaves 2 of 240 and 2 of 110, and those have other causes:
-two read through a model that is no longer in memory, two end near 0x8003d750. Neither was
-looked into. ADR-0026's amendment "Tom and Jerry no longer hangs in a pause" has the
-addresses and the counts.
+With full slots a second freeze is possible: a thrown object breaks into pieces, and one of
+them gets the slot of the object while the game still works on it. The game then reads the
+model of a flat piece, which has none (0x800055b8).
+
+At full speed the core changes thirteen words of the game's code, so that a new piece takes
+the place of an old one and never that of the object in work (`main/title_code.c`). Both
+freezes are gone in the tests. ADR-0026's amendment "Tom and Jerry keeps the object it works
+on" has the addresses and the counts.
+
+A third freeze is left, near 0x8003d7ac: a countered attack can put character 0 at a frame
+that has no pose, and the sparkles of a held button read it.
 
 ### Ms. Pac-Man freezes in the credits
 

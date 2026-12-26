@@ -165,10 +165,16 @@ static void run(enum cpu_engine engine, const char *name, int at_full_speed, int
  * and are not run: this checks which word becomes which, and when. A cheat code
  * is written over half of one of them. */
 struct word { uint32_t at, game, ours; };
-struct program { const char *code; unsigned revision; struct word words[6]; };
+struct program { const char *code; unsigned revision; struct word words[13]; };
 static const struct program programs[] = {
-   { "NTJE", 0, { { 0x5d728, 0x0c0176d0, 0x0c0176d0 }, { 0x5d72c, 0x00003021, 0x24060001 } } },
-   { "NTJP", 0, { { 0x5d6f8, 0x0c0176c4, 0x0c0176c4 }, { 0x5d6fc, 0x00003021, 0x24060001 } } },
+   { "NTJE", 0, { { 0x5de54, 0, 0xafb202a8 }, { 0x5d694, 0, 0x3c06800e }, { 0x5d69c, 0x24060001, 0x8cc6aef8 }, { 0x5d6d8, 0x00021482, 0x52060004 },
+                  { 0x5d6dc, 0x14460003, 0x02202021 }, { 0x5d6e4, 0x3c03800c, 0x54400001 }, { 0x5d6e8, 0x8c6341b4, 0x00801821 }, { 0x5d728, 0x0c0176d0, 0x10000003 },
+                  { 0x5d738, 0x26310001, 0x3c04800e }, { 0x5d73c, 0x2a220032, 0x24843c78 }, { 0x5d740, 0x5040fff6, 0x0c016935 }, { 0x5d744, 0x24110002, 0x02002821 },
+                  { 0x5d748, 0x080175c7, 0x080175ea } } },
+   { "NTJP", 0, { { 0x5de24, 0, 0xafb202a8 }, { 0x5d664, 0, 0x3c06800e }, { 0x5d66c, 0x24060001, 0x8cc6b338 }, { 0x5d6a8, 0x00021482, 0x52060004 },
+                  { 0x5d6ac, 0x14460003, 0x02202021 }, { 0x5d6b4, 0x3c03800c, 0x54400001 }, { 0x5d6b8, 0x8c634224, 0x00801821 }, { 0x5d6f8, 0x0c0176c4, 0x10000003 },
+                  { 0x5d708, 0x26310001, 0x3c04800e }, { 0x5d70c, 0x2a220032, 0x248440b8 }, { 0x5d710, 0x5040fff6, 0x0c016929 }, { 0x5d714, 0x24110002, 0x02002821 },
+                  { 0x5d718, 0x080175bb, 0x080175de } } },
    { "NP9E", 0, { { 0x852e0, 0x24040100, 0x24040200 }, { 0x85728, 0x30420001, 0x30420003 }, { 0x85e2c, 0x30420003, 0x30420007 },
                   { 0x85eec, 0x30420003, 0x30420007 }, { 0x07f74, 0x3c03800d, 0x304203fc }, { 0x07f80, 0x8c644790, 0x8ca44790 } } },
 };
@@ -177,7 +183,7 @@ static const struct word *cheated_word;
 static uint32_t with_cheat;   /* that word while the code is on */
 static int low_half;
 
-#define EACH_WORD(w) for (w = program->words; w < program->words + 6 && w->at; ++w)
+#define EACH_WORD(w) for (w = program->words; w < program->words + 13 && w->at; ++w)
 
 static void words_are(int ours, int cheat_on, const char *when)
 {
@@ -211,7 +217,7 @@ static void state_is_the_games(void)
    if (!savestates_save_m64p(state, STATE_MAX))
       ++failures;
    EACH_WORD(w)
-      if (state_holds(w->game) != games_words(w->game) || state_holds(w->ours) != games_words(w->ours))
+      if ((w->game && state_holds(w->game) != games_words(w->game)) || (w->ours && state_holds(w->ours) != games_words(w->ours)))
       {
          printf("FAIL %s: the state does not hold the game's own program\n", program->code);
          ++failures;

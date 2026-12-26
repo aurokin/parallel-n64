@@ -812,6 +812,9 @@ a second before, 290 after, 290 with one player.
 
 ## Amendment (2026-12-25): Tom and Jerry no longer hangs in a pause
 
+**The word is replaced** by those of the amendment "Tom and Jerry keeps the object it works
+on" below. The rules here still hold.
+
 `main/title_code.c` also has a word for Tom and Jerry in Fists of Furry (USA and Europe).
 The rules of the amendment above hold: full speed only, all words or none, and states
 always hold the game's own words. The entry for drawing time is gone, and with it the lower
@@ -1069,3 +1072,72 @@ every game, not only in the three where somebody noticed. It would cost loading
 time, 12.4 ms for each 64 KiB as on a console, and every end state and many
 recorded pictures would move, so all goldens would have to be qualified again.
 Three titles so far speak for doing it.
+
+## Amendment (2026-12-26): Tom and Jerry keeps the object it works on
+
+This takes the place of the one word of "Tom and Jerry no longer hangs in a pause". The
+rules there about when words go in and out still hold. The words for Tom and Jerry in Fists
+of Furry are thirteen now, and they also remove the first of the two stops that were left, the
+read through a missing model at 0x800055b8.
+
+**The fault.** Thrown objects and the pieces of broken ones share 50 slots. A thrown object
+that hits something breaks into pieces while the loop at 0x8005dd34 still works on it. With
+all slots taken, every new piece gives one back (0x8005db40), and the last slot moves into
+the gap. A single hit made 39 pieces in one picture. So the object's own slot can be given
+back, or it is the last and moves. The game goes on with the old address. If a flat piece is
+there now, its model is a null pointer.
+
+It is the game's own fault, and 0.4.0 has it too. There it is rarer, because the drawing
+time gave fights about half as many pictures and so fewer pieces at a time. Since that entry
+went, a savestate of a fight can meet it more often. It was not checked on a console.
+
+**The words.** A new piece takes the place of an old one, so nothing moves, and the search
+leaves out the object that is being worked on.
+
+- 0x8005de54 (Europe 0x8005de24), an empty instruction in the loop, stores the object's
+  address in the loop's stack frame at 0x2a8, which the game does not use. The loop has one
+  caller, and so has each function above it up to the main loop, so this is always the same
+  place: 0x800daef8, in Europe 0x800db338.
+- 0x8005d694, 0x8005d69c and 0x8005d6d8 to 0x8005d6e8: the search for a slot that may go
+  (bit 18 of its first word) compares with that address. When it meets the object, it takes
+  that slot as its end, goes on through all others and stops before it.
+- 0x8005d728 to 0x8005d748: the old piece leaves the list at 0x800e3c78, as in 0x8005db40,
+  and the function goes on where it fills a slot. There is no wait in a pause any more.
+
+A savestate can be made inside this code and go on in the game's own, or the other way. The
+call returns to 0x8005d748, where the game's own word tries again. A state made in the
+endless wait of 0.4.0 goes on here.
+
+**When nothing may go**, the game's search ends on any slot, and so does this one, but never
+on the object that is being worked on. That happens: 47 puffs of smoke that are not marked
+filled the slots in one run. In 8,000 random searches in an interpreter the object was never
+taken, 3,190 of them without another marked slot.
+
+Two other rules were tried and dropped. "Only flat pieces go" fails when there is none: in
+1,416 looks at 24 fights up to 47 slots were in use without one. "Flat pieces go too" takes
+two kinds that are not marked and that the computer player heads for (0x8000f880), probably
+things to pick up.
+
+**Counted** at full speed, runs that stop. The last column also has the three words of the next
+amendment:
+
+| | 0.4.0 | One word | These words |
+|---|---|---|---|
+| 24 states of fights, 8 sets of presses each, 2,400 fields | 4 of 192 | 2 of 192 | 0 of 192 |
+| One of 0.4.0's fights, 190 sets of presses, 900 fields | 0 of 16 | 8 of 190 | 0 of 190 |
+| The 24 states with full slots (the limit lowered to 20, or to what is in use), 4 sets each | 13 of 96 | 0 of 96 | 0 of 96 |
+| From power-on, 7,204 fields, USA | 5 of 240 | 2 of 240 | 0 of 240 |
+| From power-on, Europe | 2 of 110 | 2 of 110 | 0 of 110 |
+
+- In the 24 fights the two stops of the middle column are the ones the next amendment
+  removes. In the single fight all are the missing model.
+- With full slots 0.4.0 hangs in the pause. The other two do not stop there, so this test
+  says nothing about the missing model.
+- Four savestates made in 0.4.0's endless wait go on. 24 states made in fights with these
+  words load in 0.4.0 and go on there.
+- In RetroArch three fights of 90 seconds with a pause every five seconds went on to the
+  end, and their pictures show the same objects as before. Which piece goes is not the same
+  as in the game, so a fight can run differently from then on.
+- Europe, 24 states of fights, 4 sets of presses each: 1 of 96 in 0.4.0 (the pause), none with
+  the one word and none here. With full slots, 2 sets each: 6 of 48 in 0.4.0, none in the
+  other two.

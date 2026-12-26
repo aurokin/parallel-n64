@@ -516,6 +516,29 @@ cost is (`CountPerOp`: 3 gives 13, 2 gives 19 and 1 gives 29 there). The table
 has the 3 this cartridge was charged until 0.4.0; since then it is 2, and N64
 speed uses the CPU cost model instead.
 
+## Which scenes say something about drawing time
+
+A scene that keeps its rate when drawing takes longer cannot show whether the prices
+above are right, however well it fits. To find out, the drawing, the RSP's work or the
+CPU's work was made 5% slower by itself, from three start phases each (2026-12-26, this
+branch). How much longer a picture took, against its distance from the console
+(minus: too fast):
+
+| Scene | Off the console | Drawing | RSP | CPU | Says something about drawing time |
+|---|---|---|---|---|---|
+| Beetle Adventure Racing, 1 / 2 / 3 / 5 | -7.6 / -6.3 / -6.7 / -10.9% | +4.1 / +4.6 / +2.7 / +3.4% | 0 | +0.4 to +1.1% | yes |
+| Beetle Adventure Racing 4 | -2.4% | +1.8% | 0 | +1.3% | little |
+| Diddy Kong Racing, second race | -6.7% | +5.1% (3.4 to 8.5) | +1.3% | -0.2% | yes, roughly |
+| Diddy Kong Racing, first race | -2.3% | +1.0% | +1.0% | +1.5% | no: its start phases differ by 2% |
+| Banjo-Kazooie, title | +0.2% | +4.7% | +0.3% | +2.4% | yes |
+| Banjo-Kazooie, concert | +0.7% | +1.5% | 0 | +0.2% | little: it would also fit with 5% less |
+| Body Harvest, figure | +2.8% | +3.5% | +0.4% | 0 | yes |
+| Body Harvest, bubble | 0.0% | 0 | -1.1% | 0 | no |
+| Perfect Dark, flight | -1.0% | +3.1% | 0 | +1.9% | yes, with the CPU's time |
+| Majora's Mask, night | +4.4% | +2.6% | +0.4% | +0.6% | yes |
+| Conker's Bad Fur Day, logo | -2.1% | +2.4% | -0.2% | +4.9% | little: mostly the CPU's time |
+| Conker's Bad Fur Day, the scene after it | -5.1% | +0.9% | +1.0% | +0.2% | no: drawing would have to take about 30% longer |
+
 ## What it leaves out
 
 - **Rejected pixels.** Every pixel is taken to pass the depth test. A rejected

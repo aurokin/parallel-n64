@@ -221,6 +221,8 @@ int main(void)
    assert(ROM_PARAMS.special_rom == PERFECT_DARK);
    expect_header("NSUP", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    assert(ROM_PARAMS.special_rom == ROCKET_ROBOT);
+   open_header("NSJJ"); /* J.League Tactics Soccer */
+   assert(ROM_PARAMS.special_rom == CARTRIDGE_BUS_TIME);
    /* Penny Racers, in every region it was measured in. */
    expect_header("NCRE", 0, 0x123456789ABCDEF0ULL, EEPROM_4KB, 2, 0, 0);
    assert(ROM_PARAMS.full_speed_half_counts == 2);

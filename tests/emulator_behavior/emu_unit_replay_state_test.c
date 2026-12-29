@@ -43,6 +43,43 @@ void audio_record(char t, uint32_t x, uint32_t y, const int16_t *s, size_t n)
 void pak_choice_state_loaded(const struct game_controller *c) { (void)c; }
 void input_motor_loaded(unsigned port, bool on) { (void)port; (void)on; }
 
+/* Dependencies of the real reset and unload paths. */
+int stop, rdram_guard_on, idle_yield_enabled, g_dd_disk_size, g_ddrom_size;
+unsigned char *g_dd_disk;
+struct rsp_slice_stats rsp_slice_stats;
+struct idle_yield_stats idle_yield_stats;
+struct guest_fault_stats guest_faults;
+struct vi_pictures vi_pictures;
+size_t savestate_rdram_size;
+void (*savestate_dd_get)(unsigned char *);
+void (*savestate_dd_set)(const unsigned char *);
+void pak_choice_start(void) {}
+m64p_error CALL CoreDoCommand(m64p_command c, int n, void *p)
+{ (void)c; (void)n; (void)p; return M64ERR_SUCCESS; }
+void co_switch(cothread_t thread) { (void)thread; }
+void mupen_main_exit(void) {}
+void rdram_guard_get_stats(struct rdram_guard_stats *s) { (void)s; }
+void rdram_guard_set_enabled(int enabled) { (void)enabled; }
+size_t main_configured_rdram_size(void) { return 0; }
+void dd_save_state(const struct dd_controller *d, unsigned char *p) { (void)d; (void)p; }
+void dd_load_state(struct dd_controller *d, const unsigned char *p) { (void)d; (void)p; }
+
+static void forget_replay(void (*end_session)(void))
+{
+   /* A stale state from before reset or a game switch must no longer
+    * have a live save copy, even at the same clock. */
+   context = 1;
+   content_loaded = true;
+   saved_memory.sram[0] = 0xa1;
+   assert(retro_serialize(a, sizeof(a)));
+   end_session();
+   content_loaded = true;
+   initializing = false;
+   saved_memory.sram[0] = 0xb2;
+   assert(retro_unserialize(a, sizeof(a)));
+   assert(saved_memory.sram[0] == 0xb2);
+}
+
 static void peer_load(int mode)
 {
    context = mode;
@@ -83,6 +120,7 @@ int main(void)
    saved_memory.sram[0] = 0xc3;
    assert(retro_unserialize(a, sizeof(a)));
    assert(saved_memory.sram[0] == 0xc3);
-   ahead_saves_clear();
+   forget_replay(retro_reset);
+   forget_replay(retro_unload_game);
    return 0;
 }

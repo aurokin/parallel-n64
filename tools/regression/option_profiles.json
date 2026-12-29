@@ -166,7 +166,7 @@
   },
   "frontend_profiles": {
     "capture": {
-      "description": "How the lanes capture. These settings change what a lane sees or how fast it runs, not what the core emulates.",
+      "description": "How the lanes capture. These settings change what a lane sees or how fast it runs, not what the core emulates. The 4x lanes capture at 2560x1920. The 1x and play lanes keep a 1280x960 viewport.",
       "entries": [
         {"key": "video_gpu_screenshot", "value": "true",
          "reason": "Captures come from the GPU output, the only source with the upscaled frame."},
@@ -176,10 +176,10 @@
          "reason": "Frames are stepped, so audio sync only throttles the session (direct transport and play-lane capture configs)."},
         {"key": "video_context_driver", "value": "headless_vk", "timing": true,
          "reason": "Headless hosts have no display connector; no real swapchain or present."},
-        {"key": "custom_viewport_width", "value": "1280",
-         "reason": "Capture size: a 4x frame is downscaled 2:1 into it, so lanes see less detail than a 4x user does."},
-        {"key": "custom_viewport_height", "value": "960",
-         "reason": "Capture size (see custom_viewport_width)."},
+        {"key": "custom_viewport_width", "value": "2560",
+         "reason": "Keep the full width of the 4x output so the capture includes every column."},
+        {"key": "custom_viewport_height", "value": "1920",
+         "reason": "Keep every row of the 4x output."},
         {"key": "video_font_enable", "value": "false",
          "reason": "Frontend notifications must not contaminate captures."},
         {"key": "menu_enable_widgets", "value": "false",

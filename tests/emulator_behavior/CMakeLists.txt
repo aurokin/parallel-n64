@@ -246,8 +246,14 @@ add_test(NAME emu.unit.pak_choice COMMAND emu_unit_pak_choice_test)
 add_executable(emu_unit_ahead_saves_test
   emu_unit_ahead_saves_test.c
   "${CMAKE_SOURCE_DIR}/libretro/ahead_saves.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/gb/gb_cart.c"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/si/af_rtc.c"
 )
-target_include_directories(emu_unit_ahead_saves_test PRIVATE "${CMAKE_SOURCE_DIR}/libretro")
+target_include_directories(emu_unit_ahead_saves_test PRIVATE
+  "${CMAKE_SOURCE_DIR}/libretro"
+  "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+)
 target_compile_features(emu_unit_ahead_saves_test PRIVATE c_std_99)
 add_test(NAME emu.unit.ahead_saves COMMAND emu_unit_ahead_saves_test)
 

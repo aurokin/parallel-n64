@@ -29,10 +29,10 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **J.League Tactics Soccer** (Japan) now finds the Memory Pak at full speed and can save.
   It starts 0.3 seconds later. A savestate from an earlier version goes on
   without the pak: reset the game once.
-- **Run-Ahead** no longer disturbs saves. A game could find its own save already written by
-  the frame ahead: J.League Tactics Soccer said it could not make its note, Perfect Dark
-  made two, and Namco Museum 64 none with two frames. This also covers Preemptive Frames
-  and netplay, but not 64DD disks.
+- **Run-Ahead and Preemptive Frames** now undo writes to Memory Paks, cartridge saves
+  and Transfer Pak saves when RetroArch takes a frame back. Perfect Dark and Namco
+  Museum 64 could make two notes on a pak, and Namco Museum 64 could fail to make
+  one. Leave both settings off for 64DD games. Disk writes still persist.
 - **Twisted Edge Extreme Snowboarding** (and the European Twisted Edge Snowboarding): the
   sound no longer stays off when you load a savestate right after starting the game. States
   saved by 0.4.0 play on with sound too.

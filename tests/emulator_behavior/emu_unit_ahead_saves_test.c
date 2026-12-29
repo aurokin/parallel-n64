@@ -8,6 +8,7 @@
 #include "libretro_memory.h"
 #include "main/device.h"
 #include "main/main.h"
+#include "main/savestates.h"
 
 struct device g_dev;
 struct save_writes save_writes;
@@ -16,7 +17,7 @@ save_memory_data saved_memory;
 void DebugMessage(int level, const char *format, ...) { (void)level; (void)format; }
 
 static int context = 1, legacy_flags;
-static unsigned char buffers[12];
+static unsigned char buffers[12][SAVESTATE_REPLAY_TAG_OFFSET + sizeof(uint32_t)];
 
 static bool environment(unsigned command, void *data)
 {
@@ -31,12 +32,12 @@ static bool environment(unsigned command, void *data)
 
 static void keep(unsigned i, int64_t t)
 {
-   assert(ahead_saves_keep(environment, &buffers[i], t));
+   assert(ahead_saves_keep(environment, buffers[i], t));
 }
 
 static void back(unsigned i, int64_t t)
 {
-   ahead_saves_back(environment, &buffers[i], t);
+   ahead_saves_back(environment, buffers[i], t);
 }
 
 /* A game picks the first free directory entry. Running the frame again
@@ -166,7 +167,9 @@ static void other_states(void)
    keep(0, 500);
    saved_memory.sram[0] = 4;
    back(0, 500);
-   assert(saved_memory.sram[0] == 3);
+   assert(saved_memory.sram[0] == 4);
+   context = 1;
+   keep(0, 500);
    ahead_saves_clear();
    saved_memory.sram[0] = 5;
    back(0, 500);

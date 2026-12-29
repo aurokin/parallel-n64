@@ -36,6 +36,10 @@ int savestates_load_m64p(const unsigned char *data, size_t size);
 size_t savestates_get_m64p_size(void);
 int savestates_save_m64p(unsigned char *data, size_t size);
 
+/* The padding word after the header and ten RDRAM registers is ignored
+ * by the reader. Only same-instance replay buffers use it, after saving. */
+#define SAVESTATE_REPLAY_TAG_OFFSET (8u + 4u + 32u + 10u * 4u)
+
 /* Optional renderer state carried after the event queue in a tagged trailer
  * ("PRDP", version, parallel-RDP noise-seed counter). Set while ParaLLEl-RDP is
  * active; NULL writes no trailer. States without the trailer load unchanged. */

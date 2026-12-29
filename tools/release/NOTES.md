@@ -32,7 +32,8 @@ graphics (paraLLEl-RDP, Vulkan), sharper-than-console 3D and texture packs.
 - **Run-Ahead and Preemptive Frames** now undo writes to Memory Paks, cartridge saves
   and Transfer Pak saves when RetroArch takes a frame back. Perfect Dark and Namco
   Museum 64 could make two notes on a pak, and Namco Museum 64 could fail to make
-  one. Leave both settings off for 64DD games. Disk writes still persist.
+  one. This protection requires **RetroArch 1.11.0 or later**. Leave both
+  settings off on older versions and for 64DD games. Disk writes still persist.
 - **Twisted Edge Extreme Snowboarding** (and the European Twisted Edge Snowboarding): the
   sound no longer stays off when you load a savestate right after starting the game. States
   saved by 0.4.0 play on with sound too.

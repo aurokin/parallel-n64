@@ -1264,8 +1264,8 @@ target_include_directories(emu_obj_rdp_renderer_compile PRIVATE
 target_compile_features(emu_obj_rdp_renderer_compile PRIVATE cxx_std_17)
 add_custom_target(emu_compile_rdp_renderer DEPENDS emu_obj_rdp_renderer_compile)
 
-# The files that join the core to the frontend and to the renderer. No test
-# links them, so they are only compiled here, with every build of the suite: a
+# The files that join the core to the frontend and to the renderer. Compile
+# them with renderer support on every build of the suite so that a
 # compile error in them fails the suite, not just the next build of the core.
 add_library(emu_obj_core_glue_compile OBJECT
   "${CMAKE_SOURCE_DIR}/libretro/libretro.c"
@@ -1481,6 +1481,24 @@ add_test(NAME emu.unit.compat_checksum COMMAND emu_unit_compat_checksum_test)
 # Isolate the production TLBWrite from the other cached-interpreter instructions.
 # GNU/LLVM ELF section GC lets this test link only the code it exercises.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  add_executable(emu_unit_replay_state_test
+    emu_unit_replay_state_test.c
+    "${CMAKE_SOURCE_DIR}/libretro/ahead_saves.c"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/gb/gb_cart.c"
+  )
+  target_include_directories(emu_unit_replay_state_test PRIVATE
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src"
+    "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/api"
+    "${CMAKE_SOURCE_DIR}/include"
+    "${CMAKE_SOURCE_DIR}/libretro"
+    "${CMAKE_SOURCE_DIR}/libretro-common/include"
+  )
+  target_compile_definitions(emu_unit_replay_state_test PRIVATE __LIBRETRO__ M64P_PLUGIN_API M64P_CORE_PROTOTYPES)
+  target_compile_features(emu_unit_replay_state_test PRIVATE c_std_99)
+  target_compile_options(emu_unit_replay_state_test PRIVATE -ffunction-sections -fdata-sections)
+  target_link_options(emu_unit_replay_state_test PRIVATE -Wl,--gc-sections)
+  add_test(NAME emu.unit.replay_state COMMAND emu_unit_replay_state_test)
+
   add_executable(emu_unit_tlb_code_hash_test
     emu_unit_tlb_code_hash_test.c
     "${CMAKE_SOURCE_DIR}/mupen64plus-core/src/r4300/tlb.c"

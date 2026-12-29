@@ -24,12 +24,14 @@ of sound is 60 fields (50 for PAL), so that sound and picture stay together.
 
 ## Less delay with Run-Ahead
 
-In **0.5.0**, Single Instance Mode and Preemptive Frames take back writes to
-Memory Paks, cartridge saves and the Game Boy save in a Transfer Pak when
-RetroArch replays a frame. **Leave both off for 64DD disks.** Disk writes
-stay on the disk even when RetroArch takes a frame back.
+With **0.5.0 and RetroArch 1.11.0 or later**, Single Instance Mode and
+Preemptive Frames take back writes to Memory Paks, cartridge saves and the
+Game Boy save in a Transfer Pak when RetroArch replays a frame.
+**Leave both off for 64DD disks.** Disk writes stay on the disk even when
+RetroArch takes a frame back.
 
-On **0.4.0 and 0.3.0**, turn off both Run-Ahead and Preemptive Frames.
+**Turn off Run-Ahead and Preemptive Frames** on core versions 0.4.0 and
+0.3.0, or on any core version with RetroArch older than 1.11.0.
 A game can see a save written by a frame RetroArch took back. For example,
 Namco Museum 64 can make two notes on a Memory Pak or fail to make one.
 Loading a savestate leaves the save file alone.
@@ -41,7 +43,7 @@ jump. Every frame costs the time of another emulated frame. Some games, such as
 Paper Mario, can answer in the very next picture and have nothing to hide.
 
 This core cannot run twice. If you choose **Second Instance Mode**, RetroArch
-shows a message and goes on with one instance. In RetroArch 1.19 and older,
+shows a message and goes on with one instance. In RetroArch 1.11 through 1.19,
 for Single Instance Mode turn on **Run-Ahead to Reduce Latency** and turn off
 **Use Second Instance for Run-Ahead**, which is on at first.
 

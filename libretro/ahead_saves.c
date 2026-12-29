@@ -7,6 +7,7 @@
 #include "libretro_memory.h"
 #include "main/device.h"
 #include "main/main.h"
+#include "main/savestates.h"
 
 #ifndef RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT
 /* Not in the bundled libretro.h yet. */
@@ -15,15 +16,13 @@
 
 static bool same_instance(retro_environment_t environment)
 {
-   enum { RUNAHEAD_SAME_INSTANCE = 1, FAST_SAVESTATES = 4 };
-   int context = 0, enabled = 0;
+   enum { RUNAHEAD_SAME_INSTANCE = 1 };
+   int context = 0;
 
-   /* A netplay state may come from another machine at the same emulated
-    * time. Never apply a local copy of save memory to such a state. */
-   if (environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context))
-      return context == RUNAHEAD_SAME_INSTANCE;
-   /* Older frontends flag internal states through GET_AUDIO_VIDEO_ENABLE. */
-   return environment(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &enabled) && (enabled & FAST_SAVESTATES);
+   /* The older fast-savestate flag also covers netplay. A peer can
+    * replace a local state in the same buffer at the same clock. */
+   return environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context)
+         && context == RUNAHEAD_SAME_INSTANCE;
 }
 
 /* RetroArch reuses one buffer for Run-Ahead, up to twelve for Preemptive
@@ -34,6 +33,7 @@ enum { BUFFERS = 12 };
 struct snapshot
 {
    uintptr_t buffer;
+   uint32_t tag;
    int64_t time;
    struct save_writes writes;
    uint8_t memory[offsetof(save_memory_data, disk)];
@@ -43,6 +43,7 @@ struct snapshot
    uint8_t gb[GB_CART_MAX_SAVE];
 };
 static struct snapshot *copies[BUFFERS];
+static uint32_t last_tag;
 
 void ahead_saves_clear(void)
 {
@@ -54,7 +55,7 @@ void ahead_saves_clear(void)
    }
 }
 
-bool ahead_saves_keep(retro_environment_t environment, const void *buffer, int64_t time)
+bool ahead_saves_keep(retro_environment_t environment, void *buffer, int64_t time)
 {
    const struct af_rtc *rtc = &g_dev.si.pif.af_rtc;
    const struct gb_cart *cart = &g_dev.si.pif.controllers[0].transferpak.gb_cart;
@@ -72,6 +73,13 @@ bool ahead_saves_keep(retro_environment_t environment, const void *buffer, int64
    memmove(copies + 1, copies, i * sizeof(*copies));
    copies[0] = copy;
    copy->buffer = (uintptr_t)buffer;
+   /* A frontend may move a state to another buffer. Match the contents
+    * on load, using the address only to reuse storage on save. Zero is
+    * reserved for ordinary states. */
+   if (++last_tag == 0)
+      ++last_tag;
+   copy->tag = last_tag;
+   memcpy((uint8_t *)buffer + SAVESTATE_REPLAY_TAG_OFFSET, &copy->tag, sizeof(copy->tag));
    copy->time = time;
    copy->writes = save_writes;
    memcpy(copy->memory, &saved_memory, sizeof(copy->memory));
@@ -90,6 +98,7 @@ void ahead_saves_back(retro_environment_t environment, const void *buffer, int64
 {
    struct af_rtc *rtc = &g_dev.si.pif.af_rtc;
    struct gb_cart *cart = &g_dev.si.pif.controllers[0].transferpak.gb_cart;
+   uint32_t tag;
    unsigned i;
 
    if (!same_instance(environment))
@@ -98,10 +107,11 @@ void ahead_saves_back(retro_environment_t environment, const void *buffer, int64
       ahead_saves_clear();
       return;
    }
+   memcpy(&tag, (const uint8_t *)buffer + SAVESTATE_REPLAY_TAG_OFFSET, sizeof(tag));
    for (i = 0; i < BUFFERS && copies[i]; ++i)
    {
       const struct snapshot *copy = copies[i];
-      if (copy->buffer != (uintptr_t)buffer || copy->time != time)
+      if (copy->tag != tag || copy->time != time)
          continue;
       save_writes = copy->writes;
       memcpy(&saved_memory, copy->memory, sizeof(copy->memory));

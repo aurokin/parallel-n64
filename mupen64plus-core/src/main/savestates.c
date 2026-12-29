@@ -1332,6 +1332,8 @@ static int savestates_write_m64p(savestate_writer *writer)
    WRITEDATA(writer, uint32_t, g_dev.ri.rdram.regs[RDRAM_ADDR_SELECT_REG]);
    WRITEDATA(writer, uint32_t, g_dev.ri.rdram.regs[RDRAM_DEVICE_MANUF_REG]);
 
+   if (writer->offset != SAVESTATE_REPLAY_TAG_OFFSET)
+      return 0;
    WRITEDATA(writer, uint32_t, 0);
    WRITEDATA(writer, uint32_t, g_dev.r4300.mi.regs[MI_INIT_MODE_REG]);
    WRITEDATA(writer, uint8_t, g_dev.r4300.mi.regs[MI_INIT_MODE_REG] & 0x7F);
